@@ -43,7 +43,7 @@ pub struct ProtocolRef<P> { .. }    // an ActorId and a seat, as every reference
 
 It has the shape of an `ActorRef`: sixteen bytes, `Copy`, crossing what a reference crosses (in mail and in an actor's own state, never between engines). It erases to an `ErasedActorRef`. Like an `ActorRef`, it is proven when it is made, and nothing checks it again.
 
-**Its layout names its protocol.** A `ProtocolRef<P>`'s schema is a reference with `P`'s kind ids, as a set, and for a named `P` each kind's answers, so a kind or a state that holds one has another layout, and another id, when `P`'s kinds change (ADR-0006). Its bytes are the same sixteen, whatever `P` is. A reference read from mail was therefore proven for the protocol its field names: a build that reads `P`'s kinds differently reads a different kind, and never this one's mail. Decoding one proves nothing new; it carries the proof its sender made. A kind of `P` may itself hold a `ProtocolRef<P>`, directly or through other kinds, as `aether.window.pointed` holds a reference to an actor that hears it: its id is computed with its cycle (ADR-0006).
+**Its layout names its protocol.** A `ProtocolRef<P>`'s schema is a reference with `P`'s kinds, each named by its key, as a set, and for a named `P` each kind's answers, so a kind or a state that holds one has another layout, and another id, when the kinds `P` names change (ADR-0006). A kind with no parameters is named by its name, which stands for it alone, and an engine holds one layout under it, so sender and receiver read it alike. Its bytes are the same sixteen, whatever `P` is. A reference read from mail was therefore proven for the protocol its field names: a build whose `P` names other kinds reads a different kind, and never this one's mail. Decoding one proves nothing new; it carries the proof its sender made. A kind of `P` may itself hold a `ProtocolRef<P>`, directly or through other kinds, as `aether.window.pointed` holds a reference to an actor that hears it: the reference names it by its name, which does not depend on its layout (ADR-0006).
 
 There are three ways to make one:
 
@@ -83,7 +83,7 @@ Neither is checked when it is sent: the reference is the proof. **The target com
 - A send through a `ProtocolRef<P>` of a `K` outside `P` does not build.
 - A named protocol gives a set of kinds an identity of its own: a guest's section, or a wire, could later name it. Nothing here gives it one beyond its kind ids.
 - A reference that names a protocol reaches every type that handles its kinds (ADR-0013).
-- A reference read from mail or from a state was proven for the protocol its field names, so a change to a protocol's kinds changes the id of every kind and the layout of every state that holds a reference to it.
+- A reference read from mail or from a state was proven for the protocol its field names, so a change to which kinds a protocol names changes the id of every kind and the layout of every state that holds a reference to it. A change to a named kind's layout does not: the engine holds one layout under its name (ADR-0006), and moves a guest's kinds to another as ADR-0054 says.
 - A cast reaches a named protocol, reading each handler's answers from the declaration.
 
 ## Alternatives considered
@@ -93,4 +93,4 @@ Neither is checked when it is sent: the reference is the proof. **The target com
 - **Kinds and answers in one list of entries,** `(Ask<WhichTile, TileIs>, Tell<Highlight>)`. Each kind appears once. It is unlike how an actor's handlers are written, where each kind's meaning is a trait implementation of its own.
 - **The answer on the request kind,** `impl Request for WhichTile { type Answer = TileIs; }`. One answer per kind everywhere, and every typed send checked. Two protocols could not answer one kind differently, and it puts a protocol's meaning on the kind.
 - **A cast to tuples only, with a named protocol reached by conversion alone.** A conversion needs the actor's type, and a parent that spawns a guest by its kind's name has none (ADR-0059: `turn.spawn_named`). A handler's answer is its signature, which is what a conversion reads at build time, so a cast that reads it from the declaration reads the same promise.
-- **A protocol's schema left out of its reference's layout,** a `ProtocolRef<P>` read as an `ErasedActorRef` is. Two builds that read `P`'s kinds differently would read each other's mail, and a reference decoded from it would claim a protocol nothing proved.
+- **A protocol's schema left out of its reference's layout,** a `ProtocolRef<P>` read as an `ErasedActorRef` is. Two builds whose `P` names different kinds would read each other's mail, and a reference decoded from it would claim a protocol nothing proved.
