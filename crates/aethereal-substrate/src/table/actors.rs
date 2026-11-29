@@ -94,15 +94,13 @@ pub struct Entry {
     relies: Relies,
 }
 
-/// What an actor is relied on for (ADR-0054). A guest's reliances are boxed apart from its entry, made once a proof
-/// first relies on it, so the entry every cast reads stays small.
+/// What an actor is relied on for (ADR-0054). A guest's reliances are boxed apart from its entry, so the entry every
+/// cast reads stays small, and reads as a [`Relied`] with no branch.
 enum Relies {
     /// Nothing, ever: a native actor, whose code is the program's own and never moves, so no proof of it relies on it;
     /// or an actor that has ended, whose entry is kept only to name it.
     Never,
-    /// Nothing yet: a guest no proof has relied on.
-    Unrelied,
-    /// What a guest is relied on for, which only grows while it runs.
+    /// What a guest is relied on for, which only grows while it runs: empty as it is made.
     On(Box<Reliances>),
 }
 
@@ -144,7 +142,6 @@ impl Entry {
     pub(super) fn relied(&self) -> Relied<'_> {
         match &self.relies {
             Relies::Never => Relied::Native,
-            Relies::Unrelied => Relied::unheld(),
             Relies::On(reliances) => Relied::Guest(reliances),
         }
     }
@@ -161,20 +158,14 @@ impl Relies {
     fn of(from: Code) -> Self {
         match from {
             Code::Linked(_) => Self::Never,
-            Code::Blob(_) => Self::Unrelied,
+            Code::Blob(_) => Self::On(Box::default()),
         }
     }
 
     /// Adds `relied_on`, when the actor is a guest.
     fn add(&mut self, relied_on: ReliedOn) {
-        match self {
-            Self::Never => {}
-            Self::Unrelied => {
-                let mut reliances = Box::<Reliances>::default();
-                reliances.add(relied_on);
-                *self = Self::On(reliances);
-            }
-            Self::On(reliances) => reliances.add(relied_on),
+        if let Self::On(reliances) = self {
+            reliances.add(relied_on);
         }
     }
 }
