@@ -6,10 +6,10 @@ use crate::resource::{Reach, Resources};
 use crate::{
     Above, Asked, Asking, Awaited, Chain, Claim, Claimed, Code, Declared, Due, Effect, ErasedActorRef, Fault, Gift,
     Giver, Instances, JobCode, JobId, Keeping, Level, Line, MailId, Mailed, NotHeld, NotOwed, Owed, Owes, Payload,
-    Puts, Runs, SeatNumber, Seated, Seats, SentAs, Spares, Submitted, Table, Tie, Unreadable, What, Written, carry,
-    take_claimed,
+    ProtocolId, Prover, Puts, ReliedFor, ReliedOn, Relying, Runs, SeatNumber, Seated, Seats, SentAs, Spares, Submitted,
+    Table, Tie, Unreadable, What, Written, carry, take_claimed,
 };
-use aethereal_data::{ActorPath, KeyName, Keyed, KindId, PathSegment, Plain};
+use aethereal_data::{ActorId, ActorPath, KeyName, Keyed, KindId, PathSegment, Plain};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::convert::Infallible;
@@ -97,6 +97,13 @@ pub enum Unspawned {
 #[derive(Debug, PartialEq, Eq, Plain)]
 #[kind(name = "aether.actor.false_watch")]
 pub struct FalseWatch;
+
+/// The reason of a guest's turn that asked its host to rely on an actor for a protocol it proved itself, though the
+/// actor is none the guest proves on its own, its own, its parent, or a child the turn spawned, or its type does not
+/// list every kind of the protocol: what a guest's library would not have asked (ADR-0013, ADR-0054).
+#[derive(Debug, PartialEq, Eq, Plain)]
+#[kind(name = "aether.actor.false_rely")]
+pub struct FalseRely;
 
 /// The reason of a guest's turn that asked of the program's lifecycle what the asker's declaration does not list: a
 /// stage it does not subscribe to, or a stop from a `begin` (ADR-0015, ADR-0020).
@@ -770,6 +777,48 @@ impl<'a> Hosted<'a> {
     /// Closes this actor, as [`Turn::close`](crate::Turn::close) does.
     pub fn close(&mut self) {
         self.seat.ask(What::Close);
+    }
+
+    /// Asks that the guest `on` stands for be relied on for `relied_on`, which a proof its host checked for this
+    /// turn's guest relies on, and which its host found it was not relied on for as the step began, as a native proof
+    /// asks (ADR-0054).
+    pub fn rely(&mut self, on: ActorId, relied_on: ReliedOn) {
+        let me = self.seat.me;
+        self.seat.asked.buffers.effects.push(relied_on.asked(me, on));
+    }
+
+    /// Relies, as the module `prover` names, on the actor `on` stands for for the protocol `protocol`, whose kinds and
+    /// their answers are `relying`, which this turn's guest proved itself: of an actor whose type it holds without its
+    /// host, as a native turn proves one (ADR-0016, ADR-0054). Its host takes nothing of it on the guest's word: `on`
+    /// must be the turn's actor, its parent, or a child the turn spawned, and its type must list every kind.
+    ///
+    /// # Errors
+    ///
+    /// [`FalseRely`] when `on` is none of those, or its type does not list a kind of `relying`: nothing is relied on.
+    pub fn rely_on_own(
+        &mut self,
+        on: ActorId,
+        (protocol, prover): (ProtocolId, Prover),
+        relying: impl Iterator<Item = Relying> + Clone,
+    ) -> Result<(), FalseRely> {
+        let declared = self.declared_here(on).ok_or(FalseRely)?;
+        let lists = relying.clone().all(|relying| declared.lists(relying.kind));
+        if !lists {
+            return Err(FalseRely);
+        }
+        let me = self.seat.me;
+        let lacking = self.seat.table.reliances(on).lacking((ReliedFor { protocol, prover }, declared), relying);
+        self.seat.asked.buffers.effects.extend(lacking.map(|relied_on| relied_on.asked(me, on)));
+
+        Ok(())
+    }
+
+    /// What the type of the actor `id` stands for declares, when this turn holds it without the table: its own actor,
+    /// its parent, a child stood up in its batch, or a child it spawned.
+    fn declared_here(&self, id: ActorId) -> Option<&'static Declared> {
+        let spawned = || self.spawned.iter().find(|child| child.me.id == id).map(|child| child.declared);
+
+        self.seat.declared_here(id).or_else(spawned)
     }
 
     /// Asks the engine to answer the item this turn handles `Unreadable` when it is a request, and otherwise to drop

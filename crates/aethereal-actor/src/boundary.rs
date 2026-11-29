@@ -2,11 +2,13 @@
 
 #[cfg(feature = "std")]
 use crate::blob::handed_index;
-use crate::{BlobHash, BlobId, Declared, EngineStats, Logged, Moves, Recent, SeatNumber, Seated, Time};
+use crate::{
+    BlobHash, BlobId, Declared, Effect, EngineStats, Logged, Moves, Provable, Prover, Proving, Recent, Relied, Relies,
+    SeatNumber, Seated, Time,
+};
 #[cfg(feature = "std")]
 use aethereal_data::KindName;
 use aethereal_data::{ActorId, ActorPath, Boundary, Element, EncodeError, KindId, PathSegment};
-#[cfg(feature = "std")]
 use alloc::vec::Vec;
 #[cfg(not(feature = "std"))]
 use core::marker::PhantomData;
@@ -119,6 +121,40 @@ pub trait Table {
     /// reads [`Moves::Unread`].
     fn moves(&self) -> Moves {
         Moves::Unread
+    }
+
+    /// What the actor `id` stands for is relied on for, as the table stood when the step began: nothing of a native
+    /// actor, a live guest's reliances, and [`Relied::unheld`] for an actor the table did not hold, stood up since or
+    /// ended (ADR-0054). A table that reads no reliances, as a test's does, finds every actor native.
+    fn reliances(&self, _id: ActorId) -> Relied<'_> {
+        Relied::Native
+    }
+
+    /// What a proof of the actor `id` stands for reads of it: its type, as [`Self::declared`] finds it, and where the
+    /// table keeps what it is relied on for, which only a proof of a guest reads (ADR-0016, ADR-0054). None when the
+    /// table finds no such actor. A table that keeps both in one entry finds them in one lookup; one that keeps no
+    /// reliances, as a test's does, hands [`Relies::nothing`].
+    fn proving(&self, id: ActorId) -> Option<Provable<'_>> {
+        self.declared(id).map(|declared| Provable::new(declared, Relies::nothing()))
+    }
+
+    /// Whether the type of the actor `id` stands for lists every kind of the protocol `proving` reads, as a cast reads
+    /// it (ADR-0016), asked of whoever holds it, which relies on the actor for the protocol when it does (ADR-0054):
+    /// the proof a cast makes where [`Self::proving`] finds no such actor. A guest's table, which holds no other
+    /// actor's type, asks its host, in one call, which relies as the guest's module. A table that holds the types it
+    /// reads lists nothing more than it finds.
+    fn proves(&self, _id: ActorId, _proving: &Proving) -> bool {
+        false
+    }
+
+    /// Relies on the actor `on` for the protocol `proving` reads, which the turn of `by` proved of it, reading its type
+    /// as `read`: asks, into `effects`, for what `on` was not relied on for of it by the turn's code as the step began
+    /// (ADR-0054). The engine's table relies as the program, whose code every turn it answers runs; a guest's asks its
+    /// host, which relies as the guest's module and checks the proof itself. Every proof made at run time relies
+    /// through here, as [`Self::proving`] finds, or through [`Self::proves`]: a cast, a guard that proves a sender, and
+    /// a spawn by name, once there is one (ADR-0059: `turn.spawn_named`).
+    fn rely(&self, by: Seated, on: ActorId, (proving, read): (&Proving, &'static Declared), effects: &mut Vec<Effect>) {
+        self.reliances(on).rely((by, Prover::Program), on, (proving, read), effects);
     }
 }
 

@@ -372,7 +372,8 @@ impl Made {
         let spawns: &'static [KindId] = Box::leak(self.spawns.clone().into_boxed_slice());
         let state = StateSchema::Read(Box::leak(Box::new(self.state.clone())));
         let declared =
-            Declared::new(name.clone(), self.id, state, self.config, keyed, spawner, depends, spawns, handlers);
+            Declared::new(name.clone(), self.id, state, self.config, keyed, spawner, depends, spawns, handlers)
+                .by_guest();
 
         Box::leak(Box::new(declared))
     }

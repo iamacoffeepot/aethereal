@@ -3,7 +3,10 @@
 
 #[cfg(feature = "std")]
 use crate::Bytes;
-use crate::{BlobId, Declared, Due, ErasedActorRef, Fault, How, Payload, SeatNumber, Seated, SentAs, Unreadable};
+use crate::{
+    BlobId, Declared, Due, ErasedActorRef, Fault, How, Payload, Reliance, ReliedFor, SeatNumber, Seated, SentAs,
+    Unreadable,
+};
 use aethereal_data::{ActorId, KeyName, KindId, KindName, PathSegment};
 
 /// One thing an actor asks of the engine, and which actor asked (ADR-0009).
@@ -101,6 +104,16 @@ pub enum What {
     /// on: its path, seat and place in the table are as they were. Written by the engine for the actor's host, which
     /// moved it before a batch of its turns (ADR-0054).
     Moved { declared: &'static Declared },
+    /// The guest `on` stands for is relied on for `reliance` from now on: a reference to it was proven for its kind,
+    /// by the asking actor's code, in a turn whose step began with it not yet relied on for that (ADR-0054). Many
+    /// actors rely on one guest, and its reliances are a set, so they fold alike in whatever order they come. The table
+    /// keeps it under the guest's id, so its seat is not carried, and the effect is no wider than the widest other.
+    Relied { on: ActorId, reliance: Reliance },
+    /// The guest `on` stands for is relied on for a protocol as a whole by a prover from now on, as `relied_for` names
+    /// them: asked beside a [`Self::Relied`] for each of the protocol's kinds it was not relied on for yet, so a proof
+    /// of the same protocol by the same code finds it held in one test (ADR-0054). Kept under the guest's id, as
+    /// [`Self::Relied`] is, and only while the guest runs the code whose type the proof read, `read`.
+    ReliedFor { on: ActorId, relied_for: ReliedFor, read: &'static Declared },
 }
 
 impl Effect {

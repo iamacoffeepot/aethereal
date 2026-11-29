@@ -2,12 +2,12 @@
 
 mod moving;
 
-pub use moving::{Breaker, Keep, Keeper, LetGo, Mover, MoverConfig, Probe, Report, Stubborn};
+pub use moving::{Breaker, Dropper, Keep, Keeper, LetGo, Mover, MoverConfig, Probe, Report, Stubborn};
 
 use aethereal_actor::{
     ActorRef, Answered, Anywhere, Beginning, BlobId, Bytes, Ended, Ending, ErasedActorRef, Fault, Given, Handle, Held,
-    How, Job, JobId, Later, Level, Origin, Portability, ProtocolRef, Recursive, Refused, Resource, Runner, Running,
-    Speaks, Start, Stop, Tick, Turn, Unanswered, Upgrade, Upgrades, Within, actor, parent, path, protocol,
+    How, Job, JobId, Later, Level, Origin, Portability, ProtocolRef, Recursive, Refused, Relying, Resource, Runner,
+    Running, Speaks, Start, Stop, Tick, Turn, Unanswered, Upgrade, Upgrades, Within, actor, parent, path, protocol,
 };
 use aethereal_data::{
     ActorPath, Bound, Decode, DecodeError, Encode, EncodeError, KindId, KindName, Plain, Schema, Shape, Writer,
@@ -1094,7 +1094,7 @@ pub struct Porter {
 
 impl Porter {
     /// The actor it passes lamps on to, as one that handles hands of them.
-    fn to(&self, turn: &impl Resolves) -> Result<ProtocolRef<(Hand,)>, Fault> {
+    fn to(&self, turn: &mut impl Resolves) -> Result<ProtocolRef<(Hand,)>, Fault> {
         let to = turn.resolve_cast(&self.to);
 
         to.ok_or_else(|| Fault::new(&Shut).unwrap_or_else(|why| why.into()))
@@ -1104,11 +1104,11 @@ impl Porter {
 /// What a porter's turns read to find who they pass lamps on to.
 trait Resolves {
     /// The actor `path` names, when it is live and handles hands of lamps.
-    fn resolve_cast(&self, path: &ActorPath) -> Option<ProtocolRef<(Hand,)>>;
+    fn resolve_cast(&mut self, path: &ActorPath) -> Option<ProtocolRef<(Hand,)>>;
 }
 
 impl<A> Resolves for Beginning<'_, A> {
-    fn resolve_cast(&self, path: &ActorPath) -> Option<ProtocolRef<(Hand,)>> {
+    fn resolve_cast(&mut self, path: &ActorPath) -> Option<ProtocolRef<(Hand,)>> {
         let found = self.resolve(path)?;
 
         self.cast(found)
@@ -1116,7 +1116,7 @@ impl<A> Resolves for Beginning<'_, A> {
 }
 
 impl<A> Resolves for Turn<'_, A> {
-    fn resolve_cast(&self, path: &ActorPath) -> Option<ProtocolRef<(Hand,)>> {
+    fn resolve_cast(&mut self, path: &ActorPath) -> Option<ProtocolRef<(Hand,)>> {
         let found = self.resolve(path)?;
 
         self.cast(found)
@@ -1860,6 +1860,150 @@ impl Homebody {
     }
 }
 
+/// What a relier is made from: the path of the actor it proves.
+#[derive(Plain)]
+#[kind(name = "aether.guest.relying_on")]
+pub struct RelyingOn {
+    pub at: ActorPath,
+}
+
+/// A word to a relier to prove the actor it is made for, by the proof it names, and to tell it a ping.
+#[derive(Plain)]
+#[kind(name = "aether.guest.prove")]
+pub struct Prove {
+    pub by: Proof,
+}
+
+/// How a relier proves an actor: by a cast to the tuple `(Ping,)`, whose ping is told, or to the named protocol
+/// [`Pings`], whose ping is answered with a pong.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+pub enum Proof {
+    Told,
+    Asked,
+}
+
+/// An actor that, on each word to, proves the actor at its path by the proof the word names and tells it a ping, and
+/// takes the pongs it is told back, so a guard that admits only an actor that speaks pongs proves it in turn: each
+/// proof relies on a guest it proves (ADR-0054).
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.relier")]
+pub struct Relier {
+    at: ActorPath,
+}
+
+#[actor]
+impl Relier {
+    fn begin(relying: RelyingOn) -> Result<Self, Fault> {
+        Ok(Self { at: relying.at })
+    }
+
+    #[tell]
+    fn prove(&mut self, prove: Prove, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(found) = turn.resolve(&self.at) else {
+            return Ok(());
+        };
+        let proven: Option<ProtocolRef<(Ping,)>> = match prove.by {
+            Proof::Told => turn.cast(found),
+            Proof::Asked => turn.cast::<Pings>(found).map(ProtocolRef::narrow),
+        };
+        if let Some(proven) = proven {
+            turn.to(proven).send(&Ping { n: 0 })?;
+        }
+
+        Ok(())
+    }
+
+    #[tell]
+    fn pong(&mut self, _: Pong) -> Result<(), Fault> {
+        Ok(())
+    }
+}
+
+/// A word to an impostor to ask its host, past its library, to rely on an actor for one kind, told: the actor `on` names,
+/// for the kind `kind` names.
+#[derive(Plain)]
+#[kind(name = "aether.guest.pose")]
+pub struct Pose {
+    pub on: Posed,
+    pub kind: PosedKind,
+}
+
+/// Which actor an impostor asks its host to rely on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+pub enum Posed {
+    /// The actor at its path, which it proves nothing of on its own.
+    Other,
+    /// Itself, which it proves on its own.
+    Itself,
+}
+
+/// Which kind an impostor asks its host to rely on its actor for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+pub enum PosedKind {
+    /// A ping, which the impostor and an echo both take.
+    Ping,
+    /// A pong, which the impostor does not take.
+    Pong,
+}
+
+/// An actor that, on each word to, asks its host to rely on an actor for a kind by the call out a guest's library makes
+/// for a proof it checked itself, without its library's check: what a guest that does not keep to its library could
+/// ask (ADR-0006, ADR-0054). It takes pings, and no pongs.
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.impostor")]
+pub struct Impostor {
+    at: ActorPath,
+}
+
+#[actor]
+impl Impostor {
+    fn begin(relying: RelyingOn) -> Result<Self, Fault> {
+        Ok(Self { at: relying.at })
+    }
+
+    #[tell]
+    fn pose(&mut self, pose: Pose, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let on = match pose.on {
+            Posed::Other => turn.resolve(&self.at),
+            Posed::Itself => Some(turn.me().into()),
+        };
+        let Some(on) = on else {
+            return Ok(());
+        };
+        let kind = match pose.kind {
+            PosedKind::Ping => KindId::of::<Ping>(),
+            PosedKind::Pong => KindId::of::<Pong>(),
+        };
+        pose_rely(on, Relying::told(kind));
+
+        Ok(())
+    }
+
+    #[tell]
+    fn ping(&mut self, _: Ping) -> Result<(), Fault> {
+        Ok(())
+    }
+}
+
+/// Asks the host to rely on the actor `on` refers to for `relying`, by the call out the guest's library makes for a
+/// proof it checked itself, as the call's first turn: the turn of the one word a test hands an impostor in a step.
+#[cfg(target_family = "wasm")]
+fn pose_rely(on: ErasedActorRef, relying: Relying) {
+    #[link(wasm_import_module = "aethereal")]
+    unsafe extern "C" {
+        safe fn aethereal_rely(turn: u32, id: u64, relying: u32, len: u32);
+    }
+
+    let written = relying.to_bytes();
+    let at = u32::try_from(written.as_ptr().addr()).unwrap_or(u32::MAX);
+    let len = u32::try_from(written.len()).unwrap_or(u32::MAX);
+    aethereal_rely(0, on.id().bits(), at, len);
+}
+
+/// Nothing: the impostor's code runs only as its blob, in its host.
+#[cfg(not(target_family = "wasm"))]
+fn pose_rely(_: ErasedActorRef, _: Relying) {}
+
 /// Says of each type that it moves onto its kind's head as soon as it is asked, and writes no `take_over`: the tests
 /// publish no new code for it (ADR-0054).
 macro_rules! moves_when_asked {
@@ -1917,6 +2061,8 @@ moves_when_asked!(
     Usher,
     Litter,
     Homebody,
+    Relier,
+    Impostor,
 );
 
 aethereal_actor::guest!(
@@ -1964,6 +2110,9 @@ aethereal_actor::guest!(
     Keeper,
     Stubborn,
     Breaker,
+    Dropper,
     Litter,
-    Homebody
+    Homebody,
+    Relier,
+    Impostor
 );

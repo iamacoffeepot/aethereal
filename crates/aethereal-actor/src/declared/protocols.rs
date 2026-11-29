@@ -3,6 +3,7 @@
 
 use super::{Handled, Handles, Lists};
 use crate::answering::{Answering, Answers};
+use crate::{Proving, Relying};
 use aethereal_data::{AnswerKey, Answered, Kind, KindId, KindKey};
 
 /// A named protocol: a list of the kinds it takes, and what each is answered with, one [`Carries`] for each, as an
@@ -71,6 +72,9 @@ impl<T: Handles<K>, K: Kind> Carries<K> for T {
 pub trait CarriedBy<P> {
     /// Each kind, in order, with the kinds `P` carries it as answered with.
     const ANSWERED: &'static [Answered];
+    /// Each kind, in order, with what `P` carries it as answered with, by id: what a proof for `P` relies on its
+    /// target for (ADR-0054).
+    const RELYING: &'static [Relying];
 }
 
 /// A protocol a [`ProtocolRef`](crate::ProtocolRef) reaches an actor by: a tuple of kinds, which are all tells, or a
@@ -81,20 +85,28 @@ pub trait Listed {
     /// What the layout of a reference to it names: its kinds, each with what it is answered with, a tuple's each told
     /// (ADR-0006, ADR-0016).
     const PROTOCOL: &'static [Answered];
+    /// Each of its kinds, with what a reference proven for it allows that kind to be answered with: nothing for a
+    /// tuple's, which are all told. What a proof made at run time relies on a guest for (ADR-0054).
+    const RELYING: &'static [Relying];
+    /// What a proof of it reads: its id, its kinds, and what each is answered with (ADR-0016, ADR-0054).
+    const PROVING: &'static Proving = &Proving::new(<Self::Kinds as Kinds>::KINDS, Self::RELYING);
 }
 
 impl<P: Protocol> Listed for P {
     type Kinds = P::Kinds;
     const PROTOCOL: &'static [Answered] = <P::Kinds as CarriedBy<P>>::ANSWERED;
+    const RELYING: &'static [Relying] = <P::Kinds as CarriedBy<P>>::RELYING;
 }
 
 impl Listed for () {
     type Kinds = ();
     const PROTOCOL: &'static [Answered] = &[];
+    const RELYING: &'static [Relying] = &[];
 }
 
 impl<P> CarriedBy<P> for () {
     const ANSWERED: &'static [Answered] = &[];
+    const RELYING: &'static [Relying] = &[];
 }
 
 /// A tuple of up to 64 kinds, as a protocol lists them, `()` for none: what a [`Listed`] protocol names its kinds by,
@@ -247,6 +259,7 @@ macro_rules! protocols {
         impl<$($kind: Kind),*> Listed for ($($kind,)*) {
             type Kinds = Self;
             const PROTOCOL: &'static [Answered] = &[$(Answered::told($kind::KEY)),*];
+            const RELYING: &'static [Relying] = &[$(Relying::told(KindId::of::<$kind>())),*];
         }
 
         impl<P: $(Carries<$kind> +)*, $($kind: Kind),*> CarriedBy<P> for ($($kind,)*) {
@@ -254,6 +267,10 @@ macro_rules! protocols {
                 kind: $kind::KEY,
                 answer: AnswerKey::of(<<P as Carries<$kind>>::Answers as Kinds>::KEYS),
             }),*];
+            const RELYING: &'static [Relying] = &[$(Relying::answered(
+                KindId::of::<$kind>(),
+                <<P as Carries<$kind>>::Answers as Kinds>::KINDS,
+            )),*];
         }
     )*};
 }
