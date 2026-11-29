@@ -8,7 +8,7 @@ use crate::keys::KeysListed;
 use crate::window::Window;
 use crate::windows::{Heard, Windowing, Windows};
 use aethereal_actor::{ActorRef, Fault, SeatNumber, Seated, Table, Turn, actor, path};
-use aethereal_data::{ActorId, ActorPath, Kind, KindId, PathSegment};
+use aethereal_data::{ActorId, ActorPath, Kind, KindId, PathSegment, Schema, SchemaNodes};
 use aethereal_substrate::Engine;
 use aethereal_substrate::harness::{Bench, Harness, Steps, Unheard};
 use std::num::NonZeroUsize;
@@ -646,16 +646,12 @@ fn an_entry_that_hears_presses_alone_never_chooses_the_cursor_and_a_drag_beneath
 }
 
 #[test]
-fn pointed_is_a_cycle_of_one_with_a_constant_id() {
-    // Catches `Pointed`, which holds a reference to a protocol that takes it, losing its id as the program is built, or
-    // a host computing another from its description; and `Reach`, which refers into the cycle, described with it.
+fn pointed_holds_a_reference_to_its_own_protocol_and_has_a_constant_id_a_host_computes_alike() {
+    // Catches `Pointed`, which holds a reference to a protocol that takes it, keyed otherwise than its description names
+    // it, so a host computes another id from its name and schema; and `Reach`, which names the same protocol.
     const POINTED: KindId = KindId::of::<Pointed>();
     const REACH: KindId = KindId::of::<Reach>();
-    let pointed = aethereal_data::KindDescription::of(Pointed::KIND);
-    let reach = aethereal_data::KindDescription::of(Reach::KIND);
 
-    assert!(matches!(pointed, aethereal_data::KindDescription::Cycle { ref members, .. } if members.len() == 1));
-    assert!(matches!(reach, aethereal_data::KindDescription::Alone { .. }));
-    assert_eq!(pointed.id(), Ok(POINTED));
-    assert_eq!(reach.id(), Ok(REACH));
+    assert_eq!(KindId::from_description(&Pointed::NAME, &SchemaNodes::of(&Pointed::SHAPE)), POINTED);
+    assert_eq!(KindId::from_description(&Reach::NAME, &SchemaNodes::of(&Reach::SHAPE)), REACH);
 }

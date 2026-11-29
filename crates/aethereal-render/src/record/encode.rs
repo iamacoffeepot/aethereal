@@ -2,7 +2,8 @@
 //! MP4 finished as one blob once the last frame is in (ADR-0018, ADR-0045).
 
 use super::video::{ClipEncoder, Unencodable};
-use crate::capture::image::{self, Region};
+use crate::capture::image;
+use crate::readback::Region;
 use aethereal_actor::{Bytes, Fault, Given, Job, Runner, Running};
 use aethereal_data::Bound;
 

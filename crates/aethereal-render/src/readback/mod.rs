@@ -88,6 +88,22 @@ pub struct Region {
 }
 
 impl Region {
+    /// The whole of a frame `width` by `height`.
+    #[must_use]
+    pub const fn whole(width: u32, height: u32) -> Self {
+        Self { x: 0, y: 0, width, height }
+    }
+
+    /// Whether this is a part of a frame `width` by `height`: not empty, and not past its edge.
+    #[must_use]
+    pub fn within(self, width: u32, height: u32) -> bool {
+        let is_empty = self.width == 0 || self.height == 0;
+        let fits_across = self.x.checked_add(self.width).is_some_and(|right| right <= width);
+        let fits_down = self.y.checked_add(self.height).is_some_and(|bottom| bottom <= height);
+
+        !is_empty && fits_across && fits_down
+    }
+
     /// The region of a target of `scale` that covers this one of an end of `end`, cut to the end: each side divided
     /// as the scale divides the end's, the top left rounded down and the far edge up. None when none of it is within
     /// the end.
