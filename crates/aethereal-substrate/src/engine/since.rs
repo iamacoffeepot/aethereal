@@ -140,7 +140,7 @@ impl Table for Since<'_> {
     /// A child stood up in the part since the step began is unheld; any other actor is read from its entry in the
     /// table, in one lookup.
     fn proving(&self, id: ActorId) -> Option<(&'static Declared, Relied<'_>)> {
-        let stood = self.stood.get(&id.bits()).map(|(_, _, declared)| (*declared, Relied::Unheld));
+        let stood = self.stood.get(&id.bits()).map(|(_, _, declared)| (*declared, Relied::unheld()));
 
         stood.or_else(|| self.table.proving(id))
     }

@@ -3,7 +3,7 @@
 #[cfg(feature = "std")]
 use crate::blob::handed_index;
 use crate::{
-    BlobHash, BlobId, Declared, Effect, EngineStats, Logged, Moves, Prover, Recent, Relied, Relying, SeatNumber,
+    BlobHash, BlobId, Declared, Effect, EngineStats, Logged, Moves, Prover, Proving, Recent, Relied, SeatNumber,
     Seated, Time,
 };
 #[cfg(feature = "std")]
@@ -124,8 +124,8 @@ pub trait Table {
     }
 
     /// What the actor `id` stands for is relied on for, as the table stood when the step began: nothing of a native
-    /// actor, a live guest's reliances, and unheld for an actor the table did not hold, stood up since or ended
-    /// (ADR-0054). A table that reads no reliances, as a test's does, finds every actor native.
+    /// actor, a live guest's reliances, and [`Relied::unheld`] for an actor the table did not hold, stood up since or
+    /// ended (ADR-0054). A table that reads no reliances, as a test's does, finds every actor native.
     fn reliances(&self, _id: ActorId) -> Relied<'_> {
         Relied::Native
     }
@@ -137,28 +137,23 @@ pub trait Table {
         self.declared(id).map(|declared| (declared, self.reliances(id)))
     }
 
-    /// Whether the type of the actor `on` lists every one of `kinds`, the kinds of `relying`, as a cast reads it
-    /// (ADR-0016); when it does, relies on it for `relying`, as [`Self::rely`] does. The proof a cast makes of an
-    /// actor its turn does not hold the type of, in one lookup; a guest's table asks its host, in one call.
-    fn proves(&self, by: Seated, on: Seated, kinds: &[KindId], relying: &[Relying], effects: &mut Vec<Effect>) -> bool {
-        let Some((declared, relied)) = self.proving(on.id) else {
-            return false;
-        };
-        let lists = declared.lists_all(kinds);
-        if lists {
-            relied.ask((by, Prover::Program), on.id, relying.iter().copied(), effects);
-        }
-
-        lists
+    /// Whether the type of the actor `id` stands for lists every kind of the protocol `proving` reads, as a cast reads
+    /// it (ADR-0016), asked of whoever holds it, which relies on the actor for the protocol when it does (ADR-0054):
+    /// the proof a cast makes where [`Self::proving`] finds no such actor. A guest's table, which holds no other
+    /// actor's type, asks its host, in one call, which relies as the guest's module. A table that holds the types it
+    /// reads lists nothing more than it finds.
+    fn proves(&self, _id: ActorId, _proving: &Proving) -> bool {
+        false
     }
 
-    /// Relies on the actor `on` for each of `relying`, which the turn of `by` proved of it: asks, into `effects`, for
-    /// each reliance `on` was not relied on for by the turn's code as the step began (ADR-0054). The engine's table
-    /// relies as the program, whose code every turn it answers runs; a guest's asks its host, which relies as the
-    /// guest's module and asks for each itself. Every proof made at run time relies through here or [`Self::proves`]:
-    /// a cast, a guard that proves a sender, and a spawn by name, once there is one (ADR-0059: `turn.spawn_named`).
-    fn rely(&self, by: Seated, on: Seated, relying: &[Relying], effects: &mut Vec<Effect>) {
-        self.reliances(on.id).ask((by, Prover::Program), on.id, relying.iter().copied(), effects);
+    /// Relies on the actor `on` for the protocol `proving` reads, which the turn of `by` proved of it: asks, into
+    /// `effects`, for what `on` was not relied on for of it by the turn's code as the step began (ADR-0054). The
+    /// engine's table relies as the program, whose code every turn it answers runs; a guest's asks its host, which
+    /// relies as the guest's module and checks the proof itself. Every proof made at run time relies through here, as
+    /// [`Self::proving`] finds, or through [`Self::proves`]: a cast, a guard that proves a sender, and a spawn by name,
+    /// once there is one (ADR-0059: `turn.spawn_named`).
+    fn rely(&self, by: Seated, on: Seated, proving: &Proving, effects: &mut Vec<Effect>) {
+        self.reliances(on.id).rely((by, Prover::Program), on.id, proving, effects);
     }
 }
 

@@ -9,7 +9,9 @@ mod spawn;
 mod tests;
 mod to;
 
-pub use hosted::{Broke, FalseSend, FalseStage, FalseWatch, Forged, Garbled, Hosted, Request, Trapped, Unspawned};
+pub use hosted::{
+    Broke, FalseRely, FalseSend, FalseStage, FalseWatch, Forged, Garbled, Hosted, Request, Trapped, Unspawned,
+};
 #[cfg(feature = "std")]
 pub use origin::Origin;
 pub use refused::Refused;
@@ -26,10 +28,10 @@ use crate::resource::Reach;
 use crate::{
     Actor, ActorRef, Actors, ActorsWriter, Arena, Asking, Awaited, ChildOf, Children, Claim, Claimed, Code, Declared,
     DependsOn, Due, Effect, Ended, EngineStats, ErasedActorRef, Fault, Gift, Given, Giver, Handle, Held, Instances,
-    Keeping, Keeps, Kinds, Later, Level, Line, Listed, Logged, MailId, Mailed, Moves, NotOwed, On, Owed, Owes,
-    ParentOf, Parented, Path, PathTo, Payload, ProtocolRef, Puts, Reachable, Receives, Recent, Resource, Runs,
-    SeatNumber, Seated, Seats, Seen, SentAs, Stage, Table, Tie, Tied, Time, Unanswered, Unreadable, Untaken, Watchable,
-    What, Within, Written,
+    Keeping, Keeps, Later, Level, Line, Listed, Logged, MailId, Mailed, Moves, NotOwed, On, Owed, Owes, ParentOf,
+    Parented, Path, PathTo, Payload, ProtocolRef, Prover, Proving, Puts, Reachable, Receives, Recent, Relied, Resource,
+    Runs, SeatNumber, Seated, Seats, Seen, SentAs, Stage, Table, Tie, Tied, Time, Unanswered, Unreadable, Untaken,
+    Watchable, What, Within, Written,
 };
 use crate::{Answer, Job, JobId, Unrun};
 #[cfg(feature = "std")]
@@ -793,26 +795,66 @@ impl Seat<'_> {
 
     /// The reference, to `P`, when the declaration of its actor's type lists every kind of `P`: none when one is
     /// missing, or the table holds no such actor (ADR-0016). A cast that answers is a proof, and relies on its actor
-    /// for what `P` takes, which a guest is asked for as an effect (ADR-0054). A type this turn cannot read itself is
-    /// read by the table, which relies in the same lookup.
+    /// for what `P` takes, which a guest is asked for as an effect (ADR-0054).
+    #[inline]
     fn cast<P: Listed>(&mut self, reference: ErasedActorRef) -> Option<ProtocolRef<P>> {
         let on = reference.seated();
-        let kinds = <P::Kinds as Kinds>::KINDS;
-        let declared = self.declared_here(on.id);
-        let effects = &mut self.asked.buffers.effects;
-        let proves = match declared {
-            Some(declared) => {
-                let lists = declared.lists_all(kinds);
-                if lists {
-                    self.table.rely(self.me, on, P::RELYING, effects);
-                }
-
-                lists
-            }
-            None => self.table.proves(self.me, on, kinds, P::RELYING, effects),
-        };
+        let proves = self.proves(on, P::PROVING);
 
         proves.then(|| ProtocolRef::new(on))
+    }
+
+    /// Whether the declaration of the type of the actor `on` stands for lists every kind of the protocol `proving`
+    /// reads; when it does, relies on `on` for the protocol (ADR-0016, ADR-0054). A type this turn cannot read itself
+    /// is read from the table, beside what the actor is relied on for, in one lookup.
+    #[allow(clippy::inline_always, reason = "once for every cast, where the protocol's kinds are constants to fold")]
+    #[inline(always)]
+    fn proves(&mut self, on: Seated, proving: &Proving) -> bool {
+        match self.declared_here(on.id) {
+            Some(declared) => self.proves_here(on, declared, proving),
+            None => self.proves_from_table(on, proving),
+        }
+    }
+
+    /// As [`Self::proves`], of an actor whose type this turn does not hold, which the table reads as the step began:
+    /// the engine's relies as the program, and a table that holds no other actor's type, a guest's, asks its host,
+    /// which relies as the guest's module itself.
+    #[allow(clippy::inline_always, reason = "once for every cast, where the protocol's kinds are constants to fold")]
+    #[inline(always)]
+    fn proves_from_table(&mut self, on: Seated, proving: &Proving) -> bool {
+        match self.table.proving(on.id) {
+            // A native actor never moves, so its type is all a proof of it reads; most proofs are of one.
+            Some((declared, Relied::Native)) => declared.lists_all(proving.kinds()),
+            // A guest relied on for the protocol by the program lists it (ADR-0054).
+            Some((_, Relied::Guest(reliances))) if reliances.proven(proving, Prover::Program) => true,
+            Some((declared, relied)) => self.proves_lacking(on, (declared, relied), proving),
+            None => self.table.proves(on.id, proving),
+        }
+    }
+
+    /// As [`Self::proves`], of a guest the table holds as relied on as `relied` holds, and whose type declares
+    /// `declared`, which the program does not rely on for the protocol yet: kept out of line, as a proof that relies on
+    /// a guest for something new is rare beside one that finds it relied on.
+    #[inline(never)]
+    fn proves_lacking(&mut self, on: Seated, (declared, relied): (&Declared, Relied<'_>), proving: &Proving) -> bool {
+        let lists = declared.lists_all(proving.kinds());
+        if lists {
+            relied.ask((self.me, Prover::Program), on.id, proving, &mut self.asked.buffers.effects);
+        }
+
+        lists
+    }
+
+    /// As [`Self::proves`], of an actor whose type `declared` this turn holds without the table: itself, its parent, or
+    /// a child it stood up. Kept out of line, as most casts are of actors the table holds.
+    #[inline(never)]
+    fn proves_here(&mut self, on: Seated, declared: &Declared, proving: &Proving) -> bool {
+        let lists = declared.lists_all(proving.kinds());
+        if lists {
+            self.table.rely(self.me, on, proving, &mut self.asked.buffers.effects);
+        }
+
+        lists
     }
 
     /// A handle that logs as this actor and does nothing else.

@@ -4,7 +4,8 @@
 #[cfg(feature = "std")]
 use crate::Bytes;
 use crate::{
-    BlobId, Declared, Due, ErasedActorRef, Fault, How, Payload, Reliance, SeatNumber, Seated, SentAs, Unreadable,
+    BlobId, Declared, Due, ErasedActorRef, Fault, How, Payload, Reliance, ReliedFor, SeatNumber, Seated, SentAs,
+    Unreadable,
 };
 use aethereal_data::{ActorId, KeyName, KindId, KindName, PathSegment};
 
@@ -108,6 +109,11 @@ pub enum What {
     /// actors rely on one guest, and its reliances are a set, so they fold alike in whatever order they come. The table
     /// keeps it under the guest's id, so its seat is not carried, and the effect is no wider than the widest other.
     Relied { on: ActorId, reliance: Reliance },
+    /// The guest `on` stands for is relied on for a protocol as a whole by a prover from now on, as `relied_for` names
+    /// them: asked beside a [`Self::Relied`] for each of the protocol's kinds it was not relied on for yet, so a proof
+    /// of the same protocol by the same code finds it held in one test (ADR-0054). Kept under the guest's id, as
+    /// [`Self::Relied`] is.
+    ReliedFor { on: ActorId, relied_for: ReliedFor },
 }
 
 impl Effect {

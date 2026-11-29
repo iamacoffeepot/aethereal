@@ -3,7 +3,7 @@
 use crate::id::spawned;
 use crate::log::{MOST_RECENT, share};
 use crate::{ByActor, Context, Part, View};
-use aethereal_actor::{Arena, Code, Declared, Effect, Reliance, Reliances, Relied, SeatNumber, What};
+use aethereal_actor::{Arena, Code, Declared, Effect, Reliances, Relied, ReliedOn, SeatNumber, What};
 use aethereal_data::{ActorId, PathSegment};
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
@@ -94,13 +94,16 @@ pub struct Entry {
     relies: Relies,
 }
 
-/// What a live actor is relied on for (ADR-0054).
+/// What an actor is relied on for (ADR-0054). A guest's reliances are boxed apart from its entry, made once a proof
+/// first relies on it, so the entry every cast reads stays small.
 enum Relies {
-    /// Nothing: a native actor, whose code is the program's own and never moves, so no proof of it relies on it.
+    /// Nothing, ever: a native actor, whose code is the program's own and never moves, so no proof of it relies on it;
+    /// or an actor that has ended, whose entry is kept only to name it.
     Never,
-    /// What a guest is relied on for, which only grows while it runs: empty as it is made, and let go of once it ends,
-    /// when its entry is kept only to name it.
-    On(Reliances),
+    /// Nothing yet: a guest no proof has relied on.
+    Unrelied,
+    /// What a guest is relied on for, which only grows while it runs.
+    On(Box<Reliances>),
 }
 
 /// What the view keeps of an effect.
@@ -112,7 +115,7 @@ pub enum Record {
     /// The actor runs code whose type `declared` declares from now on, as it moved onto its kind's head (ADR-0054).
     Moved { declared: &'static Declared },
     /// The actor, a guest, is relied on for this from now on (ADR-0054).
-    Relied(Reliance),
+    Relied(ReliedOn),
 }
 
 impl Entry {
@@ -137,21 +140,18 @@ impl Entry {
     }
 
     /// What the actor is relied on for (ADR-0054).
-    pub(super) const fn relied(&self) -> Relied<'_> {
+    #[inline]
+    pub(super) fn relied(&self) -> Relied<'_> {
         match &self.relies {
             Relies::Never => Relied::Native,
+            Relies::Unrelied => Relied::unheld(),
             Relies::On(reliances) => Relied::Guest(reliances),
         }
     }
 
     /// The entry as it is kept once its actor has ended, only to name it: what it was relied on for is let go of.
     fn ended(self) -> Self {
-        let relies = match self.relies {
-            Relies::Never => Relies::Never,
-            Relies::On(_) => Relies::On(Reliances::default()),
-        };
-
-        Self { relies, ..self }
+        Self { relies: Relies::Never, ..self }
     }
 }
 
@@ -161,14 +161,20 @@ impl Relies {
     fn of(from: Code) -> Self {
         match from {
             Code::Linked(_) => Self::Never,
-            Code::Blob(_) => Self::On(Reliances::default()),
+            Code::Blob(_) => Self::Unrelied,
         }
     }
 
-    /// Adds `reliance`, when the actor is a guest.
-    fn add(&mut self, reliance: Reliance) {
-        if let Self::On(reliances) = self {
-            reliances.add(reliance);
+    /// Adds `relied_on`, when the actor is a guest.
+    fn add(&mut self, relied_on: ReliedOn) {
+        match self {
+            Self::Never => {}
+            Self::Unrelied => {
+                let mut reliances = Box::<Reliances>::default();
+                reliances.add(relied_on);
+                *self = Self::On(reliances);
+            }
+            Self::On(reliances) => reliances.add(relied_on),
         }
     }
 }
@@ -202,9 +208,9 @@ impl View for Actors {
             }
             // A reliance on an actor the table does not hold, ended or never made, is let go of, and a native actor
             // is relied on for nothing.
-            Record::Relied(reliance) => {
+            Record::Relied(relied_on) => {
                 if let Some(entry) = shard.live.get_mut(&key) {
-                    entry.relies.add(reliance);
+                    entry.relies.add(relied_on);
                 }
             }
             // An actor that ended in the step it moved in is kept as it was.
@@ -228,7 +234,8 @@ fn record(effect: &Effect) -> Option<(u64, Record)> {
         }
         What::Failed(_) | What::Close => (by, Record::Ended),
         What::Moved { declared } => (by, Record::Moved { declared }),
-        What::Relied { on, reliance } => (*on, Record::Relied(*reliance)),
+        What::Relied { on, reliance } => (*on, Record::Relied(ReliedOn::Kind(*reliance))),
+        What::ReliedFor { on, relied_for } => (*on, Record::Relied(ReliedOn::Protocol(*relied_for))),
         _ => {
             let (child, segment) = spawned(effect)?;
             let from = made_from(effect)?;

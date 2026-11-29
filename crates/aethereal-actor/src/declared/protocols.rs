@@ -2,8 +2,8 @@
 //! that covers another (ADR-0016).
 
 use super::{Handled, Handles, Lists};
-use crate::Relying;
 use crate::answering::{Answering, Answers};
+use crate::{Proving, Relying};
 use aethereal_data::{Answered, Kind, KindId, KindPtr, ProtocolShape};
 
 /// A named protocol: a list of the kinds it takes, and what each is answered with, one [`Carries`] for each, as an
@@ -88,6 +88,8 @@ pub trait Listed {
     /// Each of its kinds, with what a reference proven for it allows that kind to be answered with: nothing for a
     /// tuple's, which are all told. What a proof made at run time relies on a guest for (ADR-0054).
     const RELYING: &'static [Relying];
+    /// What a proof of it reads: its id, its kinds, and what each is answered with (ADR-0016, ADR-0054).
+    const PROVING: &'static Proving = &Proving::new(<Self::Kinds as Kinds>::KINDS, Self::RELYING);
 }
 
 impl<P: Protocol> Listed for P {

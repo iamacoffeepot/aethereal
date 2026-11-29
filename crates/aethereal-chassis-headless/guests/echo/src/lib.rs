@@ -6,8 +6,8 @@ pub use moving::{Breaker, Keep, Keeper, LetGo, Mover, MoverConfig, Probe, Report
 
 use aethereal_actor::{
     ActorRef, Answered, Anywhere, Beginning, BlobId, Bytes, Ended, Ending, ErasedActorRef, Fault, Given, Handle, Held,
-    How, Job, JobId, Later, Level, Origin, Portability, ProtocolRef, Recursive, Refused, Resource, Runner, Running,
-    Speaks, Start, Stop, Tick, Turn, Unanswered, Upgrade, Upgrades, Within, actor, parent, path, protocol,
+    How, Job, JobId, Later, Level, Origin, Portability, ProtocolRef, Recursive, Refused, Relying, Resource, Runner,
+    Running, Speaks, Start, Stop, Tick, Turn, Unanswered, Upgrade, Upgrades, Within, actor, parent, path, protocol,
 };
 use aethereal_data::{
     ActorPath, Bound, Decode, DecodeError, Encode, EncodeError, KindId, KindName, Plain, Schema, Shape, Writer,
@@ -1919,6 +1919,91 @@ impl Relier {
     }
 }
 
+/// A word to an impostor to ask its host, past its library, to rely on an actor for one kind, told: the actor `on` names,
+/// for the kind `kind` names.
+#[derive(Plain)]
+#[kind(name = "aether.guest.pose")]
+pub struct Pose {
+    pub on: Posed,
+    pub kind: PosedKind,
+}
+
+/// Which actor an impostor asks its host to rely on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+pub enum Posed {
+    /// The actor at its path, which it proves nothing of on its own.
+    Other,
+    /// Itself, which it proves on its own.
+    Itself,
+}
+
+/// Which kind an impostor asks its host to rely on its actor for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+pub enum PosedKind {
+    /// A ping, which the impostor and an echo both take.
+    Ping,
+    /// A pong, which the impostor does not take.
+    Pong,
+}
+
+/// An actor that, on each word to, asks its host to rely on an actor for a kind by the call out a guest's library makes
+/// for a proof it checked itself, without its library's check: what a guest that does not keep to its library could
+/// ask (ADR-0006, ADR-0054). It takes pings, and no pongs.
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.impostor")]
+pub struct Impostor {
+    at: ActorPath,
+}
+
+#[actor]
+impl Impostor {
+    fn begin(relying: RelyingOn) -> Result<Self, Fault> {
+        Ok(Self { at: relying.at })
+    }
+
+    #[tell]
+    fn pose(&mut self, pose: Pose, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let on = match pose.on {
+            Posed::Other => turn.resolve(&self.at),
+            Posed::Itself => Some(turn.me().into()),
+        };
+        let Some(on) = on else {
+            return Ok(());
+        };
+        let kind = match pose.kind {
+            PosedKind::Ping => KindId::of::<Ping>(),
+            PosedKind::Pong => KindId::of::<Pong>(),
+        };
+        pose_rely(on, Relying::told(kind));
+
+        Ok(())
+    }
+
+    #[tell]
+    fn ping(&mut self, _: Ping) -> Result<(), Fault> {
+        Ok(())
+    }
+}
+
+/// Asks the host to rely on the actor `on` refers to for `relying`, by the call out the guest's library makes for a
+/// proof it checked itself, as the call's first turn: the turn of the one word a test hands an impostor in a step.
+#[cfg(target_family = "wasm")]
+fn pose_rely(on: ErasedActorRef, relying: Relying) {
+    #[link(wasm_import_module = "aethereal")]
+    unsafe extern "C" {
+        safe fn aethereal_rely(turn: u32, id: u64, relying: u32, len: u32);
+    }
+
+    let written = relying.to_bytes();
+    let at = u32::try_from(written.as_ptr().addr()).unwrap_or(u32::MAX);
+    let len = u32::try_from(written.len()).unwrap_or(u32::MAX);
+    aethereal_rely(0, on.id().bits(), at, len);
+}
+
+/// Nothing: the impostor's code runs only as its blob, in its host.
+#[cfg(not(target_family = "wasm"))]
+fn pose_rely(_: ErasedActorRef, _: Relying) {}
+
 /// Says of each type that it moves onto its kind's head as soon as it is asked, and writes no `take_over`: the tests
 /// publish no new code for it (ADR-0054).
 macro_rules! moves_when_asked {
@@ -1977,6 +2062,7 @@ moves_when_asked!(
     Litter,
     Homebody,
     Relier,
+    Impostor,
 );
 
 aethereal_actor::guest!(
@@ -2026,5 +2112,6 @@ aethereal_actor::guest!(
     Breaker,
     Litter,
     Homebody,
-    Relier
+    Relier,
+    Impostor
 );

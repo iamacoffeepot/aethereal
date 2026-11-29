@@ -117,7 +117,9 @@ pub use publisher::Publisher;
 #[cfg(feature = "std")]
 pub use randomness::{Randomness, Unfilled};
 pub use reference::{ActorRef, ErasedActorRef, ProtocolRef, Proven, Reachable, Reaches, Watchable};
-pub use relied::{AnsweredWith, Prover, Reliance, Reliances, Relied, Relying};
+pub use relied::{
+    AnsweredWith, ProtocolId, Prover, Proving, Reliance, Reliances, Relied, ReliedFor, ReliedOn, Relying,
+};
 pub use resource::{
     Carried, Claim, Claimed, Gift, Given, Giver, Handle, Holds, Keeping, Keeps, KeepsNothing, Kept, NotHeld, Resource,
     Resources, Was, carry, is_loose_claim, take_claimed, take_loose_ticket,
@@ -142,9 +144,9 @@ pub use tuning::{ReadTuning, Tunable, Tune, Tuned, Tunes, Tuning};
 #[cfg(feature = "std")]
 pub use turn::Origin;
 pub use turn::{
-    Above, Asked, Beginning, Broke, Buffers, Chain, Closing, Doing, Ending, FalseSend, FalseStage, FalseWatch, Forged,
-    Garbled, Hosted, Leaves, Lives, Logger, Mailing, Refused, Request, Spawn, Stood, Toward, Trapped, Turn, Turning,
-    Unspawned, Vantage, Why,
+    Above, Asked, Beginning, Broke, Buffers, Chain, Closing, Doing, Ending, FalseRely, FalseSend, FalseStage,
+    FalseWatch, Forged, Garbled, Hosted, Leaves, Lives, Logger, Mailing, Refused, Request, Spawn, Stood, Toward,
+    Trapped, Turn, Turning, Unspawned, Vantage, Why,
 };
 pub use upgrade::{Moving, Upgrade, Upgraded, Upgrades};
 pub use written::Written;

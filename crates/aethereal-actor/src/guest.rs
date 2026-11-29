@@ -34,8 +34,8 @@ use crate::{
 };
 use crate::{Beginning, Birth, BlobType, Closing, Guests, Instances, Keeps, Mail, PinSource, Preparing, Puts, Refused};
 use crate::{
-    Effect, OldState, Owed, Owes, Relying, Runs, SeatNumber, Seated, Seats, SenderType, Table, Time, Turning, Unfit,
-    What,
+    Effect, OldState, Owed, Owes, Proving, Relying, Runs, SeatNumber, Seated, Seats, SenderType, Table, Time, Turning,
+    Unfit, What,
 };
 use crate::{Upgrade, Upgrades};
 use crate::{holders, pins};
@@ -206,7 +206,9 @@ pub struct Calls {
     /// on for it as the step began: the proof a cast makes (ADR-0016, ADR-0054).
     pub proves: extern "C" fn(u32, u64, u32, u32) -> u32,
     /// Relies on the actor of the id for each [`Relying`] written at the address, of the length, as
-    /// [`Self::proves`] does, for a proof the guest checked itself, of an actor whose type it holds (ADR-0054).
+    /// [`Self::proves`] does, for a proof the guest checked itself, of an actor whose type it holds: itself, its
+    /// parent, or a child the turn stood up. Its host checks the proof again, and fails the turn of the index when the
+    /// actor is none of those, or its type does not list every kind (ADR-0054).
     pub rely: extern "C" fn(u32, u64, u32, u32),
     /// Whether the table held the actor of the id as the step began, or it was stood up since in the part: one when
     /// it was.
@@ -1652,22 +1654,24 @@ impl Table for Host {
         (self.calls.lists)(id.bits(), address(kinds.as_ptr()), count(kinds.len())) == 1
     }
 
-    /// Asks the host whether `on`'s type lists every one of `relying`'s kinds, and to rely on it for them when it
-    /// does, as the call's turn running, in one call: the host holds every other actor's type and what each is relied
-    /// on for, and knows the guest's module, so it asks for each reliance itself, and nothing is added to the turn's
-    /// effects here (ADR-0054). A protocol lists at most 64 kinds, so they are written on the stack.
-    fn proves(&self, _: Seated, on: Seated, _: &[KindId], relying: &[Relying], _: &mut Vec<Effect>) -> bool {
+    /// Asks the host whether the type of the actor `id` stands for lists every kind `proving` reads, and to rely on
+    /// it for the protocol when it does, as the call's turn running, in one call: the host holds every other actor's
+    /// type and what each is relied on for, and knows the guest's module, so it asks for each reliance itself, and
+    /// nothing is added to the turn's effects here (ADR-0054). A protocol lists at most 64 kinds, so they are written
+    /// on the stack.
+    fn proves(&self, id: ActorId, proving: &Proving) -> bool {
         let mut written = [0u8; Relying::ROOM];
-        let len = Relying::write_all(relying, &mut written);
+        let len = Relying::write_all(proving.relying(), &mut written);
 
-        (self.calls.proves)(TURN.get(), on.id.bits(), address(written.as_ptr()), count(len)) == 1
+        (self.calls.proves)(TURN.get(), id.bits(), address(written.as_ptr()), count(len)) == 1
     }
 
-    /// Asks the host to rely on `on` for `relying`, as the call's turn running, as [`Self::proves`] does, for a proof
-    /// the guest checked itself.
-    fn rely(&self, _: Seated, on: Seated, relying: &[Relying], _: &mut Vec<Effect>) {
+    /// Asks the host to rely on `on` for the protocol `proving` reads, as the call's turn running, as [`Self::proves`]
+    /// does, for a proof the guest checked itself: of itself, its parent, or a child it stood up, which its host checks
+    /// again before it relies on anything (ADR-0054).
+    fn rely(&self, _: Seated, on: Seated, proving: &Proving, _: &mut Vec<Effect>) {
         let mut written = [0u8; Relying::ROOM];
-        let len = Relying::write_all(relying, &mut written);
+        let len = Relying::write_all(proving.relying(), &mut written);
 
         (self.calls.rely)(TURN.get(), on.id.bits(), address(written.as_ptr()), count(len));
     }

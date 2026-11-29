@@ -235,10 +235,10 @@ impl ActorTable {
 
     /// What the actor `id` stands for is relied on for (ADR-0054): nothing of a native actor, and of a live guest what
     /// every proof of it has relied on it for while it ran, which the harness and the move check read. An actor the
-    /// table does not hold, never made or ended, is unheld.
+    /// table does not hold, never made or ended, is [`Relied::unheld`].
     #[must_use]
     pub fn reliances(&self, id: ActorId) -> Relied<'_> {
-        self.entry(id).map_or(Relied::Unheld, Entry::relied)
+        self.entry(id).map_or_else(Relied::unheld, Entry::relied)
     }
 
     /// The actor directly above the one `id` stands for, when that one is live and is not a root.

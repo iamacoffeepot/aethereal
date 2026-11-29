@@ -530,7 +530,7 @@ impl<H: Steps> Harness<H> {
     }
 
     /// What the actor `actor` refers to is relied on for, as of the last step: nothing of a native actor, a live
-    /// guest's reliances, and unheld for one that has ended (ADR-0054).
+    /// guest's reliances, and [`Relied::unheld`], nothing, for one that has ended (ADR-0054).
     pub fn relied(&mut self, actor: impl Into<ErasedActorRef>) -> Relied<'_> {
         let id = actor.into().id();
 

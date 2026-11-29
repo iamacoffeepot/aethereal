@@ -3,8 +3,8 @@
 #[cfg(feature = "guest")]
 use crate::guest::{Calls, sent_is, sent_proves};
 use crate::{
-    Above, Actor, ActorRef, ChildOf, Children, Declared, Effect, ErasedActorRef, Kinds, Listed, ProtocolRef, Relying,
-    Seated, SentAs, Table,
+    Above, Actor, ActorRef, ChildOf, Children, Declared, Effect, ErasedActorRef, Listed, ProtocolRef, Prover, Proving,
+    Relied, Seated, SentAs, Table,
 };
 use aethereal_data::KindId;
 use alloc::vec::Vec;
@@ -109,7 +109,7 @@ impl<'t> Sender<'t> {
     #[must_use]
     pub fn speaking<P: Listed>(&self) -> Option<ProtocolRef<P>> {
         let proves = match self.sent_as {
-            SenderType::Stamped(sent_as) => self.proves(sent_as, <P::Kinds as Kinds>::KINDS, P::RELYING),
+            SenderType::Stamped(sent_as) => self.proves(sent_as, P::PROVING),
             // The guest's host holds the stamp, and the reliances, and does both in one call.
             #[cfg(feature = "guest")]
             SenderType::Hosted { item, calls } => sent_proves(calls, item, self.source.id, P::RELYING),
@@ -149,14 +149,25 @@ impl<'t> Sender<'t> {
         is_admitted.then(|| ActorRef::new(self.source))
     }
 
-    /// Whether the type the sender sent the mail as, `sent_as`, lists every one of `kinds`, the kinds of `relying`;
-    /// when it does, relies on the sender for `relying`, as the receiver's turn, as a cast relies on its actor
-    /// (ADR-0054).
-    fn proves(&self, sent_as: SentAs, kinds: &[KindId], relying: &[Relying]) -> bool {
-        let lists = sent_as.lists_all(kinds);
+    /// Whether the type the sender sent the mail as, `sent_as`, lists every kind of the protocol `proving` reads;
+    /// when it does, relies on the sender for the protocol, as the receiver's turn, as a cast relies on its actor
+    /// (ADR-0054). The stamp alone decides: a sender relied on for the protocol lists it now, but may have sent the
+    /// mail from code that did not.
+    ///
+    /// Only native code reads the engine's stamp, through a table that holds what each actor is relied on for, and
+    /// relies as the program; a guest's guard proves through its host, which relies itself.
+    fn proves(&self, sent_as: SentAs, proving: &Proving) -> bool {
+        let lists = sent_as.lists_all(proving.kinds());
         if lists {
-            let mut effects = self.effects.borrow_mut();
-            self.table.rely(self.me, self.source, relying, &mut effects);
+            let relied = self.table.reliances(self.source.id);
+            match relied {
+                // A native sender never moves, and most are native: its turn's effects are not borrowed.
+                Relied::Native => {}
+                Relied::Guest(_) => {
+                    let by = (self.me, Prover::Program);
+                    relied.rely(by, self.source.id, proving, &mut self.effects.borrow_mut());
+                }
+            }
         }
 
         lists
