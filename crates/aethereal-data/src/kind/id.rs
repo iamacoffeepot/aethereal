@@ -1,18 +1,15 @@
 //! What a piece of mail is (ADR-0006).
 
-use super::cycle::named_members;
-use super::layout::nodes_layout;
-use super::{DescriptionFault, Kind, KindName};
+use super::layout::{nodes_layout, shape_layout};
+use super::{Kind, KindName};
 use crate::{Fnv, Key, Plain, SchemaNodes};
+use core::marker::PhantomData;
 
 /// What a piece of mail is: 64 bits computed from a kind's name and layout (ADR-0006).
 #[derive(Debug, Clone, Copy, Hash, Plain, Key)]
 pub struct KindId(u64);
 
 impl KindId {
-    /// A filler for an array of ids not yet written; never an id handed out.
-    pub(crate) const NONE: Self = Self(0);
-
     /// The id of `K`, computed when the program is built.
     ///
     /// ```rust
@@ -28,23 +25,14 @@ impl KindId {
     /// const ID: KindId = KindId::of::<NoteOn>();
     /// ```
     #[must_use]
-    pub const fn of<K: Kind>() -> Self {
-        const { K::KIND.id() }
+    pub const fn of<K: Kind + ?Sized>() -> Self {
+        const { Self::from_layout(Constant::<K>::NAME, shape_layout(&K::SHAPE)) }
     }
 
-    /// The id of the kind a received name and schema describe: a kind in no cycle, each kind its references name
-    /// written as its id. A member of a cycle is described with its whole cycle, by a
-    /// [`KindDescription`](super::KindDescription).
-    ///
-    /// # Errors
-    ///
-    /// [`DescriptionFault::MemberAlone`] when `schema` names a member of a cycle by its place.
-    pub fn from_description(name: &KindName, schema: &SchemaNodes) -> Result<Self, DescriptionFault> {
-        if !named_members(schema).is_empty() {
-            return Err(DescriptionFault::MemberAlone);
-        }
-
-        Ok(Self::from_layout(name, nodes_layout(schema)))
+    /// The id of the kind a received name and schema describe, each kind its references name written as its key.
+    #[must_use]
+    pub fn from_description(name: &KindName, schema: &SchemaNodes) -> Self {
+        Self::from_layout(name, nodes_layout(schema))
     }
 
     /// The id's bytes as plain data writes them (ADR-0002), for a writer that runs in a constant: a guest's section of
@@ -60,23 +48,32 @@ impl KindId {
         self.0 == other.0
     }
 
-    /// Its 64 bits, for the order a set of kinds is read in (ADR-0016): never handed out of this crate.
+    /// Its 64 bits, for the key of a kind that is not named: never handed out of this crate.
     pub(crate) const fn bits(self) -> u64 {
         self.0
     }
 
-    /// The id of a name and the layout hash of its schema, or of a cycle member's place in its cycle; the only place an
-    /// id is made.
-    pub(super) const fn from_layout(name: &KindName, layout: u64) -> Self {
+    /// The id of a name and the layout hash of its schema; the only place an id is made.
+    const fn from_layout(name: &KindName, layout: u64) -> Self {
         Self(Fnv::new().bytes(name.bytes()).hash(layout).finish())
     }
 }
 
+/// `K`'s name held by reference, so a constant can read it without dropping it.
+struct Constant<K: ?Sized>(PhantomData<K>);
+
+impl<K: Kind + ?Sized> Constant<K> {
+    const NAME: &'static KindName = &K::NAME;
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::samples::{Command, Ledger, NoteOff, NoteOn, Path, Renamed, Reselected, Route, Wide, doubling};
+    use super::super::samples::{
+        Asking, Command, Echo, Holder, HolderOfWide, HolderOfWider, Ledger, NoteOff, NoteOn, Path, Renamed, Reselected,
+        Route, Wide, doubling,
+    };
     use super::*;
-    use crate::{Schema, SchemaNode, to_bytes};
+    use crate::{SchemaNode, to_bytes};
 
     /// An id's 64 bits, read back from its bytes; its value is private.
     fn bits(id: KindId) -> u64 {
@@ -90,15 +87,24 @@ mod tests {
         u64::from_le_bytes(eight)
     }
 
+    /// The id a host computes from `K`'s name and flat schema.
+    fn described<K: Kind>() -> KindId {
+        KindId::from_description(&K::NAME, &SchemaNodes::of(&K::SHAPE))
+    }
+
     #[test]
     fn pinned_ids_match() {
-        // Catches a changed name rule, tag, or fold order.
+        // Catches a changed name rule, tag, fold order, or key: a reference's kinds keyed by id where a name stands, a
+        // set out of order, a kind listed twice kept with another answer, or an answer folded otherwise.
         // Tripwire: ids computed from ADR-0006's text by a separate program.
         const NOTE_ON: KindId = KindId::of::<NoteOn>();
         assert_eq!(bits(NOTE_ON), 0x9251_7d75_a231_5db8);
         assert_eq!(bits(KindId::of::<Path>()), 0xab80_51b7_e01c_dcfa);
         assert_eq!(bits(KindId::of::<Command>()), 0xfdcb_694d_1629_889f);
         assert_eq!(bits(KindId::of::<Ledger>()), 0xac5f_d9f5_f668_7cea);
+        assert_eq!(bits(KindId::of::<Echo>()), 0x122c_ad44_bbaf_e9f6);
+        assert_eq!(bits(KindId::of::<Holder>()), 0x6586_1399_22bf_229b);
+        assert_eq!(bits(KindId::of::<Asking>()), 0xb359_46d9_3d16_96f7);
     }
 
     #[test]
@@ -106,25 +112,19 @@ mod tests {
         // Catches a flat walk that unfolds sharing: 64 levels unfold to 2^64 leaves and never return.
         // Tripwire: the id of a shared 64-level description, computed separately.
         let deep = KindId::from_description(&KindName::new("test.deep"), &doubling(64, "level", SchemaNode::Boolean));
-        assert_eq!(deep.map(bits), Ok(0x4309_90cc_9c7c_f8cb));
+        assert_eq!(bits(deep), 0x4309_90cc_9c7c_f8cb);
     }
 
     #[test]
     fn description_ids_equal_const_ids() {
-        // Catches `of` and `from_description` disagreeing on one id.
-        assert_eq!(
-            KindId::from_description(&NoteOn::NAME, &SchemaNodes::of(&NoteOn::SHAPE)),
-            Ok(KindId::of::<NoteOn>())
-        );
-        assert_eq!(KindId::from_description(&Path::NAME, &SchemaNodes::of(&Path::SHAPE)), Ok(KindId::of::<Path>()));
-        assert_eq!(
-            KindId::from_description(&Command::NAME, &SchemaNodes::of(&Command::SHAPE)),
-            Ok(KindId::of::<Command>())
-        );
-        assert_eq!(
-            KindId::from_description(&Ledger::NAME, &SchemaNodes::of(&Ledger::SHAPE)),
-            Ok(KindId::of::<Ledger>())
-        );
+        // Catches `of` and `from_description` disagreeing on one id, a reference's protocol among them.
+        assert_eq!(described::<NoteOn>(), KindId::of::<NoteOn>());
+        assert_eq!(described::<Path>(), KindId::of::<Path>());
+        assert_eq!(described::<Command>(), KindId::of::<Command>());
+        assert_eq!(described::<Ledger>(), KindId::of::<Ledger>());
+        assert_eq!(described::<Echo>(), KindId::of::<Echo>());
+        assert_eq!(described::<Holder>(), KindId::of::<Holder>());
+        assert_eq!(described::<Asking>(), KindId::of::<Asking>());
     }
 
     #[test]
@@ -140,5 +140,13 @@ mod tests {
         assert_ne!(KindId::of::<Wide>(), KindId::of::<NoteOn>());
         assert_ne!(KindId::of::<Reselected>(), KindId::of::<Command>());
         assert_ne!(KindId::of::<NoteOff>(), KindId::of::<NoteOn>());
+    }
+
+    #[test]
+    fn a_reference_names_a_named_kind_by_its_name_and_a_generic_one_by_its_id() {
+        // Catches a named kind keyed by its id, so a referring kind changes with its layout, and a generic kind keyed by
+        // its name, so one used at another layout leaves the referring kind as it was.
+        assert_eq!(KindId::of::<HolderOfWide>(), KindId::of::<Holder>());
+        assert_ne!(KindId::of::<HolderOfWider>(), KindId::of::<Holder>());
     }
 }

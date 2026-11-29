@@ -7,8 +7,9 @@ mod tests;
 mod video;
 
 use crate::Renderer;
-use crate::capture::image::{self, Region};
+use crate::capture::image;
 use crate::capture::{Crop, crop_or_whole, is_shown, longest_or_frame, unread};
+use crate::readback::Region;
 use crate::readback::{Pixels, ReadBack, Readable};
 use aethereal_actor::{
     ActorRef, Answered, Anywhere, Bytes, Fault, Handle, Held, ProtocolRef, Reply, Turn, Unanswered, actor, path,

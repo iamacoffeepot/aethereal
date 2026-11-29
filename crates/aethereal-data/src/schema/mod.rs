@@ -7,8 +7,7 @@ mod same_layout;
 
 pub use named_fields::{FieldBytes, NamedFields};
 pub use nodes::{FieldNode, FieldsNode, SchemaFault, SchemaNode, SchemaNodes, VariantNode};
-pub use protocol::MOST_LISTED;
-pub use protocol::{Answered, AnsweredIds, AnsweredNode, KindIds, ProtocolNode, ProtocolShape, Referent};
+pub use protocol::{AnswerKey, Answered, ProtocolSet};
 
 use crate::Plain;
 
@@ -95,13 +94,13 @@ pub enum Shape {
         variants: &'static [Variant],
     },
     /// A reference to an actor, proven to take a protocol: written as `written` is, whatever the protocol, and laid out
-    /// with the protocol it names, so a value that holds one has another layout when the protocol's kinds change
-    /// (ADR-0016).
+    /// with the protocol it names, so a value that holds one has another layout when the kinds the protocol names
+    /// change (ADR-0006, ADR-0016).
     Reference {
         /// The shape its bytes are written as.
         written: &'static Self,
-        /// The protocol it was proven to take.
-        protocol: ProtocolShape,
+        /// The protocol it was proven to take: its kinds, each with what it is answered with, in any order.
+        protocol: &'static [Answered],
     },
 }
 

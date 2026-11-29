@@ -1,5 +1,6 @@
-use super::image::{Region, cut, png, sent_size, shrunk};
+use super::image::{cut, png, sent_size, shrunk};
 use super::{CaptureTool, Crop, said};
+use crate::readback::Region;
 use aethereal_tools::{CommandLine, FlagsFault, Tool};
 use std::io::Cursor;
 
