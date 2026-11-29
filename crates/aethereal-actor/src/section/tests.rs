@@ -133,10 +133,10 @@ fn kind(n: u64) -> KindId {
 }
 
 #[test]
-fn a_modules_kinds_are_its_whole_listed_ids_with_every_kind_its_declarations_name() {
-    // Catches a host that keeps a torn last id, or only the ids the section lists, which no generic kind writes, so a
-    // module handling one would not count as built with it, or that leaves out a place a declaration names a kind in
-    // (ADR-0054).
+fn a_modules_kinds_are_the_ids_of_its_whole_pairs_with_every_kind_its_declarations_name() {
+    // Catches a host that keeps a torn last pair, reads a pair's key as its id, or keeps only the ids the section
+    // lists, which no generic kind writes, so a module handling one would not count as built with it, or that leaves
+    // out a place a declaration names a kind in (ADR-0054). The point's pair is the one its kind's derive writes.
     let segment = |kind| Segment { name: Point::NAME, kind, keyed: Key::Singleton };
     let made = [Made {
         name: Point::NAME,
@@ -155,11 +155,13 @@ fn a_modules_kinds_are_its_whole_listed_ids_with_every_kind_its_declarations_nam
         ],
         state: SchemaNodes::of(&Point::SHAPE),
     }];
-    let listed: Vec<u8> = [kind(11), kind(12), kind(11), kind(1)].into_iter().flat_map(KindId::plain_bytes).collect();
+    let pair = |n: u64| [kind(n + 100), kind(n)].into_iter().flat_map(KindId::plain_bytes);
+    let point = aethereal_data::__listed::<Point>();
+    let listed: Vec<u8> = [11, 12, 11, 1].into_iter().flat_map(pair).chain(point).collect();
     let torn = &listed[..listed.len() - 1];
 
     let read = kinds::read(&listed, &made);
-    let expected = (1..=12).map(kind).collect();
+    let expected = (1..=12).map(kind).chain([KindId::of::<Point>()]).collect();
 
     assert_eq!((read, kinds::read(torn, &made)), (Ok(expected), Err(Unfit::Unlisted)));
 }

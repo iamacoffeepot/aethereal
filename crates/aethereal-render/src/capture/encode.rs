@@ -1,6 +1,7 @@
 //! The job that makes a frame's image: made by `capture_frame` alone (ADR-0043).
 
-use super::image::{self, Region};
+use super::image;
+use crate::readback::Region;
 use aethereal_actor::{Bytes, Fault, Fills, Job, Runner, Running};
 use aethereal_data::{Bound, Plain};
 

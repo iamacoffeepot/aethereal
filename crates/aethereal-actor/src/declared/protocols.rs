@@ -3,7 +3,8 @@
 
 use super::{Handled, Handles, Lists};
 use crate::answering::{Answering, Answers};
-use aethereal_data::{Answered, Kind, KindId, KindPtr, ProtocolShape};
+use crate::{Proving, Relying};
+use aethereal_data::{AnswerKey, Answered, Kind, KindId, KindKey};
 
 /// A named protocol: a list of the kinds it takes, and what each is answered with, one [`Carries`] for each, as an
 /// actor lists what it handles and writes one handler for each (ADR-0016).
@@ -71,6 +72,9 @@ impl<T: Handles<K>, K: Kind> Carries<K> for T {
 pub trait CarriedBy<P> {
     /// Each kind, in order, with the kinds `P` carries it as answered with.
     const ANSWERED: &'static [Answered];
+    /// Each kind, in order, with what `P` carries it as answered with, by id: what a proof for `P` relies on its
+    /// target for (ADR-0054).
+    const RELYING: &'static [Relying];
 }
 
 /// A protocol a [`ProtocolRef`](crate::ProtocolRef) reaches an actor by: a tuple of kinds, which are all tells, or a
@@ -78,23 +82,31 @@ pub trait CarriedBy<P> {
 pub trait Listed {
     /// Its kinds, as a tuple.
     type Kinds: Kinds;
-    /// What the layout of a reference to it names: its kinds, and for a named protocol what each is answered with
-    /// (ADR-0016).
-    const PROTOCOL: ProtocolShape;
+    /// What the layout of a reference to it names: its kinds, each with what it is answered with, a tuple's each told
+    /// (ADR-0006, ADR-0016).
+    const PROTOCOL: &'static [Answered];
+    /// Each of its kinds, with what a reference proven for it allows that kind to be answered with: nothing for a
+    /// tuple's, which are all told. What a proof made at run time relies on a guest for (ADR-0054).
+    const RELYING: &'static [Relying];
+    /// What a proof of it reads: its id, its kinds, and what each is answered with (ADR-0016, ADR-0054).
+    const PROVING: &'static Proving = &Proving::new(<Self::Kinds as Kinds>::KINDS, Self::RELYING);
 }
 
 impl<P: Protocol> Listed for P {
     type Kinds = P::Kinds;
-    const PROTOCOL: ProtocolShape = ProtocolShape::Named(<P::Kinds as CarriedBy<P>>::ANSWERED);
+    const PROTOCOL: &'static [Answered] = <P::Kinds as CarriedBy<P>>::ANSWERED;
+    const RELYING: &'static [Relying] = <P::Kinds as CarriedBy<P>>::RELYING;
 }
 
 impl Listed for () {
     type Kinds = ();
-    const PROTOCOL: ProtocolShape = ProtocolShape::Told(&[]);
+    const PROTOCOL: &'static [Answered] = &[];
+    const RELYING: &'static [Relying] = &[];
 }
 
 impl<P> CarriedBy<P> for () {
     const ANSWERED: &'static [Answered] = &[];
+    const RELYING: &'static [Relying] = &[];
 }
 
 /// A tuple of up to 64 kinds, as a protocol lists them, `()` for none: what a [`Listed`] protocol names its kinds by,
@@ -102,14 +114,14 @@ impl<P> CarriedBy<P> for () {
 pub trait Kinds {
     /// The ids of the kinds, in order.
     const KINDS: &'static [KindId];
-    /// The nodes of the kinds, in order: what a reference's layout reaches them by, so a kind may hold a reference to a
+    /// The keys of the kinds, in order: what a reference's layout names them by, so a kind may hold a reference to a
     /// protocol that takes it (ADR-0006, ADR-0016).
-    const NODES: &'static [KindPtr];
+    const KEYS: &'static [KindKey];
 }
 
 impl Kinds for () {
     const KINDS: &'static [KindId] = &[];
-    const NODES: &'static [KindPtr] = &[];
+    const KEYS: &'static [KindKey] = &[];
 }
 
 /// An actor of this type takes every kind of the protocol `P`: an [`ActorRef`](crate::ActorRef) to one is made a
@@ -241,19 +253,24 @@ macro_rules! protocols {
 
         impl<$($kind: Kind),*> Kinds for ($($kind,)*) {
             const KINDS: &'static [KindId] = &[$(KindId::of::<$kind>()),*];
-            const NODES: &'static [KindPtr] = &[$($kind::KIND),*];
+            const KEYS: &'static [KindKey] = &[$($kind::KEY),*];
         }
 
         impl<$($kind: Kind),*> Listed for ($($kind,)*) {
             type Kinds = Self;
-            const PROTOCOL: ProtocolShape = ProtocolShape::Told(<Self as Kinds>::NODES);
+            const PROTOCOL: &'static [Answered] = &[$(Answered::told($kind::KEY)),*];
+            const RELYING: &'static [Relying] = &[$(Relying::told(KindId::of::<$kind>())),*];
         }
 
         impl<P: $(Carries<$kind> +)*, $($kind: Kind),*> CarriedBy<P> for ($($kind,)*) {
             const ANSWERED: &'static [Answered] = &[$(Answered {
-                kind: $kind::KIND,
-                answers: <<P as Carries<$kind>>::Answers as Kinds>::NODES,
+                kind: $kind::KEY,
+                answer: AnswerKey::of(<<P as Carries<$kind>>::Answers as Kinds>::KEYS),
             }),*];
+            const RELYING: &'static [Relying] = &[$(Relying::answered(
+                KindId::of::<$kind>(),
+                <<P as Carries<$kind>>::Answers as Kinds>::KINDS,
+            )),*];
         }
     )*};
 }
@@ -326,12 +343,12 @@ protocols! {
 }
 
 #[cfg(test)]
-mod cycle_tests {
+mod tests {
     use crate::{ProtocolRef, protocol};
-    use aethereal_data::{Bound, Kind, KindDescription, KindId};
+    use aethereal_data::{Bound, Kind, KindId, SchemaNodes};
 
     /// A request whose sender is reached through the protocol that takes it, answered with a reply that names the same
-    /// protocol: the two kinds are one cycle through a named protocol's entry and its answer.
+    /// protocol: each kind reaches the other through a named protocol's entry and its answer.
     #[derive(Bound)]
     #[kind(name = "test.ask")]
     struct Ask {
@@ -348,24 +365,18 @@ mod cycle_tests {
     #[protocol(Ask(answers = Reply))]
     struct Asking;
 
-    /// Outside the cycle: names the protocol.
-    #[derive(Bound)]
-    #[kind(name = "test.hold")]
-    struct Hold {
-        asking: ProtocolRef<Asking>,
+    /// The id a host computes from `K`'s name and flat schema.
+    fn described<K: Kind>() -> KindId {
+        KindId::from_description(&K::NAME, &SchemaNodes::of(&K::SHAPE))
     }
 
     #[test]
-    fn a_cycle_through_a_named_protocol_and_its_answer_has_constant_ids() {
-        // Catches an answer's kind left out of the graph, or a named entry folded otherwise by the description.
+    fn kinds_that_reach_each_other_through_a_named_protocol_have_constant_ids_a_host_computes_alike() {
+        // Catches `CarriedBy::ANSWERED` keying a kind or its answer otherwise than the flat form a host reads names it.
         const ASK: KindId = KindId::of::<Ask>();
         const REPLY: KindId = KindId::of::<Reply>();
-        const HOLD: KindId = KindId::of::<Hold>();
-        let ask = KindDescription::of(Ask::KIND);
 
-        assert!(matches!(ask, KindDescription::Cycle { ref members, .. } if members.len() == 2));
-        assert_eq!(ask.id(), Ok(ASK));
-        assert_eq!(KindDescription::of(Reply::KIND).id(), Ok(REPLY));
-        assert_eq!(KindDescription::of(Hold::KIND).id(), Ok(HOLD));
+        assert_eq!(described::<Ask>(), ASK);
+        assert_eq!(described::<Reply>(), REPLY);
     }
 }

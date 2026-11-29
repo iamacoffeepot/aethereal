@@ -29,10 +29,11 @@ impl Declaration {
         Ok(declaration)
     }
 
-    /// `impl Kind` for a named type. A type with parameters is bounded as its `Schema` is, and its node is made in a
-    /// constant. A type with no parameters gets a static node, and its id computed where it is defined, so a name that
-    /// does not conform, a cycle through a generic kind, two members that tie, or a graph past a cap stops the build
-    /// there, though nothing uses it (ADR-0006); built for a guest, the id is written into its module (ADR-0054).
+    /// `impl Kind` for a named type. A type with parameters is bounded as its `Schema` is, and keyed by its id, the
+    /// trait's default. A type with no parameters is keyed by its name, and bounds nothing on its fields' types, so a
+    /// kind that holds a reference to a protocol that takes it is provable. Its id is computed in a constant of its
+    /// own, so a name that does not conform stops the build where the kind is defined, though nothing uses it
+    /// (ADR-0006); built for a guest, its key and id are written into its module (ADR-0054).
     pub fn implementation(&self, input: &DeriveInput, schema_generics: &Generics) -> TokenStream2 {
         let Self::Named(literal) = self else {
             return TokenStream2::new();
@@ -51,36 +52,22 @@ impl Declaration {
             };
         }
 
-        // A non-generic kind's node is a static, so a cycle of kinds reaches it before it is evaluated: its site, the
-        // place it is defined, tells it from every other kind's node, as a constant cannot compare pointers.
-        let site = quote_spanned! { name.span() =>
-            ::core::concat!(
-                ::core::module_path!(), "::", ::core::stringify!(#name), "@",
-                ::core::file!(), ":", ::core::line!(), ":", ::core::column!()
-            )
-        };
-        // Its id, computed here, and written into its module's `aethereal.kinds` when built for a guest (ADR-0054).
+        // Its id, computed here, and with its key written into its module's `aethereal.kinds` when built for a guest
+        // (ADR-0054).
         let id = quote_spanned! { name.span() =>
             ::aethereal_data::__kind_id!(#name);
         };
 
-        // `KindPtr::defined` is sound here: `NODE` is an immutable static, which lives for the whole program and is
-        // never written, and `&raw const` takes its address without reading it, so a cycle of kinds may point at it
-        // before it is evaluated. Nothing else names `NODE`.
+        // The key reads the name through a reference held by a constant, as a constant cannot drop a `KindName`.
         quote! {
-            const _: () = {
-                static NODE: ::aethereal_data::KindShape = ::aethereal_data::KindShape {
-                    name: <#name as ::aethereal_data::Kind>::NAME,
-                    site: ::aethereal_data::Site::Defined { at: #site },
-                    shape: &<#name as ::aethereal_data::Schema>::SHAPE,
+            #[automatically_derived]
+            impl ::aethereal_data::Kind for #name {
+                const NAME: ::aethereal_data::KindName = #kind_name;
+                const KEY: ::aethereal_data::KindKey = {
+                    const NAME: &::aethereal_data::KindName = &<#name as ::aethereal_data::Kind>::NAME;
+                    ::aethereal_data::KindKey::name(NAME)
                 };
-
-                #[automatically_derived]
-                impl ::aethereal_data::Kind for #name {
-                    const NAME: ::aethereal_data::KindName = #kind_name;
-                    const KIND: ::aethereal_data::KindPtr = unsafe { ::aethereal_data::KindPtr::defined(&raw const NODE) };
-                }
-            };
+            }
 
             #id
         }

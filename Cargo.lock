@@ -4663,6 +4663,7 @@ dependencies = [
  "determinator",
  "guppy",
  "serde_json",
+ "syn 2.0.119",
  "toml 1.1.8+spec-1.1.0",
  "wasm-bindgen-cli-support",
 ]

@@ -21,5 +21,9 @@ toml = "1"
 # The bindings' version is the one the browser chassis depends on, so the glue matches the module it binds.
 wasm-bindgen-cli-support = "=0.2.129"
 
+# The test that no two kinds with no parameters share a name parses every member's sources (ADR-0006).
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+syn = { workspace = true }
+
 [lints]
 workspace = true

@@ -1,11 +1,15 @@
 //! Kinds the `kind` and `same_layout` tests share (ADR-0006).
 
-use crate::{Budget, FieldNode, Plain, SchemaNode, SchemaNodes, from_bytes, to_bytes};
+use crate::{
+    AnswerKey, Answered, Boundary, Budget, Decode, DecodeError, Encode, EncodeError, FieldNode, Kind, Plain, Reader,
+    Schema, SchemaNode, SchemaNodes, Shape, Writer, from_bytes, to_bytes,
+};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::iter::once;
+use core::marker::PhantomData;
 
 /// Two bytes the layout and id tests hash.
 #[derive(Plain)]
@@ -117,6 +121,98 @@ pub struct Wide {
 pub struct NoteOff {
     pitch: u8,
     velocity: u8,
+}
+
+/// A reference written as a `u64` and laid out with the protocol `P` names: the shape a `ProtocolRef` has, for the
+/// tests of a crate below the one that has it (ADR-0016).
+pub struct To<P>(PhantomData<P>);
+
+/// A protocol a [`To`] names.
+pub trait Takes {
+    /// Its kinds, by their keys, each with what it is answered with.
+    const PROTOCOL: &'static [Answered];
+}
+
+impl<A: Kind> Takes for (A,) {
+    const PROTOCOL: &'static [Answered] = &[Answered::told(A::KEY)];
+}
+
+impl<A: Kind, B: Kind> Takes for (A, B) {
+    const PROTOCOL: &'static [Answered] = &[Answered::told(A::KEY), Answered::told(B::KEY)];
+}
+
+impl<P: Takes> Schema for To<P> {
+    const SHAPE: Shape = Shape::Reference { written: &u64::SHAPE, protocol: P::PROTOCOL };
+}
+
+impl<B: Boundary, P> Encode<B> for To<P> {
+    fn encode(&self, out: &mut Writer<'_, B>) -> Result<(), EncodeError> {
+        0u64.encode(out)
+    }
+}
+
+impl<B: Boundary, P> Decode<B> for To<P> {
+    fn decode(input: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
+        u64::decode(input).map(|_| Self(PhantomData))
+    }
+}
+
+impl<P: Takes> Plain for To<P> {}
+
+/// A kind holding a reference to a protocol that takes it, as `aether.window.pointed` does.
+#[derive(Plain)]
+#[kind(name = "test.echo")]
+pub struct Echo {
+    back: To<(Self,)>,
+    hops: u8,
+}
+
+/// A generic kind, which a reference names by its id.
+#[derive(Plain)]
+#[kind(name = "test.boxed")]
+pub struct Boxed<T> {
+    value: T,
+}
+
+/// A reference to a generic kind and a named one.
+#[derive(Plain)]
+#[kind(name = "test.holder")]
+pub struct Holder {
+    to: To<(Boxed<u8>, NoteOn)>,
+}
+
+/// `Holder` with its named kind at another layout: `Wide` is `aether.audio.note_on` widened.
+#[derive(Plain)]
+#[kind(name = "test.holder")]
+pub struct HolderOfWide {
+    to: To<(Boxed<u8>, Wide)>,
+}
+
+/// `Holder` with its generic kind at another layout.
+#[derive(Plain)]
+#[kind(name = "test.holder")]
+pub struct HolderOfWider {
+    to: To<(Boxed<u16>, NoteOn)>,
+}
+
+/// A protocol that takes `Asking`, answered with a `NoteOn`, and a generic kind, told; `Asking` is listed twice, and
+/// keeps the answer of its first entry.
+pub struct Asks;
+
+impl Takes for Asks {
+    const PROTOCOL: &'static [Answered] = &[
+        Answered { kind: Asking::KEY, answer: AnswerKey::Kind(NoteOn::KEY) },
+        Answered::told(<Boxed<u8>>::KEY),
+        Answered::told(Asking::KEY),
+    ];
+}
+
+/// A kind holding a reference to a protocol that takes it and answers it.
+#[derive(Plain)]
+#[kind(name = "test.asking")]
+pub struct Asking {
+    back: To<Asks>,
+    n: u32,
 }
 
 /// A flat schema of `depth` structs over `leaf`: each has two fields, and both name the level below.

@@ -28,6 +28,8 @@ mod check;
 mod example;
 #[cfg(not(target_arch = "wasm32"))]
 mod failure;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod kind_names;
 #[cfg(not(target_arch = "wasm32"))]
 mod session_image;
 

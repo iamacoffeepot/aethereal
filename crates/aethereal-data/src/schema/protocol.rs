@@ -1,99 +1,134 @@
-//! The protocol a reference's layout names: its kinds as a set, and for a named protocol what each is answered with
-//! (ADR-0016).
+//! The protocol a reference's layout names: its kinds as a set, each by its key beside the key of what it is answered
+//! with (ADR-0006, ADR-0016).
 
-use crate::kind::kind_id;
-use crate::{KindId, KindPtr, Plain};
+use crate::{Boundary, Decode, DecodeError, Encode, EncodeError, KindKey, Plain, Reader, Schema, Shape, Writer};
 use alloc::vec::Vec;
-use core::slice;
 
 /// The most kinds a protocol lists: a tuple of kinds holds at most 64.
 pub const MOST_LISTED: usize = 64;
 
-/// The protocol a reference's layout names: its kinds, as a set, and for a named protocol what each is answered with
-/// (ADR-0016).
+/// One kind of a protocol, by its key, and what it is answered with (ADR-0006, ADR-0016).
 ///
-/// Its kinds are reached by their nodes, not their ids, so a kind may hold a reference to a protocol that takes it: the
-/// ids are computed from the graph the nodes make (ADR-0006).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProtocolShape {
-    /// A tuple of kinds, each told.
-    Told(&'static [KindPtr]),
-    /// A named protocol: each kind it takes, with what it is answered with.
-    Named(&'static [Answered]),
-}
-
-/// One kind of a named protocol, and the kinds it is answered with: none for a tell (ADR-0016).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A reference's protocol is a set of these, ascending by kind and each kind once: `&'static [Answered]` in a constant
+/// shape, in any order, and a `Vec<Answered>` in a flat schema, in that order. A named kind's key is computed from its
+/// name alone, so a kind may hold a reference to a protocol that takes it.
+#[derive(Plain, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Answered {
     /// The kind taken.
-    pub kind: KindPtr,
-    /// The kinds it is answered with, as a set.
-    pub answers: &'static [KindPtr],
+    pub kind: KindKey,
+    /// What it is answered with.
+    pub answer: AnswerKey,
 }
 
-/// A kind a flat reference names: by its id, or, inside the description of a cycle, by the member it is (ADR-0006).
+/// What a kind of a protocol is answered with: a handler answers with one kind or none (ADR-0059).
 ///
-/// Its order is the order a flat protocol holds them in: ids ascending, then members ascending.
-#[derive(Plain, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Referent {
-    /// A kind outside the cycle described, or any kind where no cycle is: its id.
-    Kind(KindId),
-    /// The member at this place in the list of a cycle's members.
-    Member(u32),
+/// It is written as a key's eight bytes, zero for a kind that is told (ADR-0006).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AnswerKey {
+    /// The kind is told: nothing answers it.
+    Told,
+    /// The kind is answered with the kind of this key.
+    Kind(KindKey),
 }
 
-/// The protocol of a flat reference node: its kinds in ascending order, each once (ADR-0016).
-///
-/// A decoded schema whose kinds are out of that order is refused, so two nodes of one protocol are equal.
-#[derive(Plain, Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ProtocolNode {
-    /// A tuple of kinds, each told.
-    Told(Vec<Referent>),
-    /// A named protocol: each kind it takes, with what it is answered with.
-    Named(Vec<AnsweredNode>),
+impl Answered {
+    /// A kind that is told.
+    #[must_use]
+    pub const fn told(kind: KindKey) -> Self {
+        Self { kind, answer: AnswerKey::Told }
+    }
 }
 
-/// One kind of a named protocol in a flat schema, and the kinds it is answered with, in ascending order (ADR-0016).
-#[derive(Plain, Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct AnsweredNode {
-    /// The kind taken.
-    pub kind: Referent,
-    /// The kinds it is answered with, in ascending order, each once.
-    pub answers: Vec<Referent>,
+impl AnswerKey {
+    /// The answer whose kinds are `answers`, as a protocol's kinds list them: none, or one.
+    ///
+    /// # Panics
+    ///
+    /// When `answers` lists more than one kind: in a constant, the build stops.
+    #[must_use]
+    pub const fn of(answers: &[KindKey]) -> Self {
+        match answers {
+            [] => Self::Told,
+            [answer] => Self::Kind(*answer),
+            [..] => panic!("a kind of a protocol is answered with one kind or none"),
+        }
+    }
+
+    /// Its bytes as plain data writes them (ADR-0002), for a writer that runs in a constant: a key's, zero for a told
+    /// kind.
+    #[must_use]
+    pub const fn plain_bytes(self) -> [u8; 8] {
+        self.key().plain_bytes()
+    }
+
+    /// The key it is written as: zero for a told kind.
+    pub(crate) const fn key(self) -> KindKey {
+        match self {
+            Self::Told => KindKey::ZERO,
+            Self::Kind(key) => key,
+        }
+    }
 }
 
-/// A set of kinds by their ids, ascending, each once: what a constant writes a protocol's kinds as where no cycle is
-/// being hashed, as a state's section does.
+impl Schema for AnswerKey {
+    const SHAPE: Shape = KindKey::SHAPE;
+}
+
+impl<B: Boundary> Encode<B> for AnswerKey {
+    fn encode(&self, out: &mut Writer<'_, B>) -> Result<(), EncodeError> {
+        self.key().encode(out)
+    }
+}
+
+impl<B: Boundary> Decode<B> for AnswerKey {
+    fn decode(input: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
+        let key = KindKey::decode(input)?;
+        let told = key.same(KindKey::ZERO);
+        let answer = if told {
+            Self::Told
+        } else {
+            Self::Kind(key)
+        };
+
+        Ok(answer)
+    }
+}
+
+impl Plain for AnswerKey {}
+
+/// A protocol's kinds in the one order a layout reads them in: ascending by kind, each kind once with the answer of its
+/// first entry. What a constant writes a protocol as, a layout and a state's section alike.
 #[derive(Clone, Copy)]
-pub struct KindIds {
-    ids: [KindId; MOST_LISTED],
+pub struct ProtocolSet {
+    entries: [Answered; MOST_LISTED],
     len: usize,
 }
 
-impl KindIds {
-    /// No kinds.
-    const EMPTY: Self = Self { ids: [KindId::NONE; MOST_LISTED], len: 0 };
-
-    /// The ids of `kinds`, ascending, each once. Each id is computed from its kind's graph.
+impl ProtocolSet {
+    /// The set of `entries`.
+    ///
+    /// # Panics
+    ///
+    /// When `entries` lists more than 64 distinct kinds: in a constant, the build stops.
     #[must_use]
-    pub const fn of(kinds: &[KindPtr]) -> Self {
-        let mut set = Self::EMPTY;
+    pub const fn of(entries: &[Answered]) -> Self {
+        let mut set = Self { entries: [Answered::told(KindKey::ZERO); MOST_LISTED], len: 0 };
         let mut index = 0;
-        while index < kinds.len() {
-            set.insert(kind_id(kinds[index]));
+        while index < entries.len() {
+            set.insert(entries[index]);
             index += 1;
         }
 
         set
     }
 
-    /// Adds `id` in its place, unless it is held.
-    const fn insert(&mut self, id: KindId) {
+    /// Adds `entry` in its place, unless its kind is held: a kind listed twice keeps the answer of its first entry.
+    const fn insert(&mut self, entry: Answered) {
         let mut at = 0;
-        while at < self.len && self.ids[at].bits() < id.bits() {
+        while at < self.len && self.entries[at].kind.bits() < entry.kind.bits() {
             at += 1;
         }
-        let held = at < self.len && self.ids[at].bits() == id.bits();
+        let held = at < self.len && self.entries[at].kind.same(entry.kind);
         if held {
             return;
         }
@@ -101,213 +136,54 @@ impl KindIds {
         assert!(self.len < MOST_LISTED, "a protocol lists at most 64 kinds");
         let mut index = self.len;
         while index > at {
-            self.ids[index] = self.ids[index - 1];
+            self.entries[index] = self.entries[index - 1];
             index -= 1;
         }
-        self.ids[at] = id;
+        self.entries[at] = entry;
         self.len += 1;
     }
 
-    /// The ids, ascending.
+    /// The entries, ascending by kind.
     #[must_use]
-    pub const fn ids(&self) -> &[KindId] {
-        self.ids.split_at(self.len).0
+    pub const fn entries(&self) -> &[Answered] {
+        self.entries.split_at(self.len).0
     }
 
-    /// Whether `other` holds the same ids.
+    /// Whether `other` holds the same kinds, each answered alike.
     #[must_use]
     pub const fn same(&self, other: &Self) -> bool {
-        same_ids(self.ids(), other.ids())
-    }
-}
+        let ours = self.entries();
+        let theirs = other.entries();
+        if ours.len() != theirs.len() {
+            return false;
+        }
 
-/// A named protocol's entries by their kinds' ids, ascending, each kind once with the answer of its first entry.
-#[derive(Clone, Copy)]
-pub struct AnsweredIds {
-    kinds: KindIds,
-    answers: [AnswerId; MOST_LISTED],
-}
-
-/// What one kind of a named protocol is answered with, by id: a handler answers with one kind or none (ADR-0059).
-#[derive(Clone, Copy)]
-enum AnswerId {
-    /// It is a tell.
-    Nothing,
-    /// It is answered with this kind.
-    One(KindId),
-}
-
-impl AnsweredIds {
-    /// The entries of `entries`, ordered by their kinds' ids.
-    ///
-    /// # Panics
-    ///
-    /// When `entries` lists more than 64 kinds, or answers one with more than one kind: in a constant, the build stops.
-    #[must_use]
-    pub const fn of(entries: &[Answered]) -> Self {
-        assert!(entries.len() <= MOST_LISTED, "a protocol lists at most 64 kinds");
-        let mut ids = [KindId::NONE; MOST_LISTED];
-        let mut kinds = KindIds::EMPTY;
         let mut index = 0;
-        while index < entries.len() {
-            ids[index] = kind_id(entries[index].kind);
-            kinds.insert(ids[index]);
+        while index < ours.len() {
+            let kinds_alike = ours[index].kind.same(theirs[index].kind);
+            let answers_alike = ours[index].answer.key().same(theirs[index].answer.key());
+            let alike = kinds_alike && answers_alike;
+            if !alike {
+                return false;
+            }
             index += 1;
         }
 
-        let mut answers = [AnswerId::Nothing; MOST_LISTED];
-        let mut place = 0;
-        while place < kinds.len {
-            // The first entry of the kind at `place`: a kind listed twice keeps the answer of its first entry.
-            let mut entry = 0;
-            while ids[entry].bits() != kinds.ids[place].bits() {
-                entry += 1;
-            }
-            answers[place] = match entries[entry].answer() {
-                Some(answer) => AnswerId::One(kind_id(answer)),
-                None => AnswerId::Nothing,
-            };
-            place += 1;
-        }
-
-        Self { kinds, answers }
-    }
-
-    /// How many distinct kinds it holds.
-    #[must_use]
-    pub const fn count(&self) -> usize {
-        self.kinds.len
-    }
-
-    /// The kind at `place`, and the kinds it is answered with, as a set: one kind or none.
-    #[must_use]
-    pub const fn entry(&self, place: usize) -> (KindId, &[KindId]) {
-        let answers = match &self.answers[place] {
-            AnswerId::Nothing => &[],
-            AnswerId::One(id) => slice::from_ref(id),
-        };
-
-        (self.kinds.ids[place], answers)
+        true
     }
 }
 
-impl Answered {
-    /// The kind it is answered with, if it is answered: a handler answers with one kind or none (ADR-0059), so a shape
-    /// that lists more stops the build where it is read.
-    #[must_use]
-    pub(crate) const fn answer(&self) -> Option<KindPtr> {
-        match self.answers {
-            [] => None,
-            [answer] => Some(*answer),
-            [..] => panic!("a kind of a named protocol is answered with one kind or none"),
-        }
-    }
+/// The flat form of a constant protocol: ascending by kind, each kind once with the answer of its first entry.
+pub(super) fn protocol_node(entries: &[Answered]) -> Vec<Answered> {
+    let mut flat = entries.to_vec();
+    // A stable sort, so a kind listed twice keeps the answer of its first entry.
+    flat.sort_by_key(|entry| entry.kind);
+    flat.dedup_by_key(|entry| entry.kind);
+
+    flat
 }
 
-/// A member's place in a cycle's list, which holds at most as many members as a graph holds kinds.
-#[expect(clippy::cast_possible_truncation, reason = "a graph holds at most 128 kinds, so a place fits")]
-const fn place(listed: usize) -> u32 {
-    listed as u32
-}
-
-/// Whether two ascending sets of ids are one.
-const fn same_ids(one: &[KindId], other: &[KindId]) -> bool {
-    if one.len() != other.len() {
-        return false;
-    }
-
-    let mut index = 0;
-    while index < one.len() {
-        if one[index].bits() != other[index].bits() {
-            return false;
-        }
-        index += 1;
-    }
-
-    true
-}
-
-impl ProtocolShape {
-    /// Whether `other` names one protocol with it: the same kinds, each answered alike, in whatever order either lists
-    /// them. What gives two references one node in a flat schema.
-    #[must_use]
-    pub const fn same(self, other: Self) -> bool {
-        match (self, other) {
-            (Self::Told(kinds), Self::Told(other_kinds)) => KindIds::of(kinds).same(&KindIds::of(other_kinds)),
-            (Self::Named(entries), Self::Named(other_entries)) => {
-                let ours = AnsweredIds::of(entries);
-                let theirs = AnsweredIds::of(other_entries);
-                if ours.count() != theirs.count() {
-                    return false;
-                }
-                let mut place = 0;
-                while place < ours.count() {
-                    let (kind, answers) = ours.entry(place);
-                    let (other_kind, other_answers) = theirs.entry(place);
-                    let alike = kind.bits() == other_kind.bits() && same_ids(answers, other_answers);
-                    if !alike {
-                        return false;
-                    }
-                    place += 1;
-                }
-
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// Its flat form, each kind named as [`Referent::Member`] when it is one of `members`, by its place there, and by
-    /// its id otherwise; ascending, each once.
-    pub(super) fn node_in(self, members: &[KindPtr]) -> ProtocolNode {
-        let referent = |kind: KindPtr| {
-            let listed = members.iter().position(|member| member.is(kind));
-            listed.map_or_else(|| Referent::Kind(kind_id(kind)), |listed| Referent::Member(place(listed)))
-        };
-        let set = |kinds: &[KindPtr]| {
-            let mut flat: Vec<Referent> = kinds.iter().map(|kind| referent(*kind)).collect();
-            flat.sort_unstable();
-            flat.dedup();
-            flat
-        };
-        match self {
-            Self::Told(kinds) => ProtocolNode::Told(set(kinds)),
-            Self::Named(entries) => {
-                let mut flat: Vec<AnsweredNode> = Vec::new();
-                for entry in entries {
-                    let kind = referent(entry.kind);
-                    // A kind listed twice keeps the answers of its first entry.
-                    let first = flat.iter().all(|held| held.kind != kind);
-                    if first {
-                        flat.push(AnsweredNode { kind, answers: set(entry.answers) });
-                    }
-                }
-                flat.sort_unstable();
-
-                ProtocolNode::Named(flat)
-            }
-        }
-    }
-}
-
-impl ProtocolNode {
-    /// Whether its kinds, and each one's answers, are in ascending order, each once: the one order a flat schema holds
-    /// them in.
-    pub(super) fn is_ascending(&self) -> bool {
-        match self {
-            Self::Told(kinds) => strictly_ascending(kinds),
-            Self::Named(entries) => {
-                let kinds_ascend =
-                    entries.windows(2).all(|pair| matches!(pair, [first, second] if first.kind < second.kind));
-                let answers_ascend = entries.iter().all(|entry| strictly_ascending(&entry.answers));
-
-                kinds_ascend && answers_ascend
-            }
-        }
-    }
-}
-
-/// Whether each of `kinds` is above the one before it.
-fn strictly_ascending(kinds: &[Referent]) -> bool {
-    kinds.windows(2).all(|pair| matches!(pair, [first, second] if first < second))
+/// Whether a flat protocol's kinds are ascending, each once: the one order a flat schema holds them in.
+pub(super) fn is_ascending(entries: &[Answered]) -> bool {
+    entries.windows(2).all(|pair| matches!(pair, [first, second] if first.kind < second.kind))
 }

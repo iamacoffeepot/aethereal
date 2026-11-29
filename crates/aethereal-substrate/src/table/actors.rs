@@ -3,7 +3,7 @@
 use crate::id::spawned;
 use crate::log::{MOST_RECENT, share};
 use crate::{ByActor, Context, Part, View};
-use aethereal_actor::{Arena, Declared, Effect, SeatNumber, What};
+use aethereal_actor::{Arena, Declared, Effect, Provable, Relied, ReliedOn, Relies, SeatNumber, What};
 use aethereal_data::{ActorId, PathSegment};
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
@@ -90,6 +90,8 @@ pub struct Entry {
     seat: SeatNumber,
     /// What the actor's type declares (ADR-0013).
     declared: &'static Declared,
+    /// What the actor is relied on for: written as it is made, by its code, and grown by each proof of it (ADR-0054).
+    relies: Relies,
 }
 
 /// What the view keeps of an effect.
@@ -101,6 +103,8 @@ pub enum Record {
     Ended,
     /// The actor runs code whose type `declared` declares from now on, as it moved onto its kind's head (ADR-0054).
     Moved { declared: &'static Declared },
+    /// The actor, a guest, is relied on for this from now on (ADR-0054).
+    Relied(ReliedOn),
 }
 
 impl Entry {
@@ -123,6 +127,22 @@ impl Entry {
     pub(super) const fn declared(&self) -> &'static Declared {
         self.declared
     }
+
+    /// What a proof of the actor reads of it: its type, and where its reliances are kept (ADR-0016, ADR-0054).
+    #[inline]
+    pub(super) const fn provable(&self) -> Provable<'_> {
+        Provable::new(self.declared, &self.relies)
+    }
+
+    /// What the actor is relied on for (ADR-0054).
+    pub(super) fn relied(&self) -> Relied<'_> {
+        self.provable().relied()
+    }
+
+    /// The entry as it is kept once its actor has ended, only to name it: what it was relied on for is let go of.
+    fn ended(self) -> Self {
+        Self { relies: Relies::Nothing, ..self }
+    }
 }
 
 impl View for Actors {
@@ -140,7 +160,8 @@ impl View for Actors {
     fn fold(shard: &mut Standing, key: u64, record: Record, _: &[Arena]) {
         match record {
             Record::Made { above, segment, seat, declared } => {
-                let held = shard.live.insert(key, Entry { above, segment, seat, declared });
+                let relies = Relies::of(declared);
+                let held = shard.live.insert(key, Entry { above, segment, seat, declared, relies });
                 assert!(
                     held.is_none(),
                     "actor table: an actor was made under the id {key:#018x}, which is already held"
@@ -148,12 +169,20 @@ impl View for Actors {
             }
             Record::Ended => {
                 if let Some(entry) = shard.live.remove(&key) {
-                    shard.ended.keep(key, entry);
+                    shard.ended.keep(key, entry.ended());
+                }
+            }
+            // A reliance on an actor the table does not hold, ended or never made, is let go of, and a native actor
+            // is relied on for nothing.
+            Record::Relied(relied_on) => {
+                if let Some(entry) = shard.live.get_mut(&key) {
+                    entry.relies.add(relied_on, entry.declared);
                 }
             }
             // An actor that ended in the step it moved in is kept as it was.
             Record::Moved { declared } => {
                 if let Some(entry) = shard.live.get_mut(&key) {
+                    entry.relies.moved(entry.declared, declared);
                     entry.declared = declared;
                 }
             }
@@ -174,6 +203,10 @@ fn record(effect: &Effect) -> Option<(u64, Record)> {
         }
         What::Failed(_) | What::Close => (by, Record::Ended),
         What::Moved { declared } => (by, Record::Moved { declared }),
+        What::Relied { on, reliance } => (*on, Record::Relied(ReliedOn::Kind(*reliance))),
+        What::ReliedFor { on, relied_for, read } => {
+            (*on, Record::Relied(ReliedOn::Protocol { relied_for: *relied_for, read }))
+        }
         _ => {
             let (child, segment) = spawned(effect)?;
             let declared = made_from(effect)?;

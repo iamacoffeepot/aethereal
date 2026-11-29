@@ -210,7 +210,8 @@ pub enum Unfit {
     Uncompiled(String),
     /// It has no section that declares what it makes, or one that does not read back.
     Undeclared,
-    /// It has no section that lists the kinds it was built with, or one that is not a whole number of ids (ADR-0054).
+    /// It has no section that lists the kinds it was built with, or one that is not a whole number of key and id
+    /// pairs (ADR-0054).
     Unlisted,
     /// Its section states the type of this name with a state of another layout than the one its id is made from
     /// (ADR-0006, ADR-0054).

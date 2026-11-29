@@ -1,34 +1,8 @@
 //! What `capture_frame` does to a frame's pixels: cut to its crop, shrunk in linear light, and written as a PNG
 //! (ADR-0043).
 
-use aethereal_data::Plain;
+use crate::readback::Region;
 use core::array;
-
-/// A part of a frame, in its pixels, from its top left.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.render.region")]
-pub struct Region {
-    pub x: u32,
-    pub y: u32,
-    pub width: u32,
-    pub height: u32,
-}
-
-impl Region {
-    /// The whole of a frame `width` by `height`.
-    pub const fn whole(width: u32, height: u32) -> Self {
-        Self { x: 0, y: 0, width, height }
-    }
-
-    /// Whether this is a part of a frame `width` by `height`: not empty, and not past its edge.
-    pub fn within(self, width: u32, height: u32) -> bool {
-        let is_empty = self.width == 0 || self.height == 0;
-        let fits_across = self.x.checked_add(self.width).is_some_and(|right| right <= width);
-        let fits_down = self.y.checked_add(self.height).is_some_and(|bottom| bottom <= height);
-
-        !is_empty && fits_across && fits_down
-    }
-}
 
 /// The size an image `width` by `height` is sent at: as it is when its longer side is at most `longest`, and never
 /// enlarged; else shrunk to keep its shape, its longer side `longest` and its shorter at least one pixel.

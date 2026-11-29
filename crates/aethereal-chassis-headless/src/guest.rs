@@ -23,10 +23,11 @@ use aethereal_actor::records::{
 use aethereal_actor::section::{self, Made};
 use aethereal_actor::{
     Above, Arena, Asked, Batch, Birth, BlobHash, BlobId, BlobType, Broke, Bytes, Children, Claimed, Declared, Due,
-    FalseSend, FalseStage, FalseWatch, Fault, Gift, Guests, Holds, Hosted, How, Instances, Item, Keeping, Loadable,
-    Maker, Memory as InstanceMemory, Moving, NotHeld, NotOwed, Peeked, Pinning, Preparing, Puts, Reads, Refused,
-    Request, Runs, SeatNumber, Seated, Seats, SenderType, SentAs, Table, Tie, Tied, Turning, Unfit, Unspawned, Upgrade,
-    Upgraded, Was, Why, Written, holders, take_loose_ticket,
+    FalseRely, FalseSend, FalseStage, FalseWatch, Fault, Gift, Guests, Holds, Hosted, How, Instances, Item, Keeping,
+    Loadable, Maker, Memory as InstanceMemory, Moving, NotHeld, NotOwed, Peeked, Pinning, Preparing, ProtocolId,
+    Prover, Puts, Reads, Refused, Relied, ReliedFor, ReliedOn, Relying, Request, Runs, SeatNumber, Seated, Seats,
+    SenderType, SentAs, Table, Tie, Tied, Turning, Unfit, Unspawned, Upgrade, Upgraded, Was, Why, Written, holders,
+    take_loose_ticket,
 };
 use aethereal_data::{
     ActorId, ActorPath, Budget, KeyName, KindId, KindName, SchemaNode, SchemaNodes, from_bytes, to_bytes,
@@ -190,6 +191,9 @@ struct Answering<'a> {
     holds: Holds<'a>,
     /// The actor whose turns or `begin` the call runs, which makes the blobs the call puts (ADR-0042).
     me: Seated,
+    /// Whose code the call runs: the module, by its blob, that every proof its guest makes relies on actors as
+    /// (ADR-0054).
+    prover: Prover,
     /// The most bytes of buffers each actor keeps, which a child of other code begun for the call keeps its buffers
     /// under (ADR-0042).
     most_kept_bytes: usize,
@@ -208,6 +212,39 @@ struct Given {
     /// The tickets of the resources the host handed to children of other code in their configs as it began them,
     /// before the call's claims of them are held to: what the guest claims of them is already done (ADR-0010).
     handed: Vec<u64>,
+    /// What the proofs the host checked for the call's turns rely on, where their actors were not relied on for it as
+    /// the step began, in the order the guest asked: each handed to the engine with the records of the turn that
+    /// asked (ADR-0054).
+    relied: Vec<ReliedIn>,
+    /// The proofs the call's turns checked themselves and asked the host to rely on, in the order asked: each checked
+    /// with the records of the turn that asked, once its children are known, before anything is relied on (ADR-0054).
+    vouched: Vec<Vouched>,
+    /// What each of `vouched` wrote of its protocol, one after another, as the guest wrote it.
+    vouched_bytes: Vec<u8>,
+}
+
+/// A reliance a turn of a call into a guest asked for, and its host checked: the guest `on` stands for is relied on
+/// for `relied_on`, as the call's `turn`th turn asks (ADR-0054).
+struct ReliedIn {
+    turn: u32,
+    on: ActorId,
+    relied_on: ReliedOn,
+}
+
+/// A proof a turn of a call into a guest vouched it checked itself, and asked its host to rely on: the actor `on` stands
+/// for, for the protocol the guest `wrote`, as the call's `turn`th turn asks (ADR-0054).
+struct Vouched {
+    turn: u32,
+    on: ActorId,
+    wrote: Wrote,
+}
+
+/// Where what a guest wrote of a vouched proof's protocol lies.
+enum Wrote {
+    /// In the call's vouched bytes, from `from` to `to`.
+    Kept { from: usize, to: usize },
+    /// Outside the guest's memory: a proof that does not hold.
+    Outside,
 }
 
 /// A child of other code its host was asked to begin for a guest, apart from the guest's turn, which takes in what
@@ -355,6 +392,7 @@ impl Compiles {
 fn calls_out(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<Lending>> {
     let mut linker = Linker::new(engine);
     reads_out(&mut linker)?;
+    relies_out(&mut linker)?;
     spawns_out(&mut linker)?;
     blobs_out(&mut linker)?;
 
@@ -474,6 +512,33 @@ fn reads_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
     Ok(())
 }
 
+/// Links the calls out by which a guest's proof relies on the actor it proves into `linker` (ADR-0054).
+fn relies_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
+    linker.func_wrap(
+        "aethereal",
+        "aethereal_proves",
+        |mut caller: Caller<'_, Lending>, turn: u32, id: u64, at: u32, len: u32| {
+            let on = ActorId::new(id);
+            // What lies outside the guest's memory, or does not read back, is listed by no type.
+            answer_reading(&mut caller, Span { at, len }, |answering, written| {
+                let proves = written.is_some_and(|written| answering.proves(turn, on, written));
+
+                u32::from(proves)
+            })
+        },
+    )?;
+    linker.func_wrap(
+        "aethereal",
+        "aethereal_rely",
+        |mut caller: Caller<'_, Lending>, turn: u32, id: u64, at: u32, len: u32| {
+            let on = ActorId::new(id);
+            answer_reading(&mut caller, Span { at, len }, |answering, written| answering.vouch(turn, on, written))
+        },
+    )?;
+
+    Ok(())
+}
+
 /// Writes `seated`, its id and seat, as 16 bytes into the guest's memory at `at`.
 fn write_seated(caller: &mut Caller<'_, Lending>, seated: Seated, at: u32) -> wasmtime::Result<()> {
     let mut bytes = [0u8; 16];
@@ -531,18 +596,15 @@ fn spawns_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
     )?;
     linker.func_wrap(
         "aethereal",
-        "aethereal_sent_lists",
-        |mut caller: Caller<'_, Lending>, item: u32, at: u32, len: u32| {
-            let kinds = guest_bytes(&mut caller, Span { at, len });
-            let kinds = kinds.and_then(|kinds| from_bytes::<Vec<KindId>>(&kinds, &mut Budget::new(1 << 10)).ok());
-            // Ids that do not read back, or an item past the batch, are listed by no type.
-            answer(&mut caller, |answering| {
-                let Some(kinds) = kinds else {
-                    return 0;
-                };
-                let lists = answering.sender_type(item).is_some_and(|sender_type| sender_type.lists_all(&kinds));
+        "aethereal_sent_proves",
+        |mut caller: Caller<'_, Lending>, item: u32, source: u64, at: u32, len: u32| {
+            let source = ActorId::new(source);
+            // What lies outside the guest's memory, or does not read back, or an item past the batch, is listed by no
+            // type.
+            answer_reading(&mut caller, Span { at, len }, |answering, written| {
+                let proves = written.is_some_and(|written| answering.sent_proves(item, source, written));
 
-                u32::from(lists)
+                u32::from(proves)
             })
         },
     )?;
@@ -663,6 +725,29 @@ fn answer<R>(caller: &mut Caller<'_, Lending>, answer: impl FnOnce(&mut Answerin
     Ok(answer(answering))
 }
 
+/// Answers a call out with `answer`, from what the call under way was lent and the bytes `span` says lie in the
+/// memory of the guest that makes it, read where they lie, as [`answer`] does: none when they lie outside it. Nothing
+/// is copied out, so a call out that is answered this way allocates nothing.
+fn answer_reading<R>(
+    caller: &mut Caller<'_, Lending>,
+    span: Span,
+    answer: impl FnOnce(&mut Answering<'_>, Option<&[u8]>) -> R,
+) -> wasmtime::Result<R> {
+    let Some(memory) = caller.get_export("memory").and_then(Extern::into_memory) else {
+        return Err(wasmtime::Error::msg("a guest that makes a call out has no memory"));
+    };
+    let (data, lending) = memory.data_and_store_mut(caller);
+    let Lending::During(mut answering) = *lending else {
+        return Err(wasmtime::Error::msg("a call out made outside a call that answers one"));
+    };
+    // SAFETY: as in `answer`: `During` holds a pointer to the `Answering` its call lent, which lives on the stack of
+    // `Instance::lending` for the call, on this thread, and nothing else reaches it while the guest's call out runs.
+    // The guest's memory is the store's, apart from what it lends.
+    let answering = unsafe { answering.as_mut() };
+
+    Ok(answer(answering, lying(data, span)))
+}
+
 /// Writes `bytes` at `at` in the memory of the guest that makes a call out.
 fn write_guest(caller: &mut Caller<'_, Lending>, at: u32, bytes: &[u8]) -> wasmtime::Result<()> {
     let memory = caller.get_export("memory").and_then(Extern::into_memory);
@@ -699,19 +784,35 @@ fn guest_bytes_kept(caller: &mut Caller<'_, Lending>, span: Span) -> wasmtime::R
 }
 
 impl<'a> Answering<'a> {
-    /// What answers the calls out of a call that runs the turns or `begin` of the actor `me`, from what its batch was
-    /// lent, the instances of its part, and the code its runtime holds.
+    /// What answers the calls out of a call that runs the turns or `begin` of the actor `me`, on `running`, from what
+    /// its batch was lent, the instances of its part, and the code its runtime holds.
     fn of(
         Reads { table, made, seats, puts, holds, most_kept_bytes }: Reads<'a>,
         instances: &'a mut Instances,
-        code: &'a Code,
+        running: &'a Running,
         given: &'a mut Given,
         (holdings, sent_as): (&'a Holdings, &'a [SenderType]),
         me: Seated,
     ) -> Self {
-        let (codes, types) = (&code.codes, &*code.types);
+        let (codes, types) = (&running.code.codes, &*running.code.types);
+        let prover = Prover::module(running.pin.id());
 
-        Self { table, made, seats, puts, instances, codes, types, given, holdings, sent_as, holds, me, most_kept_bytes }
+        Self {
+            table,
+            made,
+            seats,
+            puts,
+            instances,
+            codes,
+            types,
+            given,
+            holdings,
+            sent_as,
+            holds,
+            me,
+            prover,
+            most_kept_bytes,
+        }
     }
 
     /// The type the sender of the `item`th item of the batch the call runs sent it as: none past the batch's last
@@ -720,6 +821,84 @@ impl<'a> Answering<'a> {
         let index = usize::try_from(item).ok()?;
 
         self.sent_as.get(index).copied()
+    }
+
+    /// Whether the type of the actor `on` stands for lists the kind of each [`Relying`] `written` holds, one after
+    /// another as [`Relying::to_bytes`] writes them, as the table stood when the step began: what a cast the call's
+    /// `turn`th turn made reads (ADR-0016). When it does, relies on it for them, as [`Self::rely`] does. Bytes that do
+    /// not read back are listed by no type.
+    ///
+    /// Each kind is read against the type, even of a guest already relied on for the protocol: the host finds the
+    /// protocol by a hash of what the guest wrote, which a guest can forge, so a held protocol skips only the asks.
+    fn proves(&mut self, turn: u32, on: ActorId, written: &[u8]) -> bool {
+        let table = self.table;
+        let proven = Relying::read_all(written).zip(table.proving(on));
+        let Some((relying, provable)) = proven else {
+            return false;
+        };
+        let declared = provable.declared();
+        let lists = relying.clone().all(|relying| declared.lists(relying.kind));
+        if lists {
+            let read = (ProtocolId::written(written), declared);
+            self.rely_on(turn, on, (provable.relied(), read), relying);
+        }
+
+        lists
+    }
+
+    /// Whether the type the sender of the batch's `item`th item, the actor `source` stands for, sent it as lists the
+    /// kind of each [`Relying`] `written` holds, as the engine stamped it at the send: what a guard the turn of that
+    /// item ran reads (ADR-0058). When it does, relies on the sender for them, for that turn, as [`Self::rely`] does.
+    /// Bytes that do not read back, and an item past the batch, are listed by no type.
+    fn sent_proves(&mut self, item: u32, source: ActorId, written: &[u8]) -> bool {
+        let stamped = self.sender_type(item).and_then(SenderType::stamped);
+        let proven = Relying::read_all(written).zip(stamped);
+        let Some((relying, sent_as)) = proven else {
+            return false;
+        };
+        let SentAs::Actor(declared) = sent_as else {
+            return false;
+        };
+        let lists = relying.clone().all(|relying| declared.lists(relying.kind));
+        if lists {
+            let read = (ProtocolId::written(written), declared);
+            self.rely_on(item, source, (self.table.reliances(source), read), relying);
+        }
+
+        lists
+    }
+
+    /// Notes that the call's `turn`th turn asked to rely on the actor `on` stands for for the protocol `written` holds,
+    /// one [`Relying`] after another as [`Relying::to_bytes`] writes them, which it proved itself (ADR-0054): none when
+    /// they lie outside the guest's memory. Nothing is taken on the guest's word: the proof is checked with the turn's
+    /// records, once the children it spawned are known, and fails the turn when it does not hold.
+    fn vouch(&mut self, turn: u32, on: ActorId, written: Option<&[u8]>) {
+        let wrote = match written {
+            Some(written) => {
+                let from = self.given.vouched_bytes.len();
+                self.given.vouched_bytes.extend_from_slice(written);
+
+                Wrote::Kept { from, to: self.given.vouched_bytes.len() }
+            }
+            None => Wrote::Outside,
+        };
+
+        self.given.vouched.push(Vouched { turn, on, wrote });
+    }
+
+    /// Notes each of `relying` the actor `on` stands for was not relied on for by the call's module as the step began,
+    /// nor the protocol `protocol` as a whole, as `relied` holds, by a proof that read its type as `read`, to hand the
+    /// engine with the records of the call's `turn`th turn (ADR-0054).
+    fn rely_on(
+        &mut self,
+        turn: u32,
+        on: ActorId,
+        (relied, (protocol, read)): (Relied<'_>, (ProtocolId, &'static Declared)),
+        relying: impl Iterator<Item = Relying>,
+    ) {
+        let lacking = relied.lacking((ReliedFor { protocol, prover: self.prover }, read), relying);
+
+        self.given.relied.extend(lacking.map(|relied_on| ReliedIn { turn, on, relied_on }));
     }
 
     /// Whether the actor at `path` stands beneath a root of a type one of the call's code's types depends on: what a
@@ -911,8 +1090,10 @@ impl Given {
         let no_births = self.births.is_empty();
         let no_offers = self.offered.is_empty();
         let none_handed = self.handed.is_empty();
+        let none_relied = self.relied.is_empty();
+        let none_vouched = self.vouched.is_empty();
 
-        no_seats && no_births && no_offers && none_handed
+        no_seats && no_births && no_offers && none_handed && none_relied && none_vouched
     }
 
     /// A pin on the blob `blob`, when one was offered to the call.
@@ -948,6 +1129,9 @@ impl Given {
         }
         self.offered.clear();
         self.handed.clear();
+        self.relied.clear();
+        self.vouched.clear();
+        self.vouched_bytes.clear();
     }
 }
 
@@ -1247,7 +1431,7 @@ impl Guests for Runtime {
         let mut given = Given { offered, ..Given::default() };
         let mut holdings = mem::take(&mut held.holdings);
         // A `begin` runs no batch, so no sender's type is asked of it.
-        let mut answering = Answering::of(reads, instances, code, &mut given, (&holdings, &[]), me);
+        let mut answering = Answering::of(reads, instances, &running, &mut given, (&holdings, &[]), me);
         let began = held.begin(of, me, &handed, &mut answering);
         let began = began.and_then(|began| held.take_pins(&began.1, &mut holdings, &given).map(|()| began));
         let began = began.and_then(|began| held.take_holders(&began.1, &[me]).map(|()| began));
@@ -1330,8 +1514,9 @@ impl Guest {
     /// Moves the actor onto `head`, its kind's head, in its part whose `instances` are lent: its state taken out of
     /// the code it runs, at `Within`, and into the head's instance in the part, made there when the part has none: as
     /// it is, when the kinds are the same, or through its new type's `take_over` when their layouts differ. When the
-    /// state is not taken, it is put back, the actor runs on its old code, and it is parked (ADR-0054).
-    fn move_onto(&mut self, head: &Bytes, instances: &mut Instances) -> Upgraded {
+    /// state is not taken, it is put back, the actor runs on its old code, and it is parked (ADR-0054). It is parked
+    /// before anything is taken out when the head's code does not keep what `relied` says it is relied on for.
+    fn move_onto(&mut self, head: &Bytes, relied: Relied<'_>, instances: &mut Instances) -> Upgraded {
         let codes = self.running.code.codes.upgrade();
         let code = codes.as_deref().and_then(|codes| codes.read().ok()?.get(&head.id()).cloned());
         let onto = code.and_then(|code| {
@@ -1346,6 +1531,13 @@ impl Guest {
             let reason = String::from("the head is not code that makes the kind");
             return Upgraded::Parked { reason, ended: Vec::new() };
         };
+        // A guest moves only onto code that takes what it is relied on for, as the step began, so a reference proven
+        // for a kind of it is never sent to code that drops the kind (ADR-0054).
+        if let Some(reliance) = relied.unkept(declared) {
+            self.parked = Parked::On(head.id());
+            let reason = format!("it is relied on for {reliance}, which its new code does not take");
+            return Upgraded::Parked { reason, ended: Vec::new() };
+        }
         let (state, carried) = match self.take_out_state(instances) {
             Ok(taken) => taken,
             Err(broke) => return Upgraded::BrokeMoving { ended: self.ended(broke, instances) },
@@ -1550,9 +1742,9 @@ impl Runs for Guest {
         let sent_as = mem::take(&mut held.sent_as);
         let Reads { table, made, seats, puts, holds, most_kept_bytes } = reads;
         let lent = Reads { table, made, seats: &mut *seats, puts, holds, most_kept_bytes };
-        let code = &self.running.code;
         let lending_with = (&holdings, &sent_as[..]);
-        let mut answering = Answering::of(lent, &mut *instances, code, &mut self.given, lending_with, self.me);
+        let running = &self.running;
+        let mut answering = Answering::of(lent, &mut *instances, running, &mut self.given, lending_with, self.me);
         let Instance { store, turns, .. } = &mut *held;
         let called = lending(store, &mut answering, |store| turns.call(store, (handle, items, len, sent)));
         let wrote = called.map_err(|_| Broke::Trapped).and_then(|out| held.out_head(out));
@@ -1660,7 +1852,7 @@ impl Runs for Guest {
         let reads = Reads { table, made: &(), seats, puts, holds, most_kept_bytes };
         // A closing turn runs no batch, so no sender's type is asked of it.
         let lent = (&holdings, &[][..]);
-        let mut answering = Answering::of(reads, instances, &self.running.code, &mut given, lent, self.me);
+        let mut answering = Answering::of(reads, instances, &self.running, &mut given, lent, self.me);
         let wrote = held.end(handle, why, &mut answering);
         let wrote = wrote.and_then(|wrote| held.take_pins(&wrote, &mut holdings, &given).map(|()| wrote));
         let wrote = wrote.and_then(|wrote| held.take_holders(&wrote, &[]).map(|()| wrote));
@@ -1696,7 +1888,7 @@ impl Runs for Guest {
     /// runs other code than `moving`'s head and is not parked there, asks it whether to move, and moves it as
     /// [`Self::move_onto`] says when it answers `Now` (ADR-0054). An actor a trap ended is not asked.
     fn upgrade(&mut self, moving: Moving<'_>) -> Upgraded {
-        let Moving { head, instances } = moving;
+        let Moving { head, instances, relied } = moving;
         let is_behind = self.is_behind(head.id());
         let asks = is_behind && !self.is_lost(instances);
         if !asks {
@@ -1705,7 +1897,7 @@ impl Runs for Guest {
 
         match self.ask(instances) {
             Ok(Upgrade::Later) => Upgraded::Later,
-            Ok(Upgrade::Now) => self.move_onto(head, instances),
+            Ok(Upgrade::Now) => self.move_onto(head, relied, instances),
             Err(broke) => broke,
         }
     }
@@ -2215,15 +2407,14 @@ fn replay_records(
         return Ok((Err(fault), ends));
     }
     cancels(data, head, before, ends, hosted)?;
-    for index in before.lines..ends.lines {
-        let line =
-            record(data, head.lines_at, index, LineRecord::BYTES).and_then(LineRecord::read).ok_or(Broke::Garbled)?;
-        let text = lying(data, line.text).and_then(|text| str::from_utf8(text).ok()).ok_or(Broke::Garbled)?;
-        hosted.log(line.by, line.level, text).ok_or(Broke::Garbled)?;
-    }
+    log_lines(data, head, before, ends, hosted)?;
     let stands = ends.stood > before.stood;
     if stands {
         stand(data, running, head, before, ends, given, holdings, living, hosted)?;
+    }
+    // A proof the guest vouched for is checked once the turn's children are known, which it may be of.
+    if hand_reliances(running, given, next, hosted).is_err() {
+        return Ok((Err(Fault::new(&FalseRely).unwrap_or_else(|_| Broke::Garbled.fault())), ends));
     }
     for index in before.watches..ends.watches {
         let watch = record(data, head.watches_at, index, WatchRecord::BYTES)
@@ -2333,6 +2524,62 @@ fn hold_to_claims(
     }
 
     Ok(Ok(()))
+}
+
+/// Holds the guest to each proof the call's `turn`th turn vouched it checked itself, as [`hold_to_vouches`] does, then
+/// hands `hosted` the reliances the proofs its host checked for the turn ask for, as [`hand_relied`] does (ADR-0054).
+///
+/// # Errors
+///
+/// [`FalseRely`] when a vouched proof does not hold.
+#[inline]
+fn hand_reliances(running: &Running, given: &mut Given, turn: u32, hosted: &mut Hosted<'_>) -> Result<(), FalseRely> {
+    // Most turns prove nothing of an actor the guest holds, nor of a guest it was not relied on for already.
+    let vouches = !given.vouched.is_empty();
+    if vouches {
+        hold_to_vouches(running, given, turn, hosted)?;
+    }
+    let relies = !given.relied.is_empty();
+    if relies {
+        hand_relied(given, turn, hosted);
+    }
+
+    Ok(())
+}
+
+/// Hands `hosted` the reliances `given` holds that the call's `turn`th turn asked for (ADR-0054): kept out of line, as
+/// most turns ask for none.
+#[cold]
+#[inline(never)]
+fn hand_relied(given: &mut Given, turn: u32, hosted: &mut Hosted<'_>) {
+    for ReliedIn { on, relied_on, .. } in given.relied.extract_if(.., |relied| relied.turn == turn) {
+        hosted.rely(on, relied_on);
+    }
+}
+
+/// Holds the guest to each proof the call's `turn`th turn vouched it checked itself, as `given` notes them, and relies
+/// on each actor for its protocol, as the module `running` runs, through `hosted`, which checks the actor is one the
+/// guest proves on its own and that its type lists every kind (ADR-0054). Kept out of line, as most turns prove
+/// nothing of the actors a guest proves on its own.
+///
+/// # Errors
+///
+/// [`FalseRely`] when a proof's protocol does not read back, or the proof does not hold: what was relied on for the
+/// turn is let go of with it.
+#[cold]
+#[inline(never)]
+fn hold_to_vouches(running: &Running, given: &mut Given, turn: u32, hosted: &mut Hosted<'_>) -> Result<(), FalseRely> {
+    let prover = Prover::module(running.pin.id());
+    for Vouched { on, wrote, .. } in given.vouched.extract_if(.., |vouched| vouched.turn == turn) {
+        let Wrote::Kept { from, to } = wrote else {
+            return Err(FalseRely);
+        };
+        let written = given.vouched_bytes.get(from..to).ok_or(FalseRely)?;
+        let relying = Relying::read_all(written).ok_or(FalseRely)?;
+        hosted.rely_on_own(on, (ProtocolId::written(written), prover), relying)?;
+    }
+
+    Ok(())
 }
 
 /// Hands `hosted` the children of other code `given` holds that the call's `turn`th turn spawned, the first it holds:
@@ -2697,6 +2944,29 @@ impl Unfiled {
 
         Ok(Ok(()))
     }
+}
+
+/// Logs in `hosted` each line the turn after `before` among the call's that `head` heads in `data` logged, up to `ends`,
+/// as its guest's code logged it.
+///
+/// # Errors
+///
+/// [`Broke::Garbled`] when a record or its text does not read back, or names an actor that may not log in the turn.
+fn log_lines(
+    data: &[u8],
+    head: &OutHead,
+    before: TurnEnds,
+    ends: TurnEnds,
+    hosted: &mut Hosted<'_>,
+) -> Result<(), Broke> {
+    for index in before.lines..ends.lines {
+        let line =
+            record(data, head.lines_at, index, LineRecord::BYTES).and_then(LineRecord::read).ok_or(Broke::Garbled)?;
+        let text = lying(data, line.text).and_then(|text| str::from_utf8(text).ok()).ok_or(Broke::Garbled)?;
+        hosted.log(line.by, line.level, text).ok_or(Broke::Garbled)?;
+    }
+
+    Ok(())
 }
 
 /// As [`cancel`], for a turn that may cancel no job.

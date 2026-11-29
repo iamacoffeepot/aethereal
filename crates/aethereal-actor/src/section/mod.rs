@@ -355,7 +355,7 @@ impl Made {
     /// Whether its state's schema, with its name, makes the id it states: two types of one name and layout are one
     /// kind (ADR-0006).
     fn states_its_layout(&self) -> bool {
-        KindId::from_description(&self.name, &self.state) == Ok(self.id)
+        KindId::from_description(&self.name, &self.state) == self.id
     }
 
     /// What the type declares, as the engine reads it, kept for as long as the process runs: a host keeps it for as
@@ -390,7 +390,8 @@ impl Made {
         let spawns: &'static [KindId] = Box::leak(self.spawns.clone().into_boxed_slice());
         let state = StateSchema::Read(Box::leak(Box::new(self.state.clone())));
         let declared =
-            Declared::new(name.clone(), self.id, state, self.config, keyed, spawner, depends, spawns, handlers);
+            Declared::new(name.clone(), self.id, state, self.config, keyed, spawner, depends, spawns, handlers)
+                .by_guest();
 
         Box::leak(Box::new(declared))
     }
