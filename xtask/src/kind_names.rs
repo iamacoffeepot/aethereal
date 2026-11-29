@@ -1,5 +1,8 @@
 //! No two kinds with no type parameters share a name across the workspace's programs (ADR-0006).
 //!
+//! Checked in xtask's suite, which every selection runs ([`crate::affected::select::WORKSPACE_SCANNERS`]), since a
+//! change to any package can add the second kind.
+//!
 //! A reference names a kind with no parameters by its name alone, so the name must stand for that kind in every build.
 //! Nothing gathers a program's kinds as it starts, so this test reads what declares them: every `#[kind(name = "…")]`
 //! on a struct or enum with no parameters, in the libraries and binaries of the workspace's members, the code every
@@ -16,7 +19,7 @@ use syn::{Attribute, Expr, ExprLit, Generics, Item, Lit, LitStr, Meta};
 fn no_two_kinds_without_parameters_share_a_name() {
     // Catches a second kind declared under a name already given to one: a reference to either would be read as the
     // other's, whatever their layouts.
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut declared: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for root in crate_roots(&workspace) {
         for (name, at) in kinds_under(&root, &workspace) {
