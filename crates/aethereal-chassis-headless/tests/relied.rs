@@ -1,23 +1,27 @@
 //! What each running guest is relied on for (ADR-0054): every proof made at run time, a cast or a guard proving a
 //! sender, relies on the guest it proves for what its protocol takes, by the code that proved it. A native turn's
 //! proofs rely as the program, and a guest's as its module; a native actor is relied on for nothing. What each turn
-//! asked for is read in the engine's record of its turns, and what each guest is relied on for in its table.
+//! asked for is read in the engine's record of its turns, and what each guest is relied on for in its table. A guest
+//! moves onto new code only when that code takes what it is relied on for.
 #![cfg(not(target_arch = "wasm32"))]
 
 use aethereal_actor::{
-    ActorRef, AnsweredWith, Bytes, ErasedActorRef, FalseRely, Fault, ProtocolRef, Prover, Reliance, Relied, Speaks,
-    Turn, actor,
+    ActorRef, Answered, AnsweredWith, Beginning, Bytes, Entry, ErasedActorRef, FalseRely, Fault, Given, Handle, Level,
+    ProtocolRef, Prover, Publisher, Reliance, Relied, Speaks, Table, Turn, actor,
 };
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_data::{ActorId, ActorPath, Bound, Kind, KindId, PathSegment, Plain};
 use aethereal_guest_echo as echo;
 use aethereal_substrate::Engine;
-use aethereal_substrate::harness::{Bench, Harness, Ran, Turned, Unheard};
+use aethereal_substrate::harness::{Bench, Harness, Ran, Steps, Turned, Unheard};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 /// The echo guest the build script built.
 const ECHO: &[u8] = include_bytes!(env!("AETHEREAL_GUEST_ECHO"));
+
+/// The echo guest's second build, whose dropper takes no pings.
+const ECHO_V2: &[u8] = include_bytes!(env!("AETHEREAL_GUEST_ECHO_V2"));
 
 /// A word to a surveyor to prove the actor it is made for, by the proof it names.
 #[derive(Plain)]
@@ -71,6 +75,48 @@ impl Listener {
     #[tell]
     fn ping(&mut self, _: echo::Ping, turn: &mut Turn<'_, Self, Speaks<(echo::Pong,)>>) -> Result<(), Fault> {
         turn.to(*turn.from()).send(&echo::Pong { n: 0 })?;
+
+        Ok(())
+    }
+}
+
+/// What the library is made from: the engine's one publisher.
+#[derive(Bound)]
+#[kind(name = "aether.test.shelves")]
+struct Shelves {
+    publisher: Given<Publisher>,
+}
+
+/// A word to the library to publish `blob` as the head of the dropper's kind.
+#[derive(Bound)]
+#[kind(name = "aether.test.publish")]
+struct Publish {
+    blob: Bytes,
+}
+
+/// Why the library did not publish: the engine refused it.
+#[derive(Plain)]
+#[kind(name = "aether.test.unpublished")]
+struct Unpublished;
+
+/// A native root that holds the engine's publisher and publishes what it is told to as the dropper's kind's head.
+#[derive(Bound)]
+#[kind(name = "aether.test.library")]
+struct Library {
+    publisher: Handle<Publisher>,
+}
+
+#[actor]
+impl Library {
+    fn begin(shelves: Shelves, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        Ok(Self { publisher: turn.take(shelves.publisher)? })
+    }
+
+    #[tell]
+    fn publish(&mut self, publish: Publish, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Ok(_) = turn.publish(&self.publisher, &echo::Dropper::NAME, &publish.blob) else {
+            return Err(Fault::new(&Unpublished)?);
+        };
 
         Ok(())
     }
@@ -294,6 +340,89 @@ fn a_guests_host_relies_on_nothing_it_did_not_check_of_a_proof_the_guest_says_it
     assert_eq!(outcomes(&own.turned, own.impostor), vec![Ok(())]);
     assert_eq!(asked_by(&own.turned, own.impostor), vec![(own.impostor.id(), pinged)]);
     assert_eq!(relied_on(&mut own.harness, own.impostor), vec![pinged]);
+
+    Ok(())
+}
+
+/// The path of the dropper under `key`.
+fn dropper_path(key: u64) -> ActorPath {
+    ActorPath::from_root(&PathSegment::new(echo::Dropper::NAME, &key))
+}
+
+/// An engine running guests, the echo guest and its second build put in it as code, with a dropper under each of the
+/// keys 1 and 2 made from the first, a surveyor made for the first dropper, and a library holding the engine's
+/// publisher, each a root, and a harness over it: with the second build.
+fn droppers() -> Result<(Harness<Bench>, Bytes), Unheard> {
+    let mut engine =
+        Engine::new(NonZeroUsize::MIN, 1024, 1 << 20, 1 << 23, 0).with_guests(Arc::new(Runtime::default())).ready();
+    let (Ok(first), Ok(second)) = (engine.put_code(ECHO.to_vec()), engine.put_code(ECHO_V2.to_vec())) else {
+        panic!("both builds of the echo guest are fit to run");
+    };
+    let config = echo::MoverConfig { holds: false };
+    engine.add_root_from::<echo::Dropper>(&first, &1, &config)?;
+    engine.add_root_from::<echo::Dropper>(&first, &2, &config)?;
+    engine.add_root::<Surveyor>(&(), Surveyor { at: dropper_path(1) })?;
+    let Ok(publisher) = engine.publisher() else {
+        panic!("the engine hands out its publisher once");
+    };
+    engine.add_root::<Library>(&(), Shelves { publisher })?;
+
+    Ok((Harness::bare(engine)?, second))
+}
+
+/// The dropper under `key`.
+fn dropper(harness: &mut Harness<Bench>, key: u64) -> ActorRef<echo::Dropper> {
+    let Some(seated) = Table::resolve(harness.host().engine().table(), &dropper_path(key)) else {
+        panic!("the program has a dropper under {key}");
+    };
+
+    ActorRef::found(seated)
+}
+
+/// The version of the code that answered a probe of `dropper`, once it has, or none when it did not answer.
+fn version(harness: &mut Harness<Bench>, dropper: ActorRef<echo::Dropper>) -> Result<Option<u64>, Unheard> {
+    let asked = harness.ask(dropper, &echo::Probe)?;
+    let version = match harness.answer(asked)? {
+        Answered::Yes(report) => Some(report.version),
+        Answered::No(_) => None,
+    };
+
+    Ok(version)
+}
+
+/// The lines `actor` has logged at `Error`, oldest first.
+fn errors<A>(harness: &mut Harness<Bench>, actor: ActorRef<A>) -> Vec<String> {
+    let logged = harness.host().engine().log(actor.seated());
+    let errors = logged.filter_map(|entry| match entry {
+        Entry::Line { level: Level::Error, text } => Some(text.clone()),
+        _ => None,
+    });
+
+    errors.collect()
+}
+
+#[test]
+fn a_guest_relied_on_for_a_kind_its_new_code_drops_stays_on_its_old_code() -> Result<(), Unheard> {
+    // Catches a guest moved onto code that drops a kind a reference to it was proven for, which a cast that finds it
+    // relied on for the protocol then does not check, and a move held back for a guest no proof relies on.
+    let (mut harness, second) = droppers()?;
+    let (surveyor, library) = (harness.root::<Surveyor>(), harness.root::<Library>());
+    let (relied, free) = (dropper(&mut harness, 1), dropper(&mut harness, 2));
+    harness.tell(surveyor, &Survey { by: echo::Proof::Told })?;
+    harness.settle();
+
+    harness.tell(library, &Publish { blob: second })?;
+    harness.settle();
+    let (relied_version, free_version) = (version(&mut harness, relied)?, version(&mut harness, free)?);
+
+    let told_ping = reliance(KindId::of::<echo::Ping>(), AnsweredWith::Nothing, Prover::Program);
+    let refused =
+        format!("did not move to publish 1: it is relied on for {told_ping}, which its new code does not take");
+    assert_eq!(relied_on(&mut harness, relied), vec![told_ping]);
+    assert_eq!(relied_version, Some(1), "the dropper relied on for pings runs its first version");
+    assert_eq!(errors(&mut harness, relied), vec![format!("{refused}; parked")]);
+    assert_eq!(free_version, Some(2), "the dropper no proof relies on moved");
+    assert_eq!(errors(&mut harness, free), Vec::<String>::new());
 
     Ok(())
 }

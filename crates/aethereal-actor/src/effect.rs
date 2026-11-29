@@ -112,8 +112,8 @@ pub enum What {
     /// The guest `on` stands for is relied on for a protocol as a whole by a prover from now on, as `relied_for` names
     /// them: asked beside a [`Self::Relied`] for each of the protocol's kinds it was not relied on for yet, so a proof
     /// of the same protocol by the same code finds it held in one test (ADR-0054). Kept under the guest's id, as
-    /// [`Self::Relied`] is.
-    ReliedFor { on: ActorId, relied_for: ReliedFor },
+    /// [`Self::Relied`] is, and only while the guest runs the code whose type the proof read, `read`.
+    ReliedFor { on: ActorId, relied_for: ReliedFor, read: &'static Declared },
 }
 
 impl Effect {

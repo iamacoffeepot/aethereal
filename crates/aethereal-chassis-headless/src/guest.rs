@@ -817,12 +817,14 @@ impl<'a> Answering<'a> {
     fn proves(&mut self, turn: u32, on: ActorId, written: &[u8]) -> bool {
         let table = self.table;
         let proven = Relying::read_all(written).zip(table.proving(on));
-        let Some((relying, (declared, relied))) = proven else {
+        let Some((relying, provable)) = proven else {
             return false;
         };
+        let declared = provable.declared();
         let lists = relying.clone().all(|relying| declared.lists(relying.kind));
         if lists {
-            self.rely_on(turn, on, (relied, ProtocolId::written(written)), relying);
+            let read = (ProtocolId::written(written), declared);
+            self.rely_on(turn, on, (provable.relied(), read), relying);
         }
 
         lists
@@ -838,10 +840,13 @@ impl<'a> Answering<'a> {
         let Some((relying, sent_as)) = proven else {
             return false;
         };
-        let lists = sent_as.lists_each(relying.clone().map(|relying| relying.kind));
+        let SentAs::Actor(declared) = sent_as else {
+            return false;
+        };
+        let lists = relying.clone().all(|relying| declared.lists(relying.kind));
         if lists {
-            let relied = self.table.reliances(source);
-            self.rely_on(item, source, (relied, ProtocolId::written(written)), relying);
+            let read = (ProtocolId::written(written), declared);
+            self.rely_on(item, source, (self.table.reliances(source), read), relying);
         }
 
         lists
@@ -866,16 +871,16 @@ impl<'a> Answering<'a> {
     }
 
     /// Notes each of `relying` the actor `on` stands for was not relied on for by the call's module as the step began,
-    /// nor the protocol `protocol` as a whole, as `relied` holds, to hand the engine with the records of the call's
-    /// `turn`th turn (ADR-0054).
+    /// nor the protocol `protocol` as a whole, as `relied` holds, by a proof that read its type as `read`, to hand the
+    /// engine with the records of the call's `turn`th turn (ADR-0054).
     fn rely_on(
         &mut self,
         turn: u32,
         on: ActorId,
-        (relied, protocol): (Relied<'_>, ProtocolId),
+        (relied, (protocol, read)): (Relied<'_>, (ProtocolId, &'static Declared)),
         relying: impl Iterator<Item = Relying>,
     ) {
-        let lacking = relied.lacking(ReliedFor { protocol, prover: self.prover }, relying);
+        let lacking = relied.lacking((ReliedFor { protocol, prover: self.prover }, read), relying);
 
         self.given.relied.extend(lacking.map(|relied_on| ReliedIn { turn, on, relied_on }));
     }
@@ -1480,8 +1485,9 @@ impl Guest {
     /// Moves the actor onto `head`, its kind's head, in its part whose `instances` are lent: its state taken out of
     /// the code it runs, at `Within`, and into the head's instance in the part, made there when the part has none: as
     /// it is, when the kinds are the same, or through its new type's `take_over` when their layouts differ. When the
-    /// state is not taken, it is put back, the actor runs on its old code, and it is parked (ADR-0054).
-    fn move_onto(&mut self, head: &Bytes, instances: &mut Instances) -> Upgraded {
+    /// state is not taken, it is put back, the actor runs on its old code, and it is parked (ADR-0054). It is parked
+    /// before anything is taken out when the head's code does not keep what `relied` says it is relied on for.
+    fn move_onto(&mut self, head: &Bytes, relied: Relied<'_>, instances: &mut Instances) -> Upgraded {
         let codes = self.running.code.codes.upgrade();
         let code = codes.as_deref().and_then(|codes| codes.read().ok()?.get(&head.id()).cloned());
         let onto = code.and_then(|code| {
@@ -1496,6 +1502,13 @@ impl Guest {
             let reason = String::from("the head is not code that makes the kind");
             return Upgraded::Parked { reason, ended: Vec::new() };
         };
+        // A guest moves only onto code that takes what it is relied on for, as the step began, so a reference proven
+        // for a kind of it is never sent to code that drops the kind (ADR-0054).
+        if let Some(reliance) = relied.unkept(declared) {
+            self.parked = Parked::On(head.id());
+            let reason = format!("it is relied on for {reliance}, which its new code does not take");
+            return Upgraded::Parked { reason, ended: Vec::new() };
+        }
         let (state, carried) = match self.take_out_state(instances) {
             Ok(taken) => taken,
             Err(broke) => return Upgraded::BrokeMoving { ended: self.ended(broke, instances) },
@@ -1846,7 +1859,7 @@ impl Runs for Guest {
     /// runs other code than `moving`'s head and is not parked there, asks it whether to move, and moves it as
     /// [`Self::move_onto`] says when it answers `Now` (ADR-0054). An actor a trap ended is not asked.
     fn upgrade(&mut self, moving: Moving<'_>) -> Upgraded {
-        let Moving { head, instances } = moving;
+        let Moving { head, instances, relied } = moving;
         let is_behind = self.is_behind(head.id());
         let asks = is_behind && !self.is_lost(instances);
         if !asks {
@@ -1855,7 +1868,7 @@ impl Runs for Guest {
 
         match self.ask(instances) {
             Ok(Upgrade::Later) => Upgraded::Later,
-            Ok(Upgrade::Now) => self.move_onto(head, instances),
+            Ok(Upgrade::Now) => self.move_onto(head, relied, instances),
             Err(broke) => broke,
         }
     }

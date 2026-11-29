@@ -1668,12 +1668,13 @@ impl Table for Host {
 
     /// Asks the host to rely on `on` for the protocol `proving` reads, as the call's turn running, as [`Self::proves`]
     /// does, for a proof the guest checked itself: of itself, its parent, or a child it stood up, which its host checks
-    /// again before it relies on anything (ADR-0054).
-    fn rely(&self, _: Seated, on: Seated, proving: &Proving, _: &mut Vec<Effect>) {
+    /// again before it relies on anything, against the type it holds of the actor, not the one the guest read
+    /// (ADR-0054).
+    fn rely(&self, _: Seated, on: ActorId, (proving, _): (&Proving, &'static Declared), _: &mut Vec<Effect>) {
         let mut written = [0u8; Relying::ROOM];
         let len = Relying::write_all(proving.relying(), &mut written);
 
-        (self.calls.rely)(TURN.get(), on.id.bits(), address(written.as_ptr()), count(len));
+        (self.calls.rely)(TURN.get(), on.bits(), address(written.as_ptr()), count(len));
     }
 
     /// Nothing: the guest holds no other actor's type, and leaves every check of a send to its host, which fails the

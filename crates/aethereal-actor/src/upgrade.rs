@@ -1,7 +1,7 @@
 //! A guest actor that moves onto its kind's new code: what it answers when it is asked, how it builds its state from
 //! the one its old code left, and what the engine lends its host to ask it and move it (ADR-0054).
 
-use crate::{Actor, Declared, Fault, Instances, Portability, Portable, Seated, TakeOverError};
+use crate::{Actor, Declared, Fault, Instances, Portability, Portable, Relied, Seated, TakeOverError};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -77,6 +77,9 @@ pub struct Moving<'a> {
     pub head: &'a crate::Bytes,
     /// The instances of the actor's part, the old code's and the new's among them (ADR-0015).
     pub instances: &'a mut Instances,
+    /// What the actor is relied on for, as the table stood when the step began: a guest does not move onto code that
+    /// does not keep every reliance, so a proof that finds it relied on for a protocol need read no more (ADR-0054).
+    pub relied: Relied<'a>,
 }
 
 /// What became of an actor reached to move onto its kind's head (ADR-0054).

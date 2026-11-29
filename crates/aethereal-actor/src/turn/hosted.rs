@@ -807,7 +807,7 @@ impl<'a> Hosted<'a> {
             return Err(FalseRely);
         }
         let me = self.seat.me;
-        let lacking = self.seat.table.reliances(on).lacking(ReliedFor { protocol, prover }, relying);
+        let lacking = self.seat.table.reliances(on).lacking((ReliedFor { protocol, prover }, declared), relying);
         self.seat.asked.buffers.effects.extend(lacking.map(|relied_on| relied_on.asked(me, on)));
 
         Ok(())

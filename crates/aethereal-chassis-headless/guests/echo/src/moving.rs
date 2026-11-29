@@ -342,3 +342,57 @@ impl Upgrades for Breaker {
         panic!("a breaker's second version takes over no state");
     }
 }
+
+/// An actor whose second version no longer takes pings: one relied on for pings does not move onto it, and one no
+/// proof relies on does (ADR-0054). Its state's layout is the same in both, so a move takes its state in as it is.
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.dropper")]
+pub struct Dropper {
+    count: u64,
+}
+
+impl Dropper {
+    /// What it answers a probe with, counting the probe: the version of the code that handled it.
+    const fn report(&mut self) -> Report {
+        self.count += 1;
+
+        Report { version: VERSION, count: self.count, first_move: false, kept: 0 }
+    }
+}
+
+#[cfg(not(echo_v2))]
+#[actor(key = u64)]
+impl Dropper {
+    fn begin(_: MoverConfig) -> Result<Self, Fault> {
+        Ok(Self { count: 0 })
+    }
+
+    #[request]
+    fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
+        Ok(self.report())
+    }
+
+    #[tell]
+    fn ping(&mut self, _: Ping) -> Result<(), Fault> {
+        Ok(())
+    }
+}
+
+#[cfg(echo_v2)]
+#[actor(key = u64)]
+impl Dropper {
+    fn begin(_: MoverConfig) -> Result<Self, Fault> {
+        Ok(Self { count: 0 })
+    }
+
+    #[request]
+    fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
+        Ok(self.report())
+    }
+}
+
+impl Upgrades for Dropper {
+    fn upgrade(&self) -> Upgrade {
+        Upgrade::Now
+    }
+}

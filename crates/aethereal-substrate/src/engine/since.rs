@@ -10,8 +10,8 @@ use crate::stats::Stats;
 use crate::table::reach;
 use crate::{ActorTable, Blobs, ByActor, Folded, Log};
 use aethereal_actor::{
-    ActorName, BlobHash, BlobId, Bytes, Cycling, Declared, EngineStats, Logged, Moves, Recent, Relied, SeatNumber,
-    Seated, Table, Time,
+    ActorName, BlobHash, BlobId, Bytes, Cycling, Declared, EngineStats, Logged, Moves, Provable, Recent, Relied,
+    Relies, SeatNumber, Seated, Table, Time,
 };
 use aethereal_data::{ActorId, ActorPath, KindId, KindName, PathSegment};
 
@@ -139,8 +139,8 @@ impl Table for Since<'_> {
 
     /// A child stood up in the part since the step began is unheld; any other actor is read from its entry in the
     /// table, in one lookup.
-    fn proving(&self, id: ActorId) -> Option<(&'static Declared, Relied<'_>)> {
-        let stood = self.stood.get(&id.bits()).map(|(_, _, declared)| (*declared, Relied::unheld()));
+    fn proving(&self, id: ActorId) -> Option<Provable<'_>> {
+        let stood = self.stood.get(&id.bits()).map(|(_, _, declared)| Provable::new(declared, Relies::nothing()));
 
         stood.or_else(|| self.table.proving(id))
     }

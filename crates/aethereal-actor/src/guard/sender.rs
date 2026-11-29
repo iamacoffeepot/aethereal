@@ -3,8 +3,8 @@
 #[cfg(feature = "guest")]
 use crate::guest::{Calls, sent_is, sent_proves};
 use crate::{
-    Above, Actor, ActorRef, ChildOf, Children, Declared, Effect, ErasedActorRef, Listed, ProtocolRef, Prover, Proving,
-    Relied, Seated, SentAs, Table,
+    Above, Actor, ActorRef, ChildOf, Children, Declared, Effect, ErasedActorRef, Listed, Listing, ProtocolRef, Prover,
+    Proving, Seated, SentAs, Table,
 };
 use aethereal_data::KindId;
 use alloc::vec::Vec;
@@ -156,18 +156,29 @@ impl<'t> Sender<'t> {
     ///
     /// Only native code reads the engine's stamp, through a table that holds what each actor is relied on for, and
     /// relies as the program; a guest's guard proves through its host, which relies itself.
+    #[allow(clippy::inline_always, reason = "once for every guard that proves a sender, with the kinds to fold")]
+    #[inline(always)]
     fn proves(&self, sent_as: SentAs, proving: &Proving) -> bool {
-        let lists = sent_as.lists_all(proving.kinds());
+        let SentAs::Actor(declared) = sent_as else {
+            return false;
+        };
+
+        // A native sender never moves, so its stamp is all a proof of it reads, and most are native.
+        match declared.listing(proving.kinds()) {
+            Listing::Fixed(lists) => lists,
+            Listing::Moves => self.proves_guest(declared, proving),
+        }
+    }
+
+    /// As [`Self::proves`], of a guest sender that sent the mail as `declared`: kept out of line, as most senders are
+    /// native. The table is read, and the turn's effects borrowed, only here.
+    #[inline(never)]
+    fn proves_guest(&self, declared: &'static Declared, proving: &Proving) -> bool {
+        let lists = declared.lists_all(proving.kinds());
         if lists {
+            let (by, read) = ((self.me, Prover::Program), (proving, declared));
             let relied = self.table.reliances(self.source.id);
-            match relied {
-                // A native sender never moves, and most are native: its turn's effects are not borrowed.
-                Relied::Native => {}
-                Relied::Guest(_) => {
-                    let by = (self.me, Prover::Program);
-                    relied.rely(by, self.source.id, proving, &mut self.effects.borrow_mut());
-                }
-            }
+            relied.rely(by, self.source.id, read, &mut self.effects.borrow_mut());
         }
 
         lists

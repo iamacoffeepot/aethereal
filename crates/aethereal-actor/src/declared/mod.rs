@@ -29,6 +29,7 @@ pub use state::StateSchema;
 
 use crate::{ChildOf, Placement, Spawner, TypeSegment};
 use aethereal_data::{ActorKey, ActorPath, Keyed, KindId, KindName};
+use core::hint;
 use core::marker::PhantomData;
 
 /// What an actor type declares, as the engine reads it: its name, its state's schema, the kind it is configured by,
@@ -54,18 +55,32 @@ pub struct Declared {
     spawns: &'static [KindId],
     /// Each thing it handles.
     handlers: &'static [Handler],
-    /// Which kinds a reference to it may be cast to.
+    /// Which kinds a reference to it may be cast to, and whether an actor of it runs code that may move.
     takes: Takes,
 }
 
-/// Which kinds a type answers a cast for (ADR-0016).
+/// Which kinds a type answers a cast for (ADR-0016), and whether an actor of it runs code that may move onto other
+/// code (ADR-0054): one field, as every proof reads both, and reads them here in one load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Takes {
-    /// Those it lists.
+    /// Those it lists, as the program's own code declares them, which never moves.
     Listed,
+    /// Those it lists, as a guest's section declares them: an actor of it may move onto other code, so a proof of one
+    /// relies on it for what it proves (ADR-0054).
+    ListedByGuest,
     /// Every kind: the outside, whose code takes whatever it is handed (ADR-0036). A guest's section has no way to say
     /// it, so no guest does.
     Every,
+}
+
+/// What a proof finds of a type in the field every proof reads (ADR-0016, ADR-0054).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listing {
+    /// The program's own code, which never moves: whether the type lists every kind the proof asks of it, which is all
+    /// the proof reads.
+    Fixed(bool),
+    /// A guest's code, which may move: what a proof reads next is what the guest is relied on for.
+    Moves,
 }
 
 impl Declared {
@@ -86,6 +101,13 @@ impl Declared {
         handlers: &'static [Handler],
     ) -> Self {
         Self { name, id, state, config, keyed, spawner, depends, spawns, handlers, takes: Takes::Listed }
+    }
+
+    /// The same declaration, as a guest's section declares it: an actor of it runs code that may move (ADR-0015,
+    /// ADR-0054).
+    #[must_use]
+    pub(crate) fn by_guest(self) -> Self {
+        Self { takes: Takes::ListedByGuest, ..self }
     }
 
     /// The declaration of the root type named `name`, of id `id`, whose state is of the schema `state`, configured by
@@ -199,6 +221,39 @@ impl Declared {
         kinds.iter().all(|kind| self.lists(*kind))
     }
 
+    /// What a proof that the type lists every one of `kinds` finds of it, from the one field every proof reads first:
+    /// whether it does, of the program's own code, which is all such a proof reads; or that it is a guest's, whose
+    /// proof reads on (ADR-0016, ADR-0054). Inlined, so a protocol's kinds fold as constants.
+    #[allow(clippy::inline_always, reason = "read by every cast, where the protocol's kinds are constants to fold")]
+    #[inline(always)]
+    #[must_use]
+    pub fn listing(&self, kinds: &[KindId]) -> Listing {
+        match self.takes {
+            Takes::Listed => Listing::Fixed(kinds.iter().all(|kind| self.handles(Role::Kind(*kind)))),
+            Takes::ListedByGuest => Listing::Moves,
+            // Only the outside takes every kind, and few proofs are of it: so the program's own types are tested first.
+            Takes::Every => {
+                hint::cold_path();
+                Listing::Fixed(true)
+            }
+        }
+    }
+
+    /// Whether an actor of the type runs a guest's code, which may move onto other code (ADR-0054).
+    #[must_use]
+    pub const fn moves(&self) -> bool {
+        matches!(self.takes, Takes::ListedByGuest)
+    }
+
+    /// What the type answers mail of `kind` with, one kind or none, when it lists the kind: none when it does not
+    /// (ADR-0059).
+    #[must_use]
+    pub fn answers_to(&self, kind: KindId) -> Option<&'static [KindId]> {
+        let handler = self.handlers.iter().find(|handler| handler.role == Role::Kind(kind))?;
+
+        Some(handler.answers)
+    }
+
     /// Whether the type takes mail of `kind`: it lists the kind, or it falls back.
     #[must_use]
     pub fn takes(&self, kind: KindId) -> bool {
@@ -254,9 +309,12 @@ impl Declared {
 
 impl PartialEq for Declared {
     /// Whether the two declare the same: all but the names in their states' schemas, which a spawn does not read, as
-    /// each id holds its state's layout (ADR-0006).
+    /// each id holds its state's layout (ADR-0006), and whether a guest's section or the program declared it, which is
+    /// where it was read, not what it declares.
     fn eq(&self, other: &Self) -> bool {
         let Self { name, id, state: _, config, keyed, spawner, depends, spawns, handlers, takes } = self;
+        let takes_every = *takes == Takes::Every;
+        let other_takes_every = other.takes == Takes::Every;
 
         *name == other.name
             && *id == other.id
@@ -266,7 +324,7 @@ impl PartialEq for Declared {
             && *depends == other.depends
             && *spawns == other.spawns
             && *handlers == other.handlers
-            && *takes == other.takes
+            && takes_every == other_takes_every
     }
 }
 

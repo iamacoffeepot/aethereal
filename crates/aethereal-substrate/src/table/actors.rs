@@ -3,7 +3,7 @@
 use crate::id::spawned;
 use crate::log::{MOST_RECENT, share};
 use crate::{ByActor, Context, Part, View};
-use aethereal_actor::{Arena, Code, Declared, Effect, Reliances, Relied, ReliedOn, SeatNumber, What};
+use aethereal_actor::{Arena, Declared, Effect, Provable, Relied, ReliedOn, Relies, SeatNumber, What};
 use aethereal_data::{ActorId, PathSegment};
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
@@ -94,20 +94,11 @@ pub struct Entry {
     relies: Relies,
 }
 
-/// What an actor is relied on for (ADR-0054). A guest's reliances are boxed apart from its entry, so the entry every
-/// cast reads stays small, and reads as a [`Relied`] with no branch.
-enum Relies {
-    /// Nothing, ever: a native actor, whose code is the program's own and never moves, so no proof of it relies on it;
-    /// or an actor that has ended, whose entry is kept only to name it.
-    Never,
-    /// What a guest is relied on for, which only grows while it runs: empty as it is made.
-    On(Box<Reliances>),
-}
-
 /// What the view keeps of an effect.
 pub enum Record {
-    /// An actor made from the code `from` was made at `segment`, beneath `above` where it is not a root, in `seat`.
-    Made { above: Option<ActorId>, segment: PathSegment, seat: SeatNumber, from: Code },
+    /// An actor of the type `declared` describes was made at `segment`, beneath `above` where it is not a root, in
+    /// `seat`.
+    Made { above: Option<ActorId>, segment: PathSegment, seat: SeatNumber, declared: &'static Declared },
     /// The actor ended.
     Ended,
     /// The actor runs code whose type `declared` declares from now on, as it moved onto its kind's head (ADR-0054).
@@ -137,36 +128,20 @@ impl Entry {
         self.declared
     }
 
-    /// What the actor is relied on for (ADR-0054).
+    /// What a proof of the actor reads of it: its type, and where its reliances are kept (ADR-0016, ADR-0054).
     #[inline]
+    pub(super) const fn provable(&self) -> Provable<'_> {
+        Provable::new(self.declared, &self.relies)
+    }
+
+    /// What the actor is relied on for (ADR-0054).
     pub(super) fn relied(&self) -> Relied<'_> {
-        match &self.relies {
-            Relies::Never => Relied::Native,
-            Relies::On(reliances) => Relied::Guest(reliances),
-        }
+        self.provable().relied()
     }
 
     /// The entry as it is kept once its actor has ended, only to name it: what it was relied on for is let go of.
     fn ended(self) -> Self {
-        Self { relies: Relies::Never, ..self }
-    }
-}
-
-impl Relies {
-    /// What an actor made from `from` is relied on for as it is made: nothing yet of a guest, and never anything of a
-    /// native actor.
-    fn of(from: Code) -> Self {
-        match from {
-            Code::Linked(_) => Self::Never,
-            Code::Blob(_) => Self::On(Box::default()),
-        }
-    }
-
-    /// Adds `relied_on`, when the actor is a guest.
-    fn add(&mut self, relied_on: ReliedOn) {
-        if let Self::On(reliances) = self {
-            reliances.add(relied_on);
-        }
+        Self { relies: Relies::Nothing, ..self }
     }
 }
 
@@ -184,8 +159,8 @@ impl View for Actors {
     /// used before it asks, so that is two paths with one id or a fault in the engine, and neither has a way on.
     fn fold(shard: &mut Standing, key: u64, record: Record, _: &[Arena]) {
         match record {
-            Record::Made { above, segment, seat, from } => {
-                let (declared, relies) = (from.declared(), Relies::of(from));
+            Record::Made { above, segment, seat, declared } => {
+                let relies = Relies::of(declared);
                 let held = shard.live.insert(key, Entry { above, segment, seat, declared, relies });
                 assert!(
                     held.is_none(),
@@ -201,12 +176,13 @@ impl View for Actors {
             // is relied on for nothing.
             Record::Relied(relied_on) => {
                 if let Some(entry) = shard.live.get_mut(&key) {
-                    entry.relies.add(relied_on);
+                    entry.relies.add(relied_on, entry.declared);
                 }
             }
             // An actor that ended in the step it moved in is kept as it was.
             Record::Moved { declared } => {
                 if let Some(entry) = shard.live.get_mut(&key) {
+                    entry.relies.moved(entry.declared, declared);
                     entry.declared = declared;
                 }
             }
@@ -219,29 +195,33 @@ fn record(effect: &Effect) -> Option<(u64, Record)> {
     let by = effect.by();
     let seat = effect.seated().seat;
     let (id, record) = match effect.what() {
-        What::Root { from } => (by, Record::Made { above: None, segment: from.singleton(), seat, from: *from }),
+        What::Root { from } => {
+            (by, Record::Made { above: None, segment: from.singleton(), seat, declared: from.declared() })
+        }
         What::RootInstanced { from, key } => {
-            (by, Record::Made { above: None, segment: from.instanced(key), seat, from: *from })
+            (by, Record::Made { above: None, segment: from.instanced(key), seat, declared: from.declared() })
         }
         What::Failed(_) | What::Close => (by, Record::Ended),
         What::Moved { declared } => (by, Record::Moved { declared }),
         What::Relied { on, reliance } => (*on, Record::Relied(ReliedOn::Kind(*reliance))),
-        What::ReliedFor { on, relied_for } => (*on, Record::Relied(ReliedOn::Protocol(*relied_for))),
+        What::ReliedFor { on, relied_for, read } => {
+            (*on, Record::Relied(ReliedOn::Protocol { relied_for: *relied_for, read }))
+        }
         _ => {
             let (child, segment) = spawned(effect)?;
-            let from = made_from(effect)?;
+            let declared = made_from(effect)?;
 
-            (child.id, Record::Made { above: Some(by), segment, seat: child.seat, from })
+            (child.id, Record::Made { above: Some(by), segment, seat: child.seat, declared })
         }
     };
 
     Some((id.bits(), record))
 }
 
-/// The code the child `effect` stands up is made from, or none for an effect that stands up no child.
-const fn made_from(effect: &Effect) -> Option<Code> {
+/// What the type of the child `effect` stands up declares, or none for an effect that stands up no child.
+const fn made_from(effect: &Effect) -> Option<&'static Declared> {
     match effect.what() {
-        What::Spawn { from, .. } | What::SpawnInstanced { from, .. } => Some(*from),
+        What::Spawn { from, .. } | What::SpawnInstanced { from, .. } => Some(from.declared()),
         _ => None,
     }
 }

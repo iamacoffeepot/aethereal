@@ -28,10 +28,10 @@ use crate::resource::Reach;
 use crate::{
     Actor, ActorRef, Actors, ActorsWriter, Arena, Asking, Awaited, ChildOf, Children, Claim, Claimed, Code, Declared,
     DependsOn, Due, Effect, Ended, EngineStats, ErasedActorRef, Fault, Gift, Given, Giver, Handle, Held, Instances,
-    Keeping, Keeps, Later, Level, Line, Listed, Logged, MailId, Mailed, Moves, NotOwed, On, Owed, Owes, ParentOf,
-    Parented, Path, PathTo, Payload, ProtocolRef, Prover, Proving, Puts, Reachable, Receives, Recent, Relied, Resource,
-    Runs, SeatNumber, Seated, Seats, Seen, SentAs, Stage, Table, Tie, Tied, Time, Unanswered, Unreadable, Untaken,
-    Watchable, What, Within, Written,
+    Keeping, Keeps, Later, Level, Line, Listed, Listing, Logged, MailId, Mailed, Moves, NotOwed, On, Owed, Owes,
+    ParentOf, Parented, Path, PathTo, Payload, ProtocolRef, Provable, Prover, Proving, Puts, Reachable, Receives,
+    Recent, Resource, Runs, SeatNumber, Seated, Seats, Seen, SentAs, Stage, Table, Tie, Tied, Time, Unanswered,
+    Unreadable, Untaken, Watchable, What, Within, Written,
 };
 use crate::{Answer, Job, JobId, Unrun};
 #[cfg(feature = "std")]
@@ -799,7 +799,7 @@ impl Seat<'_> {
     #[inline]
     fn cast<P: Listed>(&mut self, reference: ErasedActorRef) -> Option<ProtocolRef<P>> {
         let on = reference.seated();
-        let proves = self.proves(on, P::PROVING);
+        let proves = self.proves(reference.id(), P::PROVING);
 
         proves.then(|| ProtocolRef::new(on))
     }
@@ -809,8 +809,8 @@ impl Seat<'_> {
     /// is read from the table, beside what the actor is relied on for, in one lookup.
     #[allow(clippy::inline_always, reason = "once for every cast, where the protocol's kinds are constants to fold")]
     #[inline(always)]
-    fn proves(&mut self, on: Seated, proving: &Proving) -> bool {
-        match self.declared_here(on.id) {
+    fn proves(&mut self, on: ActorId, proving: &Proving) -> bool {
+        match self.declared_here(on) {
             Some(declared) => self.proves_here(on, declared, proving),
             None => self.proves_from_table(on, proving),
         }
@@ -821,25 +821,41 @@ impl Seat<'_> {
     /// which relies as the guest's module itself.
     #[allow(clippy::inline_always, reason = "once for every cast, where the protocol's kinds are constants to fold")]
     #[inline(always)]
-    fn proves_from_table(&mut self, on: Seated, proving: &Proving) -> bool {
-        match self.table.proving(on.id) {
-            // A native actor never moves, so its type is all a proof of it reads; most proofs are of one.
-            Some((declared, Relied::Native)) => declared.lists_all(proving.kinds()),
-            // A guest relied on for the protocol by the program lists it (ADR-0054).
-            Some((_, Relied::Guest(reliances))) if reliances.proven(proving, Prover::Program) => true,
-            Some((declared, relied)) => self.proves_lacking(on, (declared, relied), proving),
-            None => self.table.proves(on.id, proving),
+    fn proves_from_table(&mut self, on: ActorId, proving: &Proving) -> bool {
+        let Some(provable) = self.table.proving(on) else {
+            return self.table.proves(on, proving);
+        };
+
+        // A native actor never moves, so its type is all a proof of it reads, and the field that says it is native is
+        // the one a proof of it reads first; most proofs are of one.
+        match provable.declared().listing(proving.kinds()) {
+            Listing::Fixed(lists) => lists,
+            Listing::Moves => self.proves_guest(on, provable, proving),
         }
     }
 
-    /// As [`Self::proves`], of a guest the table holds as relied on as `relied` holds, and whose type declares
-    /// `declared`, which the program does not rely on for the protocol yet: kept out of line, as a proof that relies on
-    /// a guest for something new is rare beside one that finds it relied on.
+    /// As [`Self::proves`], of a guest the table holds as `provable` reads it: one relied on for the protocol by the
+    /// program lists it, as a guest moves only onto code that keeps what it is relied on for (ADR-0054).
+    #[allow(clippy::inline_always, reason = "once for every cast of a guest, the most of which find it relied on")]
+    #[inline(always)]
+    fn proves_guest(&mut self, on: ActorId, provable: Provable<'_>, proving: &Proving) -> bool {
+        if provable.proven(proving, Prover::Program) {
+            return true;
+        }
+
+        self.proves_lacking(on, provable, proving)
+    }
+
+    /// As [`Self::proves`], of a guest the table holds as `provable` reads it, which the program does not rely on for
+    /// the protocol yet: kept out of line, as a proof that relies on a guest for something new is rare beside one that
+    /// finds it relied on.
     #[inline(never)]
-    fn proves_lacking(&mut self, on: Seated, (declared, relied): (&Declared, Relied<'_>), proving: &Proving) -> bool {
+    fn proves_lacking(&mut self, on: ActorId, provable: Provable<'_>, proving: &Proving) -> bool {
+        let declared = provable.declared();
         let lists = declared.lists_all(proving.kinds());
         if lists {
-            relied.ask((self.me, Prover::Program), on.id, proving, &mut self.asked.buffers.effects);
+            let (by, read) = ((self.me, Prover::Program), (proving, declared));
+            provable.relied().ask(by, on, read, &mut self.asked.buffers.effects);
         }
 
         lists
@@ -848,10 +864,10 @@ impl Seat<'_> {
     /// As [`Self::proves`], of an actor whose type `declared` this turn holds without the table: itself, its parent, or
     /// a child it stood up. Kept out of line, as most casts are of actors the table holds.
     #[inline(never)]
-    fn proves_here(&mut self, on: Seated, declared: &Declared, proving: &Proving) -> bool {
+    fn proves_here(&mut self, on: ActorId, declared: &'static Declared, proving: &Proving) -> bool {
         let lists = declared.lists_all(proving.kinds());
         if lists {
-            self.table.rely(self.me, on, proving, &mut self.asked.buffers.effects);
+            self.table.rely(self.me, on, (proving, declared), &mut self.asked.buffers.effects);
         }
 
         lists

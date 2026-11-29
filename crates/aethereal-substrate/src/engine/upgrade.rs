@@ -87,7 +87,8 @@ impl Reading<'_> {
             return Upgrading::Stays;
         };
         let kind = actor.declared().name();
-        let upgraded = actor.upgrade(Moving { head: head.blob(), instances });
+        let relied = self.table.reliances(me.id);
+        let upgraded = actor.upgrade(Moving { head: head.blob(), instances, relied });
         // Most batches are of an actor on its kind's head.
         let Some(became) = Became::of(&upgraded) else {
             return Upgrading::Stays;
@@ -168,7 +169,7 @@ impl Engine {
             return;
         }
         let (kind, number, upgraded) = {
-            let Self { actors, instances, heads, .. } = self;
+            let Self { actors, instances, heads, table, .. } = self;
             let Some(Held { actor: Holding::Here(actor), .. }) = actors[part].get_mut(me) else {
                 return;
             };
@@ -176,7 +177,8 @@ impl Engine {
             let Some(head) = heads.shard(HEADS).head(kind) else {
                 return;
             };
-            let moving = Moving { head: head.blob(), instances: &mut instances[part] };
+            let relied = table.reliances(me.id);
+            let moving = Moving { head: head.blob(), instances: &mut instances[part], relied };
 
             (kind, head.number(), actor.upgrade(moving))
         };

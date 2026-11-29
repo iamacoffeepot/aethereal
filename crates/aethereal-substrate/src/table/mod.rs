@@ -9,7 +9,7 @@ use crate::id::{child_id, path_id};
 use crate::{Column, Context, Folded, Routed};
 pub use actors::Actors;
 use actors::Entry;
-use aethereal_actor::{BlobHash, BlobId, Bytes, Declared, Effect, Relied, SeatNumber, Seated, Table, Time};
+use aethereal_actor::{BlobHash, BlobId, Bytes, Declared, Effect, Provable, Relied, SeatNumber, Seated, Table, Time};
 use aethereal_data::{ActorId, ActorPath, KindId, KindName, PathSegment};
 use std::collections::HashSet;
 use std::hash::BuildHasherDefault;
@@ -75,8 +75,8 @@ impl Table for ActorTable {
     }
 
     /// Both from the actor's entry, in one lookup.
-    fn proving(&self, id: ActorId) -> Option<(&'static Declared, Relied<'_>)> {
-        self.entry(id).map(|entry| (entry.declared(), entry.relied()))
+    fn proving(&self, id: ActorId) -> Option<Provable<'_>> {
+        self.entry(id).map(Entry::provable)
     }
 
     /// The table holds no blobs: a turn reads them through what the engine opens it with, beside the table.

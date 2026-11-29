@@ -2,7 +2,7 @@
 
 mod moving;
 
-pub use moving::{Breaker, Keep, Keeper, LetGo, Mover, MoverConfig, Probe, Report, Stubborn};
+pub use moving::{Breaker, Dropper, Keep, Keeper, LetGo, Mover, MoverConfig, Probe, Report, Stubborn};
 
 use aethereal_actor::{
     ActorRef, Answered, Anywhere, Beginning, BlobId, Bytes, Ended, Ending, ErasedActorRef, Fault, Given, Handle, Held,
@@ -2110,6 +2110,7 @@ aethereal_actor::guest!(
     Keeper,
     Stubborn,
     Breaker,
+    Dropper,
     Litter,
     Homebody,
     Relier,
