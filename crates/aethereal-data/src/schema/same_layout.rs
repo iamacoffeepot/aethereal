@@ -2,7 +2,7 @@
 
 use crate::kind::layout::{float_code, integer_code};
 use crate::schema::nodes::node_index;
-use crate::{FieldsNode, ProtocolNode, SchemaNode, SchemaNodes};
+use crate::{Answered, FieldsNode, SchemaNode, SchemaNodes};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
@@ -92,7 +92,7 @@ enum NamelessProtocol {
     /// Classed where protocols are ignored: every reference written alike is one layout.
     Ignored,
     /// The protocol the node names.
-    Named(ProtocolNode),
+    Named(Vec<Answered>),
 }
 
 /// Whether a class's references are told apart by the protocols they name.

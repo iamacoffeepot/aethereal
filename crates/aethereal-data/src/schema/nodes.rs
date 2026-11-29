@@ -2,8 +2,8 @@
 
 use crate::plain::write_count;
 use crate::{
-    Boundary, Decode, DecodeError, Element, Encode, EncodeError, Field, Float, Integer, KindPtr, Plain, ProtocolNode,
-    Reader, Schema, Shape, Writer,
+    Answered, Boundary, Decode, DecodeError, Element, Encode, EncodeError, Field, Float, Integer, Plain, Reader,
+    Schema, Shape, Writer,
 };
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -47,11 +47,11 @@ pub enum SchemaNode {
     },
     /// Last, so the variants before it keep their selectors (ADR-0038).
     Json,
-    /// A reference: the node its bytes are written as, and the protocol it names (ADR-0016). After `Json`, so the
-    /// variants before it keep their selectors.
+    /// A reference: the node its bytes are written as, and the protocol it names, ascending by kind and each kind once
+    /// (ADR-0006, ADR-0016). After `Json`, so the variants before it keep their selectors.
     Reference {
         written: u32,
-        protocol: ProtocolNode,
+        protocol: Vec<Answered>,
     },
 }
 
@@ -153,15 +153,8 @@ impl SchemaNodes {
     /// The flat form of `shape`: children before parents, equal shapes sharing one node, the root last.
     #[must_use]
     pub fn of(shape: &Shape) -> Self {
-        Self::of_in(shape, &[])
-    }
-
-    /// The flat form of `shape` as a member of the cycle of `members`: a reference names each of them by its place in
-    /// the list, and every other kind by its id.
-    #[must_use]
-    pub fn of_in(shape: &Shape, members: &[KindPtr]) -> Self {
         let mut earlier = Vec::new();
-        let root = node_of(shape, &mut earlier, members);
+        let root = node_of(shape, &mut earlier);
 
         Self { earlier, root }
     }
@@ -172,7 +165,7 @@ impl SchemaNodes {
         let mut earlier = Vec::new();
         let mut flat = Vec::new();
         for (field, shape) in fields {
-            let child = intern(shape, &mut earlier, &[]);
+            let child = intern(shape, &mut earlier);
             flat.push(FieldNode { name: String::from(*field), shape: child });
         }
         let root = SchemaNode::Struct { name: String::from(name), fields: flat };
@@ -263,7 +256,7 @@ pub(super) fn node_index(position: usize) -> u32 {
 /// Returns the shape's own node, interning its children first without pushing it.
 ///
 /// A `Shape` is a finite tree, so the recursion below is bounded by the type.
-fn node_of(shape: &Shape, earlier: &mut Vec<SchemaNode>, members: &[KindPtr]) -> SchemaNode {
+fn node_of(shape: &Shape, earlier: &mut Vec<SchemaNode>) -> SchemaNode {
     match *shape {
         Shape::Boolean => SchemaNode::Boolean,
         Shape::Integer(kind) => SchemaNode::Integer(kind),
@@ -272,26 +265,26 @@ fn node_of(shape: &Shape, earlier: &mut Vec<SchemaNode>, members: &[KindPtr]) ->
         Shape::Bytes => SchemaNode::Bytes,
         Shape::Json => SchemaNode::Json,
         Shape::Option(inner) => {
-            let child = intern(inner, earlier, members);
+            let child = intern(inner, earlier);
             SchemaNode::Option(child)
         }
         Shape::Sequence(inner) => {
-            let child = intern(inner, earlier, members);
+            let child = intern(inner, earlier);
             SchemaNode::Sequence(child)
         }
         Shape::Array { element, length } => {
-            let child = intern(element, earlier, members);
+            let child = intern(element, earlier);
             SchemaNode::Array { element: child, length }
         }
         Shape::Map { key, value } => {
-            let key_child = intern(key, earlier, members);
-            let value_child = intern(value, earlier, members);
+            let key_child = intern(key, earlier);
+            let value_child = intern(value, earlier);
             SchemaNode::Map { key: key_child, value: value_child }
         }
         Shape::Struct { name, fields } => {
             let mut flat = Vec::new();
             for field in fields {
-                let child = intern(&field.shape, earlier, members);
+                let child = intern(&field.shape, earlier);
                 let entry = FieldNode { name: String::from(field.name), shape: child };
                 flat.push(entry);
             }
@@ -300,7 +293,7 @@ fn node_of(shape: &Shape, earlier: &mut Vec<SchemaNode>, members: &[KindPtr]) ->
         Shape::Tuple { elements } => {
             let mut flat = Vec::new();
             for element in elements {
-                let child = intern(element, earlier, members);
+                let child = intern(element, earlier);
                 flat.push(child);
             }
             SchemaNode::Tuple { elements: flat }
@@ -308,32 +301,32 @@ fn node_of(shape: &Shape, earlier: &mut Vec<SchemaNode>, members: &[KindPtr]) ->
         Shape::Enum { name, variants } => {
             let mut flat = Vec::new();
             for variant in variants {
-                let fields = intern_fields(&variant.fields, earlier, members);
+                let fields = intern_fields(&variant.fields, earlier);
                 let entry = VariantNode { name: String::from(variant.name), selector: variant.selector, fields };
                 flat.push(entry);
             }
             SchemaNode::Enum { name: String::from(name), variants: flat }
         }
         Shape::Reference { written, protocol } => {
-            let child = intern(written, earlier, members);
-            SchemaNode::Reference { written: child, protocol: protocol.node_in(members) }
+            let child = intern(written, earlier);
+            SchemaNode::Reference { written: child, protocol: super::protocol::protocol_node(protocol) }
         }
     }
 }
 
 /// Returns the index for `shape`, pushing its node when no equal node is present.
-fn intern(shape: &Shape, earlier: &mut Vec<SchemaNode>, members: &[KindPtr]) -> u32 {
-    let node = node_of(shape, earlier, members);
+fn intern(shape: &Shape, earlier: &mut Vec<SchemaNode>) -> u32 {
+    let node = node_of(shape, earlier);
     find_or_push(node, earlier)
 }
 
 /// Interns one variant's fields.
-fn intern_fields(fields: &crate::Fields, earlier: &mut Vec<SchemaNode>, members: &[KindPtr]) -> FieldsNode {
+fn intern_fields(fields: &crate::Fields, earlier: &mut Vec<SchemaNode>) -> FieldsNode {
     match fields {
         crate::Fields::Named(named) => {
             let mut flat = Vec::new();
             for field in *named {
-                let child = intern(&field.shape, earlier, members);
+                let child = intern(&field.shape, earlier);
                 let entry = FieldNode { name: String::from(field.name), shape: child };
                 flat.push(entry);
             }
@@ -342,7 +335,7 @@ fn intern_fields(fields: &crate::Fields, earlier: &mut Vec<SchemaNode>, members:
         crate::Fields::Unnamed(shapes) => {
             let mut flat = Vec::new();
             for shape in *shapes {
-                let child = intern(shape, earlier, members);
+                let child = intern(shape, earlier);
                 flat.push(child);
             }
             FieldsNode::Unnamed(flat)
@@ -626,7 +619,7 @@ fn reject_repeated_selector(nodes: &[SchemaNode]) -> Result<(), DecodeError> {
 fn reject_unordered_kinds(nodes: &[SchemaNode]) -> Result<(), DecodeError> {
     for (position, node) in nodes.iter().enumerate() {
         if let SchemaNode::Reference { protocol, .. } = node
-            && !protocol.is_ascending()
+            && !super::protocol::is_ascending(protocol)
         {
             let index = node_index(position);
             let fault = SchemaFault::UnorderedKinds;

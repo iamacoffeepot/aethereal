@@ -7,6 +7,7 @@ pub mod image;
 mod tests;
 
 use crate::Renderer;
+use crate::readback::Region;
 use crate::readback::{Pixels, ReadBack, ReadRefused, Readable};
 use crate::texture::TextureFormat;
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
@@ -15,7 +16,6 @@ use aethereal_pace::{Pace, PaceRead, Pacer, ReadPace};
 use aethereal_tools::{Call, Called, Output, Tool, ToolSheet, Tooling};
 use aethereal_window::WindowId;
 use encode::{Encode, Encoded};
-use image::Region;
 use std::collections::BTreeMap;
 
 /// The most bytes reading an input may take: a window, a crop, and a size.
