@@ -216,3 +216,86 @@ fn an_actor_s_end_takes_what_it_made_out_of_the_totals() {
     assert_eq!(totals(&kept), before);
     assert_eq!(totals(&kept), walked(&kept));
 }
+
+#[test]
+fn stamp_pool_reuses_and_grows_within_the_query_limit() {
+    // Catches a zero-pass timed frame allocating an empty query set, a timed frame past the query limit exceeding
+    // `wgpu::QUERY_SET_MAX_QUERIES`, a pass past the frame's timed count writing out of range, or returned staging
+    // buffers left unpooled or pooled across a capacity change.
+    let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor {
+        required_features: wgpu::Features::TIMESTAMP_QUERY,
+        ..Default::default()
+    });
+    let mut pool = StampPool::Unmade;
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+
+    assert_eq!(pool.prepare(&device, 0), 0);
+    assert!(matches!(pool, StampPool::Unmade), "a zero-pass frame allocates no query set");
+    assert!(pool.writes(0, 0).is_none());
+    assert!(pool.compute_writes(0, 0).is_none());
+    assert!(pool.resolve(&device, &mut encoder, 0, 1.0, Named::Unnamed).is_none());
+
+    assert_eq!(pool.prepare(&device, 3), 3);
+    assert!(matches!(&pool, StampPool::Ready(stamps) if stamps.capacity == 4));
+    assert!(pool.writes(0, 3).is_some());
+    assert!(pool.writes(2, 3).is_some());
+    assert!(pool.writes(3, 3).is_none(), "passes past the frame's count write no timestamp");
+    assert!(pool.compute_writes(2, 3).is_some());
+    assert!(pool.compute_writes(3, 3).is_none());
+
+    let Some(Reading::Stamps { buffer: first, bytes, .. }) =
+        pool.resolve(&device, &mut encoder, 3, 1.0, Named::Unnamed)
+    else {
+        panic!("a timed frame resolves its timestamps");
+    };
+    assert_eq!(bytes, 3 * 2 * wgpu::QUERY_SIZE as usize);
+    assert_eq!(first.size(), 4 * 2 * u64::from(wgpu::QUERY_SIZE));
+
+    pool.give_back(first);
+    assert_eq!(pool.prepare(&device, 4), 4);
+    assert!(
+        matches!(&pool, StampPool::Ready(stamps) if stamps.capacity == 4 && stamps.reads.len() == 1),
+        "a frame within capacity reuses the query set and keeps idle readback buffers"
+    );
+
+    let Some(Reading::Stamps { buffer: reused, bytes, .. }) =
+        pool.resolve(&device, &mut encoder, 4, 1.0, Named::Unnamed)
+    else {
+        panic!("a second timed frame resolves into the reused staging buffer");
+    };
+    assert_eq!(bytes, 4 * 2 * wgpu::QUERY_SIZE as usize);
+    assert!(matches!(&pool, StampPool::Ready(stamps) if stamps.reads.is_empty()));
+
+    let size = reused.size();
+    pool.give_back(reused);
+    for _ in 0..(SPARE_STAMP_READS + 2) {
+        let extra = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        pool.give_back(extra);
+    }
+    assert!(matches!(&pool, StampPool::Ready(stamps) if stamps.reads.len() == SPARE_STAMP_READS));
+
+    assert_eq!(pool.prepare(&device, 5), 5);
+    assert!(matches!(&pool, StampPool::Ready(stamps) if stamps.capacity == 8 && stamps.reads.is_empty()));
+    let old_size = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    pool.give_back(old_size);
+    assert!(
+        matches!(&pool, StampPool::Ready(stamps) if stamps.reads.is_empty()),
+        "a buffer from a smaller capacity is dropped, not pooled"
+    );
+
+    const { assert!(MOST_TIMED_PASSES * 2 <= wgpu::QUERY_SET_MAX_QUERIES) };
+    assert_eq!(pool.prepare(&device, MOST_TIMED_PASSES + 500), MOST_TIMED_PASSES);
+    assert!(matches!(&pool, StampPool::Ready(stamps) if stamps.capacity == MOST_TIMED_PASSES));
+    assert!(pool.writes(MOST_TIMED_PASSES - 1, MOST_TIMED_PASSES).is_some());
+    assert!(pool.writes(MOST_TIMED_PASSES, MOST_TIMED_PASSES).is_none());
+}
