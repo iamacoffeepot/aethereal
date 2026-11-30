@@ -1,3 +1,4 @@
+use core::f32::consts::PI;
 use core::ops::Mul;
 
 use aethereal_data::Plain;
@@ -229,39 +230,80 @@ impl Mat4 {
         }
     }
 
-    /// Returns a perspective projection. `vertical_fov` in radians; `near` and `far` are positive
-    /// distances; depth 0 at `near`, 1 at `far`.
+    /// Returns a perspective projection, or `None` when the frustum is degenerate (`vertical_fov` not strictly
+    /// between `0` and `PI`, `aspect`, `near`, or `far` not positive and finite, `near == far`, or any entry not
+    /// finite). `vertical_fov` is in radians; `near` and `far` are positive distances; depth is `0` at `near` and `1`
+    /// at `far` (ADR-0005).
     #[inline]
-    pub fn perspective(vertical_fov: f32, aspect: f32, near: f32, far: f32) -> Self {
+    #[must_use]
+    pub fn perspective(vertical_fov: f32, aspect: f32, near: f32, far: f32) -> Option<Self> {
+        let valid_fov = vertical_fov > 0.0 && vertical_fov < PI;
+        let valid_aspect = aspect > 0.0 && aspect.is_finite();
+        let valid_near = near > 0.0 && near.is_finite();
+        let valid_far = far > 0.0 && far.is_finite();
+        let span = near - far;
+        let valid_span = span != 0.0 && span.is_finite();
+        let valid = valid_fov && valid_aspect && valid_near && valid_far && valid_span;
+        if !valid {
+            return None;
+        }
         let half = vertical_fov * 0.5;
         let focal = 1.0 / libm::tanf(half);
-        let depth = far / (near - far);
-        let distance = near * far / (near - far);
-        Self {
+        let horizontal = focal / aspect;
+        let depth = far / span;
+        let distance = near * far / span;
+        let finite = horizontal.is_finite() && focal.is_finite() && depth.is_finite() && distance.is_finite();
+        if !finite {
+            return None;
+        }
+        Some(Self {
             columns: [
-                Vec4::new(focal / aspect, 0.0, 0.0, 0.0),
+                Vec4::new(horizontal, 0.0, 0.0, 0.0),
                 Vec4::new(0.0, focal, 0.0, 0.0),
                 Vec4::new(0.0, 0.0, depth, -1.0),
                 Vec4::new(0.0, 0.0, distance, 0.0),
             ],
-        }
+        })
     }
 
-    /// Returns an orthographic projection for the box from (`left`, `bottom`, `near`) to
-    /// (`right`, `top`, `far`).
+    /// Returns an orthographic projection for the box from (`left`, `bottom`, `near`) to (`right`, `top`, `far`), or
+    /// `None` when any axis has zero span or any entry is not finite (ADR-0005).
     #[inline]
-    pub fn orthographic(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Self {
+    #[must_use]
+    pub fn orthographic(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Option<Self> {
         let width = right - left;
         let height = top - bottom;
         let depth = near - far;
-        Self {
-            columns: [
-                Vec4::new(2.0 / width, 0.0, 0.0, 0.0),
-                Vec4::new(0.0, 2.0 / height, 0.0, 0.0),
-                Vec4::new(0.0, 0.0, 1.0 / depth, 0.0),
-                Vec4::new(-(right + left) / width, -(top + bottom) / height, near / depth, 1.0),
-            ],
+        let valid_width = width != 0.0 && width.is_finite();
+        let valid_height = height != 0.0 && height.is_finite();
+        let valid_depth = depth != 0.0 && depth.is_finite();
+        let valid = valid_width && valid_height && valid_depth;
+        if !valid {
+            return None;
         }
+        let scale_x = 2.0 / width;
+        let scale_y = 2.0 / height;
+        let scale_z = 1.0 / depth;
+        let offset_x = -(right + left) / width;
+        let offset_y = -(top + bottom) / height;
+        let offset_z = near / depth;
+        let finite = scale_x.is_finite()
+            && scale_y.is_finite()
+            && scale_z.is_finite()
+            && offset_x.is_finite()
+            && offset_y.is_finite()
+            && offset_z.is_finite();
+        if !finite {
+            return None;
+        }
+        Some(Self {
+            columns: [
+                Vec4::new(scale_x, 0.0, 0.0, 0.0),
+                Vec4::new(0.0, scale_y, 0.0, 0.0),
+                Vec4::new(0.0, 0.0, scale_z, 0.0),
+                Vec4::new(offset_x, offset_y, offset_z, 1.0),
+            ],
+        })
     }
 }
 
@@ -393,7 +435,9 @@ mod tests {
     // The inverse undoes a perspective projection.
     #[test]
     fn inverse_undoes_perspective() {
-        let projection = Mat4::perspective(FRAC_PI_2 * 0.8, 1.6, 0.5, 40.0);
+        let Some(projection) = Mat4::perspective(FRAC_PI_2 * 0.8, 1.6, 0.5, 40.0) else {
+            panic!("a valid frustum builds a perspective projection");
+        };
         let Some(inverted) = projection.inverse() else {
             panic!("a perspective projection inverts");
         };
@@ -416,7 +460,9 @@ mod tests {
     // A point on the plane through the eye has no projection.
     #[test]
     fn project_point_on_eye_plane_is_none() {
-        let projection = Mat4::perspective(FRAC_PI_2, 1.0, 1.0, 10.0);
+        let Some(projection) = Mat4::perspective(FRAC_PI_2, 1.0, 1.0, 10.0) else {
+            panic!("a valid frustum builds a perspective projection");
+        };
         assert_eq!(projection.project_point(Vec3::new(1.0, 2.0, 0.0)), None);
     }
 
@@ -432,7 +478,9 @@ mod tests {
     // Tripwire: perspective depth is 0 at `near` and 1 at `far`.
     #[test]
     fn perspective_maps_near_to_zero_far_to_one() {
-        let projection = Mat4::perspective(FRAC_PI_2, 1.0, 1.0, 10.0);
+        let Some(projection) = Mat4::perspective(FRAC_PI_2, 1.0, 1.0, 10.0) else {
+            panic!("a valid frustum builds a perspective projection");
+        };
         let near_clip = projection * Vec4::new(0.0, 0.0, -1.0, 1.0);
         let far_clip = projection * Vec4::new(0.0, 0.0, -10.0, 1.0);
         let near_depth = near_clip.z / near_clip.w;
@@ -446,12 +494,30 @@ mod tests {
     // Tripwire: orthographic corners map to the cube corners.
     #[test]
     fn orthographic_maps_box_corners() {
-        let projection = Mat4::orthographic(-1.0, 1.0, -1.0, 1.0, 1.0, 10.0);
+        let Some(projection) = Mat4::orthographic(-1.0, 1.0, -1.0, 1.0, 1.0, 10.0) else {
+            panic!("a valid box builds an orthographic projection");
+        };
         let near_corner = projection * Vec4::new(-1.0, -1.0, -1.0, 1.0);
         let far_corner = projection * Vec4::new(1.0, 1.0, -10.0, 1.0);
         let near_placed = close_vec4(near_corner, Vec4::new(-1.0, -1.0, 0.0, 1.0), 1e-5);
         let far_placed = close_vec4(far_corner, Vec4::new(1.0, 1.0, 1.0, 1.0), 1e-5);
         assert!(near_placed);
         assert!(far_placed);
+    }
+
+    // Catches degenerate projection parameters producing infinities or NaN instead of `None`.
+    #[test]
+    fn degenerate_projections_are_none() {
+        assert_eq!(Mat4::perspective(0.0, 1.0, 1.0, 10.0), None);
+        assert_eq!(Mat4::perspective(PI, 1.0, 1.0, 10.0), None);
+        assert_eq!(Mat4::perspective(FRAC_PI_2, 0.0, 1.0, 10.0), None);
+        assert_eq!(Mat4::perspective(FRAC_PI_2, 1.0, 5.0, 5.0), None);
+        assert_eq!(Mat4::perspective(FRAC_PI_2, 1.0, 0.0, 10.0), None);
+        assert_eq!(Mat4::perspective(FRAC_PI_2, f32::NAN, 1.0, 10.0), None);
+
+        assert_eq!(Mat4::orthographic(1.0, 1.0, -1.0, 1.0, 1.0, 10.0), None);
+        assert_eq!(Mat4::orthographic(-1.0, 1.0, 2.0, 2.0, 1.0, 10.0), None);
+        assert_eq!(Mat4::orthographic(-1.0, 1.0, -1.0, 1.0, 3.0, 3.0), None);
+        assert_eq!(Mat4::orthographic(f32::NEG_INFINITY, 1.0, -1.0, 1.0, 1.0, 10.0), None);
     }
 }

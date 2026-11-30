@@ -76,16 +76,21 @@ impl Vec2 {
     }
 
     /// Returns `self` with length one. Zero length gives `ZERO`.
+    /// Scales by the largest component first so very large or very small vectors do not overflow or underflow.
     #[inline]
     pub fn normalize(self) -> Self {
-        let length = self.length();
-        let nonzero = length > 0.0;
-        if nonzero {
-            let reciprocal = 1.0 / length;
-            self * reciprocal
-        } else {
-            Self::ZERO
+        let max = self.x.abs().max(self.y.abs());
+        if !max.is_finite() {
+            if max.is_nan() {
+                return self;
+            }
+            return Self::ZERO;
         }
+        if max == 0.0 {
+            return Self::ZERO;
+        }
+        let scaled = self / max;
+        scaled / scaled.length()
     }
 
     /// Returns the linear interpolation between `self` and `other` at `amount`.
