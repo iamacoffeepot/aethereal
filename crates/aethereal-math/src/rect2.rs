@@ -49,29 +49,41 @@ impl Rect2 {
         finite_min_x && finite_min_y && finite_max_x && finite_max_y
     }
 
-    /// Returns `max - min`.
+    /// Returns `max - min`, or `Vec2::ZERO` when `self` is empty.
     #[inline]
     pub fn size(self) -> Vec2 {
+        if self.is_empty() {
+            return Vec2::ZERO;
+        }
         self.max - self.min
     }
 
-    /// Returns the width of `self`.
+    /// Returns the width of `self`, or `0.0` when `self` is empty.
     #[inline]
     #[must_use]
     pub fn width(self) -> f32 {
+        if self.is_empty() {
+            return 0.0;
+        }
         self.max.x - self.min.x
     }
 
-    /// Returns the height of `self`.
+    /// Returns the height of `self`, or `0.0` when `self` is empty.
     #[inline]
     #[must_use]
     pub fn height(self) -> f32 {
+        if self.is_empty() {
+            return 0.0;
+        }
         self.max.y - self.min.y
     }
 
-    /// Returns the centre of `self`.
+    /// Returns the centre of `self`, or `Vec2::ZERO` when `self` is empty.
     #[inline]
     pub fn center(self) -> Vec2 {
+        if self.is_empty() {
+            return Vec2::ZERO;
+        }
         (self.min + self.max) * 0.5
     }
 
@@ -297,5 +309,14 @@ mod tests {
         assert!(parts[1].is_empty());
         assert!(parts[2].is_empty());
         assert_eq!(parts[3], rect(5.0, 0.0, 10.0, 10.0));
+    }
+
+    // Catches `Rect2::EMPTY.center()` producing NaN and `size()`/`width()`/`height()` producing negative infinity.
+    #[test]
+    fn empty_center_and_size_are_zero() {
+        assert_eq!(Rect2::EMPTY.center(), Vec2::ZERO);
+        assert_eq!(Rect2::EMPTY.size(), Vec2::ZERO);
+        assert_eq!(Rect2::EMPTY.width(), 0.0);
+        assert_eq!(Rect2::EMPTY.height(), 0.0);
     }
 }

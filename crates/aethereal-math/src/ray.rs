@@ -75,7 +75,9 @@ mod tests {
     #[test]
     fn centre_ray_runs_from_near_plane_to_target() {
         let view = Mat4::look_at(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, Vec3::Y);
-        let projection = Mat4::perspective(FRAC_PI_2, 1.0, 1.0, 10.0);
+        let Some(projection) = Mat4::perspective(FRAC_PI_2, 1.0, 1.0, 10.0) else {
+            panic!("a valid frustum builds a perspective projection");
+        };
         let Some(inverse) = (projection * view).inverse() else {
             panic!("a view-projection inverts");
         };
@@ -93,7 +95,9 @@ mod tests {
     // An orthographic projection casts parallel rays offset by the screen position.
     #[test]
     fn orthographic_rays_are_parallel_and_offset() {
-        let projection = Mat4::orthographic(-2.0, 2.0, -2.0, 2.0, 0.1, 10.0);
+        let Some(projection) = Mat4::orthographic(-2.0, 2.0, -2.0, 2.0, 0.1, 10.0) else {
+            panic!("a valid box builds an orthographic projection");
+        };
         let Some(inverse) = (projection * Mat4::IDENTITY).inverse() else {
             panic!("an orthographic projection inverts");
         };

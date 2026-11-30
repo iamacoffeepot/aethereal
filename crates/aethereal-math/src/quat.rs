@@ -79,16 +79,22 @@ impl Quat {
     }
 
     /// Returns `self` with length one. Zero length gives `IDENTITY`.
+    /// Scales by the largest component first so very large or very small quaternions do not overflow or underflow.
     #[inline]
     pub fn normalize(self) -> Self {
-        let length = self.length();
-        let nonzero = length > 0.0;
-        if nonzero {
-            let reciprocal = 1.0 / length;
-            Self::new(self.x * reciprocal, self.y * reciprocal, self.z * reciprocal, self.w * reciprocal)
-        } else {
-            Self::IDENTITY
+        let max = self.x.abs().max(self.y.abs()).max(self.z.abs()).max(self.w.abs());
+        if !max.is_finite() {
+            if max.is_nan() {
+                return self;
+            }
+            return Self::IDENTITY;
         }
+        if max == 0.0 {
+            return Self::IDENTITY;
+        }
+        let scaled = Self::new(self.x / max, self.y / max, self.z / max, self.w / max);
+        let reciprocal = 1.0 / scaled.length();
+        Self::new(scaled.x * reciprocal, scaled.y * reciprocal, scaled.z * reciprocal, scaled.w * reciprocal)
     }
 
     /// Returns the conjugate of `self`.

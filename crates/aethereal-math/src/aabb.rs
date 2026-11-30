@@ -42,15 +42,21 @@ impl Aabb {
         empty_x || empty_y || empty_z
     }
 
-    /// Returns the centre of `self`.
+    /// Returns the centre of `self`, or `Vec3::ZERO` when `self` is empty.
     #[inline]
     pub fn center(self) -> Vec3 {
+        if self.is_empty() {
+            return Vec3::ZERO;
+        }
         (self.min + self.max) * 0.5
     }
 
-    /// Returns `max - min`.
+    /// Returns `max - min`, or `Vec3::ZERO` when `self` is empty.
     #[inline]
     pub fn size(self) -> Vec3 {
+        if self.is_empty() {
+            return Vec3::ZERO;
+        }
         self.max - self.min
     }
 
@@ -238,5 +244,12 @@ mod tests {
     fn translate_of_empty_stays_empty() {
         let moved = Aabb::EMPTY.translate(Vec3::new(1.0, 2.0, 3.0));
         assert!(moved.is_empty());
+    }
+
+    // Catches `Aabb::EMPTY.center()` producing NaN and `size()` producing negative infinity.
+    #[test]
+    fn empty_center_and_size_are_zero() {
+        assert_eq!(Aabb::EMPTY.center(), Vec3::ZERO);
+        assert_eq!(Aabb::EMPTY.size(), Vec3::ZERO);
     }
 }

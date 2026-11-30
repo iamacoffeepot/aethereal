@@ -72,29 +72,40 @@ impl Vec3 {
     }
 
     /// Returns `self` with length one. Zero length gives `ZERO`.
+    /// Scales by the largest component first so very large or very small vectors do not overflow or underflow.
     #[inline]
     pub fn normalize(self) -> Self {
-        let length = self.length();
-        let nonzero = length > 0.0;
-        if nonzero {
-            let reciprocal = 1.0 / length;
-            self * reciprocal
-        } else {
-            Self::ZERO
+        let max = self.x.abs().max(self.y.abs()).max(self.z.abs());
+        if !max.is_finite() {
+            if max.is_nan() {
+                return self;
+            }
+            return Self::ZERO;
         }
+        if max == 0.0 {
+            return Self::ZERO;
+        }
+        let scaled = self / max;
+        scaled / scaled.length()
     }
 
     /// Returns `self` with length one, or `fallback` when `length_squared()` is below `1e-12`.
+    /// Scales by the largest component first so very large vectors do not overflow.
     #[inline]
     pub fn normalize_or(self, fallback: Self) -> Self {
-        let squared = self.length_squared();
-        let negligible = squared < 1e-12;
-        if negligible {
-            fallback
-        } else {
-            let reciprocal = 1.0 / libm::sqrtf(squared);
-            self * reciprocal
+        let max = self.x.abs().max(self.y.abs()).max(self.z.abs());
+        if !max.is_finite() {
+            if max.is_nan() {
+                return self;
+            }
+            return fallback;
         }
+        let negligible = max < 1e-6 && self.length_squared() < 1e-12;
+        if negligible {
+            return fallback;
+        }
+        let scaled = self / max;
+        scaled / scaled.length()
     }
 
     /// Right-handed: `X.cross(Y) == Z`.
@@ -200,6 +211,17 @@ mod tests {
     #[test]
     fn normalize_of_zero_is_zero() {
         assert_eq!(Vec3::ZERO.normalize(), Vec3::ZERO);
+    }
+
+    // Catches `length_squared()` overflowing or underflowing before the square root, turning large or tiny vectors into
+    // `ZERO`.
+    #[test]
+    fn normalize_scales_large_and_tiny_vectors_without_overflow_or_underflow() {
+        assert_eq!(Vec3::new(1e20, 0.0, 0.0).normalize(), Vec3::X);
+        assert_eq!(Vec3::new(0.0, -1e-25, 0.0).normalize(), -Vec3::Y);
+        assert_eq!(Vec3::new(1e20, 0.0, 0.0).normalize_or(Vec3::Y), Vec3::X);
+        assert_eq!(Vec3::new(f32::INFINITY, 0.0, 0.0).normalize(), Vec3::ZERO);
+        assert!(Vec3::new(f32::NAN, 1.0, 0.0).normalize().x.is_nan());
     }
 
     // A near-zero vector would blow up when normalized, so the fallback wins.
