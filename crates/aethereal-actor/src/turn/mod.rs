@@ -20,6 +20,7 @@ pub use spawn::Spawn;
 pub use to::{Leaves, Lives, Toward, Vantage};
 
 use crate::Submitted;
+use crate::decoded::Decoded;
 #[cfg(feature = "std")]
 use crate::group::Group;
 use crate::guard::{Anyone, Guard, Sender, SenderType};
@@ -76,6 +77,9 @@ pub struct Asked {
     puts: Puts,
     /// The tickets of the resources the mail being written holds, noted as it is written: empty between sends.
     carrying: Vec<u64>,
+    /// The protocol references the last value read in a turn held, noted as it was read, for its reader to prove once
+    /// it was read: cleared as each such read begins, and kept for its room (ADR-0054).
+    noted: Vec<Decoded>,
     /// What a guest's code claimed of its resources, in the order it claimed it, for its host to hold it to: always
     /// empty in native code, whose resources move as it asks (ADR-0015).
     claims: Vec<Claim>,
@@ -174,7 +178,7 @@ impl Asked {
         debug_assert!(buffers.is_empty(), "a turn begins with its buffers emptied");
 
         let (carrying, claims, asks, owes) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let (stood, stood_seats) = (Vec::new(), BTreeMap::new());
+        let (stood, stood_seats, noted) = (Vec::new(), BTreeMap::new(), Vec::new());
 
         let published = 0;
 
@@ -186,6 +190,7 @@ impl Asked {
             seats,
             puts,
             carrying,
+            noted,
             claims,
             asks,
             owes,

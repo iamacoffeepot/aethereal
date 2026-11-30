@@ -4,6 +4,8 @@ mod named_fields;
 mod nodes;
 mod protocol;
 mod same_layout;
+#[cfg(test)]
+mod tests;
 
 pub use named_fields::{FieldBytes, NamedFields};
 pub use nodes::{FieldNode, FieldsNode, SchemaFault, SchemaNode, SchemaNodes, VariantNode};
@@ -102,6 +104,65 @@ pub enum Shape {
         /// The protocol it was proven to take: its kinds, each with what it is answered with, in any order.
         protocol: &'static [Answered],
     },
+}
+
+impl Shape {
+    /// Whether a value of it can hold a reference to an actor: it is one, or one of its parts is. What decides, once for
+    /// a type, whether reading its values reads a reference to prove (ADR-0054). A `Shape` is a finite tree fixed by a
+    /// type, and a reference names its kinds by their keys without following them, so the recursion is bounded by the
+    /// type, as the layout hash's is.
+    #[must_use]
+    pub const fn holds_reference(&self) -> bool {
+        match *self {
+            Self::Boolean | Self::Integer(_) | Self::Float(_) | Self::String | Self::Bytes | Self::Json => false,
+            Self::Reference { .. } => true,
+            Self::Option(inner) | Self::Sequence(inner) | Self::Array { element: inner, .. } => inner.holds_reference(),
+            Self::Map { key, value } => key.holds_reference() || value.holds_reference(),
+            Self::Struct { fields, .. } => fields_hold_reference(fields),
+            Self::Tuple { elements } => shapes_hold_reference(elements),
+            Self::Enum { variants, .. } => {
+                let mut index = 0;
+                while index < variants.len() {
+                    let holds = match variants[index].fields {
+                        Fields::Named(fields) => fields_hold_reference(fields),
+                        Fields::Unnamed(shapes) => shapes_hold_reference(shapes),
+                    };
+                    if holds {
+                        return true;
+                    }
+                    index += 1;
+                }
+
+                false
+            }
+        }
+    }
+}
+
+/// Whether a value of one of `fields` can hold a reference to an actor, as [`Shape::holds_reference`] reads it.
+const fn fields_hold_reference(fields: &[Field]) -> bool {
+    let mut index = 0;
+    while index < fields.len() {
+        if fields[index].shape.holds_reference() {
+            return true;
+        }
+        index += 1;
+    }
+
+    false
+}
+
+/// Whether a value of one of `shapes` can hold a reference to an actor, as [`Shape::holds_reference`] reads it.
+const fn shapes_hold_reference(shapes: &[Shape]) -> bool {
+    let mut index = 0;
+    while index < shapes.len() {
+        if shapes[index].holds_reference() {
+            return true;
+        }
+        index += 1;
+    }
+
+    false
 }
 
 /// One field of a struct shape (ADR-0003).
