@@ -306,3 +306,41 @@ fn a_window_sends_its_keys_only_through_the_entries_its_prober_lists_and_never_r
 
     Ok(())
 }
+
+#[test]
+fn a_repeated_focus_loss_still_forgets_keys_recorded_down() -> Result<(), Unheard> {
+    // Catches a `FocusLost` arriving while the window is already marked unfocused skipping key-down cleanup because
+    // `is_new` is false, which would route a later `KeyUp` to whoever heard the old press instead of the current
+    // entries.
+    let (mut harness, feed, prober) = typed_at()?;
+    let first = typist(&mut harness, FIRST, 2, KeySet::All, true);
+    let second = typist(&mut harness, SECOND, 0, KeySet::All, false);
+    harness.tell(prober, &ProbeOrder::List(KeysListed { entries: vec![first, second.clone()] }))?;
+    harness.settle_turns();
+
+    push(&feed, &[Event::FocusLost]);
+    assert_eq!(heard(&mut harness), [vec![Sent::Raw(Event::FocusLost)], vec![Sent::Raw(Event::FocusLost)]]);
+
+    let window = ActorRef::<Window>::found(found::<Window>(&mut harness, path::<Window>(WINDOW).names()));
+    let pressed = harness.ask(
+        window,
+        &Perform { inputs: vec![Input::KeyDown { code: String::from("KeyW"), key: String::from("w"), repeat: false }] },
+    )?;
+    let _ = heard(&mut harness);
+    harness.answer(pressed)?;
+
+    harness.tell(prober, &ProbeOrder::List(KeysListed { entries: vec![second] }))?;
+    harness.settle_turns();
+
+    push(&feed, &[Event::FocusLost]);
+    assert_eq!(heard(&mut harness), [vec![], vec![]], "repeated FocusLost is still deduplicated for raw subscribers");
+
+    push(&feed, &[up("KeyW")]);
+    assert_eq!(
+        heard(&mut harness),
+        [vec![], vec![through(0, &up("KeyW"))]],
+        "repeated FocusLost cleared keys down so KeyUp routes through the current entries",
+    );
+
+    Ok(())
+}

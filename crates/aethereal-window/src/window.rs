@@ -130,6 +130,8 @@ impl Window {
         let is_new = self.heard(&event);
         if is_new {
             self.send_on(&event, turn)?;
+        } else if event == Event::FocusLost {
+            self.keys.clear_down();
         }
         if let Some(probed) = self.probed(&event) {
             turn.to(&self.probers).send(&probed)?;
