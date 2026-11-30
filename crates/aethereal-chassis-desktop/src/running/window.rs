@@ -80,7 +80,14 @@ impl Running {
                 return;
             }
             WindowEvent::Focused(true) => Event::FocusGained,
-            WindowEvent::Focused(false) => Event::FocusLost,
+            WindowEvent::Focused(false) => {
+                let (composition, cleared) = input::close_composition(opened.composition);
+                opened.composition = composition;
+                if let Some(event) = cleared {
+                    opened.feed.push(event).ok();
+                }
+                Event::FocusLost
+            }
             WindowEvent::Occluded(occluded) => {
                 opened.visible = if occluded {
                     Visible::Occluded

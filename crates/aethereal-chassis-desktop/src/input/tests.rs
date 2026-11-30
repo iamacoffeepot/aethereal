@@ -1,7 +1,7 @@
 //! The translation's tests: winit's keys and wheel read as the window capability names and signs them, and the text a
 //! key typed or an input method committed sent once, as the window capability sends text.
 
-use super::{Composition, code, composed, key, typed, wheel};
+use super::{Composition, close_composition, code, composed, key, typed, wheel};
 use aethereal_window::Event;
 use winit::dpi::PhysicalPosition;
 use winit::event::{Ime, MouseScrollDelta};
@@ -85,4 +85,20 @@ fn a_composition_holds_back_key_text_and_sends_its_commit_once() {
 
     assert_eq!(composed(open, preedit("", None)), (Composition::Closed, closed_up.clone()));
     assert_eq!(composed(open, Ime::Disabled), (Composition::Closed, closed_up));
+}
+
+#[test]
+fn focus_loss_closes_an_open_composition_and_restores_key_text() {
+    // Catches a window losing focus mid-composition on a platform that sends no `Ime::Disabled` or empty preedit,
+    // which would leave `composition` open and drop typed text after refocus.
+    let none = ModifiersState::empty();
+    let (open, _) = composed(Composition::Closed, Ime::Preedit(String::from("にほ"), Some((3, 3))));
+    assert_eq!(typed(Some("a"), none, open), None);
+
+    let (closed, cleared) = close_composition(open);
+    assert_eq!(closed, Composition::Closed);
+    assert_eq!(cleared, Some(Event::Composing { text: String::new(), caret: 0 }));
+    assert_eq!(typed(Some("a"), none, closed), Some(String::from("a")));
+
+    assert_eq!(close_composition(Composition::Closed), (Composition::Closed, None));
 }

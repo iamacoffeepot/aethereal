@@ -73,7 +73,7 @@ pub fn wheel((x, y): (f32, f32), delta: MouseScrollDelta, scale: f64) -> Event {
 }
 
 /// Whether a window's input method has a composition open, as winit last said: from a `Preedit` with text until a
-/// `Commit`, a `Preedit` with none, or `Disabled`.
+/// `Commit`, a `Preedit` with none, `Disabled`, or focus loss.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Composition {
     /// None is open: a key's text is sent.
@@ -121,6 +121,15 @@ pub fn composed(composition: Composition, ime: Ime) -> (Composition, Vec<Event>)
             (Composition::Closed, sent)
         }
         Ime::Disabled => (Composition::Closed, closing),
+    }
+}
+
+/// What closing any open `composition` leaves and sends: an empty `Composing` when one was open, nothing otherwise.
+/// Used when the window loses focus, where a platform may not send `Ime::Disabled` or an empty preedit.
+pub const fn close_composition(composition: Composition) -> (Composition, Option<Event>) {
+    match composition {
+        Composition::Open => (Composition::Closed, Some(Event::Composing { text: String::new(), caret: 0 })),
+        Composition::Closed => (Composition::Closed, None),
     }
 }
 
