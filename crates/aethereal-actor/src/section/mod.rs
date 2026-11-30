@@ -10,7 +10,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-use crate::{Beneath, Declared, Handler, Role, Spawner, StateSchema, TypeSegment, Unfit};
+use crate::{AnsweredWith, Beneath, Declared, Handler, Role, Spawner, StateSchema, TypeSegment, Unfit};
 use aethereal_data::{Budget, Keyed, KindId, KindName, Plain, SchemaNodes, Shape, from_bytes};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -70,15 +70,21 @@ pub struct Segment {
     pub keyed: Key,
 }
 
-/// What a handler handles, as a section holds it, and for mail of a kind, the kinds it answers with, one or none
-/// (ADR-0059).
+/// What a handler handles, as a section holds it, and for mail of a kind, what it answers with (ADR-0059).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 pub enum Handled {
-    Kind { kind: KindId, answers: Vec<KindId> },
+    Kind { kind: KindId, answers: Answers },
     Ended,
     Others,
     Answer { kind: KindId },
     Stage { kind: KindId },
+}
+
+/// What a handler of mail of a kind answers with, as a section holds it: one kind or nothing (ADR-0059).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+pub enum Answers {
+    Nothing,
+    Kind { id: KindId },
 }
 
 /// How many shapes the largest state of `types` holds: the room [`len`] and [`bytes`] keep the nodes of a state in as
@@ -279,8 +285,7 @@ const fn depth(segment: &TypeSegment) -> usize {
     depth
 }
 
-/// Writes each of `kinds`: the kind of each type a type spawns, as [`Made::spawns`] reads them, or of each answer a
-/// handler answers with, as [`Handled::Kind`] reads them.
+/// Writes each of `kinds`: the kind of each type a type spawns, as [`Made::spawns`] reads them.
 const fn kinds(out: &mut [u8], at: usize, kinds: &[KindId]) -> usize {
     let mut at = count(out, at, kinds.len());
     let mut index = 0;
@@ -290,6 +295,18 @@ const fn kinds(out: &mut [u8], at: usize, kinds: &[KindId]) -> usize {
     }
 
     at
+}
+
+/// Writes what a handler answers with, nothing or one kind, as [`Answers`] reads it.
+const fn answer(out: &mut [u8], at: usize, answer: AnsweredWith) -> usize {
+    match answer {
+        AnsweredWith::Nothing => count(out, at, 0),
+        AnsweredWith::Kind(kind) => {
+            let at = count(out, at, 1);
+
+            id(out, at, kind)
+        }
+    }
 }
 
 /// Writes one segment of a typed path: its type's name and kind, and whether it is keyed, as [`Segment`] reads them.
@@ -314,7 +331,7 @@ const fn handlers(out: &mut [u8], at: usize, handlers: &[Handler]) -> usize {
                 let at = count(out, at, 0);
                 let at = id(out, at, kind);
 
-                kinds(out, at, handler.answers())
+                answer(out, at, handler.answer())
             }
             Role::Ended => count(out, at, 1),
             Role::Others => count(out, at, 2),
@@ -364,11 +381,8 @@ impl Made {
     pub fn leak(&self) -> &'static Declared {
         let name: &'static KindName = Box::leak(Box::new(self.name.clone()));
         let handlers = self.handlers.iter().map(|handled| match handled {
-            Handled::Kind { kind, answers } => {
-                let answers: &'static [KindId] = Box::leak(answers.clone().into_boxed_slice());
-
-                Handler::answering(*kind, answers)
-            }
+            Handled::Kind { kind, answers: Answers::Nothing } => Handler::answering(*kind, AnsweredWith::Nothing),
+            Handled::Kind { kind, answers: Answers::Kind { id } } => Handler::answering(*kind, AnsweredWith::Kind(*id)),
             Handled::Ended => Handler::new(Role::Ended),
             Handled::Others => Handler::new(Role::Others),
             Handled::Answer { kind } => Handler::new(Role::Answer(*kind)),
@@ -405,16 +419,18 @@ impl Depended {
 }
 
 impl Handled {
-    /// The kind it handles and each it answers with, or none, for a handler of the end of an actor it watches, or of
-    /// every other kind.
-    fn kinds(&self) -> impl Iterator<Item = KindId> + '_ {
-        let (kind, answers): (Option<KindId>, &[KindId]) = match self {
-            Self::Kind { kind, answers } => (Some(*kind), answers),
-            Self::Answer { kind } | Self::Stage { kind } => (Some(*kind), &[]),
-            Self::Ended | Self::Others => (None, &[]),
+    /// The kind it handles and the one it answers with, or none, for a handler of the end of an actor it watches, or
+    /// of every other kind.
+    fn kinds(&self) -> impl Iterator<Item = KindId> {
+        let (kind, answer) = match *self {
+            Self::Kind { kind, answers: Answers::Kind { id } } => (Some(kind), Some(id)),
+            Self::Kind { kind, answers: Answers::Nothing } | Self::Answer { kind } | Self::Stage { kind } => {
+                (Some(kind), None)
+            }
+            Self::Ended | Self::Others => (None, None),
         };
 
-        kind.into_iter().chain(answers.iter().copied())
+        kind.into_iter().chain(answer)
     }
 }
 

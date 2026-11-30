@@ -3,6 +3,7 @@
 use super::identity::Identified;
 use super::list::Joined;
 use super::{Carries, Declared, Handler, KindIdentity, Kinds, Role};
+use crate::AnsweredWith;
 use crate::answering::{Answering, Refusal, Token};
 use crate::guard::{Anyone, Checks, SenderType};
 use crate::{
@@ -135,7 +136,7 @@ impl<A: Kind + Decode<Actors> + 'static, C: Kind + Decode<Within> + 'static> Rec
 /// What an actor of type `A` handles, reached through the trait for its role: [`Handles`] for mail of a kind,
 /// [`Receives`] for the rest (ADR-0058).
 pub trait Reached<A: Actor>: Handled {
-    /// The handler of `A` for it, as the engine reads it: what it handles, and the kinds it answers with (ADR-0059).
+    /// The handler of `A` for it, as the engine reads it: what it handles, and the kind it answers with (ADR-0059).
     const HANDLER: Handler;
 
     /// Hands `item` to the handler of `A` for it, in a turn of an actor whose type declares `declared`: or, when it is
@@ -144,8 +145,9 @@ pub trait Reached<A: Actor>: Handled {
 }
 
 impl<A: Handles<K>, K: Kind + Decode<Actors> + 'static> Reached<A> for K {
-    const HANDLER: Handler = Handler::answering(KindId::of::<K>(), <<A as Carries<K>>::Answers as Kinds>::KINDS)
-        .naming(Naming::<K, <A as Carries<K>>::Answers>::KINDS.entries());
+    const HANDLER: Handler =
+        Handler::answering(KindId::of::<K>(), AnsweredWith::of(<<A as Carries<K>>::Answers as Kinds>::KINDS))
+            .naming(Naming::<K, <A as Carries<K>>::Answers>::KINDS.entries());
 
     #[allow(clippy::inline_always, reason = "once for every turn, in place of the call to the handler it wraps")]
     #[inline(always)]

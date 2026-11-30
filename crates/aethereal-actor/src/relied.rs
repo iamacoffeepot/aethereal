@@ -131,6 +131,23 @@ pub enum Reliant<'a> {
     Hosted,
 }
 
+impl AnsweredWith {
+    /// The one kind of `answers`, or nothing when it holds none, as a handler's answers or a named protocol's
+    /// `Carries` list them.
+    ///
+    /// # Panics
+    ///
+    /// When `answers` holds more than one kind, which a handler cannot answer with: in a constant, the build stops.
+    #[must_use]
+    pub const fn of(answers: &[KindId]) -> Self {
+        match answers {
+            [] => Self::Nothing,
+            [answer] => Self::Kind(*answer),
+            [..] => panic!("a kind is answered with one kind or none"),
+        }
+    }
+}
+
 /// Nothing relied on: what an actor the table does not hold is relied on for.
 static NONE: Reliances = Reliances { held: Vec::new() };
 
@@ -179,13 +196,7 @@ impl Relying {
     /// When `answers` holds more than one kind, which a handler cannot answer with: in a constant, the build stops.
     #[must_use]
     pub const fn answered(kind: KindId, answers: &[KindId]) -> Self {
-        let answer = match answers {
-            [] => AnsweredWith::Nothing,
-            [answer] => AnsweredWith::Kind(*answer),
-            [..] => panic!("a kind of a protocol is answered with one kind or none"),
-        };
-
-        Self { kind, answer }
+        Self { kind, answer: AnsweredWith::of(answers) }
     }
 
     /// Whether a type that declares `declared` keeps it, as [`Declared::keeps`] reads it (ADR-0054, ADR-0059).

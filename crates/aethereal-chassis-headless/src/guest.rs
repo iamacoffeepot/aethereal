@@ -3103,8 +3103,8 @@ mod tests {
     use super::*;
     use crate::Monotonic;
     use aethereal_actor::{
-        ActorRef, Answered, Beginning, Bytes, Forged, Given, Handle, Handler, Links, Origin, ProtocolRef, Publisher,
-        Seated, Services, Trapped, Turn, Unanswered,
+        ActorRef, Answered, AnsweredWith, Beginning, Bytes, Forged, Given, Handle, Handler, Links, Origin, ProtocolRef,
+        Publisher, Seated, Services, Trapped, Turn, Unanswered,
     };
     use aethereal_actor::{Anywhere, Level, Tick, Time};
     use aethereal_actor::{JobId, JobType, actor, protocol};
@@ -5951,7 +5951,7 @@ mod tests {
         };
         let native = [Declared::of::<echo::Echo>(), Declared::of::<echo::Steward>(), Declared::of::<echo::Brood>()];
         let declares = |declared: &Declared| {
-            let answers: Vec<&[KindId]> = declared.handlers().iter().map(Handler::answers).collect();
+            let answers: Vec<AnsweredWith> = declared.handlers().iter().map(Handler::answer).collect();
 
             (declared.config(), answers)
         };

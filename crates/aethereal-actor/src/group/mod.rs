@@ -4,7 +4,7 @@
 #[cfg(test)]
 mod tests;
 
-use crate::{Bytes, Declared, Dependent, Guests, Module, Refused, Role, Table};
+use crate::{AnsweredWith, Bytes, Declared, Dependent, Guests, Module, Refused, Role, Table};
 use aethereal_data::{KindId, KindKey, KindName};
 use alloc::collections::btree_map::Entry;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -122,8 +122,11 @@ fn drops(old: &'static Declared, new: &'static Declared) -> impl Iterator<Item =
         let Role::Kind(kind) = handler.role() else {
             return None;
         };
-        let keeps =
-            new.answers_to(kind).is_some_and(|answers| answers.iter().all(|answer| handler.answers().contains(answer)));
+        let keeps = match new.answers_to(kind) {
+            None => false,
+            Some(AnsweredWith::Nothing) => true,
+            Some(answer) => answer == handler.answer(),
+        };
 
         (!keeps).then_some(kind)
     })

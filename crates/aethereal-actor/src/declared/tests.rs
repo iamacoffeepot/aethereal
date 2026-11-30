@@ -310,7 +310,7 @@ fn declaration_lists_each_handler_its_answers_its_config_and_the_path_to_each_ty
     // type read as its own config, and a type's depends read as another's or not at all, which the spawn check, a spawn
     // by name, a cast to a named protocol, and a guest's host read (ADR-0016, ADR-0022, ADR-0059).
     const KEPT: KindId = KindId::of::<Kept>();
-    const WEIGHT: &[KindId] = &[KindId::of::<Weight>()];
+    const WEIGHT: AnsweredWith = AnsweredWith::Kind(KindId::of::<Weight>());
     let keeper = Declared::of::<Keeper>();
     let weigh = Handler::answering(KindId::of::<Weigh>(), WEIGHT);
     let handlers = [Handler::new(Role::Kind(KEPT)), weigh, Handler::new(Role::Others)];

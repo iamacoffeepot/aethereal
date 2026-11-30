@@ -277,7 +277,7 @@ impl Declared {
         match (handler, relying.answer) {
             (None, _) => false,
             (Some(_), AnsweredWith::Nothing) => true,
-            (Some(handler), AnsweredWith::Kind(answer)) => matches!(handler.answers, [only] if *only == answer),
+            (Some(handler), answer) => handler.answer == answer,
         }
     }
 
@@ -290,10 +290,10 @@ impl Declared {
     /// What the type answers mail of `kind` with, one kind or none, when it lists the kind: none when it does not
     /// (ADR-0059).
     #[must_use]
-    pub fn answers_to(&self, kind: KindId) -> Option<&'static [KindId]> {
+    pub fn answers_to(&self, kind: KindId) -> Option<AnsweredWith> {
         let handler = self.handlers.iter().find(|handler| handler.role == Role::Kind(kind))?;
 
-        Some(handler.answers)
+        Some(handler.answer)
     }
 
     /// Whether the type takes mail of `kind`: it lists the kind, or it falls back.
@@ -481,13 +481,14 @@ const fn handled_after(handlers: &[Handler], index: usize) -> bool {
     false
 }
 
-/// A handler an actor type has: what it handles, and the kinds it answers with (ADR-0013, ADR-0059).
+/// A handler an actor type has: what it handles, and the kind it answers with (ADR-0013, ADR-0059).
 #[derive(Debug)]
 pub struct Handler {
     role: Role,
-    /// The kind it answers its mail with, one or none, as its handler returns it (ADR-0059): none for anything but
-    /// mail of a kind, which no sender asks.
-    answers: &'static [KindId],
+    /// What it answers its mail with, one kind or nothing, as its handler returns it (ADR-0059): nothing for anything
+    /// but mail of a kind, which no sender asks. Held in the handler, beside its role, so a cast that finds the handler
+    /// reads its answer with no load of its own.
+    answer: AnsweredWith,
     /// The kind it handles and the kind it answers with, as the program's own code is built with them: what the
     /// program's kinds are gathered from (ADR-0054). None for anything but mail of a kind, and for a handler a guest's
     /// section declares, whose kinds its module lists.
@@ -498,14 +499,14 @@ impl Handler {
     /// The handler for `role`, which answers with nothing: a tell's, or one for what is not mail of a kind.
     #[must_use]
     pub const fn new(role: Role) -> Self {
-        Self { role, answers: &[], kinds: &[] }
+        Self { role, answer: AnsweredWith::Nothing, kinds: &[] }
     }
 
-    /// The handler for mail of `kind`, which answers it with the kinds `answers`, one or none, as its handler returns
-    /// it (ADR-0059).
+    /// The handler for mail of `kind`, which answers it with `answer`, one kind or nothing, as its handler returns it
+    /// (ADR-0059).
     #[must_use]
-    pub const fn answering(kind: KindId, answers: &'static [KindId]) -> Self {
-        Self { role: Role::Kind(kind), answers, kinds: &[] }
+    pub const fn answering(kind: KindId, answer: AnsweredWith) -> Self {
+        Self { role: Role::Kind(kind), answer, kinds: &[] }
     }
 
     /// The same handler, of the program's own code, whose kind and answers are `kinds` as the program is built with
@@ -521,11 +522,11 @@ impl Handler {
         self.role
     }
 
-    /// The kinds it answers with, one or none: what a cast to a named protocol reads, as the actor's answer to the
+    /// What it answers with, one kind or nothing: what a cast to a named protocol reads, as the actor's answer to the
     /// kind it handles (ADR-0016, ADR-0059).
     #[must_use]
-    pub const fn answers(&self) -> &'static [KindId] {
-        self.answers
+    pub const fn answer(&self) -> AnsweredWith {
+        self.answer
     }
 
     /// The kind it handles and the kind it answers with, as the program's own code is built with them: none for a
@@ -537,10 +538,10 @@ impl Handler {
 }
 
 impl PartialEq for Handler {
-    /// Whether the two handle the same and answer with the same kinds: the ids of the kinds, which hold their names
-    /// and layouts, and not what the program's own code alone names them by.
+    /// Whether the two handle the same and answer with the same kind: the ids of the kinds, which hold their names and
+    /// layouts, and not what the program's own code alone names them by.
     fn eq(&self, other: &Self) -> bool {
-        self.role == other.role && self.answers == other.answers
+        self.role == other.role && self.answer == other.answer
     }
 }
 

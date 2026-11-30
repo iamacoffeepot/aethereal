@@ -831,7 +831,7 @@ impl Seat<'_> {
     #[inline(always)]
     fn proves_from_table(&mut self, on: ActorId, proving: &Proving) -> bool {
         let Some(declared) = self.table.declared(on) else {
-            return self.table.proves(self.me, on, proving);
+            return self.proves_elsewhere(on, proving);
         };
 
         // A native actor never moves, so its type is all a proof of it reads, and the field that says it is native is
@@ -840,6 +840,16 @@ impl Seat<'_> {
             Listing::Fixed(kept) => kept,
             Listing::Moves => self.proves_guest(on, declared, proving),
         }
+    }
+
+    /// As [`Self::proves`], where the table finds no type for `on`: a guest's table, which holds no other actor's
+    /// type, asks its host, which checks the proof and holds it for its guest, and a native turn's finds no such actor
+    /// live. Kept out of line, as a native turn's table finds the type of every live actor, so a native cast keeps
+    /// nothing live for this call.
+    #[cold]
+    #[inline(never)]
+    fn proves_elsewhere(&self, on: ActorId, proving: &Proving) -> bool {
+        self.table.proves(self.me, on, proving)
     }
 
     /// As [`Self::proves`], of a guest the table holds, whose type as the step began `declared` declares: one this
