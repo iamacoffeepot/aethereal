@@ -1,5 +1,6 @@
 //! A piece of mail as its handler sees it (ADR-0009).
 
+use crate::decoded::Refs;
 use crate::{Actors, ActorsReader, Chain, Declared, ErasedActorRef, Seated, SenderType};
 use aethereal_data::{ActorId, Budget, Decode, DecodeError, Kind, KindId, Plain, Reader};
 use core::fmt;
@@ -192,7 +193,9 @@ impl<'a> Mail<'a> {
         self.depth
     }
 
-    /// The mail's contents, when it is of kind `K`; nothing when it is of another kind.
+    /// The mail's contents, when it is of kind `K`; nothing when it is of another kind. It is read where no actor reads
+    /// it, as a harness does, so a protocol reference in it is refused: an actor reads mail with `turn.read_mail`, which
+    /// proves each one as it reads it (ADR-0054).
     ///
     /// Mail can arrive as bytes a guest wrote, so bytes that do not decode as the kind they claim are an error.
     pub fn read<K: Kind + Decode<Actors>>(&self) -> Result<Option<K>, DecodeError> {
@@ -201,16 +204,17 @@ impl<'a> Mail<'a> {
             return Ok(None);
         }
 
-        self.contents().map(Some)
+        self.contents(Refs::Refused).map(Some)
     }
 
-    /// The mail's contents, read as `K`, whose handler it was handed to: the kind is already known to match.
-    pub(crate) fn contents<K: Decode<Actors>>(&self) -> Result<K, DecodeError> {
+    /// The mail's contents, read as `K`, whose handler it was handed to: the kind is already known to match. Each
+    /// protocol reference in them is done with as `refs` says (ADR-0054).
+    pub(crate) fn contents<K: Decode<Actors>>(&self, refs: Refs<'_>) -> Result<K, DecodeError> {
         let mut budget = Budget::new(self.limit);
         #[cfg(feature = "std")]
-        let offers = ActorsReader::of(self.pins);
+        let offers = ActorsReader::of(self.pins, refs);
         #[cfg(not(feature = "std"))]
-        let offers = ActorsReader::of();
+        let offers = ActorsReader::of(refs);
         let mut reader = Reader::<Actors>::new(self.bytes, &mut budget, offers);
         let contents = K::decode(&mut reader)?;
         let trailing = reader.input().len();

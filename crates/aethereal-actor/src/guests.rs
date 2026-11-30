@@ -2,6 +2,7 @@
 
 #[cfg(feature = "std")]
 use crate::ActorsWriter;
+use crate::decoded::Refs;
 use crate::section::kinds::BuiltWith;
 use crate::{
     Above, Actors, ActorsReader, Asked, Beginning, BlobHash, BlobId, BlobType, ChildOf, Declared, Fault, Instances,
@@ -190,9 +191,12 @@ fn begin_linked<A: ChildOf>(config: &[u8], birth: Birth<'_>) -> Result<Box<dyn R
     let mut budget = Budget::new(birth.instances.read_limit());
     // The config holds the pins its birth refers to, each at where its reference begins in it.
     let pins = crate::PinSource::lying(config, birth.refers);
-    let mut reader = Reader::<Actors>::new(config, &mut budget, ActorsReader::of(&pins));
+    // Each protocol reference the config holds is proven as the child reads it, and held by the child (ADR-0054).
+    let mut noted = Vec::new();
+    let mut reader = Reader::<Actors>::new(config, &mut budget, ActorsReader::of(&pins, Refs::Noted(&mut noted)));
     let config = A::Config::decode(&mut reader).map_err(|error| Refused::Began(Fault::from(error)))?;
     let Birth { me, path, above, table, asked, instances, keeping, .. } = birth;
+    asked.prove(me, table, keeping.held_mut(), &noted).map_err(|error| Refused::Began(Fault::from(error)))?;
     let mut beginning = Beginning::beneath(me, path, above, table, asked, instances, keeping.keeps());
     let actor = A::begin(config, &mut beginning);
 

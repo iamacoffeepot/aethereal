@@ -8,6 +8,8 @@
 
 #[cfg(feature = "std")]
 use crate::blob::handed_ticket;
+#[cfg(feature = "std")]
+use crate::decoded::Refs;
 use crate::{
     Actors, ActorsReader, ActorsWriter, BlobId, Fault, Kept, MailId, Seated, Spares, Time, Timer, Until, Unwritable,
     Within,
@@ -578,7 +580,9 @@ fn drive<J: Job>(
     let running = Box::pin(async move {
         let mut budget = Budget::new(limit);
         let pins = crate::PinSource::job(&blobs);
-        let job = J::decode(&mut Reader::<Actors>::new(&bytes, &mut budget, ActorsReader::of(&pins)))?;
+        // A job runs no turn of an actor, so it holds no proof, and a protocol reference in it is refused (ADR-0054).
+        let offers = ActorsReader::of(&pins, Refs::Refused);
+        let job = J::decode(&mut Reader::<Actors>::new(&bytes, &mut budget, offers))?;
         let (put, handed) = (Vec::new(), Vec::new());
         let working = Working { blobs, engine, put, handed, given, timer, services };
         let mut running = Running { working, buffers, most_kept_bytes };

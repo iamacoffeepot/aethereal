@@ -19,6 +19,7 @@ use crate::{Declared, Seated, Table};
 use aethereal_data::{ActorId, ActorPath, Budget, Fnv, KindId, Plain, from_bytes};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::mem::MaybeUninit;
 use core::{fmt, ptr};
 
 /// One kind a protocol takes, and what a reference proven for it allows that kind to be answered with: what a proof
@@ -63,6 +64,49 @@ pub struct ProtocolId(u64);
 pub struct Proving {
     id: ProtocolId,
     relying: &'static [Relying],
+}
+
+/// What the proof of a reference finds of the actor it refers to, as a host answers a guest that asks it to prove one
+/// (ADR-0016, ADR-0054).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Proof {
+    /// It is live, and its type keeps every kind of the protocol, with the answer the protocol carries for it: the
+    /// proof's holder relies on it for the protocol.
+    Kept,
+    /// It is live, and its type does not.
+    Unkept,
+    /// It has ended, as the table stood when the step began.
+    Ended,
+}
+
+impl Proof {
+    /// The number a host answers a guest with for it: one for [`Self::Kept`], two for [`Self::Ended`], and nought for
+    /// [`Self::Unkept`].
+    #[must_use]
+    pub const fn code(self) -> u32 {
+        match self {
+            Self::Unkept => 0,
+            Self::Kept => 1,
+            Self::Ended => 2,
+        }
+    }
+
+    /// The proof `code` stands for, as [`Self::code`] writes it: a number it writes for none is unkept, as an answer
+    /// that does not read proves nothing.
+    #[must_use]
+    pub const fn of_code(code: u32) -> Self {
+        match code {
+            1 => Self::Kept,
+            2 => Self::Ended,
+            _ => Self::Unkept,
+        }
+    }
+
+    /// Whether the actor is live and its type keeps the protocol: what a cast answers with a reference.
+    #[must_use]
+    pub const fn is_kept(self) -> bool {
+        matches!(self, Self::Kept)
+    }
 }
 
 /// What one live guest is relied on for, each reliance once with the count of its holders, in one order whatever
@@ -209,11 +253,14 @@ impl Relying {
     pub const ROOM: usize = 64 * Self::BYTES;
 
     /// Writes each of `relying` into `room`, one after another as [`Self::to_bytes`] writes it, as many as it has room
-    /// for: answers with how many bytes they take.
-    pub fn write_all(relying: &[Self], room: &mut [u8; Self::ROOM]) -> usize {
+    /// for: answers with how many bytes they take. The rest of `room` is left unwritten, so a guest's proof writes only
+    /// what its host reads, and does not first clear the room for the most a protocol lists.
+    pub fn write_all(relying: &[Self], room: &mut [MaybeUninit<u8>; Self::ROOM]) -> usize {
         let mut len = 0;
         for (slot, relying) in room.chunks_exact_mut(Self::BYTES).zip(relying) {
-            slot.copy_from_slice(&relying.to_bytes());
+            for (byte, written) in slot.iter_mut().zip(relying.to_bytes()) {
+                byte.write(written);
+            }
             len += Self::BYTES;
         }
 
@@ -636,10 +683,9 @@ mod tests {
         // Catches the host finding a guest's proof by another id than the same proof made by native code, which would
         // ask again for a protocol already relied on, or find held one that is not.
         let relying = relying();
-        let mut room = [0u8; Relying::ROOM];
-        let len = Relying::write_all(&relying, &mut room);
+        let written: Vec<u8> = relying.iter().flat_map(|relying| relying.to_bytes()).collect();
 
-        assert_eq!(ProtocolId::of(&relying), ProtocolId::written(&room[..len]));
+        assert_eq!(ProtocolId::of(&relying), ProtocolId::written(&written));
     }
 
     #[test]

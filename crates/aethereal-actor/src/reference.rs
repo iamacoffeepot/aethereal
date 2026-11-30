@@ -1,8 +1,8 @@
 //! A reference to an actor the engine has established exists (ADR-0008).
 
 use crate::{
-    Admits, ChildOf, Conforms, Covers, DependsOn, Handled, Handles, Listed, Lists, Path, PathTo, Refers, SeatNumber,
-    Seated, Table, Vantage,
+    Admits, ChildOf, Conforms, Covers, DependsOn, Handled, Handles, Listed, Lists, Path, PathTo, Proves, Refers,
+    SeatNumber, Seated, Table, Vantage,
 };
 use aethereal_data::{
     ActorId, Boundary, Decode, DecodeError, Element, Encode, EncodeError, Field, Kind, KindId, Reader, Schema, Shape,
@@ -357,7 +357,8 @@ impl<P> From<ProtocolRef<P>> for ErasedActorRef {
 
 /// Written and read as an [`ErasedActorRef`] is, and laid out with the protocol it names: its kinds, as a set, each by its
 /// key beside the key of what it is answered with, so a kind or a state that holds one has another layout when the
-/// kinds `P` names change (ADR-0006, ADR-0016). Decoding one proves nothing new: it carries the proof its sender made.
+/// kinds `P` names change (ADR-0006, ADR-0016). The layout names a kind by its key, which leaves its layout out, so a
+/// reference is proven again where it is read, with the reader's full kind ids (ADR-0054).
 impl<P: Listed> Schema for ProtocolRef<P> {
     const SHAPE: Shape = Shape::Reference { written: &ErasedActorRef::SHAPE, protocol: P::PROTOCOL };
 }
@@ -371,12 +372,21 @@ where
     }
 }
 
-impl<B: Boundary, P> Decode<B> for ProtocolRef<P>
+/// Read as an [`ErasedActorRef`] is, and proven where it is read, as it was where it was made: its reader notes it, and
+/// the actor that reads it checks it against the table once the value that holds it is read, or, in a guest's code,
+/// asks its host to check it as it is read, with `P`'s full kind ids from the guest's own build; and the reader holds
+/// what the proof relies on. A reference to an actor whose type does not keep every kind of `P`, with the answer `P` carries for it,
+/// does not read; one to an actor that has ended reads as one, as every reference to an ended actor does (ADR-0008,
+/// ADR-0054).
+impl<B: Boundary, P: Listed> Decode<B> for ProtocolRef<P>
 where
-    for<'a> B::ReaderOffers<'a>: Refers,
+    for<'a> B::ReaderOffers<'a>: Proves,
 {
     fn decode(input: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
-        ErasedActorRef::decode(input).map(|reference| Self::new(reference.seated()))
+        let on = ErasedActorRef::decode(input)?.seated();
+        input.offers().prove(on, P::PROVING)?;
+
+        Ok(Self::new(on))
     }
 }
 
@@ -604,6 +614,7 @@ impl<L: ChildOf + PathTo> Watchable for Path<L> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::decoded::{Decoded, Refs};
     use crate::{Actors, ActorsReader, ActorsWriter, Written};
     use aethereal_data::{Bound, Budget};
     use alloc::vec::Vec;
@@ -625,7 +636,8 @@ mod tests {
     #[test]
     fn reference_is_read_back_with_its_seat() {
         // Catches a codec that drops the seat, or swaps it with the id, and a derived codec that loses a reference's
-        // place among plain fields, at either boundary a reference crosses.
+        // place among plain fields, at either boundary a reference crosses; and a protocol reference read without being
+        // noted for its reader to prove, at either boundary (ADR-0054).
         let sent = Subscribe {
             topic: 7,
             to: reference(41, 3),
@@ -639,10 +651,15 @@ mod tests {
         let bytes = out.into_bytes();
         let mut budget = Budget::new(64);
         let pins = crate::PinSource::lying(&bytes, &held);
-        let mut reader = Reader::<Actors>::new(&bytes, &mut budget, ActorsReader::of(&pins));
+        let mut mailed = Vec::new();
+        let mut reader = Reader::<Actors>::new(&bytes, &mut budget, ActorsReader::of(&pins, Refs::Noted(&mut mailed)));
         assert_eq!(Subscribe::decode(&mut reader).as_ref(), Ok(&sent));
 
-        let read = Written::of(&sent).map(|written| written.read::<Subscribe>(64));
+        let mut kept = Vec::new();
+        let read = Written::of(&sent).map(|written| written.read_with::<Subscribe>(64, Refs::Noted(&mut kept)));
+        let noted = |noted: &[Decoded]| noted.iter().map(|decoded| decoded.on).collect::<Vec<_>>();
         assert_eq!(read, Ok(Ok(sent)));
+        assert_eq!(noted(&mailed), [reference(43, 5).seated()]);
+        assert_eq!(noted(&kept), [reference(43, 5).seated()]);
     }
 }

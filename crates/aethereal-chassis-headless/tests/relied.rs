@@ -6,14 +6,14 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use aethereal_actor::{
-    ActorRef, Answered, AnsweredWith, Beginning, Bytes, Entry, ErasedActorRef, FalseRely, Fault, Given, Handle, Level,
-    ProtocolRef, Publisher, Reliance, Relied, Relying, Speaks, Table, Turn, actor,
+    ActorRef, Actors, Answered, AnsweredWith, Beginning, Bytes, Entry, ErasedActorRef, FalseRely, Fault, Given, Handle,
+    Level, Links, Origin, ProtocolRef, Publisher, Reliance, Relied, Relying, Speaks, Table, Turn, Unanswered, actor,
 };
 use aethereal_chassis_headless::guest::Runtime;
-use aethereal_data::{ActorId, ActorPath, Bound, Kind, KindId, PathSegment, Plain};
+use aethereal_data::{ActorId, ActorPath, Bound, Encode, Kind, KindId, PathSegment, Plain};
 use aethereal_guest_echo as echo;
 use aethereal_substrate::Engine;
-use aethereal_substrate::harness::{Bench, Harness, Ran, Steps, Turned, Unheard};
+use aethereal_substrate::harness::{Askable, Bench, Harness, Ran, Steps, Turned, Unheard};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -151,6 +151,109 @@ impl Visitor {
     }
 }
 
+/// A word that carries a reference proven for the tuple `(Ping,)`, which its reader proves as it reads it.
+#[derive(Bound)]
+#[kind(name = "aether.test.carry")]
+struct Carry {
+    to: ProtocolRef<(echo::Ping,)>,
+}
+
+/// A word that carries a reference proven for `Pings`, whose ping is answered with a pong.
+#[derive(Bound)]
+#[kind(name = "aether.test.carry_pings")]
+struct CarryPings {
+    to: ProtocolRef<echo::Pings>,
+}
+
+/// What a recipient answers a word it read with.
+#[derive(Plain)]
+#[kind(name = "aether.test.carried")]
+struct Carried;
+
+/// A native root that reads the reference in each word it is asked, and closes when told: what reading it proved it
+/// holds until it ends.
+#[derive(Plain)]
+#[kind(name = "aether.test.recipient")]
+struct Recipient;
+
+#[actor]
+impl Recipient {
+    fn begin(recipient: Self) -> Result<Self, Fault> {
+        Ok(recipient)
+    }
+
+    #[request]
+    fn carry(&mut self, _: Carry) -> Result<Carried, Fault> {
+        Ok(Carried)
+    }
+
+    #[request]
+    fn carry_pings(&mut self, _: CarryPings) -> Result<Carried, Fault> {
+        Ok(Carried)
+    }
+
+    #[tell]
+    fn close(&mut self, _: Close, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.close();
+
+        Ok(())
+    }
+}
+
+/// A word to a relay to ask itself a weighing, keeping the reference it was made with in the ask's context.
+#[derive(Plain)]
+#[kind(name = "aether.test.relay_word")]
+struct Relayed;
+
+/// What a relay asks itself.
+#[derive(Plain)]
+#[kind(name = "aether.test.weigh")]
+struct Weigh;
+
+/// What a relay answers a weighing with.
+#[derive(Plain)]
+#[kind(name = "aether.test.weight")]
+struct Weight;
+
+/// What a relay keeps with each weighing until it is answered: the reference it was made with.
+#[derive(Bound)]
+#[kind(name = "aether.test.relay_kept")]
+struct RelayKept {
+    to: ProtocolRef<(echo::Ping,)>,
+}
+
+/// A native root made with a reference it did not prove, handed in its config, which it keeps in the context of an ask
+/// of its own, and reads back as the answer arrives.
+#[derive(Bound)]
+#[kind(name = "aether.test.relay")]
+struct Relay {
+    to: ProtocolRef<(echo::Ping,)>,
+}
+
+#[actor]
+impl Relay {
+    fn begin(relay: Self) -> Result<Self, Fault> {
+        Ok(relay)
+    }
+
+    #[tell]
+    fn relay(&mut self, _: Relayed, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.to(turn.me()).ask(&Weigh, &RelayKept { to: self.to })?;
+
+        Ok(())
+    }
+
+    #[request]
+    fn weigh(&mut self, _: Weigh) -> Result<Weight, Fault> {
+        Ok(Weight)
+    }
+
+    #[answer]
+    fn weighed(&mut self, _: (Answered<Weight>, RelayKept)) -> Result<(), Fault> {
+        Ok(())
+    }
+}
+
 /// How many responders a visitor proves in turn, each closed before the next.
 const VISITED: u64 = 64;
 
@@ -191,6 +294,46 @@ impl Library {
     fn publish(&mut self, publish: Publish, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Ok(_) = turn.publish(&self.publisher, &[publish.blob]) else {
             return Err(Fault::new(&Unpublished)?);
+        };
+
+        Ok(())
+    }
+}
+
+/// A word to a founder to stand up an echo and a messenger beside it.
+#[derive(Plain)]
+#[kind(name = "aether.test.found")]
+struct Found;
+
+/// Why a founder stood up nothing: a spawn was refused, or the echo did not prove.
+#[derive(Plain)]
+#[kind(name = "aether.test.unfounded")]
+struct Unfounded;
+
+/// A native root that, on a word to, stands up an echo of the code it holds and proves it by a cast to the tuple
+/// `(Ping,)`, then, in the same turn, stands up a messenger of the same code made with the reference: the messenger
+/// proves it as it reads its config, before the echo is in the table.
+#[derive(Bound)]
+#[kind(name = "aether.test.founder")]
+struct Founder {
+    code: Bytes,
+}
+
+#[actor(spawns(echo::Echo, echo::Messenger))]
+impl Founder {
+    fn begin(founder: Self) -> Result<Self, Fault> {
+        Ok(founder)
+    }
+
+    #[tell]
+    fn found(&mut self, _: Found, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let origin = Origin::Blob(&self.code);
+        let stood = turn.spawn_from::<echo::Echo>(origin, &(), &echo::EchoConfig);
+        let Some(to) = stood.ok().and_then(|echo| turn.cast(echo)) else {
+            return Err(Fault::new(&Unfounded)?);
+        };
+        let Ok(_) = turn.spawn_from::<echo::Messenger>(origin, &(), &echo::Deliver { to }) else {
+            return Err(Fault::new(&Unfounded)?);
         };
 
         Ok(())
@@ -450,19 +593,25 @@ fn dropper_path(key: u64) -> ActorPath {
 
 /// An engine running guests, the echo guest and its second build put in it as code, with a dropper under each of the
 /// keys 1 and 2 made from the first, a surveyor and a holder under each of the keys 1 and 2 made for the first dropper,
-/// and a library holding the engine's publisher, each a root, and a harness over it: with the second build.
+/// a courier, a dispatcher made for the first dropper, which spawns heralds of native code, a recipient, and a library
+/// holding the engine's publisher, each a root, and a harness over it: with the second build.
 fn droppers() -> Result<(Harness<Bench>, Bytes), Unheard> {
-    let mut engine =
-        Engine::new(NonZeroUsize::MIN, 1024, 1 << 20, 1 << 23, 0).with_guests(Arc::new(Runtime::default())).ready();
+    let mut engine = Engine::new(NonZeroUsize::MIN, 1024, 1 << 20, 1 << 23, 0)
+        .with_guests(Arc::new(Runtime::default()))
+        .with_links(Links::default().with::<echo::Herald>())
+        .ready();
     let (Ok(first), Ok(second)) = (engine.put_code(ECHO.to_vec()), engine.put_code(ECHO_V2.to_vec())) else {
         panic!("both builds of the echo guest are fit to run");
     };
     let config = echo::MoverConfig { holds: false };
     engine.add_root_from::<echo::Dropper>(&first, &1, &config)?;
     engine.add_root_from::<echo::Dropper>(&first, &2, &config)?;
+    engine.add_root_from::<echo::Courier>(&first, &(), &echo::EchoConfig)?;
+    engine.add_root_from::<echo::Dispatcher>(&first, &(), &echo::RelyingOn { at: dropper_path(1) })?;
     engine.add_root::<Surveyor>(&(), Surveyor { at: dropper_path(1) })?;
     engine.add_root::<Holder>(&1, Holder { at: dropper_path(1) })?;
     engine.add_root::<Holder>(&2, Holder { at: dropper_path(1) })?;
+    engine.add_root::<Recipient>(&(), Recipient)?;
     let Ok(publisher) = engine.publisher() else {
         panic!("the engine hands out its publisher once");
     };
@@ -643,6 +792,295 @@ fn a_holder_that_proves_many_guests_each_ending_in_turn_holds_a_bounded_set() ->
     assert!(holding.contains(&(echo.seated().id, told_ping)), "the visitor still holds the echo, which lives");
     assert!(holding.len() <= 2, "the visitor holds the echo and at most the last responder: {holding:?}");
     assert_eq!(relied_on(&mut harness, echo), vec![held(told_ping, 1)]);
+
+    Ok(())
+}
+
+/// A reference to the dropper `dropper`, proven for the tuple `(Ping,)` by no one: as a guest could write one, or a
+/// holder that has ended could have left one in mail.
+fn unproven<A>(dropper: ActorRef<A>) -> ProtocolRef<(echo::Ping,)> {
+    ProtocolRef::found(dropper.seated())
+}
+
+/// What became of asking the recipient `kind`, once it has answered.
+fn carried<K: Kind + Encode<Actors>>(harness: &mut Harness<Bench>, kind: &K) -> Result<Answered<Carried>, Unheard>
+where
+    ActorRef<Recipient>: Askable<K, Answer = Carried>,
+{
+    let recipient = harness.root::<Recipient>();
+    let asked = harness.ask(recipient, kind)?;
+
+    harness.answer(asked)
+}
+
+#[test]
+fn a_reference_whose_actor_does_not_keep_its_protocol_does_not_read_and_its_request_is_answered_unreadable()
+-> Result<(), Unheard> {
+    // Catches a protocol reference read as its bytes say, with nothing checked, which a guest could write to any actor
+    // or a holder that has ended could leave behind its target's move: one to a guest that has moved off its kind, and
+    // one whose protocol carries an answer its target does not give, would each be read as proven. Catches, too, a
+    // check against the type the guest left rather than the one it runs, and a refused read that relies on anything.
+    let (mut harness, second) = droppers()?;
+    let (library, recipient) = (harness.root::<Library>(), harness.root::<Recipient>());
+    let (held, moved) = (dropper(&mut harness, 1), dropper(&mut harness, 2));
+
+    let kept = carried(&mut harness, &Carry { to: unproven(held) })?;
+    let unanswered = carried(&mut harness, &CarryPings { to: ProtocolRef::found(held.seated()) })?;
+    harness.tell(library, &Publish { blob: second })?;
+    harness.settle();
+    let moved_version = version(&mut harness, moved)?;
+    let dropped = carried(&mut harness, &Carry { to: unproven(moved) })?;
+
+    let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::NOTHING);
+    assert!(matches!(kept, Answered::Yes(Carried)), "a reference to a dropper that takes pings reads");
+    assert!(matches!(unanswered, Answered::No(Unanswered::Unreadable)), "a dropper answers no ping with a pong");
+    assert_eq!(moved_version, Some(2), "the dropper no live actor relies on moved");
+    assert!(matches!(dropped, Answered::No(Unanswered::Unreadable)), "a dropper that moved takes no pings");
+    assert_eq!(harness.holding(recipient), [(held.seated().id, told_ping)]);
+
+    Ok(())
+}
+
+#[test]
+fn a_reference_to_an_actor_that_has_ended_reads_as_one_and_relies_on_nothing() -> Result<(), Unheard> {
+    // Catches a reference refused because its actor has ended, which the table no longer holds: a reference to an
+    // ended actor reads as one, as every reference does, and mail sent through it is dropped.
+    let (mut harness, _) = droppers()?;
+    let (ended, recipient) = (holder(&mut harness, 2), harness.root::<Recipient>());
+    harness.tell(ended, &Close)?;
+    harness.settle();
+
+    let read = carried(&mut harness, &Carry { to: unproven(ended) })?;
+
+    assert!(matches!(read, Answered::Yes(Carried)));
+    assert_eq!(harness.holding(recipient), []);
+
+    Ok(())
+}
+
+#[test]
+fn a_native_reader_holds_what_its_read_proved_so_a_move_that_drops_the_kind_is_parked_naming_it() -> Result<(), Unheard>
+{
+    // Catches a read that proves a reference to a guest and relies on nothing, which would let the guest move off a
+    // kind a live actor holds a reference for; a parked line that does not name the reader; and a read made again that
+    // asks for its reliance again, counting its reader twice.
+    let (mut harness, second) = droppers()?;
+    let (library, recipient, dropper) =
+        (harness.root::<Library>(), harness.root::<Recipient>(), dropper(&mut harness, 1));
+    let mut reads = Vec::new();
+    for _ in 0..2 {
+        let asked = harness.ask(recipient, &Carry { to: unproven(dropper) })?;
+        reads.push(asked_by(&harness.settle_turns(), recipient));
+        harness.answer(asked)?;
+    }
+
+    harness.tell(library, &Publish { blob: second })?;
+    harness.settle();
+
+    let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::NOTHING);
+    assert_eq!(reads, [vec![(dropper.seated().id, told_ping)], vec![]], "a read made again asks for nothing");
+    assert_eq!(relied_on(&mut harness, dropper), vec![held(told_ping, 1)]);
+    assert_eq!(harness.holding(recipient), [(dropper.seated().id, told_ping)]);
+    assert_eq!(version(&mut harness, dropper)?, Some(1), "the dropper its reader relies on for pings stays");
+    assert_eq!(errors(&mut harness, dropper), vec![parked_by(&root_path::<Recipient>())]);
+
+    Ok(())
+}
+
+#[test]
+fn a_reliance_got_by_reading_is_released_as_its_reader_ends() -> Result<(), Unheard> {
+    // Catches a reliance a read took that outlives its reader, which would keep the guest from ever moving off a kind
+    // no live actor holds a reference for.
+    let (mut harness, second) = droppers()?;
+    let (library, recipient, dropper) =
+        (harness.root::<Library>(), harness.root::<Recipient>(), dropper(&mut harness, 1));
+    carried(&mut harness, &Carry { to: unproven(dropper) })?;
+    let while_read = relied_on(&mut harness, dropper);
+
+    harness.tell(recipient, &Close)?;
+    harness.settle();
+    let once_ended = relied_on(&mut harness, dropper);
+    harness.tell(library, &Publish { blob: second })?;
+    harness.settle();
+
+    let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::NOTHING);
+    assert_eq!(while_read, vec![held(told_ping, 1)]);
+    assert_eq!(once_ended, vec![]);
+    assert_eq!(version(&mut harness, dropper)?, Some(2), "the dropper no live actor relies on moved");
+    assert_eq!(errors(&mut harness, dropper), Vec::<String>::new());
+
+    Ok(())
+}
+
+#[test]
+fn a_context_read_as_its_answer_arrives_makes_its_asker_a_holder() -> Result<(), Unheard> {
+    // Catches an ask's context read back with its references unproven: an asker that keeps a reference it did not
+    // prove itself, as one handed it in its config, would hold it with no reliance, and the guest could move off the
+    // kind under it.
+    let (mut harness, _) = droppers()?;
+    let dropper = dropper(&mut harness, 1);
+    harness.add_root::<Relay>(&(), Relay { to: unproven(dropper) })?;
+    harness.settle();
+    let relay = harness.root::<Relay>();
+    let before = harness.holding(relay).to_vec();
+
+    harness.tell(relay, &Relayed)?;
+    harness.settle();
+
+    let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::NOTHING);
+    assert_eq!(before, vec![], "a reference handed in a config is held by no one");
+    assert_eq!(harness.holding(relay), [(dropper.seated().id, told_ping)]);
+    assert_eq!(relied_on(&mut harness, dropper), vec![held(told_ping, 1)]);
+
+    Ok(())
+}
+
+/// What became of asking the courier to read a word carrying `to`, once it has answered.
+fn delivered(
+    harness: &mut Harness<Bench>,
+    to: ProtocolRef<(echo::Ping,)>,
+) -> Result<Answered<echo::Delivered>, Unheard> {
+    let courier = harness.root::<echo::Courier>();
+    let asked = harness.ask(courier, &echo::Deliver { to })?;
+
+    harness.answer(asked)
+}
+
+#[test]
+fn a_reference_a_guest_reads_whose_actor_does_not_keep_its_protocol_does_not_read_and_its_request_is_answered_unreadable()
+-> Result<(), Unheard> {
+    // Catches a guest's read of a protocol reference that takes it as its bytes say, with nothing checked, which another
+    // guest could write to any actor or a holder that has ended could leave behind its target's move; and a refused read
+    // that relies on anything.
+    let (mut harness, second) = droppers()?;
+    let (library, courier) = (harness.root::<Library>(), harness.root::<echo::Courier>());
+    let (held, moved) = (dropper(&mut harness, 1), dropper(&mut harness, 2));
+
+    let kept = delivered(&mut harness, unproven(held))?;
+    harness.tell(library, &Publish { blob: second })?;
+    harness.settle();
+    let moved_version = version(&mut harness, moved)?;
+    let dropped = delivered(&mut harness, unproven(moved))?;
+
+    let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::NOTHING);
+    assert!(matches!(kept, Answered::Yes(echo::Delivered)), "a reference to a dropper that takes pings reads");
+    assert_eq!(moved_version, Some(2), "the dropper no live actor relies on moved");
+    assert!(matches!(dropped, Answered::No(Unanswered::Unreadable)), "a dropper that moved takes no pings");
+    assert_eq!(harness.holding(courier), [(held.seated().id, told_ping)]);
+
+    Ok(())
+}
+
+#[test]
+fn a_guest_reader_holds_what_its_read_proved_so_a_move_that_drops_the_kind_is_parked_naming_it() -> Result<(), Unheard>
+{
+    // Catches a guest's read that proves a reference to a guest and relies on nothing, or relies held by another actor
+    // than the reader, which would let the guest move off a kind a live actor holds a reference for; and a read made
+    // again that asks for its reliance again, counting its reader twice.
+    let (mut harness, second) = droppers()?;
+    let (library, courier, dropper) =
+        (harness.root::<Library>(), harness.root::<echo::Courier>(), dropper(&mut harness, 1));
+    let mut reads = Vec::new();
+    for _ in 0..2 {
+        let asked = harness.ask(courier, &echo::Deliver { to: unproven(dropper) })?;
+        reads.push(asked_by(&harness.settle_turns(), courier));
+        harness.answer(asked)?;
+    }
+
+    harness.tell(library, &Publish { blob: second })?;
+    harness.settle();
+
+    let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::NOTHING);
+    assert_eq!(reads, [vec![(dropper.seated().id, told_ping)], vec![]], "a read made again asks for nothing");
+    assert_eq!(relied_on(&mut harness, dropper), vec![held(told_ping, 1)]);
+    assert_eq!(harness.holding(courier), [(dropper.seated().id, told_ping)]);
+    assert_eq!(version(&mut harness, dropper)?, Some(1), "the dropper its reader relies on for pings stays");
+    assert_eq!(errors(&mut harness, dropper), vec![parked_by(&root_path::<echo::Courier>())]);
+
+    Ok(())
+}
+
+#[test]
+fn a_reliance_a_guest_got_by_reading_is_released_as_it_ends() -> Result<(), Unheard> {
+    // Catches a reliance a guest's read took that outlives the guest, which would keep its target from ever moving off a
+    // kind no live actor holds a reference for.
+    let (mut harness, second) = droppers()?;
+    let (library, courier, dropper) =
+        (harness.root::<Library>(), harness.root::<echo::Courier>(), dropper(&mut harness, 1));
+    delivered(&mut harness, unproven(dropper))?;
+    let while_read = relied_on(&mut harness, dropper);
+
+    harness.tell(courier, &echo::Shut)?;
+    harness.settle();
+    let once_ended = relied_on(&mut harness, dropper);
+    harness.tell(library, &Publish { blob: second })?;
+    harness.settle();
+
+    let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::NOTHING);
+    assert_eq!(while_read, vec![held(told_ping, 1)]);
+    assert_eq!(once_ended, vec![]);
+    assert_eq!(version(&mut harness, dropper)?, Some(2), "the dropper no live actor relies on moved");
+    assert_eq!(errors(&mut harness, dropper), Vec::<String>::new());
+
+    Ok(())
+}
+
+#[test]
+fn a_native_child_a_guest_begins_holds_what_reading_its_config_proved_until_it_ends() -> Result<(), Unheard> {
+    // Catches a native child of a guest whose config's references are read unproven, so it holds a reference with no
+    // reliance; and a reliance its read took that outlives it, or is held by its parent, whose own proof would then be
+    // counted twice.
+    let (mut harness, _) = droppers()?;
+    let (dispatcher, dropper) = (harness.root::<echo::Dispatcher>(), dropper(&mut harness, 1));
+    harness.tell(dispatcher, &echo::Dispatch)?;
+    harness.settle();
+    let Ok(path) = root_path::<echo::Dispatcher>().child(&PathSegment::new(echo::Herald::NAME, &0_u64)) else {
+        panic!("a herald's path is two deep");
+    };
+    let Some(herald) = Table::resolve(harness.host().engine().table(), &path) else {
+        panic!("the dispatcher spawned its herald");
+    };
+    let herald = ActorRef::<echo::Herald>::found(herald);
+    let held_by_both = relied_on(&mut harness, dropper);
+    let herald_holds = harness.holding(herald).to_vec();
+
+    harness.tell(herald, &echo::Shut)?;
+    harness.settle();
+
+    let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::NOTHING);
+    assert_eq!(herald_holds, [(dropper.seated().id, told_ping)]);
+    assert_eq!(held_by_both, vec![held(told_ping, 2)], "the dispatcher's cast and the herald's read each hold it");
+    assert_eq!(relied_on(&mut harness, dropper), vec![held(told_ping, 1)]);
+
+    Ok(())
+}
+
+#[test]
+fn a_guest_reading_a_reference_to_a_sibling_stood_up_before_it_in_the_turn_holds_what_its_read_proved()
+-> Result<(), Unheard> {
+    // Catches a guest's read, as it begins, of a reference to an actor its spawner's turn stood up before it, which the
+    // table holds only once the step's stands are folded, taken as one to an actor that has ended: the reader would hold
+    // the reference relying on nothing.
+    let (mut harness, second) = droppers()?;
+    harness.add_root::<Founder>(&(), Founder { code: second })?;
+    harness.settle();
+    let founder = harness.root::<Founder>();
+
+    harness.tell(founder, &Found)?;
+    harness.settle();
+
+    let table = harness.host().engine().table();
+    let child = |name| root_path::<Founder>().child(&PathSegment::new(name, &())).ok();
+    let echo = child(echo::Echo::NAME).and_then(|path| Table::resolve(table, &path));
+    let messenger = child(echo::Messenger::NAME).and_then(|path| Table::resolve(table, &path));
+    let (Some(echo), Some(messenger)) = (echo, messenger) else {
+        panic!("the founder stood up its echo and its messenger");
+    };
+    let (echo, messenger) = (ActorRef::<echo::Echo>::found(echo), ActorRef::<echo::Messenger>::found(messenger));
+
+    let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::NOTHING);
+    assert_eq!(harness.holding(messenger), [(echo.seated().id, told_ping)]);
+    assert_eq!(relied_on(&mut harness, echo), vec![held(told_ping, 2)], "the founder's cast and the read each hold it");
 
     Ok(())
 }

@@ -22,6 +22,7 @@
 //! blob, its hash, a put, and a kind's head are calls out.
 
 use crate::Written;
+use crate::decoded::Refs;
 use crate::records::{
     self, Born, CancelRecord, ClaimRecord, Gone, Handed, HoldRecord, HolderRecord, ItemHead, JobRecord, Kept, Keying,
     LineRecord, Naming, Other, OutHead, Parent, PinRecord, RefRecord, Requesting, SendRecord, Span, SpawnRecord,
@@ -34,8 +35,8 @@ use crate::{
 };
 use crate::{Beginning, Birth, BlobType, Closing, Guests, Instances, Keeps, Mail, PinSource, Preparing, Puts, Refused};
 use crate::{
-    Effect, OldState, Owed, Owes, Proving, Relying, Runs, SeatNumber, Seated, Seats, SenderType, Table, Time, Turning,
-    Unfit, What,
+    Effect, OldState, Owed, Owes, Proof, Proving, Relying, Runs, SeatNumber, Seated, Seats, SenderType, Table, Time,
+    Turning, Unfit, What,
 };
 use crate::{ProgramKinds, Upgrade, Upgrades};
 use crate::{holders, pins};
@@ -53,6 +54,7 @@ use core::cell::OnceCell;
 use core::cell::{Cell, RefCell};
 use core::iter::Peekable;
 use core::mem;
+use core::mem::MaybeUninit;
 use core::slice;
 
 /// Begins an actor of one type as it is seated, where it stands, from its config's bytes.
@@ -315,8 +317,10 @@ fn begin<A: ChildOf + Upgrades>(
     instances: &mut Instances,
 ) -> Result<Box<dyn Lodged>, Fault> {
     let mut budget = Budget::new(instances.read_limit());
-    // Its host offered the call the pins the config holds (ADR-0014).
-    let mut reader = Reader::<Actors>::new(config, &mut budget, ActorsReader::of(&PinSource::OFFERED));
+    // Its host offered the call the pins the config holds (ADR-0014), and proves each protocol reference in it as the
+    // actor reads it, held by the actor (ADR-0054).
+    let offers = ActorsReader::of(&PinSource::OFFERED, Refs::Asked { by: me, table: host });
+    let mut reader = Reader::<Actors>::new(config, &mut budget, offers);
     let config = A::Config::decode(&mut reader)?;
     let Standing { path, above } = standing;
     // A guest's code keeps nothing (ADR-0010, ADR-0015).
@@ -329,8 +333,9 @@ fn begin<A: ChildOf + Upgrades>(
 /// An actor of type `A` taken in from `bytes`, its path and state as [`Lodged::take_out`] wrote them, read within
 /// `read_limit` bytes: nothing when they do not read back.
 fn take_in<A: ChildOf + Upgrades>(bytes: &[u8], read_limit: usize) -> Option<(Box<dyn Lodged>, Standing)> {
-    let (born, actor) =
-        carried_in(bytes)?.reading(read_limit, |reader| Ok((Born::decode(reader)?, A::decode(reader)?))).ok()?;
+    let (born, actor) = carried_in(bytes)?
+        .reading(read_limit, Refs::Carried, |reader| Ok((Born::decode(reader)?, A::decode(reader)?)))
+        .ok()?;
 
     Some((Box::new(actor), Standing::of(born)))
 }
@@ -346,7 +351,7 @@ fn take_over<A: ChildOf + Upgrades>(
 ) -> Result<(Box<dyn Lodged>, Standing), String> {
     let written = carried_in(carried).ok_or_else(|| String::from("the old state was not handed over whole"))?;
     let (born, rest) = written
-        .reading(read_limit, |reader| Ok((Born::decode(reader)?, reader.input().len())))
+        .reading(read_limit, Refs::Carried, |reader| Ok((Born::decode(reader)?, reader.input().len())))
         .map_err(|error| error.to_string())?;
     let bytes = written.bytes();
     let state = Written::new(bytes[bytes.len() - rest..].to_vec(), written.pins().to_vec());
@@ -1654,16 +1659,22 @@ impl Table for Host {
         (self.calls.lists)(id.bits(), address(kinds.as_ptr()), count(kinds.len())) == 1
     }
 
-    /// Asks the host whether the type of the actor `id` stands for keeps every kind `proving` reads, and to rely on it
-    /// for the protocol when it does, held by `by`, as the call's turn running, in one call: the host holds every other
-    /// actor's type and what each actor of the guest's holds of its proofs, so it asks for each reliance itself, and
-    /// nothing is added to the turn's effects here (ADR-0054). A protocol lists at most 64 kinds, so they are written
-    /// on the stack.
-    fn proves(&self, by: Seated, id: ActorId, proving: &Proving) -> bool {
-        let mut written = [0u8; Relying::ROOM];
+    /// Asks the host whether the type of the actor `id` stands for keeps every kind `proving` reads, or it has ended,
+    /// and to rely on it for the protocol when it keeps them, held by `by`, as the call's turn running, in one call: the
+    /// host holds every other actor's type and what each actor of the guest's holds of its proofs, so it asks for each
+    /// reliance itself, and nothing is added to the turn's effects here (ADR-0054). A protocol lists at most 64 kinds,
+    /// so they are written on the stack.
+    fn proves(&self, by: Seated, id: ActorId, proving: &Proving) -> Proof {
+        let mut written = [MaybeUninit::uninit(); Relying::ROOM];
         let len = Relying::write_all(proving.relying(), &mut written);
 
-        (self.calls.proves)(TURN.get(), by.id.bits(), id.bits(), address(written.as_ptr()), count(len)) == 1
+        Proof::of_code((self.calls.proves)(
+            TURN.get(),
+            by.id.bits(),
+            id.bits(),
+            address(written.as_ptr().cast()),
+            count(len),
+        ))
     }
 
     /// Asks the host to rely on `on` for the protocol `proving` reads, held by `by`, as the call's turn running, as
@@ -1671,10 +1682,10 @@ impl Table for Host {
     /// which its host checks again before it relies on anything, against the type it holds of the actor, not the one
     /// the guest read (ADR-0054).
     fn rely(&self, by: Seated, on: ActorId, (proving, _): (&Proving, &'static Declared), _: &mut Vec<Effect>) {
-        let mut written = [0u8; Relying::ROOM];
+        let mut written = [MaybeUninit::uninit(); Relying::ROOM];
         let len = Relying::write_all(proving.relying(), &mut written);
 
-        (self.calls.rely)(TURN.get(), by.id.bits(), on.bits(), address(written.as_ptr()), count(len));
+        (self.calls.rely)(TURN.get(), by.id.bits(), on.bits(), address(written.as_ptr().cast()), count(len));
     }
 
     /// Nothing: the guest holds no other actor's type, and leaves every check of a send to its host, which fails the
@@ -1758,10 +1769,10 @@ pub(crate) fn sent_is(calls: &Calls, item: u32, actor_type: KindId) -> bool {
 /// (ADR-0058), and relies on the sender for them when it does, as the guest's module (ADR-0054). A protocol lists at
 /// most 64 kinds, so they are written on the stack.
 pub(crate) fn sent_proves(calls: &Calls, item: u32, source: ActorId, relying: &[Relying]) -> bool {
-    let mut written = [0u8; Relying::ROOM];
+    let mut written = [MaybeUninit::uninit(); Relying::ROOM];
     let len = Relying::write_all(relying, &mut written);
 
-    (calls.sent_proves)(item, source.bits(), address(written.as_ptr()), count(len)) == 1
+    (calls.sent_proves)(item, source.bits(), address(written.as_ptr().cast()), count(len)) == 1
 }
 
 /// Exports the calls a guest's host makes, for the actor types listed, imports the calls out it makes of its host,

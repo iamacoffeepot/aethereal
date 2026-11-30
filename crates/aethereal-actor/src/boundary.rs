@@ -2,12 +2,14 @@
 
 #[cfg(feature = "std")]
 use crate::blob::handed_index;
+use crate::decoded::Refs;
 use crate::{
-    BlobHash, BlobId, Declared, Effect, EngineStats, Logged, Moves, Proving, Recent, Relying, SeatNumber, Seated, Time,
+    BlobHash, BlobId, Declared, Effect, EngineStats, Logged, Moves, Proof, Proving, Recent, Relying, SeatNumber,
+    Seated, Time,
 };
 #[cfg(feature = "std")]
 use aethereal_data::KindName;
-use aethereal_data::{ActorId, ActorPath, Boundary, Element, EncodeError, KindId, PathSegment};
+use aethereal_data::{ActorId, ActorPath, Boundary, DecodeError, Element, EncodeError, KindId, PathSegment};
 use alloc::vec::Vec;
 #[cfg(not(feature = "std"))]
 use core::marker::PhantomData;
@@ -135,13 +137,14 @@ pub trait Table {
         None
     }
 
-    /// Whether the type of the actor `id` stands for keeps every kind of the protocol `proving` reads, as a cast reads
-    /// it (ADR-0016), asked of whoever holds it, which relies on the actor for the protocol for `by`, the actor whose
-    /// turn proved it, when it does (ADR-0054): the proof a cast makes where [`Self::declared`] finds no such actor. A
-    /// guest's table, which holds no other actor's type, asks its host, in one call, which checks the proof and holds
-    /// it for its guest. A table that holds the types it reads keeps nothing more than it finds.
-    fn proves(&self, _by: Seated, _id: ActorId, _proving: &Proving) -> bool {
-        false
+    /// What the proof of a reference to the actor `id` stands for, for the protocol `proving` reads, finds, as a cast
+    /// reads it (ADR-0016), asked of whoever holds the actor's type: whether its type keeps every kind of the protocol,
+    /// or it has ended; when it keeps them, relies on the actor for the protocol for `by`, the actor whose turn proved
+    /// it (ADR-0054). The proof a cast makes where [`Self::declared`] finds no such actor, and a guest's decode of a
+    /// protocol reference: a guest's table, which holds no other actor's type, asks its host, in one call, which checks
+    /// the proof and holds it for its guest. A table that holds the types it reads finds no such actor live.
+    fn proves(&self, _by: Seated, _id: ActorId, _proving: &Proving) -> Proof {
+        Proof::Ended
     }
 
     /// Relies on the actor `on` for the protocol `proving` reads, which the turn of `by` proved of it itself, reading
@@ -167,12 +170,29 @@ impl Children for () {
     }
 }
 
-/// What a boundary's writer and reader offer a reference: leave to cross, and nothing else (ADR-0008).
+/// What a boundary's writer and reader offer a reference: leave to cross (ADR-0008).
 ///
 /// A reference means something only inside the engine that holds its actor,
 /// so it is written and read only at a boundary that stays inside one engine.
-/// It was proven when it was made, so nothing is looked up to read it.
+/// A reference to an actor, typed or erased, was proven when it was made, so
+/// nothing is looked up to read it; a protocol reference is proven again where
+/// it is read, through what its reader offers it, [`Proves`] (ADR-0054).
 pub trait Refers {}
+
+/// What a boundary's reader offers a protocol reference beside leave to cross: the proof of what it reaches, made
+/// where it is read, as it was where it was made (ADR-0016, ADR-0054).
+///
+/// Where an actor of the engine reads it, the reader notes it, and the actor proves it against the table once the
+/// value that holds it is read, and holds what the proof relies on; in a guest's code, the reader asks its host to
+/// prove it, as the guest's cast does, held by the guest that reads it; and where no actor reads it, it is refused.
+pub trait Proves: Refers {
+    /// Takes in a reference to the actor `on` names, read for the protocol `proving` reads.
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError::Refused`] where no actor reads it.
+    fn prove(&mut self, on: Seated, proving: &'static Proving) -> Result<(), DecodeError>;
+}
 
 /// The boundary between actors in one engine: what mail and a config cross (ADR-0004).
 ///
@@ -336,19 +356,23 @@ pub struct ActorsReader<'a> {
     /// Nothing is pinned without std, where no blob is referred to; the lifetime is kept for the pins it would hold.
     #[cfg(not(feature = "std"))]
     pins: PhantomData<&'a ()>,
+    /// What it does with each protocol reference it reads (ADR-0054).
+    refs: Refs<'a>,
 }
 
 impl<'a> ActorsReader<'a> {
-    /// A reader at [`Actors`] of bytes whose pins `pins` finds.
+    /// A reader at [`Actors`] of bytes whose pins `pins` finds, which does with each protocol reference it reads as
+    /// `refs` says.
     #[cfg(feature = "std")]
-    pub(crate) const fn of(pins: &'a crate::PinSource<'a>) -> Self {
-        Self { pins }
+    pub(crate) const fn of(pins: &'a crate::PinSource<'a>, refs: Refs<'a>) -> Self {
+        Self { pins, refs }
     }
 
-    /// A reader at [`Actors`], where no blob is referred to.
+    /// A reader at [`Actors`], where no blob is referred to, which does with each protocol reference it reads as `refs`
+    /// says.
     #[cfg(not(feature = "std"))]
-    pub(crate) const fn of() -> Self {
-        Self { pins: PhantomData }
+    pub(crate) const fn of(refs: Refs<'a>) -> Self {
+        Self { pins: PhantomData, refs }
     }
 
     /// A copy of the pin on `blob` the bytes hold for the reference whose bytes begin at the address `at`: none when
@@ -360,6 +384,12 @@ impl<'a> ActorsReader<'a> {
 }
 
 impl Refers for ActorsReader<'_> {}
+
+impl Proves for ActorsReader<'_> {
+    fn prove(&mut self, on: Seated, proving: &'static Proving) -> Result<(), DecodeError> {
+        self.refs.read(on, proving)
+    }
+}
 
 /// What a writer at [`Within`] holds beside the bytes written so far: a pin on the blob of each reference written, for
 /// the bytes to keep (ADR-0014). Only [`Written`](crate::Written) makes one, so no bytes that refer to a blob are
@@ -403,19 +433,23 @@ pub struct WithinReader<'a> {
     /// Nothing is pinned without std, where no blob is referred to; the lifetime is kept for the pins it would hold.
     #[cfg(not(feature = "std"))]
     pins: PhantomData<&'a ()>,
+    /// What it does with each protocol reference it reads (ADR-0054).
+    refs: Refs<'a>,
 }
 
 impl<'a> WithinReader<'a> {
-    /// A reader at [`Within`] of bytes that keep `pins`.
+    /// A reader at [`Within`] of bytes that keep `pins`, which does with each protocol reference it reads as `refs`
+    /// says.
     #[cfg(feature = "std")]
-    pub(crate) const fn of(pins: &'a [crate::Bytes]) -> Self {
-        Self { pins }
+    pub(crate) const fn of(pins: &'a [crate::Bytes], refs: Refs<'a>) -> Self {
+        Self { pins, refs }
     }
 
-    /// A reader at [`Within`], where no blob is referred to.
+    /// A reader at [`Within`], where no blob is referred to, which does with each protocol reference it reads as `refs`
+    /// says.
     #[cfg(not(feature = "std"))]
-    pub(crate) const fn of() -> Self {
-        Self { pins: PhantomData }
+    pub(crate) const fn of(refs: Refs<'a>) -> Self {
+        Self { pins: PhantomData, refs }
     }
 
     /// A copy of the pin the bytes keep on the blob `blob`: none when they keep none, as the reference does not belong
@@ -427,3 +461,9 @@ impl<'a> WithinReader<'a> {
 }
 
 impl Refers for WithinReader<'_> {}
+
+impl Proves for WithinReader<'_> {
+    fn prove(&mut self, on: Seated, proving: &'static Proving) -> Result<(), DecodeError> {
+        self.refs.read(on, proving)
+    }
+}

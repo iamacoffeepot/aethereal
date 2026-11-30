@@ -24,6 +24,7 @@ mod buffer;
 #[cfg(feature = "std")]
 mod controller;
 mod declared;
+mod decoded;
 mod due;
 mod effect;
 mod ended;
@@ -79,7 +80,9 @@ pub use ask::{Answer, Answered, AnswersByType, Askable, AskedByType, Asking, Awa
 pub use blob::{BlobHash, BlobId, Maker, Puts};
 #[cfg(feature = "std")]
 pub use blob::{Bytes, Pinning, pins, within};
-pub use boundary::{Actors, ActorsReader, ActorsWriter, Children, Refers, Table, Within, WithinReader, WithinWriter};
+pub use boundary::{
+    Actors, ActorsReader, ActorsWriter, Children, Proves, Refers, Table, Within, WithinReader, WithinWriter,
+};
 pub use buffer::{Buffer, BufferGroup, Pool};
 #[cfg(feature = "std")]
 pub use controller::{Controller, Requests};
@@ -123,7 +126,8 @@ pub use publisher::Publisher;
 pub use randomness::{Randomness, Unfilled};
 pub use reference::{ActorRef, ErasedActorRef, ProtocolRef, Proven, Reachable, Reaches, Watchable};
 pub use relied::{
-    AnsweredWith, HeldBy, HolderSet, ProtocolId, Proving, Reliance, Reliances, Reliant, Relied, Relies, Relying, Unkept,
+    AnsweredWith, HeldBy, HolderSet, Proof, ProtocolId, Proving, Reliance, Reliances, Reliant, Relied, Relies, Relying,
+    Unkept,
 };
 pub use resource::{
     Carried, Claim, Claimed, Gift, Given, Giver, Handle, Holds, Keeping, Keeps, KeepsNothing, Kept, NotHeld, Resource,
@@ -151,7 +155,7 @@ pub use turn::Origin;
 pub use turn::{
     Above, Asked, Beginning, Broke, Buffers, Chain, Closing, Dependent, Doing, Ending, FalseRely, FalseSend,
     FalseStage, FalseWatch, Forged, Garbled, Hosted, Leaves, Lives, Logger, Mailing, Refused, Request, Spawn, Stood,
-    Toward, Trapped, Turn, Turning, Unspawned, Vantage, Why,
+    StoodUp, Toward, Trapped, Turn, Turning, Unspawned, Vantage, Why,
 };
 pub use upgrade::{Moving, Upgrade, Upgraded, Upgrades};
 pub use written::Written;

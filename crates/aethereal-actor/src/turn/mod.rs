@@ -3,6 +3,7 @@
 mod hosted;
 #[cfg(feature = "std")]
 mod origin;
+mod read;
 mod refused;
 mod spawn;
 #[cfg(test)]
@@ -14,11 +15,13 @@ pub use hosted::{
 };
 #[cfg(feature = "std")]
 pub use origin::Origin;
+pub use read::StoodUp;
 pub use refused::{Dependent, Refused};
 pub use spawn::Spawn;
 pub use to::{Leaves, Lives, Toward, Vantage};
 
 use crate::Submitted;
+use crate::decoded::Decoded;
 #[cfg(feature = "std")]
 use crate::group::Group;
 use crate::guard::{Anyone, Guard, Sender, SenderType};
@@ -75,6 +78,9 @@ pub struct Asked {
     puts: Puts,
     /// The tickets of the resources the mail being written holds, noted as it is written: empty between sends.
     carrying: Vec<u64>,
+    /// The protocol references the last value read in a turn held, noted as it was read, for its reader to prove once
+    /// it was read: cleared as each such read begins, and kept for its room (ADR-0054).
+    noted: Vec<Decoded>,
     /// What a guest's code claimed of its resources, in the order it claimed it, for its host to hold it to: always
     /// empty in native code, whose resources move as it asks (ADR-0015).
     claims: Vec<Claim>,
@@ -173,7 +179,7 @@ impl Asked {
         debug_assert!(buffers.is_empty(), "a turn begins with its buffers emptied");
 
         let (carrying, claims, asks, owes) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let (stood, stood_seats) = (Vec::new(), BTreeMap::new());
+        let (stood, stood_seats, noted) = (Vec::new(), BTreeMap::new(), Vec::new());
 
         let published = 0;
 
@@ -185,6 +191,7 @@ impl Asked {
             seats,
             puts,
             carrying,
+            noted,
             claims,
             asks,
             owes,
@@ -381,6 +388,14 @@ impl Asked {
         (&mut self.seats, &mut self.puts, &self.arena, &mut self.buffers.gifts)
     }
 
+    /// The seats children are given, the blobs' puts, the resources the turn has given, and the children it stood up,
+    /// lent together to a child of a guest's code its host begins for the turn: the host proves each reference the
+    /// child's `begin` reads against the children stood up before it, as a native read does (ADR-0010, ADR-0015,
+    /// ADR-0054).
+    pub fn lent_to_child(&mut self) -> (&mut Seats, &mut Puts, &mut Vec<Gift>, StoodUp<'_>) {
+        (&mut self.seats, &mut self.puts, &mut self.buffers.gifts, StoodUp::of(&self.stood_seats))
+    }
+
     /// What a guest's code claimed of its resources since what it asked for was last emptied, in the order claimed:
     /// for its library, which writes them for its host (ADR-0015).
     #[must_use]
@@ -496,7 +511,7 @@ impl Asked {
 
     /// What the type of the child stood up in this turn under the id `id` declares, when there is one.
     fn stood_declared(&self, id: ActorId) -> Option<&'static Declared> {
-        self.stood_seats.get(&id.bits()).map(|(_, declared)| *declared)
+        StoodUp::of(&self.stood_seats).declared(id)
     }
 }
 
@@ -858,7 +873,7 @@ impl Seat<'_> {
     #[cold]
     #[inline(never)]
     fn proves_elsewhere(&self, on: ActorId, proving: &Proving) -> bool {
-        self.table.proves(self.me, on, proving)
+        self.table.proves(self.me, on, proving).is_kept()
     }
 
     /// As [`Self::proves`], of a guest the table holds, whose type as the step began `declared` declares: one this
