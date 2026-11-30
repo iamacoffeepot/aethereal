@@ -117,8 +117,9 @@ pub trait Handled: 'static {
     /// What its handler is handed.
     type Item<'a>;
 
-    /// What the handler is handed for `item`, which is of this role: or why it is handed nothing.
-    fn take(item: Item<'_>) -> Result<Self::Item<'_>, Untaken>;
+    /// What the handler is handed for `item`, which is of this role, read in `turning`, which proves each protocol
+    /// reference it reads as its actor reads it (ADR-0054): or why it is handed nothing.
+    fn take<'i>(item: Item<'i>, turning: &mut Turning<'_>) -> Result<Self::Item<'i>, Untaken>;
 }
 
 /// What an actor takes that is not mail of a kind it lists, and which no sender chooses, so its handler has no guard:
@@ -155,7 +156,7 @@ impl<A: Handles<K>, K: Kind + Decode<Actors> + 'static> Reached<A> for K {
         let Item::Mail(sent) = item else {
             unreachable!("only mail of its kind is handed to a kind's handler");
         };
-        let mail = match K::take(item) {
+        let mail = match K::take(item, &mut turning) {
             Ok(mail) => mail,
             Err(untaken) => return turning.untaken(untaken),
         };
@@ -222,10 +223,10 @@ macro_rules! received {
             fn hand(
                 actor: &mut A,
                 item: Item<'_>,
-                turning: Turning<'_>,
+                mut turning: Turning<'_>,
                 declared: &'static Declared,
             ) -> Result<(), Fault> {
-                match <$handled as Handled>::take(item) {
+                match <$handled as Handled>::take(item, &mut turning) {
                     Ok(taken) => {
                         let sender = ErasedActorRef::new(turning.source());
                         let mut turn = turning.declaring::<A, Anyone>(declared, sender);
@@ -278,12 +279,12 @@ impl<K: Kind + Decode<Actors> + 'static> Handled for K {
     const ROLE: Role = Role::Kind(KindId::of::<K>());
     type Item<'a> = K;
 
-    fn take(item: Item<'_>) -> Result<K, Untaken> {
+    fn take(item: Item<'_>, turning: &mut Turning<'_>) -> Result<K, Untaken> {
         let Item::Mail(mail) = item else {
             unreachable!("only mail of its kind is handed to a kind's handler");
         };
 
-        mail.contents().map_err(Untaken::unread)
+        turning.proven(|refs| mail.contents(refs)).map_err(Untaken::unread)
     }
 }
 
@@ -291,7 +292,7 @@ impl Handled for Ended {
     const ROLE: Role = Role::Ended;
     type Item<'a> = Self;
 
-    fn take(item: Item<'_>) -> Result<Self, Untaken> {
+    fn take(item: Item<'_>, _: &mut Turning<'_>) -> Result<Self, Untaken> {
         let Item::Ended(ended) = item else {
             unreachable!("only an ending is handed to the handler of endings");
         };
@@ -304,7 +305,7 @@ impl Handled for Others {
     const ROLE: Role = Role::Others;
     type Item<'a> = Mail<'a>;
 
-    fn take(item: Item<'_>) -> Result<Mail<'_>, Untaken> {
+    fn take<'i>(item: Item<'i>, _: &mut Turning<'_>) -> Result<Mail<'i>, Untaken> {
         let Item::Mail(mail) = item else {
             unreachable!("only mail is handed to a fallback");
         };

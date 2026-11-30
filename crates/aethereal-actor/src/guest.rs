@@ -22,6 +22,7 @@
 //! blob, its hash, a put, and a kind's head are calls out.
 
 use crate::Written;
+use crate::decoded::Refs;
 use crate::records::{
     self, Born, CancelRecord, ClaimRecord, Gone, Handed, HoldRecord, HolderRecord, ItemHead, JobRecord, Kept, Keying,
     LineRecord, Naming, Other, OutHead, Parent, PinRecord, RefRecord, Requesting, SendRecord, Span, SpawnRecord,
@@ -315,8 +316,9 @@ fn begin<A: ChildOf + Upgrades>(
     instances: &mut Instances,
 ) -> Result<Box<dyn Lodged>, Fault> {
     let mut budget = Budget::new(instances.read_limit());
-    // Its host offered the call the pins the config holds (ADR-0014).
-    let mut reader = Reader::<Actors>::new(config, &mut budget, ActorsReader::of(&PinSource::OFFERED));
+    // Its host offered the call the pins the config holds (ADR-0014), and proves what it hands a guest (ADR-0054).
+    let offers = ActorsReader::of(&PinSource::OFFERED, Refs::Hosted);
+    let mut reader = Reader::<Actors>::new(config, &mut budget, offers);
     let config = A::Config::decode(&mut reader)?;
     let Standing { path, above } = standing;
     // A guest's code keeps nothing (ADR-0010, ADR-0015).
@@ -329,8 +331,9 @@ fn begin<A: ChildOf + Upgrades>(
 /// An actor of type `A` taken in from `bytes`, its path and state as [`Lodged::take_out`] wrote them, read within
 /// `read_limit` bytes: nothing when they do not read back.
 fn take_in<A: ChildOf + Upgrades>(bytes: &[u8], read_limit: usize) -> Option<(Box<dyn Lodged>, Standing)> {
-    let (born, actor) =
-        carried_in(bytes)?.reading(read_limit, |reader| Ok((Born::decode(reader)?, A::decode(reader)?))).ok()?;
+    let (born, actor) = carried_in(bytes)?
+        .reading(read_limit, Refs::Hosted, |reader| Ok((Born::decode(reader)?, A::decode(reader)?)))
+        .ok()?;
 
     Some((Box::new(actor), Standing::of(born)))
 }
@@ -346,7 +349,7 @@ fn take_over<A: ChildOf + Upgrades>(
 ) -> Result<(Box<dyn Lodged>, Standing), String> {
     let written = carried_in(carried).ok_or_else(|| String::from("the old state was not handed over whole"))?;
     let (born, rest) = written
-        .reading(read_limit, |reader| Ok((Born::decode(reader)?, reader.input().len())))
+        .reading(read_limit, Refs::Hosted, |reader| Ok((Born::decode(reader)?, reader.input().len())))
         .map_err(|error| error.to_string())?;
     let bytes = written.bytes();
     let state = Written::new(bytes[bytes.len() - rest..].to_vec(), written.pins().to_vec());

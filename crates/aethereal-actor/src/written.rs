@@ -2,6 +2,7 @@
 
 #[cfg(feature = "std")]
 use crate::Bytes;
+use crate::decoded::Refs;
 use crate::{Within, WithinReader, WithinWriter};
 use aethereal_data::{Budget, Decode, DecodeError, Encode, EncodeError, Reader, Writer};
 use alloc::vec::Vec;
@@ -69,14 +70,27 @@ impl Written {
         Self { bytes }
     }
 
-    /// The value read back as `T`, allocating at most `limit` bytes, all of the bytes read.
+    /// The value read back as `T`, allocating at most `limit` bytes, all of the bytes read. It is read where no actor
+    /// reads it, so a protocol reference in it is refused: an actor's own state and contexts are read where the actor
+    /// proves each one (ADR-0054).
     ///
     /// # Errors
     ///
     /// Why they do not read back as `T`: [`DecodeError::Unheld`] when a reference in them names a blob they keep no pin
-    /// on, and [`DecodeError::TrailingBytes`] when bytes are left over.
+    /// on, [`DecodeError::Refused`] when they hold a protocol reference, and [`DecodeError::TrailingBytes`] when bytes
+    /// are left over.
     pub fn read<T: Decode<Within>>(&self, limit: usize) -> Result<T, DecodeError> {
-        self.reading(limit, whole)
+        self.read_with(limit, Refs::Refused)
+    }
+
+    /// The value read back as `T`, as [`Self::read`] reads it, each protocol reference in it done with as `refs` says
+    /// (ADR-0054).
+    ///
+    /// # Errors
+    ///
+    /// What [`Self::read`] fails with, and what `refs` refuses.
+    pub(crate) fn read_with<T: Decode<Within>>(&self, limit: usize, refs: Refs<'_>) -> Result<T, DecodeError> {
+        self.reading(limit, refs, whole)
     }
 
     /// What `read` reads of the bytes, allocating at most `limit` bytes: for a value read in parts.
@@ -87,13 +101,14 @@ impl Written {
     pub(crate) fn reading<T>(
         &self,
         limit: usize,
+        refs: Refs<'_>,
         read: impl FnOnce(&mut Reader<'_, Within>) -> Result<T, DecodeError>,
     ) -> Result<T, DecodeError> {
         let mut budget = Budget::new(limit);
         #[cfg(feature = "std")]
-        let offers = WithinReader::of(&self.pins);
+        let offers = WithinReader::of(&self.pins, refs);
         #[cfg(not(feature = "std"))]
-        let offers = WithinReader::of();
+        let offers = WithinReader::of(refs);
         let mut reader = Reader::<Within>::new(&self.bytes, &mut budget, offers);
 
         read(&mut reader)
@@ -108,10 +123,12 @@ impl Written {
     ///
     /// Why the piece does not read back as `T`, as [`Self::read`] says.
     pub(crate) fn read_part<T: Decode<Within>>(&self, part: &[u8], budget: &mut Budget) -> Result<T, DecodeError> {
+        // A piece is read by a guest's new code as it takes over, whose host checks every reference in the new state
+        // before the guest moves (ADR-0054).
         #[cfg(feature = "std")]
-        let offers = WithinReader::of(&self.pins);
+        let offers = WithinReader::of(&self.pins, Refs::Hosted);
         #[cfg(not(feature = "std"))]
-        let offers = WithinReader::of();
+        let offers = WithinReader::of(Refs::Hosted);
         let mut reader = Reader::<Within>::new(part, budget, offers);
 
         whole(&mut reader)

@@ -1,6 +1,7 @@
 //! The turn's tests: what a spawn, a send, and a failed `begin` leave in a turn's effect buffers.
 
 use super::*;
+use crate::decoded::Refs;
 use crate::records::Staging;
 use crate::{
     Anyone, Anywhere, Beginning, ChildOf, Claim, Claimed, Ended, Ending, Fault, Hosted, How, Item, Itself, Keeping,
@@ -722,7 +723,8 @@ fn subscribers_are_held_once_watched_once_and_leave_by_ending_or_unsubscribing()
 #[test]
 fn subscribers_kept_in_an_actors_state_are_read_back_in_order_each_found_where_it_is_held() {
     // Catches a list read back without where each subscriber is held, so one that unsubscribes or ends after its
-    // holder's state was carried is never removed, and one read back out of the order it was written in.
+    // holder's state was carried is never removed; one read back out of the order it was written in; and a list whose
+    // references are not each noted as they are read, so a reader proves and holds none of them (ADR-0054).
     let [first, second, third] = [seated(9, 5), seated(8, 6), seated(7, 7)];
     let table = Listed(Vec::new());
     let mut asked = Asked::new();
@@ -733,9 +735,14 @@ fn subscribers_kept_in_an_actors_state_are_read_back_in_order_each_found_where_i
         subscribers.subscribe(&mut turn, listener(at));
     }
 
-    let Ok(Ok(mut read)) = Written::of(&subscribers).map(|written| written.read::<Subscribers<(Poke,)>>(256)) else {
+    let mut noted = Vec::new();
+    let written = Written::of(&subscribers);
+    let read = written.map(|written| written.read_with::<Subscribers<(Poke,)>>(256, Refs::Noted(&mut noted)));
+    let Ok(Ok(mut read)) = read else {
         panic!("the subscribers are written and read back");
     };
+    let noted: Vec<Seated> = noted.iter().map(|decoded| decoded.on).collect();
+    assert_eq!(noted, [first, second, third]);
     assert_eq!(read.references(), [listener(first), listener(second), listener(third)]);
     assert!(read.unsubscribe(listener(first)));
     assert!(read.ended(&Ended::new(second, How::Closed)));

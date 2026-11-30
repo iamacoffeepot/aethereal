@@ -549,6 +549,7 @@ mod pinned {
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
+    use crate::decoded::Refs;
     use crate::{
         Actors, ActorsWriter, Chain, Mail, MailId, PinSource, Pinned, Pinning, SeatNumber, Seated, SenderType, SentAs,
         Unanswered, Written,
@@ -609,7 +610,9 @@ mod tests {
 
         let (engine, chain) = (SenderType::Stamped(SentAs::Engine), Chain { root, depth: 1 });
 
-        sources.map(|pins| Mail::new(KindId::of::<Unanswered>(), bytes, &pins, sender, engine, chain, 64).contents())
+        sources.map(|pins| {
+            Mail::new(KindId::of::<Unanswered>(), bytes, &pins, sender, engine, chain, 64).contents(Refs::Refused)
+        })
     }
 
     #[test]

@@ -3,7 +3,10 @@
 #[cfg(feature = "std")]
 use crate::Bytes;
 use crate::declared::{Carries, DependsOn, Handled, Handles, Lists, Protocol, Role, Untaken};
-use crate::{ActorRef, Actors, Admits, ChildOf, Due, Item, Mail, Path, PathTo, ProtocolRef, Receives, Within, Written};
+use crate::decoded::Refs;
+use crate::{
+    ActorRef, Actors, Admits, ChildOf, Due, Item, Mail, Path, PathTo, ProtocolRef, Receives, Turning, Within, Written,
+};
 use aethereal_data::{Decode, DecodeError, Kind, KindId, Plain};
 #[cfg(feature = "std")]
 use alloc::vec::Vec;
@@ -506,22 +509,22 @@ impl<A: Kind + Decode<Actors> + 'static, C: Kind + Decode<Within> + 'static> Han
     /// An answer that does not read is handed over as no answer, [`Unanswered::Unreadable`], with its context: its
     /// sender's fault. So is what the engine says of a request that was not answered, which the engine writes and
     /// always reads, so its handler always runs. A context that does not read fails the turn: the asker wrote it
-    /// (ADR-0017).
-    fn take(item: Item<'_>) -> Result<(Answered<A>, C), Untaken> {
+    /// (ADR-0017). Each protocol reference in the answer and the context is proven as the asker reads it (ADR-0054).
+    fn take(item: Item<'_>, turning: &mut Turning<'_>) -> Result<(Answered<A>, C), Untaken> {
         let (answered, mail, asking) = match item {
-            Item::Answer { mail, asking } => (answered(&mail), mail, asking),
-            Item::Unanswered { mail, asking } => (unanswered(mail.contents()), mail, asking),
+            Item::Answer { mail, asking } => (answered(&mail, turning), mail, asking),
+            Item::Unanswered { mail, asking } => (unanswered(mail.contents(Refs::Refused)), mail, asking),
             Item::Mail(_) | Item::Ended(_) => unreachable!("only what became of a request is handed to its handler"),
         };
-        let context = asking.context.read(mail.limit()).map_err(Untaken::failed)?;
+        let context = turning.proven(|refs| asking.context.read_with(mail.limit(), refs)).map_err(Untaken::failed)?;
 
         Ok((answered, context))
     }
 }
 
-/// What became of a request answered with `mail`: the answer, or none when it is not of the kind asked or did not
-/// read (ADR-0017).
-fn answered<A: Kind + Decode<Actors> + 'static>(mail: &Mail<'_>) -> Answered<A> {
+/// What became of a request answered with `mail`, read in `turning`: the answer, or none when it is not of the kind
+/// asked or did not read (ADR-0017).
+fn answered<A: Kind + Decode<Actors> + 'static>(mail: &Mail<'_>, turning: &mut Turning<'_>) -> Answered<A> {
     // An answer of another kind than the one asked is read as unreadable, as an answer that does not decode is. A
     // native handler's answer is its type's, which the build checks (ADR-0059); this one came from a guest's code, or
     // through a protocol cast to at run time, which checks the kinds it lists and not their answers.
@@ -529,7 +532,7 @@ fn answered<A: Kind + Decode<Actors> + 'static>(mail: &Mail<'_>) -> Answered<A> 
         return Answered::No(Unanswered::Unreadable);
     }
 
-    mail.contents().map_or(Answered::No(Unanswered::Unreadable), Answered::Yes)
+    turning.proven(|refs| mail.contents(refs)).map_or(Answered::No(Unanswered::Unreadable), Answered::Yes)
 }
 
 /// What became of a request the engine says was not answered, as `read` says why: why, or that what it said did not

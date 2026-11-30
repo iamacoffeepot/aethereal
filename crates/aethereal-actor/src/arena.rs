@@ -717,6 +717,7 @@ impl Payload {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::decoded::Refs;
     use alloc::vec;
 
     /// Writes `bytes` into `arena` as one piece of mail.
@@ -791,7 +792,7 @@ mod tests {
             let mut shown = Vec::new();
             mail.pinned().each(|at, pin| shown.push((at, pin.id())));
             let is_spilled = matches!(payload, Payload::Spilled { .. });
-            (is_spilled, mail.contents::<Bytes>().map(|read| read.id()), shown)
+            (is_spilled, mail.contents::<Bytes>(Refs::Refused).map(|read| read.id()), shown)
         });
         drop((blob, arena));
         let _ = pins::close();
