@@ -813,16 +813,25 @@ impl<'a> Hosted<'a> {
         let me = self.seat.me;
         let is_spawned = self.spawned.iter().any(|child| child.me.id == by);
         let asked = &mut *self.seat.asked;
+        // A child the turn spawned whose `begin` has not finished stands nowhere yet, and has not ended.
+        let (table, stood, spawned) = (self.seat.table, &asked.stood_seats, &self.spawned);
+        let ended = |id: ActorId| {
+            let was_spawned = spawned.iter().any(|child| child.me.id == id);
+
+            !was_spawned && super::has_ended(table, stood, id)
+        };
         let effects = &mut asked.buffers.effects;
         if by == me.id {
             if let Reliant::Here(held) = &mut self.seat.held {
-                held.rely((me, on), (protocol, read), relying, effects);
+                held.rely((me, on), (protocol, read), relying, (&ended, effects));
             }
             return Ok(());
         }
         let stood = asked.stood.iter_mut().find(|stood| stood.me.id == by);
         match stood {
-            Some(stood) => stood.keeping.held_mut().rely((stood.me, on), (protocol, read), relying, effects),
+            Some(stood) => {
+                stood.keeping.held_mut().rely((stood.me, on), (protocol, read), relying, (&ended, effects));
+            }
             None if is_spawned => {}
             None => return Err(FalseRely),
         }

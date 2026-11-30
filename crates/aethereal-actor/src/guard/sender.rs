@@ -4,7 +4,7 @@
 use crate::guest::{Calls, sent_is, sent_proves};
 use crate::{
     Above, Actor, ActorRef, ChildOf, Children, Declared, Effect, ErasedActorRef, Listed, Listing, ProtocolRef, Proving,
-    Reliant, Seated, SentAs,
+    Reliant, Seated, SentAs, Table,
 };
 use aethereal_data::KindId;
 use alloc::vec::Vec;
@@ -14,11 +14,11 @@ use core::cell::RefCell;
 /// (ADR-0058).
 ///
 /// It holds only what was fixed when the mail was sent, the sender's seat and the type it sent as, and what is fixed
-/// of the receiver: its own seat and type, what stands above it, and the children it has made, live or ended. It holds
-/// no table, so no check here reads what the engine holds of the sender now, which can change between the send and the
-/// delivery: a sender that ended after it sent, from its closing turn among others, or moved onto new code, is checked
-/// as it was when it sent (ADR-0020, ADR-0054). Each check answers the reference a guard hands on, typed, so a guard
-/// never casts.
+/// of the receiver: its own seat and type, what stands above it, and the children it has made, live or ended. It reads
+/// the table only to drop what the receiver holds of guests that have ended, as a proof adds to it, so no check here
+/// reads what the engine holds of the sender now, which can change between the send and the delivery: a sender that
+/// ended after it sent, from its closing turn among others, or moved onto new code, is checked as it was when it sent
+/// (ADR-0020, ADR-0054). Each check answers the reference a guard hands on, typed, so a guard never casts.
 ///
 /// A check that proves the sender takes a protocol relies on it for what the protocol takes, as a cast does: that
 /// alone reads what the receiver holds of its proofs, and only to ask whether it relies on the sender for it already,
@@ -38,6 +38,10 @@ pub struct Sender<'t> {
     /// `&Sender`, so the one borrow of them a proof takes is checked as it is taken; nothing else borrows them while
     /// the guard runs.
     relying: RefCell<(Reliant<'t>, &'t mut Vec<Effect>)>,
+    /// The table as the receiver's turn reads it, read only for whether a guest the receiver holds a proof of has
+    /// ended, as a proof of the sender adds to what it holds (ADR-0054). The guard runs before the handler, so the
+    /// turn has stood up no child the table does not show.
+    table: &'t dyn Table,
 }
 
 /// The type the sender of a piece of mail sent it as, as a guard reads it: stamped on the mail at the send (ADR-0058).
@@ -86,9 +90,9 @@ impl<'t> Sender<'t> {
         declared: &'static Declared,
         above: Above,
         made: &'t dyn Children,
-        (held, effects): (Reliant<'t>, &'t mut Vec<Effect>),
+        (held, effects, table): (Reliant<'t>, &'t mut Vec<Effect>, &'t dyn Table),
     ) -> Self {
-        Self { source, sent_as, me, declared, above, made, relying: RefCell::new((held, effects)) }
+        Self { source, sent_as, me, declared, above, made, relying: RefCell::new((held, effects)), table }
     }
 
     /// Who it is.
@@ -185,7 +189,8 @@ impl<'t> Sender<'t> {
             && !held.proven(on, proving, declared)
         {
             let relying = proving.relying().iter().copied();
-            held.rely((self.me, on), (proving.id(), declared), relying, effects);
+            let table = self.table;
+            held.rely((self.me, on), (proving.id(), declared), relying, (&|id| !table.held(id), effects));
         }
 
         true

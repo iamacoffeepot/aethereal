@@ -58,6 +58,12 @@ impl Standing {
         self.holding.get(&key).is_some_and(|held| held.contains(&(on, relying)))
     }
 
+    /// What the live actor `key` is the id of relies on each guest for, as its seat holds it, in the order folded:
+    /// nothing for one that relies on none.
+    pub(super) fn holding(&self, key: u64) -> &[(ActorId, Relying)] {
+        self.holding.get(&key).map_or(&[], Vec::as_slice)
+    }
+
     /// The ids of the live actors that rely on a guest for something.
     pub(super) fn holders(&self) -> impl Iterator<Item = u64> + '_ {
         self.holding.keys().copied()
@@ -130,6 +136,9 @@ pub enum Record {
     Unrelied(Relying),
     /// The actor relies on the guest `on` stands for for `relying` from now on, as its seat holds it (ADR-0054).
     Relies { on: ActorId, relying: Relying },
+    /// The actor relies on the guest `on` stands for for nothing from now on, as that guest has ended and its seat
+    /// dropped what it held of it (ADR-0054).
+    Unholds { on: ActorId },
 }
 
 impl Entry {
@@ -214,6 +223,15 @@ impl View for Actors {
                     shard.holding.entry(key).or_default().push((on, relying));
                 }
             }
+            // An actor that holds nothing more has no row, as one that never relied on a guest has none.
+            Record::Unholds { on } => {
+                if let Some(held) = shard.holding.get_mut(&key) {
+                    held.retain(|&(guest, _)| guest != on);
+                    if held.is_empty() {
+                        shard.holding.remove(&key);
+                    }
+                }
+            }
             // An actor that ended in the step it moved in is kept as it was.
             Record::Moved { declared } => {
                 if let Some(entry) = shard.live.get_mut(&key) {
@@ -240,6 +258,7 @@ fn record(effect: &Effect) -> Option<(u64, Record)> {
         What::Relied { on, relying } => (*on, Record::Relied(*relying)),
         What::Unrelied { on, relying } => (*on, Record::Unrelied(*relying)),
         What::Holding { on, relying } => (by, Record::Relies { on: *on, relying: *relying }),
+        What::Unholding { on } => (by, Record::Unholds { on: *on }),
         _ => {
             let (child, segment) = spawned(effect)?;
             let declared = made_from(effect)?;

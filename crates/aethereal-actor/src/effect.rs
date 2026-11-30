@@ -118,6 +118,10 @@ pub enum What {
     /// The asking actor, which has ended, no longer relies on the guest `on` stands for for `relying`: one fewer holder
     /// of the reliance, which is released with its last (ADR-0054). Kept under the guest's id, as [`Self::Relied`] is.
     Unrelied { on: ActorId, relying: Relying },
+    /// The asking actor holds nothing on the guest `on` stands for from now on, which has ended: its seat dropped what
+    /// it held of the guest, and the table drops the same from its copy (ADR-0054). The guest let go of what it was
+    /// relied on for with its entry, so nothing is kept under its id.
+    Unholding { on: ActorId },
 }
 
 impl Effect {

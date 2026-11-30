@@ -122,6 +122,38 @@ impl Holder {
     }
 }
 
+/// A word to a visitor to prove the actor at `at`, by a cast to the tuple `(Ping,)`.
+#[derive(Bound)]
+#[kind(name = "aether.test.visit")]
+struct Visit {
+    at: ActorPath,
+}
+
+/// A native root that proves the actor at the path each word to it names: what it proved it holds until it ends.
+#[derive(Bound)]
+#[kind(name = "aether.test.visitor")]
+struct Visitor;
+
+#[actor]
+impl Visitor {
+    fn begin(visitor: Self) -> Result<Self, Fault> {
+        Ok(visitor)
+    }
+
+    #[tell]
+    fn visit(&mut self, visit: Visit, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(found) = turn.resolve(&visit.at) else {
+            return Ok(());
+        };
+        let _: Option<ProtocolRef<(echo::Ping,)>> = turn.cast(found);
+
+        Ok(())
+    }
+}
+
+/// How many responders a visitor proves in turn, each closed before the next.
+const VISITED: u64 = 64;
+
 /// What the library is made from: the engine's one publisher.
 #[derive(Bound)]
 #[kind(name = "aether.test.shelves")]
@@ -567,6 +599,50 @@ fn a_reliance_held_by_two_holders_is_kept_while_either_lives_and_released_with_t
     assert_eq!(version_held, Some(1), "the dropper still relied on for pings runs its first version");
     assert_eq!(errors(&mut harness, dropper), vec![parked_by(&other_path)]);
     assert_eq!(relied_on(&mut harness, dropper), vec![]);
+
+    Ok(())
+}
+
+/// The path of the responder under `key`.
+fn responder_path(key: u64) -> ActorPath {
+    ActorPath::from_root(&PathSegment::new(echo::Responder::NAME, &key))
+}
+
+#[test]
+fn a_holder_that_proves_many_guests_each_ending_in_turn_holds_a_bounded_set() -> Result<(), Unheard> {
+    // Catches a holder's set that keeps what it holds of every guest it ever proved until the holder itself ends, which
+    // grows without bound in a long-lived holder of short-lived guests; a pruning that drops what it holds of a guest
+    // that lives; a table's copy left behind the seat's set; and a pruning that lets go of a live guest's count.
+    let mut engine =
+        Engine::new(NonZeroUsize::MIN, 1024, 1 << 20, 1 << 23, 0).with_guests(Arc::new(Runtime::default())).ready();
+    let Ok(code) = engine.put_code(ECHO.to_vec()) else {
+        panic!("the echo guest is fit to run");
+    };
+    engine.add_root_from::<echo::Echo>(&code, &(), &echo::EchoConfig)?;
+    for key in 0..VISITED {
+        engine.add_root_from::<echo::Responder>(&code, &key, &echo::EchoConfig)?;
+    }
+    engine.add_root::<Visitor>(&(), Visitor)?;
+    let mut harness = Harness::bare(engine)?;
+    let (visitor, echo) = (harness.root::<Visitor>(), harness.root::<echo::Echo>());
+    harness.tell(visitor, &Visit { at: root_path::<echo::Echo>() })?;
+    harness.settle();
+
+    for key in 0..VISITED {
+        let Some(responder) = Table::resolve(harness.host().engine().table(), &responder_path(key)) else {
+            panic!("the program has a responder under {key}");
+        };
+        harness.tell(visitor, &Visit { at: responder_path(key) })?;
+        harness.settle();
+        harness.tell(ActorRef::<echo::Responder>::found(responder), &echo::Shut)?;
+        harness.settle();
+    }
+
+    let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::Nothing);
+    let holding = harness.holding(visitor).to_vec();
+    assert!(holding.contains(&(echo.seated().id, told_ping)), "the visitor still holds the echo, which lives");
+    assert!(holding.len() <= 2, "the visitor holds the echo and at most the last responder: {holding:?}");
+    assert_eq!(relied_on(&mut harness, echo), vec![held(told_ping, 1)]);
 
     Ok(())
 }

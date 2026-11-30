@@ -248,6 +248,14 @@ impl ActorTable {
         self.entry(id).map_or_else(|| Relied::unheld(id, self), |entry| entry.relied(id, self))
     }
 
+    /// What the live actor `id` stands for relies on each guest for, each guest with each reliance, as its seat holds
+    /// it and the table keeps a copy, in the order folded (ADR-0054): nothing for one that relies on none, or is not
+    /// live. What the harness reads of a holder.
+    #[must_use]
+    pub fn holding(&self, id: ActorId) -> &[(ActorId, Relying)] {
+        self.actors.shard(id.bits()).holding(id.bits())
+    }
+
     /// The actor directly above the one `id` stands for, when that one is live and is not a root.
     #[must_use]
     pub fn parent(&self, id: ActorId) -> Option<ActorId> {

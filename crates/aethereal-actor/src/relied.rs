@@ -8,6 +8,11 @@
 //! [`What::Relied`](crate::What::Relied), which the table folds under the target's id as one more holder. A holder's
 //! end asks [`What::Unrelied`](crate::What::Unrelied) for each reliance it holds, folded alike as one fewer, so a
 //! reliance whose last holder ended is released. A native target never moves, so a proof of one relies on nothing.
+//!
+//! A guest that ends lets go of what it is relied on for with its entry, and what each holder holds of it is dropped
+//! as the holder's set grows: once the set has doubled since it was last pruned, the holder's turn that adds to it
+//! drops each entry whose guest has ended, and asks [`What::Unholding`](crate::What::Unholding) for each such guest,
+//! so the table's copy drops them too.
 
 use crate::effect::{Effect, What};
 use crate::{Declared, Seated, Table};
@@ -112,6 +117,10 @@ pub struct HolderSet {
     /// protocol: each kind of it is in `held`, so a proof of it again, of the guest while it runs that code, reads
     /// nothing more.
     proven: Vec<Proven>,
+    /// How many reliances `held` kept when it last dropped those on guests that had ended: it drops them again once
+    /// it holds twice as many, so a holder of many guests that end in turn holds a bounded set, and drops each entry
+    /// once, at a constant cost for each it added.
+    kept: usize,
 }
 
 /// A protocol proven of a guest, and the type of the guest's the proof read.
@@ -472,8 +481,12 @@ impl HolderSet {
     /// Relies, as the actor `by`, on the guest `on` stands for for each of `relying`, the kinds and answers of the
     /// protocol of the id `protocol`, which a proof checked of the type `read` declares: adds each it does not hold
     /// yet, asking into `effects` for each that the guest be relied on for it and that the table note who holds it,
-    /// and notes the protocol proven of that type. Nothing of a native actor, whose code never moves (ADR-0054). Kept out of line, as a proof that relies on
-    /// a guest for something new is rare beside one that finds it proven.
+    /// and notes the protocol proven of that type. Nothing of a native actor, whose code never moves (ADR-0054). Kept
+    /// out of line, as a proof that relies on a guest for something new is rare beside one that finds it proven.
+    ///
+    /// Once the set has doubled since it was last pruned, it first drops what it holds of each other guest that
+    /// `has_ended` says has ended, as the turn sees the table, and asks into `effects` that the table's copy drop it
+    /// too.
     #[cold]
     #[inline(never)]
     pub fn rely(
@@ -481,10 +494,13 @@ impl HolderSet {
         (by, on): (Seated, ActorId),
         (protocol, read): (ProtocolId, &'static Declared),
         relying: impl IntoIterator<Item = Relying>,
-        effects: &mut Vec<Effect>,
+        (has_ended, effects): (&dyn Fn(ActorId) -> bool, &mut Vec<Effect>),
     ) {
         if !read.moves() {
             return;
+        }
+        if self.held.len() >= 2 * self.kept {
+            self.prune((by, on), has_ended, effects);
         }
         for relying in relying {
             let key = (on.bits(), relying.order());
@@ -500,6 +516,27 @@ impl HolderSet {
             Ok(at) => self.proven[at] = proven,
             Err(at) => self.proven.insert(at, proven),
         }
+    }
+
+    /// Drops what it holds of each guest but `on`, the one its actor, `by`, proves now, that `has_ended` says has
+    /// ended, asking into `effects`, for each such guest, that the table drop its copy too. A guest that ended let go
+    /// of what it was relied on for with its entry, so nothing is asked of its counts (ADR-0054).
+    fn prune(&mut self, (by, on): (Seated, ActorId), has_ended: &dyn Fn(ActorId) -> bool, effects: &mut Vec<Effect>) {
+        let ended = |guest: ActorId| guest != on && has_ended(guest);
+        // Entries are ordered by their guest, so each guest is looked up once, as its first entry is met.
+        let mut last = (on, false);
+        self.held.retain(|&(guest, _)| {
+            if guest != last.0 {
+                last = (guest, ended(guest));
+                if last.1 {
+                    effects.push(Effect::new(by, What::Unholding { on: guest }));
+                }
+            }
+
+            !last.1
+        });
+        self.proven.retain(|proven| !ended(ActorId::new(proven.on)));
+        self.kept = self.held.len();
     }
 
     /// Lets go of everything it holds as its actor, `by`, ends: asks into `effects`, for each reliance it holds, that
@@ -579,10 +616,12 @@ mod tests {
         let relied =
             |effects: &[Effect]| effects.iter().filter(|effect| matches!(effect.what(), What::Relied { .. })).count();
 
-        held.rely((by, on), (protocol, first), relying(), &mut effects);
+        let none_ended = |_: ActorId| false;
+
+        held.rely((by, on), (protocol, first), relying(), (&none_ended, &mut effects));
         let asked_first = relied(&effects);
         let found_on_second = held.holds_proof(on, protocol, second);
-        held.rely((by, on), (protocol, second), relying(), &mut effects);
+        held.rely((by, on), (protocol, second), relying(), (&none_ended, &mut effects));
 
         assert_eq!(asked_first, 2);
         assert!(held.holds_proof(on, protocol, second));

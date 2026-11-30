@@ -507,6 +507,15 @@ impl Default for Asked {
     }
 }
 
+/// Whether the actor `id` stands for has ended, as a turn reads `table` and the children it stood up, `stood`: the
+/// table did not hold it as the step began, nor was it stood up since. What a watch sees as ended, and a holder drops
+/// its proofs of (ADR-0008, ADR-0054).
+fn has_ended(table: &dyn Table, stood: &BTreeMap<u64, (SeatNumber, &'static Declared)>, id: ActorId) -> bool {
+    let is_stood = stood.contains_key(&id.bits());
+
+    !is_stood && !table.held(id)
+}
+
 /// A child stood up in a turn and held aside until the engine applies its spawn (ADR-0009).
 ///
 /// Until then it exists for no one but its parent.
@@ -886,13 +895,15 @@ impl Seat<'_> {
     /// type as `read`: holds what it did not hold yet, asking for each, or, in a guest's code, asks its host, which
     /// checks the proof again and holds it for the guest. Nothing of a native actor (ADR-0054).
     fn rely(&mut self, on: ActorId, proving: &Proving, read: &'static Declared) {
+        let (table, stood) = (self.table, &self.asked.stood_seats);
+        let ended = |id: ActorId| has_ended(table, stood, id);
         let effects = &mut self.asked.buffers.effects;
         match &mut self.held {
             // A proof this actor made before, of the same type, writes nothing.
             Reliant::Here(held) if held.proven(on, proving, read) => {}
             Reliant::Here(held) => {
                 let relying = proving.relying().iter().copied();
-                held.rely((self.me, on), (proving.id(), read), relying, effects);
+                held.rely((self.me, on), (proving.id(), read), relying, (&ended, effects));
             }
             Reliant::Hosted => self.table.rely(self.me, on, (proving, read), effects),
         }
@@ -951,10 +962,9 @@ impl Seat<'_> {
     /// How this turn sees `of`, an actor it watches: live when the table held it as the step began or a turn of the
     /// step stood it up, and ended otherwise, as an actor in no seat always is (ADR-0008, ADR-0022).
     fn seen(&self, of: Seated) -> Seen {
-        let was_held = self.table.held(of.id);
-        let is_stood = self.asked.stood_seat(of.id).is_some();
+        let ended = has_ended(self.table, &self.asked.stood_seats, of.id);
         let is_seated = of.seat != SeatNumber::NOWHERE;
-        let is_live = (was_held || is_stood) && is_seated;
+        let is_live = !ended && is_seated;
 
         if is_live {
             Seen::Live
@@ -1791,7 +1801,7 @@ impl<'a> Turning<'a> {
     /// and what is fixed of the receiver: what the receiver holds of its proofs is read only to rely on a sender a
     /// guard proves (ADR-0054).
     pub(crate) fn sender(&mut self, declared: &'static Declared, sender_type: SenderType) -> Sender<'_> {
-        let relying = (self.keeps.reliant(), &mut self.asked.buffers.effects);
+        let relying = (self.keeps.reliant(), &mut self.asked.buffers.effects, self.table);
 
         Sender::new(self.source, sender_type, self.me, declared, self.above, self.made, relying)
     }
