@@ -2,7 +2,6 @@
 
 use super::{JsonError, JsonFault};
 use crate::{DecodeError, FieldNode, FieldsNode, SchemaFault, SchemaNode, SchemaNodes};
-use alloc::string::ToString;
 use alloc::vec::Vec;
 
 /// The deepest schema nesting a walk follows.
@@ -105,15 +104,7 @@ impl<'schema> Layout<'schema> {
             return Self::Empty;
         }
 
-        let mut positional = true;
-        for (position, field) in fields.iter().enumerate() {
-            let expected = position.to_string();
-            let matches = field.name == expected;
-            if !matches {
-                positional = false;
-                break;
-            }
-        }
+        let positional = fields.iter().enumerate().all(|(position, field)| is_position_name(&field.name, position));
 
         if !positional {
             return Self::Named(fields);
@@ -158,6 +149,33 @@ impl<'schema> Layout<'schema> {
             }
         }
     }
+}
+
+/// Whether `name` is the canonical base-10 spelling of `position` (`"0"`, `"1"`, ...), without allocating.
+fn is_position_name(name: &str, position: usize) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    let has_leading_zero = bytes.len() > 1 && bytes[0] == b'0';
+    if has_leading_zero {
+        return false;
+    }
+    let mut parsed: usize = 0;
+    for &byte in bytes {
+        if !byte.is_ascii_digit() {
+            return false;
+        }
+        let Some(shifted) = parsed.checked_mul(10) else {
+            return false;
+        };
+        let Some(next) = shifted.checked_add(usize::from(byte - b'0')) else {
+            return false;
+        };
+        parsed = next;
+    }
+
+    parsed == position
 }
 
 #[cfg(test)]
@@ -215,6 +233,20 @@ mod tests {
             panic!("unit root is a struct");
         };
         assert_eq!(Layout::of_struct(unit_fields), Layout::Empty);
+
+        let twelve: Vec<FieldNode> =
+            (0..12).map(|index| FieldNode { name: alloc::format!("{index}"), shape: 0 }).collect();
+        assert_eq!(Layout::of_struct(&twelve), Layout::Several(vec![0; 12]));
+
+        let leading_zero = vec![FieldNode { name: String::from("00"), shape: 0 }];
+        assert_eq!(Layout::of_struct(&leading_zero), Layout::Named(leading_zero.as_slice()));
+
+        let plus_sign = vec![FieldNode { name: String::from("+0"), shape: 0 }];
+        assert_eq!(Layout::of_struct(&plus_sign), Layout::Named(plus_sign.as_slice()));
+
+        assert!(!is_position_name("", 0));
+        assert!(!is_position_name("01", 1));
+        assert!(!is_position_name("999999999999999999999999999999", 0));
     }
 
     #[test]
