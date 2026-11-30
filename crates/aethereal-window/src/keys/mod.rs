@@ -127,6 +127,11 @@ impl KeyCascade {
         self.listed = listed.entries;
     }
 
+    /// Forgets every key recorded as down, as when the window loses the keyboard.
+    pub fn clear_down(&mut self) {
+        self.down.clear();
+    }
+
     /// Takes in `event`, heard by `window`, and answers whom it is sent to, in order: a press goes through the entries
     /// and is recorded, unless its key is down already, when it goes as its record says, as a repeat does; a release
     /// goes as its press did, and its record is dropped; typed text goes where the latest press went. The window losing
@@ -146,7 +151,7 @@ impl KeyCascade {
                 (self.typing.clone(), KeyEvent::Composing { text: text.clone(), caret: *caret })
             }
             Event::FocusLost => {
-                self.down.clear();
+                self.clear_down();
                 return Vec::new();
             }
             Event::PointerMoved { .. }
