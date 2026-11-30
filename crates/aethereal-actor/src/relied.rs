@@ -19,6 +19,7 @@ use crate::{Declared, Seated, Table};
 use aethereal_data::{ActorId, ActorPath, Budget, Fnv, KindId, Plain, from_bytes};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::mem::MaybeUninit;
 use core::{fmt, ptr};
 
 /// One kind a protocol takes, and what a reference proven for it allows that kind to be answered with: what a proof
@@ -252,11 +253,14 @@ impl Relying {
     pub const ROOM: usize = 64 * Self::BYTES;
 
     /// Writes each of `relying` into `room`, one after another as [`Self::to_bytes`] writes it, as many as it has room
-    /// for: answers with how many bytes they take.
-    pub fn write_all(relying: &[Self], room: &mut [u8; Self::ROOM]) -> usize {
+    /// for: answers with how many bytes they take. The rest of `room` is left unwritten, so a guest's proof writes only
+    /// what its host reads, and does not first clear the room for the most a protocol lists.
+    pub fn write_all(relying: &[Self], room: &mut [MaybeUninit<u8>; Self::ROOM]) -> usize {
         let mut len = 0;
         for (slot, relying) in room.chunks_exact_mut(Self::BYTES).zip(relying) {
-            slot.copy_from_slice(&relying.to_bytes());
+            for (byte, written) in slot.iter_mut().zip(relying.to_bytes()) {
+                byte.write(written);
+            }
             len += Self::BYTES;
         }
 
@@ -679,10 +683,9 @@ mod tests {
         // Catches the host finding a guest's proof by another id than the same proof made by native code, which would
         // ask again for a protocol already relied on, or find held one that is not.
         let relying = relying();
-        let mut room = [0u8; Relying::ROOM];
-        let len = Relying::write_all(&relying, &mut room);
+        let written: Vec<u8> = relying.iter().flat_map(|relying| relying.to_bytes()).collect();
 
-        assert_eq!(ProtocolId::of(&relying), ProtocolId::written(&room[..len]));
+        assert_eq!(ProtocolId::of(&relying), ProtocolId::written(&written));
     }
 
     #[test]

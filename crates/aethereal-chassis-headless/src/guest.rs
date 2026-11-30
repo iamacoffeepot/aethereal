@@ -37,7 +37,7 @@ use std::iter;
 use std::mem;
 use std::ptr::{self, NonNull};
 use std::sync::{Arc, PoisonError, RwLock, Weak};
-use wasmtime::{Caller, Extern, InstancePre, Linker, Memory, Module, Store, TypedFunc};
+use wasmtime::{Caller, InstancePre, Linker, Memory, Module, Store, TypedFunc};
 
 /// What runs guests' code with wasmtime: one compiler, for every blob, and the blobs it has compiled, by their ids,
 /// as the engine's [`Guests`] (ADR-0015).
@@ -176,8 +176,10 @@ struct Holding {
 enum Lending {
     /// No call is under way, and nothing is lent.
     Between,
-    /// A call is under way, lent what answers its calls out, which lives on the caller's stack for the call.
-    During(NonNull<Answering<'static>>),
+    /// A call is under way, lent what answers its calls out, which lives on the caller's stack for the call, with the
+    /// memory of the instance it is made into, which the instance found as it was loaded: so a call out reads and
+    /// writes its guest's memory without finding the export by name.
+    During { answering: NonNull<Answering<'static>>, memory: Memory },
 }
 
 // SAFETY: a `Lending` crosses threads only as `Between`, when the instance moves with its part: it is `During` only
@@ -725,12 +727,8 @@ fn blobs_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
         };
         let mut bytes = fault.kind().plain_bytes().to_vec();
         bytes.extend_from_slice(fault.bytes());
-        let memory = caller.get_export("memory").and_then(Extern::into_memory);
-        let Some(memory) = memory else {
-            return Err(wasmtime::Error::msg("a guest that reads a refusal has no memory"));
-        };
 
-        memory.write(&mut caller, usize::try_from(at).unwrap_or(usize::MAX), &bytes).map_err(wasmtime::Error::from)
+        write_guest(&mut caller, at, &bytes)
     })?;
 
     Ok(())
@@ -739,9 +737,7 @@ fn blobs_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
 /// Answers a call out with `answer`, from what the call under way was lent. A call out made with nothing lent, which
 /// only a call the host does not lend to makes, traps the guest.
 fn answer<R>(caller: &mut Caller<'_, Lending>, answer: impl FnOnce(&mut Answering<'_>) -> R) -> wasmtime::Result<R> {
-    let Lending::During(mut answering) = *caller.data() else {
-        return Err(wasmtime::Error::msg("a call out made outside a call that answers one"));
-    };
+    let (mut answering, _) = lent(caller)?;
     // SAFETY: `During` holds a pointer to the `Answering` its call lent, which lives on the stack of
     // `Instance::lending`, and is set back to `Between` before that returns. The guest's call out runs within that
     // call, on its thread, and nothing else reaches the `Answering` while it runs.
@@ -758,34 +754,35 @@ fn answer_reading<R>(
     span: Span,
     answer: impl FnOnce(&mut Answering<'_>, Option<&[u8]>) -> R,
 ) -> wasmtime::Result<R> {
-    let Some(memory) = caller.get_export("memory").and_then(Extern::into_memory) else {
-        return Err(wasmtime::Error::msg("a guest that makes a call out has no memory"));
-    };
-    let (data, lending) = memory.data_and_store_mut(caller);
-    let Lending::During(mut answering) = *lending else {
-        return Err(wasmtime::Error::msg("a call out made outside a call that answers one"));
-    };
+    let (mut answering, memory) = lent(caller)?;
     // SAFETY: as in `answer`: `During` holds a pointer to the `Answering` its call lent, which lives on the stack of
     // `Instance::lending` for the call, on this thread, and nothing else reaches it while the guest's call out runs.
     // The guest's memory is the store's, apart from what it lends.
     let answering = unsafe { answering.as_mut() };
 
-    Ok(answer(answering, lying(data, span)))
+    Ok(answer(answering, lying(memory.data(&*caller), span)))
+}
+
+/// What the call under way was lent to answer a call out with, and the memory of the guest that makes it. A call out
+/// made with nothing lent, which only a call the host does not lend to makes, traps the guest.
+fn lent(caller: &Caller<'_, Lending>) -> wasmtime::Result<(NonNull<Answering<'static>>, Memory)> {
+    let Lending::During { answering, memory } = *caller.data() else {
+        return Err(wasmtime::Error::msg("a call out made outside a call that answers one"));
+    };
+
+    Ok((answering, memory))
 }
 
 /// Writes `bytes` at `at` in the memory of the guest that makes a call out.
 fn write_guest(caller: &mut Caller<'_, Lending>, at: u32, bytes: &[u8]) -> wasmtime::Result<()> {
-    let memory = caller.get_export("memory").and_then(Extern::into_memory);
-    let Some(memory) = memory else {
-        return Err(wasmtime::Error::msg("a guest answered a call out has no memory"));
-    };
+    let (_, memory) = lent(caller)?;
 
     memory.write(caller, usize::try_from(at).unwrap_or(usize::MAX), bytes).map_err(wasmtime::Error::from)
 }
 
 /// The bytes `span` says lie in the memory of the guest that makes a call out: nothing when they lie outside it.
 fn guest_bytes(caller: &mut Caller<'_, Lending>, span: Span) -> Option<Vec<u8>> {
-    let memory = caller.get_export("memory")?.into_memory()?;
+    let (_, memory) = lent(caller).ok()?;
 
     lying(memory.data(&*caller), span).map(<[u8]>::to_vec)
 }
@@ -794,9 +791,7 @@ fn guest_bytes(caller: &mut Caller<'_, Lending>, span: Span) -> Option<Vec<u8>> 
 /// the actor whose call it is keeps, to put: so a guest's buffers are reused as a native actor's are (ADR-0042).
 /// Nothing when they lie outside its memory, and then no buffer is taken.
 fn guest_bytes_kept(caller: &mut Caller<'_, Lending>, span: Span) -> wasmtime::Result<Option<Vec<u8>>> {
-    let Some(memory) = caller.get_export("memory").and_then(Extern::into_memory) else {
-        return Ok(None);
-    };
+    let (_, memory) = lent(caller)?;
     let Some(room) = lying(memory.data(&*caller), span).map(<[u8]>::len) else {
         return Ok(None);
     };
@@ -1332,13 +1327,14 @@ impl Instance {
     }
 }
 
-/// Makes `call` into the instance whose store is `store`, its calls out answered from `answering` for its length.
+/// Makes `call` into the instance whose store is `store` and memory `memory`, its calls out answered from `answering`
+/// and `memory` for its length.
 fn lending<R>(
-    store: &mut Store<Lending>,
+    (store, memory): (&mut Store<Lending>, Memory),
     answering: &mut Answering<'_>,
     call: impl FnOnce(&mut Store<Lending>) -> R,
 ) -> R {
-    *store.data_mut() = Lending::During(NonNull::from(answering).cast());
+    *store.data_mut() = Lending::During { answering: NonNull::from(answering).cast(), memory };
     let called = call(store);
     *store.data_mut() = Lending::Between;
 
@@ -1766,8 +1762,8 @@ impl Runs for Guest {
         let lending_with = (&holdings, &sent_as[..]);
         let running = &self.running;
         let mut answering = Answering::of(lent, &mut *instances, running, &mut self.given, lending_with, self.me);
-        let Instance { store, turns, .. } = &mut *held;
-        let called = lending(store, &mut answering, |store| turns.call(store, (handle, items, len, sent)));
+        let Instance { store, memory, turns, .. } = &mut *held;
+        let called = lending((store, *memory), &mut answering, |store| turns.call(store, (handle, items, len, sent)));
         let wrote = called.map_err(|_| Broke::Trapped).and_then(|out| held.out_head(out));
         // The references a child taken out of the instance in the call holds go with it, so their pins are offered
         // to its turn before the call's own changes, which drop the instance's references to them, are taken in.
@@ -1948,8 +1944,10 @@ impl Instance {
         answering: &mut Answering<'_>,
     ) -> Result<(u32, OutHead), Broke> {
         let len = self.write_inbox(handed);
-        let Self { store, begin, out, .. } = self;
-        let handle = lending(store, answering, |store| begin.call(store, (of, me.id.bits(), me.seat.number(), len)));
+        let Self { store, memory, begin, out, .. } = self;
+        let handle = lending((&mut *store, *memory), answering, |store| {
+            begin.call(store, (of, me.id.bits(), me.seat.number(), len))
+        });
         let handle = handle.map_err(|_| Broke::Trapped)?;
         let out = out.call(&mut *store, ()).map_err(|_| Broke::Trapped)?;
         let wrote = self.out_head(out).and_then(one_turn)?;
@@ -2068,8 +2066,8 @@ impl Instance {
     ///
     /// Why the call broke.
     fn end(&mut self, handle: u32, why: Why, answering: &mut Answering<'_>) -> Result<OutHead, Broke> {
-        let Self { store, end, .. } = self;
-        let out = lending(store, answering, |store| end.call(store, (handle, records::why_code(why))));
+        let Self { store, memory, end, .. } = self;
+        let out = lending((store, *memory), answering, |store| end.call(store, (handle, records::why_code(why))));
 
         self.out_head(out.map_err(|_| Broke::Trapped)?).and_then(one_turn)
     }
