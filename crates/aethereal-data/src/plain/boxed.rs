@@ -23,7 +23,7 @@ impl<B: Boundary, T: Decode<B>> Decode<B> for Box<T> {
 
 impl<T: Plain> Plain for Box<T> {}
 
-impl<B: Boundary, T> Element<B> for Box<T> {}
+impl<B: Boundary, T: Element<B>> Element<B> for Box<T> {}
 
 #[cfg(test)]
 mod tests {
