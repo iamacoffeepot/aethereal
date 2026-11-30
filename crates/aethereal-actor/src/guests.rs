@@ -2,15 +2,17 @@
 
 #[cfg(feature = "std")]
 use crate::ActorsWriter;
+use crate::section::kinds::BuiltWith;
 use crate::{
-    Above, Actors, ActorsReader, Asked, Beginning, BlobId, BlobType, ChildOf, Declared, Fault, Instances, Keeping,
-    ProgramKinds, Refused, Runs, Seated, Table,
+    Above, Actors, ActorsReader, Asked, Beginning, BlobHash, BlobId, BlobType, ChildOf, Declared, Fault, Instances,
+    Keeping, ProgramKinds, Refused, Runs, Seated, Table,
 };
-use aethereal_data::{ActorPath, Budget, Decode, KindId, KindName, Reader};
+use aethereal_data::{ActorPath, Budget, Decode, KindName, Reader};
 #[cfg(feature = "std")]
 use aethereal_data::{Encode, EncodeError, Writer};
 use alloc::boxed::Box;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 /// The guests' code an engine runs: the blobs that are code, and how a child of one begins (ADR-0015).
@@ -40,24 +42,23 @@ pub trait Guests: Send + Sync {
     /// no type of that kind.
     fn named(&self, code: BlobId, kind: &KindName) -> Option<&'static BlobType>;
 
-    /// Whether the blob `code` makes an actor type of the kind `kind`: what a publish of the blob as that kind's head
-    /// is checked against (ADR-0009, ADR-0054). False when the blob is not code.
-    fn makes(&self, code: BlobId, kind: &KindName) -> bool {
-        self.named(code, kind).is_some()
-    }
-
     /// The kinds of the actor types the blob `code` makes, each once, sorted: what a library publishes the blob as the
     /// head of (ADR-0054). None when the blob is not code, as for a host that runs no guests.
     fn kinds(&self, _code: BlobId) -> Vec<KindName> {
         Vec::new()
     }
 
-    /// Whether the blob `code` was built with the kind `kind`, as its module's `aethereal.kinds` section lists it or
-    /// what it makes names it: what a publish's group is checked against, as a module outside the group built with a
-    /// kind the group drops keeps its guests from moving (ADR-0054). False when the blob is not code, as for a host
-    /// that runs no guests.
-    fn built_with(&self, _code: BlobId, _kind: KindId) -> bool {
-        false
+    /// The module the blob `code` is: what a publish's group of blobs is made of (ADR-0054). None when the blob is not
+    /// code, as for a host that runs no guests.
+    fn module(&self, _code: BlobId) -> Option<Module> {
+        None
+    }
+
+    /// The module whose section declares a type as `declared`, a running guest's: what a publish's group checks a
+    /// module outside it against (ADR-0054). None when no code the host holds declares it, as for a host that runs no
+    /// guests.
+    fn module_of(&self, _declared: &'static Declared) -> Option<Module> {
+        None
     }
 
     /// Begins `birth`'s child, of the type `made`, from its config's bytes `config`, in its part's instance of the
@@ -116,6 +117,16 @@ impl Guests for NoGuests {
     ) -> Result<Box<dyn Runs>, Refused> {
         Err(Refused::NotMade)
     }
+}
+
+/// A guest module whose code a host holds, as a publish's group reads it: the hash of its bytes, which names it, what
+/// each actor type it makes declares, and the kinds it was built with (ADR-0014, ADR-0054). Blobs of the same bytes are
+/// one module.
+#[derive(Debug, Clone)]
+pub struct Module {
+    pub hash: BlobHash,
+    pub made: Arc<[&'static Declared]>,
+    pub built_with: Arc<BuiltWith>,
 }
 
 /// What a child begun from a blob is lent as it begins, in the turn that spawns it or as a root between steps: who

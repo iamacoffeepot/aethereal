@@ -3,10 +3,10 @@
 
 use super::{Deferred, Library, Listing, Module, Reading, ReadingModule, Stage};
 use crate::Defaulted;
-use aethereal_actor::{Answered, Fault, Level, Turn, path};
+use aethereal_actor::{Answered, Bytes, Fault, Level, Turn, path};
 use aethereal_data::{FilePath, KindName};
 use aethereal_files::{FileRead, Files, FilesListed, Namespace, ReadFile};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 
 impl Library {
@@ -69,8 +69,9 @@ impl Library {
         self.open(read, deferred, turn)
     }
 
-    /// Publishes every kind the modules `read` make, and opens: the defaults `deferred` held meanwhile are taken, in
-    /// the order asked. Two modules that make one kind, or one the guests' host refuses, stop the program instead.
+    /// Publishes every kind the modules `read` make, as one group, and opens: the defaults `deferred` held meanwhile are
+    /// taken, in the order asked. Two modules that make one kind, or one the guests' host refuses, stop the program
+    /// instead, as does a refused publish. A module that makes no actor type is in no group.
     fn open(&mut self, mut read: Vec<Module>, deferred: Vec<Deferred>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         read.sort_by(|a, b| a.path.cmp(&b.path));
         let mut made: BTreeMap<KindName, usize> = BTreeMap::new();
@@ -91,11 +92,11 @@ impl Library {
                 made.insert(kind, at);
             }
         }
-        for (kind, at) in &made {
-            if let Err(refused) = self.publish(kind, &read[*at].blob, turn) {
-                let why = format!("`{}` in `Code` was not published as `{kind}`: {refused:?}", read[*at].path);
-                return self.stop(turn, &why, deferred);
-            }
+        let making: BTreeSet<usize> = made.values().copied().collect();
+        let group: Vec<Bytes> = making.into_iter().map(|at| read[at].blob.clone()).collect();
+        let is_empty = group.is_empty();
+        if !is_empty && let Err(refused) = self.publish(&group, made.into_keys(), turn) {
+            return self.stop(turn, &format!("`Code` was not published: {refused:?}"), deferred);
         }
         self.stage = Stage::Open;
 

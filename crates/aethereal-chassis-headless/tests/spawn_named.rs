@@ -126,11 +126,10 @@ struct Shelves {
     publisher: Given<Publisher>,
 }
 
-/// A word to the library to publish `blob` as the head of the kind `kind`.
+/// A word to the library to publish `blob`, a group of one, as the head of every kind it makes.
 #[derive(Bound)]
 #[kind(name = "aether.test.publish")]
 struct Publish {
-    kind: KindName,
     blob: Bytes,
 }
 
@@ -154,7 +153,7 @@ impl Library {
 
     #[tell]
     fn publish(&mut self, publish: Publish, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Ok(_) = turn.publish(&self.publisher, &publish.kind, &publish.blob) else {
+        let Ok(_) = turn.publish(&self.publisher, &[publish.blob]) else {
             return Err(Fault::new(&Unpublished)?);
         };
 
@@ -222,7 +221,7 @@ fn a_spawn_by_name_takes_its_kinds_head_and_relies_on_the_child_for_its_protocol
     harness.settle();
     let unpublished = harness.state(board)?.pinned.clone();
 
-    harness.tell(library, &Publish { kind: echo::Echo::NAME, blob: code })?;
+    harness.tell(library, &Publish { blob: code })?;
     harness.settle();
     harness.tell(board, &pin())?;
     let turned = harness.settle_turns();
@@ -253,8 +252,7 @@ fn a_spawn_by_name_whose_head_does_not_fit_is_refused_before_the_child_begins() 
     // kind than its type is configured by; and a refused spawn that keeps the key it was refused under.
     let (mut harness, code) = program()?;
     let (board, library) = (harness.root::<Board>(), harness.root::<Library>());
-    harness.tell(library, &Publish { kind: echo::Echo::NAME, blob: code.clone() })?;
-    harness.tell(library, &Publish { kind: echo::Boomerang::NAME, blob: code })?;
+    harness.tell(library, &Publish { blob: code })?;
     harness.settle();
 
     let refused = [

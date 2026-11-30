@@ -14,11 +14,13 @@ pub use hosted::{
 };
 #[cfg(feature = "std")]
 pub use origin::Origin;
-pub use refused::Refused;
+pub use refused::{Dependent, Refused};
 pub use spawn::Spawn;
 pub use to::{Leaves, Lives, Toward, Vantage};
 
 use crate::Submitted;
+#[cfg(feature = "std")]
+use crate::group::Group;
 use crate::guard::{Anyone, Guard, Sender, SenderType};
 #[cfg(feature = "std")]
 #[cfg(feature = "std")]
@@ -1487,29 +1489,22 @@ impl Seat<'_> {
         Ok(ProtocolRef::new(child))
     }
 
-    /// Asks that the head of the kind `kind` be the blob `blob` pins, with the engine's one publisher, which this actor
-    /// holds under `publisher`, and answers with the number the engine gives the publish (ADR-0009, ADR-0054). Refused,
-    /// asking nothing, when this actor holds no publisher there, or the blob makes no actor of that kind.
+    /// Asks that the head of every kind the modules of `blobs` make be the blob that makes it, as one publish, with the
+    /// engine's one publisher, which this actor holds under `publisher`, and answers with the number the engine gives
+    /// the publish (ADR-0009, ADR-0054). Refused, asking nothing, when this actor holds no publisher there, the group is
+    /// not one whose heads can be chosen, or modules outside it with guests running depend on what it changes.
     ///
     /// The number is given here, once, and the heads view takes it as it folds the publish. Every publish of a step is
     /// asked by the one actor that holds the engine's one publisher, in one worker's share, so its number is the heads
     /// view's last as the step began, plus the publishes the share has asked, this one among them.
     #[cfg(feature = "std")]
-    fn publish(
-        &mut self,
-        guests: &dyn Guests,
-        publisher: &Handle<Publisher>,
-        kind: &KindName,
-        blob: &Bytes,
-    ) -> Result<u64, Refused> {
+    fn publish(&mut self, guests: &dyn Guests, publisher: &Handle<Publisher>, blobs: &[Bytes]) -> Result<u64, Refused> {
         self.resource(publisher).map_err(|_| Refused::NotPublisher)?;
-        let makes = guests.makes(blob.id(), kind);
-        if !makes {
-            return Err(Refused::NotMade);
-        }
+        let group = Group::of(guests, blobs)?;
+        group.admit(guests, self.table)?;
         self.asked.published += 1;
         let number = self.table.published() + self.asked.published;
-        self.ask(What::Publish { kind: kind.clone(), blob: blob.clone(), number });
+        self.ask(What::Publish { heads: group.into_heads(), number });
 
         Ok(number)
     }
@@ -2255,20 +2250,25 @@ impl<Me, F: Guard<Me>> Doing<'_, Me, F> {
         Ok(())
     }
 
-    /// Makes the blob `blob` pins the head of the kind `kind`, with the engine's one publisher, which this actor holds
-    /// under `publisher`, and answers with the number the engine gives the publish: the head's (ADR-0009, ADR-0054).
-    /// The head moves as the step's effects are folded, under that number, so a spawn from the head sees it from the
-    /// next step on, as does `moves`.
+    /// Publishes `blobs` as one group, with the engine's one publisher, which this actor holds under `publisher`: the
+    /// head of every kind their modules make is the blob that makes it, under one number, which this answers with
+    /// (ADR-0009, ADR-0054). The heads move as the step's effects are folded, under that number, so a spawn from a head
+    /// sees it from the next step on, as does `moves`. The group is checked against the table and the modules as the step
+    /// began.
     ///
     /// # Errors
     ///
-    /// [`Refused::NotPublisher`] when this actor holds no publisher under `publisher`, as a guest's code never does,
-    /// and [`Refused::NotMade`] when the blob makes no actor of the kind. Either asks nothing.
+    /// Each asks nothing: [`Refused::NotPublisher`] when this actor holds no publisher under `publisher`, as a guest's
+    /// code never does; [`Refused::NotMade`] when the group has no blob, or one is no code or makes no actor type;
+    /// [`Refused::Twice`] when two of its modules make one kind; and [`Refused::Dependents`] while modules outside the
+    /// group have guests running and were built with a kind the group drops, or with another layout of a named kind
+    /// its modules are built with. A group drops a kind when a running guest's type it replaces handled the kind and
+    /// its new code does not, or answers it with a kind the old code did not.
     #[cfg(feature = "std")]
-    pub fn publish(&mut self, publisher: &Handle<Publisher>, kind: &KindName, blob: &Bytes) -> Result<u64, Refused> {
+    pub fn publish(&mut self, publisher: &Handle<Publisher>, blobs: &[Bytes]) -> Result<u64, Refused> {
         let guests = self.instances.guests();
 
-        self.seat.publish(&*guests, publisher, kind, blob)
+        self.seat.publish(&*guests, publisher, blobs)
     }
 
     /// Keeps `value`, a resource this actor made, as its own, and answers with the handle to it (ADR-0010). Keeping
@@ -2757,18 +2757,17 @@ impl<Me> Beginning<'_, Me> {
         self.seat.take_config(given)
     }
 
-    /// Makes the blob `blob` pins the head of the kind `kind`, and answers with the number the engine gives the
-    /// publish, as a turn's `publish` does: for the root that is handed the engine's one publisher, which publishes as
-    /// it begins (ADR-0054).
+    /// Publishes `blobs` as one group, and answers with the number the engine gives the publish, as a turn's
+    /// `publish` does: for the root that is handed the engine's one publisher, which publishes as it begins (ADR-0054).
     ///
     /// # Errors
     ///
     /// As a turn's `publish`.
     #[cfg(feature = "std")]
-    pub fn publish(&mut self, publisher: &Handle<Publisher>, kind: &KindName, blob: &Bytes) -> Result<u64, Refused> {
+    pub fn publish(&mut self, publisher: &Handle<Publisher>, blobs: &[Bytes]) -> Result<u64, Refused> {
         let guests = self.instances.guests();
 
-        self.seat.publish(&*guests, publisher, kind, blob)
+        self.seat.publish(&*guests, publisher, blobs)
     }
 
     /// Watches the actor `of` refers to, or the one at the typed path it is, as a turn's `watch` does: when it ends,

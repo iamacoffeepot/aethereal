@@ -87,7 +87,8 @@ struct Shelves {
     publisher: Given<Publisher>,
 }
 
-/// A word to the library to publish `blob` as the head of the dropper's kind.
+/// A word to the library to publish `blob`, a group of one, as the head of every kind it makes, the dropper's among
+/// them.
 #[derive(Bound)]
 #[kind(name = "aether.test.publish")]
 struct Publish {
@@ -99,7 +100,7 @@ struct Publish {
 #[kind(name = "aether.test.unpublished")]
 struct Unpublished;
 
-/// A native root that holds the engine's publisher and publishes what it is told to as the dropper's kind's head.
+/// A native root that holds the engine's publisher and publishes what it is told to.
 #[derive(Bound)]
 #[kind(name = "aether.test.library")]
 struct Library {
@@ -114,7 +115,7 @@ impl Library {
 
     #[tell]
     fn publish(&mut self, publish: Publish, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Ok(_) = turn.publish(&self.publisher, &echo::Dropper::NAME, &publish.blob) else {
+        let Ok(_) = turn.publish(&self.publisher, &[publish.blob]) else {
             return Err(Fault::new(&Unpublished)?);
         };
 

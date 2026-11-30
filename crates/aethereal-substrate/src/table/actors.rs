@@ -38,6 +38,11 @@ impl Standing {
         self.live.get(&key)
     }
 
+    /// What the type of each live guest declares, once for each guest (ADR-0054).
+    pub(super) fn guests(&self) -> impl Iterator<Item = &'static Declared> + '_ {
+        self.live.values().map(Entry::declared).filter(|declared| declared.moves())
+    }
+
     /// The entry of the actor `key` is the id of, live or among those that ended most recently.
     pub(super) fn named(&self, key: u64) -> Option<&Entry> {
         self.live.get(&key).or_else(|| self.ended.entries.get(&key))

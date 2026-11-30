@@ -12,10 +12,11 @@ use std::collections::{BTreeSet, HashMap};
 ///
 /// Every head is kept under one key, so the publishes of a step are folded
 /// in one part, in the order they were asked: only the actor that holds the
-/// engine's one publisher asks one, so the order is its own. Each publish is
-/// numbered as it is folded, one more than the last, and the number is the
-/// head's. A head keeps a pin on its blob, so the blob is kept while it is
-/// the head, and let go of once another blob is published for the kind.
+/// engine's one publisher asks one, so the order is its own. A publish is of a
+/// group of blobs, and moves the head of every kind their modules make under
+/// its one number, which each of those heads takes. A head keeps a pin on its
+/// blob, so the blob is kept while it is the head, and let go of once another
+/// blob is published for the kind.
 ///
 /// What became of asking each guest is kept under the same key: an actor's
 /// asks are recorded by the worker that runs its part, or between steps, so
@@ -58,8 +59,9 @@ struct Found {
 
 /// What the view keeps of a publish, of an ask whether to move onto a head, or of an actor whose life is over.
 pub enum Record {
-    /// The blob, with a pin of the view's own, published as the kind's head under the publish numbered `number`.
-    Published { kind: KindName, blob: Bytes, number: u64 },
+    /// Each blob, with a pin of the view's own, published as the head of the kind it is paired with, every one under
+    /// the publish numbered `number`: one group's.
+    Published { heads: Vec<(KindName, Bytes)>, number: u64 },
     /// The actor, of the kind, was found behind the head the publish numbered `publish` made, and this became of it.
     Asked { actor: ActorId, kind: KindName, publish: u64, became: Became },
     /// The actor's closing turn has run.
@@ -211,8 +213,8 @@ impl View for Heads {
 
     fn takes<'a>(effect: &'a Effect, _: &'a Context) -> impl Iterator<Item = (u64, Record)> + 'a {
         let record = match effect.what() {
-            What::Publish { kind, blob, number } => {
-                let published = Record::Published { kind: kind.clone(), blob: blob.clone(), number: *number };
+            What::Publish { heads, number } => {
+                let published = Record::Published { heads: heads.clone(), number: *number };
                 Some((HEADS, published))
             }
             What::Ended(_) => Some((HEADS, Record::Over(effect.seated().id))),
@@ -222,15 +224,17 @@ impl View for Heads {
         record.into_iter()
     }
 
-    /// A publish makes the record's blob the kind's head, under the number it was asked with, which no actor has moved
-    /// onto yet: the pin on the blob it replaces is dropped. An ask is taken in as [`Shard::ask`] says, and a life that
-    /// is over lets its actor go.
+    /// A publish makes each of the record's blobs the head of the kind it is paired with, under the number it was asked
+    /// with, which no actor has moved onto yet: the pin on each blob it replaces is dropped. An ask is taken in as
+    /// [`Shard::ask`] says, and a life that is over lets its actor go.
     fn fold(shard: &mut Shard, _: u64, record: Record, _: &[Arena]) {
         match record {
-            Record::Published { kind, blob, number } => {
+            Record::Published { heads, number } => {
                 shard.published = number;
-                let head = Head { blob, number, moved: 0, absent: BTreeSet::new() };
-                shard.heads.insert(kind, head);
+                for (kind, blob) in heads {
+                    let head = Head { blob, number, moved: 0, absent: BTreeSet::new() };
+                    shard.heads.insert(kind, head);
+                }
             }
             Record::Asked { actor, kind, publish, became } => shard.ask(actor, kind, publish, became),
             Record::Over(actor) => {

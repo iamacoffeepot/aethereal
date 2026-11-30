@@ -7,6 +7,7 @@ use aethereal_actor::Level;
 use aethereal_actor::{Answered, Bytes, Fault, Reply, Turn, path};
 use aethereal_data::{FilePath, to_bytes};
 use aethereal_files::{FileRead, Files, Namespace, ReadFile};
+use std::slice;
 
 impl Library {
     /// Reads the module, once `Code` is published: answered once it is read.
@@ -53,8 +54,8 @@ impl Library {
         Ok(())
     }
 
-    /// Takes `module`, the module of `Code` at `path`, in as code and publishes it as the head of every kind it
-    /// makes. Why the guests' host refused it, or the engine a publish, is logged as the library's.
+    /// Takes `module`, the module of `Code` at `path`, in as code and publishes it, a group of one, as the head of every
+    /// kind it makes. Why the guests' host refused it, or the engine the publish, is logged as the library's.
     ///
     /// # Errors
     ///
@@ -75,17 +76,14 @@ impl Library {
         if kinds.is_empty() {
             return Ok(ModulePublished::Unloaded(Unloaded::MakesNothing));
         }
-        let mut numbered = Vec::new();
-        for kind in kinds {
-            let publish = match self.publish(&kind, &module, turn) {
-                Ok(publish) => publish,
-                Err(refused) => {
-                    turn.log(Level::Error, format_args!("`{path}` was not published as `{kind}`: {refused:?}"));
-                    return Ok(ModulePublished::Unloaded(Unloaded::Unfit));
-                }
-            };
-            numbered.push(Numbered { kind, publish });
-        }
+        let publish = match self.publish(slice::from_ref(&module), kinds.iter().cloned(), turn) {
+            Ok(publish) => publish,
+            Err(refused) => {
+                turn.log(Level::Error, format_args!("`{path}` was not published: {refused:?}"));
+                return Ok(ModulePublished::Unloaded(Unloaded::Refused));
+            }
+        };
+        let numbered: Vec<Numbered> = kinds.into_iter().map(|kind| Numbered { kind, publish }).collect();
         let Ok(kinds) = turn.put(to_bytes(&numbered)?) else {
             turn.log(Level::Error, format_args!("the kinds `{path}` makes did not fit in the engine's blobs"));
             return Ok(ModulePublished::Unloaded(Unloaded::Unread));

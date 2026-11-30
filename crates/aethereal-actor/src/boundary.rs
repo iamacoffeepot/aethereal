@@ -90,6 +90,12 @@ pub trait Table {
     #[cfg(feature = "std")]
     fn published(&self) -> u64;
 
+    /// Hands `each` what the type of each live guest declares, as the table stood when the step began, once for each
+    /// guest: what a publish's group is checked against, as a module outside it with guests running may keep it from
+    /// being published (ADR-0054). A table that holds no other actor's type, as a guest's does, hands nothing.
+    #[cfg(feature = "std")]
+    fn guests(&self, _each: &mut dyn FnMut(&'static Declared)) {}
+
     /// The time the turn's step carries: the host's, as it began the step (ADR-0011, ADR-0018).
     fn now(&self) -> Time;
 

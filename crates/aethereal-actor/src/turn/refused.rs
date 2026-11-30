@@ -1,7 +1,8 @@
 //! Why a spawn gave no child (ADR-0009).
 
-use crate::Fault;
+use crate::{BlobHash, Fault};
 use aethereal_data::{ActorPath, KindId, KindName};
+use alloc::vec::Vec;
 use core::error::Error;
 use core::fmt;
 
@@ -17,8 +18,8 @@ pub enum Refused {
     Began(Fault),
     /// The blob's bytes would take the turn's worker past its share of the budget for blobs in this step.
     NoRoom,
-    /// The blob is not code the engine holds, or makes no actor of the child's type, or of the kind published
-    /// (ADR-0009).
+    /// The blob is not code the engine holds, or makes no actor of the child's type; or a publish's group has no blob,
+    /// or one that is no code or makes no actor type (ADR-0009, ADR-0054).
     NotMade,
     /// The child would begin in an instance that is waiting on a call out of its own: a chain of `begin`s left its
     /// blob and came back to it within one turn (ADR-0015).
@@ -44,6 +45,21 @@ pub enum Refused {
     /// The handle a publish was asked with names no publisher this actor holds: only the actor that holds the engine's
     /// one publisher moves a head, and a guest's code, which opens no resource, never does (ADR-0054).
     NotPublisher,
+    /// Two modules of a publish's group make the kind of this name, so neither can be chosen as its head (ADR-0054).
+    Twice(KindName),
+    /// Modules outside a publish's group have guests running and were built with a kind the group drops, or with
+    /// another layout of a named kind the group's modules are built with: each named, with those kinds (ADR-0054). Their
+    /// guests could hold a reference proven for such a kind, which no move of the group alone proves again: a publish
+    /// that names those modules too, built against the group's kinds, is the remedy.
+    Dependents(Vec<Dependent>),
+}
+
+/// A module outside a publish's group that keeps it from being published: its hash, and each kind it was built with
+/// that the group drops or builds with another layout, sorted (ADR-0054).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dependent {
+    pub module: BlobHash,
+    pub kinds: Vec<KindId>,
 }
 
 impl fmt::Display for Refused {
@@ -77,6 +93,15 @@ impl fmt::Display for Refused {
                 )
             }
             Self::NotPublisher => write!(f, "publish: the handle names no publisher this actor holds"),
+            Self::Twice(name) => write!(f, "publish: two modules of the group make {}", name.as_str()),
+            Self::Dependents(dependents) => {
+                let count = dependents.len();
+                write!(
+                    f,
+                    "publish: {count} modules outside the group have guests running and were built with kinds it drops \
+                     or builds with another layout"
+                )
+            }
         }
     }
 }

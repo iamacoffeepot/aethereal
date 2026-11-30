@@ -35,7 +35,7 @@ use aethereal_data::{
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::iter;
 use std::mem;
-use std::ptr::NonNull;
+use std::ptr::{self, NonNull};
 use std::sync::{Arc, PoisonError, RwLock, Weak};
 use wasmtime::{Caller, Extern, InstancePre, Linker, Memory, Module, Store, TypedFunc};
 
@@ -73,6 +73,19 @@ struct Compiled {
     kinds: BuiltWith,
 }
 
+impl Compiled {
+    /// Whether one of the types it makes is the one `declared` declares: the very declaration, as the code of other
+    /// bytes declares types of its own.
+    fn declares(&self, declared: &'static Declared) -> bool {
+        self.made.iter().any(|&made| ptr::eq(made, declared))
+    }
+
+    /// The module of the bytes whose hash is `hash`, of which it is the code, as a publish's group reads it (ADR-0054).
+    fn module(&self, hash: BlobHash) -> aethereal_actor::Module {
+        aethereal_actor::Module { hash, made: Arc::clone(&self.made), built_with: Arc::clone(&self.kinds) }
+    }
+}
+
 /// Code just compiled: the module, with the calls out it imports linked in, what it makes, and the kinds it was built
 /// with.
 struct Built {
@@ -97,6 +110,8 @@ struct Code {
     key: u64,
     /// The module, with the calls out it imports linked in.
     module: InstancePre<Lending>,
+    /// The hash of its bytes, which names its module (ADR-0054).
+    hash: BlobHash,
     made: Arc<[&'static Declared]>,
     kinds: BuiltWith,
 }
@@ -351,7 +366,7 @@ impl Runtime {
 
         let types = made.iter().map(|&declared| &*Box::leak(Box::new(BlobType { blob, declared }))).collect();
 
-        Ok(Code { types, codes: Arc::downgrade(&self.codes), key, module, made, kinds })
+        Ok(Code { types, codes: Arc::downgrade(&self.codes), key, module, hash, made, kinds })
     }
 
     /// Compiles `bytes` as guest code, and reads what it makes and every kind it was built with: refused when it is
@@ -1223,9 +1238,9 @@ impl Code {
         self.types.iter().copied().find(|made| made.declared.name() == kind)
     }
 
-    /// Whether its module was built with the kind `kind` (ADR-0054).
-    fn built_with(&self, kind: KindId) -> bool {
-        self.kinds.contains(kind)
+    /// Its module, as a publish's group reads it (ADR-0054).
+    fn module(&self) -> aethereal_actor::Module {
+        aethereal_actor::Module { hash: self.hash, made: Arc::clone(&self.made), built_with: Arc::clone(&self.kinds) }
     }
 
     /// Which of the types it makes is the one of id `kind`, and what it declares.
@@ -1376,12 +1391,21 @@ impl Guests for Runtime {
         codes.get(&code)?.of_kind(kind)
     }
 
-    fn built_with(&self, code: BlobId, kind: KindId) -> bool {
-        let Ok(codes) = self.codes.read() else {
-            return false;
-        };
+    fn module(&self, code: BlobId) -> Option<aethereal_actor::Module> {
+        let codes = self.codes.read().ok()?;
 
-        codes.get(&code).is_some_and(|code| code.built_with(kind))
+        codes.get(&code).map(Code::module)
+    }
+
+    /// Read from the code compiled, as every blob of the same bytes shares what its types declare.
+    fn module_of(&self, declared: &'static Declared) -> Option<aethereal_actor::Module> {
+        let compiled = self.compiled.read().ok()?;
+
+        compiled
+            .by_hash
+            .iter()
+            .find(|(_, compiled)| compiled.declares(declared))
+            .map(|(hash, compiled)| compiled.module(*hash))
     }
 
     fn kinds(&self, code: BlobId) -> Vec<KindName> {
@@ -5253,14 +5277,12 @@ mod tests {
         assert_eq!(sorted([kept::<Hen>(&engine, hen)]), [20, 102, 112, 306, 400, 505, 505, 605, 605]);
     }
 
-    /// What a publishing root is made from: the engine's one publisher, and the kinds it publishes, each the head of
-    /// the blob at the same place, in order.
+    /// What a publishing root is made from: the engine's one publisher, and the groups of blobs it publishes, in order.
     #[derive(aethereal_data::Bound)]
     #[kind(name = "aether.test.publishes")]
     struct Publishes {
         publisher: Given<Publisher>,
-        kinds: Vec<KindName>,
-        blobs: Vec<Bytes>,
+        groups: Vec<Vec<Bytes>>,
     }
 
     /// What a publish or a spawn was answered, as an actor's state can hold it: [`Refused`] does not encode.
@@ -5268,7 +5290,7 @@ mod tests {
     enum Granted {
         /// It was done.
         Done,
-        /// The blob does not make the kind.
+        /// A blob of the group is no code.
         NotMade,
         /// The kind has no head.
         NoHead,
@@ -5288,24 +5310,20 @@ mod tests {
     }
 
     /// A native root that takes the engine's one publisher from its config and publishes as it begins, as the root
-    /// that holds a program's code does, keeping each publish it asked by its kind, with what it was answered
-    /// (ADR-0054).
+    /// that holds a program's code does, keeping what each publish it asked was answered, in order (ADR-0054).
     #[derive(aethereal_data::Bound)]
     #[kind(name = "aether.test.publishing")]
     struct Publishing {
         publisher: Handle<Publisher>,
-        published: Vec<(KindName, Granted)>,
+        published: Vec<Granted>,
     }
 
     #[actor]
     impl Publishing {
         fn begin(config: Publishes, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-            let Publishes { publisher, kinds, blobs } = config;
+            let Publishes { publisher, groups } = config;
             let held = turn.take(publisher)?;
-            let mut published = Vec::new();
-            for (kind, blob) in kinds.iter().zip(&blobs) {
-                published.push((kind.clone(), Granted::from(turn.publish(&held, kind, blob))));
-            }
+            let published = groups.iter().map(|group| Granted::from(turn.publish(&held, group))).collect();
 
             Ok(Self { publisher: held, published })
         }
@@ -5335,8 +5353,8 @@ mod tests {
     #[test]
     fn a_spawn_from_a_kind_s_head_takes_the_blob_published_last_for_it() {
         // Catches a spawn from the head that does not read the heads view, or is not refused while the kind has none;
-        // a publish of a blob that does not make its kind that is not refused, or that moves the head all the same; and
-        // the publishes of one step folded out of the order asked, or numbered otherwise than one after another.
+        // a publish of a blob that is no code that is not refused, or that moves a head all the same; and the
+        // publishes of one step folded out of the order asked, or numbered otherwise than one after another.
         let Some(parts) = NonZeroUsize::new(2) else {
             panic!("two is not zero");
         };
@@ -5350,10 +5368,11 @@ mod tests {
         let Ok(publisher) = engine.publisher() else {
             panic!("the engine hands out its publisher once");
         };
-        let unmade = KindName::new("aether.test.unmade");
-        let kinds = vec![echo::Echo::NAME, unmade.clone(), echo::Echo::NAME];
-        let blobs = vec![first.clone(), first, second.clone()];
-        let Ok(publishing) = engine.add_root::<Publishing>(&(), Publishes { publisher, kinds, blobs }) else {
+        let Ok(unmade) = engine.put_blob(b"no code".to_vec()) else {
+            panic!("the engine has room for a blob of a few bytes");
+        };
+        let groups = vec![vec![first], vec![unmade], vec![second.clone()]];
+        let Ok(publishing) = engine.add_root::<Publishing>(&(), Publishes { publisher, groups }) else {
             panic!("the publishing root begins");
         };
         let Ok(second_heir) = engine.add_root::<Inheritor>(&2, Inherit) else {
@@ -5361,8 +5380,7 @@ mod tests {
         };
         settle(&mut engine);
 
-        let expected =
-            [(echo::Echo::NAME, Granted::Done), (unmade, Granted::NotMade), (echo::Echo::NAME, Granted::Done)];
+        let expected = [Granted::Done, Granted::NotMade, Granted::Done];
         assert_eq!(state::<Publishing>(&engine, publishing).published, expected);
         let head = engine.head(&echo::Echo::NAME).map(|head| (head.blob().id(), head.number()));
         assert_eq!(head, Some((second.id(), 2)));
@@ -5395,7 +5413,7 @@ mod tests {
         let Ok(publisher) = engine.publisher() else {
             panic!("the engine hands out its publisher once");
         };
-        let config = Publishes { publisher, kinds: vec![echo::Reporter::NAME], blobs: vec![reporters] };
+        let config = Publishes { publisher, groups: vec![vec![reporters]] };
         let Ok(_) = engine.add_root::<Publishing>(&(), config) else {
             panic!("the publishing root begins");
         };
@@ -6007,7 +6025,10 @@ mod tests {
         let undeclared = [KindId::of::<echo::Untold>(), KindId::of::<Unanswered>()];
 
         let unnamed = undeclared.iter().all(|kind| !named.contains(kind));
-        let built_with = undeclared.iter().chain(&named).all(|&kind| runtime.built_with(code.id(), kind));
+        let Some(module) = runtime.module(code.id()) else {
+            panic!("the echo guest is a module the runtime holds");
+        };
+        let built_with = undeclared.iter().chain(&named).all(|&kind| module.built_with.contains(kind));
 
         assert_eq!((unnamed, built_with), (true, true));
     }
