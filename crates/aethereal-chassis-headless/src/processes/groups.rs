@@ -173,12 +173,13 @@ impl Shared {
     /// Removes `process` and answers `true` when the launcher has already dropped before spawning it.
     fn abort_if_dropped(&self, process: u64) -> bool {
         let mut state = self.state();
-        if state.dropped {
+        let dropped = state.dropped;
+        if dropped {
             state.programs.remove(&process);
-            return true;
         }
+        drop(state);
 
-        false
+        dropped
     }
 
     /// Marks `process` as running under `leader` when the launcher still stands; removes it and answers `false` once
@@ -276,9 +277,7 @@ fn keep(
     deliver(started, Ok(()));
 
     let reaped = if has_exited(leader) {
-        let mut state = shared.state();
-        Shared::mark(&mut state.programs, process, Group::Reaped);
-        child.wait()
+        reap_locked(shared, process, &mut child)
     } else {
         // The wait that leaves the program to be reaped failed: it is reaped first, and marked after.
         let reaped = child.wait();
@@ -287,6 +286,21 @@ fn keep(
     };
     let exited = reaped.map(status).map_err(|_| Unwaited);
     deliver(exit, exited.map(|status| Exited { status, stderr: stderr.text(DRAIN_WITHIN) }));
+}
+
+/// Marks `process` as reaped and reaps `child` while holding the launcher's lock, so no signal can race with the OS
+/// freeing the leader's pid.
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "the lock stays held across wait so no signal races with reaping the leader"
+)]
+fn reap_locked(shared: &Shared, process: u64, child: &mut Child) -> io::Result<WaitStatus> {
+    let mut state = shared.state();
+    Shared::mark(&mut state.programs, process, Group::Reaped);
+    let reaped = child.wait();
+    drop(state);
+
+    reaped
 }
 
 /// Records `child` as the running leader of `process`, unless the launcher has dropped, in which case its process group
