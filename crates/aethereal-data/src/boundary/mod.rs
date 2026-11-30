@@ -65,6 +65,41 @@ pub trait Encode<B: Boundary> {
 /// let mut out = Writer::<Bare>::new(());
 /// assert_eq!(vec![7u8, 8].encode(&mut out), Ok(()));
 /// ```
+///
+/// A boxed value is an element only where its inner type is, so `Vec<Box<u8>>` cannot bypass a boundary that forbids
+/// `Vec<u8>`:
+///
+/// ```compile_fail,E0277
+/// use aethereal_data::{Boundary, Encode};
+///
+/// struct Restricted;
+///
+/// impl Boundary for Restricted {
+///     type WriterOffers<'a> = ();
+///     type ReaderOffers<'a> = ();
+/// }
+///
+/// fn crosses<T: Encode<Restricted>>() {}
+///
+/// crosses::<Vec<Box<u8>>>();
+/// ```
+///
+/// Boxing a type that is an element at the boundary still crosses:
+///
+/// ```
+/// use aethereal_data::{Boundary, Encode};
+///
+/// struct Restricted;
+///
+/// impl Boundary for Restricted {
+///     type WriterOffers<'a> = ();
+///     type ReaderOffers<'a> = ();
+/// }
+///
+/// fn crosses<T: Encode<Restricted>>() {}
+///
+/// crosses::<Vec<Box<u32>>>();
+/// ```
 #[diagnostic::on_unimplemented(
     message = "a `Vec` or `VecDeque` of `{Self}` does not cross `{B}`",
     label = "not an element of a sequence at `{B}`",
