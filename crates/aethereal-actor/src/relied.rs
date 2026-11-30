@@ -16,7 +16,7 @@
 
 use crate::effect::{Effect, What};
 use crate::{Declared, Seated, Table};
-use aethereal_data::{ActorId, ActorPath, Budget, Fnv, KindId, from_bytes};
+use aethereal_data::{ActorId, ActorPath, Budget, Fnv, KindId, Plain, from_bytes};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::{fmt, ptr};
@@ -30,13 +30,17 @@ pub struct Relying {
 }
 
 /// What a proof allows a kind to be answered with: a handler answers with one kind or none (ADR-0059).
+///
+/// Held as one id, so a cast compares a handler's answer with the one its protocol allows as two words: nothing is
+/// the id of [`AnswersNothing`], a kind no handler answers with and no actor sends, so no answer of a kind shares it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AnsweredWith {
-    /// Nothing: the kind is told, as every kind of a tuple of kinds is.
-    Nothing,
-    /// The kind of this id.
-    Kind(KindId),
-}
+pub struct AnsweredWith(KindId);
+
+/// The kind whose id [`AnsweredWith`] holds for nothing: never sent, and never answered with, as no code outside this
+/// module names it, and a guest's proof that names it as an answer does not read.
+#[derive(Plain)]
+#[kind(name = "aether.actor.answers_nothing")]
+struct AnswersNothing;
 
 /// One thing a live guest is relied on for, and how many live actors hold a proof that relies on it for it
 /// (ADR-0054).
@@ -141,6 +145,15 @@ pub enum Reliant<'a> {
 }
 
 impl AnsweredWith {
+    /// Nothing: the kind is told, as every kind of a tuple of kinds is.
+    pub const NOTHING: Self = Self(KindId::of::<AnswersNothing>());
+
+    /// The kind of the id `answer`.
+    #[must_use]
+    pub const fn kind(answer: KindId) -> Self {
+        Self(answer)
+    }
+
     /// The one kind of `answers`, or nothing when it holds none, as a handler's answers or a named protocol's
     /// `Carries` list them.
     ///
@@ -150,9 +163,36 @@ impl AnsweredWith {
     #[must_use]
     pub const fn of(answers: &[KindId]) -> Self {
         match answers {
-            [] => Self::Nothing,
-            [answer] => Self::Kind(*answer),
+            [] => Self::NOTHING,
+            [answer] => Self::kind(*answer),
             [..] => panic!("a kind is answered with one kind or none"),
+        }
+    }
+
+    /// Whether it is nothing: the kind is told.
+    #[must_use]
+    pub const fn is_nothing(self) -> bool {
+        self.0.same(Self::NOTHING.0)
+    }
+
+    /// The id of the kind it answers with: none when it answers with nothing.
+    #[must_use]
+    pub const fn id(self) -> Option<KindId> {
+        if self.is_nothing() {
+            None
+        } else {
+            Some(self.0)
+        }
+    }
+
+    /// The kind of the id `answer`, as a guest's proof names it: none when it is the id held for nothing, which no
+    /// kind is answered with.
+    const fn named(answer: KindId) -> Option<Self> {
+        let answered = Self(answer);
+        if answered.is_nothing() {
+            None
+        } else {
+            Some(answered)
         }
     }
 }
@@ -194,7 +234,7 @@ impl Relying {
     /// A kind told, as every kind of a tuple of kinds is.
     #[must_use]
     pub const fn told(kind: KindId) -> Self {
-        Self { kind, answer: AnsweredWith::Nothing }
+        Self { kind, answer: AnsweredWith::NOTHING }
     }
 
     /// The kind `kind`, answered with the one kind of `answers`, or with nothing when it holds none, as a named
@@ -216,9 +256,9 @@ impl Relying {
 
     /// What it is ordered by among reliances: its kind, then its answer, none first.
     const fn order(self) -> (u64, u64, bool) {
-        match self.answer {
-            AnsweredWith::Nothing => (bits(self.kind), 0, false),
-            AnsweredWith::Kind(answer) => (bits(self.kind), bits(answer), true),
+        match self.answer.id() {
+            None => (bits(self.kind), 0, false),
+            Some(answer) => (bits(self.kind), bits(answer), true),
         }
     }
 
@@ -233,7 +273,7 @@ impl Relying {
             bytes[index] = kind[index];
             index += 1;
         }
-        if let AnsweredWith::Kind(answer) = self.answer {
+        if let Some(answer) = self.answer.id() {
             bytes[8] = 1;
             let answer = answer.plain_bytes();
             let mut index = 0;
@@ -251,8 +291,8 @@ impl Relying {
     pub fn read(bytes: &[u8]) -> Option<Self> {
         let kind = kind_at(bytes.get(..8)?)?;
         let answer = match bytes.get(8)? {
-            0 => AnsweredWith::Nothing,
-            1 => AnsweredWith::Kind(kind_at(bytes.get(9..Self::BYTES)?)?),
+            0 => AnsweredWith::NOTHING,
+            1 => AnsweredWith::named(kind_at(bytes.get(9..Self::BYTES)?)?)?,
             _ => return None,
         };
 
@@ -326,9 +366,9 @@ impl fmt::Display for Relying {
     /// The reliance, as a line of the log names it: its kind and its answer by their ids.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let kind = bits(self.kind);
-        match self.answer {
-            AnsweredWith::Nothing => write!(f, "kind {kind:#018x}, told"),
-            AnsweredWith::Kind(answer) => write!(f, "kind {kind:#018x}, answered with {:#018x}", bits(answer)),
+        match self.answer.id() {
+            None => write!(f, "kind {kind:#018x}, told"),
+            Some(answer) => write!(f, "kind {kind:#018x}, answered with {:#018x}", bits(answer)),
         }
     }
 }

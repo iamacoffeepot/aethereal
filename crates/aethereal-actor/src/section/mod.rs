@@ -299,9 +299,9 @@ const fn kinds(out: &mut [u8], at: usize, kinds: &[KindId]) -> usize {
 
 /// Writes what a handler answers with, nothing or one kind, as [`Answers`] reads it.
 const fn answer(out: &mut [u8], at: usize, answer: AnsweredWith) -> usize {
-    match answer {
-        AnsweredWith::Nothing => count(out, at, 0),
-        AnsweredWith::Kind(kind) => {
+    match answer.id() {
+        None => count(out, at, 0),
+        Some(kind) => {
             let at = count(out, at, 1);
 
             id(out, at, kind)
@@ -381,8 +381,8 @@ impl Made {
     pub fn leak(&self) -> &'static Declared {
         let name: &'static KindName = Box::leak(Box::new(self.name.clone()));
         let handlers = self.handlers.iter().map(|handled| match handled {
-            Handled::Kind { kind, answers: Answers::Nothing } => Handler::answering(*kind, AnsweredWith::Nothing),
-            Handled::Kind { kind, answers: Answers::Kind { id } } => Handler::answering(*kind, AnsweredWith::Kind(*id)),
+            Handled::Kind { kind, answers: Answers::Nothing } => Handler::answering(*kind, AnsweredWith::NOTHING),
+            Handled::Kind { kind, answers: Answers::Kind { id } } => Handler::answering(*kind, AnsweredWith::kind(*id)),
             Handled::Ended => Handler::new(Role::Ended),
             Handled::Others => Handler::new(Role::Others),
             Handled::Answer { kind } => Handler::new(Role::Answer(*kind)),

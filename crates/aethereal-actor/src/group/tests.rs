@@ -1,7 +1,7 @@
 //! The group's tests: what a group drops of a type it replaces.
 
 use super::*;
-use crate::{Handler, Spawner, StateSchema};
+use crate::{AnsweredWith, Handler, Spawner, StateSchema};
 use aethereal_data::{Keyed, Kind, Plain};
 
 /// Mail both versions handle, answering it with the same kind.
@@ -45,13 +45,13 @@ struct FirstAnswer;
 struct SecondAnswer;
 
 /// The first answer, as a handler answers with it.
-const FIRST: AnsweredWith = AnsweredWith::Kind(KindId::of::<FirstAnswer>());
+const FIRST: AnsweredWith = AnsweredWith::kind(KindId::of::<FirstAnswer>());
 
 /// The second answer, as a handler answers with it.
-const SECOND: AnsweredWith = AnsweredWith::Kind(KindId::of::<SecondAnswer>());
+const SECOND: AnsweredWith = AnsweredWith::kind(KindId::of::<SecondAnswer>());
 
 /// Nothing, as a tell's handler answers with it.
-const TOLD: AnsweredWith = AnsweredWith::Nothing;
+const TOLD: AnsweredWith = AnsweredWith::NOTHING;
 
 /// A type's first version, in the order its handlers are declared.
 static OLD: Declared = declared(&[

@@ -241,7 +241,7 @@ fn a_spawn_by_name_takes_its_kinds_head_and_relies_on_the_child_for_its_protocol
     let Some(echo) = pinned::<echo::Echo>(&mut harness) else {
         panic!("an echo stands beneath the board");
     };
-    let pinged = Relying { kind: KindId::of::<echo::Ping>(), answer: AnsweredWith::Kind(KindId::of::<echo::Pong>()) };
+    let pinged = Relying { kind: KindId::of::<echo::Ping>(), answer: AnsweredWith::kind(KindId::of::<echo::Pong>()) };
     assert_eq!(unpublished, vec![Pinned::NoHead]);
     let state = harness.state(board)?;
     assert_eq!(state.pinned, vec![Pinned::NoHead, Pinned::Spawned]);
@@ -304,8 +304,8 @@ fn a_child_spawned_by_name_is_held_through_a_pruning_in_the_turn_that_spawned_it
     let Some(child) = pinned::<echo::Echo>(&mut harness) else {
         panic!("an echo stands beneath the board");
     };
-    let pinged = Relying { kind: KindId::of::<echo::Ping>(), answer: AnsweredWith::Kind(KindId::of::<echo::Pong>()) };
-    let told_ping = Relying { kind: KindId::of::<echo::Ping>(), answer: AnsweredWith::Nothing };
+    let pinged = Relying { kind: KindId::of::<echo::Ping>(), answer: AnsweredWith::kind(KindId::of::<echo::Pong>()) };
+    let told_ping = Relying { kind: KindId::of::<echo::Ping>(), answer: AnsweredWith::NOTHING };
     assert_eq!(harness.holding(board), [(child.seated().id, pinged), (root.seated().id, told_ping)]);
     assert_eq!(relied_on(&mut harness, child), vec![Reliance { relying: pinged, holders: 1 }]);
 

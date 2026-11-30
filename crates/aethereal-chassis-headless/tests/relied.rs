@@ -269,7 +269,7 @@ fn a_native_cast_of_a_guest_relies_on_it_for_its_protocol_held_by_the_caster() -
     harness.tell(surveyor, &Survey { by: echo::Proof::Asked })?;
     let turned = harness.settle_turns();
 
-    let pinged = relying(KindId::of::<echo::Ping>(), AnsweredWith::Kind(KindId::of::<echo::Pong>()));
+    let pinged = relying(KindId::of::<echo::Ping>(), AnsweredWith::kind(KindId::of::<echo::Pong>()));
     assert_eq!(asked_by(&turned, surveyor), vec![(echo.id(), pinged)]);
     assert_eq!(relied_on(&mut harness, echo), vec![held(pinged, 1)]);
 
@@ -313,8 +313,8 @@ fn a_repeat_cast_writes_no_effect_and_another_answer_is_kept_beside_the_first() 
     let told = harness.settle_turns();
 
     let ping = KindId::of::<echo::Ping>();
-    let pinged = relying(ping, AnsweredWith::Kind(KindId::of::<echo::Pong>()));
-    let told_ping = relying(ping, AnsweredWith::Nothing);
+    let pinged = relying(ping, AnsweredWith::kind(KindId::of::<echo::Pong>()));
+    let told_ping = relying(ping, AnsweredWith::NOTHING);
     assert_eq!(asked_by(&again, surveyor), vec![]);
     assert_eq!(asked_by(&told, surveyor), vec![(echo.id(), told_ping)]);
     assert_eq!(relied_on(&mut harness, echo), vec![held(told_ping, 1), held(pinged, 1)]);
@@ -351,8 +351,8 @@ fn a_guests_cast_and_guard_rely_on_the_guests_they_prove_held_by_the_guest() -> 
     harness.tell(relier, &echo::Prove { by: echo::Proof::Told })?;
     let turned = harness.settle_turns();
 
-    let by_cast = relying(KindId::of::<echo::Ping>(), AnsweredWith::Nothing);
-    let by_guard = relying(KindId::of::<echo::Pong>(), AnsweredWith::Nothing);
+    let by_cast = relying(KindId::of::<echo::Ping>(), AnsweredWith::NOTHING);
+    let by_guard = relying(KindId::of::<echo::Pong>(), AnsweredWith::NOTHING);
     assert_eq!(asked_by(&turned, relier), vec![(timekeeper.id(), by_cast)]);
     assert_eq!(asked_by(&turned, timekeeper), vec![(relier.id(), by_guard)]);
     assert_eq!(relied_on(&mut harness, timekeeper), vec![held(by_cast, 1)]);
@@ -371,7 +371,7 @@ fn a_native_guard_relies_on_a_guest_sender_held_by_the_receiver() -> Result<(), 
     harness.tell(relier, &echo::Prove { by: echo::Proof::Told })?;
     let turned = harness.settle_turns();
 
-    let ponged = relying(KindId::of::<echo::Pong>(), AnsweredWith::Nothing);
+    let ponged = relying(KindId::of::<echo::Pong>(), AnsweredWith::NOTHING);
     assert_eq!(asked_by(&turned, listener), vec![(relier.id(), ponged)]);
     assert_eq!(relied_on(&mut harness, relier), vec![held(ponged, 1)]);
 
@@ -430,7 +430,7 @@ fn a_guests_host_relies_on_nothing_it_did_not_check_of_a_proof_the_guest_says_it
     let unlisted = posed(echo::Posed::Itself, echo::PosedKind::Pong)?;
     let mut own = posed(echo::Posed::Itself, echo::PosedKind::Ping)?;
 
-    let pinged = relying(KindId::of::<echo::Ping>(), AnsweredWith::Nothing);
+    let pinged = relying(KindId::of::<echo::Ping>(), AnsweredWith::NOTHING);
     assert_eq!(outcomes(&other.turned, other.impostor), vec![Err(false_rely.clone())]);
     assert_eq!(asked_by(&other.turned, other.impostor), vec![]);
     assert_eq!(relied_on(&mut other.harness, other_echo), vec![]);
@@ -514,7 +514,7 @@ fn holder(harness: &mut Harness<Bench>, key: u64) -> ActorRef<Holder> {
 
 /// The line a dropper logs as it is parked on publish 1, relied on for pings, told, by the actor at `by`.
 fn parked_by(by: &ActorPath) -> String {
-    let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::Nothing);
+    let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::NOTHING);
 
     format!(
         "did not move to publish 1: it is relied on for {told_ping}, by {by}, which its new code does not take; parked"
@@ -536,7 +536,7 @@ fn a_guest_relied_on_for_a_kind_its_new_code_drops_stays_on_its_old_code() -> Re
     harness.settle();
     let (relied_version, free_version) = (version(&mut harness, relied)?, version(&mut harness, free)?);
 
-    let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::Nothing);
+    let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::NOTHING);
     assert_eq!(relied_on(&mut harness, relied), vec![held(told_ping, 1)]);
     assert_eq!(relied_version, Some(1), "the dropper relied on for pings runs its first version");
     assert_eq!(errors(&mut harness, relied), vec![parked_by(&root_path::<Surveyor>())]);
@@ -562,7 +562,7 @@ fn a_reliance_whose_holder_ends_is_released_and_its_guest_moves_off_the_kind() -
     harness.tell(library, &Publish { blob: second })?;
     harness.settle();
 
-    let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::Nothing);
+    let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::NOTHING);
     assert_eq!(while_held, vec![held(told_ping, 1)]);
     assert_eq!(once_ended, vec![]);
     assert_eq!(version(&mut harness, dropper)?, Some(2), "the dropper no live actor relies on moved");
@@ -592,7 +592,7 @@ fn a_reliance_held_by_two_holders_is_kept_while_either_lives_and_released_with_t
     harness.tell(other, &Close)?;
     harness.settle();
 
-    let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::Nothing);
+    let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::NOTHING);
     let other_path = ActorPath::from_root(&PathSegment::new(Holder::NAME, &2_u64));
     assert_eq!(held_by_both, vec![held(told_ping, 2)]);
     assert_eq!(held_by_one, vec![held(told_ping, 1)]);
@@ -638,7 +638,7 @@ fn a_holder_that_proves_many_guests_each_ending_in_turn_holds_a_bounded_set() ->
         harness.settle();
     }
 
-    let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::Nothing);
+    let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::NOTHING);
     let holding = harness.holding(visitor).to_vec();
     assert!(holding.contains(&(echo.seated().id, told_ping)), "the visitor still holds the echo, which lives");
     assert!(holding.len() <= 2, "the visitor holds the echo and at most the last responder: {holding:?}");

@@ -274,10 +274,10 @@ impl Declared {
     #[inline(always)]
     fn keeps_listed(&self, relying: Relying) -> bool {
         let handler = self.handlers.iter().find(|handler| handler.role == Role::Kind(relying.kind));
-        match (handler, relying.answer) {
+        match (handler, relying.answer.is_nothing()) {
             (None, _) => false,
-            (Some(_), AnsweredWith::Nothing) => true,
-            (Some(handler), answer) => handler.answer == answer,
+            (Some(_), true) => true,
+            (Some(handler), false) => handler.answer == relying.answer,
         }
     }
 
@@ -499,7 +499,7 @@ impl Handler {
     /// The handler for `role`, which answers with nothing: a tell's, or one for what is not mail of a kind.
     #[must_use]
     pub const fn new(role: Role) -> Self {
-        Self { role, answer: AnsweredWith::Nothing, kinds: &[] }
+        Self { role, answer: AnsweredWith::NOTHING, kinds: &[] }
     }
 
     /// The handler for mail of `kind`, which answers it with `answer`, one kind or nothing, as its handler returns it
