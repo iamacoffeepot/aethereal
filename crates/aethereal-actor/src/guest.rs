@@ -1440,11 +1440,6 @@ impl Guests for Calling {
         })
     }
 
-    /// False: a guest takes in no code, and opens no publisher to publish any with.
-    fn makes(&self, _: BlobId, _: &KindName) -> bool {
-        false
-    }
-
     fn begin(
         &self,
         _: &Bytes,

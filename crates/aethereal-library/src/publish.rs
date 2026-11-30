@@ -48,4 +48,7 @@ pub enum Unloaded {
     Unfit,
     /// It makes no actor type, so no kind's head is its.
     MakesNothing,
+    /// The engine refused to publish it: modules outside it with guests running were built with kinds it drops, or builds
+    /// with another layout (ADR-0054). Why is in the library's log.
+    Refused,
 }

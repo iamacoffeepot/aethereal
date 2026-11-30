@@ -170,6 +170,7 @@ fn unloaded_why(unloaded: &Unloaded) -> String {
         Unloaded::Unread => String::from("the module could not be read"),
         Unloaded::Unfit => String::from("the module is not one this engine runs; the library's log says why"),
         Unloaded::MakesNothing => String::from("the module makes no actor type"),
+        Unloaded::Refused => String::from("the engine refused to publish the module; the library's log says why"),
     }
 }
 

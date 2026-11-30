@@ -1,5 +1,5 @@
 //! Guests moving onto their kind's new code while the program runs (ADR-0054): the echo guest, and its second build,
-//! `v2`, which a library root publishes as the head of a kind the echo makes. Each guest answers a probe with the
+//! `v2`, which a library root publishes as the head of every kind the echo makes. Each guest answers a probe with the
 //! version of the code that handled it and what its state holds; what each answered when the engine asked it whether
 //! to move, and about which publish, is read in the engine's record of its asks.
 #![cfg(not(target_arch = "wasm32"))]
@@ -9,7 +9,7 @@ use aethereal_actor::{
     Root, Standing, Turn, Unanswered, Upgrade, actor, path,
 };
 use aethereal_chassis_headless::guest::Runtime;
-use aethereal_data::{ActorPath, Bound, Kind, KindName, PathSegment, Plain};
+use aethereal_data::{ActorPath, Bound, Kind, PathSegment, Plain};
 use aethereal_guest_echo as echo;
 use aethereal_substrate::Engine;
 use aethereal_substrate::harness::{Askable, Bench, Harness, Steps, Turned, Unheard};
@@ -29,16 +29,15 @@ struct Shelves {
     publisher: Given<Publisher>,
 }
 
-/// A word to the library to publish `blob` as the head of `kind`.
+/// A word to the library to publish `blob`, a group of one, as the head of every kind it makes.
 #[derive(Bound)]
 #[kind(name = "aether.test.publish")]
 struct Publish {
-    kind: KindName,
     blob: Bytes,
 }
 
-/// A word to the library to publish `blob` as the head of the mover's kind, and in the same turn to tell the mover to
-/// let go: the mover has mail as the head moves.
+/// A word to the library to publish `blob` as the head of every kind it makes, the mover's among them, and in the same
+/// turn to tell the mover to let go: the mover has mail as the head moves.
 #[derive(Bound)]
 #[kind(name = "aether.test.publish_letting_go")]
 struct PublishLettingGo {
@@ -65,7 +64,7 @@ impl Library {
 
     #[tell]
     fn publish(&mut self, publish: Publish, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let published = turn.publish(&self.publisher, &publish.kind, &publish.blob);
+        let published = turn.publish(&self.publisher, &[publish.blob]);
         let Ok(_) = published else {
             return Err(Fault::new(&Unpublished)?);
         };
@@ -74,7 +73,7 @@ impl Library {
     }
 }
 
-/// A native root that holds the engine's publisher, publishes the mover's kind's head, and tells the mover to let go
+/// A native root that holds the engine's publisher, publishes the mover's kind's head with the rest, and tells the mover to let go
 /// in the same turn: a library of its own, as one that reaches the mover's path stands only where a mover does.
 #[derive(Bound)]
 #[kind(name = "aether.test.letting_go")]
@@ -90,7 +89,7 @@ impl LettingGo {
 
     #[tell]
     fn publish_letting_go(&mut self, publish: PublishLettingGo, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let published = turn.publish(&self.publisher, &echo::Mover::NAME, &publish.blob);
+        let published = turn.publish(&self.publisher, &[publish.blob]);
         let Ok(_) = published else {
             return Err(Fault::new(&Unpublished)?);
         };
@@ -347,7 +346,7 @@ fn mail_a_guest_sent_before_it_moved_is_checked_as_the_type_that_sent_it() -> Re
     harness.tell(pinger, &Call { n: 7 })?;
     harness.step();
     let blob = second[0].clone();
-    harness.tell(library, &Publish { kind: echo::Mover::NAME, blob })?;
+    harness.tell(library, &Publish { blob })?;
 
     let ponged = harness.step_turns();
     let asked_as_it_ponged = asks(&mut harness, mover);
@@ -380,7 +379,7 @@ fn a_guest_that_answers_later_runs_its_whole_batch_on_its_old_code_and_is_asked_
     let Program { mut harness, guest: mover, library, second } =
         program::<echo::Mover>(&echo::MoverConfig { holds: true }, 1)?;
     let blob = second[0].clone();
-    harness.tell(library, &Publish { kind: echo::Mover::NAME, blob })?;
+    harness.tell(library, &Publish { blob })?;
     harness.settle();
     let idle = asks(&mut harness, mover);
 
@@ -410,7 +409,7 @@ fn a_guest_that_answers_now_moves_and_its_batch_runs_on_the_new_code_in_the_same
     let Program { mut harness, guest: mover, library, second } =
         program::<echo::Mover>(&echo::MoverConfig { holds: true }, 1)?;
     let blob = second[0].clone();
-    harness.tell(library, &Publish { kind: echo::Mover::NAME, blob })?;
+    harness.tell(library, &Publish { blob })?;
     harness.settle();
     harness.tell(mover, &echo::LetGo)?;
     harness.settle();
@@ -435,7 +434,7 @@ fn a_failed_move_runs_the_batch_on_the_old_code_and_parks_the_guest() -> Result<
     let Program { mut harness, guest: stubborn, library, second } =
         program::<echo::Stubborn>(&echo::MoverConfig { holds: true }, 1)?;
     let blob = second[0].clone();
-    harness.tell(library, &Publish { kind: echo::Stubborn::NAME, blob })?;
+    harness.tell(library, &Publish { blob })?;
     harness.settle();
     harness.tell(stubborn, &echo::LetGo)?;
     harness.settle();
@@ -465,7 +464,7 @@ fn a_parked_guest_is_not_asked_again_until_its_kinds_head_moves_on() -> Result<(
     let Program { mut harness, guest: stubborn, library, second } =
         program::<echo::Stubborn>(&echo::MoverConfig { holds: false }, 2)?;
     let first = second[0].clone();
-    harness.tell(library, &Publish { kind: echo::Stubborn::NAME, blob: first })?;
+    harness.tell(library, &Publish { blob: first })?;
     harness.settle();
     let failed = asks(&mut harness, stubborn);
 
@@ -473,7 +472,7 @@ fn a_parked_guest_is_not_asked_again_until_its_kinds_head_moves_on() -> Result<(
     let again = handled(probe(&mut harness, stubborn)?);
     let while_parked = asks(&mut harness, stubborn);
     let next = second[1].clone();
-    harness.tell(library, &Publish { kind: echo::Stubborn::NAME, blob: next })?;
+    harness.tell(library, &Publish { blob: next })?;
     harness.settle();
     let after_publish = asks(&mut harness, stubborn);
     let unparked = handled(probe(&mut harness, stubborn)?);
@@ -500,7 +499,7 @@ fn an_idle_guest_behind_its_head_is_asked_once() -> Result<(), Unheard> {
     let Program { mut harness, guest: mover, library, second } =
         program::<echo::Mover>(&echo::MoverConfig { holds: true }, 1)?;
     let blob = second[0].clone();
-    harness.tell(library, &Publish { kind: echo::Mover::NAME, blob })?;
+    harness.tell(library, &Publish { blob })?;
     harness.settle();
     for _ in 0..4 {
         harness.step();
@@ -524,7 +523,7 @@ fn a_guest_whose_state_keeps_its_layout_is_taken_in_as_it_is() -> Result<(), Unh
         program::<echo::Keeper>(&echo::MoverConfig { holds: false }, 1)?;
     let before = handled(probe(&mut harness, keeper)?);
     let blob = second[0].clone();
-    harness.tell(library, &Publish { kind: echo::Keeper::NAME, blob })?;
+    harness.tell(library, &Publish { blob })?;
     harness.settle();
 
     let after = handled(probe(&mut harness, keeper)?);
@@ -543,7 +542,7 @@ fn a_changed_layout_is_read_by_field_name_and_a_field_the_old_state_lacks_is_abs
         program::<echo::Mover>(&echo::MoverConfig { holds: false }, 1)?;
     let before = probe(&mut harness, mover)?.map(|report| (report.version, report.count, report.first_move));
     let blob = second[0].clone();
-    harness.tell(library, &Publish { kind: echo::Mover::NAME, blob })?;
+    harness.tell(library, &Publish { blob })?;
     harness.settle();
 
     let after = probe(&mut harness, mover)?.map(|report| (report.version, report.count, report.first_move));
@@ -566,7 +565,7 @@ fn a_moved_guest_keeps_its_path_its_watchers_and_the_references_it_holds() -> Re
     let kept = harness.put(vec![7; 300])?;
     harness.tell(mover, &echo::Keep { blob: kept })?;
     let blob = second[0].clone();
-    harness.tell(library, &Publish { kind: echo::Mover::NAME, blob })?;
+    harness.tell(library, &Publish { blob })?;
     harness.settle();
 
     let report = probe(&mut harness, mover)?.map(|report| (report.version, report.kept));
@@ -625,9 +624,7 @@ fn a_guest_whose_instance_broke_as_another_moved_runs_nothing_more_in_that_insta
     // breaker's move traps there, ending the keeper; the mover's then makes the instance again; the keeper's probe
     // runs after both.
     let Crowd { mut harness, breaker, mover, keeper, library, second } = crowd()?;
-    for kind in [echo::Breaker::NAME, echo::Mover::NAME, echo::Keeper::NAME] {
-        harness.tell(library, &Publish { kind, blob: second.clone() })?;
-    }
+    harness.tell(library, &Publish { blob: second })?;
     harness.settle();
     harness.tell(breaker, &echo::LetGo)?;
     harness.tell(mover, &echo::LetGo)?;

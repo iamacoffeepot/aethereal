@@ -1,8 +1,10 @@
 //! A guest that answers each ping it is sent with a pong, to its sender (ADR-0015).
 
 mod moving;
+mod peer;
 
 pub use moving::{Breaker, Dropper, Keep, Keeper, LetGo, Mover, MoverConfig, Probe, Report, Stubborn};
+pub use peer::Peer;
 
 use aethereal_actor::{
     ActorRef, Answered, Anywhere, Beginning, BlobId, Bytes, Ended, Ending, ErasedActorRef, Fault, Given, Handle, Held,
@@ -642,7 +644,7 @@ const fn refused(refused: &Refused) -> u64 {
         Refused::Unstaged(_) => 7,
         Refused::Missing(_) => 8,
         Refused::NoHead => 9,
-        Refused::NotPublisher => 10,
+        Refused::NotPublisher | Refused::Twice(_) | Refused::Dependents(_) => 10,
     }
 }
 
@@ -2065,6 +2067,8 @@ moves_when_asked!(
     Impostor,
 );
 
+// Every build but the peer's makes the echo's guests; the peer's makes the peer alone.
+#[cfg(not(echo_peer))]
 aethereal_actor::guest!(
     Echo,
     Mirror,
@@ -2116,3 +2120,6 @@ aethereal_actor::guest!(
     Relier,
     Impostor
 );
+
+#[cfg(echo_peer)]
+aethereal_actor::guest!(Peer);

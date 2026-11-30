@@ -98,6 +98,11 @@ impl Table for ActorTable {
         0
     }
 
+    /// Every part's live guests, read where they lie.
+    fn guests(&self, each: &mut dyn FnMut(&'static Declared)) {
+        self.actors.shards().flat_map(actors::Standing::guests).for_each(each);
+    }
+
     /// The table holds no time: a turn reads its step's through what the engine opens it with, beside the table.
     fn now(&self) -> Time {
         Time::ZERO

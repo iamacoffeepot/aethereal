@@ -28,6 +28,8 @@ mod due;
 mod effect;
 mod ended;
 mod fault;
+#[cfg(feature = "std")]
+mod group;
 pub mod guard;
 #[cfg(feature = "guest")]
 pub mod guest;
@@ -92,7 +94,7 @@ pub use effect::{BlobType, Code, Effect, Level, Line, Mailed, Seen, Tie, Tied, W
 pub use ended::{Ended, How};
 pub use fault::{Fault, Unreadable, Unwritable};
 pub use guard::{Admits, Anyone, Checks, Guard, Itself, Sender, SenderType, SenderTypes, Sent, SentBy, Speaks};
-pub use guests::{Birth, Guests, Link, Links, NoGuests, Unfit};
+pub use guests::{Birth, Guests, Link, Links, Module, NoGuests, Unfit};
 #[cfg(feature = "std")]
 pub use guests::{Config, config_bytes};
 #[cfg(feature = "std")]
@@ -148,9 +150,9 @@ pub use tuning::{ReadTuning, Tunable, Tune, Tuned, Tunes, Tuning};
 #[cfg(feature = "std")]
 pub use turn::Origin;
 pub use turn::{
-    Above, Asked, Beginning, Broke, Buffers, Chain, Closing, Doing, Ending, FalseRely, FalseSend, FalseStage,
-    FalseWatch, Forged, Garbled, Hosted, Leaves, Lives, Logger, Mailing, Refused, Request, Spawn, Stood, Toward,
-    Trapped, Turn, Turning, Unspawned, Vantage, Why,
+    Above, Asked, Beginning, Broke, Buffers, Chain, Closing, Dependent, Doing, Ending, FalseRely, FalseSend,
+    FalseStage, FalseWatch, Forged, Garbled, Hosted, Leaves, Lives, Logger, Mailing, Refused, Request, Spawn, Stood,
+    Toward, Trapped, Turn, Turning, Unspawned, Vantage, Why,
 };
 pub use upgrade::{Moving, Upgrade, Upgraded, Upgrades};
 pub use written::Written;

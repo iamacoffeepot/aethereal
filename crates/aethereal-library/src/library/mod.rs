@@ -23,11 +23,11 @@ pub struct LibraryConfig {
 /// The program's code: a singleton root that holds the engine's one publisher and says which blob each kind's head is
 /// (ADR-0054). A program lists it after `Files`, with nothing to set. It has no children.
 ///
-/// As it begins it lists `Code`, reads every module there, and publishes the head of every kind each makes. Two
-/// modules that make one kind, a module the guests' host refuses, and a listing or a read that fails each stop the
-/// program as it starts, logged naming the modules, as a refused tool offer does: the code a program runs is fixed
-/// where it is built, so each is a program built wrong. Once `Code` is published it is open: it takes [`Defaults`],
-/// for the kinds that have no head, and publishes a module of `Code` again for a [`PublishModule`].
+/// As it begins it lists `Code`, reads every module there, and publishes them as one group: the head of every kind each
+/// makes. Two modules that make one kind, a module the guests' host refuses, and a listing or a read that fails each
+/// stop the program as it starts, logged naming the modules, as a refused tool offer does: the code a program runs is
+/// fixed where it is built, so each is a program built wrong. Once `Code` is published it is open: it takes
+/// [`Defaults`], for the kinds that have no head, and publishes a module of `Code` again for a [`PublishModule`].
 #[derive(Bound)]
 #[kind(name = "aether.library")]
 pub struct Library {
@@ -159,14 +159,20 @@ impl Library {
 }
 
 impl Library {
-    /// Publishes `blob` as the head of `kind`, and answers with the number the engine gives the publish.
+    /// Publishes `group` as one group, the head of every kind of `kinds`, the kinds its modules make, and answers with
+    /// the number the engine gives the publish.
     ///
     /// # Errors
     ///
     /// Why the engine refused it, as `turn.publish` says.
-    fn publish(&mut self, kind: &KindName, blob: &Bytes, turn: &mut Turn<'_, Self>) -> Result<u64, Refused> {
-        let publish = turn.publish(&self.publisher, kind, blob)?;
-        self.heads.insert(kind.clone());
+    fn publish(
+        &mut self,
+        group: &[Bytes],
+        kinds: impl IntoIterator<Item = KindName>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<u64, Refused> {
+        let publish = turn.publish(&self.publisher, group)?;
+        self.heads.extend(kinds);
 
         Ok(publish)
     }

@@ -162,6 +162,11 @@ impl Table for Since<'_> {
         self.heads.shard(HEADS).published()
     }
 
+    /// As the table held them when the step began: a child stood up since is not yet live to anyone.
+    fn guests(&self, each: &mut dyn FnMut(&'static Declared)) {
+        self.table.guests(each);
+    }
+
     fn now(&self) -> Time {
         self.now
     }

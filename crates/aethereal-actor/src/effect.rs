@@ -8,6 +8,8 @@ use crate::{
     Unreadable,
 };
 use aethereal_data::{ActorId, KeyName, KindId, KindName, PathSegment};
+#[cfg(feature = "std")]
+use alloc::vec::Vec;
 
 /// One thing an actor asks of the engine, and which actor asked (ADR-0009).
 ///
@@ -95,11 +97,12 @@ pub enum What {
     /// otherwise drops it, as the actor's log records (ADR-0017). Written by the engine, or by a guest's host as its
     /// library reports it, since the actor's code asked for nothing.
     Unread(Unreadable),
-    /// The head of the kind `kind` is the blob `blob` pins from now on, under the publish numbered `number`, asked with
-    /// the engine's one publisher, and checked where it was asked to make that kind (ADR-0009, ADR-0054). The heads
-    /// view takes the number as it folds it, and keeps the pin.
+    /// The head of each kind of `heads` is the blob it is paired with from now on, under the one publish numbered
+    /// `number`, asked with the engine's one publisher for a group of blobs, and checked where it was asked: `heads`
+    /// holds every kind the group's modules make, each once, sorted (ADR-0009, ADR-0054). The heads view takes the number
+    /// as it folds it, and keeps a pin on each blob.
     #[cfg(feature = "std")]
-    Publish { kind: KindName, blob: Bytes, number: u64 },
+    Publish { heads: Vec<(KindName, Bytes)>, number: u64 },
     /// The asking actor moved onto its kind's head in the step, and runs code whose type `declared` declares from now
     /// on: its path, seat and place in the table are as they were. Written by the engine for the actor's host, which
     /// moved it before a batch of its turns (ADR-0054).

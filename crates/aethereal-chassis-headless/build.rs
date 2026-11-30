@@ -18,6 +18,10 @@ fn main() {
     // selects it, as a feature would be turned on by a build of every feature, the first's types among them.
     let second = build(&manifest, &out.join("guests-v2"), "--cfg echo_v2");
     println!("cargo::rustc-env=AETHEREAL_GUEST_ECHO_V2={}", second.display());
+    // A module of the same crate that makes the peer alone, built with the second version's kinds: a module outside a
+    // publish's group of the echo's builds (ADR-0054).
+    let peer = build(&manifest, &out.join("guests-peer"), "--cfg echo_v2 --cfg echo_peer");
+    println!("cargo::rustc-env=AETHEREAL_GUEST_ECHO_PEER={}", peer.display());
 }
 
 /// Builds the guest whose manifest is `manifest` for wasm32 into `target`, with `flags` for the compiler, and answers
