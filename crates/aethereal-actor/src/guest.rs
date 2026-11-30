@@ -37,7 +37,7 @@ use crate::{
     Effect, OldState, Owed, Owes, Proving, Relying, Runs, SeatNumber, Seated, Seats, SenderType, Table, Time, Turning,
     Unfit, What,
 };
-use crate::{Upgrade, Upgrades};
+use crate::{ProgramKinds, Upgrade, Upgrades};
 use crate::{holders, pins};
 use aethereal_data::{
     ActorId, ActorPath, Budget, Decode, DecodeError, Encode, EncodeError, KindId, KindName, PathSegment, Reader,
@@ -1419,7 +1419,7 @@ struct Calling {
 
 impl Guests for Calling {
     /// Refused: a guest takes in no code.
-    fn load(&self, _: BlobId, _: &[u8]) -> Result<(), Unfit> {
+    fn load(&self, _: BlobId, _: &[u8], _: &ProgramKinds) -> Result<(), Unfit> {
         Err(Unfit::NoRuntime)
     }
 

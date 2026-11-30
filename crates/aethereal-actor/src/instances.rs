@@ -1,7 +1,7 @@
 //! The instances a part's actors run their code in, which the engine carries with the part and never looks into
 //! (ADR-0015).
 
-use crate::{Declared, Guests, Links, NoGuests, Refused, Seated};
+use crate::{Declared, Guests, Links, NoGuests, ProgramKinds, Refused, Seated};
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -23,12 +23,15 @@ use core::ops::{Deref, DerefMut};
 /// It also carries the engine's [`Guests`], the code it loads from, so a turn
 /// that spawns a child from a blob reaches it through what it is lent, and the
 /// native types the program keeps by name, which a guest's host begins for it,
+/// the kinds the program holds, which code a turn puts is checked against (ADR-0054),
 /// and the most bytes the engine allows a read of one piece of mail or config to
 /// allocate, which hosts and their guests read within. In a guest, it says which types are the guest's own: a child of any other is
 /// begun by its host (ADR-0015).
 pub struct Instances {
     guests: Arc<dyn Guests>,
     links: Arc<Links>,
+    /// The kinds the program holds, as its engine last handed them: it holds more as roots are made.
+    kinds: Arc<ProgramKinds>,
     own: Own,
     read_limit: usize,
     loaded: Vec<Loaded>,
@@ -39,7 +42,7 @@ pub struct Instances {
 impl Default for Instances {
     /// No instances, for an engine that runs no guests: they read nothing, as nothing is loaded into them.
     fn default() -> Self {
-        Self::new(Arc::new(NoGuests), Arc::default(), 0)
+        Self::new(Arc::new(NoGuests), Arc::default(), Arc::default(), 0)
     }
 }
 
@@ -106,11 +109,11 @@ enum Held {
 }
 
 impl Instances {
-    /// No instances yet, of the code `guests` holds, in a program that keeps the native types `links` by name, whose
-    /// reads of mail and config allocate at most `read_limit` bytes.
+    /// No instances yet, of the code `guests` holds, in a program that keeps the native types `links` by name and
+    /// holds the kinds `kinds`, whose reads of mail and config allocate at most `read_limit` bytes.
     #[must_use]
-    pub fn new(guests: Arc<dyn Guests>, links: Arc<Links>, read_limit: usize) -> Self {
-        Self { guests, links, own: Own::Every, read_limit, loaded: Vec::new(), loads: 0 }
+    pub fn new(guests: Arc<dyn Guests>, links: Arc<Links>, kinds: Arc<ProgramKinds>, read_limit: usize) -> Self {
+        Self { guests, links, kinds, own: Own::Every, read_limit, loaded: Vec::new(), loads: 0 }
     }
 
     /// No instances, for a guest's turns, whose own types are `made`: a child of any other is begun by its host,
@@ -118,7 +121,9 @@ impl Instances {
     #[cfg(feature = "guest")]
     #[must_use]
     pub fn of_guest(host: Arc<dyn Guests>, made: &'static [&'static Declared], read_limit: usize) -> Self {
-        Self { guests: host, links: Arc::default(), own: Own::Made(made), read_limit, loaded: Vec::new(), loads: 0 }
+        let (links, kinds) = (Arc::default(), Arc::default());
+
+        Self { guests: host, links, kinds, own: Own::Made(made), read_limit, loaded: Vec::new(), loads: 0 }
     }
 
     /// Whether they are a guest's.
@@ -138,6 +143,17 @@ impl Instances {
     #[must_use]
     pub fn links(&self) -> Arc<Links> {
         Arc::clone(&self.links)
+    }
+
+    /// The kinds the program holds, which code a turn puts is checked against (ADR-0054).
+    #[must_use]
+    pub fn kinds(&self) -> &ProgramKinds {
+        &self.kinds
+    }
+
+    /// Hands them `kinds`, what the program holds now that a root of a type not walked before was made (ADR-0054).
+    pub fn hold(&mut self, kinds: Arc<ProgramKinds>) {
+        self.kinds = kinds;
     }
 
     /// The most bytes a read of one piece of mail or config allocates, as the engine allows.

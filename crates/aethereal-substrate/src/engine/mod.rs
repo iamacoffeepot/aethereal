@@ -51,8 +51,9 @@ use aethereal_actor::{
     Above, ActorName, ActorRef, ActorsWriter, Arena, Asked, Beginning, Birth, BlobHash, Buffers, Bytes, Carried, Chain,
     Closing, Code, Cycling, Declared, Effect, Entry, Fault, Figures, Gift, Given, Giver, Guests, Holds, How, Instances,
     JobId, JobType, Keeping, KeptLog, Links, Mail, MailId, Mailed, Maker, NoGuests, PinSource, Preparing, Process,
-    Publisher, Puts, Reads, Refused, Resource, Root, Runs, SeatNumber, Seated, Seats, SenderType, SentAs, Sleep,
-    Standings, Stood, Submitted, Table, Tie, Tied, Time, Turning, Unanswered, Unfit, What, Why, config_bytes, holders,
+    ProgramKinds, Publisher, Puts, Reads, Refused, Resource, Root, Runs, SeatNumber, Seated, Seats, SenderType, SentAs,
+    Sleep, Standings, Stood, Submitted, Table, Tie, Tied, Time, Turning, Unanswered, Unfit, What, Why, config_bytes,
+    holders,
 };
 use aethereal_data::{ActorId, ActorPath, Encode, KindId, KindName, PathSegment, Writer};
 use ask::{Answering, Waiting};
@@ -134,6 +135,10 @@ pub struct Engine {
     /// The native types the program keeps by name, which a guest may spawn, and each part's instances carry
     /// (ADR-0009): none for an engine made without them.
     links: Arc<Links>,
+    /// The kinds the program holds, which code put is checked against (ADR-0054): those of the types it keeps by name,
+    /// held as they are set, and of each native root, held as it is made, with every type each spawns. Each part's
+    /// instances carry it, for code a turn puts.
+    kinds: Arc<ProgramKinds>,
     /// The seats each part gives the children its turns spawn: its own free seats and new numbers, and those set
     /// aside for it in other parts (ADR-0013).
     seats: Vec<Seats>,
@@ -508,6 +513,7 @@ impl Engine {
             instances: (0..parts.get()).map(|_| Instances::default()).collect(),
             guests: Arc::new(NoGuests),
             links: Arc::default(),
+            kinds: Arc::default(),
             seats: (0..parts.get()).map(|part| Seats::of_part(new_seat(part), new_seat(parts.get()))).collect(),
             seated: vec![0; parts.get()],
             actors_seated: 0,
@@ -566,6 +572,8 @@ impl Engine {
     /// The engine, keeping the native types `links` by name, for a guest to spawn (ADR-0009): set as the engine is
     /// made, before any actor.
     fn with_links(mut self, links: Links) -> Self {
+        let kinds = Arc::make_mut(&mut self.kinds);
+        links.declared().for_each(|declared| kinds.hold(declared));
         self.links = Arc::new(links);
         self.carry();
 
@@ -598,10 +606,28 @@ impl Engine {
         self
     }
 
-    /// Gives each part instances that carry the engine's guests' code, the native types it keeps, and its read limit.
+    /// Gives each part instances that carry the engine's guests' code, the native types it keeps, the kinds the
+    /// program holds, and its read limit.
     fn carry(&mut self) {
         for instances in &mut self.instances {
-            *instances = Instances::new(Arc::clone(&self.guests), Arc::clone(&self.links), self.read_limit);
+            let (guests, links, kinds) = (Arc::clone(&self.guests), Arc::clone(&self.links), Arc::clone(&self.kinds));
+            *instances = Instances::new(guests, links, kinds, self.read_limit);
+        }
+    }
+
+    /// Holds the kinds the native type `declared` handles or answers as the program's, with those of every type it
+    /// spawns, unless it was walked before, and hands what the program holds to each part's instances (ADR-0054).
+    ///
+    /// # Panics
+    ///
+    /// Panics when the program is built with two layouts of one named kind, as [`ProgramKinds::hold`] does.
+    fn hold(&mut self, declared: &'static Declared) {
+        if self.kinds.holds(declared) {
+            return;
+        }
+        Arc::make_mut(&mut self.kinds).hold(declared);
+        for instances in &mut self.instances {
+            instances.hold(Arc::clone(&self.kinds));
         }
     }
 
@@ -687,7 +713,8 @@ impl Engine {
 
     /// Puts `bytes` as a blob that is code, for the chassis, between steps, and answers with the first reference to it
     /// (ADR-0014, ADR-0015): refused when they would take the blobs past the host's budget, or are not code its guests
-    /// can run, and then the blob goes at the next step's fold.
+    /// can run, or were built with another layout of a named kind the program holds as the roots made so far say
+    /// (ADR-0054), and then the blob goes at the next step's fold.
     ///
     /// # Errors
     ///
@@ -695,7 +722,7 @@ impl Engine {
     pub fn put_code(&mut self, bytes: Vec<u8>) -> Result<Bytes, CodeRefused> {
         let unchecked = bytes.clone();
         let code = self.put_blob(bytes).map_err(|_| CodeRefused::NoRoom)?;
-        self.guests.load(code.id(), &unchecked).map_err(CodeRefused::Unfit)?;
+        self.guests.load(code.id(), &unchecked, &self.kinds).map_err(CodeRefused::Unfit)?;
 
         Ok(code)
     }
@@ -744,7 +771,8 @@ impl Engine {
     ///
     /// # Panics
     ///
-    /// Panics when an actor is made under an id the table already holds for another path (ADR-0008).
+    /// Panics when an actor is made under an id the table already holds for another path (ADR-0008), or the program
+    /// is built with two layouts of one named kind (ADR-0006).
     pub fn add_root<A: Root>(&mut self, key: &A::Key, config: A::Config) -> Result<ActorId, Refused> {
         Ok(self.begin_root::<A>(key, config)?.id())
     }
@@ -756,6 +784,7 @@ impl Engine {
         let gifts = self.handed_in(&config)?;
 
         let declared = Declared::of::<A>();
+        self.hold(declared);
         let made = self.add_root_made(
             &segment,
             Code::Linked(declared),

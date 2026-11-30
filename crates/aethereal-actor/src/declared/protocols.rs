@@ -1,7 +1,8 @@
 //! What a reference typed by a protocol is proven to reach: the protocols, a type that conforms to one, and a protocol
 //! that covers another (ADR-0016).
 
-use super::{Handled, Handles, Lists};
+use super::identity::Identified;
+use super::{Handled, Handles, KindIdentity, Lists};
 use crate::answering::{Answering, Answers};
 use crate::{Proving, Relying};
 use aethereal_data::{AnswerKey, Answered, Kind, KindId, KindKey};
@@ -117,11 +118,15 @@ pub trait Kinds {
     /// The keys of the kinds, in order: what a reference's layout names them by, so a kind may hold a reference to a
     /// protocol that takes it (ADR-0006, ADR-0016).
     const KEYS: &'static [KindKey];
+    /// The name, key, and id of each kind, in order, as the program's own code is built with them: what a native type
+    /// declares of the kinds it answers with, which the program holds (ADR-0054).
+    const IDENTITIES: &'static [KindIdentity];
 }
 
 impl Kinds for () {
     const KINDS: &'static [KindId] = &[];
     const KEYS: &'static [KindKey] = &[];
+    const IDENTITIES: &'static [KindIdentity] = &[];
 }
 
 /// An actor of this type takes every kind of the protocol `P`: an [`ActorRef`](crate::ActorRef) to one is made a
@@ -254,6 +259,7 @@ macro_rules! protocols {
         impl<$($kind: Kind),*> Kinds for ($($kind,)*) {
             const KINDS: &'static [KindId] = &[$(KindId::of::<$kind>()),*];
             const KEYS: &'static [KindKey] = &[$($kind::KEY),*];
+            const IDENTITIES: &'static [KindIdentity] = &[$(Identified::<$kind>::OF),*];
         }
 
         impl<$($kind: Kind),*> Listed for ($($kind,)*) {

@@ -24,15 +24,15 @@ use aethereal_actor::section::{self, Made};
 use aethereal_actor::{
     Above, Arena, Asked, Batch, Birth, BlobHash, BlobId, BlobType, Broke, Bytes, Children, Claimed, Declared, Due,
     FalseRely, FalseSend, FalseStage, FalseWatch, Fault, Gift, Guests, Holds, Hosted, How, Instances, Item, Keeping,
-    Loadable, Maker, Memory as InstanceMemory, Moving, NotHeld, NotOwed, Peeked, Pinning, Preparing, ProtocolId,
-    Prover, Puts, Reads, Refused, Relied, ReliedFor, ReliedOn, Relying, Request, Runs, SeatNumber, Seated, Seats,
-    SenderType, SentAs, Table, Tie, Tied, Turning, Unfit, Unspawned, Upgrade, Upgraded, Was, Why, Written, holders,
-    take_loose_ticket,
+    Loadable, Maker, Memory as InstanceMemory, Moving, NotHeld, NotOwed, Peeked, Pinning, Preparing, ProgramKinds,
+    ProtocolId, Prover, Puts, Reads, Refused, Relied, ReliedFor, ReliedOn, Relying, Request, Runs, SeatNumber, Seated,
+    Seats, SenderType, SentAs, Table, Tie, Tied, Turning, Unfit, Unspawned, Upgrade, Upgraded, Was, Why, Written,
+    holders, take_loose_ticket,
 };
 use aethereal_data::{
     ActorId, ActorPath, Budget, KeyName, KindId, KindName, SchemaNode, SchemaNodes, from_bytes, to_bytes,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::iter;
 use std::mem;
 use std::ptr::NonNull;
@@ -81,8 +81,8 @@ struct Built {
     kinds: BuiltWith,
 }
 
-/// Every kind a module was built with, as its section lists them and what it makes names them, each once (ADR-0054).
-type BuiltWith = Arc<BTreeSet<KindId>>;
+/// Every kind a module was built with, as its section lists them and what it makes names them (ADR-0054).
+type BuiltWith = Arc<section::kinds::BuiltWith>;
 
 /// A blob of guest code, compiled, and what each actor type it makes declares: what every part makes its instance
 /// of the blob from. Cloning it shares the compiled code.
@@ -332,14 +332,19 @@ impl Runtime {
     }
 
     /// The code of the blob `blob`, of `bytes`: compiled, and what it makes read, unless the same bytes were before.
-    /// Refused when it is not fit to run.
-    fn code(&self, blob: BlobId, bytes: &[u8]) -> Result<Code, Unfit> {
+    /// Refused when it is not fit to run, or was built with another layout of a named kind `program` holds, which is
+    /// checked each time, as one runtime may serve engines of other programs (ADR-0054).
+    fn code(&self, blob: BlobId, bytes: &[u8], program: &ProgramKinds) -> Result<Code, Unfit> {
         let hash = BlobHash::of(bytes);
         let known = self.compiled.read().ok().and_then(|compiled| compiled.by_hash.get(&hash).cloned());
         let Compiled { key, module, made, kinds } = if let Some(compiled) = known {
+            program.admit(&compiled.kinds)?;
+
             compiled
         } else {
             let built = self.compile(bytes)?;
+            // Refused before it is kept, as nothing that holds no blob of its bytes lets go of it.
+            program.admit(&built.kinds)?;
             // Nothing done under the lock panics, so one poisoned holds what it held.
             self.compiled.write().unwrap_or_else(PoisonError::into_inner).keep(hash, built)
         };
@@ -1220,7 +1225,7 @@ impl Code {
 
     /// Whether its module was built with the kind `kind` (ADR-0054).
     fn built_with(&self, kind: KindId) -> bool {
-        self.kinds.contains(&kind)
+        self.kinds.contains(kind)
     }
 
     /// Which of the types it makes is the one of id `kind`, and what it declares.
@@ -1332,8 +1337,8 @@ fn lending<R>(
 }
 
 impl Guests for Runtime {
-    fn load(&self, code: BlobId, bytes: &[u8]) -> Result<(), Unfit> {
-        let compiled = self.code(code, bytes)?;
+    fn load(&self, code: BlobId, bytes: &[u8], program: &ProgramKinds) -> Result<(), Unfit> {
+        let compiled = self.code(code, bytes, program)?;
         if let Ok(mut codes) = self.codes.write() {
             codes.insert(code, compiled);
         }
@@ -3084,10 +3089,11 @@ mod tests {
     };
     use aethereal_actor::{Anywhere, Level, Tick, Time};
     use aethereal_actor::{JobId, JobType, actor, protocol};
-    use aethereal_data::{ActorPath, Kind, KindName, PathSegment, Plain, Schema, SchemaNodes};
+    use aethereal_data::{ActorPath, Kind, KindKey, KindName, LISTED_BYTES, PathSegment, Plain, Schema, SchemaNodes};
     use aethereal_guest_echo as echo;
     use aethereal_substrate::harness::{Harness, Jobbed, Unheard};
     use aethereal_substrate::{CodeRefused, Engine, Inline, Jobs, Setup, Taken};
+    use std::collections::BTreeSet;
     use std::num::NonZeroUsize;
     use std::sync::Mutex;
 
@@ -6026,6 +6032,49 @@ mod tests {
 
         let unlisted = || Some(CodeRefused::Unfit(Unfit::Unlisted));
         assert_eq!((torn, missing), (unlisted(), unlisted()));
+    }
+
+    #[test]
+    fn code_built_with_another_layout_of_a_kind_a_native_type_handles_is_refused_where_it_is_put() {
+        // Catches a host that takes in a module built with another layout of a named kind the program's native types
+        // handle, whose guests could take a native's reference as proven for their own layout, and a program that holds
+        // the kinds of its roots and the types it keeps by name but not of those they spawn (ADR-0054). The inlet, kept
+        // by name, handles no kind and spawns an echo, which answers a ping: the module lists the ping under another id.
+        let Some(parts) = NonZeroUsize::new(1) else {
+            panic!("one is not zero");
+        };
+        let links = Links::default().with::<echo::Inlet>();
+        let mut engine =
+            Engine::new(parts, 1024, 0, 4 << 20, 0).with_guests(Arc::new(Runtime::default())).with_links(links).ready();
+        let Some(listed) = custom_section(ECHO, section::kinds::NAME) else {
+            panic!("the echo guest lists the kinds it was built with");
+        };
+        let relaid = relisted(listed, echo::Ping::KEY, KindId::of::<echo::Untold>());
+
+        let refused = engine.put_code(with_section(ECHO, section::kinds::NAME, &relaid)).err();
+        let admitted = engine.put_code(ECHO.to_vec()).is_ok();
+
+        let other_layout = Some(CodeRefused::Unfit(Unfit::OtherLayout(echo::Ping::NAME)));
+        assert_eq!((refused, admitted), (other_layout, true));
+    }
+
+    /// A module's `aethereal.kinds` section `listed`, with the id of the pair under `key` changed to `id`.
+    fn relisted(listed: &[u8], key: KindKey, id: KindId) -> Vec<u8> {
+        let key = key.plain_bytes();
+        let id = id.plain_bytes();
+        let pairs = listed.chunks_exact(LISTED_BYTES).map(|pair| pair.split_at(key.len()));
+
+        pairs
+            .flat_map(|(listed_key, listed_id)| {
+                let relaid = if listed_key == key {
+                    &id[..]
+                } else {
+                    listed_id
+                };
+
+                listed_key.iter().chain(relaid).copied()
+            })
+            .collect()
     }
 
     /// `code`, with a custom section named `name` of `section` before its own, which its host reads in its place.

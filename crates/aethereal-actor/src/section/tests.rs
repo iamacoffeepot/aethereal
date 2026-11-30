@@ -1,7 +1,7 @@
 //! The section's tests: the schema of a state as a constant writes it, and what a host refuses of a section it reads.
 
 use super::*;
-use aethereal_data::{Kind, Schema, SchemaNode, to_bytes};
+use aethereal_data::{Kind, KindKey, Schema, SchemaNode, to_bytes};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec;
@@ -132,11 +132,20 @@ fn kind(n: u64) -> KindId {
     kind
 }
 
+/// The key of the bytes of `n`, which no kind here has, for a section written by hand.
+fn key(n: u64) -> KindKey {
+    let Ok(key) = from_bytes::<KindKey>(&n.to_le_bytes(), &mut Budget::new(8)) else {
+        panic!("any eight bytes are a key");
+    };
+
+    key
+}
+
 #[test]
-fn a_modules_kinds_are_the_ids_of_its_whole_pairs_with_every_kind_its_declarations_name() {
-    // Catches a host that keeps a torn last pair, reads a pair's key as its id, or keeps only the ids the section
-    // lists, which no generic kind writes, so a module handling one would not count as built with it, or that leaves
-    // out a place a declaration names a kind in (ADR-0054). The point's pair is the one its kind's derive writes.
+fn a_modules_kinds_are_its_whole_pairs_and_their_ids_with_every_kind_its_declarations_name() {
+    // Catches a host that keeps a torn last pair, swaps a pair's key and id, or keeps only the ids the section lists,
+    // which no generic kind writes, so a module handling one would not count as built with it, or that leaves out a
+    // place a declaration names a kind in (ADR-0054). The point's pair is the one its kind's derive writes.
     let segment = |kind| Segment { name: Point::NAME, kind, keyed: Key::Singleton };
     let made = [Made {
         name: Point::NAME,
@@ -155,13 +164,15 @@ fn a_modules_kinds_are_the_ids_of_its_whole_pairs_with_every_kind_its_declaratio
         ],
         state: SchemaNodes::of(&Point::SHAPE),
     }];
-    let pair = |n: u64| [kind(n + 100), kind(n)].into_iter().flat_map(KindId::plain_bytes);
+    let pair = |n: u64| key(n + 100).plain_bytes().into_iter().chain(kind(n).plain_bytes());
     let point = aethereal_data::__listed::<Point>();
     let listed: Vec<u8> = [11, 12, 11, 1].into_iter().flat_map(pair).chain(point).collect();
     let torn = &listed[..listed.len() - 1];
 
     let read = kinds::read(&listed, &made);
-    let expected = (1..=12).map(kind).chain([KindId::of::<Point>()]).collect();
+    let pairs = [11, 12, 1].map(|n| (key(n + 100), kind(n))).into_iter().chain([(Point::KEY, KindId::of::<Point>())]);
+    let kinds = (1..=12).map(kind).chain([KindId::of::<Point>()]).collect();
+    let expected = kinds::BuiltWith { listed: pairs.collect(), kinds };
 
     assert_eq!((read, kinds::read(torn, &made)), (Ok(expected), Err(Unfit::Unlisted)));
 }

@@ -1,12 +1,15 @@
 //! What an actor handles: one handler for each thing it lists, and the engine's call to the right one (ADR-0013).
 
-use super::{Carries, Declared, Handler, Kinds, Role};
+use super::identity::Identified;
+use super::list::Joined;
+use super::{Carries, Declared, Handler, KindIdentity, Kinds, Role};
 use crate::answering::{Answering, Refusal, Token};
 use crate::guard::{Anyone, Checks, SenderType};
 use crate::{
     Actor, Actors, Answer, Ended, ErasedActorRef, Fault, Item, Mail, On, Stage, Turn, Turning, Unreadable, Within,
 };
 use aethereal_data::{Decode, DecodeError, Kind, KindId};
+use core::marker::PhantomData;
 
 /// The actor handles mail of the kind `K`, from whoever its guard admits (ADR-0013, ADR-0058).
 ///
@@ -141,7 +144,8 @@ pub trait Reached<A: Actor>: Handled {
 }
 
 impl<A: Handles<K>, K: Kind + Decode<Actors> + 'static> Reached<A> for K {
-    const HANDLER: Handler = Handler::answering(KindId::of::<K>(), <<A as Carries<K>>::Answers as Kinds>::KINDS);
+    const HANDLER: Handler = Handler::answering(KindId::of::<K>(), <<A as Carries<K>>::Answers as Kinds>::KINDS)
+        .naming(Naming::<K, <A as Carries<K>>::Answers>::KINDS.entries());
 
     #[allow(clippy::inline_always, reason = "once for every turn, in place of the call to the handler it wraps")]
     #[inline(always)]
@@ -169,6 +173,17 @@ impl<A: Handles<K>, K: Kind + Decode<Actors> + 'static> Reached<A> for K {
             None => refuse(actor, mail, turning, declared, sent_as),
         }
     }
+}
+
+/// The kind `K` a handler handles and the kinds `X` it answers with, as the program's own code is built with them,
+/// joined once for each pair of types (ADR-0054).
+struct Naming<K, X>(PhantomData<fn() -> (K, X)>);
+
+impl<K: Kind, X: Kinds> Naming<K, X> {
+    /// The kind handled.
+    const HANDLED: &'static [KindIdentity] = &[Identified::<K>::OF];
+    /// The kind handled, then those it is answered with.
+    const KINDS: &'static Joined<KindIdentity> = &Joined::of(&[Self::HANDLED, X::IDENTITIES]);
 }
 
 /// Hands `mail`, which the guard of `A`'s handler of `K` refused, to the handler's `refused`, in a turn that holds the
