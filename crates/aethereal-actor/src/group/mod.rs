@@ -2,21 +2,17 @@
 //! live holders outside it that keep it from being published (ADR-0054).
 //!
 //! The guests behind the heads a group moves are the running guests of its kinds, and they move with it. Each reliance
-//! on one of them for a kind the group drops is held by some number of live holders, which the table counts on the
-//! guest. The holders inside the group are tallied from the table's copies of the group's own guests' holder sets, so
-//! the check costs in proportion to the group, and a count above its tally is a holder outside it, which no move of the
-//! group alone proves again. The copies of every holder's set are scanned only to name those holders, once the publish
-//! is refused.
+//! on one of them that its type's new code does not keep, as a move asks it (`kept_by`), is held by some number of live
+//! holders, which the table counts on the guest. The holders inside the group are tallied from the table's copies of
+//! the group's own guests' holder sets, so the check costs in proportion to the group, and a count above its tally is a
+//! holder outside it, which no move of the group alone proves again. The copies of every holder's set are scanned only
+//! to name those holders, once the publish is refused.
 
-#[cfg(test)]
-mod tests;
-
-use crate::{Bytes, Declared, Dependent, Guests, LiveGuest, Refused, Relying, Role, Table};
+use crate::{Bytes, Declared, Dependent, Guests, LiveGuest, Refused, Relying, Table};
 use aethereal_data::{ActorId, KindId, KindName};
 use alloc::collections::btree_map::Entry;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
-use core::ptr;
 
 /// A publish's group of blobs as their host holds their code: each kind their modules make, with the blob that makes
 /// it and what the type it makes of it declares (ADR-0054).
@@ -64,12 +60,13 @@ impl Group {
         Ok(Self { heads })
     }
 
-    /// Refuses the group while a guest behind a head it moves is relied on, for a kind the group drops, by a live
-    /// holder outside it, as `table` held them when the step began (ADR-0054). A native holder is never in a group.
+    /// Refuses the group while a guest behind a head it moves is relied on, for what its type's new code does not
+    /// keep, by a live holder outside it, as `table` held them when the step began (ADR-0054). It asks what a move asks
+    /// (`kept_by`), so it refuses exactly what the move would park on. A native holder is never in a group.
     ///
     /// # Errors
     ///
-    /// [`Refused::Dependents`], naming each such holder, sorted by path, with those kinds.
+    /// [`Refused::Dependents`], naming each such holder, sorted by path, with the kinds of those reliances.
     pub fn admit(&self, table: &dyn Table) -> Result<(), Refused> {
         let mut moving = Vec::new();
         for (kind, making) in &self.heads {
@@ -78,19 +75,14 @@ impl Group {
         let inside: BTreeSet<u64> = moving.iter().map(|(guest, _)| guest.id.bits()).collect();
         let tally = tally(&moving, &inside);
 
-        // Each type the group replaces drops the same kinds, however many guests run it.
-        let mut drops_of: BTreeMap<usize, Vec<KindId>> = BTreeMap::new();
         let mut blocked: BTreeSet<Held> = BTreeSet::new();
         for (guest, new) in &moving {
-            let dropped = drops_of
-                .entry(ptr::from_ref(guest.declared).addr())
-                .or_insert_with(|| drops(guest.declared, new).collect());
             for reliance in guest.reliances.all() {
                 let held = held(guest.id, reliance.relying);
-                let is_dropped = dropped.contains(&reliance.relying.kind);
+                let unkept = !reliance.relying.kept_by(new);
                 let inside_holders = tally.get(&held).copied().unwrap_or(0);
                 let is_held_outside = reliance.holders > inside_holders;
-                if is_dropped && is_held_outside {
+                if unkept && is_held_outside {
                     blocked.insert(held);
                 }
             }
@@ -149,22 +141,4 @@ fn dependents(table: &dyn Table, inside: &BTreeSet<u64>, blocked: &BTreeSet<Held
 /// The reliance `relying` on the guest `on` stands for, as a group tallies it.
 const fn held(on: ActorId, relying: Relying) -> Held {
     (on.bits(), relying.order())
-}
-
-/// Each kind the type `old` handles that `new` no longer handles, or answers with a kind `old` did not answer it with:
-/// what a group drops of a type it replaces (ADR-0054). Only mail of a kind counts, as only a kind a type lists is one a
-/// reference to it may be proven for (ADR-0016).
-fn drops(old: &'static Declared, new: &'static Declared) -> impl Iterator<Item = KindId> {
-    old.handlers().iter().filter_map(move |handler| {
-        let Role::Kind(kind) = handler.role() else {
-            return None;
-        };
-        let keeps = match new.answers_to(kind) {
-            None => false,
-            Some(answer) if answer.is_nothing() => true,
-            Some(answer) => answer == handler.answer(),
-        };
-
-        (!keeps).then_some(kind)
-    })
 }

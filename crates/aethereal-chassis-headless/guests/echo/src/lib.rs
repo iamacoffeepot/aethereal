@@ -4,7 +4,8 @@ mod moving;
 mod peer;
 
 pub use moving::{
-    Breaker, Dropper, Keep, Keeper, LetGo, Mover, MoverConfig, Probe, Report, Stubborn, Tallier, Tallies, Tally,
+    Breaker, Dropper, Keep, Keeper, LetGo, Mark, Mover, MoverConfig, Probe, Report, Score, Scores, Stubborn, Tallier,
+    Tallies, Tally,
 };
 pub use peer::{Peer, Rely};
 

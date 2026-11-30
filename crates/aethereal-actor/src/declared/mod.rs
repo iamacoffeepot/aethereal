@@ -269,15 +269,6 @@ impl Declared {
         matches!(self.takes, Takes::ListedByGuest)
     }
 
-    /// What the type answers mail of `kind` with, one kind or none, when it lists the kind: none when it does not
-    /// (ADR-0059).
-    #[must_use]
-    pub fn answers_to(&self, kind: KindId) -> Option<AnsweredWith> {
-        let handler = self.handlers.iter().find(|handler| handler.role == Role::Kind(kind))?;
-
-        Some(handler.answer)
-    }
-
     /// Whether the type takes mail of `kind`: it lists the kind, or it falls back.
     #[must_use]
     pub fn takes(&self, kind: KindId) -> bool {

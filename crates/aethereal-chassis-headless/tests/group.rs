@@ -1,8 +1,8 @@
 //! A publish's group (ADR-0054): the echo's two builds and the peer's module, a third build of the echo's crate that
 //! makes the peer alone, published by a library root. A group moves the head of every kind its modules make under one
-//! number, and is refused while a guest behind a head it moves is relied on, for a kind it drops, by a live holder
-//! outside it: a peer, a guest of a kind the group does not make, or a native holder, which is never in a group. What
-//! the library was answered it answers in typed mail, and the heads are read in the engine's.
+//! number, and is refused while a guest behind a head it moves is relied on, for what its type's new code does not
+//! keep, by a live holder outside it: a peer, a guest of a kind the group does not make, or a native holder, which is
+//! never in a group. What the library was answered it answers in typed mail, and the heads are read in the engine's.
 #![cfg(not(target_arch = "wasm32"))]
 
 use aethereal_actor::{
@@ -20,7 +20,8 @@ use std::sync::Arc;
 /// The echo guest the build script built.
 const ECHO: &[u8] = include_bytes!(env!("AETHEREAL_GUEST_ECHO"));
 
-/// The echo guest's second build, whose dropper takes no pings and whose tallier answers a tally with a report.
+/// The echo guest's second build, whose dropper takes no pings and whose tallier answers a tally with a report, is
+/// told a score, and answers a mark with a pong.
 const ECHO_V2: &[u8] = include_bytes!(env!("AETHEREAL_GUEST_ECHO_V2"));
 
 /// The build of the echo's crate that makes the peer alone.
@@ -48,7 +49,7 @@ enum GroupPublished {
     Numbered { number: u64 },
     /// Two of its modules make the kind of this name.
     Twice { kind: KindName },
-    /// Live actors outside it rely on guests it moves for kinds it drops.
+    /// Live actors outside it rely on guests it moves for what their new code does not keep.
     Dependents { holders: Vec<Depending> },
     /// Anything else, which these tests never expect.
     Other,
@@ -95,18 +96,25 @@ impl Library {
     }
 }
 
-/// A word to a holder to prove the actor at `at`, by a cast to the tuple `(Ping,)`.
+/// A word to a holder to prove the actor at `at`, by a cast to `through`.
 #[derive(Plain)]
-#[kind(name = "aether.test.hold_pings")]
-struct HoldPings {
+#[kind(name = "aether.test.hold")]
+struct Hold {
     at: ActorPath,
+    through: Through,
 }
 
-/// A word to a holder to prove the actor at `at`, by a cast to [`echo::Tallies`], whose tally is answered with a pong.
+/// A protocol a holder casts to.
 #[derive(Plain)]
-#[kind(name = "aether.test.hold_tallies")]
-struct HoldTallies {
-    at: ActorPath,
+enum Through {
+    /// The tuple `(Ping,)`: a ping, told.
+    Pings,
+    /// [`echo::Tallies`]: a tally, answered with a pong.
+    Tallies,
+    /// [`echo::Scores`]: a score, answered with a pong.
+    Scores,
+    /// The tuple `(Mark,)`: a mark, told.
+    Marks,
 }
 
 /// A word to a holder to close.
@@ -127,21 +135,16 @@ impl Holder {
     }
 
     #[tell]
-    fn hold_pings(&mut self, hold: HoldPings, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn hold(&mut self, hold: Hold, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(found) = turn.resolve(&hold.at) else {
             return Ok(());
         };
-        let _: Option<ProtocolRef<(echo::Ping,)>> = turn.cast(found);
-
-        Ok(())
-    }
-
-    #[tell]
-    fn hold_tallies(&mut self, hold: HoldTallies, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(found) = turn.resolve(&hold.at) else {
-            return Ok(());
+        let _ = match hold.through {
+            Through::Pings => turn.cast::<(echo::Ping,)>(found).is_some(),
+            Through::Tallies => turn.cast::<echo::Tallies>(found).is_some(),
+            Through::Scores => turn.cast::<echo::Scores>(found).is_some(),
+            Through::Marks => turn.cast::<(echo::Mark,)>(found).is_some(),
         };
-        let _: Option<ProtocolRef<echo::Tallies>> = turn.cast(found);
 
         Ok(())
     }
@@ -361,7 +364,7 @@ fn a_native_holder_refuses_a_group_that_drops_a_kind_it_relies_on_until_it_ends(
     engine.add_root::<Holder>(&(), Holder)?;
     let mut harness = harness(engine)?;
     let holder = harness.root::<Holder>();
-    harness.tell(holder, &HoldPings { at: root_path::<echo::Dropper>(1) })?;
+    harness.tell(holder, &Hold { at: root_path::<echo::Dropper>(1), through: Through::Pings })?;
     harness.settle();
 
     let refused = publish(&mut harness, &[&second])?;
@@ -400,21 +403,66 @@ fn a_holder_that_has_ended_no_longer_refuses_a_group() -> Result<(), Unheard> {
     Ok(())
 }
 
-#[test]
-fn a_group_whose_new_code_answers_a_kind_with_another_kind_drops_it() -> Result<(), Unheard> {
-    // Catches a check that counts a kind dropped only when the new code no longer handles it, so a holder that relies
-    // on the first answer would ask a guest that answers with a kind it does not read.
-    let (mut engine, Modules { first, second, .. }) = engine();
-    engine.add_root_from::<echo::Tallier>(&first, &(), &echo::MoverConfig { holds: false })?;
+/// A harness over a program of the tallier, made from `first`, and a native holder that has proved it through
+/// `through`.
+fn tallied(engine: Engine, first: &Bytes, through: Through) -> Result<Harness<Bench>, Unheard> {
+    let mut engine = engine;
+    engine.add_root_from::<echo::Tallier>(first, &(), &echo::MoverConfig { holds: false })?;
     engine.add_root::<Holder>(&(), Holder)?;
     let mut harness = harness(engine)?;
     let holder = harness.root::<Holder>();
-    harness.tell(holder, &HoldTallies { at: singleton_path::<echo::Tallier>() })?;
+    harness.tell(holder, &Hold { at: singleton_path::<echo::Tallier>(), through })?;
     harness.settle();
+
+    Ok(harness)
+}
+
+#[test]
+fn a_group_whose_new_code_answers_a_kind_with_another_kind_does_not_keep_it() -> Result<(), Unheard> {
+    // Catches a check that counts a reliance unkept only when the new code no longer handles its kind, so a holder that
+    // relies on the first answer would ask a guest that answers with a kind it does not read.
+    let (engine, Modules { first, second, .. }) = engine();
+    let mut harness = tallied(engine, &first, Through::Tallies)?;
 
     let refused = publish(&mut harness, &[&second])?;
 
     let holders = vec![depending(singleton_path::<Holder>(), &[KindId::of::<echo::Tally>()])];
     assert_eq!(refused, GroupPublished::Dependents { holders });
+    Ok(())
+}
+
+#[test]
+fn a_group_whose_new_code_is_told_a_kind_its_old_code_answered_does_not_keep_it() -> Result<(), Unheard> {
+    // Catches a check that takes a handler that answers nothing for one that keeps any answer, so the publish would go
+    // through and the move park on the holder, which relies on the answer, after the head had moved.
+    let (engine, Modules { first, second, .. }) = engine();
+    let mut harness = tallied(engine, &first, Through::Scores)?;
+
+    let refused = publish(&mut harness, &[&second])?;
+
+    let holders = vec![depending(singleton_path::<Holder>(), &[KindId::of::<echo::Score>()])];
+    assert_eq!(refused, GroupPublished::Dependents { holders });
+    Ok(())
+}
+
+#[test]
+fn a_group_whose_new_code_answers_a_kind_its_old_code_was_told_keeps_it_and_moves() -> Result<(), Unheard> {
+    // Catches a check that counts any change of answer as unkept, so a publish would be refused though the move keeps
+    // the holder's reliance: a told reliance asks only that the kind be handled, and a sender that does not await an
+    // answer is never handed one it cannot read.
+    let (engine, Modules { first, second, .. }) = engine();
+    let mut harness = tallied(engine, &first, Through::Marks)?;
+
+    let published = publish(&mut harness, &[&second])?;
+    harness.settle();
+    let tallier = found::<echo::Tallier>(&mut harness, &singleton_path::<echo::Tallier>());
+    let asked = harness.ask(tallier, &echo::Probe)?;
+    let version = match harness.answer(asked)? {
+        Answered::Yes(report) => Some(report.version),
+        Answered::No(_) => None,
+    };
+
+    assert_eq!(published, GroupPublished::Numbered { number: 1 });
+    assert_eq!(version, Some(2), "the tallier moved onto its new code, not parked");
     Ok(())
 }
