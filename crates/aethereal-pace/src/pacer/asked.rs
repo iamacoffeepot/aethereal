@@ -46,6 +46,10 @@ pub struct Advance {
 /// rate most displays draw.
 pub(super) const SIXTIETH_NANOS: u64 = 1_000_000_000 / 60;
 
+/// The most cycles one [`Advance`] may ask for: one minute at sixty frames a second, matching `record_clip`'s frame
+/// limit so one call cannot hold the pacer and every queued advance behind it.
+pub const MOST_CYCLES: u32 = 3_600;
+
 /// What became of an advance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.pace.advanced")]
@@ -64,6 +68,8 @@ pub enum Unadvanced {
     Running,
     /// It asked for no cycle.
     NoCycles,
+    /// It asked for more cycles than one advance may run, this many.
+    TooManyCycles { most_cycles: u32 },
     /// It asked for a delta of no time.
     NoTime,
     /// It asked for a delta past the most the engine gives one `Tick`, this many nanoseconds, which no actor is

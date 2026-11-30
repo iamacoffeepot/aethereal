@@ -17,7 +17,8 @@ mod tool;
 pub use bootstrap::PaceSettings;
 pub use host::Clockwork;
 pub use pacer::{
-    Advance, Advanced, Pace, PaceRead, PaceSet, Paced, Pacer, PacerConfig, Pacing, ReadPace, SetPace, Unadvanced,
+    Advance, Advanced, MOST_CYCLES, Pace, PaceRead, PaceSet, Paced, Pacer, PacerConfig, Pacing, ReadPace, SetPace,
+    Unadvanced,
 };
 #[cfg(feature = "tools")]
 pub use tool::{Calling, PaceTool, PaceToolConfig};
