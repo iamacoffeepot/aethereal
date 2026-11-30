@@ -9,7 +9,8 @@ pub use peer::Peer;
 use aethereal_actor::{
     ActorRef, Answered, Anywhere, Beginning, BlobId, Bytes, Ended, Ending, ErasedActorRef, Fault, Given, Handle, Held,
     How, Job, JobId, Later, Level, Origin, Portability, ProtocolRef, Recursive, Refused, Relying, Resource, Runner,
-    Running, Speaks, Start, Stop, Tick, Turn, Unanswered, Upgrade, Upgrades, Within, actor, parent, path, protocol,
+    Running, Spawn, Speaks, Start, Stop, Tick, Turn, Unanswered, Upgrade, Upgrades, Within, actor, parent, path,
+    protocol,
 };
 use aethereal_data::{
     ActorPath, Bound, Decode, DecodeError, Encode, EncodeError, KindId, KindName, Plain, Schema, Shape, Writer,
@@ -2066,18 +2067,71 @@ impl Courier {
 #[kind(name = "aether.guest.dispatch")]
 pub struct Dispatch;
 
-/// A guest that, on each word to, proves the actor at its path by a cast to the tuple `(Ping,)`, and spawns a herald,
-/// of native code, under the key nought, handing it the reference in its config (ADR-0054).
+/// A word to a dispatcher to stand up a dropper under the key nought and, in the same turn, hand a reference to it to
+/// a herald it spawns.
+#[derive(Plain)]
+#[kind(name = "aether.guest.dispatch_beside")]
+pub struct DispatchBeside;
+
+/// A word to a dispatcher to stand up a dropper under the key nought and, in the same turn, hand a reference to it to a
+/// messenger of the code `code` holds, another blob than its own.
+#[derive(Bound)]
+#[kind(name = "aether.guest.send_beside")]
+pub struct SendBeside {
+    pub code: Bytes,
+}
+
+/// A word to a dispatcher to stand up a messenger made for the actor at its path and, in the same turn, hand a herald
+/// it spawns a reference to the messenger proven for the tuple `(Ping,)`, which a messenger does not take.
+#[derive(Plain)]
+#[kind(name = "aether.guest.dispatch_astray")]
+pub struct DispatchAstray;
+
+/// A guest that, on each word to dispatch, proves the actor at its path by a cast to the tuple `(Ping,)`, and spawns a
+/// herald, of native code, under the key nought, handing it the reference in its config (ADR-0054). On the other words,
+/// it stands up a sibling and, in the same turn, hands a child it spawns after it a reference to it it does not prove
+/// itself, which the child proves as it reads its config, before its host knows the sibling's type.
 #[derive(Bound, Portability)]
 #[kind(name = "aether.guest.dispatcher")]
 pub struct Dispatcher {
     at: ActorPath,
 }
 
-#[actor(spawns(Herald))]
+#[actor(spawns(Herald, Dropper, Messenger))]
 impl Dispatcher {
     fn begin(relying: RelyingOn) -> Result<Self, Fault> {
         Ok(Self { at: relying.at })
+    }
+
+    #[tell]
+    fn dispatch_beside(&mut self, _: DispatchBeside, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let to = stand_dropper(turn)?;
+        let spawned: Result<ActorRef<Herald>, _> = turn.spawn(&0, Heralding { to });
+        spawned.map_err(|why| unhatched(&why))?;
+
+        Ok(())
+    }
+
+    #[tell]
+    fn send_beside(&mut self, sending: SendBeside, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let to = stand_dropper(turn)?;
+        let spawned = turn.spawn_from::<Messenger>(Origin::Blob(&sending.code), &(), &Deliver { to });
+        spawned.map_err(|why| unhatched(&why))?;
+
+        Ok(())
+    }
+
+    #[tell]
+    fn dispatch_astray(&mut self, _: DispatchAstray, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(to) = turn.resolve(&self.at).and_then(|found| turn.cast(found)) else {
+            return Ok(());
+        };
+        let messenger: ActorRef<Messenger> = turn.spawn(&(), Deliver { to }).map_err(|why| unhatched(&why))?;
+        let astray = Heralding { to: ProtocolRef::found(messenger.seated()) };
+        let spawned: Result<ActorRef<Herald>, _> = turn.spawn(&0, astray);
+        spawned.map_err(|why| unhatched(&why))?;
+
+        Ok(())
     }
 
     #[tell]
@@ -2090,6 +2144,14 @@ impl Dispatcher {
 
         Ok(())
     }
+}
+
+/// Stands up a dropper under the key nought, beneath the actor whose turn `turn` is: answers with a reference to it,
+/// proven for the tuple `(Ping,)` by no one, as a guest could write one.
+fn stand_dropper(turn: &mut Turn<'_, Dispatcher>) -> Result<ProtocolRef<(Ping,)>, Fault> {
+    let dropper: ActorRef<Dropper> = turn.spawn(&0, MoverConfig { holds: false }).map_err(|why| unhatched(&why))?;
+
+    Ok(ProtocolRef::found(dropper.seated()))
 }
 
 /// What a herald is made from: a reference its dispatcher proved, which the herald proves again as it reads it.

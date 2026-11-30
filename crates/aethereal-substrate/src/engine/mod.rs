@@ -50,10 +50,10 @@ use aethereal_actor::pins::{self, Change};
 use aethereal_actor::{
     Above, ActorName, ActorRef, ActorsWriter, Arena, Asked, Beginning, Birth, BlobHash, Buffers, Bytes, Carried, Chain,
     Closing, Code, Cycling, Declared, Effect, Entry, Fault, Figures, Gift, Given, Giver, Guests, Holds, How, Instances,
-    JobId, JobType, Keeping, KeptLog, Links, Mail, MailId, Mailed, Maker, NoGuests, PinSource, Preparing, Process,
-    ProgramKinds, Publisher, Puts, Reads, Refused, Resource, Root, Runs, SeatNumber, Seated, Seats, SenderType, SentAs,
-    Sleep, Standings, Stood, Submitted, Table, Tie, Tied, Time, Turning, Unanswered, Unfit, What, Why, config_bytes,
-    holders,
+    JobId, JobType, Keeping, KeptLog, Links, Mail, MailId, Mailed, Maker, NoDefers, NoGuests, PinSource, Preparing,
+    Process, ProgramKinds, Publisher, Puts, Reads, Refused, Resource, Root, Runs, SeatNumber, Seated, Seats,
+    SenderType, SentAs, Sleep, Standings, Stood, Submitted, Table, Tie, Tied, Time, Turning, Unanswered, Unfit, What,
+    Why, config_bytes, holders,
 };
 use aethereal_data::{ActorId, ActorPath, Encode, KindId, KindName, PathSegment, Writer};
 use ask::{Answering, Waiting};
@@ -914,7 +914,8 @@ impl Engine {
         let made =
             self.add_root_made(&segment, Code::Blob(made), gifts, |me, path, table, asked, instances, keeping| {
                 let (above, refers, carried) = (Above::Chassis, &config.held, &config.carried);
-                let birth = Birth { me, path, above, table, asked, instances, refers, keeping, carried };
+                let defers = &mut NoDefers;
+                let birth = Birth { me, path, above, table, asked, instances, refers, keeping, carried, defers };
 
                 guests.begin(code, made, &config.bytes, birth)
             })?;

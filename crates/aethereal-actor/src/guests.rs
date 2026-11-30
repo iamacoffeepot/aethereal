@@ -2,13 +2,13 @@
 
 #[cfg(feature = "std")]
 use crate::ActorsWriter;
-use crate::decoded::Refs;
+use crate::decoded::{Decoded, Refs};
 use crate::section::kinds::BuiltWith;
 use crate::{
     Above, Actors, ActorsReader, Asked, Beginning, BlobHash, BlobId, BlobType, ChildOf, Declared, Fault, Instances,
-    Keeping, ProgramKinds, Refused, Runs, Seated, Table,
+    Keeping, ProgramKinds, Refused, Runs, SeatNumber, Seated, Table,
 };
-use aethereal_data::{ActorPath, Budget, Decode, KindName, Reader};
+use aethereal_data::{ActorId, ActorPath, Budget, Decode, KindName, Reader};
 #[cfg(feature = "std")]
 use aethereal_data::{Encode, EncodeError, Writer};
 use alloc::boxed::Box;
@@ -134,7 +134,8 @@ pub struct Module {
 /// it is, where it stands and what is above it, the table, what the turn has asked for so far, its part's
 /// instances, the pins on the blobs its config refers to, each at where its reference begins, for code that
 /// takes pins of its own as it reads them (ADR-0014), where what it keeps is kept, and the tickets of the resources
-/// its config holds (ADR-0010).
+/// its config holds (ADR-0010), and where the proof of a reference it reads to a child its spawner's call stood up is
+/// deferred to (ADR-0054).
 pub struct Birth<'a> {
     pub me: Seated,
     pub path: &'a ActorPath,
@@ -146,6 +147,32 @@ pub struct Birth<'a> {
     pub refers: &'a [crate::Pinning],
     pub keeping: &'a mut Keeping,
     pub carried: &'a [u64],
+    pub defers: &'a mut dyn Defers,
+}
+
+/// Where the proof of a reference a child reads as it begins is deferred to, when the child is begun apart from a call
+/// into a guest, for a turn of that call, and the reference is to an actor its host gave a seat in the call: the host
+/// learns that actor's type only from the call's records, once it is done, and proves the read then, held by the child,
+/// failing the turn when the type does not keep the reference's protocol (ADR-0054).
+pub trait Defers {
+    /// Whether its host gave the seat `seat` in the call.
+    fn gave(&self, seat: SeatNumber) -> bool;
+
+    /// Defers the proof of a reference to the second actor of `held`, held by the first, for the protocol whose
+    /// relyings `written` holds, one after another as [`Relying::to_bytes`](crate::Relying::to_bytes) writes them.
+    fn defer(&mut self, held: (ActorId, ActorId), written: &[u8]);
+}
+
+/// What a child its spawner's host knows the stood-up children of defers to: nothing. A native turn's, and a root's
+/// between steps, are each read where the child reads them (ADR-0054).
+pub struct NoDefers;
+
+impl Defers for NoDefers {
+    fn gave(&self, _: SeatNumber) -> bool {
+        false
+    }
+
+    fn defer(&mut self, _: (ActorId, ActorId), _: &[u8]) {}
 }
 
 /// The native actor types a program keeps by name, which a guest spawns by naming its kind, and its host begins
@@ -195,12 +222,30 @@ fn begin_linked<A: ChildOf>(config: &[u8], birth: Birth<'_>) -> Result<Box<dyn R
     let mut noted = Vec::new();
     let mut reader = Reader::<Actors>::new(config, &mut budget, ActorsReader::of(&pins, Refs::Noted(&mut noted)));
     let config = A::Config::decode(&mut reader).map_err(|error| Refused::Began(Fault::from(error)))?;
-    let Birth { me, path, above, table, asked, instances, keeping, .. } = birth;
+    let Birth { me, path, above, table, asked, instances, keeping, defers, .. } = birth;
+    // A reference to a sibling the spawning guest's call stood up before it is proven by that guest's host once the
+    // call is done, whose records name the sibling's type: neither the table nor the turn the child is lent holds it.
+    noted.retain(|decoded| !deferred(decoded, me, table, &mut *defers));
     asked.prove(me, table, keeping.held_mut(), &noted).map_err(|error| Refused::Began(Fault::from(error)))?;
     let mut beginning = Beginning::beneath(me, path, above, table, asked, instances, keeping.keeps());
     let actor = A::begin(config, &mut beginning);
 
     Ok(Box::new(actor.map_err(Refused::Began)?))
+}
+
+/// Defers to `defers` the proof of `decoded`, a reference `me` read as it began, held by `me`, when it is to an actor the
+/// table does not hold, in a seat the deferring host gave in its call: answers whether it did (ADR-0054).
+fn deferred(decoded: &Decoded, me: Seated, table: &dyn Table, defers: &mut dyn Defers) -> bool {
+    let on = decoded.on;
+    let gave = defers.gave(on.seat);
+    let unheld = table.declared(on.id).is_none();
+    let unseen = gave && unheld;
+    if unseen {
+        let written: Vec<u8> = decoded.proving.relying().iter().flat_map(|relying| relying.to_bytes()).collect();
+        defers.defer((me.id, on.id), &written);
+    }
+
+    unseen
 }
 
 /// A config for a child begun in other code, as it crosses to that code at [`Actors`]: its bytes, the pins on the

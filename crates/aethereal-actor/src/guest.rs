@@ -206,6 +206,10 @@ pub struct Calls {
     /// actor for each, held by the actor of the first id, whose code the call's turn of the index runs: the proof a
     /// cast makes (ADR-0016, ADR-0054).
     pub proves: extern "C" fn(u32, u64, u64, u32, u32) -> u32,
+    /// As [`Self::proves`], for the actor of the second id, in the seat of the number, which the actor of the first id
+    /// decoded a reference to: the proof a read makes. Its host may take the read as kept and prove it once the call is
+    /// done, when it gave the seat in the call to a child whose type it learns only then (ADR-0054).
+    pub reads: extern "C" fn(u32, u64, u64, u64, u32, u32) -> u32,
     /// Relies on the actor of the second id for each [`Relying`] written at the address, of the length, as
     /// [`Self::proves`] does, held by the actor of the first id, for a proof the guest checked itself, of an actor whose
     /// type it holds: itself, its parent, or a child the turn stood up. Its host checks the proof again, and fails the
@@ -1677,6 +1681,23 @@ impl Table for Host {
         ))
     }
 
+    /// Asks the host, as [`Self::proves`] does, what the proof of a reference to the actor `on` names, which `by` read,
+    /// finds: the host holds every other actor's type, and the types of the children the call stands up once it is
+    /// done, so it may take the read as kept until then (ADR-0054).
+    fn reads(&self, by: Seated, on: Seated, proving: &Proving) -> Proof {
+        let mut written = [MaybeUninit::uninit(); Relying::ROOM];
+        let len = Relying::write_all(proving.relying(), &mut written);
+
+        Proof::of_code((self.calls.reads)(
+            TURN.get(),
+            by.id.bits(),
+            on.id.bits(),
+            on.seat.number(),
+            address(written.as_ptr().cast()),
+            count(len),
+        ))
+    }
+
     /// Asks the host to rely on `on` for the protocol `proving` reads, held by `by`, as the call's turn running, as
     /// [`Self::proves`] does, for a proof the guest checked itself: of itself, its parent, or a child it stood up,
     /// which its host checks again before it relies on anything, against the type it holds of the actor, not the one
@@ -1810,6 +1831,7 @@ macro_rules! guest {
                 safe fn aethereal_sent_is(item: u32, actor_type: u64) -> u32;
                 safe fn aethereal_sent_proves(item: u32, source: u64, relying: u32, len: u32) -> u32;
                 safe fn aethereal_proves(turn: u32, by: u64, id: u64, relying: u32, len: u32) -> u32;
+                safe fn aethereal_reads(turn: u32, by: u64, id: u64, seat: u64, relying: u32, len: u32) -> u32;
                 safe fn aethereal_rely(turn: u32, by: u64, id: u64, relying: u32, len: u32);
                 safe fn aethereal_held(id: u64) -> u32;
                 safe fn aethereal_take_seat() -> u64;
@@ -1849,6 +1871,7 @@ macro_rules! guest {
                 sent_is: aethereal_sent_is,
                 sent_proves: aethereal_sent_proves,
                 proves: aethereal_proves,
+                reads: aethereal_reads,
                 rely: aethereal_rely,
                 held: aethereal_held,
                 take,

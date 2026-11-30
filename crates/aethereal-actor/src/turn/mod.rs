@@ -40,7 +40,7 @@ use crate::{
 };
 use crate::{Answer, Job, JobId, Unrun};
 #[cfg(feature = "std")]
-use crate::{Birth, BlobHash, Bytes, Config, Guests, Maker, Publisher, Unfit, config_bytes};
+use crate::{Birth, BlobHash, Bytes, Config, Guests, Maker, NoDefers, Publisher, Unfit, config_bytes};
 #[cfg(feature = "std")]
 use crate::{Buffer, JobCode, JobType, Kept, Pool};
 #[cfg(feature = "std")]
@@ -1590,6 +1590,7 @@ impl Seat<'_> {
             refers,
             keeping: &mut keeping,
             carried,
+            defers: &mut NoDefers,
         };
         match begin(&config.bytes, birth) {
             Ok(actor) => {

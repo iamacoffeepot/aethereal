@@ -97,7 +97,7 @@ pub use effect::{BlobType, Code, Effect, Level, Line, Mailed, Seen, Tie, Tied, W
 pub use ended::{Ended, How};
 pub use fault::{Fault, Unreadable, Unwritable};
 pub use guard::{Admits, Anyone, Checks, Guard, Itself, Sender, SenderType, SenderTypes, Sent, SentBy, Speaks};
-pub use guests::{Birth, Guests, Link, Links, Module, NoGuests, Unfit};
+pub use guests::{Birth, Defers, Guests, Link, Links, Module, NoDefers, NoGuests, Unfit};
 #[cfg(feature = "std")]
 pub use guests::{Config, config_bytes};
 #[cfg(feature = "std")]

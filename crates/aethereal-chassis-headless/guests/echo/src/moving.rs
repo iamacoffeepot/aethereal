@@ -4,7 +4,7 @@
 //! to move, what it answered, and about which publish, the test reads in the engine's record of its asks.
 
 use crate::{Ping, Pong, Shut};
-use aethereal_actor::{Bytes, Fault, Portability, Speaks, Turn, Upgrade, Upgrades, actor};
+use aethereal_actor::{Anywhere, Bytes, Fault, Portability, Speaks, Turn, Upgrade, Upgrades, actor};
 #[cfg(echo_v2)]
 use aethereal_actor::{Portable, TakeOverError};
 use aethereal_data::{Bound, Plain};
@@ -361,7 +361,7 @@ impl Dropper {
 }
 
 #[cfg(not(echo_v2))]
-#[actor(key = u64)]
+#[actor(key = u64, parent = Anywhere)]
 impl Dropper {
     fn begin(_: MoverConfig) -> Result<Self, Fault> {
         Ok(Self { count: 0 })
@@ -379,7 +379,7 @@ impl Dropper {
 }
 
 #[cfg(echo_v2)]
-#[actor(key = u64)]
+#[actor(key = u64, parent = Anywhere)]
 impl Dropper {
     fn begin(_: MoverConfig) -> Result<Self, Fault> {
         Ok(Self { count: 0 })
