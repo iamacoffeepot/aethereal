@@ -5,12 +5,36 @@ use crate::failure::Failure;
 use std::fs;
 use std::path::Path;
 
-/// Writes the example `name`'s page into `pkg`.
+/// Writes the example `name`'s page into `pkg`, and copies its `assets/` directory beside it when it has one.
 pub fn write(examples: &Path, name: &str, pkg: &Path) -> Result<(), Failure> {
     let template = read(&examples.join("shared/index.html"))?;
     let css = layout(examples, name, "layout.css")?;
     let html = layout(examples, name, "layout.html")?;
     fs::write(pkg.join("index.html"), fill(&template, name, &css, &html))?;
+    let assets = examples.join(name).join("assets");
+    if assets.is_dir() {
+        copy_tree(&assets, &pkg.join("assets"))?;
+    }
+    Ok(())
+}
+
+/// Copies every file and subdirectory under `from` into `to`.
+fn copy_tree(from: &Path, to: &Path) -> Result<(), Failure> {
+    let mut stack = vec![(from.to_path_buf(), to.to_path_buf())];
+    while let Some((source, target)) = stack.pop() {
+        fs::create_dir_all(&target)?;
+        for entry in fs::read_dir(&source)? {
+            let entry = entry?;
+            let next_source = entry.path();
+            let next_target = target.join(entry.file_name());
+            if next_source.is_dir() {
+                stack.push((next_source, next_target));
+            } else if next_source.is_file() {
+                fs::copy(&next_source, &next_target)?;
+            }
+        }
+    }
+
     Ok(())
 }
 
@@ -40,7 +64,8 @@ fn fill(template: &str, name: &str, css: &str, html: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::fill;
+    use super::{copy_tree, fill};
+    use std::{env, fs, process};
 
     #[test]
     fn the_layout_goes_in_without_its_trailing_newlines_and_the_name_fills_it_too() {
@@ -61,5 +86,23 @@ mod tests {
         let page = fill(template, "draw", "", "");
 
         assert!(!page.contains("{{"), "a placeholder the page names is never filled:\n{page}");
+    }
+
+    #[test]
+    fn copying_an_example_s_assets_preserves_nested_files() {
+        let root = env::temp_dir().join(format!("aethereal-xtask-assets-{}", process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let source = root.join("src");
+        let target = root.join("dst");
+        let made = fs::create_dir_all(source.join("nested"))
+            .and_then(|()| fs::write(source.join("greeting.txt"), "hello"))
+            .and_then(|()| fs::write(source.join("nested/note.txt"), "world"));
+        assert!(made.is_ok(), "the source assets are written");
+
+        let copied = copy_tree(&source, &target);
+        assert!(copied.is_ok(), "assets copy cleanly");
+        assert_eq!(fs::read_to_string(target.join("greeting.txt")).ok().as_deref(), Some("hello"));
+        assert_eq!(fs::read_to_string(target.join("nested/note.txt")).ok().as_deref(), Some("world"));
+        let _ = fs::remove_dir_all(&root);
     }
 }

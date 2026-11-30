@@ -4,7 +4,7 @@
 use aethereal_actor::Spares;
 use aethereal_data::{FilePath, Plain};
 use aethereal_files::{Listing, Manifest, Namespace, Read, Reading, Storage, Unlisted, Unread, Unwritten, Writing};
-use js_sys::{Promise, Uint8Array};
+use js_sys::{Promise, Reflect, Uint8Array};
 use std::future;
 use std::iter;
 use wasm_bindgen::{JsCast, JsValue};
@@ -12,7 +12,7 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{
     AbortController, DomException, File, FileSystemCreateWritableOptions, FileSystemDirectoryHandle,
     FileSystemFileHandle, FileSystemGetDirectoryOptions, FileSystemGetFileOptions, FileSystemWritableFileStream,
-    RequestInit, Response,
+    RequestInit, Response, StorageManager,
 };
 
 /// The directory of the origin private file system the program's saves are in, so each namespace written there has a
@@ -216,14 +216,43 @@ async fn resolved<T: JsCast>(promise: Promise) -> Result<T, Refused> {
     value.dyn_into().map_err(|_| Refused::Failed)
 }
 
+/// The page's origin private file system root, probed before calling so an insecure context or a browser without
+/// `navigator.storage` or `getDirectory` answers [`Refused::Unavailable`] rather than throwing.
+async fn storage_root() -> Result<FileSystemDirectoryHandle, Refused> {
+    let window = web_sys::window().ok_or(Refused::Unavailable)?;
+    let navigator = window.navigator();
+    let storage = Reflect::get(&navigator, &JsValue::from_str("storage"))
+        .ok()
+        .and_then(|value| value.dyn_into::<StorageManager>().ok())
+        .ok_or(Refused::Unavailable)?;
+    let has_directory =
+        Reflect::get(&storage, &JsValue::from_str("getDirectory")).ok().is_some_and(|value| value.is_function());
+    if !has_directory {
+        return Err(Refused::Unavailable);
+    }
+
+    resolved(storage.get_directory()).await
+}
+
+/// Checks that `handle` exposes `createWritable` before calling it, so browsers that expose origin private file system
+/// reads without main-thread writable streams answer [`Refused::Unavailable`] rather than throwing.
+fn check_writable(handle: &FileSystemFileHandle) -> Result<(), Refused> {
+    let has_writable =
+        Reflect::get(handle, &JsValue::from_str("createWritable")).ok().is_some_and(|value| value.is_function());
+    if !has_writable {
+        return Err(Refused::Unavailable);
+    }
+
+    Ok(())
+}
+
 /// The directory of the saves the save at `path` is in, each directory on the way made when `make` says so, and the
 /// file's name in it.
 async fn directory_of(path: &FilePath, make: bool) -> Result<(FileSystemDirectoryHandle, &str), Refused> {
-    let window = web_sys::window().ok_or(Refused::Unavailable)?;
     let options = FileSystemGetDirectoryOptions::new();
     options.set_create(make);
     let (folders, name) = path.as_str().rsplit_once('/').unwrap_or(("", path.as_str()));
-    let mut directory: FileSystemDirectoryHandle = resolved(window.navigator().storage().get_directory()).await?;
+    let mut directory = storage_root().await?;
     for folder in iter::once(SAVES).chain(folders.split('/').filter(|folder| !folder.is_empty())) {
         directory = resolved(directory.get_directory_handle_with_options(folder, &options)).await?;
     }
@@ -249,6 +278,7 @@ async fn write_saved(path: &FilePath, bytes: Vec<u8>) -> Result<(), Unwritten> {
     let options = FileSystemGetFileOptions::new();
     options.set_create(true);
     let handle: FileSystemFileHandle = resolved(directory.get_file_handle_with_options(name, &options)).await?;
+    check_writable(&handle)?;
     let stream: FileSystemWritableFileStream = resolved(handle.create_writable()).await?;
     let writing = stream.write_with_u8_array(&bytes).map_err(|error| refused(&error))?;
     let written = JsFuture::from(writing).await;
@@ -271,6 +301,7 @@ async fn append_saved(path: &FilePath, bytes: Vec<u8>) -> Result<(), Unwritten> 
     options.set_create(true);
     let handle: FileSystemFileHandle = resolved(directory.get_file_handle_with_options(name, &options)).await?;
     let file: File = resolved(handle.get_file()).await?;
+    check_writable(&handle)?;
     let keeping = FileSystemCreateWritableOptions::new();
     keeping.set_keep_existing_data(true);
     let stream: FileSystemWritableFileStream = resolved(handle.create_writable_with_options(&keeping)).await?;
