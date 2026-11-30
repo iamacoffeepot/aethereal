@@ -1,7 +1,7 @@
 //! The canvas's tests: what the page's pointer and wheel events read as, in the canvas's pixels and its buttons, the
 //! text a key typed, and how many pixels the canvas is drawn at.
 
-use super::dom::{Canvas, Density, Measured, Pointing, button_of, css_pixels, typed};
+use super::dom::{Canvas, Density, Measured, Pointing, button_of, css_pixels, is_chord, typed};
 use aethereal_window::{Button, Event};
 
 /// Every device pixel of the screen.
@@ -119,4 +119,20 @@ fn a_key_types_its_one_character_unless_named_composing_or_in_a_chord() {
     assert_eq!(typed("Dead", false, false), None);
     assert_eq!(typed("w", true, false), None);
     assert_eq!(typed("c", false, true), None);
+}
+
+#[test]
+fn alt_gr_is_not_a_chord_while_plain_ctrl_and_meta_are() {
+    // Catches `ctrl || meta` dropping characters typed with AltGr (`@`, `{`, `[`, `|`) on layouts where AltGr
+    // reports Ctrl and Alt together or `AltGraph`.
+    assert!(is_chord(true, false, false), "plain Ctrl is a chord");
+    assert!(is_chord(false, true, false), "plain Meta is a chord");
+    assert!(is_chord(false, true, true), "Meta with Alt is still a chord");
+    assert!(!is_chord(false, false, false), "no modifier is not a chord");
+    assert!(!is_chord(false, false, true), "Alt or AltGraph alone is not a chord");
+    assert!(!is_chord(true, false, true), "Ctrl with Alt or AltGraph (AltGr) is not a chord");
+
+    assert_eq!(typed("@", false, is_chord(true, false, true)), Some(String::from("@")));
+    assert_eq!(typed("{", false, is_chord(true, false, true)), Some(String::from("{")));
+    assert_eq!(typed("c", false, is_chord(true, false, false)), None);
 }

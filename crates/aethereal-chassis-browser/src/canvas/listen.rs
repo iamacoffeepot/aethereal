@@ -2,7 +2,7 @@
 //! pointer and the wheel over the canvas, the keys, its focus, and a resize, which push each event onto the window's
 //! feed and return.
 
-use super::dom::{Canvas, Density, Measured, Pointing, typed};
+use super::dom::{Canvas, Density, Measured, Pointing, is_chord, typed};
 use crate::Listening;
 use aethereal_window::{Event, Mode, Opening, Surface, WindowFeed, WindowId};
 use core::cell::Cell;
@@ -129,7 +129,8 @@ pub fn listen(canvas: &HtmlCanvasElement, shown: &Shown, density: Density) -> Re
             return;
         };
         let name = key.key();
-        let chord = key.ctrl_key() || key.meta_key();
+        let alt_or_graph = key.alt_key() || key.get_modifier_state("AltGraph");
+        let chord = is_chord(key.ctrl_key(), key.meta_key(), alt_or_graph);
         let text = typed(&name, key.is_composing(), chord);
         pressed.push(Event::KeyDown { code: key.code(), key: name, repeat: key.repeat() }).ok();
         if let Some(text) = text {

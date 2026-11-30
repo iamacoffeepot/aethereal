@@ -189,10 +189,16 @@ fn screen(device_pixel_ratio: f64) -> f64 {
     }
 }
 
+/// Whether a `keydown`'s modifiers mark a chord that types nothing: Meta, or Ctrl without Alt or `AltGraph`
+/// (`alt_or_graph`). On Windows and several layouts `AltGr` reports Ctrl and Alt together (or `AltGraph`), which types
+/// characters such as `@`, `{`, `[`, and `|` (ADR-0051).
+pub const fn is_chord(ctrl: bool, meta: bool, alt_or_graph: bool) -> bool {
+    meta || (ctrl && !alt_or_graph)
+}
+
 /// The text a `keydown` of `key`, as the page names it, typed: the key itself when it is one character, as a named
 /// key's is a word (`"Enter"`, `"ArrowLeft"`, `"Dead"`), and no control character. None while the page's input method
-/// composes, `composing`, as its commit is no keydown; or with Ctrl or Meta held, `chord`, as a chord types nothing
-/// (ADR-0051).
+/// composes, `composing`, as its commit is no keydown; or in a chord, `chord`, as a chord types nothing (ADR-0051).
 pub fn typed(key: &str, composing: bool, chord: bool) -> Option<String> {
     let one = key.chars().count() == 1;
     let control = key.chars().any(char::is_control);
