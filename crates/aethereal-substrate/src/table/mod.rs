@@ -9,7 +9,7 @@ use crate::id::{child_id, path_id};
 use crate::{Column, Context, Folded, Routed};
 pub use actors::Actors;
 use actors::Entry;
-use aethereal_actor::{BlobHash, BlobId, Bytes, Declared, Effect, Provable, Relied, SeatNumber, Seated, Table, Time};
+use aethereal_actor::{BlobHash, BlobId, Bytes, Declared, Effect, Relied, Relying, SeatNumber, Seated, Table, Time};
 use aethereal_data::{ActorId, ActorPath, KindId, KindName, PathSegment};
 use std::collections::HashSet;
 use std::hash::BuildHasherDefault;
@@ -70,13 +70,15 @@ impl Table for ActorTable {
         Self::path(self, id)
     }
 
-    fn reliances(&self, id: ActorId) -> Relied<'_> {
-        Self::reliances(self, id)
-    }
+    /// Each part's copies of what its live actors rely on, read until one relies on `on` for `relying`: only for a
+    /// check that names who holds a reliance, which is rare.
+    fn holder_of(&self, on: ActorId, relying: Relying) -> Option<ActorPath> {
+        let mut holders = self
+            .actors
+            .shards()
+            .flat_map(|standing| standing.holders().filter(move |&holder| standing.relies(holder, on, relying)));
 
-    /// Both from the actor's entry, in one lookup.
-    fn proving(&self, id: ActorId) -> Option<Provable<'_>> {
-        self.entry(id).map(Entry::provable)
+        holders.find_map(|holder| self.path(ActorId::new(holder)))
     }
 
     /// The table holds no blobs: a turn reads them through what the engine opens it with, beside the table.
@@ -238,12 +240,20 @@ impl ActorTable {
         self.entry(id).map(Entry::seat)
     }
 
-    /// What the actor `id` stands for is relied on for (ADR-0054): nothing of a native actor, and of a live guest what
-    /// every proof of it has relied on it for while it ran, which the harness and the move check read. An actor the
+    /// What the actor `id` stands for is relied on for (ADR-0054): nothing of a native actor, and of a live guest each
+    /// reliance a live holder holds, with how many hold it, which the harness and the move check read. An actor the
     /// table does not hold, never made or ended, is [`Relied::unheld`].
     #[must_use]
     pub fn reliances(&self, id: ActorId) -> Relied<'_> {
-        self.entry(id).map_or_else(Relied::unheld, Entry::relied)
+        self.entry(id).map_or_else(|| Relied::unheld(id, self), |entry| entry.relied(id, self))
+    }
+
+    /// What the live actor `id` stands for relies on each guest for, each guest with each reliance, as its seat holds
+    /// it and the table keeps a copy, in the order folded (ADR-0054): nothing for one that relies on none, or is not
+    /// live. What the harness reads of a holder.
+    #[must_use]
+    pub fn holding(&self, id: ActorId) -> &[(ActorId, Relying)] {
+        self.actors.shard(id.bits()).holding(id.bits())
     }
 
     /// The actor directly above the one `id` stands for, when that one is live and is not a root.

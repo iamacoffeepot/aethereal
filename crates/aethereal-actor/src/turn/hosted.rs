@@ -6,8 +6,8 @@ use crate::resource::{Reach, Resources};
 use crate::{
     Above, Asked, Asking, Awaited, Chain, Claim, Claimed, Code, Declared, Due, Effect, ErasedActorRef, Fault, Gift,
     Giver, Instances, JobCode, JobId, Keeping, Level, Line, MailId, Mailed, NotHeld, NotOwed, Owed, Owes, Payload,
-    ProtocolId, Prover, Puts, ReliedFor, ReliedOn, Relying, Runs, SeatNumber, Seated, Seats, SentAs, Spares, Submitted,
-    Table, Tie, Unreadable, What, Written, carry, take_claimed,
+    ProtocolId, Puts, Reliant, Relying, Runs, SeatNumber, Seated, Seats, SentAs, Spares, Submitted, Table, Tie,
+    Unreadable, What, Written, carry, take_claimed,
 };
 use aethereal_data::{ActorId, ActorPath, KeyName, Keyed, KindId, PathSegment, Plain};
 use alloc::boxed::Box;
@@ -170,8 +170,9 @@ impl<'a> Turning<'a> {
         let owing = Owing::Item(tie);
         // A guest puts by handing its bytes to its host, and its jobs are lent nothing, so its host's turn reaches the
         // actor's resources alone (ADR-0042).
-        let keeps = keeps.reach();
-        let seat = Seat { me, path, above, table, made, asked, keeps, sent, sent_before: sent, declared, owing, due };
+        let (keeps, held) = keeps.reach();
+        let seat =
+            Seat { me, path, above, table, made, asked, keeps, held, sent, sent_before: sent, declared, owing, due };
 
         (Hosted { seat, source: Source::Item(source), chain, spawned: Vec::new(), sent: Sent::Nothing }, instances)
     }
@@ -184,9 +185,22 @@ impl<'a> Closing<'a> {
     pub fn hosted(self, declared: &'static Declared) -> (Hosted<'a>, Why, &'a mut Instances) {
         let Self { me, path, above, table, asked, instances, keeps, sent, why } = self;
         let (owing, due) = (Owing::NOTHING, Due::Never);
-        let keeps = keeps.reach();
-        let seat =
-            Seat { me, path, above, table, made: &(), asked, keeps, sent, sent_before: sent, declared, owing, due };
+        let (keeps, held) = keeps.reach();
+        let seat = Seat {
+            me,
+            path,
+            above,
+            table,
+            made: &(),
+            asked,
+            keeps,
+            held,
+            sent,
+            sent_before: sent,
+            declared,
+            owing,
+            due,
+        };
         let chain = Chain { root: MailId { sender: me.id, count: sent }, depth: 0 };
         let hosted = Hosted { seat, source: Source::End, chain, spawned: Vec::new(), sent: Sent::Nothing };
 
@@ -208,6 +222,7 @@ impl<'a> Hosted<'a> {
         declared: &'static Declared,
         keeping: &'a mut Keeping,
     ) -> Self {
+        let (keeps, held) = keeping.keeps().reach();
         let seat = Seat {
             me,
             path,
@@ -215,7 +230,8 @@ impl<'a> Hosted<'a> {
             table,
             made: &(),
             asked,
-            keeps: keeping.keeps().reach(),
+            keeps,
+            held,
             sent: 0,
             sent_before: 0,
             declared,
@@ -779,38 +795,73 @@ impl<'a> Hosted<'a> {
         self.seat.ask(What::Close);
     }
 
-    /// Asks that the guest `on` stands for be relied on for `relied_on`, which a proof its host checked for this
-    /// turn's guest relies on, and which its host found it was not relied on for as the step began, as a native proof
-    /// asks (ADR-0054).
-    pub fn rely(&mut self, on: ActorId, relied_on: ReliedOn) {
-        let me = self.seat.me;
-        self.seat.asked.buffers.effects.push(relied_on.asked(me, on));
-    }
-
-    /// Relies, as the module `prover` names, on the actor `on` stands for for the protocol `protocol`, whose kinds and
-    /// their answers are `relying`, which this turn's guest proved itself: of an actor whose type it holds without its
-    /// host, as a native turn proves one (ADR-0016, ADR-0054). Its host takes nothing of it on the guest's word: `on`
-    /// must be the turn's actor, its parent, or a child the turn spawned, and its type must list every kind.
+    /// Relies, held by the actor `by`, on the actor `on` stands for for each of `relying`, the kinds and answers of the
+    /// protocol of the id `protocol`, which a proof its host checked for this turn's guest read of the type `read`
+    /// declares: adds to what the holder holds each it does not hold yet, asking for each, as a native proof does
+    /// (ADR-0054). The holder is the turn's actor, or a child the turn stood up, whose `begin` ran in the turn's call; a
+    /// child the turn spawned and dropped, as the turn failed, holds nothing.
     ///
     /// # Errors
     ///
-    /// [`FalseRely`] when `on` is none of those, or its type does not list a kind of `relying`: nothing is relied on.
+    /// [`FalseRely`] when `by` is neither the turn's actor nor a child it spawned: nothing is relied on.
+    pub fn rely(
+        &mut self,
+        (by, on): (ActorId, ActorId),
+        (protocol, read): (ProtocolId, &'static Declared),
+        relying: impl IntoIterator<Item = Relying>,
+    ) -> Result<(), FalseRely> {
+        let me = self.seat.me;
+        let is_spawned = self.spawned.iter().any(|child| child.me.id == by);
+        let asked = &mut *self.seat.asked;
+        // A child the turn spawned whose `begin` has not finished stands nowhere yet, and has not ended.
+        let (table, stood, spawned) = (self.seat.table, &asked.stood_seats, &self.spawned);
+        let ended = |id: ActorId| {
+            let was_spawned = spawned.iter().any(|child| child.me.id == id);
+
+            !was_spawned && super::has_ended(table, stood, id)
+        };
+        let effects = &mut asked.buffers.effects;
+        if by == me.id {
+            if let Reliant::Here(held) = &mut self.seat.held {
+                held.rely((me, on), (protocol, read), relying, (&ended, effects));
+            }
+            return Ok(());
+        }
+        let stood = asked.stood.iter_mut().find(|stood| stood.me.id == by);
+        match stood {
+            Some(stood) => {
+                stood.keeping.held_mut().rely((stood.me, on), (protocol, read), relying, (&ended, effects));
+            }
+            None if is_spawned => {}
+            None => return Err(FalseRely),
+        }
+
+        Ok(())
+    }
+
+    /// Relies, held by the actor `by`, on the actor `on` stands for for the protocol `protocol`, whose kinds and their
+    /// answers are `relying`, which this turn's guest proved itself: of an actor whose type it holds without its host, as
+    /// a native turn proves one, as [`Self::rely`] does (ADR-0016, ADR-0054). Its host takes nothing of it on the
+    /// guest's word: `on` must be the turn's actor, its parent, or a child the turn spawned, and its type must keep
+    /// every reliance.
+    ///
+    /// # Errors
+    ///
+    /// [`FalseRely`] when `on` is none of those, its type does not keep a reliance of `relying`, or `by` is neither the
+    /// turn's actor nor a child it spawned: nothing is relied on.
     pub fn rely_on_own(
         &mut self,
-        on: ActorId,
-        (protocol, prover): (ProtocolId, Prover),
+        (by, on): (ActorId, ActorId),
+        protocol: ProtocolId,
         relying: impl Iterator<Item = Relying> + Clone,
     ) -> Result<(), FalseRely> {
         let declared = self.declared_here(on).ok_or(FalseRely)?;
-        let lists = relying.clone().all(|relying| declared.lists(relying.kind));
-        if !lists {
+        let kept = relying.clone().all(|relying| relying.kept_by(declared));
+        if !kept {
             return Err(FalseRely);
         }
-        let me = self.seat.me;
-        let lacking = self.seat.table.reliances(on).lacking((ReliedFor { protocol, prover }, declared), relying);
-        self.seat.asked.buffers.effects.extend(lacking.map(|relied_on| relied_on.asked(me, on)));
 
-        Ok(())
+        self.rely((by, on), (protocol, declared), relying)
     }
 
     /// What the type of the actor `id` stands for declares, when this turn holds it without the table: its own actor,

@@ -29,7 +29,7 @@ pub use protocols::{AnsweredAlike, CarriedBy, Carries, Conforms, Covers, Handled
 pub use spawns::Spawns;
 pub use state::StateSchema;
 
-use crate::{ChildOf, Placement, Spawner, TypeSegment};
+use crate::{AnsweredWith, ChildOf, Placement, Proving, Relying, Spawner, TypeSegment};
 use aethereal_data::{ActorKey, ActorPath, Keyed, KindId, KindName};
 use core::hint;
 use core::marker::PhantomData;
@@ -86,10 +86,10 @@ enum Takes {
 /// What a proof finds of a type in the field every proof reads (ADR-0016, ADR-0054).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Listing {
-    /// The program's own code, which never moves: whether the type lists every kind the proof asks of it, which is all
-    /// the proof reads.
+    /// The program's own code, which never moves: whether the type keeps every kind the proof asks of it, with its
+    /// answer, which is all the proof reads.
     Fixed(bool),
-    /// A guest's code, which may move: what a proof reads next is what the guest is relied on for.
+    /// A guest's code, which may move: what a proof reads next is whether its holder proved it before.
     Moves,
 }
 
@@ -239,21 +239,45 @@ impl Declared {
         kinds.iter().all(|kind| self.lists(*kind))
     }
 
-    /// What a proof that the type lists every one of `kinds` finds of it, from the one field every proof reads first:
-    /// whether it does, of the program's own code, which is all such a proof reads; or that it is a guest's, whose
-    /// proof reads on (ADR-0016, ADR-0054). Inlined, so a protocol's kinds fold as constants.
+    /// What a proof of the protocol `proving` reads finds of the type, from the one field every proof reads first:
+    /// whether it keeps every kind of it, each as [`Self::keeps`] reads it, of the program's own code, which is all such
+    /// a proof reads; or that it is a guest's, whose proof reads on (ADR-0016, ADR-0054). Inlined, so a protocol's kinds
+    /// fold as constants.
     #[allow(clippy::inline_always, reason = "read by every cast, where the protocol's kinds are constants to fold")]
     #[inline(always)]
     #[must_use]
-    pub fn listing(&self, kinds: &[KindId]) -> Listing {
+    pub fn listing(&self, proving: &Proving) -> Listing {
         match self.takes {
-            Takes::Listed => Listing::Fixed(kinds.iter().all(|kind| self.handles(Role::Kind(*kind)))),
+            Takes::Listed => Listing::Fixed(proving.relying().iter().all(|relying| self.keeps_listed(*relying))),
             Takes::ListedByGuest => Listing::Moves,
             // Only the outside takes every kind, and few proofs are of it: so the program's own types are tested first.
             Takes::Every => {
                 hint::cold_path();
                 Listing::Fixed(true)
             }
+        }
+    }
+
+    /// Whether the type keeps `relying`: it takes every kind, or it lists the kind and answers it with the kind the
+    /// reliance allows, when it allows one. A told kind may be answered with anything, as no one who tells it waits for
+    /// the answer. The one question a cast, a guard proving a sender, a spawn by name, and a move ask (ADR-0054,
+    /// ADR-0059).
+    #[allow(clippy::inline_always, reason = "read by every cast, where the protocol's kinds are constants to fold")]
+    #[inline(always)]
+    #[must_use]
+    pub fn keeps(&self, relying: Relying) -> bool {
+        self.takes == Takes::Every || self.keeps_listed(relying)
+    }
+
+    /// Whether the type lists the kind of `relying`, and answers it as `relying` allows, as [`Self::keeps`] reads it.
+    #[allow(clippy::inline_always, reason = "read by every cast, where the protocol's kinds are constants to fold")]
+    #[inline(always)]
+    fn keeps_listed(&self, relying: Relying) -> bool {
+        let handler = self.handlers.iter().find(|handler| handler.role == Role::Kind(relying.kind));
+        match (handler, relying.answer.is_nothing()) {
+            (None, _) => false,
+            (Some(_), true) => true,
+            (Some(handler), false) => handler.answer == relying.answer,
         }
     }
 
@@ -266,10 +290,10 @@ impl Declared {
     /// What the type answers mail of `kind` with, one kind or none, when it lists the kind: none when it does not
     /// (ADR-0059).
     #[must_use]
-    pub fn answers_to(&self, kind: KindId) -> Option<&'static [KindId]> {
+    pub fn answers_to(&self, kind: KindId) -> Option<AnsweredWith> {
         let handler = self.handlers.iter().find(|handler| handler.role == Role::Kind(kind))?;
 
-        Some(handler.answers)
+        Some(handler.answer)
     }
 
     /// Whether the type takes mail of `kind`: it lists the kind, or it falls back.
@@ -457,13 +481,14 @@ const fn handled_after(handlers: &[Handler], index: usize) -> bool {
     false
 }
 
-/// A handler an actor type has: what it handles, and the kinds it answers with (ADR-0013, ADR-0059).
+/// A handler an actor type has: what it handles, and the kind it answers with (ADR-0013, ADR-0059).
 #[derive(Debug)]
 pub struct Handler {
     role: Role,
-    /// The kind it answers its mail with, one or none, as its handler returns it (ADR-0059): none for anything but
-    /// mail of a kind, which no sender asks.
-    answers: &'static [KindId],
+    /// What it answers its mail with, one kind or nothing, as its handler returns it (ADR-0059): nothing for anything
+    /// but mail of a kind, which no sender asks. Held in the handler, beside its role, so a cast that finds the handler
+    /// reads its answer with no load of its own.
+    answer: AnsweredWith,
     /// The kind it handles and the kind it answers with, as the program's own code is built with them: what the
     /// program's kinds are gathered from (ADR-0054). None for anything but mail of a kind, and for a handler a guest's
     /// section declares, whose kinds its module lists.
@@ -474,14 +499,14 @@ impl Handler {
     /// The handler for `role`, which answers with nothing: a tell's, or one for what is not mail of a kind.
     #[must_use]
     pub const fn new(role: Role) -> Self {
-        Self { role, answers: &[], kinds: &[] }
+        Self { role, answer: AnsweredWith::NOTHING, kinds: &[] }
     }
 
-    /// The handler for mail of `kind`, which answers it with the kinds `answers`, one or none, as its handler returns
-    /// it (ADR-0059).
+    /// The handler for mail of `kind`, which answers it with `answer`, one kind or nothing, as its handler returns it
+    /// (ADR-0059).
     #[must_use]
-    pub const fn answering(kind: KindId, answers: &'static [KindId]) -> Self {
-        Self { role: Role::Kind(kind), answers, kinds: &[] }
+    pub const fn answering(kind: KindId, answer: AnsweredWith) -> Self {
+        Self { role: Role::Kind(kind), answer, kinds: &[] }
     }
 
     /// The same handler, of the program's own code, whose kind and answers are `kinds` as the program is built with
@@ -497,11 +522,11 @@ impl Handler {
         self.role
     }
 
-    /// The kinds it answers with, one or none: what a cast to a named protocol reads, as the actor's answer to the
+    /// What it answers with, one kind or nothing: what a cast to a named protocol reads, as the actor's answer to the
     /// kind it handles (ADR-0016, ADR-0059).
     #[must_use]
-    pub const fn answers(&self) -> &'static [KindId] {
-        self.answers
+    pub const fn answer(&self) -> AnsweredWith {
+        self.answer
     }
 
     /// The kind it handles and the kind it answers with, as the program's own code is built with them: none for a
@@ -513,10 +538,10 @@ impl Handler {
 }
 
 impl PartialEq for Handler {
-    /// Whether the two handle the same and answer with the same kinds: the ids of the kinds, which hold their names
-    /// and layouts, and not what the program's own code alone names them by.
+    /// Whether the two handle the same and answer with the same kind: the ids of the kinds, which hold their names and
+    /// layouts, and not what the program's own code alone names them by.
     fn eq(&self, other: &Self) -> bool {
-        self.role == other.role && self.answers == other.answers
+        self.role == other.role && self.answer == other.answer
     }
 }
 

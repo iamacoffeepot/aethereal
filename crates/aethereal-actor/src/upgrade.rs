@@ -77,8 +77,9 @@ pub struct Moving<'a> {
     pub head: &'a crate::Bytes,
     /// The instances of the actor's part, the old code's and the new's among them (ADR-0015).
     pub instances: &'a mut Instances,
-    /// What the actor is relied on for, as the table stood when the step began: a guest does not move onto code that
-    /// does not keep every reliance, so a proof that finds it relied on for a protocol need read no more (ADR-0054).
+    /// What the actor is relied on for, as the table stood when the step began, which names who holds each reliance: a
+    /// guest does not move onto code that does not keep every reliance a live holder holds, so a holder that proved it
+    /// before need read no more (ADR-0054).
     pub relied: Relied<'a>,
 }
 

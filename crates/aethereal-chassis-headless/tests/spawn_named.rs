@@ -1,13 +1,13 @@
 //! A spawn by name (ADR-0059: `turn.spawn_named`): a parent that lists a named protocol among what it spawns spawns a
 //! guest published after it was built by its kind's name, from the kind's head, and holds it by a reference proven for
-//! the protocol; the spawn relies on the child for the protocol as the program (ADR-0054). A head whose type does not
+//! the protocol; the spawn relies on the child for the protocol, held by the parent (ADR-0054). A head whose type does not
 //! fit the spawn is refused before any of its code runs. What each spawn was answered the parent keeps in its state,
 //! and what the child is relied on for is read in the engine's record of its turns and in its table.
 #![cfg(not(target_arch = "wasm32"))]
 
 use aethereal_actor::{
-    ActorRef, Answered, AnsweredWith, Beginning, Bytes, Fault, Given, Handle, Prover, Publisher, Refused, Reliance,
-    Relied, Table, Turn, actor,
+    ActorRef, Answered, AnsweredWith, Beginning, Bytes, Fault, Given, Handle, ProtocolRef, Publisher, Refused,
+    Reliance, Relied, Relying, Table, Turn, actor,
 };
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_data::{ActorId, ActorPath, Bound, Kind, KindId, KindName, PathSegment, Plain};
@@ -31,6 +31,9 @@ enum Pinning {
     AddingBy,
     /// Under `Counts`, as a singleton, configured as an echo is.
     Counted,
+    /// Under `Pings`, as a singleton, configured as an echo is, and then, in the same turn, the root echo proven by a
+    /// cast to the tuple `(Ping,)`.
+    BesideTheRoot,
 }
 
 /// A word to a board to spawn a child of the kind `kind` by its name, as `pinning` says.
@@ -100,6 +103,15 @@ impl Board {
 
                 return Ok(());
             }
+            Pinning::BesideTheRoot => {
+                let pinged = turn.spawn_named::<echo::Pings>(&kind, &(), &config);
+                self.pinned.push(Pinned::from(&pinged));
+                if let Some(root) = turn.resolve(&ActorPath::from_root(&PathSegment::new(echo::Echo::NAME, &()))) {
+                    let _: Option<ProtocolRef<(echo::Ping,)>> = turn.cast(root);
+                }
+
+                return Ok(());
+            }
         };
         self.pinned.push(Pinned::from(&pinged));
         if let Ok(pinged) = pinged {
@@ -161,8 +173,8 @@ impl Library {
     }
 }
 
-/// An engine running guests, the echo guest put in it as code, with a board and a library, each a root, and a harness
-/// over it: with the echo's code.
+/// An engine running guests, the echo guest put in it as code, with a board, a library, and an echo, each a root, and
+/// a harness over it: with the echo's code.
 fn program() -> Result<(Harness<Bench>, Bytes), Unheard> {
     let mut engine =
         Engine::new(NonZeroUsize::MIN, 1024, 1 << 20, 1 << 23, 0).with_guests(Arc::new(Runtime::default())).ready();
@@ -174,6 +186,7 @@ fn program() -> Result<(Harness<Bench>, Bytes), Unheard> {
         panic!("the engine hands out its publisher once");
     };
     engine.add_root::<Library>(&(), Shelves { publisher })?;
+    engine.add_root_from::<echo::Echo>(&code, &(), &echo::EchoConfig)?;
 
     Ok((Harness::bare(engine)?, code))
 }
@@ -194,7 +207,7 @@ fn pinned<K: Kind>(harness: &mut Harness<Bench>) -> Option<ActorRef<K>> {
 ///
 /// When it is not.
 fn relied_on<A>(harness: &mut Harness<Bench>, actor: ActorRef<A>) -> Vec<Reliance> {
-    let Relied::Guest(reliances) = harness.relied(actor) else {
+    let Relied::Guest { reliances, .. } = harness.relied(actor) else {
         panic!("the actor is a live guest");
     };
 
@@ -202,7 +215,7 @@ fn relied_on<A>(harness: &mut Harness<Bench>, actor: ActorRef<A>) -> Vec<Relianc
 }
 
 /// What the turns of `by` among `turned` asked that a guest be relied on for, with the guest, in the order asked.
-fn asked_by<A>(turned: &[Turned], by: ActorRef<A>) -> Vec<(ActorId, Reliance)> {
+fn asked_by<A>(turned: &[Turned], by: ActorRef<A>) -> Vec<(ActorId, Relying)> {
     let by = by.seated();
 
     turned.iter().filter(|turn| turn.actor == by).flat_map(|turn| turn.relied.iter().copied()).collect()
@@ -212,8 +225,7 @@ fn asked_by<A>(turned: &[Turned], by: ActorRef<A>) -> Vec<(ActorId, Reliance)> {
 fn a_spawn_by_name_takes_its_kinds_head_and_relies_on_the_child_for_its_protocol() -> Result<(), Unheard> {
     // Catches a spawn by name that does not read the heads view, or is not refused while the kind has none; a reference
     // it answers that does not reach the child, or reaches it with an answer that does not come back; and a spawn that
-    // writes no reliance, loses the answer the protocol carries for its kind, or names a module where the program
-    // proved it.
+    // writes no reliance, or loses the answer the protocol carries for its kind.
     let (mut harness, code) = program()?;
     let (board, library) = (harness.root::<Board>(), harness.root::<Library>());
     let pin = || Pin { kind: echo::Echo::NAME, pinning: Pinning::Alone };
@@ -229,17 +241,13 @@ fn a_spawn_by_name_takes_its_kinds_head_and_relies_on_the_child_for_its_protocol
     let Some(echo) = pinned::<echo::Echo>(&mut harness) else {
         panic!("an echo stands beneath the board");
     };
-    let pinged = Reliance {
-        kind: KindId::of::<echo::Ping>(),
-        answer: AnsweredWith::Kind(KindId::of::<echo::Pong>()),
-        prover: Prover::Program,
-    };
+    let pinged = Relying { kind: KindId::of::<echo::Ping>(), answer: AnsweredWith::kind(KindId::of::<echo::Pong>()) };
     assert_eq!(unpublished, vec![Pinned::NoHead]);
     let state = harness.state(board)?;
     assert_eq!(state.pinned, vec![Pinned::NoHead, Pinned::Spawned]);
     assert_eq!(state.ponged, vec![7]);
     assert_eq!(asked_by(&turned, board), vec![(echo.id(), pinged)]);
-    assert_eq!(relied_on(&mut harness, echo), vec![pinged]);
+    assert_eq!(relied_on(&mut harness, echo), vec![Reliance { relying: pinged, holders: 1 }]);
 
     Ok(())
 }
@@ -275,6 +283,31 @@ fn a_spawn_by_name_whose_head_does_not_fit_is_refused_before_the_child_begins() 
     assert!(!stood, "no refused echo stands beneath the board");
     assert!(pinned::<echo::Boomerang>(&mut harness).is_none());
     assert_eq!(asked_by(&turned, board), vec![]);
+
+    Ok(())
+}
+
+#[test]
+fn a_child_spawned_by_name_is_held_through_a_pruning_in_the_turn_that_spawned_it() -> Result<(), Unheard> {
+    // Catches a pruning of the parent's set, in the turn that spawned the child, that reads the child as ended because
+    // the table, as the step began, does not hold it yet: the parent would let go of what it holds of a child that
+    // lives, and the child's count would outlive the parent. The parent's first proof leaves its set at twice what it
+    // last kept, none, so its next proof, of the root echo, prunes.
+    let (mut harness, code) = program()?;
+    let (board, library, root) = (harness.root::<Board>(), harness.root::<Library>(), harness.root::<echo::Echo>());
+    harness.tell(library, &Publish { blob: code })?;
+    harness.settle();
+
+    harness.tell(board, &Pin { kind: echo::Echo::NAME, pinning: Pinning::BesideTheRoot })?;
+    harness.settle();
+
+    let Some(child) = pinned::<echo::Echo>(&mut harness) else {
+        panic!("an echo stands beneath the board");
+    };
+    let pinged = Relying { kind: KindId::of::<echo::Ping>(), answer: AnsweredWith::kind(KindId::of::<echo::Pong>()) };
+    let told_ping = Relying { kind: KindId::of::<echo::Ping>(), answer: AnsweredWith::NOTHING };
+    assert_eq!(harness.holding(board), [(child.seated().id, pinged), (root.seated().id, told_ping)]);
+    assert_eq!(relied_on(&mut harness, child), vec![Reliance { relying: pinged, holders: 1 }]);
 
     Ok(())
 }

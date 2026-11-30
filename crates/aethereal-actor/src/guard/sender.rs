@@ -3,8 +3,8 @@
 #[cfg(feature = "guest")]
 use crate::guest::{Calls, sent_is, sent_proves};
 use crate::{
-    Above, Actor, ActorRef, ChildOf, Children, Declared, Effect, ErasedActorRef, Listed, Listing, ProtocolRef, Prover,
-    Proving, Seated, SentAs, Table,
+    Above, Actor, ActorRef, ChildOf, Children, Declared, Effect, ErasedActorRef, Listed, Listing, ProtocolRef, Proving,
+    Reliant, Seated, SentAs, Table,
 };
 use aethereal_data::KindId;
 use alloc::vec::Vec;
@@ -14,15 +14,15 @@ use core::cell::RefCell;
 /// (ADR-0058).
 ///
 /// It holds only what was fixed when the mail was sent, the sender's seat and the type it sent as, and what is fixed
-/// of the receiver: its own seat and type, what stands above it, and the children it has made, live or ended. It holds
-/// no table, so no check here reads what the engine holds of the sender now, which can change between the send and the
-/// delivery: a sender that ended after it sent, from its closing turn among others, or moved onto new code, is checked
-/// as it was when it sent (ADR-0020, ADR-0054). Each check answers the reference a guard hands on, typed, so a guard
-/// never casts.
+/// of the receiver: its own seat and type, what stands above it, and the children it has made, live or ended. It reads
+/// the table only to drop what the receiver holds of guests that have ended, as a proof adds to it, so no check here
+/// reads what the engine holds of the sender now, which can change between the send and the delivery: a sender that
+/// ended after it sent, from its closing turn among others, or moved onto new code, is checked as it was when it sent
+/// (ADR-0020, ADR-0054). Each check answers the reference a guard hands on, typed, so a guard never casts.
 ///
 /// A check that proves the sender takes a protocol relies on it for what the protocol takes, as a cast does: that
-/// alone reads the table, and only to ask whether the sender is relied on for it already, never to decide what the
-/// guard admits (ADR-0054).
+/// alone reads what the receiver holds of its proofs, and only to ask whether it relies on the sender for it already,
+/// never to decide what the guard admits (ADR-0054).
 pub struct Sender<'t> {
     source: Seated,
     /// The type the sender sent the mail as, stamped at the send.
@@ -33,12 +33,15 @@ pub struct Sender<'t> {
     above: Above,
     /// The children the receiver made before this step, live or ended.
     made: &'t dyn Children,
-    /// The table as the step began, which says whether the sender is relied on already.
+    /// What the receiver holds of its proofs, which says whether it relies on the sender already, and the receiving
+    /// turn's effects, which a proof of the sender adds what it relies on to. A guard reads the sender shared, through
+    /// `&Sender`, so the one borrow of them a proof takes is checked as it is taken; nothing else borrows them while
+    /// the guard runs.
+    relying: RefCell<(Reliant<'t>, &'t mut Vec<Effect>)>,
+    /// The table as the receiver's turn reads it, read only for whether a guest the receiver holds a proof of has
+    /// ended, as a proof of the sender adds to what it holds (ADR-0054). The guard runs before the handler, so the
+    /// turn has stood up no child the table does not show.
     table: &'t dyn Table,
-    /// The receiving turn's effects, which a proof of the sender adds what it relies on to. A guard reads the sender
-    /// shared, through `&Sender`, so the one borrow of them a proof takes is checked as it is taken; nothing else
-    /// borrows them while the guard runs.
-    effects: RefCell<&'t mut Vec<Effect>>,
 }
 
 /// The type the sender of a piece of mail sent it as, as a guard reads it: stamped on the mail at the send (ADR-0058).
@@ -78,7 +81,7 @@ impl SenderType {
 impl<'t> Sender<'t> {
     /// The sender `source` names, which sent the mail as `sent_as`, of mail handed to the actor `me` names, whose
     /// type declares `declared`, which stands beneath `above`, and has made the children `made` holds; a proof of it
-    /// reads `table`, as the step began, and adds what it relies on to `effects`.
+    /// reads and adds to what the receiver holds of its proofs, `held`, and asks for what it relies on in `effects`.
     #[allow(clippy::too_many_arguments, reason = "what a sender is read with, each fixed by the receiving turn")]
     pub(crate) const fn new(
         source: Seated,
@@ -87,9 +90,9 @@ impl<'t> Sender<'t> {
         declared: &'static Declared,
         above: Above,
         made: &'t dyn Children,
-        (table, effects): (&'t dyn Table, &'t mut Vec<Effect>),
+        (held, effects, table): (Reliant<'t>, &'t mut Vec<Effect>, &'t dyn Table),
     ) -> Self {
-        Self { source, sent_as, me, declared, above, made, table, effects: RefCell::new(effects) }
+        Self { source, sent_as, me, declared, above, made, relying: RefCell::new((held, effects)), table }
     }
 
     /// Who it is.
@@ -104,13 +107,13 @@ impl<'t> Sender<'t> {
         self.sent_as.is(KindId::of::<T>()).then(|| ActorRef::new(self.source))
     }
 
-    /// It, when the type it sent the mail as lists every kind of `P`, as a cast reads it (ADR-0016). A proof that
-    /// answers relies on the sender for what `P` takes, as a cast does (ADR-0054).
+    /// It, when the type it sent the mail as keeps every kind of `P`, with the answer `P` carries for it, as a cast
+    /// reads it (ADR-0016). A proof that answers relies on the sender for what `P` takes, as a cast does (ADR-0054).
     #[must_use]
     pub fn speaking<P: Listed>(&self) -> Option<ProtocolRef<P>> {
         let proves = match self.sent_as {
             SenderType::Stamped(sent_as) => self.proves(sent_as, P::PROVING),
-            // The guest's host holds the stamp, and the reliances, and does both in one call.
+            // The guest's host holds the stamp, and what the guest holds of its proofs, and does both in one call.
             #[cfg(feature = "guest")]
             SenderType::Hosted { item, calls } => sent_proves(calls, item, self.source.id, P::RELYING),
         };
@@ -149,13 +152,13 @@ impl<'t> Sender<'t> {
         is_admitted.then(|| ActorRef::new(self.source))
     }
 
-    /// Whether the type the sender sent the mail as, `sent_as`, lists every kind of the protocol `proving` reads;
-    /// when it does, relies on the sender for the protocol, as the receiver's turn, as a cast relies on its actor
-    /// (ADR-0054). The stamp alone decides: a sender relied on for the protocol lists it now, but may have sent the
-    /// mail from code that did not.
+    /// Whether the type the sender sent the mail as, `sent_as`, keeps every kind of the protocol `proving` reads; when
+    /// it does, relies on the sender for the protocol, held by the receiver, as a cast relies on its actor (ADR-0054).
+    /// The stamp alone decides: a sender relied on for the protocol keeps it now, but may have sent the mail from code
+    /// that did not.
     ///
-    /// Only native code reads the engine's stamp, through a table that holds what each actor is relied on for, and
-    /// relies as the program; a guest's guard proves through its host, which relies itself.
+    /// Only native code reads the engine's stamp, and holds its proofs itself; a guest's guard proves through its host,
+    /// which holds them for it.
     #[allow(clippy::inline_always, reason = "once for every guard that proves a sender, with the kinds to fold")]
     #[inline(always)]
     fn proves(&self, sent_as: SentAs, proving: &Proving) -> bool {
@@ -164,24 +167,33 @@ impl<'t> Sender<'t> {
         };
 
         // A native sender never moves, so its stamp is all a proof of it reads, and most are native.
-        match declared.listing(proving.kinds()) {
-            Listing::Fixed(lists) => lists,
+        match declared.listing(proving) {
+            Listing::Fixed(kept) => kept,
             Listing::Moves => self.proves_guest(declared, proving),
         }
     }
 
     /// As [`Self::proves`], of a guest sender that sent the mail as `declared`: kept out of line, as most senders are
-    /// native. The table is read, and the turn's effects borrowed, only here.
+    /// native. What the receiver holds, and the turn's effects, are borrowed only here.
     #[inline(never)]
     fn proves_guest(&self, declared: &'static Declared, proving: &Proving) -> bool {
-        let lists = declared.lists_all(proving.kinds());
-        if lists {
-            let (by, read) = ((self.me, Prover::Program), (proving, declared));
-            let relied = self.table.reliances(self.source.id);
-            relied.rely(by, self.source.id, read, &mut self.effects.borrow_mut());
+        let kept = proving.kept_by(declared);
+        if !kept {
+            return false;
+        }
+        let mut relying = self.relying.borrow_mut();
+        let (held, effects) = &mut *relying;
+        let on = self.source.id;
+        // A proof the receiver made before of the same stamp writes nothing.
+        if let Reliant::Here(held) = held
+            && !held.proven(on, proving, declared)
+        {
+            let relying = proving.relying().iter().copied();
+            let table = self.table;
+            held.rely((self.me, on), (proving.id(), declared), relying, (&|id| !table.held(id), effects));
         }
 
-        lists
+        true
     }
 
     /// The receiver's parent, and its seat: none for a root.

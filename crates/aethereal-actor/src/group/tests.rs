@@ -1,7 +1,7 @@
 //! The group's tests: what a group drops of a type it replaces.
 
 use super::*;
-use crate::{Handler, Spawner, StateSchema};
+use crate::{AnsweredWith, Handler, Spawner, StateSchema};
 use aethereal_data::{Keyed, Kind, Plain};
 
 /// Mail both versions handle, answering it with the same kind.
@@ -44,18 +44,21 @@ struct FirstAnswer;
 #[kind(name = "aether.test.second_answer")]
 struct SecondAnswer;
 
-/// The first answer's id, as a handler's answers.
-const FIRST: &[KindId] = &[KindId::of::<FirstAnswer>()];
+/// The first answer, as a handler answers with it.
+const FIRST: AnsweredWith = AnsweredWith::kind(KindId::of::<FirstAnswer>());
 
-/// The second answer's id, as a handler's answers.
-const SECOND: &[KindId] = &[KindId::of::<SecondAnswer>()];
+/// The second answer, as a handler answers with it.
+const SECOND: AnsweredWith = AnsweredWith::kind(KindId::of::<SecondAnswer>());
+
+/// Nothing, as a tell's handler answers with it.
+const TOLD: AnsweredWith = AnsweredWith::NOTHING;
 
 /// A type's first version, in the order its handlers are declared.
 static OLD: Declared = declared(&[
     Handler::answering(KindId::of::<Kept>(), FIRST),
-    Handler::answering(KindId::of::<Gone>(), &[]),
+    Handler::answering(KindId::of::<Gone>(), TOLD),
     Handler::answering(KindId::of::<Reanswered>(), FIRST),
-    Handler::answering(KindId::of::<NowAnswered>(), &[]),
+    Handler::answering(KindId::of::<NowAnswered>(), TOLD),
     Handler::answering(KindId::of::<NowTold>(), FIRST),
     Handler::new(Role::Ended),
 ]);
@@ -65,8 +68,8 @@ static NEW: Declared = declared(&[
     Handler::answering(KindId::of::<Kept>(), FIRST),
     Handler::answering(KindId::of::<Reanswered>(), SECOND),
     Handler::answering(KindId::of::<NowAnswered>(), FIRST),
-    Handler::answering(KindId::of::<NowTold>(), &[]),
-    Handler::answering(KindId::of::<Fresh>(), &[]),
+    Handler::answering(KindId::of::<NowTold>(), TOLD),
+    Handler::answering(KindId::of::<Fresh>(), TOLD),
     Handler::new(Role::Others),
 ]);
 

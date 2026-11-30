@@ -122,8 +122,11 @@ fn drops(old: &'static Declared, new: &'static Declared) -> impl Iterator<Item =
         let Role::Kind(kind) = handler.role() else {
             return None;
         };
-        let keeps =
-            new.answers_to(kind).is_some_and(|answers| answers.iter().all(|answer| handler.answers().contains(answer)));
+        let keeps = match new.answers_to(kind) {
+            None => false,
+            Some(answer) if answer.is_nothing() => true,
+            Some(answer) => answer == handler.answer(),
+        };
 
         (!keeps).then_some(kind)
     })

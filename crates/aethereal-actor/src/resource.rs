@@ -2,7 +2,7 @@
 
 use crate::Spares;
 use crate::buffer::Pool;
-use crate::{Above, Actors, Fault, MailId, Seated, Within};
+use crate::{Above, Actors, Effect, Fault, HolderSet, MailId, Reliant, Seated, Within};
 use aethereal_data::{
     Boundary, Decode, DecodeError, Element, Encode, EncodeError, Field, Plain, Reader, Schema, Shape, Writer,
 };
@@ -193,8 +193,8 @@ const fn any_type(_: &Kept) -> bool {
 }
 
 /// What an actor keeps, beside it in its seat: what it owns, what has arrived for it with mail it has not handled
-/// yet (ADR-0010), and the buffers of the blobs it put, handed back to put in again (ADR-0042). Dropped with the
-/// actor, after its closing turn.
+/// yet (ADR-0010), the buffers of the blobs it put, handed back to put in again (ADR-0042), and what it holds of the
+/// proofs it made (ADR-0054). Dropped with the actor, after its closing turn.
 ///
 /// A turn reaches its resources and its buffers apart, through two `&mut` borrows of their own, so a buffer it hands
 /// out borrows the buffers alone and the turn stays free to use while it is held.
@@ -203,6 +203,8 @@ pub struct Keeping {
     resources: Resources,
     /// The buffers it keeps to put blobs in again, emptied (ADR-0042).
     spares: Spares,
+    /// What it relies on each guest it proved a reference to for (ADR-0054).
+    held: HolderSet,
 }
 
 /// The resources an actor keeps: what it owns, and what has arrived for it with mail it has not handled yet.
@@ -250,7 +252,26 @@ impl Keep {
 impl Keeping {
     /// What a turn of the actor reaches of what it keeps: its resources, and its buffers, borrowed apart.
     pub fn keeps(&mut self) -> Keeps<'_> {
-        Keeps::Here(&mut self.resources, &mut self.spares)
+        Keeps::Here(&mut self.resources, &mut self.spares, &mut self.held)
+    }
+
+    /// What it holds of the proofs its actor made: what a guest's host finds a proof its guest made before in
+    /// (ADR-0054).
+    #[must_use]
+    pub const fn held(&self) -> &HolderSet {
+        &self.held
+    }
+
+    /// What it holds of the proofs its actor made, to add to: what a guest's host holds a proof a child of its guest's
+    /// made in its `begin` in (ADR-0054).
+    pub(crate) const fn held_mut(&mut self) -> &mut HolderSet {
+        &mut self.held
+    }
+
+    /// Lets go of every reliance it holds as its actor, `by`, ends, asking into `effects` for each, as
+    /// [`HolderSet::release`] does (ADR-0054).
+    pub fn release(&mut self, by: Seated, effects: &mut Vec<Effect>) {
+        self.held.release(by, effects);
     }
 
     /// Its resources, for a guest's host to hold its guest's claims to (ADR-0015).
@@ -693,28 +714,42 @@ impl Holds<'_> {
 /// What a turn reaches of what its actor keeps: its resources and its buffers, which the engine keeps for it, or, in a
 /// guest's code, which holds tickets and no values, the claims it makes of its host (ADR-0010, ADR-0015, ADR-0042).
 pub enum Keeps<'a> {
-    /// What the engine keeps for the actor: its resources, and its buffers, borrowed apart.
-    Here(&'a mut Resources, &'a mut Spares),
+    /// What the engine keeps for the actor: its resources, its buffers, and what it holds of its proofs, borrowed
+    /// apart.
+    Here(&'a mut Resources, &'a mut Spares, &'a mut HolderSet),
     /// A guest's claims, kept in what its turn asked for, which its host holds it to.
     Claimed,
 }
 
 impl<'a> Keeps<'a> {
-    /// The actor's resources, as its turn's calls reach them, and its buffers, kept under `most_bytes`, as its turn's
-    /// pool: borrowed apart, so a buffer the pool hands out leaves the turn free to use (ADR-0042). In a guest's code,
-    /// which keeps none of the engine's buffers, the pool makes each buffer new and frees it as it drops.
-    pub(crate) fn split(self, most_bytes: usize) -> (Reach<'a>, Pool<'a>) {
+    /// The actor's resources, as its turn's calls reach them, its buffers, kept under `most_bytes`, as its turn's pool,
+    /// and what it holds of its proofs: borrowed apart, so a buffer the pool hands out leaves the turn free to use
+    /// (ADR-0042). In a guest's code, which keeps none of the engine's buffers, the pool makes each buffer new and frees
+    /// it as it drops, and the host holds its proofs.
+    pub(crate) fn split(self, most_bytes: usize) -> (Reach<'a>, Pool<'a>, Reliant<'a>) {
         match self {
-            Self::Here(resources, spares) => (Reach::Here(resources), Pool::kept(spares, most_bytes)),
-            Self::Claimed => (Reach::Claimed, Pool::unkept()),
+            Self::Here(resources, spares, held) => {
+                (Reach::Here(resources), Pool::kept(spares, most_bytes), Reliant::Here(held))
+            }
+            Self::Claimed => (Reach::Claimed, Pool::unkept(), Reliant::Hosted),
         }
     }
 
-    /// The actor's resources alone, as a turn that takes no buffer and runs no job reaches them.
-    pub(crate) fn reach(self) -> Reach<'a> {
+    /// The actor's resources alone, and what it holds of its proofs, as a turn that takes no buffer and runs no job
+    /// reaches them.
+    pub(crate) fn reach(self) -> (Reach<'a>, Reliant<'a>) {
         match self {
-            Self::Here(resources, _) => Reach::Here(resources),
-            Self::Claimed => Reach::Claimed,
+            Self::Here(resources, _, held) => (Reach::Here(resources), Reliant::Here(held)),
+            Self::Claimed => (Reach::Claimed, Reliant::Hosted),
+        }
+    }
+
+    /// What the actor holds of its proofs, lent for a shorter while: what a guard that proves a sender adds to
+    /// (ADR-0054).
+    pub(crate) fn reliant(&mut self) -> Reliant<'_> {
+        match self {
+            Self::Here(_, _, held) => Reliant::Here(held),
+            Self::Claimed => Reliant::Hosted,
         }
     }
 }

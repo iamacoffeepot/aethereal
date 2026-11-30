@@ -156,7 +156,7 @@ fn a_modules_kinds_are_its_whole_pairs_and_their_ids_with_every_kind_its_declara
         depends: vec![Depended { last: segment(kind(4)), above: vec![segment(kind(5))] }],
         spawns: vec![kind(6)],
         handlers: vec![
-            Handled::Kind { kind: kind(7), answers: vec![kind(8)] },
+            Handled::Kind { kind: kind(7), answers: Answers::Kind { id: kind(8) } },
             Handled::Answer { kind: kind(9) },
             Handled::Stage { kind: kind(10) },
             Handled::Ended,

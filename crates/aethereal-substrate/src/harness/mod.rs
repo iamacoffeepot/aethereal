@@ -12,9 +12,10 @@ use crate::program::{Bootstraps, Builds, Program, ProgramError};
 use crate::{Clock, Engine};
 use aethereal_actor::{
     Actor, ActorRef, Actors, Admits, Answered, Bytes, Carries, Declared, ErasedActorRef, Fits, Handled, Handles,
-    Ordered, Owed, Protocol, ProtocolRef, Proven, Reaches, Refused, Relied, Root, Seated, Table, Tie, Time, Unanswered,
+    Ordered, Owed, Protocol, ProtocolRef, Proven, Reaches, Refused, Relied, Relying, Root, Seated, Table, Tie, Time,
+    Unanswered,
 };
-use aethereal_data::{ActorPath, Decode, DecodeError, Encode, EncodeError, Kind, KindId, PathSegment};
+use aethereal_data::{ActorId, ActorPath, Decode, DecodeError, Encode, EncodeError, Kind, KindId, PathSegment};
 use core::any;
 use core::marker::PhantomData;
 use core::time::Duration;
@@ -535,6 +536,14 @@ impl<H: Steps> Harness<H> {
         let id = actor.into().id();
 
         self.host.engine().table().reliances(id)
+    }
+
+    /// What the actor `actor` refers to relies on each guest for, as of the last step: each guest with each reliance
+    /// it holds, in the order the table folded them, and nothing for one that relies on none or has ended (ADR-0054).
+    pub fn holding(&mut self, actor: impl Into<ErasedActorRef>) -> &[(ActorId, Relying)] {
+        let id = actor.into().id();
+
+        self.host.engine().table().holding(id)
     }
 
     /// The state of the actor `actor` refers to, as of the last step.

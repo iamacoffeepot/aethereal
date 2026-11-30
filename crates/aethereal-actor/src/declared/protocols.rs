@@ -90,7 +90,7 @@ pub trait Listed {
     /// tuple's, which are all told. What a proof made at run time relies on a guest for (ADR-0054).
     const RELYING: &'static [Relying];
     /// What a proof of it reads: its id, its kinds, and what each is answered with (ADR-0016, ADR-0054).
-    const PROVING: &'static Proving = &Proving::new(<Self::Kinds as Kinds>::KINDS, Self::RELYING);
+    const PROVING: &'static Proving = &Proving::new(Self::RELYING);
 }
 
 impl<P: Protocol> Listed for P {
