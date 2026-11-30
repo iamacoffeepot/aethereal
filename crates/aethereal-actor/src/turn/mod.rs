@@ -2330,7 +2330,7 @@ impl<Me, F: Guard<Me>> Doing<'_, Me, F> {
     #[cfg(feature = "std")]
     pub fn load_code(&mut self, code: &Bytes) -> Result<Vec<KindName>, Unfit> {
         let guests = self.instances.guests();
-        guests.load(code.id(), self.seat.read(code))?;
+        guests.load(code.id(), self.seat.read(code), self.instances.kinds())?;
 
         Ok(guests.kinds(code.id()))
     }

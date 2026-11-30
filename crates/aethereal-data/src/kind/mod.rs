@@ -3,12 +3,14 @@
 mod id;
 mod key;
 pub mod layout;
+mod module;
 mod name;
 #[cfg(test)]
 pub mod samples;
 
 pub use id::KindId;
 pub use key::KindKey;
+pub use module::{LISTED_BYTES, listed};
 pub use name::KindName;
 
 use crate::Schema;

@@ -43,7 +43,9 @@ pub use json::{
     to_json,
 };
 pub use key::Key;
-pub use kind::{IntoKinds, Kind, KindId, KindKey, KindName};
+#[doc(hidden)]
+pub use kind::listed as __listed;
+pub use kind::{IntoKinds, Kind, KindId, KindKey, KindName, LISTED_BYTES};
 pub use path::{
     ActorId, ActorKey, ActorPath, Instanced, KeyName, Keyed, PathSegment, PathTooDeep, Singleton, Then, TypedKey,
 };

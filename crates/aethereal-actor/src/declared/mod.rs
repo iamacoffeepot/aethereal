@@ -11,6 +11,7 @@
 
 mod depends;
 mod handles;
+mod identity;
 mod list;
 mod lists;
 mod protocols;
@@ -21,6 +22,7 @@ mod tests;
 
 pub use depends::{Depends, DependsOn, Last, RootIs, RootsHold};
 pub use handles::{Handled, HandledList, Handles, Others, Reached, Received, Receives, Untaken};
+pub use identity::KindIdentity;
 pub use list::{Down, Each, Many, One, Pick, Through, TypeList, Whole};
 pub use lists::{At, Lists};
 pub use protocols::{AnsweredAlike, CarriedBy, Carries, Conforms, Covers, HandledBy, Kinds, Listed, Protocol};
@@ -53,11 +55,19 @@ pub struct Declared {
     depends: &'static [&'static TypeSegment],
     /// The kind of each type it spawns: what a guest's host checks each spawn its turn makes against (ADR-0059).
     spawns: &'static [KindId],
+    /// The declaration of each type it spawns, reached through a call, as a type may spawn its own type or one that
+    /// spawns it: what the program's kinds are walked through, from each native type it composes (ADR-0054). None for a
+    /// type a guest's section declares, whose module, not the program, holds the types of `spawns`.
+    spawned: &'static [Declaring],
     /// Each thing it handles.
     handlers: &'static [Handler],
     /// Which kinds a reference to it may be cast to, and whether an actor of it runs code that may move.
     takes: Takes,
 }
+
+/// What reaches the declaration of a type another spawns: a call, so declarations that reach each other are not
+/// constants made of each other.
+pub type Declaring = fn() -> &'static Declared;
 
 /// Which kinds a type answers a cast for (ADR-0016), and whether an actor of it runs code that may move onto other
 /// code (ADR-0054): one field, as every proof reads both, and reads them here in one load.
@@ -100,7 +110,9 @@ impl Declared {
         spawns: &'static [KindId],
         handlers: &'static [Handler],
     ) -> Self {
-        Self { name, id, state, config, keyed, spawner, depends, spawns, handlers, takes: Takes::Listed }
+        let takes = Takes::Listed;
+
+        Self { name, id, state, config, keyed, spawner, depends, spawns, spawned: &[], handlers, takes }
     }
 
     /// The same declaration, as a guest's section declares it: an actor of it runs code that may move (ADR-0015,
@@ -117,7 +129,7 @@ impl Declared {
     pub const fn taking_every_kind(name: KindName, id: KindId, state: StateSchema, config: KindId) -> Self {
         let (keyed, spawner, takes) = (Keyed::Singleton, Spawner::Nobody, Takes::Every);
 
-        Self { name, id, state, config, keyed, spawner, depends: &[], spawns: &[], handlers: &[], takes }
+        Self { name, id, state, config, keyed, spawner, depends: &[], spawns: &[], spawned: &[], handlers: &[], takes }
     }
 
     /// The declaration of the actor type `A`, made when the program is built.
@@ -185,6 +197,12 @@ impl Declared {
     #[must_use]
     pub const fn spawns(&self) -> &'static [KindId] {
         self.spawns
+    }
+
+    /// The declaration of each type it spawns, as the program's own code declares them: none for a type a guest's
+    /// section declares (ADR-0054).
+    pub fn spawned(&self) -> impl Iterator<Item = &'static Self> + use<> {
+        self.spawned.iter().map(|declaring| declaring())
     }
 
     /// Whether it lists the type of kind `kind` among what it spawns: what a guest's host checks a spawn its turn
@@ -310,9 +328,10 @@ impl Declared {
 impl PartialEq for Declared {
     /// Whether the two declare the same: all but the names in their states' schemas, which a spawn does not read, as
     /// each id holds its state's layout (ADR-0006), and whether a guest's section or the program declared it, which is
-    /// where it was read, not what it declares.
+    /// where it was read, not what it declares, nor the declarations of the types it spawns, of the kinds `spawns`
+    /// names, which only the program's own code reaches.
     fn eq(&self, other: &Self) -> bool {
-        let Self { name, id, state: _, config, keyed, spawner, depends, spawns, handlers, takes } = self;
+        let Self { name, id, state: _, config, keyed, spawner, depends, spawns, spawned: _, handlers, takes } = self;
         let takes_every = *takes == Takes::Every;
         let other_takes_every = other.takes == Takes::Every;
 
@@ -334,18 +353,23 @@ impl Eq for Declared {}
 struct Of<A>(PhantomData<A>);
 
 impl<A: ChildOf> Of<A> {
-    const DECLARED: &'static Declared = &Declared::new(
-        A::NAME,
-        KindId::of::<A>(),
-        StateSchema::of::<A>(),
-        KindId::of::<A::Config>(),
-        <A::Key as ActorKey>::KEYED,
-        <A::Parent as Placement>::SPAWNER,
-        <A::Depends as Depends>::CHAINS,
-        <A::Spawns as Spawns>::KINDS,
-        <A::Handles as HandledList<A>>::HANDLERS,
-    )
-    .checked();
+    const DECLARED: &'static Declared = &{
+        let mut declared = Declared::new(
+            A::NAME,
+            KindId::of::<A>(),
+            StateSchema::of::<A>(),
+            KindId::of::<A::Config>(),
+            <A::Key as ActorKey>::KEYED,
+            <A::Parent as Placement>::SPAWNER,
+            <A::Depends as Depends>::CHAINS,
+            <A::Spawns as Spawns>::KINDS,
+            <A::Handles as HandledList<A>>::HANDLERS,
+        );
+        // The program's own code reaches the declaration of each type it spawns, which a guest's section does not.
+        declared.spawned = <A::Spawns as Spawns>::DECLARING;
+
+        declared.checked()
+    };
 }
 
 impl Declared {
@@ -434,26 +458,37 @@ const fn handled_after(handlers: &[Handler], index: usize) -> bool {
 }
 
 /// A handler an actor type has: what it handles, and the kinds it answers with (ADR-0013, ADR-0059).
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Handler {
     role: Role,
     /// The kind it answers its mail with, one or none, as its handler returns it (ADR-0059): none for anything but
     /// mail of a kind, which no sender asks.
     answers: &'static [KindId],
+    /// The kind it handles and the kind it answers with, as the program's own code is built with them: what the
+    /// program's kinds are gathered from (ADR-0054). None for anything but mail of a kind, and for a handler a guest's
+    /// section declares, whose kinds its module lists.
+    kinds: &'static [KindIdentity],
 }
 
 impl Handler {
     /// The handler for `role`, which answers with nothing: a tell's, or one for what is not mail of a kind.
     #[must_use]
     pub const fn new(role: Role) -> Self {
-        Self { role, answers: &[] }
+        Self { role, answers: &[], kinds: &[] }
     }
 
     /// The handler for mail of `kind`, which answers it with the kinds `answers`, one or none, as its handler returns
     /// it (ADR-0059).
     #[must_use]
     pub const fn answering(kind: KindId, answers: &'static [KindId]) -> Self {
-        Self { role: Role::Kind(kind), answers }
+        Self { role: Role::Kind(kind), answers, kinds: &[] }
+    }
+
+    /// The same handler, of the program's own code, whose kind and answers are `kinds` as the program is built with
+    /// them (ADR-0054).
+    #[must_use]
+    pub const fn naming(self, kinds: &'static [KindIdentity]) -> Self {
+        Self { kinds, ..self }
     }
 
     /// What it handles.
@@ -468,7 +503,24 @@ impl Handler {
     pub const fn answers(&self) -> &'static [KindId] {
         self.answers
     }
+
+    /// The kind it handles and the kind it answers with, as the program's own code is built with them: none for a
+    /// handler a guest's section declares (ADR-0054).
+    #[must_use]
+    pub const fn kinds(&self) -> &'static [KindIdentity] {
+        self.kinds
+    }
 }
+
+impl PartialEq for Handler {
+    /// Whether the two handle the same and answer with the same kinds: the ids of the kinds, which hold their names
+    /// and layouts, and not what the program's own code alone names them by.
+    fn eq(&self, other: &Self) -> bool {
+        self.role == other.role && self.answers == other.answers
+    }
+}
+
+impl Eq for Handler {}
 
 /// One thing an actor type handles (ADR-0013).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

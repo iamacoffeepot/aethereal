@@ -4,9 +4,9 @@
 use crate::ActorsWriter;
 use crate::{
     Above, Actors, ActorsReader, Asked, Beginning, BlobId, BlobType, ChildOf, Declared, Fault, Instances, Keeping,
-    Refused, Runs, Seated, Table,
+    ProgramKinds, Refused, Runs, Seated, Table,
 };
-use aethereal_data::{ActorPath, Budget, Decode, KindName, Reader};
+use aethereal_data::{ActorPath, Budget, Decode, KindId, KindName, Reader};
 #[cfg(feature = "std")]
 use aethereal_data::{Encode, EncodeError, Writer};
 use alloc::boxed::Box;
@@ -19,13 +19,14 @@ use alloc::vec::Vec;
 /// carries it, so a turn that spawns from a blob reaches it through what it
 /// is lent. Nothing outside an implementation names a runtime's types.
 pub trait Guests: Send + Sync {
-    /// Takes in the blob `code`, whose bytes are `bytes`, as code its actors can be made from: refused when it is
-    /// not fit to run, and then nothing is made from it.
+    /// Takes in the blob `code`, whose bytes are `bytes`, as code its actors can be made from, in a program that holds
+    /// the kinds `program`: refused when it is not fit to run, or was built with another layout of a named kind the
+    /// program holds, and then nothing is made from it (ADR-0054).
     ///
     /// # Errors
     ///
     /// Why it is not fit.
-    fn load(&self, code: BlobId, bytes: &[u8]) -> Result<(), Unfit>;
+    fn load(&self, code: BlobId, bytes: &[u8], program: &ProgramKinds) -> Result<(), Unfit>;
 
     /// Lets go of the blob `code`, which the engine no longer holds. Nothing when it is not code.
     fn unload(&self, code: BlobId);
@@ -42,6 +43,14 @@ pub trait Guests: Send + Sync {
     /// head of (ADR-0054). None when the blob is not code, as for a host that runs no guests.
     fn kinds(&self, _code: BlobId) -> Vec<KindName> {
         Vec::new()
+    }
+
+    /// Whether the blob `code` was built with the kind `kind`, as its module's `aethereal.kinds` section lists it or
+    /// what it makes names it: what a publish's group is checked against, as a module outside the group built with a
+    /// kind the group drops keeps its guests from moving (ADR-0054). False when the blob is not code, as for a host
+    /// that runs no guests.
+    fn built_with(&self, _code: BlobId, _kind: KindId) -> bool {
+        false
     }
 
     /// Begins `birth`'s child, of the type `made`, from its config's bytes `config`, in its part's instance of the
@@ -77,7 +86,7 @@ pub trait Guests: Send + Sync {
 pub struct NoGuests;
 
 impl Guests for NoGuests {
-    fn load(&self, _: BlobId, _: &[u8]) -> Result<(), Unfit> {
+    fn load(&self, _: BlobId, _: &[u8], _: &ProgramKinds) -> Result<(), Unfit> {
         Err(Unfit::NoRuntime)
     }
 
@@ -146,6 +155,11 @@ impl Links {
         self
     }
 
+    /// The declaration of each type it keeps.
+    pub fn declared(&self) -> impl Iterator<Item = &'static Declared> + '_ {
+        self.linked.iter().map(|link| link.declared)
+    }
+
     /// The type of the kind `kind`: nothing when the program keeps none of it.
     #[must_use]
     pub fn get(&self, kind: &KindName) -> Option<Link> {
@@ -202,9 +216,15 @@ pub enum Unfit {
     Uncompiled(String),
     /// It has no section that declares what it makes, or one that does not read back.
     Undeclared,
+    /// It has no section that lists the kinds it was built with, or one that is not a whole number of key and id
+    /// pairs (ADR-0054).
+    Unlisted,
     /// Its section states the type of this name with a state of another layout than the one its id is made from
     /// (ADR-0006, ADR-0054).
     Misstated(KindName),
+    /// It was built with another layout of the named kind of this name, which the program holds: one its native
+    /// actors handle or answer (ADR-0006, ADR-0054).
+    OtherLayout(KindName),
     /// It lacks the export of this name.
     Unexported(&'static str),
     /// It imports what the host does not give.
