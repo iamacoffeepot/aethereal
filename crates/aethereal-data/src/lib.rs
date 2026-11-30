@@ -201,6 +201,34 @@ pub use schema::{
 ///     On,
 /// }
 /// ```
+///
+/// A written Rust discriminant without `#[plain(selector = N)]` is a compile error, so a variant's wire selector
+/// cannot silently disagree with its written discriminant (ADR-0004):
+///
+/// ```compile_fail
+/// use aethereal_data::Plain;
+///
+/// #[derive(Plain)]
+/// enum Mode {
+///     Off = 3,
+///     On = 7,
+/// }
+/// ```
+///
+/// With explicit `#[plain(selector = N)]` alongside the discriminant, the enum builds:
+///
+/// ```
+/// use aethereal_data::Plain;
+///
+/// #[derive(Plain)]
+/// #[repr(u8)]
+/// enum Mode {
+///     #[plain(selector = 3)]
+///     Off = 3,
+///     #[plain(selector = 7)]
+///     On = 7,
+/// }
+/// ```
 pub use aethereal_data_derive::Plain;
 
 /// Derives `Schema` and the codec over every boundary, for a type that holds a bound value (ADR-0004).
