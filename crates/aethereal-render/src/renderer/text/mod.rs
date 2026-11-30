@@ -28,6 +28,7 @@ use crate::text::{
 };
 use aethereal_actor::{Answered, Bytes, Fault, Level, Reply, Turn};
 use aethereal_data::ActorId;
+use core::iter;
 use core::ops::Range;
 use std::collections::{HashMap, HashSet};
 use std::mem;
@@ -36,8 +37,9 @@ use std::sync::Arc;
 /// What the render root keeps of text: the fonts; the texts laid out, and the texts placed, each by id beside its
 /// maker; the atlas and its texture; the glyph program's layouts, and its pipelines for each shape of pass a text
 /// joined; the batches of glyphs whose jobs run, and the count they are numbered by; the glyphs that fitted nowhere in
-/// the atlas, not asked for again until a text goes; each character no font had that was logged; and how many
-/// `Render`s it has drawn, which says how lately each text was drawn.
+/// the atlas, split between those too large for an empty atlas and those crowded out until an atlas glyph is unpinned;
+/// each character no font had that was logged; and how many `Render`s it has drawn, which says how lately each text
+/// was drawn.
 pub(super) struct Texts {
     pub faces: Faces,
     pub made: Made<Text>,
@@ -48,9 +50,41 @@ pub(super) struct Texts {
     pipelines: HashMap<Shape, Pipelines>,
     batches: Vec<Batch>,
     batched: u64,
-    unfit: HashSet<GlyphKey>,
+    unfit: Unfit,
     logged: HashSet<char>,
     renders: u64,
+}
+
+/// Glyphs that did not fit in the atlas, kept apart by whether releasing texts can ever make room for them.
+#[derive(Default)]
+struct Unfit {
+    /// Glyphs larger than an empty atlas at its longest side: never retried.
+    too_large: HashSet<GlyphKey>,
+    /// Glyphs that fit an empty atlas but were crowded out by other texts' glyphs: retried once a released text
+    /// unpins an atlas glyph.
+    crowded: HashSet<GlyphKey>,
+}
+
+impl Unfit {
+    fn contains(&self, key: &GlyphKey) -> bool {
+        self.too_large.contains(key) || self.crowded.contains(key)
+    }
+
+    fn mark(&mut self, key: GlyphKey, can_fit: bool) {
+        if can_fit {
+            self.crowded.insert(key);
+        } else {
+            self.too_large.insert(key);
+        }
+    }
+
+    fn has_crowded(&self) -> bool {
+        !self.crowded.is_empty()
+    }
+
+    fn clear_crowded(&mut self) {
+        self.crowded.clear();
+    }
 }
 
 /// The GPU as a turn opens it: its device and its queue, held apart, as a turn opens one resource at a time.
@@ -135,7 +169,7 @@ impl Texts {
             pipelines: HashMap::new(),
             batches: Vec::new(),
             batched: 0,
-            unfit: HashSet::new(),
+            unfit: Unfit::default(),
             logged: HashSet::new(),
             renders: 0,
         }
@@ -283,10 +317,10 @@ impl Texts {
             texels.insert(*key, start..end);
             start = end;
         }
-        let added: Vec<(GlyphKey, Field)> = keys.into_iter().zip(fields.iter().copied()).collect();
+        let incoming: Vec<(GlyphKey, Field)> = keys.into_iter().zip(fields.iter().copied()).collect();
 
         let drawn = self.recency();
-        let added = self.atlas.add(&added, &drawn, self.renders);
+        let added = self.atlas.add(&incoming, &drawn, self.renders);
         let (device, queue) = gpu;
         self.texture.arrange(device, queue, &added.arranged);
         for (key, slot) in &added.placed {
@@ -295,7 +329,13 @@ impl Texts {
                 self.texture.write(queue, *slot, field);
             }
         }
-        self.unfit.extend(added.unfit.iter().copied());
+        for key in &added.unfit {
+            let can_fit = incoming
+                .iter()
+                .find(|(candidate, _)| candidate == key)
+                .is_some_and(|(_, field)| self.atlas.can_fit(*field));
+            self.unfit.mark(*key, can_fit);
+        }
 
         added.unfit
     }
@@ -384,9 +424,9 @@ impl Texts {
     /// Releases the text `text`, when `by` made it, with its placements.
     pub fn release_text(&mut self, text: u64, by: ActorId, lists: &mut Lists) -> Owned<()> {
         let released = self.made.release(text, by);
-        if let Owned::Mine(_) = &released {
+        if let Owned::Mine(released_text) = &released {
             self.release_placements_of(text, lists);
-            self.unfit.clear();
+            self.maybe_retry_crowded([released_text]);
         }
 
         released.map(drop)
@@ -396,11 +436,41 @@ impl Texts {
     /// font released leaves the fonts that fall back on it, and the texts laid out in it, as they were.
     pub fn ended(&mut self, maker: ActorId, lists: &mut Lists) {
         self.faces.made.release_all(maker);
-        for (text, _) in self.made.release_all(maker) {
-            self.release_placements_of(text, lists);
-            self.unfit.clear();
+        let released = self.made.release_all(maker);
+        for (text, _) in &released {
+            self.release_placements_of(*text, lists);
         }
+        self.maybe_retry_crowded(released.iter().map(|(_, text)| text));
         self.placed.release_all(maker);
+    }
+
+    /// Clears crowded glyphs to try again when any text of `released` held an atlas glyph whose recency dropped or
+    /// that no remaining text shows. Glyphs too large for an empty atlas are never cleared.
+    fn maybe_retry_crowded<'a>(&mut self, released: impl IntoIterator<Item = &'a Text>) {
+        if !self.unfit.has_crowded() {
+            return;
+        }
+        let mut released_shown = released.into_iter().filter_map(|text| {
+            let built = match &text.shown {
+                Shown::Ready { shown } | Shown::Rewriting { shown, .. } => shown,
+                Shown::Waiting { .. } => return None,
+            };
+            Some((text, built))
+        });
+        let Some(first) = released_shown.next() else {
+            return;
+        };
+        let remaining = self.recency();
+        let freed = iter::once(first).chain(released_shown).any(|(text, built)| {
+            text.typeface.keys(&built.laid).any(|key| {
+                let in_atlas = self.atlas.slot(key).is_some();
+                let still_pinned = remaining.get(&key).is_some_and(|drawn| *drawn >= text.drawn);
+                in_atlas && !still_pinned
+            })
+        });
+        if freed {
+            self.unfit.clear_crowded();
+        }
     }
 
     /// The glyph program's pipelines for passes of `shape`, made the first time a text joins one.

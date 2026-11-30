@@ -15,7 +15,8 @@ use crate::renderer::tests::{MAKER, kept, window};
 use crate::renderer::{Reading, copy_frame, mapped_bytes};
 use crate::shape::{ColourFormat, Samples};
 use crate::text::faces::FontKey;
-use crate::text::generate::generate;
+use crate::text::faces::tests::faces;
+use crate::text::generate::{Ink, generate};
 use crate::text::{Clip, Colour, Font, Layer, Run, TextJoin, TextPlacementRefused, widest_outline};
 use crate::texture::TextureFormat;
 use crate::{Gpu, frame};
@@ -243,6 +244,67 @@ fn only_a_text_s_maker_writes_or_releases_it_and_releasing_it_takes_every_placem
     assert_eq!(kept.text.release_text(text.id, MAKER, &mut kept.lists), Owned::Mine(()));
     assert_eq!(drawn_in_main(&kept), Vec::<u64>::new());
     assert_eq!(kept.lists.all().count(), 0, "the other's list lets go of its placement");
+}
+
+#[test]
+fn releasing_unrelated_texts_does_not_retry_unfit_glyphs_and_oversized_glyphs_stay_unfit() {
+    // Catches releasing a waiting text or a text whose atlas glyphs stay pinned by another text clearing every unfit
+    // glyph and spawning a job per release; and a glyph larger than the atlas itself being retried even after room is
+    // freed.
+    let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let gpu = (&device, &queue);
+    let mut kept = kept(&device);
+    kept.text = Texts::new(&device, 64, kept.picker.layout(), faces());
+
+    let field_of = |side| Field { width: side, height: side, left: 0, top: 0, ink: Ink::Field };
+    assert!(kept.text.atlas.can_fit(field_of(63)));
+    assert!(!kept.text.atlas.can_fit(field_of(64)));
+    assert!(kept.text.atlas.can_fit(field_of(0)));
+    assert!(!kept.text.atlas.can_fit(Field { width: u32::MAX, height: 1, left: 0, top: 0, ink: Ink::Field }));
+
+    let first = made(&mut kept, MAKER, "a", 20.0);
+    let shared = made(&mut kept, OTHER, "a", 20.0);
+    let first_placed = placed_text(&mut kept, &device, (MAKER, first), Vec2::ZERO);
+    let shared_placed = placed_text(&mut kept, &device, (OTHER, shared), Vec2::ZERO);
+    assert_eq!(kept.listed(main_list(&[first_placed]), MAKER), Ok(()));
+    assert_eq!(kept.listed(main_list(&[shared_placed]), OTHER), Ok(()));
+
+    let Some((_, Generating { batch })) = kept.text.wanted() else {
+        panic!("a is wanted");
+    };
+    let filled = vec![0u8; 60 * 60 * 4];
+    assert_eq!(kept.text.generated(gpu, batch, &[field_of(60)], &filled), Vec::new());
+    kept.text.refresh(gpu);
+    kept.text.mark_drawn(&kept.lists);
+
+    let _crowded = made(&mut kept, MAKER, "b", 20.0);
+    let Some((_, Generating { batch })) = kept.text.wanted() else {
+        panic!("b is wanted");
+    };
+    assert_eq!(kept.text.generated(gpu, batch, &[field_of(60)], &filled), keys_of(&kept, "b"));
+
+    let _oversized = made(&mut kept, MAKER, "c", 20.0);
+    let Some((_, Generating { batch })) = kept.text.wanted() else {
+        panic!("c is wanted");
+    };
+    let huge = vec![0u8; 80 * 80 * 4];
+    assert_eq!(kept.text.generated(gpu, batch, &[field_of(80)], &huge), keys_of(&kept, "c"));
+    assert!(kept.text.wanted().is_none(), "both crowded and oversized glyphs are not retried");
+
+    let waiting = made(&mut kept, MAKER, "d", 20.0);
+    assert_eq!(kept.text.release_text(waiting.id, MAKER, &mut kept.lists), Owned::Mine(()));
+    assert!(kept.text.wanted().is_none(), "releasing a waiting text frees no atlas slot");
+
+    assert_eq!(kept.text.release_text(first.id, MAKER, &mut kept.lists), Owned::Mine(()));
+    assert!(kept.text.wanted().is_none(), "a stays pinned at the latest render by the other text");
+
+    kept.text.ended(OTHER, &mut kept.lists);
+    let Some((wanted, Generating { batch })) = kept.text.wanted() else {
+        panic!("releasing the last text pinning a retries the crowded glyph b");
+    };
+    assert_eq!(wanted.glyphs.len(), 1, "only the crowded glyph b is retried, not the oversized glyph c");
+    assert_eq!(kept.text.batches.last().map(|batched| batched.keys.as_slice()), Some(keys_of(&kept, "b").as_slice()));
+    assert_eq!(kept.text.batches.last().map(|batched| batched.batch), Some(batch));
 }
 
 #[test]
