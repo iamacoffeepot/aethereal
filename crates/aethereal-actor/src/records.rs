@@ -581,6 +581,11 @@ pub fn refusal(refused: &Refused) -> u64 {
         // A guest's code opens no publisher, so its turn refuses its own publish before it reads the group's blobs, and no
         // host is asked one: no guest is refused a group twice made, or for the modules that depend on it (ADR-0054).
         Refused::NotPublisher | Refused::Twice(_) | Refused::Dependents(_) => 10,
+        // A guest spawns no child by its kind's name, so no host refuses one for what only such a spawn is refused for
+        // (ADR-0059).
+        Refused::Nonconforming => 11,
+        Refused::Config => 13,
+        Refused::Unplaced => 14,
     }
 }
 

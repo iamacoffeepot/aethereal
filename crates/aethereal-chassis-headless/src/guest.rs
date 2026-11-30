@@ -1385,6 +1385,12 @@ impl Guests for Runtime {
         codes.get(&code)?.types.iter().copied().find(|made| *made.declared == *declared)
     }
 
+    fn named(&self, code: BlobId, kind: &KindName) -> Option<&'static BlobType> {
+        let codes = self.codes.read().ok()?;
+
+        codes.get(&code)?.of_kind(kind)
+    }
+
     fn module(&self, code: BlobId) -> Option<aethereal_actor::Module> {
         let codes = self.codes.read().ok()?;
 

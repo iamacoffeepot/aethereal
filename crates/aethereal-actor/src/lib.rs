@@ -84,9 +84,9 @@ pub use buffer::{Buffer, BufferGroup, Pool};
 #[cfg(feature = "std")]
 pub use controller::{Controller, Requests};
 pub use declared::{
-    AnsweredAlike, At, CarriedBy, Carries, Conforms, Covers, Declared, Declaring, Depends, DependsOn, Down, Each,
-    Handled, HandledBy, HandledList, Handler, Handles, KindIdentity, Kinds, Last, Listed, Listing, Lists, Many, One,
-    Others, Pick, Protocol, Reached, Received, Receives, Role, RootIs, RootsHold, Spawns, StateSchema, Through,
+    AnsweredAlike, At, ByName, CarriedBy, Carries, Conforms, Covers, Declared, Declaring, Depends, DependsOn, Down,
+    Each, Handled, HandledBy, HandledList, Handler, Handles, KindIdentity, Kinds, Last, Listed, Listing, Lists, Many,
+    One, Others, Pick, Protocol, Reached, Received, Receives, Role, RootIs, RootsHold, Spawns, StateSchema, Through,
     TypeList, Untaken, Whole,
 };
 pub use due::Due;
@@ -177,6 +177,8 @@ pub use aethereal_data_derive::Portability;
 /// Items the derives expand to; not part of the public interface.
 #[doc(hidden)]
 pub mod __derive {
+    /// What a named protocol's entry in a spawns list names no kinds of.
+    pub use aethereal_data::KindId;
     /// The codec a field of a portable form is read with.
     pub use aethereal_data::{Decode, Schema};
 }

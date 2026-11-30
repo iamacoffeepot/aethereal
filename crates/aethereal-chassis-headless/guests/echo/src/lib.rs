@@ -645,6 +645,9 @@ const fn refused(refused: &Refused) -> u64 {
         Refused::Missing(_) => 8,
         Refused::NoHead => 9,
         Refused::NotPublisher | Refused::Twice(_) | Refused::Dependents(_) => 10,
+        Refused::Nonconforming => 11,
+        Refused::Config => 13,
+        Refused::Unplaced => 14,
     }
 }
 

@@ -1,6 +1,6 @@
 //! Where an actor may stand: the one place each type declares, beneath its parent's type or at the top (ADR-0022).
 
-use crate::declared::{At, Each, Many, One, Pick, Through, TypeList};
+use crate::declared::{At, ByName, Each, Many, One, Pick, Through, TypeList};
 use crate::{Actor, ActorRef, ErasedActorRef, Follow, Here, Seated, Skip};
 use aethereal_data::KindId;
 
@@ -319,7 +319,8 @@ impl<C> PlacesBeneath<C, C> for Recursive {}
 /// build check, which follows each type's list, walks every type an actor spawns (ADR-0059).
 ///
 /// A type is found in a tuple, nested as deep as it nests, and in an [`Each<L>`] [`Through`] the path into `L` that
-/// the generic code that spawns it states.
+/// the generic code that spawns it states. A named protocol is found as a type is, for a spawn by name under it
+/// (ADR-0059: `turn.spawn_named`).
 ///
 /// A type that spawns what its list leaves out does not build, as `Host` spawning a `Lens` its `#[actor(spawns(…))]`
 /// does not list:
@@ -386,6 +387,9 @@ pub trait ListedBy<L, Me, C, I> {}
 
 // A list of one type lists that type: the type sought is here.
 impl<Me, C> ListedBy<C, Me, C, Here> for One {}
+
+// A named protocol lists itself, as what an actor spawns by name under it: the protocol sought is here.
+impl<Me, P> ListedBy<P, Me, P, Here> for ByName {}
 
 impl<L: ListsEach<Me, C, I>, Me, C, I> ListedBy<L, Me, C, I> for Many {}
 

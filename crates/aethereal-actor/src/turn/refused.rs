@@ -6,8 +6,8 @@ use alloc::vec::Vec;
 use core::error::Error;
 use core::fmt;
 
-/// Why a spawn gave no child (ADR-0009), a put no blob (ADR-0014), or a publish no head (ADR-0054). The actor handles it
-/// in the handler that asked.
+/// Why a spawn gave no child (ADR-0009, ADR-0059), a put no blob (ADR-0014), or a publish no head (ADR-0054). The actor
+/// handles it in the handler that asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refused {
     /// The kind and key have been used beneath this actor, by a child that is live or one that has ended.
@@ -32,6 +32,16 @@ pub enum Refused {
     /// The child was to be made from its kind's head, and the heads view shows its kind none: nothing has published
     /// code for it (ADR-0054).
     NoHead,
+    /// The child was spawned by its kind's name under a protocol, and the head's type does not take every kind of the
+    /// protocol, or answers one the protocol carries as answered with another kind or none: what the child would be
+    /// relied on for, which every code it moves onto must keep (ADR-0054, ADR-0059).
+    Nonconforming,
+    /// The child was spawned by its kind's name, and the config it was handed is not of the kind the head's type is
+    /// configured by (ADR-0059).
+    Config,
+    /// The child was spawned by its kind's name, and the head's type does not stand beneath this actor's type, as its
+    /// parent says, or is not keyed as the key it was spawned under is (ADR-0022, ADR-0059).
+    Unplaced,
     /// The handle a publish was asked with names no publisher this actor holds: only the actor that holds the engine's
     /// one publisher moves a head, and a guest's code, which opens no resource, never does (ADR-0054).
     NotPublisher,
@@ -72,6 +82,16 @@ impl fmt::Display for Refused {
                 )
             }
             Self::NoHead => write!(f, "spawn: the child's kind has no head: no code has been published for it"),
+            Self::Nonconforming => {
+                write!(f, "spawn by name: the head's type does not take the protocol as it carries it")
+            }
+            Self::Config => write!(f, "spawn by name: the config is not of the kind the head's type is configured by"),
+            Self::Unplaced => {
+                write!(
+                    f,
+                    "spawn by name: the head's type does not stand beneath this actor, or under a key of this keying"
+                )
+            }
             Self::NotPublisher => write!(f, "publish: the handle names no publisher this actor holds"),
             Self::Twice(name) => write!(f, "publish: two modules of the group make {}", name.as_str()),
             Self::Dependents(dependents) => {

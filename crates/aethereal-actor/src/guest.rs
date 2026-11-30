@@ -1440,6 +1440,12 @@ impl Guests for Calling {
         })
     }
 
+    /// Nothing: a guest takes in no code, so it reads no blob's types it does not hold. Its host does not spawn a child
+    /// by name for it, and it opens no publisher to publish any blob with.
+    fn named(&self, _: BlobId, _: &KindName) -> Option<&'static BlobType> {
+        None
+    }
+
     fn begin(
         &self,
         _: &Bytes,
