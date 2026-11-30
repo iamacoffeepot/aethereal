@@ -81,3 +81,23 @@ fn the_window_is_the_last_minute() {
     assert_eq!(window.len(), usize::try_from(WINDOW_NANOS / SECOND).unwrap_or_default());
     assert_eq!((window.first(), window.last()), (Some(&119), Some(&60)));
 }
+
+/// High-rate samples in `Binned` thin per slice so retained samples and `window()` stay bounded while `newest()` still
+/// reports the exact last pushed sample.
+#[test]
+fn high_rate_samples_stay_bounded_and_keep_exact_newest() {
+    use super::{MOST_KEPT, SLICE_NANOS};
+    use crate::frames::KEPT_NANOS;
+
+    let mut binned = Binned::<Sum>::default();
+    let step_nanos = SECOND / 3_000;
+    for index in 1..=300_000_u64 {
+        binned.push(index * step_nanos, index);
+    }
+
+    let kept_cap = usize::try_from(KEPT_NANOS / SLICE_NANOS + 2).unwrap_or_default() * MOST_KEPT;
+    let window_cap = usize::try_from(WINDOW_NANOS / SLICE_NANOS + 2).unwrap_or_default() * MOST_KEPT;
+    assert!(binned.samples.len() <= kept_cap, "retained {} past {kept_cap}", binned.samples.len());
+    assert!(binned.window().count() <= window_cap);
+    assert_eq!(binned.newest(), Some(300_000));
+}
