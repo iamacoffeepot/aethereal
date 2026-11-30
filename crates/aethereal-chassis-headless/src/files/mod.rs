@@ -74,10 +74,12 @@ pub struct Directories {
     threads: Vec<JoinHandle<()>>,
 }
 
-/// What the threads share: the reads, writes, and listings asked and not yet taken, and whether to stop. The queue is how each
-/// crosses from the thread that polls it to one that blocks on the disk, which no turn's mail reaches.
+/// What the threads share: the reads, writes, and listings asked and not yet taken, the byte budget for a read, and
+/// whether to stop. The queue is how each crosses from the thread that polls it to one that blocks on the disk, which
+/// no turn's mail reaches.
 struct Shared {
     asked: SegQueue<Asked>,
+    most_bytes: usize,
     stopping: AtomicBool,
 }
 
@@ -128,15 +130,16 @@ impl Outcome for Result<Vec<FilePath>, Unlisted> {
 }
 
 impl Directories {
-    /// The storage reading the directories `roots` names, on as many threads as it says, one at the least.
+    /// The storage reading the directories `roots` names, on as many threads as it says, one at the least, refusing
+    /// reads past `most_bytes`.
     ///
     /// # Panics
     ///
     /// Panics when the host cannot make a thread.
     #[must_use]
-    pub fn new(roots: &FileRoots) -> Self {
+    pub fn new(roots: &FileRoots, most_bytes: usize) -> Self {
         let count = usize::try_from(roots.readers).ok().and_then(NonZeroUsize::new).unwrap_or(NonZeroUsize::MIN);
-        let shared = Arc::new(Shared { asked: SegQueue::new(), stopping: AtomicBool::new(false) });
+        let shared = Arc::new(Shared { asked: SegQueue::new(), most_bytes, stopping: AtomicBool::new(false) });
         let threads: Vec<JoinHandle<()>> = (0..count.get())
             .map(|number| {
                 let shared = Arc::clone(&shared);
@@ -239,7 +242,7 @@ impl Bootstrap<Headless> for Files {
     type Provides = ();
 
     async fn bootstrap(roots: FileRoots, (): (), cx: &mut Bootstrapping<'_, Headless, Self>) -> Result<(), Unbuilt> {
-        cx.serve(Service::<dyn Storage>::of(Arc::new(Directories::new(&roots))));
+        cx.serve(Service::<dyn Storage>::of(Arc::new(Directories::new(&roots, cx.blob_bytes()))));
         cx.begin(&(), FilesConfig)?;
 
         Ok(())
@@ -252,7 +255,7 @@ fn work(shared: &Shared) {
         while let Some(asked) = shared.asked.pop() {
             match asked {
                 Asked::Read { file, mut lent, delivery } => {
-                    let bytes = read_whole(&file, &mut lent).map_err(|error| unread(error.kind()));
+                    let bytes = read_whole(&file, &mut lent, shared.most_bytes);
                     deliver(&delivery, Read { bytes, lent });
                 }
                 Asked::Write { file, sibling, bytes, delivery } => {
@@ -289,21 +292,62 @@ fn sibling(file: &Path, number: usize) -> PathBuf {
     file.with_file_name(format!(".{name}.{}-{number}.saving", process::id()))
 }
 
-/// Reads the whole of `file` into a buffer taken from `lent` for its size, as `fs::read` reads one into a new buffer:
-/// the size is a hint, and a file that grows as it is read grows the buffer. A buffer taken for a read that failed is
-/// kept in `lent` again.
-fn read_whole(file: &Path, lent: &mut Spares) -> io::Result<Vec<u8>> {
-    let mut opened = File::open(file)?;
-    // A size the host cannot hold is no hint: the read fails as it runs out of room.
-    let size = opened.metadata().map_or(0, |metadata| usize::try_from(metadata.len()).unwrap_or(0));
-    let mut bytes = lent.take(size);
-    let read = opened.read_to_end(&mut bytes);
-    if let Err(error) = read {
-        lent.keep(bytes, usize::MAX);
-        return Err(error);
+/// Reads the whole of `file`, when it is a regular file of at most `most_bytes`, into a buffer taken from `lent` for
+/// its size. Non-regular files are refused before opening so a pipe never blocks a reader thread, and the read is
+/// capped at `most_bytes + 1` bytes so a file that grows past the budget as it is read fails without filling memory. A
+/// buffer taken for a read that failed is kept in `lent` again.
+fn read_whole(file: &Path, lent: &mut Spares, most_bytes: usize) -> Result<Vec<u8>, Unread> {
+    // Asked before the file is opened, so a pipe, which an open would wait on, is never opened.
+    let found = fs::metadata(file).map_err(|error| unread(error.kind()))?;
+    check_readable(&found, most_bytes)?;
+    let opened = File::open(file).map_err(|error| unread(error.kind()))?;
+    let metadata = opened.metadata().map_err(|error| unread(error.kind()))?;
+    check_readable(&metadata, most_bytes)?;
+    let hint_bytes = usize::try_from(metadata.len()).unwrap_or(0);
+
+    read_capped(opened, lent, hint_bytes, most_bytes)
+}
+
+/// Whether `metadata` is of a file that may be read: a directory is missing, any other non-regular file fails, and a
+/// file larger than `most_bytes` fails before it is read.
+fn check_readable(metadata: &fs::Metadata, most_bytes: usize) -> Result<(), Unread> {
+    if metadata.is_dir() {
+        return Err(Unread::Missing);
+    }
+    if !metadata.is_file() {
+        return Err(Unread::Failed);
+    }
+    let limit = u64::try_from(most_bytes).unwrap_or(u64::MAX);
+    if metadata.len() > limit {
+        return Err(Unread::Failed);
     }
 
-    Ok(bytes)
+    Ok(())
+}
+
+/// Reads at most `most_bytes` from `reader` into a buffer taken from `lent` for `hint_bytes`, reading at most one byte
+/// past the budget to detect a file that grew while it was read. A buffer taken for a read that failed is kept in
+/// `lent` again.
+fn read_capped(
+    reader: impl io::Read,
+    lent: &mut Spares,
+    hint_bytes: usize,
+    most_bytes: usize,
+) -> Result<Vec<u8>, Unread> {
+    let mut bytes = lent.take(hint_bytes);
+    let limit = u64::try_from(most_bytes).unwrap_or(u64::MAX).saturating_add(1);
+    let read = reader.take(limit).read_to_end(&mut bytes);
+    match read {
+        Ok(_) if bytes.len() <= most_bytes => Ok(bytes),
+        Ok(_) => {
+            lent.keep(bytes, usize::MAX);
+            Err(Unread::Failed)
+        }
+        Err(error) => {
+            lent.keep(bytes, usize::MAX);
+            Err(unread(error.kind()))
+        }
+    }
 }
 
 /// Writes `bytes` as the whole of `file`: makes the directories it is in, writes `sibling` and syncs it, and renames it

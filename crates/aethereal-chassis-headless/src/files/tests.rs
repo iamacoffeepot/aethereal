@@ -8,6 +8,9 @@ use aethereal_substrate::harness::{Harness, Unheard};
 use std::env;
 use std::process;
 
+/// A read budget roomy enough for the small test files that do not test the limit.
+const BUDGET_BYTES: usize = 1 << 20;
+
 /// A directory of files, named for `test`, removed when dropped: the assets' directory, and the saves' and the code's
 /// beside it.
 struct Dir(PathBuf);
@@ -117,7 +120,7 @@ fn a_file_is_read_beneath_its_namespace_s_directory() {
     // Catches a path joined to the wrong directory or not at all, a read whose bytes never wake the job that polls
     // it, and many reads at once on few threads lost or handed to the wrong read.
     let dir = Dir::new("read", &[("tiles/grass.png", b"grass"), ("a.txt", b"a")]);
-    let storage = Directories::new(&dir.roots(2));
+    let storage = Directories::new(&dir.roots(2), BUDGET_BYTES);
 
     assert_eq!(read(&storage, "tiles/grass.png"), Ok(b"grass".to_vec()));
     assert_eq!(read(&storage, "a.txt"), Ok(b"a".to_vec()));
@@ -134,7 +137,7 @@ fn a_read_lands_in_a_lent_buffer_that_fits_and_gives_back_one_that_does_not() {
     // Catches a read into a new buffer though one it was lent fits the file, and a lent buffer the read did not use
     // dropped rather than given back, which the actor that lent it then never gets back.
     let dir = Dir::new("lent", &[("big.bin", &[1; 3000]), ("small.bin", b"small")]);
-    let storage = Directories::new(&dir.roots(1));
+    let storage = Directories::new(&dir.roots(1), BUDGET_BYTES);
     let (fits, fits_at) = lent(4096);
     let (too_big, too_big_at) = lent(4096);
 
@@ -159,7 +162,7 @@ fn a_file_that_is_not_there_is_missing() {
     // Catches a missing file, or a directory where a file was asked for, answered as a failure the asker cannot tell
     // from a broken disk.
     let dir = Dir::new("missing", &[("tiles/grass.png", b"grass")]);
-    let storage = Directories::new(&dir.roots(1));
+    let storage = Directories::new(&dir.roots(1), BUDGET_BYTES);
 
     assert_eq!(read(&storage, "tiles/stone.png"), Err(Unread::Missing));
     assert_eq!(read(&storage, "tiles"), Err(Unread::Missing));
@@ -170,7 +173,7 @@ fn a_save_is_written_whole_beneath_directories_it_makes_and_read_back() {
     // Catches a write to the wrong directory or a read of `Save` from the assets', directories a path names left
     // unmade (every first save in a slot failing), and a write whose bytes never wake the job that polls it.
     let dir = Dir::new("save", &[]);
-    let storage = Directories::new(&dir.roots(2));
+    let storage = Directories::new(&dir.roots(2), BUDGET_BYTES);
 
     assert_eq!(write(&storage, Namespace::Save, "slots/one/game.sav", b"saved"), Ok(()));
 
@@ -183,7 +186,7 @@ fn a_write_replaces_the_file_whole_and_leaves_no_sibling() {
     // Catches a write into the file where it is, which keeps the tail of a longer file it replaces and lets a reader
     // see half of it, and a sibling left beside the file once it was renamed or failed.
     let dir = Dir::new("replace", &[]);
-    let storage = Directories::new(&dir.roots(1));
+    let storage = Directories::new(&dir.roots(1), BUDGET_BYTES);
 
     assert_eq!(write(&storage, Namespace::Save, "game.sav", b"a long first save"), Ok(()));
     assert_eq!(write(&storage, Namespace::Save, "game.sav", b"short"), Ok(()));
@@ -197,7 +200,7 @@ fn writes_of_one_file_at_once_each_land_whole() {
     // Catches two writes sharing one sibling, which write over each other's bytes or rename the other's away, and so
     // fail or leave a file of neither.
     let dir = Dir::new("together", &[]);
-    let storage = Directories::new(&dir.roots(4));
+    let storage = Directories::new(&dir.roots(4), BUDGET_BYTES);
     let path = checked("game.sav");
     let saves: Vec<Vec<u8>> = (0..16u8).map(|number| vec![number; 4096]).collect();
 
@@ -218,7 +221,7 @@ fn writes_of_one_file_at_once_each_land_whole() {
 fn a_write_beneath_a_file_or_over_a_directory_fails() {
     // Catches a write the disk refused answered as done, and a failed write that leaves its sibling behind.
     let dir = Dir::new("refused", &[]);
-    let storage = Directories::new(&dir.roots(1));
+    let storage = Directories::new(&dir.roots(1), BUDGET_BYTES);
     assert_eq!(write(&storage, Namespace::Save, "game.sav", b"saved"), Ok(()));
     assert_eq!(write(&storage, Namespace::Save, "slots/one.sav", b"saved"), Ok(()));
 
@@ -240,7 +243,7 @@ fn an_append_makes_a_missing_file_and_appends_land_in_the_order_answered() {
     // (every first transcript lost), one that truncates or replaces the file, and appends sent one at a time that
     // land out of order on threads of their own.
     let dir = Dir::new("append", &[]);
-    let storage = Directories::new(&dir.roots(4));
+    let storage = Directories::new(&dir.roots(4), BUDGET_BYTES);
 
     for number in 0..16u8 {
         assert_eq!(append(&storage, Namespace::Save, "sessions/1/transcript", &[number; 3]), Ok(()));
@@ -256,7 +259,7 @@ fn the_storage_writes_no_asset() {
     // Catches a storage that writes the files the program ships with when asked directly, past the capability's
     // check.
     let dir = Dir::new("assets", &[("a.txt", b"a")]);
-    let storage = Directories::new(&dir.roots(1));
+    let storage = Directories::new(&dir.roots(1), BUDGET_BYTES);
 
     assert_eq!(write(&storage, Namespace::Assets, "a.txt", b"b"), Err(Unwritten::ReadOnly));
     assert_eq!(write(&storage, Namespace::Assets, "new.txt", b"b"), Err(Unwritten::ReadOnly));
@@ -290,7 +293,7 @@ fn code_lists_the_modules_directly_in_its_directory_and_reads_each() {
             ("Upper.wasm", b"upper"),
         ],
     );
-    let storage = Directories::new(&dir.roots(2));
+    let storage = Directories::new(&dir.roots(2), BUDGET_BYTES);
 
     assert_eq!(list(&storage, Namespace::Code), Ok(vec![checked("a.wasm"), checked("b.wasm")]));
     assert_eq!(read_in(&storage, Namespace::Code, "b.wasm"), Ok(b"b".to_vec()));
@@ -301,7 +304,7 @@ fn code_with_no_directory_is_missing_and_a_namespace_not_listed_is_refused() {
     // Catches a program with no code answered as one with none in it, which a library could not tell from a wrong
     // setting, and a storage that lists the assets or the saves when asked directly, past the capability's check.
     let dir = Dir::new("code-missing", &[("a.wasm", b"an asset")]);
-    let storage = Directories::new(&dir.roots(1));
+    let storage = Directories::new(&dir.roots(1), BUDGET_BYTES);
 
     assert_eq!(list(&storage, Namespace::Code), Err(Unlisted::Missing));
     assert_eq!(list(&storage, Namespace::Assets), Err(Unlisted::NotListed));
@@ -444,4 +447,50 @@ fn an_actor_lists_code_through_the_file_capability_and_assets_is_refused_in_the_
     assert_eq!(listed, Answered::Yes(FilesListed::Listed { paths: vec![checked("guest.wasm")] }));
 
     Ok(())
+}
+
+#[test]
+fn a_file_over_the_budget_fails_and_gives_back_its_lent_buffer() {
+    // Catches a read that loads a file over the blob budget into memory before refusing it, an off-by-one at the
+    // budget boundary, a file that grows past the budget while being read, and a lent buffer dropped on refusal.
+    let dir = Dir::new("budget", &[("fits.bin", &[1; 8]), ("over.bin", &[2; 9])]);
+    let storage = Directories::new(&dir.roots(1), 8);
+    let (spare, spare_at) = lent(64);
+
+    assert_eq!(read(&storage, "fits.bin"), Ok(vec![1; 8]));
+
+    let over = pollster::block_on(storage.read(Namespace::Assets, &checked("over.bin"), spare));
+    assert_eq!(over.bytes, Err(Unread::Failed));
+    let mut given_back = over.lent;
+    assert!(!given_back.is_empty(), "the lent buffer is given back when a read is refused");
+    let unused = given_back.take(64);
+    assert_eq!(unused.as_ptr(), spare_at);
+
+    let (mut growing_lent, growing_at) = lent(64);
+    assert_eq!(read_capped(io::repeat(b'x'), &mut growing_lent, 4, 8), Err(Unread::Failed));
+    assert!(!growing_lent.is_empty(), "the lent buffer is given back when a growing read overflows");
+    let returned = growing_lent.take(64);
+    assert_eq!(returned.as_ptr(), growing_at);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_is_refused_without_blocking_its_reader_thread() {
+    // Catches a reader that opens a non-regular file before checking its type, which blocks a reader thread for good
+    // on a FIFO with no writer.
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = Dir::new("fifo", &[("after.txt", b"after")]);
+    let fifo = dir.file(Namespace::Assets, "pipe");
+    let Ok(path) = CString::new(fifo.as_os_str().as_bytes()) else {
+        panic!("the FIFO path holds no NUL byte");
+    };
+    // SAFETY: `path` is a valid NUL-terminated C string pointing inside this test's temporary directory.
+    let made = unsafe { libc::mkfifo(path.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "the test creates a FIFO");
+    let storage = Directories::new(&dir.roots(1), BUDGET_BYTES);
+
+    assert_eq!(read(&storage, "pipe"), Err(Unread::Failed));
+    assert_eq!(read(&storage, "after.txt"), Ok(b"after".to_vec()));
 }

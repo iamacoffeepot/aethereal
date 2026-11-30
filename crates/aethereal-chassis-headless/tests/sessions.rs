@@ -2678,7 +2678,7 @@ impl Bootstrap<Headless> for Recorder {
 
     async fn bootstrap(roots: FileRoots, (): (), cx: &mut Bootstrapping<'_, Headless, Self>) -> Result<(), Unbuilt> {
         let log = PathBuf::from(&roots.save).with_file_name("writes.log");
-        let recording = Recording { directories: Directories::new(&roots), log };
+        let recording = Recording { directories: Directories::new(&roots, cx.blob_bytes()), log };
         cx.serve(Service::<dyn Storage>::of(Arc::new(recording)));
         cx.begin(&(), Unset)?;
 
@@ -2863,7 +2863,7 @@ impl Bootstrap<Headless> for Withholder {
         (): (),
         cx: &mut Bootstrapping<'_, Headless, Self>,
     ) -> Result<(), Unbuilt> {
-        let withholding = Withholding { directories: Directories::new(&roots), withhold };
+        let withholding = Withholding { directories: Directories::new(&roots, cx.blob_bytes()), withhold };
         cx.serve(Service::<dyn Storage>::of(Arc::new(withholding)));
         cx.begin(&(), Unset)?;
 

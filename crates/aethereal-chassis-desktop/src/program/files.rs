@@ -16,7 +16,7 @@ impl Bootstrap<Desktop> for Files {
     type Provides = ();
 
     async fn bootstrap(roots: FileRoots, (): (), cx: &mut Bootstrapping<'_, Desktop, Self>) -> Result<(), Unbuilt> {
-        cx.serve(Service::<dyn Storage>::of(Arc::new(Directories::new(&roots))));
+        cx.serve(Service::<dyn Storage>::of(Arc::new(Directories::new(&roots, cx.blob_bytes()))));
         cx.begin(&(), FilesConfig)?;
 
         Ok(())
