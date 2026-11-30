@@ -27,15 +27,14 @@ pub enum Ends {
     Whole { text: Range<usize>, consumed: usize },
 }
 
-/// Where the head at the front of `buffer` ends, past any empty lines before it, within `most` bytes.
+/// Where the head at the front of `buffer` ends, past any empty lines before it, within `most` bytes including those
+/// empty lines.
 pub fn ends(buffer: &[u8], most: u32) -> Ends {
-    let start = leading_lines(buffer);
     let most = usize::try_from(most).unwrap_or(usize::MAX);
-    let rest = &buffer[start..];
-    let searched = &rest[..rest.len().min(most)];
-    let Some(end) = find(searched, END) else {
-        let is_past = rest.len() >= most;
-        let ends = if is_past {
+    let searched = &buffer[..buffer.len().min(most)];
+    let start = leading_lines(searched);
+    let Some(end) = find(&searched[start..], END) else {
+        let ends = if buffer.len() >= most {
             Ends::TooLarge
         } else {
             Ends::More

@@ -91,3 +91,14 @@ fn a_head_not_yet_whole_waits_and_one_past_the_limit_or_the_rules_fails() {
     }
     assert_eq!(parsed(b"HTTP/1.1 200\r\nContent-Length: 0\r\n\r\n").status, 200, "a reason phrase may be left out");
 }
+
+#[test]
+fn empty_lines_before_a_response_head_count_toward_the_head_limit() {
+    // Catches leading CRLFs skipped outside `most_head_bytes`, which let a server stream empty lines without bound
+    // instead of failing `TooLarge(Limit::Head)`.
+    let only_empty = b"\r\n".repeat(64);
+    let padded = [b"\r\n".repeat(56).as_slice(), b"HTTP/1.1 200 OK\r\n\r\n"].concat();
+
+    assert_eq!(front(&only_empty), Parsed::Failed(Failure::TooLarge(Limit::Head)));
+    assert_eq!(front(&padded), Parsed::Failed(Failure::TooLarge(Limit::Head)));
+}
