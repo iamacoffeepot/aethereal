@@ -124,6 +124,7 @@ fn an_advance_the_clock_cannot_run_is_refused() -> Result<(), Unheard> {
 
     ask(&mut harness, &SetPace { pace: Pace::Held })?;
     ask(&mut harness, &Advance { cycles: 0, delta_nanos: Some(10) })?;
+    ask(&mut harness, &Advance { cycles: MOST_CYCLES + 1, delta_nanos: Some(10) })?;
     ask(&mut harness, &Advance { cycles: 1, delta_nanos: Some(0) })?;
     ask(&mut harness, &Advance { cycles: 1, delta_nanos: Some(LIMIT + 1) })?;
     ask(&mut harness, &Advance { cycles: 1, delta_nanos: Some(LIMIT) })?;
@@ -133,6 +134,7 @@ fn an_advance_the_clock_cannot_run_is_refused() -> Result<(), Unheard> {
         [
             Noted::Set(PaceSet { was: Pace::Real }),
             Noted::Advanced(Advanced::Refused(Unadvanced::NoCycles)),
+            Noted::Advanced(Advanced::Refused(Unadvanced::TooManyCycles { most_cycles: MOST_CYCLES })),
             Noted::Advanced(Advanced::Refused(Unadvanced::NoTime)),
             Noted::Advanced(Advanced::Refused(Unadvanced::PastLimit { limit_nanos: LIMIT })),
             Noted::Advanced(Advanced::Advanced { elapsed_nanos: LIMIT }),
@@ -171,6 +173,46 @@ fn a_clock_set_running_or_a_program_stopping_refuses_the_advances_held() -> Resu
     let noted = clocked(&mut harness, &mut clockwork, 4)?;
     assert_eq!(noted, [Noted::Advanced(Advanced::Refused(Unadvanced::Stopping))]);
     assert_eq!(harness.host().engine().lifecycle(), Lifecycle::Stopped(Halted::Quit));
+
+    Ok(())
+}
+
+#[test]
+fn a_stale_cycle_completion_does_not_count_toward_a_new_advance() -> Result<(), Unheard> {
+    // Catches an unnumbered `Paced::Cycled` from an earlier advance that was cancelled by `Run`, `Hold`, and a new
+    // `Advance` arriving in one take counting toward the new advance and answering it a cycle early.
+    let (mut harness, mut clockwork) = paced(Pace::Held)?;
+    assert!(clocked(&mut harness, &mut clockwork, 1)?.is_empty());
+
+    // Start cycle 1 on the host and let it finish in the engine without yet settling `clockwork`.
+    ask(&mut harness, &Advance { cycles: 1, delta_nanos: Some(100) })?;
+    harness.settle();
+    let _ = clockwork.take(harness.host().engine(), Time::ZERO);
+    clockwork.begin(harness.host().engine());
+    harness.settle();
+
+    // Before cycle 1's completion is heard, switch Real -> Held and queue a new 2-cycle advance.
+    ask(&mut harness, &SetPace { pace: Pace::Real })?;
+    ask(&mut harness, &SetPace { pace: Pace::Held })?;
+    ask(&mut harness, &Advance { cycles: 2, delta_nanos: Some(10) })?;
+    harness.settle();
+
+    // Cycle 1 finishes and pushes its stale `Cycled`, then `take` reads Run, Hold, and Cycle 2.
+    let _ = clockwork.settle(harness.host().engine());
+    let _ = clockwork.take(harness.host().engine(), Time::ZERO);
+
+    // Run both cycles of the new advance and verify it did not finish a cycle early.
+    let noted = clocked(&mut harness, &mut clockwork, 6)?;
+    assert_eq!(
+        noted,
+        [
+            Noted::Advanced(Advanced::Refused(Unadvanced::Running)),
+            Noted::Set(PaceSet { was: Pace::Held }),
+            Noted::Set(PaceSet { was: Pace::Real }),
+            Noted::Advanced(Advanced::Advanced { elapsed_nanos: 120 }),
+        ]
+    );
+    assert_eq!(elapsed(&mut harness), 120, "both 10ns cycles of the new advance ran");
 
     Ok(())
 }

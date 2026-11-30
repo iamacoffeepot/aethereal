@@ -37,10 +37,10 @@ enum Clocked {
 enum Owed {
     /// None is asked for.
     Nothing,
-    /// One is asked for, of this many nanoseconds, and the host has not said it is due.
-    Cycle(u64),
-    /// The host said it is due, and has not yet said it finished.
-    Cycling,
+    /// One is asked for, numbered `cycle`, of `delta_nanos` nanoseconds, and the host has not said it is due.
+    Cycle { cycle: u64, delta_nanos: u64 },
+    /// The host said cycle `cycle` is due, and has not yet said it finished.
+    Cycling { cycle: u64 },
 }
 
 impl Clockwork {
@@ -72,7 +72,9 @@ impl Clockwork {
                     engine.resume(now);
                     Clocked::Real
                 }
-                (Clocked::Held(_), Pacing::Cycle { delta_nanos }) => Clocked::Held(Owed::Cycle(delta_nanos)),
+                (Clocked::Held(_), Pacing::Cycle { cycle, delta_nanos }) => {
+                    Clocked::Held(Owed::Cycle { cycle, delta_nanos })
+                }
                 (clocked, Pacing::Hold | Pacing::Run | Pacing::Cycle { .. }) => clocked,
             };
         }
@@ -89,39 +91,40 @@ impl Clockwork {
     /// Whether a held cycle is asked for that the host has not yet said is due.
     #[must_use]
     pub const fn is_owed(&self) -> bool {
-        matches!(self.clocked, Clocked::Held(Owed::Cycle(_)))
+        matches!(self.clocked, Clocked::Held(Owed::Cycle { .. }))
     }
 
     /// Says the held cycle asked for is due, its `Tick` carrying the delta the pacer asked for exactly. Nothing when
     /// none is asked for.
     pub fn begin(&mut self, engine: &mut Engine) {
-        let Clocked::Held(Owed::Cycle(delta_nanos)) = self.clocked else {
+        let Clocked::Held(Owed::Cycle { cycle, delta_nanos }) = self.clocked else {
             return;
         };
         engine.cycle_by(Duration::from_nanos(delta_nanos));
-        self.clocked = Clocked::Held(Owed::Cycling);
+        self.clocked = Clocked::Held(Owed::Cycling { cycle });
     }
 
     /// Says through the pacer's source that the held cycle said due has finished, once the engine says it has, with
-    /// the program's time then: the pacer asks for the next only once it hears this.
+    /// its cycle number and the program's time then: the pacer asks for the next only once it hears this.
     ///
     /// # Errors
     ///
     /// [`Closed`] when the pacer's source has been dropped.
     pub fn settle(&mut self, engine: &Engine) -> Result<(), Closed> {
-        let is_cycling = self.clocked == Clocked::Held(Owed::Cycling);
+        let Clocked::Held(Owed::Cycling { cycle }) = self.clocked else {
+            return Ok(());
+        };
         let has_cycled = engine.has_cycled();
         let Ends::Listed { feed, .. } = &self.ends else {
             return Ok(());
         };
-        let finished = is_cycling && has_cycled;
-        if !finished {
+        if !has_cycled {
             return Ok(());
         }
         self.clocked = Clocked::Held(Owed::Nothing);
         let elapsed_nanos = u64::try_from(engine.elapsed().as_nanos()).unwrap_or(u64::MAX);
 
-        feed.push(Paced::Cycled { elapsed_nanos })
+        feed.push(Paced::Cycled { cycle, elapsed_nanos })
     }
 }
 

@@ -694,6 +694,7 @@ fn unadvanced(why: Unadvanced) -> String {
     let said = match why {
         Unadvanced::Running => "the clock was set running while the clip was recorded",
         Unadvanced::NoCycles | Unadvanced::NoTime => "the pacer was asked for no time",
+        Unadvanced::TooManyCycles { .. } => "an advance asked for more cycles than the pacer allows",
         Unadvanced::PastLimit { .. } => {
             "a frame's delta is past the engine's limit for one tick: record at more frames a second"
         }

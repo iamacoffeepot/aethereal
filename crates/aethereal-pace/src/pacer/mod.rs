@@ -7,7 +7,7 @@ mod asked;
 mod tests;
 
 use asked::SIXTIETH_NANOS;
-pub use asked::{Advance, Advanced, Pace, PaceRead, PaceSet, ReadPace, SetPace, Unadvanced};
+pub use asked::{Advance, Advanced, MOST_CYCLES, Pace, PaceRead, PaceSet, ReadPace, SetPace, Unadvanced};
 
 use crate::host::Clockwork;
 use aethereal_actor::Requests;
@@ -17,22 +17,22 @@ use aethereal_substrate::Feed;
 use core::time::Duration;
 use std::collections::VecDeque;
 
-/// What the pacer's source brings in: that the held cycle it last asked for has finished, every stage of it, and the
+/// What the pacer's source brings in: that the held cycle numbered `cycle` has finished, every stage of it, and the
 /// program's time once it had.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.pace.paced")]
 pub enum Paced {
-    Cycled { elapsed_nanos: u64 },
+    Cycled { cycle: u64, elapsed_nanos: u64 },
 }
 
 /// What the pacer asks its host through its controller, in the order its turns asked: to hold the clock, so no cycle
 /// is due of the host's own accord; to let it run, counting the next cycle's delta from when the host takes this; or
-/// to run one held cycle whose `Tick` carries `delta_nanos` exactly.
+/// to run one held cycle numbered `cycle` whose `Tick` carries `delta_nanos` exactly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pacing {
     Hold,
     Run,
-    Cycle { delta_nanos: u64 },
+    Cycle { cycle: u64, delta_nanos: u64 },
 }
 
 /// What the pacer is made from: the source its host feeds, the controller it asks its host through, how the clock
@@ -73,6 +73,7 @@ pub struct Pacer {
     source: Handle<Source<Paced>>,
     control: Handle<Controller<Pacing>>,
     limit_nanos: u64,
+    next_cycle: u64,
     clock: Clock,
 }
 
@@ -81,11 +82,19 @@ pub struct Pacer {
 enum Clock {
     /// With the host's time.
     Real,
-    /// Only when advanced: the advances held, in the order asked. The first one's cycle is the one the host was asked
-    /// to run, and the host is asked for the next once it has said that one finished.
-    Held(VecDeque<Advancing>),
+    /// Only when advanced.
+    Held(HeldClock),
     /// The program is stopping: no cycle runs again, and every advance is refused.
     Stopping,
+}
+
+/// A held clock: idle with no advance queued, or running a numbered cycle for the front advance.
+#[derive(Bound)]
+enum HeldClock {
+    /// No advance is queued.
+    Idle,
+    /// Cycle `cycle` is in flight for the front advance; the host is asked for the next once it says `cycle` finished.
+    Running { cycle: u64, advancing: VecDeque<Advancing> },
 }
 
 /// An advance held: the request, the cycles it has left to run, the one the host runs now among them, and the delta of
@@ -110,11 +119,11 @@ impl Pacer {
             Pace::Real => Clock::Real,
             Pace::Held => {
                 turn.open(&mut control)?.push(Pacing::Hold);
-                Clock::Held(VecDeque::new())
+                Clock::Held(HeldClock::Idle)
             }
         };
 
-        Ok(Self { source, control, limit_nanos: config.limit_nanos, clock })
+        Ok(Self { source, control, limit_nanos: config.limit_nanos, next_cycle: 0, clock })
     }
 
     /// What the source brought, from this actor to itself (ADR-0010): that the held cycle last asked for finished. It
@@ -128,25 +137,31 @@ impl Pacer {
             turn.log(Level::Warn, "what another actor said of a cycle was not acted on: only the host's is");
             return Ok(());
         }
-        let Paced::Cycled { elapsed_nanos } = paced;
-        let Clock::Held(advancing) = &mut self.clock else {
-            // Set running, or stopping, as the cycle ran: its advance has been answered already.
+        let Paced::Cycled { cycle, elapsed_nanos } = paced;
+        let Clock::Held(HeldClock::Running { cycle: expected, advancing }) = &mut self.clock else {
+            // Set running, stopping, or idle as the cycle ran: its advance has been answered already.
             return Ok(());
         };
+        if *expected != cycle {
+            // Stale completion from a cycle superseded before it was heard.
+            return Ok(());
+        }
         let Some(first) = advancing.front_mut() else {
-            turn.log(Level::Warn, "the host ran a held cycle that no advance asked for");
+            self.clock = Clock::Held(HeldClock::Idle);
             return Ok(());
         };
         first.left -= 1;
-        if first.left == 0 {
-            let Some(done) = advancing.pop_front() else {
-                return Ok(());
-            };
+        if first.left == 0
+            && let Some(done) = advancing.pop_front()
+        {
             turn.answer(done.held, &Advanced::Advanced { elapsed_nanos })?;
         }
         if let Some(next) = advancing.front() {
-            let delta_nanos = next.delta_nanos;
-            turn.open(&mut self.control)?.push(Pacing::Cycle { delta_nanos });
+            self.next_cycle += 1;
+            *expected = self.next_cycle;
+            turn.open(&mut self.control)?.push(Pacing::Cycle { cycle: self.next_cycle, delta_nanos: next.delta_nanos });
+        } else {
+            self.clock = Clock::Held(HeldClock::Idle);
         }
 
         Ok(())
@@ -159,12 +174,14 @@ impl Pacer {
         let was = self.pace();
         match (&mut self.clock, set.pace) {
             (Clock::Real, Pace::Held) => {
-                self.clock = Clock::Held(VecDeque::new());
+                self.clock = Clock::Held(HeldClock::Idle);
                 turn.open(&mut self.control)?.push(Pacing::Hold);
             }
-            (Clock::Held(advancing), Pace::Real) => {
-                for advance in advancing.drain(..) {
-                    turn.answer(advance.held, &Advanced::Refused(Unadvanced::Running))?;
+            (Clock::Held(held_clock), Pace::Real) => {
+                if let HeldClock::Running { advancing, .. } = held_clock {
+                    for advance in advancing.drain(..) {
+                        turn.answer(advance.held, &Advanced::Refused(Unadvanced::Running))?;
+                    }
                 }
                 self.clock = Clock::Real;
                 turn.open(&mut self.control)?.push(Pacing::Run);
@@ -182,22 +199,34 @@ impl Pacer {
         let Advance { cycles, delta_nanos } = advance;
         let delta_nanos = delta_nanos.unwrap_or(SIXTIETH_NANOS);
         let limit_nanos = self.limit_nanos;
-        let advancing = match &mut self.clock {
+        let held_clock = match &mut self.clock {
             Clock::Real => return Ok(Reply::Now(Advanced::Refused(Unadvanced::Running))),
             Clock::Stopping => return Ok(Reply::Now(Advanced::Refused(Unadvanced::Stopping))),
             Clock::Held(_) if cycles == 0 => return Ok(Reply::Now(Advanced::Refused(Unadvanced::NoCycles))),
+            Clock::Held(_) if cycles > MOST_CYCLES => {
+                return Ok(Reply::Now(Advanced::Refused(Unadvanced::TooManyCycles { most_cycles: MOST_CYCLES })));
+            }
             Clock::Held(_) if delta_nanos == 0 => return Ok(Reply::Now(Advanced::Refused(Unadvanced::NoTime))),
             Clock::Held(_) if delta_nanos > limit_nanos => {
                 return Ok(Reply::Now(Advanced::Refused(Unadvanced::PastLimit { limit_nanos })));
             }
-            Clock::Held(advancing) => advancing,
+            Clock::Held(held_clock) => held_clock,
         };
         let (held, later) = turn.hold();
-        let is_first = advancing.is_empty();
-        advancing.push_back(Advancing { held, left: cycles, delta_nanos });
-        if is_first {
-            // Pushed last, so a turn that fails before it asks the host for nothing (ADR-0019).
-            turn.open(&mut self.control)?.push(Pacing::Cycle { delta_nanos });
+        let item = Advancing { held, left: cycles, delta_nanos };
+        match held_clock {
+            HeldClock::Idle => {
+                self.next_cycle += 1;
+                let cycle = self.next_cycle;
+                // Pushed last, so a turn that fails before it asks the host for nothing (ADR-0019).
+                turn.open(&mut self.control)?.push(Pacing::Cycle { cycle, delta_nanos });
+                let mut advancing = VecDeque::new();
+                advancing.push_back(item);
+                *held_clock = HeldClock::Running { cycle, advancing };
+            }
+            HeldClock::Running { advancing, .. } => {
+                advancing.push_back(item);
+            }
         }
 
         Ok(Reply::Later(later))
@@ -212,7 +241,7 @@ impl Pacer {
     /// The program is stopping: every advance held is refused, and so is every one asked from now on.
     #[on]
     fn stop(&mut self, _: Stop, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Clock::Held(advancing) = &mut self.clock {
+        if let Clock::Held(HeldClock::Running { advancing, .. }) = &mut self.clock {
             for advance in advancing.drain(..) {
                 turn.answer(advance.held, &Advanced::Refused(Unadvanced::Stopping))?;
             }
