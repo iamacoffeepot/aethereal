@@ -636,6 +636,26 @@ fn launch_copies_left_behind_are_removed_as_the_store_begins() -> Result<(), Unh
 }
 
 #[test]
+fn a_launch_of_a_tampered_entry_fails_and_leaves_no_launch_copy() -> Result<(), Unheard> {
+    // Catches a launch that copies an entry without verifying its bytes still hash to its name, which would run a
+    // corrupted or tampered binary, and a failed launch that leaves a partial copy in `running/`.
+    let dir = Dir::new("launch-tampered");
+    let mut bytes = b"an engine, as far as the store can tell".repeat(4096);
+    let mut harness = store(dir.settings(1 << 30, 1 << 30))?;
+    let (hash, _) = stored(&mut harness, &dir.file("engine", &bytes), "engine")?;
+    written(&mut harness, &dir)?;
+
+    bytes[0] ^= 0xff;
+    let entry_path = dir.entries().join(hash.to_string());
+    assert!(fs::write(&entry_path, &bytes).is_ok(), "the test tampers with the stored entry");
+
+    assert_eq!(launch(&mut harness, Binary::Named(name("engine")))?, Launched::Failed);
+    assert_eq!(dir.launch_copies(), Vec::<String>::new(), "no launch copy or partial file is left");
+
+    Ok(())
+}
+
+#[test]
 fn a_check_in_under_a_name_that_spells_a_hash_is_refused_where_it_is_read() {
     // Catches a name rule that lets a hash's 64 lowercase hexadecimal digits through, so the agent's one string for a
     // binary could name two entries, and a refusal that does not tell the caller the rule it broke.

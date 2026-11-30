@@ -127,7 +127,7 @@ fn copy_open(root: &Path, mut source: File, most_bytes: u64, number: u64) -> Res
         let placed = if is_kept {
             fs::remove_file(&part)
         } else {
-            fs::rename(&part, &entry)
+            fs::rename(&part, &entry).and_then(|()| sync_dir(&entries))
         };
         placed.map(|()| Copied { hash, bytes }).map_err(|_| Uncopied::Failed)
     });
@@ -242,15 +242,41 @@ pub fn write(root: &Path, records: &[RecordFile], names: &[u8]) -> Result<(), Un
     write_whole(&root.join(NAMES), names).map_err(|_| Unkept)
 }
 
-/// Writes `bytes` to a file beside `file`, syncs it, and renames it over `file`, so a crash leaves the old or the new.
+/// Writes `bytes` to a file beside `file`, syncs it, renames it over `file`, and syncs the directory, so a crash
+/// leaves the old or the new.
 fn write_whole(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    let directory = file.parent().ok_or_else(|| io::Error::from(ErrorKind::InvalidInput))?;
     let mut part = OsString::from(file);
     part.push(PART);
-    let mut written = File::create(&part)?;
-    written.write_all(bytes)?;
-    written.sync_all()?;
+    let part = PathBuf::from(part);
+    let placed = write_part(&part, bytes).and_then(|()| fs::rename(&part, file));
+    if placed.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    placed?;
 
-    fs::rename(&part, file)
+    sync_dir(directory)
+}
+
+/// Writes `bytes` to `part` and syncs it to the disk.
+fn write_part(part: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut written = File::create(part)?;
+    written.write_all(bytes)?;
+
+    written.sync_all()
+}
+
+/// Syncs `directory`, so a rename in it outlasts a crash.
+#[cfg(unix)]
+fn sync_dir(directory: &Path) -> io::Result<()> {
+    File::open(directory)?.sync_all()
+}
+
+/// Syncs `directory`: a host that is not Unix keeps the rename with the file.
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)] // One signature for every host, as a unix host's sync can fail.
+fn sync_dir(_: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 /// Removes the bytes and the record of each of `hashes` from the store at `root`. One already gone is not missed;
@@ -272,16 +298,16 @@ pub fn prune(root: &Path, hashes: &[StoreHash]) -> Result<(), Unkept> {
     Ok(())
 }
 
-/// Copies the entry `hash` of the store at `root` to the launch copy `copy` in `running/`, marked executable, and
-/// answers its absolute path. It is written beside the launch copy and renamed into place once whole and marked, so a
-/// file of that name a removal missed is replaced.
+/// Copies the entry `hash` of the store at `root` to the launch copy `copy` in `running/`, checking that its bytes
+/// still hash to `hash`, marked executable, and answers its absolute path. It is written beside the launch copy and
+/// renamed into place once whole, verified, and marked, so a file of that name a removal missed is replaced.
 pub fn launch(root: &Path, hash: StoreHash, copy: &str) -> Result<String, Unkept> {
     let running = root.join(RUNNING);
     fs::create_dir_all(&running).map_err(|_| Unkept)?;
     let program = running.join(copy);
     let part = running.join(format!("{copy}{PART}"));
-    let made = fs::copy(bytes_file(&root.join(ENTRIES), hash), &part)
-        .and_then(|_| mark_executable(&part))
+    let made = copy_checked(&bytes_file(&root.join(ENTRIES), hash), &part, hash)
+        .and_then(|()| mark_executable(&part))
         .and_then(|()| fs::rename(&part, &program));
     if made.is_err() {
         // One the removal misses is removed with `running/` as the store next begins.
@@ -290,6 +316,30 @@ pub fn launch(root: &Path, hash: StoreHash, copy: &str) -> Result<String, Unkept
     }
 
     path::absolute(&program).map_err(|_| Unkept)?.into_os_string().into_string().map_err(|_| Unkept)
+}
+
+/// Copies `source` to `part`, hashing as it goes, and fails when the copied bytes do not hash to `expected`.
+fn copy_checked(source: &Path, part: &Path, expected: StoreHash) -> io::Result<()> {
+    let mut from = File::open(source)?;
+    let mut to = File::create(part)?;
+    let mut hasher = blake3::Hasher::new();
+    let mut chunk = vec![0; CHUNK_BYTES];
+    loop {
+        let read = match from.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        hasher.update(&chunk[..read]);
+        to.write_all(&chunk[..read])?;
+    }
+    let actual = StoreHash(*hasher.finalize().as_bytes());
+    if actual != expected {
+        return Err(io::Error::new(ErrorKind::InvalidData, "stored entry bytes do not match its hash"));
+    }
+
+    Ok(())
 }
 
 /// Marks `file` executable.
