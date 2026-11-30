@@ -8,7 +8,7 @@ use aethereal_tools::{CommandLine, FlagsFault, Tool};
 const HUD: KindName = KindName::new("aether.test.hud");
 const MAP: KindName = KindName::new("aether.test.map");
 
-/// A guest of the kind `kind` behind the head the publish `publish` made, at the root keyed `key`, standing so.
+/// The group of the publish `publish`, standing so, by its guest of the kind `kind` at the root keyed `key`.
 fn behind(kind: KindName, key: u64, publish: u64, standing: Standing) -> Behind {
     let actor = ActorName::Path(ActorPath::from_root(&PathSegment::new(kind.clone(), &key)));
 
@@ -21,10 +21,10 @@ fn named(kind: KindName, key: u64) -> String {
 }
 
 #[test]
-fn upgrades_reads_every_head_s_moves_and_every_guest_behind_with_where_it_stands() {
+fn upgrades_reads_every_head_s_moves_and_every_group_behind_with_where_it_stands() {
     // Catches a head's count of moves, the fields its movers' old states lacked, or its publish's number lost on the
-    // way to the agent; and a guest that is still to be asked, answered `Later`, or is parked dropped, read as another
-    // standing, given another kind or publish, or its batches or reason lost.
+    // way to the agent; and a group that waits on a guest's `Later` or is parked dropped, read as another standing,
+    // given another guest, kind or publish, or its steps or reason lost.
     let reason = String::from("take_over: save missing");
     let standings = Standings {
         heads: vec![
@@ -32,9 +32,9 @@ fn upgrades_reads_every_head_s_moves_and_every_guest_behind_with_where_it_stands
             HeadMoves { kind: MAP, publish: 5, moved: 0, absent: Vec::new() },
         ],
         behind: vec![
-            behind(HUD, 1, 4, Standing::Later { batches: 3 }),
             behind(HUD, 2, 3, Standing::Parked { reason: reason.clone() }),
-            behind(MAP, 3, 5, Standing::Unasked),
+            behind(HUD, 1, 4, Standing::Later { steps: 3 }),
+            behind(MAP, 3, 5, Standing::Later { steps: 1 }),
         ],
     };
 
@@ -45,9 +45,9 @@ fn upgrades_reads_every_head_s_moves_and_every_guest_behind_with_where_it_stands
         HeadRecord { kind: MAP, publish: 5, moved: 0, absent: Vec::new() },
     ];
     let guests = vec![
-        BehindGuest { actor: named(HUD, 1), kind: HUD, publish: 4, standing: GuestStanding::Later { batches: 3 } },
         BehindGuest { actor: named(HUD, 2), kind: HUD, publish: 3, standing: GuestStanding::Parked { reason } },
-        BehindGuest { actor: named(MAP, 3), kind: MAP, publish: 5, standing: GuestStanding::Unasked },
+        BehindGuest { actor: named(HUD, 1), kind: HUD, publish: 4, standing: GuestStanding::Later { steps: 3 } },
+        BehindGuest { actor: named(MAP, 3), kind: MAP, publish: 5, standing: GuestStanding::Later { steps: 1 } },
     ];
     assert_eq!(upgrading, Upgrading { heads, guests });
 }

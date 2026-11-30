@@ -94,9 +94,11 @@ pub use due::Due;
 pub use effect::{BlobType, Code, Effect, Level, Line, Mailed, Seen, Tie, Tied, What};
 pub use ended::{Ended, How};
 pub use fault::{Fault, Unreadable, Unwritable};
+#[cfg(feature = "std")]
+#[cfg(feature = "std")]
+pub use group::unkept;
 pub use guard::{Admits, Anyone, Checks, Guard, Itself, Sender, SenderType, SenderTypes, Sent, SentBy, Speaks};
 pub use guests::{Birth, Defers, Guests, Link, Links, NoDefers, NoGuests, Unfit};
-#[cfg(feature = "std")]
 pub use guests::{Config, config_bytes};
 #[cfg(feature = "std")]
 pub use held::holders;
@@ -154,7 +156,9 @@ pub use turn::{
     FalseStage, FalseWatch, Forged, Garbled, Hosted, Leaves, Lives, Logger, Mailing, Refused, Request, Spawn, Stood,
     StoodUp, Toward, Trapped, Turn, Turning, Unspawned, Vantage, Why,
 };
-pub use upgrade::{Moving, Upgrade, Upgraded, Upgrades};
+#[cfg(feature = "std")]
+pub use upgrade::{Broken, Moving, Staged, Unstaged};
+pub use upgrade::{Upgrade, Upgrades};
 pub use written::Written;
 
 /// Derives `Portability` for a struct: its portable form, a struct named `Portable` and the state's name, of its fields

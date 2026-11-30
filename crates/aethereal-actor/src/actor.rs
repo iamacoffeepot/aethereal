@@ -1,8 +1,8 @@
 //! An actor: the calls the engine makes of it (ADR-0009, ADR-0013).
 
 use crate::{
-    Actors, Beginning, BlobId, Chain, ChildOf, Children, Closing, Declared, Depends, Due, Ending, Fault, HandledList,
-    Holds, Instances, Item, Moving, Puts, Seated, Seats, Spawns, Table, Tie, Turning, Upgraded, Within,
+    Actors, Beginning, Chain, ChildOf, Children, Closing, Declared, Depends, Due, Ending, Fault, HandledList, Holds,
+    Instances, Item, Puts, Seated, Seats, Spawns, Table, Tie, Turning, Within,
 };
 use aethereal_data::{ActorKey, Decode, Encode, Kind};
 use alloc::boxed::Box;
@@ -106,19 +106,11 @@ pub trait Runs: Any + Send {
     /// The actor's closing turn, which takes the actor.
     fn end(self: Box<Self>, closing: Closing<'_>) -> Result<(), Fault>;
 
-    /// Asked before each batch it prepares, and once between steps when it has no mail as its kind's head moves, in
-    /// its part, whose instances `moving` lends: when its code is behind the head `moving` names, and it is not
-    /// parked there, whether it moves now, and if it does, moved at once, so the batch runs on the code it then runs
-    /// (ADR-0054). Code no head names is never asked, and stays on its code.
-    fn upgrade(&mut self, _moving: Moving<'_>) -> Upgraded {
-        Upgraded::Unasked
-    }
-
-    /// Whether its code is behind the head of the blob `head`, its kind's, and it is not parked there: whether it
-    /// would be asked before its next batch. The engine reads it between steps as the head moves, for an actor it
-    /// does not ask then, so what is still to be asked is known (ADR-0054). Code no head names is never behind.
-    fn is_behind(&self, _head: BlobId) -> bool {
-        false
+    /// What the engine reaches of it to move it onto its kind's head with its publish's group, between steps: none for
+    /// code that never moves, as a native actor's is the program's own (ADR-0009, ADR-0054).
+    #[cfg(feature = "std")]
+    fn moving(&mut self) -> Option<&mut dyn crate::Moving> {
+        None
     }
 }
 

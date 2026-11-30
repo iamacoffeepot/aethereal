@@ -103,8 +103,8 @@ pub enum What {
     #[cfg(feature = "std")]
     Publish { heads: Vec<(KindName, Bytes)>, number: u64 },
     /// The asking actor moved onto its kind's head in the step, and runs code whose type `declared` declares from now
-    /// on: its path, seat and place in the table are as they were. Written by the engine for the actor's host, which
-    /// moved it before a batch of its turns (ADR-0054).
+    /// on: its path, seat and place in the table are as they were. Written by the engine as the actor's group moved
+    /// between steps (ADR-0054).
     Moved { declared: &'static Declared },
     /// The asking actor relies on the guest `on` stands for for `relying` from now on: it proved a reference to the
     /// guest for the reliance's kind, and did not hold the reliance yet (ADR-0054). The table keeps it under the guest's

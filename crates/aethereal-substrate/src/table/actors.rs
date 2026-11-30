@@ -4,7 +4,7 @@ use crate::by_actor::IdBits;
 use crate::id::spawned;
 use crate::log::{MOST_RECENT, share};
 use crate::{ByActor, Context, Part, View};
-use aethereal_actor::{Arena, Declared, Effect, LiveGuest, Relied, Relies, Relying, SeatNumber, Table, What};
+use aethereal_actor::{Arena, Declared, Effect, LiveGuest, Relied, Relies, Relying, SeatNumber, What};
 use aethereal_data::{ActorId, KindName, PathSegment};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::BuildHasherDefault;
@@ -54,9 +54,10 @@ impl Standing {
 
         ids.filter_map(move |&key| {
             let entry = self.live.get(&key)?;
-            let (id, declared, reliances) = (ActorId::new(key), entry.declared, entry.relies.reliances());
+            let (id, seat, declared, reliances) =
+                (ActorId::new(key), entry.seat, entry.declared, entry.relies.reliances());
 
-            Some(LiveGuest { id, declared, reliances, holding: self.holding(key) })
+            Some(LiveGuest { id, seat, declared, reliances, holding: self.holding(key) })
         })
     }
 
@@ -65,20 +66,10 @@ impl Standing {
         self.live.get(&key).or_else(|| self.ended.entries.get(&key))
     }
 
-    /// Whether the live actor `key` is the id of relies on the guest `on` stands for for `relying`.
-    pub(super) fn relies(&self, key: u64, on: ActorId, relying: Relying) -> bool {
-        self.holding.get(&key).is_some_and(|held| held.contains(&(on, relying)))
-    }
-
     /// What the live actor `key` is the id of relies on each guest for, as its seat holds it, in the order folded:
     /// nothing for one that relies on none.
     pub(super) fn holding(&self, key: u64) -> &[(ActorId, Relying)] {
         self.holding.get(&key).map_or(&[], Vec::as_slice)
-    }
-
-    /// The ids of the live actors that rely on a guest for something.
-    pub(super) fn holders(&self) -> impl Iterator<Item = u64> + '_ {
-        self.holding.keys().copied()
     }
 
     /// Each live actor that relies on a guest for something, with what it relies on each guest for.
@@ -191,10 +182,10 @@ impl Entry {
         self.declared
     }
 
-    /// What the actor, the one `id` stands for, is relied on for (ADR-0054), whose holders `table` names.
-    pub(super) fn relied<'t>(&'t self, id: ActorId, table: &'t dyn Table) -> Relied<'t> {
+    /// What the actor is relied on for (ADR-0054).
+    pub(super) fn relied(&self) -> Relied<'_> {
         if self.declared.moves() {
-            Relied::Guest { on: id, reliances: self.relies.reliances(), table }
+            Relied::Guest { reliances: self.relies.reliances() }
         } else {
             Relied::Native
         }

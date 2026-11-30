@@ -15,7 +15,7 @@
 //! so the table's copy drops them too.
 
 use crate::effect::{Effect, What};
-use crate::{Declared, Seated, Table};
+use crate::{Declared, SeatNumber, Seated};
 use aethereal_data::{ActorId, ActorPath, Budget, Fnv, KindId, Plain, from_bytes};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -128,14 +128,14 @@ pub enum Relies {
     On(Box<Reliances>),
 }
 
-/// What a table holds of the actor a move checks, as the step began (ADR-0054).
+/// What a table holds of what an actor is relied on for (ADR-0054).
 #[derive(Clone, Copy)]
 pub enum Relied<'t> {
     /// A native actor: its code is the program's own and never moves, so a proof of it relies on nothing.
     Native,
-    /// The guest `on` stands for, relied on for `reliances`, which `table` names the holders of; or, relied on for
-    /// nothing, [`Relied::unheld`], an actor the table does not hold.
-    Guest { on: ActorId, reliances: &'t Reliances, table: &'t dyn Table },
+    /// A guest, relied on for `reliances`; or, relied on for nothing, [`Relied::unheld`], an actor the table does not
+    /// hold.
+    Guest { reliances: &'t Reliances },
 }
 
 /// A live guest as a table held it when the step began: what a publish's group is checked against, as each guest of a
@@ -143,6 +143,8 @@ pub enum Relied<'t> {
 #[derive(Clone, Copy)]
 pub struct LiveGuest<'t> {
     pub id: ActorId,
+    /// The seat it sits in.
+    pub seat: SeatNumber,
     /// What the type of the code it runs declares: the type the group replaces.
     pub declared: &'static Declared,
     /// What it is relied on for, each reliance with how many live holders hold it.
@@ -472,13 +474,6 @@ impl Reliances {
         }
     }
 
-    /// The first reliance a guest whose new code's type declares `declared` would not keep, as [`Relying::kept_by`]
-    /// reads it: none when it keeps every one, as a guest must to move onto that code (ADR-0054).
-    #[must_use]
-    pub fn unkept(&self, declared: &Declared) -> Option<Relying> {
-        self.held.iter().map(|reliance| reliance.relying).find(|relying| !relying.kept_by(declared))
-    }
-
     /// Each reliance, with its holders, ordered by kind, then answer.
     #[must_use]
     pub fn all(&self) -> &[Reliance] {
@@ -527,24 +522,11 @@ impl Relies {
     }
 }
 
-impl<'t> Relied<'t> {
-    /// What the actor `on` stands for, which `table` does not hold, ended or never made, is relied on for: nothing.
+impl Relied<'_> {
+    /// What an actor a table does not hold, ended or never made, is relied on for: nothing.
     #[must_use]
-    pub fn unheld(on: ActorId, table: &'t dyn Table) -> Self {
-        Self::Guest { on, reliances: &NONE, table }
-    }
-
-    /// The first reliance an actor relied on as it is would not keep on code whose type declares `declared`, with who
-    /// holds it as the table names it: none of a native actor, which never moves (ADR-0054).
-    #[must_use]
-    pub fn unkept(self, declared: &Declared) -> Option<Unkept> {
-        let Self::Guest { on, reliances, table } = self else {
-            return None;
-        };
-        let relying = reliances.unkept(declared)?;
-        let by = table.holder_of(on, relying).map_or(HeldBy::Ended, HeldBy::Actor);
-
-        Some(Unkept { relying, by })
+    pub const fn unheld() -> Self {
+        Self::Guest { reliances: &NONE }
     }
 }
 

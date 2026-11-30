@@ -132,18 +132,11 @@ pub trait Table {
         EngineStats::Unread
     }
 
-    /// Each kind's head with what its publish has moved, and each live guest the engine found behind its kind's head,
-    /// as the heads view stood when the step began (ADR-0054). A table that reads no heads view, as a guest's does,
+    /// Each kind's head with what its publish has moved, and each publish's group that waits or is parked, by the
+    /// live guest it waits on or that parked it, as the heads view stood when the step began (ADR-0054). A table that reads no heads view, as a guest's does,
     /// reads [`Moves::Unread`].
     fn moves(&self) -> Moves {
         Moves::Unread
-    }
-
-    /// The path of a live actor that relies on the guest `on` stands for for `relying`, as the table stood when the
-    /// step began: who a move that would not keep the reliance names (ADR-0054). None when no live actor does, as each
-    /// holder has ended and its release is still to fold. A table that keeps no holders, as a guest's does, names none.
-    fn holder_of(&self, _on: ActorId, _relying: Relying) -> Option<ActorPath> {
-        None
     }
 
     /// What the proof of a reference to the actor `id` stands for, for the protocol `proving` reads, finds, as a cast

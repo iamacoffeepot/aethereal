@@ -13,7 +13,7 @@ use aethereal_chassis_headless::guest::Runtime;
 use aethereal_data::{ActorPath, Bound, Kind, KindId, KindName, PathSegment, Plain};
 use aethereal_guest_echo as echo;
 use aethereal_substrate::Engine;
-use aethereal_substrate::harness::{Bench, Harness, Steps, Unheard};
+use aethereal_substrate::harness::{Askable, Bench, Harness, Steps, Unheard};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -268,6 +268,20 @@ fn dropper(engine: &mut Engine, code: &Bytes) -> Result<(), Unheard> {
     Ok(())
 }
 
+/// The version of the code that answered a probe of `guest`, once it has, or none when it did not answer.
+fn probed<A>(harness: &mut Harness<Bench>, guest: ActorRef<A>) -> Result<Option<u64>, Unheard>
+where
+    ActorRef<A>: Askable<echo::Probe, Answer = echo::Report>,
+{
+    let asked = harness.ask(guest, &echo::Probe)?;
+    let version = match harness.answer(asked)? {
+        Answered::Yes(report) => Some(report.version),
+        Answered::No(_) => None,
+    };
+
+    Ok(version)
+}
+
 /// That the actor at `holder` relies, for `kinds`, on a guest a group moves, and keeps it from being published.
 fn depending(holder: ActorPath, kinds: &[KindId]) -> Depending {
     Depending { holder, kinds: kinds.to_vec() }
@@ -330,10 +344,11 @@ fn a_holder_outside_the_group_that_relies_on_a_kind_it_drops_refuses_it_naming_t
 }
 
 #[test]
-fn holders_inside_the_group_that_rely_on_a_kind_it_drops_do_not_refuse_it() -> Result<(), Unheard> {
+fn holders_inside_the_group_that_rely_on_a_kind_it_drops_neither_refuse_it_nor_park_it() -> Result<(), Unheard> {
     // Catches a check that takes every holder of a reliance for one outside the group, which would refuse a group
-    // whose own guests rely on one another, whose references are checked as they move with it: a courier and a relier
-    // of a kind the group makes, and a peer whose module the group takes in.
+    // whose own guests rely on one another, whose references are checked as they move with it, or park it between
+    // steps once published: a courier and a relier of a kind the group makes, and a peer whose module the group takes
+    // in.
     let (mut engine, Modules { first, second, peer }) = engine();
     dropper(&mut engine, &first)?;
     let at = root_path::<echo::Dropper>(1);
@@ -350,8 +365,11 @@ fn holders_inside_the_group_that_rely_on_a_kind_it_drops_do_not_refuse_it() -> R
     rely(&mut harness, 1, Relied::Cast)?;
 
     let published = publish(&mut harness, &[&second, &peer])?;
+    harness.settle();
+    let version = probed(&mut harness, dropper)?;
 
     assert_eq!(published, GroupPublished::Numbered { number: 1 });
+    assert_eq!(version, Some(2), "the dropper moved, relied on for pings only by guests of its group");
     Ok(())
 }
 
@@ -456,11 +474,7 @@ fn a_group_whose_new_code_answers_a_kind_its_old_code_was_told_keeps_it_and_move
     let published = publish(&mut harness, &[&second])?;
     harness.settle();
     let tallier = found::<echo::Tallier>(&mut harness, &singleton_path::<echo::Tallier>());
-    let asked = harness.ask(tallier, &echo::Probe)?;
-    let version = match harness.answer(asked)? {
-        Answered::Yes(report) => Some(report.version),
-        Answered::No(_) => None,
-    };
+    let version = probed(&mut harness, tallier)?;
 
     assert_eq!(published, GroupPublished::Numbered { number: 1 });
     assert_eq!(version, Some(2), "the tallier moved onto its new code, not parked");
