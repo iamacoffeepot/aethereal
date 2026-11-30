@@ -102,6 +102,16 @@ fn selector_of(variant: &Variant, position: u32) -> syn::Result<u32> {
         }
     }
 
+    if selector.is_none()
+        && let Some((_, expr)) = &variant.discriminant
+    {
+        let name = variant.ident.to_string();
+        let message = format!(
+            "variant {name} has a discriminant without #[plain(selector = N)]: the derive ignores Rust discriminants;              write #[plain(selector = N)] to set its wire selector (ADR-0004)"
+        );
+        return Err(syn::Error::new_spanned(expr, message));
+    }
+
     let chosen = selector.unwrap_or(position);
 
     Ok(chosen)
