@@ -12,6 +12,34 @@ use alloc::vec::Vec;
 /// The children a turn stood up, and what their types declare, under the bits of their ids.
 type Stood = BTreeMap<u64, (SeatNumber, &'static Declared)>;
 
+/// No children stood up.
+static NONE_STOOD: Stood = BTreeMap::new();
+
+/// The children a turn stood up, as a proof made for the turn reads them: before the table, which holds them only once
+/// the step's stands are folded (ADR-0054). A host that begins a child of a guest's code for a turn hands it the
+/// turn's, so a reference the child's `begin` reads to a sibling stood up before it is proven of the sibling's type, as
+/// a native read proves it.
+#[derive(Clone, Copy)]
+pub struct StoodUp<'a> {
+    seats: &'a Stood,
+}
+
+impl<'a> StoodUp<'a> {
+    /// None: what a call no turn's children are known to is handed.
+    pub const NONE: StoodUp<'static> = StoodUp { seats: &NONE_STOOD };
+
+    /// The children `seats` holds.
+    pub(super) const fn of(seats: &'a Stood) -> Self {
+        Self { seats }
+    }
+
+    /// What the type of the child stood up under the id `id` declares, when there is one.
+    #[must_use]
+    pub fn declared(self, id: ActorId) -> Option<&'static Declared> {
+        self.seats.get(&id.bits()).map(|(_, declared)| *declared)
+    }
+}
+
 /// What the proof of one reference read finds of its actor (ADR-0054).
 enum Found {
     /// Nothing more to do: the actor has ended, as a reference to an ended actor reads as one; or its type keeps the

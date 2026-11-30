@@ -2023,8 +2023,8 @@ fn pose_rely(by: ErasedActorRef, on: ErasedActorRef, relying: Relying) {
 #[cfg(not(target_family = "wasm"))]
 fn pose_rely(_: ErasedActorRef, _: ErasedActorRef, _: Relying) {}
 
-/// A word that carries a reference proven for the tuple `(Ping,)`, which a guest that reads it proves as it reads it,
-/// asking its host (ADR-0054).
+/// A word, or a messenger's config, that carries a reference proven for the tuple `(Ping,)`, which a guest that reads it
+/// proves as it reads it, asking its host (ADR-0054).
 #[derive(Bound)]
 #[kind(name = "aether.guest.deliver")]
 pub struct Deliver {
@@ -2119,6 +2119,19 @@ impl Herald {
     }
 }
 
+/// An actor made with a reference, which it proves as it reads its config, asking its host: what reading it proved it
+/// holds until it ends (ADR-0054).
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.messenger")]
+pub struct Messenger;
+
+#[actor(parent = Anywhere)]
+impl Messenger {
+    fn begin(_: Deliver) -> Result<Self, Fault> {
+        Ok(Self)
+    }
+}
+
 /// Says of each type that it moves onto its kind's head as soon as it is asked, and writes no `take_over`: the tests
 /// publish no new code for it (ADR-0054).
 macro_rules! moves_when_asked {
@@ -2180,6 +2193,7 @@ moves_when_asked!(
     Impostor,
     Courier,
     Dispatcher,
+    Messenger,
 );
 
 // Every build but the peer's makes the echo's guests; the peer's makes the peer alone.
@@ -2235,7 +2249,8 @@ aethereal_actor::guest!(
     Relier,
     Impostor,
     Courier,
-    Dispatcher
+    Dispatcher,
+    Messenger
 );
 
 #[cfg(echo_peer)]

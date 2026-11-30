@@ -26,7 +26,7 @@ use aethereal_actor::{
     FalseRely, FalseSend, FalseStage, FalseWatch, Fault, Gift, Guests, Holds, Hosted, How, Instances, Item, Keeping,
     Loadable, Maker, Memory as InstanceMemory, Moving, NotHeld, NotOwed, Peeked, Pinning, Preparing, ProgramKinds,
     Proof, ProtocolId, Puts, Reads, Refused, Relied, Relying, Request, Runs, SeatNumber, Seated, Seats, SenderType,
-    SentAs, Table, Tie, Tied, Turning, Unfit, Unspawned, Upgrade, Upgraded, Was, Why, Written, holders,
+    SentAs, StoodUp, Table, Tie, Tied, Turning, Unfit, Unspawned, Upgrade, Upgraded, Was, Why, Written, holders,
     take_loose_ticket,
 };
 use aethereal_data::{
@@ -209,6 +209,10 @@ struct Answering<'a> {
     /// The actor whose turns or `begin` the call runs, which makes the blobs the call puts (ADR-0042), and holds what
     /// the proofs of its turns rely on (ADR-0054).
     me: Seated,
+    /// The children the turn that spawned the actor whose `begin` the call runs stood up before it, which a proof the
+    /// call makes reads before the table, as a native read does: none for a call that runs a batch or a closing turn,
+    /// whose guest stands up its own children, which its host learns of from the call's records (ADR-0054).
+    stood: StoodUp<'a>,
     /// The most bytes of buffers each actor keeps, which a child of other code begun for the call keeps its buffers
     /// under (ADR-0042).
     most_kept_bytes: usize,
@@ -811,12 +815,27 @@ impl<'a> Answering<'a> {
         instances: &'a mut Instances,
         running: &'a Running,
         given: &'a mut Given,
-        (holdings, sent_as): (&'a Holdings, &'a [SenderType]),
+        (holdings, sent_as, stood): (&'a Holdings, &'a [SenderType], StoodUp<'a>),
         me: Seated,
     ) -> Self {
         let (codes, types) = (&running.code.codes, &*running.code.types);
 
-        Self { table, made, seats, puts, instances, codes, types, given, holdings, sent_as, holds, me, most_kept_bytes }
+        Self {
+            table,
+            made,
+            seats,
+            puts,
+            instances,
+            codes,
+            types,
+            given,
+            holdings,
+            sent_as,
+            holds,
+            me,
+            stood,
+            most_kept_bytes,
+        }
     }
 
     /// The type the sender of the `item`th item of the batch the call runs sent it as: none past the batch's last
@@ -828,14 +847,16 @@ impl<'a> Answering<'a> {
     }
 
     /// Whether the type of the actor `on` stands for keeps each [`Relying`] `written` holds, one after another as
-    /// [`Relying::to_bytes`] writes them, or the actor has ended, as the table stood when the step began: what a cast
-    /// or a decode of a protocol reference the call's `turn`th turn made reads, held by `by` (ADR-0016, ADR-0054). When
-    /// it keeps them, relies on it for them, as [`Self::rely_on`] does. Bytes that do not read back are kept by no type.
+    /// [`Relying::to_bytes`] writes them, or the actor has ended, as the table and the children the call was handed
+    /// show it: what a cast or a decode of a protocol reference the call's `turn`th turn made reads, held by `by`
+    /// (ADR-0016, ADR-0054). When it keeps them, relies on it for them, as [`Self::rely_on`] does. Bytes that do not read
+    /// back are kept by no type.
     ///
     /// Each kind is read against the type, even of a guest its holder proved the protocol of before: the host finds the
     /// protocol by a hash of what the guest wrote, which a guest can forge, so a proof made before skips only the asks.
     fn proves(&mut self, turn: u32, (by, on): (ActorId, ActorId), written: &[u8]) -> Proof {
-        let Some(declared) = self.table.declared(on) else {
+        // The table holds a child stood up in the step only once its stands are folded.
+        let Some(declared) = self.stood.declared(on).or_else(|| self.table.declared(on)) else {
             return Proof::Ended;
         };
         let Some(mut relying) = Relying::read_all(written) else {
@@ -1440,7 +1461,9 @@ impl Guests for Runtime {
         let read_limit = instances.read_limit();
         let mut held = instances.lend(code.key, |number| Instance::load(code, read_limit, number))?;
         let most_kept_bytes = asked.most_kept_bytes();
-        let (seats, puts, _, gifts) = asked.lent_gifts();
+        // A reference the child's `begin` reads to a sibling its spawner's turn stood up before it is proven against
+        // that turn's children, as a native read is.
+        let (seats, puts, gifts, stood) = asked.lent_to_child();
         let holds = Holds { keeping: &mut *keeping, gifts };
         let reads = Reads { table, made: &(), seats, puts, holds, most_kept_bytes };
         // What the config refers to is offered to the call, as the child takes references of its own to it.
@@ -1448,7 +1471,7 @@ impl Guests for Runtime {
         let mut given = Given { offered, ..Given::default() };
         let mut holdings = mem::take(&mut held.holdings);
         // A `begin` runs no batch, so no sender's type is asked of it.
-        let mut answering = Answering::of(reads, instances, &running, &mut given, (&holdings, &[]), me);
+        let mut answering = Answering::of(reads, instances, &running, &mut given, (&holdings, &[], stood), me);
         let began = held.begin(of, me, &handed, &mut answering);
         let began = began.and_then(|began| held.take_pins(&began.1, &mut holdings, &given).map(|()| began));
         let began = began.and_then(|began| held.take_holders(&began.1, &[me]).map(|()| began));
@@ -1759,7 +1782,7 @@ impl Runs for Guest {
         let sent_as = mem::take(&mut held.sent_as);
         let Reads { table, made, seats, puts, holds, most_kept_bytes } = reads;
         let lent = Reads { table, made, seats: &mut *seats, puts, holds, most_kept_bytes };
-        let lending_with = (&holdings, &sent_as[..]);
+        let lending_with = (&holdings, &sent_as[..], StoodUp::NONE);
         let running = &self.running;
         let mut answering = Answering::of(lent, &mut *instances, running, &mut self.given, lending_with, self.me);
         let Instance { store, memory, turns, .. } = &mut *held;
@@ -1868,7 +1891,7 @@ impl Runs for Guest {
         let holds = Holds { keeping: &mut keeping, gifts: &mut gifts };
         let reads = Reads { table, made: &(), seats, puts, holds, most_kept_bytes };
         // A closing turn runs no batch, so no sender's type is asked of it.
-        let lent = (&holdings, &[][..]);
+        let lent = (&holdings, &[][..], StoodUp::NONE);
         let mut answering = Answering::of(reads, instances, &self.running, &mut given, lent, self.me);
         let wrote = held.end(handle, why, &mut answering);
         let wrote = wrote.and_then(|wrote| held.take_pins(&wrote, &mut holdings, &given).map(|()| wrote));

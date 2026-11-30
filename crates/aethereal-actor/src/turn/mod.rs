@@ -15,6 +15,7 @@ pub use hosted::{
 };
 #[cfg(feature = "std")]
 pub use origin::Origin;
+pub use read::StoodUp;
 pub use refused::{Dependent, Refused};
 pub use spawn::Spawn;
 pub use to::{Leaves, Lives, Toward, Vantage};
@@ -387,6 +388,14 @@ impl Asked {
         (&mut self.seats, &mut self.puts, &self.arena, &mut self.buffers.gifts)
     }
 
+    /// The seats children are given, the blobs' puts, the resources the turn has given, and the children it stood up,
+    /// lent together to a child of a guest's code its host begins for the turn: the host proves each reference the
+    /// child's `begin` reads against the children stood up before it, as a native read does (ADR-0010, ADR-0015,
+    /// ADR-0054).
+    pub fn lent_to_child(&mut self) -> (&mut Seats, &mut Puts, &mut Vec<Gift>, StoodUp<'_>) {
+        (&mut self.seats, &mut self.puts, &mut self.buffers.gifts, StoodUp::of(&self.stood_seats))
+    }
+
     /// What a guest's code claimed of its resources since what it asked for was last emptied, in the order claimed:
     /// for its library, which writes them for its host (ADR-0015).
     #[must_use]
@@ -502,7 +511,7 @@ impl Asked {
 
     /// What the type of the child stood up in this turn under the id `id` declares, when there is one.
     fn stood_declared(&self, id: ActorId) -> Option<&'static Declared> {
-        self.stood_seats.get(&id.bits()).map(|(_, declared)| *declared)
+        StoodUp::of(&self.stood_seats).declared(id)
     }
 }
 

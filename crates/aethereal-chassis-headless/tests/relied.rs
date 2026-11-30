@@ -7,7 +7,7 @@
 
 use aethereal_actor::{
     ActorRef, Actors, Answered, AnsweredWith, Beginning, Bytes, Entry, ErasedActorRef, FalseRely, Fault, Given, Handle,
-    Level, Links, ProtocolRef, Publisher, Reliance, Relied, Relying, Speaks, Table, Turn, Unanswered, actor,
+    Level, Links, Origin, ProtocolRef, Publisher, Reliance, Relied, Relying, Speaks, Table, Turn, Unanswered, actor,
 };
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_data::{ActorId, ActorPath, Bound, Encode, Kind, KindId, PathSegment, Plain};
@@ -294,6 +294,46 @@ impl Library {
     fn publish(&mut self, publish: Publish, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Ok(_) = turn.publish(&self.publisher, &[publish.blob]) else {
             return Err(Fault::new(&Unpublished)?);
+        };
+
+        Ok(())
+    }
+}
+
+/// A word to a founder to stand up an echo and a messenger beside it.
+#[derive(Plain)]
+#[kind(name = "aether.test.found")]
+struct Found;
+
+/// Why a founder stood up nothing: a spawn was refused, or the echo did not prove.
+#[derive(Plain)]
+#[kind(name = "aether.test.unfounded")]
+struct Unfounded;
+
+/// A native root that, on a word to, stands up an echo of the code it holds and proves it by a cast to the tuple
+/// `(Ping,)`, then, in the same turn, stands up a messenger of the same code made with the reference: the messenger
+/// proves it as it reads its config, before the echo is in the table.
+#[derive(Bound)]
+#[kind(name = "aether.test.founder")]
+struct Founder {
+    code: Bytes,
+}
+
+#[actor(spawns(echo::Echo, echo::Messenger))]
+impl Founder {
+    fn begin(founder: Self) -> Result<Self, Fault> {
+        Ok(founder)
+    }
+
+    #[tell]
+    fn found(&mut self, _: Found, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let origin = Origin::Blob(&self.code);
+        let stood = turn.spawn_from::<echo::Echo>(origin, &(), &echo::EchoConfig);
+        let Some(to) = stood.ok().and_then(|echo| turn.cast(echo)) else {
+            return Err(Fault::new(&Unfounded)?);
+        };
+        let Ok(_) = turn.spawn_from::<echo::Messenger>(origin, &(), &echo::Deliver { to }) else {
+            return Err(Fault::new(&Unfounded)?);
         };
 
         Ok(())
@@ -1011,6 +1051,36 @@ fn a_native_child_a_guest_begins_holds_what_reading_its_config_proved_until_it_e
     assert_eq!(herald_holds, [(dropper.seated().id, told_ping)]);
     assert_eq!(held_by_both, vec![held(told_ping, 2)], "the dispatcher's cast and the herald's read each hold it");
     assert_eq!(relied_on(&mut harness, dropper), vec![held(told_ping, 1)]);
+
+    Ok(())
+}
+
+#[test]
+fn a_guest_reading_a_reference_to_a_sibling_stood_up_before_it_in_the_turn_holds_what_its_read_proved()
+-> Result<(), Unheard> {
+    // Catches a guest's read, as it begins, of a reference to an actor its spawner's turn stood up before it, which the
+    // table holds only once the step's stands are folded, taken as one to an actor that has ended: the reader would hold
+    // the reference relying on nothing.
+    let (mut harness, second) = droppers()?;
+    harness.add_root::<Founder>(&(), Founder { code: second })?;
+    harness.settle();
+    let founder = harness.root::<Founder>();
+
+    harness.tell(founder, &Found)?;
+    harness.settle();
+
+    let table = harness.host().engine().table();
+    let child = |name| root_path::<Founder>().child(&PathSegment::new(name, &())).ok();
+    let echo = child(echo::Echo::NAME).and_then(|path| Table::resolve(table, &path));
+    let messenger = child(echo::Messenger::NAME).and_then(|path| Table::resolve(table, &path));
+    let (Some(echo), Some(messenger)) = (echo, messenger) else {
+        panic!("the founder stood up its echo and its messenger");
+    };
+    let (echo, messenger) = (ActorRef::<echo::Echo>::found(echo), ActorRef::<echo::Messenger>::found(messenger));
+
+    let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::NOTHING);
+    assert_eq!(harness.holding(messenger), [(echo.seated().id, told_ping)]);
+    assert_eq!(relied_on(&mut harness, echo), vec![held(told_ping, 2)], "the founder's cast and the read each hold it");
 
     Ok(())
 }

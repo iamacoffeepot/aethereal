@@ -155,7 +155,7 @@ pub use turn::Origin;
 pub use turn::{
     Above, Asked, Beginning, Broke, Buffers, Chain, Closing, Dependent, Doing, Ending, FalseRely, FalseSend,
     FalseStage, FalseWatch, Forged, Garbled, Hosted, Leaves, Lives, Logger, Mailing, Refused, Request, Spawn, Stood,
-    Toward, Trapped, Turn, Turning, Unspawned, Vantage, Why,
+    StoodUp, Toward, Trapped, Turn, Turning, Unspawned, Vantage, Why,
 };
 pub use upgrade::{Moving, Upgrade, Upgraded, Upgrades};
 pub use written::Written;
