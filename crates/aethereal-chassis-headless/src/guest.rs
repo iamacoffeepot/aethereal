@@ -22,12 +22,12 @@ use aethereal_actor::records::{
 };
 use aethereal_actor::section::{self, Made};
 use aethereal_actor::{
-    Above, Arena, Asked, Batch, Birth, BlobHash, BlobId, BlobType, Broke, Bytes, Children, Claimed, Declared, Due,
-    FalseRely, FalseSend, FalseStage, FalseWatch, Fault, Gift, Guests, Holds, Hosted, How, Instances, Item, Keeping,
-    Loadable, Maker, Memory as InstanceMemory, Moving, NotHeld, NotOwed, Peeked, Pinning, Preparing, ProgramKinds,
-    Proof, ProtocolId, Puts, Reads, Refused, Relied, Relying, Request, Runs, SeatNumber, Seated, Seats, SenderType,
-    SentAs, StoodUp, Table, Tie, Tied, Turning, Unfit, Unspawned, Upgrade, Upgraded, Was, Why, Written, holders,
-    take_loose_ticket,
+    Above, Arena, Asked, Batch, Birth, BlobHash, BlobId, BlobType, Broke, Bytes, Children, Claimed, Declared, Defers,
+    Due, FalseRely, FalseSend, FalseStage, FalseWatch, Fault, Gift, Guests, Holds, Hosted, How, Instances, Item,
+    Keeping, Loadable, Maker, Memory as InstanceMemory, Moving, NoDefers, NotHeld, NotOwed, Peeked, Pinning, Preparing,
+    ProgramKinds, Proof, ProtocolId, Puts, Reads, Refused, Relied, Relying, Request, Runs, SeatNumber, Seated, Seats,
+    SenderType, SentAs, StoodUp, Table, Tie, Tied, Turning, Unfit, Unspawned, Upgrade, Upgraded, Was, Why, Written,
+    holders, take_loose_ticket,
 };
 use aethereal_data::{
     ActorId, ActorPath, Budget, KeyName, KindId, KindName, SchemaNode, SchemaNodes, from_bytes, to_bytes,
@@ -213,6 +213,11 @@ struct Answering<'a> {
     /// call makes reads before the table, as a native read does: none for a call that runs a batch or a closing turn,
     /// whose guest stands up its own children, which its host learns of from the call's records (ADR-0054).
     stood: StoodUp<'a>,
+    /// Where a read the call makes defers its proof to when it is of a sibling the call's actor's spawner, a guest,
+    /// stood up before it in the call that began it, whose type that guest's host learns only once that call is done:
+    /// nothing but for the `begin` of a child of other code a guest's call spawned. A batch's or a closing turn's guest
+    /// hands its own children their configs as they are, unread (ADR-0054).
+    spawner: &'a mut dyn Defers,
     /// The most bytes of buffers each actor keeps, which a child of other code begun for the call keeps its buffers
     /// under (ADR-0042).
     most_kept_bytes: usize,
@@ -237,7 +242,8 @@ struct Given {
     relied: Vec<ReliedIn>,
     /// What each of `relied` wrote of its protocol, one after another, as the guest wrote it.
     relied_bytes: Vec<u8>,
-    /// The proofs the call's turns checked themselves and asked the host to rely on, in the order asked: each checked
+    /// The proofs the call's turns checked themselves and asked the host to rely on, and the reads its host took as
+    /// kept of children it gave seats in the call, whose types it did not know yet, in the order asked: each checked
     /// with the records of the turn that asked, once its children are known, before anything is relied on (ADR-0054).
     vouched: Vec<Vouched>,
     /// What each of `vouched` wrote of its protocol, one after another, as the guest wrote it.
@@ -256,13 +262,27 @@ struct ReliedIn {
     to: usize,
 }
 
-/// A proof a turn of a call into a guest vouched it checked itself, and asked its host to rely on: `by` relies on the
-/// actor `on` stands for for the protocol the guest `wrote`, as the call's `turn`th turn asks (ADR-0054).
+/// A proof a turn of a call into a guest asked its host to rely on, which the host checks once the turn's children are
+/// known: `by` relies on the actor `on` stands for for the protocol the guest `wrote`, as the call's `turn`th turn asks,
+/// checked as `checked` says (ADR-0054).
 struct Vouched {
     turn: u32,
     by: ActorId,
     on: ActorId,
     wrote: Wrote,
+    checked: Checked,
+}
+
+/// Who checked a proof a call is to rely on before its host did.
+#[derive(Clone, Copy)]
+enum Checked {
+    /// The guest, which vouched for it: a proof of itself, its parent, or a child the turn stood up, which the host
+    /// checks again, and which fails the turn when the actor is none of those.
+    ByGuest,
+    /// No one: a read of a reference to an actor the host gave a seat in the call, which it took as kept as it did not
+    /// know the actor's type yet. The actor is a child the turn spawned, or it never stood up, and the reference is one
+    /// to an actor that has ended, which relies on nothing.
+    Deferred,
 }
 
 /// Where what a guest wrote of a vouched proof's protocol lies.
@@ -560,6 +580,19 @@ fn relies_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
     )?;
     linker.func_wrap(
         "aethereal",
+        "aethereal_reads",
+        |mut caller: Caller<'_, Lending>, turn: u32, by: u64, id: u64, seat: u64, at: u32, len: u32| {
+            let (by, on) = (ActorId::new(by), Seated { id: ActorId::new(id), seat: SeatNumber::new(seat) });
+            // What lies outside the guest's memory, or does not read back, is kept by no type.
+            answer_reading(&mut caller, Span { at, len }, |answering, written| {
+                let proof = written.map_or(Proof::Unkept, |written| answering.reads(turn, (by, on), written));
+
+                proof.code()
+            })
+        },
+    )?;
+    linker.func_wrap(
+        "aethereal",
         "aethereal_rely",
         |mut caller: Caller<'_, Lending>, turn: u32, by: u64, id: u64, at: u32, len: u32| {
             let (by, on) = (ActorId::new(by), ActorId::new(id));
@@ -809,13 +842,15 @@ fn guest_bytes_kept(caller: &mut Caller<'_, Lending>, span: Span) -> wasmtime::R
 
 impl<'a> Answering<'a> {
     /// What answers the calls out of a call that runs the turns or `begin` of the actor `me`, on `running`, from what
-    /// its batch was lent, the instances of its part, and the code its runtime holds.
+    /// its batch was lent, the instances of its part, and the code its runtime holds, a read of a sibling its spawner
+    /// stood up in the call that began it deferring its proof to `spawner`.
     fn of(
         Reads { table, made, seats, puts, holds, most_kept_bytes }: Reads<'a>,
         instances: &'a mut Instances,
         running: &'a Running,
         given: &'a mut Given,
         (holdings, sent_as, stood): (&'a Holdings, &'a [SenderType], StoodUp<'a>),
+        spawner: &'a mut dyn Defers,
         me: Seated,
     ) -> Self {
         let (codes, types) = (&running.code.codes, &*running.code.types);
@@ -834,6 +869,7 @@ impl<'a> Answering<'a> {
             holds,
             me,
             stood,
+            spawner,
             most_kept_bytes,
         }
     }
@@ -871,6 +907,32 @@ impl<'a> Answering<'a> {
         Proof::Kept
     }
 
+    /// What the proof of a reference the call's `turn`th turn read, held by `by`, to the actor `on` names, for the
+    /// protocol `written` holds, finds, as [`Self::proves`] finds it (ADR-0054). A read of an actor that neither the
+    /// table nor the children the call was handed hold is of a sibling stood up before the call's actor, when the host
+    /// of the guest call that began the call's actor gave the sibling's seat in that call. That host learns the
+    /// sibling's type from the call's records once it is done, so the read is taken as kept, and proven then.
+    fn reads(&mut self, turn: u32, (by, on): (ActorId, Seated), written: &[u8]) -> Proof {
+        match self.proves(turn, (by, on.id), written) {
+            Proof::Ended => self.defer((by, on), written),
+            proof => proof,
+        }
+    }
+
+    /// Defers to the call's spawner, as [`Self::reads`] says, the proof of a reference to `on`, held by `by`, for the
+    /// protocol `written` holds, when the spawner's host gave `on`'s seat in its call: answers that it is kept, and
+    /// otherwise that `on` has ended. Kept out of line, as most reads find their actor.
+    #[cold]
+    #[inline(never)]
+    fn defer(&mut self, (by, on): (ActorId, Seated), written: &[u8]) -> Proof {
+        if !self.spawner.gave(on.seat) {
+            return Proof::Ended;
+        }
+        self.spawner.defer((by, on.id), written);
+
+        Proof::Kept
+    }
+
     /// Whether the type the sender of the batch's `item`th item, the actor `source` stands for, sent it as keeps each
     /// [`Relying`] `written` holds, as the engine stamped it at the send: what a guard the turn of that item ran reads
     /// (ADR-0058). When it does, relies on the sender for them, held by the call's actor, for that turn, as
@@ -898,17 +960,7 @@ impl<'a> Answering<'a> {
     /// checked with the turn's records, once the children it spawned are known, and fails the turn when it does not
     /// hold.
     fn vouch(&mut self, turn: u32, (by, on): (ActorId, ActorId), written: Option<&[u8]>) {
-        let wrote = match written {
-            Some(written) => {
-                let from = self.given.vouched_bytes.len();
-                self.given.vouched_bytes.extend_from_slice(written);
-
-                Wrote::Kept { from, to: self.given.vouched_bytes.len() }
-            }
-            None => Wrote::Outside,
-        };
-
-        self.given.vouched.push(Vouched { turn, by, on, wrote });
+        self.given.note(turn, (by, on), written, Checked::ByGuest);
     }
 
     /// Notes that `by` relies on the actor `on` stands for for the protocol `written` holds, by a proof the call's
@@ -1066,7 +1118,9 @@ impl<'a> Answering<'a> {
     }
 
     /// Begins the child `spawning` names into `asked`, from the native type the program keeps of its kind, or the
-    /// type of its blob, when that declares itself as the guest holds it: answers with its code, and the child.
+    /// type of its blob, when that declares itself as the guest holds it: answers with its code, and the child. A
+    /// reference the child reads to a sibling the guest stood up before it in the call is proven once the call's
+    /// records name the sibling's type (ADR-0054).
     fn begin(
         &mut self,
         spawning: &Spawning,
@@ -1087,7 +1141,8 @@ impl<'a> Answering<'a> {
                     return Err(Refused::NotMade);
                 }
                 let instances = &mut *self.instances;
-                let birth = Birth { me, path, above, table, asked, instances, refers, keeping, carried };
+                let defers = &mut Deferring { turn: spawning.turn, given: &mut *self.given };
+                let birth = Birth { me, path, above, table, asked, instances, refers, keeping, carried, defers };
 
                 Ok((aethereal_actor::Code::Linked(link.declared), (link.begin)(&spawning.config, birth)?))
             }
@@ -1104,7 +1159,8 @@ impl<'a> Answering<'a> {
                 }
                 let guests = self.instances.guests();
                 let instances = &mut *self.instances;
-                let birth = Birth { me, path, above, table, asked, instances, refers, keeping, carried };
+                let defers = &mut Deferring { turn: spawning.turn, given: &mut *self.given };
+                let birth = Birth { me, path, above, table, asked, instances, refers, keeping, carried, defers };
 
                 Ok((aethereal_actor::Code::Blob(made), guests.begin(&pin, made, &spawning.config, birth)?))
             }
@@ -1123,6 +1179,29 @@ impl Given {
         let none_vouched = self.vouched.is_empty();
 
         no_seats && no_births && no_offers && none_handed && none_relied && none_vouched
+    }
+
+    /// Whether the host gave the seat `seat` in the call.
+    fn gave(&self, seat: SeatNumber) -> bool {
+        self.seats.contains(&seat)
+    }
+
+    /// Notes that the call's `turn`th turn asked, held by `by`, to rely on the actor `on` stands for for the protocol
+    /// `written` holds, one [`Relying`] after another as [`Relying::to_bytes`] writes them, checked before as `checked`
+    /// says: none when they lie outside the guest's memory. It is checked with the turn's records, once the children it
+    /// spawned are known (ADR-0054).
+    fn note(&mut self, turn: u32, (by, on): (ActorId, ActorId), written: Option<&[u8]>, checked: Checked) {
+        let wrote = match written {
+            Some(written) => {
+                let from = self.vouched_bytes.len();
+                self.vouched_bytes.extend_from_slice(written);
+
+                Wrote::Kept { from, to: self.vouched_bytes.len() }
+            }
+            None => Wrote::Outside,
+        };
+
+        self.vouched.push(Vouched { turn, by, on, wrote, checked });
     }
 
     /// A pin on the blob `blob`, when one was offered to the call.
@@ -1162,6 +1241,24 @@ impl Given {
         self.relied_bytes.clear();
         self.vouched.clear();
         self.vouched_bytes.clear();
+    }
+}
+
+/// What a child of other code begun apart for the `turn`th turn of a call into a guest defers the proof of a reference
+/// it reads to: what the host gave the call, whose seats it reads and whose turn's records the proof is checked with
+/// (ADR-0054).
+struct Deferring<'g> {
+    turn: u32,
+    given: &'g mut Given,
+}
+
+impl Defers for Deferring<'_> {
+    fn gave(&self, seat: SeatNumber) -> bool {
+        self.given.gave(seat)
+    }
+
+    fn defer(&mut self, held: (ActorId, ActorId), written: &[u8]) {
+        self.given.note(self.turn, held, Some(written), Checked::Deferred);
     }
 }
 
@@ -1448,7 +1545,7 @@ impl Guests for Runtime {
         let running = Running { code, pin: pin.clone() };
         let code = &running.code;
         let (of, _) = code.made_of(declared.id()).ok_or(Refused::NotMade)?;
-        let Birth { me, path, above, table, asked, instances, refers, keeping, .. } = birth;
+        let Birth { me, path, above, table, asked, instances, refers, keeping, defers, .. } = birth;
         let parent = match above {
             Above::Chassis => Parent::Chassis,
             Above::Actor(above, _) | Above::Elsewhere(above) => {
@@ -1471,7 +1568,8 @@ impl Guests for Runtime {
         let mut given = Given { offered, ..Given::default() };
         let mut holdings = mem::take(&mut held.holdings);
         // A `begin` runs no batch, so no sender's type is asked of it.
-        let mut answering = Answering::of(reads, instances, &running, &mut given, (&holdings, &[], stood), me);
+        let lent = (&holdings, &[][..], stood);
+        let mut answering = Answering::of(reads, instances, &running, &mut given, lent, defers, me);
         let began = held.begin(of, me, &handed, &mut answering);
         let began = began.and_then(|began| held.take_pins(&began.1, &mut holdings, &given).map(|()| began));
         let began = began.and_then(|began| held.take_holders(&began.1, &[me]).map(|()| began));
@@ -1783,8 +1881,9 @@ impl Runs for Guest {
         let Reads { table, made, seats, puts, holds, most_kept_bytes } = reads;
         let lent = Reads { table, made, seats: &mut *seats, puts, holds, most_kept_bytes };
         let lending_with = (&holdings, &sent_as[..], StoodUp::NONE);
-        let running = &self.running;
-        let mut answering = Answering::of(lent, &mut *instances, running, &mut self.given, lending_with, self.me);
+        // A batch's guest stands up its own children, whose types its host reads in the call's records.
+        let (running, given, spawner) = (&self.running, &mut self.given, &mut NoDefers);
+        let mut answering = Answering::of(lent, &mut *instances, running, given, lending_with, spawner, self.me);
         let Instance { store, memory, turns, .. } = &mut *held;
         let called = lending((store, *memory), &mut answering, |store| turns.call(store, (handle, items, len, sent)));
         let wrote = called.map_err(|_| Broke::Trapped).and_then(|out| held.out_head(out));
@@ -1891,8 +1990,8 @@ impl Runs for Guest {
         let holds = Holds { keeping: &mut keeping, gifts: &mut gifts };
         let reads = Reads { table, made: &(), seats, puts, holds, most_kept_bytes };
         // A closing turn runs no batch, so no sender's type is asked of it.
-        let lent = (&holdings, &[][..], StoodUp::NONE);
-        let mut answering = Answering::of(reads, instances, &self.running, &mut given, lent, self.me);
+        let (lent, spawner) = ((&holdings, &[][..], StoodUp::NONE), &mut NoDefers);
+        let mut answering = Answering::of(reads, instances, &self.running, &mut given, lent, spawner, self.me);
         let wrote = held.end(handle, why, &mut answering);
         let wrote = wrote.and_then(|wrote| held.take_pins(&wrote, &mut holdings, &given).map(|()| wrote));
         let wrote = wrote.and_then(|wrote| held.take_holders(&wrote, &[]).map(|()| wrote));
@@ -2607,10 +2706,11 @@ fn hand_relied(given: &mut Given, turn: u32, hosted: &mut Hosted<'_>) -> Result<
     Ok(())
 }
 
-/// Holds the guest to each proof the call's `turn`th turn vouched it checked itself, as `given` notes them, and relies
-/// on each actor for its protocol, held by the proof's holder, through `hosted`, which checks the actor is one the
-/// guest proves on its own and that its type keeps every reliance (ADR-0054). Kept out of line, as most turns prove
-/// nothing of the actors a guest proves on its own.
+/// Holds the guest to each proof the call's `turn`th turn vouched it checked itself, and each read its host took as kept
+/// before it knew the type of the read's actor, as `given` notes them, and relies on each actor for its protocol, held
+/// by the proof's holder, through `hosted`, which checks the actor is one the guest proves on its own, or, of a read,
+/// that it was spawned in the turn or never stood up, and that its type keeps every reliance (ADR-0054). Kept out of
+/// line, as most turns prove nothing of the actors a guest proves on its own, nor read one their host gave a seat.
 ///
 /// # Errors
 ///
@@ -2619,13 +2719,17 @@ fn hand_relied(given: &mut Given, turn: u32, hosted: &mut Hosted<'_>) -> Result<
 #[cold]
 #[inline(never)]
 fn hold_to_vouches(given: &mut Given, turn: u32, hosted: &mut Hosted<'_>) -> Result<(), FalseRely> {
-    for Vouched { by, on, wrote, .. } in given.vouched.extract_if(.., |vouched| vouched.turn == turn) {
+    for Vouched { by, on, wrote, checked, .. } in given.vouched.extract_if(.., |vouched| vouched.turn == turn) {
         let Wrote::Kept { from, to } = wrote else {
             return Err(FalseRely);
         };
         let written = given.vouched_bytes.get(from..to).ok_or(FalseRely)?;
         let relying = Relying::read_all(written).ok_or(FalseRely)?;
-        hosted.rely_on_own((by, on), ProtocolId::written(written), relying)?;
+        let protocol = ProtocolId::written(written);
+        match checked {
+            Checked::ByGuest => hosted.rely_on_own((by, on), protocol, relying)?,
+            Checked::Deferred => hosted.rely_on_deferred((by, on), protocol, relying)?,
+        }
     }
 
     Ok(())

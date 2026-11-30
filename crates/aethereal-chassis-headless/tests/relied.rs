@@ -1084,3 +1084,92 @@ fn a_guest_reading_a_reference_to_a_sibling_stood_up_before_it_in_the_turn_holds
 
     Ok(())
 }
+
+/// The child of the dispatcher at `segment`, once the dispatcher has stood it up.
+fn dispatched<A>(harness: &mut Harness<Bench>, segment: &PathSegment) -> ActorRef<A> {
+    let Ok(path) = root_path::<echo::Dispatcher>().child(segment) else {
+        panic!("a dispatcher's child's path is two deep");
+    };
+    let Some(seated) = Table::resolve(harness.host().engine().table(), &path) else {
+        panic!("the dispatcher stood up its child at {path}");
+    };
+
+    ActorRef::found(seated)
+}
+
+/// The segment of the dispatcher's dropper, and of its herald, each under the key nought.
+fn under_nought<K: Kind>() -> PathSegment {
+    PathSegment::new(K::NAME, &0_u64)
+}
+
+#[test]
+fn a_native_child_a_guest_begins_holds_what_its_read_of_a_sibling_stood_up_before_it_in_the_call_proved()
+-> Result<(), Unheard> {
+    // Catches a native child's read, as a guest's call begins it, of a reference to a sibling the call stood up before
+    // it, which its host learns the type of only from the call's records, taken as one to an actor that has ended: the
+    // child would hold the reference relying on nothing, and the sibling would move off the kind under it.
+    let (mut harness, second) = droppers()?;
+    let (library, dispatcher) = (harness.root::<Library>(), harness.root::<echo::Dispatcher>());
+    harness.tell(dispatcher, &echo::DispatchBeside)?;
+    harness.settle();
+    let dropper = dispatched::<echo::Dropper>(&mut harness, &under_nought::<echo::Dropper>());
+    let herald = dispatched::<echo::Herald>(&mut harness, &under_nought::<echo::Herald>());
+    let (holds, relied) = (harness.holding(herald).to_vec(), relied_on(&mut harness, dropper));
+
+    harness.tell(library, &Publish { blob: second })?;
+    harness.settle();
+
+    let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::NOTHING);
+    let Ok(herald_path) = root_path::<echo::Dispatcher>().child(&under_nought::<echo::Herald>()) else {
+        panic!("a herald's path is two deep");
+    };
+    assert_eq!(holds, [(dropper.seated().id, told_ping)]);
+    assert_eq!(relied, vec![held(told_ping, 1)], "the herald's read alone holds it");
+    assert_eq!(version(&mut harness, dropper)?, Some(1), "the dropper its herald relies on for pings stays");
+    assert_eq!(errors(&mut harness, dropper), vec![parked_by(&herald_path)]);
+
+    Ok(())
+}
+
+#[test]
+fn a_child_of_another_blob_a_guest_begins_holds_what_its_read_of_a_sibling_stood_up_before_it_in_the_call_proved()
+-> Result<(), Unheard> {
+    // Catches a guest child of other code's read, as a guest's call begins it apart, of a reference to a sibling the
+    // call stood up before it, taken as one to an actor that has ended, or held by another actor than the child.
+    let (mut harness, second) = droppers()?;
+    let dispatcher = harness.root::<echo::Dispatcher>();
+    harness.tell(dispatcher, &echo::SendBeside { code: second })?;
+    harness.settle();
+
+    let dropper = dispatched::<echo::Dropper>(&mut harness, &under_nought::<echo::Dropper>());
+    let messenger = dispatched::<echo::Messenger>(&mut harness, &PathSegment::new(echo::Messenger::NAME, &()));
+    let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::NOTHING);
+    assert_eq!(harness.holding(messenger), [(dropper.seated().id, told_ping)]);
+    assert_eq!(relied_on(&mut harness, dropper), vec![held(told_ping, 1)]);
+
+    Ok(())
+}
+
+#[test]
+fn a_read_of_a_sibling_whose_type_does_not_keep_its_protocol_fails_the_turn_that_stood_both_up() -> Result<(), Unheard>
+{
+    // Catches a read taken as kept while its host did not know its actor's type that is never held to it once the
+    // call's records name the type: a herald would stand holding a reference to a messenger, proven for pings, which a
+    // messenger does not take.
+    let (mut harness, _) = droppers()?;
+    let dispatcher = harness.root::<echo::Dispatcher>();
+    let Ok(false_rely) = Fault::new(&FalseRely) else {
+        panic!("a false reliance's reason writes");
+    };
+
+    harness.tell(dispatcher, &echo::DispatchAstray)?;
+    let turned = harness.settle_turns();
+
+    let Ok(herald_path) = root_path::<echo::Dispatcher>().child(&under_nought::<echo::Herald>()) else {
+        panic!("a herald's path is two deep");
+    };
+    assert_eq!(outcomes(&turned, dispatcher), vec![Err(false_rely)]);
+    assert_eq!(Table::resolve(harness.host().engine().table(), &herald_path), None, "no herald stood up");
+
+    Ok(())
+}

@@ -147,6 +147,14 @@ pub trait Table {
         Proof::Ended
     }
 
+    /// What the proof of a reference to the actor `on` names, for the protocol `proving` reads, which `by` decoded,
+    /// finds, as [`Self::proves`] finds it (ADR-0054). Asked apart from a cast's proof, and with the actor's seat, so
+    /// a guest's host can tell a read of an actor its call stood up, whose type it learns only once the call is done,
+    /// and prove the read then: a cast is answered as it is made.
+    fn reads(&self, by: Seated, on: Seated, proving: &Proving) -> Proof {
+        self.proves(by, on.id, proving)
+    }
+
     /// Relies on the actor `on` for the protocol `proving` reads, which the turn of `by` proved of it itself, reading
     /// its type as `read`, for a turn that holds none of its proofs, a guest's: its table asks its host, which checks the
     /// proof again and holds it for the guest (ADR-0054). A turn that holds its proofs relies through them, and a table

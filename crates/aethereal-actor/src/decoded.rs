@@ -48,7 +48,7 @@ impl Refs<'_> {
 
                 Ok(())
             }
-            Self::Asked { by, table } => match table.proves(*by, on.id, proving) {
+            Self::Asked { by, table } => match table.reads(*by, on, proving) {
                 Proof::Kept | Proof::Ended => Ok(()),
                 Proof::Unkept => Err(unkept()),
             },

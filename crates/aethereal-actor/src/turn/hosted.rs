@@ -864,6 +864,32 @@ impl<'a> Hosted<'a> {
         self.rely((by, on), (protocol, declared), relying)
     }
 
+    /// Relies, held by the actor `by`, on the actor `on` stands for for the protocol `protocol`, whose kinds and their
+    /// answers are `relying`, as [`Self::rely`] does, for a read made in this turn's call that its host took as kept
+    /// before it knew `on`'s type: it had given `on` a seat in the call, so `on` is a child the turn spawned, or it
+    /// never stood up, and the reference is to an actor that has ended, which relies on nothing (ADR-0008, ADR-0054).
+    ///
+    /// # Errors
+    ///
+    /// [`FalseRely`] when `on`'s type does not keep a reliance of `relying`, or `by` is neither the turn's actor nor a
+    /// child it spawned: nothing is relied on.
+    pub fn rely_on_deferred(
+        &mut self,
+        (by, on): (ActorId, ActorId),
+        protocol: ProtocolId,
+        relying: impl Iterator<Item = Relying> + Clone,
+    ) -> Result<(), FalseRely> {
+        let Some(declared) = self.declared_here(on) else {
+            return Ok(());
+        };
+        let kept = relying.clone().all(|relying| relying.kept_by(declared));
+        if !kept {
+            return Err(FalseRely);
+        }
+
+        self.rely((by, on), (protocol, declared), relying)
+    }
+
     /// What the type of the actor `id` stands for declares, when this turn holds it without the table: its own actor,
     /// its parent, a child stood up in its batch, or a child it spawned.
     fn declared_here(&self, id: ActorId) -> Option<&'static Declared> {
