@@ -890,6 +890,11 @@ impl<'a> Answering<'a> {
     ///
     /// Each kind is read against the type, even of a guest its holder proved the protocol of before: the host finds the
     /// protocol by a hash of what the guest wrote, which a guest can forge, so a proof made before skips only the asks.
+    #[allow(
+        clippy::inline_always,
+        reason = "once for every cast a guest asks its host of, which its read's call would keep out of line, measured"
+    )]
+    #[inline(always)]
     fn proves(&mut self, turn: u32, (by, on): (ActorId, ActorId), written: &[u8]) -> Proof {
         // The table holds a child stood up in the step only once its stands are folded.
         let Some(declared) = self.stood.declared(on).or_else(|| self.table.declared(on)) else {
