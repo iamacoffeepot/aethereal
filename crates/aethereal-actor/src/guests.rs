@@ -35,9 +35,16 @@ pub trait Guests: Send + Sync {
     /// code, or makes no such type.
     fn made(&self, code: BlobId, declared: &'static Declared) -> Option<&'static BlobType>;
 
+    /// The actor type the blob `code` makes of the kind `kind`: what a child spawned by its kind's name is begun as, from
+    /// the kind's head, which the parent's code does not name (ADR-0059). Nothing when the blob is not code, or makes
+    /// no type of that kind.
+    fn named(&self, code: BlobId, kind: &KindName) -> Option<&'static BlobType>;
+
     /// Whether the blob `code` makes an actor type of the kind `kind`: what a publish of the blob as that kind's head
     /// is checked against (ADR-0009, ADR-0054). False when the blob is not code.
-    fn makes(&self, code: BlobId, kind: &KindName) -> bool;
+    fn makes(&self, code: BlobId, kind: &KindName) -> bool {
+        self.named(code, kind).is_some()
+    }
 
     /// The kinds of the actor types the blob `code` makes, each once, sorted: what a library publishes the blob as the
     /// head of (ADR-0054). None when the blob is not code, as for a host that runs no guests.
@@ -96,8 +103,8 @@ impl Guests for NoGuests {
         None
     }
 
-    fn makes(&self, _: BlobId, _: &KindName) -> bool {
-        false
+    fn named(&self, _: BlobId, _: &KindName) -> Option<&'static BlobType> {
+        None
     }
 
     fn begin(

@@ -4,10 +4,14 @@
 //! ```text
 //! #[protocol(Exited, Gather(answers = Gathered))] struct P<..> ──> impl Protocol for P { type Kinds = (Exited, Gather); }
 //!                                                              ├─> impl Carries<Exited> for P { type Answers = (); }
-//!                                                              └─> impl Carries<Gather> for P { type Answers = (Gathered,); }
+//!                                                              ├─> impl Carries<Gather> for P { type Answers = (Gathered,); }
+//!                                                              └─> impl TypeList for P { type Form = ByName; }, and Spawns
 //! ```
 //!
-//! The struct's generics are copied onto each impl, so a protocol's bound is written on the struct.
+//! The struct's generics are copied onto each impl, so a protocol's bound is written on the struct. Its `TypeList` and
+//! `Spawns` let a parent list it in `#[actor(spawns(…))]`, for the children it spawns by their kind's name under it
+//! (ADR-0059: `turn.spawn_named`). They are written for its type alone, which the blanket impls over actor types do not
+//! reach, as a protocol is no actor type and no other crate can make it one.
 
 mod parse;
 
@@ -49,6 +53,16 @@ pub fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<TokenStr
         }
 
         #(#carries)*
+
+        impl #impl_generics ::aethereal_actor::TypeList for #name #type_generics #where_clause {
+            type Form = ::aethereal_actor::ByName;
+        }
+
+        // A protocol names no type, so its children are no kinds of the spawner's and no declarations the program walks.
+        impl #impl_generics ::aethereal_actor::Spawns for #name #type_generics #where_clause {
+            const KINDS: &'static [::aethereal_actor::__derive::KindId] = &[];
+            const DECLARING: &'static [::aethereal_actor::Declaring] = &[];
+        }
     })
 }
 

@@ -1440,9 +1440,10 @@ impl Guests for Calling {
         })
     }
 
-    /// False: a guest takes in no code, and opens no publisher to publish any with.
-    fn makes(&self, _: BlobId, _: &KindName) -> bool {
-        false
+    /// Nothing: a guest takes in no code, so it reads no blob's types it does not hold. Its host does not spawn a child
+    /// by name for it, and it opens no publisher to publish any blob with.
+    fn named(&self, _: BlobId, _: &KindName) -> Option<&'static BlobType> {
+        None
     }
 
     fn begin(
