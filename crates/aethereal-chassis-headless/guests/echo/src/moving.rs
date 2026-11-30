@@ -4,7 +4,7 @@
 //! to move, what it answered, and about which publish, the test reads in the engine's record of its asks.
 
 use crate::{Ping, Pong, Shut};
-use aethereal_actor::{Anywhere, Bytes, Fault, Portability, Speaks, Turn, Upgrade, Upgrades, actor};
+use aethereal_actor::{Anywhere, Bytes, Fault, Portability, Speaks, Turn, Upgrade, Upgrades, actor, protocol};
 #[cfg(echo_v2)]
 use aethereal_actor::{Portable, TakeOverError};
 use aethereal_data::{Bound, Plain};
@@ -230,13 +230,13 @@ impl Stubborn {
         Self { count: 0, holds, answered: 0 }
     }
 
-    /// Counts a probe answered.
+    /// Scores a probe answered.
     #[cfg(not(echo_v2))]
     const fn answer(&mut self) {
         self.count += 1;
     }
 
-    /// Counts a probe answered, and one since it moved.
+    /// Scores a probe answered, and one since it moved.
     #[cfg(echo_v2)]
     const fn answer(&mut self) {
         self.count += 1;
@@ -392,6 +392,117 @@ impl Dropper {
 }
 
 impl Upgrades for Dropper {
+    fn upgrade(&self) -> Upgrade {
+        Upgrade::Now
+    }
+}
+
+/// A tally, which a tallier answers with a pong in its first version and with a report in its second.
+#[derive(Plain)]
+#[kind(name = "aether.guest.tally")]
+pub struct Tally;
+
+/// The protocol a tallier's first version is asked tallies through: each answered with a pong.
+#[protocol(Tally(answers = Pong))]
+pub struct Tallies;
+
+/// A score, which a tallier answers with a pong in its first version and is told in its second.
+#[derive(Plain)]
+#[kind(name = "aether.guest.score")]
+pub struct Score;
+
+/// The protocol a tallier's first version is asked scores through: each answered with a pong.
+#[protocol(Score(answers = Pong))]
+pub struct Scores;
+
+/// A mark, which a tallier is told in its first version and answers with a pong in its second.
+#[derive(Plain)]
+#[kind(name = "aether.guest.mark")]
+pub struct Mark;
+
+/// An actor whose second version answers what its first did otherwise: a tally with another kind, a score with
+/// nothing, and a mark it was told with a pong. Each is relied on as a proof of the first version allows it, which the
+/// second keeps or not as a move asks it (ADR-0054). It answers a probe with the version of the code that handled it,
+/// and its state's layout is the same in both.
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.tallier")]
+pub struct Tallier {
+    count: u64,
+}
+
+impl Tallier {
+    /// A pong, counting what it answers.
+    const fn pong(&mut self) -> Pong {
+        self.count += 1;
+
+        Pong { n: self.count }
+    }
+
+    /// A report, counting what it answers: the version of the code that handled it.
+    const fn report(&mut self) -> Report {
+        self.count += 1;
+
+        Report { version: VERSION, count: self.count, first_move: false, kept: 0 }
+    }
+}
+
+#[cfg(not(echo_v2))]
+#[actor]
+impl Tallier {
+    fn begin(_: MoverConfig) -> Result<Self, Fault> {
+        Ok(Self { count: 0 })
+    }
+
+    #[request]
+    fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
+        Ok(self.report())
+    }
+
+    #[request]
+    fn tally(&mut self, _: Tally) -> Result<Pong, Fault> {
+        Ok(self.pong())
+    }
+
+    #[request]
+    fn score(&mut self, _: Score) -> Result<Pong, Fault> {
+        Ok(self.pong())
+    }
+
+    #[tell]
+    fn mark(&mut self, _: Mark) -> Result<(), Fault> {
+        Ok(())
+    }
+}
+
+#[cfg(echo_v2)]
+#[actor]
+impl Tallier {
+    fn begin(_: MoverConfig) -> Result<Self, Fault> {
+        Ok(Self { count: 0 })
+    }
+
+    #[request]
+    fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
+        Ok(self.report())
+    }
+
+    #[request]
+    fn tally(&mut self, _: Tally) -> Result<Report, Fault> {
+        Ok(self.report())
+    }
+
+    #[tell]
+    fn score(&mut self, _: Score) -> Result<(), Fault> {
+        Ok(())
+    }
+
+    #[request]
+    fn mark(&mut self, _: Mark) -> Result<Pong, Fault> {
+        Ok(self.pong())
+    }
+}
+
+impl Upgrades for Tallier {
     fn upgrade(&self) -> Upgrade {
         Upgrade::Now
     }

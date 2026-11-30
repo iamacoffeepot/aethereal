@@ -1,6 +1,8 @@
 //! The boundaries an actor's values cross: `Within` and `Actors` (ADR-0004).
 
 #[cfg(feature = "std")]
+use crate::LiveGuest;
+#[cfg(feature = "std")]
 use crate::blob::handed_index;
 use crate::decoded::Refs;
 use crate::{
@@ -91,11 +93,18 @@ pub trait Table {
     #[cfg(feature = "std")]
     fn published(&self) -> u64;
 
-    /// Hands `each` what the type of each live guest declares, as the table stood when the step began, once for each
-    /// guest: what a publish's group is checked against, as a module outside it with guests running may keep it from
-    /// being published (ADR-0054). A table that holds no other actor's type, as a guest's does, hands nothing.
+    /// Hands `each` each live guest of the kind `kind`, as the table stood when the step began, with what it is relied
+    /// on for and what it relies on: the guests behind the head a publish moves, which move with its group, found in
+    /// proportion to how many there are (ADR-0054). A table that holds no other actor's type, as a guest's does, hands
+    /// none.
     #[cfg(feature = "std")]
-    fn guests(&self, _each: &mut dyn FnMut(&'static Declared)) {}
+    fn guests_of<'t>(&'t self, _kind: &KindName, _each: &mut dyn FnMut(LiveGuest<'t>)) {}
+
+    /// Hands `each` each live actor that relies on a guest for anything, with what it relies on each guest for, as the
+    /// table's copies of the holders' sets stood when the step began: read only to name the holders that keep a publish
+    /// from going ahead, once it is refused (ADR-0054). A table that keeps no holders, as a guest's does, hands none.
+    #[cfg(feature = "std")]
+    fn holders<'t>(&'t self, _each: &mut dyn FnMut(ActorId, &'t [(ActorId, Relying)])) {}
 
     /// The time the turn's step carries: the host's, as it began the step (ADR-0011, ADR-0018).
     fn now(&self) -> Time;

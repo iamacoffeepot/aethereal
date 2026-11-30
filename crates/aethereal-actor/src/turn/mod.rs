@@ -1539,7 +1539,7 @@ impl Seat<'_> {
     /// Asks that the head of every kind the modules of `blobs` make be the blob that makes it, as one publish, with the
     /// engine's one publisher, which this actor holds under `publisher`, and answers with the number the engine gives
     /// the publish (ADR-0009, ADR-0054). Refused, asking nothing, when this actor holds no publisher there, the group is
-    /// not one whose heads can be chosen, or modules outside it with guests running depend on what it changes.
+    /// not one whose heads can be chosen, or live actors outside it rely on a guest it moves for a kind it drops.
     ///
     /// The number is given here, once, and the heads view takes it as it folds the publish. Every publish of a step is
     /// asked by the one actor that holds the engine's one publisher, in one worker's share, so its number is the heads
@@ -1548,7 +1548,7 @@ impl Seat<'_> {
     fn publish(&mut self, guests: &dyn Guests, publisher: &Handle<Publisher>, blobs: &[Bytes]) -> Result<u64, Refused> {
         self.resource(publisher).map_err(|_| Refused::NotPublisher)?;
         let group = Group::of(guests, blobs)?;
-        group.admit(guests, self.table)?;
+        group.admit(self.table)?;
         self.asked.published += 1;
         let number = self.table.published() + self.asked.published;
         self.ask(What::Publish { heads: group.into_heads(), number });
@@ -2309,10 +2309,11 @@ impl<Me, F: Guard<Me>> Doing<'_, Me, F> {
     ///
     /// Each asks nothing: [`Refused::NotPublisher`] when this actor holds no publisher under `publisher`, as a guest's
     /// code never does; [`Refused::NotMade`] when the group has no blob, or one is no code or makes no actor type;
-    /// [`Refused::Twice`] when two of its modules make one kind; and [`Refused::Dependents`] while modules outside the
-    /// group have guests running and were built with a kind the group drops, or with another layout of a named kind
-    /// its modules are built with. A group drops a kind when a running guest's type it replaces handled the kind and
-    /// its new code does not, or answers it with a kind the old code did not.
+    /// [`Refused::Twice`] when two of its modules make one kind; and [`Refused::Dependents`] while a guest behind a head
+    /// it moves is relied on, for a kind the group drops, by a live actor outside the group, native or a guest of
+    /// another kind. A group drops a kind when a running guest's type it replaces handled the kind and its new code
+    /// does not, or answers it with a kind the old code did not; the guests of the group's kinds move with it, so what
+    /// they rely on one another for never refuses it.
     #[cfg(feature = "std")]
     pub fn publish(&mut self, publisher: &Handle<Publisher>, blobs: &[Bytes]) -> Result<u64, Refused> {
         let guests = self.instances.guests();
@@ -2434,7 +2435,7 @@ impl<Me, F: Guard<Me>> Doing<'_, Me, F> {
     #[cfg(feature = "std")]
     pub fn load_code(&mut self, code: &Bytes) -> Result<Vec<KindName>, Unfit> {
         let guests = self.instances.guests();
-        guests.load(code.id(), self.seat.read(code), self.instances.kinds())?;
+        guests.load(code.id(), self.seat.read(code))?;
 
         Ok(guests.kinds(code.id()))
     }

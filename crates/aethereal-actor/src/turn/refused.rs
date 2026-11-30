@@ -1,6 +1,6 @@
 //! Why a spawn gave no child (ADR-0009).
 
-use crate::{BlobHash, Fault};
+use crate::Fault;
 use aethereal_data::{ActorPath, KindId, KindName};
 use alloc::vec::Vec;
 use core::error::Error;
@@ -47,18 +47,18 @@ pub enum Refused {
     NotPublisher,
     /// Two modules of a publish's group make the kind of this name, so neither can be chosen as its head (ADR-0054).
     Twice(KindName),
-    /// Modules outside a publish's group have guests running and were built with a kind the group drops, or with
-    /// another layout of a named kind the group's modules are built with: each named, with those kinds (ADR-0054). Their
-    /// guests could hold a reference proven for such a kind, which no move of the group alone proves again: a publish
-    /// that names those modules too, built against the group's kinds, is the remedy.
+    /// Guests behind the heads a publish's group moves are relied on, for kinds the group drops, by live actors outside
+    /// it: each named, with those kinds (ADR-0054). Each holds a reference proven for such a kind, which no move of the
+    /// group alone proves again: a publish that takes in their modules too, built against the group's kinds, is the
+    /// remedy, or, for a native actor, which is never in a group, its end.
     Dependents(Vec<Dependent>),
 }
 
-/// A module outside a publish's group that keeps it from being published: its hash, and each kind it was built with
-/// that the group drops or builds with another layout, sorted (ADR-0054).
+/// An actor outside a publish's group that keeps it from being published: its path, and each kind it relies on a guest
+/// behind a head the group moves for that the group drops, sorted (ADR-0054).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dependent {
-    pub module: BlobHash,
+    pub holder: ActorPath,
     pub kinds: Vec<KindId>,
 }
 
@@ -96,11 +96,7 @@ impl fmt::Display for Refused {
             Self::Twice(name) => write!(f, "publish: two modules of the group make {}", name.as_str()),
             Self::Dependents(dependents) => {
                 let count = dependents.len();
-                write!(
-                    f,
-                    "publish: {count} modules outside the group have guests running and were built with kinds it drops \
-                     or builds with another layout"
-                )
+                write!(f, "publish: {count} actors outside the group rely on guests it moves for kinds it drops")
             }
         }
     }

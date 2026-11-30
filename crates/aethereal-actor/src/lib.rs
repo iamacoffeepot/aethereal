@@ -46,7 +46,6 @@ mod moves;
 mod path;
 mod placement;
 mod portable;
-mod program_kinds;
 mod publisher;
 #[cfg(feature = "std")]
 mod randomness;
@@ -87,17 +86,16 @@ pub use buffer::{Buffer, BufferGroup, Pool};
 #[cfg(feature = "std")]
 pub use controller::{Controller, Requests};
 pub use declared::{
-    AnsweredAlike, At, ByName, CarriedBy, Carries, Conforms, Covers, Declared, Declaring, Depends, DependsOn, Down,
-    Each, Handled, HandledBy, HandledList, Handler, Handles, KindIdentity, Kinds, Last, Listed, Listing, Lists, Many,
-    One, Others, Pick, Protocol, Reached, Received, Receives, Role, RootIs, RootsHold, Spawns, StateSchema, Through,
-    TypeList, Untaken, Whole,
+    AnsweredAlike, At, ByName, CarriedBy, Carries, Conforms, Covers, Declared, Depends, DependsOn, Down, Each, Handled,
+    HandledBy, HandledList, Handler, Handles, Kinds, Last, Listed, Listing, Lists, Many, One, Others, Pick, Protocol,
+    Reached, Received, Receives, Role, RootIs, RootsHold, Spawns, StateSchema, Through, TypeList, Untaken, Whole,
 };
 pub use due::Due;
 pub use effect::{BlobType, Code, Effect, Level, Line, Mailed, Seen, Tie, Tied, What};
 pub use ended::{Ended, How};
 pub use fault::{Fault, Unreadable, Unwritable};
 pub use guard::{Admits, Anyone, Checks, Guard, Itself, Sender, SenderType, SenderTypes, Sent, SentBy, Speaks};
-pub use guests::{Birth, Defers, Guests, Link, Links, Module, NoDefers, NoGuests, Unfit};
+pub use guests::{Birth, Defers, Guests, Link, Links, NoDefers, NoGuests, Unfit};
 #[cfg(feature = "std")]
 pub use guests::{Config, config_bytes};
 #[cfg(feature = "std")]
@@ -120,14 +118,13 @@ pub use placement::{
     Anywhere, AtTop, ChildOf, ListsChild, ParentOf, Parented, Placement, PlacesBeneath, Recursive, Root, Spawner, Top,
 };
 pub use portable::{OldFields, OldState, Portability, Portable, TakeOverError};
-pub use program_kinds::ProgramKinds;
 pub use publisher::Publisher;
 #[cfg(feature = "std")]
 pub use randomness::{Randomness, Unfilled};
 pub use reference::{ActorRef, ErasedActorRef, ProtocolRef, Proven, Reachable, Reaches, Watchable};
 pub use relied::{
-    AnsweredWith, HeldBy, HolderSet, Proof, ProtocolId, Proving, Reliance, Reliances, Reliant, Relied, Relies, Relying,
-    Unkept,
+    AnsweredWith, HeldBy, HolderSet, LiveGuest, Proof, ProtocolId, Proving, Reliance, Reliances, Reliant, Relied,
+    Relies, Relying, Unkept,
 };
 pub use resource::{
     Carried, Claim, Claimed, Gift, Given, Giver, Handle, Holds, Keeping, Keeps, KeepsNothing, Kept, NotHeld, Resource,

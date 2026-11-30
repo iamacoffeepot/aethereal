@@ -9,7 +9,9 @@ use crate::id::{child_id, path_id};
 use crate::{Column, Context, Folded, Routed};
 pub use actors::Actors;
 use actors::Entry;
-use aethereal_actor::{BlobHash, BlobId, Bytes, Declared, Effect, Relied, Relying, SeatNumber, Seated, Table, Time};
+use aethereal_actor::{
+    BlobHash, BlobId, Bytes, Declared, Effect, LiveGuest, Relied, Relying, SeatNumber, Seated, Table, Time,
+};
 use aethereal_data::{ActorId, ActorPath, KindId, KindName, PathSegment};
 use std::collections::HashSet;
 use std::hash::BuildHasherDefault;
@@ -100,9 +102,14 @@ impl Table for ActorTable {
         0
     }
 
-    /// Every part's live guests, read where they lie.
-    fn guests(&self, each: &mut dyn FnMut(&'static Declared)) {
-        self.actors.shards().flat_map(actors::Standing::guests).for_each(each);
+    /// Every part's live guests of the kind, read where they lie.
+    fn guests_of<'t>(&'t self, kind: &KindName, each: &mut dyn FnMut(LiveGuest<'t>)) {
+        self.actors.shards().flat_map(|standing| standing.guests_of(kind)).for_each(each);
+    }
+
+    /// Every part's copies of what its live actors rely on, read where they lie: only once a publish is refused.
+    fn holders<'t>(&'t self, each: &mut dyn FnMut(ActorId, &'t [(ActorId, Relying)])) {
+        self.actors.shards().flat_map(actors::Standing::holding_all).for_each(|(holder, held)| each(holder, held));
     }
 
     /// The table holds no time: a turn reads its step's through what the engine opens it with, beside the table.

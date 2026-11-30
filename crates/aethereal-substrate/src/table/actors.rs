@@ -1,11 +1,13 @@
 //! The view of which actors there are (ADR-0008, ADR-0011).
 
+use crate::by_actor::IdBits;
 use crate::id::spawned;
 use crate::log::{MOST_RECENT, share};
 use crate::{ByActor, Context, Part, View};
-use aethereal_actor::{Arena, Declared, Effect, Relied, Relies, Relying, SeatNumber, Table, What};
-use aethereal_data::{ActorId, PathSegment};
-use std::collections::VecDeque;
+use aethereal_actor::{Arena, Declared, Effect, LiveGuest, Relied, Relies, Relying, SeatNumber, Table, What};
+use aethereal_data::{ActorId, KindName, PathSegment};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::BuildHasherDefault;
 use std::num::NonZeroUsize;
 
 /// The view of which actors are live, keyed by an actor's own id (ADR-0011).
@@ -25,6 +27,9 @@ pub struct Standing {
     /// its seat holds it: a copy, folded from the same effects, for a check that cannot reach the seat to name who
     /// holds a reliance (ADR-0054). Most actors rely on none, so they have no row.
     holding: ByActor<Vec<(ActorId, Relying)>>,
+    /// The ids of the live guests of each kind, under its name: what a publish finds the guests behind the heads it
+    /// moves by, in proportion to how many there are (ADR-0054). A kind with none has no row.
+    guests: HashMap<KindName, HashSet<u64, BuildHasherDefault<IdBits>>>,
     /// The entries of the actors that ended most recently, kept to name them (ADR-0053).
     ended: EndedNames,
 }
@@ -33,7 +38,7 @@ impl Part for Standing {
     fn empty(parts: NonZeroUsize) -> Self {
         let ended = EndedNames { entries: ByActor::default(), order: VecDeque::new(), most: share(MOST_RECENT, parts) };
 
-        Self { live: ByActor::default(), holding: ByActor::default(), ended }
+        Self { live: ByActor::default(), holding: ByActor::default(), guests: HashMap::new(), ended }
     }
 }
 
@@ -43,9 +48,16 @@ impl Standing {
         self.live.get(&key)
     }
 
-    /// What the type of each live guest declares, once for each guest (ADR-0054).
-    pub(super) fn guests(&self) -> impl Iterator<Item = &'static Declared> + '_ {
-        self.live.values().map(Entry::declared).filter(|declared| declared.moves())
+    /// Each live guest of the kind `kind`, with what it is relied on for and what it relies on (ADR-0054).
+    pub(super) fn guests_of<'t>(&'t self, kind: &KindName) -> impl Iterator<Item = LiveGuest<'t>> + use<'t> {
+        let ids = self.guests.get(kind).into_iter().flatten();
+
+        ids.filter_map(move |&key| {
+            let entry = self.live.get(&key)?;
+            let (id, declared, reliances) = (ActorId::new(key), entry.declared, entry.relies.reliances());
+
+            Some(LiveGuest { id, declared, reliances, holding: self.holding(key) })
+        })
     }
 
     /// The entry of the actor `key` is the id of, live or among those that ended most recently.
@@ -67,6 +79,23 @@ impl Standing {
     /// The ids of the live actors that rely on a guest for something.
     pub(super) fn holders(&self) -> impl Iterator<Item = u64> + '_ {
         self.holding.keys().copied()
+    }
+
+    /// Each live actor that relies on a guest for something, with what it relies on each guest for.
+    pub(super) fn holding_all(&self) -> impl Iterator<Item = (ActorId, &[(ActorId, Relying)])> + '_ {
+        self.holding.iter().map(|(&key, held)| (ActorId::new(key), held.as_slice()))
+    }
+
+    /// Takes the actor `key` is the id of, whose type declares `declared`, from the live guests of its kind, as it has
+    /// ended: a kind with none left has no row.
+    fn unlist(&mut self, key: u64, declared: &Declared) {
+        let Some(ids) = self.guests.get_mut(declared.name()) else {
+            return;
+        };
+        ids.remove(&key);
+        if ids.is_empty() {
+            self.guests.remove(declared.name());
+        }
     }
 
     /// Keeps the entries of at most `most` actors that ended, the most recent: for the engine's setup, before any fold
@@ -192,6 +221,9 @@ impl View for Actors {
     fn fold(shard: &mut Standing, key: u64, record: Record, _: &[Arena]) {
         match record {
             Record::Made { above, segment, seat, declared } => {
+                if declared.moves() {
+                    shard.guests.entry(declared.name().clone()).or_default().insert(key);
+                }
                 let relies = Relies::of(declared);
                 let held = shard.live.insert(key, Entry { above, segment, seat, declared, relies });
                 assert!(
@@ -202,6 +234,7 @@ impl View for Actors {
             Record::Ended => {
                 shard.holding.remove(&key);
                 if let Some(entry) = shard.live.remove(&key) {
+                    shard.unlist(key, entry.declared);
                     shard.ended.keep(key, entry.ended());
                 }
             }

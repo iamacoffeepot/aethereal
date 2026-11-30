@@ -28,8 +28,8 @@ pub enum Defaulted {
     Unfit { module: u32 },
     /// Two of the modules make this kind, so none was taken: neither can be chosen over the other.
     Twice { kind: KindName },
-    /// The engine refused to publish them, so none was taken: modules with guests running were built with kinds they
-    /// drop, or build with another layout (ADR-0054). Why is in the library's log.
+    /// The engine refused to publish them, so none was taken: live actors outside them rely on guests they move for
+    /// kinds they drop (ADR-0054). The library's log names them, with those kinds.
     Refused,
     /// The library stopped the program as it started, and holds no code.
     Stopped,

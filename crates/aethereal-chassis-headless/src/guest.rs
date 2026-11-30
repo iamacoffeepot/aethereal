@@ -25,9 +25,9 @@ use aethereal_actor::{
     Above, Arena, Asked, Batch, Birth, BlobHash, BlobId, BlobType, Broke, Bytes, Children, Claimed, Declared, Defers,
     Due, FalseRely, FalseSend, FalseStage, FalseWatch, Fault, Gift, Guests, Holds, Hosted, How, Instances, Item,
     Keeping, Loadable, Maker, Memory as InstanceMemory, Moving, NoDefers, NotHeld, NotOwed, Peeked, Pinning, Preparing,
-    ProgramKinds, Proof, ProtocolId, Puts, Reads, Refused, Relied, Relying, Request, Runs, SeatNumber, Seated, Seats,
-    SenderType, SentAs, StoodUp, Table, Tie, Tied, Turning, Unfit, Unspawned, Upgrade, Upgraded, Was, Why, Written,
-    holders, take_loose_ticket,
+    Proof, ProtocolId, Puts, Reads, Refused, Relied, Relying, Request, Runs, SeatNumber, Seated, Seats, SenderType,
+    SentAs, StoodUp, Table, Tie, Tied, Turning, Unfit, Unspawned, Upgrade, Upgraded, Was, Why, Written, holders,
+    take_loose_ticket,
 };
 use aethereal_data::{
     ActorId, ActorPath, Budget, KeyName, KindId, KindName, SchemaNode, SchemaNodes, from_bytes, to_bytes,
@@ -35,7 +35,7 @@ use aethereal_data::{
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::iter;
 use std::mem;
-use std::ptr::{self, NonNull};
+use std::ptr::NonNull;
 use std::sync::{Arc, PoisonError, RwLock, Weak};
 use wasmtime::{Caller, InstancePre, Linker, Memory, Module, Store, TypedFunc};
 
@@ -70,32 +70,7 @@ struct Compiled {
     key: u64,
     module: InstancePre<Lending>,
     made: Arc<[&'static Declared]>,
-    kinds: BuiltWith,
 }
-
-impl Compiled {
-    /// Whether one of the types it makes is the one `declared` declares: the very declaration, as the code of other
-    /// bytes declares types of its own.
-    fn declares(&self, declared: &'static Declared) -> bool {
-        self.made.iter().any(|&made| ptr::eq(made, declared))
-    }
-
-    /// The module of the bytes whose hash is `hash`, of which it is the code, as a publish's group reads it (ADR-0054).
-    fn module(&self, hash: BlobHash) -> aethereal_actor::Module {
-        aethereal_actor::Module { hash, made: Arc::clone(&self.made), built_with: Arc::clone(&self.kinds) }
-    }
-}
-
-/// Code just compiled: the module, with the calls out it imports linked in, what it makes, and the kinds it was built
-/// with.
-struct Built {
-    module: InstancePre<Lending>,
-    made: Arc<[&'static Declared]>,
-    kinds: BuiltWith,
-}
-
-/// Every kind a module was built with, as its section lists them and what it makes names them (ADR-0054).
-type BuiltWith = Arc<section::kinds::BuiltWith>;
 
 /// A blob of guest code, compiled, and what each actor type it makes declares: what every part makes its instance
 /// of the blob from. Cloning it shares the compiled code.
@@ -110,10 +85,7 @@ struct Code {
     key: u64,
     /// The module, with the calls out it imports linked in.
     module: InstancePre<Lending>,
-    /// The hash of its bytes, which names its module (ADR-0054).
-    hash: BlobHash,
     made: Arc<[&'static Declared]>,
-    kinds: BuiltWith,
 }
 
 /// Code an actor runs on, and the pin on its blob that keeps the blob while the actor runs (ADR-0009): a clone of
@@ -378,37 +350,29 @@ impl Runtime {
     }
 
     /// The code of the blob `blob`, of `bytes`: compiled, and what it makes read, unless the same bytes were before.
-    /// Refused when it is not fit to run, or was built with another layout of a named kind `program` holds, which is
-    /// checked each time, as one runtime may serve engines of other programs (ADR-0054).
-    fn code(&self, blob: BlobId, bytes: &[u8], program: &ProgramKinds) -> Result<Code, Unfit> {
+    /// Refused when it is not fit to run.
+    fn code(&self, blob: BlobId, bytes: &[u8]) -> Result<Code, Unfit> {
         let hash = BlobHash::of(bytes);
         let known = self.compiled.read().ok().and_then(|compiled| compiled.by_hash.get(&hash).cloned());
-        let Compiled { key, module, made, kinds } = if let Some(compiled) = known {
-            program.admit(&compiled.kinds)?;
-
+        let Compiled { key, module, made } = if let Some(compiled) = known {
             compiled
         } else {
-            let built = self.compile(bytes)?;
-            // Refused before it is kept, as nothing that holds no blob of its bytes lets go of it.
-            program.admit(&built.kinds)?;
+            let (module, made) = self.compile(bytes)?;
             // Nothing done under the lock panics, so one poisoned holds what it held.
-            self.compiled.write().unwrap_or_else(PoisonError::into_inner).keep(hash, built)
+            self.compiled.write().unwrap_or_else(PoisonError::into_inner).keep(hash, module, made)
         };
 
         let types = made.iter().map(|&declared| &*Box::leak(Box::new(BlobType { blob, declared }))).collect();
 
-        Ok(Code { types, codes: Arc::downgrade(&self.codes), key, module, hash, made, kinds })
+        Ok(Code { types, codes: Arc::downgrade(&self.codes), key, module, made })
     }
 
-    /// Compiles `bytes` as guest code, and reads what it makes and every kind it was built with: refused when it is
-    /// not fit to run.
-    fn compile(&self, bytes: &[u8]) -> Result<Built, Unfit> {
+    /// Compiles `bytes` as guest code, and reads what it makes: refused when it is not fit to run.
+    fn compile(&self, bytes: &[u8]) -> Result<(InstancePre<Lending>, Arc<[&'static Declared]>), Unfit> {
         let module = Module::new(&self.engine, bytes).map_err(|error| Unfit::Uncompiled(error.to_string()))?;
-        let section = custom_section(bytes, section::NAME).ok_or(Unfit::Undeclared)?;
+        let section = declared_section(bytes).ok_or(Unfit::Undeclared)?;
         let mut budget = Budget::new(1 << 20);
         let made = section::read(section, &mut budget)?;
-        let listed = custom_section(bytes, section::kinds::NAME).ok_or(Unfit::Unlisted)?;
-        let kinds = Arc::new(section::kinds::read(listed, &made)?);
         let exports = ["memory", "aethereal_inbox", "aethereal_out", "aethereal_begin", "aethereal_take_in"];
         let more = ["aethereal_take_out", "aethereal_turns", "aethereal_pins", "aethereal_end", "aethereal_drop"];
         let more = more.into_iter().chain(["aethereal_read_limit", "aethereal_holders", "aethereal_upgrade"]);
@@ -423,15 +387,15 @@ impl Runtime {
             .and_then(|linker| linker.instantiate_pre(&module))
             .map_err(|error| Unfit::Unlinked(error.to_string()))?;
 
-        Ok(Built { module, made: made.iter().map(Made::leak).collect(), kinds })
+        Ok((module, made.iter().map(Made::leak).collect()))
     }
 }
 
 impl Compiles {
-    /// Keeps `built`, the code of the bytes whose hash is `hash`, under a key no code compiled before took.
-    fn keep(&mut self, hash: BlobHash, built: Built) -> Compiled {
-        let Built { module, made, kinds } = built;
-        let compiled = Compiled { key: self.count, module, made, kinds };
+    /// Keeps `module`, the code of the bytes whose hash is `hash`, which makes `made`, under a key no code compiled
+    /// before took.
+    fn keep(&mut self, hash: BlobHash, module: InstancePre<Lending>, made: Arc<[&'static Declared]>) -> Compiled {
+        let compiled = Compiled { key: self.count, module, made };
         self.count += 1;
         self.by_hash.insert(hash, compiled.clone());
 
@@ -1350,11 +1314,6 @@ impl Code {
         self.types.iter().copied().find(|made| made.declared.name() == kind)
     }
 
-    /// Its module, as a publish's group reads it (ADR-0054).
-    fn module(&self) -> aethereal_actor::Module {
-        aethereal_actor::Module { hash: self.hash, made: Arc::clone(&self.made), built_with: Arc::clone(&self.kinds) }
-    }
-
     /// Which of the types it makes is the one of id `kind`, and what it declares.
     fn made_of(&self, kind: KindId) -> Option<(u32, &'static Declared)> {
         let of = self.made.iter().position(|declared| declared.id() == kind)?;
@@ -1465,8 +1424,8 @@ fn lending<R>(
 }
 
 impl Guests for Runtime {
-    fn load(&self, code: BlobId, bytes: &[u8], program: &ProgramKinds) -> Result<(), Unfit> {
-        let compiled = self.code(code, bytes, program)?;
+    fn load(&self, code: BlobId, bytes: &[u8]) -> Result<(), Unfit> {
+        let compiled = self.code(code, bytes)?;
         if let Ok(mut codes) = self.codes.write() {
             codes.insert(code, compiled);
         }
@@ -1504,21 +1463,10 @@ impl Guests for Runtime {
         codes.get(&code)?.of_kind(kind)
     }
 
-    fn module(&self, code: BlobId) -> Option<aethereal_actor::Module> {
+    fn types(&self, code: BlobId) -> Option<Arc<[&'static Declared]>> {
         let codes = self.codes.read().ok()?;
 
-        codes.get(&code).map(Code::module)
-    }
-
-    /// Read from the code compiled, as every blob of the same bytes shares what its types declare.
-    fn module_of(&self, declared: &'static Declared) -> Option<aethereal_actor::Module> {
-        let compiled = self.compiled.read().ok()?;
-
-        compiled
-            .by_hash
-            .iter()
-            .find(|(_, compiled)| compiled.declares(declared))
-            .map(|(hash, compiled)| compiled.module(*hash))
+        codes.get(&code).map(|code| Arc::clone(&code.made))
     }
 
     fn kinds(&self, code: BlobId) -> Vec<KindName> {
@@ -3219,11 +3167,11 @@ fn absent(old: &SchemaNodes, new: &SchemaNodes) -> Vec<String> {
     now.iter().filter(|field| was.iter().all(|had| had.name != field.name)).map(|field| field.name.clone()).collect()
 }
 
-/// The bytes of the first custom section named `name` of the module `bytes`, when it has one.
-fn custom_section<'a>(bytes: &'a [u8], name: &str) -> Option<&'a [u8]> {
+/// The bytes of the `aethereal.declared` section of the module `bytes`, when it has one.
+fn declared_section(bytes: &[u8]) -> Option<&[u8]> {
     for payload in wasmparser::Parser::new(0).parse_all(bytes) {
         if let Ok(wasmparser::Payload::CustomSection(custom)) = payload
-            && custom.name() == name
+            && custom.name() == section::NAME
         {
             return Some(custom.data());
         }
@@ -3242,11 +3190,10 @@ mod tests {
     };
     use aethereal_actor::{Anywhere, Level, Tick, Time};
     use aethereal_actor::{JobId, JobType, actor, protocol};
-    use aethereal_data::{ActorPath, Kind, KindKey, KindName, LISTED_BYTES, PathSegment, Plain, Schema, SchemaNodes};
+    use aethereal_data::{ActorPath, Kind, KindName, PathSegment, Plain, Schema, SchemaNodes};
     use aethereal_guest_echo as echo;
     use aethereal_substrate::harness::{Harness, Jobbed, Unheard};
     use aethereal_substrate::{CodeRefused, Engine, Inline, Jobs, Setup, Taken};
-    use std::collections::BTreeSet;
     use std::num::NonZeroUsize;
     use std::sync::Mutex;
 
@@ -6111,7 +6058,7 @@ mod tests {
             panic!("one is not zero");
         };
         let mut engine = Engine::new(parts, 1024, 0, 1 << 20, 0).with_guests(Arc::new(Runtime::default())).ready();
-        let Some(declared) = custom_section(ECHO, section::NAME) else {
+        let Some(declared) = declared_section(ECHO) else {
             panic!("the echo guest declares what it makes");
         };
         let Ok(mut made) = section::read(declared, &mut Budget::new(1 << 20)) else {
@@ -6126,110 +6073,14 @@ mod tests {
             panic!("a section encodes");
         };
 
-        let refused = engine.put_code(with_section(ECHO, section::NAME, &section)).err();
+        let refused = engine.put_code(redeclared(ECHO, &section)).err();
 
         assert_eq!(refused, Some(CodeRefused::Unfit(Unfit::Misstated(misstated))));
     }
 
-    #[test]
-    fn a_module_is_built_with_the_kinds_it_sends_and_links_and_every_kind_it_declares() {
-        // Catches a host that keeps only the kinds what a module makes names, or loses some of them, and a kind built
-        // for a guest that writes no id, so a publish would go ahead while a module that sends or holds a kind the
-        // group drops has guests running (ADR-0054). The echo fails a turn with an untold, which it never handles, and
-        // tells its parent why a request went unanswered, a kind of the crate it is written against.
-        let Some(parts) = NonZeroUsize::new(1) else {
-            panic!("one is not zero");
-        };
-        let runtime = Arc::new(Runtime::default());
-        let mut engine =
-            Engine::new(parts, 1024, 0, 1 << 20, 0).with_guests(Arc::clone(&runtime) as Arc<dyn Guests>).ready();
-        let Ok(code) = engine.put_code(ECHO.to_vec()) else {
-            panic!("the echo guest is fit to run");
-        };
-        let Some(declared) = custom_section(ECHO, section::NAME) else {
-            panic!("the echo guest declares what it makes");
-        };
-        let Ok(made) = section::read(declared, &mut Budget::new(1 << 20)) else {
-            panic!("the echo guest's section reads back");
-        };
-        let named: BTreeSet<KindId> = made.iter().flat_map(Made::kinds).collect();
-        let undeclared = [KindId::of::<echo::Untold>(), KindId::of::<Unanswered>()];
-
-        let unnamed = undeclared.iter().all(|kind| !named.contains(kind));
-        let Some(module) = runtime.module(code.id()) else {
-            panic!("the echo guest is a module the runtime holds");
-        };
-        let built_with = undeclared.iter().chain(&named).all(|&kind| module.built_with.contains(kind));
-
-        assert_eq!((unnamed, built_with), (true, true));
-    }
-
-    #[test]
-    fn code_whose_kinds_section_is_torn_or_missing_is_refused_where_it_is_put() {
-        // Catches a host that takes a module in whose list of the kinds it was built with is cut or gone, so a publish
-        // would read it as built with fewer kinds than it was (ADR-0054). The blobs have room for both modules.
-        let Some(parts) = NonZeroUsize::new(1) else {
-            panic!("one is not zero");
-        };
-        let mut engine = Engine::new(parts, 1024, 0, 4 << 20, 0).with_guests(Arc::new(Runtime::default())).ready();
-        let Some(listed) = custom_section(ECHO, section::kinds::NAME) else {
-            panic!("the echo guest lists the kinds it was built with");
-        };
-        let torn = with_section(ECHO, section::kinds::NAME, &listed[..listed.len() - 1]);
-
-        let torn = engine.put_code(torn).err();
-        let missing = engine.put_code(without_section(ECHO, section::kinds::NAME)).err();
-
-        let unlisted = || Some(CodeRefused::Unfit(Unfit::Unlisted));
-        assert_eq!((torn, missing), (unlisted(), unlisted()));
-    }
-
-    #[test]
-    fn code_built_with_another_layout_of_a_kind_a_native_type_handles_is_refused_where_it_is_put() {
-        // Catches a host that takes in a module built with another layout of a named kind the program's native types
-        // handle, whose guests could take a native's reference as proven for their own layout, and a program that holds
-        // the kinds of its roots and the types it keeps by name but not of those they spawn (ADR-0054). The inlet, kept
-        // by name, handles no kind and spawns an echo, which answers a ping: the module lists the ping under another id.
-        let Some(parts) = NonZeroUsize::new(1) else {
-            panic!("one is not zero");
-        };
-        let links = Links::default().with::<echo::Inlet>();
-        let mut engine =
-            Engine::new(parts, 1024, 0, 4 << 20, 0).with_guests(Arc::new(Runtime::default())).with_links(links).ready();
-        let Some(listed) = custom_section(ECHO, section::kinds::NAME) else {
-            panic!("the echo guest lists the kinds it was built with");
-        };
-        let relaid = relisted(listed, echo::Ping::KEY, KindId::of::<echo::Untold>());
-
-        let refused = engine.put_code(with_section(ECHO, section::kinds::NAME, &relaid)).err();
-        let admitted = engine.put_code(ECHO.to_vec()).is_ok();
-
-        let other_layout = Some(CodeRefused::Unfit(Unfit::OtherLayout(echo::Ping::NAME)));
-        assert_eq!((refused, admitted), (other_layout, true));
-    }
-
-    /// A module's `aethereal.kinds` section `listed`, with the id of the pair under `key` changed to `id`.
-    fn relisted(listed: &[u8], key: KindKey, id: KindId) -> Vec<u8> {
-        let key = key.plain_bytes();
-        let id = id.plain_bytes();
-        let pairs = listed.chunks_exact(LISTED_BYTES).map(|pair| pair.split_at(key.len()));
-
-        pairs
-            .flat_map(|(listed_key, listed_id)| {
-                let relaid = if listed_key == key {
-                    &id[..]
-                } else {
-                    listed_id
-                };
-
-                listed_key.iter().chain(relaid).copied()
-            })
-            .collect()
-    }
-
-    /// `code`, with a custom section named `name` of `section` before its own, which its host reads in its place.
-    fn with_section(code: &[u8], name: &str, section: &[u8]) -> Vec<u8> {
-        let name = name.as_bytes();
+    /// `code`, with a section `aethereal.declared` of `section` before its own, which its host reads in its place.
+    fn redeclared(code: &[u8], section: &[u8]) -> Vec<u8> {
+        let name = section::NAME.as_bytes();
         let payload: Vec<u8> =
             leb(name.len()).into_iter().chain(name.iter().copied()).chain(section.iter().copied()).collect();
         let (header, sections) = code.split_at(8);
@@ -6242,21 +6093,6 @@ mod tests {
             .chain(payload)
             .chain(sections.iter().copied())
             .collect()
-    }
-
-    /// `code`, with each custom section named `name` named otherwise, so its host finds none of that name.
-    fn without_section(code: &[u8], name: &str) -> Vec<u8> {
-        let mut renamed = code.to_vec();
-        for payload in wasmparser::Parser::new(0).parse_all(code) {
-            if let Ok(wasmparser::Payload::CustomSection(custom)) = payload
-                && custom.name() == name
-            {
-                // The name's last byte, which its data follows.
-                renamed[custom.data_offset() - 1] ^= 1;
-            }
-        }
-
-        renamed
     }
 
     /// `value` as a module writes a size: seven bits a byte, low first, the high bit set on every byte but the last.

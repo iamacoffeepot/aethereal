@@ -1,31 +1,44 @@
-//! A guest of a module of its own: the echo built a third time, with its `echo_peer` cfg and its `echo_v2` cfg, makes
-//! the peer alone, and the echo's other builds make no peer. A test runs a peer beside the echo's guests, so a publish
-//! of the echo's builds has a module outside its group, with a guest running, built with the echo's kinds in their
-//! second version's layouts (ADR-0054).
+//! A guest of a module of its own: the echo built a third time, with its `echo_peer` cfg, makes the peer alone, and the
+//! echo's other builds make no peer. A test runs peers beside the echo's guests, so a publish of the echo's builds has
+//! guests of a kind outside its group, which rely on the guests the group moves as any actor may (ADR-0054).
 
-use crate::{MoverConfig, Ping, Shut};
-use aethereal_actor::{Fault, Portability, Turn, Upgrade, Upgrades, actor};
-use aethereal_data::Bound;
+use crate::{Deliver, Delivered, Ping, RelyingOn, Shut};
+use aethereal_actor::{Fault, Portability, ProtocolRef, Turn, Upgrade, Upgrades, actor};
+use aethereal_data::{ActorPath, Bound, Plain};
 
-/// An actor that takes pings, and closes when it is shut: a kind of the echo's crate it is built with that the echo's
-/// second build of the dropper no longer handles.
+/// A word to a peer to prove the actor at its path, by a cast to the tuple `(Ping,)`.
+#[derive(Plain)]
+#[kind(name = "aether.guest.rely")]
+pub struct Rely;
+
+/// An actor, one under each key, that relies on the actor at its path for pings, by a cast on each word to rely or by
+/// reading the reference in each word it is asked to deliver, and closes when it is shut: what it proved it holds until
+/// it ends.
 #[derive(Bound, Portability)]
 #[kind(name = "aether.guest.peer")]
 pub struct Peer {
-    pings: u64,
+    at: ActorPath,
 }
 
-#[actor]
+#[actor(key = u64)]
 impl Peer {
-    fn begin(_: MoverConfig) -> Result<Self, Fault> {
-        Ok(Self { pings: 0 })
+    fn begin(relying: RelyingOn) -> Result<Self, Fault> {
+        Ok(Self { at: relying.at })
     }
 
     #[tell]
-    fn ping(&mut self, _: Ping) -> Result<(), Fault> {
-        self.pings += 1;
+    fn rely(&mut self, _: Rely, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(found) = turn.resolve(&self.at) else {
+            return Ok(());
+        };
+        let _: Option<ProtocolRef<(Ping,)>> = turn.cast(found);
 
         Ok(())
+    }
+
+    #[request]
+    fn deliver(&mut self, _: Deliver) -> Result<Delivered, Fault> {
+        Ok(Delivered)
     }
 
     #[tell]

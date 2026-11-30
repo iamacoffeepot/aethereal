@@ -272,12 +272,8 @@ struct Publish {
     blob: Bytes,
 }
 
-/// Why the library did not publish: the engine refused it.
-#[derive(Plain)]
-#[kind(name = "aether.test.unpublished")]
-struct Unpublished;
-
-/// A native root that holds the engine's publisher and publishes what it is told to.
+/// A native root that holds the engine's publisher and publishes what it is told to, and logs a publish the engine
+/// refused, living on to publish again.
 #[derive(Bound)]
 #[kind(name = "aether.test.library")]
 struct Library {
@@ -292,9 +288,9 @@ impl Library {
 
     #[tell]
     fn publish(&mut self, publish: Publish, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Ok(_) = turn.publish(&self.publisher, &[publish.blob]) else {
-            return Err(Fault::new(&Unpublished)?);
-        };
+        if let Err(refused) = turn.publish(&self.publisher, &[publish.blob]) {
+            turn.log(Level::Warn, format_args!("not published: {refused}"));
+        }
 
         Ok(())
     }
@@ -672,15 +668,15 @@ fn parked_by(by: &ActorPath) -> String {
 
 #[test]
 fn a_guest_relied_on_for_a_kind_its_new_code_drops_stays_on_its_old_code() -> Result<(), Unheard> {
-    // Catches a guest moved onto code that drops a kind a reference to it was proven for, which a cast that finds the
-    // proof made before then does not check; a parked line that does not name who relies on it; and a move held back
-    // for a guest no proof relies on.
+    // Catches a guest moved onto code that drops a kind a reference to it was proven for; a parked line that does not
+    // name who relies on it; and a move held back for a guest no proof relies on. The surveyor proves the dropper in
+    // the publish's own step, once the publish's check has read the table, as only a holder outside the group that
+    // took its reliance since the check can (ADR-0054).
     let (mut harness, second) = droppers()?;
     let (surveyor, library) = (harness.root::<Surveyor>(), harness.root::<Library>());
     let (relied, free) = (dropper(&mut harness, 1), dropper(&mut harness, 2));
-    harness.tell(surveyor, &Survey { by: echo::Proof::Told })?;
-    harness.settle();
 
+    harness.tell(surveyor, &Survey { by: echo::Proof::Told })?;
     harness.tell(library, &Publish { blob: second })?;
     harness.settle();
     let (relied_version, free_version) = (version(&mut harness, relied)?, version(&mut harness, free)?);
@@ -722,8 +718,8 @@ fn a_reliance_whose_holder_ends_is_released_and_its_guest_moves_off_the_kind() -
 
 #[test]
 fn a_reliance_held_by_two_holders_is_kept_while_either_lives_and_released_with_the_last() -> Result<(), Unheard> {
-    // Catches a reliance released as its first holder ends, while another still holds a reference proven for it, a
-    // second holder not counted, and a parked line that names a holder that has ended rather than the one that lives.
+    // Catches a reliance released as its first holder ends, while another still holds a reference proven for it, and
+    // a second holder not counted: a publish that drops the kind would go ahead under the holder that lives.
     let (mut harness, second) = droppers()?;
     let (first, other) = (holder(&mut harness, 1), holder(&mut harness, 2));
     let (library, dropper) = (harness.root::<Library>(), dropper(&mut harness, 1));
@@ -735,19 +731,21 @@ fn a_reliance_held_by_two_holders_is_kept_while_either_lives_and_released_with_t
     harness.tell(first, &Close)?;
     harness.settle();
     let held_by_one = relied_on(&mut harness, dropper);
-    harness.tell(library, &Publish { blob: second })?;
+    harness.tell(library, &Publish { blob: second.clone() })?;
     harness.settle();
     let version_held = version(&mut harness, dropper)?;
     harness.tell(other, &Close)?;
     harness.settle();
+    let once_both_ended = relied_on(&mut harness, dropper);
+    harness.tell(library, &Publish { blob: second })?;
+    harness.settle();
 
     let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::NOTHING);
-    let other_path = ActorPath::from_root(&PathSegment::new(Holder::NAME, &2_u64));
     assert_eq!(held_by_both, vec![held(told_ping, 2)]);
     assert_eq!(held_by_one, vec![held(told_ping, 1)]);
-    assert_eq!(version_held, Some(1), "the dropper still relied on for pings runs its first version");
-    assert_eq!(errors(&mut harness, dropper), vec![parked_by(&other_path)]);
-    assert_eq!(relied_on(&mut harness, dropper), vec![]);
+    assert_eq!(version_held, Some(1), "the publish is refused while the other holder lives");
+    assert_eq!(once_both_ended, vec![]);
+    assert_eq!(version(&mut harness, dropper)?, Some(2), "the dropper no live actor relies on moved");
 
     Ok(())
 }
@@ -824,9 +822,11 @@ fn a_reference_whose_actor_does_not_keep_its_protocol_does_not_read_and_its_requ
     let (library, recipient) = (harness.root::<Library>(), harness.root::<Recipient>());
     let (held, moved) = (dropper(&mut harness, 1), dropper(&mut harness, 2));
 
-    let kept = carried(&mut harness, &Carry { to: unproven(held) })?;
     let unanswered = carried(&mut harness, &CarryPings { to: ProtocolRef::found(held.seated()) })?;
+    // The read that holds a dropper is in the publish's own step, once the publish's check has read the table.
+    let asked = harness.ask(recipient, &Carry { to: unproven(held) })?;
     harness.tell(library, &Publish { blob: second })?;
+    let kept = harness.answer(asked)?;
     harness.settle();
     let moved_version = version(&mut harness, moved)?;
     let dropped = carried(&mut harness, &Carry { to: unproven(moved) })?;
@@ -863,19 +863,20 @@ fn a_native_reader_holds_what_its_read_proved_so_a_move_that_drops_the_kind_is_p
 {
     // Catches a read that proves a reference to a guest and relies on nothing, which would let the guest move off a
     // kind a live actor holds a reference for; a parked line that does not name the reader; and a read made again that
-    // asks for its reliance again, counting its reader twice.
+    // asks for its reliance again, counting its reader twice. The first read is in the publish's own step, once the
+    // publish's check has read the table, as only a holder outside the group that took its reliance since can be.
     let (mut harness, second) = droppers()?;
     let (library, recipient, dropper) =
         (harness.root::<Library>(), harness.root::<Recipient>(), dropper(&mut harness, 1));
     let mut reads = Vec::new();
-    for _ in 0..2 {
-        let asked = harness.ask(recipient, &Carry { to: unproven(dropper) })?;
-        reads.push(asked_by(&harness.settle_turns(), recipient));
-        harness.answer(asked)?;
-    }
-
+    let asked = harness.ask(recipient, &Carry { to: unproven(dropper) })?;
     harness.tell(library, &Publish { blob: second })?;
-    harness.settle();
+    reads.push(asked_by(&harness.settle_turns(), recipient));
+    harness.answer(asked)?;
+
+    let asked = harness.ask(recipient, &Carry { to: unproven(dropper) })?;
+    reads.push(asked_by(&harness.settle_turns(), recipient));
+    harness.answer(asked)?;
 
     let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::NOTHING);
     assert_eq!(reads, [vec![(dropper.seated().id, told_ping)], vec![]], "a read made again asks for nothing");
@@ -1107,17 +1108,17 @@ fn a_native_child_a_guest_begins_holds_what_its_read_of_a_sibling_stood_up_befor
 -> Result<(), Unheard> {
     // Catches a native child's read, as a guest's call begins it, of a reference to a sibling the call stood up before
     // it, which its host learns the type of only from the call's records, taken as one to an actor that has ended: the
-    // child would hold the reference relying on nothing, and the sibling would move off the kind under it.
+    // child would hold the reference relying on nothing, and the sibling would move off the kind under it. The call is
+    // in the publish's own step, once the publish's check has read the table, which holds neither of them yet.
     let (mut harness, second) = droppers()?;
     let (library, dispatcher) = (harness.root::<Library>(), harness.root::<echo::Dispatcher>());
+
     harness.tell(dispatcher, &echo::DispatchBeside)?;
+    harness.tell(library, &Publish { blob: second })?;
     harness.settle();
     let dropper = dispatched::<echo::Dropper>(&mut harness, &under_nought::<echo::Dropper>());
     let herald = dispatched::<echo::Herald>(&mut harness, &under_nought::<echo::Herald>());
     let (holds, relied) = (harness.holding(herald).to_vec(), relied_on(&mut harness, dropper));
-
-    harness.tell(library, &Publish { blob: second })?;
-    harness.settle();
 
     let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::NOTHING);
     let Ok(herald_path) = root_path::<echo::Dispatcher>().child(&under_nought::<echo::Herald>()) else {

@@ -18,9 +18,9 @@ fn main() {
     // selects it, as a feature would be turned on by a build of every feature, the first's types among them.
     let second = build(&manifest, &out.join("guests-v2"), "--cfg echo_v2");
     println!("cargo::rustc-env=AETHEREAL_GUEST_ECHO_V2={}", second.display());
-    // A module of the same crate that makes the peer alone, built with the second version's kinds: a module outside a
-    // publish's group of the echo's builds (ADR-0054).
-    let peer = build(&manifest, &out.join("guests-peer"), "--cfg echo_v2 --cfg echo_peer");
+    // A module of the same crate that makes the peer alone: guests of a kind outside a publish's group of the echo's
+    // builds, which rely on the guests the group moves (ADR-0054).
+    let peer = build(&manifest, &out.join("guests-peer"), "--cfg echo_peer");
     println!("cargo::rustc-env=AETHEREAL_GUEST_ECHO_PEER={}", peer.display());
 }
 
@@ -29,16 +29,8 @@ fn main() {
 fn build(manifest: &Path, target: &Path, flags: &str) -> PathBuf {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     // The nested build gets an environment of its own: what the outer build set for this script is not for it.
-    //
-    // A guest is linked with fat LTO, or its module's `aethereal.kinds` section misses kinds it sends (ADR-0054):
-    // without it, a crate's object is linked only for a symbol the guest calls, and a kind whose encoding is compiled
-    // into the guest's own object, as one of a crate of kinds alone is, leaves its crate's object, and the static of
-    // its id, out. The guest is a workspace of its own, so its profile is set here, and Cargo does not apply a
-    // profile's `lto` to a crate that is also an rlib, as the guest is so the tests can name its types: it is built
-    // with `rustc` as a cdylib alone.
     let status = Command::new(cargo)
-        .args(["rustc", "--release", "--config", "profile.release.lto=\"fat\"", "--crate-type", "cdylib"])
-        .args(["--target", "wasm32-unknown-unknown", "--manifest-path"])
+        .args(["build", "--release", "--target", "wasm32-unknown-unknown", "--manifest-path"])
         .arg(manifest)
         .arg("--target-dir")
         .arg(target)
