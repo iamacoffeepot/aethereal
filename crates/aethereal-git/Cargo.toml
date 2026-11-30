@@ -19,5 +19,8 @@ aethereal-tcp = { path = "../aethereal-tcp" }
 # Who sent a request: the session a route's bearer names (ADR-0057).
 aethereal-tools = { path = "../aethereal-tools" }
 
+[dev-dependencies]
+aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
+
 [lints]
 workspace = true

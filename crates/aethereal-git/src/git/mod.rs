@@ -4,18 +4,20 @@
 mod exchange;
 mod hearing;
 mod repository;
+#[cfg(test)]
+mod tests;
 
 pub use hearing::{HearReadiness, Hearing};
 
 use crate::{Call, GitSettings, programs};
 use aethereal_actor::{
-    Answered, Beginning, Ended, Enough, Fault, More, Number, Open, Part, Reply, Serving, Slept, Speaks, Streams,
-    Subscribers, Turn, actor, path,
+    ActorRef, Answered, Beginning, Ended, Enough, Fault, More, Number, Open, Part, Reply, Serving, Slept, Speaks,
+    Streams, Subscribers, Turn, actor, path,
 };
 use aethereal_data::{Bound, Plain};
 use aethereal_http::Status;
 use aethereal_http::stack::{BodyRead, FromStack, InboundBody, OutboundBody, Request, Response, SendBody, SourceEnd};
-use aethereal_process::{Exited, Processes, Started};
+use aethereal_process::{Exited, Process, Processes, Started};
 use aethereal_substrate::Bootstrap;
 use aethereal_tcp::{HungUp, Reading, Wrote};
 use aethereal_tools::Caller;
@@ -163,19 +165,19 @@ impl Git {
     }
 
     /// A program has exited, as its process tells it: one that makes the repository, or an exchange's, or one whose
-    /// start is not yet answered, kept until it is.
+    /// start is not yet answered, kept until it is. Only a [`Process`] may tell this (ADR-0058).
     #[tell]
-    fn exited(&mut self, exited: Exited, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let process = turn.sender().id().bits();
+    fn exited(&mut self, exited: Exited, turn: &mut Turn<'_, Self, ActorRef<Process>>) -> Result<(), Fault> {
+        let process = turn.from().id().bits();
         if self.repository.runs(process) {
-            return self.repository_exited(exited, turn);
+            return turn.unguarded(|turn| self.repository_exited(exited, turn));
         }
         let Some(exchange) = self.exchange_of(process) else {
             self.unclaimed.insert(process, exited);
             return Ok(());
         };
 
-        self.exchange_exited(exchange, exited, turn)
+        turn.unguarded(|turn| self.exchange_exited(exchange, exited, turn))
     }
 
     /// What a program wrote to its stdout.
