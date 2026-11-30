@@ -373,8 +373,9 @@ where
 }
 
 /// Read as an [`ErasedActorRef`] is, and proven where it is read, as it was where it was made: its reader notes it, and
-/// the actor that reads it checks it against the table once the value that holds it is read, and holds what the proof
-/// relies on. A reference to an actor whose type does not keep every kind of `P`, with the answer `P` carries for it,
+/// the actor that reads it checks it against the table once the value that holds it is read, or, in a guest's code,
+/// asks its host to check it as it is read, with `P`'s full kind ids from the guest's own build; and the reader holds
+/// what the proof relies on. A reference to an actor whose type does not keep every kind of `P`, with the answer `P` carries for it,
 /// does not read; one to an actor that has ended reads as one, as every reference to an ended actor does (ADR-0008,
 /// ADR-0054).
 impl<B: Boundary, P: Listed> Decode<B> for ProtocolRef<P>

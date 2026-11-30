@@ -133,7 +133,7 @@ impl Seat<'_> {
 /// What `read` reads, a value of `T`, in a turn of the actor `me`, which reads `table`, handed what it does with each
 /// protocol reference it reads: each noted in `asked`, and proven once the value is read, as [`prove`] proves it, held
 /// by `me` in what it holds of its proofs, `held`, and asked for among the turn's effects; or, in a guest's code, whose
-/// host holds its proofs, taken as its host proved it (ADR-0054).
+/// host holds its proofs, each asked of its host as it is read, as the guest's cast asks, held by `me` (ADR-0054).
 ///
 /// Whether `T` can hold a reference is read from its schema once for the type: a value of a type that holds none is
 /// read as before, and a decoder that reads one anyway is refused.
@@ -151,7 +151,7 @@ fn read_proven<T: Schema>(
         return read(Refs::Refused);
     }
     let Reliant::Here(held) = held else {
-        return read(Refs::Hosted);
+        return read(Refs::Asked { by: me, table });
     };
     let Asked { noted, stood_seats, buffers, .. } = asked;
     noted.clear();

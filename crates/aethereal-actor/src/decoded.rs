@@ -1,8 +1,8 @@
 //! A protocol reference as a reader reads it, and what the reader does with it: notes it, for the actor that reads it
-//! to prove against the table once the value is read; takes it as its host proved it, in a guest's code; or refuses
-//! it, where no actor reads (ADR-0054).
+//! to prove against the table once the value is read; asks its host to prove it, in a guest's code; takes it as
+//! proven, in a guest's own state carried back into its code; or refuses it, where no actor reads (ADR-0054).
 
-use crate::{Proving, Seated};
+use crate::{Proof, Proving, Seated, Table};
 use aethereal_data::DecodeError;
 use alloc::vec::Vec;
 
@@ -19,8 +19,16 @@ pub enum Refs<'a> {
     /// Notes each here, for the actor that reads it to prove against the table once the value is read, and to hold
     /// what the proof relies on.
     Noted(&'a mut Vec<Decoded>),
-    /// Takes each as its host proved it: in a guest's code, whose host proves each reference in what it hands the guest.
-    Hosted,
+    /// Asks `table`'s host to prove each as it is read, held by `by`, the actor whose code reads it: in a guest's code,
+    /// whose table holds no other actor's type, and whose host holds what the guest holds of its proofs, through the
+    /// call the guest's cast makes, [`Table::proves`]. The guest's own build names the protocol's kinds by their full
+    /// ids, layouts included, which its host could not find in the bytes. Each is proven as it is read, so a value
+    /// refused for a later reference leaves the proofs of those before it held, each a true one.
+    Asked { by: Seated, table: &'a dyn Table },
+    /// Takes each as proven: a guest's own state, taken back into an instance of its code as its code took it out,
+    /// whose references the guest proved as it got them and still holds. Read by its new code as it moves, it is the
+    /// move that checks each reference of the new state.
+    Carried,
     /// Refuses each: read where no actor reads it, as a job's work or a harness is, so no one proves it or holds what
     /// a proof of it relies on.
     Refused,
@@ -31,7 +39,8 @@ impl Refs<'_> {
     ///
     /// # Errors
     ///
-    /// [`DecodeError::Refused`] where no actor reads it.
+    /// [`DecodeError::Refused`] where no actor reads it, and where a host asked finds its actor's type does not keep
+    /// the protocol.
     pub fn read(&mut self, on: Seated, proving: &'static Proving) -> Result<(), DecodeError> {
         match self {
             Self::Noted(noted) => {
@@ -39,7 +48,11 @@ impl Refs<'_> {
 
                 Ok(())
             }
-            Self::Hosted => Ok(()),
+            Self::Asked { by, table } => match table.proves(*by, on.id, proving) {
+                Proof::Kept | Proof::Ended => Ok(()),
+                Proof::Unkept => Err(unkept()),
+            },
+            Self::Carried => Ok(()),
             Self::Refused => Err(refused()),
         }
     }

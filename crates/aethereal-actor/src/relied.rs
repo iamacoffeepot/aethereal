@@ -65,6 +65,49 @@ pub struct Proving {
     relying: &'static [Relying],
 }
 
+/// What the proof of a reference finds of the actor it refers to, as a host answers a guest that asks it to prove one
+/// (ADR-0016, ADR-0054).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Proof {
+    /// It is live, and its type keeps every kind of the protocol, with the answer the protocol carries for it: the
+    /// proof's holder relies on it for the protocol.
+    Kept,
+    /// It is live, and its type does not.
+    Unkept,
+    /// It has ended, as the table stood when the step began.
+    Ended,
+}
+
+impl Proof {
+    /// The number a host answers a guest with for it: one for [`Self::Kept`], two for [`Self::Ended`], and nought for
+    /// [`Self::Unkept`].
+    #[must_use]
+    pub const fn code(self) -> u32 {
+        match self {
+            Self::Unkept => 0,
+            Self::Kept => 1,
+            Self::Ended => 2,
+        }
+    }
+
+    /// The proof `code` stands for, as [`Self::code`] writes it: a number it writes for none is unkept, as an answer
+    /// that does not read proves nothing.
+    #[must_use]
+    pub const fn of_code(code: u32) -> Self {
+        match code {
+            1 => Self::Kept,
+            2 => Self::Ended,
+            _ => Self::Unkept,
+        }
+    }
+
+    /// Whether the actor is live and its type keeps the protocol: what a cast answers with a reference.
+    #[must_use]
+    pub const fn is_kept(self) -> bool {
+        matches!(self, Self::Kept)
+    }
+}
+
 /// What one live guest is relied on for, each reliance once with the count of its holders, in one order whatever
 /// order they were folded in, so the same turns always leave the same reliances (ADR-0011).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

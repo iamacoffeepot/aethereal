@@ -123,12 +123,12 @@ impl Written {
     ///
     /// Why the piece does not read back as `T`, as [`Self::read`] says.
     pub(crate) fn read_part<T: Decode<Within>>(&self, part: &[u8], budget: &mut Budget) -> Result<T, DecodeError> {
-        // A piece is read by a guest's new code as it takes over, whose host checks every reference in the new state
-        // before the guest moves (ADR-0054).
+        // A piece is read by a guest's new code as it takes over, which no turn runs, so no proof of it is held yet: the
+        // move checks each reference of the new state (ADR-0054).
         #[cfg(feature = "std")]
-        let offers = WithinReader::of(&self.pins, Refs::Hosted);
+        let offers = WithinReader::of(&self.pins, Refs::Carried);
         #[cfg(not(feature = "std"))]
-        let offers = WithinReader::of(Refs::Hosted);
+        let offers = WithinReader::of(Refs::Carried);
         let mut reader = Reader::<Within>::new(part, budget, offers);
 
         whole(&mut reader)

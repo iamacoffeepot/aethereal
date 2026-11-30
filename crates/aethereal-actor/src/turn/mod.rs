@@ -864,7 +864,7 @@ impl Seat<'_> {
     #[cold]
     #[inline(never)]
     fn proves_elsewhere(&self, on: ActorId, proving: &Proving) -> bool {
-        self.table.proves(self.me, on, proving)
+        self.table.proves(self.me, on, proving).is_kept()
     }
 
     /// As [`Self::proves`], of a guest the table holds, whose type as the step began `declared` declares: one this

@@ -1,13 +1,15 @@
 //! The turn's tests: what a spawn, a send, and a failed `begin` leave in a turn's effect buffers.
 
 use super::*;
+#[cfg(feature = "std")]
+use crate::PinSource;
 use crate::decoded::Refs;
 use crate::records::Staging;
 use crate::{
     Anyone, Anywhere, Beginning, ChildOf, Claim, Claimed, Ended, Ending, Fault, Hosted, How, Item, Itself, Keeping,
     Kept, Mail, MailId, NotHeld, Payload, Resource, Subscribers, Tick, Unspawned, actor, child, parent, path, protocol,
 };
-use aethereal_data::{Bound, Budget, Fnv, KeyName, Plain};
+use aethereal_data::{Bound, Budget, DecodeError, Fnv, KeyName, Plain};
 use alloc::string::ToString;
 use alloc::vec;
 
@@ -462,7 +464,7 @@ fn handler_asks_by_the_kind_of_its_mail() {
         // The leaf's handlers take mail from anyone, so the type its sender sent it as is never read.
         let (sent_as, chain) =
             (SenderType::Stamped(SentAs::Engine), Chain { root: MailId { sender: other.id, count: 1 }, depth: 1 });
-        let mail = Mail::new(kind, bytes, &crate::PinSource::NOTHING, other, sent_as, chain, 64);
+        let mail = Mail::new(kind, bytes, &PinSource::NOTHING, other, sent_as, chain, 64);
         let handled = leaf.turn(Item::Mail(mail), turning);
 
         let Buffers { mailed, effects, .. } = asked.into_parts().0;
@@ -1000,4 +1002,70 @@ fn a_hosted_subscription_to_a_stage_its_actors_type_does_not_handle_fails() {
     assert_eq!(hosted.stage(ME, Staging::Subscribe(tick)), Err(FalseStage), "a branch handles no tick");
     assert_eq!(hosted.stage(child, Staging::Subscribe(tick)), Ok(()), "a leaf handles ticks");
     assert_eq!(hosted.stage(child, Staging::Unsubscribe(tick)), Ok(()));
+}
+
+/// Mail that hands a reference to an actor that is shut, which a leaf takes.
+#[derive(Bound)]
+#[kind(name = "aether.test.shuts")]
+struct Shuts {
+    to: ProtocolRef<(Shut,)>,
+}
+
+/// Mail that hands a reference to an actor that is told it failed, which no leaf takes.
+#[derive(Bound)]
+#[kind(name = "aether.test.fails")]
+struct Fails {
+    to: ProtocolRef<(ToldToFail,)>,
+}
+
+/// What a fallback of a leaf that holds its own proofs, handed `kind` as mail from `source`, reads it as.
+#[cfg(feature = "std")]
+fn read_by_fallback<K: Kind + Encode<Actors> + Decode<Actors>>(
+    table: &Listed,
+    source: Seated,
+    kind: &K,
+) -> Result<Option<K>, DecodeError> {
+    let mut held = Vec::new();
+    let mut out = Writer::<Actors>::new(ActorsWriter::new(&mut held));
+    assert_eq!(kind.encode(&mut out), Ok(()), "the mail writes");
+    let bytes = out.into_bytes();
+    let pins = PinSource::lying(&bytes, &held);
+    let sender_type = SenderType::Stamped(SentAs::Engine);
+    let mail = Mail::new(KindId::of::<K>(), &bytes, &pins, source, sender_type, CHAIN, 64);
+
+    let (mut asked, mut keeping, instances) = (Asked::new(), Keeping::default(), Box::leak(Box::default()));
+    let (keeps, tie) = (keeping.keeps(), Tie::TELL);
+    let turning = Turning::new(
+        ME,
+        &ROOT,
+        Above::Chassis,
+        table,
+        &(),
+        &mut asked,
+        instances,
+        keeps,
+        0,
+        source,
+        CHAIN,
+        tie,
+        Due::Never,
+    );
+    let mut turn = turning.declaring::<Leaf, Anyone>(Declared::of::<Leaf>(), ErasedActorRef::new(source));
+
+    turn.read_mail::<K>(&mail)
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn a_fallback_reads_mail_with_each_protocol_reference_proven_as_its_actor_reads_it() {
+    // Catches a fallback's read that refuses every protocol reference, as a read where no actor reads it does, and one
+    // that takes a reference to an actor whose type does not keep its protocol as proven.
+    let target = seated(9, 5);
+    let table = Listed(vec![(target, ActorPath::new("aether.test.target"))]);
+
+    let kept = read_by_fallback(&table, target, &Shuts { to: ActorRef::<Leaf>::new(target).protocol() });
+    let unkept = read_by_fallback(&table, target, &Fails { to: ProtocolRef::found(target) });
+
+    assert!(matches!(kept, Ok(Some(Shuts { to })) if to.seated() == target));
+    assert!(matches!(unkept, Err(DecodeError::Refused { .. })));
 }

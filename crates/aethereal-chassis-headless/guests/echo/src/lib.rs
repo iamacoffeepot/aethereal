@@ -2023,6 +2023,102 @@ fn pose_rely(by: ErasedActorRef, on: ErasedActorRef, relying: Relying) {
 #[cfg(not(target_family = "wasm"))]
 fn pose_rely(_: ErasedActorRef, _: ErasedActorRef, _: Relying) {}
 
+/// A word that carries a reference proven for the tuple `(Ping,)`, which a guest that reads it proves as it reads it,
+/// asking its host (ADR-0054).
+#[derive(Bound)]
+#[kind(name = "aether.guest.deliver")]
+pub struct Deliver {
+    pub to: ProtocolRef<(Ping,)>,
+}
+
+/// What a courier answers a word it read with.
+#[derive(Plain)]
+#[kind(name = "aether.guest.delivered")]
+pub struct Delivered;
+
+/// An actor that reads the reference in each word it is asked, and closes on a word to shut: what reading it proved it
+/// holds until it ends (ADR-0054).
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.courier")]
+pub struct Courier;
+
+#[actor]
+impl Courier {
+    fn begin(_: EchoConfig) -> Result<Self, Fault> {
+        Ok(Self)
+    }
+
+    #[request]
+    fn deliver(&mut self, _: Deliver) -> Result<Delivered, Fault> {
+        Ok(Delivered)
+    }
+
+    #[tell]
+    fn shut(&mut self, _: Shut, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.close();
+
+        Ok(())
+    }
+}
+
+/// A word to a dispatcher to prove the actor it is made for and hand the reference to a herald it spawns.
+#[derive(Plain)]
+#[kind(name = "aether.guest.dispatch")]
+pub struct Dispatch;
+
+/// A guest that, on each word to, proves the actor at its path by a cast to the tuple `(Ping,)`, and spawns a herald,
+/// of native code, under the key nought, handing it the reference in its config (ADR-0054).
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.dispatcher")]
+pub struct Dispatcher {
+    at: ActorPath,
+}
+
+#[actor(spawns(Herald))]
+impl Dispatcher {
+    fn begin(relying: RelyingOn) -> Result<Self, Fault> {
+        Ok(Self { at: relying.at })
+    }
+
+    #[tell]
+    fn dispatch(&mut self, _: Dispatch, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(to) = turn.resolve(&self.at).and_then(|found| turn.cast(found)) else {
+            return Ok(());
+        };
+        let spawned: Result<ActorRef<Herald>, _> = turn.spawn(&0, Heralding { to });
+        spawned.map_err(|why| unhatched(&why))?;
+
+        Ok(())
+    }
+}
+
+/// What a herald is made from: a reference its dispatcher proved, which the herald proves again as it reads it.
+#[derive(Bound)]
+#[kind(name = "aether.guest.heralding")]
+pub struct Heralding {
+    pub to: ProtocolRef<(Ping,)>,
+}
+
+/// A native actor the guest's crate holds but its blob does not make, which a dispatcher spawns with a reference in its
+/// config, and which closes on a word to shut: what reading its config proved it holds until it ends (ADR-0054).
+#[derive(Bound)]
+#[kind(name = "aether.guest.herald")]
+pub struct Herald;
+
+#[actor(key = u64, parent = Dispatcher)]
+impl Herald {
+    fn begin(_: Heralding) -> Result<Self, Fault> {
+        Ok(Self)
+    }
+
+    #[tell]
+    fn shut(&mut self, _: Shut, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.close();
+
+        Ok(())
+    }
+}
+
 /// Says of each type that it moves onto its kind's head as soon as it is asked, and writes no `take_over`: the tests
 /// publish no new code for it (ADR-0054).
 macro_rules! moves_when_asked {
@@ -2082,6 +2178,8 @@ moves_when_asked!(
     Homebody,
     Relier,
     Impostor,
+    Courier,
+    Dispatcher,
 );
 
 // Every build but the peer's makes the echo's guests; the peer's makes the peer alone.
@@ -2135,7 +2233,9 @@ aethereal_actor::guest!(
     Litter,
     Homebody,
     Relier,
-    Impostor
+    Impostor,
+    Courier,
+    Dispatcher
 );
 
 #[cfg(echo_peer)]

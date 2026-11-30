@@ -4,7 +4,8 @@
 use crate::blob::handed_index;
 use crate::decoded::Refs;
 use crate::{
-    BlobHash, BlobId, Declared, Effect, EngineStats, Logged, Moves, Proving, Recent, Relying, SeatNumber, Seated, Time,
+    BlobHash, BlobId, Declared, Effect, EngineStats, Logged, Moves, Proof, Proving, Recent, Relying, SeatNumber,
+    Seated, Time,
 };
 #[cfg(feature = "std")]
 use aethereal_data::KindName;
@@ -136,13 +137,14 @@ pub trait Table {
         None
     }
 
-    /// Whether the type of the actor `id` stands for keeps every kind of the protocol `proving` reads, as a cast reads
-    /// it (ADR-0016), asked of whoever holds it, which relies on the actor for the protocol for `by`, the actor whose
-    /// turn proved it, when it does (ADR-0054): the proof a cast makes where [`Self::declared`] finds no such actor. A
-    /// guest's table, which holds no other actor's type, asks its host, in one call, which checks the proof and holds
-    /// it for its guest. A table that holds the types it reads keeps nothing more than it finds.
-    fn proves(&self, _by: Seated, _id: ActorId, _proving: &Proving) -> bool {
-        false
+    /// What the proof of a reference to the actor `id` stands for, for the protocol `proving` reads, finds, as a cast
+    /// reads it (ADR-0016), asked of whoever holds the actor's type: whether its type keeps every kind of the protocol,
+    /// or it has ended; when it keeps them, relies on the actor for the protocol for `by`, the actor whose turn proved
+    /// it (ADR-0054). The proof a cast makes where [`Self::declared`] finds no such actor, and a guest's decode of a
+    /// protocol reference: a guest's table, which holds no other actor's type, asks its host, in one call, which checks
+    /// the proof and holds it for its guest. A table that holds the types it reads finds no such actor live.
+    fn proves(&self, _by: Seated, _id: ActorId, _proving: &Proving) -> Proof {
+        Proof::Ended
     }
 
     /// Relies on the actor `on` for the protocol `proving` reads, which the turn of `by` proved of it itself, reading
@@ -181,8 +183,8 @@ pub trait Refers {}
 /// where it is read, as it was where it was made (ADR-0016, ADR-0054).
 ///
 /// Where an actor of the engine reads it, the reader notes it, and the actor proves it against the table once the
-/// value that holds it is read, and holds what the proof relies on; in a guest's code, its host proved it as it handed
-/// the bytes in; and where no actor reads it, it is refused.
+/// value that holds it is read, and holds what the proof relies on; in a guest's code, the reader asks its host to
+/// prove it, as the guest's cast does, held by the guest that reads it; and where no actor reads it, it is refused.
 pub trait Proves: Refers {
     /// Takes in a reference to the actor `on` names, read for the protocol `proving` reads.
     ///

@@ -35,8 +35,8 @@ use crate::{
 };
 use crate::{Beginning, Birth, BlobType, Closing, Guests, Instances, Keeps, Mail, PinSource, Preparing, Puts, Refused};
 use crate::{
-    Effect, OldState, Owed, Owes, Proving, Relying, Runs, SeatNumber, Seated, Seats, SenderType, Table, Time, Turning,
-    Unfit, What,
+    Effect, OldState, Owed, Owes, Proof, Proving, Relying, Runs, SeatNumber, Seated, Seats, SenderType, Table, Time,
+    Turning, Unfit, What,
 };
 use crate::{ProgramKinds, Upgrade, Upgrades};
 use crate::{holders, pins};
@@ -316,8 +316,9 @@ fn begin<A: ChildOf + Upgrades>(
     instances: &mut Instances,
 ) -> Result<Box<dyn Lodged>, Fault> {
     let mut budget = Budget::new(instances.read_limit());
-    // Its host offered the call the pins the config holds (ADR-0014), and proves what it hands a guest (ADR-0054).
-    let offers = ActorsReader::of(&PinSource::OFFERED, Refs::Hosted);
+    // Its host offered the call the pins the config holds (ADR-0014), and proves each protocol reference in it as the
+    // actor reads it, held by the actor (ADR-0054).
+    let offers = ActorsReader::of(&PinSource::OFFERED, Refs::Asked { by: me, table: host });
     let mut reader = Reader::<Actors>::new(config, &mut budget, offers);
     let config = A::Config::decode(&mut reader)?;
     let Standing { path, above } = standing;
@@ -332,7 +333,7 @@ fn begin<A: ChildOf + Upgrades>(
 /// `read_limit` bytes: nothing when they do not read back.
 fn take_in<A: ChildOf + Upgrades>(bytes: &[u8], read_limit: usize) -> Option<(Box<dyn Lodged>, Standing)> {
     let (born, actor) = carried_in(bytes)?
-        .reading(read_limit, Refs::Hosted, |reader| Ok((Born::decode(reader)?, A::decode(reader)?)))
+        .reading(read_limit, Refs::Carried, |reader| Ok((Born::decode(reader)?, A::decode(reader)?)))
         .ok()?;
 
     Some((Box::new(actor), Standing::of(born)))
@@ -349,7 +350,7 @@ fn take_over<A: ChildOf + Upgrades>(
 ) -> Result<(Box<dyn Lodged>, Standing), String> {
     let written = carried_in(carried).ok_or_else(|| String::from("the old state was not handed over whole"))?;
     let (born, rest) = written
-        .reading(read_limit, Refs::Hosted, |reader| Ok((Born::decode(reader)?, reader.input().len())))
+        .reading(read_limit, Refs::Carried, |reader| Ok((Born::decode(reader)?, reader.input().len())))
         .map_err(|error| error.to_string())?;
     let bytes = written.bytes();
     let state = Written::new(bytes[bytes.len() - rest..].to_vec(), written.pins().to_vec());
@@ -1657,16 +1658,16 @@ impl Table for Host {
         (self.calls.lists)(id.bits(), address(kinds.as_ptr()), count(kinds.len())) == 1
     }
 
-    /// Asks the host whether the type of the actor `id` stands for keeps every kind `proving` reads, and to rely on it
-    /// for the protocol when it does, held by `by`, as the call's turn running, in one call: the host holds every other
-    /// actor's type and what each actor of the guest's holds of its proofs, so it asks for each reliance itself, and
-    /// nothing is added to the turn's effects here (ADR-0054). A protocol lists at most 64 kinds, so they are written
-    /// on the stack.
-    fn proves(&self, by: Seated, id: ActorId, proving: &Proving) -> bool {
+    /// Asks the host whether the type of the actor `id` stands for keeps every kind `proving` reads, or it has ended,
+    /// and to rely on it for the protocol when it keeps them, held by `by`, as the call's turn running, in one call: the
+    /// host holds every other actor's type and what each actor of the guest's holds of its proofs, so it asks for each
+    /// reliance itself, and nothing is added to the turn's effects here (ADR-0054). A protocol lists at most 64 kinds,
+    /// so they are written on the stack.
+    fn proves(&self, by: Seated, id: ActorId, proving: &Proving) -> Proof {
         let mut written = [0u8; Relying::ROOM];
         let len = Relying::write_all(proving.relying(), &mut written);
 
-        (self.calls.proves)(TURN.get(), by.id.bits(), id.bits(), address(written.as_ptr()), count(len)) == 1
+        Proof::of_code((self.calls.proves)(TURN.get(), by.id.bits(), id.bits(), address(written.as_ptr()), count(len)))
     }
 
     /// Asks the host to rely on `on` for the protocol `proving` reads, held by `by`, as the call's turn running, as

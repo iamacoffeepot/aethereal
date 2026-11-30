@@ -25,8 +25,9 @@ use aethereal_actor::{
     Above, Arena, Asked, Batch, Birth, BlobHash, BlobId, BlobType, Broke, Bytes, Children, Claimed, Declared, Due,
     FalseRely, FalseSend, FalseStage, FalseWatch, Fault, Gift, Guests, Holds, Hosted, How, Instances, Item, Keeping,
     Loadable, Maker, Memory as InstanceMemory, Moving, NotHeld, NotOwed, Peeked, Pinning, Preparing, ProgramKinds,
-    ProtocolId, Puts, Reads, Refused, Relied, Relying, Request, Runs, SeatNumber, Seated, Seats, SenderType, SentAs,
-    Table, Tie, Tied, Turning, Unfit, Unspawned, Upgrade, Upgraded, Was, Why, Written, holders, take_loose_ticket,
+    Proof, ProtocolId, Puts, Reads, Refused, Relied, Relying, Request, Runs, SeatNumber, Seated, Seats, SenderType,
+    SentAs, Table, Tie, Tied, Turning, Unfit, Unspawned, Upgrade, Upgraded, Was, Why, Written, holders,
+    take_loose_ticket,
 };
 use aethereal_data::{
     ActorId, ActorPath, Budget, KeyName, KindId, KindName, SchemaNode, SchemaNodes, from_bytes, to_bytes,
@@ -545,9 +546,9 @@ fn relies_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
             let (by, on) = (ActorId::new(by), ActorId::new(id));
             // What lies outside the guest's memory, or does not read back, is kept by no type.
             answer_reading(&mut caller, Span { at, len }, |answering, written| {
-                let proves = written.is_some_and(|written| answering.proves(turn, (by, on), written));
+                let proof = written.map_or(Proof::Unkept, |written| answering.proves(turn, (by, on), written));
 
-                u32::from(proves)
+                proof.code()
             })
         },
     )?;
@@ -832,23 +833,26 @@ impl<'a> Answering<'a> {
     }
 
     /// Whether the type of the actor `on` stands for keeps each [`Relying`] `written` holds, one after another as
-    /// [`Relying::to_bytes`] writes them, as the table stood when the step began: what a cast the call's `turn`th turn
-    /// made reads, held by `by` (ADR-0016). When it does, relies on it for them, as [`Self::rely_on`] does. Bytes that
-    /// do not read back are kept by no type.
+    /// [`Relying::to_bytes`] writes them, or the actor has ended, as the table stood when the step began: what a cast
+    /// or a decode of a protocol reference the call's `turn`th turn made reads, held by `by` (ADR-0016, ADR-0054). When
+    /// it keeps them, relies on it for them, as [`Self::rely_on`] does. Bytes that do not read back are kept by no type.
     ///
     /// Each kind is read against the type, even of a guest its holder proved the protocol of before: the host finds the
     /// protocol by a hash of what the guest wrote, which a guest can forge, so a proof made before skips only the asks.
-    fn proves(&mut self, turn: u32, (by, on): (ActorId, ActorId), written: &[u8]) -> bool {
-        let proven = Relying::read_all(written).zip(self.table.declared(on));
-        let Some((mut relying, declared)) = proven else {
-            return false;
+    fn proves(&mut self, turn: u32, (by, on): (ActorId, ActorId), written: &[u8]) -> Proof {
+        let Some(declared) = self.table.declared(on) else {
+            return Proof::Ended;
+        };
+        let Some(mut relying) = Relying::read_all(written) else {
+            return Proof::Unkept;
         };
         let kept = relying.all(|relying| relying.kept_by(declared));
-        if kept {
-            self.rely_on(turn, (by, on), declared, written);
+        if !kept {
+            return Proof::Unkept;
         }
+        self.rely_on(turn, (by, on), declared, written);
 
-        kept
+        Proof::Kept
     }
 
     /// Whether the type the sender of the batch's `item`th item, the actor `source` stands for, sent it as keeps each
