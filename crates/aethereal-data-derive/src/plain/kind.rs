@@ -33,7 +33,7 @@ impl Declaration {
     /// trait's default. A type with no parameters is keyed by its name, and bounds nothing on its fields' types, so a
     /// kind that holds a reference to a protocol that takes it is provable. Its id is computed in a constant of its
     /// own, so a name that does not conform stops the build where the kind is defined, though nothing uses it
-    /// (ADR-0006); built for a guest, its key and id are written into its module (ADR-0054).
+    /// (ADR-0006).
     pub fn implementation(&self, input: &DeriveInput, schema_generics: &Generics) -> TokenStream2 {
         let Self::Named(literal) = self else {
             return TokenStream2::new();
@@ -52,13 +52,10 @@ impl Declaration {
             };
         }
 
-        // Its id, computed here, and with its key written into its module's `aethereal.kinds` when built for a guest
-        // (ADR-0054).
-        let id = quote_spanned! { name.span() =>
-            ::aethereal_data::__kind_id!(#name);
-        };
-
         // The key reads the name through a reference held by a constant, as a constant cannot drop a `KindName`.
+        let id = quote_spanned! { name.span() =>
+            const _: ::aethereal_data::KindId = ::aethereal_data::KindId::of::<#name>();
+        };
         quote! {
             #[automatically_derived]
             impl ::aethereal_data::Kind for #name {

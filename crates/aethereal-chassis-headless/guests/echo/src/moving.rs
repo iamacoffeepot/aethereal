@@ -4,7 +4,7 @@
 //! to move, what it answered, and about which publish, the test reads in the engine's record of its asks.
 
 use crate::{Ping, Pong, Shut};
-use aethereal_actor::{Anywhere, Bytes, Fault, Portability, Speaks, Turn, Upgrade, Upgrades, actor};
+use aethereal_actor::{Anywhere, Bytes, Fault, Portability, Speaks, Turn, Upgrade, Upgrades, actor, protocol};
 #[cfg(echo_v2)]
 use aethereal_actor::{Portable, TakeOverError};
 use aethereal_data::{Bound, Plain};
@@ -392,6 +392,60 @@ impl Dropper {
 }
 
 impl Upgrades for Dropper {
+    fn upgrade(&self) -> Upgrade {
+        Upgrade::Now
+    }
+}
+
+/// A tally, which a tallier answers with a pong in its first version and with a report in its second.
+#[derive(Plain)]
+#[kind(name = "aether.guest.tally")]
+pub struct Tally;
+
+/// The protocol a tallier's first version is asked tallies through: each answered with a pong.
+#[protocol(Tally(answers = Pong))]
+pub struct Tallies;
+
+/// An actor whose second version answers a tally with another kind than its first: one relied on for its first answer
+/// is relied on for a kind its new code drops, though the new code still handles it (ADR-0054). Its state's layout is
+/// the same in both.
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.tallier")]
+pub struct Tallier {
+    count: u64,
+}
+
+#[cfg(not(echo_v2))]
+#[actor]
+impl Tallier {
+    fn begin(_: MoverConfig) -> Result<Self, Fault> {
+        Ok(Self { count: 0 })
+    }
+
+    #[request]
+    fn tally(&mut self, _: Tally) -> Result<Pong, Fault> {
+        self.count += 1;
+
+        Ok(Pong { n: self.count })
+    }
+}
+
+#[cfg(echo_v2)]
+#[actor]
+impl Tallier {
+    fn begin(_: MoverConfig) -> Result<Self, Fault> {
+        Ok(Self { count: 0 })
+    }
+
+    #[request]
+    fn tally(&mut self, _: Tally) -> Result<Report, Fault> {
+        self.count += 1;
+
+        Ok(Report { version: VERSION, count: self.count, first_move: false, kept: 0 })
+    }
+}
+
+impl Upgrades for Tallier {
     fn upgrade(&self) -> Upgrade {
         Upgrade::Now
     }

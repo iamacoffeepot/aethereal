@@ -58,10 +58,9 @@ pub fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<TokenStr
             type Form = ::aethereal_actor::ByName;
         }
 
-        // A protocol names no type, so its children are no kinds of the spawner's and no declarations the program walks.
+        // A protocol names no type, so its children are no kinds of the spawner's.
         impl #impl_generics ::aethereal_actor::Spawns for #name #type_generics #where_clause {
             const KINDS: &'static [::aethereal_actor::__derive::KindId] = &[];
-            const DECLARING: &'static [::aethereal_actor::Declaring] = &[];
         }
     })
 }

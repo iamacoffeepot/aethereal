@@ -1,21 +1,27 @@
 //! A publish's group: the blobs one publish makes the head of every kind their modules make, under one number, and the
-//! modules outside it, with guests running, that keep it from being published (ADR-0054).
+//! live holders outside it that keep it from being published (ADR-0054).
+//!
+//! The guests behind the heads a group moves are the running guests of its kinds, and they move with it. Each reliance
+//! on one of them for a kind the group drops is held by some number of live holders, which the table counts on the
+//! guest. The holders inside the group are tallied from the table's copies of the group's own guests' holder sets, so
+//! the check costs in proportion to the group, and a count above its tally is a holder outside it, which no move of the
+//! group alone proves again. The copies of every holder's set are scanned only to name those holders, once the publish
+//! is refused.
 
 #[cfg(test)]
 mod tests;
 
-use crate::{Bytes, Declared, Dependent, Guests, Module, Refused, Role, Table};
-use aethereal_data::{KindId, KindKey, KindName};
+use crate::{Bytes, Declared, Dependent, Guests, LiveGuest, Refused, Relying, Role, Table};
+use aethereal_data::{ActorId, KindId, KindName};
 use alloc::collections::btree_map::Entry;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use core::ptr;
 
 /// A publish's group of blobs as their host holds their code: each kind their modules make, with the blob that makes
-/// it and what the type it makes of it declares, and each module (ADR-0054).
+/// it and what the type it makes of it declares (ADR-0054).
 pub struct Group {
     heads: BTreeMap<KindName, Making>,
-    modules: Vec<Module>,
 }
 
 /// A kind's head as a group would make it: the blob, and what the type the blob makes of the kind declares.
@@ -23,6 +29,10 @@ struct Making {
     blob: Bytes,
     made: &'static Declared,
 }
+
+/// A reliance on one guest, by the guest's id and the reliance's order among reliances: what the holders inside a group
+/// are tallied under, and a blocked reliance is found by.
+type Held = (u64, (u64, u64, bool));
 
 impl Group {
     /// The group of `blobs`, as `guests` holds their code.
@@ -36,13 +46,12 @@ impl Group {
             return Err(Refused::NotMade);
         }
         let mut heads = BTreeMap::new();
-        let mut modules = Vec::with_capacity(blobs.len());
         for blob in blobs {
-            let module = guests.module(blob.id()).ok_or(Refused::NotMade)?;
-            if module.made.is_empty() {
+            let types = guests.types(blob.id()).ok_or(Refused::NotMade)?;
+            if types.is_empty() {
                 return Err(Refused::NotMade);
             }
-            for &made in module.made.iter() {
+            for &made in types.iter() {
                 match heads.entry(made.name().clone()) {
                     Entry::Vacant(vacant) => {
                         vacant.insert(Making { blob: blob.clone(), made });
@@ -50,68 +59,96 @@ impl Group {
                     Entry::Occupied(taken) => return Err(Refused::Twice(taken.key().clone())),
                 }
             }
-            modules.push(module);
         }
 
-        Ok(Self { heads, modules })
+        Ok(Self { heads })
     }
 
-    /// Refuses the group while modules outside it have guests running, as `table` held them when the step began, and
-    /// were built with a kind the group drops, or with another layout of a named kind its modules are built with, as
-    /// `guests` holds their code (ADR-0054). A running guest of a kind the group makes is in the group: its module's
-    /// own guests never keep it from being published.
+    /// Refuses the group while a guest behind a head it moves is relied on, for a kind the group drops, by a live
+    /// holder outside it, as `table` held them when the step began (ADR-0054). A native holder is never in a group.
     ///
     /// # Errors
     ///
-    /// [`Refused::Dependents`], naming each such module, sorted by hash, with those kinds.
-    pub fn admit(&self, guests: &dyn Guests, table: &dyn Table) -> Result<(), Refused> {
-        // Each type once, however many guests run it.
-        let mut running = BTreeMap::new();
-        table.guests(&mut |declared| {
-            running.insert(ptr::from_ref(declared).addr(), declared);
-        });
-        let mut dropped = BTreeSet::new();
-        let mut outside = BTreeMap::new();
-        for declared in running.into_values() {
-            match self.heads.get(declared.name()) {
-                Some(making) => dropped.extend(drops(declared, making.made)),
-                None => outside.extend(guests.module_of(declared).map(|module| (module.hash, module))),
+    /// [`Refused::Dependents`], naming each such holder, sorted by path, with those kinds.
+    pub fn admit(&self, table: &dyn Table) -> Result<(), Refused> {
+        let mut moving = Vec::new();
+        for (kind, making) in &self.heads {
+            table.guests_of(kind, &mut |guest| moving.push((guest, making.made)));
+        }
+        let inside: BTreeSet<u64> = moving.iter().map(|(guest, _)| guest.id.bits()).collect();
+        let tally = tally(&moving, &inside);
+
+        // Each type the group replaces drops the same kinds, however many guests run it.
+        let mut drops_of: BTreeMap<usize, Vec<KindId>> = BTreeMap::new();
+        let mut blocked: BTreeSet<Held> = BTreeSet::new();
+        for (guest, new) in &moving {
+            let dropped = drops_of
+                .entry(ptr::from_ref(guest.declared).addr())
+                .or_insert_with(|| drops(guest.declared, new).collect());
+            for reliance in guest.reliances.all() {
+                let held = held(guest.id, reliance.relying);
+                let is_dropped = dropped.contains(&reliance.relying.kind);
+                let inside_holders = tally.get(&held).copied().unwrap_or(0);
+                let is_held_outside = reliance.holders > inside_holders;
+                if is_dropped && is_held_outside {
+                    blocked.insert(held);
+                }
             }
         }
-        if outside.is_empty() {
+        if blocked.is_empty() {
             return Ok(());
         }
 
-        let layouts = self.layouts();
-        let dependents: Vec<Dependent> = outside
-            .into_values()
-            .filter_map(|module| {
-                let kinds = depends(&module, &dropped, &layouts);
-
-                (!kinds.is_empty()).then_some(Dependent { module: module.hash, kinds })
-            })
-            .collect();
-        if dependents.is_empty() {
-            return Ok(());
-        }
-
-        Err(Refused::Dependents(dependents))
+        Err(Refused::Dependents(dependents(table, &inside, &blocked)))
     }
 
     /// Each kind's head as the group makes it, sorted by kind: what its publish asks for.
     pub fn into_heads(self) -> Vec<(KindName, Bytes)> {
         self.heads.into_iter().map(|(kind, making)| (kind, making.blob)).collect()
     }
+}
 
-    /// Each layout the group's modules were built with under each named kind's name.
-    fn layouts(&self) -> BTreeMap<KindKey, BTreeSet<KindId>> {
-        let mut layouts: BTreeMap<KindKey, BTreeSet<KindId>> = BTreeMap::new();
-        for (key, id) in self.modules.iter().flat_map(|module| module.built_with.listed()) {
-            layouts.entry(key).or_default().insert(id);
-        }
-
-        layouts
+/// How many holders inside the group, the guests `moving`, whose ids are `inside`, hold each reliance on a guest of the
+/// group, as the table's copies of their sets hold them.
+fn tally(moving: &[(LiveGuest<'_>, &'static Declared)], inside: &BTreeSet<u64>) -> BTreeMap<Held, u32> {
+    let mut tally = BTreeMap::new();
+    let holding = moving.iter().flat_map(|(guest, _)| guest.holding);
+    for &(on, relying) in holding.filter(|(on, _)| inside.contains(&on.bits())) {
+        *tally.entry(held(on, relying)).or_insert(0_u32) += 1;
     }
+
+    tally
+}
+
+/// Each live holder outside the group, whose guests' ids are `inside`, that holds a reliance of `blocked`, with the
+/// kinds of those it holds, as the table's copies of the holders' sets name them: sorted by path, each holder's kinds
+/// sorted.
+fn dependents(table: &dyn Table, inside: &BTreeSet<u64>, blocked: &BTreeSet<Held>) -> Vec<Dependent> {
+    let mut holders = Vec::new();
+    table.holders(&mut |holder, holding| {
+        if inside.contains(&holder.bits()) {
+            return;
+        }
+        let blocking = holding.iter().filter(|&&(on, relying)| blocked.contains(&held(on, relying)));
+        let kinds: BTreeSet<KindId> = blocking.map(|(_, relying)| relying.kind).collect();
+        if !kinds.is_empty() {
+            holders.push((holder, kinds));
+        }
+    });
+    let mut dependents: Vec<Dependent> = holders
+        .into_iter()
+        .filter_map(|(holder, kinds)| {
+            Some(Dependent { holder: table.path_of(holder)?, kinds: kinds.into_iter().collect() })
+        })
+        .collect();
+    dependents.sort_by(|one, other| one.holder.cmp(&other.holder));
+
+    dependents
+}
+
+/// The reliance `relying` on the guest `on` stands for, as a group tallies it.
+const fn held(on: ActorId, relying: Relying) -> Held {
+    (on.bits(), relying.order())
 }
 
 /// Each kind the type `old` handles that `new` no longer handles, or answers with a kind `old` did not answer it with:
@@ -130,18 +167,4 @@ fn drops(old: &'static Declared, new: &'static Declared) -> impl Iterator<Item =
 
         (!keeps).then_some(kind)
     })
-}
-
-/// Each kind `module` was built with that the group drops, of `dropped`, or under a name the group's modules were built
-/// with in another layout, of `layouts`, sorted: none when it does not depend on the group.
-fn depends(module: &Module, dropped: &BTreeSet<KindId>, layouts: &BTreeMap<KindKey, BTreeSet<KindId>>) -> Vec<KindId> {
-    let built = &module.built_with;
-    let drops = dropped.iter().copied().filter(|&kind| built.contains(kind));
-    let others = built
-        .listed()
-        .filter(|(key, id)| layouts.get(key).is_some_and(|ids| ids.iter().any(|other| other != id)))
-        .map(|(_, id)| id);
-    let kinds: BTreeSet<KindId> = drops.chain(others).collect();
-
-    kinds.into_iter().collect()
 }

@@ -10,8 +10,8 @@ use crate::stats::Stats;
 use crate::table::reach;
 use crate::{ActorTable, Blobs, ByActor, Folded, Log};
 use aethereal_actor::{
-    ActorName, BlobHash, BlobId, Bytes, Cycling, Declared, EngineStats, Logged, Moves, Recent, Relying, SeatNumber,
-    Seated, Table, Time,
+    ActorName, BlobHash, BlobId, Bytes, Cycling, Declared, EngineStats, LiveGuest, Logged, Moves, Recent, Relying,
+    SeatNumber, Seated, Table, Time,
 };
 use aethereal_data::{ActorId, ActorPath, KindId, KindName, PathSegment};
 
@@ -155,8 +155,13 @@ impl Table for Since<'_> {
     }
 
     /// As the table held them when the step began: a child stood up since is not yet live to anyone.
-    fn guests(&self, each: &mut dyn FnMut(&'static Declared)) {
-        self.table.guests(each);
+    fn guests_of<'t>(&'t self, kind: &KindName, each: &mut dyn FnMut(LiveGuest<'t>)) {
+        self.table.guests_of(kind, each);
+    }
+
+    /// As the table held them when the step began: a proof made since is not yet folded.
+    fn holders<'t>(&'t self, each: &mut dyn FnMut(ActorId, &'t [(ActorId, Relying)])) {
+        self.table.holders(each);
     }
 
     fn now(&self) -> Time {

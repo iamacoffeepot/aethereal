@@ -1,16 +1,16 @@
 //! A publish's group (ADR-0054): the echo's two builds and the peer's module, a third build of the echo's crate that
 //! makes the peer alone, published by a library root. A group moves the head of every kind its modules make under one
-//! number, and is refused while a module outside it with a guest running was built with a kind it drops, or with
-//! another layout of a kind its modules are built with. What the library was answered it answers in typed mail, and
-//! the heads are read in the engine's.
+//! number, and is refused while a guest behind a head it moves is relied on, for a kind it drops, by a live holder
+//! outside it: a peer, a guest of a kind the group does not make, or a native holder, which is never in a group. What
+//! the library was answered it answers in typed mail, and the heads are read in the engine's.
 #![cfg(not(target_arch = "wasm32"))]
 
 use aethereal_actor::{
-    Answered, Beginning, BlobHash, BlobId, Bytes, Dependent, Fault, Given, Guests, Handle, Publisher, Refused, Turn,
-    actor,
+    ActorRef, Answered, Beginning, BlobId, Bytes, Dependent, Fault, Given, Guests, Handle, ProtocolRef, Publisher,
+    Refused, Table, Turn, actor,
 };
 use aethereal_chassis_headless::guest::Runtime;
-use aethereal_data::{Bound, Kind, KindId, KindName, Plain};
+use aethereal_data::{ActorPath, Bound, Kind, KindId, KindName, PathSegment, Plain};
 use aethereal_guest_echo as echo;
 use aethereal_substrate::Engine;
 use aethereal_substrate::harness::{Bench, Harness, Steps, Unheard};
@@ -20,11 +20,10 @@ use std::sync::Arc;
 /// The echo guest the build script built.
 const ECHO: &[u8] = include_bytes!(env!("AETHEREAL_GUEST_ECHO"));
 
-/// The echo guest's second build, whose dropper takes no pings and whose mover, stubborn and breaker change their
-/// states' layouts.
+/// The echo guest's second build, whose dropper takes no pings and whose tallier answers a tally with a report.
 const ECHO_V2: &[u8] = include_bytes!(env!("AETHEREAL_GUEST_ECHO_V2"));
 
-/// The build of the echo's crate that makes the peer alone, with the second build's kinds.
+/// The build of the echo's crate that makes the peer alone.
 const ECHO_PEER: &[u8] = include_bytes!(env!("AETHEREAL_GUEST_ECHO_PEER"));
 
 /// What the library is made from: the engine's one publisher.
@@ -49,22 +48,22 @@ enum GroupPublished {
     Numbered { number: u64 },
     /// Two of its modules make the kind of this name.
     Twice { kind: KindName },
-    /// Modules outside it with guests running depend on it.
-    Dependents { modules: Vec<Depending> },
+    /// Live actors outside it rely on guests it moves for kinds it drops.
+    Dependents { holders: Vec<Depending> },
     /// Anything else, which these tests never expect.
     Other,
 }
 
-/// A module that depends on a group, as [`Dependent`] names it: the hash of its bytes, and its kinds.
+/// An actor that keeps a group from being published, as [`Dependent`] names it: its path, and its kinds.
 #[derive(Debug, PartialEq, Eq, Plain)]
 struct Depending {
-    module: [u8; 32],
+    holder: ActorPath,
     kinds: Vec<KindId>,
 }
 
 impl From<Dependent> for Depending {
     fn from(dependent: Dependent) -> Self {
-        Self { module: dependent.module.bytes(), kinds: dependent.kinds }
+        Self { holder: dependent.holder, kinds: dependent.kinds }
     }
 }
 
@@ -87,12 +86,71 @@ impl Library {
             Ok(number) => GroupPublished::Numbered { number },
             Err(Refused::Twice(kind)) => GroupPublished::Twice { kind },
             Err(Refused::Dependents(dependents)) => {
-                GroupPublished::Dependents { modules: dependents.into_iter().map(Depending::from).collect() }
+                GroupPublished::Dependents { holders: dependents.into_iter().map(Depending::from).collect() }
             }
             Err(_) => GroupPublished::Other,
         };
 
         Ok(published)
+    }
+}
+
+/// A word to a holder to prove the actor at `at`, by a cast to the tuple `(Ping,)`.
+#[derive(Plain)]
+#[kind(name = "aether.test.hold_pings")]
+struct HoldPings {
+    at: ActorPath,
+}
+
+/// A word to a holder to prove the actor at `at`, by a cast to [`echo::Tallies`], whose tally is answered with a pong.
+#[derive(Plain)]
+#[kind(name = "aether.test.hold_tallies")]
+struct HoldTallies {
+    at: ActorPath,
+}
+
+/// A word to a holder to close.
+#[derive(Plain)]
+#[kind(name = "aether.test.close")]
+struct Close;
+
+/// A native root that proves the actor each word to it names, and closes when told: what it proved it holds until it
+/// ends.
+#[derive(Plain)]
+#[kind(name = "aether.test.holder")]
+struct Holder;
+
+#[actor]
+impl Holder {
+    fn begin(holder: Self) -> Result<Self, Fault> {
+        Ok(holder)
+    }
+
+    #[tell]
+    fn hold_pings(&mut self, hold: HoldPings, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(found) = turn.resolve(&hold.at) else {
+            return Ok(());
+        };
+        let _: Option<ProtocolRef<(echo::Ping,)>> = turn.cast(found);
+
+        Ok(())
+    }
+
+    #[tell]
+    fn hold_tallies(&mut self, hold: HoldTallies, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(found) = turn.resolve(&hold.at) else {
+            return Ok(());
+        };
+        let _: Option<ProtocolRef<echo::Tallies>> = turn.cast(found);
+
+        Ok(())
+    }
+
+    #[tell]
+    fn close(&mut self, _: Close, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.close();
+
+        Ok(())
     }
 }
 
@@ -103,10 +161,10 @@ struct Modules {
     peer: Bytes,
 }
 
-/// An engine of one part that runs guests with wasmtime, `runtime`, with the echo's builds and the peer's put as code,
-/// before any root is made.
-fn engine(runtime: &Arc<Runtime>) -> (Engine, Modules) {
-    let guests = Arc::clone(runtime) as Arc<dyn Guests>;
+/// An engine of one part that runs guests with wasmtime, with the echo's builds and the peer's put as code, before any
+/// root is made.
+fn engine() -> (Engine, Modules) {
+    let guests = Arc::new(Runtime::default()) as Arc<dyn Guests>;
     let mut engine = Engine::new(NonZeroUsize::MIN, 1024, 1 << 20, 1 << 23, 0).with_guests(guests).ready();
     let put = [ECHO, ECHO_V2, ECHO_PEER].map(|bytes| engine.put_code(bytes.to_vec()));
     let [Ok(first), Ok(second), Ok(peer)] = put else {
@@ -144,16 +202,80 @@ fn head(harness: &mut Harness<Bench>, kind: &KindName) -> Option<(BlobId, u64)> 
     harness.host().engine().head(kind).map(|head| (head.blob().id(), head.number()))
 }
 
+/// The path of the root of the type `K` under `key`.
+fn root_path<K: Kind>(key: u64) -> ActorPath {
+    ActorPath::from_root(&PathSegment::new(K::NAME, &key))
+}
+
+/// The path of the root singleton of the type `K`.
+fn singleton_path<K: Kind>() -> ActorPath {
+    ActorPath::from_root(&PathSegment::new(K::NAME, &()))
+}
+
+/// The live actor of the type `A` at `path`.
+fn found<A>(harness: &mut Harness<Bench>, path: &ActorPath) -> ActorRef<A> {
+    let Some(seated) = Table::resolve(harness.host().engine().table(), path) else {
+        panic!("the program has an actor at {path}");
+    };
+
+    ActorRef::found(seated)
+}
+
+/// Has the peer under `key` rely on the dropper under 1 for pings: by a cast, or by reading a reference to it in a word
+/// it is asked to deliver.
+fn rely(harness: &mut Harness<Bench>, key: u64, by: Relied) -> Result<(), Unheard> {
+    let peer = found::<echo::Peer>(harness, &root_path::<echo::Peer>(key));
+    match by {
+        Relied::Cast => {
+            harness.tell(peer, &echo::Rely)?;
+            harness.settle();
+        }
+        Relied::Read => {
+            let dropper = found::<echo::Dropper>(harness, &root_path::<echo::Dropper>(1));
+            let asked = harness.ask(peer, &echo::Deliver { to: ProtocolRef::found(dropper.seated()) })?;
+            harness.answer(asked)?;
+        }
+    }
+
+    Ok(())
+}
+
+/// How a peer comes to rely on the dropper.
+#[derive(Clone, Copy)]
+enum Relied {
+    /// By a cast of its own.
+    Cast,
+    /// By reading a reference to it that no one proved, as a guest could write one.
+    Read,
+}
+
+/// A peer under each of `keys`, made from `peer` for the dropper under 1.
+fn peers(engine: &mut Engine, peer: &Bytes, keys: &[u64]) -> Result<(), Unheard> {
+    for key in keys {
+        engine.add_root_from::<echo::Peer>(peer, key, &echo::RelyingOn { at: root_path::<echo::Dropper>(1) })?;
+    }
+
+    Ok(())
+}
+
+/// The dropper under 1, of the code `code`.
+fn dropper(engine: &mut Engine, code: &Bytes) -> Result<(), Unheard> {
+    engine.add_root_from::<echo::Dropper>(code, &1, &echo::MoverConfig { holds: false })?;
+
+    Ok(())
+}
+
+/// That the actor at `holder` relies, for `kinds`, on a guest a group moves, and keeps it from being published.
+fn depending(holder: ActorPath, kinds: &[KindId]) -> Depending {
+    Depending { holder, kinds: kinds.to_vec() }
+}
+
 #[test]
 fn a_group_moves_the_head_of_every_kind_its_modules_make_under_one_number() -> Result<(), Unheard> {
-    // Catches a group numbered once for each kind or each blob, a blob of the group whose kinds do not move, and a
-    // module of the group whose guests run read as one outside it: the peer's, built with the pings the dropper's
-    // second build drops, which is in the group with its guest.
-    let runtime = Arc::new(Runtime::default());
-    let (mut engine, Modules { first, second, peer }) = engine(&runtime);
-    let config = echo::MoverConfig { holds: false };
-    engine.add_root_from::<echo::Dropper>(&first, &1, &config)?;
-    engine.add_root_from::<echo::Peer>(&peer, &(), &config)?;
+    // Catches a group numbered once for each kind or each blob, and a blob of the group whose kinds do not move.
+    let (mut engine, Modules { first, second, peer }) = engine();
+    dropper(&mut engine, &first)?;
+    peers(&mut engine, &peer, &[1])?;
     let mut harness = harness(engine)?;
 
     let published = publish(&mut harness, &[&second, &peer])?;
@@ -170,8 +292,7 @@ fn a_group_moves_the_head_of_every_kind_its_modules_make_under_one_number() -> R
 fn a_group_of_two_modules_that_make_one_kind_is_refused_and_moves_no_head() -> Result<(), Unheard> {
     // Catches one of two modules that make a kind chosen as its head over the other, and a refused group that moves
     // the heads of the kinds only one of them makes.
-    let runtime = Arc::new(Runtime::default());
-    let (engine, Modules { first, second, .. }) = engine(&runtime);
+    let (engine, Modules { first, second, .. }) = engine();
     let mut harness = harness(engine)?;
 
     let published = publish(&mut harness, &[&first, &second])?;
@@ -183,51 +304,117 @@ fn a_group_of_two_modules_that_make_one_kind_is_refused_and_moves_no_head() -> R
 }
 
 #[test]
-fn a_module_outside_the_group_built_with_a_kind_it_drops_refuses_it_while_its_guests_run() -> Result<(), Unheard> {
-    // Catches a group that drops a kind published while a module outside it with a guest running was built with that
-    // kind; the module of a guest the group moves named as one outside it, as the echo's first build would be for its
-    // dropper; and a module whose guests have ended still refusing it.
-    let runtime = Arc::new(Runtime::default());
-    let (mut engine, Modules { first, second, peer }) = engine(&runtime);
-    let config = echo::MoverConfig { holds: false };
-    engine.add_root_from::<echo::Dropper>(&first, &1, &config)?;
-    engine.add_root_from::<echo::Peer>(&peer, &(), &config)?;
+fn a_holder_outside_the_group_that_relies_on_a_kind_it_drops_refuses_it_naming_the_holder_and_the_kind()
+-> Result<(), Unheard> {
+    // Catches a reliance a holder outside the group took by a cast, or by reading a reference from mail, left out of
+    // the check, so a guest would move off a kind a live actor holds a reference proven for; a refusal that names a
+    // module, or a guest relied on, rather than each holder; and a refused group that moves a head.
+    let (mut engine, Modules { first, second, peer }) = engine();
+    dropper(&mut engine, &first)?;
+    peers(&mut engine, &peer, &[1, 2])?;
     let mut harness = harness(engine)?;
-    let peer_guest = harness.root::<echo::Peer>();
+    rely(&mut harness, 1, Relied::Cast)?;
+    rely(&mut harness, 2, Relied::Read)?;
 
     let refused = publish(&mut harness, &[&second])?;
-    harness.tell(peer_guest, &echo::Shut)?;
     harness.settle();
-    let published = publish(&mut harness, &[&second])?;
 
-    let pings = Depending { module: BlobHash::of(ECHO_PEER).bytes(), kinds: vec![KindId::of::<echo::Ping>()] };
-    assert_eq!(refused, GroupPublished::Dependents { modules: vec![pings] }, "the peer's module, for pings alone");
-    assert_eq!(published, GroupPublished::Numbered { number: 1 }, "published once the peer has ended");
+    let pings = [KindId::of::<echo::Ping>()];
+    let holders = [1, 2].map(|key| depending(root_path::<echo::Peer>(key), &pings)).into();
+    assert_eq!(refused, GroupPublished::Dependents { holders });
+    assert_eq!(head(&mut harness, &echo::Dropper::NAME), None);
     Ok(())
 }
 
 #[test]
-fn a_module_outside_the_group_built_with_another_layout_of_a_kind_its_modules_are_built_with_refuses_it()
--> Result<(), Unheard> {
-    // Catches a group published while a module outside it with a guest running was built with another layout of a
-    // named kind the group's modules are built with, though no guest the group moves runs; and a check that names
-    // more of that module's kinds than those whose layouts differ.
-    let runtime = Arc::new(Runtime::default());
-    let (mut engine, Modules { first, second, peer }) = engine(&runtime);
-    engine.add_root_from::<echo::Peer>(&peer, &(), &echo::MoverConfig { holds: false })?;
+fn holders_inside_the_group_that_rely_on_a_kind_it_drops_do_not_refuse_it() -> Result<(), Unheard> {
+    // Catches a check that takes every holder of a reliance for one outside the group, which would refuse a group
+    // whose own guests rely on one another, whose references are checked as they move with it: a courier and a relier
+    // of a kind the group makes, and a peer whose module the group takes in.
+    let (mut engine, Modules { first, second, peer }) = engine();
+    dropper(&mut engine, &first)?;
+    let at = root_path::<echo::Dropper>(1);
+    engine.add_root_from::<echo::Courier>(&first, &(), &echo::EchoConfig)?;
+    engine.add_root_from::<echo::Relier>(&first, &(), &echo::RelyingOn { at })?;
+    peers(&mut engine, &peer, &[1])?;
     let mut harness = harness(engine)?;
+    let (courier, relier) = (harness.root::<echo::Courier>(), harness.root::<echo::Relier>());
+    let dropper = found::<echo::Dropper>(&mut harness, &root_path::<echo::Dropper>(1));
+    let asked = harness.ask(courier, &echo::Deliver { to: ProtocolRef::found(dropper.seated()) })?;
+    harness.answer(asked)?;
+    harness.tell(relier, &echo::Prove { by: echo::Proof::Told })?;
+    harness.settle();
+    rely(&mut harness, 1, Relied::Cast)?;
 
-    let refused = publish(&mut harness, &[&first])?;
+    let published = publish(&mut harness, &[&second, &peer])?;
 
-    // The peer was built with the second build's layouts, and those of these kinds' states change in it.
-    let changed = [echo::Mover::KEY, echo::Stubborn::KEY, echo::Breaker::KEY];
-    let Some(second) = runtime.module(second.id()) else {
-        panic!("the echo's second build is a module the runtime holds");
-    };
-    let mut kinds: Vec<KindId> =
-        second.built_with.listed().filter(|(key, _)| changed.contains(key)).map(|(_, id)| id).collect();
-    kinds.sort();
-    let layouts = Depending { module: BlobHash::of(ECHO_PEER).bytes(), kinds };
-    assert_eq!(refused, GroupPublished::Dependents { modules: vec![layouts] });
+    assert_eq!(published, GroupPublished::Numbered { number: 1 });
+    Ok(())
+}
+
+#[test]
+fn a_native_holder_refuses_a_group_that_drops_a_kind_it_relies_on_until_it_ends() -> Result<(), Unheard> {
+    // Catches a native holder left out of the check, as no group could take it in, and a holder that ended still
+    // counted, so a group would wait on it forever.
+    let (mut engine, Modules { first, second, .. }) = engine();
+    dropper(&mut engine, &first)?;
+    engine.add_root::<Holder>(&(), Holder)?;
+    let mut harness = harness(engine)?;
+    let holder = harness.root::<Holder>();
+    harness.tell(holder, &HoldPings { at: root_path::<echo::Dropper>(1) })?;
+    harness.settle();
+
+    let refused = publish(&mut harness, &[&second])?;
+    harness.tell(holder, &Close)?;
+    harness.settle();
+    let published = publish(&mut harness, &[&second])?;
+
+    let holders = vec![depending(singleton_path::<Holder>(), &[KindId::of::<echo::Ping>()])];
+    assert_eq!(refused, GroupPublished::Dependents { holders });
+    assert_eq!(published, GroupPublished::Numbered { number: 1 }, "published once the holder has ended");
+    Ok(())
+}
+
+#[test]
+fn a_holder_that_has_ended_no_longer_refuses_a_group() -> Result<(), Unheard> {
+    // Catches a count that loses its holders at the first one's end, or keeps an ended holder's, and a refusal that
+    // names a holder that has ended.
+    let (mut engine, Modules { first, second, peer }) = engine();
+    dropper(&mut engine, &first)?;
+    peers(&mut engine, &peer, &[1, 2])?;
+    let mut harness = harness(engine)?;
+    rely(&mut harness, 1, Relied::Cast)?;
+    rely(&mut harness, 2, Relied::Cast)?;
+    let (one, other) = [1, 2].map(|key| found::<echo::Peer>(&mut harness, &root_path::<echo::Peer>(key))).into();
+
+    harness.tell(one, &echo::Shut)?;
+    harness.settle();
+    let refused = publish(&mut harness, &[&second])?;
+    harness.tell(other, &echo::Shut)?;
+    harness.settle();
+    let published = publish(&mut harness, &[&second])?;
+
+    let holders = vec![depending(root_path::<echo::Peer>(2), &[KindId::of::<echo::Ping>()])];
+    assert_eq!(refused, GroupPublished::Dependents { holders }, "the peer that lives, alone");
+    assert_eq!(published, GroupPublished::Numbered { number: 1 }, "published once both have ended");
+    Ok(())
+}
+
+#[test]
+fn a_group_whose_new_code_answers_a_kind_with_another_kind_drops_it() -> Result<(), Unheard> {
+    // Catches a check that counts a kind dropped only when the new code no longer handles it, so a holder that relies
+    // on the first answer would ask a guest that answers with a kind it does not read.
+    let (mut engine, Modules { first, second, .. }) = engine();
+    engine.add_root_from::<echo::Tallier>(&first, &(), &echo::MoverConfig { holds: false })?;
+    engine.add_root::<Holder>(&(), Holder)?;
+    let mut harness = harness(engine)?;
+    let holder = harness.root::<Holder>();
+    harness.tell(holder, &HoldTallies { at: singleton_path::<echo::Tallier>() })?;
+    harness.settle();
+
+    let refused = publish(&mut harness, &[&second])?;
+
+    let holders = vec![depending(singleton_path::<Holder>(), &[KindId::of::<echo::Tally>()])];
+    assert_eq!(refused, GroupPublished::Dependents { holders });
     Ok(())
 }

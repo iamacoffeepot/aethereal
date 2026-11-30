@@ -3,10 +3,9 @@
 #[cfg(feature = "std")]
 use crate::ActorsWriter;
 use crate::decoded::{Decoded, Refs};
-use crate::section::kinds::BuiltWith;
 use crate::{
-    Above, Actors, ActorsReader, Asked, Beginning, BlobHash, BlobId, BlobType, ChildOf, Declared, Fault, Instances,
-    Keeping, ProgramKinds, Refused, Runs, SeatNumber, Seated, Table,
+    Above, Actors, ActorsReader, Asked, Beginning, BlobId, BlobType, ChildOf, Declared, Fault, Instances, Keeping,
+    Refused, Runs, SeatNumber, Seated, Table,
 };
 use aethereal_data::{ActorId, ActorPath, Budget, Decode, KindName, Reader};
 #[cfg(feature = "std")]
@@ -22,14 +21,13 @@ use alloc::vec::Vec;
 /// carries it, so a turn that spawns from a blob reaches it through what it
 /// is lent. Nothing outside an implementation names a runtime's types.
 pub trait Guests: Send + Sync {
-    /// Takes in the blob `code`, whose bytes are `bytes`, as code its actors can be made from, in a program that holds
-    /// the kinds `program`: refused when it is not fit to run, or was built with another layout of a named kind the
-    /// program holds, and then nothing is made from it (ADR-0054).
+    /// Takes in the blob `code`, whose bytes are `bytes`, as code its actors can be made from: refused when it is
+    /// not fit to run, and then nothing is made from it.
     ///
     /// # Errors
     ///
     /// Why it is not fit.
-    fn load(&self, code: BlobId, bytes: &[u8], program: &ProgramKinds) -> Result<(), Unfit>;
+    fn load(&self, code: BlobId, bytes: &[u8]) -> Result<(), Unfit>;
 
     /// Lets go of the blob `code`, which the engine no longer holds. Nothing when it is not code.
     fn unload(&self, code: BlobId);
@@ -49,16 +47,9 @@ pub trait Guests: Send + Sync {
         Vec::new()
     }
 
-    /// The module the blob `code` is: what a publish's group of blobs is made of (ADR-0054). None when the blob is not
-    /// code, as for a host that runs no guests.
-    fn module(&self, _code: BlobId) -> Option<Module> {
-        None
-    }
-
-    /// The module whose section declares a type as `declared`, a running guest's: what a publish's group checks a
-    /// module outside it against (ADR-0054). None when no code the host holds declares it, as for a host that runs no
-    /// guests.
-    fn module_of(&self, _declared: &'static Declared) -> Option<Module> {
+    /// What each actor type the blob `code` makes declares, in the order its section lists them: what a publish's group
+    /// of blobs is made of (ADR-0054). None when the blob is not code, as for a host that runs no guests.
+    fn types(&self, _code: BlobId) -> Option<Arc<[&'static Declared]>> {
         None
     }
 
@@ -95,7 +86,7 @@ pub trait Guests: Send + Sync {
 pub struct NoGuests;
 
 impl Guests for NoGuests {
-    fn load(&self, _: BlobId, _: &[u8], _: &ProgramKinds) -> Result<(), Unfit> {
+    fn load(&self, _: BlobId, _: &[u8]) -> Result<(), Unfit> {
         Err(Unfit::NoRuntime)
     }
 
@@ -118,16 +109,6 @@ impl Guests for NoGuests {
     ) -> Result<Box<dyn Runs>, Refused> {
         Err(Refused::NotMade)
     }
-}
-
-/// A guest module whose code a host holds, as a publish's group reads it: the hash of its bytes, which names it, what
-/// each actor type it makes declares, and the kinds it was built with (ADR-0014, ADR-0054). Blobs of the same bytes are
-/// one module.
-#[derive(Debug, Clone)]
-pub struct Module {
-    pub hash: BlobHash,
-    pub made: Arc<[&'static Declared]>,
-    pub built_with: Arc<BuiltWith>,
 }
 
 /// What a child begun from a blob is lent as it begins, in the turn that spawns it or as a root between steps: who
@@ -199,11 +180,6 @@ impl Links {
         self.linked.push(Link { declared: Declared::of::<A>(), begin: begin_linked::<A> });
 
         self
-    }
-
-    /// The declaration of each type it keeps.
-    pub fn declared(&self) -> impl Iterator<Item = &'static Declared> + '_ {
-        self.linked.iter().map(|link| link.declared)
     }
 
     /// The type of the kind `kind`: nothing when the program keeps none of it.
@@ -283,15 +259,9 @@ pub enum Unfit {
     Uncompiled(String),
     /// It has no section that declares what it makes, or one that does not read back.
     Undeclared,
-    /// It has no section that lists the kinds it was built with, or one that is not a whole number of key and id
-    /// pairs (ADR-0054).
-    Unlisted,
     /// Its section states the type of this name with a state of another layout than the one its id is made from
     /// (ADR-0006, ADR-0054).
     Misstated(KindName),
-    /// It was built with another layout of the named kind of this name, which the program holds: one its native
-    /// actors handle or answer (ADR-0006, ADR-0054).
-    OtherLayout(KindName),
     /// It lacks the export of this name.
     Unexported(&'static str),
     /// It imports what the host does not give.

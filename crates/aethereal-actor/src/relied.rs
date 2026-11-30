@@ -138,6 +138,19 @@ pub enum Relied<'t> {
     Guest { on: ActorId, reliances: &'t Reliances, table: &'t dyn Table },
 }
 
+/// A live guest as a table held it when the step began: what a publish's group is checked against, as each guest of a
+/// kind the group makes moves with it (ADR-0054).
+#[derive(Clone, Copy)]
+pub struct LiveGuest<'t> {
+    pub id: ActorId,
+    /// What the type of the code it runs declares: the type the group replaces.
+    pub declared: &'static Declared,
+    /// What it is relied on for, each reliance with how many live holders hold it.
+    pub reliances: &'t Reliances,
+    /// What it relies on each guest for, as the table's copy of its holder set holds it.
+    pub holding: &'t [(ActorId, Relying)],
+}
+
 /// A reliance a guest's new code would not keep, and who holds it (ADR-0054).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unkept {
@@ -302,7 +315,7 @@ impl Relying {
     }
 
     /// What it is ordered by among reliances: its kind, then its answer, none first.
-    const fn order(self) -> (u64, u64, bool) {
+    pub(crate) const fn order(self) -> (u64, u64, bool) {
         match self.answer.id() {
             None => (bits(self.kind), 0, false),
             Some(answer) => (bits(self.kind), bits(answer), true),

@@ -1,9 +1,8 @@
 //! What an actor spawns: the actor types it stands up beneath itself, which the program's build check walks
 //! (ADR-0022, ADR-0059).
 
-use super::Declaring;
 use super::list::{Each, Joined, Tuple, TypeList};
-use crate::{ChildOf, Declared};
+use crate::ChildOf;
 use aethereal_data::KindId;
 
 /// The actor types an actor spawns, a list of them (ADR-0059): `()` for none, one type, a tuple of up to 16 lists,
@@ -16,38 +15,29 @@ use aethereal_data::KindId;
 pub trait Spawns: TypeList {
     /// The kind of each type, in order, its nested lists' joined.
     const KINDS: &'static [KindId];
-    /// What reaches the declaration of each type, in the order of `KINDS`: what the program's kinds are walked through
-    /// (ADR-0054).
-    const DECLARING: &'static [Declaring];
 }
 
 impl Spawns for () {
     const KINDS: &'static [KindId] = &[];
-    const DECLARING: &'static [Declaring] = &[];
 }
 
 impl<T: ChildOf> Spawns for T {
     const KINDS: &'static [KindId] = &[KindId::of::<T>()];
-    const DECLARING: &'static [Declaring] = &[Declared::of::<T>];
 }
 
 impl<L: Spawns> Spawns for Each<L> {
     const KINDS: &'static [KindId] = L::KINDS;
-    const DECLARING: &'static [Declaring] = L::DECLARING;
 }
 
 macro_rules! tuples {
     ($( [$($name:ident)*] )*) => {$(
         impl<$($name: Spawns),*> Spawns for ($($name,)*) {
             const KINDS: &'static [KindId] = Tuple::<($($name,)*)>::KINDS.entries();
-            const DECLARING: &'static [Declaring] = Tuple::<($($name,)*)>::DECLARING.entries();
         }
 
         impl<$($name: Spawns),*> Tuple<($($name,)*)> {
             /// The kinds of each list, joined.
             const KINDS: &'static Joined<KindId> = &Joined::of(&[$($name::KINDS),*]);
-            /// What reaches the declaration of each type of each list, joined.
-            const DECLARING: &'static Joined<Declaring> = &Joined::of(&[$($name::DECLARING),*]);
         }
     )*};
 }
