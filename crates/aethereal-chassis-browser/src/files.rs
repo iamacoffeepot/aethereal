@@ -10,8 +10,9 @@ use std::iter;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
-    DomException, File, FileSystemCreateWritableOptions, FileSystemDirectoryHandle, FileSystemFileHandle,
-    FileSystemGetDirectoryOptions, FileSystemGetFileOptions, FileSystemWritableFileStream, Response,
+    AbortController, DomException, File, FileSystemCreateWritableOptions, FileSystemDirectoryHandle,
+    FileSystemFileHandle, FileSystemGetDirectoryOptions, FileSystemGetFileOptions, FileSystemWritableFileStream,
+    RequestInit, Response,
 };
 
 /// The directory of the origin private file system the program's saves are in, so each namespace written there has a
@@ -128,11 +129,30 @@ fn filled(array: Result<Uint8Array, Unread>, mut lent: Spares) -> Read {
     Read { bytes, lent }
 }
 
+/// Aborts an in-flight `fetch` if its future is dropped before completing, as when the job running it is stopped
+/// (ADR-0018).
+struct FetchGuard {
+    controller: AbortController,
+    completed: bool,
+}
+
+impl Drop for FetchGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.controller.abort();
+        }
+    }
+}
+
 /// The bytes at `url`: missing when the server answers it is not found, and failed when the fetch cannot be made or
-/// the server answers anything else but success.
+/// the server answers anything else but success. Dropping the future aborts the in-flight fetch.
 async fn fetch(url: String) -> Result<Uint8Array, Unread> {
     let window = web_sys::window().ok_or(Unread::Unavailable)?;
-    let answered = JsFuture::from(window.fetch_with_str(&url)).await.map_err(|_| Unread::Failed)?;
+    let controller = AbortController::new().map_err(|_| Unread::Failed)?;
+    let init = RequestInit::new();
+    init.set_signal(Some(&controller.signal()));
+    let mut guard = FetchGuard { controller, completed: false };
+    let answered = JsFuture::from(window.fetch_with_str_and_init(&url, &init)).await.map_err(|_| Unread::Failed)?;
     let response: Response = answered.dyn_into().map_err(|_| Unread::Failed)?;
     let is_missing = response.status() == 404;
     if is_missing {
@@ -143,6 +163,7 @@ async fn fetch(url: String) -> Result<Uint8Array, Unread> {
     }
     let body = response.array_buffer().map_err(|_| Unread::Failed)?;
     let buffer = JsFuture::from(body).await.map_err(|_| Unread::Failed)?;
+    guard.completed = true;
 
     Ok(Uint8Array::new(&buffer))
 }
