@@ -221,3 +221,90 @@ fn a_sleep_wakes_once_its_time_has_come_and_a_job_given_up_on_is_dropped() {
     assert_eq!(did, [Did::Woke { order: 1, after_its_time: true }, Did::Woke { order: 2, after_its_time: true }]);
     assert_eq!(in_flight, 0, "the job given up on is dropped, with where it was to answer");
 }
+
+/// How many start-and-stop rounds `Stopper` runs.
+#[derive(Plain)]
+#[kind(name = "aether.test.rounds")]
+struct Rounds {
+    count: u64,
+}
+
+/// Ask `Stopper` to cancel the job it just started.
+#[derive(Plain)]
+#[kind(name = "aether.test.stop_now")]
+struct StopNow;
+
+/// An actor that starts a waiting job and cancels it in the next turn, `left` times in a row, so start and stop hit
+/// the waiting runner back to back.
+#[derive(Bound)]
+#[kind(name = "aether.test.stopper")]
+struct Stopper {
+    on: JobId,
+    left: u64,
+    answered: u64,
+}
+
+#[actor]
+impl Stopper {
+    fn begin(Rounds { count }: Rounds, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let on = turn.run(&Forever, &Nothing)?;
+        turn.to(turn.me()).send(&StopNow)?;
+
+        Ok(Self { on, left: count.saturating_sub(1), answered: 0 })
+    }
+
+    #[tell]
+    fn stop_now(&mut self, _: StopNow, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.cancel(self.on);
+        if self.left > 0 {
+            self.left -= 1;
+            self.on = turn.run(&Forever, &Nothing)?;
+            turn.to(turn.me()).send(&StopNow)?;
+        }
+
+        Ok(())
+    }
+
+    #[answer]
+    fn ran(&mut self, _: (Answered<Ran>, Nothing)) -> Result<(), Fault> {
+        self.answered += 1;
+
+        Ok(())
+    }
+}
+
+#[test]
+fn a_job_stopped_right_after_it_is_handed_out_is_dropped_and_never_answers() {
+    // Catches starts and stops arriving on separate queues where a stop can run before its start, leaving a cancelled
+    // job held for good with its pins and lent buffers.
+    let runners = Arc::new(Runners::new(NonZeroUsize::MIN, Arc::new(Services::none())));
+    let one = NonZeroUsize::MIN;
+    let mut engine = Engine::new(one, 1024, 0, 1 << 20, 0).with_jobs(Arc::clone(&runners) as Arc<dyn Jobs>).ready();
+    let clock = Monotonic::new();
+    let Ok(stopper) = engine.add_root::<Stopper>(&(), Rounds { count: 256 }) else {
+        panic!("the stopper begins");
+    };
+    let stopper = seated(&engine, stopper);
+
+    let mut left = u64::MAX;
+    let mut answered = 0;
+    let mut in_flight = usize::MAX;
+    waiting::until(BUDGET, || {
+        engine.bring();
+        while !engine.is_idle() {
+            engine.step(Time::ZERO, &clock);
+        }
+        if let Some(state) = engine.state::<Stopper>(stopper) {
+            left = state.left;
+            answered = state.answered;
+        }
+        in_flight = engine.jobs_in_flight();
+        left == 0 && in_flight == 0
+    });
+    drop(engine);
+    drop(runners);
+
+    assert_eq!(left, 0, "every start-and-stop round ran");
+    assert_eq!(in_flight, 0, "no cancelled job stays held in the waiting runner");
+    assert_eq!(answered, 0, "no cancelled job answers");
+}

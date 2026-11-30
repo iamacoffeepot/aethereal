@@ -23,12 +23,21 @@ pub(super) struct Io {
     shared: Arc<Shared>,
 }
 
+/// What the engine's side asks the thread to do, kept in one queue so a stop right after a start never runs before it.
+#[allow(clippy::large_enum_variant)] // Starts carry `Taken` inline in `SegQueue` to avoid an extra allocation per job.
+enum Command {
+    /// Hold and poll the job `id`, of type `of`.
+    Start { id: JobId, of: JobType, job: Taken },
+    /// Drop the job `id`, when held.
+    Stop(JobId),
+}
+
 /// What the thread shares with the engine's side, and with the wakers of its jobs.
 struct Shared {
     /// The services the host serves its jobs (ADR-0034).
     services: Arc<Services>,
-    handed: SegQueue<(JobId, JobType, Taken)>,
-    stopped: SegQueue<JobId>,
+    /// The starts and stops from the engine's side, in the order asked.
+    commands: SegQueue<Command>,
     /// The jobs woken, by their keys.
     woken: Arc<SegQueue<Key>>,
     timer: Arc<Timers>,
@@ -88,8 +97,7 @@ impl Io {
         let timer = Arc::new(Timers { clock, asked: SegQueue::new() });
         let shared = Arc::new(Shared {
             services,
-            handed: SegQueue::new(),
-            stopped: SegQueue::new(),
+            commands: SegQueue::new(),
             woken: Arc::new(SegQueue::new()),
             timer,
             poller,
@@ -107,13 +115,13 @@ impl Io {
 
     /// Hands it the job `id`, of the type `of`.
     pub(super) fn start(&self, id: JobId, of: JobType, job: Taken) {
-        self.shared.handed.push((id, of, job));
+        self.shared.commands.push(Command::Start { id, of, job });
         self.shared.poller.notify();
     }
 
     /// Drops the job `id`, when it holds it: its future is dropped, and it goes unanswered.
     pub(super) fn stop(&self, id: JobId) {
-        self.shared.stopped.push(id);
+        self.shared.commands.push(Command::Stop(id));
         self.shared.poller.notify();
     }
 
@@ -141,11 +149,11 @@ fn run(shared: &Arc<Shared>) {
         if shared.stopping.load(Ordering::Acquire) {
             return;
         }
-        while let Some((id, of, job)) = shared.handed.pop() {
-            hold(shared, &mut held, id, of, job);
-        }
-        while let Some(id) = shared.stopped.pop() {
-            drop(held.remove(&key(id)));
+        while let Some(command) = shared.commands.pop() {
+            match command {
+                Command::Start { id, of, job } => hold(shared, &mut held, id, of, job),
+                Command::Stop(id) => drop(held.remove(&key(id))),
+            }
         }
         while let Some(key) = shared.woken.pop() {
             poll(&mut held, key);
