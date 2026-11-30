@@ -3,7 +3,7 @@
 use crate::id::spawned;
 use crate::log::{MOST_RECENT, share};
 use crate::{ByActor, Context, Part, View};
-use aethereal_actor::{Arena, Declared, Effect, Provable, Relied, ReliedOn, Relies, SeatNumber, What};
+use aethereal_actor::{Arena, Declared, Effect, Relied, Relies, Relying, SeatNumber, Table, What};
 use aethereal_data::{ActorId, PathSegment};
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
@@ -16,10 +16,15 @@ use std::num::NonZeroUsize;
 /// another actor, its parent's included, reaches it (ADR-0009).
 pub struct Actors;
 
-/// One part of the table: the live actors whose ids fall in it, and the entries of those that ended most recently.
+/// One part of the table: the live actors whose ids fall in it, what each relies on, and the entries of those that
+/// ended most recently.
 pub struct Standing {
     /// The live actors.
     live: ByActor<Entry>,
+    /// What each live actor that has proved a reference to a guest relies on it for, each guest with each reliance, as
+    /// its seat holds it: a copy, folded from the same effects, for a check that cannot reach the seat to name who
+    /// holds a reliance (ADR-0054). Most actors rely on none, so they have no row.
+    holding: ByActor<Vec<(ActorId, Relying)>>,
     /// The entries of the actors that ended most recently, kept to name them (ADR-0053).
     ended: EndedNames,
 }
@@ -28,7 +33,7 @@ impl Part for Standing {
     fn empty(parts: NonZeroUsize) -> Self {
         let ended = EndedNames { entries: ByActor::default(), order: VecDeque::new(), most: share(MOST_RECENT, parts) };
 
-        Self { live: ByActor::default(), ended }
+        Self { live: ByActor::default(), holding: ByActor::default(), ended }
     }
 }
 
@@ -46,6 +51,16 @@ impl Standing {
     /// The entry of the actor `key` is the id of, live or among those that ended most recently.
     pub(super) fn named(&self, key: u64) -> Option<&Entry> {
         self.live.get(&key).or_else(|| self.ended.entries.get(&key))
+    }
+
+    /// Whether the live actor `key` is the id of relies on the guest `on` stands for for `relying`.
+    pub(super) fn relies(&self, key: u64, on: ActorId, relying: Relying) -> bool {
+        self.holding.get(&key).is_some_and(|held| held.contains(&(on, relying)))
+    }
+
+    /// The ids of the live actors that rely on a guest for something.
+    pub(super) fn holders(&self) -> impl Iterator<Item = u64> + '_ {
+        self.holding.keys().copied()
     }
 
     /// Keeps the entries of at most `most` actors that ended, the most recent: for the engine's setup, before any fold
@@ -95,7 +110,8 @@ pub struct Entry {
     seat: SeatNumber,
     /// What the actor's type declares (ADR-0013).
     declared: &'static Declared,
-    /// What the actor is relied on for: written as it is made, by its code, and grown by each proof of it (ADR-0054).
+    /// What the actor is relied on for: written as it is made, by its code, and changed as each holder of a proof of it
+    /// relies on it or ends (ADR-0054).
     relies: Relies,
 }
 
@@ -108,8 +124,12 @@ pub enum Record {
     Ended,
     /// The actor runs code whose type `declared` declares from now on, as it moved onto its kind's head (ADR-0054).
     Moved { declared: &'static Declared },
-    /// The actor, a guest, is relied on for this from now on (ADR-0054).
-    Relied(ReliedOn),
+    /// The actor, a guest, is relied on for this by one more holder (ADR-0054).
+    Relied(Relying),
+    /// The actor, a guest, is relied on for this by one fewer holder, which has ended (ADR-0054).
+    Unrelied(Relying),
+    /// The actor relies on the guest `on` stands for for `relying` from now on, as its seat holds it (ADR-0054).
+    Relies { on: ActorId, relying: Relying },
 }
 
 impl Entry {
@@ -133,15 +153,13 @@ impl Entry {
         self.declared
     }
 
-    /// What a proof of the actor reads of it: its type, and where its reliances are kept (ADR-0016, ADR-0054).
-    #[inline]
-    pub(super) const fn provable(&self) -> Provable<'_> {
-        Provable::new(self.declared, &self.relies)
-    }
-
-    /// What the actor is relied on for (ADR-0054).
-    pub(super) fn relied(&self) -> Relied<'_> {
-        self.provable().relied()
+    /// What the actor, the one `id` stands for, is relied on for (ADR-0054), whose holders `table` names.
+    pub(super) fn relied<'t>(&'t self, id: ActorId, table: &'t dyn Table) -> Relied<'t> {
+        if self.declared.moves() {
+            Relied::Guest { on: id, reliances: self.relies.reliances(), table }
+        } else {
+            Relied::Native
+        }
     }
 
     /// The entry as it is kept once its actor has ended, only to name it: what it was relied on for is let go of.
@@ -173,21 +191,32 @@ impl View for Actors {
                 );
             }
             Record::Ended => {
+                shard.holding.remove(&key);
                 if let Some(entry) = shard.live.remove(&key) {
                     shard.ended.keep(key, entry.ended());
                 }
             }
             // A reliance on an actor the table does not hold, ended or never made, is let go of, and a native actor
             // is relied on for nothing.
-            Record::Relied(relied_on) => {
+            Record::Relied(relying) => {
                 if let Some(entry) = shard.live.get_mut(&key) {
-                    entry.relies.add(relied_on, entry.declared);
+                    entry.relies.relied(relying);
+                }
+            }
+            Record::Unrelied(relying) => {
+                if let Some(entry) = shard.live.get_mut(&key) {
+                    entry.relies.unrelied(relying);
+                }
+            }
+            // What an actor that has ended relied on was let go of with it.
+            Record::Relies { on, relying } => {
+                if shard.live.contains_key(&key) {
+                    shard.holding.entry(key).or_default().push((on, relying));
                 }
             }
             // An actor that ended in the step it moved in is kept as it was.
             Record::Moved { declared } => {
                 if let Some(entry) = shard.live.get_mut(&key) {
-                    entry.relies.moved(entry.declared, declared);
                     entry.declared = declared;
                 }
             }
@@ -208,10 +237,9 @@ fn record(effect: &Effect) -> Option<(u64, Record)> {
         }
         What::Failed(_) | What::Close => (by, Record::Ended),
         What::Moved { declared } => (by, Record::Moved { declared }),
-        What::Relied { on, reliance } => (*on, Record::Relied(ReliedOn::Kind(*reliance))),
-        What::ReliedFor { on, relied_for, read } => {
-            (*on, Record::Relied(ReliedOn::Protocol { relied_for: *relied_for, read }))
-        }
+        What::Relied { on, relying } => (*on, Record::Relied(*relying)),
+        What::Unrelied { on, relying } => (*on, Record::Unrelied(*relying)),
+        What::Holding { on, relying } => (by, Record::Relies { on: *on, relying: *relying }),
         _ => {
             let (child, segment) = spawned(effect)?;
             let declared = made_from(effect)?;

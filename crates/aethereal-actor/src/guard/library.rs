@@ -21,8 +21,8 @@ pub struct Parent;
 /// An actor of type `T` directly beneath the receiver: a child it made.
 pub struct Child<T>(PhantomData<fn() -> T>);
 
-/// An actor whose type lists every kind of `P`, a tuple of kinds or a named protocol: the form of a subscription,
-/// handed the subscriber as the reference it keeps.
+/// An actor whose type keeps every kind of `P`, a tuple of kinds or a named protocol, answered as `P` carries it: the
+/// form of a subscription, handed the subscriber as the reference it keeps.
 pub struct Speaks<P>(PhantomData<fn() -> P>);
 
 impl<A> Guard<A> for Anyone {

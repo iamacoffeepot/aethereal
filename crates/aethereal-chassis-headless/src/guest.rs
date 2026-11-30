@@ -25,9 +25,8 @@ use aethereal_actor::{
     Above, Arena, Asked, Batch, Birth, BlobHash, BlobId, BlobType, Broke, Bytes, Children, Claimed, Declared, Due,
     FalseRely, FalseSend, FalseStage, FalseWatch, Fault, Gift, Guests, Holds, Hosted, How, Instances, Item, Keeping,
     Loadable, Maker, Memory as InstanceMemory, Moving, NotHeld, NotOwed, Peeked, Pinning, Preparing, ProgramKinds,
-    ProtocolId, Prover, Puts, Reads, Refused, Relied, ReliedFor, ReliedOn, Relying, Request, Runs, SeatNumber, Seated,
-    Seats, SenderType, SentAs, Table, Tie, Tied, Turning, Unfit, Unspawned, Upgrade, Upgraded, Was, Why, Written,
-    holders, take_loose_ticket,
+    ProtocolId, Puts, Reads, Refused, Relied, Relying, Request, Runs, SeatNumber, Seated, Seats, SenderType, SentAs,
+    Table, Tie, Tied, Turning, Unfit, Unspawned, Upgrade, Upgraded, Was, Why, Written, holders, take_loose_ticket,
 };
 use aethereal_data::{
     ActorId, ActorPath, Budget, KeyName, KindId, KindName, SchemaNode, SchemaNodes, from_bytes, to_bytes,
@@ -204,11 +203,9 @@ struct Answering<'a> {
     /// What the actor whose turns or `begin` the call runs holds of resources, which a child of other code it spawns
     /// may be handed in its config (ADR-0010), and the buffers it keeps, which what it puts is copied into (ADR-0042).
     holds: Holds<'a>,
-    /// The actor whose turns or `begin` the call runs, which makes the blobs the call puts (ADR-0042).
+    /// The actor whose turns or `begin` the call runs, which makes the blobs the call puts (ADR-0042), and holds what
+    /// the proofs of its turns rely on (ADR-0054).
     me: Seated,
-    /// Whose code the call runs: the module, by its blob, that every proof its guest makes relies on actors as
-    /// (ADR-0054).
-    prover: Prover,
     /// The most bytes of buffers each actor keeps, which a child of other code begun for the call keeps its buffers
     /// under (ADR-0042).
     most_kept_bytes: usize,
@@ -227,10 +224,12 @@ struct Given {
     /// The tickets of the resources the host handed to children of other code in their configs as it began them,
     /// before the call's claims of them are held to: what the guest claims of them is already done (ADR-0010).
     handed: Vec<u64>,
-    /// What the proofs the host checked for the call's turns rely on, where their actors were not relied on for it as
-    /// the step began, in the order the guest asked: each handed to the engine with the records of the turn that
-    /// asked (ADR-0054).
+    /// The proofs the host checked for the call's turns that their holders did not hold already as the call began,
+    /// in the order the guest asked: each held, and handed to the engine, with the records of the turn that asked
+    /// (ADR-0054).
     relied: Vec<ReliedIn>,
+    /// What each of `relied` wrote of its protocol, one after another, as the guest wrote it.
+    relied_bytes: Vec<u8>,
     /// The proofs the call's turns checked themselves and asked the host to rely on, in the order asked: each checked
     /// with the records of the turn that asked, once its children are known, before anything is relied on (ADR-0054).
     vouched: Vec<Vouched>,
@@ -238,18 +237,23 @@ struct Given {
     vouched_bytes: Vec<u8>,
 }
 
-/// A reliance a turn of a call into a guest asked for, and its host checked: the guest `on` stands for is relied on
-/// for `relied_on`, as the call's `turn`th turn asks (ADR-0054).
+/// A proof a turn of a call into a guest made, and its host checked: `by` relies on the guest `on` stands for for the
+/// protocol the guest wrote, from `from` to `to` in the call's relied bytes, proven of the type `read` declares, as the
+/// call's `turn`th turn asks (ADR-0054).
 struct ReliedIn {
     turn: u32,
+    by: ActorId,
     on: ActorId,
-    relied_on: ReliedOn,
+    read: &'static Declared,
+    from: usize,
+    to: usize,
 }
 
-/// A proof a turn of a call into a guest vouched it checked itself, and asked its host to rely on: the actor `on` stands
-/// for, for the protocol the guest `wrote`, as the call's `turn`th turn asks (ADR-0054).
+/// A proof a turn of a call into a guest vouched it checked itself, and asked its host to rely on: `by` relies on the
+/// actor `on` stands for for the protocol the guest `wrote`, as the call's `turn`th turn asks (ADR-0054).
 struct Vouched {
     turn: u32,
+    by: ActorId,
     on: ActorId,
     wrote: Wrote,
 }
@@ -537,11 +541,11 @@ fn relies_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
     linker.func_wrap(
         "aethereal",
         "aethereal_proves",
-        |mut caller: Caller<'_, Lending>, turn: u32, id: u64, at: u32, len: u32| {
-            let on = ActorId::new(id);
-            // What lies outside the guest's memory, or does not read back, is listed by no type.
+        |mut caller: Caller<'_, Lending>, turn: u32, by: u64, id: u64, at: u32, len: u32| {
+            let (by, on) = (ActorId::new(by), ActorId::new(id));
+            // What lies outside the guest's memory, or does not read back, is kept by no type.
             answer_reading(&mut caller, Span { at, len }, |answering, written| {
-                let proves = written.is_some_and(|written| answering.proves(turn, on, written));
+                let proves = written.is_some_and(|written| answering.proves(turn, (by, on), written));
 
                 u32::from(proves)
             })
@@ -550,9 +554,9 @@ fn relies_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
     linker.func_wrap(
         "aethereal",
         "aethereal_rely",
-        |mut caller: Caller<'_, Lending>, turn: u32, id: u64, at: u32, len: u32| {
-            let on = ActorId::new(id);
-            answer_reading(&mut caller, Span { at, len }, |answering, written| answering.vouch(turn, on, written))
+        |mut caller: Caller<'_, Lending>, turn: u32, by: u64, id: u64, at: u32, len: u32| {
+            let (by, on) = (ActorId::new(by), ActorId::new(id));
+            answer_reading(&mut caller, Span { at, len }, |answering, written| answering.vouch(turn, (by, on), written))
         },
     )?;
 
@@ -815,24 +819,8 @@ impl<'a> Answering<'a> {
         me: Seated,
     ) -> Self {
         let (codes, types) = (&running.code.codes, &*running.code.types);
-        let prover = Prover::module(running.pin.id());
 
-        Self {
-            table,
-            made,
-            seats,
-            puts,
-            instances,
-            codes,
-            types,
-            given,
-            holdings,
-            sent_as,
-            holds,
-            me,
-            prover,
-            most_kept_bytes,
-        }
+        Self { table, made, seats, puts, instances, codes, types, given, holdings, sent_as, holds, me, most_kept_bytes }
     }
 
     /// The type the sender of the `item`th item of the batch the call runs sent it as: none past the batch's last
@@ -843,56 +831,53 @@ impl<'a> Answering<'a> {
         self.sent_as.get(index).copied()
     }
 
-    /// Whether the type of the actor `on` stands for lists the kind of each [`Relying`] `written` holds, one after
-    /// another as [`Relying::to_bytes`] writes them, as the table stood when the step began: what a cast the call's
-    /// `turn`th turn made reads (ADR-0016). When it does, relies on it for them, as [`Self::rely`] does. Bytes that do
-    /// not read back are listed by no type.
+    /// Whether the type of the actor `on` stands for keeps each [`Relying`] `written` holds, one after another as
+    /// [`Relying::to_bytes`] writes them, as the table stood when the step began: what a cast the call's `turn`th turn
+    /// made reads, held by `by` (ADR-0016). When it does, relies on it for them, as [`Self::rely_on`] does. Bytes that
+    /// do not read back are kept by no type.
     ///
-    /// Each kind is read against the type, even of a guest already relied on for the protocol: the host finds the
-    /// protocol by a hash of what the guest wrote, which a guest can forge, so a held protocol skips only the asks.
-    fn proves(&mut self, turn: u32, on: ActorId, written: &[u8]) -> bool {
-        let table = self.table;
-        let proven = Relying::read_all(written).zip(table.proving(on));
-        let Some((relying, provable)) = proven else {
+    /// Each kind is read against the type, even of a guest its holder proved the protocol of before: the host finds the
+    /// protocol by a hash of what the guest wrote, which a guest can forge, so a proof made before skips only the asks.
+    fn proves(&mut self, turn: u32, (by, on): (ActorId, ActorId), written: &[u8]) -> bool {
+        let proven = Relying::read_all(written).zip(self.table.declared(on));
+        let Some((mut relying, declared)) = proven else {
             return false;
         };
-        let declared = provable.declared();
-        let lists = relying.clone().all(|relying| declared.lists(relying.kind));
-        if lists {
-            let read = (ProtocolId::written(written), declared);
-            self.rely_on(turn, on, (provable.relied(), read), relying);
+        let kept = relying.all(|relying| relying.kept_by(declared));
+        if kept {
+            self.rely_on(turn, (by, on), declared, written);
         }
 
-        lists
+        kept
     }
 
-    /// Whether the type the sender of the batch's `item`th item, the actor `source` stands for, sent it as lists the
-    /// kind of each [`Relying`] `written` holds, as the engine stamped it at the send: what a guard the turn of that
-    /// item ran reads (ADR-0058). When it does, relies on the sender for them, for that turn, as [`Self::rely`] does.
-    /// Bytes that do not read back, and an item past the batch, are listed by no type.
+    /// Whether the type the sender of the batch's `item`th item, the actor `source` stands for, sent it as keeps each
+    /// [`Relying`] `written` holds, as the engine stamped it at the send: what a guard the turn of that item ran reads
+    /// (ADR-0058). When it does, relies on the sender for them, held by the call's actor, for that turn, as
+    /// [`Self::rely_on`] does. Bytes that do not read back, and an item past the batch, are kept by no type.
     fn sent_proves(&mut self, item: u32, source: ActorId, written: &[u8]) -> bool {
         let stamped = self.sender_type(item).and_then(SenderType::stamped);
         let proven = Relying::read_all(written).zip(stamped);
-        let Some((relying, sent_as)) = proven else {
+        let Some((mut relying, sent_as)) = proven else {
             return false;
         };
         let SentAs::Actor(declared) = sent_as else {
             return false;
         };
-        let lists = relying.clone().all(|relying| declared.lists(relying.kind));
-        if lists {
-            let read = (ProtocolId::written(written), declared);
-            self.rely_on(item, source, (self.table.reliances(source), read), relying);
+        let kept = relying.all(|relying| relying.kept_by(declared));
+        if kept {
+            self.rely_on(item, (self.me.id, source), declared, written);
         }
 
-        lists
+        kept
     }
 
-    /// Notes that the call's `turn`th turn asked to rely on the actor `on` stands for for the protocol `written` holds,
-    /// one [`Relying`] after another as [`Relying::to_bytes`] writes them, which it proved itself (ADR-0054): none when
-    /// they lie outside the guest's memory. Nothing is taken on the guest's word: the proof is checked with the turn's
-    /// records, once the children it spawned are known, and fails the turn when it does not hold.
-    fn vouch(&mut self, turn: u32, on: ActorId, written: Option<&[u8]>) {
+    /// Notes that the call's `turn`th turn asked, held by `by`, to rely on the actor `on` stands for for the protocol
+    /// `written` holds, one [`Relying`] after another as [`Relying::to_bytes`] writes them, which it proved itself
+    /// (ADR-0054): none when they lie outside the guest's memory. Nothing is taken on the guest's word: the proof is
+    /// checked with the turn's records, once the children it spawned are known, and fails the turn when it does not
+    /// hold.
+    fn vouch(&mut self, turn: u32, (by, on): (ActorId, ActorId), written: Option<&[u8]>) {
         let wrote = match written {
             Some(written) => {
                 let from = self.given.vouched_bytes.len();
@@ -903,22 +888,26 @@ impl<'a> Answering<'a> {
             None => Wrote::Outside,
         };
 
-        self.given.vouched.push(Vouched { turn, on, wrote });
+        self.given.vouched.push(Vouched { turn, by, on, wrote });
     }
 
-    /// Notes each of `relying` the actor `on` stands for was not relied on for by the call's module as the step began,
-    /// nor the protocol `protocol` as a whole, as `relied` holds, by a proof that read its type as `read`, to hand the
-    /// engine with the records of the call's `turn`th turn (ADR-0054).
-    fn rely_on(
-        &mut self,
-        turn: u32,
-        on: ActorId,
-        (relied, (protocol, read)): (Relied<'_>, (ProtocolId, &'static Declared)),
-        relying: impl Iterator<Item = Relying>,
-    ) {
-        let lacking = relied.lacking((ReliedFor { protocol, prover: self.prover }, read), relying);
+    /// Notes that `by` relies on the actor `on` stands for for the protocol `written` holds, by a proof the call's
+    /// `turn`th turn made of its type as `read` declares, to hold and hand the engine with the records of that turn
+    /// (ADR-0054). Nothing of a native actor, whose code never moves, nor of a proof the call's actor made before, of
+    /// the same type, which writes nothing.
+    fn rely_on(&mut self, turn: u32, (by, on): (ActorId, ActorId), read: &'static Declared, written: &[u8]) {
+        if !read.moves() {
+            return;
+        }
+        let is_own = by == self.me.id;
+        let was_proven = self.holds.keeping.held().holds_proof(on, ProtocolId::written(written), read);
+        if is_own && was_proven {
+            return;
+        }
+        let from = self.given.relied_bytes.len();
+        self.given.relied_bytes.extend_from_slice(written);
 
-        self.given.relied.extend(lacking.map(|relied_on| ReliedIn { turn, on, relied_on }));
+        self.given.relied.push(ReliedIn { turn, by, on, read, from, to: self.given.relied_bytes.len() });
     }
 
     /// Whether the actor at `path` stands beneath a root of a type one of the call's code's types depends on: what a
@@ -1150,6 +1139,7 @@ impl Given {
         self.offered.clear();
         self.handed.clear();
         self.relied.clear();
+        self.relied_bytes.clear();
         self.vouched.clear();
         self.vouched_bytes.clear();
     }
@@ -1560,9 +1550,9 @@ impl Guest {
         };
         // A guest moves only onto code that takes what it is relied on for, as the step began, so a reference proven
         // for a kind of it is never sent to code that drops the kind (ADR-0054).
-        if let Some(reliance) = relied.unkept(declared) {
+        if let Some(unkept) = relied.unkept(declared) {
             self.parked = Parked::On(head.id());
-            let reason = format!("it is relied on for {reliance}, which its new code does not take");
+            let reason = format!("it is relied on for {unkept}, which its new code does not take");
             return Upgraded::Parked { reason, ended: Vec::new() };
         }
         let (state, carried) = match self.take_out_state(instances) {
@@ -2440,7 +2430,7 @@ fn replay_records(
         stand(data, running, head, before, ends, given, holdings, living, hosted)?;
     }
     // A proof the guest vouched for is checked once the turn's children are known, which it may be of.
-    if hand_reliances(running, given, next, hosted).is_err() {
+    if hand_reliances(given, next, hosted).is_err() {
         return Ok((Err(Fault::new(&FalseRely).unwrap_or_else(|_| Broke::Garbled.fault())), ends));
     }
     for index in before.watches..ends.watches {
@@ -2554,39 +2544,47 @@ fn hold_to_claims(
 }
 
 /// Holds the guest to each proof the call's `turn`th turn vouched it checked itself, as [`hold_to_vouches`] does, then
-/// hands `hosted` the reliances the proofs its host checked for the turn ask for, as [`hand_relied`] does (ADR-0054).
+/// hands `hosted` what the proofs its host checked for the turn rely on, as [`hand_relied`] does (ADR-0054).
 ///
 /// # Errors
 ///
-/// [`FalseRely`] when a vouched proof does not hold.
+/// [`FalseRely`] when a vouched proof does not hold, or a proof names a holder the turn does not speak for.
 #[inline]
-fn hand_reliances(running: &Running, given: &mut Given, turn: u32, hosted: &mut Hosted<'_>) -> Result<(), FalseRely> {
-    // Most turns prove nothing of an actor the guest holds, nor of a guest it was not relied on for already.
+fn hand_reliances(given: &mut Given, turn: u32, hosted: &mut Hosted<'_>) -> Result<(), FalseRely> {
+    // Most turns prove nothing of an actor the guest holds, nor anything their holders did not hold already.
     let vouches = !given.vouched.is_empty();
     if vouches {
-        hold_to_vouches(running, given, turn, hosted)?;
+        hold_to_vouches(given, turn, hosted)?;
     }
     let relies = !given.relied.is_empty();
     if relies {
-        hand_relied(given, turn, hosted);
+        hand_relied(given, turn, hosted)?;
     }
 
     Ok(())
 }
 
-/// Hands `hosted` the reliances `given` holds that the call's `turn`th turn asked for (ADR-0054): kept out of line, as
-/// most turns ask for none.
+/// Hands `hosted` what the proofs `given` holds that the call's `turn`th turn made rely on, each held by its holder
+/// (ADR-0054): kept out of line, as most turns make none their holders did not hold already.
+///
+/// # Errors
+///
+/// [`FalseRely`] when a proof names a holder the turn does not speak for.
 #[cold]
 #[inline(never)]
-fn hand_relied(given: &mut Given, turn: u32, hosted: &mut Hosted<'_>) {
-    for ReliedIn { on, relied_on, .. } in given.relied.extract_if(.., |relied| relied.turn == turn) {
-        hosted.rely(on, relied_on);
+fn hand_relied(given: &mut Given, turn: u32, hosted: &mut Hosted<'_>) -> Result<(), FalseRely> {
+    for ReliedIn { by, on, read, from, to, .. } in given.relied.extract_if(.., |relied| relied.turn == turn) {
+        let written = given.relied_bytes.get(from..to).ok_or(FalseRely)?;
+        let relying = Relying::read_all(written).ok_or(FalseRely)?;
+        hosted.rely((by, on), (ProtocolId::written(written), read), relying)?;
     }
+
+    Ok(())
 }
 
 /// Holds the guest to each proof the call's `turn`th turn vouched it checked itself, as `given` notes them, and relies
-/// on each actor for its protocol, as the module `running` runs, through `hosted`, which checks the actor is one the
-/// guest proves on its own and that its type lists every kind (ADR-0054). Kept out of line, as most turns prove
+/// on each actor for its protocol, held by the proof's holder, through `hosted`, which checks the actor is one the
+/// guest proves on its own and that its type keeps every reliance (ADR-0054). Kept out of line, as most turns prove
 /// nothing of the actors a guest proves on its own.
 ///
 /// # Errors
@@ -2595,15 +2593,14 @@ fn hand_relied(given: &mut Given, turn: u32, hosted: &mut Hosted<'_>) {
 /// turn is let go of with it.
 #[cold]
 #[inline(never)]
-fn hold_to_vouches(running: &Running, given: &mut Given, turn: u32, hosted: &mut Hosted<'_>) -> Result<(), FalseRely> {
-    let prover = Prover::module(running.pin.id());
-    for Vouched { on, wrote, .. } in given.vouched.extract_if(.., |vouched| vouched.turn == turn) {
+fn hold_to_vouches(given: &mut Given, turn: u32, hosted: &mut Hosted<'_>) -> Result<(), FalseRely> {
+    for Vouched { by, on, wrote, .. } in given.vouched.extract_if(.., |vouched| vouched.turn == turn) {
         let Wrote::Kept { from, to } = wrote else {
             return Err(FalseRely);
         };
         let written = given.vouched_bytes.get(from..to).ok_or(FalseRely)?;
         let relying = Relying::read_all(written).ok_or(FalseRely)?;
-        hosted.rely_on_own(on, (ProtocolId::written(written), prover), relying)?;
+        hosted.rely_on_own((by, on), ProtocolId::written(written), relying)?;
     }
 
     Ok(())

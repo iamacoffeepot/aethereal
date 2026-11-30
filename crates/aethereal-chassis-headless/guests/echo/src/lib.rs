@@ -44,6 +44,11 @@ pub struct Parcel {
 #[kind(name = "aether.guest.increment")]
 pub struct Increment;
 
+/// A request an echo holds and lets go of unanswered, so the engine says it went unreplied.
+#[derive(Plain)]
+#[kind(name = "aether.guest.forget")]
+pub struct Forget;
+
 /// A word to close, which an echo closes on.
 #[derive(Plain)]
 #[kind(name = "aether.guest.shut")]
@@ -94,6 +99,14 @@ impl Echo {
         self.counted += 1;
 
         Ok(())
+    }
+
+    #[request]
+    fn forget(&mut self, _: Forget, turn: &mut Turn<'_, Self>) -> Result<Later<Pong>, Fault> {
+        let (held, later) = turn.hold();
+        drop(held);
+
+        Ok(later)
     }
 
     #[tell]
@@ -1203,14 +1216,19 @@ impl Bearer {
 #[protocol(Ping(answers = Pong))]
 pub struct Pings;
 
-/// The protocol an echo is asked to count through, as if each were answered with a pong: an echo counts and does not
-/// answer, so the engine says it went unanswered. An echo's type does not conform to it, as its handler of an
-/// increment answers nothing: an asker reaches it through a cast, which reads only that the echo takes the kind.
+/// The protocol an echo would be asked to count through, as if each were answered with a pong. An echo's type does not
+/// conform to it, as its handler of an increment answers nothing, so a cast of an echo to it, and a spawn of one by name
+/// under it, is refused.
 #[protocol(Increment(answers = Pong))]
 pub struct Counts;
 
-/// A word to a querent to ask its echo `pings` pings and then to count once, each kept with which it was, counting
-/// from `first`.
+/// The protocol an echo is asked through to forget a request: each answered with a pong, which an echo holds and lets go
+/// of, so the engine says it went unreplied.
+#[protocol(Forget(answers = Pong))]
+pub struct Forgets;
+
+/// A word to a querent to ask its echo `pings` pings and then to forget one request, each kept with which it was,
+/// counting from `first`.
 #[derive(Plain)]
 #[kind(name = "aether.guest.query")]
 pub struct Query {
@@ -1256,10 +1274,7 @@ impl Querent {
         for at in query.first..last {
             turn.to(self.echo.protocol::<Pings>()).ask(&Ping { n: at * 10 }, &Which { at })?;
         }
-        let Some(counts) = turn.cast::<Counts>(self.echo) else {
-            return Err(Fault::new(&Shut)?);
-        };
-        turn.to(counts).ask(&Increment, &Which { at: last })?;
+        turn.to(self.echo.protocol::<Forgets>()).ask(&Forget, &Which { at: last })?;
 
         Ok(())
     }
@@ -1519,11 +1534,9 @@ impl Steward {
             }
             1 => drop((held, weighing)),
             3 => {
-                let Some(counts) = turn.cast::<Counts>(self.echo) else {
-                    return Err(Fault::new(&Shut)?);
-                };
+                let forgets = self.echo.protocol::<Forgets>();
                 for (n, held) in held {
-                    turn.to(counts).ask(&Increment, &Kept { n, held })?;
+                    turn.to(forgets).ask(&Forget, &Kept { n, held })?;
                 }
                 for (n, held) in weighing {
                     turn.answer(held, &Weight { n: 300 + n })?;
@@ -1979,7 +1992,7 @@ impl Impostor {
             PosedKind::Ping => KindId::of::<Ping>(),
             PosedKind::Pong => KindId::of::<Pong>(),
         };
-        pose_rely(on, Relying::told(kind));
+        pose_rely(turn.me().into(), on, Relying::told(kind));
 
         Ok(())
     }
@@ -1990,24 +2003,25 @@ impl Impostor {
     }
 }
 
-/// Asks the host to rely on the actor `on` refers to for `relying`, by the call out the guest's library makes for a
-/// proof it checked itself, as the call's first turn: the turn of the one word a test hands an impostor in a step.
+/// Asks the host to rely on the actor `on` refers to for `relying`, held by the actor `by` refers to, by the call out
+/// the guest's library makes for a proof it checked itself, as the call's first turn: the turn of the one word a test
+/// hands an impostor in a step.
 #[cfg(target_family = "wasm")]
-fn pose_rely(on: ErasedActorRef, relying: Relying) {
+fn pose_rely(by: ErasedActorRef, on: ErasedActorRef, relying: Relying) {
     #[link(wasm_import_module = "aethereal")]
     unsafe extern "C" {
-        safe fn aethereal_rely(turn: u32, id: u64, relying: u32, len: u32);
+        safe fn aethereal_rely(turn: u32, by: u64, id: u64, relying: u32, len: u32);
     }
 
     let written = relying.to_bytes();
     let at = u32::try_from(written.as_ptr().addr()).unwrap_or(u32::MAX);
     let len = u32::try_from(written.len()).unwrap_or(u32::MAX);
-    aethereal_rely(0, on.id().bits(), at, len);
+    aethereal_rely(0, by.id().bits(), on.id().bits(), at, len);
 }
 
 /// Nothing: the impostor's code runs only as its blob, in its host.
 #[cfg(not(target_family = "wasm"))]
-fn pose_rely(_: ErasedActorRef, _: Relying) {}
+fn pose_rely(_: ErasedActorRef, _: ErasedActorRef, _: Relying) {}
 
 /// Says of each type that it moves onto its kind's head as soon as it is asked, and writes no `take_over`: the tests
 /// publish no new code for it (ADR-0054).

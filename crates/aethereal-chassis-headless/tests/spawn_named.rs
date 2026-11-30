@@ -1,13 +1,13 @@
 //! A spawn by name (ADR-0059: `turn.spawn_named`): a parent that lists a named protocol among what it spawns spawns a
 //! guest published after it was built by its kind's name, from the kind's head, and holds it by a reference proven for
-//! the protocol; the spawn relies on the child for the protocol as the program (ADR-0054). A head whose type does not
+//! the protocol; the spawn relies on the child for the protocol, held by the parent (ADR-0054). A head whose type does not
 //! fit the spawn is refused before any of its code runs. What each spawn was answered the parent keeps in its state,
 //! and what the child is relied on for is read in the engine's record of its turns and in its table.
 #![cfg(not(target_arch = "wasm32"))]
 
 use aethereal_actor::{
-    ActorRef, Answered, AnsweredWith, Beginning, Bytes, Fault, Given, Handle, Prover, Publisher, Refused, Reliance,
-    Relied, Table, Turn, actor,
+    ActorRef, Answered, AnsweredWith, Beginning, Bytes, Fault, Given, Handle, Publisher, Refused, Reliance, Relied,
+    Relying, Table, Turn, actor,
 };
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_data::{ActorId, ActorPath, Bound, Kind, KindId, KindName, PathSegment, Plain};
@@ -194,7 +194,7 @@ fn pinned<K: Kind>(harness: &mut Harness<Bench>) -> Option<ActorRef<K>> {
 ///
 /// When it is not.
 fn relied_on<A>(harness: &mut Harness<Bench>, actor: ActorRef<A>) -> Vec<Reliance> {
-    let Relied::Guest(reliances) = harness.relied(actor) else {
+    let Relied::Guest { reliances, .. } = harness.relied(actor) else {
         panic!("the actor is a live guest");
     };
 
@@ -202,7 +202,7 @@ fn relied_on<A>(harness: &mut Harness<Bench>, actor: ActorRef<A>) -> Vec<Relianc
 }
 
 /// What the turns of `by` among `turned` asked that a guest be relied on for, with the guest, in the order asked.
-fn asked_by<A>(turned: &[Turned], by: ActorRef<A>) -> Vec<(ActorId, Reliance)> {
+fn asked_by<A>(turned: &[Turned], by: ActorRef<A>) -> Vec<(ActorId, Relying)> {
     let by = by.seated();
 
     turned.iter().filter(|turn| turn.actor == by).flat_map(|turn| turn.relied.iter().copied()).collect()
@@ -212,8 +212,7 @@ fn asked_by<A>(turned: &[Turned], by: ActorRef<A>) -> Vec<(ActorId, Reliance)> {
 fn a_spawn_by_name_takes_its_kinds_head_and_relies_on_the_child_for_its_protocol() -> Result<(), Unheard> {
     // Catches a spawn by name that does not read the heads view, or is not refused while the kind has none; a reference
     // it answers that does not reach the child, or reaches it with an answer that does not come back; and a spawn that
-    // writes no reliance, loses the answer the protocol carries for its kind, or names a module where the program
-    // proved it.
+    // writes no reliance, or loses the answer the protocol carries for its kind.
     let (mut harness, code) = program()?;
     let (board, library) = (harness.root::<Board>(), harness.root::<Library>());
     let pin = || Pin { kind: echo::Echo::NAME, pinning: Pinning::Alone };
@@ -229,17 +228,13 @@ fn a_spawn_by_name_takes_its_kinds_head_and_relies_on_the_child_for_its_protocol
     let Some(echo) = pinned::<echo::Echo>(&mut harness) else {
         panic!("an echo stands beneath the board");
     };
-    let pinged = Reliance {
-        kind: KindId::of::<echo::Ping>(),
-        answer: AnsweredWith::Kind(KindId::of::<echo::Pong>()),
-        prover: Prover::Program,
-    };
+    let pinged = Relying { kind: KindId::of::<echo::Ping>(), answer: AnsweredWith::Kind(KindId::of::<echo::Pong>()) };
     assert_eq!(unpublished, vec![Pinned::NoHead]);
     let state = harness.state(board)?;
     assert_eq!(state.pinned, vec![Pinned::NoHead, Pinned::Spawned]);
     assert_eq!(state.ponged, vec![7]);
     assert_eq!(asked_by(&turned, board), vec![(echo.id(), pinged)]);
-    assert_eq!(relied_on(&mut harness, echo), vec![pinged]);
+    assert_eq!(relied_on(&mut harness, echo), vec![Reliance { relying: pinged, holders: 1 }]);
 
     Ok(())
 }

@@ -94,8 +94,8 @@ pub trait Spawn<Me: Actor, I> {
     /// spawns ([`ListsChild`]), as a parent spawns guests published after it was built, which no type of its program
     /// names: `#[actor(spawns(Pinned))]`, then `turn.spawn_named::<Pinned>(&kind, &key, &config)`.
     ///
-    /// The child is relied on, as the program, for every kind of `P` with the answer `P` carries it with, which every
-    /// code it moves onto must keep (ADR-0054).
+    /// The child is relied on for every kind of `P` with the answer `P` carries it with, held by this actor until it
+    /// ends, which every code the child moves onto must keep (ADR-0054).
     ///
     /// ```
     /// use aethereal_actor::{Fault, Turn, actor, protocol};

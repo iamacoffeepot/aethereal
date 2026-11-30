@@ -5,7 +5,7 @@ use super::{Engine, Holding, ROOTS, parity};
 use crate::{Life, lives, table};
 use aethereal_actor::{
     Actor, Actors, Asking, Awaited, Chain, Closing, Code, Declared, Due, Effect, Ended, Fault, Item, JobId, Mail,
-    MailId, Mailed, Owed, PinSource, Pinning, Preparing, Refused, Reliance, Runs, Seated, SenderType, StateSchema, Tie,
+    MailId, Mailed, Owed, PinSource, Pinning, Preparing, Refused, Relying, Runs, Seated, SenderType, StateSchema, Tie,
     Tied, Turning, Unanswered, Upgrade, Upgraded, What, Why, Written, actor,
 };
 use aethereal_data::{ActorId, ActorPath, Decode, DecodeError, Encode, EncodeError, Kind, KindId, PathSegment, Plain};
@@ -187,8 +187,8 @@ pub struct Turned {
     pub handed: Handed,
     pub outcome: Result<(), Fault>,
     /// What the turn asked that a guest be relied on for, each with the guest, in the order asked: what its proofs
-    /// relied on that their guests were not relied on for as the step began (ADR-0054).
-    pub relied: Vec<(ActorId, Reliance)>,
+    /// relied on that their holders did not hold already (ADR-0054).
+    pub relied: Vec<(ActorId, Relying)>,
 }
 
 /// An ask the engine made of an actor behind its kind's head, whether to move onto it, as it recorded it: before a
@@ -292,9 +292,9 @@ impl Recording {
 }
 
 /// What `effects` asked that a guest be relied on for, each with the guest, in the order asked (ADR-0054).
-fn relied(effects: &[Effect]) -> Vec<(ActorId, Reliance)> {
+fn relied(effects: &[Effect]) -> Vec<(ActorId, Relying)> {
     let relied = effects.iter().filter_map(|effect| match effect.what() {
-        What::Relied { on, reliance } => Some((*on, *reliance)),
+        What::Relied { on, relying } => Some((*on, *relying)),
         _ => None,
     });
 

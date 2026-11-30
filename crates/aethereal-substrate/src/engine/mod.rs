@@ -2113,6 +2113,8 @@ impl Reading<'_> {
                 keep_lines(buffers, me);
                 buffers.effects.push(Effect::new(me, What::EndFailed(fault)));
             }
+            // Every reliance it held is let go of as its life ends, those its closing turn took among them (ADR-0054).
+            keeping.release(me, &mut buffers.effects);
             buffers.effects.push(Effect::new(me, What::Ended(how.clone())));
             // Its jobs are cancelled whether its closing turn failed or not: their contexts go with it (ADR-0018).
             waiting.cancel_jobs(me, &mut buffers.cancelled);
@@ -2670,10 +2672,10 @@ impl Ran {
     /// The turn of the actor `me` names that returned `outcome`, having asked for what is in `asked` since its turn began,
     /// in `context`.
     ///
-    /// A turn that fails changes nothing outside its actor: what it asked for is dropped but for its log lines,
-    /// and the engine writes the one effect that says the actor ended (ADR-0009), and says to the asker of the request
-    /// it handled, if it was one, that it failed (ADR-0017). The seats of the children it
-    /// stood up are given back.
+    /// A turn that fails changes nothing outside its actor: what it asked for is dropped but for its log lines and the
+    /// reliances it took, which its actor holds until its end lets go of them (ADR-0054), and the engine writes the one
+    /// effect that says the actor ended (ADR-0009), and says to the asker of the request it handled, if it was one,
+    /// that it failed (ADR-0017). The seats of the children it stood up are given back.
     #[allow(clippy::inline_always, reason = "once for every turn: a call here costs a tenth of a turn, measured")]
     #[inline(always)]
     fn of(me: Seated, outcome: Result<(), Fault>, asked: &mut Asked, context: Context) -> Self {
@@ -2768,7 +2770,7 @@ impl Seen {
 fn keep_lines(buffers: &mut Buffers, me: Seated) {
     // What the engine says of the request the turn handled is the engine's, and is sent (ADR-0017).
     buffers.mailed.retain(|mailed| matches!(mailed.tie.read(), Tied::Unanswered(_)));
-    buffers.effects.retain(|effect| is_reported_failure(effect, me));
+    buffers.effects.retain(|effect| is_kept_on_failure(effect, me));
     buffers.gifts.retain(|gift| gift.by == Giver::Actor(me));
     // A turn that fails runs no job, and cancels none (ADR-0018): what it gave a job is dropped as what it gave mail is.
     for job in buffers.jobs.drain(..) {
@@ -2783,12 +2785,15 @@ fn keep_lines(buffers: &mut Buffers, me: Seated) {
     }
 }
 
-/// Whether `effect` is the failure of an actor other than `me` that its host reported.
-fn is_reported_failure(effect: &Effect, me: Seated) -> bool {
-    let is_failure = matches!(effect.what(), What::Failed(_));
-    let is_other = effect.by() != me.id;
-
-    is_failure && is_other
+/// Whether `effect`, asked in a turn of `me` that failed, is kept: the failure of an actor other than `me` that its host
+/// reported, or a reliance `me` took, which it holds until its end lets go of it (ADR-0054).
+fn is_kept_on_failure(effect: &Effect, me: Seated) -> bool {
+    let is_own = effect.by() == me.id;
+    match effect.what() {
+        What::Failed(_) => !is_own,
+        What::Relied { .. } | What::Holding { .. } => is_own,
+        _ => false,
+    }
 }
 
 /// The chain what a turn of `handed` asks for belongs to.

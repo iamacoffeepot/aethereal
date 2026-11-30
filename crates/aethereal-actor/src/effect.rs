@@ -4,8 +4,7 @@
 #[cfg(feature = "std")]
 use crate::Bytes;
 use crate::{
-    BlobId, Declared, Due, ErasedActorRef, Fault, How, Payload, Reliance, ReliedFor, SeatNumber, Seated, SentAs,
-    Unreadable,
+    BlobId, Declared, Due, ErasedActorRef, Fault, How, Payload, Relying, SeatNumber, Seated, SentAs, Unreadable,
 };
 use aethereal_data::{ActorId, KeyName, KindId, KindName, PathSegment};
 #[cfg(feature = "std")]
@@ -107,16 +106,18 @@ pub enum What {
     /// on: its path, seat and place in the table are as they were. Written by the engine for the actor's host, which
     /// moved it before a batch of its turns (ADR-0054).
     Moved { declared: &'static Declared },
-    /// The guest `on` stands for is relied on for `reliance` from now on: a reference to it was proven for its kind,
-    /// by the asking actor's code, in a turn whose step began with it not yet relied on for that (ADR-0054). Many
-    /// actors rely on one guest, and its reliances are a set, so they fold alike in whatever order they come. The table
-    /// keeps it under the guest's id, so its seat is not carried, and the effect is no wider than the widest other.
-    Relied { on: ActorId, reliance: Reliance },
-    /// The guest `on` stands for is relied on for a protocol as a whole by a prover from now on, as `relied_for` names
-    /// them: asked beside a [`Self::Relied`] for each of the protocol's kinds it was not relied on for yet, so a proof
-    /// of the same protocol by the same code finds it held in one test (ADR-0054). Kept under the guest's id, as
-    /// [`Self::Relied`] is, and only while the guest runs the code whose type the proof read, `read`.
-    ReliedFor { on: ActorId, relied_for: ReliedFor, read: &'static Declared },
+    /// The asking actor relies on the guest `on` stands for for `relying` from now on: it proved a reference to the
+    /// guest for the reliance's kind, and did not hold the reliance yet (ADR-0054). The table keeps it under the guest's
+    /// id, as one more holder of the reliance. Many actors rely on one guest, and a count is a sum, so they fold alike
+    /// in whatever order they come.
+    Relied { on: ActorId, relying: Relying },
+    /// The asking actor holds `relying` on the guest `on` stands for from now on, as its seat does: asked beside each
+    /// [`Self::Relied`], and kept beside the asking actor's entry in the table, so a check that cannot reach its seat
+    /// names it as a holder (ADR-0054). Let go of with the entry as the actor ends.
+    Holding { on: ActorId, relying: Relying },
+    /// The asking actor, which has ended, no longer relies on the guest `on` stands for for `relying`: one fewer holder
+    /// of the reliance, which is released with its last (ADR-0054). Kept under the guest's id, as [`Self::Relied`] is.
+    Unrelied { on: ActorId, relying: Relying },
 }
 
 impl Effect {

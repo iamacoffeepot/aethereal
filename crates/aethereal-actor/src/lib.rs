@@ -123,8 +123,7 @@ pub use publisher::Publisher;
 pub use randomness::{Randomness, Unfilled};
 pub use reference::{ActorRef, ErasedActorRef, ProtocolRef, Proven, Reachable, Reaches, Watchable};
 pub use relied::{
-    AnsweredWith, ProtocolId, Provable, Prover, Proving, Reliance, Reliances, Relied, ReliedFor, ReliedOn, Relies,
-    Relying,
+    AnsweredWith, HeldBy, HolderSet, ProtocolId, Proving, Reliance, Reliances, Reliant, Relied, Relies, Relying, Unkept,
 };
 pub use resource::{
     Carried, Claim, Claimed, Gift, Given, Giver, Handle, Holds, Keeping, Keeps, KeepsNothing, Kept, NotHeld, Resource,

@@ -29,7 +29,7 @@ pub use protocols::{AnsweredAlike, CarriedBy, Carries, Conforms, Covers, Handled
 pub use spawns::Spawns;
 pub use state::StateSchema;
 
-use crate::{ChildOf, Placement, Spawner, TypeSegment};
+use crate::{AnsweredWith, ChildOf, Placement, Proving, Relying, Spawner, TypeSegment};
 use aethereal_data::{ActorKey, ActorPath, Keyed, KindId, KindName};
 use core::hint;
 use core::marker::PhantomData;
@@ -86,10 +86,10 @@ enum Takes {
 /// What a proof finds of a type in the field every proof reads (ADR-0016, ADR-0054).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Listing {
-    /// The program's own code, which never moves: whether the type lists every kind the proof asks of it, which is all
-    /// the proof reads.
+    /// The program's own code, which never moves: whether the type keeps every kind the proof asks of it, with its
+    /// answer, which is all the proof reads.
     Fixed(bool),
-    /// A guest's code, which may move: what a proof reads next is what the guest is relied on for.
+    /// A guest's code, which may move: what a proof reads next is whether its holder proved it before.
     Moves,
 }
 
@@ -239,21 +239,45 @@ impl Declared {
         kinds.iter().all(|kind| self.lists(*kind))
     }
 
-    /// What a proof that the type lists every one of `kinds` finds of it, from the one field every proof reads first:
-    /// whether it does, of the program's own code, which is all such a proof reads; or that it is a guest's, whose
-    /// proof reads on (ADR-0016, ADR-0054). Inlined, so a protocol's kinds fold as constants.
+    /// What a proof of the protocol `proving` reads finds of the type, from the one field every proof reads first:
+    /// whether it keeps every kind of it, each as [`Self::keeps`] reads it, of the program's own code, which is all such
+    /// a proof reads; or that it is a guest's, whose proof reads on (ADR-0016, ADR-0054). Inlined, so a protocol's kinds
+    /// fold as constants.
     #[allow(clippy::inline_always, reason = "read by every cast, where the protocol's kinds are constants to fold")]
     #[inline(always)]
     #[must_use]
-    pub fn listing(&self, kinds: &[KindId]) -> Listing {
+    pub fn listing(&self, proving: &Proving) -> Listing {
         match self.takes {
-            Takes::Listed => Listing::Fixed(kinds.iter().all(|kind| self.handles(Role::Kind(*kind)))),
+            Takes::Listed => Listing::Fixed(proving.relying().iter().all(|relying| self.keeps_listed(*relying))),
             Takes::ListedByGuest => Listing::Moves,
             // Only the outside takes every kind, and few proofs are of it: so the program's own types are tested first.
             Takes::Every => {
                 hint::cold_path();
                 Listing::Fixed(true)
             }
+        }
+    }
+
+    /// Whether the type keeps `relying`: it takes every kind, or it lists the kind and answers it with the kind the
+    /// reliance allows, when it allows one. A told kind may be answered with anything, as no one who tells it waits for
+    /// the answer. The one question a cast, a guard proving a sender, a spawn by name, and a move ask (ADR-0054,
+    /// ADR-0059).
+    #[allow(clippy::inline_always, reason = "read by every cast, where the protocol's kinds are constants to fold")]
+    #[inline(always)]
+    #[must_use]
+    pub fn keeps(&self, relying: Relying) -> bool {
+        self.takes == Takes::Every || self.keeps_listed(relying)
+    }
+
+    /// Whether the type lists the kind of `relying`, and answers it as `relying` allows, as [`Self::keeps`] reads it.
+    #[allow(clippy::inline_always, reason = "read by every cast, where the protocol's kinds are constants to fold")]
+    #[inline(always)]
+    fn keeps_listed(&self, relying: Relying) -> bool {
+        let handler = self.handlers.iter().find(|handler| handler.role == Role::Kind(relying.kind));
+        match (handler, relying.answer) {
+            (None, _) => false,
+            (Some(_), AnsweredWith::Nothing) => true,
+            (Some(handler), AnsweredWith::Kind(answer)) => matches!(handler.answers, [only] if *only == answer),
         }
     }
 

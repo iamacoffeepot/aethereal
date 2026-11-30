@@ -195,21 +195,20 @@ pub struct Calls {
     /// holds the stamp the engine put on it at the send: one when it did (ADR-0058).
     pub sent_is: extern "C" fn(u32, u64) -> u32,
     /// Whether the type the sender of the item of the batch handed in at the index, the actor of the id, sent it as
-    /// lists the kind of every [`Relying`] written at the address, of the length, as its host holds the stamp the
-    /// engine put on it at the send: one when it does (ADR-0058). When it does, its host relies on the sender for each,
-    /// as the guest's module, for the call's turn of the index, where the sender was not relied on for it as the step
-    /// began (ADR-0054).
+    /// keeps every [`Relying`] written at the address, of the length, as its host holds the stamp the engine put on it
+    /// at the send: one when it does (ADR-0058). When it does, its host relies on the sender for each, held by the
+    /// guest the item is handed to, for the call's turn of the index (ADR-0054).
     pub sent_proves: extern "C" fn(u32, u64, u32, u32) -> u32,
-    /// Whether the type of the actor of the id lists the kind of every [`Relying`] written at the address, of the
-    /// length, one after another as [`Relying::to_bytes`] writes them: one when it does. When it does, its host relies
-    /// on the actor for each, as the guest's module, for the call's turn of the index, where the actor was not relied
-    /// on for it as the step began: the proof a cast makes (ADR-0016, ADR-0054).
-    pub proves: extern "C" fn(u32, u64, u32, u32) -> u32,
-    /// Relies on the actor of the id for each [`Relying`] written at the address, of the length, as
-    /// [`Self::proves`] does, for a proof the guest checked itself, of an actor whose type it holds: itself, its
-    /// parent, or a child the turn stood up. Its host checks the proof again, and fails the turn of the index when the
-    /// actor is none of those, or its type does not list every kind (ADR-0054).
-    pub rely: extern "C" fn(u32, u64, u32, u32),
+    /// Whether the type of the actor of the second id keeps every [`Relying`] written at the address, of the length,
+    /// one after another as [`Relying::to_bytes`] writes them: one when it does. When it does, its host relies on the
+    /// actor for each, held by the actor of the first id, whose code the call's turn of the index runs: the proof a
+    /// cast makes (ADR-0016, ADR-0054).
+    pub proves: extern "C" fn(u32, u64, u64, u32, u32) -> u32,
+    /// Relies on the actor of the second id for each [`Relying`] written at the address, of the length, as
+    /// [`Self::proves`] does, held by the actor of the first id, for a proof the guest checked itself, of an actor whose
+    /// type it holds: itself, its parent, or a child the turn stood up. Its host checks the proof again, and fails the
+    /// turn of the index when the actor is none of those, or its type does not keep every reliance (ADR-0054).
+    pub rely: extern "C" fn(u32, u64, u64, u32, u32),
     /// Whether the table held the actor of the id as the step began, or it was stood up since in the part: one when
     /// it was.
     pub held: extern "C" fn(u64) -> u32,
@@ -1655,27 +1654,27 @@ impl Table for Host {
         (self.calls.lists)(id.bits(), address(kinds.as_ptr()), count(kinds.len())) == 1
     }
 
-    /// Asks the host whether the type of the actor `id` stands for lists every kind `proving` reads, and to rely on
-    /// it for the protocol when it does, as the call's turn running, in one call: the host holds every other actor's
-    /// type and what each is relied on for, and knows the guest's module, so it asks for each reliance itself, and
+    /// Asks the host whether the type of the actor `id` stands for keeps every kind `proving` reads, and to rely on it
+    /// for the protocol when it does, held by `by`, as the call's turn running, in one call: the host holds every other
+    /// actor's type and what each actor of the guest's holds of its proofs, so it asks for each reliance itself, and
     /// nothing is added to the turn's effects here (ADR-0054). A protocol lists at most 64 kinds, so they are written
     /// on the stack.
-    fn proves(&self, id: ActorId, proving: &Proving) -> bool {
+    fn proves(&self, by: Seated, id: ActorId, proving: &Proving) -> bool {
         let mut written = [0u8; Relying::ROOM];
         let len = Relying::write_all(proving.relying(), &mut written);
 
-        (self.calls.proves)(TURN.get(), id.bits(), address(written.as_ptr()), count(len)) == 1
+        (self.calls.proves)(TURN.get(), by.id.bits(), id.bits(), address(written.as_ptr()), count(len)) == 1
     }
 
-    /// Asks the host to rely on `on` for the protocol `proving` reads, as the call's turn running, as [`Self::proves`]
-    /// does, for a proof the guest checked itself: of itself, its parent, or a child it stood up, which its host checks
-    /// again before it relies on anything, against the type it holds of the actor, not the one the guest read
-    /// (ADR-0054).
-    fn rely(&self, _: Seated, on: ActorId, (proving, _): (&Proving, &'static Declared), _: &mut Vec<Effect>) {
+    /// Asks the host to rely on `on` for the protocol `proving` reads, held by `by`, as the call's turn running, as
+    /// [`Self::proves`] does, for a proof the guest checked itself: of itself, its parent, or a child it stood up,
+    /// which its host checks again before it relies on anything, against the type it holds of the actor, not the one
+    /// the guest read (ADR-0054).
+    fn rely(&self, by: Seated, on: ActorId, (proving, _): (&Proving, &'static Declared), _: &mut Vec<Effect>) {
         let mut written = [0u8; Relying::ROOM];
         let len = Relying::write_all(proving.relying(), &mut written);
 
-        (self.calls.rely)(TURN.get(), on.bits(), address(written.as_ptr()), count(len));
+        (self.calls.rely)(TURN.get(), by.id.bits(), on.bits(), address(written.as_ptr()), count(len));
     }
 
     /// Nothing: the guest holds no other actor's type, and leaves every check of a send to its host, which fails the
@@ -1799,8 +1798,8 @@ macro_rules! guest {
                 safe fn aethereal_lists(id: u64, kinds: u32, len: u32) -> u32;
                 safe fn aethereal_sent_is(item: u32, actor_type: u64) -> u32;
                 safe fn aethereal_sent_proves(item: u32, source: u64, relying: u32, len: u32) -> u32;
-                safe fn aethereal_proves(turn: u32, id: u64, relying: u32, len: u32) -> u32;
-                safe fn aethereal_rely(turn: u32, id: u64, relying: u32, len: u32);
+                safe fn aethereal_proves(turn: u32, by: u64, id: u64, relying: u32, len: u32) -> u32;
+                safe fn aethereal_rely(turn: u32, by: u64, id: u64, relying: u32, len: u32);
                 safe fn aethereal_held(id: u64) -> u32;
                 safe fn aethereal_take_seat() -> u64;
                 safe fn aethereal_give_back_seat(seat: u64);
