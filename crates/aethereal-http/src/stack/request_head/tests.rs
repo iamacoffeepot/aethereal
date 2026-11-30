@@ -90,3 +90,14 @@ fn each_head_a_stack_must_not_take_is_refused_with_its_reason() {
         assert_eq!(front(bytes), Parsed::Refused(why), "{}", String::from_utf8_lossy(bytes));
     }
 }
+
+#[test]
+fn empty_lines_before_a_head_count_toward_the_head_limit() {
+    // Catches leading CRLFs skipped outside `most_head_bytes`, which let a peer stream empty lines without bound and
+    // keep the connection reading instead of answering 431.
+    let only_empty = b"\r\n".repeat(64);
+    let padded = [b"\r\n".repeat(56).as_slice(), b"GET / HTTP/1.1\r\n\r\n"].concat();
+
+    assert_eq!(front(&only_empty), Parsed::Refused(Refusal::HeadTooLarge));
+    assert_eq!(front(&padded), Parsed::Refused(Refusal::HeadTooLarge));
+}
