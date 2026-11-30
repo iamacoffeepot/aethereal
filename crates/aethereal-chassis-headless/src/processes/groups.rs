@@ -41,11 +41,19 @@ pub struct ProcessGroups {
 /// What the launcher and its programs' threads share.
 #[derive(Default)]
 struct Shared {
-    /// Each program started whose exit has not been taken, by its number. A lock, as the jobs that start, wait on, and
-    /// signal programs run on whichever runner's thread polls them, and each program's thread marks it reaped: a
-    /// signal and a reaping each hold it, so a group is never signalled once its leader is reaped and its id is free to
-    /// be taken.
-    programs: Mutex<BTreeMap<u64, Program>>,
+    /// Each program started whose exit has not been taken, by its number, and whether the launcher has been dropped. A
+    /// lock, as the jobs that start, wait on, and signal programs run on whichever runner's thread polls them, and each
+    /// program's thread marks it reaped: a signal, a drop, and a reaping each hold it, so a group is never signalled
+    /// once its leader is reaped and its id is free to be taken, and a program still starting when the launcher drops
+    /// is killed rather than left running.
+    state: Mutex<State>,
+}
+
+/// The launcher's programs, and whether the launcher has been dropped.
+#[derive(Default)]
+struct State {
+    programs: BTreeMap<u64, Program>,
+    dropped: bool,
 }
 
 /// A program started, and its exit, which its thread delivers.
@@ -100,7 +108,7 @@ impl Launcher for ProcessGroups {
             .name(format!("aethereal-process-{process}"))
             .spawn(move || keep(&shared, process, command, &starting, &exit));
         if spawned.is_err() {
-            self.shared.programs().remove(&process);
+            self.shared.state().programs.remove(&process);
             return Box::pin(future::ready(Err(Unstarted)));
         }
 
@@ -112,21 +120,21 @@ impl Launcher for ProcessGroups {
     }
 
     fn wait(&self, process: u64) -> Exiting<'_> {
-        let found = self.shared.programs().get(&process).map(|program| Arc::clone(&program.exit));
+        let found = self.shared.state().programs.get(&process).map(|program| Arc::clone(&program.exit));
         let Some(exit) = found else {
             return Box::pin(future::ready(Err(Unwaited)));
         };
 
         Box::pin(async move {
             let exited = Awaited { delivery: exit }.await;
-            self.shared.programs().remove(&process);
+            self.shared.state().programs.remove(&process);
             exited.unwrap_or(Err(Unwaited))
         })
     }
 
     fn signal(&self, process: u64, signal: Signal) {
-        let programs = self.shared.programs();
-        if let Some(Program { group: Group::Running(leader), .. }) = programs.get(&process) {
+        let state = self.shared.state();
+        if let Some(Program { group: Group::Running(leader), .. }) = state.programs.get(&process) {
             signal_group(*leader, signal);
         }
     }
@@ -134,7 +142,9 @@ impl Launcher for ProcessGroups {
 
 impl Drop for ProcessGroups {
     fn drop(&mut self) {
-        for program in self.shared.programs().values() {
+        let mut state = self.shared.state();
+        state.dropped = true;
+        for program in state.programs.values() {
             if let Group::Running(leader) = program.group {
                 signal_group(leader, Signal::Kill);
             }
@@ -143,21 +153,45 @@ impl Drop for ProcessGroups {
 }
 
 impl Shared {
-    /// The programs, whatever a thread that panicked holding them left.
-    fn programs(&self) -> MutexGuard<'_, BTreeMap<u64, Program>> {
-        self.programs.lock().unwrap_or_else(PoisonError::into_inner)
+    /// The launcher's state, whatever a thread that panicked holding it left.
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Keeps `program` as the program numbered `process`, unless one is kept under that number already: whether it was
     /// kept.
     fn admit(&self, process: u64, program: Program) -> bool {
-        match self.programs().entry(process) {
+        match self.state().programs.entry(process) {
             Entry::Vacant(vacant) => {
                 vacant.insert(program);
                 true
             }
             Entry::Occupied(_) => false,
         }
+    }
+
+    /// Removes `process` and answers `true` when the launcher has already dropped before spawning it.
+    fn abort_if_dropped(&self, process: u64) -> bool {
+        let mut state = self.state();
+        if state.dropped {
+            state.programs.remove(&process);
+            return true;
+        }
+
+        false
+    }
+
+    /// Marks `process` as running under `leader` when the launcher still stands; removes it and answers `false` once
+    /// the launcher has dropped.
+    fn admit_running(&self, process: u64, leader: u32) -> bool {
+        let mut state = self.state();
+        if state.dropped {
+            state.programs.remove(&process);
+            return false;
+        }
+        Self::mark(&mut state.programs, process, Group::Running(leader));
+
+        true
     }
 
     /// Notes where the group of the program numbered `process` stands.
@@ -215,6 +249,11 @@ fn keep(
     started: &Mutex<Delivery<Result<(), Unstarted>>>,
     exit: &Mutex<Delivery<Result<Exited, Unwaited>>>,
 ) {
+    if shared.abort_if_dropped(process) {
+        drop(command);
+        deliver(started, Err(Unstarted));
+        return;
+    }
     let stderr = Arc::new(HeadAndTail::default());
     let spawned = command.spawn();
     // The program's ends of its pipe are its own now: the launcher's copies close, so the pipe reads to its end once
@@ -224,27 +263,44 @@ fn keep(
     let mut child = match running {
         Ok(child) => child,
         Err(unstarted) => {
-            shared.programs().remove(&process);
+            shared.state().programs.remove(&process);
             deliver(started, Err(unstarted));
             return;
         }
     };
     let leader = child.id();
-    Shared::mark(&mut shared.programs(), process, Group::Running(leader));
+    if !register_or_kill(shared, process, &mut child) {
+        deliver(started, Err(Unstarted));
+        return;
+    }
     deliver(started, Ok(()));
 
     let reaped = if has_exited(leader) {
-        let mut programs = shared.programs();
-        Shared::mark(&mut programs, process, Group::Reaped);
+        let mut state = shared.state();
+        Shared::mark(&mut state.programs, process, Group::Reaped);
         child.wait()
     } else {
         // The wait that leaves the program to be reaped failed: it is reaped first, and marked after.
         let reaped = child.wait();
-        Shared::mark(&mut shared.programs(), process, Group::Reaped);
+        Shared::mark(&mut shared.state().programs, process, Group::Reaped);
         reaped
     };
     let exited = reaped.map(status).map_err(|_| Unwaited);
     deliver(exit, exited.map(|status| Exited { status, stderr: stderr.text(DRAIN_WITHIN) }));
+}
+
+/// Records `child` as the running leader of `process`, unless the launcher has dropped, in which case its process group
+/// is killed and reaped so no program outlives the launcher.
+fn register_or_kill(shared: &Shared, process: u64, child: &mut Child) -> bool {
+    let leader = child.id();
+    if shared.admit_running(process, leader) {
+        return true;
+    }
+    // `child` has not been reaped yet, so `leader` still names its process group and no other.
+    signal_group(leader, Signal::Kill);
+    let _ = child.wait();
+
+    false
 }
 
 /// `child`, its stderr read into `kept` by a thread of its own: refused, the child killed and reaped, when the host
@@ -342,5 +398,54 @@ impl<T> Future for Awaited<T> {
             }
             Delivery::Handed => Poll::Ready(Err(Lost)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn dropping_launcher_before_spawn_never_runs_a_starting_program() {
+        // Catches `ProcessGroups::drop` ignoring `Group::Starting`: a start thread that reaches `keep` after the
+        // launcher drops would otherwise spawn and orphan its child.
+        let launcher = ProcessGroups::default();
+        let shared = Arc::clone(&launcher.shared);
+        let started = Mutex::new(Delivery::Asked);
+        let exit = Arc::new(Mutex::new(Delivery::Asked));
+        assert!(shared.admit(1, Program { group: Group::Starting, exit: Arc::clone(&exit) }));
+        drop(launcher);
+
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exit 0"]);
+        keep(&shared, 1, command, &started, &exit);
+
+        assert!(matches!(*delivered(&started), Delivery::Done(Err(Unstarted))));
+        assert!(shared.state().programs.is_empty());
+    }
+
+    #[test]
+    fn dropping_launcher_mid_start_kills_and_reaps_the_spawned_group() {
+        // Catches `ProcessGroups::drop` running between `Command::spawn` and marking `Group::Running`: `Drop` sees
+        // `Group::Starting` and signals nothing, so registering the child must see the drop and kill its group.
+        let launcher = ProcessGroups::default();
+        let shared = Arc::clone(&launcher.shared);
+        let exit = Arc::new(Mutex::new(Delivery::Asked));
+        assert!(shared.admit(1, Program { group: Group::Starting, exit }));
+
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exec sleep 60"]).stdin(ChildStdio::null()).stdout(ChildStdio::null()).process_group(0);
+        let Ok(mut child) = command.spawn() else {
+            panic!("the test spawns a lingering shell");
+        };
+        drop(launcher);
+
+        assert!(!register_or_kill(&shared, 1, &mut child));
+        assert!(shared.state().programs.is_empty());
+        let Ok(Some(waited)) = child.try_wait() else {
+            panic!("the killed child is already reaped");
+        };
+        assert_eq!(waited.signal(), Some(libc::SIGKILL));
     }
 }
