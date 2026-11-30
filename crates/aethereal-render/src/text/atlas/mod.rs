@@ -189,6 +189,18 @@ impl Atlas {
         self.slots.get(&key).copied()
     }
 
+    /// Whether `field` can fit in an empty atlas at its longest side.
+    #[must_use]
+    pub const fn can_fit(&self, field: Field) -> bool {
+        if field.is_empty() {
+            return true;
+        }
+        let width_fits = matches!(field.width.checked_add(GAP), Some(width) if width <= self.most);
+        let height_fits = matches!(field.height.checked_add(GAP), Some(height) if height <= self.most);
+
+        width_fits && height_fits
+    }
+
     /// Whether every one of `keys` is in the atlas.
     pub fn holds(&self, mut keys: impl Iterator<Item = GlyphKey>) -> bool {
         keys.all(|key| self.slots.contains_key(&key))
