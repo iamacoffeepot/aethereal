@@ -182,7 +182,7 @@ fn fetch_refused(&mut self, fetch: Fetch, turn: &mut Turn<'_, Self>) -> Result<F
 
 ### Named protocols are one attribute
 
-`#[protocol(…)]` on a struct writes its `Protocol` and one `Carries` for each kind it lists. A bare kind is a tell, and `Kind(answers = A)` is asked and answered with `A`:
+`#[protocol(…)]` on a struct writes its `Protocol`, one `Carries` for each kind it lists, and its entry in a list of what an actor spawns, for children spawned by name under it (below). A bare kind is a tell, and `Kind(answers = A)` is asked and answered with `A`:
 
 ```rust
 #[protocol(Exited)]
@@ -257,17 +257,17 @@ impl<L: ToolList, R: Holder> Toolbox<L, R> {
 
 - **`#[actor(spawns(…))]` lists the types an actor spawns.** A type parameter that is a list counts as the types it lists, as in `depends`.
 - **`turn.spawn::<C>` builds only when `C` is in the spawner's `spawns`**, found with `Lists`, beside the check that `C` may stand beneath the spawner's type (ADR-0022). A spawn is a method of the trait `Spawn<Me, I>`, which the turn and the `begin` implement: `C` is named at the call and its place `I` in the list inferred, which a method's own type parameters cannot do while one of them is named, so `Spawn` is brought into scope where an actor spawns. The block brings it into scope at the top of every method it holds, `use aethereal_actor::Spawn as _;`, so a spawn written in the block needs no import; a helper outside it imports `Spawn`.
-- **`spawns(…)` may list a protocol, for children no type of the program names.** A parent that spawns guests published after it was built lists the protocol it holds them by, and names each by its kind's name when it spawns it:
+- **`spawns(…)` may list a named protocol, for children no type of the program names.** A parent that spawns guests published after it was built lists the protocol it holds them by, and names each by its kind's name when it spawns it:
 
   ```rust
   #[actor(spawns(Pinned))]
   impl CorkBoard { .. }
 
   // in a turn of CorkBoard
-  let screen: ProtocolRef<Pinned> = turn.spawn_named::<Pinned>(&kind, key, &config)?;
+  let screen: ProtocolRef<Pinned> = turn.spawn_named::<Pinned>(&kind, &key, &config)?;
   ```
 
-  `turn.spawn_named::<P>` builds only when `P` is in the spawner's `spawns`, found with `Lists` as a type is. It spawns from the head the view shows for the kind named `kind` (ADR-0054: `Origin::Head`), and answers a `ProtocolRef<P>`, or why there is none: `Refused::NoHead` when the kind has no head; `Refused::Nonconforming` when the head's type does not take every kind of `P` with its answers, as a cast reads them (ADR-0016); and `Refused::Config` when `config` is not of the kind the child's type is configured by. The spawn proves the reference, and writes what the child is relied on for (ADR-0054: `What::Relied`).
+  `turn.spawn_named::<P>` builds only when `P` is in the spawner's `spawns`, found with `Lists` as a type is. A named protocol is a list of its own form, `ByName`, which `#[protocol(…)]` writes: a tuple in `spawns` is a list of lists, so a tuple of kinds is not listed, and a list of what an actor depends on that holds a protocol does not build. It spawns from the head the view shows for the kind named `kind` (ADR-0054: `Origin::Head`), and answers a `ProtocolRef<P>`, or why there is none, each found before any of the child's code runs: `Refused::NoHead` when the kind has no head; `Refused::Unplaced` when the head's type does not stand beneath the spawner's type, as its parent says, or is not keyed as `key` is, which a spawn of a named type checks as it is built (ADR-0022); `Refused::Nonconforming` when the head's type does not take every kind of `P`, or answers one `P` carries as answered with another kind or none, as each reliance the spawn writes is read when the child moves (ADR-0054: `Reliance::kept_by`); and `Refused::Config` when `config` is not of the kind the child's type is configured by. The spawn proves the reference, and writes what the child is relied on for (ADR-0054: `What::Relied`), so the child is spawned only onto code that keeps what it is then relied on for.
 - **`Declared` gains each type's config kind and each handler's answers,** written by `#[actor]` for a native type and read from the section for a guest's: what a spawn by name checks a config against, and what a cast to a named protocol reads (ADR-0016).
 - **The program's build check starts at each root and follows `spawns`, recursively**, checking that every type's `depends` lead to roots the program has. It is a recursive trait check of the same kind as `Ordered`, its index inferred. So a child's reach is checked when the program is built, however deep it is spawned: a tool's `depends` is checked through its toolbox's `spawns` (ADR-0037).
 - **A parent repeats nothing from its children.** Its `depends` is what it reaches itself. The engine this repository succeeds declares spawned children the same way, `#[actor(spawns(..))]`.

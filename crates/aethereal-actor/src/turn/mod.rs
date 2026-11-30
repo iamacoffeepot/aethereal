@@ -38,6 +38,8 @@ use crate::{Answer, Job, JobId, Unrun};
 use crate::{Birth, BlobHash, Bytes, Config, Guests, Maker, Publisher, Unfit, config_bytes};
 #[cfg(feature = "std")]
 use crate::{Buffer, JobCode, JobType, Kept, Pool};
+#[cfg(feature = "std")]
+use aethereal_data::ActorKey;
 use aethereal_data::{
     ActorId, ActorPath, Decode, Encode, EncodeError, Kind, KindId, KindName, PathSegment, PathTooDeep, Writer,
 };
@@ -1352,9 +1354,11 @@ impl Seat<'_> {
             let config = config_bytes(&config).map_err(|_| Refused::NotMade)?;
             let from = Code::Linked(declared);
 
-            return self.spawn_other(instances, id, &segment, path, from, &config, |config, birth| {
+            let child = self.spawn_other(instances, id, &segment, path, from, &config, |config, birth| {
                 guests.begin_linked(declared, config, birth)
-            });
+            })?;
+
+            return Ok(ActorRef::new(child));
         }
         let (me, before) = self.ask_spawn(id, &segment, Code::Linked(declared));
 
@@ -1427,9 +1431,60 @@ impl Seat<'_> {
         let made = guests.made(code.id(), declared).ok_or(Refused::NotMade)?;
         let config = config_bytes(config).map_err(|_| Refused::NotMade)?;
 
-        self.spawn_other(instances, id, &segment, path, Code::Blob(made), &config, |config, birth| {
+        let child = self.spawn_other(instances, id, &segment, path, Code::Blob(made), &config, |config, birth| {
             guests.begin(code, made, config, birth)
-        })
+        })?;
+
+        Ok(ActorRef::new(child))
+    }
+
+    /// Stands up a child of the kind named `kind` under `key`, from the head the heads view shows for the kind, held
+    /// by a reference proven for `P`: adds its spawn effect, then has the head's host run its `begin` here, lent
+    /// `instances`, and relies on the child for `P` as the program (ADR-0054, ADR-0059). Refused, before any of the
+    /// child's code runs, when the kind has no head; when the head's type does not stand beneath this actor's, or
+    /// under a key of `key`'s keying; when it does not keep what a reference proven for `P` relies on it for; when it
+    /// is not configured by `config`'s kind; and as a spawn from a blob is.
+    #[cfg(feature = "std")]
+    fn spawn_named<P: Listed, K: ActorKey, C: Kind + Encode<Actors>>(
+        &mut self,
+        instances: &mut Instances,
+        kind: &KindName,
+        key: &K,
+        config: &C,
+    ) -> Result<ProtocolRef<P>, Refused> {
+        let segment = PathSegment::new(kind.clone(), key);
+        let (path, id) = self.free_child(&segment)?;
+        let head = self.table.head(kind).ok_or(Refused::NoHead)?;
+        let guests = instances.guests();
+        let made = guests.named(head.id(), kind).ok_or(Refused::NotMade)?;
+        let declared = made.declared;
+
+        // This actor's type names no type of the child's, so where it stands and how it is keyed are read from the head's
+        // declaration, as a guest's host reads a guest's spawn (ADR-0022).
+        let stands = declared.admits(self.declared.id());
+        let is_keyed_alike = declared.keyed() == K::KEYED;
+        let is_placed = stands && is_keyed_alike;
+        if !is_placed {
+            return Err(Refused::Unplaced);
+        }
+
+        // What the reference is proven for is what the child is relied on for, which its own code must keep too.
+        if !P::PROVING.kept_by(declared) {
+            return Err(Refused::Nonconforming);
+        }
+        if declared.config() != KindId::of::<C>() {
+            return Err(Refused::Config);
+        }
+        self.staged(declared)?;
+        self.reaching(declared)?;
+        let config = config_bytes(config).map_err(|_| Refused::NotMade)?;
+
+        let child = self.spawn_other(instances, id, &segment, path, Code::Blob(made), &config, |config, birth| {
+            guests.begin(&head, made, config, birth)
+        })?;
+        self.table.rely(self.me, child.id, (P::PROVING, declared), &mut self.asked.buffers.effects);
+
+        Ok(ProtocolRef::new(child))
     }
 
     /// Asks that the head of the kind `kind` be the blob `blob` pins, with the engine's one publisher, which this actor
@@ -1461,10 +1516,10 @@ impl Seat<'_> {
 
     /// Stands up the child `id`, which `segment` names beneath this actor at `path`, from `from`, code the turn does
     /// not run, made from `config`: adds its spawn effect, then has `begin` begin it where its code runs from the
-    /// config's bytes, lent `instances`. The child is taken back when its `begin` was refused.
+    /// config's bytes, lent `instances`, and answers with it. The child is taken back when its `begin` was refused.
     #[cfg(feature = "std")]
     #[allow(clippy::too_many_arguments, reason = "the child, what it is made from, and what begins it, each its own")]
-    fn spawn_other<C: Actor>(
+    fn spawn_other(
         &mut self,
         instances: &mut Instances,
         id: ActorId,
@@ -1473,7 +1528,7 @@ impl Seat<'_> {
         from: Code,
         config: &Config,
         begin: impl FnOnce(&[u8], Birth<'_>) -> Result<Box<dyn Runs>, Refused>,
-    ) -> Result<ActorRef<C>, Refused> {
+    ) -> Result<Seated, Refused> {
         let declared = from.declared();
         let claims_before = self.asked.claims.len();
         self.hand_config(&config.carried).map_err(|_| Refused::NotMade)?;
@@ -1498,7 +1553,7 @@ impl Seat<'_> {
             Ok(actor) => {
                 self.stand(me, path, above, declared, actor, keeping);
 
-                Ok(ActorRef::new(me))
+                Ok(me)
             }
             Err(refused) => {
                 self.take_back(before, stood_before, me.seat);

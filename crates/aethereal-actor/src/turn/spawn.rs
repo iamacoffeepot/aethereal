@@ -1,11 +1,16 @@
 //! A spawn: a child stood up beneath the actor whose turn or `begin` it is, of a type that may stand there and that its
-//! actor's type lists among what it spawns (ADR-0022, ADR-0059).
+//! actor's type lists among what it spawns, or by its kind's name under a protocol its actor's type lists
+//! (ADR-0022, ADR-0059).
 
 #[cfg(feature = "std")]
 use super::Origin;
 use super::{Beginning, Doing, Refused};
 use crate::guard::Guard;
 use crate::{Actor, ActorRef, ChildOf, ListsChild, PlacesBeneath};
+#[cfg(feature = "std")]
+use crate::{Actors, Listed, ProtocolRef};
+#[cfg(feature = "std")]
+use aethereal_data::{ActorKey, Encode, Kind, KindName};
 
 /// What spawns a child: a turn, or a `begin`, of an actor of type `Me`, the child's type found in `Me`'s `Spawns` at
 /// `I`, its place, which the compiler infers (ADR-0059). A trait, so the place is inferred while the child's type is
@@ -82,6 +87,108 @@ pub trait Spawn<Me: Actor, I> {
         C: ChildOf,
         C::Parent: PlacesBeneath<Me, C>,
         Me::Spawns: ListsChild<Me, C, I>;
+
+    /// Stands up a child of the kind named `kind` under `key`, from the head the heads view shows for the kind as this
+    /// turn's step began, running its `begin` here in the head's code, and answers with a reference to it proven for
+    /// the named protocol `P` (ADR-0054, ADR-0059). It builds only when this actor's type lists `P` among what it
+    /// spawns ([`ListsChild`]), as a parent spawns guests published after it was built, which no type of its program
+    /// names: `#[actor(spawns(Pinned))]`, then `turn.spawn_named::<Pinned>(&kind, &key, &config)`.
+    ///
+    /// The child is relied on, as the program, for every kind of `P` with the answer `P` carries it with, which every
+    /// code it moves onto must keep (ADR-0054).
+    ///
+    /// ```
+    /// use aethereal_actor::{Fault, Turn, actor, protocol};
+    /// use aethereal_data::{KindName, Plain};
+    ///
+    /// #[derive(Plain)]
+    /// #[kind(name = "aether.doc.pin")]
+    /// struct Pin;
+    ///
+    /// /// A word to pin a screen of the kind `kind`, configured by a pin.
+    /// #[derive(Plain)]
+    /// #[kind(name = "aether.doc.screen")]
+    /// struct Screen {
+    ///     kind: KindName,
+    /// }
+    ///
+    /// #[protocol(Pin)]
+    /// struct Pinned;
+    ///
+    /// #[derive(Plain)]
+    /// #[kind(name = "aether.doc.cork_board")]
+    /// struct CorkBoard {
+    ///     pinned: u64,
+    /// }
+    ///
+    /// #[actor(spawns(Pinned))]
+    /// impl CorkBoard {
+    ///     fn begin(board: CorkBoard) -> Result<Self, Fault> {
+    ///         Ok(board)
+    ///     }
+    ///
+    ///     #[tell]
+    ///     fn screen(&mut self, screen: Screen, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    ///         let Ok(pinned) = turn.spawn_named::<Pinned>(&screen.kind, &self.pinned, &Pin) else {
+    ///             return Ok(());
+    ///         };
+    ///         turn.to(pinned).send(&Pin)?;
+    ///         self.pinned += 1;
+    ///
+    ///         Ok(())
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// A type that spawns by name under a protocol its list leaves out does not build:
+    ///
+    /// ```compile_fail,E0277
+    /// use aethereal_actor::{Fault, Turn, actor, protocol};
+    /// use aethereal_data::{KindName, Plain};
+    ///
+    /// #[derive(Plain)]
+    /// #[kind(name = "aether.doc.pin")]
+    /// struct Pin;
+    ///
+    /// #[protocol(Pin)]
+    /// struct Pinned;
+    ///
+    /// #[derive(Plain)]
+    /// #[kind(name = "aether.doc.cork_board")]
+    /// struct CorkBoard;
+    ///
+    /// #[actor]
+    /// impl CorkBoard {
+    ///     fn begin(board: CorkBoard) -> Result<Self, Fault> {
+    ///         Ok(board)
+    ///     }
+    ///
+    ///     #[tell]
+    ///     fn pin(&mut self, pin: Pin, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    ///         let _ = turn.spawn_named::<Pinned>(&KindName::new("aether.doc.screen"), &(), &pin);
+    ///
+    ///         Ok(())
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NoHead`] when the kind has no head; [`Refused::Unplaced`] when the head's type does not stand beneath
+    /// this actor's type, as its parent says, or is not keyed as `key` is; [`Refused::Nonconforming`] when it does not
+    /// take every kind of `P`, or answers one `P` carries as answered with another kind or none;
+    /// [`Refused::Config`] when it is not configured by `config`'s kind; and why the child was not stood up otherwise,
+    /// as [`Refused`] says. Each is found before any of the child's code runs, but a `begin` that fails.
+    #[cfg(feature = "std")]
+    fn spawn_named<P>(
+        &mut self,
+        kind: &KindName,
+        key: &impl ActorKey,
+        config: &(impl Kind + Encode<Actors>),
+    ) -> Result<ProtocolRef<P>, Refused>
+    where
+        P: Listed,
+        Me::Spawns: ListsChild<Me, P, I>;
 }
 
 impl<Me: Actor, F: Guard<Me>, I> Spawn<Me, I> for Doing<'_, Me, F> {
@@ -103,6 +210,20 @@ impl<Me: Actor, F: Guard<Me>, I> Spawn<Me, I> for Doing<'_, Me, F> {
     {
         self.seat.spawn_from::<C>(self.instances, origin, key, config)
     }
+
+    #[cfg(feature = "std")]
+    fn spawn_named<P>(
+        &mut self,
+        kind: &KindName,
+        key: &impl ActorKey,
+        config: &(impl Kind + Encode<Actors>),
+    ) -> Result<ProtocolRef<P>, Refused>
+    where
+        P: Listed,
+        Me::Spawns: ListsChild<Me, P, I>,
+    {
+        self.seat.spawn_named::<P, _, _>(self.instances, kind, key, config)
+    }
 }
 
 impl<Me: Actor, I> Spawn<Me, I> for Beginning<'_, Me> {
@@ -123,5 +244,19 @@ impl<Me: Actor, I> Spawn<Me, I> for Beginning<'_, Me> {
         Me::Spawns: ListsChild<Me, C, I>,
     {
         self.seat.spawn_from::<C>(self.instances, origin, key, config)
+    }
+
+    #[cfg(feature = "std")]
+    fn spawn_named<P>(
+        &mut self,
+        kind: &KindName,
+        key: &impl ActorKey,
+        config: &(impl Kind + Encode<Actors>),
+    ) -> Result<ProtocolRef<P>, Refused>
+    where
+        P: Listed,
+        Me::Spawns: ListsChild<Me, P, I>,
+    {
+        self.seat.spawn_named::<P, _, _>(self.instances, kind, key, config)
     }
 }
