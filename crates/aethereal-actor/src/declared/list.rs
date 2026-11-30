@@ -12,11 +12,12 @@ use core::marker::PhantomData;
 /// program names `L`.
 pub struct Each<L>(PhantomData<fn() -> L>);
 
-/// A list of actor types (ADR-0059): an actor type, a list of itself, of the form [`One`]; or `()`, a tuple of up to
-/// 16 lists, or [`Each<L>`], of the form [`Many`]. What walks a list reads its form, so each step of the walk has one
-/// way to go, and a list a program cannot fit is named where it fails.
+/// A list of actor types (ADR-0059): an actor type, a list of itself, of the form [`One`]; `()`, a tuple of up to 16
+/// lists, or [`Each<L>`], of the form [`Many`]; or, in what an actor spawns, a named protocol, of the form [`ByName`],
+/// which stands for the children it spawns by their kind's name. What walks a list reads its form, so each step of the
+/// walk has one way to go, and a list a program cannot fit is named where it fails.
 pub trait TypeList {
-    /// The list's form: [`One`] or [`Many`].
+    /// The list's form: [`One`], [`Many`], or [`ByName`].
     type Form;
 }
 
@@ -25,6 +26,11 @@ pub enum One {}
 
 /// The form of `()`, a tuple of lists, and [`Each<L>`]: a list of the types its entries list.
 pub enum Many {}
+
+/// The form of a named protocol, as `#[protocol(…)]` writes it: the children an actor spawns by their kind's name, held
+/// by references proven for the protocol, which no type of the program names (ADR-0059). Only what an actor spawns
+/// lists one: the walk does not follow it, and a list of what an actor depends on that holds one does not build.
+pub enum ByName {}
 
 impl<T: ChildOf> TypeList for T {
     type Form = One;

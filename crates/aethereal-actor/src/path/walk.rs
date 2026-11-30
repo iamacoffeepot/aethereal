@@ -142,7 +142,7 @@
 //! ```
 
 use super::{Here, There};
-use crate::declared::{Each, Many, One, TypeList};
+use crate::declared::{ByName, Each, Many, One, TypeList};
 use crate::{Actor, ChildOf, Placement, Rooted};
 
 /// A program's roots, a list, `()` for none and `(R, S)` for the root `R` listed after those of `S`, fit every type the
@@ -213,6 +213,10 @@ pub trait SpawnsBy<L, S, I> {}
 impl<C: ChildOf, S, I> SpawnsBy<C, S, I> for One where <C::Parent as Placement>::Walk: Steps<C, S, I> {}
 
 impl<L: SpawnsEach<S, I>, S, I> SpawnsBy<L, S, I> for Many {}
+
+// The walk does not follow a protocol: it names no type, so a child spawned by name is checked as a guest is, when it is
+// spawned (ADR-0059).
+impl<P, S> SpawnsBy<P, S, ()> for ByName {}
 
 /// Each entry of this list of many, which an actor spawns, is walked against the roots `S`, at `I`.
 pub trait SpawnsEach<S, I> {}

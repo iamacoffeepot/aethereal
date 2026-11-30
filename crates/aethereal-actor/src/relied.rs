@@ -196,6 +196,17 @@ impl Relying {
         Self { kind, answer }
     }
 
+    /// Whether a type that declares `declared` takes it: lists the kind, and answers it with the kind it allows, when it
+    /// allows one. A told kind may be answered with anything, as no one who tells it waits for the answer (ADR-0054,
+    /// ADR-0059).
+    #[must_use]
+    pub fn kept_by(self, declared: &Declared) -> bool {
+        match self.answer {
+            AnsweredWith::Nothing => declared.lists(self.kind),
+            AnsweredWith::Kind(answer) => declared.answers_to(self.kind) == Some(&[answer][..]),
+        }
+    }
+
     /// The reliance it is, proven by `prover`.
     #[must_use]
     pub const fn by(self, prover: Prover) -> Reliance {
@@ -304,6 +315,14 @@ impl Proving {
     pub const fn by(&self, prover: Prover) -> ReliedFor {
         ReliedFor { protocol: self.id, prover }
     }
+
+    /// Whether a type that declares `declared` takes every one of the protocol's kinds, each as [`Relying::kept_by`]
+    /// reads it: what a child spawned by name under the protocol is relied on for, which its code must keep from its
+    /// spawn on (ADR-0054, ADR-0059).
+    #[must_use]
+    pub fn kept_by(&self, declared: &Declared) -> bool {
+        self.relying.iter().all(|relying| relying.kept_by(declared))
+    }
 }
 
 impl fmt::Display for Prover {
@@ -330,15 +349,11 @@ impl fmt::Display for Reliance {
 }
 
 impl Reliance {
-    /// Whether a guest whose type declares `declared` takes what it is relied on for: it lists the kind, and answers
-    /// it with the kind the reliance allows, when it allows one. A told kind may be answered with anything, as no one
-    /// who tells it waits for the answer (ADR-0054, ADR-0059).
+    /// Whether a guest whose type declares `declared` takes what it is relied on for, as [`Relying::kept_by`] reads it
+    /// (ADR-0054).
     #[must_use]
     pub fn kept_by(&self, declared: &Declared) -> bool {
-        match self.answer {
-            AnsweredWith::Nothing => declared.lists(self.kind),
-            AnsweredWith::Kind(answer) => declared.answers_to(self.kind) == Some(&[answer][..]),
-        }
+        Relying { kind: self.kind, answer: self.answer }.kept_by(declared)
     }
 
     /// What it is ordered by among a guest's reliances: its kind, its prover, and its answer, none first.

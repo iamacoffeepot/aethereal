@@ -580,6 +580,11 @@ pub fn refusal(refused: &Refused) -> u64 {
         Refused::NoHead => 9,
         // A guest's code opens no publisher, so its turn refuses its own publish, and no host is asked one (ADR-0054).
         Refused::NotPublisher => 10,
+        // A guest spawns no child by its kind's name, so no host refuses one for what only such a spawn is refused for
+        // (ADR-0059).
+        Refused::Nonconforming => 11,
+        Refused::Config => 13,
+        Refused::Unplaced => 14,
     }
 }
 

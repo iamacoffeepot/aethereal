@@ -1370,12 +1370,10 @@ impl Guests for Runtime {
         codes.get(&code)?.types.iter().copied().find(|made| *made.declared == *declared)
     }
 
-    fn makes(&self, code: BlobId, kind: &KindName) -> bool {
-        let Ok(codes) = self.codes.read() else {
-            return false;
-        };
+    fn named(&self, code: BlobId, kind: &KindName) -> Option<&'static BlobType> {
+        let codes = self.codes.read().ok()?;
 
-        codes.get(&code).is_some_and(|code| code.of_kind(kind).is_some())
+        codes.get(&code)?.of_kind(kind)
     }
 
     fn built_with(&self, code: BlobId, kind: KindId) -> bool {
