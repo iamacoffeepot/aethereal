@@ -19,6 +19,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Ephemeral runners have no prior incremental state to reuse, and sccache cannot cache incremental builds.
+  CARGO_INCREMENTAL: "0"
 
 jobs:
   plan:
@@ -28,12 +30,11 @@ jobs:
       runner: ${{ steps.runner.outputs.label }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The compiling jobs of a pull request run on a RunsOn spot runner, with
-      # `extras=s3-cache` sending the cache API to the stack's bucket. That
-      # runner is paid for, so it serves only a pull request the repository
-      # owner pushed from a branch of this repository. A fork's pull request,
-      # anyone else's push, and post-merge runs on `main` (which nobody waits
-      # on) use a GitHub-hosted runner.
+      # The compiling jobs of a pull request run on a RunsOn spot runner with `sccache: s3`, sharing content-addressed
+      # compiler outputs across pull requests in the stack's S3 bucket (`extras=s3-cache` grants the bucket). That
+      # runner is paid for, so it serves only a pull request the repository owner pushed from a branch of this
+      # repository. A fork's pull request, anyone else's push, and post-merge runs on `main` (which nobody waits on)
+      # use a GitHub-hosted runner with `Swatinem/rust-cache`.
       - id: runner
         env:
           EVENT: ${{ github.event_name }}
@@ -81,15 +82,25 @@ jobs:
     steps:
       - uses: runs-on/action@13fbb6a39310a0dac9ab4716da2c4e74a3326dfc # v2
         if: needs.plan.outputs.runner != 'ubuntu-latest'
+        with:
+          sccache: s3
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install
+      - uses: taiki-e/install-action@3a3daafd3b7f23b8f65d9f5ba2db203fb59b79e2 # v2.90.2
+        if: needs.plan.outputs.runner != 'ubuntu-latest'
+        with:
+          tool: sccache@0.19.0
       # OpenH264 builds its assembly only where `nasm` is found (ADR-0045); the cache is keyed apart from the builds
       # made without it, as its build script does not run again when `nasm` appears.
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq nasm
       - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+        if: needs.plan.outputs.runner == 'ubuntu-latest'
         with:
           key: nasm
       - run: cargo xtask check clippy
+      - name: sccache stats
+        if: always() && needs.plan.outputs.runner != 'ubuntu-latest'
+        run: command -v sccache >/dev/null && sccache --show-stats || true
 
   # A pull request runs the tests of the packages its change can fail, which `cargo xtask affected` selects
   # (`xtask/src/affected/`): the packages its changed paths sit in, and every package building on one of them; and,
@@ -109,17 +120,24 @@ jobs:
     steps:
       - uses: runs-on/action@13fbb6a39310a0dac9ab4716da2c4e74a3326dfc # v2
         if: needs.plan.outputs.runner != 'ubuntu-latest'
+        with:
+          sccache: s3
       # A pull request's checkout is its merge commit; its first parent, the tip of the branch it merges into, is what
       # the selection diffs against, so the checkout holds one commit more.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       - run: rustup toolchain install
+      - uses: taiki-e/install-action@3a3daafd3b7f23b8f65d9f5ba2db203fb59b79e2 # v2.90.2
+        if: needs.plan.outputs.runner != 'ubuntu-latest'
+        with:
+          tool: sccache@0.19.0
       # As in Clippy: OpenH264 with its assembly, in a cache of its own.
       # Mesa's lavapipe (`mesa-vulkan-drivers` and `libvulkan1`) gives the headless runner a software Vulkan
       # adapter so the renderer and UI GPU tests run instead of skipping.
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq nasm mesa-vulkan-drivers libvulkan1
       - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+        if: needs.plan.outputs.runner == 'ubuntu-latest'
         with:
           key: nasm
       - uses: taiki-e/install-action@3a3daafd3b7f23b8f65d9f5ba2db203fb59b79e2 # v2.90.2
@@ -143,6 +161,9 @@ jobs:
           NEXTEST_PROFILE: ci
           # Forbid GPU tests from silently skipping if lavapipe breaks or goes missing on the runner.
           AETHEREAL_REQUIRE_GPU: "1"
+      - name: sccache stats
+        if: always() && needs.plan.outputs.runner != 'ubuntu-latest'
+        run: command -v sccache >/dev/null && sccache --show-stats || true
 
   # ADR-0001: every piece builds for a browser host. In a browser the host
   # itself is wasm32, so the whole workspace is checked and linted for that
@@ -154,12 +175,22 @@ jobs:
     steps:
       - uses: runs-on/action@13fbb6a39310a0dac9ab4716da2c4e74a3326dfc # v2
         if: needs.plan.outputs.runner != 'ubuntu-latest'
+        with:
+          sccache: s3
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install
+      - uses: taiki-e/install-action@3a3daafd3b7f23b8f65d9f5ba2db203fb59b79e2 # v2.90.2
+        if: needs.plan.outputs.runner != 'ubuntu-latest'
+        with:
+          tool: sccache@0.19.0
       - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+        if: needs.plan.outputs.runner == 'ubuntu-latest'
         with:
           key: wasm32
       - run: cargo xtask check browser
+      - name: sccache stats
+        if: always() && needs.plan.outputs.runner != 'ubuntu-latest'
+        run: command -v sccache >/dev/null && sccache --show-stats || true
 
   # The one verdict to wait on.
   ci-pass:
