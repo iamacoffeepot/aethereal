@@ -6,6 +6,7 @@
 #![allow(clippy::print_stderr)]
 
 use super::*;
+use crate::test_gpu;
 use core::ptr;
 
 /// An actor other than [`MAKER`], a root as it is.
@@ -280,17 +281,10 @@ fn a_texture_frame_is_walked_from_its_maker_and_a_main_frame_replaced_from_the_r
 }
 
 /// A device on the machine's adapter, if it has one, with the adapter's name.
-pub(in crate::renderer) fn adapter_device() -> Result<(wgpu::Device, wgpu::Queue, String), String> {
-    let mut described = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
-    described.backends &= wgpu::Backends::PRIMARY;
-    let instance = wgpu::Instance::new(described);
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-        .map_err(|error| error.to_string())?;
-    let name = adapter.get_info().name;
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-        .map_err(|error| error.to_string())?;
-
-    Ok((device, queue, name))
+///
+/// Fails if `AETHEREAL_REQUIRE_GPU` is set and no adapter opens.
+pub(in crate::renderer) fn adapter_device(purpose: &str) -> Option<(wgpu::Device, wgpu::Queue, String)> {
+    test_gpu::primary(purpose)
 }
 
 /// The pixel at the middle of the window's 4 by 4 frame, red, green, blue, and alpha, once the renderer's kept state
@@ -364,14 +358,9 @@ pub(in crate::renderer) fn frame_pixels(gpu: &Gpu, kept: &mut Kept) -> Vec<[u8; 
 // CI's, skips it and says so.
 #[test]
 fn on_a_gpu_two_overlapping_blended_placements_draw_in_their_list_s_order_whatever_was_made_before() {
-    let (device, queue, adapter) = match adapter_device() {
-        Ok(opened) => opened,
-        Err(why) => {
-            eprintln!("skipped: no GPU adapter to draw the list on: {why}");
-            return;
-        }
+    let Some((device, queue, adapter)) = adapter_device("to draw the list on") else {
+        return;
     };
-    eprintln!("ran adapter={adapter:?}");
     let gpu = Gpu::new(device, queue);
 
     let blue_on_top: Vec<[u8; 4]> = (0..8).map(|unrelated| overlap(&gpu, unrelated, [0, 1])).collect();

@@ -4,6 +4,7 @@
 #![allow(clippy::print_stderr)]
 
 use super::{program, validate};
+use crate::test_gpu;
 use aethereal_math::cases::segment::{CROSSINGS, POINTS};
 use aethereal_math::{Side, Vec2};
 use wgpu::util::DeviceExt;
@@ -182,20 +183,6 @@ fn evaluated(device: &wgpu::Device, queue: &wgpu::Queue, wgsl: &str) -> Answers 
     Answers { points: read(device, &point_readable), crossings: read(device, &crossing_readable) }
 }
 
-/// A device on a Vulkan adapter, or `None` where the machine has none, as CI's does not. Only Vulkan is asked for, so
-/// the device that draws nothing, which the renderer's other tests use, is never taken for a GPU.
-fn vulkan() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let described = wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    };
-    let instance = wgpu::Instance::new(described);
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
-    eprintln!("the WGSL segment runs on {}", adapter.get_info().name);
-    let opened = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()));
-    Some(opened.expect("a device opens on the adapter found"))
-}
-
 // The program that asks the package's `Segment` for the table links and validates, so the struct, its functions, and
 // its side constants cross the package's edge on any machine, with or without a GPU.
 #[test]
@@ -209,8 +196,7 @@ fn a_program_asks_the_segment_across_the_package_edge() {
 // Vulkan adapter it says so and passes, as CI has none.
 #[test]
 fn the_wgsl_segment_answers_the_table_as_the_cpu_segment_does() {
-    let Some((device, queue)) = vulkan() else {
-        eprintln!("skipped: no Vulkan adapter, so the WGSL segment is not run");
+    let Some((device, queue, _adapter)) = test_gpu::vulkan("to run the WGSL segment") else {
         return;
     };
     let answers = evaluated(&device, &queue, &program(EVALUATE));

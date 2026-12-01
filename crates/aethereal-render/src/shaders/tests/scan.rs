@@ -7,6 +7,7 @@
 
 use super::{program, validate};
 use crate::shaders::WORKGROUP_SIZE;
+use crate::test_gpu;
 use naga::front::wgsl;
 use wgpu::util::DeviceExt;
 
@@ -336,20 +337,6 @@ fn the_rust_workgroup_size_is_the_shaders() {
     assert_eq!(each, Some([WORKGROUP_SIZE, 1, 1]), "the linked shader's workgroup:\n{linked}");
 }
 
-/// A device on the machine's adapter, if it has one.
-fn device() -> Result<(wgpu::Device, wgpu::Queue, String), String> {
-    let mut described = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
-    described.backends &= wgpu::Backends::PRIMARY;
-    let instance = wgpu::Instance::new(described);
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-        .map_err(|error| error.to_string())?;
-    let name = adapter.get_info().name;
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-        .map_err(|error| error.to_string())?;
-
-    Ok((device, queue, name))
-}
-
 /// The bytes of `words`.
 fn bytes(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|word| word.to_ne_bytes()).collect()
@@ -504,14 +491,9 @@ impl Readback {
 // some, all, and none. A machine with no adapter, as CI's, skips it and says so.
 #[test]
 fn on_a_gpu_the_shader_scans_and_compacts_as_the_reference_does() {
-    let (device, queue, adapter) = match device() {
-        Ok(opened) => opened,
-        Err(why) => {
-            eprintln!("skipped: no GPU adapter to run the scan on: {why}");
-            return;
-        }
+    let Some((device, queue, adapter)) = test_gpu::primary("to run the scan on") else {
+        return;
     };
-    eprintln!("ran adapter={adapter:?}");
     let scanner = Scanner::new(device, queue);
 
     for (length, keeps) in cases() {

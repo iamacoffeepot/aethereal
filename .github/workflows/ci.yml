@@ -104,7 +104,9 @@ jobs:
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       - run: rustup toolchain install
       # As in Clippy: OpenH264 with its assembly, in a cache of its own.
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq nasm
+      # Mesa's lavapipe (`mesa-vulkan-drivers` and `libvulkan1`) gives the headless runner a software Vulkan
+      # adapter so the renderer and UI GPU tests run instead of skipping.
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq nasm mesa-vulkan-drivers libvulkan1
       - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
         with:
           key: nasm
@@ -127,6 +129,8 @@ jobs:
         run: cargo xtask check test ${{ steps.affected.outputs.package_args }}
         env:
           NEXTEST_PROFILE: ci
+          # Forbid GPU tests from silently skipping if lavapipe breaks or goes missing on the runner.
+          AETHEREAL_REQUIRE_GPU: "1"
 
   # ADR-0001: every piece builds for a browser host. In a browser the host
   # itself is wasm32, so the whole workspace is checked and linted for that
