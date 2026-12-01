@@ -52,8 +52,7 @@ use aethereal_actor::{
     Closing, Code, Cycling, Declared, Effect, Entry, Fault, Figures, Gift, Given, Giver, Guests, Holds, How, Instances,
     JobId, JobType, Keeping, KeptLog, Links, Mail, MailId, Mailed, Maker, NoDefers, NoGuests, PinSource, Preparing,
     Process, Publisher, Puts, Reads, Refused, Resource, Root, Runs, SeatNumber, Seated, Seats, SenderType, SentAs,
-    Sleep, Standings, Stood, Submitted, Table, Tie, Tied, Time, Turning, Unanswered, Unfit, What, Why, config_bytes,
-    holders,
+    Sleep, Standings, Stood, Submitted, Table, Tie, Tied, Time, Turning, Unanswered, Unfit, What, Why, holders,
 };
 use aethereal_data::{ActorId, ActorPath, Encode, KindId, KindName, PathSegment, Writer};
 use ask::{Answering, Waiting};
@@ -758,7 +757,7 @@ impl Engine {
     /// bootstrap hands over (ADR-0029).
     pub(crate) fn begin_root<A: Root>(&mut self, key: &A::Key, config: A::Config) -> Result<ActorRef<A>, Refused> {
         let segment = PathSegment::new(A::NAME, key);
-        let gifts = self.handed_in(&config)?;
+        let RootConfig { gifts, .. } = self.take_root_config(&config)?;
 
         let declared = Declared::of::<A>();
         let made = self.add_root_made(
@@ -834,14 +833,19 @@ impl Engine {
     }
 
     /// Takes out the resources the chassis handed in that `config` holds, for the root it is the config of.
-    fn handed_in<C: Encode<aethereal_actor::Actors>>(&mut self, config: &C) -> Result<Vec<Gift>, Refused> {
+    /// Encodes a root's `config` at [`Actors`](aethereal_actor::Actors) and takes every resource ticket encoded out of
+    /// `self.handed` before returning any encode error, so a refused root never leaves handed gifts (such as an open
+    /// `Source`) behind.
+    fn take_root_config<C: Encode<aethereal_actor::Actors>>(&mut self, config: &C) -> Result<RootConfig, Refused> {
         let mut held = Vec::new();
-        let mut tickets = Vec::new();
-        let mut out = Writer::<aethereal_actor::Actors>::new(ActorsWriter::carrying(&mut held, &mut tickets));
-        config.encode(&mut out).map_err(|_| Refused::NotMade)?;
-        drop(out);
+        let mut carried = Vec::new();
+        let mut out = Writer::<aethereal_actor::Actors>::new(ActorsWriter::carrying(&mut held, &mut carried));
+        let encoded = config.encode(&mut out);
+        let bytes = out.into_bytes();
+        let gifts = self.take_handed(&carried);
+        encoded.map_err(|_| Refused::NotMade)?;
 
-        Ok(self.take_handed(&tickets))
+        Ok(RootConfig { bytes, held, carried, gifts })
     }
 
     /// Takes out the resources the chassis handed in that `tickets` name.
@@ -882,18 +886,17 @@ impl Engine {
         config: &C::Config,
     ) -> Result<ActorRef<C>, Refused> {
         let segment = PathSegment::new(C::NAME, key);
+        let RootConfig { bytes, held, carried, gifts } = self.take_root_config(config)?;
         let made = self.guests.made(code.id(), Declared::of::<C>()).ok_or(Refused::NotMade)?;
-        let config = config_bytes(config).map_err(|_| Refused::NotMade)?;
-        let gifts = self.take_handed(&config.carried);
         let guests = Arc::clone(&self.guests);
 
         let made =
             self.add_root_made(&segment, Code::Blob(made), gifts, |me, path, table, asked, instances, keeping| {
-                let (above, refers, carried) = (Above::Chassis, &config.held, &config.carried);
+                let (above, refers, carried) = (Above::Chassis, &held, &carried);
                 let defers = &mut NoDefers;
                 let birth = Birth { me, path, above, table, asked, instances, refers, keeping, carried, defers };
 
-                guests.begin(code, made, &config.bytes, birth)
+                guests.begin(code, made, &bytes, birth)
             })?;
 
         Ok(ActorRef::found(made))
@@ -2836,3 +2839,11 @@ const SLICE_SPLITS: u64 = 16;
 const SLICE_LEAST: u64 = 50_000;
 /// How many carried items of one actor the plan walks to weigh them: a slice's worth for any but the cheapest items.
 const CARRIED_WEIGHED: u64 = 4096;
+
+/// A root's encoded config and the resources taken out of `Engine::handed` for it.
+struct RootConfig {
+    bytes: Vec<u8>,
+    held: Vec<(u32, Bytes)>,
+    carried: Vec<u64>,
+    gifts: Vec<Gift>,
+}
