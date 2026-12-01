@@ -24,7 +24,7 @@ impl Benched for Bench {
 /// What a desk keeps of a program it bootstrapped: the engine on a bench, the hosting `K` its roots' bootstraps kept
 /// their ends on, which a test reads back, and the settings it read, the engine's and its own section `R`.
 ///
-/// A test names a desk of its own with [`desk!`](super::desk), which makes it a host, so its bootstraps of roots of
+/// A test names a desk of its own with [`desk!`](self::desk!), which makes it a host, so its bootstraps of roots of
 /// other crates, a window root or a renderer, are its own to write; the host derefs to this.
 pub struct Desk<K, R> {
     bench: Bench,
@@ -41,7 +41,7 @@ pub struct DeskRunning {}
 
 impl<K: Default, R: Settings + Clone> Desk<K, R> {
     /// Bootstraps `settled` as a host that does not await does, blocking on it, on a hosting of `K`'s `Default`, and
-    /// the desk holding what came of it, its engine not yet started: for the host [`desk!`](super::desk) names.
+    /// the desk holding what came of it, its engine not yet started: for the host [`desk!`](self::desk!) names.
     ///
     /// # Errors
     ///

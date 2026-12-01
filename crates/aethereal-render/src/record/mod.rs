@@ -127,7 +127,7 @@ pub struct RecordToolConfig;
 
 /// The tool `record_clip`: holds the program's clock through its [`Pacer`], then for each frame asks the [`Renderer`]
 /// for the next frame drawn onto the window and advances the clock one cycle of the frame's delta. Each frame read
-/// back is encoded by a compute job, given the clip's one [`ClipEncoder`] and handing it back, one frame at a time and
+/// back is encoded by a compute job, given the clip's one `ClipEncoder` and handing it back, one frame at a time and
 /// in order, while the next frame draws. Once every frame is encoded, a last job finishes the MP4, and [`Files`]
 /// writes it. Then it sets the clock back as it found it and answers what it recorded. It records one clip at a time.
 #[derive(Bound)]

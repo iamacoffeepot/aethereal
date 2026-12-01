@@ -347,7 +347,7 @@ where
     }
 
     /// A connection's stream has ended, as `Tcp` says how. When its client finished writing, it goes on as
-    /// [`finished_writing`](Self::finished_writing) says. Otherwise it is gone: a body being read from it ends
+    /// `finished_writing` says. Otherwise it is gone: a body being read from it ends
     /// `HungUp`, a response's source is stopped, and its entry is dropped.
     ///
     /// # Errors
@@ -394,7 +394,7 @@ where
         }
     }
 
-    /// A write was answered: a streamed response's head or parts go on as [`flowed`](Self::flowed) says; otherwise the
+    /// A write was answered: a streamed response's head or parts go on as `flowed` says; otherwise the
     /// connection drains when it was its last, sent whole, and closes when the write was not sent whole.
     ///
     /// # Errors

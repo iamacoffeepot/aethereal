@@ -22,7 +22,7 @@ pub struct Forwarding {
 }
 
 /// The engine's tools (ADR-0053): the [`Holder`] every engine lists, which any actor may [`Offer`] tools at its typed
-/// path, `path::<Tools>(())`, naming a worker that speaks [`Tooling`]. It checks each offer with the shared [`Table`],
+/// path, `path::<Tools>(())`, naming a worker that speaks [`Tooling`](crate::Tooling). It checks each offer with the shared [`Table`],
 /// answers [`Offered`] in the turn that asks, and watches each worker, as `Mcp` does in a hub, so a worker's end drops
 /// its tools.
 ///

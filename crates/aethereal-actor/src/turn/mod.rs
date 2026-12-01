@@ -543,7 +543,7 @@ pub struct Stood {
     keeping: Keeping,
 }
 
-/// What stands directly above an actor: the actor [`Turn::parent`] answers.
+/// What stands directly above an actor: the actor [`Turn::parent`](Doing::parent) answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Above {
     /// Nothing: the actor is a root, made for the chassis.

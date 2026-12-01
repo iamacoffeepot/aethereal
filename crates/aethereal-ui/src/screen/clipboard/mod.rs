@@ -70,7 +70,7 @@ pub(super) fn clippings(clips: Vec<Clip>, path: &KeyPath) -> impl Iterator<Item 
 
 impl Screen {
     /// The clipboard was read for the widget `pasting` names, as `answered` says, its text read from its blob by
-    /// `read`: what it holds is pasted there ([`Self::paste`]). A clipboard that holds no text pastes nothing; one
+    /// `read`: what it holds is pasted there (`Self::paste`). A clipboard that holds no text pastes nothing; one
     /// refused or unavailable is logged, and nothing changes.
     pub fn pasted<'a>(
         &mut self,

@@ -151,7 +151,7 @@ const ACCEPTING_WINDOW: NonZeroU32 = NonZeroU32::MIN.saturating_add(3);
 /// build it [`Runs`], until the spawn ends, and when the `Hello` that brings it is taken, tells the spawn its engine's
 /// id ([`LinkedAs`]). The spawn tells it what the request comes to, which it answers, and how its program exited,
 /// which it keeps among the last `most_exited`. Asked to [`TerminateEngine`], it asks a spawned engine's spawn to
-/// [`Stop`], and an engine started outside the hub to [`Shut`] its link. Asked to [`PlaceModules`] in a spawned engine's
+/// [`Stop`](aethereal_actor::Stop), and an engine started outside the hub to [`Shut`] its link. Asked to [`PlaceModules`] in a spawned engine's
 /// `Code`, it asks that engine's spawn, which asks the store under its launch, and answers as it is answered.
 ///
 /// Each engine tells it the name it gave and how many tools it holds as they change, so its list is answered at once,

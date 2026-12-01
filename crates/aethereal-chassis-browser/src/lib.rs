@@ -5,8 +5,8 @@
 //! awaits: the window root's opens each canvas its settings name as a
 //! window, the renderer's opens WebGPU on them and hands it to the renderer
 //! (ADR-0010, ADR-0021), and the controls root's listens to the controls the
-//! page marks. The page awaits the program, [`Starting`], and from each
-//! `requestAnimationFrame` calls [`Started::frame`], which hands the renderer
+//! page marks. The page awaits the program, `Starting`, and from each
+//! `requestAnimationFrame` calls `Started::frame`, which hands the renderer
 //! each canvas's frame, runs one cycle through to its end before the page
 //! gets its thread back, presents what the renderer drew on each, then starts
 //! mapping what it asked to read back, which the page's promises bring in
@@ -96,7 +96,7 @@ use aethereal_actor::Time;
 use aethereal_pace::Clockwork;
 use aethereal_substrate::{Clock, Engine, Lifecycle, Unbooted};
 
-/// An engine run on the page's thread, timed by the clock `C`: the page's own, [`Performance`], in a browser, with
+/// An engine run on the page's thread, timed by the clock `C`: the page's own, `Performance`, in a browser, with
 /// what it serves the renderer and what it answers the window root with.
 pub struct Browser<C> {
     engine: Engine,

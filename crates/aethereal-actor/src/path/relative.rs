@@ -15,9 +15,9 @@ pub struct Parent<P> {
 }
 
 /// The actor directly above the sender, as the target of its sends, when its type lists every kind of the protocol
-/// `P`, as a [`cast`](crate::Turn::cast) to `P` finds. It builds only for a type that may stand [`Anywhere`], whose
+/// `P`, as a [`cast`](crate::Doing::cast) to `P` finds. It builds only for a type that may stand [`Anywhere`], whose
 /// parent's type is a fact of the run, so what it takes is what is named; a type that stands beneath one type, or its
-/// own, sends through the reference [`Turn::parent`](crate::Turn::parent) answers. Like a typed path, it is found
+/// own, sends through the reference [`Turn::parent`](crate::Doing::parent) answers. Like a typed path, it is found
 /// when the target is made, and a parent that does not list `P`, or none, is as an empty place: mail to it is
 /// dropped.
 ///
@@ -166,7 +166,7 @@ descent!((A, B, C, D, E, F, G); A, B, C, D, E, F, G, H; G, H);
 
 /// The place beneath the sender that the types `D` name under `keys`, as the target of its sends: a child of its
 /// own, `child::<Unit>(7)`, or a place beneath one, `child::<(Unit, Squad)>((7, 2))`. It builds only when the first
-/// type may stand beneath the sender's, and each after it beneath the one before ([`Descent`]); its keys are as a
+/// type may stand beneath the sender's, and each after it beneath the one before (`Descent`); its keys are as a
 /// typed path's. Like a typed path, it is found when the target is made, and a place that holds none of its last type
 /// is empty: mail to it is dropped. A child of the sender's own is found among those it made, in this step or before,
 /// live or not; a place beneath one as a typed path is, live in the table as the step began.

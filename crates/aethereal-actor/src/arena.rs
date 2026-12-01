@@ -46,7 +46,7 @@ struct Pieces {
     /// The mail that did not fit in the slab, each piece in bytes of its own, in the order written.
     spilled: Vec<Box<[u8]>>,
     /// How many bytes the slab holds: the writer's share of the host's quota for mail, at least [`ARENA_BYTES`] and
-    /// at most [`SLAB_MOST`].
+    /// at most `SLAB_MOST`.
     bytes: usize,
 }
 
@@ -105,7 +105,7 @@ impl Arena {
     }
 
     /// Empties the arena, keeping its slab and freeing what was spilled, for when its writer writes it again, and
-    /// gives its slab `bytes`, at least [`ARENA_BYTES`] and at most [`SLAB_MOST`]: the writer's share of the host's
+    /// gives its slab `bytes`, at least [`ARENA_BYTES`] and at most `SLAB_MOST`: the writer's share of the host's
     /// quota for mail.
     pub fn clear(&mut self, bytes: usize) {
         self.pieces.slab.clear();
@@ -194,7 +194,7 @@ impl Pieces {
 
 #[cfg(feature = "std")]
 impl Arena {
-    /// Writes one piece of mail with `write`, as [`Self::write`] does, which is handed beside the bytes the list to
+    /// Writes one piece of mail with `write`, as `Self::write` does, which is handed beside the bytes the list to
     /// keep the pins of the blobs it refers to, each at where its reference begins. The arena keeps them with the
     /// piece, and drops them when the piece is not written.
     pub(crate) fn write_holding<E>(
@@ -216,7 +216,7 @@ impl Arena {
         written
     }
 
-    /// Writes `bytes`, written elsewhere, as one piece of mail, as [`Self::write`] does, with `held`, the pins on the
+    /// Writes `bytes`, written elsewhere, as one piece of mail, as `Self::write` does, with `held`, the pins on the
     /// blobs they refer to, each at where its reference begins in them, and answers with where it is: for a job's
     /// result (ADR-0018).
     ///
@@ -233,7 +233,7 @@ impl Arena {
         })
     }
 
-    /// Writes `mail` as one piece of mail, as [`Self::write`] does, with the pins on the blobs it refers to, noting in
+    /// Writes `mail` as one piece of mail, as `Self::write` does, with the pins on the blobs it refers to, noting in
     /// `tickets` the ticket of each resource it holds, and answers with where it is: for what a feed brings, which may
     /// carry a resource the host handed in (ADR-0019).
     ///
@@ -253,7 +253,7 @@ impl Arena {
         })
     }
 
-    /// Writes `mail` as one piece of mail, as [`Self::write`] does, with the pins on the blobs it refers to, and
+    /// Writes `mail` as one piece of mail, as `Self::write` does, with the pins on the blobs it refers to, and
     /// answers with where it is: for mail no turn sends, which carries no resource (ADR-0010).
     ///
     /// # Errors
@@ -577,7 +577,7 @@ impl Arena {
 }
 
 impl Arena {
-    /// Writes `text`, as `Display` shows it, and answers with where it is, as [`Self::write`] does a piece of mail.
+    /// Writes `text`, as `Display` shows it, and answers with where it is, as `Self::write` does a piece of mail.
     /// Nothing is written when `Display` fails.
     ///
     /// # Errors

@@ -5,7 +5,7 @@
 //!
 //! - `()` for a tell, which answers nothing;
 //! - the answer `A`, sent now;
-//! - [`Later<A>`], which only [`Turn::hold`](crate::Turn::hold) makes, so a handler that returns one has held its
+//! - [`Later<A>`], which only [`Turn::hold`](crate::Doing::hold) makes, so a handler that returns one has held its
 //!   request, and answers it in a later turn through the [`Held<A>`](crate::Held) made beside it;
 //! - [`Reply<A>`], either, as the handler's body decides.
 //!
@@ -19,7 +19,7 @@ use core::any;
 use core::fmt;
 use core::marker::PhantomData;
 
-/// A request answered later: what [`Turn::hold`](crate::Turn::hold) makes beside the [`Held<A>`](crate::Held) it is
+/// A request answered later: what [`Turn::hold`](crate::Doing::hold) makes beside the [`Held<A>`](crate::Held) it is
 /// answered through, and what the request's handler returns, so a handler that returns one has held its request
 /// (ADR-0017, ADR-0059).
 ///
@@ -80,7 +80,7 @@ pub trait Answering: Sized {
     type Answers: Answers;
 
     /// Sends the answer it gives now to the asker of the request `doing` handles, when its item is a request: what the
-    /// engine does once the handler returns, and nothing else can, as only this crate makes a [`Token`].
+    /// engine does once the handler returns, and nothing else can, as only this crate makes a `Token`.
     ///
     /// # Errors
     ///
