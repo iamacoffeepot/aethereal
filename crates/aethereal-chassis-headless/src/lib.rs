@@ -9,8 +9,8 @@
 //! their turns are timed by. Between steps it wakes or parks workers as the
 //! plan says (ADR-0011).
 
+mod blocking;
 mod clock;
-mod errands;
 mod files;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod guest;

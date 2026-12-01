@@ -5,25 +5,21 @@
 mod tests;
 
 use crate::Headless;
+use crate::blocking::{BlockingPool, Deliver, Oneshot};
 use aethereal_actor::{Service, Spares};
 use aethereal_data::{FilePath, Plain};
 use aethereal_files::{
     Files, FilesConfig, Listing, Namespace, Read, Reading, Storage, Unlisted, Unread, Unwritten, Writing,
 };
 use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
-use crossbeam_queue::SegQueue;
 use std::fs::{self, File};
-use std::future::{self, Future};
+use std::future;
 use std::io::{self, ErrorKind, Read as _, Write as _};
-use std::mem;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::process;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::task::{Context, Poll, Waker};
-use std::thread::{self, JoinHandle, Thread};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Where the native host reads and writes each namespace, and how many threads do it: the file capability's section,
 /// `files` (ADR-0028, ADR-0032, ADR-0039, ADR-0054).
@@ -65,68 +61,22 @@ pub struct Directories {
     save: PathBuf,
     /// The directory of the program's guest modules.
     code: PathBuf,
-    shared: Arc<Shared>,
-    /// The threads that read and write, which the work asked wakes in turn.
-    readers: Vec<Thread>,
-    /// The number of the next read or write asked, which names the thread it wakes and a write's sibling.
-    next: AtomicUsize,
-    /// Every thread, to join once they are told to stop.
-    threads: Vec<JoinHandle<()>>,
+    pool: BlockingPool<Asked>,
+    /// The number of the next write asked, which names a write's sibling file. An atomic, as jobs ask from whichever
+    /// thread polls them.
+    next_sibling: AtomicUsize,
 }
-
-/// What the threads share: the reads, writes, and listings asked and not yet taken, the byte budget for a read, and
-/// whether to stop. The queue is how each crosses from the thread that polls it to one that blocks on the disk, which
-/// no turn's mail reaches.
-struct Shared {
-    asked: SegQueue<Asked>,
-    most_bytes: usize,
-    stopping: AtomicBool,
-}
-
-/// Where what a read or a write comes to goes, shared by the thread that does it and the job that polls it.
-type Shelf<T> = Arc<Mutex<Delivery<T>>>;
 
 /// One piece of work asked of the threads, and where what it comes to goes.
 enum Asked {
     /// Read the whole of `file` into a buffer taken from `lent`.
-    Read { file: PathBuf, lent: Spares, delivery: Shelf<Read> },
+    Read { file: PathBuf, lent: Spares, delivery: Deliver<Read> },
     /// Write `bytes` as the whole of `file`, by way of `sibling`.
-    Write { file: PathBuf, sibling: PathBuf, bytes: Vec<u8>, delivery: Shelf<Result<(), Unwritten>> },
+    Write { file: PathBuf, sibling: PathBuf, bytes: Vec<u8>, delivery: Deliver<Result<(), Unwritten>> },
     /// Append `bytes` to `file`, making it when it is missing.
-    Append { file: PathBuf, bytes: Vec<u8>, delivery: Shelf<Result<(), Unwritten>> },
+    Append { file: PathBuf, bytes: Vec<u8>, delivery: Deliver<Result<(), Unwritten>> },
     /// List the files directly in `directory` that `namespace`'s listing holds.
-    List { directory: PathBuf, namespace: Namespace, delivery: Shelf<Result<Vec<FilePath>, Unlisted>> },
-}
-
-/// Where a read or a write stands, as the thread that does it and the job that polls it both see it. A lock, as the
-/// two are on different threads and either may come first.
-enum Delivery<T> {
-    /// Asked, and not yet polled.
-    Asked,
-    /// Polled before it was done: woken once it is.
-    Polled(Waker),
-    /// Done, with what it came to.
-    Done(T),
-    /// Handed to the job that polled it.
-    Handed,
-}
-
-/// What a read or a write comes to, with what one polled again once handed answers.
-trait Outcome {
-    /// What a delivery polled once it was handed answers: a failure, as it has nothing left to give.
-    const HANDED: Self;
-}
-
-impl Outcome for Read {
-    const HANDED: Self = Self { bytes: Err(Unread::Failed), lent: Spares::new() };
-}
-
-impl Outcome for Result<(), Unwritten> {
-    const HANDED: Self = Err(Unwritten::Failed);
-}
-
-impl Outcome for Result<Vec<FilePath>, Unlisted> {
-    const HANDED: Self = Err(Unlisted::Failed);
+    List { directory: PathBuf, namespace: Namespace, delivery: Deliver<Result<Vec<FilePath>, Unlisted>> },
 }
 
 impl Directories {
@@ -139,29 +89,14 @@ impl Directories {
     #[must_use]
     pub fn new(roots: &FileRoots, most_bytes: usize) -> Self {
         let count = usize::try_from(roots.readers).ok().and_then(NonZeroUsize::new).unwrap_or(NonZeroUsize::MIN);
-        let shared = Arc::new(Shared { asked: SegQueue::new(), most_bytes, stopping: AtomicBool::new(false) });
-        let threads: Vec<JoinHandle<()>> = (0..count.get())
-            .map(|number| {
-                let shared = Arc::clone(&shared);
-                #[allow(clippy::disallowed_methods)] // The native host owns the real threads (ADR-0001).
-                let spawned =
-                    thread::Builder::new().name(format!("aethereal-files-{number}")).spawn(move || work(&shared));
-                let Ok(thread) = spawned else {
-                    panic!("the host makes a thread to read files");
-                };
-                thread
-            })
-            .collect();
-        let readers = threads.iter().map(|thread| thread.thread().clone()).collect();
+        let pool = BlockingPool::new("aethereal-files", count, move |asked| run_asked(asked, most_bytes));
 
         Self {
             assets: PathBuf::from(&roots.assets),
             save: PathBuf::from(&roots.save),
             code: PathBuf::from(&roots.code),
-            shared,
-            readers,
-            next: AtomicUsize::new(0),
-            threads,
+            pool,
+            next_sibling: AtomicUsize::new(0),
         }
     }
 
@@ -174,22 +109,23 @@ impl Directories {
         }
     }
 
-    /// Hands the work `asked` makes, given its number, to a thread, and answers with its delivery as the job polls it.
-    fn ask<T>(&self, asked: impl FnOnce(usize, Shelf<T>) -> Asked) -> Delivered<T> {
-        let delivery = Arc::new(Mutex::new(Delivery::Asked));
-        let number = self.next.fetch_add(1, Ordering::Relaxed);
-        self.shared.asked.push(asked(number, Arc::clone(&delivery)));
-        self.readers[number % self.readers.len()].unpark();
+    /// Hands the work `asked` makes to an idle thread, and answers with its one-shot delivery.
+    fn ask<T>(&self, asked: impl FnOnce(Deliver<T>) -> Asked) -> Oneshot<T> {
+        let (delivery, oneshot) = Oneshot::pair();
+        self.pool.submit(asked(delivery));
 
-        Delivered { delivery }
+        oneshot
     }
 }
 
 impl Storage for Directories {
     fn read<'a>(&'a self, namespace: Namespace, path: &'a FilePath, lent: Spares) -> Reading<'a> {
         let file = self.root(namespace).join(path.as_str());
+        let reading = self.ask(|delivery| Asked::Read { file, lent, delivery });
 
-        Box::pin(self.ask(|_, delivery| Asked::Read { file, lent, delivery }))
+        Box::pin(
+            async move { reading.await.unwrap_or_else(|_| Read { bytes: Err(Unread::Failed), lent: Spares::new() }) },
+        )
     }
 
     fn write<'a>(&'a self, namespace: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
@@ -197,8 +133,10 @@ impl Storage for Directories {
             return Box::pin(future::ready(Err(Unwritten::ReadOnly)));
         }
         let file = self.root(namespace).join(path.as_str());
+        let number = self.next_sibling.fetch_add(1, Ordering::Relaxed);
+        let writing = self.ask(|delivery| Asked::Write { sibling: sibling(&file, number), file, bytes, delivery });
 
-        Box::pin(self.ask(|number, delivery| Asked::Write { sibling: sibling(&file, number), file, bytes, delivery }))
+        Box::pin(async move { writing.await.unwrap_or(Err(Unwritten::Failed)) })
     }
 
     fn append<'a>(&'a self, namespace: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
@@ -206,8 +144,9 @@ impl Storage for Directories {
             return Box::pin(future::ready(Err(Unwritten::ReadOnly)));
         }
         let file = self.root(namespace).join(path.as_str());
+        let appending = self.ask(|delivery| Asked::Append { file, bytes, delivery });
 
-        Box::pin(self.ask(|_, delivery| Asked::Append { file, bytes, delivery }))
+        Box::pin(async move { appending.await.unwrap_or(Err(Unwritten::Failed)) })
     }
 
     fn list(&self, namespace: Namespace) -> Listing<'_> {
@@ -215,21 +154,9 @@ impl Storage for Directories {
             return Box::pin(future::ready(Err(Unlisted::NotListed)));
         }
         let directory = self.root(namespace).clone();
+        let listing = self.ask(|delivery| Asked::List { directory, namespace, delivery });
 
-        Box::pin(self.ask(|_, delivery| Asked::List { directory, namespace, delivery }))
-    }
-}
-
-impl Drop for Directories {
-    fn drop(&mut self) {
-        self.shared.stopping.store(true, Ordering::Release);
-        for reader in &self.readers {
-            reader.unpark();
-        }
-        for thread in self.threads.drain(..) {
-            // A thread that panicked has nothing left to read.
-            let _ = thread.join();
-        }
+        Box::pin(async move { listing.await.unwrap_or(Err(Unlisted::Failed)) })
     }
 }
 
@@ -249,43 +176,26 @@ impl Bootstrap<Headless> for Files {
     }
 }
 
-/// Takes reads, writes, and listings and does each until it is told to stop, parking whenever there is none to take.
-fn work(shared: &Shared) {
-    loop {
-        while let Some(asked) = shared.asked.pop() {
-            match asked {
-                Asked::Read { file, mut lent, delivery } => {
-                    let bytes = read_whole(&file, &mut lent, shared.most_bytes);
-                    deliver(&delivery, Read { bytes, lent });
-                }
-                Asked::Write { file, sibling, bytes, delivery } => {
-                    deliver(&delivery, write_whole(&file, &sibling, &bytes).map_err(|_| Unwritten::Failed));
-                }
-                Asked::Append { file, bytes, delivery } => {
-                    deliver(&delivery, append_synced(&file, &bytes).map_err(|_| Unwritten::Failed));
-                }
-                Asked::List { directory, namespace, delivery } => {
-                    deliver(&delivery, list_whole(&directory, namespace).map_err(|error| unlisted(error.kind())));
-                }
-            }
+/// Runs one queued read, write, append, or listing on a blocking worker thread.
+fn run_asked(asked: Asked, most_bytes: usize) {
+    match asked {
+        Asked::Read { file, mut lent, delivery } => {
+            let bytes = read_whole(&file, &mut lent, most_bytes);
+            delivery.deliver(Read { bytes, lent });
         }
-        if shared.stopping.load(Ordering::Acquire) {
-            return;
+        Asked::Write { file, sibling, bytes, delivery } => {
+            delivery.deliver(write_whole(&file, &sibling, &bytes).map_err(|_| Unwritten::Failed));
         }
-        thread::park();
+        Asked::Append { file, bytes, delivery } => {
+            delivery.deliver(append_synced(&file, &bytes).map_err(|_| Unwritten::Failed));
+        }
+        Asked::List { directory, namespace, delivery } => {
+            delivery.deliver(list_whole(&directory, namespace).map_err(|error| unlisted(error.kind())));
+        }
     }
 }
 
-/// Hands `done` to the job polling `delivery`, waking it when it polled first.
-fn deliver<T>(delivery: &Mutex<Delivery<T>>, done: T) {
-    let was = mem::replace(&mut *delivered(delivery), Delivery::Done(done));
-    if let Delivery::Polled(waker) = was {
-        waker.wake();
-    }
-}
-
-/// The sibling of `file` a write numbered `number` goes to before it is renamed over `file`: in the same directory, so
-/// the rename replaces the file in one step, and named for this process and the write, so two writes never share one.
+/// The path of the temporary file a write to `file` writes and syncs before renaming over `file`.
 fn sibling(file: &Path, number: usize) -> PathBuf {
     let name = file.file_name().map_or_else(Default::default, |name| name.to_string_lossy().into_owned());
 
@@ -427,32 +337,5 @@ fn unread(kind: ErrorKind) -> Unread {
     match kind {
         ErrorKind::NotFound | ErrorKind::IsADirectory | ErrorKind::NotADirectory => Unread::Missing,
         _ => Unread::Failed,
-    }
-}
-
-/// Where a read or a write stands, whatever a thread that panicked holding it left.
-fn delivered<T>(delivery: &Mutex<Delivery<T>>) -> MutexGuard<'_, Delivery<T>> {
-    delivery.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// A read or a write, as the job that asked it polls it.
-struct Delivered<T> {
-    delivery: Shelf<T>,
-}
-
-impl<T: Outcome> Future for Delivered<T> {
-    type Output = T;
-
-    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut delivery = delivered(&self.delivery);
-        let was = mem::replace(&mut *delivery, Delivery::Handed);
-        match was {
-            Delivery::Done(done) => Poll::Ready(done),
-            Delivery::Asked | Delivery::Polled(_) => {
-                *delivery = Delivery::Polled(context.waker().clone());
-                Poll::Pending
-            }
-            Delivery::Handed => Poll::Ready(T::HANDED),
-        }
     }
 }

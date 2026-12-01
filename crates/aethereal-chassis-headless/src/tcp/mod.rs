@@ -5,30 +5,25 @@
 #[cfg(test)]
 mod tests;
 
+use crate::blocking::{BlockingPool, Deliver, Oneshot};
 use crate::{Headless, Poller};
 use aethereal_actor::Service;
 use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
 #[cfg(unix)]
 use aethereal_tcp::UnixDialing;
 use aethereal_tcp::{Dialer, Dialing, Tcp, TcpSettings, Undialed};
-use crossbeam_queue::SegQueue;
-use std::future::Future;
 use std::io;
 #[cfg(unix)]
 use std::io::ErrorKind;
-use std::mem;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::num::NonZeroUsize;
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::task::{Context, Poll, Waker};
-use std::thread::{self, JoinHandle, Thread};
+use std::thread;
 use std::time::Duration;
 
 /// The native host's dialer (ADR-0033): each dial done on one of threads of its own, which looks the name up and tries
@@ -36,23 +31,7 @@ use std::time::Duration;
 /// polls it, and is woken once it has connected or given up. Dropping the last reference to it stops its threads once
 /// each has finished what it was dialing; a lookup the resolver has not answered is not waited on past the dial's time.
 pub struct Dialers {
-    shared: Arc<Shared>,
-    /// The threads that dial, which the dials asked wake in turn.
-    dialing: Vec<Thread>,
-    /// Which of them the next dial asked wakes.
-    next: AtomicUsize,
-    /// Every thread, to join once they are told to stop.
-    threads: Vec<JoinHandle<()>>,
-}
-
-/// What the threads share: the dials asked and not yet taken, how long a lookup and each address are given, how a name
-/// is looked up, and whether to stop. The queue is how a dial crosses from the thread that polls it to one that blocks
-/// on the network, which no turn's mail reaches.
-struct Shared {
-    asked: SegQueue<Asked>,
-    within: Duration,
-    lookup: Lookup,
-    stopping: AtomicBool,
+    pool: BlockingPool<Asked>,
 }
 
 /// How a dial looks a name up: the platform's resolver, or one a test stands in its place. Shared, as each lookup runs
@@ -62,23 +41,10 @@ type Lookup = Arc<dyn Fn(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + Sync
 /// One dial asked: where to, and where its connection goes.
 enum Asked {
     /// To `port` on `host`, over TCP.
-    Host { host: String, port: u16, delivery: Arc<Mutex<Delivery<TcpStream>>> },
+    Host { host: String, port: u16, delivery: Deliver<Result<TcpStream, Undialed>> },
     /// To the Unix socket at `path`.
     #[cfg(unix)]
-    Path { path: PathBuf, delivery: Arc<Mutex<Delivery<UnixStream>>> },
-}
-
-/// Where a dial for a connection `S` stands, as the thread that dials and the job that polls it both see it. A lock, as
-/// the two are on different threads and either may come first.
-enum Delivery<S> {
-    /// Asked, and not yet polled.
-    Asked,
-    /// Polled before it had connected: woken once it has, or has given up.
-    Polled(Waker),
-    /// Dialed: the connection, or why there is none.
-    Dialed(Result<S, Undialed>),
-    /// Handed to the job that polled it.
-    Handed,
+    Path { path: PathBuf, delivery: Deliver<Result<UnixStream, Undialed>> },
 }
 
 impl Dialers {
@@ -101,22 +67,13 @@ impl Dialers {
     fn looking_up(threads: NonZeroUsize, within: Duration, lookup: Lookup) -> Self {
         // A connect given no time fails at once, so each address is given a millisecond at the least.
         let within = within.max(Duration::from_millis(1));
-        let shared = Arc::new(Shared { asked: SegQueue::new(), within, lookup, stopping: AtomicBool::new(false) });
-        let threads: Vec<JoinHandle<()>> = (0..threads.get())
-            .map(|number| {
-                let shared = Arc::clone(&shared);
-                #[allow(clippy::disallowed_methods)] // The native host owns the real threads (ADR-0001).
-                let spawned =
-                    thread::Builder::new().name(format!("aethereal-dial-{number}")).spawn(move || dial(&shared));
-                let Ok(thread) = spawned else {
-                    panic!("the host makes a thread to dial");
-                };
-                thread
-            })
-            .collect();
-        let dialing = threads.iter().map(|thread| thread.thread().clone()).collect();
+        let pool = BlockingPool::new("aethereal-dial", threads, move |asked| match asked {
+            Asked::Host { host, port, delivery } => delivery.deliver(connect(&lookup, within, host, port)),
+            #[cfg(unix)]
+            Asked::Path { path, delivery } => delivery.deliver(connect_unix(&path)),
+        });
 
-        Self { shared, dialing, next: AtomicUsize::new(0), threads }
+        Self { pool }
     }
 
     /// The dialer `settings` describe: as many threads as it says, one at the least, each address tried for as long as
@@ -131,29 +88,22 @@ impl Dialers {
 
         Self::new(threads, Duration::from_millis(u64::from(settings.dial_within_millis)))
     }
-
-    /// Queues `asked`, and wakes the next of its threads to take it.
-    fn ask(&self, asked: Asked) {
-        self.shared.asked.push(asked);
-        let dialer = self.next.fetch_add(1, Ordering::Relaxed) % self.dialing.len();
-        self.dialing[dialer].unpark();
-    }
 }
 
 impl Dialer for Dialers {
     fn dial<'a>(&'a self, host: &'a str, port: u16) -> Dialing<'a> {
-        let delivery = Arc::new(Mutex::new(Delivery::Asked));
-        self.ask(Asked::Host { host: String::from(host), port, delivery: Arc::clone(&delivery) });
+        let (delivery, oneshot) = Oneshot::pair();
+        self.pool.submit(Asked::Host { host: String::from(host), port, delivery });
 
-        Box::pin(Dial { delivery })
+        Box::pin(async move { oneshot.await.unwrap_or(Err(Undialed::Refused)) })
     }
 
     #[cfg(unix)]
     fn dial_unix<'a>(&'a self, path: &'a Path) -> UnixDialing<'a> {
-        let delivery = Arc::new(Mutex::new(Delivery::Asked));
-        self.ask(Asked::Path { path: path.to_path_buf(), delivery: Arc::clone(&delivery) });
+        let (delivery, oneshot) = Oneshot::pair();
+        self.pool.submit(Asked::Path { path: path.to_path_buf(), delivery });
 
-        Box::pin(Dial { delivery })
+        Box::pin(async move { oneshot.await.unwrap_or(Err(Undialed::Refused)) })
     }
 }
 
@@ -182,45 +132,15 @@ impl Bootstrap<Headless> for Tcp {
     }
 }
 
-impl Drop for Dialers {
-    fn drop(&mut self) {
-        self.shared.stopping.store(true, Ordering::Release);
-        for dialer in &self.dialing {
-            dialer.unpark();
-        }
-        for thread in self.threads.drain(..) {
-            // A thread that panicked has nothing left to dial.
-            let _ = thread.join();
-        }
-    }
-}
-
-/// Takes dials and does each until it is told to stop, parking whenever there is none to take.
-fn dial(shared: &Shared) {
-    loop {
-        while let Some(asked) = shared.asked.pop() {
-            match asked {
-                Asked::Host { host, port, delivery } => deliver(&delivery, connect(shared, host, port)),
-                #[cfg(unix)]
-                Asked::Path { path, delivery } => deliver(&delivery, connect_unix(&path)),
-            }
-        }
-        if shared.stopping.load(Ordering::Acquire) {
-            return;
-        }
-        thread::park();
-    }
-}
-
 /// A connection to `port` on `host`, set not to block: the name looked up within the dial's time, then each address it
 /// has tried in turn, for at most that time each.
-fn connect(shared: &Shared, host: String, port: u16) -> Result<TcpStream, Undialed> {
-    let addresses = look_up(Arc::clone(&shared.lookup), host, port, shared.within)?;
+fn connect(lookup: &Lookup, within: Duration, host: String, port: u16) -> Result<TcpStream, Undialed> {
+    let addresses = look_up(Arc::clone(lookup), host, port, within)?;
     let opened = |stream: &TcpStream| stream.set_nonblocking(true).is_ok();
 
     addresses
         .iter()
-        .find_map(|address| TcpStream::connect_timeout(address, shared.within).ok().filter(opened))
+        .find_map(|address| TcpStream::connect_timeout(address, within).ok().filter(opened))
         .ok_or(Undialed::Refused)
 }
 
@@ -262,39 +182,4 @@ fn connect_unix(path: &Path) -> Result<UnixStream, Undialed> {
     })?;
 
     stream.set_nonblocking(true).map(|()| stream).map_err(|_| Undialed::Refused)
-}
-
-/// Hands `dialed` to the dial `delivery` is of, waking the job that polled it if it has.
-fn deliver<S>(delivery: &Mutex<Delivery<S>>, dialed: Result<S, Undialed>) {
-    let was = mem::replace(&mut *delivered(delivery), Delivery::Dialed(dialed));
-    if let Delivery::Polled(waker) = was {
-        waker.wake();
-    }
-}
-
-/// Where a dial stands, whatever a thread that panicked holding it left.
-fn delivered<S>(delivery: &Mutex<Delivery<S>>) -> MutexGuard<'_, Delivery<S>> {
-    delivery.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// A dial for a connection `S`, as the job that asked it polls it.
-struct Dial<S> {
-    delivery: Arc<Mutex<Delivery<S>>>,
-}
-
-impl<S> Future for Dial<S> {
-    type Output = Result<S, Undialed>;
-
-    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut delivery = delivered(&self.delivery);
-        let was = mem::replace(&mut *delivery, Delivery::Handed);
-        match was {
-            Delivery::Dialed(dialed) => Poll::Ready(dialed),
-            Delivery::Asked | Delivery::Polled(_) => {
-                *delivery = Delivery::Polled(context.waker().clone());
-                Poll::Pending
-            }
-            Delivery::Handed => Poll::Ready(Err(Undialed::Refused)),
-        }
-    }
 }

@@ -3,13 +3,14 @@
 mod disk;
 
 use crate::Headless;
-use crate::errands::Errands;
+use crate::blocking::{BlockingPool, Errand};
 use aethereal_actor::Service;
 use aethereal_store::{
     Copying, DropName, Keeping, Launching, RecordFile, Recounting, Stockroom, Store, StoreHash, StoreSettings,
     Uncopied, Unkept,
 };
 use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,7 +27,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub struct StoreDirectory {
     /// The store's directory.
     root: PathBuf,
-    errands: Errands,
+    errands: BlockingPool<Errand>,
     /// The number the next copy's file is written under, until it is renamed to its hash. An atomic, as the store's
     /// jobs ask from the runners' threads, whichever polls them; a copy from a run before that crashed is removed by the
     /// recount, so the numbers need not outlive the process.
@@ -43,7 +44,7 @@ impl StoreDirectory {
     pub fn new(settings: &StoreSettings) -> Self {
         Self {
             root: PathBuf::from(&settings.root),
-            errands: Errands::new("aethereal-store"),
+            errands: BlockingPool::errands("aethereal-store", NonZeroUsize::MIN),
             next_copy: AtomicU64::new(0),
         }
     }
