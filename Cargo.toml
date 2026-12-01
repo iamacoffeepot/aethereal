@@ -81,7 +81,7 @@ pollster = "1.0.1"
 proc-macro2 = "1"
 quote = "1"
 rustc-hash = "2.1.3"
-syn = { version = "2", features = ["full"] }
+syn = { version = "3", features = ["full"] }
 
 [profile.dev]
 debug = "line-tables-only"

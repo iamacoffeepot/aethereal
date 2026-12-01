@@ -44,7 +44,7 @@ wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl"
 # source by the C++ compiler, so no library is installed beside the engine. Its assembly is built only when `nasm` is
 # found, and the C++ alone encodes where it is not (ADR-0045). A browser's engine has no encoder, and records no clip.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-openh264 = { version = "=0.9.9", default-features = false, features = ["source"], optional = true }
+openh264 = { version = "=0.9.10", default-features = false, features = ["source"], optional = true }
 
 # A browser's GPU is WebGPU, used on the page's one thread, so what it makes is never shared between threads: that is
 # what lets the GPU be a resource, which is `Send` (ADR-0010). The backend is the browser chassis's, which enables

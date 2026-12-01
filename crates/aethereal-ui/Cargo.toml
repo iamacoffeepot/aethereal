@@ -37,7 +37,7 @@ aethereal-tools = { path = "../aethereal-tools", optional = true }
 png = { version = "=0.18.1" }
 zune-jpeg = { version = "=0.5.15", default-features = false, features = ["std"] }
 pulldown-cmark = { version = "=0.13.6", default-features = false }
-taffy = { version = "=0.15.1", default-features = false, features = ["std", "flexbox", "grid"] }
+taffy = { version = "=0.16.0", default-features = false, features = ["std", "flexbox", "grid"] }
 
 # The program's tests make its pipeline on the device that draws nothing, which checks it on every machine, and draw its
 # records on whatever adapter the machine has, by the desktop chassis's backends, skipping without one.
