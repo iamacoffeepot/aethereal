@@ -9,8 +9,8 @@ use crate::heads::{self, Became, HEADS};
 use crate::stream::Queued;
 use crate::{BySeat, Context, lives, log, stages};
 use aethereal_actor::{
-    Awaited, BlobId, Bytes, Declared, Effect, Fault, Guests, Level, LiveGuest, MailId, Moving, Seated, Staged, Table,
-    Tied, Unkept, Unstaged, Upgrade, WaitsOn, What, unkept,
+    Asking, Awaited, BlobId, Bytes, Check, Declared, Effect, Fault, Guests, Level, LiveGuest, MailId, Moving, Seated,
+    Staged, Table, Tied, Unkept, Unstaged, Upgrade, WaitsOn, What, unkept,
 };
 use aethereal_data::{ActorId, ActorPath, KindId, KindName};
 use std::slice;
@@ -361,22 +361,33 @@ impl Engine {
         true
     }
 
-    /// Stages each guest of the group of the publish numbered `publish`, `members`, onto its new code, and once every
-    /// one is, commits each move: the table and each guest's seat learn its new type as the moves are folded, and each
-    /// guest logs its move. When one is not staged, each staged one is undone, so every guest runs its old code with
-    /// the state it had: the group is parked when the new code did not take a guest's state, and looked at again after
-    /// the next step when the old code broke giving one up, without the guests that ended with it.
+    /// Stages each guest of the group of the publish numbered `publish`, `members`, onto its new code, every reference
+    /// its new state and the contexts of its asks hold checked against the code its actor runs once the group has
+    /// moved, and once every one is, commits each move: the table and each guest's seat learn its new type as the moves
+    /// are folded, each guest's holder set is made what its new state and its asks hold, the resources it no longer
+    /// holds a handle to are let go of, and each guest logs its move. When one is not staged, each staged one is
+    /// undone, so every guest runs its old code with the state it had: the group is parked when the new code did not
+    /// take a guest's state, or a reference it would hold fails its check, and looked at again after the next step when
+    /// the old code broke giving one up, without the guests that ended with it.
     fn move_each(&mut self, publish: u64, members: Vec<Member>) {
+        let mut group: Vec<(ActorId, &'static Declared)> =
+            members.iter().map(|member| (member.me.id, member.onto)).collect();
+        group.sort_unstable_by_key(|(guest, _)| guest.bits());
         let mut staged: Vec<Staged> = Vec::with_capacity(members.len());
         for member in &members {
             let Member { me, part, .. } = *member;
             let stage = {
-                let Self { actors, instances, .. } = self;
-                let Some(moving) = moving(&mut actors[part], me) else {
+                let Self { actors, instances, table, .. } = self;
+                let Some(Held { actor: Holding::Here(actor), waiting, .. }) = actors[part].get_mut(me) else {
                     self.unstage_each(&members, staged);
                     return;
                 };
-                moving.stage(&member.head, &mut instances[part])
+                let Some(moving) = actor.moving() else {
+                    self.unstage_each(&members, staged);
+                    return;
+                };
+                let asks: Vec<&Asking> = waiting.awaits().map(|(_, awaited)| awaited.asking()).collect();
+                moving.stage(&member.head, &mut instances[part], Check::new(&*table, &group, &asks))
             };
             self.stats.measure(part, &self.instances[part]);
             match stage {
@@ -401,6 +412,9 @@ impl Engine {
         for (member, staged) in members.into_iter().zip(staged) {
             let Member { me, part, onto, .. } = member;
             let (made, absent) = (staged.made(), staged.absent().to_vec());
+            if let Some(held) = self.actors[part].get_mut(me) {
+                held.keeping.moved(me, staged.holds(), &mut effects);
+            }
             {
                 let Self { actors, instances, .. } = self;
                 // Each guest was staged in this look, so each is here.

@@ -546,6 +546,14 @@ impl<H: Steps> Harness<H> {
         self.host.engine().table().holding(id)
     }
 
+    /// How many resources the actor `actor` refers to holds, its own or arriving for it, as of the last step: none when
+    /// it has ended (ADR-0010).
+    pub fn resources(&mut self, actor: impl Into<ErasedActorRef>) -> usize {
+        let seated = actor.into().seated();
+
+        self.host.engine().resources(seated)
+    }
+
     /// The state of the actor `actor` refers to, as of the last step.
     ///
     /// # Errors

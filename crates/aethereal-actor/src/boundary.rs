@@ -445,6 +445,17 @@ pub struct WithinReader<'a> {
     pins: PhantomData<&'a ()>,
     /// What it does with each protocol reference it reads (ADR-0054).
     refs: Refs<'a>,
+    /// What it does with the ticket of each handle it reads (ADR-0010, ADR-0054).
+    tickets: Tickets<'a>,
+}
+
+/// What a reader at [`Within`] does with the ticket of each handle it reads (ADR-0010, ADR-0054).
+pub enum Tickets<'a> {
+    /// Nothing: what a ticket names is checked where it is used.
+    Unnoted,
+    /// Notes each here: what a moved guest's new code reads of what it holds, so each resource it no longer holds a
+    /// handle to is let go of as it moves.
+    Noted(&'a mut Vec<u64>),
 }
 
 impl<'a> WithinReader<'a> {
@@ -452,14 +463,26 @@ impl<'a> WithinReader<'a> {
     /// says.
     #[cfg(feature = "std")]
     pub(crate) const fn of(pins: &'a [crate::Bytes], refs: Refs<'a>) -> Self {
-        Self { pins, refs }
+        Self { pins, refs, tickets: Tickets::Unnoted }
     }
 
     /// A reader at [`Within`], where no blob is referred to, which does with each protocol reference it reads as `refs`
     /// says.
     #[cfg(not(feature = "std"))]
     pub(crate) const fn of(refs: Refs<'a>) -> Self {
-        Self { pins: PhantomData, refs }
+        Self { pins: PhantomData, refs, tickets: Tickets::Unnoted }
+    }
+
+    /// A reader as [`Self::of`] makes one, which does with the ticket of each handle it reads as `tickets` says.
+    pub(crate) fn with_tickets(self, tickets: Tickets<'a>) -> Self {
+        Self { tickets, ..self }
+    }
+
+    /// Takes in the ticket of a handle read, as the reader does.
+    pub(crate) fn ticket(&mut self, ticket: u64) {
+        if let Tickets::Noted(noted) = &mut self.tickets {
+            noted.push(ticket);
+        }
     }
 
     /// A copy of the pin the bytes keep on the blob `blob`: none when they keep none, as the reference does not belong

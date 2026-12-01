@@ -95,7 +95,10 @@ impl<R: Resource> Encode<Within> for Handle<R> {
 
 impl<R: Resource> Decode<Within> for Handle<R> {
     fn decode(input: &mut Reader<'_, Within>) -> Result<Self, DecodeError> {
-        Ok(Self::new(u64::decode(input)?))
+        let ticket = u64::decode(input)?;
+        input.offers().ticket(ticket);
+
+        Ok(Self::new(ticket))
     }
 }
 
@@ -266,6 +269,22 @@ impl Keeping {
     /// made in its `begin` in (ADR-0054).
     pub(crate) const fn held_mut(&mut self) -> &mut HolderSet {
         &mut self.held
+    }
+
+    /// Takes in what its actor, `by`, a guest, holds once it has moved onto new code, as its new code read its new
+    /// state and the context of each ask it still waits on: makes what it holds of its proofs `relies`, asking into
+    /// `effects` for what that changes, as [`HolderSet::moved`] does, and lets go of each resource of its own none of
+    /// `tickets` names, as no handle to it is left (ADR-0010, ADR-0054). What arrives for it with mail it has not
+    /// handled yet stays.
+    pub fn moved(&mut self, by: Seated, (relies, tickets): (&HolderSet, &[u64]), effects: &mut Vec<Effect>) {
+        self.held.moved(by, relies, effects);
+        self.resources.keep_held(tickets);
+    }
+
+    /// How many resources it holds, its own or arriving for it.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.resources.count()
     }
 
     /// Lets go of every reliance it holds as its actor, `by`, ends, asking into `effects` for each, as
@@ -487,6 +506,24 @@ impl Resources {
         match &self.holding {
             Holding::Never => false,
             Holding::Holds(holdings) => holdings.held.iter().any(|keep| keep.ticket() == ticket),
+        }
+    }
+
+    /// Lets go of each resource of its own none of `held` names; what arrives for it stays (ADR-0054).
+    fn keep_held(&mut self, held: &[u64]) {
+        if let Some(kept) = self.held() {
+            kept.retain(|keep| match keep {
+                Keep::Mine(kept) => held.contains(&kept.ticket),
+                Keep::Arriving { .. } => true,
+            });
+        }
+    }
+
+    /// How many resources it holds, its own or arriving for it.
+    fn count(&self) -> usize {
+        match &self.holding {
+            Holding::Never => 0,
+            Holding::Holds(holdings) => holdings.held.len(),
         }
     }
 

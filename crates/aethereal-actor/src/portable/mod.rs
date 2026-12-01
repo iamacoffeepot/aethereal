@@ -327,6 +327,22 @@ pub enum TakeOverError {
     /// The layouts differ and this version wrote no `take_over`: what [`Upgrades::take_over`](crate::Upgrades)
     /// answers until it is written.
     Unwritten,
+    /// A reference the new state holds where `at` says is to an actor whose code, once the group has moved, does not
+    /// keep the reference's protocol: the modules were built against kinds that disagree. What the engine finds as it
+    /// checks every reference a guest will hold before its group moves (ADR-0054).
+    Unproven { at: HeldAt },
+}
+
+/// Where a guest that moves holds a reference: in a field of its new state, or in the context of an ask it still waits
+/// on (ADR-0054).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldAt {
+    /// In the top-level field of this name.
+    Field(&'static str),
+    /// In its new state, whose top level has no named field to name: an enum, say.
+    State,
+    /// In the context of its ask of this count, which its new code is handed with the ask's answer.
+    Ask(u64),
 }
 
 impl TakeOverError {
@@ -351,6 +367,17 @@ impl fmt::Display for TakeOverError {
             Self::Unreadable(error) => write!(f, "the old state does not read: {error}"),
             Self::Missing { field } => write!(f, "the old state has no `{field}`"),
             Self::Unwritten => f.write_str("the layout changed and no `take_over` is written"),
+            Self::Unproven { at } => write!(f, "{at} holds a reference its actor's code, once moved, does not keep"),
+        }
+    }
+}
+
+impl fmt::Display for HeldAt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Field(field) => write!(f, "`{field}`"),
+            Self::State => f.write_str("the new state"),
+            Self::Ask(count) => write!(f, "the context of ask {count}"),
         }
     }
 }

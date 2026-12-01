@@ -119,7 +119,9 @@ pub use path::{
 pub use placement::{
     Anywhere, AtTop, ChildOf, ListsChild, ParentOf, Parented, Placement, PlacesBeneath, Recursive, Root, Spawner, Top,
 };
-pub use portable::{OldFields, OldState, OldValue, OldValues, OldVariant, Portability, Portable, TakeOverError};
+pub use portable::{
+    HeldAt, OldFields, OldState, OldValue, OldValues, OldVariant, Portability, Portable, TakeOverError,
+};
 pub use publisher::Publisher;
 #[cfg(feature = "std")]
 pub use randomness::{Randomness, Unfilled};
@@ -157,7 +159,7 @@ pub use turn::{
     StoodUp, Toward, Trapped, Turn, Turning, Unspawned, Vantage, Why,
 };
 #[cfg(feature = "std")]
-pub use upgrade::{Broken, Moving, Staged, Unstaged};
+pub use upgrade::{Broken, Check, Moving, Staged, Unstaged};
 pub use upgrade::{Upgrade, Upgrades};
 pub use written::Written;
 

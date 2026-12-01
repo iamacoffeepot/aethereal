@@ -161,6 +161,9 @@ pub enum Record {
     /// The actor relies on the guest `on` stands for for nothing from now on, as that guest has ended and its seat
     /// dropped what it held of it (ADR-0054).
     Unholds { on: ActorId },
+    /// The actor, a guest that moved, no longer relies on the guest `on` stands for for `relying`, as its seat does
+    /// not (ADR-0054).
+    Unheld { on: ActorId, relying: Relying },
 }
 
 impl Entry {
@@ -259,6 +262,14 @@ impl View for Actors {
                     }
                 }
             }
+            Record::Unheld { on, relying } => {
+                if let Some(held) = shard.holding.get_mut(&key) {
+                    held.retain(|&(guest, held)| (guest, held) != (on, relying));
+                    if held.is_empty() {
+                        shard.holding.remove(&key);
+                    }
+                }
+            }
             // An actor that ended in the step it moved in is kept as it was.
             Record::Moved { made } => {
                 if let Some(entry) = shard.live.get_mut(&key) {
@@ -287,6 +298,7 @@ fn record(effect: &Effect) -> Option<(u64, Record)> {
         What::Unrelied { on, relying } => (*on, Record::Unrelied(*relying)),
         What::Holding { on, relying } => (by, Record::Relies { on: *on, relying: *relying }),
         What::Unholding { on } => (by, Record::Unholds { on: *on }),
+        What::Unheld { on, relying } => (by, Record::Unheld { on: *on, relying: *relying }),
         _ => {
             let (child, segment) = spawned(effect)?;
             let from = made_from(effect)?;

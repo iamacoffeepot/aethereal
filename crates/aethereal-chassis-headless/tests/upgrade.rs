@@ -7,7 +7,8 @@
 
 use aethereal_actor::{
     Actor, ActorName, ActorRef, Answered, Beginning, Bytes, Ended, Entry, Fault, Given, Handle, How, Level, Origin,
-    Publisher, Reaches, Root, Seated, Standing, Table, Tick, Turn, Unanswered, Upgrade, WaitsOn, actor, path,
+    Publisher, Reaches, Reliance, Relied, Relying, Root, Seated, Standing, Table, Tick, Turn, Unanswered, Upgrade,
+    WaitsOn, actor, path,
 };
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_data::{ActorPath, Bound, Kind, KindId, PathSegment, Plain};
@@ -1030,6 +1031,173 @@ fn a_group_held_by_an_ask_is_recorded_by_the_guest_that_asked_and_its_steps_coun
     let asked = |steps| Some((asker.clone(), Standing::Waiting { on: WaitsOn::Ask, steps }));
     assert_eq!(standings, [asked(1), asked(2), None]);
     Ok(())
+}
+
+/// A program of one part that runs guests with wasmtime and no fused hops, so each piece of mail is handled in a step
+/// after the one it was sent in: the echo put as code, the roots a test makes from it, the library, and the blob of the
+/// echo's second build.
+struct Echoes {
+    harness: Harness<Bench>,
+    library: ActorRef<Library>,
+    second: Bytes,
+}
+
+/// The [`Echoes`] whose roots `roots` makes in the engine from the echo's code.
+fn echoes(roots: impl FnOnce(&mut Engine, &Bytes) -> Result<(), Unheard>) -> Result<Echoes, Unheard> {
+    let mut engine =
+        Engine::new(NonZeroUsize::MIN, 1024, 1 << 20, 1 << 23, 0).with_guests(Arc::new(Runtime::default())).ready();
+    let (Ok(first), Ok(second)) = (engine.put_code(ECHO.to_vec()), engine.put_code(ECHO_V2.to_vec())) else {
+        panic!("the echo guest's builds are fit to run");
+    };
+    roots(&mut engine, &first)?;
+    let Ok(publisher) = engine.publisher() else {
+        panic!("the engine hands out its publisher once");
+    };
+    engine.add_root::<Library>(&(), Shelves { publisher })?;
+    let mut harness = Harness::bare(engine)?;
+    let library = harness.root::<Library>();
+
+    Ok(Echoes { harness, library, second })
+}
+
+/// The path of the root singleton of the type `K`.
+fn root_path<K: Kind>() -> ActorPath {
+    ActorPath::from_root(&PathSegment::new(K::NAME, &()))
+}
+
+/// The dropper under the key 1, a root.
+fn dropper(harness: &mut Harness<Bench>) -> ActorRef<echo::Dropper> {
+    let path = ActorPath::from_root(&PathSegment::new(echo::Dropper::NAME, &1_u64));
+    let Some(seated) = Table::resolve(harness.host().engine().table(), &path) else {
+        panic!("the program has a dropper under 1");
+    };
+
+    ActorRef::found(seated)
+}
+
+/// The line a guest logs as its group is parked on publish 1, its new state holding, where `at` says, a reference that
+/// fails its check.
+fn parked_holding(at: &str) -> String {
+    format!("did not move to publish 1: {at} holds a reference its actor's code, once moved, does not keep; parked")
+}
+
+#[test]
+fn a_reference_a_take_over_keeps_whose_actor_moves_off_its_protocol_parks_the_group_naming_the_field()
+-> Result<(), Unheard> {
+    // Catches a group moved though a reference a guest's new state holds no longer proves what it says: the pinner's
+    // second version keeps its reference to the dropper, proven for pings, which the dropper's second version, moving
+    // with it, does not take, so mail sent through it would go unhandled. And a refusal that leaves the dropper, staged
+    // before the pinner, on its new code, or does not name where the pinner holds the reference.
+    let Echoes { mut harness, library, second } = echoes(|engine, first| {
+        engine.add_root_from::<echo::Dropper>(first, &1, &echo::MoverConfig { holds: false })?;
+        let at = ActorPath::from_root(&PathSegment::new(echo::Dropper::NAME, &1_u64));
+        engine.add_root_from::<echo::Pinner>(first, &(), &echo::RelyingOn { at })?;
+        Ok(())
+    })?;
+    let (pinner, dropper) = (harness.root::<echo::Pinner>(), dropper(&mut harness));
+    harness.tell(library, &Publish { blob: second })?;
+    harness.settle();
+
+    assert_eq!(lines(&mut harness, pinner, Level::Error), [parked_holding("`pings`")]);
+    assert_eq!(handled(probe(&mut harness, pinner)?), Ok((1, 0)), "the pinner runs its old code");
+    assert_eq!(handled(probe(&mut harness, dropper)?), Ok((1, 1)), "and so does the dropper, unstaged with it");
+    Ok(())
+}
+
+#[test]
+fn a_reference_to_a_guest_of_the_same_group_is_checked_against_the_code_it_moves_onto() -> Result<(), Unheard> {
+    // Catches a reference checked against the code its actor runs as the group is looked at, not the code it runs once
+    // the group has moved: the marker's second version reads its reference to the tallier as one proven for marks
+    // answered with a pong, which the tallier's second version, moving with it, answers so and its first does not, and
+    // the group would be parked for a reference that holds. And a holder set left as the old code made it: the tallier
+    // would still be counted on for told marks, which nothing the marker holds proves, and not for marks answered.
+    let Echoes { mut harness, library, second } = echoes(|engine, first| {
+        engine.add_root_from::<echo::Tallier>(first, &(), &echo::MoverConfig { holds: false })?;
+        let at = root_path::<echo::Tallier>();
+        engine.add_root_from::<echo::Marker>(first, &(), &echo::RelyingOn { at })?;
+        Ok(())
+    })?;
+    let (marker, tallier) = (harness.root::<echo::Marker>(), harness.root::<echo::Tallier>());
+    harness.settle();
+    let before = relied_on(&mut harness, tallier);
+    harness.tell(library, &Publish { blob: second })?;
+    harness.settle();
+
+    let (mark, pong) = (KindId::of::<echo::Mark>(), KindId::of::<echo::Pong>());
+    let told = Reliance { relying: Relying::told(mark), holders: 1 };
+    let answered = Reliance { relying: Relying::answered(mark, &[pong]), holders: 1 };
+    assert_eq!(before, [told]);
+    assert_eq!(lines(&mut harness, marker, Level::Error), Vec::<String>::new());
+    assert_eq!(handled(probe(&mut harness, marker)?), Ok((2, 0)), "the marker moved");
+    assert_eq!(relied_on(&mut harness, tallier), [answered], "relied on for what the marker's new state proves");
+    Ok(())
+}
+
+#[test]
+fn a_reference_in_the_context_of_an_ask_still_out_whose_actor_moves_off_its_protocol_parks_the_group_naming_the_ask()
+-> Result<(), Unheard> {
+    // Catches a check that reads the new state alone: the scout's ask of the keeper keeps a reference to the dropper,
+    // proven for pings, in its context, which the scout's new code would be handed with the answer, though the
+    // dropper's second version, moving with it, does not take pings.
+    let Echoes { mut harness, library, second } = echoes(|engine, first| {
+        let config = echo::MoverConfig { holds: false };
+        engine.add_root_from::<echo::Keeper>(first, &(), &config)?;
+        engine.add_root_from::<echo::Dropper>(first, &1, &config)?;
+        let at = ActorPath::from_root(&PathSegment::new(echo::Dropper::NAME, &1_u64));
+        engine.add_root_from::<echo::Scout>(first, &(), &echo::RelyingOn { at })?;
+        Ok(())
+    })?;
+    let scout = harness.root::<echo::Scout>();
+    harness.tell(scout, &echo::AskKeeper)?;
+    harness.tell(library, &Publish { blob: second })?;
+    harness.settle();
+
+    assert_eq!(lines(&mut harness, scout, Level::Error), [parked_holding("the context of ask 1")]);
+    assert_eq!(handled(probe(&mut harness, scout)?), Ok((1, 1)), "its old code took the answer");
+    Ok(())
+}
+
+#[test]
+fn a_handle_a_take_over_drops_is_let_go_of_as_its_guest_moves_and_one_in_the_context_of_an_ask_is_kept()
+-> Result<(), Unheard> {
+    // Catches a move that leaves a guest the resources its old state held and its new state does not, which nothing
+    // can reach again and which would stay with it until it closes: the lantern's second version drops the lamps its
+    // state held. And a release that reads the new state alone, which would let go of the lamp the ask's context holds,
+    // which the answer hands back to the lantern's new code.
+    let Echoes { mut harness, library, second } = echoes(|engine, first| {
+        engine.add_root_from::<echo::Keeper>(first, &(), &echo::MoverConfig { holds: false })?;
+        let lamps = vec![engine.hand(echo::Lamp { light: 1 }), engine.hand(echo::Lamp { light: 2 })];
+        engine.add_root_from::<echo::Lantern>(first, &(), &echo::Lanterns { lamps })?;
+        Ok(())
+    })?;
+    let lantern = harness.root::<echo::Lantern>();
+    harness.settle();
+    let before = harness.resources(lantern);
+    harness.tell(lantern, &echo::AskKeeper)?;
+    harness.tell(library, &Publish { blob: second })?;
+    harness.step();
+    let moved = (lines(&mut harness, lantern, Level::Info), harness.resources(lantern));
+    harness.settle();
+
+    let moved_line = vec![String::from("moved to publish 1; absent: lit, moved")];
+    assert_eq!(before, 2);
+    assert_eq!(moved, (moved_line, 1), "it keeps the lamp of the ask alone");
+    assert_eq!(harness.resources(lantern), 1, "the answer handed the lamp to its new code");
+    assert_eq!(lines(&mut harness, lantern, Level::Error), Vec::<String>::new());
+    Ok(())
+}
+
+/// What the actor `actor` refers to is relied on for, as of the last step, when it is a live guest.
+///
+/// # Panics
+///
+/// When it is not.
+fn relied_on<A>(harness: &mut Harness<Bench>, actor: ActorRef<A>) -> Vec<Reliance> {
+    let Relied::Guest { reliances, .. } = harness.relied(actor) else {
+        panic!("the actor is a live guest");
+    };
+
+    reliances.all().to_vec()
 }
 
 #[test]

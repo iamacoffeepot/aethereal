@@ -17,17 +17,18 @@
 
 use aethereal_actor::records::{
     self, Born, CancelRecord, ClaimRecord, Gone, Handed, HoldRecord, HolderRecord, ItemHead, JobRecord, Kept, Keying,
-    LineRecord, Naming, Other, OutHead, Parent, PinRecord, RefRecord, Requesting, SendRecord, Span, SpawnRecord,
-    Spawning, StageRecord, StoodRecord, Stopped, TakenOver, TurnEnds, UnreadRecord, WatchRecord, blob_at, refusal,
+    LineRecord, Naming, Other, OutHead, Parent, PinRecord, RefRecord, Requesting, Reread, SendRecord, Span,
+    SpawnRecord, Spawning, StageRecord, StoodRecord, Stopped, TakenOver, TurnEnds, UnreadRecord, Waited, WatchRecord,
+    blob_at, refusal,
 };
 use aethereal_actor::section::{self, Made};
 use aethereal_actor::{
-    Above, Arena, Asked, Batch, Birth, BlobHash, BlobId, BlobType, Broke, Broken, Bytes, Children, Claimed, Declared,
-    Defers, Due, FalseRely, FalseSend, FalseStage, FalseWatch, Fault, Gift, Guests, Holds, Hosted, How, Instances,
-    Item, Keeping, Loadable, Maker, Memory as InstanceMemory, Moving, NoDefers, NotHeld, NotOwed, Peeked, Pinning,
-    Preparing, Proof, ProtocolId, Puts, Reads, Refused, Relying, Request, Runs, SeatNumber, Seated, Seats, SenderType,
-    SentAs, Staged, StoodUp, Table, Tie, Tied, Turning, Unfit, Unspawned, Unstaged, Upgrade, Was, Why, Written,
-    holders, take_loose_ticket,
+    Above, Arena, Asked, Asking, Batch, Birth, BlobHash, BlobId, BlobType, Broke, Broken, Bytes, Check, Children,
+    Claimed, Declared, Defers, Due, FalseRely, FalseSend, FalseStage, FalseWatch, Fault, Gift, Guests, HolderSet,
+    Holds, Hosted, How, Instances, Item, Keeping, Loadable, Maker, Memory as InstanceMemory, Moving, NoDefers, NotHeld,
+    NotOwed, Peeked, Pinning, Preparing, Proof, ProtocolId, Puts, Reads, Refused, Relying, Request, Runs, SeatNumber,
+    Seated, Seats, SenderType, SentAs, Staged, StoodUp, Table, Tie, Tied, Turning, Unfit, Unspawned, Unstaged, Upgrade,
+    Was, Why, Written, holders, take_loose_ticket,
 };
 use aethereal_data::{
     ActorId, ActorPath, Budget, KeyName, KindId, KindName, SchemaNode, SchemaNodes, from_bytes, to_bytes,
@@ -113,6 +114,7 @@ struct Instance {
     turns: TypedFunc<(u32, u32, u32, u64), u64>,
     upgrade: TypedFunc<u32, u32>,
     take_over: TypedFunc<(u32, u64, u64, u32), u64>,
+    reread: TypedFunc<(u32, u32), u64>,
     pins: TypedFunc<(), u64>,
     holders: TypedFunc<(), u64>,
     end: TypedFunc<(u32, u32), u64>,
@@ -152,10 +154,24 @@ enum Lending {
     /// memory of the instance it is made into, which the instance found as it was loaded: so a call out reads and
     /// writes its guest's memory without finding the export by name.
     During { answering: NonNull<Answering<'static>>, memory: Memory },
+    /// A move's read of what a guest holds is under way, lent what proves each reference it reads, which lives on the
+    /// caller's stack for the call, with the memory of the instance it is made into: it makes no call out but a read's
+    /// proof, and any other traps it (ADR-0054).
+    Moving { checking: NonNull<Checking<'static>>, memory: Memory },
 }
 
-// SAFETY: a `Lending` crosses threads only as `Between`, when the instance moves with its part: it is `During` only
-// for the length of one call into the instance, on the thread that makes it, which sets it back before it returns.
+/// What a move's read of what a guest holds, its new state and the context of each ask it still waits on, proves each
+/// reference it reads against, and what the proofs found: each guest the guest relies on once it has moved (ADR-0054).
+struct Checking<'a> {
+    /// What each reference is checked against.
+    check: Check<'a>,
+    /// Each reference kept so far, by the guest it reaches, the protocol, and the type it was proven of.
+    relies: HolderSet,
+}
+
+// SAFETY: a `Lending` crosses threads only as `Between`, when the instance moves with its part: it is `During` or
+// `Moving` only for the length of one call into the instance, on the thread that makes it, which sets it back before it
+// returns.
 unsafe impl Send for Lending {}
 
 /// What a call's calls out are answered from: what its batch, or its root's `begin`, was lent, the instances of its
@@ -366,7 +382,7 @@ impl Runtime {
         let exports = ["memory", "aethereal_inbox", "aethereal_out", "aethereal_begin", "aethereal_take_in"];
         let more = ["aethereal_take_out", "aethereal_turns", "aethereal_pins", "aethereal_end", "aethereal_drop"];
         let more = more.into_iter().chain(["aethereal_read_limit", "aethereal_holders", "aethereal_upgrade"]);
-        let more = more.chain(["aethereal_take_over"]);
+        let more = more.chain(["aethereal_take_over", "aethereal_reread"]);
         for export in exports.into_iter().chain(more) {
             let has = module.get_export(export).is_some();
             if !has {
@@ -537,8 +553,12 @@ fn relies_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
         "aethereal_reads",
         |mut caller: Caller<'_, Lending>, turn: u32, by: u64, id: u64, seat: u64, at: u32, len: u32| {
             let (by, on) = (ActorId::new(by), Seated { id: ActorId::new(id), seat: SeatNumber::new(seat) });
+            let span = Span { at, len };
+            if let Lending::Moving { checking, memory } = *caller.data() {
+                return Ok(moving_reads(&caller, (checking, memory), span, on.id).code());
+            }
             // What lies outside the guest's memory, or does not read back, is kept by no type.
-            answer_reading(&mut caller, Span { at, len }, |answering, written| {
+            answer_reading(&mut caller, span, |answering, written| {
                 let proof = written.map_or(Proof::Unkept, |written| answering.reads(turn, (by, on), written));
 
                 proof.code()
@@ -555,6 +575,45 @@ fn relies_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
     )?;
 
     Ok(())
+}
+
+/// What the proof of a reference to the actor `on` names, which a move's read of what a guest holds read, for the
+/// protocol the bytes `span` says lie in the guest's memory hold, finds, as `checking` proves it: kept by no type when
+/// they lie outside it, or do not read back (ADR-0054).
+fn moving_reads(
+    caller: &Caller<'_, Lending>,
+    (mut checking, memory): (NonNull<Checking<'static>>, Memory),
+    span: Span,
+    on: ActorId,
+) -> Proof {
+    // SAFETY: `Moving` holds a pointer to the `Checking` its call lent, which lives on the stack of `Instance::reread`
+    // for the call, and is set back to `Between` before that returns. The guest's call out runs within that call, on
+    // its thread, and nothing else reaches the `Checking` while it runs.
+    let checking = unsafe { checking.as_mut() };
+
+    lying(memory.data(caller), span).map_or(Proof::Unkept, |written| checking.reads(on, written))
+}
+
+impl Checking<'_> {
+    /// What the proof of a reference to the actor `on` stands for, for the protocol `written` holds, one [`Relying`]
+    /// after another as [`Relying::to_bytes`] writes them, finds against the code `on` runs once the group has moved,
+    /// as a cast's proof does: when it is kept, the guest relies on `on` for it once it has moved. Bytes that do not
+    /// read back are kept by no type.
+    fn reads(&mut self, on: ActorId, written: &[u8]) -> Proof {
+        let Some(declared) = self.check.declared(on) else {
+            return Proof::Ended;
+        };
+        let Some(relying) = Relying::read_all(written) else {
+            return Proof::Unkept;
+        };
+        let kept = relying.clone().all(|relying| relying.kept_by(declared));
+        if !kept {
+            return Proof::Unkept;
+        }
+        self.relies.hold(on, (ProtocolId::written(written), declared), relying);
+
+        Proof::Kept
+    }
 }
 
 /// Writes `seated`, its id and seat, as 16 bytes into the guest's memory at `at`.
@@ -1357,6 +1416,7 @@ impl Instance {
         let limit = instance.get_typed_func::<u32, ()>(&mut store, "aethereal_read_limit");
         let upgrade = instance.get_typed_func(&mut store, "aethereal_upgrade");
         let take_over = instance.get_typed_func(&mut store, "aethereal_take_over");
+        let reread = instance.get_typed_func(&mut store, "aethereal_reread");
         let (Some(memory), Ok(inbox), Ok(out), Ok(begin), Ok(take_in), Ok(take_out), Ok(turns), Ok(pins), Ok(end)) =
             (memory, inbox, out, begin, take_in, take_out, turns, pins, end)
         else {
@@ -1365,7 +1425,7 @@ impl Instance {
         let (Ok(drop), Ok(holders)) = (drop, instance.get_typed_func(&mut store, "aethereal_holders")) else {
             panic!("guest code that entered has its exports");
         };
-        let (Ok(upgrade), Ok(take_over)) = (upgrade, take_over) else {
+        let (Ok(upgrade), Ok(take_over), Ok(reread)) = (upgrade, take_over, reread) else {
             panic!("guest code that entered has its exports");
         };
         // A limit past what a guest's memory can address holds it to that memory.
@@ -1386,6 +1446,7 @@ impl Instance {
             turns,
             upgrade,
             take_over,
+            reread,
             pins,
             holders,
             end,
@@ -1885,8 +1946,9 @@ impl Moving for Guest {
     /// Its state is taken out of the code it runs at `Within`, and kept out as it was taken: it runs its old code from
     /// it, taken back in at its next turn, unless its move is committed. Into the head's instance in its part it goes as
     /// it is, when the old and new kinds are the same, or through its new type's `take_over` when their layouts differ;
-    /// the new code's instance keeps it apart from the actors that live there until the move is committed.
-    fn stage(&mut self, head: &Bytes, instances: &mut Instances) -> Result<Staged, Unstaged> {
+    /// the new code's instance keeps it apart from the actors that live there until the move is committed. The new
+    /// code then reads what it holds again, in a call of its own that makes no call out but a read's proof.
+    fn stage(&mut self, head: &Bytes, instances: &mut Instances, check: Check<'_>) -> Result<Staged, Unstaged> {
         let codes = self.running.code.codes.upgrade();
         let code = codes.as_deref().and_then(|codes| codes.read().ok()?.get(&head.id()).cloned());
         let onto = code.and_then(|code| {
@@ -1916,16 +1978,29 @@ impl Moving for Guest {
                 .map_err(|_| Broke::Garbled)
                 .and_then(|schema| fresh.take_over(of, self.me, (&schema, &state), &carried, read_limit))
         };
+        let mut checking = Checking { check, relies: HolderSet::default() };
+        let checked = match taken {
+            Ok(Ok(handle)) => fresh.reread((handle, self.me), check.asks(), &mut checking, read_limit).map(|read| {
+                // A new state that does not hold what it must is dropped from the new code's instance.
+                if read.is_err() {
+                    fresh.drop_actor(handle);
+                }
+                read.map(|tickets| (handle, tickets))
+            }),
+            Ok(Err(reason)) => Ok(Err(reason)),
+            Err(broke) => Err(broke),
+        };
         let instance = fresh.number;
         let is_empty = fresh.actors.is_empty();
         self.lives = Lives::Out { state, carried };
 
-        match taken {
-            Ok(Ok(handle)) => {
+        match checked {
+            Ok(Ok((handle, tickets))) => {
                 let running = Running { code, pin: head.clone() };
                 let onto = Onto { running, handle, instance };
+                let holds = (checking.relies, tickets);
 
-                Ok(Staged::new(made, absent(&old, &new), Box::new(onto)))
+                Ok(Staged::new(made, absent(&old, &new), holds, Box::new(onto)))
             }
             Ok(Err(reason)) => {
                 if is_empty {
@@ -1941,7 +2016,7 @@ impl Moving for Guest {
                     .map(|held| held.actors.iter().map(|actor| (*actor, broke.fault())).collect())
                     .unwrap_or_default();
                 instances.drop_instance::<Instance>(code.key);
-                let reason = format!("its new code broke taking it over: {broke:?}");
+                let reason = format!("its new code broke taking it over or reading what it holds: {broke:?}");
 
                 Err(Unstaged::Refused { reason, ended })
             }
@@ -2114,6 +2189,53 @@ impl Instance {
         };
 
         Ok(built)
+    }
+
+    /// Reads again what `me`, the actor the guest keeps under `handle`, holds, as its code reads it: its state, and the
+    /// context of each of `asks`, the asks it still waits on, each protocol reference proven as `checking` proves it,
+    /// read within `read_limit` bytes (ADR-0054). The ticket of each handle they hold, or why they did not read.
+    ///
+    /// # Errors
+    ///
+    /// Why the call broke: a trap in the read among them.
+    fn reread(
+        &mut self,
+        (handle, me): (u32, Seated),
+        asks: &[&Asking],
+        checking: &mut Checking<'_>,
+        read_limit: usize,
+    ) -> Result<Result<Vec<u64>, String>, Broke> {
+        let waited: Vec<Waited> = asks
+            .iter()
+            .map(|asking| {
+                let mut context = Vec::new();
+                let pins = asking.context.pins().iter().map(Bytes::id);
+                records::write_carried(&mut context, asking.context.bytes(), pins);
+                Waited { count: asking.count, answer: asking.answer, context }
+            })
+            .collect();
+        let handed = to_bytes(&waited).map_err(|_| Broke::Garbled)?;
+        let len = self.write_inbox(&handed);
+        let Self { store, memory, reread, .. } = self;
+        *store.data_mut() = Lending::Moving { checking: NonNull::from(checking).cast(), memory: *memory };
+        let out = reread.call(&mut *store, (handle, len));
+        *store.data_mut() = Lending::Between;
+        let out = out.map_err(|_| Broke::Trapped)?;
+        let reread = from_bytes::<Reread>(self.written(out)?, &mut Budget::new(read_limit));
+        let reread = reread.map_err(|_| Broke::Garbled)?;
+        self.holders(&[me])?;
+        let pins = self.pins()?;
+        let offered: Vec<Bytes> = asks.iter().flat_map(|asking| asking.context.pins()).cloned().collect();
+        let is_honest = self.holdings.change(pins, &offered);
+        if !is_honest {
+            return Err(Broke::Forged);
+        }
+        let read = match reread {
+            Reread::Held { tickets } => Ok(tickets),
+            Reread::Refused { reason } => Err(reason),
+        };
+
+        Ok(read)
     }
 
     /// Runs the closing turn of the actor the guest keeps under `handle`, which runs as `why` says, its calls out
