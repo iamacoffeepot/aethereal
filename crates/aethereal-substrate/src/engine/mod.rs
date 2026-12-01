@@ -252,6 +252,10 @@ enum Publishing {
 struct Number(u32);
 
 /// The number the next engine the process makes takes.
+///
+/// An atomic rather than one-mail-at-a-time: one-mail-at-a-time serializes turns within one engine, whereas several
+/// engines in a process may be constructed concurrently across threads and each needs a distinct number for its blob
+/// and pin ids.
 static ENGINES: AtomicU32 = AtomicU32::new(0);
 
 impl Number {
