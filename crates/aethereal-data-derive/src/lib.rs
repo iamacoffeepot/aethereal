@@ -75,11 +75,12 @@ pub fn derive_bootstrap(input: TokenStream) -> TokenStream {
     }
 }
 
-/// Derives `Portability` for a state struct: its portable form, a struct named `Portable` and the state's name, of its
-/// fields under the same names and visibilities, each an `Option` of the field's type, read by field name (ADR-0054).
+/// Derives `Portability` for a state, or a struct or an enum inside one: its portable form, a type named `Portable` and
+/// the type's name, of its fields under the same names and visibilities, each read by field name, a field marked
+/// `#[portable]` into its own type's portable form (ADR-0054).
 ///
 /// Use it through `aethereal_actor::Portability`, which re-exports it beside the trait.
-#[proc_macro_derive(Portability)]
+#[proc_macro_derive(Portability, attributes(portable))]
 pub fn derive_portability(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     match portability::expand(&input) {

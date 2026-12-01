@@ -77,8 +77,9 @@ fn each_field_s_bytes_begin_where_the_fields_before_it_end() {
     // run of values that take no bytes or the same bytes each), so every field after it is read from the wrong bytes.
     let value = varied();
     let schema = SchemaNodes::of(&Varied::SHAPE);
+    let named = NamedSchema::of(&schema);
     let bytes = bytes_of(&value);
-    let Ok(mut fields) = NamedFields::of(&schema, &bytes) else {
+    let Ok(fields) = NamedFields::of(&named, &bytes) else {
         panic!("the bytes are a value of the schema");
     };
 
@@ -98,8 +99,9 @@ fn a_field_is_found_by_its_name_and_matched_by_its_layout() {
     // the names inside it, so a renamed type inside a field loses its value; and a field found by its position.
     let value = Saved { save: SaveOne { slot: 2, label: String::from("north") } };
     let schema = SchemaNodes::of(&Saved::SHAPE);
+    let named = NamedSchema::of(&schema);
     let bytes = bytes_of(&value);
-    let Ok(mut fields) = NamedFields::of(&schema, &bytes) else {
+    let Ok(fields) = NamedFields::of(&named, &bytes) else {
         panic!("the bytes are a value of the schema");
     };
 
@@ -112,9 +114,9 @@ fn a_field_is_found_by_its_name_and_matched_by_its_layout() {
 fn bytes_that_are_no_struct_or_more_than_one_are_refused() {
     // Catches an enum's bytes read as a struct with no fields, which throws its value away, and bytes past the last
     // field ignored, which reads a value written with another schema as this one.
-    let mood = SchemaNodes::of(&Mood::SHAPE);
+    let (mood, saved) = (SchemaNodes::of(&Mood::SHAPE), SchemaNodes::of(&Saved::SHAPE));
+    let (mood, saved) = (NamedSchema::of(&mood), NamedSchema::of(&saved));
     let calm = bytes_of(&Mood::Calm);
-    let saved = SchemaNodes::of(&Saved::SHAPE);
     let mut longer = bytes_of(&Saved { save: SaveOne { slot: 2, label: String::new() } });
     longer.push(0);
 

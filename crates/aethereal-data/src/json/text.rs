@@ -28,6 +28,11 @@ impl Json {
         Ok(Self(text))
     }
 
+    /// The value whose text `to_json` wrote: one JSON value by construction, so it is not read again.
+    pub(crate) const fn written(text: String) -> Self {
+        Self(text)
+    }
+
     /// The value's JSON text.
     #[must_use]
     pub fn as_str(&self) -> &str {

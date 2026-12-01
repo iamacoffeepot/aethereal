@@ -119,7 +119,7 @@ pub use path::{
 pub use placement::{
     Anywhere, AtTop, ChildOf, ListsChild, ParentOf, Parented, Placement, PlacesBeneath, Recursive, Root, Spawner, Top,
 };
-pub use portable::{OldFields, OldState, Portability, Portable, TakeOverError};
+pub use portable::{OldFields, OldState, OldValue, OldValues, OldVariant, Portability, Portable, TakeOverError};
 pub use publisher::Publisher;
 #[cfg(feature = "std")]
 pub use randomness::{Randomness, Unfilled};
@@ -161,19 +161,39 @@ pub use upgrade::{Broken, Moving, Staged, Unstaged};
 pub use upgrade::{Upgrade, Upgrades};
 pub use written::Written;
 
-/// Derives `Portability` for a struct: its portable form, a struct named `Portable` and the state's name, of its fields
-/// under the same names, each an `Option` of the field's type, read by field name out of the state an earlier or a
-/// later version of its code left (ADR-0054).
+/// Derives `Portability` for a struct or an enum: its portable form, a type named `Portable` and the type's name, of
+/// its fields under the same names and in the same positions, each read by field name out of the value an earlier or a
+/// later version of its code left, and a field marked `#[portable]` read field by field in turn, into its own type's
+/// form (ADR-0054).
 ///
-/// Only a struct's fields have names to be read by, so an enum is a compile error saying so.
+/// Only a struct's or an enum's fields have names to be read by, so a union is a compile error saying so.
 ///
 /// ```compile_fail
 /// use aethereal_actor::Portability;
 ///
 /// #[derive(Portability)]
-/// enum Mode {
-///     Walk,
-///     Run,
+/// union Bits {
+///     whole: u32,
+///     half: u16,
+/// }
+/// ```
+///
+/// `#[portable]` is written once on a field: a second is a compile error, never read as anything.
+///
+/// ```compile_fail
+/// use aethereal_actor::Portability;
+/// use aethereal_data::Plain;
+///
+/// #[derive(Plain, Portability)]
+/// struct Settings {
+///     volume: u8,
+/// }
+///
+/// #[derive(Plain, Portability)]
+/// struct Prefs {
+///     #[portable]
+///     #[portable]
+///     settings: Settings,
 /// }
 /// ```
 pub use aethereal_data_derive::Portability;
@@ -181,6 +201,8 @@ pub use aethereal_data_derive::Portability;
 /// Items the derives expand to; not part of the public interface.
 #[doc(hidden)]
 pub mod __derive {
+    /// What a portable form reads an old field it has no type for as (ADR-0054).
+    pub use aethereal_data::Json;
     /// What a named protocol's entry in a spawns list names no kinds of.
     pub use aethereal_data::KindId;
     /// The codec a field of a portable form is read with.

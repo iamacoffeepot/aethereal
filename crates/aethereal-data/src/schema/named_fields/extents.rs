@@ -33,14 +33,25 @@ enum Step {
 /// and never with a count.
 pub(super) struct Extents<'a> {
     schema: &'a SchemaNodes,
-    sizes: Vec<Size>,
+    sizes: &'a [Size],
     input: &'a [u8],
 }
 
+/// The size of a value of each node of a schema, in stored order, the root last: worked out once for every walk over
+/// the schema.
+pub(super) struct Sizes(Vec<Size>);
+
+impl Sizes {
+    /// The size of a value of each node of `schema`.
+    pub(super) fn of(schema: &SchemaNodes) -> Self {
+        Self(sizes(schema))
+    }
+}
+
 impl<'a> Extents<'a> {
-    /// A walk over `input` by `schema`, at its front.
-    pub(super) fn of(schema: &'a SchemaNodes, input: &'a [u8]) -> Self {
-        Self { schema, sizes: sizes(schema), input }
+    /// A walk over `input` by `schema`, whose nodes' sizes are `sizes`, at its front.
+    pub(super) fn of(schema: &'a SchemaNodes, sizes: &'a Sizes, input: &'a [u8]) -> Self {
+        Self { schema, sizes: &sizes.0, input }
     }
 
     /// The bytes of the next value, one of the node at `node`, which the walk steps over.

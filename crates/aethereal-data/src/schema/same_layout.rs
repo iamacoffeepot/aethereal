@@ -46,12 +46,11 @@ impl NodeLayouts {
     }
 
     /// Whether the node at `index` has the layout of `other`'s root but for its references' protocols: false for an
-    /// index past the schema's nodes.
-    pub(super) fn matches(&mut self, index: u32, other: &SchemaNodes) -> bool {
-        let theirs = self.classes.root_class(other);
-        let ours = self.nodes.get(index as usize).copied();
+    /// index past the schema's nodes. It classes nothing new, so every value found in one schema shares its layouts.
+    pub(super) fn matches(&self, index: u32, other: &SchemaNodes) -> bool {
+        let theirs = self.classes.met_root_class(other);
 
-        ours == Some(theirs)
+        self.nodes.get(index as usize) == Some(&theirs)
     }
 }
 
@@ -111,6 +110,10 @@ struct NamelessVariant {
     fields: Vec<u32>,
 }
 
+/// What a node of a form no class met has stands as: no class is numbered so, as classes are numbered from zero in the
+/// order they are met, and a schema's nodes, each met once, are numbered below it.
+const UNMET: u32 = u32::MAX;
+
 /// The layout classes met so far: one number for each distinct nameless form, shared by every schema classed.
 struct Classes {
     numbers: BTreeMap<Nameless, u32>,
@@ -139,6 +142,22 @@ impl Classes {
         }
 
         earlier
+    }
+
+    /// The class of `schema`'s root among the classes met so far, classing nothing new: a node of a form not met is of
+    /// no class a node met has, nor is any node holding it, and stands as [`UNMET`].
+    fn met_root_class(&self, schema: &SchemaNodes) -> u32 {
+        let mut earlier = Vec::new();
+        for node in schema.earlier() {
+            earlier.push(self.met_class(&nameless(node, &earlier, self.protocols)));
+        }
+
+        self.met_class(&nameless(schema.root(), &earlier, self.protocols))
+    }
+
+    /// The number of `form`'s class when it was met, and [`UNMET`] otherwise.
+    fn met_class(&self, form: &Nameless) -> u32 {
+        self.numbers.get(form).copied().unwrap_or(UNMET)
     }
 
     /// The number of `form`'s class: the one it already has, or the next unused one.

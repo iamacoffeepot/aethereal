@@ -4,8 +4,7 @@ use super::{JsonError, JsonFault};
 use crate::{DecodeError, FieldNode, FieldsNode, SchemaFault, SchemaNode, SchemaNodes};
 use alloc::vec::Vec;
 
-/// The deepest schema nesting a walk follows.
-pub const DEPTH_LIMIT: u32 = 128;
+pub use crate::schema::DEPTH_LIMIT;
 
 /// A place in a schema: a node, and how many nodes below the root it is.
 #[derive(Debug, Clone, Copy)]
@@ -25,6 +24,13 @@ impl<'schema> At<'schema> {
     /// The schema node at this place.
     pub fn node(self) -> &'schema SchemaNode {
         self.node
+    }
+
+    /// The node at `index` of `schema`, as the root of a walk at level zero: `None` past the schema's nodes.
+    pub fn rooted(schema: &'schema SchemaNodes, index: u32) -> Option<Self> {
+        let node = schema.node(index)?;
+
+        Some(Self { schema, node, level: 0 })
     }
 
     /// The node at `index`, one level down.

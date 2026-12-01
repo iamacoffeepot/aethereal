@@ -131,6 +131,9 @@ pub enum SchemaFault {
     RepeatedSelector,
     /// A reference's protocol lists its kinds, or a kind's answers, out of ascending order or one twice (ADR-0016).
     UnorderedKinds,
+    /// A node lies further below the root than [`DEPTH_LIMIT`](crate::schema::DEPTH_LIMIT) nodes, past where a walk
+    /// follows it.
+    TooDeep,
 }
 
 impl fmt::Display for SchemaFault {
@@ -145,6 +148,7 @@ impl fmt::Display for SchemaFault {
             Self::RepeatedVariant => f.write_str("an enum has two variants of one name"),
             Self::RepeatedSelector => f.write_str("an enum has two variants of one selector"),
             Self::UnorderedKinds => f.write_str("a reference's protocol lists its kinds out of ascending order"),
+            Self::TooDeep => f.write_str("a node lies deeper below the root than a walk follows"),
         }
     }
 }
@@ -195,6 +199,30 @@ impl SchemaNodes {
         } else {
             self.earlier.get(position)
         }
+    }
+
+    /// The most nodes below the root any node lies: zero for a schema of one node.
+    ///
+    /// Each node's depth is worked out once, in stored order from the root down, so the work is in proportion to the
+    /// schema's size, and nothing recurses: a schema that arrives as bytes can nest as deep as its nodes allow.
+    pub(crate) fn depth(&self) -> u32 {
+        let count = self.earlier.len() + 1;
+        let mut below = alloc::vec![0_u32; count];
+        let mut deepest = 0;
+        for position in (0..count).rev() {
+            let Some(node) = self.node(node_index(position)) else {
+                continue;
+            };
+            let level = below.get(position).copied().unwrap_or(0);
+            deepest = deepest.max(level);
+            for child in node.children() {
+                if let Some(slot) = below.get_mut(child as usize) {
+                    *slot = (*slot).max(level + 1);
+                }
+            }
+        }
+
+        deepest
     }
 
     /// The number of nodes, root included.
