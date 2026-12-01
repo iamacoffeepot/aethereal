@@ -492,3 +492,25 @@ fn an_off_screen_child_keeps_its_call_listed_while_its_hit_is_omitted() {
         "in-view child Hit must be listed once scrolled into the margin"
     );
 }
+
+#[test]
+fn a_child_spawned_by_name_is_called_and_told_its_size_through_its_protocol() {
+    // Catches `Called::named` losing the runtime callee or failing to narrow a named protocol covering `Resize`, so a
+    // guest child spawned by name would not be drawn in its slot or resized when laid out.
+    use aethereal_actor::protocol;
+    use aethereal_data::Kind;
+
+    #[protocol(Resize)]
+    struct Pinned;
+
+    let pinned: ProtocolRef<Pinned> = spawned(7).protocol();
+    let called = Called::named(Callee::named(&Minimap::NAME, &7_u64), pinned);
+    let mut screen = screen();
+    let tree = column(vec![Node::call(Segment::Place(0), called, CallArea::Inherit, sized(90.0, 45.0))]);
+
+    let (_, orders) = laid(&mut screen, tree, &[]);
+
+    let inherit = Area::Inherit { origin: Vec2::ZERO, clip: Clip::To(rect([0.0, 0.0], [90.0, 45.0])) };
+    assert_eq!(drawn_and_called(&orders), vec![Some((callee(7), inherit))]);
+    assert_eq!(resizes(&orders), vec![(told(7), viewport(90.0, 45.0, 1.0))]);
+}

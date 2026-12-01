@@ -36,7 +36,7 @@ use crate::placement::PlacementId;
 use aethereal_actor::Bytes;
 use aethereal_actor::records::Naming;
 use aethereal_actor::{Child, ChildOf, ProtocolRef};
-use aethereal_data::{ActorId, ActorPath, Bound, PathSegment, Plain};
+use aethereal_data::{ActorId, ActorKey, ActorPath, Bound, KindName, PathSegment, Plain};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_window::{Cursor, CursorUnfit, Hearer, Hearing, KeyHearer, KeySet, KeysEntry, Reach};
 use std::collections::{HashMap, HashSet};
@@ -243,6 +243,15 @@ impl Callee {
     pub fn of<C: ChildOf>(child: Child<C>) -> Self {
         Self { child: Naming::of(&child.into_segment()) }
     }
+
+    /// A direct child of the list's sender named at runtime by its kind `kind` and key `key`, as a parent that spawns
+    /// guests published after it was built holds them without naming their Rust type (ADR-0055, ADR-0059:
+    /// `turn.spawn_named`). The renderer resolves it one segment beneath the list's sender, as it resolves
+    /// [`Callee::of`].
+    #[must_use]
+    pub fn named(kind: &KindName, key: &impl ActorKey) -> Self {
+        Self { child: Naming::of(&PathSegment::new(kind.clone(), key)) }
+    }
 }
 
 impl Entry {
@@ -253,6 +262,13 @@ impl Entry {
     #[must_use]
     pub fn call<C: ChildOf>(child: Child<C>, area: Area) -> Self {
         Self::Call { child: Callee::of(child), area }
+    }
+
+    /// A call of a direct child of the list's sender named at runtime by its kind `kind` and key `key`, placed as
+    /// `area` says (ADR-0055, ADR-0059: `turn.spawn_named`).
+    #[must_use]
+    pub fn call_named(kind: &KindName, key: &impl ActorKey, area: Area) -> Self {
+        Self::Call { child: Callee::named(kind, key), area }
     }
 
     /// A place in the pass `P` of `frame` that draws nothing, reached by the pointer within `rect` as `pointer` says,

@@ -16,7 +16,7 @@ use crate::screen::Viewport;
 use crate::style::Style;
 use crate::tree::{Node, Segment};
 use crate::widget::{Arrange, Built, Draws, Laid, Stateless, Widget};
-use aethereal_actor::{ActorRef, Child, ChildOf, Conforms, ProtocolRef};
+use aethereal_actor::{ActorRef, Child, ChildOf, Conforms, Covers, Listed, ProtocolRef};
 use aethereal_data::{Bound, Plain};
 use aethereal_math::Rect2;
 use aethereal_render::draw_list::{Area, Callee, Clip};
@@ -126,6 +126,17 @@ impl Called {
         C: ChildOf + Conforms<Resizes>,
     {
         Self { callee: Callee::of(child), sized: reference.protocol() }
+    }
+
+    /// The child `reference` refers to, named by `callee`, as [`Callee::named`] names a child spawned by name
+    /// (ADR-0059: `turn.spawn_named`): it builds only for a protocol `P` whose kinds cover [`Resize`].
+    #[must_use]
+    pub fn named<P, Is>(callee: Callee, reference: ProtocolRef<P>) -> Self
+    where
+        P: Listed,
+        P::Kinds: Covers<Resizes, Is>,
+    {
+        Self { callee, sized: reference.narrow() }
     }
 }
 

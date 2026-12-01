@@ -452,3 +452,47 @@ fn an_entry_that_declares_keys_names_its_place_and_is_refused_from_a_sender_that
     assert_eq!(keys.listed(4, (None, Some(hearer)), (child, empty)), Ok(Listed::Keys { frame, entry: declared }));
     assert_eq!(keys.listed(4, (None, None), (child, empty)), Err(EntryRefused::KeysUnheard));
 }
+
+#[test]
+fn a_named_callee_matches_a_typed_child_and_resolves_its_segment() {
+    // Catches a runtime `Callee::named` or `Entry::call_named` writing a different segment than `Callee::of` for a
+    // singleton or keyed child, so a child spawned by name would resolve to another actor id and never draw.
+    use aethereal_actor::{Anywhere, Fault, actor, child};
+    use aethereal_data::Kind;
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.render.singleton_child")]
+    struct SingletonChild;
+
+    #[actor(parent = Anywhere)]
+    impl SingletonChild {
+        fn begin(child: Self) -> Result<Self, Fault> {
+            Ok(child)
+        }
+    }
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.render.keyed_child")]
+    struct KeyedChild;
+
+    #[actor(key = u64, parent = Anywhere)]
+    impl KeyedChild {
+        fn begin(child: Self) -> Result<Self, Fault> {
+            Ok(child)
+        }
+    }
+
+    assert_eq!(Callee::named(&SingletonChild::NAME, &()), Callee::of(child::<SingletonChild>(())));
+    assert_eq!(Callee::named(&KeyedChild::NAME, &42_u64), Callee::of(child::<KeyedChild>(42)));
+
+    let area = Area::inherit(Rect2 { min: Vec2::new(4.0, 8.0), max: Vec2::new(64.0, 48.0) });
+    let named_entry = Entry::call_named(&KeyedChild::NAME, &42_u64, area);
+    assert_eq!(named_entry, Entry::call(child::<KeyedChild>(42), area));
+
+    let expected = PathSegment::new(KeyedChild::NAME, &42_u64);
+    let resolved = |segment: &PathSegment| {
+        assert_eq!(segment, &expected);
+        HUD
+    };
+    assert_eq!(named_entry.listed(0, (None, None), (resolved, empty)), Ok(Listed::Call { child: HUD, area }));
+}
