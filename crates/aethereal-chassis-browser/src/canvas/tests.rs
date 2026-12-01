@@ -2,7 +2,8 @@
 //! text a key typed, and how many pixels the canvas is drawn at.
 
 use super::dom::{
-    Alt, Canvas, Density, Measured, Modifiers, Pointing, button_of, css_pixels, is_chord, prevents_default, typed,
+    Alt, Canvas, Density, Measured, Modifiers, PointerState, bit_of_button, button_of, button_of_bit, css_pixels,
+    is_chord, prevents_default, typed,
 };
 use aethereal_window::{Button, Event};
 
@@ -39,9 +40,19 @@ fn the_pages_button_numbers_are_its_buttons_and_a_move_carries_none() {
         None,
     ];
     assert_eq!(named, expected);
-    assert_eq!(Pointing::Moved.event(at, -1), Some(Event::PointerMoved { x: 3.0, y: 4.0 }));
-    assert_eq!(Pointing::Down.event(at, 2), Some(Event::PointerDown { x: 3.0, y: 4.0, button: Button::Secondary }));
-    assert_eq!(Pointing::Up.event(at, 0), Some(Event::PointerUp { x: 3.0, y: 4.0, button: Button::Main }));
+    let mut state = PointerState::default();
+    let mut events = Vec::new();
+    state.moved(at, 0, &mut |ev| events.push(ev));
+    state.down(at, 2, 2, &mut |ev| events.push(ev));
+    state.up(at, 2, 0, &mut |ev| events.push(ev));
+    assert_eq!(
+        events,
+        [
+            Event::PointerMoved { x: 3.0, y: 4.0 },
+            Event::PointerDown { x: 3.0, y: 4.0, button: Button::Secondary },
+            Event::PointerUp { x: 3.0, y: 4.0, button: Button::Secondary },
+        ]
+    );
 }
 
 #[test]
@@ -186,4 +197,88 @@ fn browser_defaults_are_prevented_for_canvas_navigation_keys_unless_composing_or
     assert!(alt.is_browser_chord(), "plain Alt is a browser chord");
     assert!(!alt.is_typing_chord(), "plain Alt does not block typed characters");
     assert!(prevents_default("/", false, alt_gr.is_browser_chord()), "AltGr+/ still prevents quick-find");
+}
+
+#[test]
+fn pointer_buttons_bitmask_maps_secondary_and_middle_without_swapping() {
+    // Catches confusing `MouseEvent.button` (1=Middle, 2=Secondary) with `MouseEvent.buttons` (bit 1/2=Secondary,
+    // bit 2/4=Middle) when diffing chorded presses and releases.
+    assert_eq!(button_of_bit(0), Button::Main);
+    assert_eq!(button_of_bit(1), Button::Secondary);
+    assert_eq!(button_of_bit(2), Button::Middle);
+    assert_eq!(button_of_bit(3), Button::Back);
+    assert_eq!(button_of_bit(4), Button::Forward);
+    assert_eq!(button_of_bit(7), Button::Other(7));
+
+    assert_eq!(bit_of_button(0), 1 << 0);
+    assert_eq!(bit_of_button(1), 1 << 2);
+    assert_eq!(bit_of_button(2), 1 << 1);
+    assert_eq!(bit_of_button(3), 1 << 3);
+    assert_eq!(bit_of_button(4), 1 << 4);
+    assert_eq!(bit_of_button(7), 1 << 7);
+    assert_eq!(bit_of_button(-1), 0);
+    assert_eq!(bit_of_button(16), 0);
+}
+
+#[test]
+fn chorded_buttons_on_pointermove_emit_downs_and_ups_while_outside_drags_do_not_press() {
+    // Catches a second button pressed or released during an active drag being ignored because Pointer Events fires
+    // `pointermove` instead of `pointerdown`/`pointerup`, and catches a drag begun outside the canvas synthesizing a
+    // phantom `PointerDown` when crossing onto the canvas.
+    let mut state = PointerState::default();
+    let mut events = Vec::new();
+
+    // Drag that began outside the canvas (`held == 0`, `buttons == 1`): moves only, no phantom PointerDown.
+    state.moved((5.0, 6.0), 1, &mut |ev| events.push(ev));
+    assert_eq!(events, [Event::PointerMoved { x: 5.0, y: 6.0 }]);
+    assert!(!state.has_held());
+    events.clear();
+
+    // Left press on canvas -> chord right press during move -> right release during move -> left release off canvas.
+    state.down((10.0, 20.0), 0, 1, &mut |ev| events.push(ev));
+    state.moved((15.0, 25.0), 1 | 2, &mut |ev| events.push(ev));
+    state.moved((20.0, 30.0), 1, &mut |ev| events.push(ev));
+    state.up((-5.0, 40.0), 0, 0, &mut |ev| events.push(ev));
+
+    assert_eq!(
+        events,
+        [
+            Event::PointerDown { x: 10.0, y: 20.0, button: Button::Main },
+            Event::PointerMoved { x: 15.0, y: 25.0 },
+            Event::PointerDown { x: 15.0, y: 25.0, button: Button::Secondary },
+            Event::PointerMoved { x: 20.0, y: 30.0 },
+            Event::PointerUp { x: 20.0, y: 30.0, button: Button::Secondary },
+            Event::PointerUp { x: -5.0, y: 40.0, button: Button::Main },
+        ]
+    );
+    assert!(!state.has_held());
+}
+
+#[test]
+fn pointer_cancel_and_blur_release_all_held_buttons_once_without_duplicates() {
+    // Catches buttons staying stuck down when `pointercancel`, `lostpointercapture`, or `blur` interrupts a drag, or
+    // duplicate `PointerUp` events firing when both cancel and lostpointercapture or blur fire back to back.
+    let mut state = PointerState::default();
+    let mut events = Vec::new();
+
+    state.down((10.0, 12.0), 0, 1, &mut |ev| events.push(ev));
+    state.moved((14.0, 16.0), 1 | 4, &mut |ev| events.push(ev));
+    events.clear();
+
+    // Window blur has no coordinates of its own, so releases use the last seen position.
+    state.release_all(None, &mut |ev| events.push(ev));
+    assert_eq!(
+        events,
+        [
+            Event::PointerUp { x: 14.0, y: 16.0, button: Button::Main },
+            Event::PointerUp { x: 14.0, y: 16.0, button: Button::Middle },
+        ]
+    );
+    assert!(!state.has_held());
+
+    // Subsequent lostpointercapture or pointerup emits nothing.
+    events.clear();
+    state.release_all(Some((14.0, 16.0)), &mut |ev| events.push(ev));
+    state.up((14.0, 16.0), 0, 0, &mut |ev| events.push(ev));
+    assert!(events.is_empty(), "no duplicate PointerUp after release_all: {events:?}");
 }
