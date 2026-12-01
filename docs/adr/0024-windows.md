@@ -1,6 +1,6 @@
 # ADR-0024: Windows and what they hear
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-21
 
 ## Context

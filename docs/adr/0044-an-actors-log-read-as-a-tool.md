@@ -1,6 +1,6 @@
 # ADR-0044: An actor's log, read as a tool
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-11-03
 
 ## Context

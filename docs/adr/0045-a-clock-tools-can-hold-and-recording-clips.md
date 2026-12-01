@@ -1,6 +1,6 @@
 # ADR-0045: A clock tools can hold, and recording clips
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-11-03
 
 ## Context

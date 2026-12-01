@@ -1,6 +1,6 @@
 # ADR-0032: Files
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-23
 
 ## Context

@@ -1,6 +1,6 @@
 # ADR-0014: Blobs
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-17
 
 ## Context

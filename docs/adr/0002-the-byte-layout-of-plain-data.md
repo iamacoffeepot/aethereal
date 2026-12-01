@@ -1,6 +1,6 @@
 # ADR-0002: The byte layout of plain data
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-11
 
 ## Context

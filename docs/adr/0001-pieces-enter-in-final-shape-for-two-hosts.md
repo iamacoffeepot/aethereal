@@ -1,6 +1,6 @@
 # ADR-0001: Pieces enter in their final shape, and every piece builds for two hosts
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-10
 
 ## Context

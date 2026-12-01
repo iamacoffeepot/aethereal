@@ -1,6 +1,6 @@
 # ADR-0038: The link to engines
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-11-02
 
 ## Context

@@ -1,6 +1,6 @@
 # ADR-0059: An actor is written as one block, and declares what it depends on
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-11-18
 
 ## Context

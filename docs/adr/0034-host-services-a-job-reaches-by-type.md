@@ -1,6 +1,6 @@
 # ADR-0034: Host services a job reaches, by type
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-28
 
 ## Context

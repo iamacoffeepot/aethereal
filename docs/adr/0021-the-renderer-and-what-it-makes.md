@@ -1,6 +1,6 @@
 # ADR-0021: The renderer and what it makes
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-20
 
 ## Context

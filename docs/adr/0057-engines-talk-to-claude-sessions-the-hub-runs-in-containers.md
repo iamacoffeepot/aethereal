@@ -1,6 +1,6 @@
 # ADR-0057: Engines talk to Claude sessions the hub runs in containers
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-11-13
 
 ## Context

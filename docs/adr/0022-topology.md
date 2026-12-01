@@ -1,6 +1,6 @@
 # ADR-0022: Topology: where actors may stand, and typed paths to them
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-20
 
 ## Context

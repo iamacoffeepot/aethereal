@@ -1,6 +1,6 @@
 # ADR-0050: Tuning, and the tool that reads and sets it
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-11-04
 
 ## Context

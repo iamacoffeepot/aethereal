@@ -1,6 +1,6 @@
 # ADR-0056: Screens are written in markup that compiles into their actor
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-11-12
 
 ## Context

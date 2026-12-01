@@ -1,6 +1,6 @@
 # ADR-0015: The guest host
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-17
 
 ## Context

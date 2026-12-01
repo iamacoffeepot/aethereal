@@ -1,6 +1,6 @@
 # ADR-0042: Bytes between actors
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-11-02
 
 ## Context

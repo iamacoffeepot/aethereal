@@ -1,6 +1,6 @@
 # ADR-0010: An actor's resources
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-11
 
 ## Context
