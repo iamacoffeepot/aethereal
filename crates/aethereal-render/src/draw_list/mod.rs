@@ -415,12 +415,18 @@ enum Named {
 pub(crate) struct Lists {
     roots: Vec<ActorId>,
     kept: HashMap<ActorId, Vec<Listed>>,
+    generation: u64,
 }
 
 impl Lists {
     /// No list kept, with the program's root list `roots`, fixed for the program's life (ADR-0055).
     pub fn new(roots: Vec<ActorId>) -> Self {
-        Self { roots, kept: HashMap::new() }
+        Self { roots, kept: HashMap::new(), generation: 0 }
+    }
+
+    /// Monotonic counter incremented whenever any actor's list is replaced, edited, or dropped.
+    pub const fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// The program's root list: the roots a window's main frame is walked from, in draw order.
@@ -463,6 +469,7 @@ impl Lists {
             return Err(ListRefused { at, why: EntryRefused::Unclosed });
         }
         self.kept.insert(by, list);
+        self.generation += 1;
 
         Ok(())
     }
@@ -471,14 +478,20 @@ impl Lists {
     /// order.
     pub fn released(&mut self, id: u64, by: ActorId) {
         if let Some(list) = self.kept.get_mut(&by) {
+            let before = list.len();
             list.retain(|entry| !entry.names(id));
+            if list.len() != before {
+                self.generation += 1;
+            }
         }
     }
 
     /// Drops the list of `actor`, which ended. A list that calls it keeps the call: an actor made again where it stood
     /// is drawn there once it sends a list.
     pub fn ended(&mut self, actor: ActorId) {
-        self.kept.remove(&actor);
+        if self.kept.remove(&actor).is_some() {
+            self.generation += 1;
+        }
     }
 
     /// Every placement every list kept draws, in no order.

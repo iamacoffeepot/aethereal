@@ -53,6 +53,10 @@ pub(super) struct Texts {
     unfit: Unfit,
     logged: HashSet<char>,
     renders: u64,
+    /// Text ids currently listed in `Lists` as of `listed_generation`, so still frames skip scanning every list and
+    /// placed text in `mark_drawn`.
+    listed: HashSet<u64>,
+    listed_generation: u64,
 }
 
 /// Glyphs that did not fit in the atlas, kept apart by whether releasing texts can ever make room for them.
@@ -183,6 +187,8 @@ impl Texts {
             unfit: Unfit::default(),
             logged: HashSet::new(),
             renders: 0,
+            listed: HashSet::new(),
+            listed_generation: 0,
         }
     }
 
@@ -357,17 +363,28 @@ impl Texts {
         self.batches.retain(|batched| batched.batch != batch);
     }
 
+    /// The last `Render` the text `id` was drawn at: the current `renders` while it remains in `listed`, or the
+    /// render stamped on it when it last left `listed`.
+    fn effective_drawn(&self, id: u64, text: &Text) -> u64 {
+        if self.renders > 0 && self.listed.contains(&id) {
+            self.renders
+        } else {
+            text.drawn
+        }
+    }
+
     /// The last `Render` each glyph a text shows was drawn at: the latest of the texts that show it.
     fn recency(&self) -> HashMap<GlyphKey, u64> {
         let mut drawn: HashMap<GlyphKey, u64> = HashMap::new();
-        for text in self.made.values() {
+        for (id, text) in self.made.iter() {
             let built = match &text.shown {
                 Shown::Ready { shown } | Shown::Rewriting { shown, .. } => shown,
                 Shown::Waiting { .. } => continue,
             };
+            let when = self.effective_drawn(id, text);
             for key in text.typeface.keys(&built.laid) {
                 let last = drawn.entry(key).or_default();
-                *last = (*last).max(text.drawn);
+                *last = (*last).max(when);
             }
         }
 
@@ -384,17 +401,29 @@ impl Texts {
         }
     }
 
-    /// Notes that each text with a placement held by a list in `lists` is drawn at this `Render`.
-    fn mark_drawn(&mut self, lists: &Lists) {
-        self.renders += 1;
-        let listed: HashSet<u64> = lists.all().collect();
-        let drawn: Vec<u64> =
-            self.placed.iter().filter(|(id, _)| listed.contains(id)).map(|(_, placed)| placed.text).collect();
-        for id in drawn {
-            if let Some(text) = self.made.get_mut(id) {
-                text.drawn = self.renders;
+    /// Notes that each text with a placement held by a list in `lists` is drawn at this `Render`, recomputing the set
+    /// of listed texts only when `lists` changed since the last `Render`. Answers whether the set was recomputed.
+    fn mark_drawn(&mut self, lists: &Lists) -> bool {
+        let changed = lists.generation() != self.listed_generation;
+        if changed {
+            if self.renders > 0 {
+                for &id in &self.listed {
+                    if let Some(text) = self.made.get_mut(id) {
+                        text.drawn = self.renders;
+                    }
+                }
             }
+            self.listed.clear();
+            for placement in lists.all() {
+                if let Some(placed) = self.placed.get(placement) {
+                    self.listed.insert(placed.text);
+                }
+            }
+            self.listed_generation = lists.generation();
         }
+        self.renders += 1;
+
+        changed
     }
 
     /// Writes each placed text's uniforms in each pass it joins whose frame size or placing changed since its last
@@ -449,7 +478,7 @@ impl Texts {
         let released = self.made.release(text, by);
         if let Owned::Mine(released_text) = &released {
             self.release_placements_of(text, lists);
-            self.maybe_retry_crowded([released_text]);
+            self.maybe_retry_crowded([(text, released_text)]);
         }
 
         released.map(drop)
@@ -463,31 +492,32 @@ impl Texts {
         for (text, _) in &released {
             self.release_placements_of(*text, lists);
         }
-        self.maybe_retry_crowded(released.iter().map(|(_, text)| text));
+        self.maybe_retry_crowded(released.iter().map(|(id, text)| (*id, text)));
         self.placed.release_all(maker);
     }
 
     /// Clears crowded glyphs to try again when any text of `released` held an atlas glyph whose recency dropped or
     /// that no remaining text shows. Glyphs too large for an empty atlas are never cleared.
-    fn maybe_retry_crowded<'a>(&mut self, released: impl IntoIterator<Item = &'a Text>) {
+    fn maybe_retry_crowded<'a>(&mut self, released: impl IntoIterator<Item = (u64, &'a Text)>) {
         if !self.unfit.has_crowded() {
             return;
         }
-        let mut released_shown = released.into_iter().filter_map(|text| {
+        let mut released_shown = released.into_iter().filter_map(|(id, text)| {
             let built = match &text.shown {
                 Shown::Ready { shown } | Shown::Rewriting { shown, .. } => shown,
                 Shown::Waiting { .. } => return None,
             };
-            Some((text, built))
+            Some((id, text, built))
         });
         let Some(first) = released_shown.next() else {
             return;
         };
         let remaining = self.recency();
-        let freed = iter::once(first).chain(released_shown).any(|(text, built)| {
+        let freed = iter::once(first).chain(released_shown).any(|(id, text, built)| {
+            let text_drawn = self.effective_drawn(id, text);
             text.typeface.keys(&built.laid).any(|key| {
                 let in_atlas = self.atlas.slot(key).is_some();
-                let still_pinned = remaining.get(&key).is_some_and(|drawn| *drawn >= text.drawn);
+                let still_pinned = remaining.get(&key).is_some_and(|drawn| *drawn >= text_drawn);
                 in_atlas && !still_pinned
             })
         });
