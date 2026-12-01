@@ -105,6 +105,7 @@ use popups::{Hover, Layers, Pending, Popper, Stands, Touch, lift, past_anchor, p
 use program::Program;
 use scrolls::{Window, Windowing};
 use selection::Building;
+use std::collections::HashMap;
 
 /// Where a screen draws: the pass of the frame each of its draws joins, a window's interface pass for a screen over
 /// what the program drew.
@@ -310,6 +311,9 @@ struct Worked {
     pieces: Vec<Piece>,
     placed: Vec<(KeyPath, Laid)>,
     windows: Vec<Window>,
+    /// The culling window in content coordinates kept for each scroll, so scrolling within its half-view margin keeps
+    /// the listed entries unchanged and updates only the scroll's `Shift`.
+    culls: HashMap<KeyPath, Rect2>,
 }
 
 impl Worked {
@@ -530,8 +534,19 @@ impl Screen {
         }
         let lit = self.lit();
         let builds = (self.unkept.builds, self.unkept.relaid);
-        let Worked { last: Last::Built(tree), shape, fonts, texts, layouts, listings, pieces, placed, windows, .. } =
-            &mut *self.unkept
+        let Worked {
+            last: Last::Built(tree),
+            shape,
+            fonts,
+            texts,
+            layouts,
+            listings,
+            pieces,
+            placed,
+            windows,
+            culls,
+            ..
+        } = &mut *self.unkept
         else {
             return Outcome::Waiting;
         };
@@ -554,24 +569,23 @@ impl Screen {
         let (boxes, slids) = scrolled(&mut self.table, (flat, placements), found, (boxes.clone(), windows), orders);
         let boxes = boxes.as_slice();
 
-        let mut drawn: Vec<(DrawKey, Content)> = Vec::new();
-        let mut layers = Layers::default();
-        let mut pending: Vec<Pending> = Vec::new();
+        let mut out = ListedOut::default();
+        let mut next_culls: HashMap<KeyPath, Rect2> = HashMap::with_capacity(culls.len());
         let mut around = Around::new(flat.len(), viewport.rect());
         let mut laid_out = Vec::with_capacity(flat.len());
-        let mut told = Vec::new();
         listings.begin(&flattened);
         for (at, (node, boxed)) in flat.iter().zip(boxes).enumerate() {
-            layers.settle(&mut pending, at);
+            out.layers.settle(&mut out.pending, at);
             let surface = surfaces[at];
-            let Stood { laid, drawing, holding } = around.stand(node, at, boxed, (slids[at], viewport.scale));
+            let Stood { laid, drawing, holding } =
+                around.stand(node, at, boxed, (slids[at], viewport.scale), (culls, &mut next_culls));
             if surface.stands == Stands::Hidden {
                 laid_out.push((node.path.clone(), laid));
                 continue;
             }
             let opens = popper(node.node.widget()).filter(|popper| popper.open(&self.table, node.path));
             if let Some(popper) = opens {
-                for (content, shift) in lift(&mut layers, flat, boxes, at, popper, laid.rect, viewport.rect()) {
+                for (content, shift) in lift(&mut out.layers, flat, boxes, at, popper, laid.rect, viewport.rect()) {
                     around.lift(content, shift, viewport.rect());
                 }
             }
@@ -580,30 +594,16 @@ impl Screen {
             let state = self.table.bytes_at(at, node.path).unwrap_or_default();
             let live = surface.touch == Touch::Live;
             let reading = Reading { laid: drawing, state, standing, live };
-            let mut anew = || listed(node, reading, &laid, (&mut measuring, &mut *pieces), &mut drawn);
-            let called;
-            let listing = match calling(node.node.widget()) {
-                Some(slot) => {
-                    told.push(Told::of(slot, &laid, viewport));
-                    called = anew();
-                    called.listing()
-                }
-                None => listings.list((at, flattened.was[at], node.node.stamps()), reading, builds.0, anew),
-            };
-            layers.list(surface.stands, listing.now.iter().cloned());
-            if let Holding::Slides { slide, cut } = holding {
-                layers.list(surface.stands, [around.shift(at, slide, cut)]);
-                pending.push(Pending { until: ends[at], stands: surface.stands, slots: vec![Slot::Unshift] });
-            }
-            let deferred = !listing.later.is_empty();
-            if deferred {
-                let until = past_anchor(node, flat, &ends, at);
-                pending.push(Pending { until, stands: surface.stands, slots: listing.later.to_vec() });
-            }
-            around.cover((node, at), flat, listing.blocks, opens.is_some());
+            let blocks = list_node(
+                (at, node, &flattened, &ends),
+                (reading, &laid, viewport, builds.0, surface.stands, holding),
+                (&around, &mut measuring, pieces, listings),
+                &mut out,
+            );
+            around.cover((node, at), flat, blocks, opens.is_some());
             laid_out.push((node.path.clone(), laid));
         }
-        layers.settle(&mut pending, usize::MAX);
+        out.layers.settle(&mut out.pending, usize::MAX);
         *placed = laid_out;
         let open = popups::open(flat, &surfaces, &self.table);
         declare(&mut self.keys, &mut self.sent, keys::declared(flat, &focus, hotkeys, open, self.taking));
@@ -618,6 +618,9 @@ impl Screen {
         }
         texts.sweep();
         listings.end(waited);
+        if !waited {
+            *culls = next_culls;
+        }
         for allow in self.typing(typing) {
             orders.allow_ime(allow);
         }
@@ -625,8 +628,8 @@ impl Screen {
             return Outcome::Waiting;
         }
         self.pictures.unshown(&showing);
-        self.draw(drawn, layers.order(), orders);
-        self.tell(told, orders);
+        self.draw(out.drawn, out.layers.order(), out.kept_draws, orders);
+        self.tell(out.told, orders);
 
         Outcome::Laid
     }
@@ -1043,4 +1046,55 @@ fn reach(node: &Node, state: &[u8], standing: Standing) -> Pointer {
         Pointer::Passes(_) => Pointer::Passes(source.cursor().clone()),
         Pointer::Presses | Pointer::Ignores => reached,
     }
+}
+
+/// Outputs accumulated while walking the flattened tree to list widgets for a frame.
+#[derive(Default)]
+struct ListedOut {
+    drawn: Vec<(DrawKey, Content)>,
+    kept_draws: Vec<DrawKey>,
+    layers: Layers,
+    pending: Vec<Pending>,
+    told: Vec<Told>,
+}
+
+/// Lists one visible node, keeps all of its layer keys in `out.kept_draws`, emits its non-culled slots (and any scroll
+/// `Shift`/`Unshift` or deferred popup slots), and returns whether it blocks pointer reach beneath it.
+fn list_node<'a>(
+    (at, node, flattened, ends): (usize, &'a Flat<'a>, &Flattened<'_>, &[usize]),
+    (reading, laid, viewport, build, stands, holding): (Reading<'_>, &Laid, Viewport, u64, Stands, Holding),
+    (around, measuring, pieces, listings): (&Around, &mut Measuring<'a>, &mut Vec<Piece>, &mut Listings),
+    out: &mut ListedOut,
+) -> bool {
+    let mut anew = || listed(node, reading, laid, (&mut *measuring, &mut *pieces), &mut out.drawn);
+    let called;
+    let listing = match calling(node.node.widget()) {
+        Some(slot) => {
+            out.told.push(Told::of(slot, laid, viewport));
+            called = anew();
+            called.listing()
+        }
+        None => listings.list((at, flattened.was[at], node.node.stamps()), reading, build, anew),
+    };
+    out.kept_draws.extend(listing.now.iter().filter_map(Slot::draws).cloned());
+    out.kept_draws.extend(listing.later.iter().filter_map(Slot::draws).cloned());
+    let in_margin = around.lists_in(at, reading.laid.rect);
+    out.layers.list(stands, listing.now.iter().filter(|slot| keep_slot(slot, in_margin)).cloned());
+    if let Holding::Slides { slide, cut } = holding {
+        out.layers.list(stands, [around.shift(at, slide, cut)]);
+        out.pending.push(Pending { until: ends[at], stands, slots: vec![Slot::Unshift] });
+    }
+    let later: Vec<Slot> = listing.later.iter().filter(|slot| keep_slot(slot, in_margin)).cloned().collect();
+    if !later.is_empty() {
+        let until = past_anchor(node, flattened.nodes.as_slice(), ends, at);
+        out.pending.push(Pending { until, stands, slots: later });
+    }
+
+    listing.blocks
+}
+
+/// Whether `slot` is listed when its widget stands `in_margin` (inside its clip grown by the culling margin): draws
+/// and hits are omitted outside the margin, while child actor `Call`s, modal `Backdrop`s, and `Shift`/`Unshift` stay.
+const fn keep_slot(slot: &Slot, in_margin: bool) -> bool {
+    in_margin || !matches!(slot, Slot::Draw(_) | Slot::Hit { .. } | Slot::Child { .. })
 }

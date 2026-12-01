@@ -16,9 +16,10 @@
 
 use super::Slot;
 use crate::layout::Boxed;
-use crate::tree::{Flat, Segment};
+use crate::tree::{Flat, KeyPath, Segment};
 use crate::widget::{Arrange, Laid, Span};
 use aethereal_math::{Rect2, Vec2};
+use std::collections::HashMap;
 
 /// Where each node of a tree being listed stands, as its parent hands it on in tree order: how far the scrolls around
 /// it slid it, and what they cut it to, in the screen's own coordinates; how far the coordinates it is listed in are
@@ -29,6 +30,7 @@ pub(super) struct Around {
     clips: Vec<Rect2>,
     moved: Vec<Vec2>,
     cuts: Vec<Rect2>,
+    culls: Vec<Rect2>,
     lifted: Vec<Vec2>,
     covered: Vec<bool>,
 }
@@ -71,6 +73,7 @@ impl Around {
             clips: vec![screen; count],
             moved: vec![Vec2::ZERO; count],
             cuts: vec![screen; count],
+            culls: vec![grown(screen); count],
             lifted: vec![Vec2::ZERO; count],
             covered: vec![false; count],
         }
@@ -78,7 +81,14 @@ impl Around {
 
     /// Where `flat`, at `at` in tree order, laid out as `boxed` at `scale`, stands, a scroll sliding what it holds as
     /// `slid` says; its children handed on where they stand within it.
-    pub(super) fn stand(&mut self, flat: &Flat<'_>, at: usize, boxed: &Boxed, (slid, scale): (Slid, f32)) -> Stood {
+    pub(super) fn stand(
+        &mut self,
+        flat: &Flat<'_>,
+        at: usize,
+        boxed: &Boxed,
+        (slid, scale): (Slid, f32),
+        (prev_culls, next_culls): (&HashMap<KeyPath, Rect2>, &mut HashMap<KeyPath, Rect2>),
+    ) -> Stood {
         let shift = self.shifts[at];
         let moved = |rect: Rect2| Rect2 { min: rect.min - shift, max: rect.max - shift };
         let clip = self.clips[at];
@@ -94,15 +104,28 @@ impl Around {
         let lifted = self.lifted[at];
         let drawn = |rect: Rect2| Rect2 { min: rect.min - lifted, max: rect.max - lifted };
         let drawing = Laid { rect: drawn(boxed.rect), content: drawn(boxed.content), clip: self.cuts[at], ..laid };
-        let (slide, cut, region) = match holding {
-            Holding::Flows => (Vec2::ZERO, clip, self.cuts[at]),
-            Holding::Slides { slide, cut } => (slide, cut, scrolled(&drawing)),
+        let (slide, cut, region, cull) = match holding {
+            Holding::Flows => (Vec2::ZERO, clip, self.cuts[at], self.culls[at]),
+            Holding::Slides { slide, cut } => {
+                let child_moved = self.moved[at] + slide;
+                let has_area = cut.max.x > cut.min.x && cut.max.y > cut.min.y;
+                let view = if has_area {
+                    Rect2 { min: cut.min + child_moved, max: cut.max + child_moved }
+                } else {
+                    Rect2::EMPTY
+                };
+                let window = cull_window(prev_culls.get(flat.path).copied(), view);
+                next_culls.insert(flat.path.clone(), window);
+
+                (slide, cut, scrolled(&drawing), window)
+            }
         };
         for child in flat.children {
             self.shifts[*child] = shift + slide;
             self.clips[*child] = cut;
             self.moved[*child] = self.moved[at] + slide;
             self.cuts[*child] = region;
+            self.culls[*child] = cull;
             self.lifted[*child] = lifted;
         }
 
@@ -116,7 +139,16 @@ impl Around {
         self.clips[content] = screen;
         self.moved[content] = Vec2::ZERO;
         self.cuts[content] = screen;
+        self.culls[content] = grown(screen);
         self.lifted[content] = shift;
+    }
+
+    /// Whether a widget drawn at `rect` (in its listed coordinates) lies within the culling window of the node at
+    /// `at` (its visible clip grown by a half-view margin).
+    pub(super) fn lists_in(&self, at: usize, rect: Rect2) -> bool {
+        let cull = self.culls[at];
+
+        !cull.is_empty() && rect.intersects(cull)
     }
 
     /// The shift what the scroll at `at` holds is listed within, the scroll sliding it by `slide` and cutting it to
@@ -159,3 +191,38 @@ fn scrolled(drawing: &Laid) -> Rect2 {
 /// How far what a scroll holds may reach each way from its content box's top left, in pixels: past any window's base
 /// and any screen, and a whole number an `f32` holds exactly.
 const UNCUT: f32 = 16_777_216.0;
+
+/// `rect` grown by half its size on each side (the culling margin): empty when `rect` is empty.
+fn grown(rect: Rect2) -> Rect2 {
+    if rect.is_empty() {
+        return Rect2::EMPTY;
+    }
+    let margin = (rect.max - rect.min) * 0.5;
+
+    Rect2 { min: rect.min - margin, max: rect.max + margin }
+}
+
+/// The culling window in content coordinates for a scroll whose visible clip in content coordinates is `view`: keeps
+/// `prev` unchanged while `prev` still contains `view` and is within four times `view`'s size (so small scrolls inside
+/// the margin re-list nothing but the `Shift`), and re-centers at `grown(view)` otherwise.
+fn cull_window(prev: Option<Rect2>, view: Rect2) -> Rect2 {
+    if view.is_empty() {
+        return Rect2::EMPTY;
+    }
+    if let Some(kept) = prev {
+        let covers = !kept.is_empty()
+            && view.min.x >= kept.min.x
+            && view.min.y >= kept.min.y
+            && view.max.x <= kept.max.x
+            && view.max.y <= kept.max.y;
+        let view_size = view.max - view.min;
+        let kept_size = kept.max - kept.min;
+        let fits_scale = kept_size.x <= view_size.x.mul_add(4.0, 1.0) && kept_size.y <= view_size.y.mul_add(4.0, 1.0);
+        let keep = covers && fits_scale;
+        if keep {
+            return kept;
+        }
+    }
+
+    grown(view)
+}

@@ -201,18 +201,29 @@ const fn moved(placement: PlacementId, placing: Placed) -> MoveText {
 }
 
 impl Screen {
-    /// Draws `drawn`, each layer of each widget drawn anew in tree order, beside its key, listed as `order` says: each
-    /// kept layer `order` no longer lists is retired, each new one made, each changed one written or made anew, the one
-    /// it replaces retired, and each a widget listed again as it was stands as it is; and the list is sent once nothing in it is still being made, and only then is what was retired
-    /// released, so the list the renderer draws by until then never names what it has let go.
-    pub(super) fn draw(&mut self, drawn: Vec<(DrawKey, Content)>, order: Vec<Slot>, orders: &mut Orders) {
+    /// Draws `drawn`, each layer of each widget drawn anew in tree order, beside its key, listed as `order` says while
+    /// keeping every layer in `kept_draws` alive even when culled from `order`: each kept layer no longer in
+    /// `kept_draws` is retired, each new one made, each changed one written or made anew, the one it replaces retired,
+    /// and each a widget listed again as it was stands as it is; and the list is sent once nothing in it is still being
+    /// made, and only then is what was retired released, so the list the renderer draws by until then never names what
+    /// it has let go.
+    pub(super) fn draw(
+        &mut self,
+        drawn: Vec<(DrawKey, Content)>,
+        order: Vec<Slot>,
+        mut kept_draws: Vec<DrawKey>,
+        orders: &mut Orders,
+    ) {
         let reordered = order != self.order;
         if reordered {
             self.order = order;
             self.sent = Sent::Stale;
-            let mut wanted: Vec<&DrawKey> = self.order.iter().filter_map(Slot::draws).collect();
-            wanted.sort_unstable();
-            let mut wanted = wanted.into_iter().peekable();
+        }
+        kept_draws.sort_unstable();
+        let same_kept = kept_draws.len() == self.layers.len()
+            && kept_draws.iter().zip(&self.layers).all(|(key, layer)| *key == layer.key);
+        if !same_kept {
+            let mut wanted = kept_draws.iter().peekable();
             let (kept, retired): (Vec<Layer>, Vec<Layer>) = self.layers.drain(..).partition(|layer| {
                 while wanted.next_if(|key| **key < layer.key).is_some() {}
                 wanted.next_if(|key| **key == layer.key).is_some()
