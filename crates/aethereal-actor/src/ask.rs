@@ -523,7 +523,7 @@ impl<A: Kind + Decode<Actors> + 'static, C: Kind + Decode<Within> + 'static> Han
     }
 
     fn reread_context(context: &Written, limit: usize, reading: (Refs<'_>, Tickets<'_>)) -> Result<(), DecodeError> {
-        context.read_tickets::<C>(limit, reading).map(drop)
+        context.peek_tickets::<C>(limit, reading).map(drop)
     }
 }
 

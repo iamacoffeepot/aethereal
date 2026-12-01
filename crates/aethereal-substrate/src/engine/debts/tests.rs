@@ -77,6 +77,7 @@ fn a_debt_handed_through_bytes_is_let_go_of_only_once_no_value_holds_it() {
 
     let while_kept = settled(&mut debts, &mut changes);
     let again = read(&kept);
+    drop(kept);
     let while_read = settled(&mut debts, &mut changes);
     drop(again);
     let let_go = settled(&mut debts, &mut changes);

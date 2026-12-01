@@ -910,3 +910,127 @@ fn a_blob_a_context_refers_to_is_kept_until_its_answer_is_handled() {
         assert_eq!(keeper.kept, [3], "{:?}", (parts, hops));
     }
 }
+
+#[test]
+fn an_ask_whose_mail_fails_after_its_context_holds_a_held_still_answers_the_first_asker() {
+    // Catches `Seat::request` encoding a context containing a `Held` into `Written` and then failing to encode the
+    // mail: dropping the unread `Written` must release its debt count so the first asker is answered `Unreplied`
+    // while the relay remains alive.
+    use aethereal_actor::{Actors, actor, path};
+    use aethereal_data::{
+        Bound, Decode, DecodeError, Encode, EncodeError, Kind, KindName, Reader, Schema, Shape, Writer,
+    };
+
+    struct BadMail;
+    impl Schema for BadMail {
+        const SHAPE: Shape = <()>::SHAPE;
+    }
+    impl Kind for BadMail {
+        const NAME: KindName = KindName::new("aether.test.bad_mail");
+    }
+    impl Encode<Actors> for BadMail {
+        fn encode(&self, _: &mut Writer<'_, Actors>) -> Result<(), EncodeError> {
+            Err(EncodeError::NotCarried { name: "bad_mail" })
+        }
+    }
+    impl Decode<Actors> for BadMail {
+        fn decode(_: &mut Reader<'_, Actors>) -> Result<Self, DecodeError> {
+            Ok(Self)
+        }
+    }
+
+    #[derive(Bound)]
+    #[kind(name = "aether.test.relay_ctx")]
+    struct RelayCtx {
+        held: Held<TileIs>,
+    }
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.broken_target")]
+    struct BrokenTarget;
+
+    #[actor]
+    impl BrokenTarget {
+        fn begin(me: Self) -> Result<Self, Fault> {
+            Ok(me)
+        }
+
+        #[request]
+        fn bad(&mut self, _: BadMail) -> Result<Reply<TileIs>, Fault> {
+            Ok(Reply::Now(TileIs { tile: 0 }))
+        }
+    }
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.failing_relay")]
+    struct FailingRelay;
+
+    #[actor(depends(BrokenTarget))]
+    impl FailingRelay {
+        fn begin(me: Self) -> Result<Self, Fault> {
+            Ok(me)
+        }
+
+        #[request]
+        fn tile(&mut self, _: WhichTile, turn: &mut Turn<'_, Self>) -> Result<Reply<TileIs>, Fault> {
+            let (held, later) = turn.hold::<TileIs>();
+            let ctx = RelayCtx { held };
+            let failed = turn.to(path::<BrokenTarget>(())).ask(&BadMail, &ctx).is_err();
+            assert!(failed, "BadMail must fail to encode after context holds Held");
+            drop(ctx);
+
+            Ok(Reply::Later(later))
+        }
+
+        #[answer]
+        fn forwarded(&mut self, (_, _): (Answered<TileIs>, RelayCtx)) -> Result<(), Fault> {
+            Ok(())
+        }
+    }
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.first_asker")]
+    struct FirstAsker {
+        unreplied: u32,
+        other: u32,
+    }
+
+    #[actor(depends(FailingRelay))]
+    impl FirstAsker {
+        fn begin(me: Self, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            turn.to(path::<FailingRelay>(())).ask(&WhichTile { spot: Spot::At(1) }, &Looking { at: 0 })?;
+
+            Ok(me)
+        }
+
+        #[answer]
+        fn answered(&mut self, (answer, _): (Answered<TileIs>, Looking)) -> Result<(), Fault> {
+            match answer {
+                Answered::No(Unanswered::Unreplied) => self.unreplied += 1,
+                _ => self.other += 1,
+            }
+
+            Ok(())
+        }
+    }
+
+    for (parts, hops) in ENGINES {
+        let Some(parts) = NonZeroUsize::new(parts) else {
+            panic!("an engine has parts");
+        };
+        let mut engine = Engine::new(parts, 1024, 1 << 20, 1 << 20, hops).ready();
+        assert!(engine.add_root::<BrokenTarget>(&(), BrokenTarget).is_ok());
+        assert!(engine.add_root::<FailingRelay>(&(), FailingRelay).is_ok());
+        let Ok(asker) = engine.add_root::<FirstAsker>(&(), FirstAsker { unreplied: 0, other: 0 }) else {
+            panic!("first asker begins");
+        };
+        for _ in 0..16 {
+            engine.step(Time::ZERO, &Stopped);
+        }
+
+        let Some(asker) = live::<FirstAsker>(&engine, asker) else {
+            panic!("first asker stays live");
+        };
+        assert_eq!((asker.unreplied, asker.other), (1, 0), "{:?}", (parts, hops));
+    }
+}

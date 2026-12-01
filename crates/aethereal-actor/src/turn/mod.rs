@@ -291,8 +291,8 @@ impl Asked {
     /// they stood up, each by its asker with its context, in the order asked: for its host to file beside the mail that
     /// asks each, or the job (ADR-0015, ADR-0017, ADR-0018).
     #[cfg(feature = "guest")]
-    pub(crate) fn asks(&self) -> &[(Seated, Awaited)] {
-        &self.asks
+    pub(crate) fn asks_mut(&mut self) -> &mut [(Seated, Awaited)] {
+        &mut self.asks
     }
 
     /// Takes every request the turn running asked and job it ran, and those of the `begin`s of the children it stood
