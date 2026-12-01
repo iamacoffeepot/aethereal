@@ -15,6 +15,7 @@
 
 mod command;
 mod holder;
+mod list_bound;
 mod logs;
 mod stats;
 mod table;
@@ -28,6 +29,7 @@ pub use command::{
     CommandError, CommandLine, FlagsFault, Usage, first_sentence, help_listing, print_image, print_value, split_words,
 };
 pub use holder::Holder;
+pub use list_bound::{ListBoundFault, list_bound};
 pub use logs::{
     ActorLog, LogEntry, LogLevel, LoggedEntry, LogsTool, LogsToolConfig, ReadLog, ReadRecent, RecentEntry, RecentLog,
     spoken_name,

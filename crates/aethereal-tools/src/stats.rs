@@ -201,4 +201,18 @@ mod tests {
 
         assert!(refused.is_empty(), "{refused:?}");
     }
+
+    #[test]
+    fn every_list_sheet_is_bounded() {
+        // Catches a tool whose output carries an unbounded sequence without a limit and omitted count (ADR-0037).
+        let sheets = EngineStatsTool::sheets();
+        let refused: Vec<(&str, crate::ListBoundFault)> = sheets
+            .iter()
+            // `engine_stats` already bounds its top-N lists with `most`.
+            .filter(|sheet| !&["engine_stats"].contains(&sheet.name.as_str()))
+            .filter_map(|sheet| crate::list_bound(sheet).err().map(|fault| (sheet.name.as_str(), fault)))
+            .collect();
+
+        assert!(refused.is_empty(), "{refused:?}");
+    }
 }

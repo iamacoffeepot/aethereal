@@ -130,7 +130,7 @@ fn stored(harness: &mut Harness<Headless>, path: &str, under: &str) -> Result<(S
 /// Every entry the store lists.
 fn entries(harness: &mut Harness<Headless>) -> Result<Vec<Entry>, Unheard> {
     let store = harness.root::<Store>();
-    let asked = harness.ask(store, &ListStored)?;
+    let asked = harness.ask(store, &ListStored::all())?;
     let Answered::Yes(stored) = harness.answer(asked)? else {
         panic!("the store answers a listing");
     };

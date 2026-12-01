@@ -36,7 +36,7 @@ pub use check_in::{CheckIn, CheckInDropped, CheckedIn, DROP_BOX, DropName, Store
 pub use hash::StoreHash;
 pub use hold::{Held, Hold};
 pub use launch::{Binary, Launch, Launched};
-pub use list::{Entry, ListStored, Stored};
+pub use list::{DEFAULT_LIST_LIMIT, Entry, ListStored, Stored, StoredShown};
 pub use name::StoreName;
 pub use pin::{Pin, Pinned, Unpin};
 pub use place::{Place, Placed, module_file};
