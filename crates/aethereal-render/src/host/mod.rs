@@ -1,0 +1,20 @@
+//! The host/GPU side of the renderer (ADR-0021): device ownership, resource tables, shader packaging, window surfaces,
+//! TrueType reading & MSDF generation, validation, and the host `Renderer` actor implementation.
+
+#[cfg(test)]
+pub mod asked;
+pub mod check;
+pub mod font;
+pub mod gpu;
+pub mod made;
+pub mod mapping;
+pub mod picking;
+pub mod renderer;
+pub mod shaders;
+pub mod surface;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub mod test_gpu;
+pub mod text;
+
+pub use gpu::Gpu;
+pub use renderer::RendererConfig;

@@ -3,24 +3,23 @@
 //! text holds them as a value, handed to it as bytes the render root encoded once (`encode`), and decodes them
 //! (`decode`) into exactly the value the render root lays out with.
 
-pub(super) mod codec;
-#[cfg(test)]
-mod tests;
+pub mod cmap;
+pub mod codec;
 
 use super::kerning::Kerning;
-use super::tables::CharacterMap;
 use super::{GlyphId, LineMetrics, UNITS_PER_EM};
+use cmap::CharacterMap;
 use codec::{Reader, Writer};
 
 /// A font's metrics: its units per em, its line spacing, each glyph's advance, its character map, and the pairs it
 /// kerns. Glyph 0, the missing glyph, always has an advance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Metrics {
-    units_per_em: u16,
-    lines: LineMetrics,
-    advances: Vec<u16>,
-    characters: CharacterMap,
-    kerning: Kerning,
+    pub(crate) units_per_em: u16,
+    pub(crate) lines: LineMetrics,
+    pub(crate) advances: Vec<u16>,
+    pub(crate) characters: CharacterMap,
+    pub(crate) kerning: Kerning,
 }
 
 /// Why bytes were not decoded as a font's metrics, naming what was wrong.
@@ -44,17 +43,6 @@ pub enum MetricsMalformed {
 const MOST_GLYPHS: usize = 65_536;
 
 impl Metrics {
-    /// The metrics of a font read: what its `head`, `hhea`, `hmtx`, `cmap`, and kerning say.
-    pub(super) const fn new(
-        units_per_em: u16,
-        lines: LineMetrics,
-        advances: Vec<u16>,
-        characters: CharacterMap,
-        kerning: Kerning,
-    ) -> Self {
-        Self { units_per_em, lines, advances, characters, kerning }
-    }
-
     /// How many font units make one em: the size a text is asked for at.
     #[must_use]
     pub const fn units_per_em(&self) -> u16 {

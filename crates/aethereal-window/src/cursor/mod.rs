@@ -7,12 +7,6 @@
 //! its host. A cursor made of an image is the image's pixels as a blob (ADR-0014, ADR-0042), with its size and hotspot;
 //! a host makes each distinct image into a cursor of its own once, and reuses it, [`MadeCursors`].
 
-mod made;
-#[cfg(test)]
-mod tests;
-
-pub use made::{CursorUnmade, MadeCursors};
-
 use crate::window::WindowId;
 use aethereal_actor::Bytes;
 use aethereal_data::{Bound, Plain};

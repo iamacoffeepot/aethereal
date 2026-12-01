@@ -1,0 +1,228 @@
+//! Programs: WGSL a pipeline is made from, with the vertex buffer it reads, what it binds, and its fixed state, asked
+//! for by any actor and checked as they are made, so a draw with one cannot fail (ADR-0021).
+
+use crate::effect::Read;
+use crate::mesh::{MeshRefused, VertexLayout};
+use crate::shape::Shape;
+use aethereal_actor::Bytes;
+use aethereal_data::{Bound, Plain};
+
+/// Asks the renderer for a program: the WGSL the blob `wgsl` holds as UTF-8, drawn from its vertex stage `vertex` and
+/// its fragment stage `fragment`, reading vertices laid out as `layout` says and what `instances` says once per
+/// instance, binding what `bindings` lists, reading the targets of its frame `reads` names, with the fixed state
+/// `state`, drawing into passes of the shape `shape` (ADR-0025). Answered with [`Programmed`].
+///
+/// A program that reads targets binds them in group 0, the first at `@binding(0)`, its fragment stage loading each at
+/// its pixel, and lists nothing there; one that reads none binds what it lists from group 0, as every draw program did
+/// before draws read. It joins only a pass that reads targets of those kinds, in that order.
+///
+/// The WGSL travels as a blob, as a mesh's vertices do, so a shader longer than the engine reads of one piece of mail
+/// can still be asked for.
+///
+/// The renderer adds the picking step to its fragment stage, in a group of its own after the program's last, with a
+/// uniform block and a storage buffer, so a program binds one group, one uniform block, and one storage buffer fewer
+/// than the GPU has; names beginning `aethereal_pick` and `AetherealPick` are the step's (ADR-0055).
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "aether.render.create_program")]
+pub struct CreateProgram {
+    pub wgsl: Bytes,
+    pub vertex: String,
+    pub fragment: String,
+    pub layout: VertexLayout,
+    pub instances: PerInstance,
+    pub bindings: Vec<Binding>,
+    pub reads: Vec<Read>,
+    pub state: Fixed,
+    pub shape: Shape,
+}
+
+/// What a program's vertex stage reads once per instance (ADR-0023).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.render.per_instance")]
+pub enum PerInstance {
+    /// Nothing: it is drawn a count of times, reading only its vertices.
+    None,
+    /// A record laid out so, from a second vertex buffer stepped once per instance, at locations the vertex layout
+    /// does not read.
+    Records(VertexLayout),
+}
+
+/// One thing a program binds: where, by its group and its binding in the group, and what.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.render.binding")]
+pub struct Binding {
+    pub group: u32,
+    pub binding: u32,
+    pub kind: BindingKind,
+}
+
+/// What a program binds at one place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.render.binding_kind")]
+pub enum BindingKind {
+    /// A uniform block of `bytes`, at least what the shader reads of it.
+    Uniform { bytes: u32 },
+    /// A storage buffer the shader reads, or writes, as `access` says, of at least `bytes`: what the shader reads of
+    /// it with any array whose length is the buffer's holding one element. Storage bound there is at least as large,
+    /// and such an array holds as many elements as fit in the rest (ADR-0023). A draw program or an effect binds it
+    /// only to read, from either stage; a compute program binds it either way (ADR-0026).
+    Storage { bytes: u32, access: Access },
+    /// A two-dimensional texture of floats, as every [`TextureFormat`](crate::texture::TextureFormat) is read.
+    Texture,
+    /// A sampler that filters.
+    Sampler,
+}
+
+/// How a shader binds a storage buffer: what a program says it does with it is what its shader declares (ADR-0026).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.render.access")]
+pub enum Access {
+    /// It only reads it, `var<storage, read>`.
+    Read,
+    /// It reads and writes it, `var<storage, read_write>`.
+    Write,
+}
+
+/// What a program fixes as it is made: how it blends, how it tests depth, which faces it culls, and whether its alpha
+/// is its coverage. It draws triangles, counter-clockwise in front.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.render.fixed")]
+pub struct Fixed {
+    pub blend: Blend,
+    pub depth: Depth,
+    pub cull: Cull,
+    pub coverage: Coverage,
+}
+
+/// What share of a pixel's samples a program's fragment covers (ADR-0021).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.render.coverage")]
+pub enum Coverage {
+    /// The samples its triangle covers.
+    Off,
+    /// As many of the samples its triangle covers as its alpha is a share of, so a soft edge is drawn in one pass, in
+    /// any order, with no blend: only on a shape of four samples.
+    Alpha,
+}
+
+/// How a program's colour is laid over what is drawn already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.render.blend")]
+pub enum Blend {
+    /// It replaces it.
+    Opaque,
+    /// It is laid over it by its alpha.
+    Alpha,
+    /// It is added to it.
+    Additive,
+    /// It multiplies it, channel by channel, darkening it as a tint or a shadow does; the alpha drawn already is kept.
+    Multiply,
+}
+
+/// How a program tests and writes depth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.render.depth")]
+pub enum Depth {
+    /// It neither tests nor writes it.
+    Off,
+    /// It draws only what is nearer than what is drawn, and writes nothing.
+    Test,
+    /// It draws only what is nearer, and writes its own depth.
+    TestWrite,
+}
+
+/// Which faces of its triangles a program does not draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.render.cull")]
+pub enum Cull {
+    None,
+    Back,
+    Front,
+}
+
+/// A program the renderer made, which any actor handed it may draw with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.render.program_id")]
+pub struct ProgramId {
+    pub(crate) id: u64,
+}
+
+/// What the renderer answers [`CreateProgram`] with.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.render.programmed")]
+pub enum Programmed {
+    Made(ProgramId),
+    Refused(ProgramRefused),
+}
+
+/// One of a program's two stages, or a compute program's one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.render.stage")]
+pub enum Stage {
+    Vertex,
+    Fragment,
+    Compute,
+}
+
+/// Why a program was not made.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.render.program_refused")]
+pub enum ProgramRefused {
+    /// The WGSL's bytes are not UTF-8: the first `valid` of them are.
+    Utf8 { valid: u64 },
+    /// The WGSL does not parse; `message` says where and why.
+    Parse { message: String },
+    /// The WGSL parses, and is not a valid module; `message` says where and why.
+    Invalid { message: String },
+    /// The module declares a constant that a pipeline overrides, which a program does not set.
+    Overrides,
+    /// The vertex layout is one no mesh could have.
+    Layout { why: MeshRefused },
+    /// The instance layout is one no instances could have.
+    InstanceLayout { why: MeshRefused },
+    /// The vertex and instance layouts both read `location`.
+    Shared { location: u32 },
+    /// The module has no entry point `name` of the stage.
+    Entry { stage: Stage, name: String },
+    /// The vertex stage reads a location neither layout gives an attribute at.
+    Input { location: u32 },
+    /// The vertex stage reads an attribute as another kind of number than its format is.
+    InputFormat { location: u32 },
+    /// The fragment stage reads a location the vertex stage does not write, or writes as another type or
+    /// interpolation.
+    Stages { location: u32 },
+    /// The fragment stage does not write the colour drawn at location 0: a `vec4<f32>`, or for a shape of whole
+    /// numbers a `u32` or a vector of them.
+    Output,
+    /// It blends into a shape of whole numbers, which nothing blends.
+    Blend,
+    /// It tests or writes depth, and its shape holds none.
+    Depthless,
+    /// It turns its alpha into coverage on a shape of one sample, which has nothing to cover.
+    Coverage,
+    /// An effect's shape holds depth: an effect draws over a whole target, and tests none.
+    EffectDepth,
+    /// An effect, or a program that reads targets, lists a binding in group 0, where what it reads is bound.
+    Reserved { binding: u32 },
+    /// The shader uses a binding `bindings` does not list.
+    Unbound { group: u32, binding: u32 },
+    /// The shader uses a binding as another kind than `bindings` lists, or reads more of a uniform block or a storage
+    /// buffer than its bytes, or declares a storage buffer to be written that is listed to be read, or to be read that
+    /// is listed to be written, or binds what a program cannot: a texture that is not two-dimensional floats.
+    Mismatch { group: u32, binding: u32 },
+    /// A draw program or an effect lists storage to write, which only a compute program writes (ADR-0026).
+    Writes { group: u32, binding: u32 },
+    /// `bindings` lists two at one place.
+    Repeated { group: u32, binding: u32 },
+    /// A binding's group is past the last the GPU has: for a draw program, the last is the picking step's.
+    Group { group: u32 },
+    /// A uniform block or a storage buffer is empty, or larger than the GPU binds.
+    Size { group: u32, binding: u32 },
+    /// `bindings` lists more of one kind than the GPU binds in a stage.
+    Many { kind: BindingKind },
+    /// A compute program's workgroup, of `size` invocations along each dimension, is more than the GPU runs: more
+    /// along one dimension, or more in all.
+    Workgroup { size: [u32; 3] },
+    /// A compute program's workgroup memory, `bytes` as WebGPU counts it, is more than the GPU gives a workgroup.
+    WorkgroupMemory { bytes: u64 },
+}

@@ -3,18 +3,12 @@
 //! the last cycle it asked for has finished (ADR-0045).
 
 mod asked;
-#[cfg(test)]
-mod tests;
 
 use asked::SIXTIETH_NANOS;
 pub use asked::{Advance, Advanced, MOST_CYCLES, Pace, PaceRead, PaceSet, ReadPace, SetPace, Unadvanced};
 
-use crate::host::Clockwork;
-use aethereal_actor::Requests;
 use aethereal_actor::{Beginning, Controller, Fault, Given, Handle, Held, Level, Reply, Source, Stop, Turn, actor};
 use aethereal_data::{Bound, Plain};
-use aethereal_substrate::Feed;
-use core::time::Duration;
 use std::collections::VecDeque;
 
 /// What the pacer's source brings in: that the held cycle numbered `cycle` has finished, every stage of it, and the
@@ -40,28 +34,10 @@ pub enum Pacing {
 #[derive(Bound)]
 #[kind(name = "aether.pace.config")]
 pub struct PacerConfig {
-    source: Given<Source<Paced>>,
-    control: Given<Controller<Pacing>>,
-    pace: Pace,
-    limit_nanos: u64,
-}
-
-impl PacerConfig {
-    /// The pacer's config, its source the one the engine made, `(source, feed)`, as
-    /// [`Setup::source`](aethereal_substrate::Setup::source) answers, and its controller `(control, requests)`, as
-    /// [`Setup::controller`](aethereal_substrate::Setup::controller) answers, its clock moving as `pace` says as the
-    /// program starts and no held delta past `limit`; and the clockwork its host keeps of it.
-    #[must_use]
-    pub fn paired(
-        (source, feed): (Given<Source<Paced>>, Feed<Paced>),
-        (control, requests): (Given<Controller<Pacing>>, Requests<Pacing>),
-        pace: Pace,
-        limit: Duration,
-    ) -> (Self, Clockwork) {
-        let limit_nanos = u64::try_from(limit.as_nanos()).unwrap_or(u64::MAX);
-
-        (Self { source, control, pace, limit_nanos }, Clockwork::listed(requests, feed))
-    }
+    pub(crate) source: Given<Source<Paced>>,
+    pub(crate) control: Given<Controller<Pacing>>,
+    pub(crate) pace: Pace,
+    pub(crate) limit_nanos: u64,
 }
 
 /// The pacer: it holds the source its host says a held cycle finished through and the controller it asks its host

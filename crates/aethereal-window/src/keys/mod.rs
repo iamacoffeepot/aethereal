@@ -15,9 +15,6 @@
 //! Keys, typed text, and repeats are not sent to a window's raw subscribers: one would hear keys a declaration above
 //! it blocked, and blocking would then mean nothing.
 
-#[cfg(test)]
-mod tests;
-
 use crate::event::Event;
 use crate::window::WindowId;
 use aethereal_actor::ProtocolRef;

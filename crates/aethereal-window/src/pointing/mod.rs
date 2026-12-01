@@ -32,9 +32,6 @@
 //!
 //! The window's keys cascade the same way, through the keys the draw lists declare (`keys`).
 
-#[cfg(test)]
-pub mod tests;
-
 use crate::cursor::Cursor;
 use crate::event::{Button, Event};
 use crate::window::WindowId;

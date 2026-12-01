@@ -5,13 +5,12 @@
 
 use super::MetricsMalformed;
 use super::metrics::codec::{Reader, Writer};
-use std::collections::{BTreeMap, BTreeSet};
 
 /// The pairs a font kerns: lookups, each applied in turn, their adjustments summed. Each lookup is subtables, of
 /// which the first that holds a pair adjusts it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Kerning {
-    lookups: Vec<Vec<Pairs>>,
+    pub lookups: Vec<Vec<Pairs>>,
 }
 
 /// One subtable of pairs.
@@ -37,15 +36,15 @@ pub struct Pair {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Classes {
     /// The left glyphs the subtable covers, sorted, each once.
-    covered: Vec<u16>,
+    pub covered: Vec<u16>,
     /// Each left glyph's class, those not listed in class 0, sorted by glyph, each once.
-    left: Vec<Class>,
+    pub left: Vec<Class>,
     /// Each right glyph's class, those not listed in class 0, sorted by glyph, each once.
-    right: Vec<Class>,
+    pub right: Vec<Class>,
     /// How many classes right glyphs have: the length of each left class's row.
-    row: u16,
+    pub row: u16,
     /// The adjustment for each left class and right class, a row for each left class.
-    adjustments: Vec<i16>,
+    pub adjustments: Vec<i16>,
 }
 
 /// A glyph's class.
@@ -62,16 +61,6 @@ const LISTED: u8 = 0;
 const CLASSED: u8 = 1;
 
 impl Kerning {
-    /// The kerning of a font from its `GPOS` lookups, if it has them, and else from its `kern` table.
-    pub fn from_tables(positioned: Option<Vec<Vec<Pairs>>>, kerned: Option<Pairs>) -> Self {
-        let lookups = match (positioned, kerned) {
-            (Some(lookups), _) if !lookups.is_empty() => lookups,
-            (_, Some(pairs)) => vec![vec![pairs]],
-            _ => Vec::new(),
-        };
-        Self { lookups }
-    }
-
     /// The adjustment between `left` and `right`, in font units.
     pub fn between(&self, left: u16, right: u16) -> i32 {
         self.lookups
@@ -104,11 +93,6 @@ impl Kerning {
 }
 
 impl Pairs {
-    /// The subtable of `pairs`, each with its adjustment.
-    pub fn listed(pairs: BTreeMap<(u16, u16), i16>) -> Self {
-        Self::Listed(pairs.into_iter().map(|((left, right), adjustment)| Pair { left, right, adjustment }).collect())
-    }
-
     /// The adjustment between `left` and `right`, if this subtable holds the pair.
     fn adjust(&self, left: u16, right: u16) -> Option<i16> {
         match self {
@@ -160,20 +144,6 @@ impl Pairs {
 }
 
 impl Classes {
-    /// The subtable that covers `covered`, which kerns by the classes `left` and `right` give glyphs, and by
-    /// `adjustments`, rows of `row`, one for each left class.
-    pub fn new(
-        covered: BTreeSet<u16>,
-        left: BTreeMap<u16, u16>,
-        right: BTreeMap<u16, u16>,
-        row: u16,
-        adjustments: Vec<i16>,
-    ) -> Self {
-        let classes = |map: BTreeMap<u16, u16>| map.into_iter().map(|(glyph, class)| Class { glyph, class }).collect();
-
-        Self { covered: covered.into_iter().collect(), left: classes(left), right: classes(right), row, adjustments }
-    }
-
     /// The adjustment between `left` and `right`, if `left` is covered.
     fn adjust(&self, left: u16, right: u16) -> Option<i16> {
         self.covered.binary_search(&left).ok()?;

@@ -45,17 +45,6 @@ impl TextureFormat {
         }
     }
 
-    /// The format, as wgpu names it.
-    #[must_use]
-    pub const fn wgpu(self) -> wgpu::TextureFormat {
-        match self {
-            Self::Rgba8 => wgpu::TextureFormat::Rgba8Unorm,
-            Self::Rgba8Srgb => wgpu::TextureFormat::Rgba8UnormSrgb,
-            Self::R8 => wgpu::TextureFormat::R8Unorm,
-            Self::Rgba16Float => wgpu::TextureFormat::Rgba16Float,
-        }
-    }
-
     /// The colour format a pass draws a texture of this format in, as a frame that ends on one does.
     #[must_use]
     pub const fn colour(self) -> ColourFormat {

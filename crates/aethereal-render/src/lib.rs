@@ -2,8 +2,6 @@
 //! ask it. Every actor, native or a guest, reaches the GPU through it, and everything it makes is checked as it is made,
 //! so nothing it draws can fail.
 
-#[cfg(test)]
-mod asked;
 #[cfg(feature = "tools")]
 mod capture;
 pub mod compute;
@@ -12,28 +10,26 @@ pub mod draw_list;
 pub mod effect;
 pub mod font;
 pub mod frame;
-mod gpu;
+#[cfg(not(feature = "host"))]
+mod guest;
+#[cfg(feature = "host")]
+mod host;
 pub mod instances;
-mod made;
-pub mod mapping;
 pub mod mesh;
 pub mod pass;
-mod picking;
 pub mod placement;
 pub mod program;
 pub mod readback;
 #[cfg(feature = "tools")]
 mod record;
-mod renderer;
-pub mod shaders;
+mod rendering;
 pub mod shape;
 pub mod stats;
+#[cfg(feature = "tools")]
+mod stats_tool;
 pub mod storage;
-pub mod surface;
 #[cfg(feature = "tools")]
 mod target;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod test_gpu;
 pub mod text;
 pub mod texture;
 pub mod timing;
@@ -41,11 +37,12 @@ pub mod uniforms;
 
 #[cfg(feature = "tools")]
 pub use capture::{Capture, CaptureTool, Crop};
-pub use gpu::Gpu;
+#[cfg(feature = "host")]
+pub use host::{Gpu, RendererConfig, mapping, shaders, surface};
 #[cfg(feature = "tools")]
 pub use record::{Record, RecordTool, RecordToolConfig, Recorded};
-pub use renderer::{Release, Renderer, RendererConfig, Rendering};
+pub use rendering::{Release, Renderer, Rendering};
 #[cfg(feature = "tools")]
-pub use stats::tool::{PassTimes, ReadRenderStats, RenderStats, StatsTool, StatsToolConfig};
+pub use stats_tool::{PassTimes, ReadRenderStats, RenderStats, StatsTool, StatsToolConfig};
 #[cfg(feature = "tools")]
 pub use target::{Pixel, ReadTarget, TargetRead, TargetTool, TargetToolConfig, Values};

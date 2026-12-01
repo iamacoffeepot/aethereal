@@ -8,13 +8,16 @@ description = "The window capability: a root that holds what the host brings in 
 
 [features]
 # The tool of this capability (ADR-0037, ADR-0046): `send_input`, types only, as a program lists what it serves.
-tools = ["dep:aethereal-tools"]
+default = ["host"]
+# The host side of the window capability: bootstrap, event feeds, and host cursor cache (ADR-0024, ADR-0001).
+host = ["dep:aethereal-substrate"]
+tools = ["host", "dep:aethereal-tools"]
 
 [dependencies]
 aethereal-actor = { path = "../aethereal-actor" }
 aethereal-data = { path = "../aethereal-data" }
 aethereal-math = { path = "../aethereal-math" }
-aethereal-substrate = { path = "../aethereal-substrate" }
+aethereal-substrate = { path = "../aethereal-substrate", optional = true }
 aethereal-tools = { path = "../aethereal-tools", optional = true }
 
 [dev-dependencies]
