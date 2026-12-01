@@ -110,6 +110,8 @@
 #[cfg(test)]
 extern crate self as aethereal_ui;
 
+#[cfg(feature = "board")]
+mod board;
 mod child;
 mod drag;
 mod draw;
@@ -117,6 +119,7 @@ mod fonts;
 mod input;
 mod layout;
 pub mod markdown;
+mod pin;
 pub mod pixels;
 pub mod screen;
 mod style;
@@ -128,6 +131,11 @@ mod widget;
 pub mod widgets;
 
 pub use aethereal_ui_macros::{events, style, view, widget};
+#[cfg(feature = "board")]
+pub use board::{
+    Answering, BoardReply, CorkBoard, CorkBoardConfig, CorkBoardTools, CorkBoardToolsConfig, ListScreens, Offering,
+    PinScreen, PinnedScreen, ReorderScreen, ScreenList, UnpinScreen,
+};
 pub use child::{CallArea, Called, Resize, Resizes};
 pub use drag::{
     Carried, DRAG_THRESHOLD, DragSource, DropAnswered, DropMethod, DropOutcome, DropTarget, Dropped, Drops, Payload,
@@ -137,6 +145,7 @@ pub use fonts::{Measuring, Unmeasured};
 pub use input::{
     Clip, Erased, Event, First, Hears, Held, Input, Key, Pointing, Raised, Raises, Raising, Selecting, Used, raising,
 };
+pub use pin::{PinConfig, PinName, Pinned, Unpin};
 pub use screen::{
     Clipping, Copying, DrawKey, Heard, ImeAsked, Instancing, Landing, Meshing, MetricsAsked, Ordering, Orders, Outcome,
     Pasting, Picturing, Placing, Prepared, Programming, Rows, Screen, Shaping, Target, TextPlacing, Texting, Texturing,
@@ -162,8 +171,9 @@ pub mod prelude {
     };
     pub use crate::{
         Alignment, Border, CallArea, Called, Controls, Distribute, DragSource, DropTarget, Edges, Gap, Inside, ItemKey,
-        Key, KeyPath, Length, Node, Payload, Placed, Raised, Raises, Rows, Screen, Segment, Selects, SelfAlign,
-        Shaping, Side, Space, Style, Target, Track, Tree, View, Viewport, rgb, rgba,
+        Key, KeyPath, Length, Node, Payload, PinConfig, PinName, Pinned, Placed, Raised, Raises, Resize, Rows, Screen,
+        Segment, Selects, SelfAlign, Shaping, Side, Space, Style, Target, Track, Tree, Unpin, View, Viewport, rgb,
+        rgba,
     };
 }
 
