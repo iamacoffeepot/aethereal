@@ -26,9 +26,9 @@ use aethereal_actor::{
     Above, Arena, Asked, Asking, Batch, Birth, BlobHash, BlobId, BlobType, Broke, Broken, Bytes, Check, Children,
     Claimed, Declared, Defers, Due, FalseRely, FalseSend, FalseStage, FalseWatch, Fault, Gift, Guests, HolderSet,
     Holds, Hosted, How, Instances, Item, Keeping, Loadable, Maker, Memory as InstanceMemory, Moving, NoDefers, NotHeld,
-    NotOwed, Peeked, Pinning, Preparing, Proof, ProtocolId, Puts, Reads, Refused, Relying, Request, Runs, SeatNumber,
-    Seated, Seats, SenderType, SentAs, Staged, StoodUp, Table, Tie, Tied, Turning, Unfit, Unspawned, Unstaged, Upgrade,
-    Was, Why, Written, holders, take_loose_ticket,
+    NotOwed, Peeked, Pinning, Preparing, Proof, ProtocolId, Puts, Reads, RecentWire, Refused, Relying, Request, Runs,
+    SeatNumber, Seated, Seats, SenderType, SentAs, Staged, StoodUp, Table, Tie, Tied, Turning, Unfit, Unspawned,
+    Unstaged, Upgrade, Was, Why, Written, holders, take_loose_ticket,
 };
 use aethereal_data::{
     ActorId, ActorPath, Budget, KeyName, KindId, KindName, SchemaNode, SchemaNodes, from_bytes, to_bytes,
@@ -209,6 +209,9 @@ struct Answering<'a> {
     /// The most bytes of buffers each actor keeps, which a child of other code begun for the call keeps its buffers
     /// under (ADR-0042).
     most_kept_bytes: usize,
+    /// Encoded response bytes prepared by a variable-length read host call (`aethereal_recent_len`,
+    /// `aethereal_engine_stats_len`) for the guest's immediately following `aethereal_reply_read` (ADR-0053).
+    reply: Vec<u8>,
 }
 
 /// What the host gave a call into a guest that is still to be handed to the engine: the seats it gave the guest's
@@ -416,6 +419,7 @@ fn calls_out(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<Lending>> {
     relies_out(&mut linker)?;
     spawns_out(&mut linker)?;
     blobs_out(&mut linker)?;
+    telemetry_out(&mut linker)?;
 
     Ok(linker)
 }
@@ -721,6 +725,44 @@ fn spawns_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
     Ok(())
 }
 
+/// Links the calls out that read engine telemetry (recent logs and memory stats) into `linker` (ADR-0053).
+fn telemetry_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
+    linker.func_wrap("aethereal", "aethereal_recent_len", |mut caller: Caller<'_, Lending>, since: u64| {
+        answer(&mut caller, |answering| {
+            let recent = answering.table.recent(since);
+            let encoded = to_bytes(&RecentWire::of(&recent)).unwrap_or_default();
+            let len = u32::try_from(encoded.len()).unwrap_or(0);
+            answering.reply = if len == 0 {
+                Vec::new()
+            } else {
+                encoded
+            };
+
+            len
+        })
+    })?;
+    linker.func_wrap("aethereal", "aethereal_engine_stats_len", |mut caller: Caller<'_, Lending>| {
+        answer(&mut caller, |answering| {
+            let stats = answering.table.engine_stats();
+            let encoded = to_bytes(&stats).unwrap_or_default();
+            let len = u32::try_from(encoded.len()).unwrap_or(0);
+            answering.reply = if len == 0 {
+                Vec::new()
+            } else {
+                encoded
+            };
+
+            len
+        })
+    })?;
+    linker.func_wrap("aethereal", "aethereal_reply_read", |mut caller: Caller<'_, Lending>, at: u32| {
+        let bytes = answer(&mut caller, |answering| mem::take(&mut answering.reply))?;
+        write_guest(&mut caller, at, &bytes)
+    })?;
+
+    Ok(())
+}
+
 /// Links the calls out that read and put blobs, and that read a refusal's fault, into `linker`.
 fn blobs_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
     linker.func_wrap(
@@ -884,6 +926,7 @@ impl<'a> Answering<'a> {
             stood,
             spawner,
             most_kept_bytes,
+            reply: Vec::new(),
         }
     }
 
@@ -6356,6 +6399,43 @@ mod tests {
             assert_eq!(unread, Err(Unanswered::Unreadable), "{parts} parts, {hops} hops");
             assert_eq!(read, Ok(16), "{parts} parts, {hops} hops: the echo lived to answer the next");
         }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_guest_reads_recent_logs_and_engine_stats_through_the_host() -> Result<(), Unheard> {
+        // Catches `turn.recent` or `turn.engine_stats` returning empty / `Unread` inside a WASM guest, failing to carry
+        // logged lines and step cursors across the guest host-call boundary, or reporting zero guest memory.
+        let Some(parts) = NonZeroUsize::new(2) else {
+            panic!("two is not zero");
+        };
+        let (mut engine, code) = with_echo(Engine::new(parts, 256, 1 << 20, 1 << 20, 64));
+        let Ok(_) = engine.add_root_from::<echo::Echo>(&code, &(), &echo::EchoConfig) else {
+            panic!("the echo begins");
+        };
+        let mut harness = Harness::bare(engine)?;
+        let echo = harness.root::<echo::Echo>();
+        // Settle once so `echo began` is folded into the recent log view before the guest reads it.
+        harness.settle();
+
+        let first = harness.ask(echo, &echo::ReadTelemetry { since: 0 })?;
+        let Answered::Yes(first) = harness.answer(first)? else {
+            panic!("the echo answers telemetry");
+        };
+        assert!(first.lines.iter().any(|line| line == "echo began"), "expected `echo began` in {:?}", first.lines);
+        assert!(first.recent_next > 0, "expected advanced step cursor: {first:?}");
+        assert!(first.stats_read, "expected `EngineStats::Read` inside guest: {first:?}");
+        assert!(first.guest_bytes > 0, "expected live guest memory > 0: {first:?}");
+        assert_eq!(first.blobs_most, 1 << 20, "expected blob store limit: {first:?}");
+        assert!(first.largest_guests >= 1, "expected at least one guest instance: {first:?}");
+
+        // Reading again from `first.recent_next` sees no duplicate entries.
+        let second = harness.ask(echo, &echo::ReadTelemetry { since: first.recent_next })?;
+        let Answered::Yes(second) = harness.answer(second)? else {
+            panic!("the echo answers second telemetry");
+        };
+        assert!(second.lines.is_empty(), "expected no duplicates past cursor: {second:?}");
 
         Ok(())
     }

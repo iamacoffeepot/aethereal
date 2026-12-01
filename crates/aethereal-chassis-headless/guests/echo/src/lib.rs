@@ -11,10 +11,10 @@ pub use moving::{
 pub use peer::{Inquire, Inquiring, Peer, Rely};
 
 use aethereal_actor::{
-    ActorRef, Answered, Anywhere, Beginning, BlobId, Bytes, Ended, Ending, ErasedActorRef, Fault, Given, Handle, Held,
-    How, Job, JobId, Later, Level, Origin, Portability, ProtocolRef, Recursive, Refused, Relying, Resource, Runner,
-    Running, Spawn, Speaks, Start, Stop, Tick, Turn, Unanswered, Upgrade, Upgrades, Within, actor, parent, path,
-    protocol,
+    ActorRef, Answered, Anywhere, Beginning, BlobId, Bytes, Ended, Ending, EngineStats, Entry, ErasedActorRef, Fault,
+    Given, Handle, Held, How, Job, JobId, Later, Level, Origin, Portability, ProtocolRef, Recursive, Refused, Relying,
+    Resource, Runner, Running, Spawn, Speaks, Start, Stop, Tick, Turn, Unanswered, Upgrade, Upgrades, Within, actor,
+    parent, path, protocol,
 };
 use aethereal_data::{
     ActorPath, Bound, Decode, DecodeError, Encode, EncodeError, KindId, KindName, Plain, Schema, Shape, Writer,
@@ -64,6 +64,26 @@ pub struct Shut;
 #[kind(name = "aether.guest.crash")]
 pub struct Crash;
 
+/// Asks an echo to read the engine's recent log from `since` on and its current engine memory stats (ADR-0053).
+#[derive(Plain)]
+#[kind(name = "aether.guest.read_telemetry")]
+pub struct ReadTelemetry {
+    pub since: u64,
+}
+
+/// What the echo read from `turn.recent` and `turn.engine_stats` inside WASM.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.guest.telemetry")]
+pub struct Telemetry {
+    pub recent_next: u64,
+    pub recent_left: u64,
+    pub lines: Vec<String>,
+    pub stats_read: bool,
+    pub guest_bytes: u64,
+    pub blobs_most: u64,
+    pub largest_guests: u32,
+}
+
 /// What an echo is made from: nothing.
 #[derive(Plain)]
 #[kind(name = "aether.guest.echo_config")]
@@ -112,6 +132,38 @@ impl Echo {
         drop(held);
 
         Ok(later)
+    }
+
+    #[request]
+    fn telemetry(&mut self, read: ReadTelemetry, turn: &mut Turn<'_, Self>) -> Result<Telemetry, Fault> {
+        let recent = turn.recent(read.since);
+        let lines = recent
+            .entries
+            .iter()
+            .filter_map(|named| match named.recorded.entry() {
+                Entry::Line { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        let (stats_read, guest_bytes, blobs_most, largest_guests) = match turn.engine_stats() {
+            EngineStats::Unread => (false, 0, 0, 0),
+            EngineStats::Read(figures) => (
+                true,
+                figures.guest_bytes,
+                figures.blobs.most,
+                u32::try_from(figures.largest_guests.len()).unwrap_or(u32::MAX),
+            ),
+        };
+
+        Ok(Telemetry {
+            recent_next: recent.next,
+            recent_left: recent.left,
+            lines,
+            stats_read,
+            guest_bytes,
+            blobs_most,
+            largest_guests,
+        })
     }
 
     #[tell]

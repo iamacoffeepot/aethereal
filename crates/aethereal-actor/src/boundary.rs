@@ -122,14 +122,13 @@ pub trait Table {
     }
 
     /// What every actor, live or ended, has logged most recently from the step `since` on, as the log view stood when
-    /// the step began (ADR-0053). A table that reads no log view, as a guest's does, reads nothing, and goes on from
-    /// `since`.
+    /// the step began (ADR-0053). A table that reads no log view reads nothing, and goes on from `since`.
     fn recent(&self, since: u64) -> Recent<'_> {
         Recent::nothing(since)
     }
 
     /// The engine's memory against its limits, as it stood when the step began (ADR-0053). A table that reads no
-    /// engine, as a guest's does, reads [`EngineStats::Unread`].
+    /// engine reads [`EngineStats::Unread`].
     fn engine_stats(&self) -> EngineStats {
         EngineStats::Unread
     }

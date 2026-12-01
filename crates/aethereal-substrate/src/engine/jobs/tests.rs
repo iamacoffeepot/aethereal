@@ -1237,11 +1237,11 @@ fn a_waiting_job_cancelled_or_of_an_actor_that_ended_is_never_handed_out() {
 
 /// The counts of the counters the worker took back from its bumps, and what each counter its log records dropped is
 /// called.
-fn counted(engine: &Engine, seated: Seated) -> (Vec<(u64, Done)>, Vec<&'static str>) {
+fn counted(engine: &Engine, seated: Seated) -> (Vec<(u64, Done)>, Vec<&str>) {
     let dropped = engine
         .log(seated)
         .filter_map(|entry| match entry {
-            Entry::Dropped(name) => Some(*name),
+            Entry::Dropped(name) => Some(name.as_ref()),
             _ => None,
         })
         .collect();

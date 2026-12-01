@@ -108,7 +108,7 @@ pub use item::Item;
 pub use job::{Copied, Driven, Fills, Job, JobCode, JobId, Runner, Running, Submitted, Unrun, Working};
 #[cfg(feature = "std")]
 pub use job::{JobList, JobType, Lending, Outcome, Produced, lending};
-pub use log::{ActorName, Entry, KeptLog, Logged, Named, Recent, RecentRing, Recorded};
+pub use log::{ActorName, Entry, KeptLog, Logged, Named, Recent, RecentRing, RecentWire, Recorded};
 pub use macros::{Guard, Sent, actor, protocol};
 pub use mail::{Mail, MailId, SentAs};
 pub use moves::{Behind, HeadMoves, Moves, Standing, Standings, WaitsOn};

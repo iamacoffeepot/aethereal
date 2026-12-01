@@ -8,7 +8,8 @@ use alloc::vec::Vec;
 /// A reason is a kind of plain data. An actor defines its own and returns one,
 /// and whoever is handed the fault reads it as a kind it knows. The id names
 /// the reason to a reader that cannot decode it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.actor.fault")]
 pub struct Fault {
     kind: KindId,
     bytes: Vec<u8>,
