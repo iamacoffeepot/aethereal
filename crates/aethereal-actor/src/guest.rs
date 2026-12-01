@@ -167,11 +167,12 @@ impl<A: ChildOf + Upgrades> Lodged for A {
     }
 
     fn take_out(&self, standing: &Standing, out: &mut Vec<u8>) -> Result<(), EncodeError> {
-        let written = Written::writing(|writer| {
+        let mut written = Written::writing(|writer| {
             standing.born().encode(writer)?;
             self.encode(writer)
         })?;
         records::write_carried(out, written.bytes(), written.pins().iter().map(Bytes::id));
+        written.transfer_debts();
 
         Ok(())
     }
@@ -852,7 +853,7 @@ impl Guest {
             }
         }
         let job_bytes = jobs(&mut self.held, &self.asked);
-        let asks = contexts(&mut self.held, &self.asked);
+        let asks = contexts(&mut self.held, &mut self.asked);
 
         let Self { out, asked, held, changes, holder_changes, unread, .. } = self;
         let held_at = address(held.as_ptr());
@@ -962,7 +963,7 @@ struct Lying {
 
 /// As [`write_contexts`], for a call that may ask nothing.
 #[inline]
-fn contexts(held: &mut Vec<u8>, asked: &Asked) -> Vec<Lying> {
+fn contexts(held: &mut Vec<u8>, asked: &mut Asked) -> Vec<Lying> {
     // Most calls ask nothing.
     if !asked.has_asked() {
         return Vec::new();
@@ -976,12 +977,13 @@ fn contexts(held: &mut Vec<u8>, asked: &Asked) -> Vec<Lying> {
 /// out of line, as most calls ask nothing.
 #[cold]
 #[inline(never)]
-fn write_contexts(held: &mut Vec<u8>, asked: &Asked) -> Vec<Lying> {
+fn write_contexts(held: &mut Vec<u8>, asked: &mut Asked) -> Vec<Lying> {
     let mut lying = Vec::new();
-    for (by, awaited) in asked.asks() {
-        let asking = awaited.asking();
+    for (by, awaited) in asked.asks_mut() {
+        let asking = awaited.asking_mut();
         let at = held.len();
         records::write_carried(held, asking.context.bytes(), asking.context.pins().iter().map(Bytes::id));
+        asking.context.transfer_debts();
         lying.push((*by, asking.count, asking.answer, at, held.len() - at));
     }
     // Every address is taken once the buffer is written, as it moves when it grows.

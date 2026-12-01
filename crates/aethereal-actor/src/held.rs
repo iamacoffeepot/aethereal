@@ -121,8 +121,41 @@ impl<A> Schema for Held<A> {
     };
 }
 
-/// Bytes a held request is written into hold its debt as well, until they are read back into a held request, which
-/// takes it over: so a debt kept in what an actor keeps for a request of its own is not let go of (ADR-0017).
+/// A held debt owned by a [`Written`](crate::Written) buffer: increments its debt's holder count when recorded and
+/// decrements it when dropped, so dropping or cloning `Written` keeps holder counts exact (ADR-0017).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Debt(Owed);
+
+impl Debt {
+    /// Claims one holder count for `owed`.
+    pub(crate) fn hold(owed: Owed) -> Self {
+        holders::change(owed, 1);
+
+        Self(owed)
+    }
+
+    /// Transfers ownership of this holder count across a guest boundary without decrementing it.
+    #[cfg(feature = "guest")]
+    pub(crate) fn transfer(self) {
+        mem::forget(self);
+    }
+}
+
+impl Clone for Debt {
+    fn clone(&self) -> Self {
+        Self::hold(self.0)
+    }
+}
+
+impl Drop for Debt {
+    fn drop(&mut self) {
+        holders::change(self.0, -1);
+    }
+}
+
+/// Bytes a held request is written into hold its debt as well, via `Debt` on [`Written`](crate::Written), so
+/// dropping or cloning the bytes keeps the holder count exact and decoding from tracked bytes claims a count of its
+/// own (ADR-0017).
 impl<A> Encode<Within> for Held<A> {
     fn encode(&self, out: &mut Writer<'_, Within>) -> Result<(), EncodeError> {
         let Owed { holder, asker, request } = self.owed;
@@ -132,7 +165,7 @@ impl<A> Encode<Within> for Held<A> {
         asker.seat.number().encode(out)?;
         request.encode(out)?;
         self.due.encode(out)?;
-        holders::change(self.owed, 1);
+        out.offers().hold_debt(self.owed);
 
         Ok(())
     }
@@ -144,8 +177,10 @@ impl<A> Decode<Within> for Held<A> {
         let asker = seated(input)?;
         let request = u64::decode(input)?;
         let due = Due::decode(input)?;
+        let owed = Owed { holder, asker, request };
+        input.offers().recount_debt(owed);
 
-        Ok(Self::new(Owed { holder, asker, request }, due))
+        Ok(Self::new(owed, due))
     }
 }
 

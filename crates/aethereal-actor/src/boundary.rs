@@ -5,6 +5,8 @@ use crate::LiveGuest;
 #[cfg(feature = "std")]
 use crate::blob::handed_index;
 use crate::decoded::Refs;
+use crate::held::Debt;
+use crate::holders;
 use crate::{
     BlobHash, BlobId, Declared, Effect, EngineStats, Logged, Moves, Proof, Proving, Recent, Relying, SeatNumber,
     Seated, Time,
@@ -401,34 +403,41 @@ impl Proves for ActorsReader<'_> {
     }
 }
 
-/// What a writer at [`Within`] holds beside the bytes written so far: a pin on the blob of each reference written, for
-/// the bytes to keep (ADR-0014). Only [`Written`](crate::Written) makes one, so no bytes that refer to a blob are
-/// written without their pins.
+/// What a writer at [`Within`] holds beside the bytes written so far: a pin on the blob of each reference written and
+/// a holder count on each held debt written, for the bytes to keep (ADR-0014, ADR-0017). Only
+/// [`Written`](crate::Written) makes one, so no bytes are written without their pins or debts.
 pub struct WithinWriter<'a> {
     #[cfg(feature = "std")]
     pins: &'a mut Vec<crate::Bytes>,
     /// Nothing is pinned without std, where no blob is referred to; the lifetime is kept for the list it would hold.
     #[cfg(not(feature = "std"))]
     pins: PhantomData<&'a ()>,
+    debts: &'a mut Vec<Debt>,
 }
 
 impl<'a> WithinWriter<'a> {
-    /// A writer at [`Within`] that keeps in `pins` a pin on the blob of each reference it writes.
+    /// A writer at [`Within`] that keeps in `pins` a pin on the blob of each reference it writes and in `debts` each
+    /// held debt it writes.
     #[cfg(feature = "std")]
-    pub(crate) const fn holding(pins: &'a mut Vec<crate::Bytes>) -> Self {
-        Self { pins }
+    pub(crate) const fn holding(pins: &'a mut Vec<crate::Bytes>, debts: &'a mut Vec<Debt>) -> Self {
+        Self { pins, debts }
     }
 
-    /// A writer at [`Within`], where no blob is referred to.
+    /// A writer at [`Within`], where no blob is referred to, keeping each held debt in `debts`.
     #[cfg(not(feature = "std"))]
-    pub(crate) const fn holding() -> Self {
-        Self { pins: PhantomData }
+    pub(crate) const fn holding(debts: &'a mut Vec<Debt>) -> Self {
+        Self { pins: PhantomData, debts }
     }
 
     /// Keeps `pin`, on the blob of a reference written.
     #[cfg(feature = "std")]
     pub(crate) fn hold(&mut self, pin: crate::Bytes) {
         self.pins.push(pin);
+    }
+
+    /// Keeps a holder count for `owed`, a held request written into these bytes.
+    pub(crate) fn hold_debt(&mut self, owed: crate::Owed) {
+        self.debts.push(Debt::hold(owed));
     }
 }
 
@@ -447,6 +456,9 @@ pub struct WithinReader<'a> {
     refs: Refs<'a>,
     /// What it does with the ticket of each handle it reads (ADR-0010, ADR-0054).
     tickets: Tickets<'a>,
+    /// Whether decoding a [`Held`](crate::Held) from these bytes claims a fresh holder count: true for tracked
+    /// [`Written`](crate::Written) buffers and peek reads, false when taking over raw carried guest bytes once.
+    recounts_debts: bool,
 }
 
 /// What a reader at [`Within`] does with the ticket of each handle it reads (ADR-0010, ADR-0054).
@@ -463,19 +475,32 @@ impl<'a> WithinReader<'a> {
     /// says.
     #[cfg(feature = "std")]
     pub(crate) const fn of(pins: &'a [crate::Bytes], refs: Refs<'a>) -> Self {
-        Self { pins, refs, tickets: Tickets::Unnoted }
+        Self { pins, refs, tickets: Tickets::Unnoted, recounts_debts: false }
     }
 
     /// A reader at [`Within`], where no blob is referred to, which does with each protocol reference it reads as `refs`
     /// says.
     #[cfg(not(feature = "std"))]
     pub(crate) const fn of(refs: Refs<'a>) -> Self {
-        Self { pins: PhantomData, refs, tickets: Tickets::Unnoted }
+        Self { pins: PhantomData, refs, tickets: Tickets::Unnoted, recounts_debts: false }
     }
 
     /// A reader as [`Self::of`] makes one, which does with the ticket of each handle it reads as `tickets` says.
     pub(crate) fn with_tickets(self, tickets: Tickets<'a>) -> Self {
         Self { tickets, ..self }
+    }
+
+    /// Configures whether decoding a [`Held`](crate::Held) claims a fresh holder count.
+    pub(crate) const fn recounting_debts(mut self, recounts_debts: bool) -> Self {
+        self.recounts_debts = recounts_debts;
+        self
+    }
+
+    /// Claims a fresh holder count for `owed` when reading from tracked or peeked bytes.
+    pub(crate) fn recount_debt(&self, owed: crate::Owed) {
+        if self.recounts_debts {
+            holders::change(owed, 1);
+        }
     }
 
     /// Takes in the ticket of a handle read, as the reader does.
