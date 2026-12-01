@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 const DEFAULT_PORT: u16 = 8000;
 
 const USAGE: &str = "usage: cargo xtask example <example> [--serve [--port <port>]]
-       cargo xtask check [fmt | clippy | browser | test]... [-p <package>]...
+       cargo xtask check [fmt | deny | clippy | browser | test]... [-p <package>]...
        cargo xtask affected [--base <ref>] [--github-output] [--run]
        cargo xtask create-session-image --claude <version | latest | stable> [--uid <uid>] [--gid <gid>]
            [--rust <version>] [--tag <tag>]";

@@ -12,3 +12,16 @@ updates:
     commit-message:
       prefix: chore
       include: scope
+
+  # Keeps Cargo dependencies current in one grouped pull request a month.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      cargo:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: chore
+      include: scope
