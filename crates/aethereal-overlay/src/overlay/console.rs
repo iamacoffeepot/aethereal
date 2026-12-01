@@ -5,9 +5,13 @@
 use super::Overlay;
 use super::chat::Reports;
 use crate::console::Command;
-use aethereal_actor::{Answered, Fault, Level, Turn, path};
+use aethereal_actor::{Answered, Fault, Level, Turn, Unanswered, path};
 use aethereal_data::Plain;
 use aethereal_tools::{CallTool, Called, Offered, Output, Sheets, Tools};
+use core::time::Duration;
+
+/// How long a console tool call waits before expiring if its worker never answers.
+pub(super) const CALL_DEADLINE: Duration = Duration::from_secs(30);
 
 /// A tool was called from the console's line: its name, so the call stops showing as running once it is answered,
 /// what it answers with, so its answer is printed in its forms, and where what it printed is reported.
@@ -39,7 +43,8 @@ impl Overlay {
             Ok(input) => {
                 self.console.called(&tool);
                 let calling = Calling { tool: tool.clone(), output, reports };
-                turn.to(path::<Tools>(())).ask(&CallTool { tool, revision, input }, &calling)?;
+                let due = turn.now() + CALL_DEADLINE;
+                turn.to(path::<Tools>(())).within(due).ask(&CallTool { tool, revision, input }, &calling)?;
             }
             Err(refused) => {
                 let why = format!("the input was not put: {refused:?}");
@@ -75,6 +80,11 @@ impl Overlay {
             Answered::Yes(Called::Output(bytes)) => self.console.answered(&output, turn.read(&bytes)),
             Answered::Yes(Called::Image { png, text }) => self.console.answered_image(turn.read(&png), &text),
             Answered::Yes(Called::Refused(why)) => {
+                self.console.refused(&why);
+                why
+            }
+            Answered::No(Unanswered::Expired) => {
+                let why = String::from("the tool did not answer in time");
                 self.console.refused(&why);
                 why
             }
