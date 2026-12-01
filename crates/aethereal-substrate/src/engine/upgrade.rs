@@ -76,20 +76,20 @@ impl Engine {
 
     /// The guests of the group of the publish numbered `publish`: each live guest of a kind whose head that publish
     /// made, and no later one moved, that runs other code than the head and can still run. And the first of them
-    /// relied on for what its new code does not keep by a holder outside the group, as the table stands between steps:
-    /// every live guest of the group's kinds is inside it, as the publish's check took them, and one already on its
-    /// kind's head keeps what it is relied on for, as it was proven on the code it runs.
+    /// relied on for what its new code does not keep by a holder outside the group, as the table stands between steps.
+    /// The group is the guests that move: a guest already on its kind's head does not, so nothing checks its
+    /// references again, and a reliance it holds is held from outside the group, as a native's is. A guest on the head
+    /// keeps what it is relied on for itself, as it was proven on the code it runs.
     fn group_of(&mut self, publish: u64) -> Gathered {
         let Self { table, heads, actors, instances, lives, guests, seating, .. } = self;
         let parts = seating.len();
-        let mut inside: Vec<(LiveGuest<'_>, &'static Declared)> = Vec::new();
+        let mut behind: Vec<(LiveGuest<'_>, &'static Declared)> = Vec::new();
         let mut members = Vec::new();
         for (kind, head) in heads.shard(HEADS).of_publish(publish) {
             let Some(onto) = made(&**guests, head.blob().id(), kind) else {
                 continue;
             };
             Table::guests_of(&*table, kind, &mut |guest| {
-                inside.push((guest, onto));
                 let me = Seated { id: guest.id, seat: guest.seat };
                 let part = part(guest.seat, parts);
                 let is_live = lives.at(part).life(me).is_some_and(lives::Life::is_live);
@@ -100,16 +100,17 @@ impl Engine {
                     return;
                 };
                 if moving.is_behind(head.blob().id(), &mut instances[part]) {
+                    behind.push((guest, onto));
                     members.push(Member { me, part, kind: kind.clone(), head: head.blob().clone() });
                 }
             });
         }
         members.sort_by(|a, b| (&a.kind, a.me.id.bits()).cmp(&(&b.kind, b.me.id.bits())));
-        inside.sort_by(|(a, _), (b, _)| (a.declared.name(), a.id.bits()).cmp(&(b.declared.name(), b.id.bits())));
+        behind.sort_by(|(a, _), (b, _)| (a.declared.name(), a.id.bits()).cmp(&(b.declared.name(), b.id.bits())));
 
-        let checked = match unkept(&*table, &inside) {
+        let checked = match unkept(&*table, &behind) {
             Some((at, unkept)) => {
-                let (guest, _) = inside[at];
+                let (guest, _) = behind[at];
                 Checked::Unkept { guest: guest.id, kind: guest.declared.name().clone(), unkept }
             }
             None => Checked::Kept,
@@ -198,7 +199,7 @@ impl Engine {
         let mut said = Vec::with_capacity(members.len());
         for (member, staged) in members.into_iter().zip(staged) {
             let Member { me, part, kind, .. } = member;
-            let (declared, absent) = (staged.declared(), staged.absent().to_vec());
+            let (made, absent) = (staged.made(), staged.absent().to_vec());
             {
                 let Self { actors, instances, .. } = self;
                 // Each guest was staged in this look, so each is here.
@@ -210,7 +211,7 @@ impl Engine {
             self.stats.measure(part, &self.instances[part]);
             // The plan weighs the guest's next turns by the type it moved onto.
             if let Some(sitting) = self.seating[part].seated.get_mut(me) {
-                sitting.kind = declared.id();
+                sitting.kind = made.declared.id();
             }
             let listed = if absent.is_empty() {
                 String::from("none")
@@ -218,7 +219,7 @@ impl Engine {
                 absent.join(", ")
             };
             said.push(log::said(me, Level::Info, format!("moved to publish {publish}; absent: {listed}")));
-            effects.push(Effect::new(me, What::Moved { declared }));
+            effects.push(Effect::new(me, What::Moved { made }));
             moved.push((kind, absent));
         }
         self.log.fold_records(said, &[]);

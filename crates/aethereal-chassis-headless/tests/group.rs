@@ -347,14 +347,12 @@ fn a_holder_outside_the_group_that_relies_on_a_kind_it_drops_refuses_it_naming_t
 fn holders_inside_the_group_that_rely_on_a_kind_it_drops_neither_refuse_it_nor_park_it() -> Result<(), Unheard> {
     // Catches a check that takes every holder of a reliance for one outside the group, which would refuse a group
     // whose own guests rely on one another, whose references are checked as they move with it, or park it between
-    // steps once published: a courier and a relier of a kind the group makes, and a peer whose module the group takes
-    // in.
-    let (mut engine, Modules { first, second, peer }) = engine();
+    // steps once published: a courier and a relier of a kind the group makes, each behind its new head.
+    let (mut engine, Modules { first, second, .. }) = engine();
     dropper(&mut engine, &first)?;
     let at = root_path::<echo::Dropper>(1);
     engine.add_root_from::<echo::Courier>(&first, &(), &echo::EchoConfig)?;
     engine.add_root_from::<echo::Relier>(&first, &(), &echo::RelyingOn { at })?;
-    peers(&mut engine, &peer, &[1])?;
     let mut harness = harness(engine)?;
     let (courier, relier) = (harness.root::<echo::Courier>(), harness.root::<echo::Relier>());
     let dropper = found::<echo::Dropper>(&mut harness, &root_path::<echo::Dropper>(1));
@@ -362,14 +360,33 @@ fn holders_inside_the_group_that_rely_on_a_kind_it_drops_neither_refuse_it_nor_p
     harness.answer(asked)?;
     harness.tell(relier, &echo::Prove { by: echo::Proof::Told })?;
     harness.settle();
-    rely(&mut harness, 1, Relied::Cast)?;
 
-    let published = publish(&mut harness, &[&second, &peer])?;
+    let published = publish(&mut harness, &[&second])?;
     harness.settle();
     let version = probed(&mut harness, dropper)?;
 
     assert_eq!(published, GroupPublished::Numbered { number: 1 });
     assert_eq!(version, Some(2), "the dropper moved, relied on for pings only by guests of its group");
+    Ok(())
+}
+
+#[test]
+fn a_guest_that_already_runs_a_blob_the_group_publishes_is_a_holder_outside_it_and_refuses_it() -> Result<(), Unheard> {
+    // Catches a guest of a kind the group makes counted inside it though it runs the blob the group makes that kind's
+    // head: it does not move, so nothing checks its references again, and the publish would go through and the move
+    // park on it, or, at the move, leave it a reference to a guest that no longer takes what it was proven for.
+    let (mut engine, Modules { first, second, peer }) = engine();
+    dropper(&mut engine, &first)?;
+    peers(&mut engine, &peer, &[1])?;
+    let mut harness = harness(engine)?;
+    rely(&mut harness, 1, Relied::Cast)?;
+
+    let refused = publish(&mut harness, &[&second, &peer])?;
+    harness.settle();
+
+    let holders = vec![depending(root_path::<echo::Peer>(1), &[KindId::of::<echo::Ping>()])];
+    assert_eq!(refused, GroupPublished::Dependents { holders }, "the peer, already on its new head");
+    assert_eq!(head(&mut harness, &echo::Dropper::NAME), None);
     Ok(())
 }
 

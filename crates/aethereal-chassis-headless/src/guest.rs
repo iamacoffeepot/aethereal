@@ -1892,9 +1892,9 @@ impl Moving for Guest {
         let onto = code.and_then(|code| {
             let made = code.of_kind(self.declared.name())?;
             let (of, declared) = code.made_of(made.declared.id())?;
-            Some((code, of, declared))
+            Some((code, made, of, declared))
         });
-        let Some((code, of, declared)) = onto else {
+        let Some((code, made, of, declared)) = onto else {
             // A head is published only for a blob that makes its kind, so this is code its host lost track of.
             let reason = String::from("the head is not code that makes the kind");
             return Err(Unstaged::Refused { reason, ended: Vec::new() });
@@ -1925,7 +1925,7 @@ impl Moving for Guest {
                 let running = Running { code, pin: head.clone() };
                 let onto = Onto { running, handle, instance };
 
-                Ok(Staged::new(declared, absent(&old, &new), Box::new(onto)))
+                Ok(Staged::new(made, absent(&old, &new), Box::new(onto)))
             }
             Ok(Err(reason)) => {
                 if is_empty {
@@ -1951,7 +1951,7 @@ impl Moving for Guest {
     /// Its new state lives in the new code's instance from now on, and the instance of its old code is dropped when no
     /// other actor lives there.
     fn commit(&mut self, staged: Staged, instances: &mut Instances) {
-        let declared = staged.declared();
+        let declared = staged.made().declared;
         let Ok(onto) = staged.into_host().downcast::<Onto>() else {
             return;
         };

@@ -15,7 +15,7 @@
 //! so the table's copy drops them too.
 
 use crate::effect::{Effect, What};
-use crate::{Declared, SeatNumber, Seated};
+use crate::{BlobId, Declared, SeatNumber, Seated};
 use aethereal_data::{ActorId, ActorPath, Budget, Fnv, KindId, Plain, from_bytes};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -147,6 +147,8 @@ pub struct LiveGuest<'t> {
     pub seat: SeatNumber,
     /// What the type of the code it runs declares: the type the group replaces.
     pub declared: &'static Declared,
+    /// The blob of the code it runs: it is behind its kind's head when that is another blob.
+    pub blob: BlobId,
     /// What it is relied on for, each reliance with how many live holders hold it.
     pub reliances: &'t Reliances,
     /// What it relies on each guest for, as the table's copy of its holder set holds it.

@@ -3,7 +3,7 @@
 
 use crate::{Actor, Portability, Portable, TakeOverError};
 #[cfg(feature = "std")]
-use crate::{BlobId, Bytes, Declared, Fault, Instances, Seated};
+use crate::{BlobId, BlobType, Bytes, Fault, Instances, Seated};
 #[cfg(feature = "std")]
 use alloc::boxed::Box;
 #[cfg(feature = "std")]
@@ -120,8 +120,8 @@ pub trait Moving {
 /// of its group has come as far (ADR-0054).
 #[cfg(feature = "std")]
 pub struct Staged {
-    /// What the type of the new code declares.
-    declared: &'static Declared,
+    /// The new code: the head's blob, and its type of the actor's kind.
+    made: &'static BlobType,
     /// The fields of the new state the old state had none of, which the new code worked out.
     absent: Vec<String>,
     /// What the host keeps of the move, which only the host that staged it reads.
@@ -149,17 +149,17 @@ pub struct Broken {
 
 #[cfg(feature = "std")]
 impl Staged {
-    /// A move onto the type `declared` declares, whose new state lacked the fields `absent` names, with what the host
-    /// keeps of it.
+    /// A move onto the code `made` names, whose new state lacked the fields `absent` names, with what the host keeps
+    /// of it.
     #[must_use]
-    pub fn new(declared: &'static Declared, absent: Vec<String>, host: Box<dyn Any + Send>) -> Self {
-        Self { declared, absent, host }
+    pub fn new(made: &'static BlobType, absent: Vec<String>, host: Box<dyn Any + Send>) -> Self {
+        Self { made, absent, host }
     }
 
-    /// What the type of the new code declares.
+    /// The new code: the head's blob, and its type of the actor's kind.
     #[must_use]
-    pub const fn declared(&self) -> &'static Declared {
-        self.declared
+    pub const fn made(&self) -> &'static BlobType {
+        self.made
     }
 
     /// The fields of the new state the old state had none of.

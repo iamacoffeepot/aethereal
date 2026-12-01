@@ -4,9 +4,11 @@ use crate::by_actor::IdBits;
 use crate::id::spawned;
 use crate::log::{MOST_RECENT, share};
 use crate::{ByActor, Context, Part, View};
-use aethereal_actor::{Arena, Declared, Effect, LiveGuest, Relied, Relies, Relying, SeatNumber, What};
+use aethereal_actor::{
+    Arena, BlobId, BlobType, Code, Declared, Effect, LiveGuest, Relied, Relies, Relying, SeatNumber, What,
+};
 use aethereal_data::{ActorId, KindName, PathSegment};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::hash::BuildHasherDefault;
 use std::num::NonZeroUsize;
 
@@ -27,9 +29,10 @@ pub struct Standing {
     /// its seat holds it: a copy, folded from the same effects, for a check that cannot reach the seat to name who
     /// holds a reliance (ADR-0054). Most actors rely on none, so they have no row.
     holding: ByActor<Vec<(ActorId, Relying)>>,
-    /// The ids of the live guests of each kind, under its name: what a publish finds the guests behind the heads it
-    /// moves by, in proportion to how many there are (ADR-0054). A kind with none has no row.
-    guests: HashMap<KindName, HashSet<u64, BuildHasherDefault<IdBits>>>,
+    /// The ids of the live guests of each kind, under its name, each with the blob of the code it runs: what a publish
+    /// finds the guests behind the heads it moves by, in proportion to how many there are (ADR-0054). A kind with none
+    /// has no row.
+    guests: HashMap<KindName, HashMap<u64, BlobId, BuildHasherDefault<IdBits>>>,
     /// The entries of the actors that ended most recently, kept to name them (ADR-0053).
     ended: EndedNames,
 }
@@ -52,12 +55,12 @@ impl Standing {
     pub(super) fn guests_of<'t>(&'t self, kind: &KindName) -> impl Iterator<Item = LiveGuest<'t>> + use<'t> {
         let ids = self.guests.get(kind).into_iter().flatten();
 
-        ids.filter_map(move |&key| {
+        ids.filter_map(move |(&key, &blob)| {
             let entry = self.live.get(&key)?;
             let (id, seat, declared, reliances) =
                 (ActorId::new(key), entry.seat, entry.declared, entry.relies.reliances());
 
-            Some(LiveGuest { id, seat, declared, reliances, holding: self.holding(key) })
+            Some(LiveGuest { id, seat, declared, blob, reliances, holding: self.holding(key) })
         })
     }
 
@@ -143,13 +146,12 @@ pub struct Entry {
 
 /// What the view keeps of an effect.
 pub enum Record {
-    /// An actor of the type `declared` describes was made at `segment`, beneath `above` where it is not a root, in
-    /// `seat`.
-    Made { above: Option<ActorId>, segment: PathSegment, seat: SeatNumber, declared: &'static Declared },
+    /// An actor of the code `from` was made at `segment`, beneath `above` where it is not a root, in `seat`.
+    Made { above: Option<ActorId>, segment: PathSegment, seat: SeatNumber, from: Code },
     /// The actor ended.
     Ended,
-    /// The actor runs code whose type `declared` declares from now on, as it moved onto its kind's head (ADR-0054).
-    Moved { declared: &'static Declared },
+    /// The actor runs the code `made` names from now on, as it moved onto its kind's head (ADR-0054).
+    Moved { made: &'static BlobType },
     /// The actor, a guest, is relied on for this by one more holder (ADR-0054).
     Relied(Relying),
     /// The actor, a guest, is relied on for this by one fewer holder, which has ended (ADR-0054).
@@ -211,9 +213,10 @@ impl View for Actors {
     /// used before it asks, so that is two paths with one id or a fault in the engine, and neither has a way on.
     fn fold(shard: &mut Standing, key: u64, record: Record, _: &[Arena]) {
         match record {
-            Record::Made { above, segment, seat, declared } => {
-                if declared.moves() {
-                    shard.guests.entry(declared.name().clone()).or_default().insert(key);
+            Record::Made { above, segment, seat, from } => {
+                let declared = from.declared();
+                if let Code::Blob(made) = from {
+                    shard.guests.entry(declared.name().clone()).or_default().insert(key, made.blob);
                 }
                 let relies = Relies::of(declared);
                 let held = shard.live.insert(key, Entry { above, segment, seat, declared, relies });
@@ -257,9 +260,12 @@ impl View for Actors {
                 }
             }
             // An actor that ended in the step it moved in is kept as it was.
-            Record::Moved { declared } => {
+            Record::Moved { made } => {
                 if let Some(entry) = shard.live.get_mut(&key) {
-                    entry.declared = declared;
+                    entry.declared = made.declared;
+                    if let Some(ids) = shard.guests.get_mut(made.declared.name()) {
+                        ids.insert(key, made.blob);
+                    }
                 }
             }
         }
@@ -271,33 +277,31 @@ fn record(effect: &Effect) -> Option<(u64, Record)> {
     let by = effect.by();
     let seat = effect.seated().seat;
     let (id, record) = match effect.what() {
-        What::Root { from } => {
-            (by, Record::Made { above: None, segment: from.singleton(), seat, declared: from.declared() })
-        }
+        What::Root { from } => (by, Record::Made { above: None, segment: from.singleton(), seat, from: *from }),
         What::RootInstanced { from, key } => {
-            (by, Record::Made { above: None, segment: from.instanced(key), seat, declared: from.declared() })
+            (by, Record::Made { above: None, segment: from.instanced(key), seat, from: *from })
         }
         What::Failed(_) | What::Close => (by, Record::Ended),
-        What::Moved { declared } => (by, Record::Moved { declared }),
+        What::Moved { made } => (by, Record::Moved { made }),
         What::Relied { on, relying } => (*on, Record::Relied(*relying)),
         What::Unrelied { on, relying } => (*on, Record::Unrelied(*relying)),
         What::Holding { on, relying } => (by, Record::Relies { on: *on, relying: *relying }),
         What::Unholding { on } => (by, Record::Unholds { on: *on }),
         _ => {
             let (child, segment) = spawned(effect)?;
-            let declared = made_from(effect)?;
+            let from = made_from(effect)?;
 
-            (child.id, Record::Made { above: Some(by), segment, seat: child.seat, declared })
+            (child.id, Record::Made { above: Some(by), segment, seat: child.seat, from })
         }
     };
 
     Some((id.bits(), record))
 }
 
-/// What the type of the child `effect` stands up declares, or none for an effect that stands up no child.
-const fn made_from(effect: &Effect) -> Option<&'static Declared> {
+/// The code of the child `effect` stands up, or none for an effect that stands up no child.
+const fn made_from(effect: &Effect) -> Option<Code> {
     match effect.what() {
-        What::Spawn { from, .. } | What::SpawnInstanced { from, .. } => Some(from.declared()),
+        What::Spawn { from, .. } | What::SpawnInstanced { from, .. } => Some(*from),
         _ => None,
     }
 }

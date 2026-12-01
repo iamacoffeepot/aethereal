@@ -1,9 +1,9 @@
 //! The view of each kind's head: the blob last published for it, numbered by the engine, and the actors that moved
 //! onto it; and each publish's group, the running guests behind the heads it moved, with what became of looking at it
-//! between steps (ADR-0009, ADR-0011, ADR-0054).
+//! between steps, and the guests stood up behind a head since (ADR-0009, ADR-0011, ADR-0054).
 
 use crate::{Context, View};
-use aethereal_actor::{ActorName, Arena, Behind, Bytes, Effect, HeadMoves, Standing, Standings, What};
+use aethereal_actor::{ActorName, Arena, Behind, BlobType, Bytes, Code, Effect, HeadMoves, Standing, Standings, What};
 use aethereal_data::{ActorId, KindName};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -21,7 +21,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 /// A publish's group is the running guests behind the heads that still carry
 /// its number, so a guest behind a head a later publish moved again is in the
 /// later publish's group. What became of each look at a group is kept under the
-/// same key: the engine looks between steps, in the order of the publishes.
+/// same key: the engine looks between steps, in the order of the publishes. A
+/// guest stood up from a blob that is not its kind's head is behind it, and
+/// joins the group of the publish that made the head, which is looked at again.
 pub struct Heads;
 
 /// One part of the view: every head and every group, in the part their key falls in, and none in the others.
@@ -31,7 +33,8 @@ pub struct Shard {
     heads: HashMap<KindName, Head>,
     /// How many publishes have been folded: the number of the last, none before the first.
     published: u64,
-    /// The number of each publish whose group is looked at between steps: one that has neither moved nor been parked.
+    /// The number of each publish whose group is looked at between steps: one that has neither moved nor been parked
+    /// since it was published, or since a guest stood up behind one of its heads joined it.
     looking: BTreeSet<u64>,
     /// Each group that waits on a guest's `Later` or is parked, by the number of its publish: the guest, and where the
     /// group stands. Kept until the group moves, or, parked, until one of its heads moves again.
@@ -73,6 +76,8 @@ pub enum Record {
     Published { heads: Vec<(KindName, Bytes)>, number: u64 },
     /// The group of the publish numbered `publish` was looked at between steps, and this became of it.
     Looked { publish: u64, became: Became },
+    /// A guest was stood up from the blob, of the type, that this names.
+    Stood(&'static BlobType),
 }
 
 /// What became of a look at a publish's group (ADR-0054).
@@ -197,6 +202,21 @@ impl Shard {
         self.looking.insert(number);
     }
 
+    /// Takes in a guest stood up from the blob, of the type, that `made` names: one behind its kind's head joins the
+    /// group of the publish that made the head, which is looked at between steps, unless it is parked, when the guest
+    /// waits with it until one of its heads moves again (ADR-0054).
+    fn stood(&mut self, made: &BlobType) {
+        let Some(head) = self.heads.get(made.declared.name()) else {
+            return;
+        };
+
+        let is_behind = head.blob.id() != made.blob;
+        let is_parked = matches!(self.held.get(&head.number), Some(Held { why: Why::Parked { .. }, .. }));
+        if is_behind && !is_parked {
+            self.looking.insert(head.number);
+        }
+    }
+
     /// Takes in what became of a look at the group of the publish numbered `publish`: a move counts each guest on its
     /// kind's head while that is still the publish's and lets the group go, a `Later` counts the steps the group has
     /// waited since it was first answered one, and a park keeps the group from being looked at again.
@@ -239,17 +259,23 @@ impl View for Heads {
                 let published = Record::Published { heads: heads.clone(), number: *number };
                 Some((HEADS, published))
             }
+            What::Root { from: Code::Blob(made) }
+            | What::RootInstanced { from: Code::Blob(made), .. }
+            | What::Spawn { from: Code::Blob(made), .. }
+            | What::SpawnInstanced { from: Code::Blob(made), .. } => Some((HEADS, Record::Stood(made))),
             _ => None,
         };
 
         record.into_iter()
     }
 
-    /// A publish is taken in as [`Shard::publish`] says, and a look as [`Shard::look`] says.
+    /// A publish is taken in as [`Shard::publish`] says, a look as [`Shard::look`] says, and a guest stood up as
+    /// [`Shard::stood`] says.
     fn fold(shard: &mut Shard, _: u64, record: Record, _: &[Arena]) {
         match record {
             Record::Published { heads, number } => shard.publish(heads, number),
             Record::Looked { publish, became } => shard.look(publish, became),
+            Record::Stood(made) => shard.stood(made),
         }
     }
 }

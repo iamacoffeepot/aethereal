@@ -6,8 +6,8 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use aethereal_actor::{
-    Actor, ActorName, ActorRef, Answered, Beginning, Bytes, Ended, Entry, Fault, Given, Handle, How, Level, Publisher,
-    Root, Seated, Standing, Turn, Unanswered, Upgrade, actor, path,
+    Actor, ActorName, ActorRef, Answered, Beginning, Bytes, Ended, Entry, Fault, Given, Handle, How, Level, Origin,
+    Publisher, Root, Seated, Standing, Table, Turn, Unanswered, Upgrade, actor, path,
 };
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_data::{ActorPath, Bound, Kind, PathSegment, Plain};
@@ -542,6 +542,79 @@ fn a_guest_behind_a_head_a_later_publish_moved_again_joins_its_group_and_moves_o
     assert_eq!(version, Ok(2));
     assert_eq!(lines(&mut harness, mover, Level::Info), ["moved to publish 2; absent: first_move"], "moved once");
     assert_eq!(moved_onto::<echo::Mover>(&mut harness), Some((2, 1, vec![String::from("first_move")])));
+    Ok(())
+}
+
+/// A word to a stander to stand up a dropper under nought from the blob it holds.
+#[derive(Plain)]
+#[kind(name = "aether.test.stand")]
+struct Stand;
+
+/// Why a stander stood up nothing: the spawn was refused.
+#[derive(Plain)]
+#[kind(name = "aether.test.unstood")]
+struct Unstood;
+
+/// A native root that, on a word to stand, stands up a dropper from the blob it holds, whatever its kind's head.
+#[derive(Bound)]
+#[kind(name = "aether.test.stander")]
+struct Stander {
+    code: Bytes,
+}
+
+#[actor(spawns(echo::Dropper))]
+impl Stander {
+    fn begin(stander: Self) -> Result<Self, Fault> {
+        Ok(stander)
+    }
+
+    #[tell]
+    fn stand(&mut self, _: Stand, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let config = echo::MoverConfig { holds: false };
+        let Ok(_) = turn.spawn_from::<echo::Dropper>(Origin::Blob(&self.code), &0, &config) else {
+            return Err(Fault::new(&Unstood)?);
+        };
+
+        Ok(())
+    }
+}
+
+#[test]
+fn a_guest_stood_up_from_an_old_blob_after_its_group_moved_moves_onto_its_kinds_head_in_a_later_step()
+-> Result<(), Unheard> {
+    // Catches a guest stood up behind its kind's head never looked at, as the group of the publish that made the head
+    // moved and was let go before it stood: it would run its old code until the head moved again, though it is behind
+    // from its start, and its group moves it as it moves every guest.
+    let mut engine =
+        Engine::new(NonZeroUsize::MIN, 1024, 1 << 20, 1 << 23, 64).with_guests(Arc::new(Runtime::default())).ready();
+    let (Ok(first), Ok(second)) = (engine.put_code(ECHO.to_vec()), engine.put_code(ECHO_V2.to_vec())) else {
+        panic!("the echo guest's builds are fit to run");
+    };
+    engine.add_root::<Stander>(&(), Stander { code: first })?;
+    let Ok(publisher) = engine.publisher() else {
+        panic!("the engine hands out its publisher once");
+    };
+    engine.add_root::<Library>(&(), Shelves { publisher })?;
+    let mut harness = Harness::bare(engine)?;
+    let (stander, library) = (harness.root::<Stander>(), harness.root::<Library>());
+    harness.tell(library, &Publish { blob: second })?;
+    harness.settle();
+
+    harness.tell(stander, &Stand)?;
+    harness.settle();
+    let stander_path = ActorPath::from_root(&PathSegment::new(Stander::NAME, &()));
+    let Ok(path) = stander_path.child(&PathSegment::new(echo::Dropper::NAME, &0_u64)) else {
+        panic!("a dropper beneath a root is not too deep");
+    };
+    let Some(seated) = Table::resolve(harness.host().engine().table(), &path) else {
+        panic!("the stander stood up its dropper");
+    };
+    let dropper = ActorRef::<echo::Dropper>::found(seated);
+    let version = probe(&mut harness, dropper)?.map(|report| report.version);
+
+    assert_eq!(version, Ok(2), "the dropper moved onto its kind's head");
+    assert_eq!(lines(&mut harness, dropper, Level::Info), ["moved to publish 1; absent: none"]);
+    assert_eq!(moved_onto::<echo::Dropper>(&mut harness), Some((1, 1, Vec::new())));
     Ok(())
 }
 

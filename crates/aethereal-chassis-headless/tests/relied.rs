@@ -695,6 +695,97 @@ fn a_holder_outside_the_group_that_relied_on_a_guest_since_the_publish_was_check
     Ok(())
 }
 
+/// A word to a patron to stand up a messenger from its kind's head, made with a reference to the actor at the patron's
+/// path.
+#[derive(Plain)]
+#[kind(name = "aether.test.commission")]
+struct Commission;
+
+/// Why a patron stood up nothing: nothing lives at its path, or the spawn was refused.
+#[derive(Plain)]
+#[kind(name = "aether.test.uncommissioned")]
+struct Uncommissioned;
+
+/// A native root that, on each word to commission, stands up a messenger from its kind's head, made with a reference to
+/// the actor at its path that the patron does not prove itself, as a guest could write one: the messenger proves it as
+/// it reads its config, and the patron relies on nothing.
+#[derive(Plain)]
+#[kind(name = "aether.test.patron")]
+struct Patron {
+    at: ActorPath,
+}
+
+#[actor(spawns(echo::Messenger))]
+impl Patron {
+    fn begin(patron: Self) -> Result<Self, Fault> {
+        Ok(patron)
+    }
+
+    #[tell]
+    fn commission(&mut self, _: Commission, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(found) = turn.resolve(&self.at) else {
+            return Err(Fault::new(&Uncommissioned)?);
+        };
+        let deliver = echo::Deliver { to: ProtocolRef::found(found.seated()) };
+        let Ok(_) = turn.spawn_from::<echo::Messenger>(Origin::Head, &(), &deliver) else {
+            return Err(Fault::new(&Uncommissioned)?);
+        };
+
+        Ok(())
+    }
+}
+
+/// An engine running guests, the echo guest and its second build put in it as code, with a dropper under 1 and a mover
+/// that holds until it is told to let go, each made from the first, a patron made for the dropper, and a library
+/// holding the engine's publisher, each a root, and a harness over it: with the second build.
+fn patronage() -> Result<(Harness<Bench>, Bytes), Unheard> {
+    let mut engine =
+        Engine::new(NonZeroUsize::MIN, 1024, 1 << 20, 1 << 23, 0).with_guests(Arc::new(Runtime::default())).ready();
+    let (Ok(first), Ok(second)) = (engine.put_code(ECHO.to_vec()), engine.put_code(ECHO_V2.to_vec())) else {
+        panic!("both builds of the echo guest are fit to run");
+    };
+    engine.add_root_from::<echo::Dropper>(&first, &1, &echo::MoverConfig { holds: false })?;
+    engine.add_root_from::<echo::Mover>(&first, &(), &echo::MoverConfig { holds: true })?;
+    engine.add_root::<Patron>(&(), Patron { at: dropper_path(1) })?;
+    let Ok(publisher) = engine.publisher() else {
+        panic!("the engine hands out its publisher once");
+    };
+    engine.add_root::<Library>(&(), Shelves { publisher })?;
+
+    Ok((Harness::bare(engine)?, second))
+}
+
+#[test]
+fn a_guest_stood_up_on_its_kinds_head_that_relies_on_a_guest_still_behind_parks_the_group_naming_it()
+-> Result<(), Unheard> {
+    // Catches a guest already on its kind's head counted inside the group, as a guest of one of its kinds: it does not
+    // move, so nothing checks its references again, and the dropper would move off the pings the messenger relies on
+    // it for. The messenger is stood up from the new head while the mover holds the group with `Later`, after the
+    // publish was checked (ADR-0054).
+    let (mut harness, second) = patronage()?;
+    let (patron, library, mover) = (harness.root::<Patron>(), harness.root::<Library>(), harness.root::<echo::Mover>());
+    let dropper = dropper(&mut harness, 1);
+    harness.tell(library, &Publish { blob: second })?;
+    harness.settle();
+
+    harness.tell(patron, &Commission)?;
+    harness.settle();
+    harness.tell(mover, &echo::LetGo)?;
+    harness.settle();
+    let version = version(&mut harness, dropper)?;
+
+    let Ok(messenger) = root_path::<Patron>().child(&PathSegment::new(echo::Messenger::NAME, &())) else {
+        panic!("a messenger beneath a root is not too deep");
+    };
+    assert_eq!(version, Some(1), "the dropper the messenger relies on for pings runs its first version");
+    assert_eq!(errors(&mut harness, dropper), vec![parked_by(&messenger)]);
+    let with_it = format!("did not move to publish 1: {}, of its group, did not: ", dropper_path(1));
+    let named: Vec<bool> = errors(&mut harness, mover).iter().map(|line| line.starts_with(&with_it)).collect();
+    assert_eq!(named, [true], "the mover is parked with it, naming the dropper");
+
+    Ok(())
+}
+
 #[test]
 fn a_reliance_whose_holder_ends_is_released_and_its_guest_moves_off_the_kind() -> Result<(), Unheard> {
     // Catches reliances that outlive their holder, which would keep a guest from ever moving off a kind no live actor

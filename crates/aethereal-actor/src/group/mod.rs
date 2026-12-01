@@ -2,12 +2,14 @@
 //! holders outside it that keep it from being published, and, once it is, those that keep its guests from moving
 //! (ADR-0054).
 //!
-//! The guests behind the heads a group moves are the running guests of its kinds, and they move with it. Each reliance
-//! on one of them that its type's new code does not keep, as a move asks it (`kept_by`), is held by some number of live
-//! holders, which the table counts on the guest. The holders inside the group are tallied from the table's copies of
-//! the group's own guests' holder sets, so the check costs in proportion to the group, and a count above its tally is a
-//! holder outside it, which no move of the group alone proves again. The copies of every holder's set are scanned only
-//! to name those holders, once the publish is refused.
+//! The group is the guests that move with it, those behind the heads it moves: each running guest of its kinds that
+//! runs another blob than its kind's new head. A guest that already runs that blob does not move, so it is outside the
+//! group, whether it ran the blob before the publish or was stood up on the head since. Each reliance on one of them
+//! that its type's new code does not keep, as a move asks it (`kept_by`), is held by some number of live holders, which
+//! the table counts on the guest. The holders inside the group are tallied from the table's copies of the group's own
+//! guests' holder sets, so the check costs in proportion to the group, and a count above its tally is a holder outside
+//! it, which no move of the group alone proves again. The copies of every holder's set are scanned only to name those
+//! holders, once the publish is refused.
 
 use crate::{Bytes, Declared, Dependent, Guests, HeldBy, LiveGuest, Refused, Reliance, Relying, Table, Unkept};
 use aethereal_data::{ActorId, KindId, KindName};
@@ -63,7 +65,8 @@ impl Group {
 
     /// Refuses the group while a guest behind a head it moves is relied on, for what its type's new code does not
     /// keep, by a live holder outside it, as `table` held them when the step began (ADR-0054). It asks what a move asks
-    /// (`kept_by`), so it refuses exactly what the move would park on. A native holder is never in a group.
+    /// (`kept_by`), so it refuses exactly what the move would park on: a guest that already runs the blob its kind's
+    /// head becomes does not move, so it is outside the group, as a native holder always is.
     ///
     /// # Errors
     ///
@@ -71,7 +74,11 @@ impl Group {
     pub fn admit(&self, table: &dyn Table) -> Result<(), Refused> {
         let mut moving = Vec::new();
         for (kind, making) in &self.heads {
-            table.guests_of(kind, &mut |guest| moving.push((guest, making.made)));
+            table.guests_of(kind, &mut |guest| {
+                if guest.blob != making.blob.id() {
+                    moving.push((guest, making.made));
+                }
+            });
         }
         let inside: BTreeSet<u64> = moving.iter().map(|(guest, _)| guest.id.bits()).collect();
         let tally = tally(&moving, &inside);
@@ -96,10 +103,11 @@ impl Group {
 
 /// The first reliance on a guest of a group that its new code does not keep and a live holder outside the group holds,
 /// with where the guest is among `moving` and that holder, as `table` holds them between steps: none when the group may
-/// move (ADR-0054). The group is the guests `moving`, each with what the type of its kind's head declares, and its
-/// guests and their reliances are read in order, so the same table names the same reliance. A reliance whose every
-/// holder is a guest of the group is left out: they move too, and hold what they move with. A holder outside the group
-/// took it since the publish was checked, which no move of the group alone proves again.
+/// move (ADR-0054). The group is the guests `moving`, those behind their kinds' heads, each with what the type of its
+/// kind's head declares, and its guests and their reliances are read in order, so the same table names the same
+/// reliance. A reliance whose every holder is a guest of the group that moves with it is left out: they move too, and
+/// hold what they move with. Any other holder is outside the group and took it since the publish was checked, as a
+/// guest stood up on its kind's head since then can: it does not move, so no move of the group proves it again.
 #[must_use]
 pub fn unkept(table: &dyn Table, moving: &[(LiveGuest<'_>, &'static Declared)]) -> Option<(usize, Unkept)> {
     let inside: BTreeSet<u64> = moving.iter().map(|(guest, _)| guest.id.bits()).collect();
