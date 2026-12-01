@@ -8,6 +8,7 @@ mod once;
 mod picked;
 mod runs;
 mod told;
+mod unshown;
 
 use super::*;
 use crate::asked::blob;
@@ -68,7 +69,16 @@ fn kept_for(device: &wgpu::Device, windows: &[WindowId]) -> Kept {
             };
             let probing = Probing::new(device);
             let main = super::Main::Own;
-            Windowed { window: *window, format, own, main, last: Last::Undrawn, probing, keys: Vec::new() }
+            Windowed {
+                window: *window,
+                format,
+                shown: Shown::Shown,
+                own,
+                main,
+                last: Last::Undrawn,
+                probing,
+                keys: Vec::new(),
+            }
         })
         .collect();
 

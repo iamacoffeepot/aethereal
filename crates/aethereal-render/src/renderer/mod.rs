@@ -200,9 +200,19 @@ struct Kept {
 /// A window the renderer draws to: the window, the format of its surface, the renderer's own main frame of it, `own`,
 /// which frame is its main frame, `main`, the last frame drawn onto it, kept, its probes, and the `Keys` entries its
 /// actor was last sent, the last called first (ADR-0055).
+/// Whether a window is shown, as its chassis last said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    /// Shown, at a size: it is handed frames to draw.
+    Shown,
+    /// Hidden, minimised, covered whole, or of no size: it is handed no frame.
+    Hidden,
+}
+
 struct Windowed {
     window: WindowId,
     format: ColourFormat,
+    shown: Shown,
     own: Walk,
     main: Main,
     last: Last,
@@ -266,6 +276,7 @@ impl Windowed {
         Ok(Self {
             window,
             format,
+            shown: Shown::Shown,
             own,
             main: Main::Own,
             last: Last::Undrawn,
@@ -594,7 +605,8 @@ impl Renderer {
         };
 
         let mut mappings = Vec::new();
-        let mut refused = Vec::new();
+        let mut refused: Vec<_> =
+            mem::take(&mut self.owed.frames).into_iter().map(|(_, held)| (held, ReadRefused::Unshown)).collect();
         for (copy, owed) in copied {
             match copy {
                 Ok(reading) => {
@@ -1086,15 +1098,18 @@ impl Renderer {
         let kept = turn.open(&mut self.kept)?;
         let texture = match read.of {
             Readable::Texture(texture) => texture,
-            Readable::Frame(window) if kept.windowed(window).is_none() => {
-                return Ok(Reply::Now(Pixels::Refused(ReadRefused::Window)));
-            }
-            Readable::Frame(window) => {
-                // Read when the window's next frame is drawn.
-                let (held, later) = turn.hold();
-                self.owed.frames.push((window, held));
-                return Ok(Reply::Later(later));
-            }
+            Readable::Frame(window) => match kept.windowed(window) {
+                None => return Ok(Reply::Now(Pixels::Refused(ReadRefused::Window))),
+                Some(windowed) if windowed.shown == Shown::Hidden => {
+                    return Ok(Reply::Now(Pixels::Refused(ReadRefused::Unshown)));
+                }
+                Some(_) => {
+                    // Read when the window's next frame is drawn.
+                    let (held, later) = turn.hold();
+                    self.owed.frames.push((window, held));
+                    return Ok(Reply::Later(later));
+                }
+            },
             Readable::Last(window) => {
                 let last = match kept.windowed(window).map(|windowed| &windowed.last) {
                     None => Err(ReadRefused::Window),
@@ -1317,6 +1332,19 @@ impl Renderer {
                     turn.answer(read, &Pixels::Refused(ReadRefused::Window))?;
                 }
                 self.tell_unjoined(turn)?;
+            }
+            Surfaced::Shown { window } => {
+                if let Some(windowed) = kept.windowed_mut(window) {
+                    windowed.shown = Shown::Shown;
+                }
+            }
+            Surfaced::Hidden { window } => {
+                if let Some(windowed) = kept.windowed_mut(window) {
+                    windowed.shown = Shown::Hidden;
+                }
+                for read in owed_by(&mut self.owed.frames, window) {
+                    turn.answer(read, &Pixels::Refused(ReadRefused::Unshown))?;
+                }
             }
         }
 
@@ -1943,6 +1971,11 @@ impl Kept {
     /// The window `window`, as the renderer draws to it: none when it does not.
     fn windowed(&self, window: WindowId) -> Option<&Windowed> {
         self.windows.iter().find(|windowed| windowed.window == window)
+    }
+
+    /// Mutable access to `window`, as the renderer draws to it: none when it does not.
+    fn windowed_mut(&mut self, window: WindowId) -> Option<&mut Windowed> {
+        self.windows.iter_mut().find(|windowed| windowed.window == window)
     }
 
     /// The main frame of the window `windowed`.

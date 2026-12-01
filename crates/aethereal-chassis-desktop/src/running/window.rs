@@ -5,7 +5,6 @@
 
 use super::Running;
 use crate::input;
-use crate::serving::Visible;
 use aethereal_window::{Event, Surface, WindowId};
 use winit::event::{ElementState, WindowEvent};
 
@@ -31,7 +30,7 @@ impl Running {
         let native = &opened.native;
         let pushed = match event {
             WindowEvent::Resized(size) => {
-                opened.resized(size.width, size.height);
+                self.drawing.resized(window, size.width, size.height);
                 return;
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
@@ -89,12 +88,7 @@ impl Running {
                 Event::FocusLost
             }
             WindowEvent::Occluded(occluded) => {
-                opened.visible = if occluded {
-                    Visible::Occluded
-                } else {
-                    Visible::Shown
-                };
-                native.request_redraw();
+                self.drawing.occluded(window, occluded);
                 return;
             }
             WindowEvent::CloseRequested => Event::CloseRequested,

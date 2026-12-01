@@ -67,7 +67,11 @@ impl Running {
             }
             opened.resized(applied.width, applied.height);
         }
-        let _ = self.windowing.resized(window, gpu::standing(&opened.native));
+        let standing = gpu::standing(&opened.native);
+        if let Some(applied) = applied {
+            self.drawing.sync_shown(window, applied.width > 0 && applied.height > 0);
+        }
+        let _ = self.windowing.resized(window, standing);
     }
 
     /// Moves `window`'s outer frame to `at` in logical pixels, as the window root asked, then tells the root so. Where

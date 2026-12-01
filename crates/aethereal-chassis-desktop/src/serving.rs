@@ -57,6 +57,8 @@ pub struct Kept {
     pub(crate) surface: WindowSurface,
     pub(crate) pointer: (f32, f32),
     pub(crate) visible: Visible,
+    /// Whether the renderer was last told this window is shown (at a non-zero size) or hidden.
+    pub(crate) surfaced: Visible,
     pub(crate) mode: Mode,
     pub(crate) redraw: Redraw,
     pub(crate) modifiers: ModifiersState,
@@ -82,6 +84,7 @@ impl Kept {
             surface,
             pointer: (0.0, 0.0),
             visible: Visible::Shown,
+            surfaced: Visible::Shown,
             mode,
             redraw: Redraw::Due,
             modifiers: ModifiersState::empty(),
@@ -197,6 +200,53 @@ impl Drawing {
     /// The window the window capability calls `window`: none when the chassis opened none it calls so.
     pub(crate) fn window_mut(&mut self, window: WindowId) -> Option<&mut Kept> {
         self.windows.iter_mut().find(|opened| opened.feed.window() == window)
+    }
+
+    /// Updates whether `window` is occluded, asks for a redraw, and notifies the renderer if its shown state changed.
+    pub(crate) fn occluded(&mut self, window: WindowId, occluded: bool) {
+        let Some(opened) = self.window_mut(window) else {
+            return;
+        };
+        opened.visible = if occluded {
+            Visible::Occluded
+        } else {
+            Visible::Shown
+        };
+        opened.native.request_redraw();
+        let sized = opened.sized();
+        self.sync_shown(window, sized);
+    }
+
+    /// Takes in `window`'s new inner size and notifies the renderer if its shown state changed.
+    pub(crate) fn resized(&mut self, window: WindowId, width: u32, height: u32) {
+        let Some(opened) = self.window_mut(window) else {
+            return;
+        };
+        opened.resized(width, height);
+        self.sync_shown(window, width > 0 && height > 0);
+    }
+
+    /// Tells the renderer when `window` transitions between shown (visible and non-zero size) and hidden.
+    pub(crate) fn sync_shown(&mut self, window: WindowId, sized: bool) {
+        let Some(opened) = self.windows.iter_mut().find(|opened| opened.feed.window() == window) else {
+            return;
+        };
+        let shown = opened.visible == Visible::Shown && sized;
+        let now = if shown {
+            Visible::Shown
+        } else {
+            Visible::Occluded
+        };
+        let changed = mem::replace(&mut opened.surfaced, now) != now;
+        if !changed {
+            return;
+        }
+        let notice = match now {
+            Visible::Shown => Surfaced::Shown { window },
+            Visible::Occluded => Surfaced::Hidden { window },
+        };
+        // Refused only once the renderer has gone, and nothing then hears of it.
+        let _ = self.surfacing.push(notice);
     }
 
     /// Before the cycle: acquires the frame of each window drawn this frame, shown, at a size, and holding no frame, in
