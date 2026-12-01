@@ -58,8 +58,9 @@ impl Engine {
 
     /// Looks at the group of the publish numbered `publish`: let go of when no guest is behind its heads; parked when
     /// one is relied on, for what its new code does not keep, by a holder outside it; held by a guest that answers
-    /// `Later`, or by what is on its way to a guest that its new code would not take; and moved when every guest
-    /// answers `Now`, nothing is on its way that holds it, and every guest is staged onto its new code.
+    /// `Later`, or by what is on its way to a guest that its new code would not take, until it has waited
+    /// `most_flush_steps` steps on that, when it is parked; and moved when every guest answers `Now`, nothing is on its
+    /// way that holds it, and every guest is staged onto its new code.
     fn look(&mut self, publish: u64) {
         let Gathered { members, checked } = self.group_of(publish);
         if members.is_empty() {
@@ -77,6 +78,14 @@ impl Engine {
         }
         if let Some((at, on)) = self.on_its_way(&members) {
             let Member { me, onto, .. } = members[at];
+            // Its guests keep sending one another what their new code drops, or keep an ask out whose answer it does
+            // not take as their old code does.
+            let flushed = self.heads.shard(HEADS).flushed(publish);
+            if flushed >= self.most_flush_steps {
+                let reason = format!("it waited {flushed} steps, the most a group waits, on {}", on.what());
+                self.park(publish, &members, (me.id, onto.name().clone()), reason);
+                return;
+            }
             let became = Became::Waiting { guest: me.id, kind: onto.name().clone(), on, step: self.step };
             self.heads.fold_records([heads::looked(publish, became)], &[]);
             return;

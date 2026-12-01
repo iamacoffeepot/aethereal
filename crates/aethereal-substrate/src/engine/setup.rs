@@ -135,6 +135,12 @@ impl Setup<()> {
         Self::of(self.engine.with_most_kept_bytes(bytes))
     }
 
+    /// The engine, which parks a publish's group once it has waited `steps` steps on mail or an ask on its way to one
+    /// of its guests that its new code would drop, as its guests keep sending it: 64 unless set (ADR-0054).
+    pub fn with_most_flush_steps(self, steps: u64) -> Self {
+        Self::of(self.engine.with_most_flush_steps(steps))
+    }
+
     /// The engine, whose log keeps at most `most` entries for each actor: 32 unless set (ADR-0044).
     pub fn with_most_logged(self, most: usize) -> Self {
         Self::of(self.engine.with_most_logged(most))
