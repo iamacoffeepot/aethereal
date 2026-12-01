@@ -39,18 +39,9 @@ fn red(gpu: &Gpu, kept: &mut Kept) -> Vec<Vec<bool>> {
         .collect()
 }
 
-/// A GPU to draw on, beside its adapter's name, or none when the machine has no adapter, as CI's, said so.
+/// A GPU to draw on, beside its adapter's name, or none when a local machine has no adapter.
 fn gpu() -> Option<(Gpu, String)> {
-    match adapter_device() {
-        Ok((device, queue, adapter)) => {
-            eprintln!("ran adapter={adapter:?}");
-            Some((Gpu::new(device, queue), adapter))
-        }
-        Err(why) => {
-            eprintln!("skipped: no GPU adapter to place children on: {why}");
-            None
-        }
-    }
+    adapter_device("to place children on").map(|(device, queue, adapter)| (Gpu::new(device, queue), adapter))
 }
 
 // A child's drawing lands at the origin its caller gives, in the window's pixels, down as well as across. Catches a

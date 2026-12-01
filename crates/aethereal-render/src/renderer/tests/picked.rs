@@ -219,14 +219,9 @@ fn at_depths(gpu: &Gpu, order: [usize; 2]) -> Vec<Reach> {
 // last. A machine with no adapter, as CI's, skips it and says so.
 #[test]
 fn on_a_gpu_a_probe_s_stack_holds_the_last_drawn_that_reach_it_on_top_and_no_more_than_its_slots() {
-    let (device, queue, adapter) = match adapter_device() {
-        Ok(opened) => opened,
-        Err(why) => {
-            eprintln!("skipped: no GPU adapter to pick on: {why}");
-            return;
-        }
+    let Some((device, queue, adapter)) = adapter_device("to pick on") else {
+        return;
     };
-    eprintln!("ran adapter={adapter:?}");
     let gpu = Gpu::new(device, queue);
 
     assert_eq!(stacked(&gpu, 3), vec![reach(1, false), reach(0, false)], "on {adapter}");
@@ -239,14 +234,9 @@ fn on_a_gpu_a_probe_s_stack_holds_the_last_drawn_that_reach_it_on_top_and_no_mor
 // and says so.
 #[test]
 fn on_a_gpu_the_nearest_stands_on_top_in_a_pass_that_tests_depth_whatever_the_order_of_the_calls() {
-    let (device, queue, adapter) = match adapter_device() {
-        Ok(opened) => opened,
-        Err(why) => {
-            eprintln!("skipped: no GPU adapter to pick on: {why}");
-            return;
-        }
+    let Some((device, queue, adapter)) = adapter_device("to pick on") else {
+        return;
     };
-    eprintln!("ran adapter={adapter:?}");
     let gpu = Gpu::new(device, queue);
     let near_on_top = vec![reach(0, false), reach(1, false)];
 

@@ -19,6 +19,8 @@ use aethereal_render::mesh::VertexLayout;
 use aethereal_render::text::Colour;
 use aethereal_render::texture::TextureId;
 use std::borrow::Cow;
+use std::env;
+use std::ffi::OsStr;
 
 /// Where the program places each record before the renderer moves it.
 const PLACED: &str = "return Between(vec4(placed, 0.0, 1.0),";
@@ -32,18 +34,57 @@ fn shifted() -> String {
     format!("@group(1) @binding(0) var<uniform> shift: vec4<f32>;\n{moved}")
 }
 
+/// Environment variable CI sets to forbid GPU tests from skipping when no adapter opens.
+const REQUIRE_GPU: &str = "AETHEREAL_REQUIRE_GPU";
+
+/// Whether `value` enables `AETHEREAL_REQUIRE_GPU` (any non-empty value other than `"0"`).
+fn gpu_required_from(value: Option<&OsStr>) -> bool {
+    value.is_some_and(|raw| !raw.is_empty() && raw != "0")
+}
+
+/// Whether this run forbids GPU tests from skipping when no adapter opens.
+///
+/// Reads `AETHEREAL_REQUIRE_GPU` directly because test binaries do not pass host settings through `Bootstrap`; CI
+/// sets it alongside Mesa's lavapipe driver so GPU tests fail rather than silently skip on a headless runner.
+fn gpu_required() -> bool {
+    gpu_required_from(env::var_os(REQUIRE_GPU).as_deref())
+}
+
 /// A device on the machine's adapter, if it has one, with the adapter's name.
-fn adapter_device() -> Result<(wgpu::Device, wgpu::Queue, String), String> {
+///
+/// Fails if `AETHEREAL_REQUIRE_GPU` is set and no adapter opens.
+fn adapter_device(purpose: &str) -> Option<(wgpu::Device, wgpu::Queue, String)> {
     let mut described = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
     described.backends &= wgpu::Backends::PRIMARY;
     let instance = wgpu::Instance::new(described);
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-        .map_err(|error| error.to_string())?;
-    let name = adapter.get_info().name;
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-        .map_err(|error| error.to_string())?;
+    let opened = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        .map_err(|error| error.to_string())
+        .and_then(|adapter| {
+            let name = adapter.get_info().name;
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .map(|(device, queue)| (device, queue, name))
+                .map_err(|error| error.to_string())
+        });
+    match opened {
+        Ok((device, queue, adapter)) => {
+            eprintln!("ran adapter={adapter:?}");
+            Some((device, queue, adapter))
+        }
+        Err(why) => {
+            assert!(!gpu_required(), "{REQUIRE_GPU} is set, but no GPU adapter opened ({purpose}): {why}");
+            eprintln!("skipped: no GPU adapter ({purpose}): {why}");
+            None
+        }
+    }
+}
 
-    Ok((device, queue, name))
+#[test]
+fn require_gpu_env_value_parses_presence_and_zero() {
+    assert!(!gpu_required_from(None));
+    assert!(!gpu_required_from(Some(OsStr::new(""))));
+    assert!(!gpu_required_from(Some(OsStr::new("0"))));
+    assert!(gpu_required_from(Some(OsStr::new("1"))));
+    assert!(gpu_required_from(Some(OsStr::new("true"))));
 }
 
 /// The stride and attributes of `layout`, as wgpu takes them.
@@ -346,14 +387,9 @@ fn the_program_is_valid_and_reads_what_its_placements_give_it() {
 // cuts the whole quad away; and a clip not applied at all. A machine with no adapter, as CI's, skips it and says so.
 #[test]
 fn on_a_gpu_the_clip_cuts_in_the_screen_s_own_pixels_however_the_screen_is_moved() {
-    let (device, queue, adapter) = match adapter_device() {
-        Ok(opened) => opened,
-        Err(why) => {
-            eprintln!("skipped: no GPU adapter to draw the program on: {why}");
-            return;
-        }
+    let Some((device, queue, adapter)) = adapter_device("to draw the program on") else {
+        return;
     };
-    eprintln!("ran adapter={adapter:?}");
     let drawing = Drawing {
         frame: (8, 2),
         quads: vec![solid(rect([0.0, 0.0], [4.0, 2.0]), rect([0.0, 0.0], [2.0, 2.0]))],
@@ -373,14 +409,9 @@ fn on_a_gpu_the_clip_cuts_in_the_screen_s_own_pixels_however_the_screen_is_moved
 // no adapter, as CI's, skips it and says so.
 #[test]
 fn on_a_gpu_a_nine_slice_keeps_its_corners_unscaled() {
-    let (device, queue, adapter) = match adapter_device() {
-        Ok(opened) => opened,
-        Err(why) => {
-            eprintln!("skipped: no GPU adapter to draw the program on: {why}");
-            return;
-        }
+    let Some((device, queue, adapter)) = adapter_device("to draw the program on") else {
+        return;
     };
-    eprintln!("ran adapter={adapter:?}");
     // Three by three texels: red corners, green edges, and a blue middle.
     let (red, green, blue) = ([255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]);
     let texels = vec![red, green, red, green, blue, green, red, green, red];
@@ -561,14 +592,9 @@ fn filled(device: &wgpu::Device, queue: &wgpu::Queue, width: u32, quads: &[Quad]
 // and says so.
 #[test]
 fn on_a_gpu_a_box_draws_whole_pixels_wherever_it_falls_within_one() {
-    let (device, queue, adapter) = match adapter_device() {
-        Ok(opened) => opened,
-        Err(why) => {
-            eprintln!("skipped: no GPU adapter to draw the programs on: {why}");
-            return;
-        }
+    let Some((device, queue, adapter)) = adapter_device("to draw the programs on") else {
+        return;
     };
-    eprintln!("ran adapter={adapter:?}");
     let whole = rect([0.0, 0.0], [8.0, 1.0]);
     // A pixel's red is the white drawn over it, as it is blended over nothing: its alpha is blended again.
     let lit = |row: &[[u8; 4]]| -> Vec<u8> { row.iter().map(|pixel| pixel[0]).collect() };

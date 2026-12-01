@@ -32,6 +32,8 @@ pub mod storage;
 pub mod surface;
 #[cfg(feature = "tools")]
 mod target;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod test_gpu;
 pub mod text;
 pub mod texture;
 pub mod timing;
