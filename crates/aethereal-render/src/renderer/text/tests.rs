@@ -525,3 +525,94 @@ fn on_a_gpu_an_emoji_is_drawn_in_its_own_colours_not_its_text_s() {
     assert!(yellow >= 400, "a grinning face is drawn yellow over some 400 pixels or more, not {yellow}, on {adapter}");
     assert!(white < yellow / 4, "the face is not drawn in its text's white: {white} white pixels, on {adapter}");
 }
+
+#[test]
+fn a_still_frame_skips_text_uniform_writes_and_a_move_or_resize_writes_again() {
+    // Catches still frames re-uploading unchanged text uniforms, a move failing to re-write only the moved
+    // placement's uniforms, and a frame resize failing to re-write every placement in that frame.
+    let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let mut kept = kept(&device);
+    let first_text = made(&mut kept, MAKER, "a", 24.0);
+    let second_text = made(&mut kept, MAKER, "b", 24.0);
+    let first = placed_text(&mut kept, &device, (MAKER, first_text), Vec2::new(8.0, 8.0));
+    let _second = placed_text(&mut kept, &device, (MAKER, second_text), Vec2::new(32.0, 8.0));
+    let small = Size { width: 64, height: 64 };
+    let large = Size { width: 128, height: 96 };
+
+    let initial = kept.text.write_uniforms(&queue, |_| Some(small));
+    assert_eq!(initial, 2, "both unwritten joins upload on the first frame");
+
+    let still = kept.text.write_uniforms(&queue, |_| Some(small));
+    assert_eq!(still, 0, "a still frame writes no text uniforms");
+
+    let Some(moved) = kept.text.placed.get_mut(first.id) else {
+        panic!("the first placement is kept");
+    };
+    moved.placing.at = Vec2::new(16.0, 20.0);
+    let after_move = kept.text.write_uniforms(&queue, |_| Some(small));
+    assert_eq!(after_move, 1, "moving one placement writes only its join");
+
+    let still_after_move = kept.text.write_uniforms(&queue, |_| Some(small));
+    assert_eq!(still_after_move, 0, "the next still frame writes nothing");
+
+    let after_resize = kept.text.write_uniforms(&queue, |_| Some(large));
+    assert_eq!(after_resize, 2, "resizing the frame writes every placement in it");
+
+    let still_after_resize = kept.text.write_uniforms(&queue, |_| Some(large));
+    assert_eq!(still_after_resize, 0, "a still frame at the new size writes nothing");
+}
+
+// A machine with no adapter, as CI's, skips it and says so.
+#[test]
+fn on_a_gpu_drawn_text_follows_a_move_and_a_frame_resize() {
+    // Catches skipping uniform writes leaving stale placing or frame size in a placement's uniform buffer after
+    // MoveText or a frame resize, so the rendered glyph stays at its old position or wrong scale.
+    let (device, queue, adapter) = match adapter_device() {
+        Ok(opened) => opened,
+        Err(why) => {
+            eprintln!("skipped: no GPU adapter to draw moved/resized text on: {why}");
+            return;
+        }
+    };
+    eprintln!("ran adapter={adapter:?}");
+    let gpu = (&device, &queue);
+    let mut kept = kept(&device);
+    let start = Vec2::new(8.0, 8.0);
+    let moved_to = Vec2::new(40.0, 12.0);
+    let text = made(&mut kept, MAKER, "I", 32.0);
+    let placed = placed_text(&mut kept, &device, (MAKER, text), start);
+    assert_eq!(kept.listed(main_list(&[placed]), MAKER), Ok(()));
+    generated(&mut kept, gpu);
+
+    let assert_glyph_at = |kept: &mut Kept, at: Vec2, side: u32, label: &str| {
+        let pixels = drawn_pixels(kept, gpu, side);
+        let (_, bounds) = quad_of(kept, text, 32.0, at);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let quad = Region {
+            x: bounds.min.x.floor() as u32,
+            y: bounds.min.y.floor() as u32,
+            width: (bounds.max.x - bounds.min.x).ceil() as u32 + 1,
+            height: (bounds.max.y - bounds.min.y).ceil() as u32 + 1,
+        };
+        let inside =
+            |x: u32, y: u32| (quad.x..quad.x + quad.width).contains(&x) && (quad.y..quad.y + quad.height).contains(&y);
+        let red = |x: u32, y: u32| pixels[((y * side + x) * 4) as usize];
+        let lit: Vec<(u32, u32)> =
+            (0..side).flat_map(|y| (0..side).map(move |x| (x, y))).filter(|(x, y)| red(*x, *y) > 0).collect();
+        let solid = lit.iter().filter(|(x, y)| red(*x, *y) == u8::MAX).count();
+        let outside: Vec<&(u32, u32)> = lit.iter().filter(|(x, y)| !inside(*x, *y)).collect();
+
+        assert!(solid >= 30, "{label}: glyph stem is lit ({solid} solid pixels) on {adapter}");
+        assert!(outside.is_empty(), "{label}: nothing drawn outside {quad:?}: {outside:?} on {adapter}");
+    };
+
+    assert_glyph_at(&mut kept, start, 64, "initial frame");
+    assert_glyph_at(&mut kept, start, 64, "still frame");
+
+    let Some(placement) = kept.text.placed.get_mut(placed.id) else {
+        panic!("the placement is kept");
+    };
+    placement.placing.at = moved_to;
+    assert_glyph_at(&mut kept, moved_to, 64, "after move");
+    assert_glyph_at(&mut kept, moved_to, 128, "after resize");
+}

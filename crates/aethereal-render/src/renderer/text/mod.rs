@@ -141,7 +141,8 @@ pub(super) struct PlacedText {
 }
 
 /// One pass a placed text draws in: what the pass is made against, its uniforms
-/// there and the group binding them, and the glyph program's pipelines for the pass's shape.
+/// there and the group binding them, the glyph program's pipelines for the pass's shape, and what was last written
+/// into its uniform buffer so a still frame skips redundant uploads.
 pub(super) struct TextJoined {
     frame: Frame,
     pass: PassName,
@@ -149,6 +150,16 @@ pub(super) struct TextJoined {
     uniforms: wgpu::Buffer,
     group: wgpu::BindGroup,
     pipelines: Pipelines,
+    written: Written,
+}
+
+/// What was last written to a joined text's uniform buffer.
+#[derive(Clone, Copy, PartialEq)]
+enum Written {
+    /// Nothing has been written since the join was made.
+    Unwritten,
+    /// Written for this frame size and placing.
+    For { size: Size, placing: Placing },
 }
 
 impl Texts {
@@ -386,19 +397,31 @@ impl Texts {
         }
     }
 
-    /// Writes each placed text's uniforms in each pass it joins, by the size of the pass's frame, which `size` finds:
-    /// none is written for a frame that is gone.
-    fn write_uniforms(&self, queue: &wgpu::Queue, size: impl Fn(Frame) -> Option<Size>) {
-        for placed in self.placed.values() {
+    /// Writes each placed text's uniforms in each pass it joins whose frame size or placing changed since its last
+    /// write, by the size of the pass's frame, which `size` finds: none is written for a frame that is gone or
+    /// unchanged. Answers how many uniform buffers were written.
+    fn write_uniforms(&mut self, queue: &wgpu::Queue, size: impl Fn(Frame) -> Option<Size>) -> usize {
+        let mut writes = 0;
+        for placed in self.placed.values_mut() {
             let Some(text) = self.made.get(placed.text) else {
                 continue;
             };
-            for join in &placed.joins {
-                if let Some(size) = size(join.frame) {
-                    queue.write_buffer(&join.uniforms, 0, &glyph_program::placed(size, placed.placing, text.outline));
+            let placing = placed.placing;
+            for join in &mut placed.joins {
+                let Some(size) = size(join.frame) else {
+                    continue;
+                };
+                let target = Written::For { size, placing };
+                if join.written == target {
+                    continue;
                 }
+                queue.write_buffer(&join.uniforms, 0, &glyph_program::placed(size, placing, text.outline));
+                join.written = target;
+                writes += 1;
             }
         }
+
+        writes
     }
 
     /// Releases the placements of the text `text`, whoever made them, taking each out of its maker's lists in `lists`.
@@ -499,7 +522,15 @@ impl Texts {
                     entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() }],
                 });
                 let pipelines = self.pipelines(device, fits.shape);
-                TextJoined { frame: join.frame, pass: join.pass, fits, uniforms, group, pipelines }
+                TextJoined {
+                    frame: join.frame,
+                    pass: join.pass,
+                    fits,
+                    uniforms,
+                    group,
+                    pipelines,
+                    written: Written::Unwritten,
+                }
             })
             .collect();
         let placing = Placing { at: place.at, layer: place.layer, opacity: place.opacity, clip: place.clip };
@@ -663,11 +694,12 @@ impl Kept {
     /// noted as drawn that will be, and each placement's uniforms written for its frames' sizes now. Answers the job
     /// that generates the glyphs texts still wait on, to run: none when none does.
     pub(super) fn ready_texts(&mut self, gpu: Opened<'_>) -> Option<(Wanted, Generating)> {
-        self.text.refresh(gpu);
-        self.text.mark_drawn(&self.lists);
-        self.text.write_uniforms(gpu.1, |frame| self.walk(frame).map(super::walk::Walk::size));
+        let Self { text, lists, windows, frames, .. } = self;
+        text.refresh(gpu);
+        text.mark_drawn(lists);
+        text.write_uniforms(gpu.1, |frame| super::walk_in(windows, frames, frame).map(super::walk::Walk::size));
 
-        self.text.wanted()
+        text.wanted()
     }
 }
 
