@@ -14,7 +14,7 @@ use aethereal_data::Plain;
 pub enum Due {
     /// Never: it waits until it is answered, as every request did before deadlines.
     Never,
-    /// Before this time on the engine's clock, the host's, which a turn reads as [`now`](crate::Turn::now): once the
+    /// Before this time on the engine's clock, the host's, which a turn reads as [`now`](crate::Doing::now): once the
     /// clock reaches it, the request has expired.
     Before(Time),
 }

@@ -66,7 +66,7 @@ impl Stage for Start {
 /// has answered it or let it go, the host drops the engine.
 ///
 /// It is the one stage sent as a request, answered with [`Drained`]. A subscriber with work in flight to finish holds
-/// it ([`Turn::hold`](crate::Turn::hold)) and answers once that work is done, and the program stops only after
+/// it ([`Turn::hold`](crate::Doing::hold)) and answers once that work is done, and the program stops only after
 /// (ADR-0020).
 #[derive(Plain, Default)]
 #[kind(name = "aether.lifecycle.stop")]

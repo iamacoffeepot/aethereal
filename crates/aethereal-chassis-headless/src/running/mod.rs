@@ -82,7 +82,7 @@ impl Headless {
     /// Runs the program through its lifecycle, then drops it (ADR-0020): boots and starts it, says a cycle is due every
     /// `every`, brings in what its sources were pushed and its jobs finished before each step (ADR-0010, ADR-0018),
     /// steps while any actor has anything to run, and once it is asked to stop, by an actor's
-    /// [`quit`](aethereal_actor::Turn::quit), or a root fails, waits at most `stop_within` for `Stop` to finish, and
+    /// [`quit`](aethereal_actor::Doing::quit), or a root fails, waits at most `stop_within` for `Stop` to finish, and
     /// ends holding which ([`Halted`]). A program whose boot failed ends at once, [`Exit::Unbooted`].
     ///
     /// Between steps with nothing to run it parks its workers and sleeps until the next cycle is due, or until the

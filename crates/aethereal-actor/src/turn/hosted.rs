@@ -707,7 +707,7 @@ impl<'a> Hosted<'a> {
     }
 
     /// Watches the actor `of` names, by `by`: the actor whose turn this is, or a child it spawned, in its `begin`, as
-    /// [`Turn::watch`](crate::Turn::watch) does. Whether `of` was live is read from the table and the children stood
+    /// [`Turn::watch`](crate::Doing::watch) does. Whether `of` was live is read from the table and the children stood
     /// up in the step, as a native watch reads it, not taken from the guest.
     ///
     /// # Errors
@@ -731,9 +731,9 @@ impl<'a> Hosted<'a> {
     }
 
     /// Asks `asked` of the program's lifecycle, by `by`: the actor whose turn this is, or a child it spawned, in its
-    /// `begin`, as [`Turn::subscribe`](crate::Turn::subscribe), [`Turn::unsubscribe`](crate::Turn::unsubscribe), and
-    /// [`Turn::quit`](crate::Turn::quit) do (ADR-0020); or tells the engine what the actor whose turn this is holds
-    /// unsent, as [`Turn::holds_unsent`](crate::Turn::holds_unsent) does (ADR-0053).
+    /// `begin`, as [`Turn::subscribe`](crate::Doing::subscribe), [`Turn::unsubscribe`](crate::Doing::unsubscribe), and
+    /// [`Turn::quit`](crate::Doing::quit) do (ADR-0020); or tells the engine what the actor whose turn this is holds
+    /// unsent, as [`Turn::holds_unsent`](crate::Doing::holds_unsent) does (ADR-0053).
     ///
     /// # Errors
     ///
@@ -790,7 +790,7 @@ impl<'a> Hosted<'a> {
         matches!(self.source, Source::Item(_))
     }
 
-    /// Closes this actor, as [`Turn::close`](crate::Turn::close) does.
+    /// Closes this actor, as [`Turn::close`](crate::Doing::close) does.
     pub fn close(&mut self) {
         self.seat.ask(What::Close);
     }

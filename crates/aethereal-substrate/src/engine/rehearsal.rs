@@ -40,7 +40,7 @@ const REHEARSAL_MAIL_BYTES: usize = 1 << 20;
 const ACTORS_EACH_PART: usize = 8;
 
 impl Engine {
-    /// An engine in as many parts as this one, for a host to time steps on: [`ACTORS_EACH_PART`] actors in each
+    /// An engine in as many parts as this one, for a host to time steps on: `ACTORS_EACH_PART` actors in each
     /// part, each sending itself a piece of mail every step, for ever. Each of its steps runs turns in every part and
     /// folds records into every part, with turns that take little time, so what a step split among workers takes
     /// beyond the same step run whole is what the split costs (ADR-0011).

@@ -1,7 +1,7 @@
 //! Frames: an ordered list of passes over the textures they draw into, made once, checked whole, and run at every
 //! `Render` (ADR-0025). Until an actor makes one, each window's main frame is the renderer's own: a compute pass,
-//! [`Compute`](crate::pass::Compute), then one pass, [`Main`](crate::pass::Main), onto the window with depth. The
-//! renderer adds a pass of its own, [`Interface`](crate::pass::Interface), after the last of every frame that ends on a
+//! [`Compute`], then one pass, [`Main`], onto the window with depth. The
+//! renderer adds a pass of its own, [`Interface`], after the last of every frame that ends on a
 //! window (ADR-0055).
 
 pub mod builder;

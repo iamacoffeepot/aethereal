@@ -33,7 +33,7 @@ pub struct Relying {
 /// What a proof allows a kind to be answered with: a handler answers with one kind or none (ADR-0059).
 ///
 /// Held as one id, so a cast compares a handler's answer with the one its protocol allows as two words: nothing is
-/// the id of [`AnswersNothing`], a kind no handler answers with and no actor sends, so no answer of a kind shares it.
+/// the id of `AnswersNothing`, a kind no handler answers with and no actor sends, so no answer of a kind shares it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AnsweredWith(KindId);
 

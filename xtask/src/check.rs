@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 pub enum Job {
     /// Format: the code is as rustfmt writes it.
     Fmt,
-    /// Clippy: the workspace linted for the machine it is built on.
+    /// Clippy and rustdoc: the workspace linted and documented with warnings denied for the machine it is built on.
     Clippy,
     /// Browser host: the workspace linted for wasm32, where a browser's host itself runs (ADR-0001).
     Browser,
@@ -29,6 +29,22 @@ pub enum Tests {
     /// These packages', never none: what `cargo xtask affected` selects for a pull request.
     Packages(BTreeSet<String>),
 }
+
+/// One cargo invocation belonging to a [`Job`]: its arguments and any extra environment variables it sets.
+#[derive(Debug, PartialEq, Eq)]
+struct Step {
+    args: Vec<String>,
+    env: &'static [(&'static str, &'static str)],
+}
+
+/// Static specification for one lint step.
+struct LintStep {
+    args: &'static [&'static str],
+    env: &'static [(&'static str, &'static str)],
+}
+
+const NO_ENV: &[(&str, &str)] = &[];
+const DENY_RUSTDOC_WARNINGS: &[(&str, &str)] = &[("RUSTDOCFLAGS", "-D warnings")];
 
 impl Job {
     /// Every job, in the order a bare `check` runs them: the lints first, as they fail soonest.
@@ -48,49 +64,68 @@ impl Job {
         }
     }
 
-    /// The cargo commands the lint jobs run, in order, each as its arguments.
-    const fn lints(self) -> &'static [&'static [&'static str]] {
+    /// The cargo commands the lint jobs run, in order, each with its arguments and environment.
+    const fn lints(self) -> &'static [LintStep] {
         match self {
-            Self::Fmt => &[&["fmt", "--all", "--", "--check"]],
-            Self::Clippy => &[&["clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"]],
+            Self::Fmt => &[LintStep { args: &["fmt", "--all", "--", "--check"], env: NO_ENV }],
+            Self::Clippy => &[
+                LintStep {
+                    args: &["clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"],
+                    env: NO_ENV,
+                },
+                LintStep { args: &["doc", "--workspace", "--no-deps", "--all-features"], env: DENY_RUSTDOC_WARNINGS },
+            ],
             Self::Browser => &[
-                &[
-                    "clippy",
-                    "--workspace",
-                    "--all-features",
-                    "--target",
-                    "wasm32-unknown-unknown",
-                    "--",
-                    "-D",
-                    "warnings",
-                ],
+                LintStep {
+                    args: &[
+                        "clippy",
+                        "--workspace",
+                        "--all-features",
+                        "--target",
+                        "wasm32-unknown-unknown",
+                        "--",
+                        "-D",
+                        "warnings",
+                    ],
+                    env: NO_ENV,
+                },
                 // The browser chassis's examples are the pages themselves, which a native build compiles empty.
-                &[
-                    "clippy",
-                    "-p",
-                    "aethereal-chassis-browser",
-                    "--all-targets",
-                    "--target",
-                    "wasm32-unknown-unknown",
-                    "--",
-                    "-D",
-                    "warnings",
-                ],
+                LintStep {
+                    args: &[
+                        "clippy",
+                        "-p",
+                        "aethereal-chassis-browser",
+                        "--all-targets",
+                        "--target",
+                        "wasm32-unknown-unknown",
+                        "--",
+                        "-D",
+                        "warnings",
+                    ],
+                    env: NO_ENV,
+                },
             ],
             Self::Test => &[],
         }
     }
 
-    /// The cargo commands the job runs, in order, each as its arguments.
-    fn commands(self, tests: &Tests) -> Result<Vec<Vec<String>>, Failure> {
-        let commands = match (self, tests) {
-            (Self::Test, Tests::Workspace) => test_commands(tests, &BTreeSet::new()),
-            (Self::Test, Tests::Packages(_)) => test_commands(tests, &Workspace::load()?.libraries()),
-            (Self::Fmt | Self::Clippy | Self::Browser, _) => {
-                self.lints().iter().map(|arguments| command(arguments, Vec::new(), &[])).collect()
+    /// The cargo steps the job runs, in order.
+    fn steps(self, tests: &Tests) -> Result<Vec<Step>, Failure> {
+        let steps = match (self, tests) {
+            (Self::Test, Tests::Workspace) => {
+                test_commands(tests, &BTreeSet::new()).into_iter().map(|args| Step { args, env: NO_ENV }).collect()
             }
+            (Self::Test, Tests::Packages(_)) => test_commands(tests, &Workspace::load()?.libraries())
+                .into_iter()
+                .map(|args| Step { args, env: NO_ENV })
+                .collect(),
+            (Self::Fmt | Self::Clippy | Self::Browser, _) => self
+                .lints()
+                .iter()
+                .map(|step| Step { args: command(step.args, Vec::new(), &[]), env: step.env })
+                .collect(),
         };
-        Ok(commands)
+        Ok(steps)
     }
 }
 
@@ -128,8 +163,10 @@ pub fn run(jobs: &[Job], tests: &Tests) -> Result<(), Failure> {
     for job in jobs {
         let name = job.name();
         eprintln!("running check={name}");
-        for arguments in job.commands(tests)? {
-            cargo::run(cargo::command().args(arguments), &format!("check={name}"))?;
+        for step in job.steps(tests)? {
+            let mut invocation = cargo::command();
+            invocation.args(step.args).envs(step.env.iter().copied());
+            cargo::run(&mut invocation, &format!("check={name}"))?;
         }
         eprintln!("passed check={name}");
     }
@@ -138,7 +175,7 @@ pub fn run(jobs: &[Job], tests: &Tests) -> Result<(), Failure> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Tests, test_commands};
+    use super::{DENY_RUSTDOC_WARNINGS, Job, Tests, test_commands};
     use std::collections::BTreeSet;
 
     fn names(names: &[&str]) -> BTreeSet<String> {
@@ -159,5 +196,18 @@ mod tests {
 
         let bin_only = test_commands(&Tests::Packages(names(&["xtask"])), &libraries);
         assert_eq!(bin_only.len(), 1, "no doctest command at all when no package selected has a library");
+    }
+
+    #[test]
+    fn clippy_job_enforces_rustdoc_lints_with_warnings_denied() {
+        let Ok(steps) = Job::Clippy.steps(&Tests::Workspace) else {
+            panic!("clippy steps build");
+        };
+        let doc = steps.iter().find(|step| step.args.first().map(String::as_str) == Some("doc"));
+        let Some(doc) = doc else {
+            panic!("clippy job must include a cargo doc step");
+        };
+        assert_eq!(doc.args, ["doc", "--workspace", "--no-deps", "--all-features"]);
+        assert_eq!(doc.env, DENY_RUSTDOC_WARNINGS);
     }
 }

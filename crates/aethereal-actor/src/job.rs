@@ -33,7 +33,7 @@ use core::task::{Context, Poll};
 
 /// Work the host runs outside the steps: bytes in, bytes out (ADR-0018). It touches no engine state while it runs, so
 /// it runs wherever its host can run it. It may be given a resource its actor gave up, which it takes with
-/// [`Running::take`], and it may answer with a resource it took or made, which it hands with [`Running::hand`].
+/// [`Running::take`](Working::take), and it may answer with a resource it took or made, which it hands with [`Running::hand`](Working::hand).
 #[allow(async_fn_in_trait, reason = "a job's future is made and driven where it runs, and never moves between threads")]
 pub trait Job: Kind + Encode<Actors> + Decode<Actors> + 'static {
     /// What it answers with.

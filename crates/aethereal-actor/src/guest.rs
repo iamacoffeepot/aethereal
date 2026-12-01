@@ -1,4 +1,4 @@
-//! What a guest's code runs on inside its instance: the calls its host makes, which [`guest!`](crate::guest) exports
+//! What a guest's code runs on inside its instance: the calls its host makes, which [`guest!`](crate::guest!) exports
 //! (ADR-0015).
 //!
 //! A guest runs the same actors a native program does, on the same turns. What
@@ -7,10 +7,10 @@
 //! out, which the host answers from what its batch was lent; it checks no
 //! send, which its host checks as it reads the turn's mail.
 //! After each call the guest writes a record of what each of its turns asked
-//! for, in the layout of [`records`](crate::records), and its host reads each
+//! for, in the layout of [`records`], and its host reads each
 //! where it lies, the bytes of mail and the text of lines among them. A child
 //! that sits in the part of the actor that spawned it lives in the same
-//! instance; one that sits in another part is taken out at [`Within`], for its
+//! instance; one that sits in another part is taken out at [`Within`](crate::Within), for its
 //! host to take into that part's instance. A child of other code, a native
 //! type or another blob's, its host begins in a call out, and holds.
 //!
@@ -112,7 +112,7 @@ impl Standing {
 
 /// What the guest's code does for one actor type it makes before there is an actor of it to ask: begin one, take one
 /// in, build one from the state another version of it left (ADR-0054), and hold a child of it its turn stood up. What
-/// an actor of it does itself, [`Lodged`] asks of it.
+/// an actor of it does itself, `Lodged` asks of it.
 pub struct Type {
     declared: &'static Declared,
     begin: Begin,
@@ -142,7 +142,7 @@ trait Lodged: Runs {
     fn upgrade(&self) -> Upgrade;
 
     /// Writes it, standing where `standing` says, after `out`, as [`records::carried`] reads it: the length of what
-    /// follows, where it stands and then its state, at [`Within`], and then the blob of each reference in them.
+    /// follows, where it stands and then its state, at [`Within`](crate::Within), and then the blob of each reference in them.
     ///
     /// # Errors
     ///
@@ -546,7 +546,7 @@ pub fn take_in_at(types: &[Type], of: u32, me: u64, seat: u64, len: u32) -> u32 
     })
 }
 
-/// Takes the actor `handle` names out of the instance: writes where it stands and its state, at [`Within`], as a child
+/// Takes the actor `handle` names out of the instance: writes where it stands and its state, at [`Within`](crate::Within), as a child
 /// taken out is written, and answers where they lie, as [`out`] does. Nothing, `0`, when it holds no such actor or
 /// its state does not encode.
 #[must_use]

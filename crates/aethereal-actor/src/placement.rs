@@ -54,7 +54,7 @@ pub trait ChildOf: Actor {
 }
 
 /// A reference to an actor that a child of type `C` may stand beneath, as `C`'s parent says: what
-/// [`Turn::child`](crate::Turn::child) looks beneath (ADR-0022). An [`ActorRef<P>`] when `C`'s parent admits `P`, and
+/// [`Turn::child`](crate::Doing::child) looks beneath (ADR-0022). An [`ActorRef<P>`] when `C`'s parent admits `P`, and
 /// an [`ErasedActorRef`] when `C` stands [`Anywhere`].
 #[diagnostic::on_unimplemented(
     message = "a `{C}` does not stand beneath `{Self}`",
@@ -137,7 +137,7 @@ pub enum Spawner {
 }
 
 /// What a turn of an actor of type `Me`, whose type stands beneath this place, is handed as its parent by
-/// [`Turn::parent`](crate::Turn::parent): an [`ActorRef<P>`] beneath the one type `P`; an `Option<ActorRef<Me>>`
+/// [`Turn::parent`](crate::Doing::parent): an [`ActorRef<P>`] beneath the one type `P`; an `Option<ActorRef<Me>>`
 /// beneath [`Recursive`], none for a root; and an `Option<ErasedActorRef>` beneath [`Anywhere`], none for a root, as
 /// which it stands beneath is a fact of the run (ADR-0022). [`Top`] has none, so a root's turn has no parent.
 #[diagnostic::on_unimplemented(

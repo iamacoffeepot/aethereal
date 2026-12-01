@@ -46,7 +46,7 @@ pub(super) struct Costs {
 ///
 /// Reading the clock costs about as much as a small turn, and the costs are
 /// an average, so a worker times the first turn under each key in a step and
-/// every [`SAMPLE`]th after it. A key whose turns are rare is timed every step
+/// every `SAMPLE`th after it. A key whose turns are rare is timed every step
 /// it has one.
 #[derive(Default)]
 pub struct Tally {
@@ -99,7 +99,7 @@ impl Costs {
 
 impl Tally {
     /// Runs `turn`, a turn under `key`, and times it by `clock` when it is the first under that key or the
-    /// [`SAMPLE`]th since one was timed.
+    /// `SAMPLE`th since one was timed.
     #[allow(clippy::inline_always, reason = "once for every turn: a call here costs a tenth of a turn, measured")]
     #[inline(always)]
     pub(super) fn time<R>(&mut self, key: CostKey, clock: &impl Clock, turn: impl FnOnce() -> R) -> R {

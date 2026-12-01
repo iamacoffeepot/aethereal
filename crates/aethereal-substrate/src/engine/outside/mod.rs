@@ -16,7 +16,7 @@ use std::mem;
 use std::sync::Arc;
 
 /// The outside's type, which declares that it handles nothing: what the table knows it by, and the sender a harness's
-/// sends are checked as at their call (ADR-0059). Its code is [`Taking`].
+/// sends are checked as at their call (ADR-0059). Its code is `Taking`.
 ///
 /// As a sender it is admitted by a guard whose `Sent` any sender can be, [`Anyone`](aethereal_actor::Anyone), and by
 /// no guard that names a type of actor, or a protocol of any kind, as its type handles none: a test that hands a

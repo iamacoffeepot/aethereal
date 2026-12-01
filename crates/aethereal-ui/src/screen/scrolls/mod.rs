@@ -6,7 +6,7 @@
 //! as `Scroll` does, builds only the items that can show. No item is shorter than the least length its last layout
 //! found ([`found`]), so a view `view` pixels long shows at most `ceil(view / least) + 1` of them, whatever their
 //! lengths. The view asks [`Screen::rows`] for the window of the list at a key path: from the item the scroll stands
-//! at, found by its key near where it was, that many items on, and [`MARGIN`] more each way, so Tab finds the next
+//! at, found by its key near where it was, that many items on, and `MARGIN` more each way, so Tab finds the next
 //! item built and a turn of the wheel shows no gap; or the last that many, standing at its end. The focused item is
 //! built wherever it stands, so it keeps its focus and its state while it is scrolled out of view, and so are the items
 //! the screen's selection's two ends stand in, so tree order places them; a view built to copy the selection builds
@@ -111,7 +111,7 @@ fn reached(pixels: f32, least: f32) -> u32 {
 }
 
 /// The places a window of a list of `count` builds, from `from`, a view `view` pixels long, no item shorter than
-/// `least`: from the item it stands at, the items that can show of the slide past it, and [`MARGIN`] more each way;
+/// `least`: from the item it stands at, the items that can show of the slide past it, and `MARGIN` more each way;
 /// at most `ceil(view / least) + 1 + 2 * MARGIN` in all, a slide past that settling over passes.
 fn bounded(from: Origin, count: u32, view: f32, least: f32) -> (u32, u32) {
     let shown = shown_most(view, least);
@@ -132,7 +132,7 @@ fn bounded(from: Origin, count: u32, view: f32, least: f32) -> (u32, u32) {
 
 impl Screen {
     /// What the list of `count` items, each keyed as `key` says by its place, in `scroll`, the scroll at `list`, builds
-    /// in this view: the items that can show from where it stands, by its last layout, with [`MARGIN`] more each way;
+    /// in this view: the items that can show from where it stands, by its last layout, with `MARGIN` more each way;
     /// the item it stands at before it was ever laid out; every item while it fails a condition of windowing; wherever
     /// they stand, the item that has the screen's focus or holds the widget that has, and those the screen's selection's
     /// ends stand in; and, as the view is built to copy the selection, every item between its ends.

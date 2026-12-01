@@ -167,7 +167,7 @@ pub mod prelude {
     };
 }
 
-/// What [`screen!`], [`handles!`], and [`sends!`] name, so a screen's crate need not.
+/// What [`screen!`] and [`handles!`] name, so a screen's crate need not.
 #[doc(hidden)]
 pub mod __private {
     pub use crate::drag::Lent;
