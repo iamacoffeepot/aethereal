@@ -1,10 +1,10 @@
 //! The corkboard's tools (`pin_screen`, `unpin_screen`, `reorder_screen`, `list_screens`), served by one worker
-//! [`CorkBoardTools`] that [`CorkBoard`] spawns and offers to `Tools` as it begins.
+//! [`CorkBoardTools`] that [`CorkBoard`](super::CorkBoard) spawns and offers to `Tools` as it begins.
 
-use super::{BoardReply, CorkBoard, ListScreens, PinScreen, PinnedScreen, ReorderScreen, ScreenList, UnpinScreen};
-use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
+use super::{BoardControl, BoardReply, ListScreens, PinScreen, PinnedScreen, ReorderScreen, ScreenList, UnpinScreen};
+use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor};
 use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, from_bytes, to_bytes};
-use aethereal_tools::{Call, Called, Done, Output, Tool, ToolSheet, Tooling};
+use aethereal_tools::{Call, Called, Done, Output, ToolSheet, Tooling};
 use std::collections::BTreeMap;
 
 /// The tool that pins a screen on the board.
@@ -19,23 +19,26 @@ const LIST_SCREENS: &str = "list_screens";
 /// The most bytes reading a board tool's input may take.
 const INPUT_BYTES: usize = 8 * 1024;
 
-/// What the worker keeps for its ask of [`CorkBoard`]: which call it answers.
+/// What the worker keeps for its ask of [`CorkBoard`](super::CorkBoard): which call it answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.ui.board_answering")]
 pub struct Answering {
     call: u64,
 }
 
-/// What the board's tools worker is made from: nothing.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+/// What the board's tools worker is made from: a handle to its [`CorkBoard`](super::CorkBoard) under [`BoardControl`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Bound)]
 #[kind(name = "aether.ui.cork_board_tools_config")]
-pub struct CorkBoardToolsConfig;
+pub struct CorkBoardToolsConfig {
+    pub board: ProtocolRef<BoardControl>,
+}
 
-/// The worker for [`CorkBoard`]'s tools: reads each call's input, asks [`CorkBoard`] at its typed path, and answers
-/// the call once the board replies.
+/// The worker for [`CorkBoard`](super::CorkBoard)'s tools: reads each call's input, asks its board via
+/// [`BoardControl`], and answers the call once the board replies.
 #[derive(Bound)]
 #[kind(name = "aether.ui.cork_board_tools")]
 pub struct CorkBoardTools {
+    board: ProtocolRef<BoardControl>,
     calls: BTreeMap<u64, Held<Called>>,
     next: u64,
 }
@@ -48,13 +51,13 @@ enum Order {
     List(ListScreens),
 }
 
-#[actor(parent = Anywhere, depends(CorkBoard))]
+#[actor(parent = Anywhere)]
 impl CorkBoardTools {
-    fn begin(_: CorkBoardToolsConfig) -> Result<Self, Fault> {
-        Ok(Self { calls: BTreeMap::new(), next: 0 })
+    fn begin(config: CorkBoardToolsConfig) -> Result<Self, Fault> {
+        Ok(Self { board: config.board, calls: BTreeMap::new(), next: 0 })
     }
 
-    /// Reads the tool's input and forwards it to [`CorkBoard`], holding the call until the board answers.
+    /// Reads the tool's input and forwards it to the board, holding the call until the board answers.
     #[request]
     fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
         let input = turn.read(&call.input);
@@ -72,19 +75,18 @@ impl CorkBoardTools {
         let answering = Answering { call: self.next };
         self.next += 1;
         let (held, later) = turn.hold();
-        let board = path::<CorkBoard>(());
         match order {
             Order::Pin(pin) => {
-                turn.to(board).ask(&pin, &answering)?;
+                turn.to(self.board).ask(&pin, &answering)?;
             }
             Order::Unpin(unpin) => {
-                turn.to(board).ask(&unpin, &answering)?;
+                turn.to(self.board).ask(&unpin, &answering)?;
             }
             Order::Reorder(reorder) => {
-                turn.to(board).ask(&reorder, &answering)?;
+                turn.to(self.board).ask(&reorder, &answering)?;
             }
             Order::List(list) => {
-                turn.to(board).ask(&list, &answering)?;
+                turn.to(self.board).ask(&list, &answering)?;
             }
         }
         self.calls.insert(answering.call, held);
@@ -92,7 +94,7 @@ impl CorkBoardTools {
         Ok(Reply::Later(later))
     }
 
-    /// What [`CorkBoard`] answered to `pin_screen`, `unpin_screen`, or `reorder_screen`.
+    /// What the board answered to `pin_screen`, `unpin_screen`, or `reorder_screen`.
     #[answer]
     fn replied(
         &mut self,
@@ -109,7 +111,7 @@ impl CorkBoardTools {
         self.answer(answering, &called, turn)
     }
 
-    /// What [`CorkBoard`] answered to `list_screens`.
+    /// What the board answered to `list_screens`.
     #[answer]
     fn listed(
         &mut self,
@@ -125,18 +127,20 @@ impl CorkBoardTools {
     }
 }
 
-impl Tool for CorkBoardTools {
-    fn sheets() -> Vec<ToolSheet> {
+impl CorkBoardTools {
+    /// The tool sheets [`CorkBoard`](super::CorkBoard) offers to `Tools`.
+    #[must_use]
+    pub fn sheets() -> Vec<ToolSheet> {
         let pin = "Pins a screen of `kind` onto the window under `name`, spawning it from the library's current head \
                    for `kind` with `PinConfig` under the `Pinned` protocol (`Resize`, `Unpin`). Each pinned screen \
-                   receives the full window viewport and draws in draw order (0 is bottom; appended on top when `at` \
-                   is omitted).";
+                   receives the full window viewport and draws in its `layer` (`back`, `board`, or `top`; defaults to \
+                   `board`), appended to the top of that layer when `at` is omitted.";
         let unpin = "Unpins the screen named `name` from the board, sending it `Unpin` and removing it from the draw \
                      list.";
-        let reorder = "Moves the pinned screen named `name` to `index` in draw order (0 is bottom, clamped to the \
-                       top) without respawning it.";
-        let list = "Lists every screen currently pinned on the board, in draw order from bottom to top, each with \
-                    its `name` and `kind`.";
+        let reorder = "Moves the pinned screen named `name` to `index` within its layer (or into `layer` when \
+                       specified, clamped to the top of that layer) without respawning it.";
+        let list = "Lists every screen currently pinned on the board, in draw order from bottom (`back`) to top \
+                    (`top`), each with its `name`, `kind`, and `layer`.";
 
         vec![
             ToolSheet::of::<PinScreen>(PIN_SCREEN, pin, Output::Value(SchemaNodes::of(&PinnedScreen::SHAPE))),
@@ -146,12 +150,12 @@ impl Tool for CorkBoardTools {
         ]
     }
 
-    fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
+    /// The worker protocol handle offered to `Tools`.
+    #[must_use]
+    pub fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
         me.protocol()
     }
-}
 
-impl CorkBoardTools {
     /// Answers the held call `answering` with `called`, if still held.
     fn answer(
         &mut self,

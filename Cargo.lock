@@ -373,6 +373,8 @@ version = "0.1.0"
 dependencies = [
  "aethereal-actor",
  "aethereal-data",
+ "aethereal-files",
+ "aethereal-library",
  "aethereal-math",
  "aethereal-render",
  "aethereal-substrate",
