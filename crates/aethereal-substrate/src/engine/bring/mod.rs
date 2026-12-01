@@ -41,6 +41,10 @@ struct Fed<K> {
     /// The events pushed and not yet brought, in the order pushed.
     events: SegQueue<K>,
     /// Whether its source has been dropped: nothing pushed then reaches an actor.
+    ///
+    /// An atomic rather than one-mail-at-a-time: one-mail-at-a-time covers actors on the engine's stepping thread,
+    /// whereas the chassis calls [`Feed::push`] and [`Feed::is_closed`] from host threads outside the engine while
+    /// [`Engine::bring`] marks the feed closed on the stepping thread.
     closed: AtomicBool,
 }
 
