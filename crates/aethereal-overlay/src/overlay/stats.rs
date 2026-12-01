@@ -14,8 +14,7 @@ use crate::meters::{EngineMemory, MOST_METER_COLUMNS, Meter};
 use aethereal_actor::{Fault, Level, Tick, Turn};
 use aethereal_data::Plain;
 use aethereal_render::stats::{FrameDrawing, FrameStats, GpuTimes};
-use aethereal_ui::{ItemKey, KeyPath, Screen, Viewport};
-use aethereal_window::Event;
+use aethereal_ui::{ItemKey, KeyPath, Screen};
 
 /// The most columns the charts of the band's left column are cut into, whatever the window's width.
 pub const MOST_COLUMNS: u32 = 3_000;
@@ -44,21 +43,6 @@ impl Columns {
             chart: across(OverlayNode::Chart.path(), MOST_COLUMNS, self.chart),
             meters: across(meter.path(), MOST_METER_COLUMNS, self.meters),
         }
-    }
-}
-
-impl Overlay {
-    /// A resize lays the overlay's screen out again at the window's new size; the overlay hears nothing else of its
-    /// window raw.
-    #[allow(clippy::needless_pass_by_value, reason = "the mail its handler is handed, taken as it is handed")]
-    pub(super) fn handle_event(&mut self, event: Event, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Event::Resized(surface) = event else {
-            return Ok(());
-        };
-        // A screen's scale is a small number that an f32 holds closely enough to lay out by.
-        #[allow(clippy::cast_possible_truncation)]
-        let viewport = Viewport::window(surface.width, surface.height, surface.scale as f32);
-        self.ui.resize(viewport).send(turn)
     }
 }
 

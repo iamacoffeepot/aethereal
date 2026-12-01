@@ -14,14 +14,15 @@ use aethereal_actor::{ActorRef, Beginning, Fault, Spawn, Turn, path};
 use aethereal_data::Kind;
 use aethereal_link::SessionGrant;
 use aethereal_sessions::Chat;
-use aethereal_tools::{Offer, Tool, Tools, Unlisted};
+use aethereal_tools::{Offer, Tools, Unlisted};
 
 impl Overlay {
     /// Spawns the worker of the overlay's tools and offers them to the engine's tools root: as it begins, in every
     /// engine. A worker refused as it was spawned is a program built wrong, as it is for a toolbox, and the overlay
     /// does not begin.
     pub(super) fn spawn_tools(turn: &mut Beginning<'_, Self>) -> Result<ActorRef<OverlayTools>, Fault> {
-        let Ok(tools) = turn.spawn::<OverlayTools>(&(), OverlayToolsConfig) else {
+        let overlay = turn.me().protocol();
+        let Ok(tools) = turn.spawn::<OverlayTools>(&(), OverlayToolsConfig { overlay }) else {
             return Err(Fault::new(&Unlisted::Unspawned(OverlayTools::NAME.to_string()))?);
         };
         let offer = Offer { tools: OverlayTools::sheets(), worker: OverlayTools::worker(tools) };

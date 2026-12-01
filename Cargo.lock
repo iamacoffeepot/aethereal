@@ -167,6 +167,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aethereal-guest-build"
+version = "0.1.0"
+
+[[package]]
 name = "aethereal-guest-echo"
 version = "0.0.0"
 dependencies = [
@@ -257,6 +261,7 @@ dependencies = [
  "aethereal-chassis-headless",
  "aethereal-data",
  "aethereal-files",
+ "aethereal-guest-build",
  "aethereal-library",
  "aethereal-link",
  "aethereal-math",

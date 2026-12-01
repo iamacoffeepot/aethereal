@@ -25,13 +25,12 @@ mod words;
 pub use theme::{Choice, ChooseTheme, ThemesShown, chosen};
 pub use words::{ChatWord, GrantSession, NewSession, RevokeSession, Worded, chat_sheets};
 
-use crate::overlay::Overlay;
 use aethereal_actor::{
-    ActorName, ActorRef, Against, Answered, Anywhere, EngineStats, Fault, Figures, Held, LARGEST, Later, Process,
-    ProtocolRef, Reply, Turn, actor, path,
+    ActorName, ActorRef, Against, Answered, Anywhere, EngineStats, Fault, Figures, Held, LARGEST, Later, Portability,
+    Portable, Process, ProtocolRef, Reply, TakeOverError, Turn, Upgrade, Upgrades, actor, protocol,
 };
 use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, from_bytes, to_bytes};
-use aethereal_tools::{Call, Called, Caller, Done, Output, Tool, ToolSheet, Tooling};
+use aethereal_tools::{Call, Called, Caller, Done, Output, ToolSheet, Tooling};
 use std::collections::BTreeMap;
 use theme::{SET_THEME, theme_sheet};
 use words::{
@@ -116,17 +115,26 @@ pub struct Answering {
     call: u64,
 }
 
-/// What the overlay's tools' worker is made from: nothing.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+/// The protocol [`Overlay`](crate::Overlay) speaks to its [`OverlayTools`] worker, whether native or running as a
+/// WebAssembly guest.
+#[protocol(Marked, Choice(answers = ThemesShown), ChatWord(answers = Worded))]
+pub struct OverlayControl;
+
+/// What the overlay's tools' worker is made from: a handle to its overlay under [`OverlayControl`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Bound)]
 #[kind(name = "aether.overlay.overlay_tools_config")]
-pub struct OverlayToolsConfig;
+pub struct OverlayToolsConfig {
+    pub overlay: ProtocolRef<OverlayControl>,
+}
 
 /// The worker of every tool the overlay offers, spawned by the overlay as it begins: it answers `memory` itself, tells
 /// the overlay a mark, and asks the overlay for a theme or a change of the chat, answering the call with what the
 /// overlay answered.
-#[derive(Bound)]
+#[derive(Bound, Portability)]
 #[kind(name = "aether.overlay.overlay_tools")]
 pub struct OverlayTools {
+    /// The overlay this worker forwards marks, theme changes, and chat words to.
+    overlay: ProtocolRef<OverlayControl>,
     /// The calls asked of the overlay and not yet answered, by number.
     calls: BTreeMap<u64, Held<Called>>,
     /// The number of the next call.
@@ -141,10 +149,10 @@ enum Order {
     Word(ChatWord),
 }
 
-#[actor(parent = Anywhere, depends(Overlay))]
+#[actor(parent = Anywhere)]
 impl OverlayTools {
-    fn begin(_: OverlayToolsConfig) -> Result<Self, Fault> {
-        Ok(Self { calls: BTreeMap::new(), next: 0 })
+    fn begin(config: OverlayToolsConfig) -> Result<Self, Fault> {
+        Ok(Self { overlay: config.overlay, calls: BTreeMap::new(), next: 0 })
     }
 
     /// A call read: `memory` answered at once, a mark told to the overlay and answered done, and a theme or a chat's
@@ -183,20 +191,20 @@ impl OverlayTools {
 
         match order {
             Ok(Order::Mark(mark)) => {
-                turn.to(path::<Overlay>(())).send(&Marked { text: mark.text })?;
+                turn.to(self.overlay).send(&Marked { text: mark.text })?;
 
                 Ok(Reply::Now(Called::output(turn, to_bytes(&Done {})?)))
             }
             Ok(Order::Memory(memory)) => Ok(Reply::Now(Self::memory(&memory, turn)?)),
             Ok(Order::Theme(choice)) => {
                 let (answering, later) = self.hold(turn);
-                turn.to(path::<Overlay>(())).ask(&choice, &answering)?;
+                turn.to(self.overlay).ask(&choice, &answering)?;
 
                 Ok(Reply::Later(later))
             }
             Ok(Order::Word(word)) => {
                 let (answering, later) = self.hold(turn);
-                turn.to(path::<Overlay>(())).ask(&word, &answering)?;
+                turn.to(self.overlay).ask(&word, &answering)?;
 
                 Ok(Reply::Later(later))
             }
@@ -236,10 +244,31 @@ impl OverlayTools {
     }
 }
 
+impl Upgrades for OverlayTools {
+    fn upgrade(&self) -> Upgrade {
+        if self.calls.is_empty() {
+            Upgrade::Now
+        } else {
+            Upgrade::Later
+        }
+    }
+
+    fn take_over(old: Portable<Self>) -> Result<Self, TakeOverError> {
+        let Some(overlay) = old.form.overlay? else {
+            return Err(TakeOverError::missing("overlay"));
+        };
+        let calls = old.form.calls?.unwrap_or_default();
+        let next = old.form.next?.unwrap_or(0);
+
+        Ok(Self { overlay, calls, next })
+    }
+}
+
 /// What the overlay offers as it begins: `mark`, `memory`, and `set_theme`, in every engine, trusted or not. The chat's
-/// words, served by the same worker, are offered apart, once the hub shows the overlay the chat ([`chat_sheets`]).
-impl Tool for OverlayTools {
-    fn sheets() -> Vec<ToolSheet> {
+/// words, served by the same worker, are offered apart, once the hub shows the overlay the chat (`chat_sheets`).
+impl OverlayTools {
+    #[must_use]
+    pub fn sheets() -> Vec<ToolSheet> {
         let mark = "Pins a mark at this moment on the dev overlay. The mark is a tick in the mark's ink on the overlay's frame \
                     chart at this time, sliding left with the columns for sixty seconds, and a line in the mark's ink in its \
                     console's scrollback. Answers once the overlay has been told.";
@@ -258,7 +287,8 @@ impl Tool for OverlayTools {
         ]
     }
 
-    fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
+    #[must_use]
+    pub fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
         me.protocol()
     }
 }

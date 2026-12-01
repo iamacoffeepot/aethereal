@@ -38,6 +38,12 @@ impl ChooseTheme {
         Self { theme: Some(theme) }
     }
 
+    /// The input that lists themes without switching, as a caller writes it.
+    #[cfg(test)]
+    pub const fn listing() -> Self {
+        Self { theme: None }
+    }
+
     /// What it asks for.
     pub fn choice(self) -> Choice {
         self.theme.map_or(Choice::List, Choice::Switch)

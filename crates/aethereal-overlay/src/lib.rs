@@ -1,4 +1,4 @@
-//! The dev overlay (ADR-0053): one root, [`Overlay`], that any program lists, and that knows nothing of any game. The
+//! The dev overlay (ADR-0053, ADR-0054): a screen, [`Overlay`], hosted natively through [`OverlayHost`] or bundled as a hot-reloadable WebAssembly guest on `CorkBoard<(Overlay,)>`, that knows nothing of any game. The
 //! backtick steps it through three stops, [`Stop`]: hidden; a band across the top of the window; and the band with the
 //! console beneath it.
 //!
@@ -32,7 +32,7 @@
 //! and `set_theme`, which an agent may call too, all served by one worker that mails the overlay what needs its state.
 //!
 //! In an engine its hub trusts, the console is the chat with Claude's sessions (ADR-0057): [`ChatRelay`], a root a
-//! program with a link lists after the overlay and the link, carries the chat between them; the sessions show as tabs
+//! program with a link lists alongside the link, carries the chat between the link and whichever overlay attaches to it; the sessions show as tabs
 //! beneath the prompt, the console's own first, and with a session's tab open its transcript shows in place of the
 //! scrollback, and a line goes to the session; `!` on an empty line puts the tab
 //! in `!` mode, where a line runs here and is sent to the session with what it printed, as the console's own tab is
@@ -60,6 +60,10 @@ mod stop;
 mod tools;
 mod widgets;
 
-pub use overlay::{Overlay, OverlayConfig};
-pub use relay::{ChatRelay, Relaying, Relays};
+pub use overlay::{Overlay, OverlayHost, OverlayHostConfig};
+pub use relay::{ChatRelay, ChatRelayConfig, ChatSink, Relaying, Relays, SubscribeChat};
 pub use stop::Stop;
+pub use tools::{OverlayControl, OverlayTools, OverlayToolsConfig};
+
+#[cfg(aethereal_guest)]
+aethereal_actor::guest!(Overlay, OverlayTools);
