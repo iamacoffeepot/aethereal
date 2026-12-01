@@ -50,7 +50,7 @@ pub use path::{
 pub use plain::{Plain, from_bytes, to_bytes};
 pub use schema::{
     AnswerKey, Answered, DEPTH_LIMIT, Field, FieldBytes, FieldNode, Fields, FieldsNode, Float, Integer, NamedFields,
-    NamedValue, ProtocolSet, Schema, SchemaFault, SchemaNode, SchemaNodes, Shape, Variant, VariantNode,
+    NamedSchema, NamedValue, ProtocolSet, Schema, SchemaFault, SchemaNode, SchemaNodes, Shape, Variant, VariantNode,
 };
 
 /// Derives `Schema`, the codec over every boundary, and `Plain` from one field list (ADR-0004).

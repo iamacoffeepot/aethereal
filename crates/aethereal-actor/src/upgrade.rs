@@ -44,9 +44,9 @@ use core::any::Any;
 ///     }
 ///
 ///     fn take_over(old: Portable<Self>) -> Result<Self, TakeOverError> {
-///         let Some(health) = old.health? else { return Err(TakeOverError::missing("health")) };
+///         let Some(health) = old.form.health? else { return Err(TakeOverError::missing("health")) };
 ///
-///         Ok(Self { health, saving: false, show_cooldowns: old.show_cooldowns?.unwrap_or(false) })
+///         Ok(Self { health, saving: false, show_cooldowns: old.form.show_cooldowns?.unwrap_or(false) })
 ///     }
 /// }
 /// ```

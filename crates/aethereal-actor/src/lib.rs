@@ -162,8 +162,9 @@ pub use upgrade::{Upgrade, Upgrades};
 pub use written::Written;
 
 /// Derives `Portability` for a struct or an enum: its portable form, a type named `Portable` and the type's name, of
-/// its fields under the same names, each read by field name out of the value an earlier or a later version of its code
-/// left, and a field marked `#[portable]` read field by field in turn, into its own type's form (ADR-0054).
+/// its fields under the same names and in the same positions, each read by field name out of the value an earlier or a
+/// later version of its code left, and a field marked `#[portable]` read field by field in turn, into its own type's
+/// form (ADR-0054).
 ///
 /// Only a struct's or an enum's fields have names to be read by, so a union is a compile error saying so.
 ///
@@ -174,6 +175,25 @@ pub use written::Written;
 /// union Bits {
 ///     whole: u32,
 ///     half: u16,
+/// }
+/// ```
+///
+/// `#[portable]` is written once on a field: a second is a compile error, never read as anything.
+///
+/// ```compile_fail
+/// use aethereal_actor::Portability;
+/// use aethereal_data::Plain;
+///
+/// #[derive(Plain, Portability)]
+/// struct Settings {
+///     volume: u8,
+/// }
+///
+/// #[derive(Plain, Portability)]
+/// struct Prefs {
+///     #[portable]
+///     #[portable]
+///     settings: Settings,
 /// }
 /// ```
 pub use aethereal_data_derive::Portability;

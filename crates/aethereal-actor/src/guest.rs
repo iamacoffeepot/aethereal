@@ -359,8 +359,8 @@ fn take_over<A: ChildOf + Upgrades>(
         .map_err(|error| error.to_string())?;
     let bytes = written.bytes();
     let state = Written::new(bytes[bytes.len() - rest..].to_vec(), written.pins().to_vec());
-    let form = A::read(&OldState::new(&state, schema, read_limit)).map_err(|error| error.to_string())?;
-    let actor = A::take_over(form).map_err(|error| error.to_string())?;
+    let old = OldState::new(&state, schema, read_limit);
+    let actor = A::read(&old).and_then(A::take_over).map_err(|error| error.to_string())?;
 
     Ok((Box::new(actor), Standing::of(born)))
 }

@@ -5,7 +5,10 @@
 mod tests;
 
 use crate::{Within, Written};
-use aethereal_data::{Budget, Decode, DecodeError, FieldBytes, Json, NamedFields, NamedValue, Schema, SchemaNodes};
+use aethereal_data::{
+    Budget, Decode, DecodeError, FieldBytes, Json, NamedFields, NamedSchema, NamedValue, Schema, SchemaNodes,
+};
+use core::cell::Cell;
 use core::error::Error;
 use core::fmt;
 
@@ -13,12 +16,13 @@ use core::fmt;
 /// another version of its code left (ADR-0054).
 ///
 /// `#[derive(Portability)]` writes it: a type beside it, named `Portable` and the type's name, with its fields under the
-/// same names, and this trait linking the two. Each field of the form is `Ok(Some(value))` when the old value holds it
-/// with the same layout, `Ok(None)` when the old value lacks it, so the new code gives it a value or works it out from
-/// the others, and `Err(TakeOverError::Mismatch)` when the old value holds it with another layout, which a `take_over`
-/// that does not handle it fails the move with through `?`. A field marked `#[portable]` is read the same way in turn,
-/// into its own type's form: a field added to it is absent, and the rest of it is carried. The form's `json` reads any
-/// field of the old value, one the new type dropped or one whose type changed, as JSON typed by the old schema.
+/// same names and in the same positions, and this trait linking the two. Each field of the form is `Ok(Some(value))`
+/// when the old value holds it with the same layout, `Ok(None)` when the old value lacks it, so the new code gives it a
+/// value or works it out from the others, and `Err(TakeOverError::Mismatch)` when the old value holds it with another
+/// layout, which a `take_over` that does not handle it fails the move with through `?`. A field marked `#[portable]` is
+/// read the same way in turn, into its own type's form: a field added to it is absent, and the rest of it is carried.
+/// The form is handed over in a [`Portable`], beside the old value's fields, which read any field of the old value, one
+/// the new type dropped or one whose type changed, as JSON typed by the old schema.
 ///
 /// ```
 /// use aethereal_actor::{OldState, Portability, Portable, TakeOverError, Written};
@@ -39,9 +43,10 @@ use core::fmt;
 ///
 /// impl Hud {
 ///     fn take_over(old: Portable<Self>) -> Result<Self, TakeOverError> {
-///         let title = old.json("banner")?.map(|banner| banner.as_str().to_owned()).unwrap_or_default();
+///         let title = old.values.json("banner")?.map(|banner| banner.as_str().to_owned()).unwrap_or_default();
+///         let PortableHud { health, show_cooldowns, .. } = old.form;
 ///
-///         Ok(Self { health: old.health?.unwrap_or(100.0), show_cooldowns: old.show_cooldowns?.unwrap_or(false), title })
+///         Ok(Self { health: health?.unwrap_or(100.0), show_cooldowns: show_cooldowns?.unwrap_or(false), title })
 ///     }
 /// }
 ///
@@ -54,22 +59,22 @@ use core::fmt;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub trait Portability {
-    /// This version's portable form, which borrows the old value it was read out of.
+    /// This version's portable form: its fields, each read by its name, which borrow the old value they were read out
+    /// of.
     type Form<'old>;
 
     /// The portable form of the state `old`: each field read by its name, with the schema `old` was written with,
-    /// within one read limit for the whole state.
+    /// within the one read limit of the whole state.
     ///
     /// # Errors
     ///
     /// [`TakeOverError::Unreadable`] when `old` is not a value of the shape this type is (a struct, or an enum holding a
     /// variant this type has by name) of its schema, its schema nests past the depth a walk follows, or a field does
     /// not read as its type within the read limit.
-    fn read<'old>(old: &OldState<'old>) -> Result<Self::Form<'old>, TakeOverError> {
-        let mut budget = Budget::new(old.read_limit);
-        let value = NamedValue::of(old.schema, old.written.bytes())?;
+    fn read<'old>(old: &'old OldState<'_>) -> Result<Portable<'old, Self>, TakeOverError> {
+        let value = NamedValue::of(&old.schema, old.written.bytes())?;
 
-        Self::read_value(OldValue { value, written: old.written, budget: &mut budget, place: Place::Root })
+        Self::read_value(OldValue { value, state: old, place: Place::Root })
     }
 
     /// The portable form of `old`, a value found by name inside an old state, or the state itself.
@@ -79,27 +84,47 @@ pub trait Portability {
     /// [`TakeOverError::Mismatch`] naming the field that holds `old` when it is not of this type's shape, through
     /// [`OldValue::fields`], [`OldValue::variant`], and [`OldVariant::unknown`]: only that, as a field inside it with
     /// another layout is one of the form's values. [`TakeOverError::Unreadable`] as [`Self::read`] says.
-    fn read_value<'old>(old: OldValue<'old, '_>) -> Result<Self::Form<'old>, TakeOverError>;
+    fn read_value(old: OldValue<'_>) -> Result<Portable<'_, Self>, TakeOverError>;
 }
 
-/// The portable form of `T`: inside an impl for a state, `Portable<Self>` is its generated type (ADR-0054).
-pub type Portable<'old, T> = <T as Portability>::Form<'old>;
+/// A value of `T` as another version of its code left it, read into `T`'s portable form: the state a `take_over` is
+/// handed, inside an impl for a state `Portable<Self>`, or a field marked `#[portable]` (ADR-0054).
+///
+/// Its form is the generated type, whose fields are `T`'s under the same names and in the same positions, so
+/// `take_over` reads them by plain field access or a pattern. Every field of the old value, the form's own or not, is
+/// read beside them as JSON by name: for an enum, the fields of the variant the old value holds.
+pub struct Portable<'old, T: Portability + ?Sized> {
+    /// `T`'s fields, each read by its name.
+    pub form: T::Form<'old>,
+    /// Every field of the old value, to be read as JSON by name.
+    pub values: OldValues<'old>,
+}
 
 /// An actor's state as its old code left it: the bytes it was taken out as at [`Within`], with a pin on each blob
-/// they refer to, and the schema its kind had in that code, names included (ADR-0054).
-#[derive(Debug, Clone, Copy)]
+/// they refer to, and the schema its kind had in that code, names included, read within one read limit, which every
+/// value read out of it is charged to (ADR-0054).
 pub struct OldState<'a> {
     written: &'a Written,
-    schema: &'a SchemaNodes,
-    read_limit: usize,
+    schema: NamedSchema<'a>,
+    remaining: Cell<usize>,
 }
 
 impl<'a> OldState<'a> {
     /// The state `written` holds, written with `schema`, read allocating at most `read_limit` bytes in all: the
     /// engine's read limit, as every read at [`Within`] is.
     #[must_use]
-    pub const fn new(written: &'a Written, schema: &'a SchemaNodes, read_limit: usize) -> Self {
-        Self { written, schema, read_limit }
+    pub fn new(written: &'a Written, schema: &'a SchemaNodes, read_limit: usize) -> Self {
+        Self { written, schema: NamedSchema::of(schema), remaining: Cell::new(read_limit) }
+    }
+
+    /// What `read` reads, charged to what the reads before it left of the read limit, which it leaves to the reads
+    /// after it, whether it reads or not.
+    fn charged<T>(&self, read: impl FnOnce(&mut Budget) -> Result<T, DecodeError>) -> Result<T, DecodeError> {
+        let mut budget = Budget::new(self.remaining.get());
+        let read = read(&mut budget);
+        self.remaining.set(budget.remaining());
+
+        read
     }
 }
 
@@ -123,27 +148,26 @@ impl Place {
 }
 
 /// A value of an old state to be read into a portable form: the state itself, or a value inside it found by name,
-/// read with the old state's pins, within what the reads before it left of the state's read limit (ADR-0054).
-pub struct OldValue<'old, 'read> {
+/// read with the old state's pins, within its one read limit (ADR-0054).
+pub struct OldValue<'old> {
     value: NamedValue<'old>,
-    written: &'old Written,
-    budget: &'read mut Budget,
+    state: &'old OldState<'old>,
     place: Place,
 }
 
-impl<'old, 'read> OldValue<'old, 'read> {
+impl<'old> OldValue<'old> {
     /// Its fields, when it is a struct.
     ///
     /// # Errors
     ///
     /// [`TakeOverError::Mismatch`] naming the field that holds it when it is not a struct, and
     /// [`TakeOverError::Unreadable`] when it is the state itself.
-    pub fn fields(self) -> Result<OldFields<'old, 'read>, TakeOverError> {
+    pub fn fields(self) -> Result<OldFields<'old>, TakeOverError> {
         let NamedValue::Struct(found) = self.value else {
             return Err(self.place.mismatch(DecodeError::NotAStruct));
         };
 
-        Ok(OldFields { found, written: self.written, budget: self.budget })
+        Ok(OldFields { found, state: self.state })
     }
 
     /// The variant it holds, when it is an enum.
@@ -152,26 +176,26 @@ impl<'old, 'read> OldValue<'old, 'read> {
     ///
     /// [`TakeOverError::Mismatch`] naming the field that holds it when it is not an enum, and
     /// [`TakeOverError::Unreadable`] when it is the state itself.
-    pub fn variant(self) -> Result<OldVariant<'old, 'read>, TakeOverError> {
+    pub fn variant(self) -> Result<OldVariant<'old>, TakeOverError> {
         let NamedValue::Variant { name, selector, fields } = self.value else {
             return Err(self.place.mismatch(DecodeError::NotAnEnum));
         };
 
-        let fields = OldFields { found: fields, written: self.written, budget: self.budget };
+        let fields = OldFields { found: fields, state: self.state };
 
         Ok(OldVariant { name, selector, fields, place: self.place })
     }
 }
 
 /// The variant an old enum value holds: its name, by which it is matched, and its fields (ADR-0054).
-pub struct OldVariant<'old, 'read> {
+pub struct OldVariant<'old> {
     name: &'old str,
     selector: u32,
-    fields: OldFields<'old, 'read>,
+    fields: OldFields<'old>,
     place: Place,
 }
 
-impl<'old, 'read> OldVariant<'old, 'read> {
+impl<'old> OldVariant<'old> {
     /// The variant's name in the old code.
     #[must_use]
     pub const fn name(&self) -> &'old str {
@@ -180,7 +204,7 @@ impl<'old, 'read> OldVariant<'old, 'read> {
 
     /// The variant's fields, each read by its name, or by its position for a tuple variant.
     #[must_use]
-    pub fn fields(self) -> OldFields<'old, 'read> {
+    pub fn fields(self) -> OldFields<'old> {
         self.fields
     }
 
@@ -193,13 +217,12 @@ impl<'old, 'read> OldVariant<'old, 'read> {
 
 /// An old value's fields, each read by its name at [`Within`], all of them within the state's one read limit
 /// (ADR-0054).
-pub struct OldFields<'old, 'read> {
+pub struct OldFields<'old> {
     found: NamedFields<'old>,
-    written: &'old Written,
-    budget: &'read mut Budget,
+    state: &'old OldState<'old>,
 }
 
-impl<'old> OldFields<'old, '_> {
+impl<'old> OldFields<'old> {
     /// The field `name` read as a `T`: `Ok(None)` when the old value has no field of that name, and
     /// `Err(TakeOverError::Mismatch)` when it holds it with another layout than in the protocols its references name.
     ///
@@ -217,13 +240,13 @@ impl<'old> OldFields<'old, '_> {
     ///
     /// [`TakeOverError::Unreadable`] when its bytes do not read as a `T` within what is left of the read limit.
     pub fn read<T: Decode<Within> + Schema>(
-        &mut self,
+        &self,
         name: &'static str,
     ) -> Result<Result<Option<T>, TakeOverError>, TakeOverError> {
         let value = match self.found.field(name, &T::SHAPE) {
             FieldBytes::Absent => None,
             FieldBytes::OtherLayout => return Ok(Err(TakeOverError::Mismatch { field: name })),
-            FieldBytes::Same(bytes) => Some(self.written.read_part(bytes, self.budget)?),
+            FieldBytes::Same(bytes) => Some(self.state.charged(|budget| self.state.written.read_part(bytes, budget))?),
         };
 
         Ok(Ok(value))
@@ -237,15 +260,14 @@ impl<'old> OldFields<'old, '_> {
     ///
     /// [`TakeOverError::Unreadable`] when a field inside it does not read, as [`Self::read`] says.
     pub fn nested<T: Portability>(
-        &mut self,
+        &self,
         name: &'static str,
-    ) -> Result<Result<Option<T::Form<'old>>, TakeOverError>, TakeOverError> {
+    ) -> Result<Result<Option<Portable<'old, T>>, TakeOverError>, TakeOverError> {
         let Some(value) = self.found.nested(name)? else {
             return Ok(Ok(None));
         };
 
-        let old = OldValue { value, written: self.written, budget: &mut *self.budget, place: Place::Field(name) };
-        match T::read_value(old) {
+        match T::read_value(OldValue { value, state: self.state, place: Place::Field(name) }) {
             Ok(form) => Ok(Ok(Some(form))),
             Err(mismatch @ TakeOverError::Mismatch { .. }) => Ok(Err(mismatch)),
             Err(unreadable) => Err(unreadable),
@@ -255,7 +277,7 @@ impl<'old> OldFields<'old, '_> {
     /// Every field of the old value, to be read as JSON by name once each the form has is read.
     #[must_use]
     pub fn finish(self) -> OldValues<'old> {
-        OldValues { found: self.found, remaining: self.budget.remaining() }
+        OldValues { found: self.found, state: self.state }
     }
 }
 
@@ -263,19 +285,20 @@ impl<'old> OldFields<'old, '_> {
 /// new code reads a field its type dropped, or one whose type changed, whose old type it does not have (ADR-0054).
 pub struct OldValues<'old> {
     found: NamedFields<'old>,
-    remaining: usize,
+    state: &'old OldState<'old>,
 }
 
 impl OldValues<'_> {
     /// The field `name` as JSON, written with the old schema by the walk of ADR-0007: none when the old value has no
-    /// field of that name. A reference in it is written as its bytes are, and nothing is pinned by it.
+    /// field of that name. A reference in it is written as its bytes are, and nothing is pinned by it. Its text is
+    /// charged to the old state's one read limit, as every value read out of it is.
     ///
     /// # Errors
     ///
     /// [`TakeOverError::Unreadable`] when its bytes do not read as its old shape, or its text would take more than the
-    /// reads of the form left of the read limit.
+    /// reads before it left of the read limit.
     pub fn json(&self, name: &str) -> Result<Option<Json>, TakeOverError> {
-        let json = self.found.json(name, &mut Budget::new(self.remaining))?;
+        let json = self.state.charged(|budget| self.found.json(name, budget))?;
 
         Ok(json)
     }

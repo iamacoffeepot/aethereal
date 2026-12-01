@@ -7,7 +7,7 @@ mod same_layout;
 #[cfg(test)]
 mod tests;
 
-pub use named_fields::{FieldBytes, NamedFields, NamedValue};
+pub use named_fields::{FieldBytes, NamedFields, NamedSchema, NamedValue};
 pub use nodes::{FieldNode, FieldsNode, SchemaFault, SchemaNode, SchemaNodes, VariantNode};
 pub use protocol::{AnswerKey, Answered, ProtocolSet};
 

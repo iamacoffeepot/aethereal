@@ -16,7 +16,7 @@ use crate::{DecodeError, FieldNode, FieldsNode, SchemaFault, SchemaNode, SchemaN
 use alloc::borrow::Cow;
 use alloc::string::ToString;
 use alloc::vec::Vec;
-use extents::Extents;
+use extents::{Extents, Sizes};
 
 /// A struct value's fields, or the fields of the variant an enum value holds, as its bytes hold them, each found by its
 /// name with the schema the bytes were written with (ADR-0054).
@@ -29,9 +29,25 @@ use extents::Extents;
 /// [`Self::nested`]. A field a value holds by position, as a tuple struct or a tuple variant does, is named by its
 /// position: `0`, `1`, and on.
 pub struct NamedFields<'a> {
-    schema: &'a SchemaNodes,
+    schema: &'a NamedSchema<'a>,
     fields: Vec<Located<'a>>,
+}
+
+/// A schema values are found by name in, with what each walk of it needs worked out once, as it is made, and shared by
+/// every value found in it: the size of each node's values, and each node's layout but for its references' protocols
+/// (ADR-0054). Its work is in proportion to the schema's size, however many values are found in it.
+pub struct NamedSchema<'a> {
+    nodes: &'a SchemaNodes,
+    sizes: Sizes,
     layouts: NodeLayouts,
+}
+
+impl<'a> NamedSchema<'a> {
+    /// `nodes`, with the size and the layout of each node worked out.
+    #[must_use]
+    pub fn of(nodes: &'a SchemaNodes) -> Self {
+        Self { nodes, sizes: Sizes::of(nodes), layouts: NodeLayouts::of(nodes) }
+    }
 }
 
 /// One field: its name, the node of its shape, and its bytes.
@@ -80,9 +96,9 @@ impl<'a> NamedValue<'a> {
     /// than [`DEPTH_LIMIT`] nodes: each value found by name is a level a reader may walk down in turn, and a schema
     /// that arrives as bytes is held to the limit every walk is. Otherwise why `bytes` are not a value of `schema` as
     /// far as where each value ends shows it, as [`NamedFields::of`] says.
-    pub fn of(schema: &'a SchemaNodes, bytes: &'a [u8]) -> Result<Self, DecodeError> {
-        let root = schema.count().saturating_sub(1);
-        if schema.depth() > DEPTH_LIMIT {
+    pub fn of(schema: &'a NamedSchema<'a>, bytes: &'a [u8]) -> Result<Self, DecodeError> {
+        let root = schema.nodes.count().saturating_sub(1);
+        if schema.nodes.depth() > DEPTH_LIMIT {
             return Err(DecodeError::InvalidSchema { node: root, fault: SchemaFault::TooDeep });
         }
 
@@ -90,8 +106,8 @@ impl<'a> NamedValue<'a> {
     }
 
     /// The value `bytes` holds for the node at `node` of `schema`.
-    fn at(schema: &'a SchemaNodes, node: u32, bytes: &'a [u8]) -> Result<Self, DecodeError> {
-        let value = match schema.node(node) {
+    fn at(schema: &'a NamedSchema<'a>, node: u32, bytes: &'a [u8]) -> Result<Self, DecodeError> {
+        let value = match schema.nodes.node(node) {
             Some(SchemaNode::Struct { fields, .. }) => Self::Struct(NamedFields::walked(schema, named(fields), bytes)?),
             Some(SchemaNode::Enum { variants, .. }) => {
                 let mut input = bytes;
@@ -123,7 +139,7 @@ impl<'a> NamedFields<'a> {
     /// [`NamedValue::of`] says. Otherwise why `bytes` are not a value of `schema` as far as where each value ends shows
     /// it: an option byte other than `0` or `1`, a selector that names no variant, input that ends early, or bytes left
     /// over. What lies inside a field is checked by the type that reads it.
-    pub fn of(schema: &'a SchemaNodes, bytes: &'a [u8]) -> Result<Self, DecodeError> {
+    pub fn of(schema: &'a NamedSchema<'a>, bytes: &'a [u8]) -> Result<Self, DecodeError> {
         let NamedValue::Struct(fields) = NamedValue::of(schema, bytes)? else {
             return Err(DecodeError::NotAStruct);
         };
@@ -132,8 +148,12 @@ impl<'a> NamedFields<'a> {
     }
 
     /// The fields `held` names, each a name and the node of its shape, in the order `bytes` holds them.
-    fn walked(schema: &'a SchemaNodes, held: Vec<(Cow<'a, str>, u32)>, bytes: &'a [u8]) -> Result<Self, DecodeError> {
-        let mut extents = Extents::of(schema, bytes);
+    fn walked(
+        schema: &'a NamedSchema<'a>,
+        held: Vec<(Cow<'a, str>, u32)>,
+        bytes: &'a [u8],
+    ) -> Result<Self, DecodeError> {
+        let mut extents = Extents::of(schema.nodes, &schema.sizes, bytes);
         let mut fields = Vec::with_capacity(held.len());
         for (name, node) in held {
             let bytes = extents.step_over(node)?;
@@ -141,16 +161,17 @@ impl<'a> NamedFields<'a> {
         }
         extents.finish()?;
 
-        Ok(Self { schema, fields, layouts: NodeLayouts::of(schema) })
+        Ok(Self { schema, fields })
     }
 
     /// What the value holds under `name`, to be read as a value of `shape`.
-    pub fn field(&mut self, name: &str, shape: &Shape) -> FieldBytes<'a> {
+    #[must_use]
+    pub fn field(&self, name: &str, shape: &Shape) -> FieldBytes<'a> {
         let Some((node, bytes)) = self.find(name) else {
             return FieldBytes::Absent;
         };
 
-        let same = self.layouts.matches(node, &SchemaNodes::of(shape));
+        let same = self.schema.layouts.matches(node, &SchemaNodes::of(shape));
         if same {
             FieldBytes::Same(bytes)
         } else {
@@ -186,7 +207,7 @@ impl<'a> NamedFields<'a> {
             return Ok(None);
         };
 
-        let text = to_json_at(self.schema, node, bytes, budget).map_err(|error| decode_fault(&error, node))?;
+        let text = to_json_at(self.schema.nodes, node, bytes, budget).map_err(|error| decode_fault(&error, node))?;
 
         Ok(Some(Json::written(text)))
     }

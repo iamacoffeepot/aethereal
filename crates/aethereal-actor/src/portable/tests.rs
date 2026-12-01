@@ -203,6 +203,66 @@ struct Prefs {
     mode: Mode,
 }
 
+/// A task as its first version wrote it: saving settings, or idle.
+#[derive(Plain)]
+enum TaskOne {
+    Saving { settings: SettingsOne, attempt: u32 },
+    Idle,
+}
+
+/// The task's next version, which reads the settings it saves field by field.
+#[derive(Plain, Portability)]
+enum Task {
+    Saving {
+        attempt: u32,
+        #[portable]
+        settings: Settings,
+    },
+    Idle,
+}
+
+/// A segment as its first version wrote it: its ends, by position.
+#[derive(Plain)]
+struct SegmentOne(u32, String);
+
+/// The segment's next version, with a third position new.
+#[derive(Plain, Portability)]
+struct Segment(u32, String, bool);
+
+/// A shape whose variants hold their fields by position, as its first version wrote it.
+#[derive(Plain)]
+enum ShapeOne {
+    Dot,
+    Pair(u8, String),
+}
+
+/// The shape's next version, whose pair holds a third field.
+#[derive(Plain, Portability)]
+enum Shape {
+    Pair(u8, String, bool),
+    Dot,
+}
+
+/// A state that keeps none of its old fields, which it reads only as JSON.
+#[derive(Plain, Portability)]
+struct Emptied;
+
+/// What a player was doing in a version that named the pause's ticks: `Paused` changed from holding its field by
+/// position to holding it by name.
+#[derive(Plain, Portability)]
+enum NamedMode {
+    Idle,
+    Moving { speed: f32 },
+    Paused { ticks: u32 },
+}
+
+/// A state holding a reference to a model and one to a blob.
+#[derive(Bound)]
+struct Linked {
+    model: ProtocolRef<ModelOne>,
+    icon: Bytes,
+}
+
 /// An old value as its own type wrote it, with the schema it was written with.
 struct Old {
     written: Written,
@@ -219,9 +279,9 @@ impl Old {
         Self { written, schema: SchemaNodes::of(&T::SHAPE) }
     }
 
-    /// `T`'s portable form of it, read within `read_limit` bytes.
-    fn read<T: Portability>(&self, read_limit: usize) -> Result<T::Form<'_>, TakeOverError> {
-        T::read(&OldState::new(&self.written, &self.schema, read_limit))
+    /// It as an old state, read within `read_limit` bytes.
+    fn state(&self, read_limit: usize) -> OldState<'_> {
+        OldState::new(&self.written, &self.schema, read_limit)
     }
 }
 
@@ -270,14 +330,15 @@ fn each_field_is_read_by_its_name_whatever_the_old_state_held_around_it() {
         save: SaveOne { slot: 2, label: String::from("north") },
     });
 
-    let Ok(hud) = old.read::<Hud>(1024) else {
+    let state = old.state(1024);
+    let Ok(hud) = Hud::read(&state) else {
         panic!("the state moves");
     };
 
-    assert_eq!(hud.save, Ok(Some(Save { index: 2, title: String::from("north") })));
-    assert_eq!(hud.health, Ok(Some(40.5)));
-    assert_eq!(hud.show_cooldowns, Ok(None));
-    assert_eq!(hud.hit_points, Ok(None));
+    assert_eq!(hud.form.save, Ok(Some(Save { index: 2, title: String::from("north") })));
+    assert_eq!(hud.form.health, Ok(Some(40.5)));
+    assert_eq!(hud.form.show_cooldowns, Ok(None));
+    assert_eq!(hud.form.hit_points, Ok(None));
 }
 
 #[test]
@@ -287,12 +348,13 @@ fn a_field_of_another_layout_reads_as_a_mismatch_and_its_old_value_as_json() {
     // and a changed field whose old value the new code cannot reach.
     let old = Old::of(&Counted { health: 1_000 });
 
-    let Ok(hud) = old.read::<Hud>(1024) else {
+    let state = old.state(1024);
+    let Ok(hud) = Hud::read(&state) else {
         panic!("the state reads");
     };
 
-    assert_eq!(hud.health, Err(TakeOverError::Mismatch { field: "health" }));
-    assert_eq!(text(hud.json("health")), Ok(Some(String::from("1000"))));
+    assert_eq!(hud.form.health, Err(TakeOverError::Mismatch { field: "health" }));
+    assert_eq!(text(hud.values.json("health")), Ok(Some(String::from("1000"))));
 }
 
 #[test]
@@ -306,13 +368,14 @@ fn a_dropped_field_is_read_by_its_name_as_json() {
         save: SaveOne { slot: 2, label: String::from("north") },
     });
 
-    let Ok(hud) = old.read::<Hud>(1024) else {
+    let state = old.state(1024);
+    let Ok(hud) = Hud::read(&state) else {
         panic!("the state moves");
     };
 
-    assert_eq!(text(hud.json("cooldowns")), Ok(Some(String::from("[4,5,6]"))));
-    assert_eq!(text(hud.json("hp")), Ok(Some(String::from("30"))));
-    assert_eq!(text(hud.json("stamina")), Ok(None));
+    assert_eq!(text(hud.values.json("cooldowns")), Ok(Some(String::from("[4,5,6]"))));
+    assert_eq!(text(hud.values.json("hp")), Ok(Some(String::from("30"))));
+    assert_eq!(text(hud.values.json("stamina")), Ok(None));
 }
 
 #[test]
@@ -320,8 +383,11 @@ fn the_read_limit_holds_for_the_whole_state() {
     // Catches each field read within a limit of its own, so a state of many fields reads past the engine's limit.
     let old = Old::of(&Names { first: "a".repeat(60), second: "b".repeat(60) });
 
-    let within = old.read::<Names>(200).map(|form| matches!((form.first, form.second), (Ok(Some(_)), Ok(Some(_)))));
-    let past = old.read::<Names>(100).err();
+    let (within, past) = (old.state(200), old.state(100));
+
+    let within =
+        Names::read(&within).map(|names| matches!((names.form.first, names.form.second), (Ok(Some(_)), Ok(Some(_)))));
+    let past = Names::read(&past).err();
 
     assert_eq!(within, Ok(true));
     assert!(matches!(past, Some(TakeOverError::Unreadable(DecodeError::BudgetExceeded { .. }))), "{past:?}");
@@ -336,7 +402,9 @@ fn a_reference_kept_is_a_pin_of_its_own_and_one_left_behind_goes_with_the_old_st
     let value = Pictured { icon: Bytes::pin(icon), banner: Bytes::pin(banner) };
     let old = Old::of(&value);
 
-    let read = old.read::<Iconed>(1024).map(|form| form.icon);
+    let state = old.state(1024);
+    let read = Iconed::read(&state).map(|iconed| iconed.form.icon);
+    drop(state);
     drop((value, old));
     let kept = pins::close();
     let read_icon = read.as_ref().ok().and_then(|icon| icon.as_ref().ok()).and_then(Option::as_ref).map(Bytes::id);
@@ -360,17 +428,21 @@ fn a_field_that_differs_only_in_its_references_protocols_is_read() {
         watch: WatchOne { target: ProtocolRef::found(seated(4)), since: 9 },
     });
 
-    let (Ok(screen), Ok(watched)) = (old.read::<Screen>(1024), old.read::<WatchedScreen>(1024)) else {
+    let (state, watched_state) = (old.state(1024), old.state(1024));
+    let (Ok(screen), Ok(watched)) = (Screen::read(&state), WatchedScreen::read(&watched_state)) else {
         panic!("the state moves");
     };
-    let Ok(Some(watch)) = watched.watch else {
+    let Ok(Some(watch)) = watched.form.watch else {
         panic!("the watch is read field by field");
     };
 
-    assert_eq!(screen.model, Ok(Some(ProtocolRef::found(seated(1)))));
-    assert_eq!(screen.watchers, Ok(Some(Vec::from([ProtocolRef::found(seated(2)), ProtocolRef::found(seated(3))]))));
-    assert_eq!(screen.watch, Ok(Some(Watch { target: ProtocolRef::found(seated(4)), since: 9 })));
-    assert_eq!((watch.target, watch.since), (Ok(Some(ProtocolRef::found(seated(4)))), Ok(Some(9))));
+    assert_eq!(screen.form.model, Ok(Some(ProtocolRef::found(seated(1)))));
+    assert_eq!(
+        screen.form.watchers,
+        Ok(Some(Vec::from([ProtocolRef::found(seated(2)), ProtocolRef::found(seated(3))])))
+    );
+    assert_eq!(screen.form.watch, Ok(Some(Watch { target: ProtocolRef::found(seated(4)), since: 9 })));
+    assert_eq!((watch.form.target, watch.form.since), (Ok(Some(ProtocolRef::found(seated(4)))), Ok(Some(9))));
 }
 
 #[test]
@@ -381,8 +453,10 @@ fn a_field_that_differs_in_more_than_its_references_protocols_is_a_mismatch() {
     let widened = Old::of(&WidenedScreen { watch: WatchWide { target: ProtocolRef::found(seated(4)), since: 9 } });
     let erased = Old::of(&ErasedScreen { model: ProtocolRef::<ModelOne>::found(seated(1)).erase() });
 
-    let widened = widened.read::<Screen>(1024).map(|screen| screen.watch.err());
-    let erased = erased.read::<Screen>(1024).map(|screen| screen.model.err());
+    let (widened, erased) = (widened.state(1024), erased.state(1024));
+
+    let widened = Screen::read(&widened).map(|screen| screen.form.watch.err());
+    let erased = Screen::read(&erased).map(|screen| screen.form.model.err());
 
     assert_eq!(widened, Ok(Some(TakeOverError::Mismatch { field: "watch" })));
     assert_eq!(erased, Ok(Some(TakeOverError::Mismatch { field: "model" })));
@@ -399,19 +473,20 @@ fn a_field_added_inside_a_nested_value_is_absent_and_its_siblings_are_carried() 
         name: String::from("ana"),
     });
 
-    let Ok(prefs) = old.read::<Prefs>(1024) else {
+    let state = old.state(1024);
+    let Ok(prefs) = Prefs::read(&state) else {
         panic!("the state moves");
     };
-    let (Ok(Some(settings)), Ok(Some(mode))) = (prefs.settings, prefs.mode) else {
+    let (Ok(Some(settings)), Ok(Some(mode))) = (prefs.form.settings, prefs.form.mode) else {
         panic!("the settings and the mode are read field by field");
     };
-    let PortableMode::Moving { heading, speed } = mode else {
+    let PortableMode::Moving { heading, speed } = mode.form else {
         panic!("the mode is moving");
     };
 
-    assert_eq!(prefs.name, Ok(Some(String::from("ana"))));
+    assert_eq!(prefs.form.name, Ok(Some(String::from("ana"))));
     assert_eq!(
-        (settings.theme, settings.volume, settings.captions),
+        (settings.form.theme, settings.form.volume, settings.form.captions),
         (Ok(Some(String::from("dark"))), Ok(Some(7)), Ok(None))
     );
     assert_eq!((heading, speed), (Ok(None), Ok(Some(2.5))));
@@ -431,15 +506,17 @@ fn a_nested_field_of_another_layout_reads_as_a_mismatch_beside_its_siblings() {
         name: String::from("ana"),
     });
 
-    let Ok(Ok(Some(settings))) = wide.read::<Prefs>(1024).map(|prefs| prefs.settings) else {
+    let (wide, numbered, paused) = (wide.state(1024), numbered.state(1024), paused.state(1024));
+
+    let Ok(Ok(Some(settings))) = Prefs::read(&wide).map(|prefs| prefs.form.settings) else {
         panic!("the settings are read field by field");
     };
-    let numbered = numbered.read::<Prefs>(1024).map(|prefs| prefs.settings.err());
-    let paused = paused.read::<Prefs>(1024).map(|prefs| prefs.mode.err());
+    let numbered = Prefs::read(&numbered).map(|prefs| prefs.form.settings.err());
+    let paused = Prefs::read(&paused).map(|prefs| prefs.form.mode.err());
 
-    assert_eq!(settings.volume, Err(TakeOverError::Mismatch { field: "volume" }));
-    assert_eq!(settings.theme, Ok(Some(String::from("dark"))));
-    assert_eq!(text(settings.json("volume")), Ok(Some(String::from("300"))));
+    assert_eq!(settings.form.volume, Err(TakeOverError::Mismatch { field: "volume" }));
+    assert_eq!(settings.form.theme, Ok(Some(String::from("dark"))));
+    assert_eq!(text(settings.values.json("volume")), Ok(Some(String::from("300"))));
     assert_eq!(numbered, Ok(Some(TakeOverError::Mismatch { field: "settings" })));
     assert_eq!(paused, Ok(Some(TakeOverError::Mismatch { field: "mode" })));
 }
@@ -451,10 +528,135 @@ fn an_old_schema_nested_past_the_depth_limit_does_not_read() {
     let written = Written::new(Vec::from([1]), Vec::new());
     let (deepest, past) = (chain(DEPTH_LIMIT), chain(DEPTH_LIMIT + 1));
 
-    let deepest = Names::read(&OldState::new(&written, &deepest, 1024)).map(|names| names.first);
+    let deepest = Names::read(&OldState::new(&written, &deepest, 1024)).map(|names| names.form.first);
     let past = Names::read(&OldState::new(&written, &past, 1024)).err();
 
     assert_eq!(deepest, Ok(Ok(None)));
     let too_deep = DecodeError::InvalidSchema { node: DEPTH_LIMIT + 1, fault: SchemaFault::TooDeep };
     assert_eq!(past, Some(TakeOverError::Unreadable(too_deep)));
+}
+
+#[test]
+fn a_portable_field_inside_a_variant_is_read_field_by_field() {
+    // Catches `#[portable]` honoured on a struct's fields but not on a variant's, so the variant's settings are read
+    // whole by their layout and the field added inside them refuses the whole value.
+    let old =
+        Old::of(&TaskOne::Saving { settings: SettingsOne { volume: 7, theme: String::from("dark") }, attempt: 2 });
+
+    let state = old.state(1024);
+    let Ok(task) = Task::read(&state) else {
+        panic!("the task moves");
+    };
+    let PortableTask::Saving { attempt, settings: Ok(Some(settings)) } = task.form else {
+        panic!("the task is saving, its settings read field by field");
+    };
+
+    assert_eq!(attempt, Ok(Some(2)));
+    assert_eq!(
+        (settings.form.theme, settings.form.volume, settings.form.captions),
+        (Ok(Some(String::from("dark"))), Ok(Some(7)), Ok(None))
+    );
+}
+
+#[test]
+fn fields_held_by_position_are_read_by_their_position() {
+    // Catches a tuple struct's or a tuple variant's fields named other than by their position, so they are all absent
+    // or swapped; and a form that holds a position of its own, so the user's fields no longer destructure by position.
+    let segment = Old::of(&SegmentOne(4, String::from("end")));
+    let shape = Old::of(&ShapeOne::Pair(3, String::from("x")));
+
+    let (segment, shape) = (segment.state(1024), shape.state(1024));
+    let (Ok(segment), Ok(shape)) = (Segment::read(&segment), Shape::read(&shape)) else {
+        panic!("the segment and the shape move");
+    };
+    let PortableSegment(start, end, closed) = segment.form;
+    let PortableShape::Pair(left, right, joined) = shape.form else {
+        panic!("the shape is a pair");
+    };
+
+    assert_eq!((start, end, closed), (Ok(Some(4)), Ok(Some(String::from("end"))), Ok(None)));
+    assert_eq!((left, right, joined), (Ok(Some(3)), Ok(Some(String::from("x"))), Ok(None)));
+}
+
+#[test]
+fn a_state_of_no_fields_reads_every_old_field_as_json() {
+    // Catches a unit struct's form that refuses a struct with fields, or keeps none of the old value's fields to read.
+    let old = Old::of(&SettingsOne { volume: 7, theme: String::from("dark") });
+
+    let state = old.state(1024);
+    let emptied = Emptied::read(&state);
+    let volume = emptied.as_ref().map(|emptied| text(emptied.values.json("volume")));
+
+    assert!(matches!(emptied.as_ref().map(|emptied| &emptied.form), Ok(PortableEmptied)));
+    assert_eq!(volume, Ok(Ok(Some(String::from("7")))));
+}
+
+#[test]
+fn a_root_enum_is_read_by_its_variant_s_name_and_an_unknown_variant_does_not_read() {
+    // Catches a state that is an enum matched by its selector, which the reordering changed; a variant the new code
+    // lacks read as a mismatch of no field, which a `take_over` cannot name, instead of an unreadable state; and a
+    // variant whose fields changed from positions to names, whose old fields the new code cannot reach.
+    let moving = Old::of(&ModeOne::Moving { speed: 2.5 });
+    let paused = Old::of(&ModeOne::Paused(4));
+
+    let (moving_state, paused_state) = (moving.state(1024), paused.state(1024));
+    let Ok(PortableMode::Moving { heading, speed }) = Mode::read(&moving_state).map(|mode| mode.form) else {
+        panic!("the mode is moving");
+    };
+    let unknown = Mode::read(&paused_state).err();
+    let paused_state = paused.state(1024);
+    let Ok(named) = NamedMode::read(&paused_state) else {
+        panic!("the pause is read by its name");
+    };
+    let ticks = text(named.values.json("0"));
+
+    assert_eq!((heading, speed), (Ok(None), Ok(Some(2.5))));
+    let selector = DecodeError::InvalidSelector { name: "Mode", selector: 2 };
+    assert_eq!(unknown, Some(TakeOverError::Unreadable(selector)));
+    assert!(matches!(named.form, PortableNamedMode::Paused { ticks: Ok(None) }));
+    assert_eq!(ticks, Ok(Some(String::from("4"))));
+}
+
+#[test]
+fn json_reads_are_charged_to_the_state_s_one_read_limit() {
+    // Catches each JSON read given what the form's reads left of the limit afresh, so a `take_over` that reads many
+    // old fields as JSON allocates many times the engine's limit.
+    let old = Old::of(&Names { first: "a".repeat(60), second: "b".repeat(60) });
+
+    let state = old.state(100);
+    let Ok(emptied) = Emptied::read(&state) else {
+        panic!("the state reads");
+    };
+    let first = emptied.values.json("first").map(|json| json.is_some());
+    let second = emptied.values.json("second").err();
+
+    assert_eq!(first, Ok(true));
+    assert!(matches!(second, Some(TakeOverError::Unreadable(DecodeError::BudgetExceeded { .. }))), "{second:?}");
+}
+
+#[test]
+fn a_reference_read_as_json_is_written_as_its_bytes_and_pins_nothing() {
+    // Catches a reference the JSON walk refuses, or follows to what it names, and one read as JSON that takes a pin on
+    // its blob, which nothing then lets go of.
+    let icon = BlobId::new(23, 5);
+    pins::open(23, Vec::new());
+    let model = Seated { id: ActorId::new(1), seat: SeatNumber::new(6) };
+    let value = Linked { model: ProtocolRef::found(model), icon: Bytes::pin(icon) };
+    let old = Old::of(&value);
+    drop(value);
+    let _ = pins::close();
+
+    let state = old.state(1024);
+    pins::open(23, Vec::new());
+    let read =
+        Emptied::read(&state).map(|emptied| (text(emptied.values.json("model")), text(emptied.values.json("icon"))));
+    let changes = pins::close();
+
+    let Ok((model, icon_json)) = read else {
+        panic!("the state reads");
+    };
+
+    assert_eq!(model, Ok(Some(String::from("{\"id\":\"1\",\"seat\":\"6\"}"))));
+    assert_eq!(icon_json, Ok(Some(String::from("{\"engine\":23,\"id\":\"5\"}"))));
+    assert_eq!(net(&changes, icon), 0);
 }

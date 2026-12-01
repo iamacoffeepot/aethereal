@@ -221,16 +221,21 @@ impl Upgrades for Mover {
     /// so are the probes since the move none.
     #[cfg(echo_v2)]
     fn take_over(old: Portable<Self>) -> Result<Self, TakeOverError> {
-        let Some(counts) = old.counts? else {
+        let Some(counts) = old.form.counts? else {
             return Err(TakeOverError::missing("counts"));
         };
-        let Some(probes) = counts.probes? else {
+        let Some(probes) = counts.form.probes? else {
             return Err(TakeOverError::missing("probes"));
         };
-        let counts = Counts { since_move: counts.since_move?.unwrap_or(0), probes };
-        let first_move = old.first_move?.is_none();
+        let counts = Counts { since_move: counts.form.since_move?.unwrap_or(0), probes };
+        let first_move = old.form.first_move?.is_none();
 
-        Ok(Self { kept: old.kept?.unwrap_or_default(), first_move, holds: old.holds?.unwrap_or(false), counts })
+        Ok(Self {
+            kept: old.form.kept?.unwrap_or_default(),
+            first_move,
+            holds: old.form.holds?.unwrap_or(false),
+            counts,
+        })
     }
 }
 
@@ -343,11 +348,11 @@ impl Upgrades for Stubborn {
     /// Refused: `answered`, which the first version lacks, is required.
     #[cfg(echo_v2)]
     fn take_over(old: Portable<Self>) -> Result<Self, TakeOverError> {
-        let Some(answered) = old.answered? else {
+        let Some(answered) = old.form.answered? else {
             return Err(TakeOverError::missing("answered"));
         };
 
-        Ok(Self { count: old.count?.unwrap_or(0), holds: old.holds?.unwrap_or(false), answered })
+        Ok(Self { count: old.form.count?.unwrap_or(0), holds: old.form.holds?.unwrap_or(false), answered })
     }
 }
 
