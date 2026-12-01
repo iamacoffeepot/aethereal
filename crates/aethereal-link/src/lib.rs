@@ -14,8 +14,9 @@
 //! taken the token its `Hello` brought. It spawns engines from the hub's store too, a [`Spawned`] beneath itself for
 //! each, which launches its binary from the `Store` and starts it through `Processes`, so a hub that spawns lists
 //! both. The hub's tools ask `Engines` to [`ListEngines`], to [`MintFor`], to [`SpawnFor`], or to
-//! [`TerminateEngine`], and ask an engine at `path::<Engine>(id)` to [`DescribeEngine`] or to [`CallEngine`]. For a
-//! session, they first ask `Engines` for the engine's [`TrustOf`], and reach only an engine that session started.
+//! [`TerminateEngine`], [`GrantEngine`], or [`RevokeEngine`], and ask an engine at `path::<Engine>(id)` to
+//! [`DescribeEngine`] or to [`CallEngine`]. For a session, they first ask `Engines` for [`AccessOf`], reaching the
+//! engines that session started and any trusted engine the owner granted it access to.
 //!
 //! A trusted engine's chat reaches the sessions through [`ChatToSessions`], a root a hub that runs sessions lists after
 //! `Engines` and `Sessions`: it asks `Engines` to [`HearTrusted`], is told each [`TrustedEngine`], those linked already
@@ -28,7 +29,8 @@
 //! and its [`Engine`] keeps it; the engine never says what it is.
 //!
 //! Behind the `tools` feature, `EngineTools` is the hub's tools for the agent: `list_engines`, `describe_engine`,
-//! `call_tool`, `mint_token`, `spawn_engine`, and `terminate_engine`, which a hub lists in its toolbox after `Engines`.
+//! `call_tool`, `mint_token`, `spawn_engine`, `place_modules`, `terminate_engine`, `grant_engine`, and
+//! `revoke_engine`, which a hub lists in its toolbox after `Engines`.
 //! It converts JSON to an engine's bytes with the sheets the engine sent, so the hub needs no kind of the engine's.
 //!
 //! Only tools cross the link: each frame is one plain kind's bytes in a `LengthPrefixed` frame of `Tcp`'s, an [`Up`]
@@ -80,15 +82,17 @@ mod trust;
 
 pub use chat_to_sessions::ChatToSessions;
 pub use engines::{
-    Binding, Booting, CallEngine, ChatTo, Chatting, DescribeEngine, Described, Engine, EngineConfig, EngineList,
-    EngineListing, EngineTrust, Engines, EnginesSettings, ExitedEngine, Fetching, HearTrusted, Hearing, Lapsing,
-    LinkedAs, ListEngines, MintFor, MintToken, Minted, Minting, Origin, Patience, PlaceModules, Placing, Runs, Sent,
-    Shown, Spawn, SpawnEngine, SpawnFor, Spawned, SpawnedConfig, TakeToken, TerminateEngine, Terminated, TokenFor,
-    TrustOf, TrustedEngine, Unlistened, Vouching,
+    AccessOf, Binding, Booting, CallEngine, ChatTo, Chatting, DescribeEngine, Described, Engine, EngineAccess,
+    EngineConfig, EngineGranted, EngineList, EngineListing, Engines, EnginesSettings, ExitedEngine, Fetching,
+    GrantEngine, Granting, HearTrusted, Hearing, Lapsing, LinkedAs, ListEngines, MintFor, MintToken, Minted, Minting,
+    Origin, Patience, PlaceModules, Placing, RevokeEngine, Runs, Sent, Shown, Spawn, SpawnEngine, SpawnFor, Spawned,
+    SpawnedConfig, TakeToken, TerminateEngine, Terminated, TokenFor, TrustedEngine, Unlistened, Vouching,
 };
 pub use frames::{Down, Outcome, PORT, REVISION, Refusal, Up, Within};
 pub use limits::{BlobBytesTooLow, ReadLimitTooLow};
-pub use link::{Calling, Connecting, Link, LinkConfig, LinkSettings, Listen, Listening, NoToken, Sending};
+pub use link::{
+    Calling, Connecting, Link, LinkConfig, LinkSettings, Listen, Listening, NoToken, Sending, SessionGrant,
+};
 pub use token::Token;
 #[cfg(feature = "tools")]
 pub use tools::{

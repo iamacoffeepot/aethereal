@@ -443,19 +443,30 @@ impl Chats {
         self.session(which).map(|session| Chat::Archive { session })
     }
 
-    /// The session `which` names among those listed and not archived, or why none is: no tab of a session is open, no
-    /// session has the name, or several have it.
-    fn session(&self, which: &Which) -> Result<u32, String> {
+    /// The session `which` names among those listed and not archived, by exact name or numeric id, or why none is: no
+    /// tab of a session is open, no session has the name or number, or several share the name.
+    pub fn session(&self, which: &Which) -> Result<u32, String> {
         let name = match (which, self.open) {
             (Which::Open, Open::Session(session)) => return Ok(session),
             (Which::Open, Open::Console) => return Err(String::from("no session's tab is open: name the session")),
             (Which::Named(name), _) => name,
         };
-        let named: Vec<u32> = self.live().iter().filter(|tab| tab.name == *name).map(|tab| tab.session).collect();
+        let live = self.live();
+        let named: Vec<u32> = live.iter().filter(|tab| tab.name == *name).map(|tab| tab.session).collect();
         match named.as_slice() {
             [session] => Ok(*session),
-            [] => Err(format!("no session is named `{name}`")),
-            _ => Err(format!("{} sessions are named `{name}`: open its tab, and leave the name out", named.len())),
+            [] => {
+                if let Ok(id) = name.parse::<u32>()
+                    && live.iter().any(|tab| tab.session == id)
+                {
+                    return Ok(id);
+                }
+                Err(format!("no session is named `{name}`"))
+            }
+            _ => Err(format!(
+                "{} sessions are named `{name}`: open its tab, pass its number, or leave the name out",
+                named.len()
+            )),
         }
     }
 

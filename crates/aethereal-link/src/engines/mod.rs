@@ -12,10 +12,10 @@ mod spawning;
 mod tokens;
 
 pub use asks::{
-    CallEngine, DescribeEngine, Described, EngineList, EngineListing, EngineTrust, ExitedEngine, ListEngines, Origin,
-    Shown, TrustOf,
+    AccessOf, CallEngine, DescribeEngine, Described, EngineAccess, EngineGranted, EngineList, EngineListing,
+    ExitedEngine, GrantEngine, ListEngines, Origin, RevokeEngine, Shown,
 };
-pub use engine::{ChatTo, Chatting, Engine, EngineConfig, Lapsing, Sent, Vouching};
+pub use engine::{ChatTo, Chatting, Engine, EngineConfig, Granting, Lapsing, Sent, Vouching};
 pub use hearing::{HearTrusted, Hearing, TrustedEngine};
 
 pub use placing::{PlaceModules, Placing};
@@ -38,7 +38,7 @@ use core::mem;
 use core::time::Duration;
 use randomness::{Draw, Drawn};
 use spawning::Spawning;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use tokens::{Purpose, Tokens};
 
@@ -119,8 +119,8 @@ impl Came {
 enum Standing {
     /// Its token has not been taken: it has not said `Hello`, or `Engines` has not answered it.
     Unproven,
-    /// Its token was taken: where it came from, and what it shows.
-    Linked { came: Came, shows: Shows },
+    /// Its token was taken: where it came from, what it shows, and which sessions the owner granted access to it.
+    Linked { came: Came, shows: Shows, granted: BTreeSet<u32> },
 }
 
 /// An engine connected: its actor, and whether it is linked.
@@ -323,11 +323,45 @@ impl Engines {
         Ok(EngineList { engines, exited: self.exited.clone() })
     }
 
-    /// The trust of the engine linked under the id asked, decided as its token was taken: an engine whose token has
-    /// not been taken is not linked.
+    /// What access `asked.caller` has to the engine linked under `asked.engine`, decided from its trust and any owner
+    /// grants: an engine whose token has not been taken is denied.
     #[request]
-    fn trust_of(&mut self, asked: TrustOf) -> Result<EngineTrust, Fault> {
-        Ok(self.linked.get(&asked.engine).map_or(EngineTrust::NotLinked, Linked::trust))
+    fn access_of(&mut self, asked: AccessOf) -> Result<EngineAccess, Fault> {
+        Ok(self.linked.get(&asked.engine).map_or(EngineAccess::Denied, |linked| linked.access(asked.caller)))
+    }
+
+    /// Grants `grant.session` access to the trusted engine `grant.engine` until revoked or the engine ends (ADR-0057).
+    #[request]
+    fn grant_engine(&mut self, grant: GrantEngine) -> Result<EngineGranted, Fault> {
+        let Some(linked) = self.linked.get_mut(&grant.engine) else {
+            return Ok(EngineGranted::NotLinked);
+        };
+        let Standing::Linked { came, granted, .. } = &mut linked.standing else {
+            return Ok(EngineGranted::NotLinked);
+        };
+        if !came.trust().is_trusted() {
+            return Ok(EngineGranted::Untrusted);
+        }
+        granted.insert(grant.session);
+
+        Ok(EngineGranted::Done)
+    }
+
+    /// Revokes `revoke.session`'s grant to the trusted engine `revoke.engine` (ADR-0057).
+    #[request]
+    fn revoke_engine(&mut self, revoke: RevokeEngine) -> Result<EngineGranted, Fault> {
+        let Some(linked) = self.linked.get_mut(&revoke.engine) else {
+            return Ok(EngineGranted::NotLinked);
+        };
+        let Standing::Linked { came, granted, .. } = &mut linked.standing else {
+            return Ok(EngineGranted::NotLinked);
+        };
+        if !came.trust().is_trusted() {
+            return Ok(EngineGranted::Untrusted);
+        }
+        granted.remove(&revoke.session);
+
+        Ok(EngineGranted::Done)
     }
 
     /// Holds the request, and draws a token for it from the host's randomness.
@@ -397,7 +431,7 @@ impl Engines {
             turn.to(*spawned).send(&LinkedAs { engine })?;
         }
         let trusted = came.trust().is_trusted();
-        linked.standing = Standing::Linked { came, shows: Shows::Nothing };
+        linked.standing = Standing::Linked { came, shows: Shows::Nothing, granted: BTreeSet::new() };
         if trusted {
             turn.to(&self.hearers).send(&TrustedEngine { engine: linked.engine })?;
         }
@@ -517,11 +551,18 @@ impl Engines {
 impl Linked {
     /// What the agent is shown of it, as engine `engine`: nothing until it is linked and has told what it shows.
     fn listing(&self, engine: u32) -> Option<EngineListing> {
-        let Standing::Linked { came, shows: Shows::Named { name, tools } } = &self.standing else {
+        let Standing::Linked { came, shows: Shows::Named { name, tools }, granted } = &self.standing else {
             return None;
         };
 
-        Some(EngineListing { engine, name: name.clone(), tools: *tools, origin: came.origin(), trust: came.trust() })
+        Some(EngineListing {
+            engine,
+            name: name.clone(),
+            tools: *tools,
+            origin: came.origin(),
+            trust: came.trust(),
+            granted: granted.iter().copied().collect(),
+        })
     }
 
     /// Whether the hub trusts it: never before its token is taken.
@@ -532,11 +573,18 @@ impl Linked {
         }
     }
 
-    /// Its trust, once its token is taken.
-    fn trust(&self) -> EngineTrust {
-        match &self.standing {
-            Standing::Linked { came, .. } => EngineTrust::Linked { trust: came.trust() },
-            Standing::Unproven => EngineTrust::NotLinked,
+    /// What access `caller` has to this engine, once its token is taken.
+    fn access(&self, caller: Caller) -> EngineAccess {
+        let Standing::Linked { came, granted, .. } = &self.standing else {
+            return EngineAccess::Denied;
+        };
+        match caller {
+            Caller::Owner => EngineAccess::Full,
+            Caller::Session { .. } if came.trust().reachable_by(caller) => EngineAccess::Full,
+            Caller::Session { session } if came.trust().is_trusted() && granted.contains(&session) => {
+                EngineAccess::Granted
+            }
+            Caller::Session { .. } => EngineAccess::Denied,
         }
     }
 }

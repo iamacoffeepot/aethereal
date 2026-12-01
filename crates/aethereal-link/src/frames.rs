@@ -4,7 +4,7 @@ use crate::Token;
 use aethereal_actor::{Due, Time, Turn};
 use aethereal_data::{Budget, DecodeError, EncodeError, Plain, from_bytes, to_bytes};
 use aethereal_sessions::{Chat, Numbered, SessionRow};
-use aethereal_tools::{Called, ToolSheet};
+use aethereal_tools::{Called, Caller, ToolSheet};
 use core::time::Duration;
 
 /// The revision of the link this crate speaks. A change to [`Up`] or [`Down`] that an older side would misread is the
@@ -16,8 +16,9 @@ use core::time::Duration;
 /// awake sessions (ADR-0057), which a side of `5` misreads. `7` brought a row's container whose last start failed,
 /// saying why and how many lines it holds, the refusals of a start the hub's repository cannot serve and of a bootstrap
 /// container that did not exit 0, and a transcript's note of a run's bootstrap container starting (ADR-0057), which a
-/// side of `6` misreads.
-pub const REVISION: u32 = 7;
+/// side of `6` misreads. `8` brought [`Down::Call`]'s `caller`, and [`Up::Grant`] and [`Up::Revoke`] (ADR-0057), which
+/// a side of `7` misreads.
+pub const REVISION: u32 = 8;
 
 /// The port a hub listens for engines on, and an engine dials, unless set otherwise.
 pub const PORT: u16 = 8892;
@@ -54,6 +55,11 @@ pub enum Up {
     Hibernate { session: u32 },
     /// A hibernating session woken.
     Wake { session: u32 },
+    /// Grants `session` access to this trusted engine's tools and `place_modules` until revoked or the engine ends
+    /// (ADR-0057).
+    Grant { session: u32 },
+    /// Revokes `session`'s grant to this trusted engine (ADR-0057).
+    Revoke { session: u32 },
 }
 
 impl Up {
@@ -74,7 +80,11 @@ impl Up {
             Self::Archive { session } => Ok(Chat::Archive { session }),
             Self::Hibernate { session } => Ok(Chat::Hibernate { session }),
             Self::Wake { session } => Ok(Chat::Wake { session }),
-            tools @ (Self::Hello { .. } | Self::Sheets { .. } | Self::Called { .. }) => Err(tools),
+            other @ (Self::Hello { .. }
+            | Self::Sheets { .. }
+            | Self::Called { .. }
+            | Self::Grant { .. }
+            | Self::Revoke { .. }) => Err(other),
         }
     }
 }
@@ -138,8 +148,8 @@ pub enum Down {
     /// The hub refused the engine's `Hello`, saying why. The hub then hangs up.
     Refused(Refusal),
     /// A call of `tool`, numbered by the hub, with `input` bytes of its input schema in the set of `revision`, the one
-    /// the hub converted it with, and the time it has left (ADR-0041).
-    Call { call: u64, revision: u64, tool: String, input: Vec<u8>, within: Within },
+    /// the hub converted it with, the time it has left (ADR-0041), and who called it (ADR-0057).
+    Call { call: u64, revision: u64, tool: String, input: Vec<u8>, within: Within, caller: Caller },
     /// Every session as a row: sent whole as a trusted engine links, and on every change (ADR-0057). Each row's time is
     /// on the hub's clock, and `now` is the hub's time as it wrote the frame, so the engine reads each on its own, as
     /// two engines' clocks are their own.

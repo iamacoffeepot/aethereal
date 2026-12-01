@@ -444,7 +444,10 @@ fn a_spawn_that_links_answers_its_engine_and_lists_it_as_spawned_from_its_binary
     assert_eq!(spawned, Spawn::Linked { engine: 0 });
     let origin = Origin::Spawned { binary: spawnee(), hash };
     let trust = Trust::Untrusted { session: 4 };
-    assert_eq!(list.engines, vec![EngineListing { engine: 0, name: String::from("engine"), tools: 0, origin, trust }]);
+    assert_eq!(
+        list.engines,
+        vec![EngineListing { engine: 0, name: String::from("engine"), tools: 0, origin, trust, granted: Vec::new() }]
+    );
 
     Ok(())
 }

@@ -37,7 +37,7 @@ use crate::layout::CONSOLE_SHARE;
 use crate::lines::FrameLines;
 use crate::marks::Marks;
 use crate::meters::{EngineMemory, MeterHistories};
-use crate::relay::Relays;
+use crate::relay::{Relaying, Relays};
 use crate::stop::Stop;
 use crate::tools::{ChatWord, Choice, Marked, OverlayTools, ThemesShown, Worded};
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Speaks, Tick, Turn, actor, path};
@@ -45,7 +45,7 @@ use aethereal_data::Bound;
 use aethereal_render::frame::Frame;
 use aethereal_render::pass::Interface;
 use aethereal_render::stats::{FrameBudget, FrameStats, GpuTimes};
-use aethereal_sessions::{Chat, ShowAsk, ShowDeclined, ShowEvents, ShowSessions};
+use aethereal_sessions::{ShowAsk, ShowDeclined, ShowEvents, ShowSessions};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_tools::{Called, Offered, Sheets, Tools};
 use aethereal_ui::{Screen, Target, Viewport};
@@ -244,7 +244,7 @@ impl Overlay {
     }
 
     #[tell]
-    fn relays(&mut self, mail: Relays, turn: &mut Turn<'_, Self, Speaks<(Chat,)>>) -> Result<(), Fault> {
+    fn relays(&mut self, mail: Relays, turn: &mut Turn<'_, Self, Speaks<Relaying>>) -> Result<(), Fault> {
         self.handle_relays(mail, turn)
     }
 

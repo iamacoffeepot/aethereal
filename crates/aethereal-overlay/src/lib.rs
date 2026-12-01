@@ -61,5 +61,5 @@ mod tools;
 mod widgets;
 
 pub use overlay::{Overlay, OverlayConfig};
-pub use relay::{ChatRelay, Relays};
+pub use relay::{ChatRelay, Relaying, Relays};
 pub use stop::Stop;

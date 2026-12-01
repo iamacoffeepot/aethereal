@@ -1,8 +1,11 @@
 //! One engine linked: the hub's actor for one connection `Engines` accepted (ADR-0038, ADR-0040).
 
-use super::{CallEngine, DescribeEngine, Described, Engines, Shown, TakeToken, TokenFor};
+use super::{
+    CallEngine, DescribeEngine, Described, EngineGranted, Engines, GrantEngine, RevokeEngine, Shown, TakeToken,
+    TokenFor,
+};
 use crate::frames::{self, Written};
-use crate::{Down, REVISION, Refusal, Token, Trust, Up, Within};
+use crate::{Down, REVISION, Refusal, SessionGrant, Token, Trust, Up, Within};
 use aethereal_actor::{
     ActorRef, Answered, Beginning, Due, Ended, Fault, Held, JobId, Later, Level, Number, Part, ProtocolRef, Sleep,
     Slept, Streams, Subscribers, Taken, Time, Turn, actor, path,
@@ -61,6 +64,11 @@ pub struct Sent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.link.vouching")]
 pub struct Vouching;
+
+/// What an engine keeps for a grant or revoke it asked of `Engines`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.link.granting")]
+pub struct Granting;
 
 /// What an engine keeps for the sleep that bounds a call it wrote: the call's number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -201,6 +209,8 @@ impl Engine {
         };
         let up = match up.into_chat() {
             Ok(chat) => return self.chatted(turn, chat),
+            Err(Up::Grant { session }) => return self.session_grant(turn, SessionGrant::Grant { session }),
+            Err(Up::Revoke { session }) => return self.session_grant(turn, SessionGrant::Revoke { session }),
             Err(up) => up,
         };
         match (up, &mut self.said) {
@@ -289,6 +299,21 @@ impl Engine {
         turn.to(turn.parent()).send(&shown)?;
         if trust.is_trusted() {
             turn.to(&self.chat_to).send(&Joined { engine: self.id })?;
+        }
+
+        Ok(())
+    }
+
+    /// What `Engines` answered to a grant or revoke sent by this trusted engine.
+    #[answer]
+    #[allow(clippy::unnecessary_wraps, reason = "handler returns Result<(), Fault>")]
+    fn granted(
+        &mut self,
+        (answered, Granting): (Answered<EngineGranted>, Granting),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if answered != Answered::Yes(EngineGranted::Done) {
+            turn.log(Level::Warn, format_args!("engine {} grant update did not complete: {answered:?}", self.id));
         }
 
         Ok(())
@@ -472,8 +497,8 @@ impl Engine {
         if is_full {
             return Ok(Fate::Refused("too many calls of the engine are out"));
         }
-        let CallEngine { revision, tool, .. } = asked;
-        let call = Down::Call { call: self.next, revision, tool, input, within: Within::left(due, now) };
+        let CallEngine { revision, tool, caller, .. } = asked;
+        let call = Down::Call { call: self.next, revision, tool, input, within: Within::left(due, now), caller };
         let fate = match frames::written(&call, self.most_bytes)? {
             Written::Fits(bytes) => Fate::Writes(bytes),
             Written::TooLarge => Fate::Refused("the call is too large for the link"),
@@ -542,6 +567,35 @@ impl Engine {
             Said::Refused => {}
             Said::Nothing => {
                 turn.log(Level::Warn, format_args!("an engine sent a chat frame before its `Hello`: {chat:?}"));
+                return self.shut(turn);
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Grants or revokes a session's access to this engine: asked of `Engines` when trusted, dropped and logged
+    /// otherwise, and out of turn before `Hello` (ADR-0057).
+    fn session_grant(&self, turn: &mut Turn<'_, Self>, grant: SessionGrant) -> Result<(), Fault> {
+        let id = self.id;
+        match &self.said {
+            Said::Linked { trust: Trust::Trusted, .. } => match grant {
+                SessionGrant::Grant { session } => {
+                    turn.to(path::<Engines>(())).ask(&GrantEngine { engine: id, session }, &Granting)?;
+                }
+                SessionGrant::Revoke { session } => {
+                    turn.to(path::<Engines>(())).ask(&RevokeEngine { engine: id, session }, &Granting)?;
+                }
+            },
+            Said::Linked { trust: Trust::Untrusted { session }, .. } => {
+                turn.log(Level::Warn, format_args!("a grant frame from engine {id}, session {session}'s, was dropped"));
+            }
+            Said::Vouching { .. } => {
+                turn.log(Level::Warn, format_args!("a grant frame from engine {id}, not yet trusted, was dropped"));
+            }
+            Said::Refused => {}
+            Said::Nothing => {
+                turn.log(Level::Warn, format_args!("an engine sent a grant frame before its `Hello`: {grant:?}"));
                 return self.shut(turn);
             }
         }

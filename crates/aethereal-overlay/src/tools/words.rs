@@ -1,5 +1,6 @@
 //! The chat's words (ADR-0057: The console is the chat): `new_session`, `interrupt_session`, `hibernate_session`,
-//! `wake_session`, and `archive_session`, the engine's own tools, which the overlay offers with its tools' worker once
+//! `wake_session`, `archive_session`, `grant_session`, and `revoke_session`, the engine's own tools, which the overlay
+//! offers with its tools' worker once
 //! the hub has shown it the chat, so only an engine the hub trusts offers them. Being tools, they run from any tab of
 //! the console, `help` lists them, and Tab completes them, as every other command. The worker reads each, refuses one a session calls, and asks the overlay,
 //! whose chat it changes, for the [`ChatWord`] it comes to; the overlay answers whether it told the link ([`Worded`]).
@@ -24,6 +25,10 @@ pub enum ChatWord {
     Wake(Which),
     /// Archive the session named.
     Archive(Which),
+    /// Grant the session named access to this engine's tools and `place_modules`.
+    Grant(Which),
+    /// Revoke the session named's access to this engine.
+    Revoke(Which),
 }
 
 /// What the overlay made of a [`ChatWord`]: the chat it came to told the link, or why it told nothing.
@@ -48,6 +53,12 @@ pub const WAKE_SESSION: &str = "wake_session";
 
 /// The word that archives a session.
 pub const ARCHIVE_SESSION: &str = "archive_session";
+
+/// The word that grants a session access to this engine.
+pub const GRANT_SESSION: &str = "grant_session";
+
+/// The word that revokes a session's access to this engine.
+pub const REVOKE_SESSION: &str = "revoke_session";
 
 /// Makes a session named `name`, whose tab opens once the hub lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -126,6 +137,40 @@ impl ArchiveSession {
     }
 }
 
+/// Grants a session access to this engine's tools and `place_modules` until revoked or the engine ends.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.overlay.grant_session")]
+pub struct GrantSession {
+    /// The session's name or number: the one whose tab is open when left out. An `Option` only because the command
+    /// line reads a flag that may be left out as one; it is read once, as [`Which`], by [`Self::which`].
+    #[flag(position)]
+    pub(crate) session: Option<String>,
+}
+
+impl GrantSession {
+    /// The session it names.
+    pub fn which(self) -> Which {
+        Which::of(self.session)
+    }
+}
+
+/// Revokes a session's granted access to this engine.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.overlay.revoke_session")]
+pub struct RevokeSession {
+    /// The session's name or number: the one whose tab is open when left out. An `Option` only because the command
+    /// line reads a flag that may be left out as one; it is read once, as [`Which`], by [`Self::which`].
+    #[flag(position)]
+    pub(crate) session: Option<String>,
+}
+
+impl RevokeSession {
+    /// The session it names.
+    pub fn which(self) -> Which {
+        Which::of(self.session)
+    }
+}
+
 /// The sheets of the chat's words, offered apart from the worker's others, once the hub shows the overlay the chat.
 pub fn chat_sheets() -> Vec<ToolSheet> {
     let new = "Makes a Claude session the hub runs, named as given, and opens its tab in this engine's console once the \
@@ -140,6 +185,11 @@ pub fn chat_sheets() -> Vec<ToolSheet> {
     let archive = "Archives the Claude session named, or the one whose tab is open in this engine's console: its tab \
                    leaves every engine's console, and the hub keeps its transcript. Served only in an engine the hub \
                    trusts.";
+    let grant = "Grants the Claude session named (by tab name or number), or the one whose tab is open in this \
+                 engine's console, access to this engine's tools and `place_modules` until revoked or the engine ends. \
+                 Served only in an engine the hub trusts.";
+    let revoke = "Revokes the granted access of the Claude session named (by tab name or number), or of the one whose \
+                  tab is open in this engine's console, to this engine. Served only in an engine the hub trusts.";
 
     vec![
         sheet::<NewSession>(NEW_SESSION, new),
@@ -147,6 +197,8 @@ pub fn chat_sheets() -> Vec<ToolSheet> {
         sheet::<HibernateSession>(HIBERNATE_SESSION, hibernate),
         sheet::<WakeSession>(WAKE_SESSION, wake),
         sheet::<ArchiveSession>(ARCHIVE_SESSION, archive),
+        sheet::<GrantSession>(GRANT_SESSION, grant),
+        sheet::<RevokeSession>(REVOKE_SESSION, revoke),
     ]
 }
 

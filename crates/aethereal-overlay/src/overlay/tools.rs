@@ -12,6 +12,8 @@ use crate::tools::{
 };
 use aethereal_actor::{ActorRef, Beginning, Fault, Spawn, Turn, path};
 use aethereal_data::Kind;
+use aethereal_link::SessionGrant;
+use aethereal_sessions::Chat;
 use aethereal_tools::{Offer, Tool, Tools, Unlisted};
 
 impl Overlay {
@@ -58,19 +60,34 @@ impl Overlay {
         Ok(shown)
     }
 
-    /// One of the chat's words, which its worker took only from the owner: the chat it comes to told the link, or
-    /// refused for a session the chat does not list.
+    /// One of the chat's words, which its worker took only from the owner: the chat or session grant it comes to told
+    /// the link, or refused for a session the chat does not list.
     pub(super) fn handle_chat_word(&mut self, word: ChatWord, turn: &mut Turn<'_, Self>) -> Result<Worded, Fault> {
-        let chat = match word {
-            ChatWord::New { name } => Ok(self.chats.make(name)),
-            ChatWord::Interrupt(which) => self.chats.interrupt(&which),
-            ChatWord::Hibernate(which) => self.chats.hibernate(&which),
-            ChatWord::Wake(which) => self.chats.wake(&which),
-            ChatWord::Archive(which) => self.chats.archive(&which),
+        enum Told {
+            Chat(Chat),
+            Grant(SessionGrant),
+        }
+
+        let told = match word {
+            ChatWord::New { name } => Ok(Told::Chat(self.chats.make(name))),
+            ChatWord::Interrupt(which) => self.chats.interrupt(&which).map(Told::Chat),
+            ChatWord::Hibernate(which) => self.chats.hibernate(&which).map(Told::Chat),
+            ChatWord::Wake(which) => self.chats.wake(&which).map(Told::Chat),
+            ChatWord::Archive(which) => self.chats.archive(&which).map(Told::Chat),
+            ChatWord::Grant(which) => {
+                self.chats.session(&which).map(|session| Told::Grant(SessionGrant::Grant { session }))
+            }
+            ChatWord::Revoke(which) => {
+                self.chats.session(&which).map(|session| Told::Grant(SessionGrant::Revoke { session }))
+            }
         };
-        let worded = match chat {
-            Ok(chat) => {
+        let worded = match told {
+            Ok(Told::Chat(chat)) => {
                 self.tell(turn, vec![chat])?;
+                Worded::Told
+            }
+            Ok(Told::Grant(grant)) => {
+                self.tell_grant(turn, grant)?;
                 Worded::Told
             }
             Err(why) => Worded::Refused(why),

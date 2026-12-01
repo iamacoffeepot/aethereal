@@ -7,9 +7,10 @@
 use super::Overlay;
 use crate::chat::{Open, Typed, typed};
 use crate::console::Command;
-use crate::relay::Relays;
+use crate::relay::{Relaying, Relays};
 use aethereal_actor::{Fault, Level, ProtocolRef, Speaks, Turn};
 use aethereal_data::{Bound, Plain};
+use aethereal_link::SessionGrant;
 use aethereal_sessions::{Chat, ShowAsk, ShowDeclined, ShowEvents, ShowSessions};
 
 /// The most bytes of what a command run in `!` mode printed that are sent to the session: what a tool prints can be
@@ -22,8 +23,8 @@ pub enum Linking {
     /// Nothing has told it [`Relays`]: what the owner does goes nowhere, and the console shows no chat, as no hub lists
     /// it the sessions.
     Unlinked,
-    /// The actor that told it [`Relays`] last, which it tells the chat.
-    Linked(ProtocolRef<(Chat,)>),
+    /// The actor that told it [`Relays`] last, which it tells the chat and session grants.
+    Linked(ProtocolRef<Relaying>),
 }
 
 /// Where a command typed at the console reports what it printed.
@@ -44,6 +45,16 @@ impl Overlay {
         for chat in chat {
             turn.to(relay).send(&chat)?;
         }
+
+        Ok(())
+    }
+
+    /// Tells what carries grants to the link `grant`: nothing without one.
+    pub(super) fn tell_grant(&self, turn: &mut Turn<'_, Self>, grant: SessionGrant) -> Result<(), Fault> {
+        let Linking::Linked(relay) = self.linking else {
+            return Ok(());
+        };
+        turn.to(relay).send(&grant)?;
 
         Ok(())
     }
@@ -100,7 +111,11 @@ impl Overlay {
     /// An actor that carries the chat to the engine's link: what the owner does is told to it from then on, in place of
     /// any that told it before.
     #[allow(clippy::unnecessary_wraps, reason = "its handler's body, which answers a fault as every handler does")]
-    pub(super) fn handle_relays(&mut self, _: Relays, turn: &mut Turn<'_, Self, Speaks<(Chat,)>>) -> Result<(), Fault> {
+    pub(super) fn handle_relays(
+        &mut self,
+        _: Relays,
+        turn: &mut Turn<'_, Self, Speaks<Relaying>>,
+    ) -> Result<(), Fault> {
         self.linking = Linking::Linked(*turn.from());
 
         Ok(())
