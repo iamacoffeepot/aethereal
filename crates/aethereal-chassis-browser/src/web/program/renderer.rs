@@ -1,8 +1,8 @@
 //! The renderer bootstrapped on the browser: WebGPU opened on the canvases the window root opened, awaited, and what
 //! the browser serves the renderer each frame (ADR-0019, ADR-0021, ADR-0029).
 
+use super::super::gpu::{self, Opened};
 use super::unopened;
-use crate::gpu::{self, Opened};
 use crate::refresh::Refresh;
 use crate::serving::Drawing;
 use crate::{Browser, Performance};

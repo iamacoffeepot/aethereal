@@ -12,8 +12,8 @@ mod windows;
 
 pub use windows::WindowsSettings;
 
+use super::memory;
 use crate::canvas::Shown;
-use crate::memory;
 use crate::serving::{Drawing, Serving};
 use crate::{Browser, Cursors, EventLoop, Hosted, Listening, Performance};
 use aethereal_actor::{Service, Services};
