@@ -394,8 +394,12 @@ impl Reader {
     }
 
     #[answer]
-    fn hung_up(&mut self, (answered, number): (Answered<HungUp>, Number)) -> Result<(), Fault> {
-        self.reading.answered(number);
+    fn hung_up(
+        &mut self,
+        (answered, number): (Answered<HungUp>, Number),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.reading.answered(turn, &answered, number)?;
         if let Answered::Yes(hung_up) = answered {
             self.hung_up.push(hung_up);
         }

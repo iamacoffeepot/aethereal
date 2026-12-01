@@ -171,8 +171,12 @@ impl Session {
     }
 
     #[answer]
-    fn detached(&mut self, (answered, number): (Answered<Detached>, Number)) -> Result<(), Fault> {
-        self.attaching.answered(number);
+    fn detached(
+        &mut self,
+        (answered, number): (Answered<Detached>, Number),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.attaching.answered(turn, &answered, number)?;
         if let Answered::Yes(detached) = answered {
             self.detached.push(detached);
         }
@@ -181,8 +185,12 @@ impl Session {
     }
 
     #[answer]
-    fn logs_done(&mut self, (answered, number): (Answered<LogsDone>, Number)) -> Result<(), Fault> {
-        self.logging.answered(number);
+    fn logs_done(
+        &mut self,
+        (answered, number): (Answered<LogsDone>, Number),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.logging.answered(turn, &answered, number)?;
         if let Answered::Yes(done) = answered {
             self.logs_done.push(done);
         }
@@ -191,8 +199,12 @@ impl Session {
     }
 
     #[answer]
-    fn events_done(&mut self, (answered, number): (Answered<EventsDone>, Number)) -> Result<(), Fault> {
-        self.watching.answered(number);
+    fn events_done(
+        &mut self,
+        (answered, number): (Answered<EventsDone>, Number),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.watching.answered(turn, &answered, number)?;
         if let Answered::Yes(done) = answered {
             self.events_done.push(done);
         }

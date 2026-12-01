@@ -134,8 +134,12 @@ impl Follower {
     }
 
     #[answer]
-    fn finished(&mut self, (answered, number): (Answered<Finished>, Number)) -> Result<(), Fault> {
-        self.receiving.answered(number);
+    fn finished(
+        &mut self,
+        (answered, number): (Answered<Finished>, Number),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.receiving.answered(turn, &answered, number)?;
         if let Answered::Yes(finished) = answered {
             self.finished.push(finished);
         }

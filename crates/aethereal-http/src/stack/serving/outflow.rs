@@ -389,7 +389,7 @@ where
         S: Conforms<Gathering> + Conforms<Streamed<InboundBody>>,
         Reaches<T>: AskedBy<S, T::Attached, Js>,
     {
-        let Some(number) = self.sources.answered(stream) else {
+        let Some(number) = self.sources.answered(turn, &answered, stream)? else {
             return Ok(());
         };
         let Some(connection) = self.connections.get_mut(&number) else {

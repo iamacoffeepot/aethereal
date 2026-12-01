@@ -239,7 +239,7 @@ impl Link {
         (answered, number): (Answered<HungUp>, Number),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.reading.answered(number);
+        self.reading.answered(turn, &answered, number)?;
         if !self.line.is_read_by(number) {
             return Ok(());
         }

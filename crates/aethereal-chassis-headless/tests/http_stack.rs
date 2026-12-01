@@ -1512,7 +1512,7 @@ impl Drain {
         (read, number): (Answered<BodyRead>, Number),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.bodies.answered(number);
+        self.bodies.answered(turn, &read, number)?;
         let Answered::Yes(read) = read else {
             return Err(Fault::of_parts(KindId::of::<Self>(), Vec::new()));
         };

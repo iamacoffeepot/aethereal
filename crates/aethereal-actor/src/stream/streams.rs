@@ -1,7 +1,7 @@
 //! The asker's side of its streams: opening them, taking their parts, stopping them, and their answers (ADR-0017).
 
 use super::{Enough, More, Number, Open, Part, Stream, Streamed};
-use crate::{Answer, Handles, Mailing, ProtocolRef, Receives, Turn};
+use crate::{Answer, Answered, Due, Handles, Mailing, ProtocolRef, Receives, Turn, Unanswered};
 use aethereal_data::{ActorId, Bound, EncodeError, Plain};
 use alloc::collections::BTreeMap;
 use core::num::NonZeroU32;
@@ -65,6 +65,9 @@ impl<S: Stream, C> Streams<S, C> {
     /// Opens a stream of `S` asked of `receiver` with `request`, keeping `kept` for it, and grants the receiver its
     /// first `window` parts, from a turn or a `begin`. Answers the stream's number.
     ///
+    /// Opens with [`Due::Never`], never inheriting a request's deadline from the turn that opens it (ADR-0041). Use
+    /// [`open_within`](Self::open_within) when a stream carries a deadline of its own.
+    ///
     /// It builds only when the actor handles the stream's parts and its answer, and the turn's or the `begin`'s sends
     /// list the request and the credit.
     ///
@@ -82,10 +85,34 @@ impl<S: Stream, C> Streams<S, C> {
         T: Mailing<'a, A>,
         A: Handles<Part<S>> + Receives<Answer<S::Done, Number>>,
     {
+        self.open_within(turn, receiver, request, kept, Due::Never)
+    }
+
+    /// Opens a stream of `S` as [`open`](Self::open) does, due by `due` (ADR-0041).
+    ///
+    /// If the deadline passes before the receiver ends the stream, the asker's answer handler receives
+    /// [`Answered::No(Unanswered::Expired)`](Unanswered::Expired), and [`answered`](Self::answered) sends [`Enough`]
+    /// so the receiver frees what it held for the stream.
+    ///
+    /// # Errors
+    ///
+    /// Why the request or the credit could not be written. Nothing is opened.
+    pub fn open_within<'a, T, A>(
+        &mut self,
+        turn: &mut T,
+        receiver: ProtocolRef<Streamed<S>>,
+        request: S::Open,
+        kept: C,
+        due: impl Into<Due>,
+    ) -> Result<Number, EncodeError>
+    where
+        T: Mailing<'a, A>,
+        A: Handles<Part<S>> + Receives<Answer<S::Done, Number>>,
+    {
         let number = Number::new(self.next);
         let credit = More::new::<S>(number.get(), self.window);
 
-        turn.toward(receiver).ask(&Open::new(number.get(), request), &number)?.send(&credit)?;
+        turn.toward(receiver).within(due).ask(&Open::new(number.get(), request), &number)?.send(&credit)?;
 
         self.next += 1;
         self.open.insert(number.get(), Opened { receiver, flow: Flow::Flowing, kept });
@@ -170,8 +197,30 @@ impl<S: Stream, C> Streams<S, C> {
     }
 
     /// What the actor kept for the stream `number`, which its answer has ended: none when the stream is not open here.
-    pub fn answered(&mut self, number: Number) -> Option<C> {
-        self.open.remove(&number.get()).map(|opened| opened.kept)
+    ///
+    /// When `answered` is [`Answered::No(Unanswered::Expired)`](Unanswered::Expired) and the stream has not already
+    /// been stopped, sends [`Enough`] to the receiver so its [`Serving`](super::Serving) frees what it held for the
+    /// stream (ADR-0041).
+    ///
+    /// # Errors
+    ///
+    /// Why the stop on expiry could not be written. The stream is then left open here.
+    pub fn answered<A>(
+        &mut self,
+        turn: &mut Turn<'_, A>,
+        answered: &Answered<S::Done>,
+        number: Number,
+    ) -> Result<Option<C>, EncodeError> {
+        let Some(opened) = self.open.get(&number.get()) else {
+            return Ok(None);
+        };
+        let expired = matches!(answered, Answered::No(Unanswered::Expired));
+        let flowing = opened.flow == Flow::Flowing;
+        if expired && flowing {
+            turn.to(opened.receiver).send(&Enough::new::<S>(number.get()))?;
+        }
+
+        Ok(self.open.remove(&number.get()).map(|opened| opened.kept))
     }
 
     /// How many streams are open.

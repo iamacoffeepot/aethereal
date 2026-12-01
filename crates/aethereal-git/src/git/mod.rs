@@ -193,7 +193,7 @@ impl Git {
         (answered, number): (Answered<HungUp>, Number),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(exchange) = self.outputs.answered(number) else {
+        let Some(exchange) = self.outputs.answered(turn, &answered, number)? else {
             return Ok(());
         };
         let how = match answered {
@@ -217,7 +217,7 @@ impl Git {
         (answered, number): (Answered<BodyRead>, Number),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(exchange) = self.bodies.answered(number) else {
+        let Some(exchange) = self.bodies.answered(turn, &answered, number)? else {
             return Ok(());
         };
 

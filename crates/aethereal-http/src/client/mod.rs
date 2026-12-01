@@ -252,7 +252,7 @@ impl Client {
         (answered, number): (Answered<HungUp>, Number),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.reading.answered(number);
+        self.reading.answered(turn, &answered, number)?;
         let how = match answered {
             Answered::Yes(how) => how,
             Answered::No(_) => HungUp::Reset,

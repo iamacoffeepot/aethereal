@@ -286,7 +286,7 @@ impl Engines {
         (answered, number): (Answered<Unbound>, Number),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.accepting.answered(number);
+        self.accepting.answered(turn, &answered, number)?;
         turn.log(Level::Error, format_args!("the listener for engines stopped: {answered:?}"));
 
         Err(Fault::new(&Unlistened)?)
