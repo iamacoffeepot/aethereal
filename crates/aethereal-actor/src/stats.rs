@@ -2,22 +2,25 @@
 //! the actors that send hold unsent, with the largest guests and backlogs by name (ADR-0053).
 
 use crate::ActorName;
+use aethereal_data::Plain;
 use alloc::vec::Vec;
 
 /// How many of the largest guests, and of the longest backlogs, the engine names: the eight with the most bytes.
 pub const LARGEST: usize = 8;
 
 /// What a turn reads of the engine's memory, as it stood when the step began (ADR-0053).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.actor.engine_stats")]
 pub enum EngineStats {
-    /// The table the turn read through reads no engine: a guest's, as it reads no log.
+    /// The table the turn read through reads no engine.
     Unread,
     /// The engine's figures.
     Read(Figures),
 }
 
 /// The engine's memory against its limits, and the largest of what it is made of, each named by its actor (ADR-0053).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.actor.figures")]
 pub struct Figures {
     /// The memory the program holds, as its chassis reads it.
     pub process: Process,
@@ -33,7 +36,8 @@ pub struct Figures {
 }
 
 /// The memory the program holds, as the operating system or the browser reports it (ADR-0053).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.actor.process")]
 pub enum Process {
     /// The bytes of the program resident in memory, as the operating system counts them.
     Resident { bytes: u64 },
@@ -44,7 +48,8 @@ pub enum Process {
 }
 
 /// Bytes held against the most that may be.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.actor.against")]
 pub struct Against {
     pub bytes: u64,
     pub most: u64,
@@ -52,7 +57,8 @@ pub struct Against {
 
 /// One guest's memory: an instance of one blob's code in one part of the engine, which the actors of that blob seated
 /// there share, named by the first of them (ADR-0015).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.actor.guest_memory")]
 pub struct GuestMemory {
     /// The first actor that runs in it.
     pub actor: ActorName,
@@ -63,7 +69,8 @@ pub struct GuestMemory {
 }
 
 /// The bytes one actor holds unsent, against the most it holds, as it last told the engine (ADR-0053).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.actor.backlog")]
 pub struct Backlog {
     pub actor: ActorName,
     pub unsent: Against,

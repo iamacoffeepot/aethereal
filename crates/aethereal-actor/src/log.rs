@@ -2,7 +2,8 @@
 //! what every actor logged most recently, read without naming one (ADR-0053).
 
 use crate::{Fault, Level, Unreadable};
-use aethereal_data::{ActorId, ActorPath};
+use aethereal_data::{ActorId, ActorPath, Plain};
+use alloc::borrow::Cow;
 use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -18,10 +19,10 @@ pub enum Entry {
     EndFailed(Fault),
     /// A resource of this name, given by the actor or given to it, was dropped on its way: no mail carried it, its
     /// mail did not arrive, or the actor did not take it in the turn of the mail it came with (ADR-0010).
-    Dropped(&'static str),
+    Dropped(Cow<'static, str>),
     /// What a source brought the actor, of the kind this names, could not be written as mail, and was dropped
     /// (ADR-0010).
-    Unbrought(&'static str),
+    Unbrought(Cow<'static, str>),
     /// A job the actor ran returned this fault, or its host lost it to a panic, and the actor was told it went
     /// unanswered (ADR-0018).
     JobFaulted(Fault),
@@ -252,14 +253,107 @@ impl Recent<'_> {
 #[derive(Debug)]
 pub struct Named<'a> {
     pub actor: ActorName,
-    pub recorded: &'a Recorded,
+    pub recorded: Cow<'a, Recorded>,
 }
 
 /// How a read names the actor that made an entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.actor.actor_name")]
 pub enum ActorName {
     /// Its path: the actor is live, or ended recently enough for the table to remember its name.
     Path(ActorPath),
     /// Its id alone: it ended longer ago than the table remembers names.
     Unnamed(ActorId),
+}
+
+/// Wire form of [`Entry`] for crossing the WASM guest boundary (ADR-0015, ADR-0053).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.actor.entry_wire")]
+enum EntryWire {
+    Line { level: Level, text: String },
+    Failed(Fault),
+    EndFailed(Fault),
+    Dropped(String),
+    Unbrought(String),
+    JobFaulted(Fault),
+    Unread(Unreadable),
+}
+
+impl EntryWire {
+    fn of(entry: &Entry) -> Self {
+        match entry {
+            Entry::Line { level, text } => Self::Line { level: *level, text: text.clone() },
+            Entry::Failed(fault) => Self::Failed(fault.clone()),
+            Entry::EndFailed(fault) => Self::EndFailed(fault.clone()),
+            Entry::Dropped(name) => Self::Dropped(String::from(name.as_ref())),
+            Entry::Unbrought(name) => Self::Unbrought(String::from(name.as_ref())),
+            Entry::JobFaulted(fault) => Self::JobFaulted(fault.clone()),
+            Entry::Unread(reason) => Self::Unread(*reason),
+        }
+    }
+
+    fn into_entry(self) -> Entry {
+        match self {
+            Self::Line { level, text } => Entry::Line { level, text },
+            Self::Failed(fault) => Entry::Failed(fault),
+            Self::EndFailed(fault) => Entry::EndFailed(fault),
+            Self::Dropped(name) => Entry::Dropped(Cow::Owned(name)),
+            Self::Unbrought(name) => Entry::Unbrought(Cow::Owned(name)),
+            Self::JobFaulted(fault) => Entry::JobFaulted(fault),
+            Self::Unread(reason) => Entry::Unread(reason),
+        }
+    }
+}
+
+/// Wire form of one [`Named`] recent entry.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.actor.named_wire")]
+struct NamedWire {
+    actor: ActorName,
+    by: ActorId,
+    step: u64,
+    entry: EntryWire,
+}
+
+/// Owned, serializable form of [`Recent`] carried across the WASM guest host-call boundary (ADR-0015, ADR-0053).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.actor.recent_wire")]
+pub struct RecentWire {
+    entries: Vec<NamedWire>,
+    next: u64,
+    left: u64,
+}
+
+impl RecentWire {
+    /// Copies `recent` into its wire form for a guest host call.
+    #[must_use]
+    pub fn of(recent: &Recent<'_>) -> Self {
+        let entries = recent
+            .entries
+            .iter()
+            .map(|named| NamedWire {
+                actor: named.actor.clone(),
+                by: named.recorded.by(),
+                step: named.recorded.step(),
+                entry: EntryWire::of(named.recorded.entry()),
+            })
+            .collect();
+
+        Self { entries, next: recent.next, left: recent.left }
+    }
+
+    /// Rebuilds an owned [`Recent`] on the guest side.
+    #[must_use]
+    pub fn into_recent(self) -> Recent<'static> {
+        let entries = self
+            .entries
+            .into_iter()
+            .map(|named| Named {
+                actor: named.actor,
+                recorded: Cow::Owned(Recorded::new(named.by, named.step, named.entry.into_entry())),
+            })
+            .collect();
+
+        Recent { entries, next: self.next, left: self.left }
+    }
 }

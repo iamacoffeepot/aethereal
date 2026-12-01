@@ -268,8 +268,8 @@ impl LoggedEntry {
             Entry::Line { level, text } => Self::Line { level: LogLevel::of(*level), text: text.clone() },
             Entry::Failed(fault) => Self::Failed(String::from(spelled(fault, &mut scratch))),
             Entry::EndFailed(fault) => Self::EndFailed(String::from(spelled(fault, &mut scratch))),
-            Entry::Dropped(name) => Self::Dropped(String::from(*name)),
-            Entry::Unbrought(name) => Self::Unbrought(String::from(*name)),
+            Entry::Dropped(name) => Self::Dropped(String::from(name.as_ref())),
+            Entry::Unbrought(name) => Self::Unbrought(String::from(name.as_ref())),
             Entry::JobFaulted(fault) => Self::JobFaulted(String::from(spelled(fault, &mut scratch))),
             Entry::Unread(reason) => Self::Unread(format!("{reason:?}")),
         }
@@ -541,6 +541,7 @@ mod tests {
     use aethereal_data::ActorId;
     use aethereal_data::to_bytes;
     use core::iter;
+    use std::borrow::Cow;
 
     /// A read of every entry from `since`, at `level` and above, holding `contains`, at most `most`.
     fn read(since: u64, level: LogLevel, contains: &str, most: u32) -> ReadLog {
@@ -597,8 +598,8 @@ mod tests {
             Entry::Line { level: Level::Warn, text: String::from("slow frame") },
             Entry::Failed(fault.clone()),
             Entry::EndFailed(fault.clone()),
-            Entry::Dropped("a texture"),
-            Entry::Unbrought("aether.window.key"),
+            Entry::Dropped(Cow::Borrowed("a texture")),
+            Entry::Unbrought(Cow::Borrowed("aether.window.key")),
             Entry::JobFaulted(fault),
             Entry::Unread(Unreadable::Malformed),
         ];
@@ -651,7 +652,9 @@ mod tests {
                 Recorded::new(ActorId::new(7), *step, entry)
             })
             .collect();
-        let entries = recorded.iter().map(|recorded| Named { actor: ActorName::Unnamed(recorded.by()), recorded });
+        let entries = recorded
+            .iter()
+            .map(|recorded| Named { actor: ActorName::Unnamed(recorded.by()), recorded: Cow::Borrowed(recorded) });
 
         recent_answered(Recent { entries: entries.collect(), next: 9, left: 0 }, &read.filter())
     }

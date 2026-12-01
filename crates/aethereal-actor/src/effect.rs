@@ -6,7 +6,7 @@ use crate::Bytes;
 use crate::{
     BlobId, Declared, Due, ErasedActorRef, Fault, How, Payload, Relying, SeatNumber, Seated, SentAs, Unreadable,
 };
-use aethereal_data::{ActorId, KeyName, KindId, KindName, PathSegment};
+use aethereal_data::{ActorId, KeyName, KindId, KindName, PathSegment, Plain};
 #[cfg(feature = "std")]
 use alloc::vec::Vec;
 
@@ -260,7 +260,8 @@ pub enum Seen {
 }
 
 /// How much a logged line matters (ADR-0009).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.actor.level")]
 pub enum Level {
     Debug,
     Info,

@@ -356,11 +356,11 @@ fn beneath(engine: &Engine, parent: Seated, number: u64) -> Seated {
 }
 
 /// The names of the resources the log of `actor` records as dropped.
-fn dropped(engine: &Engine, actor: Seated) -> Vec<&'static str> {
+fn dropped(engine: &Engine, actor: Seated) -> Vec<&str> {
     engine
         .log(actor)
         .filter_map(|entry| match entry {
-            Entry::Dropped(name) => Some(*name),
+            Entry::Dropped(name) => Some(name.as_ref()),
             _ => None,
         })
         .collect()

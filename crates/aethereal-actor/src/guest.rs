@@ -33,7 +33,7 @@ use crate::records::{
 use crate::section;
 use crate::{
     Above, Actors, ActorsReader, Asked, Asking, BlobHash, BlobId, Bytes, ChildOf, Children, Declared, Due, Ended,
-    Fault, How, Item, Tie, Tied, Unanswered,
+    EngineStats, Fault, How, Item, Recent, RecentWire, Tie, Tied, Unanswered,
 };
 use crate::{Beginning, Birth, BlobType, Closing, Guests, Instances, Keeps, Mail, PinSource, Preparing, Puts, Refused};
 use crate::{
@@ -323,6 +323,14 @@ pub struct Calls {
     /// blob's engine and bits are written at the third address, as 12 bytes, and a pin on it is offered to the call
     /// (ADR-0054).
     pub head: extern "C" fn(u32, u32, u32) -> u32,
+    /// Prepares the encoded [`RecentWire`] from `since` on in the host's reply buffer and answers its byte length
+    /// (ADR-0053): zero when unread.
+    pub recent_len: extern "C" fn(u64) -> u32,
+    /// Prepares the encoded [`EngineStats`] in the host's reply buffer and answers its byte length (ADR-0053): zero
+    /// when unread.
+    pub engine_stats_len: extern "C" fn() -> u32,
+    /// Copies the host's prepared reply buffer into guest memory at the address.
+    pub reply_read: extern "C" fn(u32),
 }
 
 /// What the guest holds: its actors, where its host writes what it hands in, and where it writes what it asked for.
@@ -1870,6 +1878,32 @@ impl Table for Host {
         records::blob_at(&blob).map(Bytes::pin)
     }
 
+    /// Recent log entries across actors from `since` on, asked of the host (ADR-0053).
+    fn recent(&self, since: u64) -> Recent<'_> {
+        let len = (self.calls.recent_len)(since) as usize;
+        if len == 0 {
+            return Recent::nothing(since);
+        }
+        let mut bytes = alloc::vec![0u8; len];
+        (self.calls.reply_read)(address(bytes.as_mut_ptr()));
+        let mut budget = Budget::new(len.saturating_mul(4).max(1024));
+
+        from_bytes::<RecentWire>(&bytes, &mut budget).map_or_else(|_| Recent::nothing(since), RecentWire::into_recent)
+    }
+
+    /// The engine's memory figures, asked of the host (ADR-0053).
+    fn engine_stats(&self) -> EngineStats {
+        let len = (self.calls.engine_stats_len)() as usize;
+        if len == 0 {
+            return EngineStats::Unread;
+        }
+        let mut bytes = alloc::vec![0u8; len];
+        (self.calls.reply_read)(address(bytes.as_mut_ptr()));
+        let mut budget = Budget::new(len.saturating_mul(4).max(1024));
+
+        from_bytes::<EngineStats>(&bytes, &mut budget).unwrap_or(EngineStats::Unread)
+    }
+
     /// A guest's code holds no publisher, so it numbers no publish.
     fn published(&self) -> u64 {
         0
@@ -1948,6 +1982,9 @@ macro_rules! guest {
                 safe fn aethereal_now() -> u64;
                 safe fn aethereal_runs_stage(stage: u64) -> u32;
                 safe fn aethereal_head(kind: u32, len: u32, blob: u32) -> u32;
+                safe fn aethereal_recent_len(since: u64) -> u32;
+                safe fn aethereal_engine_stats_len() -> u32;
+                safe fn aethereal_reply_read(at: u32);
             }
 
             fn put(bytes: Vec<u8>) -> Result<$crate::BlobId, $crate::Refused> {
@@ -1989,6 +2026,9 @@ macro_rules! guest {
                 now: aethereal_now,
                 runs_stage: aethereal_runs_stage,
                 head: aethereal_head,
+                recent_len: aethereal_recent_len,
+                engine_stats_len: aethereal_engine_stats_len,
+                reply_read: aethereal_reply_read,
             };
 
             #[unsafe(no_mangle)]

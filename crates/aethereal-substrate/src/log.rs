@@ -7,6 +7,7 @@ use aethereal_actor::{
     SeatNumber, Seated, Unreadable, What,
 };
 use aethereal_data::ActorId;
+use std::borrow::Cow;
 use std::num::NonZeroUsize;
 
 /// How many entries the view keeps for one actor by default, as `EngineSettings::most_logged` sets it (ADR-0044). An
@@ -114,7 +115,7 @@ pub fn recent(log: &Folded<Log>, since: u64, mut name: impl FnMut(ActorId) -> Ac
             let by = recorded.by();
             let actor = names.entry(by.bits()).or_insert_with(|| name(by)).clone();
 
-            Named { actor, recorded }
+            Named { actor, recorded: Cow::Borrowed(recorded) }
         })
         .collect();
     let stamped = log.shards().map(|logs| logs.step).max().unwrap_or(since);
@@ -224,8 +225,8 @@ fn entry(logged: Logged, left: Option<Entry>, written: &[Arena]) -> Entry {
         }
         Logged::Failed(fault) => Entry::Failed(fault),
         Logged::EndFailed(fault) => Entry::EndFailed(fault),
-        Logged::Dropped(name) => Entry::Dropped(name),
-        Logged::Unbrought(name) => Entry::Unbrought(name),
+        Logged::Dropped(name) => Entry::Dropped(Cow::Borrowed(name)),
+        Logged::Unbrought(name) => Entry::Unbrought(Cow::Borrowed(name)),
         Logged::JobFaulted(fault) => Entry::JobFaulted(fault),
         Logged::Unread(reason) => Entry::Unread(reason),
         Logged::Said { level, text } => Entry::Line { level, text },
