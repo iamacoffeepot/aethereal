@@ -15,7 +15,7 @@ use aethereal_process::Processes;
 use aethereal_store::{Store, StoreSettings};
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Halted, Host, Lifecycle};
-use aethereal_tcp::Tcp;
+use aethereal_tcp::{Tcp, TcpSettings};
 use aethereal_tools::{Call, Called, Caller, Offer, Offered, Output, ToolSheet, Tooling, Tools, Withdraw};
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
@@ -971,4 +971,286 @@ fn an_engine_started_without_a_token_fails_as_it_begins_naming_the_setting() {
         panic!("the program does not start");
     };
     assert!(why.contains("--hub-token"), "{why}");
+}
+
+/// Payload length so `build(vec![0; len])` encodes to exactly `target` bytes.
+fn exact_payload_len<T: Plain>(target: usize, build: impl Fn(Vec<u8>) -> T) -> usize {
+    let probe_len = target - 64;
+    let encoded = bytes_of(&build(vec![0; probe_len])).len();
+    let adjusted = probe_len + target - encoded;
+    assert_eq!(bytes_of(&build(vec![0; adjusted])).len(), target, "encoded frame hits exact target length");
+
+    adjusted
+}
+
+/// Starts a hub with `engine_settings`, `tcp_settings`, and `engines_settings`, returning its harness and bound port.
+fn custom_hub(
+    dir: &Dir,
+    engine_settings: EngineSettings,
+    tcp_settings: TcpSettings,
+    hub_settings: EnginesSettings,
+) -> Result<(Harness<Headless>, u16), Unheard> {
+    let program = Headless::program()
+        .with_engine(engine_settings)
+        .root_with::<Tcp>(tcp_settings)
+        .root_with::<Engines>(hub_settings)
+        .root_with::<Store>(dir.store())
+        .root::<Processes>();
+    let mut harness = Harness::of(program)?;
+    let engines = harness.root::<Engines>();
+    waiting::until(BUDGET, || {
+        harness.step();
+        harness.state(engines).is_ok_and(|state| state.port().is_some())
+    });
+    let Some(port) = harness.state(engines)?.port() else {
+        panic!("`Engines` listens");
+    };
+
+    Ok((harness, port))
+}
+
+#[test]
+fn a_frame_of_most_bytes_is_written_over_a_link_with_default_settings() -> Result<(), Unheard> {
+    // Catches default `most_bytes` (1 MiB) + 4-byte length prefix exceeding default `most_unsent_bytes` (1 MiB),
+    // answering `Wrote::Full` on an empty connection and ending the link at either end.
+    let most = usize::try_from(LinkSettings::default().most_bytes).unwrap_or(usize::MAX);
+    let large_engine =
+        EngineSettings { read_limit: 2 << 20, mail_bytes: 1 << 25, blob_bytes: 1 << 26, ..EngineSettings::default() };
+
+    // Engine end (`Link`) with default `LinkSettings` and default `TcpSettings`.
+    let (listener, port) = hub_socket();
+    let link_settings = LinkSettings { port, token: vec![7; 16], ..LinkSettings::default() };
+    let program = Headless::program()
+        .with_engine(large_engine.clone())
+        .root::<Tcp>()
+        .root::<Tools>()
+        .root_with::<Link>(link_settings);
+    let mut harness = Harness::of(program)?;
+    let stream = accepted(&mut harness, &listener);
+    let (_, stream) = frames::<Up>(&mut harness, stream, 2);
+    offer_say(&mut harness)?;
+    let (_, mut stream) = frames::<Up>(&mut harness, stream, 1);
+
+    let input = bytes_of(&Say { text: String::from("big") });
+    send(
+        &mut stream,
+        &Down::Call {
+            call: 1,
+            revision: 1,
+            tool: String::from("say"),
+            input: input.clone(),
+            within: Within::Unbounded,
+        },
+    );
+    let asked = harness.asked::<Call>()?;
+    let payload_len = exact_payload_len(most, |bytes| Up::Called { call: 1, called: Outcome::Output(bytes) });
+    let big = vec![0x5a; payload_len];
+    let held = harness.put(big.clone())?;
+    harness.reply(asked, &Called::Output(held))?;
+
+    let (answered, mut stream) = frames::<Up>(&mut harness, stream, 1);
+    assert_eq!(answered, vec![Up::Called { call: 1, called: Outcome::Output(big) }]);
+
+    send(
+        &mut stream,
+        &Down::Call { call: 2, revision: 1, tool: String::from("say"), input, within: Within::Unbounded },
+    );
+    let second = harness.asked::<Call>()?;
+    let ok_bytes = bytes_of(&Said { length: 3 });
+    let held_ok = harness.put(ok_bytes.clone())?;
+    harness.reply(second, &Called::Output(held_ok))?;
+    let (answered, _stream) = frames::<Up>(&mut harness, stream, 1);
+    assert_eq!(answered, vec![Up::Called { call: 2, called: Outcome::Output(ok_bytes.clone()) }]);
+
+    // Hub end (`Engines`) with default `EnginesSettings` and default `TcpSettings`.
+    let dir = Dir::new("exact-most-bytes");
+    let engines_settings = EnginesSettings { port: 0, ..EnginesSettings::default() };
+    let (mut hub_harness, hub_port) = custom_hub(&dir, large_engine, TcpSettings::default(), engines_settings)?;
+    let hub_stream = linked_engine(&mut hub_harness, hub_port, 1, vec![sheet("say")])?;
+    let engines = hub_harness.root::<Engines>();
+    let Some(engine_actor) = hub_harness.state(engines)?.engine(0) else {
+        panic!("engine 0 stands");
+    };
+
+    let hub_most = usize::try_from(EnginesSettings::default().most_bytes).unwrap_or(usize::MAX);
+    let call_payload_len = exact_payload_len(hub_most, |bytes| Down::Call {
+        call: 0,
+        revision: 1,
+        tool: String::from("say"),
+        input: bytes,
+        within: Within::Unbounded,
+    });
+    let call_input = vec![0x3c; call_payload_len];
+    let held_input = hub_harness.put(call_input.clone())?;
+    let calling =
+        hub_harness.ask(engine_actor, &CallEngine { revision: 1, tool: String::from("say"), input: held_input })?;
+    let (down_frames, mut hub_stream) = frames::<Down>(&mut hub_harness, hub_stream, 1);
+    assert_eq!(
+        down_frames,
+        vec![Down::Call {
+            call: 0,
+            revision: 1,
+            tool: String::from("say"),
+            input: call_input,
+            within: Within::Unbounded,
+        }]
+    );
+    send(&mut hub_stream, &Up::Called { call: 0, called: Outcome::Output(ok_bytes.clone()) });
+    let result = hub_harness.answer(calling)?;
+    assert_eq!(outcome(&mut hub_harness, result), Answered::Yes(Outcome::Output(ok_bytes)));
+
+    Ok(())
+}
+
+#[test]
+fn a_full_connection_queues_on_the_engine_without_ending_the_link() -> Result<(), Unheard> {
+    // Catches `Wrote::Full` hanging up `Link` and quitting the engine instead of queuing frames until room frees.
+    let most_bytes: u32 = 1 << 20;
+    let payload_bytes: usize = 900 * 1024;
+    let burst: usize = 24;
+    let large_engine =
+        EngineSettings { read_limit: 2 << 20, mail_bytes: 1 << 26, blob_bytes: 1 << 27, ..EngineSettings::default() };
+
+    let (listener, port) = hub_socket();
+    let link_settings = LinkSettings { port, token: vec![9; 16], most_bytes, ..LinkSettings::default() };
+    let program = Headless::program()
+        .with_engine(large_engine)
+        .root_with::<Tcp>(TcpSettings { most_unsent_bytes: most_bytes, ..TcpSettings::default() })
+        .root::<Tools>()
+        .root_with::<Link>(link_settings);
+    let mut harness = Harness::of(program)?;
+    let stream = accepted(&mut harness, &listener);
+    let (_, stream) = frames::<Up>(&mut harness, stream, 2);
+    offer_say(&mut harness)?;
+    let (_, mut stream) = frames::<Up>(&mut harness, stream, 1);
+
+    let input = bytes_of(&Say { text: String::from("burst") });
+    for index in 0..burst {
+        let call = u64::try_from(index).unwrap_or(u64::MAX);
+        send(
+            &mut stream,
+            &Down::Call {
+                call,
+                revision: 1,
+                tool: String::from("say"),
+                input: input.clone(),
+                within: Within::Unbounded,
+            },
+        );
+    }
+    let mut asked_calls = Vec::with_capacity(burst);
+    for _ in 0..burst {
+        asked_calls.push(harness.asked::<Call>()?);
+    }
+    for (index, asked) in asked_calls.into_iter().enumerate() {
+        let marker = u8::try_from(index).unwrap_or(0);
+        let held = harness.put(vec![marker; payload_bytes])?;
+        harness.reply(asked, &Called::Output(held))?;
+    }
+    for _ in 0..8 {
+        harness.step();
+    }
+    assert_eq!(harness.host().engine().lifecycle(), Lifecycle::Running, "Wrote::Full must not quit the engine");
+
+    let (answered, mut stream) = frames::<Up>(&mut harness, stream, burst);
+    assert_eq!(answered.len(), burst);
+    for (index, frame) in answered.into_iter().enumerate() {
+        let expected_call = u64::try_from(index).unwrap_or(u64::MAX);
+        let expected_marker = u8::try_from(index).unwrap_or(0);
+        match frame {
+            Up::Called { call, called: Outcome::Output(bytes) } => {
+                assert_eq!(call, expected_call, "queued answers arrive in order");
+                assert_eq!(bytes.len(), payload_bytes);
+                assert_eq!(bytes[0], expected_marker);
+            }
+            other => panic!("expected queued Output for call {expected_call}, got {other:?}"),
+        }
+    }
+
+    send(
+        &mut stream,
+        &Down::Call { call: 999, revision: 1, tool: String::from("say"), input, within: Within::Unbounded },
+    );
+    let follow = harness.asked::<Call>()?;
+    let ok_bytes = bytes_of(&Said { length: 5 });
+    let held_ok = harness.put(ok_bytes.clone())?;
+    harness.reply(follow, &Called::Output(held_ok))?;
+    let (after, _stream) = frames::<Up>(&mut harness, stream, 1);
+    assert_eq!(after, vec![Up::Called { call: 999, called: Outcome::Output(ok_bytes) }]);
+
+    Ok(())
+}
+
+#[test]
+fn a_full_connection_refuses_one_call_on_the_hub_without_ending_the_link() -> Result<(), Unheard> {
+    // Catches `Wrote::Full` shutting the engine's connection on the hub instead of refusing that one call as busy.
+    let most_bytes: u32 = 1 << 20;
+    let payload_bytes: usize = 900 * 1024;
+    let large_engine =
+        EngineSettings { read_limit: 2 << 20, mail_bytes: 1 << 26, blob_bytes: 1 << 27, ..EngineSettings::default() };
+    let dir = Dir::new("full-backpressure-hub");
+    let engines_settings = EnginesSettings { port: 0, most_bytes, most_calls: 64, ..EnginesSettings::default() };
+    let (mut hub_harness, hub_port) = custom_hub(
+        &dir,
+        large_engine,
+        TcpSettings { most_unsent_bytes: most_bytes, ..TcpSettings::default() },
+        engines_settings,
+    )?;
+    let hub_stream = linked_engine(&mut hub_harness, hub_port, 1, vec![sheet("say")])?;
+    let engines = hub_harness.root::<Engines>();
+    let Some(engine_actor) = hub_harness.state(engines)?.engine(0) else {
+        panic!("engine 0 stands");
+    };
+
+    let mut pending = Vec::new();
+    let mut busy_seen = false;
+    for _ in 0..48 {
+        let held_input = hub_harness.put(vec![0xaa; payload_bytes])?;
+        let calling =
+            hub_harness.ask(engine_actor, &CallEngine { revision: 1, tool: String::from("say"), input: held_input })?;
+        for _ in 0..4 {
+            hub_harness.step();
+        }
+        let expected_out = pending.len() + 1;
+        let actual_out = hub_harness.state(engine_actor)?.calls_out();
+        if actual_out < expected_out {
+            let answered = hub_harness.answer(calling)?;
+            assert_eq!(
+                outcome(&mut hub_harness, answered),
+                Answered::Yes(Outcome::Refused(String::from("the link is busy")))
+            );
+            busy_seen = true;
+            break;
+        }
+        pending.push(calling);
+    }
+    assert!(busy_seen, "expected at least one call refused with 'the link is busy' when socket buffer fills");
+    assert_eq!(listed(&mut hub_harness)?.engines.len(), 1, "engine stays linked after Wrote::Full");
+
+    let ok_bytes = bytes_of(&Said { length: 5 });
+    let sent_count = pending.len();
+    let (received, mut hub_stream) = frames::<Down>(&mut hub_harness, hub_stream, sent_count);
+    for frame in received {
+        let Down::Call { call, .. } = frame else {
+            panic!("expected Down::Call, got {frame:?}");
+        };
+        send(&mut hub_stream, &Up::Called { call, called: Outcome::Output(ok_bytes.clone()) });
+    }
+    for calling in pending {
+        let result = hub_harness.answer(calling)?;
+        assert_eq!(outcome(&mut hub_harness, result), Answered::Yes(Outcome::Output(ok_bytes.clone())));
+    }
+
+    let final_in = hub_harness.put(bytes_of(&Say { text: String::from("after") }))?;
+    let final_call =
+        hub_harness.ask(engine_actor, &CallEngine { revision: 1, tool: String::from("say"), input: final_in })?;
+    let (final_frames, mut hub_stream) = frames::<Down>(&mut hub_harness, hub_stream, 1);
+    let [Down::Call { call, .. }] = final_frames.as_slice() else {
+        panic!("expected final Down::Call, got {final_frames:?}");
+    };
+    send(&mut hub_stream, &Up::Called { call: *call, called: Outcome::Output(ok_bytes.clone()) });
+    let final_result = hub_harness.answer(final_call)?;
+    assert_eq!(outcome(&mut hub_harness, final_result), Answered::Yes(Outcome::Output(ok_bytes)));
+
+    Ok(())
 }

@@ -17,6 +17,9 @@ pub enum Framing {
 /// The most bytes of a length prefix.
 const PREFIX: usize = 4;
 
+/// The length prefix width as a `u64`, for unsent-byte bounds.
+const PREFIX_BYTES: u64 = 4;
+
 /// What a connection's buffer holds at its front, as a framing reads it.
 pub enum Framed {
     /// Not a whole frame yet.
@@ -28,6 +31,15 @@ pub enum Framed {
 }
 
 impl Framing {
+    /// The fewest unsent bytes a connection with this framing must hold so a single legal frame fits on an empty
+    /// connection: under `LengthPrefixed`, `most_bytes` plus its 4-byte length prefix.
+    pub(crate) fn min_unsent_bytes(self) -> u64 {
+        match self {
+            Self::Chunks { .. } => 0,
+            Self::LengthPrefixed { most_bytes } => u64::from(most_bytes) + PREFIX_BYTES,
+        }
+    }
+
     /// The most bytes a connection keeps of what it has read and not yet framed.
     pub(crate) fn most(self) -> usize {
         match self {
