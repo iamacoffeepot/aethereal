@@ -5,7 +5,7 @@ mod peer;
 
 pub use moving::{
     AskKeeper, Asker, Breaker, Dropper, Keep, Keeper, LetGo, Mark, Mover, MoverConfig, Probe, Probing, ProbingSince,
-    Reframer, Report, Score, Scores, Stubborn, Tallier, Tallies, Tally, Unasker,
+    Rallied, Rallier, Rally, Reframer, Report, Score, Scores, Stubborn, Tallier, Tallies, Tally, Unasker,
 };
 pub use peer::{Peer, Rely};
 
@@ -2313,6 +2313,8 @@ aethereal_actor::guest!(
     Asker,
     Unasker,
     Reframer,
+    Rallier,
+    Rallied,
     Litter,
     Homebody,
     Relier,

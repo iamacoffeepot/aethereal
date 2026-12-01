@@ -944,3 +944,43 @@ fn a_group_held_by_an_ask_is_recorded_by_the_guest_that_asked_and_its_steps_coun
     assert_eq!(standings, [asked(1), asked(2), None]);
     Ok(())
 }
+
+#[test]
+fn a_group_whose_guests_keep_mailing_one_another_what_their_new_code_drops_is_parked_after_the_most_flush_steps()
+-> Result<(), Unheard> {
+    // Catches a group held by mail its new code drops that is never parked, though its guests keep sending it: the
+    // rallier and its rallied ping each other, one a step, for ever, so the group would wait on them for ever, on code
+    // its publish replaced; and a park for it that does not name the guest the mail was for, or why.
+    let mut engine = Engine::new(NonZeroUsize::MIN, 1024, 1 << 20, 1 << 23, 0)
+        .with_most_flush_steps(3)
+        .with_guests(Arc::new(Runtime::default()))
+        .ready();
+    let (Ok(first), Ok(second)) = (engine.put_code(ECHO.to_vec()), engine.put_code(ECHO_V2.to_vec())) else {
+        panic!("the echo guest's builds are fit to run");
+    };
+    engine.add_root_from::<echo::Rallier>(&first, &(), &echo::MoverConfig { holds: false })?;
+    let Ok(publisher) = engine.publisher() else {
+        panic!("the engine hands out its publisher once");
+    };
+    engine.add_root::<Library>(&(), Shelves { publisher })?;
+    let mut harness = Harness::bare(engine)?;
+    let (rallier, library) = (harness.root::<echo::Rallier>(), harness.root::<Library>());
+    harness.tell(rallier, &echo::Rally)?;
+    harness.tell(library, &Publish { blob: second })?;
+
+    let mut step = || {
+        harness.step();
+        group_standing(&mut harness, 1).map(|(_, standing)| standing)
+    };
+    let standings = [step(), step(), step(), step()];
+    let parked_on = group_standing(&mut harness, 1).map(|(actor, _)| actor);
+    let version = probe(&mut harness, rallier)?.map(|report| report.version);
+
+    let mailed = |steps| Some(Standing::Waiting { on: WaitsOn::Mail, steps });
+    let reason = "it waited 3 steps, the most a group waits, on mail its old code takes and its new code does not";
+    let parked = Some(Standing::Parked { reason: String::from(reason) });
+    assert_eq!(standings, [mailed(1), mailed(2), mailed(3), parked], "it waits three steps, then is parked");
+    assert_eq!(parked_on, Some(name_of(&mut harness, rallier)), "parked on the guest the last ping was for");
+    assert_eq!(version, Ok(1), "a parked group keeps its old code");
+    Ok(())
+}

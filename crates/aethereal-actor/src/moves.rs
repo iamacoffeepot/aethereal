@@ -75,6 +75,18 @@ pub enum WaitsOn {
     Ask,
 }
 
+impl WaitsOn {
+    /// What the group waits for, in words: what a park for waiting on it too long names.
+    #[must_use]
+    pub const fn what(self) -> &'static str {
+        match self {
+            Self::Later => "a guest that answers `Later`",
+            Self::Mail => "mail its old code takes and its new code does not",
+            Self::Ask => "an answer its new code does not take as its old code does",
+        }
+    }
+}
+
 impl Standings {
     /// The head of the kind `kind`, when code has been published for it.
     #[must_use]

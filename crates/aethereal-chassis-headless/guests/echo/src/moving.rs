@@ -698,3 +698,101 @@ impl Upgrades for Reframer {
         Upgrade::Now
     }
 }
+
+/// A word to a rallier to stand up its rallied and ping it.
+#[derive(Plain)]
+#[kind(name = "aether.guest.rally")]
+pub struct Rally;
+
+/// An actor whose first version, told to rally, stands up a rallied beneath it and pings it, and pings back whoever
+/// pings it, so it and its rallied keep sending each other pings, one a step, which their second versions take no more:
+/// a group that waits for them to stop waits for ever (ADR-0054). It answers a probe with the version of the code that
+/// handled it and how many pings it has taken, and its state's layout is the same in both.
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.rallier")]
+pub struct Rallier {
+    count: u64,
+}
+
+#[cfg(not(echo_v2))]
+#[actor(spawns(Rallied))]
+impl Rallier {
+    fn begin(_: MoverConfig) -> Result<Self, Fault> {
+        Ok(Self { count: 0 })
+    }
+
+    #[request]
+    fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
+        Ok(Report { version: VERSION, count: self.count, first_move: false, kept: 0 })
+    }
+
+    #[tell]
+    fn rally(&mut self, _: Rally, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let rallied: aethereal_actor::ActorRef<Rallied> =
+            turn.spawn(&0, MoverConfig { holds: false }).map_err(|why| crate::unhatched(&why))?;
+        turn.to(rallied).send(&Ping { n: 0 })?;
+
+        Ok(())
+    }
+
+    #[tell]
+    fn ping(&mut self, ping: Ping, turn: &mut Turn<'_, Self, Speaks<(Ping,)>>) -> Result<(), Fault> {
+        self.count += 1;
+        turn.to(*turn.from()).send(&ping)?;
+
+        Ok(())
+    }
+}
+
+#[cfg(echo_v2)]
+#[actor]
+impl Rallier {
+    fn begin(_: MoverConfig) -> Result<Self, Fault> {
+        Ok(Self { count: 0 })
+    }
+
+    #[request]
+    fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
+        Ok(Report { version: VERSION, count: self.count, first_move: false, kept: 0 })
+    }
+}
+
+impl Upgrades for Rallier {
+    fn upgrade(&self) -> Upgrade {
+        Upgrade::Now
+    }
+}
+
+/// What a rallier stands up beneath it: its first version pings back whoever pings it, and its second takes no pings.
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.rallied")]
+pub struct Rallied;
+
+#[cfg(not(echo_v2))]
+#[actor(key = u64, parent = Anywhere)]
+impl Rallied {
+    fn begin(_: MoverConfig) -> Result<Self, Fault> {
+        Ok(Self)
+    }
+
+    #[tell]
+    fn ping(&mut self, ping: Ping, turn: &mut Turn<'_, Self, Speaks<(Ping,)>>) -> Result<(), Fault> {
+        turn.to(*turn.from()).send(&ping)?;
+
+        Ok(())
+    }
+}
+
+#[cfg(echo_v2)]
+#[actor(key = u64, parent = Anywhere)]
+impl Rallied {
+    fn begin(_: MoverConfig) -> Result<Self, Fault> {
+        Ok(Self)
+    }
+}
+
+impl Upgrades for Rallied {
+    fn upgrade(&self) -> Upgrade {
+        Upgrade::Now
+    }
+}

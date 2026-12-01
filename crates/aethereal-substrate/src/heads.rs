@@ -65,8 +65,8 @@ struct Held {
 /// Why a group has not moved.
 enum Why {
     /// It waits on the guest, for what `on` says: it first waited, on any guest, after the step numbered `since`, and
-    /// last after the one numbered `last`.
-    Waiting { on: WaitsOn, since: u64, last: u64 },
+    /// last after the one numbered `last`, and of those steps waited on mail or an ask on its way `flushed` times.
+    Waiting { on: WaitsOn, since: u64, last: u64, flushed: u64 },
     /// It is parked, as the guest did not move, for `reason`.
     Parked { reason: String },
 }
@@ -140,6 +140,16 @@ impl Shard {
         self.looking.iter().copied()
     }
 
+    /// How many steps the group of the publish numbered `publish` has waited on mail or an ask on its way to one of its
+    /// guests that its new code would drop, since it first waited: none when it does not wait (ADR-0054).
+    #[must_use]
+    pub fn flushed(&self, publish: u64) -> u64 {
+        match self.held.get(&publish) {
+            Some(Held { why: Why::Waiting { flushed, .. }, .. }) => *flushed,
+            _ => 0,
+        }
+    }
+
     /// Each kind whose head the publish numbered `publish` made and no later publish has moved, with its head, sorted
     /// by kind: the heads of its group.
     #[must_use]
@@ -172,7 +182,7 @@ impl Shard {
             .filter_map(|(&publish, held)| {
                 let actor = name(held.guest)?;
                 let standing = match &held.why {
-                    Why::Waiting { on, since, last } => {
+                    Why::Waiting { on, since, last, .. } => {
                         let steps = u32::try_from(last.saturating_sub(*since).saturating_add(1)).unwrap_or(u32::MAX);
                         Standing::Waiting { on: *on, steps }
                     }
@@ -221,8 +231,8 @@ impl Shard {
 
     /// Takes in what became of a look at the group of the publish numbered `publish`: a move counts each guest on its
     /// kind's head while that is still the publish's and lets the group go, a wait counts the steps the group has
-    /// waited since it first waited, on whichever guest and for whatever reason, and a park keeps the group from being
-    /// looked at again.
+    /// waited since it first waited, on whichever guest and for whatever reason, and those it waited on mail or an ask,
+    /// and a park keeps the group from being looked at again.
     fn look(&mut self, publish: u64, became: Became) {
         match became {
             Became::Moved(guests) => {
@@ -238,11 +248,12 @@ impl Shard {
                 self.looking.remove(&publish);
             }
             Became::Waiting { guest, kind, on, step } => {
-                let since = match self.held.get(&publish) {
-                    Some(Held { why: Why::Waiting { since, .. }, .. }) => *since,
-                    _ => step,
+                let (since, flushed) = match self.held.get(&publish) {
+                    Some(Held { why: Why::Waiting { since, flushed, .. }, .. }) => (*since, *flushed),
+                    _ => (step, 0),
                 };
-                self.held.insert(publish, Held { guest, kind, why: Why::Waiting { on, since, last: step } });
+                let flushed = flushed + u64::from(on != WaitsOn::Later);
+                self.held.insert(publish, Held { guest, kind, why: Why::Waiting { on, since, last: step, flushed } });
             }
             Became::Parked { guest, kind, reason } => {
                 self.held.insert(publish, Held { guest, kind, why: Why::Parked { reason } });
