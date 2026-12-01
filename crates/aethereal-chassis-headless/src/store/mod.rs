@@ -16,7 +16,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The native host's stockroom (ADR-0039, ADR-0040): the store's directory, `entries/` holding each entry's bytes as
 /// `<hash>` and its record as `<hash>.entry`, beside the `names` file, `running/`, which holds the launch copies, each
-/// marked executable where the host marks files so, and `drops/`, which holds each session's drop box, `drops/<n>`, the
+/// marked executable where the host marks files so, `code/`, which holds each launch's `Code`, `code/<n>`, the
+/// directory the engine it runs reads its guest modules from (ADR-0054), and `drops/`, which holds each session's drop
+/// box, `drops/<n>`, the
 /// one directory of this machine its container is given (ADR-0057). A session's container runs as the user the hub
 /// does, so it writes its box, and the hub reads what it put there. What it is asked is done on a thread of its own, in the order
 /// asked, so the disk never blocks the thread that polls it, and woken once done. One thread is enough: the store asks
@@ -104,9 +106,23 @@ impl Stockroom for StoreDirectory {
         Box::pin(async move { launching.await.unwrap_or(Err(Unkept)) })
     }
 
-    fn unlaunch(&self, copies: Vec<String>) -> Keeping<'_> {
+    fn open_code(&self, launch: u64) -> Launching<'_> {
         let root = self.root.clone();
-        let unlaunching = self.errands.ask(move || disk::unlaunch(&root, &copies));
+        let opening = self.errands.ask(move || disk::open_code(&root, launch));
+
+        Box::pin(async move { opening.await.unwrap_or(Err(Unkept)) })
+    }
+
+    fn place(&self, launch: u64, hashes: Vec<StoreHash>) -> Keeping<'_> {
+        let root = self.root.clone();
+        let placing = self.errands.ask(move || disk::place(&root, launch, &hashes));
+
+        Box::pin(async move { placing.await.unwrap_or(Err(Unkept)) })
+    }
+
+    fn unlaunch(&self, copies: Vec<String>, codes: Vec<u64>) -> Keeping<'_> {
+        let root = self.root.clone();
+        let unlaunching = self.errands.ask(move || disk::unlaunch(&root, &copies, &codes));
 
         Box::pin(async move { unlaunching.await.unwrap_or(Err(Unkept)) })
     }

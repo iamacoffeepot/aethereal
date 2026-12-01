@@ -4,6 +4,7 @@
 mod asks;
 mod engine;
 mod hearing;
+mod placing;
 mod randomness;
 mod settings;
 mod spawned;
@@ -17,6 +18,7 @@ pub use asks::{
 pub use engine::{ChatTo, Chatting, Engine, EngineConfig, Lapsing, Sent, Vouching};
 pub use hearing::{HearTrusted, Hearing, TrustedEngine};
 
+pub use placing::{PlaceModules, Placing};
 pub use settings::EnginesSettings;
 pub use spawned::{Booting, Fetching, LinkedAs, Patience, Runs, Spawned, SpawnedConfig};
 pub use spawning::{Spawn, SpawnEngine, SpawnFor, TerminateEngine, Terminated};
@@ -24,12 +26,12 @@ pub use tokens::{MintFor, MintToken, Minted, Minting, TakeToken, TokenFor};
 
 use crate::{Token, Trust};
 use aethereal_actor::{
-    ActorRef, Answered, Beginning, Ended, Fault, Held, Later, Level, Number, Part, Speaks, Streams, Subscribers, Taken,
-    Turn, actor, path,
+    ActorRef, Answered, Beginning, Ended, Fault, Held, Later, Level, Number, Part, Reply, Speaks, Streams, Subscribers,
+    Taken, Turn, actor, path,
 };
 use aethereal_data::{Bound, Plain};
 use aethereal_process::Exited;
-use aethereal_store::{Binary, StoreHash};
+use aethereal_store::{Binary, Placed, StoreHash};
 use aethereal_tcp::{Accept, Accepting, Framing, Interface, Listen, Listening, Shut, Tcp, Unbound};
 use aethereal_tools::Caller;
 use core::mem;
@@ -149,7 +151,8 @@ const ACCEPTING_WINDOW: NonZeroU32 = NonZeroU32::MIN.saturating_add(3);
 /// build it [`Runs`], until the spawn ends, and when the `Hello` that brings it is taken, tells the spawn its engine's
 /// id ([`LinkedAs`]). The spawn tells it what the request comes to, which it answers, and how its program exited,
 /// which it keeps among the last `most_exited`. Asked to [`TerminateEngine`], it asks a spawned engine's spawn to
-/// [`Stop`], and an engine started outside the hub to [`Shut`] its link.
+/// [`Stop`], and an engine started outside the hub to [`Shut`] its link. Asked to [`PlaceModules`] in a spawned engine's
+/// `Code`, it asks that engine's spawn, which asks the store under its launch, and answers as it is answered.
 ///
 /// Each engine tells it the name it gave and how many tools it holds as they change, so its list is answered at once,
 /// and it watches each engine and spawn, dropping one from its list when it ends.
@@ -438,6 +441,29 @@ impl Engines {
         turn: &mut Turn<'_, Self>,
     ) -> Result<Terminated, Fault> {
         self.handle_terminate_engine(terminate_engine, turn)
+    }
+
+    /// Asks the spawn of the engine named to place the modules in its `Code`, and answers as it answers; an engine the
+    /// hub did not spawn, or one not linked, is answered `NotLaunched`.
+    #[request]
+    fn place_modules(&mut self, place: PlaceModules, turn: &mut Turn<'_, Self>) -> Result<Reply<Placed>, Fault> {
+        self.handle_place_modules(place, turn)
+    }
+
+    /// The spawn's answer to a place, passed on to the request it was asked for: one it never answered fails.
+    #[answer]
+    fn placed(
+        &mut self,
+        (answered, Placing { held }): (Answered<Placed>, Placing),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let placed = match answered {
+            Answered::Yes(placed) => placed,
+            Answered::No(_) => Placed::Failed,
+        };
+        turn.answer(held, &placed)?;
+
+        Ok(())
     }
 
     /// Holds the sender, and tells it each engine linked trusted already: nothing, when it hears already, as it was

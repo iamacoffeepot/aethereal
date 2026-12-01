@@ -1,24 +1,26 @@
 //! The hub's tools: the agent lists engines, reads an engine's tools, calls one, mints a token for an engine it starts
-//! itself, spawns an engine from the store, and terminates one (ADR-0038, ADR-0040).
+//! itself, spawns an engine from the store, places stored guest modules in a spawned engine's `Code`, and terminates
+//! one (ADR-0038, ADR-0040).
 
 mod kinds;
 #[cfg(test)]
 mod tests;
 
 pub use kinds::{
-    DescribeTools, DescribedTools, EngineAnswer, EngineCall, EngineDescription, JsonSheet, SpawnedEngine, ToolSummary,
-    ToolsShown,
+    DescribeTools, DescribedTools, EngineAnswer, EngineCall, EngineDescription, JsonSheet, PlacedModules,
+    SpawnedEngine, ToolSummary, ToolsShown,
 };
 
 use crate::{
     CallEngine, DescribeEngine, Described, Engine, EngineList, EngineTrust, Engines, ListEngines, MintFor, MintToken,
-    Minted, Outcome, Spawn, SpawnEngine, SpawnFor, TerminateEngine, Terminated, TrustOf,
+    Minted, Outcome, PlaceModules, Spawn, SpawnEngine, SpawnFor, TerminateEngine, Terminated, TrustOf,
 };
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
 use aethereal_data::{
     Bound, Budget, Json, JsonError, Plain, Schema, SchemaNodes, from_bytes, from_json, json_schema, to_bytes, to_json,
 };
 use aethereal_process::ExitStatus;
+use aethereal_store::{Binary, Placed};
 use aethereal_tools::{Call, Called, Caller, Done, Output, Tool, ToolSheet, Tooling, first_sentence};
 use std::collections::BTreeMap;
 
@@ -34,6 +36,8 @@ const MINT_TOKEN: &str = "mint_token";
 const SPAWN_ENGINE: &str = "spawn_engine";
 /// The tool that terminates an engine.
 const TERMINATE_ENGINE: &str = "terminate_engine";
+/// The tool that places stored guest modules in a spawned engine's `Code`.
+const PLACE_MODULES: &str = "place_modules";
 
 /// The most bytes one decode of an input, or one walk between JSON and bytes or a schema and JSON Schema, may take.
 const WALK_BYTES: usize = 16 * 1024 * 1024;
@@ -70,6 +74,8 @@ enum Pending {
     Spawning { held: Held<Called> },
     /// `terminate_engine`: `Engines` is asked to terminate engine `engine`.
     Terminating { held: Held<Called>, engine: u32 },
+    /// `place_modules`: `Engines` is asked to place modules in engine `engine`'s `Code`.
+    Placing { held: Held<Called>, engine: u32 },
 }
 
 impl Pending {
@@ -83,7 +89,8 @@ impl Pending {
             | Self::Calling { held, .. }
             | Self::Minting { held }
             | Self::Spawning { held }
-            | Self::Terminating { held, .. } => held,
+            | Self::Terminating { held, .. }
+            | Self::Placing { held, .. } => held,
         }
     }
 }
@@ -102,6 +109,7 @@ enum Reaching {
     Describe(DescribeTools),
     Call(EngineCall),
     Terminate(TerminateEngine),
+    Place(PlaceModules),
 }
 
 impl Reaching {
@@ -110,7 +118,8 @@ impl Reaching {
         match self {
             Self::Describe(DescribeTools { engine, .. })
             | Self::Call(EngineCall { engine, .. })
-            | Self::Terminate(TerminateEngine { engine }) => *engine,
+            | Self::Terminate(TerminateEngine { engine })
+            | Self::Place(PlaceModules { engine, .. }) => *engine,
         }
     }
 }
@@ -131,7 +140,9 @@ struct Converted {
 /// refused before anything is sent, so an engine receives only bytes its schema reads. `mint_token` asks `Engines`
 /// for a token, and answers it with the arguments to start an engine with, for an engine the agent starts itself.
 /// `spawn_engine` asks `Engines` to spawn an engine from the store, and answers its id once it has linked, or refuses
-/// saying how the spawn failed; `terminate_engine` asks `Engines` to terminate an engine, spawned or not.
+/// saying how the spawn failed; `terminate_engine` asks `Engines` to terminate an engine, spawned or not; and
+/// `place_modules` asks `Engines` to place stored modules in the `Code` of an engine it spawned, each as
+/// `<hash>.wasm`, and answers those paths in the order asked.
 ///
 /// An engine's id is a `u32`, as `Engines` counts them: a 64-bit integer's JSON form is a string (ADR-0007), and an
 /// agent writes the `3` it was shown. `list_engines` takes and answers the link's own `ListEngines` and `EngineList`,
@@ -143,7 +154,7 @@ struct Converted {
 /// latest set when it is called, and converts by it.
 ///
 /// A session reaches only the engines it started (ADR-0057). Its `list_engines` is shown only those, linked and ended;
-/// before its `describe_engine`, `call_tool`, or `terminate_engine` reaches an engine, `Engines` is asked the engine's
+/// before its `describe_engine`, `call_tool`, `terminate_engine`, or `place_modules` reaches an engine, `Engines` is asked the engine's
 /// [`TrustOf`], and an engine the session did not start, the owner's or another session's, is refused as one not linked
 /// is, so a refusal does not tell a session which engines the owner runs. What is checked is what is reached: an id is
 /// never given twice, and an engine's trust is fixed as it links. The owner's calls reach every engine, unasked.
@@ -219,7 +230,8 @@ impl EngineTools {
                 | Pending::Calling { .. }
                 | Pending::Minting { .. }
                 | Pending::Spawning { .. }
-                | Pending::Terminating { .. }),
+                | Pending::Terminating { .. }
+                | Pending::Placing { .. }),
                 _,
             ) => (other.into_held(), lost()),
         };
@@ -257,7 +269,8 @@ impl EngineTools {
                 | Pending::Calling { .. }
                 | Pending::Minting { .. }
                 | Pending::Spawning { .. }
-                | Pending::Terminating { .. }),
+                | Pending::Terminating { .. }
+                | Pending::Placing { .. }),
                 _,
             ) => (other.into_held(), lost()),
         };
@@ -300,7 +313,8 @@ impl EngineTools {
             | Pending::Calling { .. }
             | Pending::Minting { .. }
             | Pending::Spawning { .. }
-            | Pending::Terminating { .. }) => (other.into_held(), lost()),
+            | Pending::Terminating { .. }
+            | Pending::Placing { .. }) => (other.into_held(), lost()),
         };
         let called = called.into_called(turn);
         turn.answer(held, &called)?;
@@ -326,7 +340,8 @@ impl EngineTools {
             | Pending::Finding { .. }
             | Pending::Minting { .. }
             | Pending::Spawning { .. }
-            | Pending::Terminating { .. }) => (other.into_held(), lost()),
+            | Pending::Terminating { .. }
+            | Pending::Placing { .. }) => (other.into_held(), lost()),
         };
         let called = called.into_called(turn);
         turn.answer(held, &called)?;
@@ -354,7 +369,8 @@ impl EngineTools {
                 | Pending::Finding { .. }
                 | Pending::Calling { .. }
                 | Pending::Spawning { .. }
-                | Pending::Terminating { .. }),
+                | Pending::Terminating { .. }
+                | Pending::Placing { .. }),
                 _,
             ) => (other.into_held(), lost()),
         };
@@ -382,7 +398,8 @@ impl EngineTools {
             | Pending::Finding { .. }
             | Pending::Calling { .. }
             | Pending::Minting { .. }
-            | Pending::Terminating { .. }) => (other.into_held(), lost()),
+            | Pending::Terminating { .. }
+            | Pending::Placing { .. }) => (other.into_held(), lost()),
         };
         let called = called.into_called(turn);
         turn.answer(held, &called)?;
@@ -415,9 +432,37 @@ impl EngineTools {
                 | Pending::Finding { .. }
                 | Pending::Calling { .. }
                 | Pending::Minting { .. }
-                | Pending::Spawning { .. }),
+                | Pending::Spawning { .. }
+                | Pending::Placing { .. }),
                 _,
             ) => (other.into_held(), lost()),
+        };
+        let called = called.into_called(turn);
+        turn.answer(held, &called)?;
+
+        Ok(())
+    }
+
+    /// Each module's path and the hash placed there, or the refusal saying why nothing, or not all, was placed.
+    #[answer]
+    fn placed(
+        &mut self,
+        (answered, Asking { number }): (Answered<Placed>, Asking),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(pending) = self.calls.remove(&number) else {
+            return Ok(());
+        };
+        let (held, called) = match pending {
+            Pending::Placing { held, engine } => (held, placed(answered, engine)?),
+            other @ (Pending::Listing { .. }
+            | Pending::Checking { .. }
+            | Pending::Describing { .. }
+            | Pending::Finding { .. }
+            | Pending::Calling { .. }
+            | Pending::Minting { .. }
+            | Pending::Spawning { .. }
+            | Pending::Terminating { .. }) => (other.into_held(), lost()),
         };
         let called = called.into_called(turn);
         turn.answer(held, &called)?;
@@ -471,6 +516,15 @@ impl Tool for EngineTools {
                  head and tail of its stderr, bounded), or it did not link in time, when it is stopped.",
                 Output::Value(SchemaNodes::of(&SpawnedEngine::SHAPE)),
             ),
+            ToolSheet::of::<PlaceModules>(
+                PLACE_MODULES,
+                "Places guest modules checked into the store in the `Code` of an engine this hub spawned, each as \
+                 `<hash>.wasm`, so the engine's own `publish` can take the returned paths directly. Each module is a \
+                 stored binary, by a name or its 64-digit hash. Answers the paths placed in `Code`, in the order \
+                 asked. Refused, placing nothing, for a module not stored or an engine the hub did not spawn, and \
+                 when a session did not start it.",
+                Output::Value(SchemaNodes::of(&PlacedModules::SHAPE)),
+            ),
             ToolSheet::of::<TerminateEngine>(
                 TERMINATE_ENGINE,
                 "Terminates an engine. A spawned engine's process is stopped, and an engine started by hand has its \
@@ -522,6 +576,11 @@ fn reach(
             turn.to(path::<Engines>(())).ask(&terminate, &asking)?;
             Pending::Terminating { held, engine: terminate.engine }
         }
+        Reaching::Place(place) => {
+            let engine = place.engine;
+            turn.to(path::<Engines>(())).ask(&place, &asking)?;
+            Pending::Placing { held, engine }
+        }
     };
 
     Ok(pending)
@@ -543,6 +602,7 @@ fn order(tool: &str, input: &[u8]) -> Result<Order, Outcome> {
         MINT_TOKEN => from_bytes::<MintToken>(input, budget).map(|_| Order::Mint),
         SPAWN_ENGINE => from_bytes(input, budget).map(Order::Spawn),
         TERMINATE_ENGINE => from_bytes(input, budget).map(|terminate| Order::Reach(Reaching::Terminate(terminate))),
+        PLACE_MODULES => from_bytes(input, budget).map(|place| Order::Reach(Reaching::Place(place))),
         other => return Err(refused(format!("there is no tool `{other}` here"))),
     };
 
@@ -560,6 +620,26 @@ fn spawned(answered: Answered<Spawn>) -> Result<Outcome, Fault> {
             refused(format!("the engine exited before it linked, {}; its stderr ended: {stderr}", ended(status)))
         }
         Answered::Yes(Spawn::Unlinked) => refused("the engine did not link in time, and was stopped"),
+        Answered::No(_) => refused("`Engines` did not answer"),
+    };
+
+    Ok(called)
+}
+
+/// What `place_modules` answers of what placing in engine `engine`'s `Code` came to: each path placed there, and
+/// otherwise a refusal saying why.
+fn placed(answered: Answered<Placed>, engine: u32) -> Result<Outcome, Fault> {
+    let called = match answered {
+        Answered::Yes(Placed::Ready { paths }) => Outcome::Output(to_bytes(&PlacedModules { paths })?),
+        Answered::Yes(Placed::NotStored { modules }) => {
+            let names: Vec<String> = modules.iter().map(Binary::to_string).collect();
+            refused(format!("nothing was placed: no binary is stored by {}", names.join(", ")))
+        }
+        Answered::Yes(Placed::NotLaunched) => refused(format!(
+            "engine {engine} is not one this hub spawned, linked and running: only an engine `spawn_engine` started \
+             has a `Code` the hub places in"
+        )),
+        Answered::Yes(Placed::Failed) => refused("the hub could not place every module"),
         Answered::No(_) => refused("`Engines` did not answer"),
     };
 

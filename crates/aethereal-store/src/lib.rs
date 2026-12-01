@@ -5,7 +5,8 @@
 //! (ADR-0057), lists the entries with
 //! [`ListStored`], keeps one from pruning with a [`Pin`] or, for as long as
 //! it lives, a [`Hold`], and asks for a copy of one to run with a [`Launch`]
-//! (ADR-0040), which holds it too. No ask gives an entry's bytes back. Each
+//! (ADR-0040), which holds it too and makes an empty `Code` for the engine it runs, where a [`Place`] copies stored
+//! guest modules (ADR-0054). No ask gives an entry's bytes back. Each
 //! copy, write, and removal is a job only this crate makes, done through the
 //! host's [`Stockroom`]: a directory natively. A native host's crate
 //! implements it, bootstraps the root, and serves its stockroom into the
@@ -23,6 +24,7 @@ mod launch;
 mod list;
 mod name;
 mod pin;
+mod place;
 mod record;
 mod settings;
 mod stockroom;
@@ -37,6 +39,7 @@ pub use launch::{Binary, Launch, Launched};
 pub use list::{Entry, ListStored, Stored};
 pub use name::StoreName;
 pub use pin::{Pin, Pinned, Unpin};
+pub use place::{Place, Placed, module_file};
 pub use settings::{StoreConfig, StoreSettings};
 pub use stockroom::{
     Copied, Copying, Keeping, Launching, NamesFile, RecordFile, Recounting, Shelf, Stockroom, Uncopied, Unkept,

@@ -1,35 +1,55 @@
-//! The hub spawning and terminating its engines on the native host (ADR-0040, ADR-0036): a real hub, its store, its
-//! processes, and `Engines`, asked through the harness. Each engine spawned is this test binary itself, checked into
-//! the store and started from its launch copy with the one test, `program`, picked, and told what to do by a
-//! [`Behaviour`], which it reads back from its arguments: one that links runs a real `Link` with the arguments the hub
-//! appended. An engine started by hand is a real `Link` in a harness of its own.
+//! The hub spawning and terminating its engines, and placing guest modules in their `Code`, on the native host
+//! (ADR-0040, ADR-0036, ADR-0054): a real hub, its store, its processes, and `Engines`, asked through the harness.
+//! Each engine spawned is this test binary itself, checked into the store and started from its launch copy with the
+//! one test, `program`, picked, and told what to do by a [`Behaviour`], which it reads back from its arguments: one
+//! that links runs a real `Link` and `Files` with the arguments the hub appended, and one that publishes runs the
+//! library and its tools beside them. An engine started by hand is a real `Link` in a harness of its own.
 #![cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))]
 
 use aethereal_actor::{ActorRef, Answered, ProtocolRef};
 use aethereal_chassis_headless::Headless;
+use aethereal_chassis_headless::guest::Runtime;
 use aethereal_chassis_headless::native::{Invocation, Invoked, NativeLayers};
 use aethereal_chassis_headless::waiting::{self, BUDGET};
-use aethereal_data::{Budget, Plain, from_bytes, to_bytes};
+use aethereal_data::{
+    Budget, FilePath, Json, Kind, Plain, Schema, SchemaNodes, from_bytes, from_json, to_bytes, to_json,
+};
+use aethereal_files::Files;
+use aethereal_guest_echo as echo;
+use aethereal_library::{Library, LibraryTool, Publish, PublishRecord};
 use aethereal_link::{
-    Down, EngineList, EngineListing, EngineTools, EngineToolsConfig, Engines, EnginesSettings, ExitedEngine, Link,
-    LinkSettings, ListEngines, MintFor, Minted, Origin, REVISION, Refusal, Spawn, SpawnEngine, SpawnFor, SpawnedEngine,
-    TerminateEngine, Terminated, Token, Trust, Up,
+    Down, EngineAnswer, EngineCall, EngineList, EngineListing, EngineTools, EngineToolsConfig, Engines,
+    EnginesSettings, ExitedEngine, Link, LinkSettings, ListEngines, MintFor, Minted, Origin, PlaceModules,
+    PlacedModules, REVISION, Refusal, Spawn, SpawnEngine, SpawnFor, SpawnedEngine, TerminateEngine, Terminated, Token,
+    Trust, Up,
 };
 use aethereal_process::{ExitStatus, Processes, ProcessesSettings};
-use aethereal_store::{Binary, CheckIn, CheckedIn, Store, StoreHash, StoreName, StoreSettings, StoredBinary};
+use aethereal_store::{
+    Binary, CheckIn, CheckedIn, Store, StoreHash, StoreName, StoreSettings, StoredBinary, module_file,
+};
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Halted, Host, Lifecycle, Program};
 use aethereal_tcp::Tcp;
-use aethereal_tools::{Call, Called, Caller, Done, Tooling, Tools};
+use aethereal_tools::{Call, Called, Caller, Done, Toolbox, Tooling, Tools};
 use std::io::{self, Read as _, Write as _};
 use std::net::TcpStream;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use std::{env, fs, iter, process, str};
 
 /// The most bytes of a frame, each way, at both ends.
 const MOST_BYTES: u32 = 64 * 1024;
+
+/// The echo guest the build script built.
+const ECHO: &[u8] = include_bytes!(env!("AETHEREAL_GUEST_ECHO"));
+
+/// The echo guest's second build, with its `echo_v2` cfg.
+const ECHO_V2: &[u8] = include_bytes!(env!("AETHEREAL_GUEST_ECHO_V2"));
+
+/// The most bytes one walk between JSON and bytes takes.
+const WALK_BYTES: usize = 1 << 20;
 
 /// What a spawned program this test starts does: one of a few fixed behaviours, each named by a token among its
 /// arguments.
@@ -41,6 +61,8 @@ enum Behaviour {
     ExitsEarly,
     /// Runs until something ends it, never dialing the hub.
     Lingers,
+    /// Runs a real `Link`, as one that links does, beside guests, the library, and its tools `publish` and `upgrades`.
+    Publishes,
 }
 
 /// What a program that exits early writes to its stderr.
@@ -54,7 +76,7 @@ const TOKEN_FILE: &str = "aethereal-token-file=";
 const SPAWNEE: &str = "spawnee";
 
 impl Behaviour {
-    const ALL: [Self; 3] = [Self::Links, Self::ExitsEarly, Self::Lingers];
+    const ALL: [Self; 4] = [Self::Links, Self::ExitsEarly, Self::Lingers, Self::Publishes];
 
     /// The name its token carries.
     const fn name(self) -> &'static str {
@@ -62,6 +84,7 @@ impl Behaviour {
             Self::Links => "links",
             Self::ExitsEarly => "exits-early",
             Self::Lingers => "lingers",
+            Self::Publishes => "publishes",
         }
     }
 
@@ -105,6 +128,21 @@ fn program() {
         Behaviour::Lingers => loop {
             thread::park();
         },
+        Behaviour::Publishes => {
+            // Guests, the library, and its tools held by `Tools` and handed to the hub, beside the link and `Files`.
+            let program = Headless::program()
+                .with_engine(engine())
+                .with_guests(Arc::new(Runtime::default()))
+                .root::<Tcp>()
+                .root::<Tools>()
+                .root_with::<Link>(link_settings())
+                .root::<Files>()
+                .root::<Library>()
+                .root::<Toolbox<(LibraryTool,), Tools>>();
+            let ran = invoked(program, &link).map(|program| program.run().is_ok());
+            let failed = ran != Some(true);
+            process::exit(i32::from(failed));
+        }
     }
 }
 
@@ -113,14 +151,16 @@ fn engine() -> EngineSettings {
     EngineSettings { read_limit: MOST_BYTES, mail_bytes: 1 << 24, ..EngineSettings::default() }
 }
 
-/// A program of a `Link` alone, over `Tools` and `Tcp`.
-type LinkProgram = Program<Headless, (Link, (Tools, (Tcp, ())))>;
+/// A program of a `Link` and `Files`, over `Tools` and `Tcp`: `Files` takes the `--code` the hub appends.
+type LinkProgram = Program<Headless, (Files, (Link, (Tools, (Tcp, ()))))>;
 
-/// An engine of a `Link` alone, read from `args` as a person would type them after its name: `None` when they do not
-/// read.
-fn link_program(args: &[String]) -> Option<LinkProgram> {
-    let link = LinkSettings { most_bytes: MOST_BYTES, ..LinkSettings::default() };
-    let program = Headless::program().with_engine(engine()).root::<Tcp>().root::<Tools>().root_with::<Link>(link);
+/// The settings each engine's link is read with.
+fn link_settings() -> LinkSettings {
+    LinkSettings { most_bytes: MOST_BYTES, ..LinkSettings::default() }
+}
+
+/// `program`, read from `args` as a person would type them after its name: `None` when they do not read.
+fn invoked<R, D>(program: Program<Headless, R, D>, args: &[String]) -> Option<Program<Headless, R, D>> {
     let invocation =
         Invocation::new(iter::once("engine").chain(args.iter().map(String::as_str)), Vec::<(String, String)>::new());
     let Ok(Invoked::Run(program)) = program.read("engine", invocation) else {
@@ -128,6 +168,18 @@ fn link_program(args: &[String]) -> Option<LinkProgram> {
     };
 
     Some(program)
+}
+
+/// An engine of a `Link` and `Files` alone, read from `args`: `None` when they do not read.
+fn link_program(args: &[String]) -> Option<LinkProgram> {
+    let program = Headless::program()
+        .with_engine(engine())
+        .root::<Tcp>()
+        .root::<Tools>()
+        .root_with::<Link>(link_settings())
+        .root::<Files>();
+
+    invoked(program, args)
 }
 
 /// A directory for one test, named for it, removed when dropped: the store kept beneath `store/`, and the file a
@@ -621,6 +673,120 @@ fn spawn_engine_answers_the_linked_engine_and_terminate_engine_answers_done_or_r
     assert!(refuses(&exited, GAVE_UP), "{exited:?}");
     assert!(refuses(&unknown, "no engine 7"), "{unknown:?}");
     assert_eq!(done, Done {});
+
+    Ok(())
+}
+
+/// Checks `bytes` into the hub's store under `name`, written first as a file in `dir`: the hash it was stored by.
+fn check_in(harness: &mut Harness<Headless>, dir: &Dir, name: &str, bytes: &[u8]) -> Result<StoreHash, Unheard> {
+    let file = dir.0.join(name);
+    assert!(fs::write(&file, bytes).is_ok(), "the module is written");
+    let Ok(name) = StoreName::parse(name) else {
+        panic!("the module's name conforms");
+    };
+    let store = harness.root::<Store>();
+    let asked = harness.ask(store, &CheckIn { path: file.display().to_string(), name })?;
+    let Answered::Yes(CheckedIn::Stored(StoredBinary { hash, .. })) = harness.answer(asked)? else {
+        panic!("the module is checked in");
+    };
+
+    Ok(hash)
+}
+
+/// The path in `Code` of a stored module with hash `hash`.
+fn hash_path(hash: StoreHash) -> FilePath {
+    let Ok(path) = FilePath::parse(module_file(hash)) else {
+        panic!("a store hash followed by `.wasm` conforms as a `FilePath`");
+    };
+
+    path
+}
+
+/// What `publish`, called on engine `engine` through the hub's `call_tool`, answers of `paths` in its `Code`: its
+/// record, read back from the JSON the hub converted it to.
+fn published(harness: &mut Harness<Headless>, engine: u32, paths: Vec<FilePath>) -> Result<PublishRecord, Unheard> {
+    let budget = &mut Budget::new(WALK_BYTES);
+    let publish = Publish { paths };
+    let written = to_json(&SchemaNodes::of(&Publish::SHAPE), &bytes_of(&publish), budget)
+        .and_then(|text| Json::parse(text, budget));
+    let Ok(input) = written else {
+        panic!("the publish writes as JSON");
+    };
+    let calling = called(harness, "call_tool", &EngineCall { engine, tool: String::from("publish"), input })?;
+    let EngineAnswer { output } = output(harness, calling);
+    let read = from_json(&SchemaNodes::of(&PublishRecord::SHAPE), output.as_str(), &mut Budget::new(WALK_BYTES));
+    let record = read.ok().and_then(|bytes| from_bytes(&bytes, &mut Budget::new(WALK_BYTES)).ok());
+    let Some(record) = record else {
+        panic!("the engine's answer reads as a publish's record");
+    };
+
+    Ok(record)
+}
+
+#[test]
+fn a_module_placed_in_a_spawned_engines_code_is_published_by_its_returned_path_and_a_rebuild_replaces_its_head()
+-> Result<(), Unheard> {
+    // Catches a spawned engine started without `--code` naming the `Code` the store made for it, so it reads another
+    // directory and finds nothing at the path; a module copied under a name other than `<hash>.wasm` or not whole; a
+    // module placed by its name or its hash resolved to another build; a rebuild overwriting the earlier build's file
+    // or failing to replace its kind's head when published under its new `<hash>.wasm` path; and a batch with a
+    // missing binary placing the other modules instead of refusing all or none.
+    let dir = Dir::new("place");
+    let (mut harness, _, _) = hub(&dir, 60_000)?;
+    let first = check_in(&mut harness, &dir, "echo", ECHO)?;
+    let second = check_in(&mut harness, &dir, "echo-v2", ECHO_V2)?;
+    let linking = called(
+        &mut harness,
+        "spawn_engine",
+        &SpawnEngine { binary: spawnee(), args: Some(args(Behaviour::Publishes, &dir)) },
+    )?;
+    let SpawnedEngine { engine } = output(&mut harness, linking);
+    let Ok(echo) = StoreName::parse("echo") else {
+        panic!("the name conforms");
+    };
+    let Ok(missing) = StoreName::parse("never-checked-in") else {
+        panic!("the name conforms");
+    };
+
+    let by_name = PlaceModules { engine, modules: vec![Binary::Named(echo.clone())] };
+    let placing = called(&mut harness, "place_modules", &by_name)?;
+    let placed_first: PlacedModules = output(&mut harness, placing);
+    let published_first = published(&mut harness, engine, placed_first.paths.clone())?;
+    let by_hash = PlaceModules { engine, modules: vec![Binary::Hash(second)] };
+    let placing = called(&mut harness, "place_modules", &by_hash)?;
+    let placed_second: PlacedModules = output(&mut harness, placing);
+    let published_second = published(&mut harness, engine, placed_second.paths.clone())?;
+    let partial = called(
+        &mut harness,
+        "place_modules",
+        &PlaceModules { engine, modules: vec![Binary::Named(echo), Binary::Named(missing)] },
+    )?;
+    let unknown_engine =
+        called(&mut harness, "place_modules", &PlaceModules { engine: 99, modules: vec![Binary::Hash(first)] })?;
+
+    let first_path = hash_path(first);
+    let second_path = hash_path(second);
+    assert_eq!(placed_first.paths, vec![first_path.clone()]);
+    assert_eq!(placed_second.paths, vec![second_path.clone()]);
+    let PublishRecord::Published { modules: first_modules, .. } = published_first else {
+        panic!("the first publish succeeds: {published_first:?}");
+    };
+    assert_eq!(first_modules.len(), 1);
+    assert_eq!(first_modules[0].path, first_path);
+    assert_eq!(first_modules[0].blob, first.to_string());
+    assert!(first_modules[0].kinds.contains(&echo::Mover::NAME), "{first_modules:?}");
+    let PublishRecord::Published { modules: second_modules, .. } = published_second else {
+        panic!("the second publish succeeds: {published_second:?}");
+    };
+    assert_eq!(second_modules.len(), 1);
+    assert_eq!(second_modules[0].path, second_path);
+    assert_eq!(second_modules[0].blob, second.to_string());
+    assert!(second_modules[0].kinds.contains(&echo::Mover::NAME), "{second_modules:?}");
+    let code = dir.0.join("store").join("code").join("0");
+    assert!(code.join(module_file(first)).is_file(), "the first build stays untouched beside the second");
+    assert!(code.join(module_file(second)).is_file(), "the second build is placed under its own hash");
+    assert!(refuses(&partial, "no binary is stored by never-checked-in"), "{partial:?}");
+    assert!(refuses(&unknown_engine, "not one this hub spawned"), "{unknown_engine:?}");
 
     Ok(())
 }

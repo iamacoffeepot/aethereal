@@ -65,12 +65,12 @@ pub type Copying<'a> = Pin<Box<dyn Future<Output = Result<Copied, Uncopied>> + '
 pub type Recounting<'a> = Pin<Box<dyn Future<Output = Result<Shelf, Unkept>> + 'a>>;
 /// A write or a removal in the stockroom, as it does it.
 pub type Keeping<'a> = Pin<Box<dyn Future<Output = Result<(), Unkept>> + 'a>>;
-/// A launch copy, as the stockroom makes it: its absolute path once made.
+/// A launch copy or a launch's `Code`, as the stockroom makes it: its absolute path once made.
 pub type Launching<'a> = Pin<Box<dyn Future<Output = Result<String, Unkept>> + 'a>>;
 
-/// The host's stockroom, where the store keeps each entry's bytes, its record, and the names file (ADR-0039), and the
-/// launch copies it hands out to run (ADR-0040): a directory natively. A host serves it into the services its runners hand every job (ADR-0034); a browser serves
-/// none, and bootstraps no store.
+/// The host's stockroom, where the store keeps each entry's bytes, its record, and the names file (ADR-0039), the
+/// launch copies it hands out to run, and each launch's `Code` (ADR-0040): a directory natively. A host serves it into
+/// the services its runners hand every job (ADR-0034); a browser serves none, and bootstraps no store.
 ///
 /// Nothing it does blocks the thread that polls it: a host whose disk blocks works on threads of its own, and wakes
 /// what it was asked once it is done. The store asks one thing of it at a time, so what it is asked is done in order.
@@ -91,7 +91,7 @@ pub trait Stockroom: Send + Sync {
 
     /// Reads every record and the names file. On the way it removes what a check-in or a write cut short left: an
     /// entry without its record, a record without its entry, and a copy or a write never finished; and every launch
-    /// copy, as nothing the store began before runs from one.
+    /// copy and every launch's `Code`, as nothing the store began before runs from one.
     fn count(&self) -> Recounting<'_>;
 
     /// Writes each of `records` and then the names file, each whole: each is written beside itself and renamed over
@@ -106,6 +106,16 @@ pub trait Stockroom: Send + Sync {
     /// it has not removed; a file already of that name, which a removal missed, is replaced.
     fn launch(&self, hash: StoreHash, copy: String) -> Launching<'_>;
 
-    /// Removes the launch copies `copies` name. One already gone, or never made, is not missed.
-    fn unlaunch(&self, copies: Vec<String>) -> Keeping<'_>;
+    /// Makes the `Code` of the launch numbered `launch`, empty, replacing whatever a removal missed there, and answers
+    /// its absolute path.
+    fn open_code(&self, launch: u64) -> Launching<'_>;
+
+    /// Copies each of `hashes`' entries to `<hash>.wasm` in the `Code` of the launch numbered `launch`, checking that
+    /// its bytes still hash to it. Each is written beside its target and renamed into place once whole; one already
+    /// there is left as it is, since a file named for its hash never changes.
+    fn place(&self, launch: u64, hashes: Vec<StoreHash>) -> Keeping<'_>;
+
+    /// Removes the launch copies `copies` name, and the `Code` of each launch `codes` numbers, with all it holds. One
+    /// already gone, or never made, is not missed.
+    fn unlaunch(&self, copies: Vec<String>, codes: Vec<u64>) -> Keeping<'_>;
 }

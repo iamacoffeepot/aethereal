@@ -248,14 +248,14 @@ fn hub(dir: &Dir) -> Result<(Harness<Headless>, u16, ProtocolRef<Tooling>), Unhe
     waiting::until(BUDGET, || {
         harness.step();
         let listens = harness.state(engines).is_ok_and(|engines| engines.port().is_some());
-        let holds = harness.state(stand).is_ok_and(|stand| stand.table.len() == 6);
+        let holds = harness.state(stand).is_ok_and(|stand| stand.table.len() == 7);
         listens && holds
     });
     let Some(port) = harness.state(engines)?.port() else {
         panic!("`Engines` listens");
     };
     let Some(worker) = harness.state(stand)?.table.tool("call_tool").map(|held| held.worker) else {
-        panic!("the toolbox offers the hub's six tools, and the holder takes them");
+        panic!("the toolbox offers the hub's seven tools, and the holder takes them");
     };
 
     Ok((harness, port, worker))
