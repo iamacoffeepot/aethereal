@@ -153,6 +153,17 @@ impl Waiting {
         true
     }
 
+    /// Each request and job it waits on, with its count, in no order: what a move onto new code reads, as the new code
+    /// must hand each one's answer as the old would (ADR-0054).
+    pub(super) fn awaits(&self) -> impl Iterator<Item = (u64, &Awaited)> + '_ {
+        let filed = match &self.asks {
+            Asks::Never => None,
+            Asks::Waits(filed) => Some(filed.iter()),
+        };
+
+        filed.into_iter().flatten().map(|(count, awaited)| (*count, awaited))
+    }
+
     /// The kind it waits on the request of the count `count` to be answered with, when it still waits on it.
     #[cfg(any(test, feature = "harness"))]
     pub(super) fn answer_of(&self, count: u64) -> Option<aethereal_data::KindId> {

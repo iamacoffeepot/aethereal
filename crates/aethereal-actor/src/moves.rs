@@ -55,11 +55,41 @@ pub struct Behind {
 /// Where a publish's group that has not moved stands (ADR-0054).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Standing {
-    /// The guest answered `Later`, which holds the group, as the group was looked at after each of this many steps.
-    Later { steps: u32 },
+    /// It waits on the guest, for what `on` says, as the group was looked at after each of this many steps: its old
+    /// code runs the next step, and the group is looked at again.
+    Waiting { on: WaitsOn, steps: u32 },
     /// The group did not move, as the guest did not, for `reason`: every guest of it runs its old code until one of its
     /// heads moves again.
     Parked { reason: String },
+}
+
+/// What a group waits for of the guest it waits on (ADR-0054).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitsOn {
+    /// The guest answered `Later`.
+    Later,
+    /// Mail its old code takes and its new code does not, or, for a request, does not answer with the kind its old
+    /// code does, is on its way to it: its old code takes it first.
+    Mail,
+    /// A request or job it asked still waits on its answer, which its new code has no handler for, or would hand with
+    /// another kind of context than the one the ask kept: its old code takes the answer first.
+    Ask,
+    /// The ending of an actor it watched is on its way to it, and its new code has no handler for endings: its old
+    /// code takes it first.
+    Ending,
+}
+
+impl WaitsOn {
+    /// What the group waits for, in words: what a park for waiting on it too long names.
+    #[must_use]
+    pub const fn what(self) -> &'static str {
+        match self {
+            Self::Later => "a guest that answers `Later`",
+            Self::Mail => "mail its new code does not take as its old code does",
+            Self::Ask => "an answer its new code does not take as its old code does",
+            Self::Ending => "the ending of an actor it watched, which its new code has no handler for",
+        }
+    }
 }
 
 impl Standings {

@@ -9,7 +9,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-use crate::{AnsweredWith, Beneath, Declared, Handler, Role, Spawner, StateSchema, TypeSegment, Unfit};
+use crate::{AnsweredWith, Beneath, Declared, Handler, Spawner, StateSchema, TypeSegment, Unfit};
 use aethereal_data::{Budget, Keyed, KindId, KindName, Plain, SchemaNodes, Shape, from_bytes};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -68,13 +68,14 @@ pub struct Segment {
     pub keyed: Key,
 }
 
-/// What a handler handles, as a section holds it, and for mail of a kind, what it answers with (ADR-0059).
+/// What a handler handles, as a section holds it: for mail of a kind, with what it answers with (ADR-0059), and for
+/// what became of a request, with the kind of the context it is handed (ADR-0054).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 pub enum Handled {
     Kind { kind: KindId, answers: Answers },
     Ended,
     Others,
-    Answer { kind: KindId },
+    Answer { kind: KindId, context: KindId },
     Stage { kind: KindId },
 }
 
@@ -323,22 +324,22 @@ const fn handlers(out: &mut [u8], at: usize, handlers: &[Handler]) -> usize {
     let mut at = count(out, at, handlers.len());
     let mut index = 0;
     while index < handlers.len() {
-        let handler = &handlers[index];
-        at = match handler.role() {
-            Role::Kind(kind) => {
+        at = match handlers[index] {
+            Handler::Kind { kind, answer: answered } => {
                 let at = count(out, at, 0);
                 let at = id(out, at, kind);
 
-                answer(out, at, handler.answer())
+                answer(out, at, answered)
             }
-            Role::Ended => count(out, at, 1),
-            Role::Others => count(out, at, 2),
-            Role::Answer(kind) => {
+            Handler::Ended => count(out, at, 1),
+            Handler::Others => count(out, at, 2),
+            Handler::Answer { kind, context } => {
                 let at = count(out, at, 3);
+                let at = id(out, at, kind);
 
-                id(out, at, kind)
+                id(out, at, context)
             }
-            Role::Stage(kind) => {
+            Handler::Stage(kind) => {
                 let at = count(out, at, 4);
 
                 id(out, at, kind)
@@ -362,13 +363,15 @@ impl Made {
     #[must_use]
     pub fn leak(&self) -> &'static Declared {
         let name: &'static KindName = Box::leak(Box::new(self.name.clone()));
-        let handlers = self.handlers.iter().map(|handled| match handled {
-            Handled::Kind { kind, answers: Answers::Nothing } => Handler::answering(*kind, AnsweredWith::NOTHING),
-            Handled::Kind { kind, answers: Answers::Kind { id } } => Handler::answering(*kind, AnsweredWith::kind(*id)),
-            Handled::Ended => Handler::new(Role::Ended),
-            Handled::Others => Handler::new(Role::Others),
-            Handled::Answer { kind } => Handler::new(Role::Answer(*kind)),
-            Handled::Stage { kind } => Handler::new(Role::Stage(*kind)),
+        let handlers = self.handlers.iter().map(|handled| match *handled {
+            Handled::Kind { kind, answers: Answers::Nothing } => Handler::Kind { kind, answer: AnsweredWith::NOTHING },
+            Handled::Kind { kind, answers: Answers::Kind { id } } => {
+                Handler::Kind { kind, answer: AnsweredWith::kind(id) }
+            }
+            Handled::Ended => Handler::Ended,
+            Handled::Others => Handler::Others,
+            Handled::Answer { kind, context } => Handler::Answer { kind, context },
+            Handled::Stage { kind } => Handler::Stage(kind),
         });
         let handlers: &'static [Handler] = Box::leak(handlers.collect::<Box<[Handler]>>());
         let keyed = match self.keyed {

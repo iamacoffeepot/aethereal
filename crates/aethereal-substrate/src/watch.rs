@@ -52,6 +52,13 @@ pub struct Notice {
 }
 
 impl Shard {
+    /// Whether the actor `watcher` watches an actor in this part whose ending is still to come, as of the last
+    /// settle: what a move onto code with no handler for endings reads (ADR-0054). A walk over every watch the part
+    /// keeps, as they are kept by the actor watched.
+    pub fn is_watching(&self, watcher: ActorId) -> bool {
+        self.watched.values().any(|watchers| watchers.contains_key(&watcher.bits()))
+    }
+
     /// Pairs the step's watches and endings, each under the actor watched, and adds to `forward` an ending for each
     /// watcher.
     pub fn settle(&mut self, forward: &mut Vec<Notice>) {
