@@ -33,6 +33,7 @@
 mod clipboard;
 mod cursor;
 mod event;
+#[cfg(feature = "host")]
 mod host;
 mod keys;
 mod perform;
@@ -46,9 +47,10 @@ pub use clipboard::{
     Clipboard, ClipboardRead, ClipboardReading, ClipboardWriting, ClipboardWritten, Copied, Pasted, ReadClipboard,
     WriteClipboard,
 };
-pub use cursor::{Cursor, CursorImage, CursorUnfit, CursorUnmade, MOST_CURSOR_SIDE, MadeCursors, ShowCursor};
+pub use cursor::{Cursor, CursorImage, CursorUnfit, MOST_CURSOR_SIDE, ShowCursor};
 pub use event::{Button, Event, Mode, Subscribe, Surface, Unsubscribe};
-pub use host::{Hosting, InitialWindow, InitialWindows, Opening, WindowFeed};
+#[cfg(feature = "host")]
+pub use host::{CursorUnmade, Hosting, InitialWindow, InitialWindows, MadeCursors, Opening, WindowFeed};
 pub use keys::{KeyEvent, KeyHearer, KeySet, Keyed, KeysEntry, KeysListed};
 pub use perform::{Input, MOST_INPUTS, MOST_NAME_BYTES, MOST_TEXT_BYTES, Perform, Performed, Unperformed};
 pub use pointing::{Hearer, Hearing, Over, Picked, Pinned, Pointed, PointerEvent, Probed, Reach, SubscribeProbes};

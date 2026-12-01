@@ -1,0 +1,49 @@
+//! Host-side validation of text creation and run updates (ADR-0052).
+
+use crate::text::{CreateText, MOST_RUN_BYTES, Outline, Run, SIZES, TextRefused, Wrap, widest_outline};
+
+/// Checks a text before it is made: its size, its runs, its wrap width, its outline against its size, and that its
+/// font is kept, as `has_font` says.
+///
+/// # Errors
+///
+/// Why it would not be made as asked.
+pub fn check(create: &CreateText, has_font: bool) -> Result<(), TextRefused> {
+    let (smallest, largest) = SIZES;
+    let sized = (smallest..=largest).contains(&create.size);
+    if !sized {
+        return Err(TextRefused::Size);
+    }
+    check_runs(&create.runs)?;
+    if let Wrap::At { width } = create.wrap {
+        let wraps = width.is_finite() && width > 0.0;
+        if !wraps {
+            return Err(TextRefused::Wrap);
+        }
+    }
+    if let Outline::Of { width, .. } = create.outline {
+        let fits = (0.0..=widest_outline(create.size)).contains(&width);
+        if !fits {
+            return Err(TextRefused::Outline);
+        }
+    }
+    if !has_font {
+        return Err(TextRefused::Font);
+    }
+
+    Ok(())
+}
+
+/// Checks that `runs` hold at most [`MOST_RUN_BYTES`] of text together.
+///
+/// # Errors
+///
+/// [`TextRefused::Runs`] when they hold more.
+pub fn check_runs(runs: &[Run]) -> Result<(), TextRefused> {
+    let bytes: u64 = runs.iter().map(|run| run.text.len() as u64).sum();
+    if bytes > MOST_RUN_BYTES {
+        return Err(TextRefused::Runs { bytes });
+    }
+
+    Ok(())
+}

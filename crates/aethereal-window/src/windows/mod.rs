@@ -5,8 +5,6 @@
 //! also asks its host to show the cursor each window's actor asks for, which nothing answers (ADR-0055).
 
 mod asked;
-#[cfg(test)]
-mod tests;
 
 pub use asked::{
     AllowIme, CloseWindow, Closed, ImeAllowed, ListWindows, Listed, Logical, ModeSet, MoveWindow, Moved, OpenWindow,

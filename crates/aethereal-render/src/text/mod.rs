@@ -5,19 +5,12 @@
 //! measures a text, laid out as the renderer lays it out, in its own turn. What is asked is checked here; what is kept
 //! is the render root's.
 
-pub(crate) mod atlas;
-mod carets;
-pub(crate) mod faces;
-pub mod generate;
-pub(crate) mod glyph_program;
+pub(crate) mod carets;
 pub(crate) mod layout;
-mod measure;
-pub(crate) mod placement;
-#[cfg(test)]
-mod tests;
+pub(crate) mod measure;
 
 use crate::font::FontRefused;
-use crate::font::msdf::{BASE_PIXELS_PER_EM, DEFAULT_PADDING};
+use crate::font::{BASE_PIXELS_PER_EM, DEFAULT_PADDING};
 use crate::frame::Frame;
 use crate::pass::{Pass, PassName};
 use crate::placement::{JoinRefused, PlacementId};
@@ -370,49 +363,3 @@ pub fn widest_outline(size: f32) -> f32 {
 
 /// How far outside a rim's outer edge the glyph program smooths it, in pixels.
 const SMOOTHED_OUTSIDE: f32 = 0.5;
-
-/// Checks a text before it is made: its size, its runs, its wrap width, its outline against its size, and that its
-/// font is kept, as `has_font` says.
-///
-/// # Errors
-///
-/// Why it would not be made as asked.
-pub(crate) fn check(create: &CreateText, has_font: bool) -> Result<(), TextRefused> {
-    let (smallest, largest) = SIZES;
-    let sized = (smallest..=largest).contains(&create.size);
-    if !sized {
-        return Err(TextRefused::Size);
-    }
-    check_runs(&create.runs)?;
-    if let Wrap::At { width } = create.wrap {
-        let wraps = width.is_finite() && width > 0.0;
-        if !wraps {
-            return Err(TextRefused::Wrap);
-        }
-    }
-    if let Outline::Of { width, .. } = create.outline {
-        let fits = (0.0..=widest_outline(create.size)).contains(&width);
-        if !fits {
-            return Err(TextRefused::Outline);
-        }
-    }
-    if !has_font {
-        return Err(TextRefused::Font);
-    }
-
-    Ok(())
-}
-
-/// Checks that `runs` hold at most [`MOST_RUN_BYTES`] of text together.
-///
-/// # Errors
-///
-/// [`TextRefused::Runs`] when they hold more.
-pub(crate) fn check_runs(runs: &[Run]) -> Result<(), TextRefused> {
-    let bytes: u64 = runs.iter().map(|run| run.text.len() as u64).sum();
-    if bytes > MOST_RUN_BYTES {
-        return Err(TextRefused::Runs { bytes });
-    }
-
-    Ok(())
-}

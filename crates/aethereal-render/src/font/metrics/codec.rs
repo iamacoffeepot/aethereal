@@ -5,51 +5,51 @@ use super::MetricsMalformed;
 
 /// Bytes being written.
 #[derive(Debug, Default)]
-pub(in crate::font) struct Writer {
+pub struct Writer {
     bytes: Vec<u8>,
 }
 
 impl Writer {
     /// The bytes written.
-    pub(in crate::font) fn into_bytes(self) -> Vec<u8> {
+    pub fn into_bytes(self) -> Vec<u8> {
         self.bytes
     }
 
     /// Writes `value`.
-    pub(in crate::font) fn u8(&mut self, value: u8) {
+    pub fn u8(&mut self, value: u8) {
         self.bytes.push(value);
     }
 
     /// Writes `value`.
-    pub(in crate::font) fn u16(&mut self, value: u16) {
+    pub fn u16(&mut self, value: u16) {
         self.bytes.extend(value.to_le_bytes());
     }
 
     /// Writes `value`.
-    pub(in crate::font) fn i16(&mut self, value: i16) {
+    pub fn i16(&mut self, value: i16) {
         self.bytes.extend(value.to_le_bytes());
     }
 
     /// Writes `value`.
-    pub(in crate::font) fn u32(&mut self, value: u32) {
+    pub fn u32(&mut self, value: u32) {
         self.bytes.extend(value.to_le_bytes());
     }
 
     /// Writes a list's count.
-    pub(in crate::font) fn count(&mut self, count: usize) {
+    pub fn count(&mut self, count: usize) {
         self.bytes.extend((count as u64).to_le_bytes());
     }
 }
 
 /// Bytes being read, from the front.
 #[derive(Debug)]
-pub(in crate::font) struct Reader<'a> {
+pub struct Reader<'a> {
     bytes: &'a [u8],
 }
 
 impl<'a> Reader<'a> {
     /// Reads `bytes` from their start.
-    pub(in crate::font) const fn new(bytes: &'a [u8]) -> Self {
+    pub const fn new(bytes: &'a [u8]) -> Self {
         Self { bytes }
     }
 
@@ -62,28 +62,28 @@ impl<'a> Reader<'a> {
     }
 
     /// The next byte.
-    pub(in crate::font) fn u8(&mut self) -> Result<u8, MetricsMalformed> {
+    pub fn u8(&mut self) -> Result<u8, MetricsMalformed> {
         self.take().map(u8::from_le_bytes)
     }
 
     /// The next unsigned 16-bit number.
-    pub(in crate::font) fn u16(&mut self) -> Result<u16, MetricsMalformed> {
+    pub fn u16(&mut self) -> Result<u16, MetricsMalformed> {
         self.take().map(u16::from_le_bytes)
     }
 
     /// The next signed 16-bit number.
-    pub(in crate::font) fn i16(&mut self) -> Result<i16, MetricsMalformed> {
+    pub fn i16(&mut self) -> Result<i16, MetricsMalformed> {
         self.take().map(i16::from_le_bytes)
     }
 
     /// The next unsigned 32-bit number.
-    pub(in crate::font) fn u32(&mut self) -> Result<u32, MetricsMalformed> {
+    pub fn u32(&mut self) -> Result<u32, MetricsMalformed> {
         self.take().map(u32::from_le_bytes)
     }
 
     /// The next list's count, of records each at least `bytes` bytes long, refused when the bytes left could not hold
     /// that many: so nothing is taken for a list longer than the bytes.
-    pub(in crate::font) fn count(&mut self, bytes: usize) -> Result<usize, MetricsMalformed> {
+    pub fn count(&mut self, bytes: usize) -> Result<usize, MetricsMalformed> {
         let short = MetricsMalformed::CutShort;
         let count = usize::try_from(u64::from_le_bytes(self.take()?)).map_err(|_| short)?;
         let needs = count.checked_mul(bytes).ok_or(short)?;
@@ -99,7 +99,7 @@ impl<'a> Reader<'a> {
     /// # Errors
     ///
     /// [`MetricsMalformed::Trailing`] when bytes are left.
-    pub(in crate::font) const fn end(self) -> Result<(), MetricsMalformed> {
+    pub const fn end(self) -> Result<(), MetricsMalformed> {
         if !self.bytes.is_empty() {
             return Err(MetricsMalformed::Trailing);
         }

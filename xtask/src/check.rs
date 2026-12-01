@@ -113,6 +113,25 @@ impl Job {
                     ],
                     env: NO_ENV,
                 },
+                // Capability crates a wasm guest names for their mail kinds without their host/GPU side (ADR-0001).
+                LintStep {
+                    args: &[
+                        "clippy",
+                        "-p",
+                        "aethereal-render",
+                        "-p",
+                        "aethereal-window",
+                        "-p",
+                        "aethereal-pace",
+                        "--no-default-features",
+                        "--target",
+                        "wasm32-unknown-unknown",
+                        "--",
+                        "-D",
+                        "warnings",
+                    ],
+                    env: NO_ENV,
+                },
                 // Excluded from the workspace: lint the headless chassis's wasm32 echo guest explicitly.
                 LintStep {
                     args: &[
