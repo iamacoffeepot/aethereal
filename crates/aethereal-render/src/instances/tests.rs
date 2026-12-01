@@ -14,13 +14,15 @@ fn layout() -> VertexLayout {
 fn instances_hold_whole_records_within_their_room() {
     // Catches records counted in bytes, records past the room let through, which the upload would write past the
     // buffer, or room past what the GPU puts in a buffer.
-    let held = check(&layout(), 4, &[0; 36], 1 << 20);
-    let empty = check(&layout(), 4, &[], 1 << 20);
-    let full = check(&layout(), 4, &[0; 48], 1 << 20);
-    let past = check(&layout(), 4, &[0; 60], 1 << 20);
-    let torn = check(&layout(), 4, &[0; 13], 1 << 20);
-    let none = check(&layout(), 0, &[], 1 << 20);
-    let roomy = check(&layout(), 4, &[], 47);
+    let limits = wgpu::Limits::default();
+    let tight = wgpu::Limits { max_buffer_size: 47, ..wgpu::Limits::default() };
+    let held = check(&layout(), 4, &[0; 36], &limits);
+    let empty = check(&layout(), 4, &[], &limits);
+    let full = check(&layout(), 4, &[0; 48], &limits);
+    let past = check(&layout(), 4, &[0; 60], &limits);
+    let torn = check(&layout(), 4, &[0; 13], &limits);
+    let none = check(&layout(), 0, &[], &limits);
+    let roomy = check(&layout(), 4, &[], &tight);
 
     assert_eq!([held, empty, full], [Ok(3), Ok(0), Ok(4)]);
     assert_eq!(past, Err(InstancesRefused::Records { bytes: 60 }));
@@ -32,12 +34,19 @@ fn instances_hold_whole_records_within_their_room() {
 #[test]
 fn a_record_layout_no_buffer_could_have_is_refused() {
     // Catches a layout left unchecked, which WebGPU refuses as a pipeline or a draw reads it.
+    let limits = wgpu::Limits::default();
     let mut torn = layout();
     torn.stride = 10;
+    let mut wide = layout();
+    wide.stride = limits.max_vertex_buffer_array_stride + 4;
 
     assert_eq!(
-        check(&torn, 4, &[], 1 << 20),
+        check(&torn, 4, &[], &limits),
         Err(InstancesRefused::Layout { why: MeshRefused::Stride { stride: 10 } })
+    );
+    assert_eq!(
+        check(&wide, 4, &[], &limits),
+        Err(InstancesRefused::Layout { why: MeshRefused::Stride { stride: wide.stride } })
     );
 }
 
