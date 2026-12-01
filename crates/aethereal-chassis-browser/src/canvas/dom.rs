@@ -189,11 +189,93 @@ fn screen(device_pixel_ratio: f64) -> f64 {
     }
 }
 
+/// Which Alt-family modifier a `keydown` reports held.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Alt {
+    /// Neither Alt nor `AltGraph`.
+    #[default]
+    None,
+    /// Plain Alt, without `AltGraph`.
+    Plain,
+    /// `AltGraph` (whether or not the page also sets `altKey`).
+    Graph,
+}
+
+impl Alt {
+    /// From the page's `altKey` and `getModifierState("AltGraph")` flags.
+    #[must_use]
+    pub const fn of(alt: bool, alt_graph: bool) -> Self {
+        if alt_graph {
+            Self::Graph
+        } else if alt {
+            Self::Plain
+        } else {
+            Self::None
+        }
+    }
+}
+
+/// Which modifier keys a `keydown` reports held.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub ctrl: bool,
+    pub meta: bool,
+    pub alt: Alt,
+}
+
+impl Modifiers {
+    /// Whether these modifiers mark a chord that types nothing: Meta, or Ctrl without Alt or `AltGraph`. On Windows
+    /// and several layouts `AltGr` reports Ctrl and Alt together (or `AltGraph`), which types characters such as `@`,
+    /// `{`, `[`, and `|` (ADR-0051).
+    #[must_use]
+    pub const fn is_typing_chord(self) -> bool {
+        is_chord(self.ctrl, self.meta, !matches!(self.alt, Alt::None))
+    }
+
+    /// Whether these modifiers mark a browser shortcut chord whose default should stay with the page: Meta, Ctrl
+    /// without Alt or `AltGraph` (such as reload or tab switching), or plain Alt without Ctrl or `AltGraph` (such as
+    /// `Alt+ArrowLeft` for history navigation). `AltGr` (`Ctrl+Alt` or `AltGraph`) is not a browser chord.
+    #[must_use]
+    pub const fn is_browser_chord(self) -> bool {
+        let plain_alt = matches!(self.alt, Alt::Plain) && !self.ctrl;
+
+        self.is_typing_chord() || plain_alt
+    }
+}
+
 /// Whether a `keydown`'s modifiers mark a chord that types nothing: Meta, or Ctrl without Alt or `AltGraph`
 /// (`alt_or_graph`). On Windows and several layouts `AltGr` reports Ctrl and Alt together (or `AltGraph`), which types
 /// characters such as `@`, `{`, `[`, and `|` (ADR-0051).
 pub const fn is_chord(ctrl: bool, meta: bool, alt_or_graph: bool) -> bool {
     meta || (ctrl && !alt_or_graph)
+}
+
+/// Whether a `keydown` of `key`, as the page names it, on a focused canvas should prevent the page's default action:
+/// stops focus movement (`Tab`), page scrolling (`" "`, arrows, `PageUp`/`PageDown`, `Home`/`End`), legacy back
+/// navigation (`Backspace`), and quick-find (`/` and `'`) while leaving IME composition (`composing`), browser
+/// shortcuts (`browser_chord`), and function keys with the page.
+#[must_use]
+pub fn prevents_default(key: &str, composing: bool, browser_chord: bool) -> bool {
+    if composing || browser_chord {
+        return false;
+    }
+
+    matches!(
+        key,
+        "Tab"
+            | " "
+            | "ArrowUp"
+            | "ArrowDown"
+            | "ArrowLeft"
+            | "ArrowRight"
+            | "PageUp"
+            | "PageDown"
+            | "Home"
+            | "End"
+            | "Backspace"
+            | "/"
+            | "'"
+    )
 }
 
 /// The text a `keydown` of `key`, as the page names it, typed: the key itself when it is one character, as a named
