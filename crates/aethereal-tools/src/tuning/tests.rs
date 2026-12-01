@@ -211,3 +211,17 @@ fn every_sheet_s_flags_fit_its_input() {
 
     assert!(refused.is_empty(), "{refused:?}");
 }
+
+#[test]
+fn every_list_sheet_is_bounded() {
+    // Catches a tool whose output carries an unbounded sequence without a limit and omitted count (ADR-0037).
+    let sheets = Tuner::sheets();
+    let refused: Vec<(&str, crate::ListBoundFault)> = sheets
+        .iter()
+        // `list_tuning` is bounded by the tunable roots compiled into the program.
+        .filter(|sheet| !&["list_tuning"].contains(&sheet.name.as_str()))
+        .filter_map(|sheet| crate::list_bound(sheet).err().map(|fault| (sheet.name.as_str(), fault)))
+        .collect();
+
+    assert!(refused.is_empty(), "{refused:?}");
+}

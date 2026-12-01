@@ -7,11 +7,11 @@ use aethereal_data::{
     Budget, JsonValue, Plain, Schema, SchemaNodes, from_bytes, from_json, read_json, to_bytes, to_json,
 };
 use aethereal_store::{
-    CheckIn, Entry, Held, Hold, ListStored, Pin, Store, StoreHash, StoreName, StoreSettings, StoreTools,
-    StoreToolsConfig, Stored, StoredBinary, Unpin,
+    CheckIn, DEFAULT_LIST_LIMIT, Entry, Held, Hold, ListStored, Pin, Store, StoreHash, StoreName, StoreSettings,
+    StoreTools, StoreToolsConfig, Stored, StoredBinary, StoredShown, Unpin,
 };
-use aethereal_substrate::Host;
 use aethereal_substrate::harness::{Harness, Unheard};
+use aethereal_substrate::{EngineSettings, Host};
 use aethereal_tools::{Call, Called, Caller, Done, Tool, Tooling};
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
@@ -63,7 +63,8 @@ impl Drop for Dir {
 
 /// A program holding the store, kept as `settings` say, and its tools, with the tools' worker.
 fn store_tools(settings: StoreSettings) -> Result<(Harness<Headless>, ProtocolRef<Tooling>), Unheard> {
-    let mut harness = Harness::of(Headless::program().root_with::<Store>(settings))?;
+    let engine = EngineSettings { read_limit: 64 * 1024, ..EngineSettings::default() };
+    let mut harness = Harness::of(Headless::program().with_engine(engine).root_with::<Store>(settings))?;
     harness.add_root::<StoreTools>(&(), StoreToolsConfig)?;
     let worker = StoreTools::worker(harness.root::<StoreTools>());
 
@@ -145,7 +146,7 @@ fn checked_in(
 
 /// What `list_stored` answers.
 fn listed(harness: &mut Harness<Headless>, worker: ProtocolRef<Tooling>) -> Result<Vec<Entry>, Unheard> {
-    let called = called(harness, worker, "list_stored", &ListStored)?;
+    let called = called(harness, worker, "list_stored", &ListStored::default())?;
     let stored: Stored = output(harness, called);
 
     Ok(stored.entries)
@@ -348,6 +349,77 @@ fn a_session_checks_in_only_a_regular_file_of_its_own_drop_box_and_follows_no_li
     assert_eq!(refusal(not_its_own), "nothing is at that path");
     let names: Vec<Vec<StoreName>> = listed(&mut harness, worker)?.into_iter().map(|entry| entry.names).collect();
     assert_eq!(names, vec![vec![name("built")]], "only the session's own build was checked in");
+
+    Ok(())
+}
+
+#[test]
+fn list_stored_hides_unkept_entries_by_default_and_shows_them_with_all() -> Result<(), Unheard> {
+    // Catches `list_stored` flooding answers with superseded unnamed, unpinned, unheld entries by default, or hiding
+    // them when `show: All` is asked (ADR-0037).
+    let dir = Dir::new("show");
+    let (mut harness, worker) = store_tools(dir.settings(1 << 20))?;
+    let superseded = checked_in(&mut harness, worker, dir.file("v1", b"old build"), "app")?;
+    let held_only = checked_in(&mut harness, worker, dir.file("v2", b"held build"), "app")?;
+    let store = harness.root::<Store>();
+    let holding = harness.ask(store, &Hold { hash: held_only.hash })?;
+    assert_eq!(harness.answer(holding)?, Answered::Yes(Held::Done));
+    let pinned_only = checked_in(&mut harness, worker, dir.file("v3", b"pinned build"), "app")?;
+    let pinning = called(&mut harness, worker, "pin", &Pin { hash: pinned_only.hash })?;
+    let _: Done = output(&mut harness, pinning);
+    let named = checked_in(&mut harness, worker, dir.file("v4", b"latest build"), "app")?;
+
+    let default_json = from_json(&SchemaNodes::of(&ListStored::SHAPE), "{}", &mut Budget::new(WALK_BYTES))
+        .expect("empty JSON decodes as default ListStored");
+    let kept_call = called_with(&mut harness, worker, "list_stored", default_json)?;
+    let kept: Stored = output(&mut harness, kept_call);
+    let kept_hashes: Vec<StoreHash> = kept.entries.iter().map(|entry| entry.hash).collect();
+    assert_eq!(kept_hashes, vec![named.hash, pinned_only.hash, held_only.hash]);
+    assert_eq!(kept.omitted, 0);
+
+    let all_call = called(&mut harness, worker, "list_stored", &ListStored::all())?;
+    let all: Stored = output(&mut harness, all_call);
+    let all_hashes: Vec<StoreHash> = all.entries.iter().map(|entry| entry.hash).collect();
+    assert_eq!(all_hashes, vec![named.hash, pinned_only.hash, held_only.hash, superseded.hash]);
+    assert_eq!(all.omitted, 0);
+
+    Ok(())
+}
+
+#[test]
+fn list_stored_caps_newest_first_and_reports_omitted_count() -> Result<(), Unheard> {
+    // Catches `list_stored` ignoring `limit` or its default cap, returning oldest first, or miscounting `omitted`
+    // (ADR-0037).
+    let dir = Dir::new("limit");
+    let (mut harness, worker) = store_tools(dir.settings(1 << 20))?;
+    let total = usize::try_from(DEFAULT_LIST_LIMIT).unwrap_or(20) + 3;
+    let mut hashes = Vec::with_capacity(total);
+    for index in 0..total {
+        let body = format!("build-{index}");
+        let under = format!("app-{index}");
+        let stored = checked_in(&mut harness, worker, dir.file(&under, body.as_bytes()), &under)?;
+        hashes.push(stored.hash);
+    }
+
+    let default_call = called(&mut harness, worker, "list_stored", &ListStored::default())?;
+    let default_list: Stored = output(&mut harness, default_call);
+    assert_eq!(default_list.entries.len(), usize::try_from(DEFAULT_LIST_LIMIT).unwrap_or(20));
+    assert_eq!(default_list.omitted, 3);
+    assert_eq!(default_list.entries[0].hash, hashes[total - 1], "newest checked-in entry comes first");
+
+    let small_call =
+        called(&mut harness, worker, "list_stored", &ListStored { limit: Some(2), show: Some(StoredShown::Kept) })?;
+    let small: Stored = output(&mut harness, small_call);
+    assert_eq!(
+        small.entries.iter().map(|entry| entry.hash).collect::<Vec<_>>(),
+        vec![hashes[total - 1], hashes[total - 2]],
+    );
+    assert_eq!(small.omitted, u32::try_from(total - 2).unwrap_or(u32::MAX));
+
+    let zero_call = called(&mut harness, worker, "list_stored", &ListStored { limit: Some(0), show: None })?;
+    let zero: Stored = output(&mut harness, zero_call);
+    assert!(zero.entries.is_empty());
+    assert_eq!(zero.omitted, u32::try_from(total).unwrap_or(u32::MAX));
 
     Ok(())
 }

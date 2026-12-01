@@ -9,3 +9,6 @@ mod routes;
 
 pub use container::{ContainerStack, defaults as container};
 pub use local::{LocalStack, defaults as local};
+
+#[cfg(test)]
+pub(crate) use forward::stack;

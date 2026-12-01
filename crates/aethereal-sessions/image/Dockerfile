@@ -48,6 +48,31 @@ RUN set -eu; \
         exit 1; \
     fi
 
+# Upstream `mozilla/sccache` static musl binary (with WebDAV remote backend compiled in), verified against the
+# pinned SHA-256 digest for the build's target architecture; curl stays in this stage and out of the final image.
+FROM ${BASE_IMAGE} AS sccache
+ARG TARGETARCH
+ARG SCCACHE_VERSION
+ARG SCCACHE_SHA256_AMD64
+ARG SCCACHE_SHA256_ARM64
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+RUN set -eu; \
+    case "${TARGETARCH}" in \
+        amd64) arch="x86_64"; sha="${SCCACHE_SHA256_AMD64}" ;; \
+        arm64) arch="aarch64"; sha="${SCCACHE_SHA256_ARM64}" ;; \
+        *) echo "refused: unsupported TARGETARCH ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    tarball="sccache-${SCCACHE_VERSION}-${arch}-unknown-linux-musl.tar.gz"; \
+    curl --fail --silent --show-error --location \
+        "https://github.com/mozilla/sccache/releases/download/${SCCACHE_VERSION}/${tarball}" \
+        --output "/tmp/${tarball}"; \
+    echo "${sha}  /tmp/${tarball}" | sha256sum --check -; \
+    mkdir --parents /sccache; \
+    tar --extract --gzip --file "/tmp/${tarball}" --directory /sccache --strip-components=1 \
+        "sccache-${SCCACHE_VERSION}-${arch}-unknown-linux-musl/sccache"
+
 FROM ${BASE_IMAGE}
 
 ARG CLAUDE_CHANNEL
@@ -83,6 +108,8 @@ RUN echo "deb [signed-by=/etc/apt/keyrings/claude-code.asc] https://downloads.cl
 # The bootstrap container's command, which readies the session's work tree from the hub's repository and exits before
 # Claude Code's container is made; the credential helper that answers git with the session's bearer, read from the
 # container's environment; and the system config that names it (ADR-0057). Each is beside this file.
+COPY --from=sccache --chmod=0755 /sccache/sccache /usr/local/libexec/sccache
+COPY --chmod=0755 sccache-aethereal /usr/local/bin/sccache
 COPY --chmod=0755 aethereal-session-start git-credential-aethereal /usr/local/bin/
 COPY --chmod=0644 gitconfig /etc/gitconfig
 

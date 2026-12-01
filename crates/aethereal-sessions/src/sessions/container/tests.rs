@@ -50,7 +50,9 @@ fn a_session_s_container_is_written_from_the_settings_and_the_session_alone() {
         r#"\"headers\":{\"Authorization\":\"Bearer ${AETHEREAL_HUB_BEARER}\"}}}}"],"#,
         r#""Env":["HOME=/session/home","CARGO_HOME=/session/cargo","CARGO_TARGET_DIR=/session/target","TOKEN=t","#,
         r#""AETHEREAL_SESSION=7","AETHEREAL_GIT_URL=http://172.17.0.1:8893/git","#,
-        &format!(r#""AETHEREAL_HUB_BEARER={}"],"#, bearer.hex()),
+        &format!(r#""AETHEREAL_HUB_BEARER={}","#, bearer.hex()),
+        r#""RUSTC_WRAPPER=/usr/local/bin/sccache","SCCACHE_WEBDAV_ENDPOINT=http://172.17.0.1:8893/sccache","#,
+        r#""SCCACHE_WEBDAV_DISABLE_CREATE_DIR=true","CARGO_INCREMENTAL=0"],"#,
         r#""Labels":{"aethereal.sessions":"hub","aethereal.test":"1","aethereal.session":"7"},"#,
         r#""OpenStdin":true,"StdinOnce":false,"AttachStdin":true,"AttachStdout":true,"AttachStderr":true,"Tty":false,"#,
         r#""HostConfig":{"NetworkMode":"bridge","NanoCpus":4000000000,"Memory":8589934592,"Mounts":["#,
@@ -114,4 +116,27 @@ fn a_session_s_own_volumes_carry_its_number_and_the_shared_cargo_home_the_hub_s_
     let expected: [(&str, &[Label]); 3] =
         [("aethereal-session-hub-7", &own), ("aethereal-session-hub-7-target", &own), ("aethereal-cargo-hub", &shared)];
     assert_eq!(made, expected);
+}
+
+#[test]
+fn empty_sccache_url_omits_sccache_environment_variables() {
+    // Catches an empty `sccache_url` still enabling `RUSTC_WRAPPER` or leaking `SCCACHE_WEBDAV_*` into containers.
+    let mut disabled = settings();
+    disabled.sccache_url = String::new();
+    let Ok(container) = spec(
+        &disabled,
+        Made {
+            session: 7,
+            run: 2,
+            conversation: &Conversation::Begun(String::from("0f4c2a9e-5b1d-4e3f-8a7b-6c5d4e3f2a1b")),
+            env: Vec::new(),
+            bearer: Bearer([0xab; 16]),
+            drop_box: String::from("/srv/store/drops/7"),
+        },
+    ) else {
+        panic!("spec builds with sccache disabled");
+    };
+    let body = container.body().expect("container body serializes");
+    assert!(!body.contains("RUSTC_WRAPPER"), "RUSTC_WRAPPER must be omitted when sccache_url is empty: {body}");
+    assert!(!body.contains("SCCACHE_WEBDAV_"), "SCCACHE_WEBDAV_* must be omitted when sccache_url is empty: {body}");
 }

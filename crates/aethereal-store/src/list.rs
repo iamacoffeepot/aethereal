@@ -1,19 +1,50 @@
-//! Listing what the store holds (ADR-0039).
+//! Listing what the store holds (ADR-0039, ADR-0037).
 
 use crate::{StoreHash, StoreName};
 use aethereal_data::Plain;
 
-/// List every entry in the store: asked of [`Store`](crate::Store), and answered [`Stored`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.store.list_stored")]
-pub struct ListStored;
+/// The most entries [`ListStored`] answers when no `limit` is given.
+pub const DEFAULT_LIST_LIMIT: u32 = 20;
 
-/// Every entry in the store, the last checked in first.
+/// Which entries of the store [`ListStored`] lists.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.store.stored_shown")]
+pub enum StoredShown {
+    /// Entries a name points at, that are pinned, or that an engine holds (the default).
+    #[default]
+    Kept,
+    /// Every entry in the store, including unnamed, unpinned, unheld ones waiting to be pruned.
+    All,
+}
+
+/// List entries in the store: asked of [`Store`](crate::Store), and answered [`Stored`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.store.list_stored")]
+pub struct ListStored {
+    /// The most entries answered, newest first: none for 20.
+    #[flag(short = 'n')]
+    pub limit: Option<u32>,
+    /// `kept` for entries that are named, pinned, or held; `all` for every entry in the store: none for `kept`.
+    #[flag(short = 's')]
+    pub show: Option<StoredShown>,
+}
+
+impl ListStored {
+    /// Lists every entry in the store, including unnamed, unpinned, unheld ones, with no cap.
+    #[must_use]
+    pub const fn all() -> Self {
+        Self { limit: Some(u32::MAX), show: Some(StoredShown::All) }
+    }
+}
+
+/// Entries in the store, the last checked in first, up to the asked `limit`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.store.stored")]
 pub struct Stored {
-    /// The entries.
+    /// The entries, newest first.
     pub entries: Vec<Entry>,
+    /// How many matching entries were left out past `limit`.
+    pub omitted: u32,
 }
 
 /// One binary in the store. Its bytes are never given back (ADR-0039).

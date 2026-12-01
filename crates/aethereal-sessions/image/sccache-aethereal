@@ -1,0 +1,11 @@
+#!/bin/sh
+# Wrapper around `sccache` in a session's container (ADR-0057): supplies `$AETHEREAL_HUB_BEARER` as
+# `SCCACHE_WEBDAV_TOKEN` when `SCCACHE_WEBDAV_ENDPOINT` is configured and no explicit token is set, so the session's
+# bearer lives once in `AETHEREAL_HUB_BEARER` alone.
+set -eu
+
+if [ -n "${AETHEREAL_HUB_BEARER:-}" ] && [ -z "${SCCACHE_WEBDAV_TOKEN:-}" ] && [ -n "${SCCACHE_WEBDAV_ENDPOINT:-}" ]; then
+    export SCCACHE_WEBDAV_TOKEN="$AETHEREAL_HUB_BEARER"
+fi
+
+exec /usr/local/libexec/sccache "$@"

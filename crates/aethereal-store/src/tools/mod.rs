@@ -41,7 +41,7 @@ pub struct StoreToolsConfig;
 enum Order {
     CheckIn(CheckIn),
     CheckInDropped(CheckInDropped),
-    List,
+    List(ListStored),
     Pin(Pin),
     Unpin(Unpin),
 }
@@ -97,7 +97,7 @@ impl StoreTools {
         match order {
             Order::CheckIn(check_in) => turn.to(store).ask(&check_in, &asking)?,
             Order::CheckInDropped(check_in) => turn.to(store).ask(&check_in, &asking)?,
-            Order::List => turn.to(store).ask(&ListStored, &asking)?,
+            Order::List(list) => turn.to(store).ask(&list, &asking)?,
             Order::Pin(pin) => turn.to(store).ask(&pin, &asking)?,
             Order::Unpin(unpin) => turn.to(store).ask(&unpin, &asking)?,
         };
@@ -184,10 +184,12 @@ impl Tool for StoreTools {
                  newer bytes.",
                 Output::Value(SchemaNodes::of(&StoredBinary::SHAPE)),
             ),
-            ToolSheet::json::<ListStored>(
+            ToolSheet::of::<ListStored>(
                 LIST_STORED,
-                "Lists every binary in the store, the last checked in first. Each is listed with its hash, the names \
-                 that point at it, how many bytes it holds, whether it is pinned, and whether an engine holds it.",
+                "Lists binaries in the store, the last checked in first, up to `limit` (20 by default) and reporting \
+                 how many matching entries were `omitted`. By default (`show: kept`), lists entries that have a name, \
+                 are pinned, or are held by an engine; pass `show: all` for every entry in the store. Each entry has \
+                 its hash, names, byte length, pin flag, and hold flag.",
                 Output::Value(SchemaNodes::of(&Stored::SHAPE)),
             ),
             ToolSheet::of::<Pin>(
@@ -224,7 +226,7 @@ fn order(tool: &str, input: &[u8]) -> Result<Order, Called> {
     let budget = &mut Budget::new(INPUT_BYTES);
     let read = match tool {
         CHECK_IN => from_bytes(input, budget).map(Order::CheckIn),
-        LIST_STORED => from_bytes::<ListStored>(input, budget).map(|_| Order::List),
+        LIST_STORED => from_bytes(input, budget).map(Order::List),
         PIN => from_bytes(input, budget).map(Order::Pin),
         UNPIN => from_bytes(input, budget).map(Order::Unpin),
         other => return Err(refused(format!("there is no tool `{other}` here"))),

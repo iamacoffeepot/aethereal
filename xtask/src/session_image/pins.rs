@@ -15,3 +15,9 @@ pub const CLAUDE_RELEASE_FINGERPRINT: &str = "31DDDE24DDFAB679F42D7BD2BAA929FF1A
 /// pulls the base by digest, so a tag moved since is never what it builds on.
 pub const RUST_IMAGES: [(&str, &str); 1] =
     [("1.97.1", "sha256:8e8cf8f7fd54a2d23d5a743b3a03f56e26b6c774276c33fa0595111704ebb15c")];
+
+/// Pinned upstream `mozilla/sccache` release (with `WebDAV` remote storage compiled in) and the official SHA-256 digests
+/// of its static `musl` tarballs for `amd64` and `arm64`.
+pub const SCCACHE_VERSION: &str = "v0.20.1";
+pub const SCCACHE_SHA256_AMD64: &str = "c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9";
+pub const SCCACHE_SHA256_ARM64: &str = "505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230";
