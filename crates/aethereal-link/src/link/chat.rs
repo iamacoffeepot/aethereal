@@ -29,6 +29,14 @@ pub type Listening = (ShowSessions, ShowEvents, ShowAsk, ShowDeclined);
 #[kind(name = "aether.link.listen")]
 pub struct Listen;
 
+/// Tells `Link` to grant or revoke `session`'s access to this trusted engine on the hub (ADR-0057).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.link.session_grant")]
+pub enum SessionGrant {
+    Grant { session: u32 },
+    Revoke { session: u32 },
+}
+
 /// What the hub has shown the engine of the chat.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 pub(super) enum Shown {
@@ -138,6 +146,22 @@ impl Link {
         let written = frames::written(&Up::from(chat), self.config.most_bytes)?;
         let Written::Fits(bytes) = written else {
             turn.log(Level::Warn, "a chat frame is too large for the link, and was not written");
+            return Ok(());
+        };
+
+        self.write(turn, bytes)
+    }
+
+    /// Grants or revokes a session's access to this engine, written up as its frame when the link is open: the hub
+    /// takes it only from a trusted engine.
+    pub(super) fn handle_session_grant(&mut self, grant: SessionGrant, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let frame = match grant {
+            SessionGrant::Grant { session } => Up::Grant { session },
+            SessionGrant::Revoke { session } => Up::Revoke { session },
+        };
+        let written = frames::written(&frame, self.config.most_bytes)?;
+        let Written::Fits(bytes) = written else {
+            turn.log(Level::Warn, "a grant frame is too large for the link, and was not written");
             return Ok(());
         };
 

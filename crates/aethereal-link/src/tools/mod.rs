@@ -12,8 +12,9 @@ pub use kinds::{
 };
 
 use crate::{
-    CallEngine, DescribeEngine, Described, Engine, EngineList, EngineTrust, Engines, ListEngines, MintFor, MintToken,
-    Minted, Outcome, PlaceModules, Spawn, SpawnEngine, SpawnFor, TerminateEngine, Terminated, TrustOf,
+    AccessOf, CallEngine, DescribeEngine, Described, Engine, EngineAccess, EngineGranted, EngineList, Engines,
+    GrantEngine, ListEngines, MintFor, MintToken, Minted, Outcome, PlaceModules, RevokeEngine, Spawn, SpawnEngine,
+    SpawnFor, TerminateEngine, Terminated,
 };
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
 use aethereal_data::{
@@ -38,6 +39,10 @@ const SPAWN_ENGINE: &str = "spawn_engine";
 const TERMINATE_ENGINE: &str = "terminate_engine";
 /// The tool that places stored guest modules in a spawned engine's `Code`.
 const PLACE_MODULES: &str = "place_modules";
+/// The tool that grants a session access to a trusted engine.
+const GRANT_ENGINE: &str = "grant_engine";
+/// The tool that revokes a session's grant to a trusted engine.
+const REVOKE_ENGINE: &str = "revoke_engine";
 
 /// The most bytes one decode of an input, or one walk between JSON and bytes or a schema and JSON Schema, may take.
 const WALK_BYTES: usize = 16 * 1024 * 1024;
@@ -65,7 +70,7 @@ enum Pending {
     /// `describe_engine`: the engine is asked for its tools, to show them as `show` says.
     Describing { held: Held<Called>, engine: u32, show: ToolsShown },
     /// `call_tool`: the engine is asked for its tools, to find `tool` and convert `input` by its input schema.
-    Finding { held: Held<Called>, engine: u32, tool: String, input: Json },
+    Finding { held: Held<Called>, engine: u32, tool: String, input: Json, caller: Caller },
     /// `call_tool`: the engine is asked to call `tool`, whose sheet says it answers with `output`.
     Calling { held: Held<Called>, tool: String, output: Output },
     /// `mint_token`: `Engines` is asked for a token.
@@ -76,6 +81,8 @@ enum Pending {
     Terminating { held: Held<Called>, engine: u32 },
     /// `place_modules`: `Engines` is asked to place modules in engine `engine`'s `Code`.
     Placing { held: Held<Called>, engine: u32 },
+    /// `grant_engine` or `revoke_engine`: `Engines` is asked to grant or revoke a session on engine `engine`.
+    Granting { held: Held<Called>, engine: u32 },
 }
 
 impl Pending {
@@ -90,7 +97,8 @@ impl Pending {
             | Self::Minting { held }
             | Self::Spawning { held }
             | Self::Terminating { held, .. }
-            | Self::Placing { held, .. } => held,
+            | Self::Placing { held, .. }
+            | Self::Granting { held, .. } => held,
         }
     }
 }
@@ -101,6 +109,8 @@ enum Order {
     Reach(Reaching),
     Mint,
     Spawn(SpawnEngine),
+    Grant(GrantEngine),
+    Revoke(RevokeEngine),
 }
 
 /// What a call asks of one engine, named by its id, which a session may ask only of an engine it started (ADR-0057).
@@ -153,11 +163,13 @@ struct Converted {
 /// `describe_engine` does not show the set's revision. The agent never passes one: `call_tool` reads the engine's
 /// latest set when it is called, and converts by it.
 ///
-/// A session reaches only the engines it started (ADR-0057). Its `list_engines` is shown only those, linked and ended;
-/// before its `describe_engine`, `call_tool`, `terminate_engine`, or `place_modules` reaches an engine, `Engines` is asked the engine's
-/// [`TrustOf`], and an engine the session did not start, the owner's or another session's, is refused as one not linked
-/// is, so a refusal does not tell a session which engines the owner runs. What is checked is what is reached: an id is
-/// never given twice, and an engine's trust is fixed as it links. The owner's calls reach every engine, unasked.
+/// A session reaches the engines it started and any trusted engine the owner granted it access to (ADR-0057). Its
+/// `list_engines` is shown only those, with `granted` cleared on listings so it never learns which other sessions are
+/// granted; before its `describe_engine`, `call_tool`, `terminate_engine`, or `place_modules` reaches an engine,
+/// `Engines` is asked the caller's [`AccessOf`]. On a granted trusted engine, `describe_engine`, `call_tool`, and
+/// `place_modules` are allowed while `terminate_engine` is refused; any other engine is refused as unreached, so a
+/// refusal does not tell a session which engines the owner runs. `grant_engine` and `revoke_engine` are the owner's
+/// alone. The owner's calls reach every engine, unasked.
 #[derive(Bound)]
 #[kind(name = "aether.link.engine_tools")]
 pub struct EngineTools {
@@ -184,6 +196,10 @@ impl EngineTools {
                 return Ok(Reply::Now(refusal));
             }
         };
+        if matches!((&order, call.caller), (Order::Grant(_) | Order::Revoke(_), Caller::Session { .. })) {
+            let refusal = String::from("only the owner may grant or revoke access to an engine");
+            return Ok(Reply::Now(Called::Refused(refusal)));
+        }
         let (held, later) = turn.hold();
         let asking = Asking { number: self.next };
         self.next += 1;
@@ -192,9 +208,9 @@ impl EngineTools {
                 turn.to(path::<Engines>(())).ask(&ListEngines, &asking)?;
                 Pending::Listing { held, caller }
             }
-            (Order::Reach(reaching), Caller::Owner) => reach(turn, held, asking, reaching)?,
+            (Order::Reach(reaching), Caller::Owner) => reach(turn, held, asking, reaching, Caller::Owner)?,
             (Order::Reach(reaching), caller @ Caller::Session { .. }) => {
-                turn.to(path::<Engines>(())).ask(&TrustOf { engine: reaching.engine() }, &asking)?;
+                turn.to(path::<Engines>(())).ask(&AccessOf { engine: reaching.engine(), caller }, &asking)?;
                 Pending::Checking { held, caller, reaching }
             }
             (Order::Mint, _) => {
@@ -205,6 +221,15 @@ impl EngineTools {
                 turn.to(path::<Engines>(())).ask(&SpawnFor { spawn, by: call.caller }, &asking)?;
                 Pending::Spawning { held }
             }
+            (Order::Grant(grant), Caller::Owner) => {
+                turn.to(path::<Engines>(())).ask(&grant, &asking)?;
+                Pending::Granting { held, engine: grant.engine }
+            }
+            (Order::Revoke(revoke), Caller::Owner) => {
+                turn.to(path::<Engines>(())).ask(&revoke, &asking)?;
+                Pending::Granting { held, engine: revoke.engine }
+            }
+            (Order::Grant(_) | Order::Revoke(_), Caller::Session { .. }) => unreachable!("refused above"),
         };
         self.calls.insert(asking.number, pending);
 
@@ -231,7 +256,8 @@ impl EngineTools {
                 | Pending::Minting { .. }
                 | Pending::Spawning { .. }
                 | Pending::Terminating { .. }
-                | Pending::Placing { .. }),
+                | Pending::Placing { .. }
+                | Pending::Granting { .. }),
                 _,
             ) => (other.into_held(), lost()),
         };
@@ -241,26 +267,39 @@ impl EngineTools {
         Ok(())
     }
 
-    /// The trust of the engine a session's call names: the engine is reached when the session started it, and the
-    /// call is refused otherwise, the same whether the engine is another's or not linked at all.
+    /// The access a session's call has to the engine it names: full access reaches every operation; granted access
+    /// reaches `describe_engine`, `call_tool`, and `place_modules` while refusing `terminate_engine`; denied access
+    /// is refused the same whether the engine is another's or not linked at all.
     #[answer]
-    fn engine_trust(
+    fn engine_access(
         &mut self,
-        (answered, asking): (Answered<EngineTrust>, Asking),
+        (answered, asking): (Answered<EngineAccess>, Asking),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let Some(pending) = self.calls.remove(&asking.number) else {
             return Ok(());
         };
         let (held, called) = match (pending, answered) {
-            (Pending::Checking { held, caller, reaching }, Answered::Yes(EngineTrust::Linked { trust }))
-                if trust.reachable_by(caller) =>
-            {
-                let pending = reach(turn, held, asking, reaching)?;
+            (
+                Pending::Checking { held, reaching: Reaching::Terminate(TerminateEngine { engine }), .. },
+                Answered::Yes(EngineAccess::Granted),
+            ) => (
+                held,
+                refused(format!(
+                    "engine {engine} was granted to this session, not started by it: only the owner may terminate it"
+                )),
+            ),
+            (
+                Pending::Checking { held, caller, reaching },
+                Answered::Yes(EngineAccess::Full | EngineAccess::Granted),
+            ) => {
+                let pending = reach(turn, held, asking, reaching, caller)?;
                 self.calls.insert(asking.number, pending);
                 return Ok(());
             }
-            (Pending::Checking { held, reaching, .. }, Answered::Yes(_)) => (held, unreached(reaching.engine())),
+            (Pending::Checking { held, reaching, .. }, Answered::Yes(EngineAccess::Denied)) => {
+                (held, unreached(reaching.engine()))
+            }
             (Pending::Checking { held, .. }, Answered::No(_)) => (held, refused("`Engines` did not answer")),
             (
                 other @ (Pending::Listing { .. }
@@ -270,7 +309,8 @@ impl EngineTools {
                 | Pending::Minting { .. }
                 | Pending::Spawning { .. }
                 | Pending::Terminating { .. }
-                | Pending::Placing { .. }),
+                | Pending::Placing { .. }
+                | Pending::Granting { .. }),
                 _,
             ) => (other.into_held(), lost()),
         };
@@ -293,28 +333,31 @@ impl EngineTools {
         };
         let (held, called) = match pending {
             Pending::Describing { held, engine, show } => (held, described(answered, engine, &show)?),
-            Pending::Finding { held, engine, tool, input } => match converted(answered, engine, &tool, &input) {
-                Ok(Converted { revision, input, output }) => {
-                    let Ok(input) = turn.put(input) else {
-                        let unheld = Called::Refused(String::from("the hub had no room to hold the input"));
-                        turn.answer(held, &unheld)?;
+            Pending::Finding { held, engine, tool, input, caller } => {
+                match converted(answered, engine, &tool, &input) {
+                    Ok(Converted { revision, input, output }) => {
+                        let Ok(input) = turn.put(input) else {
+                            let unheld = Called::Refused(String::from("the hub had no room to hold the input"));
+                            turn.answer(held, &unheld)?;
+                            return Ok(());
+                        };
+                        let call = CallEngine { revision, tool: tool.clone(), input, caller };
+                        // This turn handles the engine's tools, not the call held, so it states the call's deadline.
+                        turn.to(path::<Engine>(u64::from(engine))).within(held.due()).ask(&call, &asking)?;
+                        self.calls.insert(asking.number, Pending::Calling { held, tool, output });
                         return Ok(());
-                    };
-                    let call = CallEngine { revision, tool: tool.clone(), input };
-                    // This turn handles the engine's tools, not the call held, so it states the call's deadline.
-                    turn.to(path::<Engine>(u64::from(engine))).within(held.due()).ask(&call, &asking)?;
-                    self.calls.insert(asking.number, Pending::Calling { held, tool, output });
-                    return Ok(());
+                    }
+                    Err(refusal) => (held, refusal),
                 }
-                Err(refusal) => (held, refusal),
-            },
+            }
             other @ (Pending::Listing { .. }
             | Pending::Checking { .. }
             | Pending::Calling { .. }
             | Pending::Minting { .. }
             | Pending::Spawning { .. }
             | Pending::Terminating { .. }
-            | Pending::Placing { .. }) => (other.into_held(), lost()),
+            | Pending::Placing { .. }
+            | Pending::Granting { .. }) => (other.into_held(), lost()),
         };
         let called = called.into_called(turn);
         turn.answer(held, &called)?;
@@ -341,7 +384,8 @@ impl EngineTools {
             | Pending::Minting { .. }
             | Pending::Spawning { .. }
             | Pending::Terminating { .. }
-            | Pending::Placing { .. }) => (other.into_held(), lost()),
+            | Pending::Placing { .. }
+            | Pending::Granting { .. }) => (other.into_held(), lost()),
         };
         let called = called.into_called(turn);
         turn.answer(held, &called)?;
@@ -370,7 +414,8 @@ impl EngineTools {
                 | Pending::Calling { .. }
                 | Pending::Spawning { .. }
                 | Pending::Terminating { .. }
-                | Pending::Placing { .. }),
+                | Pending::Placing { .. }
+                | Pending::Granting { .. }),
                 _,
             ) => (other.into_held(), lost()),
         };
@@ -399,7 +444,8 @@ impl EngineTools {
             | Pending::Calling { .. }
             | Pending::Minting { .. }
             | Pending::Terminating { .. }
-            | Pending::Placing { .. }) => (other.into_held(), lost()),
+            | Pending::Placing { .. }
+            | Pending::Granting { .. }) => (other.into_held(), lost()),
         };
         let called = called.into_called(turn);
         turn.answer(held, &called)?;
@@ -433,7 +479,8 @@ impl EngineTools {
                 | Pending::Calling { .. }
                 | Pending::Minting { .. }
                 | Pending::Spawning { .. }
-                | Pending::Placing { .. }),
+                | Pending::Placing { .. }
+                | Pending::Granting { .. }),
                 _,
             ) => (other.into_held(), lost()),
         };
@@ -462,7 +509,49 @@ impl EngineTools {
             | Pending::Calling { .. }
             | Pending::Minting { .. }
             | Pending::Spawning { .. }
-            | Pending::Terminating { .. }) => (other.into_held(), lost()),
+            | Pending::Terminating { .. }
+            | Pending::Granting { .. }) => (other.into_held(), lost()),
+        };
+        let called = called.into_called(turn);
+        turn.answer(held, &called)?;
+
+        Ok(())
+    }
+
+    /// That the session grant was updated, or the refusal of an engine not linked or untrusted.
+    #[answer]
+    fn granted(
+        &mut self,
+        (answered, Asking { number }): (Answered<EngineGranted>, Asking),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(pending) = self.calls.remove(&number) else {
+            return Ok(());
+        };
+        let (held, called) = match (pending, answered) {
+            (Pending::Granting { held, .. }, Answered::Yes(EngineGranted::Done)) => {
+                (held, Outcome::Output(to_bytes(&Done {})?))
+            }
+            (Pending::Granting { held, engine }, Answered::Yes(EngineGranted::NotLinked)) => {
+                (held, refused(format!("no engine {engine} is linked")))
+            }
+            (Pending::Granting { held, engine }, Answered::Yes(EngineGranted::Untrusted)) => (
+                held,
+                refused(format!("engine {engine} is untrusted: only a trusted engine may be granted to a session")),
+            ),
+            (Pending::Granting { held, .. }, Answered::No(_)) => (held, refused("`Engines` did not answer")),
+            (
+                other @ (Pending::Listing { .. }
+                | Pending::Checking { .. }
+                | Pending::Describing { .. }
+                | Pending::Finding { .. }
+                | Pending::Calling { .. }
+                | Pending::Minting { .. }
+                | Pending::Spawning { .. }
+                | Pending::Terminating { .. }
+                | Pending::Placing { .. }),
+                _,
+            ) => (other.into_held(), lost()),
         };
         let called = called.into_called(turn);
         turn.answer(held, &called)?;
@@ -482,7 +571,7 @@ impl Tool for EngineTools {
                  `most_exited`, 8 unless set), each with its binary, exit status, and its stderr: its first 1 KiB \
                  and its last 512 bytes, cut at lines, with a line saying how many lines and bytes were left out \
                  between them, and every line past 200 characters cut with `…`. A session is shown only the engines \
-                 it started.",
+                 it started or was granted access to.",
                 Output::Value(SchemaNodes::of(&EngineList::SHAPE)),
             ),
             ToolSheet::of::<DescribeTools>(
@@ -490,7 +579,8 @@ impl Tool for EngineTools {
                 "Describes an engine's tools. Ask with `\"show\": \"Names\"` first, or leave `show` out, for every \
                  tool's name and the first sentence of what it does; then with `\"show\": {\"Sheets\": [...]}`, naming \
                  the tools you will call, for each one's full description and its input and output as JSON Schema. A \
-                 name the engine has no tool of is refused, and so is an engine a session did not start.",
+                 name the engine has no tool of is refused, and so is an engine a session neither started nor was \
+                 granted.",
                 Output::Value(SchemaNodes::of(&EngineDescription::SHAPE)),
             ),
             ToolSheet::of::<EngineCall>(
@@ -498,7 +588,7 @@ impl Tool for EngineTools {
                 "Calls an engine's tool and answers its output. The input is of the tool's input schema, and the \
                  answer is its output, or the image and text it answers when its output is `\"image\"`. Describe the \
                  engine again when a call is refused because its tools changed. A session may call only the engines \
-                 it started.",
+                 it started or was granted access to.",
                 Output::ValueOrImage(SchemaNodes::of(&EngineAnswer::SHAPE)),
             ),
             ToolSheet::json::<MintToken>(
@@ -522,7 +612,7 @@ impl Tool for EngineTools {
                  `<hash>.wasm`, so the engine's own `publish` can take the returned paths directly. Each module is a \
                  stored binary, by a name or its 64-digit hash. Answers the paths placed in `Code`, in the order \
                  asked. Refused, placing nothing, for a module not stored or an engine the hub did not spawn, and \
-                 when a session did not start it.",
+                 when a session neither started nor was granted it.",
                 Output::Value(SchemaNodes::of(&PlacedModules::SHAPE)),
             ),
             ToolSheet::of::<TerminateEngine>(
@@ -530,6 +620,19 @@ impl Tool for EngineTools {
                 "Terminates an engine. A spawned engine's process is stopped, and an engine started by hand has its \
                  link shut, so it ends. Refused if no engine of that id is linked, or when a session did not start \
                  it.",
+                Output::Value(SchemaNodes::of(&Done::SHAPE)),
+            ),
+            ToolSheet::of::<GrantEngine>(
+                GRANT_ENGINE,
+                "Grants a session access to a trusted engine's tools (`describe_engine`, `call_tool`, and \
+                 `place_modules`, not `terminate_engine`) until revoked or the engine ends. Owner-only; refused if \
+                 the engine is not linked or is untrusted.",
+                Output::Value(SchemaNodes::of(&Done::SHAPE)),
+            ),
+            ToolSheet::of::<RevokeEngine>(
+                REVOKE_ENGINE,
+                "Revokes a session's granted access to a trusted engine. Owner-only; refused if the engine is not \
+                 linked or is untrusted.",
                 Output::Value(SchemaNodes::of(&Done::SHAPE)),
             ),
         ]
@@ -549,18 +652,19 @@ fn lost() -> Outcome {
 /// owner's, another session's, or not linked, so it tells the session nothing of engines it cannot reach.
 fn unreached(engine: u32) -> Outcome {
     refused(format!(
-        "engine {engine} is not one this session started: a session reaches only the engines it started, which \
-         `list_engines` lists"
+        "engine {engine} is not one this session started or was granted: a session reaches only the engines it \
+         started or was granted, which `list_engines` lists"
     ))
 }
 
-/// Asks what `reaching` asks of its engine, for the call `held`, as the ask `asking`: its tools, of the engine itself,
-/// or its end, of `Engines`. What the call then waits on.
+/// Asks what `reaching` asks of its engine, for the call `held`, as the ask `asking`, on behalf of `caller`: its
+/// tools, of the engine itself, or its end, of `Engines`. What the call then waits on.
 fn reach(
     turn: &mut Turn<'_, EngineTools>,
     held: Held<Called>,
     asking: Asking,
     reaching: Reaching,
+    caller: Caller,
 ) -> Result<Pending, Fault> {
     let pending = match reaching {
         Reaching::Describe(DescribeTools { engine, show }) => {
@@ -570,7 +674,7 @@ fn reach(
         }
         Reaching::Call(EngineCall { engine, tool, input }) => {
             turn.to(path::<Engine>(u64::from(engine))).ask(&DescribeEngine, &asking)?;
-            Pending::Finding { held, engine, tool, input }
+            Pending::Finding { held, engine, tool, input, caller }
         }
         Reaching::Terminate(terminate) => {
             turn.to(path::<Engines>(())).ask(&terminate, &asking)?;
@@ -603,6 +707,8 @@ fn order(tool: &str, input: &[u8]) -> Result<Order, Outcome> {
         SPAWN_ENGINE => from_bytes(input, budget).map(Order::Spawn),
         TERMINATE_ENGINE => from_bytes(input, budget).map(|terminate| Order::Reach(Reaching::Terminate(terminate))),
         PLACE_MODULES => from_bytes(input, budget).map(|place| Order::Reach(Reaching::Place(place))),
+        GRANT_ENGINE => from_bytes(input, budget).map(Order::Grant),
+        REVOKE_ENGINE => from_bytes(input, budget).map(Order::Revoke),
         other => return Err(refused(format!("there is no tool `{other}` here"))),
     };
 

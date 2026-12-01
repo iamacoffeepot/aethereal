@@ -26,13 +26,23 @@ pub struct EngineList {
 }
 
 impl EngineList {
-    /// The list as `caller` is shown it: only the engines it reaches, linked and ended. The owner is shown every one,
-    /// and a session only those it started, so it never learns of the owner's engines or another session's
-    /// (ADR-0057).
+    /// The list as `caller` is shown it: only the engines it reaches, linked and ended. The owner is shown every one
+    /// with its granted sessions, and a session only those it started or was granted access to, with `granted` cleared
+    /// so it never learns of other sessions granted the same engine (ADR-0057).
     #[must_use]
     pub fn reachable_by(self, caller: Caller) -> Self {
         let Self { engines, exited } = self;
-        let engines = engines.into_iter().filter(|listing| listing.trust.reachable_by(caller)).collect();
+        let engines = match caller {
+            Caller::Owner => engines,
+            Caller::Session { session } => engines
+                .into_iter()
+                .filter(|listing| {
+                    listing.trust.reachable_by(caller)
+                        || (listing.trust.is_trusted() && listing.granted.contains(&session))
+                })
+                .map(|listing| EngineListing { granted: Vec::new(), ..listing })
+                .collect(),
+        };
         let exited = exited.into_iter().filter(|exited| exited.trust.reachable_by(caller)).collect();
 
         Self { engines, exited }
@@ -40,7 +50,8 @@ impl EngineList {
 }
 
 /// One engine linked: its id, which is its `Engine`'s key, the name it gave, which two engines may share, how many
-/// tools it holds, where it came from, and whether the hub trusts it: an engine a session started is not (ADR-0057).
+/// tools it holds, where it came from, whether the hub trusts it, and which sessions the owner has granted access to
+/// it (ADR-0057).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.link.engine_listing")]
 pub struct EngineListing {
@@ -49,6 +60,7 @@ pub struct EngineListing {
     pub tools: u32,
     pub origin: Origin,
     pub trust: Trust,
+    pub granted: Vec<u32>,
 }
 
 /// Where an engine linked came from (ADR-0040).
@@ -73,22 +85,63 @@ pub struct ExitedEngine {
     pub trust: Trust,
 }
 
-/// Asks `Engines`, at `path::<Engines>(())`, whether it trusts the engine linked as `engine`, answered with
-/// [`EngineTrust`] at once. The hub's tools ask it before they reach an engine for a session (ADR-0057).
+/// Asks `Engines`, at `path::<Engines>(())`, what access `caller` has to the engine linked as `engine`, answered with
+/// [`EngineAccess`] at once. The hub's tools ask it before they reach an engine for a session (ADR-0057).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.link.trust_of")]
-pub struct TrustOf {
+#[kind(name = "aether.link.access_of")]
+pub struct AccessOf {
     pub engine: u32,
+    pub caller: Caller,
 }
 
-/// What `Engines` answers a [`TrustOf`].
+/// What `Engines` answers an [`AccessOf`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.link.engine_trust")]
-pub enum EngineTrust {
-    /// The engine is linked, with this trust, which it keeps until it ends.
-    Linked { trust: Trust },
-    /// No engine of that id is linked: none ever was, it has ended, or its token has not been taken.
+#[kind(name = "aether.link.engine_access")]
+pub enum EngineAccess {
+    /// Full access: the owner, or the session that started this untrusted engine.
+    Full,
+    /// Granted access to a trusted engine: `describe_engine`, `call_tool`, and `place_modules`, not `terminate_engine`.
+    Granted,
+    /// No access: the engine is not linked, or the caller neither started it nor was granted access to it.
+    Denied,
+}
+
+/// Grants `session` access to the trusted engine linked as `engine`, answered with [`EngineGranted`] at once
+/// (ADR-0057).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.link.grant_engine")]
+pub struct GrantEngine {
+    /// The engine to grant access to, by its id.
+    #[flag(position)]
+    pub engine: u32,
+    /// The session to grant access to, by its number.
+    #[flag(position)]
+    pub session: u32,
+}
+
+/// Revokes `session`'s grant to the trusted engine linked as `engine`, answered with [`EngineGranted`] at once
+/// (ADR-0057).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.link.revoke_engine")]
+pub struct RevokeEngine {
+    /// The engine to revoke access to, by its id.
+    #[flag(position)]
+    pub engine: u32,
+    /// The session whose grant to revoke, by its number.
+    #[flag(position)]
+    pub session: u32,
+}
+
+/// What `Engines` answers a [`GrantEngine`] or [`RevokeEngine`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.link.engine_granted")]
+pub enum EngineGranted {
+    /// The grant was recorded or removed.
+    Done,
+    /// No engine of that id is linked.
     NotLinked,
+    /// The engine is untrusted: only a trusted engine may be granted to a session.
+    Untrusted,
 }
 
 /// Asks an engine, at `path::<Engine>(engine)`, for its tools, answered with [`Described`]. An engine that has gone is
@@ -108,8 +161,8 @@ pub enum Described {
 }
 
 /// Asks an engine, at `path::<Engine>(engine)`, to call its tool `tool` with `input`, bytes of the tool's input schema
-/// in the set of `revision`, answered with the [`Called`](aethereal_tools::Called) the engine sends back. The engine
-/// refuses a call of a set it has changed since.
+/// in the set of `revision`, on behalf of `caller`, answered with the [`Called`](aethereal_tools::Called) the engine
+/// sends back. The engine refuses a call of a set it has changed since.
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "aether.link.call_engine")]
 pub struct CallEngine {
@@ -117,6 +170,7 @@ pub struct CallEngine {
     pub tool: String,
     /// In a blob (ADR-0042), read into the frame the call is written to.
     pub input: Bytes,
+    pub caller: Caller,
 }
 
 /// What an engine tells its root it shows the agent, each time it changes: the name it gave, and how many tools it

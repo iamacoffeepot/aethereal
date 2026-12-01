@@ -4,9 +4,9 @@ use aethereal_process::ExitStatus;
 use aethereal_store::{Binary, StoreHash};
 use aethereal_tools::Caller;
 
-/// Engine `engine`, linked with `trust`.
-fn linked(engine: u32, trust: Trust) -> EngineListing {
-    EngineListing { engine, name: String::from("engine"), tools: 0, origin: Origin::External, trust }
+/// Engine `engine`, linked with `trust` and `granted` sessions.
+fn linked(engine: u32, trust: Trust, granted: Vec<u32>) -> EngineListing {
+    EngineListing { engine, name: String::from("engine"), tools: 0, origin: Origin::External, trust, granted }
 }
 
 /// An engine spawned with `trust` that ended, its stderr saying `said`.
@@ -23,11 +23,32 @@ fn a_session_is_listed_only_the_engines_it_started_linked_and_ended_and_the_owne
     // owner's list cut (ADR-0057).
     let (owner, three, four) = (Trust::Trusted, Trust::Untrusted { session: 3 }, Trust::Untrusted { session: 4 });
     let list = EngineList {
-        engines: vec![linked(0, owner), linked(1, three), linked(2, four)],
+        engines: vec![linked(0, owner, Vec::new()), linked(1, three, Vec::new()), linked(2, four, Vec::new())],
         exited: vec![ended(owner, "the owner's"), ended(three, "three's"), ended(four, "four's")],
     };
 
     let shown = list.clone().reachable_by(Caller::Session { session: 3 });
-    assert_eq!(shown, EngineList { engines: vec![linked(1, three)], exited: vec![ended(three, "three's")] });
+    assert_eq!(
+        shown,
+        EngineList { engines: vec![linked(1, three, Vec::new())], exited: vec![ended(three, "three's")] }
+    );
+    assert_eq!(list.clone().reachable_by(Caller::Owner), list);
+}
+
+#[test]
+fn a_granted_session_sees_the_trusted_engine_without_other_sessions_grants() {
+    // Catches a granted trusted engine left hidden from the granted session, shown to an ungranted session, or leaking
+    // the full `granted` list of other sessions to a granted session (ADR-0057).
+    let list = EngineList {
+        engines: vec![linked(0, Trust::Trusted, vec![3, 7]), linked(1, Trust::Trusted, Vec::new())],
+        exited: vec![ended(Trust::Trusted, "the owner's")],
+    };
+
+    let for_three = list.clone().reachable_by(Caller::Session { session: 3 });
+    assert_eq!(for_three, EngineList { engines: vec![linked(0, Trust::Trusted, Vec::new())], exited: Vec::new() });
+
+    let for_four = list.clone().reachable_by(Caller::Session { session: 4 });
+    assert_eq!(for_four, EngineList { engines: Vec::new(), exited: Vec::new() });
+
     assert_eq!(list.clone().reachable_by(Caller::Owner), list);
 }

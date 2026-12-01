@@ -3,7 +3,7 @@
 //! changed since is refused.
 
 use super::*;
-use crate::{Output, Tool, ToolFlag, ToolSheet, Toolbox, ToolboxConfig, Tooling, Typed};
+use crate::{Caller, Output, Tool, ToolFlag, ToolSheet, Toolbox, ToolboxConfig, Tooling, Typed};
 use aethereal_actor::{ActorRef, Anywhere, ProtocolRef};
 use aethereal_data::{Budget, Schema, SchemaNodes, from_bytes, to_bytes};
 use aethereal_substrate::Engine;
@@ -99,7 +99,7 @@ fn offered() -> Result<Harness<Bench>, Unheard> {
 fn call(harness: &mut Harness<Bench>, tool: &str, revision: u64, input: &Say) -> Result<Result<Said, String>, Unheard> {
     let input = harness.put(to_bytes(input)?)?;
     let tools = harness.root::<Tools>();
-    let asked = harness.ask(tools, &CallTool { tool: String::from(tool), revision, input })?;
+    let asked = harness.ask(tools, &CallTool { tool: String::from(tool), revision, input, caller: Caller::Owner })?;
     let called = match harness.answer(asked)? {
         Answered::Yes(Called::Output(output)) => {
             let bytes = harness.read(&output).map(<[u8]>::to_vec).unwrap_or_default();
@@ -164,13 +164,16 @@ fn a_call_of_a_set_changed_since_is_refused_and_one_of_the_set_held_is_served() 
     let offering = harness.ask(tools, &Offer { tools: vec![sheet("say")], worker })?;
     assert_eq!(harness.answer(offering)?, Answered::Yes(Offered::Yes));
 
-    let stale = harness.ask(tools, &CallTool { tool: String::from("say"), revision: 1, input: input.clone() })?;
+    let caller = Caller::Session { session: 7 };
+    let stale =
+        harness.ask(tools, &CallTool { tool: String::from("say"), revision: 1, input: input.clone(), caller })?;
     let changed = String::from("the engine's tools have changed since revision 1: read them again");
     assert_eq!(harness.answer(stale)?, Answered::Yes(Called::Refused(changed)));
 
-    let current = harness.ask(tools, &CallTool { tool: String::from("say"), revision: 3, input })?;
+    let current = harness.ask(tools, &CallTool { tool: String::from("say"), revision: 3, input, caller })?;
     let call = harness.asked::<Call>()?;
     assert_eq!(call.request.tool, "say");
+    assert_eq!(call.request.caller, caller);
     harness.reply(call, &Called::Refused(String::from("served")))?;
     assert_eq!(harness.answer(current)?, Answered::Yes(Called::Refused(String::from("served"))));
 

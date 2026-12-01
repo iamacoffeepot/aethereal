@@ -5,7 +5,7 @@
 mod chat;
 mod settings;
 
-pub use chat::{Listen, Listening};
+pub use chat::{Listen, Listening, SessionGrant};
 pub use settings::{LinkConfig, LinkSettings, NoToken};
 
 use chat::Shown;
@@ -217,13 +217,13 @@ impl Link {
                 turn.log(Level::Warn, "the hub refused this engine's token: it holds no such token");
                 self.hang_up(turn)
             }
-            Down::Call { call, revision, tool, input, within } => {
+            Down::Call { call, revision, tool, input, within, caller } => {
                 let Ok(input) = turn.put(input) else {
                     let unheld = Called::Refused(String::from("the engine had no room to hold the input"));
                     return self.answer(turn, call, unheld);
                 };
                 let due = within.due(turn.now());
-                self.call(turn, call, due, &CallTool { tool, revision, input })
+                self.call(turn, call, due, &CallTool { tool, revision, input, caller })
             }
             Down::Sessions { list, now } => self.sessions(turn, list, now),
             Down::Show { session, events } => self.events(turn, &ShowEvents { session, events }),
@@ -321,6 +321,13 @@ impl Link {
     #[tell]
     fn chat(&mut self, chat: Chat, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.handle_chat(chat, turn)
+    }
+
+    /// Grants or revokes a session's access to this engine, written up when the link is open: the hub takes it only
+    /// from a trusted engine.
+    #[tell]
+    fn session_grant(&mut self, grant: SessionGrant, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_session_grant(grant, turn)
     }
 
     /// A listener has ended, and is let go.

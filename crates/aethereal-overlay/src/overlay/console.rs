@@ -7,7 +7,7 @@ use super::chat::Reports;
 use crate::console::Command;
 use aethereal_actor::{Answered, Fault, Level, Turn, Unanswered, path};
 use aethereal_data::Plain;
-use aethereal_tools::{CallTool, Called, Offered, Output, Sheets, Tools};
+use aethereal_tools::{CallTool, Called, Caller, Offered, Output, Sheets, Tools};
 use core::time::Duration;
 
 /// How long a console tool call waits before expiring if its worker never answers.
@@ -44,7 +44,9 @@ impl Overlay {
                 self.console.called(&tool);
                 let calling = Calling { tool: tool.clone(), output, reports };
                 let due = turn.now() + CALL_DEADLINE;
-                turn.to(path::<Tools>(())).within(due).ask(&CallTool { tool, revision, input }, &calling)?;
+                turn.to(path::<Tools>(()))
+                    .within(due)
+                    .ask(&CallTool { tool, revision, input, caller: Caller::Owner }, &calling)?;
             }
             Err(refused) => {
                 let why = format!("the input was not put: {refused:?}");

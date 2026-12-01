@@ -11,7 +11,7 @@ use crate::console::Shade;
 use crate::layout::Scale;
 use crate::meters::{MOST_METER_COLUMNS, Meter};
 use crate::stop::Stop;
-use crate::tools::{ChooseTheme, NewSession, OverlayTools};
+use crate::tools::{ChooseTheme, GrantSession, NewSession, OverlayTools, RevokeSession};
 use aethereal_actor::{Answered, Beginning, Fault, Held, Prepare, Render, Reply, Tick, Turn, actor, path};
 use aethereal_data::{Bound, Budget, Json, Plain, Schema, SchemaNodes, to_bytes};
 use aethereal_render::shape::ColourFormat;
@@ -512,10 +512,16 @@ fn the_worker_asks_the_overlay_for_a_session_s_theme_and_refuses_it_the_chat_s_w
     let themed = called(&mut harness, session, "set_theme", &ChooseTheme::naming(Theme::Stone))?;
     let palette = harness.state(overlay)?.palette;
     let worded = called(&mut harness, session, "new_session", &NewSession { name: String::from("more") })?;
+    let granted =
+        called(&mut harness, session, "grant_session", &GrantSession { session: Some(String::from("work")) })?;
+    let revoked = called(&mut harness, session, "revoke_session", &RevokeSession { session: None })?;
+    let expected = Err(String::from("the chat's words are the owner's, not session 1's"));
 
     assert_eq!(themed, Ok(()));
     assert_eq!(palette, Palette::new(Theme::Stone));
-    assert_eq!(worded, Err(String::from("the chat's words are the owner's, not session 1's")));
+    assert_eq!(worded, expected);
+    assert_eq!(granted, expected);
+    assert_eq!(revoked, expected);
 
     Ok(())
 }

@@ -16,13 +16,16 @@
 use crate::overlay::Overlay;
 use aethereal_actor::{ActorRef, Beginning, Fault, Turn, actor, path};
 use aethereal_data::Plain;
-use aethereal_link::{Link, Listen};
+use aethereal_link::{Link, Listen, SessionGrant};
 use aethereal_sessions::{Chat, ShowAsk, ShowDeclined, ShowEvents, ShowSessions};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 
-/// Told to the overlay by an actor that carries its chat to the engine's link: the sender, which must handle the
-/// sessions' `Chat`, is told what the owner does from then on, and the console shows the chat once the hub lists the
-/// sessions.
+/// What a chat relay accepts from the overlay: session chat frames and trusted-engine session grants.
+pub type Relaying = (Chat, SessionGrant);
+
+/// Told to the overlay by an actor that carries its chat and grants to the engine's link: the sender, which must
+/// handle [`Relaying`], is told what the owner does from then on, and the console shows the chat once the hub lists
+/// the sessions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.overlay.relays")]
 pub struct Relays;
@@ -97,6 +100,18 @@ impl ChatRelay {
     #[tell]
     fn chat(&mut self, chat: Chat, turn: &mut Turn<'_, Self, ActorRef<Overlay>>) -> Result<(), Fault> {
         turn.to(path::<Link>(())).send(&chat)?;
+
+        Ok(())
+    }
+
+    /// A session grant or revoke from the console, told to the link.
+    #[tell]
+    fn session_grant(
+        &mut self,
+        grant: SessionGrant,
+        turn: &mut Turn<'_, Self, ActorRef<Overlay>>,
+    ) -> Result<(), Fault> {
+        turn.to(path::<Link>(())).send(&grant)?;
 
         Ok(())
     }

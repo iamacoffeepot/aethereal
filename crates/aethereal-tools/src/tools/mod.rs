@@ -8,7 +8,7 @@ mod tests;
 pub use kinds::{CallTool, ListTools, Sheets, Subscribe};
 pub use settings::ToolsSettings;
 
-use crate::{Call, Called, Caller, Holder, Offer, Offered, Table, Withdraw};
+use crate::{Call, Called, Holder, Offer, Offered, Table, Withdraw};
 use aethereal_actor::{Answered, Ended, Fault, Held, Level, Reply, Subscribers, Turn, Unanswered, actor};
 use aethereal_data::{Bound, Plain};
 use aethereal_substrate::Bootstrap;
@@ -131,7 +131,7 @@ impl Tools {
     /// tool it does not hold is refused at once.
     #[request]
     fn call_tool(&mut self, call: CallTool, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let CallTool { tool, revision, input } = call;
+        let CallTool { tool, revision, input, caller } = call;
         if revision != self.revision {
             let changed = format!("the engine's tools have changed since revision {revision}: read them again");
             return Ok(Reply::Now(Called::Refused(changed)));
@@ -143,8 +143,7 @@ impl Tools {
         let (held, later) = turn.hold();
         let number = self.next;
         self.next += 1;
-        // An engine's tools are its own: what it forwards is called from its console or by its hub.
-        turn.to(worker).ask(&Call { tool, input, caller: Caller::Owner }, &Forwarding { number })?;
+        turn.to(worker).ask(&Call { tool, input, caller }, &Forwarding { number })?;
         self.calls.insert(number, held);
 
         Ok(Reply::Later(later))

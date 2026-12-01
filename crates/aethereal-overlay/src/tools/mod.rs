@@ -23,7 +23,7 @@ mod theme;
 mod words;
 
 pub use theme::{Choice, ChooseTheme, ThemesShown, chosen};
-pub use words::{ChatWord, NewSession, Worded, chat_sheets};
+pub use words::{ChatWord, GrantSession, NewSession, RevokeSession, Worded, chat_sheets};
 
 use crate::overlay::Overlay;
 use aethereal_actor::{
@@ -35,8 +35,8 @@ use aethereal_tools::{Call, Called, Caller, Done, Output, Tool, ToolSheet, Tooli
 use std::collections::BTreeMap;
 use theme::{SET_THEME, theme_sheet};
 use words::{
-    ARCHIVE_SESSION, ArchiveSession, HIBERNATE_SESSION, HibernateSession, INTERRUPT_SESSION, InterruptSession,
-    NEW_SESSION, WAKE_SESSION, WakeSession,
+    ARCHIVE_SESSION, ArchiveSession, GRANT_SESSION, HIBERNATE_SESSION, HibernateSession, INTERRUPT_SESSION,
+    InterruptSession, NEW_SESSION, REVOKE_SESSION, WAKE_SESSION, WakeSession,
 };
 
 /// The tool that pins a mark.
@@ -172,6 +172,12 @@ impl OverlayTools {
             ARCHIVE_SESSION => owned(call.caller)
                 .and_then(|()| read(ARCHIVE_SESSION, input))
                 .map(|archive: ArchiveSession| Order::Word(ChatWord::Archive(archive.which()))),
+            GRANT_SESSION => owned(call.caller)
+                .and_then(|()| read(GRANT_SESSION, input))
+                .map(|grant: GrantSession| Order::Word(ChatWord::Grant(grant.which()))),
+            REVOKE_SESSION => owned(call.caller)
+                .and_then(|()| read(REVOKE_SESSION, input))
+                .map(|revoke: RevokeSession| Order::Word(ChatWord::Revoke(revoke.which()))),
             other => Err(format!("the overlay has no tool named `{other}`")),
         };
 

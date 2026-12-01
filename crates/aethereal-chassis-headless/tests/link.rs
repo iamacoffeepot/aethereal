@@ -8,8 +8,8 @@ use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, from_bytes, to_bytes};
 use aethereal_link::{
     CallEngine, DescribeEngine, Described, Down, Engine, EngineList, EngineListing, Engines, EnginesSettings, Link,
-    LinkSettings, ListEngines, MintFor, Minted, Origin, Outcome, REVISION, Refusal, TakeToken, Token, TokenFor, Trust,
-    Up, Within,
+    LinkSettings, ListEngines, MintFor, Minted, Origin, Outcome, REVISION, Refusal, SessionGrant, TakeToken, Token,
+    TokenFor, Trust, Up, Within,
 };
 use aethereal_process::Processes;
 use aethereal_store::{Store, StoreSettings};
@@ -307,7 +307,8 @@ fn an_engines_hello_with_a_minted_token_and_latest_set_are_listed_and_described(
             name: String::from("scene"),
             tools: 2,
             origin: Origin::External,
-            trust: Trust::Trusted
+            trust: Trust::Trusted,
+            granted: Vec::new(),
         }]
     );
 
@@ -338,7 +339,8 @@ fn a_call_is_written_down_and_answered_with_what_the_engine_sends_up() -> Result
     let output = bytes_of(&Said { length: 5 });
 
     let held = harness.put(input.clone())?;
-    let calling = harness.ask(engine, &CallEngine { revision: 3, tool: String::from("say"), input: held })?;
+    let calling = harness
+        .ask(engine, &CallEngine { revision: 3, tool: String::from("say"), input: held, caller: Caller::Owner })?;
     let answer = output.clone();
     #[allow(clippy::disallowed_methods)] // The engine's side is a native thread of its own, outside the engine.
     let peer = thread::spawn(move || {
@@ -352,7 +354,17 @@ fn a_call_is_written_down_and_answered_with_what_the_engine_sends_up() -> Result
     });
     let (down, _stream) = heard(&mut harness, peer);
 
-    assert_eq!(down, Down::Call { call: 0, revision: 3, tool: String::from("say"), input, within: Within::Unbounded });
+    assert_eq!(
+        down,
+        Down::Call {
+            call: 0,
+            revision: 3,
+            tool: String::from("say"),
+            input,
+            within: Within::Unbounded,
+            caller: Caller::Owner,
+        }
+    );
     let answered = harness.answer(calling)?;
     assert_eq!(outcome(&mut harness, answered), Answered::Yes(Outcome::Output(output)));
 
@@ -440,7 +452,8 @@ fn a_token_is_good_for_one_hello_and_refused_the_second_time() -> Result<(), Unh
             name: String::from("scene"),
             tools: 1,
             origin: Origin::External,
-            trust: Trust::Trusted
+            trust: Trust::Trusted,
+            granted: Vec::new(),
         }]
     );
 
@@ -502,7 +515,8 @@ fn an_engine_whose_connection_closes_leaves_the_list_and_its_call_is_answered_no
     };
 
     let input = harness.put(bytes_of(&Say { text: String::from("hello") }))?;
-    let calling = harness.ask(engine, &CallEngine { revision: 1, tool: String::from("say"), input })?;
+    let calling =
+        harness.ask(engine, &CallEngine { revision: 1, tool: String::from("say"), input, caller: Caller::Owner })?;
     #[allow(clippy::disallowed_methods)] // The engine's side is a native thread of its own, outside the engine.
     let peer = thread::spawn(move || {
         let mut stream = stream;
@@ -594,7 +608,7 @@ fn say_input() -> Vec<u8> {
 
 /// The call of `say` the hub-side tests ask, of the set of revision 1, its input put in `harness`.
 fn say_call(harness: &mut Harness<Headless>) -> Result<CallEngine, Unheard> {
-    Ok(CallEngine { revision: 1, tool: String::from("say"), input: harness.put(say_input())? })
+    Ok(CallEngine { revision: 1, tool: String::from("say"), input: harness.put(say_input())?, caller: Caller::Owner })
 }
 
 /// The engine linked under id 0.
@@ -692,7 +706,17 @@ fn a_call_the_engine_never_answers_frees_its_slot_at_its_deadline() -> Result<()
     let (down, _stream) = answered_call(&mut harness, stream, vec![Answering::This(Outcome::Output(output.clone()))]);
 
     let input = say_input();
-    assert_eq!(down, Down::Call { call: 1, revision: 1, tool: String::from("say"), input, within: Within::Unbounded });
+    assert_eq!(
+        down,
+        Down::Call {
+            call: 1,
+            revision: 1,
+            tool: String::from("say"),
+            input,
+            within: Within::Unbounded,
+            caller: Caller::Owner,
+        }
+    );
     let answered = harness.answer(calling)?;
     assert_eq!(outcome(&mut harness, answered), Answered::Yes(Outcome::Output(output)));
 
@@ -845,9 +869,14 @@ fn a_call_from_the_hub_reaches_its_worker_and_the_answer_goes_back_up() -> Resul
     let output = bytes_of(&Said { length: 5 });
 
     let within = Within::Unbounded;
-    send(&mut stream, &Down::Call { call: 9, revision: 1, tool: String::from("say"), input: input.clone(), within });
+    let caller = Caller::Session { session: 5 };
+    send(
+        &mut stream,
+        &Down::Call { call: 9, revision: 1, tool: String::from("say"), input: input.clone(), within, caller },
+    );
     let call = harness.asked::<Call>()?;
     assert_eq!(call.request.tool, "say");
+    assert_eq!(call.request.caller, caller);
     assert_eq!(harness.read(&call.request.input), Some(&input[..]));
     let held = harness.put(output.clone())?;
     harness.reply(call, &Called::Output(held))?;
@@ -871,8 +900,12 @@ fn a_call_of_a_changed_set_or_no_tool_is_refused_without_reaching_a_worker() -> 
     let input = bytes_of(&Say { text: String::from("hello") });
 
     let within = Within::Unbounded;
-    send(&mut stream, &Down::Call { call: 4, revision: 0, tool: String::from("say"), input: input.clone(), within });
-    send(&mut stream, &Down::Call { call: 5, revision: 1, tool: String::from("nothing"), input, within });
+    let caller = Caller::Owner;
+    send(
+        &mut stream,
+        &Down::Call { call: 4, revision: 0, tool: String::from("say"), input: input.clone(), within, caller },
+    );
+    send(&mut stream, &Down::Call { call: 5, revision: 1, tool: String::from("nothing"), input, within, caller });
     let (answered, _stream) = frames::<Up>(&mut harness, stream, 2);
 
     let refused =
@@ -902,10 +935,17 @@ fn a_call_out_of_time_is_refused_and_an_unbounded_one_waits() -> Result<(), Unhe
 
     #[allow(clippy::disallowed_methods)] // A lower bound on real time: the refusal comes no sooner than its time.
     let sent = Instant::now();
+    let caller = Caller::Owner;
     let within = Within::Millis(WITHIN_MILLIS);
-    send(&mut stream, &Down::Call { call: 9, revision: 1, tool: String::from("say"), input: quick.clone(), within });
+    send(
+        &mut stream,
+        &Down::Call { call: 9, revision: 1, tool: String::from("say"), input: quick.clone(), within, caller },
+    );
     let within = Within::Unbounded;
-    send(&mut stream, &Down::Call { call: 10, revision: 1, tool: String::from("say"), input: patient.clone(), within });
+    send(
+        &mut stream,
+        &Down::Call { call: 10, revision: 1, tool: String::from("say"), input: patient.clone(), within, caller },
+    );
     let first = harness.asked::<Call>()?;
     let second = harness.asked::<Call>()?;
     assert_eq!(harness.read(&first.request.input), Some(&quick[..]));
@@ -1040,6 +1080,7 @@ fn a_frame_of_most_bytes_is_written_over_a_link_with_default_settings() -> Resul
             tool: String::from("say"),
             input: input.clone(),
             within: Within::Unbounded,
+            caller: Caller::Owner,
         },
     );
     let asked = harness.asked::<Call>()?;
@@ -1053,7 +1094,14 @@ fn a_frame_of_most_bytes_is_written_over_a_link_with_default_settings() -> Resul
 
     send(
         &mut stream,
-        &Down::Call { call: 2, revision: 1, tool: String::from("say"), input, within: Within::Unbounded },
+        &Down::Call {
+            call: 2,
+            revision: 1,
+            tool: String::from("say"),
+            input,
+            within: Within::Unbounded,
+            caller: Caller::Owner,
+        },
     );
     let second = harness.asked::<Call>()?;
     let ok_bytes = bytes_of(&Said { length: 3 });
@@ -1079,11 +1127,14 @@ fn a_frame_of_most_bytes_is_written_over_a_link_with_default_settings() -> Resul
         tool: String::from("say"),
         input: bytes,
         within: Within::Unbounded,
+        caller: Caller::Owner,
     });
     let call_input = vec![0x3c; call_payload_len];
     let held_input = hub_harness.put(call_input.clone())?;
-    let calling =
-        hub_harness.ask(engine_actor, &CallEngine { revision: 1, tool: String::from("say"), input: held_input })?;
+    let calling = hub_harness.ask(
+        engine_actor,
+        &CallEngine { revision: 1, tool: String::from("say"), input: held_input, caller: Caller::Owner },
+    )?;
     let (down_frames, mut hub_stream) = frames::<Down>(&mut hub_harness, hub_stream, 1);
     assert_eq!(
         down_frames,
@@ -1093,6 +1144,7 @@ fn a_frame_of_most_bytes_is_written_over_a_link_with_default_settings() -> Resul
             tool: String::from("say"),
             input: call_input,
             within: Within::Unbounded,
+            caller: Caller::Owner,
         }]
     );
     send(&mut hub_stream, &Up::Called { call: 0, called: Outcome::Output(ok_bytes.clone()) });
@@ -1135,6 +1187,7 @@ fn a_full_connection_queues_on_the_engine_without_ending_the_link() -> Result<()
                 tool: String::from("say"),
                 input: input.clone(),
                 within: Within::Unbounded,
+                caller: Caller::Owner,
             },
         );
     }
@@ -1169,7 +1222,14 @@ fn a_full_connection_queues_on_the_engine_without_ending_the_link() -> Result<()
 
     send(
         &mut stream,
-        &Down::Call { call: 999, revision: 1, tool: String::from("say"), input, within: Within::Unbounded },
+        &Down::Call {
+            call: 999,
+            revision: 1,
+            tool: String::from("say"),
+            input,
+            within: Within::Unbounded,
+            caller: Caller::Owner,
+        },
     );
     let follow = harness.asked::<Call>()?;
     let ok_bytes = bytes_of(&Said { length: 5 });
@@ -1206,8 +1266,10 @@ fn a_full_connection_refuses_one_call_on_the_hub_without_ending_the_link() -> Re
     let mut busy_seen = false;
     for _ in 0..48 {
         let held_input = hub_harness.put(vec![0xaa; payload_bytes])?;
-        let calling =
-            hub_harness.ask(engine_actor, &CallEngine { revision: 1, tool: String::from("say"), input: held_input })?;
+        let calling = hub_harness.ask(
+            engine_actor,
+            &CallEngine { revision: 1, tool: String::from("say"), input: held_input, caller: Caller::Owner },
+        )?;
         for _ in 0..4 {
             hub_harness.step();
         }
@@ -1242,8 +1304,10 @@ fn a_full_connection_refuses_one_call_on_the_hub_without_ending_the_link() -> Re
     }
 
     let final_in = hub_harness.put(bytes_of(&Say { text: String::from("after") }))?;
-    let final_call =
-        hub_harness.ask(engine_actor, &CallEngine { revision: 1, tool: String::from("say"), input: final_in })?;
+    let final_call = hub_harness.ask(
+        engine_actor,
+        &CallEngine { revision: 1, tool: String::from("say"), input: final_in, caller: Caller::Owner },
+    )?;
     let (final_frames, mut hub_stream) = frames::<Down>(&mut hub_harness, hub_stream, 1);
     let [Down::Call { call, .. }] = final_frames.as_slice() else {
         panic!("expected final Down::Call, got {final_frames:?}");
@@ -1251,6 +1315,47 @@ fn a_full_connection_refuses_one_call_on_the_hub_without_ending_the_link() -> Re
     send(&mut hub_stream, &Up::Called { call: *call, called: Outcome::Output(ok_bytes.clone()) });
     let final_result = hub_harness.answer(final_call)?;
     assert_eq!(outcome(&mut hub_harness, final_result), Answered::Yes(Outcome::Output(ok_bytes)));
+
+    Ok(())
+}
+
+#[test]
+fn a_trusted_engine_grants_and_revokes_sessions_over_the_link_and_an_untrusted_engine_cannot() -> Result<(), Unheard> {
+    // Catches `Up::Grant` and `Up::Revoke` dropped on a trusted engine, accepted on an untrusted engine, or `Link`
+    // failing to write `SessionGrant` up the wire (ADR-0057).
+    let dir = Dir::new("link_grants");
+    let (mut harness, port) = hub(&dir)?;
+    let mut trusted = linked_engine(&mut harness, port, 1, vec![sheet("say")])?;
+
+    let engines = harness.root::<Engines>();
+    let minting = harness.ask(engines, &MintFor { by: Caller::Session { session: 4 } })?;
+    let Answered::Yes(Minted { token: untrusted_token, .. }) = harness.answer(minting)? else {
+        panic!("`Engines` mints a token for session 4");
+    };
+    let mut untrusted = dialed(port);
+    send(&mut untrusted, &hello("work", untrusted_token));
+    send(&mut untrusted, &Up::Sheets { revision: 1, tools: vec![sheet("say")] });
+    listed_once(&mut harness, |list| list.engines.len() == 2)?;
+
+    send(&mut untrusted, &Up::Grant { session: 5 });
+    send(&mut trusted, &Up::Grant { session: 5 });
+    let list = listed_once(&mut harness, |list| list.engines[0].granted == vec![5])?;
+    assert_eq!(list.engines[1].granted, Vec::<u32>::new(), "untrusted engine cannot grant sessions");
+
+    send(&mut trusted, &Up::Revoke { session: 5 });
+    let list = listed_once(&mut harness, |list| list.engines[0].granted.is_empty())?;
+    assert_eq!(list.engines[0].granted, Vec::<u32>::new());
+
+    // Engine side: `Link` writes `SessionGrant` up as `Up::Grant` and `Up::Revoke`.
+    let (listener, link_port) = hub_socket();
+    let mut engine_harness = linking(link_port, LinkSettings::default())?;
+    let stream = accepted(&mut engine_harness, &listener);
+    let (_, stream) = frames::<Up>(&mut engine_harness, stream, 2);
+    let link = engine_harness.root::<Link>();
+    engine_harness.tell(link, &SessionGrant::Grant { session: 5 })?;
+    engine_harness.tell(link, &SessionGrant::Revoke { session: 5 })?;
+    let (sent, _stream) = frames::<Up>(&mut engine_harness, stream, 2);
+    assert_eq!(sent, vec![Up::Grant { session: 5 }, Up::Revoke { session: 5 }]);
 
     Ok(())
 }

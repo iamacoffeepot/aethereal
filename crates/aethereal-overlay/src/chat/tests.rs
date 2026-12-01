@@ -229,6 +229,9 @@ fn a_word_names_the_open_session_or_one_by_its_name_and_says_why_none_is() {
     assert_eq!(chats.wake(&Which::Open), Ok(Chat::Wake { session: 3 }));
     assert_eq!(chats.archive(&Which::Named(String::from("s1"))), Ok(Chat::Archive { session: 1 }));
     assert!(chats.archive(&Which::Named(String::from("s2"))).is_err(), "two sessions are named s2");
+    assert_eq!(chats.session(&Which::Named(String::from("2"))), Ok(2));
+    assert_eq!(chats.session(&Which::Named(String::from("3"))), Ok(3));
+    assert!(chats.session(&Which::Named(String::from("99"))).is_err(), "no session has number 99");
     assert!(chats.interrupt(&Which::Named(String::from("s9"))).is_err(), "none is named s9");
 
     let _ = chats.choose(0);
