@@ -45,6 +45,7 @@ struct LintStep {
 
 const NO_ENV: &[(&str, &str)] = &[];
 const DENY_RUSTDOC_WARNINGS: &[(&str, &str)] = &[("RUSTDOCFLAGS", "-D warnings")];
+const ECHO_MANIFEST: &str = "crates/aethereal-chassis-headless/guests/echo/Cargo.toml";
 
 impl Job {
     /// Every job, in the order a bare `check` runs them: the lints first, as they fail soonest.
@@ -67,7 +68,11 @@ impl Job {
     /// The cargo commands the lint jobs run, in order, each with its arguments and environment.
     const fn lints(self) -> &'static [LintStep] {
         match self {
-            Self::Fmt => &[LintStep { args: &["fmt", "--all", "--", "--check"], env: NO_ENV }],
+            Self::Fmt => &[
+                LintStep { args: &["fmt", "--all", "--", "--check"], env: NO_ENV },
+                // Excluded from the workspace because the headless chassis builds it separately for wasm32.
+                LintStep { args: &["fmt", "--manifest-path", ECHO_MANIFEST, "--all", "--", "--check"], env: NO_ENV },
+            ],
             Self::Clippy => &[
                 LintStep {
                     args: &["clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"],
@@ -95,6 +100,21 @@ impl Job {
                         "clippy",
                         "-p",
                         "aethereal-chassis-browser",
+                        "--all-targets",
+                        "--target",
+                        "wasm32-unknown-unknown",
+                        "--",
+                        "-D",
+                        "warnings",
+                    ],
+                    env: NO_ENV,
+                },
+                // Excluded from the workspace: lint the headless chassis's wasm32 echo guest explicitly.
+                LintStep {
+                    args: &[
+                        "clippy",
+                        "--manifest-path",
+                        ECHO_MANIFEST,
                         "--all-targets",
                         "--target",
                         "wasm32-unknown-unknown",
@@ -175,7 +195,7 @@ pub fn run(jobs: &[Job], tests: &Tests) -> Result<(), Failure> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DENY_RUSTDOC_WARNINGS, Job, Tests, test_commands};
+    use super::{DENY_RUSTDOC_WARNINGS, ECHO_MANIFEST, Job, Tests, test_commands};
     use std::collections::BTreeSet;
 
     fn names(names: &[&str]) -> BTreeSet<String> {
@@ -209,5 +229,39 @@ mod tests {
         };
         assert_eq!(doc.args, ["doc", "--workspace", "--no-deps", "--all-features"]);
         assert_eq!(doc.env, DENY_RUSTDOC_WARNINGS);
+    }
+
+    #[test]
+    fn fmt_and_browser_jobs_cover_the_echo_guest() {
+        let Ok(fmt_steps) = Job::Fmt.steps(&Tests::Workspace) else {
+            panic!("fmt steps build");
+        };
+        assert!(
+            fmt_steps
+                .iter()
+                .any(|step| step.args == ["fmt", "--manifest-path", ECHO_MANIFEST, "--all", "--", "--check"]),
+            "fmt job must check the excluded echo guest",
+        );
+
+        let Ok(browser_steps) = Job::Browser.steps(&Tests::Workspace) else {
+            panic!("browser steps build");
+        };
+        assert!(
+            browser_steps.iter().any(|step| {
+                step.args
+                    == [
+                        "clippy",
+                        "--manifest-path",
+                        ECHO_MANIFEST,
+                        "--all-targets",
+                        "--target",
+                        "wasm32-unknown-unknown",
+                        "--",
+                        "-D",
+                        "warnings",
+                    ]
+            }),
+            "browser job must lint the excluded echo guest for wasm32",
+        );
     }
 }
