@@ -56,18 +56,23 @@ pub enum InstancesRefused {
     Records { bytes: u64 },
 }
 
-/// Checks instances before they are made: their layout, their room within the `most` bytes the GPU puts in a buffer,
+/// Checks instances before they are made: their layout against `limits`, their room within `limits.max_buffer_size`,
 /// and that their records are whole and fit. Answers how many records they hold.
 ///
 /// # Errors
 ///
 /// Why they would not be made as asked.
-pub fn check(layout: &VertexLayout, capacity: u32, records: &[u8], most: u64) -> Result<u32, InstancesRefused> {
-    mesh::check_layout(layout).map_err(|why| InstancesRefused::Layout { why })?;
+pub fn check(
+    layout: &VertexLayout,
+    capacity: u32,
+    records: &[u8],
+    limits: &wgpu::Limits,
+) -> Result<u32, InstancesRefused> {
+    mesh::check_layout(layout, limits).map_err(|why| InstancesRefused::Layout { why })?;
 
     let stride = u64::from(layout.stride);
     let room = u64::from(capacity) * stride;
-    let roomy = capacity > 0 && room <= most;
+    let roomy = capacity > 0 && room <= limits.max_buffer_size;
     if !roomy {
         return Err(InstancesRefused::Capacity { capacity });
     }

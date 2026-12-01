@@ -258,9 +258,9 @@ pub fn source(bytes: &[u8]) -> Result<&str, ProgramRefused> {
 ///
 /// Why it would not be made as asked.
 pub fn check(create: &CreateProgram, wgsl: &str, limits: &wgpu::Limits) -> Result<String, ProgramRefused> {
-    mesh::check_layout(&create.layout).map_err(|why| ProgramRefused::Layout { why })?;
+    mesh::check_layout(&create.layout, limits).map_err(|why| ProgramRefused::Layout { why })?;
     if let PerInstance::Records(instances) = &create.instances {
-        mesh::check_layout(instances).map_err(|why| ProgramRefused::InstanceLayout { why })?;
+        mesh::check_layout(instances, limits).map_err(|why| ProgramRefused::InstanceLayout { why })?;
         let shared = instances.attributes.iter().find(|attribute| create.layout.reads(attribute.location));
         if let Some(attribute) = shared {
             return Err(ProgramRefused::Shared { location: attribute.location });
@@ -291,7 +291,7 @@ pub fn check(create: &CreateProgram, wgsl: &str, limits: &wgpu::Limits) -> Resul
     let vertex = entry(&module, Stage::Vertex, &create.vertex)?;
     let fragment = entry(&module, Stage::Fragment, &create.fragment)?;
     check_inputs(&module, vertex, &create.layout, &create.instances)?;
-    check_stages((&module, vertex), (&module, fragment))?;
+    check_stages((&module, vertex), (&module, fragment), limits)?;
     check_output(&module, fragment, create.shape.colour)?;
     // The targets it reads are loaded at the fragment's pixel, so only its fragment stage binds them.
     check_uses(&module, &info, vertex, |group, binding| listed(&create.bindings, group, binding))?;
@@ -509,15 +509,23 @@ fn check_inputs(
     Ok(())
 }
 
-/// Checks that the fragment stage reads each of its locations as the vertex stage writes it: the same type, and the
-/// same interpolation. Each stage is an entry point of a module, which may be another's.
+/// Checks that every inter-stage location stays within `limits.max_inter_stage_shader_variables`, and that the
+/// fragment stage reads each of its locations as the vertex stage writes it: the same type, and the same
+/// interpolation. Each stage is an entry point of a module, which may be another's.
 pub(crate) fn check_stages(
     (vertex_module, vertex): (&Module, usize),
     (fragment_module, fragment): (&Module, usize),
+    limits: &wgpu::Limits,
 ) -> Result<(), ProgramRefused> {
     let written = outputs(vertex_module, vertex);
+    for output in &written {
+        if output.location >= limits.max_inter_stage_shader_variables {
+            return Err(ProgramRefused::Stages { location: output.location });
+        }
+    }
     for read in inputs(fragment_module, fragment) {
-        let matched = written.contains(&read);
+        let within = read.location < limits.max_inter_stage_shader_variables;
+        let matched = within && written.contains(&read);
         if !matched {
             return Err(ProgramRefused::Stages { location: read.location });
         }

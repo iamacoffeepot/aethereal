@@ -127,8 +127,13 @@ pub struct Counted {
 /// # Errors
 ///
 /// Why it would not be drawn as asked.
-pub fn check(layout: &VertexLayout, vertices: &[u8], indices: &[u8]) -> Result<Counted, MeshRefused> {
-    check_layout(layout)?;
+pub fn check(
+    layout: &VertexLayout,
+    vertices: &[u8],
+    indices: &[u8],
+    limits: &wgpu::Limits,
+) -> Result<Counted, MeshRefused> {
+    check_layout(layout, limits)?;
 
     let stride = u64::from(layout.stride);
     let vertex_bytes = vertices.len() as u64;
@@ -155,15 +160,13 @@ pub fn check(layout: &VertexLayout, vertices: &[u8], indices: &[u8]) -> Result<C
     Ok(Counted { vertices: vertex_count, indices: index_count })
 }
 
-/// The locations a vertex stage reads attributes at: as many as WebGPU lets every device read.
-const LOCATIONS: u32 = 16;
-
-/// Checks that a layout's stride is whole words, and that each attribute lies inside it, on a word, at a location of
-/// its own that a vertex stage can read: what WebGPU asks of a vertex buffer's layout.
-pub(crate) fn check_layout(layout: &VertexLayout) -> Result<(), MeshRefused> {
+/// Checks that a layout's stride is whole words within `limits.max_vertex_buffer_array_stride`, and that each
+/// attribute lies inside it, on a word, at a location of its own within `limits.max_vertex_attributes`: what WebGPU
+/// asks of a vertex buffer's layout.
+pub(crate) fn check_layout(layout: &VertexLayout, limits: &wgpu::Limits) -> Result<(), MeshRefused> {
     let stride = layout.stride;
-    let whole_words = stride > 0 && stride.is_multiple_of(4);
-    if !whole_words {
+    let valid_stride = stride > 0 && stride.is_multiple_of(4) && stride <= limits.max_vertex_buffer_array_stride;
+    if !valid_stride {
         return Err(MeshRefused::Stride { stride });
     }
     for (at, attribute) in layout.attributes.iter().enumerate() {
@@ -171,7 +174,7 @@ pub(crate) fn check_layout(layout: &VertexLayout) -> Result<(), MeshRefused> {
         let end = attribute.offset.checked_add(attribute.format.bytes());
         let inside = end.is_some_and(|end| end <= stride);
         let aligned = attribute.offset.is_multiple_of(4);
-        let readable = location < LOCATIONS;
+        let readable = location < limits.max_vertex_attributes;
         let fits = inside && aligned && readable;
         if !fits {
             return Err(MeshRefused::Attribute { location });

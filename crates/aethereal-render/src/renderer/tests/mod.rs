@@ -484,6 +484,36 @@ fn a_view_follows_its_window_under_one_id_and_the_frame_that_lays_it_out_binds_i
     assert_eq!(bound_views(main(&kept)), fitted, "a view drawn again at its size keeps its texture");
 }
 
+#[test]
+fn pipeline_validation_errors_are_captured_by_error_scope_and_uncaptured_errors_queue_without_panicking() {
+    // Catches a missed check panicking inside `create_*_pipeline` rather than refusing the request, and an uncaptured
+    // GPU validation error panicking inside a turn instead of queueing for `Error` logging.
+    let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let gpu = Gpu::new(device.clone(), queue);
+    let kept = kept(&device);
+    let bad_wgsl = "@vertex fn v() -> @builtin(position) vec4<f32> { return vec4(0.0); }                     @fragment fn f() -> @location(0) vec4<f32> { return vec4(1.0); }";
+    let bad_program = CreateProgram {
+        wgsl: blob(),
+        vertex: String::from("v"),
+        fragment: String::from("f"),
+        layout: VertexLayout { stride: device.limits().max_vertex_buffer_array_stride + 4, attributes: Vec::new() },
+        instances: PerInstance::None,
+        bindings: Vec::new(),
+        reads: Vec::new(),
+        state: Fixed { blend: Blend::Opaque, depth: Depth::Off, cull: Cull::None, coverage: Coverage::Off },
+        shape: Shape::flat(ColourFormat::Bgra8),
+    };
+
+    let scoped = validated(gpu.device(), || pipeline(&gpu, &bad_program, bad_wgsl, kept.picker.layout()));
+    assert!(scoped.is_err(), "error scope should catch the bad stride as an error");
+    assert!(gpu.drain_errors().is_empty(), "a scoped validation error must not leak to the uncaptured handler");
+
+    let _ = pipeline(&gpu, &bad_program, bad_wgsl, kept.picker.layout());
+    let uncaptured = gpu.drain_errors();
+    assert!(!uncaptured.is_empty(), "an uncaptured validation error should queue instead of panicking");
+    assert!(gpu.drain_errors().is_empty(), "draining clears queued errors");
+}
+
 /// An effect that reads a target of floats at the pixel it shades, as a downsample of one of another size would not.
 const LOADED: &str = "
 @group(0) @binding(0) var scene: texture_2d<f32>;

@@ -18,7 +18,7 @@ fn indices(indices: &[u32]) -> Vec<u8> {
 #[test]
 fn a_mesh_is_counted_in_whole_vertices_and_indices() {
     // Catches a count of bytes where a count of vertices or indices is meant: a draw would read past its buffers.
-    let counted = check(&layout(), &[0; 64], &indices(&[0, 1, 2, 2, 1, 3]));
+    let counted = check(&layout(), &[0; 64], &indices(&[0, 1, 2, 2, 1, 3]), &wgpu::Limits::default());
 
     assert_eq!(counted, Ok(Counted { vertices: 4, indices: 6 }));
 }
@@ -27,7 +27,7 @@ fn a_mesh_is_counted_in_whole_vertices_and_indices() {
 fn an_index_past_the_last_vertex_is_refused() {
     // Catches a check that lets an index equal to the vertex count through: the GPU would read a vertex that is not
     // there.
-    let past = check(&layout(), &[0; 64], &indices(&[0, 1, 4]));
+    let past = check(&layout(), &[0; 64], &indices(&[0, 1, 4]), &wgpu::Limits::default());
 
     assert_eq!(past, Err(MeshRefused::Index { index: 4, vertices: 4 }));
 }
@@ -35,10 +35,11 @@ fn an_index_past_the_last_vertex_is_refused() {
 #[test]
 fn vertices_or_indices_that_are_not_whole_are_refused() {
     // Catches a check that divides without asking what is left over, or lets an empty mesh through.
-    let part_vertex = check(&layout(), &[0; 60], &indices(&[0, 1, 2]));
-    let no_vertices = check(&layout(), &[], &indices(&[0, 1, 2]));
-    let part_triangle = check(&layout(), &[0; 64], &indices(&[0, 1]));
-    let part_index = check(&layout(), &[0; 64], &[0; 14]);
+    let limits = wgpu::Limits::default();
+    let part_vertex = check(&layout(), &[0; 60], &indices(&[0, 1, 2]), &limits);
+    let no_vertices = check(&layout(), &[], &indices(&[0, 1, 2]), &limits);
+    let part_triangle = check(&layout(), &[0; 64], &indices(&[0, 1]), &limits);
+    let part_index = check(&layout(), &[0; 64], &[0; 14], &limits);
 
     assert_eq!(part_vertex, Err(MeshRefused::Vertices { bytes: 60 }));
     assert_eq!(no_vertices, Err(MeshRefused::Vertices { bytes: 0 }));
@@ -62,9 +63,12 @@ fn a_layout_webgpu_would_refuse_is_refused() {
     shared.attributes[1].location = 0;
     let mut unreadable = layout();
     unreadable.attributes[1].location = 16;
+    let limits = wgpu::Limits::default();
+    let mut past_stride = layout();
+    past_stride.stride = limits.max_vertex_buffer_array_stride + 4;
 
-    let refused = [off_word, past_end, unaligned, shared, unreadable]
-        .map(|layout| check(&layout, &[0; 80], &indices(&[0, 1, 2])));
+    let refused = [off_word, past_end, unaligned, shared, unreadable, past_stride]
+        .map(|layout| check(&layout, &[0; 80], &indices(&[0, 1, 2]), &limits));
 
     assert_eq!(
         refused,
@@ -74,6 +78,7 @@ fn a_layout_webgpu_would_refuse_is_refused() {
             Err(MeshRefused::Attribute { location: 1 }),
             Err(MeshRefused::Location { location: 0 }),
             Err(MeshRefused::Attribute { location: 16 }),
+            Err(MeshRefused::Stride { stride: limits.max_vertex_buffer_array_stride + 4 }),
         ]
     );
 }
