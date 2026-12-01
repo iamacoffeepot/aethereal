@@ -106,6 +106,9 @@ pub enum DecodeError {
     /// Bytes read by their fields' names hold a value whose schema is not a struct, so it has no fields to name
     /// (ADR-0054).
     NotAStruct,
+    /// Bytes read by their variant's name and its fields' names hold a value whose schema is not an enum, so it has no
+    /// variant to name (ADR-0054).
+    NotAnEnum,
     /// A decode would allocate past its budget.
     BudgetExceeded {
         /// The bytes the decode asked to allocate.
@@ -144,6 +147,7 @@ impl fmt::Display for DecodeError {
             }
             Self::Unheld => f.write_str("plain data: a reference names what its bytes hold none of"),
             Self::NotAStruct => f.write_str("plain data: a value read by its fields' names is not a struct"),
+            Self::NotAnEnum => f.write_str("plain data: a value read by its variant's name is not an enum"),
             Self::BudgetExceeded { requested, remaining } => {
                 write!(f, "plain data: budget exceeded: requested {requested}, remaining {remaining}")
             }

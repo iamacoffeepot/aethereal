@@ -41,30 +41,89 @@ pub struct Keep {
 pub struct LetGo;
 
 /// What a probe is answered with: the version of the code that handled it; how many probes the actor has answered,
-/// this one among them; whether its new code found a field absent as it took its state over; and how many bytes the
-/// blobs it keeps hold, read through the references it keeps.
+/// this one among them, and how many since it last moved, for an actor that counts them; whether its new code found a
+/// field absent as it took its state over; and how many bytes the blobs it keeps hold, read through the references it
+/// keeps.
 #[derive(Plain)]
 #[kind(name = "aether.guest.report")]
 pub struct Report {
     pub version: u64,
     pub count: u64,
+    pub since_move: u64,
     pub first_move: bool,
     pub kept: u64,
 }
 
-/// An actor whose second version changes its state's layout: its fields reordered, and one added that the first
-/// lacks, which its `take_over` finds absent. It answers `Later` while it holds.
+/// What a mover counts, held inside its state: the probes it has answered.
+#[cfg(not(echo_v2))]
+#[derive(Plain)]
+pub struct Counts {
+    probes: u64,
+}
+
+/// What a mover counts, held inside its state: the probes it has answered, and, new in this version, those since it
+/// moved, which its `take_over` finds absent while the probes are carried.
+#[cfg(echo_v2)]
+#[derive(Plain, Portability)]
+pub struct Counts {
+    since_move: u64,
+    probes: u64,
+}
+
+impl Counts {
+    /// None counted.
+    #[cfg(not(echo_v2))]
+    const fn new() -> Self {
+        Self { probes: 0 }
+    }
+
+    /// None counted.
+    #[cfg(echo_v2)]
+    const fn new() -> Self {
+        Self { since_move: 0, probes: 0 }
+    }
+
+    /// Counts a probe.
+    #[cfg(not(echo_v2))]
+    const fn probe(&mut self) {
+        self.probes += 1;
+    }
+
+    /// Counts a probe, and one since the move.
+    #[cfg(echo_v2)]
+    const fn probe(&mut self) {
+        self.probes += 1;
+        self.since_move += 1;
+    }
+
+    /// The probes answered since the move: none counted, for the first version, which counts none.
+    #[cfg(not(echo_v2))]
+    const fn since_move(&self) -> u64 {
+        0
+    }
+
+    /// The probes answered since the move.
+    #[cfg(echo_v2)]
+    const fn since_move(&self) -> u64 {
+        self.since_move
+    }
+}
+
+/// An actor whose second version changes its state's layout: its fields reordered, one added that the first lacks,
+/// which its `take_over` finds absent, and one added inside the counts it holds, whose other fields are carried. It
+/// answers `Later` while it holds.
 #[cfg(not(echo_v2))]
 #[derive(Bound, Portability)]
 #[kind(name = "aether.guest.mover")]
 pub struct Mover {
-    count: u64,
+    counts: Counts,
     holds: bool,
     kept: Vec<Bytes>,
 }
 
-/// An actor whose second version changes its state's layout: its fields reordered, and one added that the first
-/// lacks, which its `take_over` finds absent. It answers `Later` while it holds.
+/// An actor whose second version changes its state's layout: its fields reordered, one added that the first lacks,
+/// which its `take_over` finds absent, and one added inside the counts it holds, whose other fields are carried. It
+/// answers `Later` while it holds.
 #[cfg(echo_v2)]
 #[derive(Bound, Portability)]
 #[kind(name = "aether.guest.mover")]
@@ -72,20 +131,21 @@ pub struct Mover {
     kept: Vec<Bytes>,
     first_move: bool,
     holds: bool,
-    count: u64,
+    #[portable]
+    counts: Counts,
 }
 
 impl Mover {
     /// A mover that has answered no probe and keeps nothing.
     #[cfg(not(echo_v2))]
     const fn new(holds: bool) -> Self {
-        Self { count: 0, holds, kept: Vec::new() }
+        Self { counts: Counts::new(), holds, kept: Vec::new() }
     }
 
     /// A mover that has answered no probe and keeps nothing.
     #[cfg(echo_v2)]
     const fn new(holds: bool) -> Self {
-        Self { kept: Vec::new(), first_move: false, holds, count: 0 }
+        Self { kept: Vec::new(), first_move: false, holds, counts: Counts::new() }
     }
 
     /// Whether its code found its `first_move` field absent as it took its state over: never, for the first version,
@@ -110,10 +170,11 @@ impl Mover {
 
     #[request]
     fn probe(&mut self, _: Probe, turn: &mut Turn<'_, Self>) -> Result<Report, Fault> {
-        self.count += 1;
+        self.counts.probe();
         let kept = self.kept.iter().map(|blob| u64::try_from(turn.read(blob).len()).unwrap_or(u64::MAX)).sum();
+        let (count, since_move) = (self.counts.probes, self.counts.since_move());
 
-        Ok(Report { version: VERSION, count: self.count, first_move: self.first_move(), kept })
+        Ok(Report { version: VERSION, count, since_move, first_move: self.first_move(), kept })
     }
 
     /// Answers a ping with a pong of the same number, told to its sender: mail one version's code sends that may be
@@ -156,15 +217,20 @@ impl Upgrades for Mover {
         }
     }
 
-    /// Its fields by name, wherever they stand; `first_move`, which the first version lacks, is true when absent.
+    /// Its fields by name, wherever they stand; `first_move`, which the first version lacks, is true when absent, and
+    /// so are the probes since the move none.
     #[cfg(echo_v2)]
     fn take_over(old: Portable<Self>) -> Result<Self, TakeOverError> {
-        let Some(count) = old.count else {
-            return Err(TakeOverError::missing("count"));
+        let Some(counts) = old.counts? else {
+            return Err(TakeOverError::missing("counts"));
         };
-        let first_move = old.first_move.is_none();
+        let Some(probes) = counts.probes? else {
+            return Err(TakeOverError::missing("probes"));
+        };
+        let counts = Counts { since_move: counts.since_move?.unwrap_or(0), probes };
+        let first_move = old.first_move?.is_none();
 
-        Ok(Self { kept: old.kept.unwrap_or_default(), first_move, holds: old.holds.unwrap_or(false), count })
+        Ok(Self { kept: old.kept?.unwrap_or_default(), first_move, holds: old.holds?.unwrap_or(false), counts })
     }
 }
 
@@ -186,7 +252,7 @@ impl Keeper {
     fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
         self.count += 1;
 
-        Ok(Report { version: VERSION, count: self.count, first_move: false, kept: 0 })
+        Ok(Report { version: VERSION, count: self.count, since_move: 0, first_move: false, kept: 0 })
     }
 }
 
@@ -254,7 +320,7 @@ impl Stubborn {
     fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
         self.answer();
 
-        Ok(Report { version: VERSION, count: self.count, first_move: false, kept: 0 })
+        Ok(Report { version: VERSION, count: self.count, since_move: 0, first_move: false, kept: 0 })
     }
 
     #[tell]
@@ -277,11 +343,11 @@ impl Upgrades for Stubborn {
     /// Refused: `answered`, which the first version lacks, is required.
     #[cfg(echo_v2)]
     fn take_over(old: Portable<Self>) -> Result<Self, TakeOverError> {
-        let Some(answered) = old.answered else {
+        let Some(answered) = old.answered? else {
             return Err(TakeOverError::missing("answered"));
         };
 
-        Ok(Self { count: old.count.unwrap_or(0), holds: old.holds.unwrap_or(false), answered })
+        Ok(Self { count: old.count?.unwrap_or(0), holds: old.holds?.unwrap_or(false), answered })
     }
 }
 
@@ -316,7 +382,7 @@ impl Breaker {
     fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
         self.count += 1;
 
-        Ok(Report { version: VERSION, count: self.count, first_move: false, kept: 0 })
+        Ok(Report { version: VERSION, count: self.count, since_move: 0, first_move: false, kept: 0 })
     }
 
     #[tell]
@@ -356,7 +422,7 @@ impl Dropper {
     const fn report(&mut self) -> Report {
         self.count += 1;
 
-        Report { version: VERSION, count: self.count, first_move: false, kept: 0 }
+        Report { version: VERSION, count: self.count, since_move: 0, first_move: false, kept: 0 }
     }
 }
 
@@ -442,7 +508,7 @@ impl Tallier {
     const fn report(&mut self) -> Report {
         self.count += 1;
 
-        Report { version: VERSION, count: self.count, first_move: false, kept: 0 }
+        Report { version: VERSION, count: self.count, since_move: 0, first_move: false, kept: 0 }
     }
 }
 

@@ -16,7 +16,8 @@ guest = ["std"]
 [dependencies]
 # The macros an actor is written with, #[actor] and #[protocol], and the derives of an enum guard (ADR-0058, ADR-0059).
 aethereal-actor-derive = { path = "../aethereal-actor-derive" }
-aethereal-data = { path = "../aethereal-data" }
+# The JSON walk, which reads a field of an old state the new code has no type for (ADR-0054).
+aethereal-data = { path = "../aethereal-data", features = ["json"] }
 aethereal-data-derive = { path = "../aethereal-data-derive" }
 blake3 = { workspace = true, optional = true }
 crossbeam-queue = { workspace = true, optional = true }
