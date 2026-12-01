@@ -66,7 +66,6 @@ pub fn build_self_if_bundled(watch_dirs: &[&str]) -> Option<PathBuf> {
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("RUSTC_WORKSPACE_WRAPPER")
-        .env_remove("RUSTC_WRAPPER")
         .env_remove("CLIPPY_ARGS");
     // Skip fat LTO during debug/test builds to keep iteration fast; keep workspace LTO for release builds.
     if env::var("PROFILE").as_deref() != Ok("release") {
