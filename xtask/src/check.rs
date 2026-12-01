@@ -14,6 +14,8 @@ use std::collections::BTreeSet;
 pub enum Job {
     /// Format: the code is as rustfmt writes it.
     Fmt,
+    /// Deny: dependencies checked against advisories, licences, bans, and sources (`deny.toml`).
+    Deny,
     /// Clippy and rustdoc: the workspace linted and documented with warnings denied for the machine it is built on.
     Clippy,
     /// Browser host: the workspace linted for wasm32, where a browser's host itself runs (ADR-0001).
@@ -49,7 +51,7 @@ const ECHO_MANIFEST: &str = "crates/aethereal-chassis-headless/guests/echo/Cargo
 
 impl Job {
     /// Every job, in the order a bare `check` runs them: the lints first, as they fail soonest.
-    pub const ALL: [Self; 4] = [Self::Fmt, Self::Clippy, Self::Browser, Self::Test];
+    pub const ALL: [Self; 5] = [Self::Fmt, Self::Deny, Self::Clippy, Self::Browser, Self::Test];
 
     /// The job a command line names.
     pub fn named(name: &str) -> Option<Self> {
@@ -59,6 +61,7 @@ impl Job {
     const fn name(self) -> &'static str {
         match self {
             Self::Fmt => "fmt",
+            Self::Deny => "deny",
             Self::Clippy => "clippy",
             Self::Browser => "browser",
             Self::Test => "test",
@@ -73,6 +76,7 @@ impl Job {
                 // Excluded from the workspace because the headless chassis builds it separately for wasm32.
                 LintStep { args: &["fmt", "--manifest-path", ECHO_MANIFEST, "--all", "--", "--check"], env: NO_ENV },
             ],
+            Self::Deny => &[LintStep { args: &["deny", "check"], env: NO_ENV }],
             Self::Clippy => &[
                 LintStep {
                     args: &["clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"],
@@ -139,7 +143,7 @@ impl Job {
                 .into_iter()
                 .map(|args| Step { args, env: NO_ENV })
                 .collect(),
-            (Self::Fmt | Self::Clippy | Self::Browser, _) => self
+            (Self::Fmt | Self::Deny | Self::Clippy | Self::Browser, _) => self
                 .lints()
                 .iter()
                 .map(|step| Step { args: command(step.args, Vec::new(), &[]), env: step.env })
@@ -263,5 +267,14 @@ mod tests {
             }),
             "browser job must lint the excluded echo guest for wasm32",
         );
+    }
+
+    #[test]
+    fn deny_job_runs_cargo_deny_check() {
+        let Ok(steps) = Job::Deny.steps(&Tests::Workspace) else {
+            panic!("deny steps build");
+        };
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].args, ["deny", "check"]);
     }
 }

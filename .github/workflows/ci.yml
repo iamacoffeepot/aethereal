@@ -62,6 +62,18 @@ jobs:
       - run: rustup toolchain install
       - run: cargo xtask check fmt
 
+  deny:
+    name: Deny
+    needs: plan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@3a3daafd3b7f23b8f65d9f5ba2db203fb59b79e2 # v2.90.2
+        with:
+          tool: cargo-deny@0.22.2
+      - run: cargo xtask check deny
+
   clippy:
     name: Clippy
     needs: plan
@@ -153,7 +165,7 @@ jobs:
   ci-pass:
     name: CI pass
     if: always()
-    needs: [plan, fmt, clippy, test, browser-host]
+    needs: [plan, fmt, deny, clippy, test, browser-host]
     runs-on: ubuntu-latest
     steps:
       - name: Verify required jobs

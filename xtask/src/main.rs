@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! cargo xtask example <example> [--serve [--port <port>]]   one browser example's page, built and served
-//! cargo xtask check [fmt | clippy | browser | test]... [-p <package>]...
+//! cargo xtask check [fmt | deny | clippy | browser | test]... [-p <package>]...
 //!                                                           what CI runs; every check when none is named, and the
 //!                                                           tests of the packages named, or of every package
 //! cargo xtask affected [--base <ref>] [--github-output] [--run]
