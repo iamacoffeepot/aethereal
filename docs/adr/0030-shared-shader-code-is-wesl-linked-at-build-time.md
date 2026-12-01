@@ -1,6 +1,6 @@
 # ADR-0030: Shared shader code is WESL, linked at build time
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-22
 
 ## Context

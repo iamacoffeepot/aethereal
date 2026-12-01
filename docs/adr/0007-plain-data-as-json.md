@@ -1,6 +1,6 @@
 # ADR-0007: Plain data as JSON
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-11
 
 ## Context

@@ -1,6 +1,6 @@
 # ADR-0043: Capturing a frame
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-11-03
 
 ## Context

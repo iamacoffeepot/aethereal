@@ -1,6 +1,6 @@
 # ADR-0036: The outside seat, through which a test asks and is asked
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-28
 
 ## Context

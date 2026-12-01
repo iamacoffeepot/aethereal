@@ -1,6 +1,6 @@
 # ADR-0008: Actor paths and references
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-11
 
 ## Context

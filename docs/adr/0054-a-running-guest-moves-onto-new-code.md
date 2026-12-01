@@ -1,6 +1,6 @@
 # ADR-0054: A running guest moves onto its kind's new code
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-11-10
 
 ## Context

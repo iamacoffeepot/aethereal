@@ -1,6 +1,6 @@
 # ADR-0053: The dev overlay
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-11-09
 
 ## Context

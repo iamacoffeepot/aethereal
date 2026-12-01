@@ -1,6 +1,6 @@
 # ADR-0041: Requests carry a deadline
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-11-02
 
 ## Context

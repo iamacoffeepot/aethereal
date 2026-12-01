@@ -1,6 +1,6 @@
 # ADR-0017: Requests and their answers
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-19
 
 ## Context

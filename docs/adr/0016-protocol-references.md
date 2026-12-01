@@ -1,6 +1,6 @@
 # ADR-0016: References typed by a protocol
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-18
 
 ## Context

@@ -1,6 +1,6 @@
 # ADR-0039: Saving, and the store
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-11-02
 
 ## Context

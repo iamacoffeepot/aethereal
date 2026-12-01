@@ -1,6 +1,6 @@
 # ADR-0004: Plain data
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-11
 
 ## Context

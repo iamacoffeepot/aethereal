@@ -1,6 +1,6 @@
 # ADR-0026: Compute
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-21
 
 ## Context

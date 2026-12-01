@@ -1,6 +1,6 @@
 # ADR-0020: The lifecycle, run by the engine
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-19
 
 ## Context

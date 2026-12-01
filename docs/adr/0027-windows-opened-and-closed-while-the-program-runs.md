@@ -1,6 +1,6 @@
 # ADR-0027: Windows opened and closed while the program runs
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-22
 
 ## Context

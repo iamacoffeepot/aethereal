@@ -1,6 +1,6 @@
 # ADR-0058: A handler states who may send it a kind
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-11-17
 
 ## Context

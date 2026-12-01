@@ -1,6 +1,6 @@
 # ADR-0055: Draw order is declared, and input follows it
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-11-11
 
 ## Context

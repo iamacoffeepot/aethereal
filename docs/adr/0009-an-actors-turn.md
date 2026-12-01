@@ -1,6 +1,6 @@
 # ADR-0009: An actor's turn
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-11
 
 ## Context

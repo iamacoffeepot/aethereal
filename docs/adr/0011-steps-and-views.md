@@ -1,6 +1,6 @@
 # ADR-0011: Turns run in steps, and shared state is views folded from their effects
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-13
 
 ## Context

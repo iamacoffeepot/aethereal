@@ -1,6 +1,6 @@
 # ADR-0019: Resources the host makes while the engine runs
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-19
 
 ## Context

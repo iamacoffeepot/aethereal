@@ -1,6 +1,6 @@
 # ADR-0005: Math conventions
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-11
 
 ## Context

@@ -1,6 +1,6 @@
 # ADR-0013: Chains of mail run within a step
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-15
 
 ## Context
