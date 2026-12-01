@@ -1,0 +1,634 @@
+//! Windows, render frames, target resizing, surface changes, and pass graph ordering.
+
+use super::picking::Probing;
+use super::readback::owed_by;
+use super::render::log_held;
+use super::resources::{Origin, Stages, Texture};
+use super::walk;
+use super::walk::{End, Making, ReadGroup, Walk};
+use super::{Kept, Renderer};
+use crate::dispatch::{self};
+use crate::frame::{
+    self, CreateFrame, Does, EffectReads, Ends, Frame, FrameId, FrameRefused, Framed, Holds, Load, PassRefused,
+    ShapeOf, Shaped, Size, Target, TargetKind,
+};
+use crate::made::{Weighed, Weighs, reweighed};
+use crate::pass::PassName;
+use crate::placement::Finds;
+use crate::program::{Access, ProgramId};
+use crate::readback::{Pixels, ReadRefused, Region};
+use crate::shape::{ColourFormat, Samples};
+use crate::surface::Surfaced;
+use crate::texture::{TextureFormat, TextureId};
+use aethereal_actor::{Fault, Level, Turn, path};
+use aethereal_data::ActorId;
+use aethereal_window::{KeysEntry, SubscribeProbes, Window, WindowId};
+use std::mem;
+
+/// A window the renderer draws to: the window, the format of its surface, the renderer's own main frame of it, `own`,
+/// which frame is its main frame, `main`, the last frame drawn onto it, kept, its probes, and the `Keys` entries its
+/// actor was last sent, the last called first (ADR-0055).
+/// Whether a window is shown, as its chassis last said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Shown {
+    /// Shown, at a size: it is handed frames to draw.
+    Shown,
+    /// Hidden, minimised, covered whole, or of no size: it is handed no frame.
+    Hidden,
+}
+
+pub(super) struct Windowed {
+    pub(super) window: WindowId,
+    pub(super) format: ColourFormat,
+    pub(super) shown: Shown,
+    pub(super) own: Walk,
+    pub(super) main: Main,
+    pub(super) last: Last,
+    pub(super) probing: Probing,
+    pub(super) keys: Vec<KeysEntry>,
+}
+
+/// The last frame drawn onto a window, kept so it is read while no frame is drawn, as under a held clock (ADR-0045).
+/// One texture, made at the frame's size and format and copied into each `Render`, made again only when either
+/// changes.
+pub(super) enum Last {
+    /// None is kept: the window has not been drawn onto, or its surface cannot be copied from.
+    Undrawn,
+    Kept(wgpu::Texture),
+}
+
+impl Last {
+    /// Copies `frame`, just drawn, into the texture kept, made again when it is not of the frame's size and format, on
+    /// `encoder`. A frame that cannot be copied from keeps nothing.
+    pub(super) fn keep(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::Texture) {
+        let copyable = frame.usage().contains(wgpu::TextureUsages::COPY_SRC);
+        if !copyable {
+            *self = Self::Undrawn;
+            return;
+        }
+        let fits = match self {
+            Self::Kept(kept) => kept.size() == frame.size() && kept.format() == frame.format(),
+            Self::Undrawn => false,
+        };
+        if !fits {
+            *self = Self::Kept(device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: frame.size(),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: frame.format(),
+                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            }));
+        }
+        let Self::Kept(kept) = self else {
+            return;
+        };
+        encoder.copy_texture_to_texture(frame.as_image_copy(), kept.as_image_copy(), frame.size());
+    }
+}
+
+impl Windowed {
+    /// The window `window`, whose surface is of `format`, drawn by the renderer's own main frame of it until an actor
+    /// makes one in its place.
+    ///
+    /// # Errors
+    ///
+    /// Why the renderer's own main frame of it was refused.
+    pub(super) fn new(device: &wgpu::Device, window: WindowId, format: ColourFormat) -> Result<Self, FrameRefused> {
+        // Made again at the first frame's size, as for each frame of a new size.
+        let own = Walk::new(device, CreateFrame::own(window), (End::Window(window), format), Size::PIXEL, effectless)
+            .map_err(|(pass, why)| FrameRefused::Pass { pass, why })?;
+
+        Ok(Self {
+            window,
+            format,
+            shown: Shown::Shown,
+            own,
+            main: Main::Own,
+            last: Last::Undrawn,
+            probing: Probing::new(device),
+            keys: Vec::new(),
+        })
+    }
+}
+
+/// Which frame is a window's main frame.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Main {
+    /// The renderer's own.
+    Own,
+    /// The frame an actor made, under this id.
+    Made(u64),
+}
+
+impl Renderer {
+    pub(super) fn handle_shape_of(&mut self, of: ShapeOf, turn: &mut Turn<'_, Self>) -> Result<Shaped, Fault> {
+        let kept = turn.open(&mut self.kept)?;
+        let shaped = match kept.pass(of.frame, of.pass) {
+            Ok(fits) => Shaped::Shape(fits.shape),
+            Err(why) => Shaped::Refused(why),
+        };
+
+        Ok(shaped)
+    }
+
+    pub(super) fn handle_create_frame(
+        &mut self,
+        create: CreateFrame,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Framed, Fault> {
+        let by = turn.sender().id();
+        let device = turn.open(&mut self.gpu)?.device().clone();
+        let kept = turn.open(&mut self.kept)?;
+        let checked = kept.may_make(create.ends, by).and_then(|()| frame::check(&create, &*kept));
+        if let Err(why) = checked {
+            return Ok(Framed::Refused(why));
+        }
+
+        let framed = self.kept_for(turn, |kept, maker| kept.frame(&device, create, maker))?;
+        let kept = turn.open(&mut self.kept)?;
+        let (undrawn, unrun) = (kept.undrawn(), kept.unrun());
+        for (placement, window, pass) in undrawn {
+            turn.log(
+                Level::Warn,
+                format_args!(
+                    "placement {placement} is not drawn: the main frame of window {window:?} has no pass {pass:?} of \
+                     its shape"
+                ),
+            );
+        }
+        for (dispatch, window, pass) in unrun {
+            turn.log(
+                Level::Warn,
+                format_args!(
+                    "dispatch {dispatch} is not run: the main frame of window {window:?} has no compute pass {pass:?}"
+                ),
+            );
+        }
+
+        Ok(framed.unwrap_or_else(Framed::Refused))
+    }
+
+    /// What the chassis said of a window it opened or closed while the program runs, brought from the source to itself:
+    /// a window opened is drawn to from the next `Render` it is handed a frame for, by the renderer's own main frame of
+    /// it, and its probes are asked for, and a window closed has its main frame dropped, with the targets made for it,
+    /// so what joined only that frame is drawn nowhere until its maker releases it (ADR-0027).
+    pub(super) fn handle_surfaced(&mut self, surfaced: Surfaced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let brought = turn.sender().id() == turn.me().id();
+        if !brought {
+            turn.log(
+                Level::Warn,
+                format_args!("{surfaced:?} was not acted on: only the chassis makes a window's surface"),
+            );
+            return Ok(());
+        }
+        let device = turn.open(&mut self.gpu)?.device().clone();
+        let kept = turn.open(&mut self.kept)?;
+        match surfaced {
+            Surfaced::Opened { window, format } => {
+                if kept.windowed(window).is_some() {
+                    turn.log(Level::Warn, format_args!("window {window:?} was opened again: it is drawn to already"));
+                    return Ok(());
+                }
+                match Windowed::new(&device, window, format) {
+                    Ok(windowed) => {
+                        kept.opened(windowed);
+                        turn.to(path::<Window>(window)).send(&SubscribeProbes)?;
+                    }
+                    Err(why) => turn.log(Level::Error, format_args!("window {window:?} is not drawn to: {why:?}")),
+                }
+            }
+            Surfaced::Closed { window } => {
+                let closed = kept.closed(window);
+                let held = kept.reorder_after_release();
+                if !closed {
+                    turn.log(Level::Warn, format_args!("window {window:?} was closed, and was not drawn to"));
+                }
+                log_held(turn, &held);
+                for read in owed_by(&mut self.owed.frames, window) {
+                    turn.answer(read, &Pixels::Refused(ReadRefused::Window))?;
+                }
+                self.tell_unjoined(turn)?;
+            }
+            Surfaced::Shown { window } => {
+                if let Some(windowed) = kept.windowed_mut(window) {
+                    windowed.shown = Shown::Shown;
+                }
+            }
+            Surfaced::Hidden { window } => {
+                if let Some(windowed) = kept.windowed_mut(window) {
+                    windowed.shown = Shown::Hidden;
+                }
+                for read in owed_by(&mut self.owed.frames, window) {
+                    turn.answer(read, &Pixels::Refused(ReadRefused::Unshown))?;
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
+
+impl Kept {
+    /// Drops what the renderer draws to `window` with, which has closed: its own main frame of it, and the frame an
+    /// actor made in its place, with what each made for it, as no window's id is given again. Answers whether it drew
+    /// to the window.
+    pub(super) fn closed(&mut self, window: WindowId) -> bool {
+        let Some(at) = self.windows.iter().position(|windowed| windowed.window == window) else {
+            return false;
+        };
+        let closed = self.windows.remove(at);
+        self.windows_memory.remove(closed.memory());
+        if let Main::Made(id) = closed.main {
+            self.frames.forget(id);
+        }
+
+        true
+    }
+
+    /// Draws to the window `windowed` from now, opened after those it draws to.
+    pub(super) fn opened(&mut self, windowed: Windowed) {
+        self.windows_memory.add(windowed.memory());
+        self.windows.push(windowed);
+    }
+
+    /// The window `window`, as the renderer draws to it: none when it does not.
+    pub(super) fn windowed(&self, window: WindowId) -> Option<&Windowed> {
+        self.windows.iter().find(|windowed| windowed.window == window)
+    }
+
+    /// Mutable access to `window`, as the renderer draws to it: none when it does not.
+    pub(super) fn windowed_mut(&mut self, window: WindowId) -> Option<&mut Windowed> {
+        self.windows.iter_mut().find(|windowed| windowed.window == window)
+    }
+
+    /// The main frame of the window `windowed`.
+    pub(super) fn main_of<'a>(&'a self, windowed: &'a Windowed) -> &'a Walk {
+        main_of(windowed, &self.frames)
+    }
+
+    /// Keeps each frame of `frames`, just drawn onto its window, as the window's last, on `encoder`.
+    pub(super) fn keep_last(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        frames: &[(WindowId, wgpu::Texture)],
+    ) {
+        for (window, frame) in frames {
+            let windowed = self.windows.iter_mut().find(|windowed| windowed.window == *window);
+            if let Some(windowed) = windowed {
+                reweighed(&mut self.windows_memory, windowed, |windowed| windowed.last.keep(device, encoder, frame));
+            }
+        }
+    }
+
+    /// The main frame of `window`: none when the renderer does not draw to it.
+    pub(super) fn main(&self, window: WindowId) -> Option<&Walk> {
+        self.windowed(window).map(|windowed| self.main_of(windowed))
+    }
+
+    /// The frame `frame` names: a window's main frame, or one kept under its id. None when there is none.
+    pub(super) fn walk(&self, frame: Frame) -> Option<&Walk> {
+        walk_in(&self.windows, &self.frames, frame)
+    }
+
+    /// What the copy of `region`, in the end's pixels, of the target at `target` of `frame` reads: the target's kind,
+    /// the region in its pixels, and its texture. Refused when there is no such frame or target, when the target holds
+    /// four samples of depth, and when none of the region is within the end.
+    pub(super) fn copyable(
+        &self,
+        frame: Frame,
+        target: u32,
+        region: Region,
+    ) -> Result<(TargetKind, Region, wgpu::Texture), ReadRefused> {
+        let walk = self.walk(frame).ok_or(ReadRefused::Frame)?;
+        let (spec, texture) = walk.copied(target).ok_or(ReadRefused::Target)?;
+        let is_multisampled = spec.samples == Samples::Four && spec.kind == TargetKind::Depth;
+        if is_multisampled {
+            return Err(ReadRefused::Multisampled);
+        }
+        let scaled = region.scaled(walk.size(), spec.scale).ok_or(ReadRefused::Outside)?;
+
+        Ok((spec.kind, scaled, texture.clone()))
+    }
+
+    /// Fits the main frame of `window` to its window, drawn at `size` this `Render`, and each frame that follows it:
+    /// none is fitted when the renderer does not draw to it.
+    pub(super) fn fit(&mut self, device: &wgpu::Device, window: WindowId, size: Size) {
+        let Some(windowed) = self.windows.iter_mut().find(|windowed| windowed.window == window) else {
+            return;
+        };
+        let made = match windowed.main {
+            Main::Own => None,
+            Main::Made(id) => self.frames.change(id, |walk| walk.fit(device, size)),
+        };
+        if made.is_none() {
+            reweighed(&mut self.windows_memory, windowed, |windowed| windowed.own.fit(device, size));
+        }
+        self.follow(device, window, size);
+    }
+
+    /// The frames `handed`, each beside its window, in the order of the windows the renderer draws to: a frame handed
+    /// for a window it does not draw to is dropped.
+    pub(super) fn ordered(&self, mut handed: Vec<(WindowId, wgpu::Texture)>) -> Vec<(WindowId, wgpu::Texture)> {
+        let mut ordered = Vec::with_capacity(handed.len());
+        for windowed in &self.windows {
+            let at = handed.iter().position(|(window, _)| *window == windowed.window);
+            if let Some(at) = at {
+                ordered.push(handed.swap_remove(at));
+            }
+        }
+
+        ordered
+    }
+
+    /// Notes that the frames `released` are gone, each with the texture it ends on, if any: a window's main frame is
+    /// the renderer's own again when it was one of them, and the id of each texture is taken back, as the frames and
+    /// placements that read it keep it as it was last drawn (ADR-0025).
+    pub(super) fn unframed(&mut self, released: impl IntoIterator<Item = (u64, Option<u64>)>) {
+        for (id, texture) in released {
+            for windowed in &mut self.windows {
+                if windowed.main == Main::Made(id) {
+                    windowed.main = Main::Own;
+                }
+            }
+            if let Some(texture) = texture {
+                self.textures.forget(texture);
+            }
+        }
+    }
+
+    /// The end of the frame `id`, made for `maker`: a texture of `size` and `format`, kept as an ordinary texture.
+    pub(super) fn end_of(
+        &mut self,
+        device: &wgpu::Device,
+        id: u64,
+        size: Size,
+        format: TextureFormat,
+        maker: ActorId,
+    ) -> End {
+        let texture = self.ids.next();
+        let (made, view) = end_texture(device, size, format);
+        let origin = Origin::Frame(id);
+        self.textures.keep(texture, maker, Texture { made, view: view.clone(), format, origin });
+
+        End::Texture { texture, view }
+    }
+
+    /// Fits each frame that follows `window` to it, drawn at `size` this `Render`: one whose size that makes is
+    /// another has its texture made again under its id, its targets made again, and the texture bound again wherever
+    /// it was bound (ADR-0049).
+    pub(super) fn follow(&mut self, device: &wgpu::Device, window: WindowId, size: Size) {
+        let resized: Vec<(u64, Size)> = self
+            .frames
+            .iter()
+            .filter_map(|(id, walk)| {
+                let (width, height) = walk.follows(window)?;
+                let followed = size.divided(width, height);
+                (followed != walk.size()).then_some((id, followed))
+            })
+            .collect();
+        for (id, size) in resized {
+            let Some(texture) = self.frames.get(id).and_then(Walk::texture) else {
+                continue;
+            };
+            let Some(format) = self.textures.get(texture).map(|kept| kept.format) else {
+                continue;
+            };
+            let (made, view) = end_texture(device, size, format);
+            self.textures.change(texture, |kept| {
+                kept.made = made;
+                kept.view = view.clone();
+            });
+            self.frames.change(id, |walk| walk.refit(device, size, view.clone()));
+            self.rebind(device, texture, &view);
+        }
+    }
+
+    /// Binds `view` wherever the texture `texture` was bound: by placements, dispatches, and effects.
+    pub(super) fn rebind(&mut self, device: &wgpu::Device, texture: u64, view: &wgpu::TextureView) {
+        let joins = self.placements.values_mut().flat_map(|placement| &mut placement.joins);
+        for join in joins {
+            join.groups.rebind(device, texture, view);
+        }
+        for dispatch in self.dispatches.values_mut() {
+            dispatch.groups.rebind(device, texture, view);
+        }
+        self.frames.change_each(|walk| walk.rebind(device, texture, view));
+    }
+
+    /// Checks that `by` may make a frame that ends as `ends` says: only the owner of a window's main frame replaces
+    /// it.
+    pub(super) fn may_make(&self, ends: Ends, by: ActorId) -> Result<(), FrameRefused> {
+        match ends {
+            Ends::Window(window) => frame::may_replace(self.owner(window), by),
+            Ends::Texture { .. } | Ends::Follows { .. } => Ok(()),
+        }
+    }
+
+    /// Makes the frame `create`, which its check let through, for `maker`: a window's main frame in place of the one
+    /// before, which is dropped, or a frame that ends on a texture of its own, kept as an ordinary texture.
+    pub(super) fn frame(
+        &mut self,
+        device: &wgpu::Device,
+        create: CreateFrame,
+        maker: ActorId,
+    ) -> Result<Framed, FrameRefused> {
+        let id = self.ids.next();
+        let (end, format, size) = match create.ends {
+            Ends::Window(window) => {
+                let format = self.windowed(window).ok_or(FrameRefused::Window)?.format;
+                (End::Window(window), format, Size::PIXEL)
+            }
+            Ends::Texture { size, format } => (self.end_of(device, id, size, format, maker), format.colour(), size),
+            // Made at one pixel and fitted at the first `Render` that draws its window, as a main frame is.
+            Ends::Follows { format, .. } => {
+                (self.end_of(device, id, Size::PIXEL, format, maker), format.colour(), Size::PIXEL)
+            }
+        };
+        let texture = match end {
+            End::Window(_) => None,
+            End::Texture { texture, .. } => Some(texture),
+        };
+        self.sampled(device, create.passes.iter().flat_map(|pass| pass.does.bindings()));
+        let walked = Walk::new(device, create, (end, format), size, |making| self.step(device, making));
+        let walk = match walked {
+            Ok(walk) => walk,
+            Err((pass, why)) => {
+                if let Some(texture) = texture {
+                    self.textures.forget(texture);
+                }
+                return Err(FrameRefused::Pass { pass, why });
+            }
+        };
+        let made = walk.frame(id);
+        self.frames.keep(id, maker, walk);
+
+        let framed = if let Some(texture) = texture {
+            Framed::Texture { frame: FrameId { id }, texture: TextureId { id: texture } }
+        } else {
+            // The frame it replaces is the window's no longer, and is dropped: a window has one main frame.
+            let shown = self.windows.iter_mut().find(|windowed| made == Frame::Main(windowed.window));
+            if let Some(windowed) = shown {
+                let replaced = mem::replace(&mut windowed.main, Main::Made(id));
+                if let Main::Made(replaced) = replaced {
+                    self.frames.forget(replaced);
+                }
+            }
+            Framed::Made(FrameId { id })
+        };
+        self.reorder();
+
+        Ok(framed)
+    }
+
+    /// Orders the frames that end on textures to run each after the frames it reads.
+    pub(super) fn reorder(&mut self) {
+        let frames: Vec<u64> =
+            self.frames.iter().filter(|(_, walk)| walk.texture().is_some()).map(|(id, _)| id).collect();
+        let reads = self.reads();
+        self.order = frame::ordered(&frames, &reads);
+        let writers: Vec<(u64, Frame, u64)> = self
+            .dispatches
+            .iter()
+            .flat_map(|(id, dispatch)| {
+                let written = dispatch.storage.iter().filter(|(_, access)| *access == Access::Write);
+                written.map(move |(storage, _)| (id, dispatch.frame, *storage))
+            })
+            .collect();
+        self.held = dispatch::unordered(&writers, &reads);
+    }
+
+    /// Orders the frames again, as [`reorder`](Self::reorder) does, after something that ordered them went, and
+    /// answers each dispatch that ran before and is held now.
+    pub(super) fn reorder_after_release(&mut self) -> Vec<u64> {
+        let before = self.held.clone();
+        self.reorder();
+
+        self.held.iter().filter(|id| !before.contains(id)).copied().collect()
+    }
+
+    /// The effect pass the frame `create` does at `making`, made: the effect's pipeline and bind groups, made of what
+    /// the frame's check found kept.
+    pub(super) fn step(&self, device: &wgpu::Device, making: Making<'_>) -> Result<walk::Effected, PassRefused> {
+        let Does::Effect { program, reads, into, bindings } = making.does else {
+            return Err(PassRefused::Effect);
+        };
+        let made = self.programs.get(program.id).ok_or(PassRefused::Effect)?;
+        let reads: Vec<u32> = reads
+            .iter()
+            .map(|read| match read {
+                Target::Texture(at) => Ok(*at),
+                Target::End => Err(PassRefused::End),
+            })
+            .collect::<Result<_, _>>()?;
+        let layout = made.groups.first().ok_or(PassRefused::Effect)?.clone();
+        let read = ReadGroup::new(device, layout, reads, making.targets);
+        let groups = self
+            .bind_groups(device, made.groups.get(1..).unwrap_or_default(), bindings, 1)
+            .map_err(|why| PassRefused::Bindings { why })?;
+        let load = if making.written {
+            Load::Keep
+        } else {
+            Load::Clear
+        };
+
+        Ok(walk::Effected { pipeline: made.pipeline.clone(), read, groups, into: *into, load })
+    }
+
+    /// Each placement's joins of a window's main frame that it does not draw: those whose pass it has not, or has in
+    /// another shape or reading other targets, each as its placement, the window, and the pass it joined.
+    pub(super) fn undrawn(&self) -> Vec<(u64, WindowId, PassName)> {
+        self.placements
+            .iter()
+            .flat_map(|(id, placement)| placement.joins.iter().map(move |join| (id, join)))
+            .filter_map(|(id, join)| {
+                let Frame::Main(window) = join.frame else {
+                    return None;
+                };
+                let drawn = self.main(window)?.fits(join.pass).is_some_and(|fits| fits == join.fits);
+                (!drawn).then_some((id, window, join.pass))
+            })
+            .collect()
+    }
+
+    /// Each dispatch that joins a window's main frame and is not run: one whose compute pass it has not, each as the
+    /// dispatch, the window, and the pass it joined.
+    pub(super) fn unrun(&self) -> Vec<(u64, WindowId, PassName)> {
+        self.dispatches
+            .iter()
+            .filter_map(|(id, dispatch)| {
+                let Frame::Main(window) = dispatch.frame else {
+                    return None;
+                };
+                let runs = self.main(window)?.computes(dispatch.pass);
+                (!runs).then_some((id, window, dispatch.pass))
+            })
+            .collect()
+    }
+}
+
+impl Holds for Kept {
+    fn window(&self, window: WindowId) -> Option<ColourFormat> {
+        self.windowed(window).map(|windowed| windowed.format)
+    }
+
+    fn longest(&self) -> u32 {
+        self.longest
+    }
+
+    fn effect(&self, id: ProgramId) -> Option<EffectReads<'_>> {
+        let program = self.programs.get(id.id)?;
+        let Stages::Effect { reads } = &program.stages else {
+            return None;
+        };
+
+        Some(EffectReads { reads, bindings: &program.bindings, shape: program.shape })
+    }
+}
+
+/// An effect pass of the renderer's own main frame, which has none.
+pub(super) const fn effectless(_: Making<'_>) -> Result<walk::Effected, PassRefused> {
+    Err(PassRefused::Effect)
+}
+
+/// A texture a frame ends on, `size` and of `format`, to draw into, bind, and copy from, and its view.
+pub(super) fn end_texture(
+    device: &wgpu::Device,
+    size: Size,
+    format: TextureFormat,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let made = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: size.width, height: size.height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: format.wgpu(),
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = made.create_view(&wgpu::TextureViewDescriptor::default());
+
+    (made, view)
+}
+
+/// The main frame of `windowed`, among `frames`.
+pub(super) fn main_of<'a>(windowed: &'a Windowed, frames: &'a Weighed<Walk>) -> &'a Walk {
+    match windowed.main {
+        Main::Own => &windowed.own,
+        Main::Made(id) => frames.get(id).unwrap_or(&windowed.own),
+    }
+}
+
+/// The frame `frame` names among `windows` and `frames`: none when there is none.
+pub(super) fn walk_in<'a>(windows: &'a [Windowed], frames: &'a Weighed<Walk>, frame: Frame) -> Option<&'a Walk> {
+    match frame {
+        Frame::Main(window) => windows.iter().find(|windowed| windowed.window == window).map(|w| main_of(w, frames)),
+        Frame::Texture(id) => frames.get(id.id),
+    }
+}

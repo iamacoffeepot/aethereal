@@ -10,16 +10,38 @@ mod runs;
 mod told;
 mod unshown;
 
+use super::frames::{Shown, end_texture};
+use super::groups::Binds;
+use super::picking::{Probing, Stacks};
+use super::pipelines::{compute_pipeline, effect_pipeline, pipeline, upload, validated};
+use super::readback::Named;
+use super::walk::{End, Step};
 use super::*;
 use crate::asked::blob;
+use crate::compute;
+use crate::dispatch::{self, DispatchRefused, Unrun};
 use crate::draw_list::{Area, EntryRefused};
+use crate::draw_list::{ListRefused, Listed, Picks};
+use crate::effect::{self, Read};
+use crate::frame::{self, DepthUse, Does, Ends, Frame, FrameRefused, Load, Size, Target};
 use crate::frame::{PassSpec, Scale, TargetKind, TargetSpec};
+use crate::made::Owned;
+use crate::mesh::{self, Counted, VertexLayout};
+use crate::pass::PassName;
 use crate::pass::{Compute, Interface, Main, Pass};
 use crate::placement::Resource;
+use crate::placement::{self, Bind, Drawn, Filter, Finds, Fits, Join, Sampling, Wrap};
 use crate::program::Fixed;
+use crate::program::{self, Access, Binding, BindingKind, Blend, Coverage, Cull, Depth, PerInstance};
+use crate::readback::Order;
 use crate::shape::Samples;
+use crate::shape::{ColourFormat, DepthFormat, Shape};
+use crate::stats::{self, FrameDrawing, Ran, Tally};
 use crate::text::faces::tests::faces;
+use crate::texture::TextureFormat;
 use aethereal_data::{Budget, from_bytes};
+use aethereal_math::{Rect2, Vec2};
+use aethereal_window::{KeysEntry, KeysListed};
 
 /// The actor that makes everything here.
 pub(super) const MAKER: ActorId = ActorId::new(1);
