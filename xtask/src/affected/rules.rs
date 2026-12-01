@@ -79,6 +79,15 @@ pub fn reshaping(changed: &[String]) -> bool {
 /// `nesting` invariant checks the rest: that the members a guest is built from reach as far.
 pub fn determinator_rules(graph: &PackageGraph) -> DeterminatorRules {
     let mut rules = DeterminatorRules::default();
+    // Guides under `docs/guide/` are compiled as doctests by `aethereal-chassis-headless`. Guarded on the package
+    // existing in `graph` so synthetic test workspaces without it still build valid rules.
+    if graph.workspace().contains_name("aethereal-chassis-headless") {
+        rules.path_rules.push(PathRule {
+            globs: vec![String::from("docs/guide/**")],
+            mark_changed: DeterminatorMarkChanged::Packages(vec![String::from("aethereal-chassis-headless")]),
+            post_rule: DeterminatorPostRule::Skip,
+        });
+    }
     rules.path_rules.push(PathRule {
         globs: IGNORED.iter().map(|glob| (*glob).to_owned()).collect(),
         mark_changed: DeterminatorMarkChanged::Packages(Vec::new()),
