@@ -62,3 +62,15 @@ fn every_sheet_s_flags_fit_its_input() {
 
     assert!(refused.is_empty(), "{refused:?}");
 }
+
+#[test]
+fn every_list_sheet_is_bounded() {
+    // Catches a tool whose output carries an unbounded sequence without a limit and omitted count (ADR-0037).
+    let sheets = PaceTool::sheets();
+    let refused: Vec<(&str, aethereal_tools::ListBoundFault)> = sheets
+        .iter()
+        .filter_map(|sheet| aethereal_tools::list_bound(sheet).err().map(|fault| (sheet.name.as_str(), fault)))
+        .collect();
+
+    assert!(refused.is_empty(), "{refused:?}");
+}

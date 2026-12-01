@@ -1,7 +1,7 @@
 //! The store's index: its entries, names, and holds, and how a check-in is fitted into its budget (ADR-0039).
 
 use crate::record::{Record, Recorded};
-use crate::{Binary, Entry, Held, Pinned, StoreHash, StoreName, Stored};
+use crate::{Binary, DEFAULT_LIST_LIMIT, Entry, Held, ListStored, Pinned, StoreHash, StoreName, Stored, StoredShown};
 use aethereal_actor::ErasedActorRef;
 use aethereal_data::Bound;
 use std::cmp::Reverse;
@@ -76,11 +76,22 @@ impl Shelves {
     }
 
     /// Every entry, the last checked in first.
-    pub fn stored(&self) -> Stored {
-        let mut listed: Vec<(&StoreHash, &Record)> = self.entries.iter().collect();
+    pub fn stored(&self, list: ListStored) -> Stored {
+        let show = list.show.unwrap_or_default();
+        let limit = usize::try_from(list.limit.unwrap_or(DEFAULT_LIST_LIMIT)).unwrap_or(usize::MAX);
+        let mut listed: Vec<(&StoreHash, &Record)> = self
+            .entries
+            .iter()
+            .filter(|(hash, record)| match show {
+                StoredShown::All => true,
+                StoredShown::Kept => record.pinned || self.is_named(**hash) || self.is_held(**hash),
+            })
+            .collect();
         listed.sort_by_key(|(_, record)| Reverse(record.checked_in));
+        let omitted = u32::try_from(listed.len().saturating_sub(limit)).unwrap_or(u32::MAX);
         let entries = listed
             .into_iter()
+            .take(limit)
             .map(|(hash, record)| Entry {
                 hash: *hash,
                 names: self.names_of(*hash),
@@ -90,7 +101,7 @@ impl Shelves {
             })
             .collect();
 
-        Stored { entries }
+        Stored { entries, omitted }
     }
 
     /// The names pointing at `hash`, in order.

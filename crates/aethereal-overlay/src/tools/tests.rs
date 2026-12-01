@@ -57,3 +57,17 @@ fn set_theme_reads_its_word_and_switches_the_palette() {
     assert_eq!(listing.current, "stone");
     assert_eq!(listing.themes, ["lichen", "slate", "stone"]);
 }
+
+#[test]
+fn every_list_sheet_is_bounded() {
+    // Catches a tool whose output carries an unbounded sequence without a limit and omitted count (ADR-0037).
+    let sheets = OverlayTools::sheets().into_iter().chain(chat_sheets()).collect::<Vec<_>>();
+    let refused: Vec<(&str, aethereal_tools::ListBoundFault)> = sheets
+        .iter()
+        // `memory` already bounds its top-N meters with `most`; `set_theme` returns the fixed built-in theme list.
+        .filter(|sheet| !&["memory", "set_theme"].contains(&sheet.name.as_str()))
+        .filter_map(|sheet| aethereal_tools::list_bound(sheet).err().map(|fault| (sheet.name.as_str(), fault)))
+        .collect();
+
+    assert!(refused.is_empty(), "{refused:?}");
+}

@@ -59,3 +59,15 @@ fn each_side_of_a_clip_s_frame_is_rounded_down_to_even_trimmed_when_unshrunk() {
     let thin = Region { x: 0, y: 0, width: 1, height: 400 };
     assert!(clip_cut(thin, u32::MAX).is_err());
 }
+
+#[test]
+fn every_list_sheet_is_bounded() {
+    // Catches a tool whose output carries an unbounded sequence without a limit and omitted count (ADR-0037).
+    let sheets = RecordTool::sheets();
+    let refused: Vec<(&str, aethereal_tools::ListBoundFault)> = sheets
+        .iter()
+        .filter_map(|sheet| aethereal_tools::list_bound(sheet).err().map(|fault| (sheet.name.as_str(), fault)))
+        .collect();
+
+    assert!(refused.is_empty(), "{refused:?}");
+}

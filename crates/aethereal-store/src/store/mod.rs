@@ -54,7 +54,7 @@ enum Stage {
 #[derive(Bound)]
 enum Ask {
     CheckIn { debt: Debt<CheckedIn>, from: Source, name: StoreName },
-    List { debt: Debt<Stored> },
+    List { debt: Debt<Stored>, list: ListStored },
     Pin { debt: Debt<Pinned>, hash: StoreHash },
     Unpin { debt: Debt<Pinned>, hash: StoreHash },
     Hold { debt: Debt<Held>, hash: StoreHash, holder: ErasedActorRef },
@@ -141,7 +141,7 @@ impl Open {
     fn take(&mut self, ask: Ask, turn: &mut Turn<'_, Store>) -> Result<(), Fault> {
         match ask {
             Ask::CheckIn { debt, from, name } => self.queue.push_back(Waiting::CheckIn { debt, from, name }),
-            Ask::List { debt } => turn.answer(debt, &self.shelves.stored())?,
+            Ask::List { debt, list } => turn.answer(debt, &self.shelves.stored(list))?,
             Ask::Pin { debt, hash } => self.pin(debt, hash, true, turn)?,
             Ask::Unpin { debt, hash } => self.pin(debt, hash, false, turn)?,
             Ask::Hold { debt, hash, holder } => {
@@ -433,9 +433,9 @@ impl Store {
     }
 
     #[request]
-    fn list_stored(&mut self, _: ListStored, turn: &mut Turn<'_, Self>) -> Result<Later<Stored>, Fault> {
+    fn list_stored(&mut self, list: ListStored, turn: &mut Turn<'_, Self>) -> Result<Later<Stored>, Fault> {
         let (debt, later) = turn.hold();
-        self.take(Ask::List { debt }, turn)?;
+        self.take(Ask::List { debt, list }, turn)?;
 
         Ok(later)
     }

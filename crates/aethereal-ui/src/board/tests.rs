@@ -750,3 +750,17 @@ fn code_override_wins_over_bundled_default_pin_on_startup() -> Result<(), Unhear
 
     Ok(())
 }
+
+#[test]
+fn every_list_sheet_is_bounded() {
+    // Catches a tool whose output carries an unbounded sequence without a limit and omitted count (ADR-0037).
+    let sheets = CorkBoardTools::sheets();
+    let refused: Vec<(&str, aethereal_tools::ListBoundFault)> = sheets
+        .iter()
+        // `list_screens` is bounded by the screens pinned to the board.
+        .filter(|sheet| !&["list_screens"].contains(&sheet.name.as_str()))
+        .filter_map(|sheet| aethereal_tools::list_bound(sheet).err().map(|fault| (sheet.name.as_str(), fault)))
+        .collect();
+
+    assert!(refused.is_empty(), "{refused:?}");
+}
