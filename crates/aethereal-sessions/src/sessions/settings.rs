@@ -34,6 +34,9 @@ const PROMPT: &str = include_str!("../../image/prompt.txt");
 /// Where the Claude Code binary is inside its container: where the session image's package installs it.
 pub const CLAUDE: &str = "/usr/bin/claude";
 
+/// Where the `sccache` binary is inside a session's image: installed from the pinned upstream release.
+pub const SCCACHE: &str = "/usr/local/bin/sccache";
+
 /// Where the start script is inside a session's image, the whole command of its bootstrap container: the session image
 /// installs it from `aethereal-session-start` beside its Dockerfile. It readies the session's work tree from the hub's
 /// repository and exits, 0 once the tree is ready.
@@ -82,6 +85,10 @@ pub struct SessionsSettings {
     /// out an address. Empty for none: the start script then readies no work tree.
     #[flag]
     pub git_url: String,
+    /// The hub's shared HTTP build cache endpoint for `sccache`, as a container on Docker's default bridge reaches it
+    /// (ADR-0057). Empty disables `sccache` in session containers.
+    #[flag]
+    pub sccache_url: String,
     /// The seconds each step of a bootstrap container's start script is given, before Claude Code's container is
     /// made: its git config, its credential helper, and the clone or the fetch of its work tree. A step that runs past
     /// it fails the bootstrap.
@@ -139,6 +146,7 @@ impl Default for SessionsSettings {
             user: String::from("1000:1000"),
             hub_url: String::from("http://172.17.0.1:8893/mcp"),
             git_url: String::from("http://172.17.0.1:8893/git"),
+            sccache_url: String::from("http://172.17.0.1:8893/sccache"),
             bootstrap_secs: 2 * 60,
             label: String::from("hub"),
             labels: Vec::new(),

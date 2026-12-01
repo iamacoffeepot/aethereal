@@ -41,6 +41,7 @@
 //! It is deployed as the systemd user service `deploy/aethereal-hub.service`, installed unchanged, whose comments say
 //! how; a test reads its command line as the hub does, so a change that moves a flag or key updates it.
 
+mod cache;
 mod describe;
 mod git_to_sessions;
 mod stacks;
@@ -60,6 +61,7 @@ use aethereal_store::{Store, StoreSettings, StoreTools};
 use aethereal_substrate::{EngineSettings, Host, Program};
 use aethereal_tcp::Tcp;
 use aethereal_tools::{LogsTool, Toolbox};
+use cache::BuildCache;
 use describe::DescribeHubTool;
 use git_to_sessions::GitToSessions;
 use stacks::{ContainerStack, LocalStack};
@@ -82,7 +84,13 @@ type Roots = (
                 GitToSessions,
                 (
                     ChatToSessions,
-                    (Sessions, (Docker, (Files, (Git, (Processes, (Store, (Engines, (Mcp, (Http, (Tcp, ())))))))))),
+                    (
+                        Sessions,
+                        (
+                            Docker,
+                            (Files, (BuildCache, (Git, (Processes, (Store, (Engines, (Mcp, (Http, (Tcp, ()))))))))),
+                        ),
+                    ),
                 ),
             ),
         ),
@@ -96,7 +104,7 @@ fn hub() -> Program<Headless, Roots> {
     let (local, container) = (stacks::local(), stacks::container());
     let heads = http.most_read_bytes().max(local.most_read_bytes()).max(container.most_read_bytes());
     let read_limit = u32::try_from(heads).unwrap_or(u32::MAX).max(engines.most_bytes);
-    let engine = EngineSettings { read_limit, mail_bytes: 1 << 24, ..EngineSettings::default() };
+    let engine = EngineSettings { read_limit, mail_bytes: 1 << 24, blob_bytes: 256 << 20, ..EngineSettings::default() };
 
     Headless::program()
         .with_engine(engine)
@@ -107,6 +115,7 @@ fn hub() -> Program<Headless, Roots> {
         .root::<Store>()
         .root::<Processes>()
         .root::<Git>()
+        .root::<BuildCache>()
         .root::<Files>()
         .root::<Docker>()
         .root::<Sessions>()

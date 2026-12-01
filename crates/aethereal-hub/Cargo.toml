@@ -26,5 +26,9 @@ aethereal-substrate = { path = "../aethereal-substrate" }
 aethereal-tcp = { path = "../aethereal-tcp" }
 aethereal-tools = { path = "../aethereal-tools" }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+aethereal-chassis-headless = { path = "../aethereal-chassis-headless", features = ["harness"] }
+aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
+
 [lints]
 workspace = true

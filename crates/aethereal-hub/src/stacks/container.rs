@@ -2,6 +2,7 @@
 //! bears, for the hub's tools or its repository.
 
 use super::routes::ContainerRoutes;
+use crate::cache::BuildCache;
 use aethereal_actor::{Answer, Answered, Fault, Level, Receives, Turn};
 use aethereal_data::Bound;
 use aethereal_git::Git;
@@ -24,7 +25,7 @@ pub struct ContainerStack {
     serving: Serving<Self, ContainerLayers>,
 }
 
-stack!(ContainerStack, ContainerLayers, [Caller], depends(Sessions, Mcp, Git));
+stack!(ContainerStack, ContainerLayers, [Caller], depends(Sessions, Mcp, Git, BuildCache));
 
 impl<H: Host> Bootstrap<H> for ContainerStack {
     const SECTION: &'static str = "container_stack";
@@ -60,5 +61,11 @@ impl Receives<Answer<Listening, Binding>> for ContainerStack {
 /// The sessions' stack's defaults: 8893, on the gateway of Docker's default bridge, where its containers reach this
 /// machine.
 pub fn defaults() -> StackSettings {
-    StackSettings { port: 8893, interface: Interface::At(String::from("172.17.0.1")), ..StackSettings::default() }
+    StackSettings {
+        port: 8893,
+        interface: Interface::At(String::from("172.17.0.1")),
+        chunk_bytes: 256 * 1024,
+        window: 8,
+        ..StackSettings::default()
+    }
 }

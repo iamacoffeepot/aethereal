@@ -303,3 +303,6 @@ macro_rules! stack {
         )*
     };
 }
+
+#[cfg(test)]
+pub(crate) use stack;
