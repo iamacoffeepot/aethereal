@@ -22,11 +22,13 @@
 //! blob, its hash, a put, and a kind's head are calls out.
 
 use crate::Written;
-use crate::decoded::Refs;
+use crate::boundary::Tickets;
+use crate::decoded::{Refs, unkept};
 use crate::records::{
     self, Born, CancelRecord, ClaimRecord, Gone, Handed, HoldRecord, HolderRecord, ItemHead, JobRecord, Kept, Keying,
-    LineRecord, Naming, Other, OutHead, Parent, PinRecord, RefRecord, Requesting, SendRecord, Span, SpawnRecord,
-    Spawning, StageRecord, Staging, StoodRecord, Stopped, TakenOver, TurnEnds, UnreadRecord, WatchRecord,
+    LineRecord, Naming, Other, OutHead, Parent, PinRecord, RefRecord, Requesting, Reread, SendRecord, Span,
+    SpawnRecord, Spawning, StageRecord, Staging, StoodRecord, Stopped, TakenOver, TurnEnds, UnreadRecord, Waited,
+    WatchRecord,
 };
 use crate::section;
 use crate::{
@@ -38,11 +40,11 @@ use crate::{
     Effect, OldState, Owed, Owes, Proof, Proving, Relying, Runs, SeatNumber, Seated, Seats, SenderType, Table, Time,
     Turning, Unfit, What,
 };
-use crate::{Upgrade, Upgrades};
+use crate::{HandledList, HeldAt, TakeOverError, Upgrade, Upgrades};
 use crate::{holders, pins};
 use aethereal_data::{
-    ActorId, ActorPath, Budget, Decode, DecodeError, Encode, EncodeError, KindId, KindName, PathSegment, Reader,
-    SchemaNodes, from_bytes, to_bytes,
+    ActorId, ActorPath, Budget, Decode, DecodeError, Encode, EncodeError, FieldBytes, KindId, KindName, NamedFields,
+    PathSegment, Reader, SchemaNodes, Shape, from_bytes, to_bytes,
 };
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -146,6 +148,17 @@ trait Lodged: Runs {
     ///
     /// Why where it stands or its state does not encode: nothing is written then.
     fn take_out(&self, standing: &Standing, out: &mut Vec<u8>) -> Result<(), EncodeError>;
+
+    /// Reads its own state again, and each of `asks`, the context of an ask it still waits on, as the handler of its
+    /// answer reads it, within `read_limit` bytes each, each protocol reference proven by `host`, held by `me`, as its
+    /// decode proves one: the ticket of each handle they hold. What its new code reads of what it holds as its group
+    /// moves (ADR-0054).
+    ///
+    /// # Errors
+    ///
+    /// Why they do not read: a reference whose actor's code, once the group has moved, does not keep its protocol,
+    /// [`TakeOverError::Unproven`] naming where it is held.
+    fn reread(&self, me: Seated, asks: &[Waited], host: &Host, read_limit: usize) -> Result<Vec<u64>, String>;
 }
 
 impl<A: ChildOf + Upgrades> Lodged for A {
@@ -162,6 +175,65 @@ impl<A: ChildOf + Upgrades> Lodged for A {
 
         Ok(())
     }
+
+    fn reread(&self, me: Seated, asks: &[Waited], host: &Host, read_limit: usize) -> Result<Vec<u64>, String> {
+        let mut tickets = Vec::new();
+        let written = Written::of(self).map_err(|error| error.to_string())?;
+        let bytes = written.bytes();
+        let reading = (Refs::Asked { by: me, table: host }, Tickets::Noted(&mut tickets));
+        let failed = written.reading_tickets(read_limit, reading, |reader| {
+            let read = A::decode(reader).err();
+
+            Ok(read.map(|error| (error, bytes.len() - reader.input().len())))
+        });
+        let failed = failed.map_err(|error| error.to_string())?;
+        if let Some((error, read)) = failed {
+            return Err(unproven(error, || held_at(&A::SHAPE, bytes, read)).to_string());
+        }
+
+        for ask in asks {
+            let context = carried_in(&ask.context).ok_or_else(|| String::from("a context was not handed in whole"))?;
+            let reading = (Refs::Asked { by: me, table: host }, Tickets::Noted(&mut tickets));
+            let read = <A::Handles as HandledList<A>>::reread_context(ask.answer, &context, read_limit, reading);
+            read.map_err(|error| unproven(error, || HeldAt::Ask(ask.count)).to_string())?;
+        }
+
+        Ok(tickets)
+    }
+}
+
+/// Why what a moving actor holds did not read, as `error` says: a reference whose actor does not keep its protocol,
+/// held where `at` says, or another reason it does not read (ADR-0054).
+fn unproven(error: DecodeError, at: impl FnOnce() -> HeldAt) -> TakeOverError {
+    if error == unkept() {
+        TakeOverError::Unproven { at: at() }
+    } else {
+        TakeOverError::Unreadable(error)
+    }
+}
+
+/// Where in a state of the shape `shape`, whose bytes are `bytes`, a read that stopped once `read` of them were read
+/// stopped: the top-level field the last byte read lies in, or the state itself when none is found, as its top level
+/// is not a struct (ADR-0054).
+fn held_at(shape: &'static Shape, bytes: &[u8], read: usize) -> HeldAt {
+    let Shape::Struct { fields, .. } = *shape else {
+        return HeldAt::State;
+    };
+    let schema = SchemaNodes::of(shape);
+    let Ok(mut found) = NamedFields::of(&schema, bytes) else {
+        return HeldAt::State;
+    };
+    let last = bytes.as_ptr().addr() + read.saturating_sub(1);
+    let field = fields.iter().find(|field| {
+        let FieldBytes::Same(within) = found.field(field.name, &field.shape) else {
+            return false;
+        };
+        let from = within.as_ptr().addr();
+
+        (from..from + within.len()).contains(&last)
+    });
+
+    field.map_or(HeldAt::State, |field| HeldAt::Field(field.name))
 }
 
 /// Nothing, for every type that says how it moves onto its kind's head: what `guest!` checks of each type it lists,
@@ -1300,6 +1372,34 @@ pub fn take_over_at(types: &[Type], of: u32, me: u64, seat: u64, len: u32) -> u6
     })
 }
 
+/// Reads again what the actor `handle` names holds, as its code reads it, once its host has taken its state over or in
+/// as its group moves: its state, and the context of each ask it still waits on, handed in in the first `len` bytes of
+/// the inbox as a list of [`Waited`], each protocol reference proven by asking its host, held by the actor (ADR-0054).
+/// Writes a [`Reread`], the ticket of each handle they hold or why they did not read, and answers where it lies, as
+/// [`out`] does.
+#[must_use]
+pub fn reread_at(calls: &'static Calls, handle: u32, len: u32) -> u64 {
+    GUEST.with_borrow_mut(|guest| {
+        let host = Host::new(calls);
+        let len = (len as usize).min(guest.inbox.len());
+        let asks = from_bytes::<Vec<Waited>>(&guest.inbox[..len], &mut Budget::new(guest.read_limit));
+        let read = match (asks, guest.actors.get(handle as usize)) {
+            (Ok(asks), Some(Slot::Live { runs, me, .. })) => runs.reread(*me, &asks, &host, guest.read_limit),
+            (Err(error), _) => Err(error.to_string()),
+            (Ok(_), _) => Err(String::from("the new code holds no such actor")),
+        };
+        let reread = match read {
+            Ok(tickets) => Reread::Held { tickets },
+            Err(reason) => Reread::Refused { reason },
+        };
+        guest.held.clear();
+        let written = to_bytes(&reread).unwrap_or_default();
+        guest.held.extend_from_slice(&written);
+
+        (u64::from(address(guest.held.as_ptr())) << 32) | guest.held.len() as u64
+    })
+}
+
 /// The state schema and the state its host handed over, as [`take_over_at`] reads them: why they do not read,
 /// otherwise.
 fn handed_over(handed: &[u8]) -> Result<(SchemaNodes, &[u8]), String> {
@@ -1951,6 +2051,11 @@ macro_rules! guest {
             #[unsafe(no_mangle)]
             extern "C" fn aethereal_take_over(of: u32, me: u64, seat: u64, len: u32) -> u64 {
                 $crate::guest::take_over_at(MADE, of, me, seat, len)
+            }
+
+            #[unsafe(no_mangle)]
+            extern "C" fn aethereal_reread(handle: u32, len: u32) -> u64 {
+                $crate::guest::reread_at(&CALLS, handle, len)
             }
         };
     };

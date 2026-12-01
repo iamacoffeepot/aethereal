@@ -401,6 +401,13 @@ impl Engine {
         mem::take(&mut self.asked_to_move)
     }
 
+    /// How many resources the actor `seated` names holds, its own or arriving for it, as of the last step: none when
+    /// it has ended (ADR-0010).
+    #[must_use]
+    pub fn resources(&self, seated: Seated) -> usize {
+        self.actors[self.part(seated.seat)].get(seated).map_or(0, |held| held.keeping.count())
+    }
+
     /// The state of the actor `seated` names, as of the last step, when one of type `T` sits there and its code is here.
     #[must_use]
     pub fn state<T: 'static>(&self, seated: Seated) -> Option<&T> {

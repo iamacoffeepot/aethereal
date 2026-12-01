@@ -587,14 +587,80 @@ impl HolderSet {
             self.prune((by, on), has_ended, effects);
         }
         for relying in relying {
-            let key = (on.bits(), relying.order());
-            let found = self.held.binary_search_by_key(&key, |(held_on, held)| (held_on.bits(), held.order()));
-            if let Err(at) = found {
-                self.held.insert(at, (on, relying));
+            let added = self.add(on, relying);
+            if added {
                 effects.push(Effect::new(by, What::Relied { on, relying }));
                 effects.push(Effect::new(by, What::Holding { on, relying }));
             }
         }
+        self.note_proven(on, protocol, read);
+    }
+
+    /// Holds what [`Self::rely`] relies on, asking for nothing: a set built apart, of what a guest that moves holds once
+    /// it has moved, which its seat's set is then made, as [`Self::moved`] asks (ADR-0054). Nothing of a native actor.
+    pub fn hold(
+        &mut self,
+        on: ActorId,
+        (protocol, read): (ProtocolId, &'static Declared),
+        relying: impl IntoIterator<Item = Relying>,
+    ) {
+        if !read.moves() {
+            return;
+        }
+        for relying in relying {
+            self.add(on, relying);
+        }
+        self.note_proven(on, protocol, read);
+    }
+
+    /// Makes it `onto`, what its actor, `by`, a guest, holds once it has moved, as [`Self::hold`] built it: asks into
+    /// `effects`, for each reliance it held that `onto` does not, that its guest be relied on for it by one fewer holder
+    /// and the table drop it from its copy, and for each one `onto` holds that it did not, that its guest be relied on
+    /// for it and the table note who holds it (ADR-0054). What it proved before is of code the guests it proved may
+    /// have left with the move, so only `onto`'s proofs are kept.
+    pub fn moved(&mut self, by: Seated, onto: &Self, effects: &mut Vec<Effect>) {
+        for &(on, relying) in &self.held {
+            if !onto.relies(on, relying) {
+                effects.push(Effect::new(by, What::Unrelied { on, relying }));
+                effects.push(Effect::new(by, What::Unheld { on, relying }));
+            }
+        }
+        for &(on, relying) in &onto.held {
+            if !self.relies(on, relying) {
+                effects.push(Effect::new(by, What::Relied { on, relying }));
+                effects.push(Effect::new(by, What::Holding { on, relying }));
+            }
+        }
+
+        self.held.clone_from(&onto.held);
+        self.proven.clone_from(&onto.proven);
+        self.kept = self.held.len();
+    }
+
+    /// Where it holds that it relies on the guest `on` stands for for `relying`, or would.
+    fn find(&self, on: ActorId, relying: Relying) -> Result<usize, usize> {
+        let key = (on.bits(), relying.order());
+
+        self.held.binary_search_by_key(&key, |(held_on, held)| (held_on.bits(), held.order()))
+    }
+
+    /// Whether it relies on the guest `on` stands for for `relying`.
+    fn relies(&self, on: ActorId, relying: Relying) -> bool {
+        self.find(on, relying).is_ok()
+    }
+
+    /// Adds that it relies on the guest `on` stands for for `relying`: whether it did not already.
+    fn add(&mut self, on: ActorId, relying: Relying) -> bool {
+        let Err(at) = self.find(on, relying) else {
+            return false;
+        };
+        self.held.insert(at, (on, relying));
+
+        true
+    }
+
+    /// Notes the protocol of the id `protocol` proven of the guest `on` stands for, of the type `read` declares.
+    fn note_proven(&mut self, on: ActorId, protocol: ProtocolId, read: &'static Declared) {
         let proven = Proven { on: on.bits(), protocol, read };
         match self.proven.binary_search_by_key(&proven.key(), Proven::key) {
             Ok(at) => self.proven[at] = proven,

@@ -3,9 +3,12 @@
 use super::{Carries, Declared, Handler, Kinds, Role};
 use crate::AnsweredWith;
 use crate::answering::{Answering, Refusal, Token};
+use crate::boundary::Tickets;
+use crate::decoded::Refs;
 use crate::guard::{Anyone, Checks, SenderType};
 use crate::{
     Actor, Actors, Answer, Ended, ErasedActorRef, Fault, Item, Mail, On, Stage, Turn, Turning, Unreadable, Within,
+    Written,
 };
 use aethereal_data::{Decode, DecodeError, Kind, KindId};
 
@@ -117,6 +120,28 @@ pub trait Handled: 'static {
     /// What the handler is handed for `item`, which is of this role, read in `turning`, which proves each protocol
     /// reference it reads as its actor reads it (ADR-0054): or why it is handed nothing.
     fn take<'i>(item: Item<'i>, turning: &mut Turning<'_>) -> Result<Self::Item<'i>, Untaken>;
+
+    /// Reads `context`, which a request kept, as this handler reads it with what became of the request, allocating at
+    /// most `limit` bytes, each protocol reference in it done with as `refs` says and the ticket of each handle as
+    /// `tickets` says: what a moved guest's new code reads of an ask it still waits on (ADR-0054). Refused but for the
+    /// handler of an answer, the one a context is handed to.
+    ///
+    /// # Errors
+    ///
+    /// Why it does not read.
+    fn reread_context(_context: &Written, _limit: usize, _: (Refs<'_>, Tickets<'_>)) -> Result<(), DecodeError> {
+        Err(unanswered_context())
+    }
+}
+
+/// The refusal of a context read by a handler that is not handed one: only the handler of an answer is (ADR-0017).
+#[cold]
+#[inline(never)]
+const fn unanswered_context() -> DecodeError {
+    DecodeError::Refused {
+        name: "Context",
+        rule: "a context is read by the handler of the answer its request asked for",
+    }
 }
 
 /// What an actor takes that is not mail of a kind it lists, and which no sender chooses, so its handler has no guard:
@@ -318,6 +343,19 @@ pub trait HandledList<A: Actor>: 'static {
     ///
     /// Panics when `A` has no handler for `item`: its sender declared a send that `A` does not take (ADR-0013).
     fn dispatch(actor: &mut A, item: Item<'_>, turning: Turning<'_>, declared: &'static Declared) -> Result<(), Fault>;
+
+    /// Reads `context`, which a request answered with `answer` kept, as the handler of that answer reads it, as
+    /// [`Handled::reread_context`] does (ADR-0054).
+    ///
+    /// # Errors
+    ///
+    /// Why it does not read, and a refusal when `A` has no handler of the answer.
+    fn reread_context(
+        answer: KindId,
+        context: &Written,
+        limit: usize,
+        reading: (Refs<'_>, Tickets<'_>),
+    ) -> Result<(), DecodeError>;
 }
 
 /// What `item` is, as its receiver's handlers are listed.
@@ -371,6 +409,21 @@ macro_rules! tuples {
                 )*
 
                 unhandled::<A>(role)
+            }
+
+            fn reread_context(
+                answer: KindId,
+                context: &Written,
+                limit: usize,
+                reading: (Refs<'_>, Tickets<'_>),
+            ) -> Result<(), DecodeError> {
+                $(
+                    if $name::ROLE == Role::Answer(answer) {
+                        return $name::reread_context(context, limit, reading);
+                    }
+                )*
+
+                Err(unanswered_context())
             }
         }
     )*};
@@ -448,5 +501,9 @@ impl<A: Actor> HandledList<A> for () {
 
     fn dispatch(_: &mut A, item: Item<'_>, _: Turning<'_>, _: &'static Declared) -> Result<(), Fault> {
         unhandled::<A>(role(&item))
+    }
+
+    fn reread_context(_: KindId, _: &Written, _: usize, _: (Refs<'_>, Tickets<'_>)) -> Result<(), DecodeError> {
+        Err(unanswered_context())
     }
 }

@@ -3,7 +3,9 @@
 
 use crate::{Actor, Portability, Portable, TakeOverError};
 #[cfg(feature = "std")]
-use crate::{BlobId, BlobType, Bytes, Fault, Instances, Seated};
+use crate::{Asking, BlobId, BlobType, Bytes, Declared, Fault, HolderSet, Instances, Seated, Table};
+#[cfg(feature = "std")]
+use aethereal_data::ActorId;
 #[cfg(feature = "std")]
 use alloc::boxed::Box;
 #[cfg(feature = "std")]
@@ -99,13 +101,16 @@ pub trait Moving {
 
     /// Takes its state out of the code it runs and into the instance of `head`, its kind's head, in its part, made
     /// there when the part has none: as it is, when the old and new kinds are the same, or through its new type's
-    /// `take_over` when their layouts differ. It runs its old code, from the state taken out, until its move is
-    /// committed.
+    /// `take_over` when their layouts differ. Its new code then reads its new state, and the context of each ask
+    /// `check` says it still waits on, as its decode reads them, and each protocol reference read is checked against
+    /// the code its actor runs once the group has moved, as `check` says it, as a cast is (`kept_by`). It runs its
+    /// old code, from the state taken out, until its move is committed.
     ///
     /// # Errors
     ///
-    /// Why it was not staged: it runs its old code, with the state it had.
-    fn stage(&mut self, head: &Bytes, instances: &mut Instances) -> Result<Staged, Unstaged>;
+    /// Why it was not staged: it runs its old code, with the state it had. A reference whose actor's code, once the
+    /// group has moved, does not keep its protocol refuses it with [`TakeOverError::Unproven`].
+    fn stage(&mut self, head: &Bytes, instances: &mut Instances, check: Check<'_>) -> Result<Staged, Unstaged>;
 
     /// Makes `staged`, its own move, its: it runs the new code from now on, its path, watchers and references as they
     /// were.
@@ -116,6 +121,19 @@ pub trait Moving {
     fn unstage(&mut self, staged: Staged, instances: &mut Instances);
 }
 
+/// What a guest's move is checked against as it is staged: the table, as it stood when the step began, the type each
+/// guest of its group runs once the group has moved, and the asks the guest still waits on (ADR-0054).
+#[cfg(feature = "std")]
+#[derive(Clone, Copy)]
+pub struct Check<'a> {
+    table: &'a dyn Table,
+    /// Each guest of the group, by its id, with what the head's type of its kind declares: ordered by id.
+    group: &'a [(ActorId, &'static Declared)],
+    /// What the guest keeps of each ask it still waits on: each one's context its new code is handed with the answer,
+    /// as the group moves only once the new code has a handler for the answer, of the same kind of context.
+    asks: &'a [&'a Asking],
+}
+
 /// A guest's move taken as far as its new code's instance, which its host makes the guest's or undoes once every guest
 /// of its group has come as far (ADR-0054).
 #[cfg(feature = "std")]
@@ -124,6 +142,11 @@ pub struct Staged {
     made: &'static BlobType,
     /// The fields of the new state the old state had none of, which the new code worked out.
     absent: Vec<String>,
+    /// What it relies on once it has moved: each reference its new state and the contexts of its asks hold, proven
+    /// against the code its actor runs once the group has moved.
+    relies: HolderSet,
+    /// The ticket of each handle its new state and the contexts of its asks hold: what it keeps of its resources.
+    tickets: Vec<u64>,
     /// What the host keeps of the move, which only the host that staged it reads.
     host: Box<dyn Any + Send>,
 }
@@ -148,12 +171,45 @@ pub struct Broken {
 }
 
 #[cfg(feature = "std")]
-impl Staged {
-    /// A move onto the code `made` names, whose new state lacked the fields `absent` names, with what the host keeps
-    /// of it.
+impl<'a> Check<'a> {
+    /// The check of a guest of the group `group`, each guest by its id with the head's type of its kind, ordered by
+    /// id, which waits on `asks`, against `table`.
     #[must_use]
-    pub fn new(made: &'static BlobType, absent: Vec<String>, host: Box<dyn Any + Send>) -> Self {
-        Self { made, absent, host }
+    pub const fn new(table: &'a dyn Table, group: &'a [(ActorId, &'static Declared)], asks: &'a [&'a Asking]) -> Self {
+        Self { table, group, asks }
+    }
+
+    /// What the type of the actor `id` names declares once the group has moved: the head's type of its kind for a
+    /// guest of the group, and otherwise the one the table holds. None when it has ended.
+    #[must_use]
+    pub fn declared(&self, id: ActorId) -> Option<&'static Declared> {
+        let found = self.group.binary_search_by_key(&id.bits(), |(guest, _)| guest.bits());
+        let Ok(at) = found else {
+            return self.table.declared(id);
+        };
+
+        Some(self.group[at].1)
+    }
+
+    /// What the guest keeps of each ask it still waits on.
+    #[must_use]
+    pub const fn asks(&self) -> &'a [&'a Asking] {
+        self.asks
+    }
+}
+
+#[cfg(feature = "std")]
+impl Staged {
+    /// A move onto the code `made` names, whose new state lacked the fields `absent` names, after which it relies on
+    /// what `relies` holds and keeps the resources `tickets` names, with what the host keeps of it.
+    #[must_use]
+    pub fn new(
+        made: &'static BlobType,
+        absent: Vec<String>,
+        (relies, tickets): (HolderSet, Vec<u64>),
+        host: Box<dyn Any + Send>,
+    ) -> Self {
+        Self { made, absent, relies, tickets, host }
     }
 
     /// The new code: the head's blob, and its type of the actor's kind.
@@ -166,6 +222,12 @@ impl Staged {
     #[must_use]
     pub fn absent(&self) -> &[String] {
         &self.absent
+    }
+
+    /// What it relies on once it has moved, and the ticket of each handle it holds then.
+    #[must_use]
+    pub fn holds(&self) -> (&HolderSet, &[u64]) {
+        (&self.relies, &self.tickets)
     }
 
     /// What the host keeps of the move.

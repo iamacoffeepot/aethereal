@@ -3,13 +3,14 @@
 //! what its state holds, so a test sees which code ran a turn and what the move carried. When each was asked whether
 //! to move, what it answered, and about which publish, the test reads in the engine's record of its asks.
 
-use crate::{Ping, Pong, Shut};
+use crate::{Lamp, Ping, Pong, RelyingOn, Shut};
 use aethereal_actor::{
-    Answered, Anywhere, Bytes, Fault, Portability, Speaks, Turn, Upgrade, Upgrades, actor, path, protocol,
+    Answered, Anywhere, Beginning, Bytes, Fault, Given, Handle, Portability, ProtocolRef, Speaks, Turn, Upgrade,
+    Upgrades, actor, path, protocol,
 };
 #[cfg(echo_v2)]
 use aethereal_actor::{Portable, TakeOverError};
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{ActorPath, Bound, Plain};
 
 /// The version of the code this build is: two when built with the `echo_v2` cfg.
 const VERSION: u64 = if cfg!(echo_v2) {
@@ -696,5 +697,290 @@ impl Reframer {
 impl Upgrades for Reframer {
     fn upgrade(&self) -> Upgrade {
         Upgrade::Now
+    }
+}
+
+/// A probe through a reference proven for it alone, answered with a report.
+#[protocol(Probe(answers = Report))]
+pub struct Probes;
+
+/// An actor that holds a reference to the actor at its config's path, proven for pings as it begins. Its second
+/// version's layout changes, so its `take_over` runs, and keeps the reference: moved with a dropper, whose second
+/// version takes no pings, the reference would no longer prove what it says, and its group is parked (ADR-0054).
+#[cfg(not(echo_v2))]
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.pinner")]
+pub struct Pinner {
+    pings: ProtocolRef<(Ping,)>,
+}
+
+/// An actor that holds a reference to the actor at its config's path, proven for pings as it begins. Its second
+/// version's layout changes, so its `take_over` runs, and keeps the reference: moved with a dropper, whose second
+/// version takes no pings, the reference would no longer prove what it says, and its group is parked (ADR-0054).
+#[cfg(echo_v2)]
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.pinner")]
+pub struct Pinner {
+    pings: ProtocolRef<(Ping,)>,
+    moved: bool,
+}
+
+impl Pinner {
+    /// One that holds `pings`.
+    #[cfg(not(echo_v2))]
+    const fn new(pings: ProtocolRef<(Ping,)>) -> Self {
+        Self { pings }
+    }
+
+    /// One that holds `pings`, and has not moved.
+    #[cfg(echo_v2)]
+    const fn new(pings: ProtocolRef<(Ping,)>) -> Self {
+        Self { pings, moved: false }
+    }
+}
+
+#[actor]
+impl Pinner {
+    fn begin(relying: RelyingOn, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let pings = turn.resolve(&relying.at).and_then(|found| turn.cast(found));
+        let Some(pings) = pings else {
+            return Err(Fault::new(&Shut)?);
+        };
+
+        Ok(Self::new(pings))
+    }
+
+    #[request]
+    fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
+        Ok(Report { version: VERSION, count: 0, first_move: false, kept: 0 })
+    }
+}
+
+impl Upgrades for Pinner {
+    fn upgrade(&self) -> Upgrade {
+        Upgrade::Now
+    }
+
+    /// The reference it held, kept.
+    #[cfg(echo_v2)]
+    fn take_over(old: Portable<Self>) -> Result<Self, TakeOverError> {
+        let Some(pings) = old.pings else {
+            return Err(TakeOverError::missing("pings"));
+        };
+
+        Ok(Self { pings, moved: true })
+    }
+}
+
+/// The protocol a tallier's second version is told marks through, each answered with a pong, as its first, which is
+/// told them, does not answer them.
+#[protocol(Mark(answers = Pong))]
+pub struct Marks;
+
+/// An actor that holds a reference to the actor at its config's path, a tallier, proven for marks as it begins: told,
+/// in its first version, and answered with a pong, in its second, whose `take_over` keeps it. The tallier's second
+/// version answers marks with a pong, and its first does not, so the reference holds only of the tallier's code once the
+/// group has moved (ADR-0054).
+#[cfg(not(echo_v2))]
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.marker")]
+pub struct Marker {
+    marks: ProtocolRef<(Mark,)>,
+}
+
+/// An actor that holds a reference to the actor at its config's path, a tallier, proven for marks as it begins: told,
+/// in its first version, and answered with a pong, in its second, whose `take_over` keeps it. The tallier's second
+/// version answers marks with a pong, and its first does not, so the reference holds only of the tallier's code once the
+/// group has moved (ADR-0054).
+#[cfg(echo_v2)]
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.marker")]
+pub struct Marker {
+    marks: ProtocolRef<Marks>,
+}
+
+#[actor]
+impl Marker {
+    fn begin(relying: RelyingOn, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let marks = turn.resolve(&relying.at).and_then(|found| turn.cast(found));
+        let Some(marks) = marks else {
+            return Err(Fault::new(&Shut)?);
+        };
+
+        Ok(Self { marks })
+    }
+
+    #[request]
+    fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
+        Ok(Report { version: VERSION, count: 0, first_move: false, kept: 0 })
+    }
+}
+
+impl Upgrades for Marker {
+    fn upgrade(&self) -> Upgrade {
+        Upgrade::Now
+    }
+
+    /// The reference it held, read as one proven for what the tallier's second version answers.
+    #[cfg(echo_v2)]
+    fn take_over(old: Portable<Self>) -> Result<Self, TakeOverError> {
+        let Some(marks) = old.marks else {
+            return Err(TakeOverError::missing("marks"));
+        };
+
+        Ok(Self { marks })
+    }
+}
+
+/// What a scout keeps while the probe it asked the keeper is out: a reference to the actor at its path, proven for
+/// pings.
+#[derive(Bound)]
+#[kind(name = "aether.guest.scouting")]
+pub struct Scouting {
+    pings: ProtocolRef<(Ping,)>,
+}
+
+/// An actor that, told to ask the keeper a probe, proves the actor at its config's path for pings and keeps the
+/// reference in the ask's context, not in its state: what it holds while the answer is out (ADR-0054). Its two versions
+/// are the same.
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.scout")]
+pub struct Scout {
+    at: ActorPath,
+    taken: u64,
+}
+
+#[actor(depends(Keeper))]
+impl Scout {
+    fn begin(relying: RelyingOn) -> Result<Self, Fault> {
+        Ok(Self { at: relying.at, taken: 0 })
+    }
+
+    #[request]
+    fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
+        Ok(Report { version: VERSION, count: self.taken, first_move: false, kept: 0 })
+    }
+
+    #[tell]
+    fn ask_keeper(&mut self, _: AskKeeper, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let pings = turn.resolve(&self.at).and_then(|found| turn.cast(found));
+        let Some(pings) = pings else {
+            return Err(Fault::new(&Shut)?);
+        };
+        turn.to(path::<Keeper>(())).ask(&Probe, &Scouting { pings })?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn report(&mut self, _: (Answered<Report>, Scouting)) -> Result<(), Fault> {
+        self.taken += 1;
+
+        Ok(())
+    }
+}
+
+impl Upgrades for Scout {
+    fn upgrade(&self) -> Upgrade {
+        Upgrade::Now
+    }
+}
+
+/// What a lantern is made from: the lamps it keeps.
+#[derive(Bound)]
+#[kind(name = "aether.guest.lanterns")]
+pub struct Lanterns {
+    pub lamps: Vec<Given<Lamp>>,
+}
+
+/// What a lantern keeps while the probe it asked the keeper is out: one of its lamps.
+#[derive(Bound)]
+#[kind(name = "aether.guest.lit")]
+pub struct Lit {
+    lamp: Handle<Lamp>,
+}
+
+/// An actor that keeps the lamps its config hands it, and, told to ask the keeper a probe, keeps one of them in the
+/// ask's context until the answer comes: its second version's `take_over` drops the lamps its state held, and keeps
+/// what the answer hands back, so a move leaves it the lamp of the ask alone (ADR-0010, ADR-0054).
+#[cfg(not(echo_v2))]
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.lantern")]
+pub struct Lantern {
+    lamps: Vec<Handle<Lamp>>,
+}
+
+/// An actor that keeps the lamps its config hands it, and, told to ask the keeper a probe, keeps one of them in the
+/// ask's context until the answer comes: its second version's `take_over` drops the lamps its state held, and keeps
+/// what the answer hands back, so a move leaves it the lamp of the ask alone (ADR-0010, ADR-0054).
+#[cfg(echo_v2)]
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.lantern")]
+pub struct Lantern {
+    lit: Vec<Handle<Lamp>>,
+    moved: bool,
+}
+
+impl Lantern {
+    /// One that keeps `lamps`.
+    #[cfg(not(echo_v2))]
+    const fn new(lamps: Vec<Handle<Lamp>>) -> Self {
+        Self { lamps }
+    }
+
+    /// One that keeps `lamps`, and has not moved.
+    #[cfg(echo_v2)]
+    const fn new(lamps: Vec<Handle<Lamp>>) -> Self {
+        Self { lit: lamps, moved: false }
+    }
+
+    /// The lamps it keeps.
+    #[cfg(not(echo_v2))]
+    const fn lamps(&mut self) -> &mut Vec<Handle<Lamp>> {
+        &mut self.lamps
+    }
+
+    /// The lamps it keeps.
+    #[cfg(echo_v2)]
+    const fn lamps(&mut self) -> &mut Vec<Handle<Lamp>> {
+        &mut self.lit
+    }
+}
+
+#[actor(depends(Keeper))]
+impl Lantern {
+    fn begin(lanterns: Lanterns, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let lamps = lanterns.lamps.into_iter().map(|lamp| turn.take(lamp)).collect::<Result<_, _>>()?;
+
+        Ok(Self::new(lamps))
+    }
+
+    #[tell]
+    fn ask_keeper(&mut self, _: AskKeeper, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(lamp) = self.lamps().pop() else {
+            return Ok(());
+        };
+        turn.to(path::<Keeper>(())).ask(&Probe, &Lit { lamp })?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn report(&mut self, (_, lit): (Answered<Report>, Lit)) -> Result<(), Fault> {
+        self.lamps().push(lit.lamp);
+
+        Ok(())
+    }
+}
+
+impl Upgrades for Lantern {
+    fn upgrade(&self) -> Upgrade {
+        Upgrade::Now
+    }
+
+    /// The lamps its state held, dropped.
+    #[cfg(echo_v2)]
+    fn take_over(_: Portable<Self>) -> Result<Self, TakeOverError> {
+        Ok(Self { lit: Vec::new(), moved: true })
     }
 }

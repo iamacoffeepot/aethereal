@@ -1059,12 +1059,14 @@ fn a_reference_a_guest_reads_whose_actor_does_not_keep_its_protocol_does_not_rea
 -> Result<(), Unheard> {
     // Catches a guest's read of a protocol reference that takes it as its bytes say, with nothing checked, which another
     // guest could write to any actor or a holder that has ended could leave behind its target's move; and a refused read
-    // that relies on anything.
+    // that relies on anything. The courier moves with the droppers, and its state holds no reference, so it holds
+    // nothing once it has moved (ADR-0054).
     let (mut harness, second) = droppers()?;
     let (library, courier) = (harness.root::<Library>(), harness.root::<echo::Courier>());
     let (held, moved) = (dropper(&mut harness, 1), dropper(&mut harness, 2));
 
     let kept = delivered(&mut harness, unproven(held))?;
+    let holding = harness.holding(courier).to_vec();
     harness.tell(library, &Publish { blob: second })?;
     harness.settle();
     let moved_version = version(&mut harness, moved)?;
@@ -1074,7 +1076,8 @@ fn a_reference_a_guest_reads_whose_actor_does_not_keep_its_protocol_does_not_rea
     assert!(matches!(kept, Answered::Yes(echo::Delivered)), "a reference to a dropper that takes pings reads");
     assert_eq!(moved_version, Some(2), "the dropper no live actor relies on moved");
     assert!(matches!(dropped, Answered::No(Unanswered::Unreadable)), "a dropper that moved takes no pings");
-    assert_eq!(harness.holding(courier), [(held.seated().id, told_ping)]);
+    assert_eq!(holding, [(held.seated().id, told_ping)]);
+    assert_eq!(harness.holding(courier), [], "the refused read holds nothing");
 
     Ok(())
 }
@@ -1085,7 +1088,7 @@ fn a_guest_reader_holds_what_its_read_proved_so_its_group_moves_only_with_the_gu
     // Catches a guest's read that proves a reference to a guest and relies on nothing, or relies held by another actor
     // than the reader, which would leave a holder outside the group and park it; and a read made again that asks for its
     // reliance again, counting its reader twice. The courier is a guest of the dropper's group, its only holder, so the
-    // group moves (ADR-0054).
+    // group moves (ADR-0054); its state holds no reference, so it holds nothing once it has moved.
     let (mut harness, second) = droppers()?;
     let (library, courier, dropper) =
         (harness.root::<Library>(), harness.root::<echo::Courier>(), dropper(&mut harness, 1));
@@ -1095,14 +1098,16 @@ fn a_guest_reader_holds_what_its_read_proved_so_its_group_moves_only_with_the_gu
         reads.push(asked_by(&harness.settle_turns(), courier));
         harness.answer(asked)?;
     }
+    let held_before = (relied_on(&mut harness, dropper), harness.holding(courier).to_vec());
 
     harness.tell(library, &Publish { blob: second })?;
     harness.settle();
 
     let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::NOTHING);
     assert_eq!(reads, [vec![(dropper.seated().id, told_ping)], vec![]], "a read made again asks for nothing");
-    assert_eq!(relied_on(&mut harness, dropper), vec![held(told_ping, 1)]);
-    assert_eq!(harness.holding(courier), [(dropper.seated().id, told_ping)]);
+    assert_eq!(held_before, (vec![held(told_ping, 1)], vec![(dropper.seated().id, told_ping)]));
+    assert_eq!(relied_on(&mut harness, dropper), vec![], "released as the courier moved");
+    assert_eq!(harness.holding(courier), []);
     assert_eq!(version(&mut harness, dropper)?, Some(2), "the dropper moved with its reader");
     assert_eq!(errors(&mut harness, dropper), Vec::<String>::new());
 
@@ -1280,5 +1285,93 @@ fn a_read_of_a_sibling_whose_type_does_not_keep_its_protocol_fails_the_turn_that
     assert_eq!(outcomes(&turned, dispatcher), vec![Err(false_rely)]);
     assert_eq!(Table::resolve(harness.host().engine().table(), &herald_path), None, "no herald stood up");
 
+    Ok(())
+}
+
+/// The peer's module, built alone: guests of a kind outside the group of a publish of the echo's builds.
+const ECHO_PEER: &[u8] = include_bytes!(env!("AETHEREAL_GUEST_ECHO_PEER"));
+
+/// An engine of one part with no fused hops running guests: a dropper under the key 1 made from the echo, a peer under
+/// the key 1 made from the peer's module for the dropper, and a library holding the engine's publisher, each a root,
+/// and a harness over it: with the peer and the dropper, the echo's second build, and a second blob of the peer's
+/// module, which its peers move onto.
+struct Peered {
+    harness: Harness<Bench>,
+    peer: ActorRef<echo::Peer>,
+    dropper: ActorRef<echo::Dropper>,
+    library: ActorRef<Library>,
+    second: Bytes,
+    peers: Bytes,
+}
+
+/// The [`Peered`] program.
+fn peered() -> Result<Peered, Unheard> {
+    let mut engine =
+        Engine::new(NonZeroUsize::MIN, 1024, 1 << 20, 1 << 23, 0).with_guests(Arc::new(Runtime::default())).ready();
+    let put = [ECHO, ECHO_V2, ECHO_PEER, ECHO_PEER].map(|bytes| engine.put_code(bytes.to_vec()));
+    let [Ok(first), Ok(second), Ok(peer), Ok(peers)] = put else {
+        panic!("the echo guest's builds are fit to run");
+    };
+    engine.add_root_from::<echo::Dropper>(&first, &1, &echo::MoverConfig { holds: false })?;
+    engine.add_root_from::<echo::Peer>(&peer, &1, &echo::RelyingOn { at: dropper_path(1) })?;
+    let Ok(publisher) = engine.publisher() else {
+        panic!("the engine hands out its publisher once");
+    };
+    engine.add_root::<Library>(&(), Shelves { publisher })?;
+    let mut harness = Harness::bare(engine)?;
+    let (dropper, library) = (dropper(&mut harness, 1), harness.root::<Library>());
+    let path = ActorPath::from_root(&PathSegment::new(echo::Peer::NAME, &1_u64));
+    let Some(seated) = Table::resolve(harness.host().engine().table(), &path) else {
+        panic!("the program has a peer under 1");
+    };
+
+    Ok(Peered { harness, peer: ActorRef::found(seated), dropper, library, second, peers })
+}
+
+#[test]
+fn a_reliance_a_moved_guest_no_longer_holds_is_released_and_a_publish_that_drops_its_kind_goes_ahead()
+-> Result<(), Unheard> {
+    // Catches a guest that moves onto new code still counted on for what its old code proved and its new state does
+    // not hold: the peer's cast of the dropper for pings left nothing in its state, so once the peer has moved nothing
+    // it holds proves the dropper takes pings, and a publish of the dropper's second version, which does not, would be
+    // refused for a holder that holds nothing. And the table's copy of the peer's set left as it was, which a later
+    // check would tally it by.
+    let Peered { mut harness, peer, dropper, library, second, peers } = peered()?;
+    harness.tell(peer, &echo::Rely)?;
+    harness.settle();
+    let while_held = relied_on(&mut harness, dropper);
+
+    harness.tell(library, &Publish { blob: peers })?;
+    harness.settle();
+    let once_moved = (relied_on(&mut harness, dropper), harness.holding(peer).to_vec());
+    harness.tell(library, &Publish { blob: second })?;
+    harness.settle();
+
+    let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::NOTHING);
+    assert_eq!(while_held, vec![held(told_ping, 1)]);
+    assert_eq!(once_moved, (vec![], vec![]), "released as the peer moved");
+    assert_eq!(version(&mut harness, dropper)?, Some(2), "the dropper no live actor relies on moved");
+    Ok(())
+}
+
+#[test]
+fn a_reliance_a_moved_guest_holds_only_in_the_context_of_an_ask_still_out_is_kept() -> Result<(), Unheard> {
+    // Catches a holder set rebuilt from the new state alone: the peer's ask of the dropper keeps a reference proven for
+    // pings in its context, which its new code is handed with the answer, so the dropper must still take pings, and a
+    // publish of its second version would go ahead under it. And one left as the old code made it, which would keep the
+    // peer's proof for probes, which nothing it holds still makes.
+    let Peered { mut harness, peer, dropper, library, second, peers } = peered()?;
+    harness.tell(peer, &echo::Inquire)?;
+    harness.tell(library, &Publish { blob: peers })?;
+    harness.step();
+    let once_moved = relied_on(&mut harness, dropper);
+    harness.tell(library, &Publish { blob: second })?;
+    harness.settle();
+
+    let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::NOTHING);
+    let ping = (dropper.seated().id, told_ping);
+    assert_eq!(once_moved, vec![held(told_ping, 1)], "the probe's reliance released, the context's kept");
+    assert_eq!(harness.holding(peer), [ping]);
+    assert_eq!(version(&mut harness, dropper)?, Some(1), "the publish is refused while the peer holds it");
     Ok(())
 }

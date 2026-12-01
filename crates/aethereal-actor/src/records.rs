@@ -508,6 +508,24 @@ pub enum TakenOver {
     Refused { reason: String },
 }
 
+/// An ask an actor a guest's new code holds still waits on, as its host hands it in for that code to read its context:
+/// the ask's count, the kind its answer is of, and the context, as [`write_carried`] writes it (ADR-0054).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+pub struct Waited {
+    pub count: u64,
+    pub answer: KindId,
+    pub context: Vec<u8>,
+}
+
+/// What a guest's new code found as it read again what an actor it took over or in holds, before the actor's group
+/// moves: the ticket of each handle the actor's state and the contexts of its asks hold, or why they did not read, a
+/// reference among them whose actor's code, once the group has moved, does not keep its protocol (ADR-0054).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+pub enum Reread {
+    Held { tickets: Vec<u64> },
+    Refused { reason: String },
+}
+
 /// What is above an actor a guest is handed: nothing for a root, or the actor that spawned it, by its id and seat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 pub enum Parent {

@@ -4,10 +4,11 @@ mod moving;
 mod peer;
 
 pub use moving::{
-    AskKeeper, Asker, Breaker, Dropper, Keep, Keeper, LetGo, Mark, Mover, MoverConfig, Probe, Probing, ProbingSince,
-    Reframer, Report, Score, Scores, Stubborn, Tallier, Tallies, Tally, Unasker,
+    AskKeeper, Asker, Breaker, Dropper, Keep, Keeper, Lantern, Lanterns, LetGo, Lit, Mark, Marker, Marks, Mover,
+    MoverConfig, Pinner, Probe, Probes, Probing, ProbingSince, Reframer, Report, Score, Scores, Scout, Scouting,
+    Stubborn, Tallier, Tallies, Tally, Unasker,
 };
-pub use peer::{Peer, Rely};
+pub use peer::{Inquire, Inquiring, Peer, Rely};
 
 use aethereal_actor::{
     ActorRef, Answered, Anywhere, Beginning, BlobId, Bytes, Ended, Ending, ErasedActorRef, Fault, Given, Handle, Held,
@@ -2313,6 +2314,10 @@ aethereal_actor::guest!(
     Asker,
     Unasker,
     Reframer,
+    Pinner,
+    Marker,
+    Scout,
+    Lantern,
     Litter,
     Homebody,
     Relier,

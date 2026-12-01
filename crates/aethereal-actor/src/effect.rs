@@ -122,6 +122,11 @@ pub enum What {
     /// it held of the guest, and the table drops the same from its copy (ADR-0054). The guest let go of what it was
     /// relied on for with its entry, so nothing is kept under its id.
     Unholding { on: ActorId },
+    /// The asking actor, a guest that moved onto new code, no longer relies on the guest `on` stands for for `relying`:
+    /// neither its new state nor the context of an ask it still waits on holds a reference proven for it. Its seat
+    /// dropped it, and the table drops the same from its copy: asked beside each [`Self::Unrelied`] the move asks, as
+    /// [`Self::Holding`] is beside each [`Self::Relied`] (ADR-0054).
+    Unheld { on: ActorId, relying: Relying },
 }
 
 impl Effect {

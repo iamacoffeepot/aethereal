@@ -2,6 +2,7 @@
 
 #[cfg(feature = "std")]
 use crate::Bytes;
+use crate::boundary::Tickets;
 use crate::declared::{Carries, DependsOn, Handled, Handles, Lists, Protocol, Role, Untaken};
 use crate::decoded::Refs;
 use crate::{
@@ -519,6 +520,10 @@ impl<A: Kind + Decode<Actors> + 'static, C: Kind + Decode<Within> + 'static> Han
         let context = turning.proven(|refs| asking.context.read_with(mail.limit(), refs)).map_err(Untaken::failed)?;
 
         Ok((answered, context))
+    }
+
+    fn reread_context(context: &Written, limit: usize, reading: (Refs<'_>, Tickets<'_>)) -> Result<(), DecodeError> {
+        context.read_tickets::<C>(limit, reading).map(drop)
     }
 }
 

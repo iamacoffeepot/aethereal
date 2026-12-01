@@ -2,6 +2,7 @@
 
 #[cfg(feature = "std")]
 use crate::Bytes;
+use crate::boundary::Tickets;
 use crate::decoded::Refs;
 use crate::{Within, WithinReader, WithinWriter};
 use aethereal_data::{Budget, Decode, DecodeError, Encode, EncodeError, Reader, Writer};
@@ -93,6 +94,20 @@ impl Written {
         self.reading(limit, refs, whole)
     }
 
+    /// The value read back as `T`, as [`Self::read_with`] reads it, the ticket of each handle in it done with as
+    /// `tickets` says (ADR-0010, ADR-0054).
+    ///
+    /// # Errors
+    ///
+    /// What [`Self::read_with`] fails with.
+    pub(crate) fn read_tickets<T: Decode<Within>>(
+        &self,
+        limit: usize,
+        reading: (Refs<'_>, Tickets<'_>),
+    ) -> Result<T, DecodeError> {
+        self.reading_tickets(limit, reading, whole)
+    }
+
     /// What `read` reads of the bytes, allocating at most `limit` bytes: for a value read in parts.
     ///
     /// # Errors
@@ -104,11 +119,26 @@ impl Written {
         refs: Refs<'_>,
         read: impl FnOnce(&mut Reader<'_, Within>) -> Result<T, DecodeError>,
     ) -> Result<T, DecodeError> {
+        self.reading_tickets(limit, (refs, Tickets::Unnoted), read)
+    }
+
+    /// What `read` reads of the bytes, as [`Self::reading`] reads it, the ticket of each handle in them done with as
+    /// `tickets` says: what a moved guest's new code reads of what it holds (ADR-0010, ADR-0054).
+    ///
+    /// # Errors
+    ///
+    /// What `read` fails with.
+    pub(crate) fn reading_tickets<T>(
+        &self,
+        limit: usize,
+        (refs, tickets): (Refs<'_>, Tickets<'_>),
+        read: impl FnOnce(&mut Reader<'_, Within>) -> Result<T, DecodeError>,
+    ) -> Result<T, DecodeError> {
         let mut budget = Budget::new(limit);
         #[cfg(feature = "std")]
-        let offers = WithinReader::of(&self.pins, refs);
+        let offers = WithinReader::of(&self.pins, refs).with_tickets(tickets);
         #[cfg(not(feature = "std"))]
-        let offers = WithinReader::of(refs);
+        let offers = WithinReader::of(refs).with_tickets(tickets);
         let mut reader = Reader::<Within>::new(&self.bytes, &mut budget, offers);
 
         read(&mut reader)
