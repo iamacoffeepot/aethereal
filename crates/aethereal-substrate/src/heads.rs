@@ -65,8 +65,10 @@ struct Held {
 /// Why a group has not moved.
 enum Why {
     /// It waits on the guest, for what `on` says: it first waited, on any guest, after the step numbered `since`, and
-    /// last after the one numbered `last`, and of those steps waited on mail or an ask on its way `flushed` times.
-    Waiting { on: WaitsOn, since: u64, last: u64, flushed: u64 },
+    /// last after the one numbered `last`. Of those steps, `flushed` it waited on mail or an ask its guests sent one
+    /// another, each step counted once however often the group was looked at in it, the one numbered `last` among
+    /// them when `counted`.
+    Waiting { on: WaitsOn, since: u64, last: u64, flushed: u64, counted: bool },
     /// It is parked, as the guest did not move, for `reason`.
     Parked { reason: String },
 }
@@ -87,8 +89,9 @@ pub enum Became {
     /// Every guest of it moved, each of the kind it names, its old state lacking the fields it names: none, when no
     /// guest is behind its heads any more.
     Moved(Vec<(KindName, Vec<String>)>),
-    /// It waits on the guest `guest`, of the kind `kind`, for what `on` says, after the step numbered `step`.
-    Waiting { guest: ActorId, kind: KindName, on: WaitsOn, step: u64 },
+    /// It waits on the guest `guest`, of the kind `kind`, for what `on` says, after the step numbered `step`: on mail or
+    /// an ask one of its guests sent another when `within`, which counts the step toward the most a group waits so.
+    Waiting { guest: ActorId, kind: KindName, on: WaitsOn, within: bool, step: u64 },
     /// It did not move, as the guest `guest`, of the kind `kind`, did not, for `reason`: it is parked.
     Parked { guest: ActorId, kind: KindName, reason: String },
 }
@@ -140,13 +143,18 @@ impl Shard {
         self.looking.iter().copied()
     }
 
-    /// How many steps the group of the publish numbered `publish` has waited on mail or an ask on its way to one of its
-    /// guests that its new code would drop, since it first waited: none when it does not wait (ADR-0054).
+    /// How many steps the group of the publish numbered `publish` will have waited on mail or an ask its guests sent
+    /// one another, that its new code would drop, once it waits on such after the step numbered `step` too: each step
+    /// counted once, however often the group is looked at in it (ADR-0054).
     #[must_use]
-    pub fn flushed(&self, publish: u64) -> u64 {
+    pub fn flushed_after(&self, publish: u64, step: u64) -> u64 {
         match self.held.get(&publish) {
-            Some(Held { why: Why::Waiting { flushed, .. }, .. }) => *flushed,
-            _ => 0,
+            Some(Held { why: Why::Waiting { last, flushed, counted, .. }, .. }) => {
+                let is_counted = *counted && *last == step;
+
+                flushed + u64::from(!is_counted)
+            }
+            _ => 1,
         }
     }
 
@@ -231,8 +239,8 @@ impl Shard {
 
     /// Takes in what became of a look at the group of the publish numbered `publish`: a move counts each guest on its
     /// kind's head while that is still the publish's and lets the group go, a wait counts the steps the group has
-    /// waited since it first waited, on whichever guest and for whatever reason, and those it waited on mail or an ask,
-    /// and a park keeps the group from being looked at again.
+    /// waited since it first waited, on whichever guest and for whatever reason, and, once each, those it waited on
+    /// mail or an ask its guests sent one another, and a park keeps the group from being looked at again.
     fn look(&mut self, publish: u64, became: Became) {
         match became {
             Became::Moved(guests) => {
@@ -247,13 +255,17 @@ impl Shard {
                 self.held.remove(&publish);
                 self.looking.remove(&publish);
             }
-            Became::Waiting { guest, kind, on, step } => {
-                let (since, flushed) = match self.held.get(&publish) {
-                    Some(Held { why: Why::Waiting { since, flushed, .. }, .. }) => (*since, *flushed),
-                    _ => (step, 0),
+            Became::Waiting { guest, kind, on, within, step } => {
+                let (since, flushed, was_counted) = match self.held.get(&publish) {
+                    Some(Held { why: Why::Waiting { since, last, flushed, counted, .. }, .. }) => {
+                        (*since, *flushed, *counted && *last == step)
+                    }
+                    _ => (step, 0, false),
                 };
-                let flushed = flushed + u64::from(on != WaitsOn::Later);
-                self.held.insert(publish, Held { guest, kind, why: Why::Waiting { on, since, last: step, flushed } });
+                let counts = within && !was_counted;
+                let flushed = flushed + u64::from(counts);
+                let why = Why::Waiting { on, since, last: step, flushed, counted: within || was_counted };
+                self.held.insert(publish, Held { guest, kind, why });
             }
             Became::Parked { guest, kind, reason } => {
                 self.held.insert(publish, Held { guest, kind, why: Why::Parked { reason } });
@@ -291,5 +303,34 @@ impl View for Heads {
             Record::Looked { publish, became } => shard.look(publish, became),
             Record::Stood(made) => shard.stood(made),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a look after the step numbered `step` that found the group waiting on `on` folds, `within` when what held it
+    /// came from inside the group.
+    fn waited(on: WaitsOn, within: bool, step: u64) -> Became {
+        Became::Waiting { guest: ActorId::new(1), kind: KindName::new("aether.test.held"), on, within, step }
+    }
+
+    #[test]
+    fn a_step_counts_toward_the_most_flush_steps_once_and_only_when_held_from_inside_the_group() {
+        // Catches two looks in one step counted as two steps, a step held only from outside the group or by `Later`
+        // counted, and a step held from inside after a look that found `Later` in the same step left uncounted.
+        let mut shard = Shard::default();
+        shard.look(1, waited(WaitsOn::Mail, true, 4));
+        shard.look(1, waited(WaitsOn::Mail, true, 4));
+        assert_eq!(shard.flushed_after(1, 4), 1, "a second look in the same step counts nothing more");
+        shard.look(1, waited(WaitsOn::Ask, false, 5));
+        shard.look(1, waited(WaitsOn::Later, false, 6));
+        assert_eq!(shard.flushed_after(1, 7), 2, "steps held from outside or by `Later` do not count");
+        shard.look(1, waited(WaitsOn::Later, false, 7));
+        shard.look(1, waited(WaitsOn::Mail, true, 7));
+
+        assert_eq!(shard.flushed_after(1, 7), 2, "a step held from inside after a `Later` look in it counts once");
+        assert_eq!(shard.flushed_after(1, 8), 3);
     }
 }

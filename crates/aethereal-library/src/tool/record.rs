@@ -69,10 +69,13 @@ pub enum GuestStanding {
 pub enum GuestWaits {
     /// The guest answered `Later`.
     Later,
-    /// Mail its new code does not take is on its way to it, which its old code takes first.
+    /// Mail its new code does not take as its old code does is on its way to it, which its old code takes first.
     Mail,
     /// An ask of it waits on an answer its new code would not take as the ask kept it, which its old code takes first.
     Ask,
+    /// The ending of an actor it watched is on its way to it, which its new code has no handler for and its old code
+    /// takes first.
+    Ending,
 }
 
 impl Upgrading {
@@ -117,6 +120,7 @@ impl GuestWaits {
             WaitsOn::Later => Self::Later,
             WaitsOn::Mail => Self::Mail,
             WaitsOn::Ask => Self::Ask,
+            WaitsOn::Ending => Self::Ending,
         }
     }
 }

@@ -36,9 +36,9 @@ pub struct EngineSettings {
     /// The most of every actor's most recent entries the log keeps between its parts, for a read that names no actor,
     /// the oldest leaving first (ADR-0053).
     pub most_recent: u32,
-    /// The most steps a publish's group waits on mail or an ask on its way to one of its guests that its new code would
-    /// drop, before it is parked (ADR-0054).
-    pub most_flush_steps: u32,
+    /// The most steps a publish's group waits on mail or an ask its guests sent one another that its new code would
+    /// drop, before it is parked (ADR-0054). A step held only by what came from outside the group does not count.
+    pub most_flush_steps: NonZeroU32,
     /// The fused hops each part runs in a step (ADR-0013): with none, every piece of mail is handled in a later step.
     #[flag]
     pub hops: u32,
@@ -55,7 +55,7 @@ impl Default for EngineSettings {
             most_kept_bytes: MOST_KEPT_BYTES as u64,
             most_logged: u32::try_from(MOST_LOGGED).unwrap_or(u32::MAX),
             most_recent: u32::try_from(MOST_RECENT).unwrap_or(u32::MAX),
-            most_flush_steps: u32::try_from(MOST_FLUSH_STEPS).unwrap_or(u32::MAX),
+            most_flush_steps: MOST_FLUSH_STEPS,
             hops: 0,
         }
     }
@@ -75,7 +75,7 @@ impl EngineSettings {
             .with_most_kept_bytes(size(self.most_kept_bytes))
             .with_most_logged(size(self.most_logged))
             .with_most_recent(size(self.most_recent))
-            .with_most_flush_steps(self.most_flush_steps.into())
+            .with_most_flush_steps(self.most_flush_steps)
     }
 }
 
