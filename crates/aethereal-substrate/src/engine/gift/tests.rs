@@ -1,9 +1,12 @@
 //! Resources as a step's turns keep, give, and take them, and as the engine drops them (ADR-0010).
 
 use super::super::*;
+use crate::Clock;
 use aethereal_actor::Time;
+use aethereal_actor::{Beginning, Given, Resource};
 use aethereal_actor::{Ending, Fault, Handle, Recursive, Spawn, Turn, child};
 use aethereal_actor::{Entry, actor};
+use aethereal_data::PathSegment;
 use aethereal_data::{Bound, Kind, Plain};
 use std::any;
 use std::mem;
