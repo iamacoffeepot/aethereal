@@ -1,32 +1,44 @@
-//! A dynamic draw-list host for guest screens (ADR-0056, ADR-0059): [`CorkBoard`] is a root actor on the program's
-//! first window that spawns published guest screens by [`KindName`] under the [`Pinned`] protocol, passes each the full
-//! window [`Viewport`] via [`Area::WINDOW`] and [`Resize`], keeps them in draw order, and cleans up any that exit or
-//! trap.
+//! A dynamic draw-list host for guest screens (ADR-0054, ADR-0056, ADR-0059): [`CorkBoard`] is a root actor on the
+//! program's first window that spawns published guest screens by [`KindName`] under the [`Pinned`] protocol, passes
+//! each the full window [`Viewport`] via [`Area::WINDOW`] and [`Resize`], keeps them in layered draw order
+//! ([`PinLayer::Back`], [`PinLayer::Board`], [`PinLayer::Top`]), optionally publishes and pins bundled [`DefaultPins`]
+//! through `Library` on startup, and cleans up any that exit or trap.
 //!
 //! ```text
-//! pin_screen <name> <kind> [--at <index>] ──> turn.spawn_named::<Pinned> ──> DrawList (Entry::call_named, Area::WINDOW)
+//! CorkBoard<(Bg, Overlay)> begin ──> Library::Defaults ──> Defaulted::Taken ──> auto-pin defaults in their layers
+//! pin_screen <name> <kind> [--layer back|board|top] [--at <index>] ──> turn.spawn_named::<Pinned> ──> DrawList
 //! window Event::Resized ──> Resize { viewport } to every pinned screen
 //! unpin_screen <name>   ──> Unpin to screen, removed from DrawList
 //! pinned screen ends    ──> #[ended] removes it from DrawList
 //! ```
 
+mod defaults;
 mod kinds;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 mod tools;
 
-pub use kinds::{BoardReply, ListScreens, PinScreen, PinnedScreen, ReorderScreen, ScreenList, UnpinScreen};
+pub use defaults::{DefaultPins, DefaultSpec, Defaulting};
+pub use kinds::{
+    BoardControl, BoardReply, ListScreens, PinScreen, PinnedScreen, ReorderScreen, ScreenList, UnpinScreen,
+};
 pub use tools::{Answering, CorkBoardTools, CorkBoardToolsConfig};
 
-use crate::{PinConfig, PinName, Pinned, Resize, Unpin, Viewport};
-use aethereal_actor::{Answered, Beginning, Ended, Fault, Level, ProtocolRef, Refused, Turn, actor, path};
-use aethereal_data::{Bound, Kind, KindName, Plain};
+use crate::{PinConfig, PinLayer, PinName, Pinned, Resize, Unpin, Viewport};
+use aethereal_actor::{Answered, Beginning, Ended, Fault, Level, ProtocolRef, Refused, Spawn, Turn, actor, path};
+use aethereal_data::{
+    Bound, Boundary, Decode, DecodeError, Encode, EncodeError, Field, Kind, KindName, Plain, Reader, Schema, Shape,
+    Writer,
+};
+use aethereal_library::{Defaulted, Library};
 use aethereal_render::Renderer;
 use aethereal_render::draw_list::{Area, DrawList, Entry};
 use aethereal_render::frame::Frame;
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
-use aethereal_tools::{Offer, Offered, Tool, Tools, Unlisted};
+use aethereal_tools::{Offer, Offered, Tools, Unlisted};
 use aethereal_window::{self as window, Event, InitialWindow, InitialWindows};
+use core::marker::PhantomData;
+use core::ops::Range;
 
 /// What [`CorkBoard`] is configured with: the window it hosts screens on.
 #[derive(Bound)]
@@ -45,13 +57,14 @@ pub struct Offering;
 struct Pin {
     name: PinName,
     kind: KindName,
+    layer: PinLayer,
     /// Monotonic actor key (`key = u64`), so unpinning or crashing a named screen never burns its [`PinName`].
     slot: u64,
     actor: ProtocolRef<Pinned>,
 }
 
 /// Bootstraps [`CorkBoard`] on the program's first window.
-impl<H: Host> Bootstrap<H> for CorkBoard {
+impl<H: Host, D: DefaultPins> Bootstrap<H> for CorkBoard<D> {
     const SECTION: &'static str = "cork_board";
     type Settings = ();
     type Needs = (InitialWindows,);
@@ -68,22 +81,80 @@ impl<H: Host> Bootstrap<H> for CorkBoard {
     }
 }
 
-/// A dynamic root that pins published guest screens onto a window in draw order, each rendering across the full window
-/// (`Area::WINDOW`) as though it were listed directly in `.draws::<(...)>()`.
-#[derive(Bound)]
-#[kind(name = "aether.ui.cork_board")]
-pub struct CorkBoard {
+/// A dynamic root that pins published guest screens onto a window in layered draw order (`Back`, `Board`, `Top`), each
+/// rendering across the full window (`Area::WINDOW`) as though it were listed directly in `.draws::<(...)>()`.
+///
+/// The optional type parameter `D` (`()` by default) lists bundled [`DefaultPin`](crate::DefaultPin) guest screens that
+/// the board registers with `Library` via `Defaults` (so any override in `Code` wins) and pins automatically on
+/// startup: `.root::<CorkBoard<(Backdrop, Overlay)>>()`.
+///
+/// A program has one, as `CorkBoard<D>` shares one kind name whatever `D` is.
+pub struct CorkBoard<D = ()> {
     frame: Frame,
     viewport: Viewport,
     pins: Vec<Pin>,
     next: u64,
+    defaults: PhantomData<fn() -> D>,
 }
 
-impl CorkBoard {
-    /// The pinned screens in draw order, from bottom to top.
+impl<D> Schema for CorkBoard<D> {
+    const SHAPE: Shape = Shape::Struct {
+        name: "CorkBoard",
+        fields: &[
+            Field { name: "frame", shape: Frame::SHAPE },
+            Field { name: "viewport", shape: Viewport::SHAPE },
+            Field { name: "pins", shape: Vec::<Pin>::SHAPE },
+            Field { name: "next", shape: u64::SHAPE },
+        ],
+    };
+}
+
+/// Named as one, whatever its bundled default list.
+impl<D> Kind for CorkBoard<D> {
+    const NAME: KindName = KindName::new("aether.ui.cork_board");
+}
+
+impl<D, B: Boundary> Encode<B> for CorkBoard<D>
+where
+    Frame: Encode<B>,
+    Viewport: Encode<B>,
+    Vec<Pin>: Encode<B>,
+    u64: Encode<B>,
+{
+    fn encode(&self, out: &mut Writer<'_, B>) -> Result<(), EncodeError> {
+        self.frame.encode(out)?;
+        self.viewport.encode(out)?;
+        self.pins.encode(out)?;
+        self.next.encode(out)
+    }
+}
+
+impl<D, B: Boundary> Decode<B> for CorkBoard<D>
+where
+    Frame: Decode<B>,
+    Viewport: Decode<B>,
+    Vec<Pin>: Decode<B>,
+    u64: Decode<B>,
+{
+    fn decode(input: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            frame: Frame::decode(input)?,
+            viewport: Viewport::decode(input)?,
+            pins: Vec::decode(input)?,
+            next: u64::decode(input)?,
+            defaults: PhantomData,
+        })
+    }
+}
+
+impl<D> CorkBoard<D> {
+    /// The pinned screens in draw order, from bottom (`Back`) to top (`Top`).
     #[must_use]
     pub fn screens(&self) -> Vec<PinnedScreen> {
-        self.pins.iter().map(|pin| PinnedScreen { name: pin.name.clone(), kind: pin.kind.clone() }).collect()
+        self.pins
+            .iter()
+            .map(|pin| PinnedScreen { name: pin.name.clone(), kind: pin.kind.clone(), layer: pin.layer })
+            .collect()
     }
 
     /// The current window viewport tracked by the board.
@@ -91,18 +162,34 @@ impl CorkBoard {
     pub const fn viewport(&self) -> Viewport {
         self.viewport
     }
+
+    /// The half-open index range in `self.pins` belonging to `layer` (empty at its insertion point when the layer has
+    /// no pins).
+    fn layer_range(&self, layer: PinLayer) -> Range<usize> {
+        let start = self.pins.iter().position(|pin| pin.layer >= layer).unwrap_or(self.pins.len());
+        let end =
+            self.pins[start..].iter().position(|pin| pin.layer > layer).map_or(self.pins.len(), |off| start + off);
+
+        start..end
+    }
 }
 
-#[actor(depends(Renderer, Tools), spawns(Pinned, CorkBoardTools))]
-impl CorkBoard {
-    /// Subscribes to the window, spawns and offers [`CorkBoardTools`], and sends an empty initial draw list.
+#[actor(depends(Renderer, Tools, Library), spawns(Pinned, CorkBoardTools))]
+impl<D: DefaultPins> CorkBoard<D> {
+    /// Subscribes to the window, spawns and offers [`CorkBoardTools`], submits any bundled [`DefaultPins`] to
+    /// `Library`, and sends an empty initial draw list.
     fn begin(config: CorkBoardConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(config.window.actor()).send(&window::Subscribe)?;
-        let Ok(worker) = turn.spawn::<CorkBoardTools>(&(), CorkBoardToolsConfig) else {
+        let board = turn.me().protocol();
+        let Ok(worker) = turn.spawn::<CorkBoardTools>(&(), CorkBoardToolsConfig { board }) else {
             return Err(Fault::new(&Unlisted::Unspawned(CorkBoardTools::NAME.to_string()))?);
         };
         let offer = Offer { tools: CorkBoardTools::sheets(), worker: CorkBoardTools::worker(worker) };
         turn.to(path::<Tools>(())).ask(&offer, &Offering)?;
+        let specs = D::specs();
+        if !specs.is_empty() {
+            defaults::ask_library(&specs, turn)?;
+        }
         turn.to(path::<Renderer>(())).send(&DrawList { entries: Vec::new() })?;
 
         Ok(Self {
@@ -110,6 +197,7 @@ impl CorkBoard {
             viewport: Viewport::window(1, 1, 1.0),
             pins: Vec::new(),
             next: 0,
+            defaults: PhantomData,
         })
     }
 
@@ -147,26 +235,59 @@ impl CorkBoard {
         Ok(())
     }
 
+    /// Once `Library` has taken the board's bundled defaults (after `Code`), pins each default screen in its declared
+    /// layer.
+    #[answer]
+    fn defaulted(
+        &mut self,
+        (answered, Defaulting): (Answered<Defaulted>, Defaulting),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Answered::Yes(Defaulted::Taken { .. }) = answered else {
+            turn.log(Level::Error, format_args!("corkboard defaults were not taken by library: {answered:?}"));
+            return Ok(());
+        };
+        let mut changed = false;
+        for spec in D::specs() {
+            if self.pins.iter().any(|existing| existing.name == spec.name) {
+                turn.log(
+                    Level::Warn,
+                    format_args!("default screen `{}` was skipped because that name is already pinned", spec.name),
+                );
+                continue;
+            }
+            match self.spawn_pin(spec.name.clone(), spec.kind.clone(), spec.layer, None, turn) {
+                Ok(_) => changed = true,
+                Err(why) => {
+                    turn.log(
+                        Level::Error,
+                        format_args!("default screen `{}` ({}) was not pinned: {why}", spec.name, spec.kind),
+                    );
+                }
+            }
+        }
+        if changed {
+            self.send_draw_list(turn)?;
+        }
+
+        Ok(())
+    }
+
     /// Pins a screen of `pin.kind` under `pin.name`, spawned from its kind's head under [`Pinned`].
     #[request]
     fn pin_screen(&mut self, pin: PinScreen, turn: &mut Turn<'_, Self>) -> Result<BoardReply, Fault> {
-        let PinScreen { name, kind, at } = pin;
+        let PinScreen { name, kind, layer, at } = pin;
+        let layer = layer.unwrap_or_default();
         if self.pins.iter().any(|existing| existing.name == name) {
             return Ok(BoardReply::Refused(format!("a screen named `{name}` is already pinned")));
         }
-        let slot = self.next;
-        let config = PinConfig { frame: self.frame, viewport: self.viewport, name: name.clone() };
-        let actor = match turn.spawn_named::<Pinned>(&kind, &slot, &config) {
-            Ok(actor) => actor,
-            Err(refused) => return Ok(BoardReply::Refused(refusal_text(&kind, &refused))),
-        };
-        self.next += 1;
-        turn.watch(actor);
-        let index = at.map_or(self.pins.len(), |at| usize::try_from(at).unwrap_or(usize::MAX).min(self.pins.len()));
-        self.pins.insert(index, Pin { name: name.clone(), kind: kind.clone(), slot, actor });
-        self.send_draw_list(turn)?;
-
-        Ok(BoardReply::Pinned(PinnedScreen { name, kind }))
+        match self.spawn_pin(name, kind, layer, at, turn) {
+            Ok(screen) => {
+                self.send_draw_list(turn)?;
+                Ok(BoardReply::Pinned(screen))
+            }
+            Err(why) => Ok(BoardReply::Refused(why)),
+        }
     }
 
     /// Unpins `unpin.name`, sending [`Unpin`] to its actor and removing it from the draw list.
@@ -182,15 +303,21 @@ impl CorkBoard {
         Ok(BoardReply::Done)
     }
 
-    /// Moves `reorder.name` to `reorder.index` in draw order without respawning it.
+    /// Moves `reorder.name` to `reorder.index` within its layer (or into `reorder.layer` when given) without respawning
+    /// it.
     #[request]
     fn reorder_screen(&mut self, reorder: ReorderScreen, turn: &mut Turn<'_, Self>) -> Result<BoardReply, Fault> {
         let Some(from) = self.pins.iter().position(|pin| pin.name == reorder.name) else {
             return Ok(BoardReply::Refused(format!("no screen named `{}` is pinned", reorder.name)));
         };
-        let pin = self.pins.remove(from);
-        let to = usize::try_from(reorder.index).unwrap_or(usize::MAX).min(self.pins.len());
-        self.pins.insert(to, pin);
+        let mut pin = self.pins.remove(from);
+        if let Some(layer) = reorder.layer {
+            pin.layer = layer;
+        }
+        let range = self.layer_range(pin.layer);
+        let len = range.end - range.start;
+        let offset = usize::try_from(reorder.index).unwrap_or(usize::MAX).min(len);
+        self.pins.insert(range.start + offset, pin);
         self.send_draw_list(turn)?;
 
         Ok(BoardReply::Done)
@@ -216,7 +343,31 @@ impl CorkBoard {
     }
 }
 
-impl CorkBoard {
+impl<D: DefaultPins> CorkBoard<D> {
+    /// Spawns a screen of `kind` under `name`, watches it, and inserts it into `layer` at `at` (or the top of `layer`
+    /// when `at` is `None`). Caller sends the updated draw list.
+    fn spawn_pin(
+        &mut self,
+        name: PinName,
+        kind: KindName,
+        layer: PinLayer,
+        at: Option<u32>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<PinnedScreen, String> {
+        let slot = self.next;
+        let config = PinConfig { frame: self.frame, viewport: self.viewport, name: name.clone() };
+        let actor =
+            turn.spawn_named::<Pinned>(&kind, &slot, &config).map_err(|refused| refusal_text(&kind, &refused))?;
+        self.next += 1;
+        turn.watch(actor);
+        let range = self.layer_range(layer);
+        let len = range.end - range.start;
+        let offset = at.map_or(len, |at| usize::try_from(at).unwrap_or(usize::MAX).min(len));
+        self.pins.insert(range.start + offset, Pin { name: name.clone(), kind: kind.clone(), layer, slot, actor });
+
+        Ok(PinnedScreen { name, kind, layer })
+    }
+
     /// The draw list the board sends to `Renderer`: one `Entry::call_named` with `Area::WINDOW` per pinned screen in
     /// draw order.
     fn draw_list(&self) -> DrawList {

@@ -1,10 +1,11 @@
 //! The contract between a [`CorkBoard`](crate::CorkBoard) and any screen pinned on it (ADR-0056, ADR-0059): plain
-//! types with no host dependencies so WASM guests implement [`Pinned`] by depending on `aethereal-ui` alone.
+//! types with no host dependencies so WASM guests implement [`Pinned`] by depending on `aethereal-ui` alone, and
+//! bundled default screens implement [`DefaultPin`] without needing the `board` feature.
 
 use crate::{Resize, Viewport};
 use aethereal_actor::protocol;
 use aethereal_data::{
-    Boundary, Decode, DecodeError, Element, Encode, EncodeError, KeyName, Plain, Reader, Schema, Shape, Writer,
+    Boundary, Decode, DecodeError, Element, Encode, EncodeError, KeyName, Kind, Plain, Reader, Schema, Shape, Writer,
 };
 use aethereal_render::frame::Frame;
 use core::fmt;
@@ -73,6 +74,34 @@ impl<B: Boundary> Decode<B> for PinName {
 impl Plain for PinName {}
 
 impl<B: Boundary> Element<B> for PinName {}
+
+/// Which draw-order layer a pinned screen sits in on [`CorkBoard`](crate::CorkBoard): [`Back`](Self::Back) draws
+/// beneath [`Board`](Self::Board), which draws beneath [`Top`](Self::Top).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
+#[kind(name = "aether.ui.pin_layer")]
+pub enum PinLayer {
+    /// Behind normal screens: wallpapers, backdrops, and ambient canvases.
+    Back,
+    /// Normal pinned application screens (the default).
+    #[default]
+    Board,
+    /// Above normal screens: chrome, HUDs, and overlays.
+    Top,
+}
+
+/// A guest screen bundled into a host binary as a startup default for [`CorkBoard`](crate::CorkBoard): names its
+/// default [`PinName`], [`PinLayer`], and compiled WASM module bytes (`include_bytes!`). Its actor kind comes from
+/// [`Kind::NAME`].
+///
+/// Only screens shipped with a binary implement this trait; dynamically published screens only speak [`Pinned`].
+pub trait DefaultPin: Kind + 'static {
+    /// The screen's default name on the board.
+    const PIN: PinName;
+    /// Which draw-order layer the screen starts in (defaults to [`PinLayer::Board`]).
+    const LAYER: PinLayer = PinLayer::Board;
+    /// The compiled WASM guest module bytes (typically `include_bytes!(...)`).
+    const WASM: &'static [u8];
+}
 
 /// What a board passes to each pinned screen as it spawns it: the window's main frame, the window's current viewport,
 /// and the screen's name on the board.

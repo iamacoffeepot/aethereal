@@ -133,8 +133,8 @@ pub mod widgets;
 pub use aethereal_ui_macros::{events, style, view, widget};
 #[cfg(feature = "board")]
 pub use board::{
-    Answering, BoardReply, CorkBoard, CorkBoardConfig, CorkBoardTools, CorkBoardToolsConfig, ListScreens, Offering,
-    PinScreen, PinnedScreen, ReorderScreen, ScreenList, UnpinScreen,
+    Answering, BoardControl, BoardReply, CorkBoard, CorkBoardConfig, CorkBoardTools, CorkBoardToolsConfig, DefaultPins,
+    DefaultSpec, Defaulting, ListScreens, Offering, PinScreen, PinnedScreen, ReorderScreen, ScreenList, UnpinScreen,
 };
 pub use child::{CallArea, Called, Resize, Resizes};
 pub use drag::{
@@ -145,7 +145,7 @@ pub use fonts::{Measuring, Unmeasured};
 pub use input::{
     Clip, Erased, Event, First, Hears, Held, Input, Key, Pointing, Raised, Raises, Raising, Selecting, Used, raising,
 };
-pub use pin::{PinConfig, PinName, Pinned, Unpin};
+pub use pin::{DefaultPin, PinConfig, PinLayer, PinName, Pinned, Unpin};
 pub use screen::{
     Clipping, Copying, DrawKey, Heard, ImeAsked, Instancing, Landing, Meshing, MetricsAsked, Ordering, Orders, Outcome,
     Pasting, Picturing, Placing, Prepared, Programming, Rows, Screen, Shaping, Target, TextPlacing, Texting, Texturing,
