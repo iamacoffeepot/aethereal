@@ -69,6 +69,29 @@ fn checked(program: &Asked<CreateProgram>) -> Result<(), ProgramRefused> {
 }
 
 #[test]
+fn a_stride_or_inter_stage_location_past_device_limits_is_refused() {
+    // Catches a vertex or instance stride above `max_vertex_buffer_array_stride` or an inter-stage `@location(n)` at
+    // or above `max_inter_stage_shader_variables` slipping past `program::check` into `create_render_pipeline`.
+    let limits = wgpu::Limits::default();
+    let too_wide = limits.max_vertex_buffer_array_stride + 4;
+
+    let mut wide_vertex = program();
+    wide_vertex.layout.stride = too_wide;
+    assert_eq!(checked(&wide_vertex), Err(ProgramRefused::Layout { why: MeshRefused::Stride { stride: too_wide } }));
+
+    let mut wide_instance = program();
+    let offset = Attribute { location: 2, format: VertexFormat::Float32x3, offset: 0 };
+    wide_instance.instances = PerInstance::Records(VertexLayout { stride: too_wide, attributes: vec![offset] });
+    assert_eq!(
+        checked(&wide_instance),
+        Err(ProgramRefused::InstanceLayout { why: MeshRefused::Stride { stride: too_wide } })
+    );
+
+    let high_location = rewritten("@location(0) uv: vec2<f32>,", "@location(16) uv: vec2<f32>,");
+    assert_eq!(checked(&high_location), Err(ProgramRefused::Stages { location: 16 }));
+}
+
+#[test]
 fn wgsl_whose_bytes_are_not_utf8_is_refused_with_how_many_are() {
     // Catches a blob's bytes taken as text unchecked, which would fail the renderer's turn or hand the GPU what it
     // cannot read, and a refusal that does not say where the text stops.

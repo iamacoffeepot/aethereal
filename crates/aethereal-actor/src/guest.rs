@@ -44,7 +44,7 @@ use crate::{HandledList, HeldAt, TakeOverError, Upgrade, Upgrades};
 use crate::{holders, pins};
 use aethereal_data::{
     ActorId, ActorPath, Budget, Decode, DecodeError, Encode, EncodeError, FieldBytes, KindId, KindName, NamedFields,
-    PathSegment, Reader, SchemaNodes, Shape, from_bytes, to_bytes,
+    NamedSchema, PathSegment, Reader, SchemaNodes, Shape, from_bytes, to_bytes,
 };
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -219,8 +219,9 @@ fn held_at(shape: &'static Shape, bytes: &[u8], read: usize) -> HeldAt {
     let Shape::Struct { fields, .. } = *shape else {
         return HeldAt::State;
     };
-    let schema = SchemaNodes::of(shape);
-    let Ok(mut found) = NamedFields::of(&schema, bytes) else {
+    let nodes = SchemaNodes::of(shape);
+    let schema = NamedSchema::of(&nodes);
+    let Ok(found) = NamedFields::of(&schema, bytes) else {
         return HeldAt::State;
     };
     let last = bytes.as_ptr().addr() + read.saturating_sub(1);
@@ -431,8 +432,8 @@ fn take_over<A: ChildOf + Upgrades>(
         .map_err(|error| error.to_string())?;
     let bytes = written.bytes();
     let state = Written::new(bytes[bytes.len() - rest..].to_vec(), written.pins().to_vec());
-    let form = A::read(&OldState::new(&state, schema, read_limit)).map_err(|error| error.to_string())?;
-    let actor = A::take_over(form).map_err(|error| error.to_string())?;
+    let old = OldState::new(&state, schema, read_limit);
+    let actor = A::read(&old).and_then(A::take_over).map_err(|error| error.to_string())?;
 
     Ok((Box::new(actor), Standing::of(born)))
 }

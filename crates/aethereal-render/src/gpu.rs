@@ -3,12 +3,19 @@
 //! ADR-0024).
 
 use aethereal_actor::Resource;
+use crossbeam_queue::SegQueue;
+use std::sync::Arc;
 
-/// A device and its queue. Each window's surface is the chassis's
-/// ([`WindowSurface`](crate::surface::WindowSurface)), which hands the renderer each frame's texture.
+/// The most uncaptured GPU errors buffered between renderer turns before newer ones are dropped.
+const MOST_QUEUED_GPU_ERRORS: usize = 64;
+
+/// A device and its queue, with a sink for uncaptured GPU validation/runtime errors logged by the renderer. Each
+/// window's surface is the chassis's ([`WindowSurface`](crate::surface::WindowSurface)), which hands the renderer each
+/// frame's texture.
 pub struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    errors: Arc<SegQueue<String>>,
 }
 
 impl Resource for Gpu {}
@@ -28,10 +35,19 @@ impl Gpu {
         }
     }
 
-    /// The GPU of `device` and `queue`.
+    /// The GPU of `device` and `queue`, routing uncaptured GPU errors into a bounded queue that the renderer drains
+    /// and logs at `Error` instead of panicking inside a turn.
     #[must_use]
-    pub const fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
-        Self { device, queue }
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
+        let errors = Arc::new(SegQueue::new());
+        let sink = Arc::clone(&errors);
+        device.on_uncaptured_error(Arc::new(move |error| {
+            if sink.len() < MOST_QUEUED_GPU_ERRORS {
+                sink.push(error.to_string());
+            }
+        }));
+
+        Self { device, queue, errors }
     }
 
     /// The device.
@@ -44,5 +60,15 @@ impl Gpu {
     #[must_use]
     pub const fn queue(&self) -> &wgpu::Queue {
         &self.queue
+    }
+
+    /// Drains any uncaptured GPU errors queued since the last drain.
+    pub(crate) fn drain_errors(&self) -> Vec<String> {
+        let mut drained = Vec::new();
+        while let Some(error) = self.errors.pop() {
+            drained.push(error);
+        }
+
+        drained
     }
 }

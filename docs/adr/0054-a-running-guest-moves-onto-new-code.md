@@ -126,41 +126,45 @@ between steps, the guests behind the heads that publish moved, as one group:
 - **The declaration of a handler for an answer names its context's kind id beside its answer kind,** in `Role::Answer` or beside it, and, for a guest, in `aethereal.declared`. An actor has at most one handler for each answer kind (ADR-0017), so the context kind is static and per handler, read from the declarations of the old and the new code, and `Asking` stores nothing new. The flush compares the context kinds. The declaration carries no context schema: a move reads each `Waiting` context, beside the new state, through the new code's own handler of the ask's answer, whose context type the new code holds, so nothing reads a context by its schema.
 - **Each state goes into an instance of the new blob in its part,** made there if the part has none (ADR-0015). Its children stay where they stand, each on its own blob and its own kind's head.
 - **When the old and new kinds have the same id, the state is taken in as it is.** Same name and same layout mean the same bytes (ADR-0006), so `take_over` is not called.
-- **When the layouts differ, the new code is handed its portable form.** `#[derive(Portability)]` on the state type writes a struct with the same field names, each an `Option` of the field's type, and links the two through a trait. `Portable<T>` is an alias over that link, so inside an impl for `Hud`, `Portable<Self>` is the generated struct and its fields are plain field accesses. `Upgrades` requires `Portability`.
+- **When the layouts differ, the new code is handed its portable form.** `#[derive(Portability)]` on the state type writes a type with the same fields under the same names and in the same positions, each a `Result<Option<T>, TakeOverError>` of the field's type, and links the two through a trait. `Portable<T>` holds that form beside the old value's fields, so inside an impl for `Hud`, `Portable<Self>` holds the generated struct and its fields are plain field accesses or a pattern; no field of the form is the engine's, so none collides with one of the state's or shifts a position. The form borrows the old state, which the engine holds until `take_over` returns, so nothing of it is copied to be read. `Upgrades` requires `Portability`.
 
   ```rust
   pub trait Portability {
-      type Form;
-      fn read(old: &OldState<'_>) -> Result<Self::Form, TakeOverError>;   // by field name, with the old schema
+      type Form<'old>;
+      fn read<'old>(old: &'old OldState<'_>) -> Result<Portable<'old, Self>, TakeOverError> { .. }   // the state, within one read limit
+      fn read_value(old: OldValue<'_>) -> Result<Portable<'_, Self>, TakeOverError>;   // by field name, with the old schema
   }
 
-  pub type Portable<T> = <T as Portability>::Form;
+  pub struct Portable<'old, T: Portability + ?Sized> {
+      pub form: T::Form<'old>,
+      pub values: OldValues<'old>,   // `values.json(name)`: any old field, typed by the old schema
+  }
 
   // what `#[derive(Portability)]` writes for v2's `Hud`
   pub struct PortableHud {
-      pub save: Option<Save>,
-      pub health: Option<f32>,
-      pub show_cooldowns: Option<bool>,
+      pub save: Result<Option<Save>, TakeOverError>,
+      pub health: Result<Option<f32>, TakeOverError>,
+      pub show_cooldowns: Result<Option<bool>, TakeOverError>,
   }
 
   impl Portability for Hud {
-      type Form = PortableHud;
-      fn read(old: &OldState<'_>) -> Result<PortableHud, TakeOverError> { .. }
+      type Form<'old> = PortableHud;
+      fn read_value<'old>(old: OldValue<'old>) -> Result<Portable<'old, Self>, TakeOverError> { .. }
   }
 
   // written by hand, in `impl Upgrades for Hud`
   fn take_over(old: Portable<Self>) -> Result<Self, TakeOverError> {
-      let Some(save) = old.save else { return Err(TakeOverError::missing("save")) };
-      let health = old.health.unwrap_or(100.0);
+      let PortableHud { save, health, show_cooldowns } = old.form;
+      let Some(save) = save? else { return Err(TakeOverError::missing("save")) };
 
-      Ok(Hud { save, health, show_cooldowns: old.show_cooldowns.unwrap_or(false) })
+      Ok(Hud { save, health: health?.unwrap_or(100.0), show_cooldowns: show_cooldowns?.unwrap_or(false) })
   }
   ```
 
-  - **Each field is filled by name from the old state,** read with the old schema: a field the old state has, of the same layout, is `Some`. A field it lacks is `None`: it is new, and the code gives it a value or works it out from the others. A field the old state has that the new one lacks is dropped with the old state's bytes, and a reference in it with them.
-  - **`Portability` is recursive.** A nested struct or enum is matched field by field, by name, as the state is: a field it has of the same layout is carried, and a field it lacks is new, given its value by `take_over` as a new field of the state is. Adding a field to a nested type takes only that value, and the rest of the nested value is carried.
-  - **A field the old state has with another layout reads as `TakeOverError::Mismatch { field }`,** and a `take_over` that does not handle it fails the move with it. A default would quietly throw its value away.
-  - **`take_over` can read the old value of a field the new state dropped, or one whose type changed, by name,** as a dynamic value typed by the old schema, since the new code does not have the old type. A rename stays an explicit decision, and its old value is not lost.
+  - **Each field is filled by name from the old state,** read with the old schema: a field the old state has, of the same layout, is `Ok(Some)`. A field it lacks is `Ok(None)`: it is new, and the code gives it a value or works it out from the others. A field the old state has that the new one lacks is dropped with the old state's bytes, and a reference in it with them.
+  - **`Portability` is recursive.** A field marked `#[portable]` is read into its own type's portable form, `Result<Option<Portable<'old, T>>, TakeOverError>`, and that type derives `Portability` too. A nested struct or enum is matched field by field, by name, as the state is, and an enum's variant by its name, never its selector: a field it has of the same layout is carried, and a field it lacks is new, given its value by `take_over` as a new field of the state is. Adding a field to a nested type takes only that value, and the rest of the nested value is carried. A field not marked is read whole by its layout, so a type that never changes writes no form of its own. A nested value of another shape, or an enum holding a variant the new type has none of by name, reads as a `Mismatch` naming the field that holds it. Every value found by name is a level the read walks down, and the old schema comes from the guest's section, so a schema that nests more than 128 nodes below its root, the depth every walk of ADR-0007 follows, does not read: `TakeOverError::Unreadable`.
+  - **A field the old state has with another layout reads as `Err(TakeOverError::Mismatch { field })` in its field of the form,** and a `take_over` that does not handle it fails the move with it through `?`. A default would quietly throw its value away.
+  - **`take_over` can read the old value of a field the new state dropped, or one whose type changed, by name,** as a dynamic value typed by the old schema, since the new code does not have the old type: `values.json(name)` beside the form is the field as JSON, written by the walk of ADR-0007 with the old schema, which a field with another layout is handled through. A nested form reads its own fields so, and an enum's reads the fields of the variant the old value holds, by name or by position, so a variant that changed between holding its fields by name and by position is read through it. Every read, of the form's fields and of JSON, is charged to the state's one read limit. A rename stays an explicit decision, and its old value is not lost.
   - **Every field is an `Option`, with no required fields.** A required field could never be safely added or removed while an older version may still run; protobuf dropped `required` in proto3 for that reason. A field that must be present is checked in `take_over`, which can refuse.
   - The portable form is built by the schema walk of ADR-0007, without the old Rust type, so a version takes over from any earlier one, however many versions it skips, and an older version takes over from a newer one when a head is moved back. It is read within the engine's read limit, and the handles in it are the ones the `Written` holds.
 - **The move lets go of every resource the guest owns that neither its new state nor the contexts of its `Waiting` asks hold a handle to.** The new code's read that rebuilds the holder set notes the ticket of each handle it reads, in the new state and in each context, and only those are kept, with what has arrived for the guest in mail it has not handled yet. A handle in a dropped field, one `take_over` did not carry over, or one a turn of the old code dropped is let go of as the guest moves, and its resource does not stay with the actor until it closes (ADR-0010). A guest's resources are reached only through the handles its state and contexts hold, so one held by neither, whether the move or an earlier turn dropped its handle, is one nothing can reach again.

@@ -298,6 +298,7 @@ dependencies = [
  "aethereal-files",
  "aethereal-math",
  "aethereal-pace",
+ "aethereal-substrate",
  "aethereal-tools",
  "aethereal-window",
  "crossbeam-queue",
