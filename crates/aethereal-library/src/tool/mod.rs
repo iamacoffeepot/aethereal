@@ -5,7 +5,7 @@ mod record;
 #[cfg(test)]
 mod tests;
 
-pub use record::{BehindGuest, GuestStanding, HeadRecord, PublishRecord, Upgrading};
+pub use record::{BehindGuest, GuestStanding, GuestWaits, HeadRecord, PublishRecord, Upgrading};
 
 use crate::{Library, ModulePublished, Numbered, PublishModule, Unloaded};
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, Moves, ProtocolRef, Reply, Turn, actor, path};
@@ -149,9 +149,10 @@ impl Tool for LibraryTool {
                 UPGRADES,
                 "Shows every kind's head, with the number of the publish that made it, how many actors have moved \
                  onto it, and the fields their old states lacked; and every publish's group of running guests that has \
-                 not moved onto its heads: waiting on a guest that answered `Later`, with how many steps, or parked \
-                 with the guest that did not move and why. A parked group runs its old code until one of its heads \
-                 moves again.",
+                 not moved onto its heads: waiting on a guest, with how many steps, as it answered `Later`, as mail \
+                 its new code does not take is on its way to it, or as an ask of it waits on an answer its new code \
+                 would not take; or parked with the guest that did not move and why. A parked group runs its old code \
+                 until one of its heads moves again.",
                 Output::Value(SchemaNodes::of(&Upgrading::SHAPE)),
             ),
         ]

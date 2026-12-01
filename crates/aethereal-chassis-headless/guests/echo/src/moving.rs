@@ -4,7 +4,9 @@
 //! to move, what it answered, and about which publish, the test reads in the engine's record of its asks.
 
 use crate::{Ping, Pong, Shut};
-use aethereal_actor::{Anywhere, Bytes, Fault, Portability, Speaks, Turn, Upgrade, Upgrades, actor, protocol};
+use aethereal_actor::{
+    Answered, Anywhere, Bytes, Fault, Portability, Speaks, Turn, Upgrade, Upgrades, actor, path, protocol,
+};
 #[cfg(echo_v2)]
 use aethereal_actor::{Portable, TakeOverError};
 use aethereal_data::{Bound, Plain};
@@ -344,7 +346,8 @@ impl Upgrades for Breaker {
 }
 
 /// An actor whose second version no longer takes pings: one relied on for pings does not move onto it, and one no
-/// proof relies on does (ADR-0054). Its state's layout is the same in both, so a move takes its state in as it is.
+/// proof relies on does (ADR-0054). Its state's layout is the same in both, so a move takes its state in as it is. It
+/// counts each probe it answers and each ping its first version takes.
 #[derive(Bound, Portability)]
 #[kind(name = "aether.guest.dropper")]
 pub struct Dropper {
@@ -374,6 +377,8 @@ impl Dropper {
 
     #[tell]
     fn ping(&mut self, _: Ping) -> Result<(), Fault> {
+        self.count += 1;
+
         Ok(())
     }
 }
@@ -503,6 +508,192 @@ impl Tallier {
 }
 
 impl Upgrades for Tallier {
+    fn upgrade(&self) -> Upgrade {
+        Upgrade::Now
+    }
+}
+
+/// A word to an asker to ask the keeper a probe.
+#[derive(Plain)]
+#[kind(name = "aether.guest.ask_keeper")]
+pub struct AskKeeper;
+
+/// What an asker keeps while the probe it asked the keeper is out: how many answers it had taken when it asked.
+#[derive(Plain)]
+#[kind(name = "aether.guest.probing")]
+pub struct Probing {
+    pub taken: u64,
+}
+
+/// What a reframer's second version keeps while a probe it asked is out, where its first kept a [`Probing`]: another
+/// kind of context, of another layout.
+#[derive(Plain)]
+#[kind(name = "aether.guest.probing_since")]
+pub struct ProbingSince {
+    pub taken: u64,
+    pub version: u64,
+}
+
+/// An actor that asks the keeper a probe when told to, and counts each answer to its asks its code takes: it answers a
+/// probe of its own with the version of the code that handled it and that count. Its second version takes the
+/// keeper's report as its first does, with the same kind of context, so a move does not wait for an answer still to
+/// come (ADR-0054).
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.asker")]
+pub struct Asker {
+    taken: u64,
+}
+
+#[actor(depends(Keeper))]
+impl Asker {
+    fn begin(_: MoverConfig) -> Result<Self, Fault> {
+        Ok(Self { taken: 0 })
+    }
+
+    #[request]
+    fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
+        Ok(Report { version: VERSION, count: self.taken, first_move: false, kept: 0 })
+    }
+
+    #[tell]
+    fn ask_keeper(&mut self, _: AskKeeper, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.to(path::<Keeper>(())).ask(&Probe, &Probing { taken: self.taken })?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn report(&mut self, _: (Answered<Report>, Probing)) -> Result<(), Fault> {
+        self.taken += 1;
+
+        Ok(())
+    }
+}
+
+impl Upgrades for Asker {
+    fn upgrade(&self) -> Upgrade {
+        Upgrade::Now
+    }
+}
+
+/// An asker whose second version has no handler for the keeper's report, so a move waits for an answer still to come,
+/// which its first version takes (ADR-0054). Its state's layout is the same in both.
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.unasker")]
+pub struct Unasker {
+    taken: u64,
+}
+
+#[cfg(not(echo_v2))]
+#[actor(depends(Keeper))]
+impl Unasker {
+    fn begin(_: MoverConfig) -> Result<Self, Fault> {
+        Ok(Self { taken: 0 })
+    }
+
+    #[request]
+    fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
+        Ok(Report { version: VERSION, count: self.taken, first_move: false, kept: 0 })
+    }
+
+    #[tell]
+    fn ask_keeper(&mut self, _: AskKeeper, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.to(path::<Keeper>(())).ask(&Probe, &Probing { taken: self.taken })?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn report(&mut self, _: (Answered<Report>, Probing)) -> Result<(), Fault> {
+        self.taken += 1;
+
+        Ok(())
+    }
+}
+
+#[cfg(echo_v2)]
+#[actor]
+impl Unasker {
+    fn begin(_: MoverConfig) -> Result<Self, Fault> {
+        Ok(Self { taken: 0 })
+    }
+
+    #[request]
+    fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
+        Ok(Report { version: VERSION, count: self.taken, first_move: false, kept: 0 })
+    }
+}
+
+impl Upgrades for Unasker {
+    fn upgrade(&self) -> Upgrade {
+        Upgrade::Now
+    }
+}
+
+/// An asker whose second version takes the keeper's report with another kind of context, a [`ProbingSince`], so a move
+/// waits for an answer still to come, whose context its first version kept as a [`Probing`] (ADR-0054). Its state's
+/// layout is the same in both.
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.reframer")]
+pub struct Reframer {
+    taken: u64,
+}
+
+#[cfg(not(echo_v2))]
+#[actor(depends(Keeper))]
+impl Reframer {
+    fn begin(_: MoverConfig) -> Result<Self, Fault> {
+        Ok(Self { taken: 0 })
+    }
+
+    #[request]
+    fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
+        Ok(Report { version: VERSION, count: self.taken, first_move: false, kept: 0 })
+    }
+
+    #[tell]
+    fn ask_keeper(&mut self, _: AskKeeper, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.to(path::<Keeper>(())).ask(&Probe, &Probing { taken: self.taken })?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn report(&mut self, _: (Answered<Report>, Probing)) -> Result<(), Fault> {
+        self.taken += 1;
+
+        Ok(())
+    }
+}
+
+#[cfg(echo_v2)]
+#[actor(depends(Keeper))]
+impl Reframer {
+    fn begin(_: MoverConfig) -> Result<Self, Fault> {
+        Ok(Self { taken: 0 })
+    }
+
+    #[request]
+    fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
+        Ok(Report { version: VERSION, count: self.taken, first_move: false, kept: 0 })
+    }
+
+    #[tell]
+    fn ask_keeper(&mut self, _: AskKeeper, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.to(path::<Keeper>(())).ask(&Probe, &ProbingSince { taken: self.taken, version: VERSION })?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn report(&mut self, _: (Answered<Report>, ProbingSince)) -> Result<(), Fault> {
+        self.taken += 1;
+
+        Ok(())
+    }
+}
+
+impl Upgrades for Reframer {
     fn upgrade(&self) -> Upgrade {
         Upgrade::Now
     }

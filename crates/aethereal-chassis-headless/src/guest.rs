@@ -3167,8 +3167,8 @@ mod tests {
     use super::*;
     use crate::Monotonic;
     use aethereal_actor::{
-        ActorRef, Answered, AnsweredWith, Beginning, Bytes, Forged, Given, Handle, Handler, Links, Origin, ProtocolRef,
-        Publisher, Seated, Services, Trapped, Turn, Unanswered,
+        ActorRef, Answered, Beginning, Bytes, Forged, Given, Handle, Links, Origin, ProtocolRef, Publisher, Seated,
+        Services, Trapped, Turn, Unanswered,
     };
     use aethereal_actor::{Anywhere, Level, Tick, Time};
     use aethereal_actor::{JobId, JobType, actor, protocol};
@@ -5997,12 +5997,13 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_types_config_kind_and_answers_read_back_as_its_native_build_declares_them() {
-        // Catches a host that reads a guest type's config kind or a handler's answers from its section as other kinds,
-        // or not at all, and a type built for wasm32 that declares them under other ids than its native build, so a
-        // spawn by name would check a config against another kind, and a cast to a named protocol read other answers
-        // (ADR-0016, ADR-0059). The echo makes requests answered now, the steward requests answered later, and the
-        // brood is configured by a kind of its own.
+    fn a_guest_types_config_kind_and_handlers_read_back_as_its_native_build_declares_them() {
+        // Catches a host that reads a guest type's config kind, a handler's answers, or the kind of context an answer's
+        // handler is handed from its section as other kinds, or not at all, and a type built for wasm32 that declares
+        // them under other ids than its native build, so a spawn by name would check a config against another kind, a
+        // cast to a named protocol read other answers, and a move compare other contexts (ADR-0016, ADR-0054,
+        // ADR-0059). The echo makes requests answered now, the steward requests answered later, the brood is
+        // configured by a kind of its own, and the foreman handles the answers to its jobs with a context.
         let Some(parts) = NonZeroUsize::new(1) else {
             panic!("one is not zero");
         };
@@ -6012,12 +6013,13 @@ mod tests {
         let Ok(code) = engine.put_code(ECHO.to_vec()) else {
             panic!("the echo guest is fit to run");
         };
-        let native = [Declared::of::<echo::Echo>(), Declared::of::<echo::Steward>(), Declared::of::<echo::Brood>()];
-        let declares = |declared: &Declared| {
-            let answers: Vec<AnsweredWith> = declared.handlers().iter().map(Handler::answer).collect();
-
-            (declared.config(), answers)
-        };
+        let native = [
+            Declared::of::<echo::Echo>(),
+            Declared::of::<echo::Steward>(),
+            Declared::of::<echo::Brood>(),
+            Declared::of::<echo::Foreman>(),
+        ];
+        let declares = |declared: &Declared| (declared.config(), declared.handlers().to_vec());
         let Ok(codes) = runtime.codes.read() else {
             panic!("the codes are not poisoned");
         };

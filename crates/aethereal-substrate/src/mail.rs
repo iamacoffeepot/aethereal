@@ -74,6 +74,15 @@ impl Tying {
         }
     }
 
+    /// Whether the mail answers a request its receiver asked, or is what the engine says of one that was not answered:
+    /// mail its receiver takes as it waits on the request (ADR-0017).
+    #[must_use]
+    pub const fn answers(self) -> bool {
+        let is_request = self.0 & ASKS != 0;
+
+        self.0 != 0 && !is_request
+    }
+
     /// When the request it is stops being waited for: `Never` for mail that asks nothing.
     #[must_use]
     pub const fn due(self) -> Due {

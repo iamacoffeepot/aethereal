@@ -3,7 +3,9 @@
 //! between steps, and the guests stood up behind a head since (ADR-0009, ADR-0011, ADR-0054).
 
 use crate::{Context, View};
-use aethereal_actor::{ActorName, Arena, Behind, BlobType, Bytes, Code, Effect, HeadMoves, Standing, Standings, What};
+use aethereal_actor::{
+    ActorName, Arena, Behind, BlobType, Bytes, Code, Effect, HeadMoves, Standing, Standings, WaitsOn, What,
+};
 use aethereal_data::{ActorId, KindName};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -36,8 +38,8 @@ pub struct Shard {
     /// The number of each publish whose group is looked at between steps: one that has neither moved nor been parked
     /// since it was published, or since a guest stood up behind one of its heads joined it.
     looking: BTreeSet<u64>,
-    /// Each group that waits on a guest's `Later` or is parked, by the number of its publish: the guest, and where the
-    /// group stands. Kept until the group moves, or, parked, until one of its heads moves again.
+    /// Each group that waits on a guest or is parked, by the number of its publish: the guest, and where the group
+    /// stands. Kept until the group moves, or, parked, until one of its heads moves again.
     held: BTreeMap<u64, Held>,
 }
 
@@ -62,9 +64,9 @@ struct Held {
 
 /// Why a group has not moved.
 enum Why {
-    /// It waits on the guest's `Later`, which it was first answered after the step numbered `since`, and last after the
-    /// one numbered `last`.
-    Later { since: u64, last: u64 },
+    /// It waits on the guest, for what `on` says: it first waited, on any guest, after the step numbered `since`, and
+    /// last after the one numbered `last`.
+    Waiting { on: WaitsOn, since: u64, last: u64 },
     /// It is parked, as the guest did not move, for `reason`.
     Parked { reason: String },
 }
@@ -85,8 +87,8 @@ pub enum Became {
     /// Every guest of it moved, each of the kind it names, its old state lacking the fields it names: none, when no
     /// guest is behind its heads any more.
     Moved(Vec<(KindName, Vec<String>)>),
-    /// The guest `guest`, of the kind `kind`, answered `Later` after the step numbered `step`, which holds it.
-    Waiting { guest: ActorId, kind: KindName, step: u64 },
+    /// It waits on the guest `guest`, of the kind `kind`, for what `on` says, after the step numbered `step`.
+    Waiting { guest: ActorId, kind: KindName, on: WaitsOn, step: u64 },
     /// It did not move, as the guest `guest`, of the kind `kind`, did not, for `reason`: it is parked.
     Parked { guest: ActorId, kind: KindName, reason: String },
 }
@@ -170,9 +172,9 @@ impl Shard {
             .filter_map(|(&publish, held)| {
                 let actor = name(held.guest)?;
                 let standing = match &held.why {
-                    Why::Later { since, last } => {
+                    Why::Waiting { on, since, last } => {
                         let steps = u32::try_from(last.saturating_sub(*since).saturating_add(1)).unwrap_or(u32::MAX);
-                        Standing::Later { steps }
+                        Standing::Waiting { on: *on, steps }
                     }
                     Why::Parked { reason } => Standing::Parked { reason: reason.clone() },
                 };
@@ -218,8 +220,9 @@ impl Shard {
     }
 
     /// Takes in what became of a look at the group of the publish numbered `publish`: a move counts each guest on its
-    /// kind's head while that is still the publish's and lets the group go, a `Later` counts the steps the group has
-    /// waited since it was first answered one, and a park keeps the group from being looked at again.
+    /// kind's head while that is still the publish's and lets the group go, a wait counts the steps the group has
+    /// waited since it first waited, on whichever guest and for whatever reason, and a park keeps the group from being
+    /// looked at again.
     fn look(&mut self, publish: u64, became: Became) {
         match became {
             Became::Moved(guests) => {
@@ -234,12 +237,12 @@ impl Shard {
                 self.held.remove(&publish);
                 self.looking.remove(&publish);
             }
-            Became::Waiting { guest, kind, step } => {
+            Became::Waiting { guest, kind, on, step } => {
                 let since = match self.held.get(&publish) {
-                    Some(Held { why: Why::Later { since, .. }, .. }) => *since,
+                    Some(Held { why: Why::Waiting { since, .. }, .. }) => *since,
                     _ => step,
                 };
-                self.held.insert(publish, Held { guest, kind, why: Why::Later { since, last: step } });
+                self.held.insert(publish, Held { guest, kind, why: Why::Waiting { on, since, last: step } });
             }
             Became::Parked { guest, kind, reason } => {
                 self.held.insert(publish, Held { guest, kind, why: Why::Parked { reason } });

@@ -10,6 +10,7 @@ use super::REQUESTS_KEPT;
 use super::due::Expiring;
 use crate::room::trim_table;
 use aethereal_actor::{Asked, Asking, Awaited, Due, Fault, Item, JobId, Mail, MailId, Seated, Tie, Tied, Unanswered};
+use aethereal_data::KindId;
 use rustc_hash::FxHashMap;
 
 /// The contexts an actor's requests and jobs keep until they are answered, beside it in its seat, under each one's
@@ -153,9 +154,20 @@ impl Waiting {
         true
     }
 
+    /// The kind each request and job it waits on is to be answered with, in no order: what a move onto new code reads,
+    /// as the new code must have a handler for each (ADR-0054).
+    pub(super) fn answers(&self) -> impl Iterator<Item = KindId> + '_ {
+        let filed = match &self.asks {
+            Asks::Never => None,
+            Asks::Waits(filed) => Some(filed.values()),
+        };
+
+        filed.into_iter().flatten().map(|awaited| awaited.asking().answer)
+    }
+
     /// The kind it waits on the request of the count `count` to be answered with, when it still waits on it.
     #[cfg(any(test, feature = "harness"))]
-    pub(super) fn answer_of(&self, count: u64) -> Option<aethereal_data::KindId> {
+    pub(super) fn answer_of(&self, count: u64) -> Option<KindId> {
         let Asks::Waits(filed) = &self.asks else {
             return None;
         };

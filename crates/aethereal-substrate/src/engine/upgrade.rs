@@ -1,6 +1,6 @@
 //! Guests moving onto their kinds' new code, a publish's group at a time: between steps, where the engine holds every
 //! part, each publish's group that is behind its heads is looked at, in the order of the publishes, and moves whole or
-//! not at all (ADR-0054).
+//! not at all, once its old code has taken what is on its way to it that its new code would not (ADR-0054).
 
 #[cfg(any(test, feature = "harness"))]
 use super::outside;
@@ -9,17 +9,19 @@ use crate::heads::{self, Became, HEADS};
 use crate::{BySeat, Context, lives, log};
 use aethereal_actor::{
     BlobId, Bytes, Declared, Effect, Fault, Guests, Level, LiveGuest, MailId, Moving, Seated, Staged, Table, Unkept,
-    Unstaged, Upgrade, What, unkept,
+    Unstaged, Upgrade, WaitsOn, What, unkept,
 };
-use aethereal_data::{ActorId, ActorPath, KindName};
+use aethereal_data::{ActorId, ActorPath, KindId, KindName};
 use std::slice;
 
-/// A guest of a publish's group: where it sits, its kind, and its kind's head (ADR-0054).
+/// A guest of a publish's group: where it sits, what the type of the code it runs declares, its kind's head, and what
+/// the head's type of its kind declares (ADR-0054).
 struct Member {
     me: Seated,
     part: usize,
-    kind: KindName,
+    was: &'static Declared,
     head: Bytes,
+    onto: &'static Declared,
 }
 
 /// The guests of a publish's group, and whether what they are relied on for lets the group move.
@@ -56,7 +58,8 @@ impl Engine {
 
     /// Looks at the group of the publish numbered `publish`: let go of when no guest is behind its heads; parked when
     /// one is relied on, for what its new code does not keep, by a holder outside it; held by a guest that answers
-    /// `Later`; and moved when every guest answers `Now` and is staged onto its new code.
+    /// `Later`, or by what is on its way to a guest that its new code would not take; and moved when every guest
+    /// answers `Now`, nothing is on its way that holds it, and every guest is staged onto its new code.
     fn look(&mut self, publish: u64) {
         let Gathered { members, checked } = self.group_of(publish);
         if members.is_empty() {
@@ -69,9 +72,76 @@ impl Engine {
             return;
         }
         let asks_now = self.ask_each(publish, &members);
-        if asks_now {
-            self.move_each(publish, members);
+        if !asks_now {
+            return;
         }
+        if let Some((at, on)) = self.on_its_way(&members) {
+            let Member { me, onto, .. } = members[at];
+            let became = Became::Waiting { guest: me.id, kind: onto.name().clone(), on, step: self.step };
+            self.heads.fold_records([heads::looked(publish, became)], &[]);
+            return;
+        }
+
+        self.move_each(publish, members);
+    }
+
+    /// Where among `members`, a group whose every guest answered `Now`, the first guest is whose old code is to take
+    /// what is on its way to it before the group moves, and what that is: an ask it waits on whose answer its new code
+    /// has no handler for, or would hand with another kind of context than the ask kept; or mail its old code takes and
+    /// its new code does not. Each would be dropped by the move, though what it came through proved it would be read
+    /// (ADR-0054). None when the group may move.
+    ///
+    /// Each guest's asks are read in its seat, and the mail waiting in each part a guest sits in is read once.
+    fn on_its_way(&self, members: &[Member]) -> Option<(usize, WaitsOn)> {
+        let asking = members.iter().position(|member| self.awaits_unread(member));
+        if let Some(at) = asking {
+            return Some((at, WaitsOn::Ask));
+        }
+
+        self.mailed_unread(members).map(|at| (at, WaitsOn::Mail))
+    }
+
+    /// Whether the guest `member` waits on an ask whose answer its new code has no handler for, or would hand with
+    /// another kind of context than its old code's handler, which the ask kept (ADR-0017, ADR-0054).
+    fn awaits_unread(&self, member: &Member) -> bool {
+        let Some(held) = self.actors[member.part].get(member.me) else {
+            return false;
+        };
+        let mut answers = held.waiting.answers();
+
+        answers.any(|answer| !hands_alike(member.was, member.onto, answer))
+    }
+
+    /// Where among `members` the first guest is that mail waits for, between steps, of a kind its old code takes and
+    /// its new code does not: an answer is not read here, as the ask it answers is still waited on. None when no such
+    /// mail waits.
+    fn mailed_unread(&self, members: &[Member]) -> Option<usize> {
+        let mut parts: Vec<usize> = members.iter().map(|member| member.part).collect();
+        parts.sort_unstable();
+        parts.dedup();
+        let mut by_id: Vec<(u64, usize)> =
+            members.iter().enumerate().map(|(at, member)| (member.me.id.bits(), at)).collect();
+        by_id.sort_unstable();
+
+        let mut first = None;
+        for part in parts {
+            for (to, envelope) in self.streams.at(part).queued() {
+                let Ok(found) = by_id.binary_search_by_key(&to, |(bits, _)| *bits) else {
+                    continue;
+                };
+                let at = by_id[found].1;
+                let Member { was, onto, .. } = members[at];
+                // An answer is handed as its ask says, which `awaits_unread` reads.
+                let is_answer = envelope.tying.answers();
+                let is_dropped = was.takes(envelope.kind) && !onto.takes(envelope.kind);
+                let holds = !is_answer && is_dropped;
+                if holds {
+                    first = Some(first.map_or(at, |earlier: usize| earlier.min(at)));
+                }
+            }
+        }
+
+        first
     }
 
     /// The guests of the group of the publish numbered `publish`: each live guest of a kind whose head that publish
@@ -101,11 +171,11 @@ impl Engine {
                 };
                 if moving.is_behind(head.blob().id(), &mut instances[part]) {
                     behind.push((guest, onto));
-                    members.push(Member { me, part, kind: kind.clone(), head: head.blob().clone() });
+                    members.push(Member { me, part, was: guest.declared, head: head.blob().clone(), onto });
                 }
             });
         }
-        members.sort_by(|a, b| (&a.kind, a.me.id.bits()).cmp(&(&b.kind, b.me.id.bits())));
+        members.sort_by(|a, b| (a.onto.name(), a.me.id.bits()).cmp(&(b.onto.name(), b.me.id.bits())));
         behind.sort_by(|(a, _), (b, _)| (a.declared.name(), a.id.bits()).cmp(&(b.declared.name(), b.id.bits())));
 
         let checked = match unkept(&*table, &behind) {
@@ -146,7 +216,8 @@ impl Engine {
             match asked {
                 Ok(Upgrade::Now) => {}
                 Ok(Upgrade::Later) => {
-                    let became = Became::Waiting { guest: me.id, kind: member.kind.clone(), step: self.step };
+                    let kind = member.onto.name().clone();
+                    let became = Became::Waiting { guest: me.id, kind, on: WaitsOn::Later, step: self.step };
                     self.heads.fold_records([heads::looked(publish, became)], &[]);
                     return false;
                 }
@@ -185,7 +256,7 @@ impl Engine {
                     match unstaged {
                         Unstaged::Refused { reason, ended } => {
                             self.end(ended);
-                            self.park(publish, &members, (me.id, member.kind.clone()), reason);
+                            self.park(publish, &members, (me.id, member.onto.name().clone()), reason);
                         }
                         Unstaged::Broke(broken) => self.end(broken.ended),
                     }
@@ -198,7 +269,7 @@ impl Engine {
         let mut effects = Vec::with_capacity(members.len());
         let mut said = Vec::with_capacity(members.len());
         for (member, staged) in members.into_iter().zip(staged) {
-            let Member { me, part, kind, .. } = member;
+            let Member { me, part, onto, .. } = member;
             let (made, absent) = (staged.made(), staged.absent().to_vec());
             {
                 let Self { actors, instances, .. } = self;
@@ -220,7 +291,7 @@ impl Engine {
             };
             said.push(log::said(me, Level::Info, format!("moved to publish {publish}; absent: {listed}")));
             effects.push(Effect::new(me, What::Moved { made }));
-            moved.push((kind, absent));
+            moved.push((onto.name().clone(), absent));
         }
         self.log.fold_records(said, &[]);
         self.heads.fold_records([heads::looked(publish, Became::Moved(moved))], &[]);
@@ -287,6 +358,16 @@ impl Engine {
         }
         self.waiting.extend(0..self.seating.len());
     }
+}
+
+/// Whether the new code `onto` hands the answer of the kind `answer`, to an ask the old code `was` made, the context the
+/// ask kept: it has a handler for the answer, of the context kind the old code's handler has (ADR-0017, ADR-0054).
+fn hands_alike(was: &Declared, onto: &Declared, answer: KindId) -> bool {
+    let context = onto.context_of(answer);
+    let is_handled = context.is_some();
+    let is_same = context == was.context_of(answer);
+
+    is_handled && is_same
 }
 
 /// What the type the code of `blob` makes of the kind `kind` declares, as `guests` holds the code: none when it makes

@@ -480,6 +480,18 @@ impl Shard {
         })
     }
 
+    /// Each piece of mail that waits here between steps, in no order, with the bits of the actor it is for: arrived
+    /// since the step began, or carried over to hand out at the next, as [`Self::holds_chain`] reads them. A run of mail
+    /// is one envelope, of one kind.
+    pub fn queued(&self) -> impl Iterator<Item = (u64, &Envelope)> {
+        let carried = self.segments.iter().flat_map(|segment| &self.backlog[segment.range.clone()]);
+
+        self.arrived.iter().chain(carried).filter_map(|(_, entry)| match &entry.item {
+            Stored::Mail(envelope) => Some((entry.to, envelope)),
+            Stored::Ended(_) => None,
+        })
+    }
+
     /// Puts an ending handed on by the watches in the stream of the watcher, last of what the actor that ended
     /// caused.
     pub fn end(&mut self, notice: Notice) {

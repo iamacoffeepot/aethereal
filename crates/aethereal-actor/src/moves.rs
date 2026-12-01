@@ -55,11 +55,24 @@ pub struct Behind {
 /// Where a publish's group that has not moved stands (ADR-0054).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Standing {
-    /// The guest answered `Later`, which holds the group, as the group was looked at after each of this many steps.
-    Later { steps: u32 },
+    /// It waits on the guest, for what `on` says, as the group was looked at after each of this many steps: its old
+    /// code runs the next step, and the group is looked at again.
+    Waiting { on: WaitsOn, steps: u32 },
     /// The group did not move, as the guest did not, for `reason`: every guest of it runs its old code until one of its
     /// heads moves again.
     Parked { reason: String },
+}
+
+/// What a group waits for of the guest it waits on (ADR-0054).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitsOn {
+    /// The guest answered `Later`.
+    Later,
+    /// Mail its old code takes and its new code does not is on its way to it: its old code takes it first.
+    Mail,
+    /// A request or job it asked still waits on its answer, which its new code has no handler for, or would hand with
+    /// another kind of context than the one the ask kept: its old code takes the answer first.
+    Ask,
 }
 
 impl Standings {

@@ -255,11 +255,14 @@ impl Declared {
     #[allow(clippy::inline_always, reason = "read by every cast, where the protocol's kinds are constants to fold")]
     #[inline(always)]
     fn keeps_listed(&self, relying: Relying) -> bool {
-        let handler = self.handlers.iter().find(|handler| handler.role == Role::Kind(relying.kind));
-        match (handler, relying.answer.is_nothing()) {
+        let answer = self.handlers.iter().find_map(|handler| match *handler {
+            Handler::Kind { kind, answer } if kind == relying.kind => Some(answer),
+            _ => None,
+        });
+        match (answer, relying.answer.is_nothing()) {
             (None, _) => false,
             (Some(_), true) => true,
-            (Some(handler), false) => handler.answer == relying.answer,
+            (Some(answer), false) => answer == relying.answer,
         }
     }
 
@@ -288,6 +291,16 @@ impl Declared {
         self.handles(Role::Answer(answer))
     }
 
+    /// The kind of the context its handler of what became of a request answered with `answer` is handed: none when it
+    /// has no such handler (ADR-0017, ADR-0054). A type handles each kind of answer with one kind of context.
+    #[must_use]
+    pub fn context_of(&self, answer: KindId) -> Option<KindId> {
+        self.handlers.iter().find_map(|handler| match *handler {
+            Handler::Answer { kind, context } if kind == answer => Some(context),
+            _ => None,
+        })
+    }
+
     /// Whether the type handles the stage of `stage`, as [`On`](crate::On) it: what it may subscribe to (ADR-0020).
     #[must_use]
     pub fn stages(&self, stage: KindId) -> bool {
@@ -297,8 +310,8 @@ impl Declared {
     /// The first stage of the program's lifecycle that the type handles, and so may subscribe to, that `runs` does
     /// not hold, when there is one: what an actor of it is refused for where it is made (ADR-0020).
     pub fn unstaged(&self, runs: impl Fn(KindId) -> bool) -> Option<KindId> {
-        self.handlers.iter().find_map(|handler| match handler.role {
-            Role::Stage(stage) if !runs(stage) => Some(stage),
+        self.handlers.iter().find_map(|handler| match *handler {
+            Handler::Stage(stage) if !runs(stage) => Some(stage),
             _ => None,
         })
     }
@@ -318,7 +331,7 @@ impl Declared {
 
     /// Whether one of the type's handlers is for `role`.
     fn handles(&self, role: Role) -> bool {
-        self.handlers.iter().any(|handler| handler.role == role)
+        self.handlers.iter().any(|handler| handler.role() == role)
     }
 }
 
@@ -413,12 +426,12 @@ const fn rooted_after(depends: &[&TypeSegment], index: usize) -> bool {
 /// Whether the handler at `index` of `handlers` is of an answer a later one handles too: the same answer with two
 /// kinds of context, which an actor may not handle (ADR-0017).
 const fn answered_after(handlers: &[Handler], index: usize) -> bool {
-    let Role::Answer(kind) = handlers[index].role else {
+    let Handler::Answer { kind, .. } = handlers[index] else {
         return false;
     };
     let mut later = index + 1;
     while later < handlers.len() {
-        if let Role::Answer(other) = handlers[later].role
+        if let Handler::Answer { kind: other, .. } = handlers[later]
             && other.same(kind)
         {
             return true;
@@ -432,12 +445,12 @@ const fn answered_after(handlers: &[Handler], index: usize) -> bool {
 /// Whether the handler at `index` of `handlers` is of a kind a later one handles too: two types of one name and layout,
 /// whose mail the engine could hand to only one of them.
 const fn handled_after(handlers: &[Handler], index: usize) -> bool {
-    let Role::Kind(kind) = handlers[index].role else {
+    let Handler::Kind { kind, .. } = handlers[index] else {
         return false;
     };
     let mut later = index + 1;
     while later < handlers.len() {
-        if let Role::Kind(other) = handlers[later].role
+        if let Handler::Kind { kind: other, .. } = handlers[later]
             && other.same(kind)
         {
             return true;
@@ -448,41 +461,37 @@ const fn handled_after(handlers: &[Handler], index: usize) -> bool {
     false
 }
 
-/// A handler an actor type has: what it handles, and the kind it answers with (ADR-0013, ADR-0059).
-#[derive(Debug, PartialEq, Eq)]
-pub struct Handler {
-    role: Role,
-    /// What it answers its mail with, one kind or nothing, as its handler returns it (ADR-0059): nothing for anything
-    /// but mail of a kind, which no sender asks. Held in the handler, beside its role, so a cast that finds the handler
-    /// reads its answer with no load of its own.
-    answer: AnsweredWith,
+/// A handler an actor type has: what it handles, with what the engine reads of it beside that (ADR-0013, ADR-0054,
+/// ADR-0059).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Handler {
+    /// Mail of `kind`, which it answers with `answer`, one kind or nothing, as its handler returns it: what a cast to a
+    /// named protocol reads, as the actor's answer to the kind (ADR-0016, ADR-0059). Held beside the kind, so a cast
+    /// that finds the handler reads its answer with no load of its own.
+    Kind { kind: KindId, answer: AnsweredWith },
+    /// The ending of an actor it watches.
+    Ended,
+    /// Mail of any kind it does not list: its fallback.
+    Others,
+    /// What became of a request it asked whose answer is of `kind`, handed with the context of the kind `context`
+    /// that the request kept: what a move compares between the old and the new code of a guest that still waits on
+    /// such a request (ADR-0017, ADR-0054).
+    Answer { kind: KindId, context: KindId },
+    /// The stage of the program's lifecycle of this kind, which it may subscribe to (ADR-0020).
+    Stage(KindId),
 }
 
 impl Handler {
-    /// The handler for `role`, which answers with nothing: a tell's, or one for what is not mail of a kind.
-    #[must_use]
-    pub const fn new(role: Role) -> Self {
-        Self { role, answer: AnsweredWith::NOTHING }
-    }
-
-    /// The handler for mail of `kind`, which answers it with `answer`, one kind or nothing, as its handler returns it
-    /// (ADR-0059).
-    #[must_use]
-    pub const fn answering(kind: KindId, answer: AnsweredWith) -> Self {
-        Self { role: Role::Kind(kind), answer }
-    }
-
     /// What it handles.
     #[must_use]
     pub const fn role(&self) -> Role {
-        self.role
-    }
-
-    /// What it answers with, one kind or nothing: what a cast to a named protocol reads, as the actor's answer to the
-    /// kind it handles (ADR-0016, ADR-0059).
-    #[must_use]
-    pub const fn answer(&self) -> AnsweredWith {
-        self.answer
+        match *self {
+            Self::Kind { kind, .. } => Role::Kind(kind),
+            Self::Ended => Role::Ended,
+            Self::Others => Role::Others,
+            Self::Answer { kind, .. } => Role::Answer(kind),
+            Self::Stage(stage) => Role::Stage(stage),
+        }
     }
 }
 

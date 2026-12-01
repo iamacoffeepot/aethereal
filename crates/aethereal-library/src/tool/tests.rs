@@ -1,7 +1,7 @@
 //! The library's tools' tests: their sheets, and what `upgrades` reads from what the engine records of the moves.
 
-use super::{BehindGuest, GuestStanding, HeadRecord, LibraryTool, Upgrading};
-use aethereal_actor::{ActorName, Behind, HeadMoves, Standing, Standings};
+use super::{BehindGuest, GuestStanding, GuestWaits, HeadRecord, LibraryTool, Upgrading};
+use aethereal_actor::{ActorName, Behind, HeadMoves, Standing, Standings, WaitsOn};
 use aethereal_data::{ActorPath, KindName, PathSegment};
 use aethereal_tools::{CommandLine, FlagsFault, Tool};
 
@@ -15,6 +15,11 @@ fn behind(kind: KindName, key: u64, publish: u64, standing: Standing) -> Behind 
     Behind { actor, kind, publish, standing }
 }
 
+/// A group's standing as `upgrades` gives it, waiting `steps` steps for what `on` says.
+const fn waiting(on: GuestWaits, steps: u32) -> GuestStanding {
+    GuestStanding::Waiting { on, steps }
+}
+
 /// The name `upgrades` gives the guest of the kind `kind` at the root keyed `key`.
 fn named(kind: KindName, key: u64) -> String {
     ActorPath::from_root(&PathSegment::new(kind, &key)).to_string()
@@ -23,8 +28,8 @@ fn named(kind: KindName, key: u64) -> String {
 #[test]
 fn upgrades_reads_every_head_s_moves_and_every_group_behind_with_where_it_stands() {
     // Catches a head's count of moves, the fields its movers' old states lacked, or its publish's number lost on the
-    // way to the agent; and a group that waits on a guest's `Later` or is parked dropped, read as another standing,
-    // given another guest, kind or publish, or its steps or reason lost.
+    // way to the agent; and a group that waits on a guest or is parked dropped, read as another standing, given another
+    // guest, kind or publish, or its steps, what it waits for, or its reason lost.
     let reason = String::from("take_over: save missing");
     let standings = Standings {
         heads: vec![
@@ -33,8 +38,9 @@ fn upgrades_reads_every_head_s_moves_and_every_group_behind_with_where_it_stands
         ],
         behind: vec![
             behind(HUD, 2, 3, Standing::Parked { reason: reason.clone() }),
-            behind(HUD, 1, 4, Standing::Later { steps: 3 }),
-            behind(MAP, 3, 5, Standing::Later { steps: 1 }),
+            behind(HUD, 1, 4, Standing::Waiting { on: WaitsOn::Later, steps: 3 }),
+            behind(MAP, 3, 5, Standing::Waiting { on: WaitsOn::Mail, steps: 1 }),
+            behind(MAP, 4, 6, Standing::Waiting { on: WaitsOn::Ask, steps: 2 }),
         ],
     };
 
@@ -46,8 +52,9 @@ fn upgrades_reads_every_head_s_moves_and_every_group_behind_with_where_it_stands
     ];
     let guests = vec![
         BehindGuest { actor: named(HUD, 2), kind: HUD, publish: 3, standing: GuestStanding::Parked { reason } },
-        BehindGuest { actor: named(HUD, 1), kind: HUD, publish: 4, standing: GuestStanding::Later { steps: 3 } },
-        BehindGuest { actor: named(MAP, 3), kind: MAP, publish: 5, standing: GuestStanding::Later { steps: 1 } },
+        BehindGuest { actor: named(HUD, 1), kind: HUD, publish: 4, standing: waiting(GuestWaits::Later, 3) },
+        BehindGuest { actor: named(MAP, 3), kind: MAP, publish: 5, standing: waiting(GuestWaits::Mail, 1) },
+        BehindGuest { actor: named(MAP, 4), kind: MAP, publish: 6, standing: waiting(GuestWaits::Ask, 2) },
     ];
     assert_eq!(upgrading, Upgrading { heads, guests });
 }
