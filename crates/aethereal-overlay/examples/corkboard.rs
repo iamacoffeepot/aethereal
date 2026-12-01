@@ -83,11 +83,10 @@ fn run() -> Result<Launched<Exit>, Box<dyn Error>> {
         .root::<Files>()
         .root::<Library>()
         .root::<Tools>()
-        .root::<CorkBoard>()
-        .root::<Overlay>()
         .root::<Tcp>()
         .root_with::<Link>(link)
         .root::<ChatRelay>()
+        .root::<CorkBoard<(Overlay,)>>()
         .root::<Toolbox<
             (
                 (LibraryTool, LogsTool, InputTool, WindowTool, PaceTool),
@@ -95,7 +94,7 @@ fn run() -> Result<Launched<Exit>, Box<dyn Error>> {
             ),
             Tools,
         >>()
-        .draws::<(CorkBoard, Overlay)>()
+        .draws::<(CorkBoard<(Overlay,)>,)>()
         .flags(|flags| {
             flags.flag("size", 's', WindowsSettings::FIRST_SIZE).flag("mode", 'm', WindowsSettings::FIRST_MODE).flag(
                 "title",

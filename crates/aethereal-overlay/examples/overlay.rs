@@ -22,7 +22,7 @@ use aethereal_chassis_headless::Exit;
 use aethereal_chassis_headless::native::{Launched, NativeLayers};
 use aethereal_files::Files;
 use aethereal_link::{Link, LinkSettings};
-use aethereal_overlay::{ChatRelay, Overlay};
+use aethereal_overlay::{ChatRelay, OverlayHost};
 use aethereal_pace::{PaceTool, Pacer};
 use aethereal_render::{CaptureTool, RecordTool, Renderer, StatsTool, TargetTool};
 use aethereal_substrate::{EngineSettings, Host};
@@ -86,16 +86,16 @@ fn run() -> Result<Launched<Exit>, Box<dyn Error>> {
         .root::<Pacer>()
         .root::<Backdrop>()
         .root::<Tools>()
-        .root::<Overlay>()
         .root::<Files>()
         .root::<Tcp>()
         .root_with::<Link>(link)
         .root::<ChatRelay>()
+        .root::<OverlayHost>()
         .root::<Toolbox<
             (CaptureTool, RecordTool, TargetTool, StatsTool, LogsTool, InputTool, WindowTool, PaceTool),
             Tools,
         >>()
-        .draws::<(Backdrop, Overlay)>()
+        .draws::<(Backdrop, OverlayHost)>()
         .flags(|flags| {
             flags.flag("size", 's', WindowsSettings::FIRST_SIZE).flag("mode", 'm', WindowsSettings::FIRST_MODE).flag(
                 "title",

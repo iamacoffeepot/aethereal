@@ -4,11 +4,19 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "The dev overlay: one root any program lists, which draws how the engine is doing over what the program drew (ADR-0053)"
+description = "The dev overlay: a screen any program hosts natively or bundles as a hot-reloadable WASM guest on CorkBoard (ADR-0053, ADR-0054)"
+
+[features]
+# Compiles and embeds the overlay as a WASM guest module (`DefaultPin` for `Overlay`) so `CorkBoard<(Overlay,)>` boots
+# with it and `publish` hot-reloads it in place (ADR-0054).
+bundled = []
+
+[build-dependencies]
+aethereal-guest-build = { path = "../aethereal-guest-build" }
 
 # It reads the window, the renderer, and the tools, so no capability's crate can hold it (ADR-0053: Where it lives).
 [dependencies]
-aethereal-actor = { path = "../aethereal-actor" }
+aethereal-actor = { path = "../aethereal-actor", features = ["guest"] }
 # A session's events are Claude Code's stream-json, read with the workspace's own JSON (ADR-0057).
 aethereal-data = { path = "../aethereal-data", features = ["json"] }
 # The console is the chat of an engine its hub trusts: it listens to the engine's link, and tells it what the owner
@@ -45,6 +53,10 @@ aethereal-window = { path = "../aethereal-window", features = ["tools"] }
 # The overlay's test runs it on a desk the test steps, beside the renderer on a device that draws nothing (ADR-0036).
 aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl", "noop"] }
+
+[[example]]
+name = "corkboard"
+required-features = ["bundled"]
 
 [lints]
 workspace = true

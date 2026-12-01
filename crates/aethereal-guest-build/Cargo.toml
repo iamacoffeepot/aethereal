@@ -1,0 +1,10 @@
+[package]
+name = "aethereal-guest-build"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Build-script helper that compiles bundled WebAssembly guest modules for DefaultPin screens (ADR-0015, ADR-0054)"
+
+[lints]
+workspace = true

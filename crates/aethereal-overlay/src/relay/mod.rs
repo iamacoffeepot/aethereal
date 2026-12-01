@@ -1,27 +1,34 @@
 //! The console's chat over the engine's link (ADR-0057: The console is the chat): [`ChatRelay`], a root of its own that
-//! a program with both the overlay and a link lists after them, so the overlay depends on no link and a program with
-//! none lists no relay. As it begins it tells the overlay it [`Relays`] the chat, and listens to the link; what the
-//! link shows it is told to the overlay, and what the overlay's owner does is told to the link, which writes it up to
-//! the hub.
+//! a program with a link lists so the overlay depends on no link and a program with none lists no relay.
+//!
+//! Any overlay actor speaking [`ChatSink`] — whether native or running as a WebAssembly guest pinned on `CorkBoard` —
+//! subscribes by sending [`SubscribeChat`] to [`ChatRelay`]. The relay answers with [`Relays`] (and replays the latest
+//! [`ShowSessions`] if the link has already listed them), forwards incoming session updates to that subscriber, and
+//! forwards [`Chat`] and [`SessionGrant`] from that subscriber alone up to [`Link`].
 //!
 //! ```text
-//! begin ──> Relays to the overlay ──> the overlay tells it each Chat from then on
-//!       ──> Listen to the link
-//! the link's ShowSessions / ShowEvents / ShowAsk / ShowDeclined ──> the overlay
-//! the overlay's Chat ──> the link ──> Up::Say / Ran / Answer / Interrupt / Open / Close / New / Archive ──> the hub
+//! Overlay begin ──> SubscribeChat ──> ChatRelay ──> Relays (+ cached ShowSessions) ──> Overlay
+//! Link's ShowSessions / ShowEvents / ShowAsk / ShowDeclined ──> ChatRelay ──> Overlay
+//! Overlay's Chat / SessionGrant ──> ChatRelay ──> Link ──> hub
 //! ```
-//!
-//! It takes what it relays only from the actor whose it is: the shows from the link, and the chat from the overlay.
 
-use crate::overlay::Overlay;
-use aethereal_actor::{ActorRef, Beginning, Fault, Turn, actor, path};
-use aethereal_data::Plain;
+use aethereal_actor::{ActorRef, Beginning, Ended, Fault, ProtocolRef, Speaks, Turn, actor, path, protocol};
+use aethereal_data::{Bound, Plain};
 use aethereal_link::{Link, Listen, SessionGrant};
 use aethereal_sessions::{Chat, ShowAsk, ShowDeclined, ShowEvents, ShowSessions};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 
 /// What a chat relay accepts from the overlay: session chat frames and trusted-engine session grants.
 pub type Relaying = (Chat, SessionGrant);
+
+/// What an overlay actor must handle to receive chat updates from [`ChatRelay`].
+#[protocol(Relays, ShowSessions, ShowEvents, ShowAsk, ShowDeclined)]
+pub struct ChatSink;
+
+/// Sent by an overlay actor to [`ChatRelay`] to attach as the engine's chat console.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.overlay.subscribe_chat")]
+pub struct SubscribeChat;
 
 /// Told to the overlay by an actor that carries its chat and grants to the engine's link: the sender, which must
 /// handle [`Relaying`], is told what the owner does from then on, and the console shows the chat once the hub lists
@@ -30,12 +37,40 @@ pub type Relaying = (Chat, SessionGrant);
 #[kind(name = "aether.overlay.relays")]
 pub struct Relays;
 
-/// The root that carries the console's chat between the overlay and the engine's link. It keeps nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.overlay.chat_relay")]
-pub struct ChatRelay;
+/// What [`ChatRelay`] is configured with: nothing.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.overlay.chat_relay_config")]
+pub struct ChatRelayConfig;
 
-/// It stands up on every host that lists the overlay and a link.
+/// Whether an overlay is currently attached to [`ChatRelay`].
+#[derive(Debug, Bound)]
+#[kind(name = "aether.overlay.relay_attachment")]
+enum Attachment {
+    /// Waiting for an overlay actor to send [`SubscribeChat`].
+    Waiting,
+    /// Forwarding chat frames to and from this live overlay.
+    Attached(ProtocolRef<ChatSink>),
+}
+
+/// Whether [`Link`] has already delivered a session listing to replay on late attachment.
+#[derive(Debug, Bound)]
+#[kind(name = "aether.overlay.relay_sessions")]
+enum CachedSessions {
+    /// No session listing has arrived from [`Link`] yet.
+    Unheard,
+    /// Latest session listing received from [`Link`].
+    Listed(ShowSessions),
+}
+
+/// The root that carries the console's chat between the attached overlay (native or WASM guest) and the engine's link.
+#[derive(Debug, Bound)]
+#[kind(name = "aether.overlay.chat_relay")]
+pub struct ChatRelay {
+    attachment: Attachment,
+    sessions: CachedSessions,
+}
+
+/// It stands up on every host that lists a link.
 impl<H: Host> Bootstrap<H> for ChatRelay {
     const SECTION: &'static str = "chat_relay";
     type Settings = ();
@@ -43,75 +78,117 @@ impl<H: Host> Bootstrap<H> for ChatRelay {
     type Provides = ();
 
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
-        cx.begin(&(), Self)?;
+        cx.begin(&(), ChatRelayConfig)?;
 
         Ok(())
     }
 }
 
-#[actor(depends(Overlay, Link))]
+#[actor(depends(Link))]
 impl ChatRelay {
-    /// Tells the overlay it relays the chat, then listens to the link, so the overlay holds it before the link shows
-    /// anything.
-    fn begin(relay: Self, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        turn.to(path::<Overlay>(())).send(&Relays)?;
+    /// Listens to the link immediately so session listings are buffered until an overlay attaches.
+    fn begin(_: ChatRelayConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(path::<Link>(())).send(&Listen)?;
 
-        Ok(relay)
+        Ok(Self { attachment: Attachment::Waiting, sessions: CachedSessions::Unheard })
     }
 
-    /// The sessions the hub lists, told to the overlay.
+    /// Attaches an overlay speaking [`ChatSink`], replying with [`Relays`] and any cached session listing. Ignored
+    /// while another attached overlay is still live so untrusted guests cannot hijack the relay.
+    #[tell]
+    fn subscribe(&mut self, _: SubscribeChat, turn: &mut Turn<'_, Self, Speaks<ChatSink>>) -> Result<(), Fault> {
+        if matches!(self.attachment, Attachment::Attached(_)) {
+            return Ok(());
+        }
+        let sink = *turn.from();
+        self.attachment = Attachment::Attached(sink);
+        turn.watch(sink);
+        turn.to(sink).send(&Relays)?;
+        if let CachedSessions::Listed(sessions) = &self.sessions {
+            turn.to(sink).send(sessions)?;
+        }
+
+        Ok(())
+    }
+
+    /// Clears the attached overlay when it closes or unpins so a replacement overlay can attach.
+    #[ended]
+    #[allow(clippy::unnecessary_wraps, reason = "handler returns Result<(), Fault>")]
+    fn sink_ended(&mut self, ended: Ended) -> Result<(), Fault> {
+        if let Attachment::Attached(sink) = self.attachment
+            && sink.id() == ended.actor().id()
+        {
+            self.attachment = Attachment::Waiting;
+        }
+
+        Ok(())
+    }
+
+    /// The sessions the hub lists, cached and forwarded to the attached overlay.
     #[tell]
     fn show_sessions(&mut self, shown: ShowSessions, turn: &mut Turn<'_, Self, ActorRef<Link>>) -> Result<(), Fault> {
-        turn.to(path::<Overlay>(())).send(&shown)?;
+        self.sessions = CachedSessions::Listed(shown.clone());
+        if let Attachment::Attached(sink) = self.attachment {
+            turn.to(sink).send(&shown)?;
+        }
 
         Ok(())
     }
 
-    /// Events of a tab open, told to the overlay.
+    /// Events of a tab open, forwarded to the attached overlay.
     #[tell]
     fn show_events(&mut self, shown: ShowEvents, turn: &mut Turn<'_, Self, ActorRef<Link>>) -> Result<(), Fault> {
-        turn.to(path::<Overlay>(())).send(&shown)?;
+        if let Attachment::Attached(sink) = self.attachment {
+            turn.to(sink).send(&shown)?;
+        }
 
         Ok(())
     }
 
-    /// An ask that waits on the owner, told to the overlay.
+    /// An ask that waits on the owner, forwarded to the attached overlay.
     #[tell]
     fn show_ask(&mut self, ask: ShowAsk, turn: &mut Turn<'_, Self, ActorRef<Link>>) -> Result<(), Fault> {
-        turn.to(path::<Overlay>(())).send(&ask)?;
+        if let Attachment::Attached(sink) = self.attachment {
+            turn.to(sink).send(&ask)?;
+        }
 
         Ok(())
     }
 
-    /// A chat frame of this engine's that the hub could not do, told to the overlay.
+    /// A chat frame of this engine's that the hub could not do, forwarded to the attached overlay.
     #[tell]
     fn show_declined(
         &mut self,
         declined: ShowDeclined,
         turn: &mut Turn<'_, Self, ActorRef<Link>>,
     ) -> Result<(), Fault> {
-        turn.to(path::<Overlay>(())).send(&declined)?;
+        if let Attachment::Attached(sink) = self.attachment {
+            turn.to(sink).send(&declined)?;
+        }
 
         Ok(())
     }
 
-    /// What the owner did at the console, told to the link.
+    /// What the owner did at the console, told to the link only when sent by the attached overlay.
     #[tell]
-    fn chat(&mut self, chat: Chat, turn: &mut Turn<'_, Self, ActorRef<Overlay>>) -> Result<(), Fault> {
-        turn.to(path::<Link>(())).send(&chat)?;
+    fn chat(&mut self, chat: Chat, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Attachment::Attached(sink) = self.attachment
+            && sink.id() == turn.from().id()
+        {
+            turn.to(path::<Link>(())).send(&chat)?;
+        }
 
         Ok(())
     }
 
-    /// A session grant or revoke from the console, told to the link.
+    /// A session grant or revoke from the console, told to the link only when sent by the attached overlay.
     #[tell]
-    fn session_grant(
-        &mut self,
-        grant: SessionGrant,
-        turn: &mut Turn<'_, Self, ActorRef<Overlay>>,
-    ) -> Result<(), Fault> {
-        turn.to(path::<Link>(())).send(&grant)?;
+    fn session_grant(&mut self, grant: SessionGrant, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Attachment::Attached(sink) = self.attachment
+            && sink.id() == turn.from().id()
+        {
+            turn.to(path::<Link>(())).send(&grant)?;
+        }
 
         Ok(())
     }

@@ -17,9 +17,12 @@
 //!   ChatWord ──> Chat to the link, Worded
 //! ```
 
+#[cfg(all(test, feature = "bundled", not(target_arch = "wasm32")))]
+mod bundled_tests;
 mod chat;
 mod console;
 mod controls;
+mod host;
 mod stats;
 #[cfg(test)]
 mod tests;
@@ -27,6 +30,7 @@ mod tools;
 mod view;
 
 pub use console::{Calling, Offering};
+pub use host::{OverlayHost, OverlayHostConfig};
 
 use crate::chat::Chats;
 use crate::colour::Palette;
@@ -37,19 +41,19 @@ use crate::layout::CONSOLE_SHARE;
 use crate::lines::FrameLines;
 use crate::marks::Marks;
 use crate::meters::{EngineMemory, MeterHistories};
-use crate::relay::{Relaying, Relays};
+use crate::relay::{ChatRelay, Relaying, Relays, SubscribeChat};
 use crate::stop::Stop;
 use crate::tools::{ChatWord, Choice, Marked, OverlayTools, ThemesShown, Worded};
-use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Speaks, Tick, Turn, actor, path};
-use aethereal_data::Bound;
-use aethereal_render::frame::Frame;
+use aethereal_actor::{
+    ActorRef, Answered, Anywhere, Beginning, Fault, Portability, Portable, Speaks, TakeOverError, Tick, Turn, Upgrade,
+    Upgrades, actor, path,
+};
+use aethereal_data::{ActorPath, Bound, Kind, PathSegment};
 use aethereal_render::pass::Interface;
 use aethereal_render::stats::{FrameBudget, FrameStats, GpuTimes};
 use aethereal_sessions::{ShowAsk, ShowDeclined, ShowEvents, ShowSessions};
-use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_tools::{Called, Offered, Sheets, Tools};
-use aethereal_ui::{Screen, Target, Viewport};
-use aethereal_window::{self as window, Event, InitialWindow, InitialWindows};
+use aethereal_ui::{PinConfig, Screen, Target, Unpin};
 use chat::Linking;
 use stats::Columns;
 
@@ -60,31 +64,6 @@ const FIGURES_EVERY_NANOS: u64 = 250_000_000;
 /// How often the engine's recent log is read while the overlay is shown: about once a second (ADR-0053).
 const LOGS_EVERY_NANOS: u64 = 1_000_000_000;
 
-/// The overlay draws on the first window the window root opened.
-impl<H: Host> Bootstrap<H> for Overlay {
-    const SECTION: &'static str = "overlay";
-    type Settings = ();
-    type Needs = (InitialWindows,);
-    type Provides = ();
-
-    async fn bootstrap(
-        (): (),
-        (windows,): (InitialWindows,),
-        cx: &mut Bootstrapping<'_, H, Self>,
-    ) -> Result<(), Unbuilt> {
-        cx.begin(&(), OverlayConfig { window: windows.first() })?;
-
-        Ok(())
-    }
-}
-
-/// The overlay's config: the window it draws on.
-#[derive(Bound)]
-#[kind(name = "aether.overlay.config")]
-pub struct OverlayConfig {
-    pub window: InitialWindow,
-}
-
 /// The dev overlay: it steps through its stops at each backtick its window hears, and while it is shown keeps each
 /// cycle's time, each frame's statistics, and the GPU's time over each frame's passes, which its band shows against
 /// the frame budget the renderer's statistics bring. At the console's stop its line takes every key of the window, and
@@ -92,7 +71,7 @@ pub struct OverlayConfig {
 /// nothing and hears no `Tick` and no statistics, only its window, the backtick, its tools' worker, and the library's
 /// `Prepare`, whose tree is then the same each frame, so nothing is laid out or sent and the renderer counts nothing for
 /// it.
-#[derive(Bound)]
+#[derive(Bound, Portability)]
 #[kind(name = "aether.overlay")]
 pub struct Overlay {
     stop: Stop,
@@ -145,16 +124,26 @@ pub struct Overlay {
     tools: ActorRef<OverlayTools>,
 }
 
-#[actor(with(aethereal_ui::screen), depends(Tools), spawns(OverlayTools))]
+#[cfg(all(feature = "bundled", not(target_arch = "wasm32")))]
+impl aethereal_ui::DefaultPin for Overlay {
+    const PIN: aethereal_ui::PinName = aethereal_ui::PinName::new("overlay");
+    const LAYER: aethereal_ui::PinLayer = aethereal_ui::PinLayer::Top;
+    const WASM: &'static [u8] = include_bytes!(env!("AETHEREAL_OVERLAY_WASM"));
+}
+
+#[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen), depends(Tools), spawns(OverlayTools))]
 impl Overlay {
-    /// Subscribes to its window and to the engine's tools, begins its screen in the window's interface pass, hidden,
-    /// which hears the backtick, and spawns the worker of its tools and offers them.
-    fn begin(config: OverlayConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        turn.to(config.window.actor()).send(&window::Subscribe)?;
-        let target = Target::of::<Interface>(Frame::Main(config.window.id()));
-        let ui = Screen::begin(target, Viewport::window(1, 1, 1.0), turn)?;
+    /// Begins its screen in the window's interface pass, hidden (hearing backtick), subscribes to `Tools`, spawns and
+    /// offers its [`OverlayTools`] worker, and attaches to [`ChatRelay`] if the program lists one.
+    fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let target = Target::of::<Interface>(config.frame);
+        let ui = Screen::begin(target, config.viewport, turn)?;
         turn.to(path::<Tools>(())).send(&aethereal_tools::Subscribe)?;
         let tools = Self::spawn_tools(turn)?;
+        let relay_path = ActorPath::from_root(&PathSegment::new(ChatRelay::NAME, &()));
+        if let Some(relay) = turn.resolve(&relay_path).and_then(|found| turn.cast::<(SubscribeChat,)>(found)) {
+            turn.to(relay).send(&SubscribeChat)?;
+        }
 
         Ok(Self {
             stop: Stop::Hidden,
@@ -184,8 +173,12 @@ impl Overlay {
     }
 
     #[tell]
-    fn event(&mut self, event: Event, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_event(event, turn)
+    #[allow(clippy::unnecessary_wraps, reason = "handler returns Result<(), Fault>")]
+    #[allow(clippy::unused_self, reason = "handler takes &mut self")]
+    fn unpin(&mut self, _: Unpin, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.close();
+
+        Ok(())
     }
 
     #[on]
@@ -256,5 +249,46 @@ impl Overlay {
     #[request]
     fn chat_word(&mut self, word: ChatWord, turn: &mut Turn<'_, Self>) -> Result<Worded, Fault> {
         self.handle_chat_word(word, turn)
+    }
+}
+
+impl Upgrades for Overlay {
+    fn upgrade(&self) -> Upgrade {
+        Upgrade::Now
+    }
+
+    fn take_over(old: Portable<Self>) -> Result<Self, TakeOverError> {
+        let Some(ui) = old.form.ui? else {
+            return Err(TakeOverError::missing("ui"));
+        };
+        let Some(tools) = old.form.tools? else {
+            return Err(TakeOverError::missing("tools"));
+        };
+
+        Ok(Self {
+            stop: old.form.stop?.unwrap_or(Stop::Hidden),
+            ui,
+            frames: old.form.frames?.unwrap_or_default(),
+            columns: old.form.columns?.unwrap_or(Columns::FIRST),
+            budget: old.form.budget?.unwrap_or(FrameBudget::UNTOLD),
+            gpu: old.form.gpu?.unwrap_or_default(),
+            gpu_figures: old.form.gpu_figures?.unwrap_or_default(),
+            lines: old.form.lines?.unwrap_or_default(),
+            figures: old.form.figures?.unwrap_or_default(),
+            figures_due_nanos: old.form.figures_due_nanos?.unwrap_or(0),
+            console: old.form.console?.unwrap_or_default(),
+            marks: old.form.marks?.unwrap_or_default(),
+            alerts: old.form.alerts?.unwrap_or_default(),
+            memory: old.form.memory?.unwrap_or(EngineMemory::Unread),
+            histories: old.form.histories?.unwrap_or_default(),
+            logs_since: old.form.logs_since?.unwrap_or(0),
+            logs_due_nanos: old.form.logs_due_nanos?.unwrap_or(0),
+            chats: old.form.chats?.unwrap_or_default(),
+            linking: old.form.linking?.unwrap_or(Linking::Unlinked),
+            console_share: old.form.console_share?.unwrap_or(CONSOLE_SHARE),
+            now_nanos: old.form.now_nanos?.unwrap_or(0),
+            palette: old.form.palette?.unwrap_or_default(),
+            tools,
+        })
     }
 }

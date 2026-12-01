@@ -2,9 +2,9 @@
 //! draws nothing, the tools root, and the overlay, each of its keys delivered through the keys its screen declared, as
 //! the window delivers them. What it did is read from its state.
 
-use super::Overlay;
 use super::stats::{Columns, MOST_COLUMNS};
 use super::view::OverlayNode;
+use super::{Overlay, OverlayHost};
 use crate::chat::Open;
 use crate::colour::{Palette, Theme};
 use crate::console::Shade;
@@ -12,7 +12,7 @@ use crate::layout::Scale;
 use crate::meters::{MOST_METER_COLUMNS, Meter};
 use crate::stop::Stop;
 use crate::tools::{ChooseTheme, GrantSession, NewSession, OverlayTools, RevokeSession};
-use aethereal_actor::{Answered, Beginning, Fault, Held, Prepare, Render, Reply, Tick, Turn, actor, path};
+use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Held, Prepare, Render, Reply, Tick, Turn, actor, path};
 use aethereal_data::{Bound, Budget, Json, Plain, Schema, SchemaNodes, to_bytes};
 use aethereal_render::shape::ColourFormat;
 use aethereal_render::stats::FrameBudget;
@@ -24,7 +24,7 @@ use aethereal_sessions::{
 };
 use aethereal_substrate::harness::{Harness, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Unbuilt};
-use aethereal_tools::{Call, Called, Caller, Done, Offer, Offered, Output, Tool, ToolSheet, Tools};
+use aethereal_tools::{Call, Called, Caller, Done, Offer, Offered, Output, ToolSheet, Tools};
 use aethereal_ui::widgets::Scroll;
 use aethereal_ui::{ItemKey, Stand};
 use aethereal_window::{InitialWindows, KeyEvent, Keyed, Mode, Opening, Surface, WindowFeed, WindowId, Windows};
@@ -121,7 +121,7 @@ fn program() -> Result<(Harness<Desk>, WindowId), Unheard> {
         .root::<Windows>()
         .root::<Renderer>()
         .root::<Tools>()
-        .root::<Overlay>();
+        .root::<OverlayHost>();
     let mut harness = Harness::of(program)?;
     let Some(on) = harness.host().kept().windows.first().map(WindowFeed::window) else {
         return Err(Unheard::Program(String::from("the window root opened no window")));
@@ -141,8 +141,14 @@ fn run(harness: &mut Harness<Desk>, cycles: u32) {
 
 /// Sends the overlay `event` on `window` through the first keys its screen declares, its own, as the window sends a key
 /// that reaches them, and settles what it set going.
+/// The live [`Overlay`] actor hosted by [`OverlayHost`] in `harness`.
+fn overlay_of(harness: &mut Harness<Desk>) -> Result<ActorRef<Overlay>, Unheard> {
+    let host = harness.root::<OverlayHost>();
+    Ok(harness.state(host)?.overlay())
+}
+
 fn key(harness: &mut Harness<Desk>, window: WindowId, event: KeyEvent) -> Result<(), Unheard> {
-    let overlay = harness.root::<Overlay>();
+    let overlay = overlay_of(harness)?;
     harness.tell(overlay, &Keyed { window, entry: 0, event })?;
     harness.settle();
 
@@ -176,7 +182,7 @@ fn a_line_typed_at_the_console_and_entered_calls_its_tool_and_prints_the_answer(
 
     key(&mut harness, on, down("KeyM", "m"))?;
     key(&mut harness, on, typed("memory"))?;
-    let overlay = harness.root::<Overlay>();
+    let overlay = overlay_of(&mut harness)?;
     let typed_line = String::from(harness.state(overlay)?.console.line());
     key(&mut harness, on, down("Enter", "Enter"))?;
     run(&mut harness, 3);
@@ -203,7 +209,7 @@ fn a_line_typed_at_the_console_and_entered_calls_its_tool_and_prints_the_answer(
 
 /// Where the console's scrollback stands, as its screen's table keeps it.
 fn scrollback(harness: &mut Harness<Desk>) -> Result<Stand, Unheard> {
-    let overlay = harness.root::<Overlay>();
+    let overlay = overlay_of(harness)?;
     let state = harness.state(overlay)?.ui.table().state::<Scroll>(&OverlayNode::Scrollback.path());
 
     Ok(state.unwrap_or_default().stand)
@@ -268,7 +274,7 @@ fn with_a_session_listed_a_line_goes_to_it_and_in_bang_mode_runs_here_and_escape
         key(&mut harness, on, typed("`"))?;
         run(&mut harness, 3);
     }
-    let overlay = harness.root::<Overlay>();
+    let overlay = overlay_of(&mut harness)?;
     let console_sign = harness.state(overlay)?.sign();
     let tab = idle(1, "work");
     harness.tell(overlay, &ShowSessions { list: vec![tab] })?;
@@ -364,7 +370,7 @@ fn the_chat_s_words_are_tools_once_the_hub_lists_the_sessions_and_a_session_made
         key(&mut harness, on, typed("`"))?;
         run(&mut harness, 3);
     }
-    let overlay = harness.root::<Overlay>();
+    let overlay = overlay_of(&mut harness)?;
     let unknown = |harness: &mut Harness<Desk>| -> Result<usize, Unheard> {
         let rows =
             harness.state(overlay)?.console.rows().filter(|row| row.text().contains("no tool is named `new_session`"));
@@ -413,7 +419,7 @@ fn a_long_line_wraps_at_the_scrollback_s_width_and_the_charts_fill_the_boxes_lai
     let long = "a long line of words ".repeat(30);
     entered(&mut harness, on, long.trim_end())?;
 
-    let overlay = harness.root::<Overlay>();
+    let overlay = overlay_of(&mut harness)?;
     let state = harness.state(overlay)?;
     let echo = state.console.rows().find(|row| row.shade == Shade::Raised).map(|row| row.number);
     let Some(echo) = echo else {
@@ -447,7 +453,7 @@ fn a_chat_frame_the_hub_declines_is_printed_in_the_console_s_open_tab() -> Resul
         key(&mut harness, on, typed("`"))?;
         run(&mut harness, 3);
     }
-    let overlay = harness.root::<Overlay>();
+    let overlay = overlay_of(&mut harness)?;
     harness.tell(overlay, &ShowSessions { list: vec![idle(1, "work")] })?;
     run(&mut harness, 3);
     let declined = ShowDeclined { chat: Chat::Wake { session: 1 }, why: Refusal::Archived };
@@ -483,7 +489,7 @@ fn called<K: Plain>(
     tool: &str,
     input: &K,
 ) -> Result<Result<(), String>, Unheard> {
-    let overlay = harness.root::<Overlay>();
+    let overlay = overlay_of(harness)?;
     let worker = OverlayTools::worker(harness.state(overlay)?.tools);
     let input = harness.put(to_bytes(input)?)?;
     let asked = harness.ask(worker, &Call { tool: String::from(tool), input, caller })?;
@@ -503,7 +509,7 @@ fn the_worker_asks_the_overlay_for_a_session_s_theme_and_refuses_it_the_chat_s_w
     // asked of the overlay, where the sessions are the owner's.
     let (mut harness, _) = program()?;
     run(&mut harness, 3);
-    let overlay = harness.root::<Overlay>();
+    let overlay = overlay_of(&mut harness)?;
     let tab = idle(1, "work");
     harness.tell(overlay, &ShowSessions { list: vec![tab] })?;
     run(&mut harness, 3);
@@ -595,7 +601,7 @@ fn a_console_tool_call_whose_worker_never_answers_expires_at_its_deadline() -> R
         .root::<Renderer>()
         .root::<Tools>()
         .root::<SilentWorker>()
-        .root::<Overlay>();
+        .root::<OverlayHost>();
     let mut harness = Harness::of(built)?;
     let Some(on) = harness.host().kept().windows.first().map(WindowFeed::window) else {
         return Err(Unheard::Program(String::from("the window root opened no window")));
@@ -612,7 +618,7 @@ fn a_console_tool_call_whose_worker_never_answers_expires_at_its_deadline() -> R
     key(&mut harness, on, down("Enter", "Enter"))?;
     run(&mut harness, 2);
 
-    let overlay = harness.root::<Overlay>();
+    let overlay = overlay_of(&mut harness)?;
     let running: String = harness.state(overlay)?.console.running().iter().map(|piece| piece.text.as_str()).collect();
     assert!(running.contains("stall"), "call should show as running before deadline: {running:?}");
 
