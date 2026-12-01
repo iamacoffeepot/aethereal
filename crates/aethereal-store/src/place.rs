@@ -3,49 +3,33 @@
 use crate::{Binary, StoreHash};
 use aethereal_data::{FilePath, Plain};
 
-/// Copy each of `modules` into the `Code` of the launch numbered `launch`, at the path each names: asked of
-/// [`Store`](crate::Store) by the actor that asked for that launch, and answered [`Placed`]. Each entry is held for as
-/// long as the asker lives, as a [`Hold`](crate::Hold) is, and the hold counts as its use. A file already at a path is
-/// replaced whole: the copy is written beside it and renamed over it, so the engine reads the old module or the new,
-/// never part of one.
+/// The file name of `hash` placed in a launch's `Code`: its 64 lowercase hexadecimal digits followed by `.wasm`.
+#[must_use]
+pub fn module_file(hash: StoreHash) -> String {
+    format!("{hash}.wasm")
+}
+
+/// Copy each of `modules` into the `Code` of the launch numbered `launch`, each as `<hash>.wasm`: asked of
+/// [`Store`](crate::Store) by the actor that asked for that launch, and answered [`Placed`]. Each file is named for
+/// the hash of its bytes, so a build is written once and never replaced in place, and the paths answered name what the
+/// engine's own `publish` reads. Each entry is kept from pruning while its copy is in flight, not held once placed.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.store.place")]
 pub struct Place {
     /// The launch whose `Code` the modules go in: the number its [`Launched::Ready`](crate::Launched::Ready) gave.
     pub launch: u64,
-    /// The modules, each a stored binary and the path it is placed at.
-    pub modules: Vec<Module>,
-}
-
-/// One module to place: a stored binary, and its path in `Code`. A path is a [`FilePath`], so it never climbs out of
-/// `Code` and is never absolute.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.store.module")]
-pub struct Module {
-    /// The stored binary, by a name or its hash.
-    pub binary: Binary,
-    /// Where in `Code` it is placed.
-    pub path: FilePath,
-}
-
-/// One module placed: its path in `Code`, and the hash of the entry copied there.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.store.placed_module")]
-pub struct PlacedModule {
-    /// Where in `Code` it is.
-    pub path: FilePath,
-    /// The entry whose bytes it holds.
-    pub hash: StoreHash,
+    /// The stored binaries, each by a name or its 64-digit hash.
+    pub modules: Vec<Binary>,
 }
 
 /// What became of a [`Place`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.store.placed")]
 pub enum Placed {
-    /// Every module is in place, in the order asked.
+    /// Every module is in place, as `<hash>.wasm` in `Code`, in the order asked.
     Ready {
-        /// Each module's path and the hash of what is there.
-        modules: Vec<PlacedModule>,
+        /// Each module's path in `Code`, which `publish` takes.
+        paths: Vec<FilePath>,
     },
     /// The store holds no entry for these, so nothing was placed.
     NotStored {
@@ -54,6 +38,6 @@ pub enum Placed {
     },
     /// The asker has no live launch of that number, so nothing was placed.
     NotLaunched,
-    /// The host could not place every module: each path holds its old file or its new one.
+    /// The host could not place every module.
     Failed,
 }

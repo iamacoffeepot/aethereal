@@ -8,12 +8,12 @@ use crate::jobs::{
     Shelve, Shelved, Shelving, Source, Stock, Stocked, Stocking,
 };
 use crate::{
-    Binary, CheckIn, CheckInDropped, CheckedIn, Held, Hold, Launch, Launched, ListStored, Module, Pin, Pinned, Place,
-    Placed, PlacedModule, StoreConfig, StoreHash, StoreName, Stored, StoredBinary, Unpin,
+    Binary, CheckIn, CheckInDropped, CheckedIn, Held, Hold, Launch, Launched, ListStored, Pin, Pinned, Place, Placed,
+    StoreConfig, StoreHash, StoreName, Stored, StoredBinary, Unpin, module_file,
 };
 use aethereal_actor::Held as Debt;
 use aethereal_actor::{Answered, Beginning, Ended, ErasedActorRef, Fault, Later, Level, Turn, actor};
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, FilePath, Plain};
 use launches::Launches;
 use shelves::{Admitted, Launchable, Shelves};
 use std::collections::{BTreeSet, VecDeque};
@@ -59,7 +59,7 @@ enum Ask {
     Unpin { debt: Debt<Pinned>, hash: StoreHash },
     Hold { debt: Debt<Held>, hash: StoreHash, holder: ErasedActorRef },
     Launch { debt: Debt<Launched>, binary: Binary, asker: ErasedActorRef },
-    Place { debt: Debt<Placed>, launch: u64, modules: Vec<Module>, asker: ErasedActorRef },
+    Place { debt: Debt<Placed>, launch: u64, modules: Vec<Binary>, asker: ErasedActorRef },
 }
 
 /// A job of the stockroom waiting for the lane.
@@ -70,8 +70,8 @@ enum Waiting {
     /// The launch numbered `launch` of the entry `hash`, held already, waiting for its launch copy `copy` and its
     /// `Code`.
     Launch { debt: Debt<Launched>, hash: StoreHash, copy: String, launch: u64 },
-    /// Entries, held already, waiting to be placed in the `Code` of the launch numbered `launch`.
-    Place { debt: Debt<Placed>, launch: u64, modules: Vec<PlacedModule> },
+    /// Entries waiting to be placed in the `Code` of the launch numbered `launch`, kept from pruning until copied.
+    Place { debt: Debt<Placed>, launch: u64, hashes: Vec<StoreHash> },
     /// The launch copies and `Code` of an asker that has ended, waiting to be removed.
     Recall { copies: Vec<String>, codes: Vec<u64> },
 }
@@ -87,8 +87,8 @@ enum Lane {
     Shelving,
     /// The launch copy of `hash` and the `Code` of the launch numbered `launch`, which `debt` is answered with.
     Issuing { debt: Debt<Launched>, hash: StoreHash, launch: u64 },
-    /// The placing of `modules`, which `debt` is answered with.
-    Placing { debt: Debt<Placed>, modules: Vec<PlacedModule> },
+    /// The placing of `hashes`, which `debt` is answered with.
+    Placing { debt: Debt<Placed>, hashes: Vec<StoreHash> },
     /// A removal of launch copies.
     Recalling,
 }
@@ -180,14 +180,14 @@ impl Open {
         Ok(())
     }
 
-    /// Holds each entry `modules` names for `asker`, and queues their placing in the `Code` of `asker`'s launch
-    /// numbered `launch`; or answers `debt` that the launch is not `asker`'s, or naming each binary not stored, placing
-    /// none. The store watches `asker` already, since its launch.
+    /// Resolves each binary in `modules` and queues their placing in the `Code` of `asker`'s launch numbered `launch`;
+    /// or answers `debt` that the launch is not `asker`'s, or naming each binary not stored, placing none. Each entry
+    /// is kept from pruning while queued, not held past its copy.
     fn place(
         &mut self,
         debt: Debt<Placed>,
         launch: u64,
-        modules: Vec<Module>,
+        modules: Vec<Binary>,
         asker: ErasedActorRef,
         turn: &mut Turn<'_, Store>,
     ) -> Result<(), Fault> {
@@ -197,9 +197,9 @@ impl Open {
         }
         let mut found = Vec::new();
         let mut missing = Vec::new();
-        for Module { binary, path } in modules {
+        for binary in modules {
             match self.shelves.find(&binary) {
-                Some(hash) => found.push(PlacedModule { path, hash }),
+                Some(hash) => found.push(hash),
                 None => missing.push(binary),
             }
         }
@@ -207,11 +207,11 @@ impl Open {
             turn.answer(debt, &Placed::NotStored { modules: missing })?;
             return Ok(());
         }
-        for module in &found {
-            self.shelves.hold(module.hash, asker);
-            self.unwritten.record(module.hash);
+        for hash in &found {
+            self.shelves.touch(*hash);
+            self.unwritten.record(*hash);
         }
-        self.queue.push_back(Waiting::Place { debt, launch, modules: found });
+        self.queue.push_back(Waiting::Place { debt, launch, hashes: found });
 
         Ok(())
     }
@@ -271,9 +271,11 @@ impl Open {
                 turn.run(&Issue { hash, copy, launch }, &Issuing)?;
                 Lane::Issuing { debt, hash, launch }
             }
-            Waiting::Place { debt, launch, modules } => {
-                turn.run(&Deliver { launch, modules: modules.clone() }, &Delivering)?;
-                Lane::Placing { debt, modules }
+            Waiting::Place { debt, launch, hashes } => {
+                let unique: Vec<StoreHash> =
+                    hashes.iter().copied().collect::<BTreeSet<StoreHash>>().into_iter().collect();
+                turn.run(&Deliver { launch, hashes: unique }, &Delivering)?;
+                Lane::Placing { debt, hashes }
             }
             Waiting::Recall { copies, codes } => {
                 turn.run(&Recall { copies, codes }, &Recalling)?;
@@ -329,8 +331,8 @@ impl Open {
 
     /// Answers the placing that came to `delivered`.
     fn delivered(&mut self, delivered: Delivered, turn: &mut Turn<'_, Store>) -> Result<(), Fault> {
-        let (debt, modules) = match mem::replace(&mut self.lane, Lane::Idle) {
-            Lane::Placing { debt, modules } => (debt, modules),
+        let (debt, hashes) = match mem::replace(&mut self.lane, Lane::Idle) {
+            Lane::Placing { debt, hashes } => (debt, hashes),
             // A placing is answered only while it runs, so this is never another job's lane.
             running
             @ (Lane::Idle | Lane::Stocking { .. } | Lane::Shelving | Lane::Issuing { .. } | Lane::Recalling) => {
@@ -339,7 +341,13 @@ impl Open {
             }
         };
         let placed = match delivered {
-            Delivered::Done => Placed::Ready { modules },
+            Delivered::Done => {
+                let paths = hashes
+                    .into_iter()
+                    .map(|hash| FilePath::parse(module_file(hash)))
+                    .collect::<Result<Vec<FilePath>, _>>();
+                paths.map_or(Placed::Failed, |paths| Placed::Ready { paths })
+            }
             Delivered::Failed => Placed::Failed,
         };
         turn.answer(debt, &placed)?;
@@ -347,9 +355,22 @@ impl Open {
         Ok(())
     }
 
+    /// Every entry queued to be placed in a launch's `Code`, kept from pruning until its copy runs.
+    fn placing_hashes(&self) -> BTreeSet<StoreHash> {
+        let mut protected = BTreeSet::new();
+        for waiting in &self.queue {
+            if let Waiting::Place { hashes, .. } = waiting {
+                protected.extend(hashes.iter().copied());
+            }
+        }
+
+        protected
+    }
+
     /// Fits the copy of `hash` into the index, noting what it changed to write.
     fn admit(&mut self, hash: StoreHash, bytes: u64, name: StoreName, most_bytes: u64) -> CheckedIn {
-        match self.shelves.admit(hash, bytes, name, most_bytes) {
+        let protected = self.placing_hashes();
+        match self.shelves.admit(hash, bytes, name, most_bytes, &protected) {
             Admitted::Stored { fresh, pruned } => {
                 self.unwritten.record(hash);
                 for gone in pruned {

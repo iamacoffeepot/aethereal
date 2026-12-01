@@ -6,8 +6,8 @@ use crate::Headless;
 use crate::errands::Errands;
 use aethereal_actor::Service;
 use aethereal_store::{
-    Copying, DropName, Keeping, Launching, PlacedModule, RecordFile, Recounting, Stockroom, Store, StoreHash,
-    StoreSettings, Uncopied, Unkept,
+    Copying, DropName, Keeping, Launching, RecordFile, Recounting, Stockroom, Store, StoreHash, StoreSettings,
+    Uncopied, Unkept,
 };
 use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
 use std::path::PathBuf;
@@ -113,9 +113,9 @@ impl Stockroom for StoreDirectory {
         Box::pin(async move { opening.await.unwrap_or(Err(Unkept)) })
     }
 
-    fn place(&self, launch: u64, modules: Vec<PlacedModule>) -> Keeping<'_> {
+    fn place(&self, launch: u64, hashes: Vec<StoreHash>) -> Keeping<'_> {
         let root = self.root.clone();
-        let placing = self.errands.ask(move || disk::place(&root, launch, &modules));
+        let placing = self.errands.ask(move || disk::place(&root, launch, &hashes));
 
         Box::pin(async move { placing.await.unwrap_or(Err(Unkept)) })
     }

@@ -108,9 +108,9 @@ impl Shelves {
         self.holds.iter().any(|holding| holding.hash == hash)
     }
 
-    /// Whether `hash` may be pruned: no name points at it, and it is neither pinned nor held.
-    fn is_prunable(&self, hash: StoreHash, record: &Record) -> bool {
-        let is_kept = record.pinned || self.is_named(hash) || self.is_held(hash);
+    /// Whether `hash` may be pruned: no name points at it, and it is neither pinned, held, nor in `protected`.
+    fn is_prunable(&self, hash: StoreHash, record: &Record, protected: &BTreeSet<StoreHash>) -> bool {
+        let is_kept = record.pinned || self.is_named(hash) || self.is_held(hash) || protected.contains(&hash);
 
         !is_kept
     }
@@ -139,6 +139,16 @@ impl Shelves {
         }
 
         Held::Done
+    }
+
+    /// Counts `hash` as used without holding it, when the store holds it.
+    pub fn touch(&mut self, hash: StoreHash) {
+        let count = self.next_count;
+        let Some(record) = self.entries.get_mut(&hash) else {
+            return;
+        };
+        record.used = count;
+        self.next_count += 1;
     }
 
     /// The entry `binary` names: none when the store holds no entry of that name or hash.
@@ -182,16 +192,24 @@ impl Shelves {
     }
 
     /// Fits the check-in of `bytes` bytes of `hash` under `name` within `most_bytes`: it takes the next count, its
-    /// name moves to it, and the entries it may prune go, the least recently used first, until the store is within
-    /// its budget. Bytes already in the store always fit, as they add none; new bytes that do not fit change nothing.
-    pub fn admit(&mut self, hash: StoreHash, bytes: u64, name: StoreName, most_bytes: u64) -> Admitted {
+    /// name moves to it, and the entries it may prune (none in `protected`) go, the least recently used first, until
+    /// the store is within its budget. Bytes already in the store always fit, as they add none; new bytes that do not
+    /// fit change nothing.
+    pub fn admit(
+        &mut self,
+        hash: StoreHash,
+        bytes: u64,
+        name: StoreName,
+        most_bytes: u64,
+        protected: &BTreeSet<StoreHash>,
+    ) -> Admitted {
         let fresh = !self.entries.contains_key(&hash);
         let count = self.count();
         let pinned = self.entries.get(&hash).is_some_and(|record| record.pinned);
         let record = Record { bytes, checked_in: count, used: count, pinned };
         self.entries.insert(hash, record);
         let moved_from = self.names.insert(name.clone(), hash);
-        let pruned = self.least_used_beyond(most_bytes);
+        let pruned = self.least_used_beyond(most_bytes, protected);
         let total = self.total_bytes() - pruned.iter().map(|(_, bytes)| bytes).sum::<u64>();
         let overflows = total > most_bytes;
         let refused = fresh && overflows;
@@ -212,9 +230,9 @@ impl Shelves {
 
     /// The prunable entries, least recently used first, with their sizes, that bring the store within `most_bytes`
     /// once gone: every prunable entry when even that does not.
-    fn least_used_beyond(&self, most_bytes: u64) -> Vec<(StoreHash, u64)> {
+    fn least_used_beyond(&self, most_bytes: u64, protected: &BTreeSet<StoreHash>) -> Vec<(StoreHash, u64)> {
         let mut prunable: Vec<(&StoreHash, &Record)> =
-            self.entries.iter().filter(|(hash, record)| self.is_prunable(**hash, record)).collect();
+            self.entries.iter().filter(|(hash, record)| self.is_prunable(**hash, record, protected)).collect();
         prunable.sort_by_key(|(_, record)| record.used);
         let mut total = self.total_bytes();
         let mut chosen = Vec::new();

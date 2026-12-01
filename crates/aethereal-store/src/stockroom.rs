@@ -1,7 +1,7 @@
 //! The host's stockroom, where the store's bytes and records are kept: a service the host serves its jobs (ADR-0034,
 //! ADR-0039).
 
-use crate::{DropName, PlacedModule, StoreHash};
+use crate::{DropName, StoreHash};
 use std::future::Future;
 use std::pin::Pin;
 
@@ -110,11 +110,10 @@ pub trait Stockroom: Send + Sync {
     /// its absolute path.
     fn open_code(&self, launch: u64) -> Launching<'_>;
 
-    /// Copies each of `modules`' entries to its path in the `Code` of the launch numbered `launch`, checking that its
-    /// bytes still hash to it, and making the directories its path names. Each is written beside its path and renamed
-    /// over it once whole, so a reader finds the old file or the new. A path is a `FilePath`, so none climbs out of
-    /// that `Code`.
-    fn place(&self, launch: u64, modules: Vec<PlacedModule>) -> Keeping<'_>;
+    /// Copies each of `hashes`' entries to `<hash>.wasm` in the `Code` of the launch numbered `launch`, checking that
+    /// its bytes still hash to it. Each is written beside its target and renamed into place once whole; one already
+    /// there is left as it is, since a file named for its hash never changes.
+    fn place(&self, launch: u64, hashes: Vec<StoreHash>) -> Keeping<'_>;
 
     /// Removes the launch copies `copies` name, and the `Code` of each launch `codes` numbers, with all it holds. One
     /// already gone, or never made, is not missed.

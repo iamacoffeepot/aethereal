@@ -3,8 +3,7 @@
 //! its `MintToken` and `Minted`, `spawn_engine` its `SpawnEngine`, `terminate_engine` its `TerminateEngine`, and
 //! `place_modules` its `PlaceModules` (ADR-0040).
 
-use aethereal_data::{Json, Plain};
-use aethereal_store::PlacedModule;
+use aethereal_data::{FilePath, Json, Plain};
 
 /// Which of an engine's tools `describe_engine` shows, and how much of each.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -95,10 +94,10 @@ pub struct SpawnedEngine {
     pub engine: u32,
 }
 
-/// The modules `place_modules` placed: each one's path in the engine's `Code`, and the hash of the build there, which
-/// the engine's `publish` answers as the module's hash.
+/// The paths `place_modules` placed in the engine's `Code`, each `<hash>.wasm` in the order asked, ready to pass to
+/// the engine's own `publish`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.link.placed_modules")]
 pub struct PlacedModules {
-    pub modules: Vec<PlacedModule>,
+    pub paths: Vec<FilePath>,
 }

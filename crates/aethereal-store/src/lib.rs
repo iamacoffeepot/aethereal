@@ -39,7 +39,7 @@ pub use launch::{Binary, Launch, Launched};
 pub use list::{Entry, ListStored, Stored};
 pub use name::StoreName;
 pub use pin::{Pin, Pinned, Unpin};
-pub use place::{Module, Place, Placed, PlacedModule};
+pub use place::{Place, Placed, module_file};
 pub use settings::{StoreConfig, StoreSettings};
 pub use stockroom::{
     Copied, Copying, Keeping, Launching, NamesFile, RecordFile, Recounting, Shelf, Stockroom, Uncopied, Unkept,

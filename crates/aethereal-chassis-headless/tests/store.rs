@@ -4,10 +4,10 @@
 use aethereal_actor::Held as Debt;
 use aethereal_actor::{Answered, Fault, Later, Turn, actor, path};
 use aethereal_chassis_headless::Headless;
-use aethereal_data::{Bound, Budget, DecodeError, Plain, Schema, SchemaNodes, from_bytes, from_json};
+use aethereal_data::{Bound, Budget, DecodeError, FilePath, Plain, Schema, SchemaNodes, from_bytes, from_json};
 use aethereal_store::{
-    Binary, CheckIn, CheckedIn, Entry, Held, Hold, Launch, Launched, ListStored, Pin, Pinned, Store, StoreHash,
-    StoreName, StoreSettings, StoredBinary,
+    Binary, CheckIn, CheckedIn, Entry, Held, Hold, Launch, Launched, ListStored, Pin, Pinned, Place, Placed, Store,
+    StoreHash, StoreName, StoreSettings, StoredBinary, module_file,
 };
 use aethereal_substrate::Host;
 use aethereal_substrate::harness::{Harness, Unheard};
@@ -679,4 +679,56 @@ fn a_check_in_under_a_name_that_spells_a_hash_is_refused_where_it_is_read() {
     let rule = "a name is 1 to 128 of ASCII letters, digits, `_`, `-`, and `.`, and not the 64 lowercase hexadecimal \
                 digits that spell a hash";
     assert_eq!(read, Err(DecodeError::Refused { name: "StoreName", rule }));
+}
+
+#[test]
+fn placing_a_module_copies_it_as_its_hash_and_does_not_hold_it_past_the_copy() -> Result<(), Unheard> {
+    // Catches a `Place` that permanently holds every placed guest module until the engine ends (leaking obsolete
+    // builds against the byte budget), a `Place` that fails to copy the verified bytes under `<hash>.wasm`, a missing
+    // binary in a batch placing the others, and a wrong launch number accepted.
+    let dir = Dir::new("place-prunable");
+    let mut harness = store(dir.settings(24, 1 << 10))?;
+    let _ = stored(&mut harness, &dir.file("engine", b"engine!!"), "engine")?;
+    let (v1, _) = stored(&mut harness, &dir.file("v1", b"guest-v1"), "guest")?;
+    let (v2, _) = stored(&mut harness, &dir.file("v2", b"guest-v2"), "guest")?;
+    let Launched::Ready { code, launch: launch_id, .. } = launch(&mut harness, Binary::Named(name("engine")))? else {
+        panic!("the engine is launched");
+    };
+    let store_ref = harness.root::<Store>();
+
+    let asked = harness.ask(store_ref, &Place { launch: launch_id, modules: vec![Binary::Hash(v1)] })?;
+    let Answered::Yes(placed) = harness.answer(asked)? else {
+        panic!("the store answers a place");
+    };
+    let missing_asked = harness
+        .ask(store_ref, &Place { launch: launch_id, modules: vec![Binary::Hash(v2), Binary::Named(name("absent"))] })?;
+    let Answered::Yes(missing) = harness.answer(missing_asked)? else {
+        panic!("the store answers a missing place");
+    };
+    let wrong_asked = harness.ask(store_ref, &Place { launch: launch_id + 99, modules: vec![Binary::Hash(v1)] })?;
+    let Answered::Yes(wrong) = harness.answer(wrong_asked)? else {
+        panic!("the store answers an unknown launch");
+    };
+
+    let Ok(expected_path) = FilePath::parse(module_file(v1)) else {
+        panic!("a store hash followed by `.wasm` conforms");
+    };
+    assert_eq!(placed, Placed::Ready { paths: vec![expected_path] });
+    assert_eq!(missing, Placed::NotStored { modules: vec![Binary::Named(name("absent"))] });
+    assert_eq!(wrong, Placed::NotLaunched);
+    let placed_file = PathBuf::from(&code).join(module_file(v1));
+    assert_eq!(fs::read(&placed_file).ok(), Some(b"guest-v1".to_vec()));
+    assert!(!PathBuf::from(&code).join(module_file(v2)).exists(), "a refused batch places nothing");
+    let v1_held = entries(&mut harness)?.into_iter().find(|entry| entry.hash == v1).map(|entry| entry.held);
+    assert_eq!(v1_held, Some(false), "a placed module is not held once copied");
+
+    // Budget is 24 bytes: engine (8, held) + v2 (8, named) + v1 (8, unnamed and unheld). Checking in an 8-byte build
+    // must prune v1 while leaving the already-placed copy in `Code` intact.
+    let (other, _) = stored(&mut harness, &dir.file("other", b"other!!!"), "other")?;
+    let kept = hashes(&mut harness)?;
+    assert!(!kept.contains(&v1), "the unheld placed build was pruned: {kept:?}");
+    assert!(kept.contains(&other), "the new build fit once the placed build was pruned");
+    assert_eq!(fs::read(&placed_file).ok(), Some(b"guest-v1".to_vec()), "the engine's placed copy stays intact");
+
+    Ok(())
 }

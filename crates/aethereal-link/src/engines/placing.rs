@@ -4,20 +4,20 @@
 use super::{Came, Engines, Linked, Spawned, Standing};
 use aethereal_actor::{ActorRef, Fault, Held, Reply, Turn};
 use aethereal_data::{Bound, Plain};
-use aethereal_store::{Module, Placed};
+use aethereal_store::{Binary, Placed};
 
 /// What the agent asks of the hub's `place_modules`: stored modules copied into the `Code` of the engine linked as
-/// `engine`, which the hub spawned, each at the path it names, for the engine's own `publish` to name. A spawn is asked
-/// it by `Engines` as it was asked.
+/// `engine`, which the hub spawned, each as `<hash>.wasm`, for the engine's own `publish` to name. A spawn is asked it
+/// by `Engines` as it was asked.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.link.place_modules")]
 pub struct PlaceModules {
     /// The engine whose `Code` the modules go in, by its id.
     #[flag(position)]
     pub engine: u32,
-    /// Each stored binary, by a name or its 64-digit hash, and the path in `Code` it is placed at.
+    /// Each stored binary, by a name or its 64-digit hash.
     #[flag]
-    pub modules: Vec<Module>,
+    pub modules: Vec<Binary>,
 }
 
 /// What `Engines` and a spawn keep for the place they asked on: the request, answered as the place was.

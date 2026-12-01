@@ -25,7 +25,7 @@ use aethereal_link::{
 };
 use aethereal_process::{ExitStatus, Processes, ProcessesSettings};
 use aethereal_store::{
-    Binary, CheckIn, CheckedIn, Module, PlacedModule, Store, StoreHash, StoreName, StoreSettings, StoredBinary,
+    Binary, CheckIn, CheckedIn, Store, StoreHash, StoreName, StoreSettings, StoredBinary, module_file,
 };
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Halted, Host, Lifecycle, Program};
@@ -693,16 +693,20 @@ fn check_in(harness: &mut Harness<Headless>, dir: &Dir, name: &str, bytes: &[u8]
     Ok(hash)
 }
 
-/// The path `text` spells in `Code`.
-fn path(text: &'static str) -> FilePath {
-    FilePath::new(text)
+/// The path in `Code` of a stored module with hash `hash`.
+fn hash_path(hash: StoreHash) -> FilePath {
+    let Ok(path) = FilePath::parse(module_file(hash)) else {
+        panic!("a store hash followed by `.wasm` conforms as a `FilePath`");
+    };
+
+    path
 }
 
-/// What `publish`, called on engine `engine` through the hub's `call_tool`, answers of the module at `path` in its
-/// `Code`: its record, read back from the JSON the hub converted it to.
-fn published(harness: &mut Harness<Headless>, engine: u32, path: FilePath) -> Result<PublishRecord, Unheard> {
+/// What `publish`, called on engine `engine` through the hub's `call_tool`, answers of `paths` in its `Code`: its
+/// record, read back from the JSON the hub converted it to.
+fn published(harness: &mut Harness<Headless>, engine: u32, paths: Vec<FilePath>) -> Result<PublishRecord, Unheard> {
     let budget = &mut Budget::new(WALK_BYTES);
-    let publish = Publish { path };
+    let publish = Publish { paths };
     let written = to_json(&SchemaNodes::of(&Publish::SHAPE), &bytes_of(&publish), budget)
         .and_then(|text| Json::parse(text, budget));
     let Ok(input) = written else {
@@ -719,19 +723,14 @@ fn published(harness: &mut Harness<Headless>, engine: u32, path: FilePath) -> Re
     Ok(record)
 }
 
-/// Whether `record` publishes the echo guest's kinds: its module was taken in as code, and makes the echo's mover.
-fn makes_the_echo(record: &PublishRecord) -> bool {
-    record.kinds.iter().any(|numbered| numbered.kind == echo::Mover::NAME)
-}
-
 #[test]
-fn a_module_placed_in_a_spawned_engines_code_is_published_there_by_its_path_and_a_second_placed_over_it_replaces_it()
+fn a_module_placed_in_a_spawned_engines_code_is_published_by_its_returned_path_and_a_rebuild_replaces_its_head()
 -> Result<(), Unheard> {
     // Catches a spawned engine started without `--code` naming the `Code` the store made for it, so it reads another
-    // directory and finds nothing at the path; a module copied anywhere but the path asked in that `Code`, or not
-    // whole; a module placed by its name or its hash resolved to another build; and a path written over in place of
-    // replaced, or not at all, so the engine's second publish of the same path reads the first build. The publish
-    // answers the hash of the bytes it read, so each is checked against the build placed.
+    // directory and finds nothing at the path; a module copied under a name other than `<hash>.wasm` or not whole; a
+    // module placed by its name or its hash resolved to another build; a rebuild overwriting the earlier build's file
+    // or failing to replace its kind's head when published under its new `<hash>.wasm` path; and a batch with a
+    // missing binary placing the other modules instead of refusing all or none.
     let dir = Dir::new("place");
     let (mut harness, _, _) = hub(&dir, 60_000)?;
     let first = check_in(&mut harness, &dir, "echo", ECHO)?;
@@ -745,74 +744,49 @@ fn a_module_placed_in_a_spawned_engines_code_is_published_there_by_its_path_and_
     let Ok(echo) = StoreName::parse("echo") else {
         panic!("the name conforms");
     };
+    let Ok(missing) = StoreName::parse("never-checked-in") else {
+        panic!("the name conforms");
+    };
 
-    let by_name =
-        PlaceModules { engine, modules: vec![Module { binary: Binary::Named(echo), path: path("echo.wasm") }] };
+    let by_name = PlaceModules { engine, modules: vec![Binary::Named(echo.clone())] };
     let placing = called(&mut harness, "place_modules", &by_name)?;
     let placed_first: PlacedModules = output(&mut harness, placing);
-    let published_first = published(&mut harness, engine, path("echo.wasm"))?;
-    let by_hash =
-        PlaceModules { engine, modules: vec![Module { binary: Binary::Hash(second), path: path("echo.wasm") }] };
+    let published_first = published(&mut harness, engine, placed_first.paths.clone())?;
+    let by_hash = PlaceModules { engine, modules: vec![Binary::Hash(second)] };
     let placing = called(&mut harness, "place_modules", &by_hash)?;
     let placed_second: PlacedModules = output(&mut harness, placing);
-    let published_second = published(&mut harness, engine, path("echo.wasm"))?;
+    let published_second = published(&mut harness, engine, placed_second.paths.clone())?;
+    let partial = called(
+        &mut harness,
+        "place_modules",
+        &PlaceModules { engine, modules: vec![Binary::Named(echo), Binary::Named(missing)] },
+    )?;
+    let unknown_engine =
+        called(&mut harness, "place_modules", &PlaceModules { engine: 99, modules: vec![Binary::Hash(first)] })?;
 
-    assert_eq!(placed_first.modules, vec![PlacedModule { path: path("echo.wasm"), hash: first }]);
-    assert_eq!(published_first.blob, first.to_string());
-    assert!(makes_the_echo(&published_first), "{published_first:?}");
-    assert_eq!(placed_second.modules, vec![PlacedModule { path: path("echo.wasm"), hash: second }]);
-    assert_eq!(published_second.blob, second.to_string());
-    assert!(makes_the_echo(&published_second), "{published_second:?}");
-
-    Ok(())
-}
-
-/// `place_modules`' input with each path as plain text, which the tool reads as a `PlaceModules`: the same bytes, so
-/// a path no `FilePath` spells can be written.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.test.place_modules_text")]
-struct PlaceText {
-    engine: u32,
-    modules: Vec<ModuleText>,
-}
-
-/// One module of a [`PlaceText`]: a binary and a path, each as text.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.test.module_text")]
-struct ModuleText {
-    binary: String,
-    path: String,
-}
-
-#[test]
-fn a_path_that_climbs_out_of_code_or_starts_at_the_root_is_refused_and_nothing_is_placed() -> Result<(), Unheard> {
-    // Catches a path taken as text and joined onto the engine's `Code`, so `..` climbs out of it into the store or
-    // beyond and an absolute path replaces it outright: either would let `place_modules` write a stored build over
-    // any file the hub can write.
-    let dir = Dir::new("place-escapes");
-    let (mut harness, _, _) = hub(&dir, 60_000)?;
-    check_in(&mut harness, &dir, "echo", ECHO)?;
-    let Spawn::Linked { engine } = spawn(&mut harness, spawnee(), args(Behaviour::Links, &dir))? else {
-        panic!("the engine links");
+    let first_path = hash_path(first);
+    let second_path = hash_path(second);
+    assert_eq!(placed_first.paths, vec![first_path.clone()]);
+    assert_eq!(placed_second.paths, vec![second_path.clone()]);
+    let PublishRecord::Published { modules: first_modules, .. } = published_first else {
+        panic!("the first publish succeeds: {published_first:?}");
     };
-    let escaping = dir.0.join("escaped.wasm").display().to_string();
-
-    let mut refusals = Vec::new();
-    // The engine's `Code` is `store/code/0` in the test's directory, so each path below names `escaped.wasm` there.
-    let climbing = [String::from("../../../escaped.wasm"), String::from("lib/../../../../escaped.wasm")];
-    for path in climbing.into_iter().chain([escaping.clone()]) {
-        let module = ModuleText { binary: String::from("echo"), path };
-        let refusal = called(&mut harness, "place_modules", &PlaceText { engine, modules: vec![module] })?;
-        refusals.push(refusal);
-    }
-
-    for refusal in &refusals {
-        assert!(refuses(refusal, "the input of `place_modules`"), "{refusal:?}");
-    }
-    assert!(!PathBuf::from(&escaping).exists(), "nothing is written outside the engine's `Code`");
-    let code = dir.0.join("store").join("code");
-    let placed = fs::read_dir(code.join("0")).map(Iterator::count);
-    assert_eq!(placed.ok(), Some(0), "nothing is placed in the engine's `Code`");
+    assert_eq!(first_modules.len(), 1);
+    assert_eq!(first_modules[0].path, first_path);
+    assert_eq!(first_modules[0].blob, first.to_string());
+    assert!(first_modules[0].kinds.contains(&echo::Mover::NAME), "{first_modules:?}");
+    let PublishRecord::Published { modules: second_modules, .. } = published_second else {
+        panic!("the second publish succeeds: {published_second:?}");
+    };
+    assert_eq!(second_modules.len(), 1);
+    assert_eq!(second_modules[0].path, second_path);
+    assert_eq!(second_modules[0].blob, second.to_string());
+    assert!(second_modules[0].kinds.contains(&echo::Mover::NAME), "{second_modules:?}");
+    let code = dir.0.join("store").join("code").join("0");
+    assert!(code.join(module_file(first)).is_file(), "the first build stays untouched beside the second");
+    assert!(code.join(module_file(second)).is_file(), "the second build is placed under its own hash");
+    assert!(refuses(&partial, "no binary is stored by never-checked-in"), "{partial:?}");
+    assert!(refuses(&unknown_engine, "not one this hub spawned"), "{unknown_engine:?}");
 
     Ok(())
 }

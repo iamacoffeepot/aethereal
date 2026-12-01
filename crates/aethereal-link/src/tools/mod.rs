@@ -141,8 +141,8 @@ struct Converted {
 /// for a token, and answers it with the arguments to start an engine with, for an engine the agent starts itself.
 /// `spawn_engine` asks `Engines` to spawn an engine from the store, and answers its id once it has linked, or refuses
 /// saying how the spawn failed; `terminate_engine` asks `Engines` to terminate an engine, spawned or not; and
-/// `place_modules` asks `Engines` to place stored modules in the `Code` of an engine it spawned, and answers each path
-/// with the hash of the build placed there.
+/// `place_modules` asks `Engines` to place stored modules in the `Code` of an engine it spawned, each as
+/// `<hash>.wasm`, and answers those paths in the order asked.
 ///
 /// An engine's id is a `u32`, as `Engines` counts them: a 64-bit integer's JSON form is a string (ADR-0007), and an
 /// agent writes the `3` it was shown. `list_engines` takes and answers the link's own `ListEngines` and `EngineList`,
@@ -518,12 +518,11 @@ impl Tool for EngineTools {
             ),
             ToolSheet::of::<PlaceModules>(
                 PLACE_MODULES,
-                "Places guest modules checked into the store in the `Code` of an engine this hub spawned, each at \
-                 the path in `Code` it names, so the engine's own `publish` can name that path. Each module is a \
-                 stored binary, by a name or its 64-digit hash; a path is lower-case segments joined by `/`, never \
-                 `.`, `..`, or absolute. A file already at a path is replaced whole. Answers each path with the hash \
-                 of the build placed there, which `publish` answers as the module's hash. Refused, placing nothing, \
-                 for a module not stored or an engine the hub did not spawn, and when a session did not start it.",
+                "Places guest modules checked into the store in the `Code` of an engine this hub spawned, each as \
+                 `<hash>.wasm`, so the engine's own `publish` can take the returned paths directly. Each module is a \
+                 stored binary, by a name or its 64-digit hash. Answers the paths placed in `Code`, in the order \
+                 asked. Refused, placing nothing, for a module not stored or an engine the hub did not spawn, and \
+                 when a session did not start it.",
                 Output::Value(SchemaNodes::of(&PlacedModules::SHAPE)),
             ),
             ToolSheet::of::<TerminateEngine>(
@@ -627,11 +626,11 @@ fn spawned(answered: Answered<Spawn>) -> Result<Outcome, Fault> {
     Ok(called)
 }
 
-/// What `place_modules` answers of what placing in engine `engine`'s `Code` came to: each path and the hash placed
-/// there, and otherwise a refusal saying why.
+/// What `place_modules` answers of what placing in engine `engine`'s `Code` came to: each path placed there, and
+/// otherwise a refusal saying why.
 fn placed(answered: Answered<Placed>, engine: u32) -> Result<Outcome, Fault> {
     let called = match answered {
-        Answered::Yes(Placed::Ready { modules }) => Outcome::Output(to_bytes(&PlacedModules { modules })?),
+        Answered::Yes(Placed::Ready { paths }) => Outcome::Output(to_bytes(&PlacedModules { paths })?),
         Answered::Yes(Placed::NotStored { modules }) => {
             let names: Vec<String> = modules.iter().map(Binary::to_string).collect();
             refused(format!("nothing was placed: no binary is stored by {}", names.join(", ")))
@@ -640,9 +639,7 @@ fn placed(answered: Answered<Placed>, engine: u32) -> Result<Outcome, Fault> {
             "engine {engine} is not one this hub spawned, linked and running: only an engine `spawn_engine` started \
              has a `Code` the hub places in"
         )),
-        Answered::Yes(Placed::Failed) => {
-            refused("the hub could not place every module: each path holds its old module or its new one")
-        }
+        Answered::Yes(Placed::Failed) => refused("the hub could not place every module"),
         Answered::No(_) => refused("`Engines` did not answer"),
     };
 

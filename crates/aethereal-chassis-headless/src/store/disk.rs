@@ -1,6 +1,6 @@
 //! What the native stockroom does to the disk, each blocking on its thread (ADR-0039, ADR-0040, ADR-0054).
 
-use aethereal_store::{Copied, NamesFile, PlacedModule, RecordFile, Shelf, StoreHash, Uncopied, Unkept};
+use aethereal_store::{Copied, NamesFile, RecordFile, Shelf, StoreHash, Uncopied, Unkept, module_file};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -379,26 +379,27 @@ pub fn open_code(root: &Path, launch: u64) -> Result<String, Unkept> {
     path::absolute(&code).map_err(|_| Unkept)?.into_os_string().into_string().map_err(|_| Unkept)
 }
 
-/// Copies each of `modules`' entries in the store at `root` to its path in the `Code` of the launch numbered `launch`,
-/// checking its bytes still hash to it, each written beside its path and renamed over it once whole. A path is a
-/// `FilePath`, whose segments are never `.` or `..` and never begin a path at the root, so each lands inside that
-/// `Code`. It stops at the first that is not placed; those before it stay placed.
-pub fn place(root: &Path, launch: u64, modules: &[PlacedModule]) -> Result<(), Unkept> {
+/// Copies each of `hashes`' entries in the store at `root` to `<hash>.wasm` in the `Code` of the launch numbered
+/// `launch`, checking its bytes still hash to it. Each is written beside its target and renamed into place once whole;
+/// one already there is left as it is, since a file named for its hash never changes. It stops at the first that is
+/// not placed; those before it stay placed.
+pub fn place(root: &Path, launch: u64, hashes: &[StoreHash]) -> Result<(), Unkept> {
     let code = code_of(root, launch);
     let entries = root.join(ENTRIES);
-    for PlacedModule { path, hash } in modules {
-        let file = code.join(path.as_str());
-        place_one(&bytes_file(&entries, *hash), &file, *hash).map_err(|_| Unkept)?;
+    for hash in hashes {
+        let file = code.join(module_file(*hash));
+        place_one(&bytes_file(&entries, *hash), &code, &file, *hash).map_err(|_| Unkept)?;
     }
 
     Ok(())
 }
 
-/// Copies `source`, checked against `hash`, to `file`, through a file beside it renamed over it once whole, and syncs
-/// the directory, making the directories `file` is in.
-fn place_one(source: &Path, file: &Path, hash: StoreHash) -> io::Result<()> {
-    let directory = file.parent().ok_or_else(|| io::Error::from(ErrorKind::InvalidInput))?;
-    fs::create_dir_all(directory)?;
+/// Copies `source`, checked against `hash`, to `file` inside `code`, through a file beside it renamed into place once
+/// whole, and syncs `code`. If `file` is already there, it holds the verified bytes of `hash` and is left untouched.
+fn place_one(source: &Path, code: &Path, file: &Path, hash: StoreHash) -> io::Result<()> {
+    if file.try_exists()? {
+        return Ok(());
+    }
     let mut part = OsString::from(file);
     part.push(PART);
     let part = PathBuf::from(part);
@@ -409,7 +410,7 @@ fn place_one(source: &Path, file: &Path, hash: StoreHash) -> io::Result<()> {
     }
     placed?;
 
-    sync_dir(directory)
+    sync_dir(code)
 }
 
 /// Removes each of the launch copies `copies` from `running/`, and the `Code` of each launch `codes` numbers, with all
