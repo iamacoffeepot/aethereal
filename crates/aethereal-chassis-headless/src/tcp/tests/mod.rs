@@ -17,6 +17,8 @@ use aethereal_tcp::{
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::num::NonZeroU32;
+use std::sync::Mutex;
+use std::task::{Context, Poll, Waker};
 
 /// A dialer on `threads` threads, giving each address a second.
 fn dialers(threads: usize) -> Dialers {

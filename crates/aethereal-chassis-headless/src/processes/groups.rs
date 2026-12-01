@@ -2,6 +2,7 @@
 //! pair, started and waited on by a thread of its own, its stderr's head and tail kept by another (ADR-0040).
 
 use super::head_and_tail::HeadAndTail;
+use crate::blocking::{Deliver, Oneshot};
 use aethereal_process::{
     Environment, ExitStatus, Exited, Exiting, Invocation, Launcher, PipeEnd, Signal, Starting, Stdio, Unstarted,
     Unwaited,
@@ -9,16 +10,14 @@ use aethereal_process::{
 use aethereal_tcp::Socket;
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::future::{self, Future};
+use std::future;
 use std::io::{self, ErrorKind};
-use std::mem::{self, MaybeUninit};
+use std::mem::MaybeUninit;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::pin::Pin;
 use std::process::{Child, Command, ExitStatus as WaitStatus, Stdio as ChildStdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::task::{Context, Poll, Waker};
 use std::thread;
 use std::time::Duration;
 
@@ -59,7 +58,7 @@ struct State {
 /// A program started, and its exit, which its thread delivers.
 struct Program {
     group: Group,
-    exit: Arc<Mutex<Delivery<Result<Exited, Unwaited>>>>,
+    exit: Oneshot<Result<Exited, Unwaited>>,
 }
 
 /// Where a program's process group stands.
@@ -73,60 +72,43 @@ enum Group {
     Reaped,
 }
 
-/// Where a start or an exit stands, as the thread that delivers it and the job that polls it both see it. A lock, as
-/// the two are on different threads and either may come first.
-enum Delivery<T> {
-    /// Asked, and not yet polled.
-    Asked,
-    /// Polled before it was delivered: woken once it is.
-    Polled(Waker),
-    /// Delivered.
-    Done(T),
-    /// Handed to the job that polled it.
-    Handed,
-}
-
-/// What came of a delivery never delivered, or polled again once handed.
-struct Lost;
-
 impl Launcher for ProcessGroups {
     fn start(&self, process: u64, invocation: Invocation) -> Starting<'_> {
         let Ok((command, kept)) = command(invocation) else {
             return Box::pin(future::ready(Err(Unstarted)));
         };
-        let started = Arc::new(Mutex::new(Delivery::Asked));
-        let exit = Arc::new(Mutex::new(Delivery::Asked));
-        let is_new = self.shared.admit(process, Program { group: Group::Starting, exit: Arc::clone(&exit) });
+        let (deliver_started, started) = Oneshot::pair();
+        let (deliver_exit, exit) = Oneshot::pair();
+        let is_new = self.shared.admit(process, Program { group: Group::Starting, exit });
         if !is_new {
             return Box::pin(future::ready(Err(Unstarted)));
         }
 
         let shared = Arc::clone(&self.shared);
-        let starting = Arc::clone(&started);
         #[allow(clippy::disallowed_methods)] // The native host owns the real threads (ADR-0001).
         let spawned = thread::Builder::new()
             .name(format!("aethereal-process-{process}"))
-            .spawn(move || keep(&shared, process, command, &starting, &exit));
+            .spawn(move || keep(&shared, process, command, deliver_started, deliver_exit));
         if spawned.is_err() {
             self.shared.state().programs.remove(&process);
             return Box::pin(future::ready(Err(Unstarted)));
         }
 
         Box::pin(async move {
-            let started = Awaited { delivery: started }.await.unwrap_or(Err(Unstarted));
+            let started = started.await.unwrap_or(Err(Unstarted));
 
             started.map(|()| kept)
         })
     }
 
     fn wait(&self, process: u64) -> Exiting<'_> {
-        let found = self.shared.state().programs.get(&process).map(|program| Arc::clone(&program.exit));
+        let found = self.shared.state().programs.get(&process).map(|program| program.exit.clone());
         let Some(exit) = found else {
             return Box::pin(future::ready(Err(Unwaited)));
         };
 
         Box::pin(async move {
-            let exited = Awaited { delivery: exit }.await;
+            let exited = exit.await;
             self.shared.state().programs.remove(&process);
             exited.unwrap_or(Err(Unwaited))
         })
@@ -247,12 +229,12 @@ fn keep(
     shared: &Shared,
     process: u64,
     mut command: Command,
-    started: &Mutex<Delivery<Result<(), Unstarted>>>,
-    exit: &Mutex<Delivery<Result<Exited, Unwaited>>>,
+    started: Deliver<Result<(), Unstarted>>,
+    exit: Deliver<Result<Exited, Unwaited>>,
 ) {
     if shared.abort_if_dropped(process) {
         drop(command);
-        deliver(started, Err(Unstarted));
+        started.deliver(Err(Unstarted));
         return;
     }
     let stderr = Arc::new(HeadAndTail::default());
@@ -265,16 +247,16 @@ fn keep(
         Ok(child) => child,
         Err(unstarted) => {
             shared.state().programs.remove(&process);
-            deliver(started, Err(unstarted));
+            started.deliver(Err(unstarted));
             return;
         }
     };
     let leader = child.id();
     if !register_or_kill(shared, process, &mut child) {
-        deliver(started, Err(Unstarted));
+        started.deliver(Err(Unstarted));
         return;
     }
-    deliver(started, Ok(()));
+    started.deliver(Ok(()));
 
     let reaped = if has_exited(leader) {
         reap_locked(shared, process, &mut child)
@@ -285,7 +267,7 @@ fn keep(
         reaped
     };
     let exited = reaped.map(status).map_err(|_| Unwaited);
-    deliver(exit, exited.map(|status| Exited { status, stderr: stderr.text(DRAIN_WITHIN) }));
+    exit.deliver(exited.map(|status| Exited { status, stderr: stderr.text(DRAIN_WITHIN) }));
 }
 
 /// Marks `process` as reaped and reaps `child` while holding the launcher's lock, so no signal can race with the OS
@@ -380,41 +362,6 @@ fn status(status: WaitStatus) -> ExitStatus {
     }
 }
 
-/// Hands `done` to what `delivery` tracks, waking the job that polled it.
-fn deliver<T>(delivery: &Mutex<Delivery<T>>, done: T) {
-    let was = mem::replace(&mut *delivered(delivery), Delivery::Done(done));
-    if let Delivery::Polled(waker) = was {
-        waker.wake();
-    }
-}
-
-/// Where a delivery stands, whatever a thread that panicked holding it left.
-fn delivered<T>(delivery: &Mutex<Delivery<T>>) -> MutexGuard<'_, Delivery<T>> {
-    delivery.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// A start or an exit, as the job that asked it polls it.
-struct Awaited<T> {
-    delivery: Arc<Mutex<Delivery<T>>>,
-}
-
-impl<T> Future for Awaited<T> {
-    type Output = Result<T, Lost>;
-
-    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut delivery = delivered(&self.delivery);
-        let was = mem::replace(&mut *delivery, Delivery::Handed);
-        match was {
-            Delivery::Done(done) => Poll::Ready(Ok(done)),
-            Delivery::Asked | Delivery::Polled(_) => {
-                *delivery = Delivery::Polled(context.waker().clone());
-                Poll::Pending
-            }
-            Delivery::Handed => Poll::Ready(Err(Lost)),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,16 +373,16 @@ mod tests {
         // launcher drops would otherwise spawn and orphan its child.
         let launcher = ProcessGroups::default();
         let shared = Arc::clone(&launcher.shared);
-        let started = Mutex::new(Delivery::Asked);
-        let exit = Arc::new(Mutex::new(Delivery::Asked));
-        assert!(shared.admit(1, Program { group: Group::Starting, exit: Arc::clone(&exit) }));
+        let (deliver_started, started) = Oneshot::pair();
+        let (deliver_exit, exit) = Oneshot::pair();
+        assert!(shared.admit(1, Program { group: Group::Starting, exit }));
         drop(launcher);
 
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "exit 0"]);
-        keep(&shared, 1, command, &started, &exit);
+        keep(&shared, 1, command, deliver_started, deliver_exit);
 
-        assert!(matches!(*delivered(&started), Delivery::Done(Err(Unstarted))));
+        assert!(matches!(pollster::block_on(started), Ok(Err(Unstarted))));
         assert!(shared.state().programs.is_empty());
     }
 
@@ -445,7 +392,7 @@ mod tests {
         // `Group::Starting` and signals nothing, so registering the child must see the drop and kill its group.
         let launcher = ProcessGroups::default();
         let shared = Arc::clone(&launcher.shared);
-        let exit = Arc::new(Mutex::new(Delivery::Asked));
+        let (_deliver_exit, exit) = Oneshot::pair();
         assert!(shared.admit(1, Program { group: Group::Starting, exit }));
 
         let mut command = Command::new("/bin/sh");
