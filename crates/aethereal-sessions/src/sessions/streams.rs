@@ -65,7 +65,7 @@ impl Sessions {
         (answered, number): (Answered<LogsDone>, Number),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(Feed { session, run }) = self.logging.answered(number) else {
+        let Some(Feed { session, run }) = self.logging.answered(turn, &answered, number)? else {
             return Ok(());
         };
         if let Answered::Yes(LogsDone::Failed(why)) = &answered {
@@ -111,10 +111,10 @@ impl Sessions {
     /// A container's attach ended: its state is asked for.
     pub(super) fn handle_detached(
         &mut self,
-        (_, number): (Answered<Detached>, Number),
+        (answered, number): (Answered<Detached>, Number),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(Feed { session, run }) = self.attaching.answered(number) else {
+        let Some(Feed { session, run }) = self.attaching.answered(turn, &answered, number)? else {
             return Ok(());
         };
 
@@ -329,7 +329,7 @@ impl Sessions {
         (answered, number): (Answered<EventsDone>, Number),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.watching.answered(number);
+        self.watching.answered(turn, &answered, number)?;
         turn.log(Level::Warn, format_args!("Docker's events of the sessions' containers ended: {answered:?}"));
 
         Ok(())

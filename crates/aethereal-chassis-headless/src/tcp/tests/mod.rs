@@ -225,15 +225,23 @@ impl Streamer {
     }
 
     #[answer]
-    fn unbound(&mut self, (_, number): (Answered<Unbound>, Number)) -> Result<(), Fault> {
-        self.accepting.answered(number);
+    fn unbound(
+        &mut self,
+        (answered, number): (Answered<Unbound>, Number),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.accepting.answered(turn, &answered, number)?;
 
         Ok(())
     }
 
     #[answer]
-    fn hung_up(&mut self, (answered, number): (Answered<HungUp>, Number)) -> Result<(), Fault> {
-        self.reading.answered(number);
+    fn hung_up(
+        &mut self,
+        (answered, number): (Answered<HungUp>, Number),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.reading.answered(turn, &answered, number)?;
         if let Answered::Yes(how) = answered {
             self.ended.push(how);
         }

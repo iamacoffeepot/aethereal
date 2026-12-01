@@ -3,8 +3,8 @@
 
 use Name::{A, B, L};
 use aethereal_actor::{
-    ActorRef, Answered, Anywhere, Beginning, Ended, Enough, Fault, Later, More, Number, Open, Part, Seated, Serving,
-    Speaks, Stream, StreamKey, Streams, Taken, Time, Turn, Unanswered, Unsent, actor,
+    ActorRef, Answered, Anywhere, Beginning, Due, Ended, Enough, Fault, Held, Later, More, Number, Open, Part, Seated,
+    Serving, Speaks, Stream, StreamKey, Streams, Taken, Time, Turn, Unanswered, Unsent, actor,
 };
 use aethereal_data::{Bound, Plain};
 use aethereal_substrate::{Clock, Engine};
@@ -511,15 +511,25 @@ impl Reader {
     }
 
     #[answer]
-    fn read_done(&mut self, (answered, number): (Answered<ReadDone>, Number)) -> Result<(), Fault> {
-        self.took.push(ended::<Files>(self.files.answered(number), answered));
+    fn read_done(
+        &mut self,
+        (answered, number): (Answered<ReadDone>, Number),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let tag = self.files.answered(turn, &answered, number)?;
+        self.took.push(ended::<Files>(tag, answered));
 
         Ok(())
     }
 
     #[answer]
-    fn log_done(&mut self, (answered, number): (Answered<LogDone>, Number)) -> Result<(), Fault> {
-        self.took.push(ended::<Logs>(self.logs.answered(number), answered));
+    fn log_done(
+        &mut self,
+        (answered, number): (Answered<LogDone>, Number),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let tag = self.logs.answered(turn, &answered, number)?;
+        self.took.push(ended::<Logs>(tag, answered));
 
         Ok(())
     }
@@ -617,8 +627,12 @@ impl Passerby {
     }
 
     #[answer]
-    fn read_done(&mut self, (_, number): (Answered<ReadDone>, Number)) -> Result<(), Fault> {
-        self.files.answered(number);
+    fn read_done(
+        &mut self,
+        (answered, number): (Answered<ReadDone>, Number),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.files.answered(turn, &answered, number)?;
 
         Ok(())
     }
@@ -807,5 +821,307 @@ fn a_receiver_outlives_an_asker_that_ended_before_its_request_was_handled() {
 
         let served = engine.state::<Library>(library).map(|library| library.served.last().copied());
         assert_eq!(served, Some(Some(Served::AskerGone(1))), "{parts:?} {hops}");
+    }
+}
+
+/// Request handled by [`BoundedReader`]: opens a stream from inside the request handler and holds the request open so
+/// the caller's deadline can expire while the stream runs.
+#[derive(Plain)]
+#[kind(name = "aether.test.stream.open_from_request")]
+struct OpenFromRequest {
+    chunks: u32,
+}
+
+/// Answer to [`OpenFromRequest`].
+#[derive(Plain)]
+#[kind(name = "aether.test.stream.ack")]
+struct Ack;
+
+/// Tells [`BoundedReader`] to grant credit for the rest of its held stream.
+#[derive(Plain)]
+#[kind(name = "aether.test.stream.resume")]
+struct Resume;
+
+/// Tells [`BoundedReader`] to open a stream carrying an explicit deadline.
+#[derive(Plain)]
+#[kind(name = "aether.test.stream.open_timed")]
+struct OpenTimed {
+    chunks: u32,
+    due_nanos: u64,
+}
+
+/// Configuration for [`BoundedReader`].
+#[derive(Bound)]
+#[kind(name = "aether.test.stream.bounded_reader_config")]
+struct BoundedReaderConfig {
+    library: ActorRef<Library>,
+}
+
+/// Opens a stream either from inside a bounded request handler (`Streams::open`, which must not inherit the request's
+/// deadline) or with an explicit deadline (`Streams::open_within`), holding credit after the first chunk so the test
+/// can advance the clock deterministically before the stream completes.
+#[derive(Bound)]
+#[kind(name = "aether.test.stream.bounded_reader")]
+struct BoundedReader {
+    library: ActorRef<Library>,
+    files: Streams<Files, Name>,
+    held: Option<Held<Ack>>,
+    open_stream: Option<Number>,
+    took: Vec<Took>,
+}
+
+#[actor]
+impl BoundedReader {
+    fn begin(config: BoundedReaderConfig) -> Result<Self, Fault> {
+        Ok(Self {
+            library: config.library,
+            files: Streams::new(NonZeroU32::MIN),
+            held: None,
+            open_stream: None,
+            took: Vec::new(),
+        })
+    }
+
+    #[request]
+    fn open_from_request(&mut self, request: OpenFromRequest, turn: &mut Turn<'_, Self>) -> Result<Later<Ack>, Fault> {
+        let (held, later) = turn.hold();
+        self.held = Some(held);
+        let number = self.files.open(turn, self.library.protocol(), Files::asking(request.chunks, None), A)?;
+        self.open_stream = Some(number);
+
+        Ok(later)
+    }
+
+    #[tell]
+    fn open_timed(&mut self, open: OpenTimed, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let number = self.files.open_within(
+            turn,
+            self.library.protocol(),
+            Files::asking(open.chunks, None),
+            A,
+            Due::Before(Time::from_nanos(open.due_nanos)),
+        )?;
+        self.open_stream = Some(number);
+
+        Ok(())
+    }
+
+    #[tell]
+    fn resume(&mut self, _: Resume, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(number) = self.open_stream else {
+            return Ok(());
+        };
+        if let Some(parts) = NonZeroU32::new(4) {
+            self.files.grant(turn, number, parts)?;
+        }
+
+        Ok(())
+    }
+
+    #[tell]
+    fn part(&mut self, part: Part<Files>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(Taken { kept, value, .. }) = self.files.part_held(turn, part) else {
+            return Ok(());
+        };
+        self.took.push(Took::Part { name: *kept, index: value.index });
+
+        Ok(())
+    }
+
+    #[answer]
+    fn read_done(
+        &mut self,
+        (answered, number): (Answered<ReadDone>, Number),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let name = self.files.answered(turn, &answered, number)?;
+        let how = match answered {
+            Answered::Yes(done) => Files::ended(done),
+            Answered::No(why) => Finished::No(why),
+        };
+        self.took.push(Took::Done { name: name.unwrap_or(Name::Unknown), how });
+
+        Ok(())
+    }
+}
+
+/// Configuration for [`DeadlineCaller`].
+#[derive(Bound)]
+#[kind(name = "aether.test.stream.deadline_caller_config")]
+struct DeadlineCallerConfig {
+    reader: ActorRef<BoundedReader>,
+    chunks: u32,
+    due_nanos: u64,
+}
+
+/// Sends [`OpenFromRequest`] with a tight deadline and records whether the request expired.
+#[derive(Bound)]
+#[kind(name = "aether.test.stream.deadline_caller")]
+struct DeadlineCaller {
+    reader: ActorRef<BoundedReader>,
+    expired: bool,
+}
+
+#[actor]
+impl DeadlineCaller {
+    fn begin(config: DeadlineCallerConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        turn.to(config.reader)
+            .within(Time::from_nanos(config.due_nanos))
+            .ask(&OpenFromRequest { chunks: config.chunks }, &Blank)?;
+
+        Ok(Self { reader: config.reader, expired: false })
+    }
+
+    #[answer]
+    fn ack(&mut self, (answered, _): (Answered<Ack>, Blank), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let expired = matches!(answered, Answered::No(Unanswered::Expired));
+        self.expired = expired;
+        if expired {
+            turn.to(self.reader).send(&Resume)?;
+        }
+
+        Ok(())
+    }
+}
+
+/// Triggers [`OpenTimed`] on [`BoundedReader`].
+#[derive(Bound)]
+#[kind(name = "aether.test.stream.timed_starter_config")]
+struct TimedStarterConfig {
+    reader: ActorRef<BoundedReader>,
+    chunks: u32,
+    due_nanos: u64,
+}
+
+/// Sends [`OpenTimed`] to [`BoundedReader`] in `begin`.
+#[derive(Plain)]
+#[kind(name = "aether.test.stream.timed_starter")]
+struct TimedStarter;
+
+#[actor]
+impl TimedStarter {
+    fn begin(config: TimedStarterConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        turn.to(config.reader).send(&OpenTimed { chunks: config.chunks, due_nanos: config.due_nanos })?;
+
+        Ok(Self)
+    }
+}
+
+#[test]
+fn a_stream_opened_from_a_request_handler_does_not_inherit_its_deadline() {
+    // Catches `Streams::open` inheriting the incoming request's `Due`, which would expire the stream once the
+    // request's deadline passes (ADR-0041).
+    for (parts, hops) in ENGINES {
+        let Some(parts) = NonZeroUsize::new(parts) else {
+            panic!("an engine has parts");
+        };
+        let mut engine = Engine::new(parts, 1024, 1 << 20, 1 << 20, hops).ready();
+        let Ok(library_id) = engine.add_root::<Library>(&1, Blank) else {
+            panic!("the library begins");
+        };
+        let Some(library_seat) = engine.table().seat(library_id) else {
+            panic!("the library is seated");
+        };
+        let library = Seated { id: library_id, seat: library_seat };
+
+        let Ok(reader_id) =
+            engine.add_root::<BoundedReader>(&(), BoundedReaderConfig { library: ActorRef::found(library) })
+        else {
+            panic!("the bounded reader begins");
+        };
+        let Some(reader_seat) = engine.table().seat(reader_id) else {
+            panic!("the bounded reader is seated");
+        };
+        let reader = Seated { id: reader_id, seat: reader_seat };
+
+        let Ok(caller_id) = engine.add_root::<DeadlineCaller>(
+            &(),
+            DeadlineCallerConfig { reader: ActorRef::found(reader), chunks: 3, due_nanos: 10 },
+        ) else {
+            panic!("the deadline caller begins");
+        };
+        let Some(caller_seat) = engine.table().seat(caller_id) else {
+            panic!("the deadline caller is seated");
+        };
+        let caller = Seated { id: caller_id, seat: caller_seat };
+
+        // Step at t = 0 until the first chunk arrives and the stream pauses on zero credit.
+        for _ in 0..8 {
+            engine.step(Time::ZERO, &Stopped);
+        }
+        assert_eq!(engine.state::<BoundedReader>(reader).map(|state| state.took.clone()), Some(vec![part(A, 0)]));
+
+        // Advance past the incoming request's deadline: the request expires at its caller, which then sends Resume.
+        // Because the stream did not inherit the request's deadline, it stays open and finishes all chunks cleanly.
+        for _ in 0..16 {
+            engine.step(Time::from_nanos(20), &Stopped);
+        }
+        assert_eq!(engine.state::<DeadlineCaller>(caller).map(|state| state.expired), Some(true));
+        assert_eq!(
+            engine.state::<BoundedReader>(reader).map(|state| state.took.clone()),
+            Some(vec![part(A, 0), part(A, 1), part(A, 2), done(A, Finished::Sent)]),
+            "{parts:?} {hops}",
+        );
+    }
+}
+
+#[test]
+fn an_expired_stream_sends_enough_so_its_receiver_frees_it() {
+    // Catches an expired stream whose asker drops it without sending `Enough`, leaving the receiver's `Serving`
+    // holding its `Held` and resources until the asker ends (ADR-0041).
+    for (parts, hops) in ENGINES {
+        let Some(parts) = NonZeroUsize::new(parts) else {
+            panic!("an engine has parts");
+        };
+        let mut engine = Engine::new(parts, 1024, 1 << 20, 1 << 20, hops).ready();
+        let Ok(library_id) = engine.add_root::<Library>(&1, Blank) else {
+            panic!("the library begins");
+        };
+        let Some(library_seat) = engine.table().seat(library_id) else {
+            panic!("the library is seated");
+        };
+        let library = Seated { id: library_id, seat: library_seat };
+
+        let Ok(reader_id) =
+            engine.add_root::<BoundedReader>(&(), BoundedReaderConfig { library: ActorRef::found(library) })
+        else {
+            panic!("the bounded reader begins");
+        };
+        let Some(reader_seat) = engine.table().seat(reader_id) else {
+            panic!("the bounded reader is seated");
+        };
+        let reader = Seated { id: reader_id, seat: reader_seat };
+
+        let Ok(_) = engine.add_root::<TimedStarter>(
+            &(),
+            TimedStarterConfig { reader: ActorRef::found(reader), chunks: 5, due_nanos: 10 },
+        ) else {
+            panic!("the timed starter begins");
+        };
+
+        // Step at t = 0 so chunk 0 arrives and Library is holding the stream waiting for more credit.
+        for _ in 0..8 {
+            engine.step(Time::ZERO, &Stopped);
+        }
+        assert_eq!(engine.state::<BoundedReader>(reader).map(|state| state.took.clone()), Some(vec![part(A, 0)]));
+        assert_eq!(engine.state::<Library>(library).map(|state| state.files_left.len()), Some(1));
+
+        // Advance to the stream's deadline: the asker receives `Expired` and `Streams::answered` sends `Enough`,
+        // so Library frees the stream even though BoundedReader stays alive.
+        for _ in 0..8 {
+            engine.step(Time::from_nanos(10), &Stopped);
+        }
+        assert_eq!(
+            engine.state::<BoundedReader>(reader).map(|state| state.took.clone()),
+            Some(vec![part(A, 0), done(A, Finished::No(Unanswered::Expired))]),
+            "{parts:?} {hops}",
+        );
+        assert_eq!(engine.state::<BoundedReader>(reader).map(|state| state.files.is_empty()), Some(true));
+        assert_eq!(
+            engine.state::<Library>(library).map(|state| state.served.clone()),
+            Some(vec![files(1), Served::Stopped(Which::Files)]),
+            "{parts:?} {hops}",
+        );
+        assert_eq!(engine.state::<Library>(library).map(|state| state.files_left.is_empty()), Some(true));
     }
 }

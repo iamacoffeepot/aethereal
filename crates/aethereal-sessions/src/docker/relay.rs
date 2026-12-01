@@ -197,7 +197,7 @@ impl Docker {
         (answered, upstream): (Answered<Finished>, Number),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(number) = self.receiving.answered(upstream) else {
+        let Some(number) = self.receiving.answered(turn, &answered, upstream)? else {
             return Ok(());
         };
         let Some(relay) = self.relays.get_mut(&number) else {

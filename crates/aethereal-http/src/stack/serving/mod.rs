@@ -301,7 +301,7 @@ where
         (answered, number): (Answered<Unbound>, Number),
         turn: &mut Turn<'_, S>,
     ) -> Result<(), Fault> {
-        self.accepting.answered(number);
+        self.accepting.answered(turn, &answered, number)?;
         self.bind = Bind::Unbound;
         if answered != Answered::Yes(Unbound::Shut) {
             turn.log(Level::Error, format_args!("the stack's listener stopped: {answered:?}"));
@@ -358,7 +358,7 @@ where
         (answered, number): (Answered<HungUp>, Number),
         turn: &mut Turn<'_, S>,
     ) -> Result<(), Fault> {
-        let Some(connection) = self.reading.answered(number) else {
+        let Some(connection) = self.reading.answered(turn, &answered, number)? else {
             return Ok(());
         };
         let how = match answered {
