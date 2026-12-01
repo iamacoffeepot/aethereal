@@ -398,3 +398,76 @@ fn every_push_wakes_the_host_even_through_a_feed_made_before_it_gave_its_waker()
 
     assert_eq!(counted.wakes.load(Ordering::Relaxed), 2);
 }
+
+#[test]
+fn a_refused_add_root_from_closes_sources_handed_in_its_config() {
+    // Catches `add_root_from` returning `Refused::NotMade` before taking the config's handed gifts, which would leave
+    // a `Source` in `Engine::handed` forever so its feed never closes.
+    let mut engine = engine(0);
+    let (pointer, feed) = engine.source::<Moved>();
+    let Ok(unmade_code) = engine.put_blob(b"not-a-guest-module".to_vec()) else {
+        panic!("engine stores blob");
+    };
+    let config = WindowConfig { number: 1, pointers: vec![pointer], lights: Vec::new(), orders: Vec::new() };
+
+    let added = engine.add_root_from::<Window>(&unmade_code, &1, &config);
+    assert_eq!(added, Err(Refused::NotMade));
+
+    engine.bring();
+    assert!(feed.is_closed(), "feed must close once the refused root drops its source");
+    assert_eq!(feed.push(Moved { x: 1 }), Err(Closed));
+}
+
+#[test]
+fn a_refused_add_root_on_config_encode_error_closes_sources_encoded_before_the_error() {
+    // Catches `add_root` returning on a config encode error before taking gifts already encoded into the buffer,
+    // leaving an open `Source` stuck in `Engine::handed`.
+    use aethereal_actor::{Actors, Beginning};
+    use aethereal_data::{Decode, DecodeError, Encode, EncodeError, KindName, Reader, Schema, Shape, Writer};
+
+    struct HalfEncodedConfig {
+        pointer: Given<Source<Moved>>,
+    }
+
+    impl Schema for HalfEncodedConfig {
+        const SHAPE: Shape = Given::<Source<Moved>>::SHAPE;
+    }
+
+    impl Kind for HalfEncodedConfig {
+        const NAME: KindName = KindName::new("aether.test.half_encoded_config");
+    }
+
+    impl Encode<Actors> for HalfEncodedConfig {
+        fn encode(&self, out: &mut Writer<'_, Actors>) -> Result<(), EncodeError> {
+            self.pointer.encode(out)?;
+            Err(EncodeError::NotCarried { name: "after_source" })
+        }
+    }
+
+    impl Decode<Actors> for HalfEncodedConfig {
+        fn decode(_: &mut Reader<'_, Actors>) -> Result<Self, DecodeError> {
+            Err(DecodeError::Refused { name: "HalfEncodedConfig", rule: "test" })
+        }
+    }
+
+    #[derive(Bound)]
+    #[kind(name = "aether.test.half_encoded_root")]
+    struct HalfEncodedRoot;
+
+    #[actor(key = u64)]
+    impl HalfEncodedRoot {
+        fn begin(_: HalfEncodedConfig, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            Ok(Self)
+        }
+    }
+
+    let mut engine = engine(0);
+    let (pointer, feed) = engine.source::<Moved>();
+
+    let added = engine.add_root::<HalfEncodedRoot>(&1, HalfEncodedConfig { pointer });
+    assert_eq!(added, Err(Refused::NotMade));
+
+    engine.bring();
+    assert!(feed.is_closed(), "feed must close even when config encoding fails after the source");
+    assert_eq!(feed.push(Moved { x: 1 }), Err(Closed));
+}
