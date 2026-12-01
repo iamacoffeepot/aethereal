@@ -3,7 +3,7 @@
 
 use crate::{Context, View};
 use aethereal_actor::{Arena, Effect, Fault, Seated, What};
-use aethereal_data::KindId;
+use aethereal_data::{ActorId, KindId};
 use std::collections::BTreeMap;
 
 /// The view of which actors subscribe to each stage, keyed by the stage's kind (ADR-0020).
@@ -91,6 +91,11 @@ impl Shard {
     /// The actors subscribed to the stage of kind `kind`, in the order of their ids, as of the last fold.
     pub fn subscribers(&self, kind: KindId) -> impl Iterator<Item = Seated> + '_ {
         self.subscribed.get(&key(kind)).into_iter().flat_map(|subscribed| subscribed.values().copied())
+    }
+
+    /// Whether the actor `actor` subscribes to the stage of kind `kind`, as of the last fold.
+    pub fn subscribes(&self, kind: KindId, actor: ActorId) -> bool {
+        self.subscribed.get(&key(kind)).is_some_and(|subscribed| subscribed.contains_key(&actor.bits()))
     }
 
     /// Takes the actor `actor` out of the subscribers of the stage of kind `kind`: one found no longer live.

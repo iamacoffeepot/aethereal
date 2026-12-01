@@ -1,37 +1,58 @@
 //! What an actor asks the library to publish while the program runs, and what it is answered (ADR-0054).
 
 use aethereal_actor::Bytes;
-use aethereal_data::{Bound, FilePath, KindName, Plain};
+use aethereal_data::{ActorPath, Bound, FilePath, KindId, KindName, Plain};
 
-/// Publish the module at `path` in `Code` as the head of every kind it makes, moving the heads of kinds another module
-/// made before: asked of [`Library`](crate::Library), and answered a [`ModulePublished`].
+/// Publish the modules at `paths` in `Code` as one group, the head of every kind each makes, moving the heads of kinds
+/// other modules made before: asked of [`Library`](crate::Library), and answered a [`ModulesPublished`]. A module that
+/// is not read, or not taken in as code, refuses the whole group.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.library.publish_module")]
-pub struct PublishModule {
-    /// Where the module is in `Code`.
-    pub path: FilePath,
+#[kind(name = "aether.library.publish_modules")]
+pub struct PublishModules {
+    /// Where each module is in `Code`.
+    pub paths: Vec<FilePath>,
 }
 
-/// What became of a [`PublishModule`].
+/// What became of a [`PublishModules`]. Unless it is `Published`, nothing was.
 #[derive(Debug, Bound)]
-#[kind(name = "aether.library.module_published")]
-pub enum ModulePublished {
-    /// The module, as a blob, published as the head of each kind it makes. `kinds` holds each kind with the number the
-    /// engine gives its publish, a `Vec<Numbered>` written as its bytes, in a blob: a module makes more kinds than one
-    /// piece of mail holds (ADR-0042). The heads move as the step's effects are folded.
-    Published { module: Bytes, kinds: Bytes },
-    /// The module was not published, for this reason.
-    Unloaded(Unloaded),
+#[kind(name = "aether.library.modules_published")]
+pub enum ModulesPublished {
+    /// The modules, as blobs in the order named, published as one group under `publish`, the number the engine gives
+    /// it: the head of every kind each makes. `made` holds what each makes, in the same order, a `Vec<Made>` written
+    /// as its bytes, in a blob: a module makes more kinds than one piece of mail holds (ADR-0042). The heads move as
+    /// the step's effects are folded.
+    Published { publish: u64, modules: Vec<Bytes>, made: Bytes },
+    /// The module at `path` was not read, or not taken in as code, for `why`.
+    Unloaded { path: FilePath, why: Unloaded },
+    /// Two of the modules make the kind of this name, so neither can be chosen as its head.
+    Twice { kind: KindName },
+    /// Live actors outside the group rely on guests it moves for kinds it drops (ADR-0054). `holders` names each, a
+    /// `Vec<Holder>` written as its bytes, in a blob, as there can be more than one piece of mail holds.
+    Dependents { holders: Bytes },
+    /// The engine refused the publish, or a blob of this answer, for a reason the library's log gives.
+    Refused,
+    /// No module was named.
+    Nothing,
     /// The library is still publishing `Code` as the program starts, or stopped it as it started.
     Unopened,
 }
 
-/// A kind published, and the number the engine gives that publish: the head's (ADR-0054).
+/// A module of a published group: its path in `Code`, and each kind it makes, sorted, whose head it is.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.library.numbered")]
-pub struct Numbered {
-    pub kind: KindName,
-    pub publish: u64,
+#[kind(name = "aether.library.made")]
+pub struct Made {
+    pub path: FilePath,
+    pub kinds: Vec<KindName>,
+}
+
+/// An actor outside a group that kept it from being published: its path, and each kind, sorted, it relies on a guest
+/// the group moves for that the group drops. A publish that takes in its module too, built against the group's kinds,
+/// is the remedy, or, for a native actor, its end (ADR-0054).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.library.holder")]
+pub struct Holder {
+    pub path: ActorPath,
+    pub kinds: Vec<KindId>,
 }
 
 /// Why a module was not published.
@@ -48,7 +69,4 @@ pub enum Unloaded {
     Unfit,
     /// It makes no actor type, so no kind's head is its.
     MakesNothing,
-    /// The engine refused to publish it: live actors outside it rely on guests it moves for kinds it drops (ADR-0054).
-    /// The library's log names them, with those kinds.
-    Refused,
 }

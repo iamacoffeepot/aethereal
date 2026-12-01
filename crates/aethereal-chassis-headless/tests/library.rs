@@ -1,19 +1,20 @@
 //! The library on the native host (ADR-0054): `Code` a directory of the echo guest's builds, published as the program
-//! starts; defaults asked of the library as a system would; and its tools, asked as a holder would, publishing the
-//! echo's second build over running guests, then, once the engine has run, reading who moved and who is still behind.
+//! starts; defaults asked of the library as a system would; and its tools, asked as a holder would, publishing modules
+//! as one group, the echo's second build over running guests, then, once the engine has run, reading who moved and who
+//! is still behind.
 //! What the library published is read in the engine's heads, and what it answered in the typed mail it answered.
 #![cfg(not(target_arch = "wasm32"))]
 
-use aethereal_actor::{Actor, ActorRef, Answered, Bytes, Entry, Level, ProtocolRef, Root};
+use aethereal_actor::{Actor, ActorRef, Answered, Bytes, Entry, Level, ProtocolRef, Root, Table};
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_chassis_headless::{FileRoots, Headless};
-use aethereal_data::{Budget, FilePath, Kind, KindName, Plain, from_bytes, to_bytes};
+use aethereal_data::{ActorPath, Budget, FilePath, Kind, KindId, KindName, PathSegment, Plain, from_bytes, to_bytes};
 use aethereal_files::Files;
 use aethereal_guest_echo as echo;
 use aethereal_library::{
-    Defaulted, Defaults, GuestStanding, HeadRecord, Library, LibraryTool, LibraryToolConfig, Publish, PublishRecord,
-    ReadUpgrades, Upgrading,
+    Defaulted, Defaults, GuestStanding, GuestWaits, HeadRecord, HolderRecord, Library, LibraryTool, LibraryToolConfig,
+    Publish, PublishRecord, ReadUpgrades, Upgrading,
 };
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{Halted, Head, Host, Lifecycle, Program};
@@ -25,8 +26,11 @@ use std::{env, fs, process};
 /// The echo guest the build script built.
 const ECHO: &[u8] = include_bytes!(env!("AETHEREAL_GUEST_ECHO"));
 
-/// The echo guest's second build, with its `echo_v2` cfg.
+/// The echo guest's second build, with its `echo_v2` cfg: its dropper takes no pings.
 const ECHO_V2: &[u8] = include_bytes!(env!("AETHEREAL_GUEST_ECHO_V2"));
+
+/// The build of the echo's crate that makes the peer alone.
+const ECHO_PEER: &[u8] = include_bytes!(env!("AETHEREAL_GUEST_ECHO_PEER"));
 
 /// The most bytes reading a tool's answer takes.
 const ANSWER_BYTES: usize = 1 << 20;
@@ -198,14 +202,21 @@ enum Crew {
     Parking,
 }
 
-/// The [`Running`] program, named for `test`, with `crew`.
-fn running(test: &str, crew: Crew) -> Result<Running, Unheard> {
-    let dir = Dir::new(test, &[("echo.wasm", ECHO)]);
-    let mut harness = program(&dir)?;
+/// A program over `dir`, once it has published `Code`, with the library's tool: its harness, and the tool.
+fn opened(dir: &Dir) -> Result<(Harness<Headless>, ProtocolRef<Tooling>), Unheard> {
+    let mut harness = program(dir)?;
     let opened = defaults(&mut harness, &[])?;
     assert_eq!(opened, Answered::Yes(Defaulted::Taken { published: 0, kept: 0 }));
     harness.add_root::<LibraryTool>(&(), LibraryToolConfig)?;
     let tool = LibraryTool::worker(harness.root::<LibraryTool>());
+
+    Ok((harness, tool))
+}
+
+/// The [`Running`] program, named for `test`, with `crew`.
+fn running(test: &str, crew: Crew) -> Result<Running, Unheard> {
+    let dir = Dir::new(test, &[("echo.wasm", ECHO)]);
+    let (mut harness, tool) = opened(&dir)?;
     let Some(code) = harness.host().engine().head(&echo::Mover::NAME).map(|head| head.blob().clone()) else {
         panic!("`Code` made the echo's kinds' heads");
     };
@@ -234,14 +245,38 @@ where
     Ok(harness.root::<A>())
 }
 
+/// What the library's worker `worker` answered a call of its tool `tool` with `input`.
+fn called<I: Plain>(
+    harness: &mut Harness<Headless>,
+    worker: ProtocolRef<Tooling>,
+    tool: &str,
+    input: &I,
+) -> Result<Called, Unheard> {
+    let input = harness.put(to_bytes(input)?)?;
+    let asked = harness.ask(worker, &Call { tool: String::from(tool), input, caller: Caller::Owner })?;
+    let Answered::Yes(called) = harness.answer(asked)? else {
+        panic!("`{tool}` is answered");
+    };
+
+    Ok(called)
+}
+
 /// Calls the library's tool `tool` with `input`, and reads what it answered as `O`.
 fn call<I: Plain, O: Plain>(running: &mut Running, tool: &str, input: &I) -> Result<O, Unheard> {
-    let input = running.harness.put(to_bytes(input)?)?;
-    let asked = running.harness.ask(running.tool, &Call { tool: String::from(tool), input, caller: Caller::Owner })?;
-    let Answered::Yes(Called::Output(output)) = running.harness.answer(asked)? else {
+    output(&mut running.harness, running.tool, tool, input)
+}
+
+/// Calls the library's tool `tool` of the worker `worker` with `input`, and reads what it answered as `O`.
+fn output<I: Plain, O: Plain>(
+    harness: &mut Harness<Headless>,
+    worker: ProtocolRef<Tooling>,
+    tool: &str,
+    input: &I,
+) -> Result<O, Unheard> {
+    let Called::Output(output) = called(harness, worker, tool, input)? else {
         panic!("`{tool}` answers an output");
     };
-    let Some(bytes) = running.harness.read(&output) else {
+    let Some(bytes) = harness.read(&output) else {
         panic!("the output's blob is held");
     };
     let Ok(answer) = from_bytes(bytes, &mut Budget::new(ANSWER_BYTES)) else {
@@ -251,13 +286,13 @@ fn call<I: Plain, O: Plain>(running: &mut Running, tool: &str, input: &I) -> Res
     Ok(answer)
 }
 
-/// The number `record` gives the publish of the kind `kind`.
-fn numbered(record: &PublishRecord, kind: &KindName) -> u64 {
-    let Some(found) = record.kinds.iter().find(|found| found.kind == *kind) else {
-        panic!("the module makes `{kind}`");
+/// The number of the publish `record` shows published.
+fn numbered(record: &PublishRecord) -> u64 {
+    let PublishRecord::Published { publish, .. } = record else {
+        panic!("the group is published: {record:?}");
     };
 
-    found.publish
+    *publish
 }
 
 /// The number of the publish that made the head of the kind `kind`, as of the last step.
@@ -303,7 +338,7 @@ fn spoken<A>(actor: ActorRef<A>, harness: &mut Harness<Headless>) -> String {
 
 /// `echo2.wasm` published, then the engine driven until nothing is left to do: its group has been looked at.
 fn publish_second(running: &mut Running) -> Result<PublishRecord, Unheard> {
-    let record = call(running, "publish", &Publish { path: FilePath::new("echo2.wasm") })?;
+    let record = call(running, "publish", &Publish { paths: vec![FilePath::new("echo2.wasm")] })?;
     running.harness.settle();
 
     Ok(record)
@@ -337,19 +372,20 @@ fn upgrades_shows_the_guest_a_waiting_group_waits_on_and_what_the_group_moved_on
     let moved: Upgrading = call(&mut running, "upgrades", &ReadUpgrades {})?;
 
     for kind in [echo::Mover::NAME, echo::Keeper::NAME] {
-        let publish = numbered(&record, &kind);
+        let publish = numbered(&record);
         let engine = engine_number(&mut running.harness, &kind);
         assert_eq!(Some(publish), engine, "the engine's number for the publish of `{kind}`");
         assert_eq!(head_of(&waiting, &kind).publish, publish, "`upgrades` shows the head `publish` made");
         assert_eq!(moved_onto(&waiting, &kind), (0, Vec::new()), "the group waits on the mover");
     }
     let mover_path = spoken(running.mover, &mut running.harness);
-    let publish = numbered(&record, &echo::Mover::NAME);
+    let publish = numbered(&record);
     let (waiting, waited) = (listed(&waiting), listed(&waited));
-    let [(path, kind, number, GuestStanding::Later { steps: first })] = waiting.as_slice() else {
+    let [(path, kind, number, GuestStanding::Waiting { on: GuestWaits::Later, steps: first })] = waiting.as_slice()
+    else {
         panic!("one group waits: {waiting:?}");
     };
-    let [(_, _, _, GuestStanding::Later { steps: then })] = waited.as_slice() else {
+    let [(_, _, _, GuestStanding::Waiting { on: GuestWaits::Later, steps: then })] = waited.as_slice() else {
         panic!("the group still waits: {waited:?}");
     };
     assert_eq!((path, kind, *number), (&mover_path, &echo::Mover::NAME, publish), "on the mover, under its publish");
@@ -373,12 +409,108 @@ fn upgrades_shows_a_parked_group_by_the_guest_that_did_not_move_and_why() -> Res
 
     let stubborn = running.harness.root::<echo::Stubborn>();
     let stubborn_path = spoken(stubborn, &mut running.harness);
-    let publish = numbered(&record, &echo::Stubborn::NAME);
+    let publish = numbered(&record);
     let reason = String::from("the old state has no `answered`");
     let parked = (stubborn_path, echo::Stubborn::NAME, publish, GuestStanding::Parked { reason });
     assert_eq!(listed(&upgrading), vec![parked]);
     for kind in [echo::Mover::NAME, echo::Keeper::NAME, echo::Stubborn::NAME] {
         assert_eq!(moved_onto(&upgrading, &kind), (0, Vec::new()), "no guest of the parked group moved");
     }
+    Ok(())
+}
+
+/// The path of the root of the type `K` under `key`.
+fn root_path<K: Kind>(key: u64) -> ActorPath {
+    ActorPath::from_root(&PathSegment::new(K::NAME, &key))
+}
+
+/// The blob that is the head of the kind `kind`, as of the last step.
+fn head_blob(harness: &mut Harness<Headless>, kind: &KindName) -> Bytes {
+    let Some(head) = harness.host().engine().head(kind) else {
+        panic!("`{kind}` has a head");
+    };
+
+    head.blob().clone()
+}
+
+#[test]
+fn modules_published_in_one_call_move_as_one_group_under_one_number() -> Result<(), Unheard> {
+    // Catches each module of a call published as a publish of its own, under a number of its own, so one could move
+    // while the other is refused; a module whose kinds' heads do not move; and a record that gives a module another's
+    // hash or kinds, or the number another publish made.
+    let dir = Dir::new("group", &[("echo.wasm", ECHO)]);
+    let (mut harness, tool) = opened(&dir)?;
+    dir.put("echo2.wasm", ECHO_V2);
+    dir.put("peer.wasm", ECHO_PEER);
+
+    let paths = vec![FilePath::new("echo2.wasm"), FilePath::new("peer.wasm")];
+    let record: PublishRecord = output(&mut harness, tool, "publish", &Publish { paths: paths.clone() })?;
+    harness.settle();
+
+    let PublishRecord::Published { publish, modules } = record else {
+        panic!("the group is published: {record:?}");
+    };
+    let recorded: Vec<FilePath> = modules.iter().map(|module| module.path.clone()).collect();
+    assert_eq!(recorded, paths, "each module, in the order named");
+    for (module, bytes) in modules.iter().zip([ECHO_V2, ECHO_PEER]) {
+        assert_eq!(module.blob, blake3::hash(bytes).to_hex().to_string(), "`{}`'s hash", module.path);
+        for kind in &module.kinds {
+            assert_eq!(engine_number(&mut harness, kind), Some(publish), "`{kind}` moved under the group's number");
+            assert_eq!(head(&mut harness, kind).as_deref(), Some(bytes), "`{kind}`'s head is `{}`", module.path);
+        }
+    }
+    assert!(modules[0].kinds.contains(&echo::Mover::NAME), "the echo's kinds are its second build's: {modules:?}");
+    assert!(modules[1].kinds.contains(&echo::Peer::NAME), "the peer's kind is the peer's module's: {modules:?}");
+    Ok(())
+}
+
+#[test]
+fn a_path_not_read_refuses_the_whole_group_and_publishes_none_of_it() -> Result<(), Unheard> {
+    // Catches a group published without a module it named that could not be read, so a guest of the read module would
+    // move onto code that relies on the other's kinds as it was before; and a refusal that does not name the path.
+    let dir = Dir::new("unread", &[("echo.wasm", ECHO)]);
+    let (mut harness, tool) = opened(&dir)?;
+    dir.put("echo2.wasm", ECHO_V2);
+
+    let paths = vec![FilePath::new("echo2.wasm"), FilePath::new("absent.wasm")];
+    let called = called(&mut harness, tool, "publish", &Publish { paths })?;
+    harness.settle();
+
+    let Called::Refused(why) = called else {
+        panic!("the group is refused: {called:?}");
+    };
+    assert!(why.contains("`absent.wasm`"), "{why}");
+    assert_eq!(head(&mut harness, &echo::Mover::NAME).as_deref(), Some(ECHO), "the module read is not published");
+    Ok(())
+}
+
+#[test]
+fn publish_names_each_holder_outside_the_group_and_the_kinds_it_relies_on_that_the_group_drops() -> Result<(), Unheard>
+{
+    // Catches a refusal for dependents answered with no holder, another actor than the one that relies, or kinds other
+    // than those the group drops, so the agent could not tell whose module to name; and a refused group that moves a
+    // head.
+    let dir = Dir::new("dependents", &[("echo.wasm", ECHO), ("peer.wasm", ECHO_PEER)]);
+    let (mut harness, tool) = opened(&dir)?;
+    let (first, peer_code) =
+        (head_blob(&mut harness, &echo::Dropper::NAME), head_blob(&mut harness, &echo::Peer::NAME));
+    let engine = harness.host().engine_mut();
+    engine.add_root_from::<echo::Dropper>(&first, &1, &echo::MoverConfig { holds: false })?;
+    engine.add_root_from::<echo::Peer>(&peer_code, &1, &echo::RelyingOn { at: root_path::<echo::Dropper>(1) })?;
+    let peer_path = root_path::<echo::Peer>(1);
+    let Some(peer) = Table::resolve(harness.host().engine().table(), &peer_path) else {
+        panic!("the peer is live");
+    };
+    harness.tell(ActorRef::<echo::Peer>::found(peer), &echo::Rely)?;
+    harness.settle();
+    dir.put("echo2.wasm", ECHO_V2);
+
+    let paths = vec![FilePath::new("echo2.wasm")];
+    let record: PublishRecord = output(&mut harness, tool, "publish", &Publish { paths })?;
+    harness.settle();
+
+    let holder = HolderRecord { actor: peer_path.to_string(), kinds: vec![KindId::of::<echo::Ping>()] };
+    assert_eq!(record, PublishRecord::Refused { holders: vec![holder] });
+    assert_eq!(head(&mut harness, &echo::Dropper::NAME).as_deref(), Some(ECHO), "the refused group moves no head");
     Ok(())
 }

@@ -7,14 +7,14 @@
 
 use aethereal_actor::{
     Actor, ActorName, ActorRef, Answered, Beginning, Bytes, Ended, Entry, Fault, Given, Handle, How, Level, Origin,
-    Publisher, Root, Seated, Standing, Table, Turn, Unanswered, Upgrade, actor, path,
+    Publisher, Reaches, Root, Seated, Standing, Table, Tick, Turn, Unanswered, Upgrade, WaitsOn, actor, path,
 };
 use aethereal_chassis_headless::guest::Runtime;
-use aethereal_data::{ActorPath, Bound, Kind, PathSegment, Plain};
+use aethereal_data::{ActorPath, Bound, Kind, KindId, PathSegment, Plain};
 use aethereal_guest_echo as echo;
 use aethereal_substrate::Engine;
-use aethereal_substrate::harness::{Askable, Bench, Harness, Steps, Turned, Unheard};
-use std::num::NonZeroUsize;
+use aethereal_substrate::harness::{Askable, Bench, Harness, Outside, Steps, Turned, Unheard};
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 
 /// The echo guest the build script built.
@@ -457,8 +457,9 @@ fn a_waiting_group_is_recorded_by_the_guest_it_waits_on_and_its_moves_counted_on
     let once_moved = group_standing(&mut harness, 1);
 
     let waits_on = name_of(&mut harness, mover);
-    assert_eq!(first, Some((waits_on.clone(), Standing::Later { steps: 1 })), "it waits on the mover");
-    assert_eq!(next, Some((waits_on, Standing::Later { steps: 2 })), "one step more");
+    let later = |steps| Standing::Waiting { on: WaitsOn::Later, steps };
+    assert_eq!(first, Some((waits_on.clone(), later(1))), "it waits on the mover");
+    assert_eq!(next, Some((waits_on, later(2))), "one step more");
     assert_eq!(once_moved, None, "a group that moved is let go");
     let first_move = vec![String::from("first_move")];
     assert_eq!(moved_onto::<echo::Mover>(&mut harness), Some((1, 1, first_move)));
@@ -537,7 +538,8 @@ fn a_guest_behind_a_head_a_later_publish_moved_again_joins_its_group_and_moves_o
     let version = probe(&mut harness, mover)?.map(|report| report.version);
 
     let waiting: Vec<(u64, Standing)> = groups.into_iter().map(|group| (group.publish, group.standing)).collect();
-    assert_eq!(waiting, [(2, Standing::Later { steps: 1 })], "the later publish's group alone waits on the mover");
+    let later = Standing::Waiting { on: WaitsOn::Later, steps: 1 };
+    assert_eq!(waiting, [(2, later)], "the later publish's group alone waits on the mover");
     assert_eq!(asked, [(mover.seated(), Upgrade::Now, 2)], "asked once, with the later group");
     assert_eq!(version, Ok(2));
     assert_eq!(lines(&mut harness, mover, Level::Info), ["moved to publish 2; absent: first_move"], "moved once");
@@ -761,5 +763,603 @@ fn a_trap_taking_a_guest_over_ends_the_actors_of_the_new_codes_instance_and_park
     let broke_taking_over = errors.0.iter().any(|line| line.contains("its new code broke taking it over"));
     let parked_with_it = errors.1.iter().any(|line| line.contains("aether.guest.breaker, of its group, did not"));
     assert!(broke_taking_over && parked_with_it, "the breaker's new code broke, and parked its group: {errors:?}");
+    Ok(())
+}
+
+/// What a relay is made from: the blob it stands its dropper up from.
+#[derive(Bound)]
+#[kind(name = "aether.test.relay_config")]
+struct RelayConfig {
+    code: Bytes,
+}
+
+/// A word to the relay to ask its dropper a tally.
+#[derive(Plain)]
+#[kind(name = "aether.test.count")]
+struct Count;
+
+/// What the relay keeps while a tally it asked is out.
+#[derive(Plain)]
+#[kind(name = "aether.test.counting")]
+struct Counting;
+
+/// A native root that stands up a dropper under nought as it begins, and pings it, or asks it a tally, when told to,
+/// through the reference its spawn answered, which is proven where it is built: nothing relies on the dropper for pings
+/// or tallies, so a publish whose code drops the one and answers the other with another kind is not refused (ADR-0054).
+/// It keeps the number of each pong a tally was answered with, or nought for an answer it could not read.
+#[derive(Bound)]
+#[kind(name = "aether.test.relay")]
+struct Relay {
+    dropper: ActorRef<echo::Dropper>,
+    tallies: Vec<u64>,
+}
+
+#[actor(spawns(echo::Dropper))]
+impl Relay {
+    fn begin(config: RelayConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let config_of_dropper = echo::MoverConfig { holds: false };
+        let Ok(dropper) = turn.spawn_from::<echo::Dropper>(Origin::Blob(&config.code), &0, &config_of_dropper) else {
+            return Err(Fault::new(&Unstood)?);
+        };
+
+        Ok(Self { dropper, tallies: Vec::new() })
+    }
+
+    #[tell]
+    fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.to(self.dropper).send(&echo::Ping { n: call.n })?;
+
+        Ok(())
+    }
+
+    #[tell]
+    fn count(&mut self, _: Count, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.to(self.dropper).ask(&echo::Tally, &Counting)?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn tallied(&mut self, (answered, _): (Answered<echo::Pong>, Counting)) -> Result<(), Fault> {
+        let n = match answered {
+            Answered::Yes(pong) => pong.n,
+            Answered::No(_) => 0,
+        };
+        self.tallies.push(n);
+
+        Ok(())
+    }
+
+    #[request]
+    fn taken(&mut self, _: Taken) -> Result<Pongs, Fault> {
+        Ok(Pongs { numbers: self.tallies.clone() })
+    }
+}
+
+/// A program of the relay: its harness, the relay, the dropper it stood up, the library, and the blob of the echo's
+/// second build.
+struct Relayed {
+    harness: Harness<Bench>,
+    relay: ActorRef<Relay>,
+    dropper: ActorRef<echo::Dropper>,
+    library: ActorRef<Library>,
+    second: Bytes,
+}
+
+/// The [`Relayed`] program on `parts` parts, which runs guests with wasmtime and no fused hops, so each piece of mail
+/// is handled in a step after the one it was sent in: the roots `roots` makes from the echo's first build, then the
+/// relay, which stands its dropper up from that build, and the library.
+fn relayed(
+    parts: NonZeroUsize,
+    roots: impl FnOnce(&mut Engine, &Bytes) -> Result<(), Unheard>,
+) -> Result<Relayed, Unheard> {
+    let mut engine = Engine::new(parts, 1024, 1 << 20, 1 << 23, 0).with_guests(Arc::new(Runtime::default())).ready();
+    let (Ok(first), Ok(second)) = (engine.put_code(ECHO.to_vec()), engine.put_code(ECHO_V2.to_vec())) else {
+        panic!("the echo guest's builds are fit to run");
+    };
+    roots(&mut engine, &first)?;
+    engine.add_root::<Relay>(&(), RelayConfig { code: first })?;
+    let Ok(publisher) = engine.publisher() else {
+        panic!("the engine hands out its publisher once");
+    };
+    engine.add_root::<Library>(&(), Shelves { publisher })?;
+    let mut harness = Harness::bare(engine)?;
+    let (relay, library) = (harness.root::<Relay>(), harness.root::<Library>());
+    let relay_path = ActorPath::from_root(&PathSegment::new(Relay::NAME, &()));
+    let Ok(path) = relay_path.child(&PathSegment::new(echo::Dropper::NAME, &0_u64)) else {
+        panic!("a dropper beneath a root is not too deep");
+    };
+    let Some(seated) = Table::resolve(harness.host().engine().table(), &path) else {
+        panic!("the relay stood up its dropper");
+    };
+    let dropper = ActorRef::<echo::Dropper>::found(seated);
+
+    Ok(Relayed { harness, relay, dropper, library, second })
+}
+
+/// `steps` as the most steps a group waits on what its guests send one another, which is never nought.
+fn most(steps: u32) -> NonZeroU32 {
+    let Some(most) = NonZeroU32::new(steps) else {
+        panic!("the most a group waits is not nought");
+    };
+
+    most
+}
+
+#[test]
+fn mail_a_guests_new_code_drops_queued_as_its_group_would_move_is_taken_by_its_old_code_and_the_group_moves_after()
+-> Result<(), Unheard> {
+    // Catches a group moved while mail its new code does not take waits for one of its guests: the relay's ping, sent
+    // in the step the dropper's head moves, would be handed to the dropper's second version, which takes no pings, and
+    // the dropper would end, though its first version counts pings; and a group held by it recorded as waiting on
+    // anything else.
+    let Relayed { mut harness, relay, dropper, library, second } = relayed(NonZeroUsize::MIN, |_, _| Ok(()))?;
+    harness.tell(relay, &Call { n: 7 })?;
+    harness.tell(library, &Publish { blob: second })?;
+
+    harness.step();
+    let held = (group_standing(&mut harness, 1), lines(&mut harness, dropper, Level::Info));
+    harness.step();
+    let moved = lines(&mut harness, dropper, Level::Info);
+    let report = handled(probe(&mut harness, dropper)?);
+
+    let mailed = Standing::Waiting { on: WaitsOn::Mail, steps: 1 };
+    assert_eq!(held, (Some((name_of(&mut harness, dropper), mailed)), Vec::new()), "the ping holds the group");
+    assert_eq!(moved, ["moved to publish 1; absent: none"], "it moved once its first version took the ping");
+    assert_eq!(report, Ok((2, 2)), "its second version answers, having counted the ping and the probe");
+    Ok(())
+}
+
+/// A program of one part that runs guests with wasmtime and no fused hops, so each piece of mail is handled in a step
+/// after the one it was sent in: the keeper and the asker `A`, made from the echo, the library, and the blob of the
+/// echo's second build.
+struct Asking<A> {
+    harness: Harness<Bench>,
+    asker: ActorRef<A>,
+    library: ActorRef<Library>,
+    second: Bytes,
+}
+
+/// The [`Asking`] program of `A`, whose engine parks a group once it has waited `most` steps on what its guests sent
+/// one another.
+fn asking<A: Root + Actor<Key = (), Config = echo::MoverConfig>>(most: NonZeroU32) -> Result<Asking<A>, Unheard> {
+    let mut engine = Engine::new(NonZeroUsize::MIN, 1024, 1 << 20, 1 << 23, 0)
+        .with_most_flush_steps(most)
+        .with_guests(Arc::new(Runtime::default()))
+        .ready();
+    let (Ok(first), Ok(second)) = (engine.put_code(ECHO.to_vec()), engine.put_code(ECHO_V2.to_vec())) else {
+        panic!("the echo guest's builds are fit to run");
+    };
+    let config = echo::MoverConfig { holds: false };
+    engine.add_root_from::<echo::Keeper>(&first, &(), &config)?;
+    engine.add_root_from::<A>(&first, &(), &config)?;
+    let Ok(publisher) = engine.publisher() else {
+        panic!("the engine hands out its publisher once");
+    };
+    engine.add_root::<Library>(&(), Shelves { publisher })?;
+    let mut harness = Harness::bare(engine)?;
+    let (asker, library) = (harness.root::<A>(), harness.root::<Library>());
+
+    Ok(Asking { harness, asker, library, second })
+}
+
+/// What became of an asker `A` told to ask the keeper a probe in the step its head moves, whose answer comes two steps
+/// later: the lines it logged at `Info` by the end of each of those three steps, where the publish's group stood after
+/// each, and what its own probe then reports, the version that answered and the answers it took.
+struct AskedAround {
+    lines: [Vec<String>; 3],
+    standings: [Option<(ActorName, Standing)>; 3],
+    report: Result<(u64, u64), Unanswered>,
+    asker: ActorName,
+}
+
+/// The [`AskedAround`] of the asker `A`.
+fn asked_around<A, I>() -> Result<AskedAround, Unheard>
+where
+    A: Root + Actor<Key = (), Config = echo::MoverConfig>,
+    ActorRef<A>: Askable<echo::Probe, Answer = echo::Report> + Reaches<Outside, echo::AskKeeper, I>,
+{
+    let Asking { mut harness, asker, library, second } = asking::<A>(most(64))?;
+    harness.tell(asker, &echo::AskKeeper)?;
+    harness.tell(library, &Publish { blob: second })?;
+
+    let mut step = || {
+        harness.step();
+        (lines(&mut harness, asker, Level::Info), group_standing(&mut harness, 1))
+    };
+    let steps = [step(), step(), step()];
+    let report = handled(probe(&mut harness, asker)?);
+
+    Ok(AskedAround {
+        lines: steps.clone().map(|(lines, _)| lines),
+        standings: steps.map(|(_, standing)| standing),
+        report,
+        asker: name_of(&mut harness, asker),
+    })
+}
+
+#[test]
+fn an_ask_whose_answer_a_guests_new_code_has_no_handler_for_holds_its_group_until_its_old_code_takes_the_answer()
+-> Result<(), Unheard> {
+    // Catches a group moved while a guest waits on an answer its new code has no handler for: the keeper's report,
+    // asked in the step the unasker's head moves, would come to its second version, which has no handler for it, and
+    // the unasker would end, though its first version counts reports.
+    let AskedAround { lines, report, .. } = asked_around::<echo::Unasker, _>()?;
+
+    let moved = vec![String::from("moved to publish 1; absent: none")];
+    assert_eq!(lines, [Vec::new(), Vec::new(), moved], "it moved once the answer came and its first version took it");
+    assert_eq!(report, Ok((2, 1)), "its second version answers, its first having taken the report");
+    Ok(())
+}
+
+#[test]
+fn an_ask_whose_answer_a_guests_new_code_hands_another_kind_of_context_holds_its_group_until_its_old_code_takes_it()
+-> Result<(), Unheard> {
+    // Catches a group moved while a guest waits on an answer its new code takes with another kind of context than the
+    // ask kept, and a flush that reads only whether the new code has a handler for the answer: the reframer's second
+    // version would be handed the probing its first version kept as a probing since, which does not read, and the
+    // reframer would end.
+    let AskedAround { lines, report, .. } = asked_around::<echo::Reframer, _>()?;
+
+    let moved = vec![String::from("moved to publish 1; absent: none")];
+    assert_eq!(lines, [Vec::new(), Vec::new(), moved], "it moved once the answer came and its first version took it");
+    assert_eq!(report, Ok((2, 1)), "its second version answers, its first having taken the report");
+    Ok(())
+}
+
+#[test]
+fn an_ask_whose_answer_a_guests_new_code_takes_alike_does_not_hold_its_group() -> Result<(), Unheard> {
+    // Catches a flush that waits on every ask still out, which would hold a group whose new code takes the answer as
+    // its old code would, with the same kind of context, for as long as any of its guests asks anything.
+    let AskedAround { lines, standings, report, .. } = asked_around::<echo::Asker, _>()?;
+
+    let moved = vec![String::from("moved to publish 1; absent: none")];
+    assert_eq!(lines, [moved.clone(), moved.clone(), moved], "it moved in the step its head moved");
+    assert_eq!(standings, [None, None, None], "nothing held the group");
+    assert_eq!(report, Ok((2, 1)), "its second version took the answer");
+    Ok(())
+}
+
+#[test]
+fn a_group_held_by_an_ask_is_recorded_by_the_guest_that_asked_and_its_steps_counted_until_it_moves()
+-> Result<(), Unheard> {
+    // Catches a group held by the flush left out of the heads view, recorded by another guest of it, as waiting on a
+    // guest's `Later` or on mail, or its steps not counted; and one still recorded once it moved.
+    let AskedAround { standings, asker, .. } = asked_around::<echo::Unasker, _>()?;
+
+    let asked = |steps| Some((asker.clone(), Standing::Waiting { on: WaitsOn::Ask, steps }));
+    assert_eq!(standings, [asked(1), asked(2), None]);
+    Ok(())
+}
+
+#[test]
+fn a_group_whose_guests_keep_mailing_one_another_what_their_new_code_drops_is_parked_after_the_most_flush_steps()
+-> Result<(), Unheard> {
+    // Catches a group held by mail its new code drops that is never parked, though its guests keep sending it: the
+    // rallier and its rallied ping each other, one a step, for ever, so the group would wait on them for ever, on code
+    // its publish replaced; and a park for it that does not name the guest the mail was for, or why.
+    let mut engine = Engine::new(NonZeroUsize::MIN, 1024, 1 << 20, 1 << 23, 0)
+        .with_most_flush_steps(most(3))
+        .with_guests(Arc::new(Runtime::default()))
+        .ready();
+    let (Ok(first), Ok(second)) = (engine.put_code(ECHO.to_vec()), engine.put_code(ECHO_V2.to_vec())) else {
+        panic!("the echo guest's builds are fit to run");
+    };
+    engine.add_root_from::<echo::Rallier>(&first, &(), &echo::MoverConfig { holds: false })?;
+    let Ok(publisher) = engine.publisher() else {
+        panic!("the engine hands out its publisher once");
+    };
+    engine.add_root::<Library>(&(), Shelves { publisher })?;
+    let mut harness = Harness::bare(engine)?;
+    let (rallier, library) = (harness.root::<echo::Rallier>(), harness.root::<Library>());
+    harness.tell(rallier, &echo::Rally)?;
+    harness.tell(library, &Publish { blob: second })?;
+
+    let mut step = || {
+        harness.step();
+        group_standing(&mut harness, 1).map(|(_, standing)| standing)
+    };
+    let standings = [step(), step(), step(), step()];
+    let parked_on = group_standing(&mut harness, 1).map(|(actor, _)| actor);
+    let version = probe(&mut harness, rallier)?.map(|report| report.version);
+
+    let mailed = |steps| Some(Standing::Waiting { on: WaitsOn::Mail, steps });
+    let reason = "it waited 3 steps, the most a group waits, on mail its new code does not take as its old code does";
+    let parked = Some(Standing::Parked { reason: String::from(reason) });
+    assert_eq!(standings, [mailed(1), mailed(2), mailed(3), parked], "it waits three steps, then is parked");
+    assert_eq!(parked_on, Some(name_of(&mut harness, rallier)), "parked on the guest the last ping was for");
+    assert_eq!(version, Ok(1), "a parked group keeps its old code");
+    Ok(())
+}
+
+#[test]
+fn a_request_whose_kind_a_guests_new_code_answers_with_another_kind_holds_its_group_until_its_old_code_answers_it()
+-> Result<(), Unheard> {
+    // Catches a flush that reads only whether the new code takes a request's kind: the relay's tally, asked in the step
+    // the dropper's head moves, would be answered by the dropper's second version with a report, which the relay, that
+    // asked for a pong as the first version answers, cannot read.
+    let Relayed { mut harness, relay, dropper, library, second } = relayed(NonZeroUsize::MIN, |_, _| Ok(()))?;
+    harness.tell(relay, &Count)?;
+    harness.tell(library, &Publish { blob: second })?;
+
+    harness.step();
+    let held = group_standing(&mut harness, 1);
+    harness.step();
+    let moved = lines(&mut harness, dropper, Level::Info);
+    harness.step();
+    let asked = harness.ask(relay, &Taken)?;
+    let tallies = match harness.answer(asked)? {
+        Answered::Yes(pongs) => Ok(pongs.numbers),
+        Answered::No(why) => Err(why),
+    };
+
+    let mailed = Standing::Waiting { on: WaitsOn::Mail, steps: 1 };
+    assert_eq!(held, Some((name_of(&mut harness, dropper), mailed)), "the tally holds the group");
+    assert_eq!(moved, ["moved to publish 1; absent: none"], "it moved once its first version answered the tally");
+    assert_eq!(tallies, Ok(vec![1]), "the relay read its first version's pong");
+    Ok(())
+}
+
+#[test]
+fn a_group_whose_guests_sit_in_two_parts_is_held_by_mail_waiting_in_either_and_moves_whole_after() -> Result<(), Unheard>
+{
+    // Catches a flush that reads the mail of the part its first guest sits in alone: the ping waits for the dropper in
+    // the other part, and the group would move with it, handing it to the dropper's second version, which takes no
+    // pings; and a group held across parts that does not then move every guest in the same step.
+    let Some(parts) = NonZeroUsize::new(2) else {
+        panic!("two is not zero");
+    };
+    let Relayed { mut harness, relay, dropper, library, second } = relayed(parts, |engine, first| {
+        let config = echo::MoverConfig { holds: false };
+        engine.add_root_from::<echo::Keeper>(first, &(), &config)?;
+        engine.add_root_from::<echo::Asker>(first, &(), &config)?;
+
+        Ok(())
+    })?;
+    let (keeper, asker) = (harness.root::<echo::Keeper>(), harness.root::<echo::Asker>());
+    let parts = [asker.seated(), dropper.seated()].map(|seated| seated.seat.index() % 2);
+    assert_ne!(parts[0], parts[1], "the asker, first of the group by kind, and the dropper sit in different parts");
+    harness.tell(relay, &Call { n: 7 })?;
+    harness.tell(library, &Publish { blob: second })?;
+
+    harness.step();
+    let held = group_standing(&mut harness, 1);
+    harness.step();
+    let moved = [lines(&mut harness, asker, Level::Info), lines(&mut harness, keeper, Level::Info)];
+    let reports = [
+        handled(probe(&mut harness, asker)?),
+        handled(probe(&mut harness, dropper)?),
+        handled(probe(&mut harness, keeper)?),
+    ];
+
+    let mailed = Standing::Waiting { on: WaitsOn::Mail, steps: 1 };
+    assert_eq!(held, Some((name_of(&mut harness, dropper), mailed)), "the ping in the dropper's part holds the group");
+    let moved_line = vec![String::from("moved to publish 1; absent: none")];
+    assert_eq!(moved, [moved_line.clone(), moved_line], "the guests in the other part moved in the same step");
+    assert_eq!(
+        reports,
+        [Ok((2, 0)), Ok((2, 2)), Ok((2, 1))],
+        "every guest runs its new code, the dropper's count kept"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_group_whose_guests_keep_asking_one_another_what_their_new_code_does_not_take_is_parked_after_the_most_flush_steps()
+-> Result<(), Unheard> {
+    // Catches a group held by an ask its guests keep out of one another that is never parked: the nagger asks the
+    // keeper again each time its first version takes the answer, which its second has no handler for, so the group
+    // would wait on it for ever; and a park for it that does not name the guest that asked, or why.
+    let Asking { mut harness, asker: nagger, library, second } = asking::<echo::Nagger>(most(3))?;
+    harness.tell(nagger, &echo::AskKeeper)?;
+    harness.tell(library, &Publish { blob: second })?;
+
+    let mut step = || {
+        harness.step();
+        group_standing(&mut harness, 1)
+    };
+    let standings = [step(), step(), step(), step()];
+    let version = probe(&mut harness, nagger)?.map(|report| report.version);
+
+    let nagger_name = name_of(&mut harness, nagger);
+    let asked = |steps| Some((nagger_name.clone(), Standing::Waiting { on: WaitsOn::Ask, steps }));
+    let reason =
+        "it waited 3 steps, the most a group waits, on an answer its new code does not take as its old code does";
+    let parked = Some((nagger_name.clone(), Standing::Parked { reason: String::from(reason) }));
+    assert_eq!(standings, [asked(1), asked(2), asked(3), parked], "it waits three steps, then is parked");
+    assert_eq!(version, Ok(1), "a parked group keeps its old code");
+    Ok(())
+}
+
+#[test]
+fn steps_a_group_waits_on_a_guests_later_between_steps_held_by_its_guests_mail_do_not_count_toward_the_most()
+-> Result<(), Unheard> {
+    // Catches a step waited on `Later` counted toward the most a group waits on what its guests send one another: the
+    // mover holds every other step while the rallier and its rallied keep pinging, so the group would be parked after
+    // the second step held by a ping, though it waited on pings two steps, the most.
+    let mut engine = Engine::new(NonZeroUsize::MIN, 1024, 1 << 20, 1 << 23, 0)
+        .with_most_flush_steps(most(2))
+        .with_guests(Arc::new(Runtime::default()))
+        .ready();
+    let (Ok(first), Ok(second)) = (engine.put_code(ECHO.to_vec()), engine.put_code(ECHO_V2.to_vec())) else {
+        panic!("the echo guest's builds are fit to run");
+    };
+    engine.add_root_from::<echo::Mover>(&first, &(), &echo::MoverConfig { holds: true })?;
+    engine.add_root_from::<echo::Rallier>(&first, &(), &echo::MoverConfig { holds: false })?;
+    let Ok(publisher) = engine.publisher() else {
+        panic!("the engine hands out its publisher once");
+    };
+    engine.add_root::<Library>(&(), Shelves { publisher })?;
+    let mut harness = Harness::bare(engine)?;
+    let (mover, rallier, library) =
+        (harness.root::<echo::Mover>(), harness.root::<echo::Rallier>(), harness.root::<Library>());
+    harness.tell(rallier, &echo::Rally)?;
+    harness.tell(library, &Publish { blob: second })?;
+
+    let step = |harness: &mut Harness<Bench>| {
+        harness.step();
+        group_standing(harness, 1).map(|(_, standing)| standing)
+    };
+    let mut standings = vec![step(&mut harness)];
+    for _ in 0..2 {
+        harness.tell(mover, &echo::LetGo)?;
+        standings.push(step(&mut harness));
+        harness.tell(mover, &echo::Hold)?;
+        standings.push(step(&mut harness));
+    }
+    harness.tell(mover, &echo::LetGo)?;
+    standings.push(step(&mut harness));
+
+    let later = |steps| Some(Standing::Waiting { on: WaitsOn::Later, steps });
+    let mailed = |steps| Some(Standing::Waiting { on: WaitsOn::Mail, steps });
+    let reason = "it waited 2 steps, the most a group waits, on mail its new code does not take as its old code does";
+    let parked = Some(Standing::Parked { reason: String::from(reason) });
+    let expected = [later(1), mailed(2), later(3), mailed(4), later(5), parked];
+    assert_eq!(standings, expected, "only the steps held by pings count");
+    Ok(())
+}
+
+#[test]
+fn a_group_held_by_an_ask_of_an_actor_outside_it_is_not_parked_however_long_it_waits() -> Result<(), Unheard> {
+    // Catches a step held by an ask of an actor outside the group counted toward the most a group waits: the keeper
+    // runs the head already, so it is outside the group, and the unasker's ask of it waits two steps, past the most of
+    // one, which would park the group though the ask ends without its doing.
+    let mut engine = Engine::new(NonZeroUsize::MIN, 1024, 1 << 20, 1 << 23, 0)
+        .with_most_flush_steps(most(1))
+        .with_guests(Arc::new(Runtime::default()))
+        .ready();
+    let (Ok(first), Ok(second)) = (engine.put_code(ECHO.to_vec()), engine.put_code(ECHO_V2.to_vec())) else {
+        panic!("the echo guest's builds are fit to run");
+    };
+    let config = echo::MoverConfig { holds: false };
+    engine.add_root_from::<echo::Keeper>(&second, &(), &config)?;
+    engine.add_root_from::<echo::Unasker>(&first, &(), &config)?;
+    let Ok(publisher) = engine.publisher() else {
+        panic!("the engine hands out its publisher once");
+    };
+    engine.add_root::<Library>(&(), Shelves { publisher })?;
+    let mut harness = Harness::bare(engine)?;
+    let (unasker, library) = (harness.root::<echo::Unasker>(), harness.root::<Library>());
+    harness.tell(unasker, &echo::AskKeeper)?;
+    harness.tell(library, &Publish { blob: second })?;
+
+    let mut step = || {
+        harness.step();
+        group_standing(&mut harness, 1).map(|(_, standing)| standing)
+    };
+    let standings = [step(), step(), step()];
+    let report = handled(probe(&mut harness, unasker)?);
+
+    let asked = |steps| Some(Standing::Waiting { on: WaitsOn::Ask, steps });
+    assert_eq!(standings, [asked(1), asked(2), None], "it waited on the keeper's answer, then moved");
+    assert_eq!(report, Ok((2, 1)), "its second version answers, its first having taken the report");
+    Ok(())
+}
+
+/// A program of one part that runs guests with wasmtime and no fused hops: the mover, and the onlooker, made from the
+/// echo, the onlooker watching the mover; the library; and the blob of the echo's second build.
+struct Onlooking {
+    harness: Harness<Bench>,
+    mover: ActorRef<echo::Mover>,
+    onlooker: ActorRef<echo::Onlooker>,
+    library: ActorRef<Library>,
+    second: Bytes,
+}
+
+/// The [`Onlooking`] program, a step after the onlooker was told to watch the mover.
+fn onlooking() -> Result<Onlooking, Unheard> {
+    let mut engine =
+        Engine::new(NonZeroUsize::MIN, 1024, 1 << 20, 1 << 23, 0).with_guests(Arc::new(Runtime::default())).ready();
+    let (Ok(first), Ok(second)) = (engine.put_code(ECHO.to_vec()), engine.put_code(ECHO_V2.to_vec())) else {
+        panic!("the echo guest's builds are fit to run");
+    };
+    let config = echo::MoverConfig { holds: false };
+    engine.add_root_from::<echo::Mover>(&first, &(), &config)?;
+    engine.add_root_from::<echo::Onlooker>(&first, &(), &config)?;
+    let Ok(publisher) = engine.publisher() else {
+        panic!("the engine hands out its publisher once");
+    };
+    engine.add_root::<Library>(&(), Shelves { publisher })?;
+    let mut harness = Harness::bare(engine)?;
+    let (mover, onlooker, library) =
+        (harness.root::<echo::Mover>(), harness.root::<echo::Onlooker>(), harness.root::<Library>());
+    let at = ActorPath::from_root(&PathSegment::new(echo::Mover::NAME, &()));
+    harness.tell(onlooker, &echo::Look { at })?;
+    harness.step();
+
+    Ok(Onlooking { harness, mover, onlooker, library, second })
+}
+
+#[test]
+fn a_guest_that_watches_a_live_actor_parks_its_group_when_its_new_code_has_no_handler_for_endings()
+-> Result<(), Unheard> {
+    // Catches a group moved while a guest watches an actor still live, on new code with no handler for endings: the
+    // mover's ending would be handed to the onlooker's second version, which would trap, ending every actor of its
+    // instance; and a park that does not name the onlooker, or why.
+    let Onlooking { mut harness, onlooker, library, second, .. } = onlooking()?;
+    harness.tell(library, &Publish { blob: second })?;
+
+    harness.step();
+    let standing = group_standing(&mut harness, 1);
+    let version = probe(&mut harness, onlooker)?.map(|report| report.version);
+
+    let reason = String::from("it watches an actor whose ending its new code has no handler for");
+    assert_eq!(standing, Some((name_of(&mut harness, onlooker), Standing::Parked { reason })));
+    assert_eq!(version, Ok(1), "a parked group keeps its old code");
+    Ok(())
+}
+
+#[test]
+fn an_ending_on_its_way_to_a_guest_whose_new_code_has_no_handler_for_endings_holds_its_group_until_its_old_code_takes_it()
+-> Result<(), Unheard> {
+    // Catches a flush that passes over endings: the mover's ending, on its way to the onlooker as its head moves, would
+    // be handed to the onlooker's second version, which has no handler for endings, and its instance would trap.
+    let Onlooking { mut harness, mover, onlooker, library, second } = onlooking()?;
+    harness.tell(mover, &echo::Shut)?;
+    harness.step();
+    harness.tell(library, &Publish { blob: second })?;
+
+    harness.step();
+    let held = group_standing(&mut harness, 1);
+    harness.step();
+    let moved = lines(&mut harness, onlooker, Level::Info);
+    let report = handled(probe(&mut harness, onlooker)?);
+
+    let ending = Standing::Waiting { on: WaitsOn::Ending, steps: 1 };
+    assert_eq!(held, Some((name_of(&mut harness, onlooker), ending)), "the ending holds the group");
+    assert_eq!(moved, ["moved to publish 1; absent: none"], "it moved once its first version took the ending");
+    assert_eq!(report, Ok((2, 1)), "its second version answers, having counted the ending");
+    Ok(())
+}
+
+#[test]
+fn a_guest_subscribed_to_a_stage_its_new_code_has_no_handler_for_parks_its_group() -> Result<(), Unheard> {
+    // Catches a group moved while a guest is subscribed to a stage its new code has no handler for: the next tick
+    // would be handed to the tocker's second version, which would trap, ending every actor of its instance; and a park
+    // that does not name the tocker, or the stage.
+    let mut engine = Engine::new(NonZeroUsize::MIN, 1024, 1 << 20, 1 << 23, 0)
+        .with_cycle::<(Tick,)>()
+        .with_guests(Arc::new(Runtime::default()))
+        .ready();
+    let (Ok(first), Ok(second)) = (engine.put_code(ECHO.to_vec()), engine.put_code(ECHO_V2.to_vec())) else {
+        panic!("the echo guest's builds are fit to run");
+    };
+    engine.add_root_from::<echo::Tocker>(&first, &(), &echo::MoverConfig { holds: false })?;
+    let Ok(publisher) = engine.publisher() else {
+        panic!("the engine hands out its publisher once");
+    };
+    engine.add_root::<Library>(&(), Shelves { publisher })?;
+    let mut harness = Harness::bare(engine)?;
+    let (tocker, library) = (harness.root::<echo::Tocker>(), harness.root::<Library>());
+    harness.tell(library, &Publish { blob: second })?;
+
+    harness.step();
+    let standing = group_standing(&mut harness, 1);
+    let version = probe(&mut harness, tocker)?.map(|report| report.version);
+
+    let tick = u64::from_le_bytes(KindId::of::<Tick>().plain_bytes());
+    let reason = format!("it is subscribed to the stage of kind {tick:#018x}, which its new code has no handler for");
+    assert_eq!(standing, Some((name_of(&mut harness, tocker), Standing::Parked { reason })));
+    assert_eq!(version, Ok(1), "a parked group keeps its old code");
     Ok(())
 }

@@ -73,30 +73,6 @@ pub fn css_pixels(delta: f64, mode: u32) -> Option<f64> {
     Some(delta * per)
 }
 
-/// What the pointer did, as the page's event names it.
-#[derive(Debug, Clone, Copy)]
-pub enum Pointing {
-    /// `pointermove`.
-    Moved,
-    /// `pointerdown`.
-    Down,
-    /// `pointerup`.
-    Up,
-}
-
-impl Pointing {
-    /// The event of the pointer doing this at `x`, `y` in the canvas's pixels, with the button the page numbered
-    /// `button`, which a move does not read: none for a press or release of no button, which the page numbers below
-    /// zero.
-    pub fn event(self, (x, y): (f32, f32), button: i16) -> Option<Event> {
-        match self {
-            Self::Moved => Some(Event::PointerMoved { x, y }),
-            Self::Down => button_of(button).map(|button| Event::PointerDown { x, y, button }),
-            Self::Up => button_of(button).map(|button| Event::PointerUp { x, y, button }),
-        }
-    }
-}
-
 /// The button the page numbers `number`: none below zero, which numbers no button.
 pub fn button_of(number: i16) -> Option<Button> {
     let button = match number {
@@ -109,6 +85,135 @@ pub fn button_of(number: i16) -> Option<Button> {
     };
 
     Some(button)
+}
+
+/// The button for bit `bit` (`0..16`) of the page's `MouseEvent.buttons` bitmask. Note that `buttons` swaps secondary
+/// (bit 1, value 2) and middle/auxiliary (bit 2, value 4) relative to `MouseEvent.button`.
+#[must_use]
+pub const fn button_of_bit(bit: u8) -> Button {
+    match bit {
+        0 => Button::Main,
+        1 => Button::Secondary,
+        2 => Button::Middle,
+        3 => Button::Back,
+        4 => Button::Forward,
+        other => Button::Other(other as u16),
+    }
+}
+
+/// The `MouseEvent.buttons` bit corresponding to `MouseEvent.button` `number`, or `0` when `number` is negative or
+/// past bit 15.
+#[must_use]
+pub const fn bit_of_button(number: i16) -> u16 {
+    match number {
+        0 => 1 << 0,
+        1 => 1 << 2,
+        2 => 1 << 1,
+        3 => 1 << 3,
+        4 => 1 << 4,
+        5..=15 => 1 << number.cast_unsigned(),
+        _ => 0,
+    }
+}
+
+/// Tracks which pointer buttons are currently held on a canvas and the last pointer position, so chorded presses and
+/// releases delivered via `pointermove` and unexpected ends (`pointercancel`, `lostpointercapture`, `blur`) stay
+/// balanced with `PointerDown`/`PointerUp`.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct PointerState {
+    held: u16,
+    last: (f32, f32),
+}
+
+impl PointerState {
+    /// Whether any pointer button started on this canvas is currently held.
+    #[must_use]
+    pub const fn has_held(self) -> bool {
+        self.held != 0
+    }
+
+    /// Handles a `pointerdown` at `at` with `button` and `buttons` bitmask, emitting the newly pressed button(s) and
+    /// any button transitions observed in `buttons`.
+    pub fn down(&mut self, at: (f32, f32), button: i16, buttons: u16, emit: &mut impl FnMut(Event)) {
+        self.last = at;
+        let bit = bit_of_button(button);
+        let next = buttons | bit;
+        let pressed = next & !self.held;
+        let released = self.held & !next;
+        self.held = next;
+        emit_mask(at, released, false, emit);
+        emit_mask(at, pressed, true, emit);
+        // Extra buttons past bit 15 do not fit in `MouseEvent.buttons`; emit them directly from `button`.
+        if bit == 0
+            && let Some(extra) = button_of(button)
+        {
+            emit(Event::PointerDown { x: at.0, y: at.1, button: extra });
+        }
+    }
+
+    /// Handles a `pointermove` at `at` with `buttons` bitmask: emits `PointerMoved` and, while a press started on this
+    /// canvas is held, diffs `buttons` against the held mask to emit chorded `PointerDown`/`PointerUp` events.
+    pub fn moved(&mut self, at: (f32, f32), buttons: u16, emit: &mut impl FnMut(Event)) {
+        self.last = at;
+        emit(Event::PointerMoved { x: at.0, y: at.1 });
+        if self.held == 0 {
+            return;
+        }
+        let pressed = buttons & !self.held;
+        let released = self.held & !buttons;
+        self.held = buttons;
+        emit_mask(at, pressed, true, emit);
+        emit_mask(at, released, false, emit);
+    }
+
+    /// Handles a `pointerup` at `at` with `button` and `buttons` bitmask, emitting releases for buttons that left the
+    /// held mask without duplicating releases already sent on cancel or blur.
+    pub fn up(&mut self, at: (f32, f32), button: i16, buttons: u16, emit: &mut impl FnMut(Event)) {
+        self.last = at;
+        let bit = bit_of_button(button);
+        if bit == 0
+            && let Some(extra) = button_of(button)
+        {
+            emit(Event::PointerUp { x: at.0, y: at.1, button: extra });
+            return;
+        }
+        if self.held == 0 {
+            return;
+        }
+        let next = buttons & !bit;
+        let released = self.held & !next;
+        let pressed = next & !self.held;
+        self.held = next;
+        emit_mask(at, released, false, emit);
+        emit_mask(at, pressed, true, emit);
+    }
+
+    /// Releases every currently held button at `at` (or the last known pointer position when none is given, such as on
+    /// `blur`), clearing the held mask so repeated cancel/blur events never emit duplicate releases.
+    pub fn release_all(&mut self, at: Option<(f32, f32)>, emit: &mut impl FnMut(Event)) {
+        let place = at.unwrap_or(self.last);
+        self.last = place;
+        let held = self.held;
+        self.held = 0;
+        emit_mask(place, held, false, emit);
+    }
+}
+
+/// Emits one `PointerDown` (when `down` is true) or `PointerUp` (when false) for each set bit in `mask`, lowest bit
+/// first.
+fn emit_mask((x, y): (f32, f32), mut mask: u16, down: bool, emit: &mut impl FnMut(Event)) {
+    while mask != 0 {
+        #[allow(clippy::cast_possible_truncation, reason = "trailing_zeros on u16 is at most 16")]
+        let bit = mask.trailing_zeros() as u8;
+        mask &= mask - 1;
+        let button = button_of_bit(bit);
+        let event = if down {
+            Event::PointerDown { x, y, button }
+        } else {
+            Event::PointerUp { x, y, button }
+        };
+        emit(event);
+    }
 }
 
 /// How sharply the canvas is drawn: as many of its pixels to each of the page's CSS pixels as the screen has device
@@ -189,11 +294,93 @@ fn screen(device_pixel_ratio: f64) -> f64 {
     }
 }
 
+/// Which Alt-family modifier a `keydown` reports held.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Alt {
+    /// Neither Alt nor `AltGraph`.
+    #[default]
+    None,
+    /// Plain Alt, without `AltGraph`.
+    Plain,
+    /// `AltGraph` (whether or not the page also sets `altKey`).
+    Graph,
+}
+
+impl Alt {
+    /// From the page's `altKey` and `getModifierState("AltGraph")` flags.
+    #[must_use]
+    pub const fn of(alt: bool, alt_graph: bool) -> Self {
+        if alt_graph {
+            Self::Graph
+        } else if alt {
+            Self::Plain
+        } else {
+            Self::None
+        }
+    }
+}
+
+/// Which modifier keys a `keydown` reports held.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub ctrl: bool,
+    pub meta: bool,
+    pub alt: Alt,
+}
+
+impl Modifiers {
+    /// Whether these modifiers mark a chord that types nothing: Meta, or Ctrl without Alt or `AltGraph`. On Windows
+    /// and several layouts `AltGr` reports Ctrl and Alt together (or `AltGraph`), which types characters such as `@`,
+    /// `{`, `[`, and `|` (ADR-0051).
+    #[must_use]
+    pub const fn is_typing_chord(self) -> bool {
+        is_chord(self.ctrl, self.meta, !matches!(self.alt, Alt::None))
+    }
+
+    /// Whether these modifiers mark a browser shortcut chord whose default should stay with the page: Meta, Ctrl
+    /// without Alt or `AltGraph` (such as reload or tab switching), or plain Alt without Ctrl or `AltGraph` (such as
+    /// `Alt+ArrowLeft` for history navigation). `AltGr` (`Ctrl+Alt` or `AltGraph`) is not a browser chord.
+    #[must_use]
+    pub const fn is_browser_chord(self) -> bool {
+        let plain_alt = matches!(self.alt, Alt::Plain) && !self.ctrl;
+
+        self.is_typing_chord() || plain_alt
+    }
+}
+
 /// Whether a `keydown`'s modifiers mark a chord that types nothing: Meta, or Ctrl without Alt or `AltGraph`
 /// (`alt_or_graph`). On Windows and several layouts `AltGr` reports Ctrl and Alt together (or `AltGraph`), which types
 /// characters such as `@`, `{`, `[`, and `|` (ADR-0051).
 pub const fn is_chord(ctrl: bool, meta: bool, alt_or_graph: bool) -> bool {
     meta || (ctrl && !alt_or_graph)
+}
+
+/// Whether a `keydown` of `key`, as the page names it, on a focused canvas should prevent the page's default action:
+/// stops focus movement (`Tab`), page scrolling (`" "`, arrows, `PageUp`/`PageDown`, `Home`/`End`), legacy back
+/// navigation (`Backspace`), and quick-find (`/` and `'`) while leaving IME composition (`composing`), browser
+/// shortcuts (`browser_chord`), and function keys with the page.
+#[must_use]
+pub fn prevents_default(key: &str, composing: bool, browser_chord: bool) -> bool {
+    if composing || browser_chord {
+        return false;
+    }
+
+    matches!(
+        key,
+        "Tab"
+            | " "
+            | "ArrowUp"
+            | "ArrowDown"
+            | "ArrowLeft"
+            | "ArrowRight"
+            | "PageUp"
+            | "PageDown"
+            | "Home"
+            | "End"
+            | "Backspace"
+            | "/"
+            | "'"
+    )
 }
 
 /// The text a `keydown` of `key`, as the page names it, typed: the key itself when it is one character, as a named
