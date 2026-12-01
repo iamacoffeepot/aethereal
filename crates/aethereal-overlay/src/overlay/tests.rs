@@ -12,8 +12,8 @@ use crate::layout::Scale;
 use crate::meters::{MOST_METER_COLUMNS, Meter};
 use crate::stop::Stop;
 use crate::tools::{ChooseTheme, NewSession, OverlayTools};
-use aethereal_actor::{Answered, Prepare, Render, Tick};
-use aethereal_data::{Budget, Json, Plain, to_bytes};
+use aethereal_actor::{Answered, Beginning, Fault, Held, Prepare, Render, Reply, Tick, Turn, actor, path};
+use aethereal_data::{Bound, Budget, Json, Plain, Schema, SchemaNodes, to_bytes};
 use aethereal_render::shape::ColourFormat;
 use aethereal_render::stats::FrameBudget;
 use aethereal_render::surface::{Front, WindowFormat};
@@ -24,7 +24,7 @@ use aethereal_sessions::{
 };
 use aethereal_substrate::harness::{Harness, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Unbuilt};
-use aethereal_tools::{Call, Called, Caller, Tool, Tools};
+use aethereal_tools::{Call, Called, Caller, Done, Offer, Offered, Output, Tool, ToolSheet, Tools};
 use aethereal_ui::widgets::Scroll;
 use aethereal_ui::{ItemKey, Stand};
 use aethereal_window::{InitialWindows, KeyEvent, Keyed, Mode, Opening, Surface, WindowFeed, WindowId, Windows};
@@ -516,6 +516,112 @@ fn the_worker_asks_the_overlay_for_a_session_s_theme_and_refuses_it_the_chat_s_w
     assert_eq!(themed, Ok(()));
     assert_eq!(palette, Palette::new(Theme::Stone));
     assert_eq!(worded, Err(String::from("the chat's words are the owner's, not session 1's")));
+
+    Ok(())
+}
+
+/// Config for [`SilentWorker`].
+#[derive(Plain)]
+#[kind(name = "aether.overlay.test.silent_config")]
+struct SilentConfig;
+
+/// Context for [`SilentWorker`]'s tool offer.
+#[derive(Plain)]
+#[kind(name = "aether.overlay.test.silent_offering")]
+struct SilentOffering;
+
+/// A tool worker that offers `stall` and holds every call without answering, so a missing console deadline leaves the
+/// call running forever.
+#[derive(Bound)]
+#[kind(name = "aether.overlay.test.silent_worker")]
+struct SilentWorker {
+    held: Vec<Held<Called>>,
+}
+
+#[actor(depends(Tools))]
+impl SilentWorker {
+    fn begin(_: SilentConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let sheet = ToolSheet::json::<Done>("stall", "never answers", Output::Value(SchemaNodes::of(&Done::SHAPE)));
+        let worker = turn.me().protocol();
+        turn.to(path::<Tools>(())).ask(&Offer { tools: vec![sheet], worker }, &SilentOffering)?;
+
+        Ok(Self { held: Vec::new() })
+    }
+
+    #[request]
+    fn call(&mut self, _: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let (held, later) = turn.hold();
+        self.held.push(held);
+
+        Ok(Reply::Later(later))
+    }
+
+    #[answer]
+    #[allow(clippy::unnecessary_wraps, reason = "handler returns Result<(), Fault>")]
+    #[allow(clippy::unused_self, reason = "handler takes &mut self")]
+    fn offered(&mut self, _: (Answered<Offered>, SilentOffering)) -> Result<(), Fault> {
+        Ok(())
+    }
+}
+
+impl Bootstrap<Desk> for SilentWorker {
+    const SECTION: &'static str = "silent_worker";
+    type Settings = ();
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Desk, Self>) -> Result<(), Unbuilt> {
+        cx.begin(&(), SilentConfig)?;
+
+        Ok(())
+    }
+}
+
+#[test]
+fn a_console_tool_call_whose_worker_never_answers_expires_at_its_deadline() -> Result<(), Unheard> {
+    // Catches a console tool call asked with no deadline, leaving "running stall" at the prompt for the life of the
+    // program when its worker never answers.
+    let settings = EngineSettings { read_limit: 1 << 24, mail_bytes: 0, blob_bytes: 1 << 28, ..Default::default() };
+    let built = Desk::program()
+        .with_cycle::<(Tick, Prepare, Render)>()
+        .with_engine(settings)
+        .root::<Windows>()
+        .root::<Renderer>()
+        .root::<Tools>()
+        .root::<SilentWorker>()
+        .root::<Overlay>();
+    let mut harness = Harness::of(built)?;
+    let Some(on) = harness.host().kept().windows.first().map(WindowFeed::window) else {
+        return Err(Unheard::Program(String::from("the window root opened no window")));
+    };
+    run(&mut harness, 3);
+    for _ in 0..2 {
+        key(&mut harness, on, down("Backquote", "`"))?;
+        key(&mut harness, on, typed("`"))?;
+        run(&mut harness, 3);
+    }
+
+    key(&mut harness, on, down("KeyS", "s"))?;
+    key(&mut harness, on, typed("stall"))?;
+    key(&mut harness, on, down("Enter", "Enter"))?;
+    run(&mut harness, 2);
+
+    let overlay = harness.root::<Overlay>();
+    let running: String = harness.state(overlay)?.console.running().iter().map(|piece| piece.text.as_str()).collect();
+    assert!(running.contains("stall"), "call should show as running before deadline: {running:?}");
+
+    harness.advance(super::console::CALL_DEADLINE + CYCLE);
+    harness.settle();
+    run(&mut harness, 2);
+
+    let state = harness.state(overlay)?;
+    let settled: String = state.console.running().iter().map(|piece| piece.text.as_str()).collect();
+    let rows: Vec<String> = state.console.rows().map(super::super::console::Row::text).collect();
+    assert_eq!(settled, "", "expired call should be cleared from running: {settled:?}");
+    assert!(
+        rows.iter().any(|row| row.contains("did not answer in time")),
+        "timeout refusal should be printed in scrollback: {rows:?}"
+    );
 
     Ok(())
 }
