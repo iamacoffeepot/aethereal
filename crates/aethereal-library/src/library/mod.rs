@@ -5,7 +5,7 @@ mod defaults;
 mod publish;
 mod start;
 
-use crate::{Defaulted, Defaults, ModulePublished, PublishModule};
+use crate::{Defaulted, Defaults, ModulesPublished, PublishModules};
 use aethereal_actor::{
     Answered, Beginning, Bytes, Fault, Given, Handle, Held, Publisher, Refused, Reply, Turn, actor, path,
 };
@@ -27,7 +27,8 @@ pub struct LibraryConfig {
 /// makes. Two modules that make one kind, a module the guests' host refuses, and a listing or a read that fails each
 /// stop the program as it starts, logged naming the modules, as a refused tool offer does: the code a program runs is
 /// fixed where it is built, so each is a program built wrong. Once `Code` is published it is open: it takes
-/// [`Defaults`], for the kinds that have no head, and publishes a module of `Code` again for a [`PublishModule`].
+/// [`Defaults`], for the kinds that have no head, and publishes modules of `Code` again, as one group, for a
+/// [`PublishModules`].
 #[derive(Bound)]
 #[kind(name = "aether.library")]
 pub struct Library {
@@ -72,11 +73,13 @@ struct Module {
     blob: Bytes,
 }
 
-/// A publish asked while the library is open: held while the module at `path` in `Code` is read.
+/// A publish asked while the library is open: held while the modules at `paths` in `Code` are read.
 #[derive(Bound)]
 struct Fetching {
-    held: Held<ModulePublished>,
-    path: FilePath,
+    held: Held<ModulesPublished>,
+    paths: Vec<FilePath>,
+    /// The modules read so far, each by its place in `paths`.
+    read: BTreeMap<u32, Bytes>,
 }
 
 /// Defaults asked before `Code` was published: held, and taken once it is.
@@ -97,8 +100,8 @@ pub struct Listing;
 pub enum ReadingModule {
     /// To publish as the program starts: the module's path.
     Starting { path: FilePath },
-    /// To publish while it is open, for the publish asked under this number.
-    Publishing { number: u64 },
+    /// To publish while it is open, for the publish asked under `number`: the module at `place` in its paths.
+    Publishing { number: u64, place: u32 },
 }
 
 /// The library is a root, listed by the program.
@@ -136,7 +139,7 @@ impl Library {
     ) -> Result<(), Fault> {
         match reading {
             ReadingModule::Starting { path } => self.read_as_starting(path, answered, turn),
-            ReadingModule::Publishing { number } => self.read_to_publish(number, answered, turn),
+            ReadingModule::Publishing { number, place } => self.read_to_publish(number, place, answered, turn),
         }
     }
 
@@ -147,14 +150,14 @@ impl Library {
         self.handle_defaults(defaults, turn)
     }
 
-    /// Reads the module, once `Code` is published: answered once it is read.
+    /// Reads the modules, once `Code` is published: answered once each is read, or one is not.
     #[request]
-    fn publish_module(
+    fn publish_modules(
         &mut self,
-        publish_module: PublishModule,
+        publish_modules: PublishModules,
         turn: &mut Turn<'_, Self>,
-    ) -> Result<Reply<ModulePublished>, Fault> {
-        self.handle_publish_module(publish_module, turn)
+    ) -> Result<Reply<ModulesPublished>, Fault> {
+        self.handle_publish_modules(publish_modules, turn)
     }
 }
 

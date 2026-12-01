@@ -1,13 +1,15 @@
-//! The library's tools, `publish` and `upgrades` (ADR-0037, ADR-0054): a module of `Code` published for an agent, and
+//! The library's tools, `publish` and `upgrades` (ADR-0037, ADR-0054): modules of `Code` published for an agent, and
 //! what the engine records of the moves onto every kind's head, read when the agent asks.
 
 mod record;
 #[cfg(test)]
 mod tests;
 
-pub use record::{BehindGuest, GuestStanding, GuestWaits, HeadRecord, PublishRecord, Upgrading};
+pub use record::{
+    BehindGuest, GuestStanding, GuestWaits, HeadRecord, HolderRecord, ModuleRecord, PublishRecord, Upgrading,
+};
 
-use crate::{Library, ModulePublished, Numbered, PublishModule, Unloaded};
+use crate::{Holder, Library, Made, ModulesPublished, PublishModules, Unloaded};
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, Moves, ProtocolRef, Reply, Turn, actor, path};
 use aethereal_data::{Bound, Budget, FilePath, Plain, Schema, SchemaNodes, from_bytes, to_bytes};
 use aethereal_tools::{Call, Called, Output, Tool, ToolSheet, Tooling};
@@ -18,18 +20,19 @@ use std::collections::BTreeMap;
 const PUBLISH: &str = "publish";
 /// The tool that shows every kind's head and the guests behind them.
 const UPGRADES: &str = "upgrades";
-/// The most bytes reading an input may take: a path.
+/// The most bytes reading an input may take: paths.
 const INPUT_BYTES: usize = 8 * 1024;
-/// The most bytes reading the kinds a module makes may take: a name each, and its publish's number.
-const KINDS_BYTES: usize = 1 << 20;
+/// The most bytes reading a list the library answers in a blob may take: what each module of a group makes, a path and
+/// a name for each kind, or the holders that refused it, a path and an id for each kind.
+const LIST_BYTES: usize = 1 << 20;
 
 /// What `publish` is called with.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.library.publish")]
 pub struct Publish {
-    /// The module's path in `Code`.
+    /// Each module's path in `Code`.
     #[flag(position)]
-    pub path: FilePath,
+    pub paths: Vec<FilePath>,
 }
 
 /// What `upgrades` is called with: nothing.
@@ -49,9 +52,10 @@ pub struct Calling {
 #[kind(name = "aether.library.library_tool_config")]
 pub struct LibraryToolConfig;
 
-/// The tools `publish` and `upgrades`. `publish` asks the [`Library`] to publish a module of `Code`, and answers as
-/// soon as it has, with each kind and the number of its publish. `upgrades` answers what the engine records of the
-/// moves onto every kind's head: each head with how many moved onto it, and each running guest behind its head.
+/// The tools `publish` and `upgrades`. `publish` asks the [`Library`] to publish modules of `Code` as one group, and
+/// answers as soon as it has: each module's hash and the kinds it makes, with the number of the publish, or the holders
+/// that refused it. `upgrades` answers what the engine records of the moves onto every kind's head: each head with how
+/// many moved onto it, and each running guest behind its head.
 #[derive(Bound)]
 #[kind(name = "aether.library.library_tool")]
 pub struct LibraryTool {
@@ -80,7 +84,7 @@ impl LibraryTool {
                 };
                 let call = self.next;
                 self.next += 1;
-                turn.to(path::<Library>(())).ask(&PublishModule { path: publish.path }, &Calling { call })?;
+                turn.to(path::<Library>(())).ask(&PublishModules { paths: publish.paths }, &Calling { call })?;
                 let (held, later) = turn.hold();
                 self.calls.insert(call, held);
 
@@ -97,37 +101,17 @@ impl LibraryTool {
         }
     }
 
-    /// The library published the module, or did not: the publish is answered either way.
+    /// The library published the modules, or did not: the publish is answered either way.
     #[answer]
-    fn module_published(
+    fn modules_published(
         &mut self,
-        (answered, Calling { call }): (Answered<ModulePublished>, Calling),
+        (answered, Calling { call }): (Answered<ModulesPublished>, Calling),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let Some(held) = self.calls.remove(&call) else {
             return Ok(());
         };
-        let (module, kinds) = match answered {
-            Answered::Yes(ModulePublished::Published { module, kinds }) => (module, kinds),
-            Answered::Yes(ModulePublished::Unloaded(unloaded)) => {
-                turn.answer(held, &refused(&unloaded_why(&unloaded)))?;
-                return Ok(());
-            }
-            Answered::Yes(ModulePublished::Unopened) => {
-                turn.answer(held, &refused("the library is still publishing `Code` as the program starts"))?;
-                return Ok(());
-            }
-            Answered::No(why) => {
-                turn.answer(held, &refused(&format!("the library did not answer: {why:?}")))?;
-                return Ok(());
-            }
-        };
-        let Ok(kinds) = from_bytes::<Vec<Numbered>>(turn.read(&kinds), &mut Budget::new(KINDS_BYTES)) else {
-            turn.answer(held, &refused("the library's list of the kinds it published does not read"))?;
-            return Ok(());
-        };
-        let blob = hex(&turn.hash(&module).bytes());
-        let called = Called::output(turn, to_bytes(&PublishRecord { blob, kinds })?);
+        let called = published(answered, turn)?;
         turn.answer(held, &called)?;
 
         Ok(())
@@ -139,10 +123,13 @@ impl Tool for LibraryTool {
         vec![
             ToolSheet::of::<Publish>(
                 PUBLISH,
-                "Publishes a guest module of `Code` as the head of every kind it makes, moving the heads of kinds \
-                 another module made before, and answers at once with the module's hash and each kind with the number \
-                 of its publish. The running guests of those kinds move onto it together, between steps, once each \
-                 answers that it moves now: `upgrades` shows whether they have.",
+                "Publishes guest modules of `Code` as one group, the head of every kind each makes, moving the heads \
+                 of kinds other modules made before, and answers at once: each module's hash and the kinds it makes, \
+                 with the number of the publish; or, when live actors outside the group rely on guests it moves for \
+                 kinds it drops, each of them with those kinds, and nothing is published: name their modules too. A \
+                 module that is not read or not taken in as code refuses the whole group. The running guests of \
+                 the group's kinds move onto it together, between steps, once each answers that it moves now: \
+                 `upgrades` shows whether they have.",
                 Output::Value(SchemaNodes::of(&PublishRecord::SHAPE)),
             ),
             ToolSheet::json::<ReadUpgrades>(
@@ -164,18 +151,60 @@ impl Tool for LibraryTool {
     }
 }
 
+/// What `publish` answers for what the library answered: the group published, or the holders that refused it, as
+/// output; any other refusal, refused, for the agent to read.
+///
+/// # Errors
+///
+/// Why the record did not encode.
+fn published(answered: Answered<ModulesPublished>, turn: &mut Turn<'_, LibraryTool>) -> Result<Called, Fault> {
+    let record = match answered {
+        Answered::Yes(ModulesPublished::Published { publish, modules, made }) => {
+            let Ok(made) = from_bytes::<Vec<Made>>(turn.read(&made), &mut Budget::new(LIST_BYTES)) else {
+                return Ok(refused("the library's list of what the modules make does not read"));
+            };
+            let modules = modules.iter().zip(made).map(|(module, Made { path, kinds })| {
+                let blob = hex(&turn.hash(module).bytes());
+
+                ModuleRecord { path, blob, kinds }
+            });
+
+            PublishRecord::Published { publish, modules: modules.collect() }
+        }
+        Answered::Yes(ModulesPublished::Dependents { holders }) => {
+            let Ok(holders) = from_bytes::<Vec<Holder>>(turn.read(&holders), &mut Budget::new(LIST_BYTES)) else {
+                return Ok(refused("the library's list of the holders that refused the group does not read"));
+            };
+
+            PublishRecord::Refused { holders: holders.into_iter().map(HolderRecord::of).collect() }
+        }
+        Answered::Yes(ModulesPublished::Unloaded { path, why }) => {
+            return Ok(refused(&format!("`{path}`: {}; nothing was published", unloaded_why(&why))));
+        }
+        Answered::Yes(ModulesPublished::Twice { kind }) => {
+            return Ok(refused(&format!("two of the modules make `{kind}`; nothing was published")));
+        }
+        Answered::Yes(ModulesPublished::Refused) => {
+            return Ok(refused("the engine refused the publish; the library's log says why"));
+        }
+        Answered::Yes(ModulesPublished::Nothing) => return Ok(refused("no module was named")),
+        Answered::Yes(ModulesPublished::Unopened) => {
+            return Ok(refused("the library is still publishing `Code` as the program starts"));
+        }
+        Answered::No(why) => return Ok(refused(&format!("the library did not answer: {why:?}"))),
+    };
+
+    Ok(Called::output(turn, to_bytes(&record)?))
+}
+
 /// Why a module was not published, for the agent to read.
-fn unloaded_why(unloaded: &Unloaded) -> String {
+fn unloaded_why(unloaded: &Unloaded) -> &'static str {
     match unloaded {
-        Unloaded::Missing => String::from("no module is at that path in `Code`"),
-        Unloaded::Unavailable => String::from("this host has no `Code`"),
-        Unloaded::Unread => String::from("the module could not be read"),
-        Unloaded::Unfit => String::from("the module is not one this engine runs; the library's log says why"),
-        Unloaded::MakesNothing => String::from("the module makes no actor type"),
-        Unloaded::Refused => String::from(
-            "the engine refused to publish the module: actors outside it rely on guests it moves for kinds it drops; \
-             the library's log names them",
-        ),
+        Unloaded::Missing => "no module is at that path in `Code`",
+        Unloaded::Unavailable => "this host has no `Code`",
+        Unloaded::Unread => "the module could not be read",
+        Unloaded::Unfit => "the module is not one this engine runs; the library's log says why",
+        Unloaded::MakesNothing => "the module makes no actor type",
     }
 }
 
