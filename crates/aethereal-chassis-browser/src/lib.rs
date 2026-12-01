@@ -44,24 +44,10 @@
 //! version the chassis pins: the `wasm-bindgen` tool's that writes its glue.
 
 mod canvas;
-#[cfg(target_arch = "wasm32")]
-mod clipboard;
-#[cfg(target_arch = "wasm32")]
-mod clock;
 pub mod controls;
-#[cfg(target_arch = "wasm32")]
-mod files;
-#[cfg(target_arch = "wasm32")]
-mod gpu;
 mod hosted;
 #[cfg(any(target_arch = "wasm32", test))]
 mod jobs;
-#[cfg(target_arch = "wasm32")]
-mod listening;
-#[cfg(target_arch = "wasm32")]
-mod memory;
-#[cfg(target_arch = "wasm32")]
-mod program;
 // A native build compiles the frame loop alone, whose renderer's end holds what measures the refresh; only the
 // page's renderer bootstrap makes one.
 #[cfg_attr(
@@ -72,25 +58,17 @@ mod refresh;
 mod serving;
 #[cfg(test)]
 mod tests;
+#[cfg(target_arch = "wasm32")]
+mod web;
 
 pub use canvas::Cursors;
-#[cfg(target_arch = "wasm32")]
-pub use canvas::Density;
-#[cfg(target_arch = "wasm32")]
-pub use clock::Performance;
-#[cfg(target_arch = "wasm32")]
-pub use files::{Fetching, FileUrls};
 pub use hosted::Hosted;
-#[cfg(target_arch = "wasm32")]
-pub use jobs::EventLoop;
-#[cfg(target_arch = "wasm32")]
-pub use listening::Listening;
-#[cfg(target_arch = "wasm32")]
-pub use program::{Paging, RunningSettings, Started, Starting, WindowsSettings};
 pub use serving::{Drawing, Serving};
-/// The futures crate an async `#[wasm_bindgen]` export names, for a page to point the macro at.
 #[cfg(target_arch = "wasm32")]
-pub use wasm_bindgen_futures;
+pub use web::{
+    Density, EventLoop, Fetching, FileUrls, Listening, Paging, Performance, RunningSettings, Started, Starting,
+    WindowsSettings, wasm_bindgen_futures,
+};
 
 use aethereal_actor::Time;
 use aethereal_pace::Clockwork;

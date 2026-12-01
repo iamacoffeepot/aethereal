@@ -1,9 +1,9 @@
 //! The window root bootstrapped on the browser: each canvas its settings name opened as a window, and listened to
 //! (ADR-0024, ADR-0029).
 
+use super::super::clipboard::PageClipboard;
 use super::unopened;
 use crate::canvas::{self, Density, Page};
-use crate::clipboard::PageClipboard;
 use crate::{Browser, Performance};
 use aethereal_actor::Service;
 use aethereal_data::Plain;

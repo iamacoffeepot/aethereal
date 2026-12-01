@@ -47,36 +47,22 @@
 //! stop, as `quit` does, and `Stop` is given the time the host gives it to
 //! finish.
 
-#[cfg(not(target_arch = "wasm32"))]
+#![cfg(not(target_arch = "wasm32"))]
+
 mod budgeting;
-#[cfg(not(target_arch = "wasm32"))]
 mod clipboard;
-#[cfg(not(target_arch = "wasm32"))]
 mod gpu;
-#[cfg(not(target_arch = "wasm32"))]
 mod input;
-#[cfg(not(target_arch = "wasm32"))]
 mod moding;
-#[cfg(not(target_arch = "wasm32"))]
 mod presenting;
-#[cfg(not(target_arch = "wasm32"))]
 mod program;
-#[cfg(not(target_arch = "wasm32"))]
 mod redrawing;
-#[cfg(not(target_arch = "wasm32"))]
 mod running;
-#[cfg(not(target_arch = "wasm32"))]
 mod serving;
-#[cfg(not(target_arch = "wasm32"))]
 mod sizing;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub use gpu::{Screen, Unopened};
-#[cfg(not(target_arch = "wasm32"))]
 pub use presenting::{FrameRate, Presenting, Unoffered, Unrated};
-#[cfg(not(target_arch = "wasm32"))]
 pub use program::{RendererSettings, RunningSettings, WindowSettings, WindowsSettings};
-#[cfg(not(target_arch = "wasm32"))]
 pub use running::{Desktop, Failed};
-#[cfg(not(target_arch = "wasm32"))]
 pub use serving::Drawing;

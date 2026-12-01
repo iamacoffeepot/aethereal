@@ -1,7 +1,7 @@
 //! Opens the page's GPU on the canvases opened as windows, as the renderer is bootstrapped: each canvas's surface,
 //! configured, and the GPU the renderer draws with (ADR-0010, ADR-0019, ADR-0021, ADR-0024, ADR-0029).
 
-use crate::program::ShownCanvas;
+use super::program::ShownCanvas;
 use crate::refresh::Refresh;
 use crate::serving::Surfaced;
 use aethereal_render::Gpu;
