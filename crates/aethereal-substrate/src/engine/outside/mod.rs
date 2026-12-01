@@ -6,7 +6,7 @@ use crate::{Life, lives, table};
 use aethereal_actor::{
     Actor, Actors, Asking, Awaited, Chain, Closing, Code, Declared, Due, Effect, Ended, Fault, Item, JobId, Mail,
     MailId, Mailed, Owed, PinSource, Pinning, Preparing, Refused, Relying, Runs, Seated, SenderType, StateSchema, Tie,
-    Tied, Turning, Unanswered, Upgrade, Upgraded, What, Why, Written, actor,
+    Tied, Turning, Unanswered, Upgrade, What, Why, Written, actor,
 };
 use aethereal_data::{ActorId, ActorPath, Decode, DecodeError, Encode, EncodeError, Kind, KindId, PathSegment, Plain};
 use core::any::Any;
@@ -263,14 +263,12 @@ impl Recording {
         Noted::Recorded { step, depth, handed }
     }
 
-    /// Records that `actor` was asked whether to move onto the head the publish numbered `publish` made, when it was
-    /// asked and answered, as `upgraded` says: nothing when the step is not recorded (ADR-0054).
-    pub(super) fn asked_to_move(self, actor: Seated, upgraded: &Upgraded, publish: u64, asked: &mut Vec<AskedToMove>) {
-        let (Self::At(_), Some(answer)) = (self, upgraded.answer()) else {
-            return;
-        };
-
-        asked.push(AskedToMove { actor, answer, publish });
+    /// Records that `actor` answered `answer`, asked whether to move with the group of the publish numbered `publish`:
+    /// nothing when the step is not recorded (ADR-0054).
+    pub(super) fn asked_to_move(self, actor: Seated, answer: Upgrade, publish: u64, asked: &mut Vec<AskedToMove>) {
+        if let Self::At(_) = self {
+            asked.push(AskedToMove { actor, answer, publish });
+        }
     }
 
     /// Records the closing turn of `me`, at `path` and `depth`, which runs for `why`, ended as `outcome` says, and

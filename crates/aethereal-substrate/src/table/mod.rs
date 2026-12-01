@@ -72,17 +72,6 @@ impl Table for ActorTable {
         Self::path(self, id)
     }
 
-    /// Each part's copies of what its live actors rely on, read until one relies on `on` for `relying`: only for a
-    /// check that names who holds a reliance, which is rare.
-    fn holder_of(&self, on: ActorId, relying: Relying) -> Option<ActorPath> {
-        let mut holders = self
-            .actors
-            .shards()
-            .flat_map(|standing| standing.holders().filter(move |&holder| standing.relies(holder, on, relying)));
-
-        holders.find_map(|holder| self.path(ActorId::new(holder)))
-    }
-
     /// The table holds no blobs: a turn reads them through what the engine opens it with, beside the table.
     fn blob(&self, _: BlobId) -> Option<&[u8]> {
         None
@@ -248,11 +237,11 @@ impl ActorTable {
     }
 
     /// What the actor `id` stands for is relied on for (ADR-0054): nothing of a native actor, and of a live guest each
-    /// reliance a live holder holds, with how many hold it, which the harness and the move check read. An actor the
-    /// table does not hold, never made or ended, is [`Relied::unheld`].
+    /// reliance a live holder holds, with how many hold it, which the harness reads. An actor the table does not hold,
+    /// never made or ended, is [`Relied::unheld`].
     #[must_use]
     pub fn reliances(&self, id: ActorId) -> Relied<'_> {
-        self.entry(id).map_or_else(|| Relied::unheld(id, self), |entry| entry.relied(id, self))
+        self.entry(id).map_or_else(Relied::unheld, Entry::relied)
     }
 
     /// What the live actor `id` stands for relies on each guest for, each guest with each reliance, as its seat holds

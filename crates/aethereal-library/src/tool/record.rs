@@ -16,14 +16,14 @@ pub struct PublishRecord {
     pub kinds: Vec<Numbered>,
 }
 
-/// What `upgrades` answers: every kind's head with what its publish has moved, and every running guest the engine
-/// found behind its kind's head.
+/// What `upgrades` answers: every kind's head with what its publish has moved, and every publish's group that has not
+/// moved, by the running guest it waits on or that parked it.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.library.upgrading")]
 pub struct Upgrading {
     /// Each kind code has been published for, sorted by kind.
     pub heads: Vec<HeadRecord>,
-    /// Each guest, sorted by kind.
+    /// Each group, by its guest, in the order of the publishes.
     pub guests: Vec<BehindGuest>,
 }
 
@@ -40,32 +40,31 @@ pub struct HeadRecord {
     pub absent: Vec<String>,
 }
 
-/// A running guest behind its kind's head.
+/// A publish's group that has not moved, by the running guest of it that it waits on or that parked it.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.library.behind_guest")]
 pub struct BehindGuest {
     /// Its path.
     pub actor: String,
     pub kind: KindName,
-    /// The number of the publish whose head it is behind, or failed to move onto.
+    /// The number of the group's publish.
     pub publish: u64,
     pub standing: GuestStanding,
 }
 
-/// Where a guest behind its kind's head stands.
+/// Where a publish's group that has not moved stands.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.library.guest_standing")]
 pub enum GuestStanding {
-    /// It is still to be asked, before its next batch.
-    Unasked,
-    /// It answered `Later` before this many batches.
-    Later { batches: u32 },
-    /// Its move failed, for this reason: it runs on its old code until its kind's head moves again.
+    /// The guest answered `Later`, which holds the group, after each of this many steps.
+    Later { steps: u32 },
+    /// The group did not move, as the guest did not, for this reason: every guest of it runs its old code until one of
+    /// its heads moves again.
     Parked { reason: String },
 }
 
 impl Upgrading {
-    /// Every head `standings` shows, with what its publish has moved, and every guest it shows behind its kind's head.
+    /// Every head `standings` shows, with what its publish has moved, and every group it shows that has not moved.
     #[must_use]
     pub fn of(standings: &Standings) -> Self {
         let heads = standings.heads.iter().map(HeadRecord::of);
@@ -93,8 +92,7 @@ impl GuestStanding {
     /// `standing` as the agent reads it.
     fn of(standing: &Standing) -> Self {
         match standing {
-            Standing::Unasked => Self::Unasked,
-            Standing::Later { batches } => Self::Later { batches: *batches },
+            Standing::Later { steps } => Self::Later { steps: *steps },
             Standing::Parked { reason } => Self::Parked { reason: reason.clone() },
         }
     }

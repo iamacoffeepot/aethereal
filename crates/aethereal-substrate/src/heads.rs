@@ -1,14 +1,14 @@
 //! The view of each kind's head: the blob last published for it, numbered by the engine, and the actors that moved
-//! onto it; and each guest found behind its kind's head, with what became of asking it (ADR-0009, ADR-0011,
-//! ADR-0054).
+//! onto it; and each publish's group, the running guests behind the heads it moved, with what became of looking at it
+//! between steps, and the guests stood up behind a head since (ADR-0009, ADR-0011, ADR-0054).
 
-use crate::{ByActor, Context, View};
-use aethereal_actor::{ActorName, Arena, Behind, Bytes, Effect, HeadMoves, Standing, Standings, Upgraded, What};
+use crate::{Context, View};
+use aethereal_actor::{ActorName, Arena, Behind, BlobType, Bytes, Code, Effect, HeadMoves, Standing, Standings, What};
 use aethereal_data::{ActorId, KindName};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-/// The view of each kind's head, folded from `Publish`, and of each guest behind its kind's head, folded from what
-/// the engine records as it asks one whether to move (ADR-0054).
+/// The view of each kind's head, folded from `Publish`, and of each publish's group, folded from what the engine
+/// records as it looks at the group between steps (ADR-0054).
 ///
 /// Every head is kept under one key, so the publishes of a step are folded
 /// in one part, in the order they were asked: only the actor that holds the
@@ -18,22 +18,27 @@ use std::collections::{BTreeSet, HashMap};
 /// blob, so the blob is kept while it is the head, and let go of once another
 /// blob is published for the kind.
 ///
-/// What became of asking each guest is kept under the same key: an actor's
-/// asks are recorded by the worker that runs its part, or between steps, so
-/// they arrive in the order they were made. A guest is kept from when the
-/// engine finds it behind its kind's head until it moves or its life is over.
+/// A publish's group is the running guests behind the heads that still carry
+/// its number, so a guest behind a head a later publish moved again is in the
+/// later publish's group. What became of each look at a group is kept under the
+/// same key: the engine looks between steps, in the order of the publishes. A
+/// guest stood up from a blob that is not its kind's head is behind it, and
+/// joins the group of the publish that made the head, which is looked at again.
 pub struct Heads;
 
-/// One part of the view: every head and every guest behind one, in the part their key falls in, and none in the
-/// others.
+/// One part of the view: every head and every group, in the part their key falls in, and none in the others.
 #[derive(Default)]
 pub struct Shard {
     /// The head of each kind code has been published for.
     heads: HashMap<KindName, Head>,
     /// How many publishes have been folded: the number of the last, none before the first.
     published: u64,
-    /// Each guest found behind its kind's head, by its id, until it moves or its life is over.
-    behind: ByActor<Found>,
+    /// The number of each publish whose group is looked at between steps: one that has neither moved nor been parked
+    /// since it was published, or since a guest stood up behind one of its heads joined it.
+    looking: BTreeSet<u64>,
+    /// Each group that waits on a guest's `Later` or is parked, by the number of its publish: the guest, and where the
+    /// group stands. Kept until the group moves, or, parked, until one of its heads moves again.
+    held: BTreeMap<u64, Held>,
 }
 
 /// A kind's head: the blob last published for it, that publish's number, and the actors that moved onto it
@@ -48,38 +53,42 @@ pub struct Head {
     absent: BTreeSet<String>,
 }
 
-/// A guest found behind its kind's head, and what became of asking it about that head.
-struct Found {
-    actor: ActorId,
+/// A group that has not moved: the guest of it that it waits on or that parked it, and why it has not.
+struct Held {
+    guest: ActorId,
     kind: KindName,
-    /// The number of the publish that made the head.
-    publish: u64,
-    standing: Standing,
+    why: Why,
 }
 
-/// What the view keeps of a publish, of an ask whether to move onto a head, or of an actor whose life is over.
+/// Why a group has not moved.
+enum Why {
+    /// It waits on the guest's `Later`, which it was first answered after the step numbered `since`, and last after the
+    /// one numbered `last`.
+    Later { since: u64, last: u64 },
+    /// It is parked, as the guest did not move, for `reason`.
+    Parked { reason: String },
+}
+
+/// What the view keeps of a publish, or of a look at a publish's group.
 pub enum Record {
     /// Each blob, with a pin of the view's own, published as the head of the kind it is paired with, every one under
     /// the publish numbered `number`: one group's.
     Published { heads: Vec<(KindName, Bytes)>, number: u64 },
-    /// The actor, of the kind, was found behind the head the publish numbered `publish` made, and this became of it.
-    Asked { actor: ActorId, kind: KindName, publish: u64, became: Became },
-    /// The actor's closing turn has run.
-    Over(ActorId),
+    /// The group of the publish numbered `publish` was looked at between steps, and this became of it.
+    Looked { publish: u64, became: Became },
+    /// A guest was stood up from the blob, of the type, that this names.
+    Stood(&'static BlobType),
 }
 
-/// What became of a guest found behind its kind's head (ADR-0054).
+/// What became of a look at a publish's group (ADR-0054).
 pub enum Became {
-    /// It had mail as the head moved, and is asked before its next batch.
-    Unasked,
-    /// It answered `Later`.
-    Later,
-    /// It moved, and its old state lacked these fields.
-    Moved { absent: Vec<String> },
-    /// Its move failed, for this reason, and it is parked.
-    Parked { reason: String },
-    /// A call into its instance broke, and it ended.
-    Ended,
+    /// Every guest of it moved, each of the kind it names, its old state lacking the fields it names: none, when no
+    /// guest is behind its heads any more.
+    Moved(Vec<(KindName, Vec<String>)>),
+    /// The guest `guest`, of the kind `kind`, answered `Later` after the step numbered `step`, which holds it.
+    Waiting { guest: ActorId, kind: KindName, step: u64 },
+    /// It did not move, as the guest `guest`, of the kind `kind`, did not, for `reason`: it is parked.
+    Parked { guest: ActorId, kind: KindName, reason: String },
 }
 
 /// The key every head is kept under.
@@ -99,27 +108,10 @@ impl Head {
     }
 }
 
-impl Became {
-    /// What became of the actor `upgraded` says of, when it was asked: nothing when it was not.
-    #[must_use]
-    pub fn of(upgraded: &Upgraded) -> Option<Self> {
-        let became = match upgraded {
-            Upgraded::Unasked => return None,
-            Upgraded::Later => Self::Later,
-            Upgraded::Moved { absent, .. } => Self::Moved { absent: absent.clone() },
-            Upgraded::Parked { reason, .. } => Self::Parked { reason: reason.clone() },
-            Upgraded::BrokeAsking { .. } | Upgraded::BrokeMoving { .. } => Self::Ended,
-        };
-
-        Some(became)
-    }
-}
-
-/// The key and record of what became of the actor `actor`, of the kind `kind`, found behind the head the publish
-/// numbered `publish` made.
+/// The key and record of what became of the look at the group of the publish numbered `publish`.
 #[must_use]
-pub const fn asked(actor: ActorId, kind: KindName, publish: u64, became: Became) -> (u64, Record) {
-    (HEADS, Record::Asked { actor, kind, publish, became })
+pub const fn looked(publish: u64, became: Became) -> (u64, Record) {
+    (HEADS, Record::Looked { publish, became })
 }
 
 impl Shard {
@@ -135,14 +127,30 @@ impl Shard {
         self.published
     }
 
-    /// Each kind whose head a publish numbered past `after` made, as of the last fold (ADR-0054).
-    pub fn since(&self, after: u64) -> impl Iterator<Item = &KindName> {
-        self.heads.iter().filter(move |(_, head)| head.number > after).map(|(kind, _)| kind)
+    /// Whether a publish's group is to be looked at between steps.
+    #[must_use]
+    pub fn is_looking(&self) -> bool {
+        !self.looking.is_empty()
     }
 
-    /// Each head with what its publish moved, sorted by kind, and each guest found behind its kind's head that `name`
-    /// names, sorted by kind and then by the order of their ids: `name` names a live actor, and passes over one that is
-    /// not (ADR-0054).
+    /// The number of each publish whose group is to be looked at between steps, in order.
+    pub fn looking(&self) -> impl Iterator<Item = u64> + '_ {
+        self.looking.iter().copied()
+    }
+
+    /// Each kind whose head the publish numbered `publish` made and no later publish has moved, with its head, sorted
+    /// by kind: the heads of its group.
+    #[must_use]
+    pub fn of_publish(&self, publish: u64) -> Vec<(&KindName, &Head)> {
+        let mut heads: Vec<(&KindName, &Head)> = self.heads.iter().filter(|(_, head)| head.number == publish).collect();
+        heads.sort_by(|a, b| a.0.cmp(b.0));
+
+        heads
+    }
+
+    /// Each head with what its publish has moved, sorted by kind, and each group that waits or is parked, in the order
+    /// of its publish, by the guest of it that `name` names: `name` names a live actor, and passes over one that is not
+    /// (ADR-0054).
     pub fn standings(&self, mut name: impl FnMut(ActorId) -> Option<ActorName>) -> Standings {
         let mut heads: Vec<HeadMoves> = self
             .heads
@@ -156,54 +164,88 @@ impl Shard {
             .collect();
         heads.sort_by(|a, b| a.kind.cmp(&b.kind));
 
-        let mut found: Vec<&Found> = self.behind.values().collect();
-        found.sort_by(|a, b| (&a.kind, a.actor.bits()).cmp(&(&b.kind, b.actor.bits())));
-        let behind = found
-            .into_iter()
-            .filter_map(|found| {
-                let actor = name(found.actor)?;
-                let (kind, publish, standing) = (found.kind.clone(), found.publish, found.standing.clone());
+        let behind = self
+            .held
+            .iter()
+            .filter_map(|(&publish, held)| {
+                let actor = name(held.guest)?;
+                let standing = match &held.why {
+                    Why::Later { since, last } => {
+                        let steps = u32::try_from(last.saturating_sub(*since).saturating_add(1)).unwrap_or(u32::MAX);
+                        Standing::Later { steps }
+                    }
+                    Why::Parked { reason } => Standing::Parked { reason: reason.clone() },
+                };
 
-                Some(Behind { actor, kind, publish, standing })
+                Some(Behind { actor, kind: held.kind.clone(), publish, standing })
             })
             .collect();
 
         Standings { heads, behind }
     }
 
-    /// Takes in what became of `actor`, of the kind `kind`, found behind the head the publish numbered `publish`
-    /// made: a `Later` about the same head counts one more batch, a move counts on the head it moved onto while that
-    /// is still the kind's head, and a move or an ending lets the actor go.
-    fn ask(&mut self, actor: ActorId, kind: KindName, publish: u64, became: Became) {
-        let standing = match became {
-            Became::Unasked => Standing::Unasked,
-            Became::Later => {
-                let batches = match self.behind.get(&actor.bits()) {
-                    Some(Found { publish: was, standing: Standing::Later { batches }, .. }) if *was == publish => {
-                        batches.saturating_add(1)
-                    }
-                    _ => 1,
-                };
-                Standing::Later { batches }
+    /// Takes in the publish numbered `number`, which makes each blob of `heads` the head of the kind it is paired with,
+    /// which no actor has moved onto yet: the pin on each blob it replaces is dropped. Its group is looked at between
+    /// steps, and so is each parked group one of whose heads it moves again.
+    fn publish(&mut self, heads: Vec<(KindName, Bytes)>, number: u64) {
+        self.published = number;
+        for (kind, blob) in heads {
+            let head = Head { blob, number, moved: 0, absent: BTreeSet::new() };
+            let Some(was) = self.heads.insert(kind, head) else {
+                continue;
+            };
+            if let Some(Held { why: Why::Parked { .. }, .. }) = self.held.get(&was.number) {
+                self.held.remove(&was.number);
+                self.looking.insert(was.number);
             }
-            Became::Parked { reason } => Standing::Parked { reason },
-            Became::Moved { absent } => {
-                self.behind.remove(&actor.bits());
-                if let Some(head) = self.heads.get_mut(&kind)
-                    && head.number == publish
-                {
-                    head.moved += 1;
-                    head.absent.extend(absent);
-                }
-                return;
-            }
-            Became::Ended => {
-                self.behind.remove(&actor.bits());
-                return;
-            }
+        }
+        self.looking.insert(number);
+    }
+
+    /// Takes in a guest stood up from the blob, of the type, that `made` names: one behind its kind's head joins the
+    /// group of the publish that made the head, which is looked at between steps, unless it is parked, when the guest
+    /// waits with it until one of its heads moves again (ADR-0054).
+    fn stood(&mut self, made: &BlobType) {
+        let Some(head) = self.heads.get(made.declared.name()) else {
+            return;
         };
 
-        self.behind.insert(actor.bits(), Found { actor, kind, publish, standing });
+        let is_behind = head.blob.id() != made.blob;
+        let is_parked = matches!(self.held.get(&head.number), Some(Held { why: Why::Parked { .. }, .. }));
+        if is_behind && !is_parked {
+            self.looking.insert(head.number);
+        }
+    }
+
+    /// Takes in what became of a look at the group of the publish numbered `publish`: a move counts each guest on its
+    /// kind's head while that is still the publish's and lets the group go, a `Later` counts the steps the group has
+    /// waited since it was first answered one, and a park keeps the group from being looked at again.
+    fn look(&mut self, publish: u64, became: Became) {
+        match became {
+            Became::Moved(guests) => {
+                for (kind, absent) in guests {
+                    if let Some(head) = self.heads.get_mut(&kind)
+                        && head.number == publish
+                    {
+                        head.moved += 1;
+                        head.absent.extend(absent);
+                    }
+                }
+                self.held.remove(&publish);
+                self.looking.remove(&publish);
+            }
+            Became::Waiting { guest, kind, step } => {
+                let since = match self.held.get(&publish) {
+                    Some(Held { why: Why::Later { since, .. }, .. }) => *since,
+                    _ => step,
+                };
+                self.held.insert(publish, Held { guest, kind, why: Why::Later { since, last: step } });
+            }
+            Became::Parked { guest, kind, reason } => {
+                self.held.insert(publish, Held { guest, kind, why: Why::Parked { reason } });
+                self.looking.remove(&publish);
+            }
+        }
     }
 }
 
@@ -217,29 +259,23 @@ impl View for Heads {
                 let published = Record::Published { heads: heads.clone(), number: *number };
                 Some((HEADS, published))
             }
-            What::Ended(_) => Some((HEADS, Record::Over(effect.seated().id))),
+            What::Root { from: Code::Blob(made) }
+            | What::RootInstanced { from: Code::Blob(made), .. }
+            | What::Spawn { from: Code::Blob(made), .. }
+            | What::SpawnInstanced { from: Code::Blob(made), .. } => Some((HEADS, Record::Stood(made))),
             _ => None,
         };
 
         record.into_iter()
     }
 
-    /// A publish makes each of the record's blobs the head of the kind it is paired with, under the number it was asked
-    /// with, which no actor has moved onto yet: the pin on each blob it replaces is dropped. An ask is taken in as
-    /// [`Shard::ask`] says, and a life that is over lets its actor go.
+    /// A publish is taken in as [`Shard::publish`] says, a look as [`Shard::look`] says, and a guest stood up as
+    /// [`Shard::stood`] says.
     fn fold(shard: &mut Shard, _: u64, record: Record, _: &[Arena]) {
         match record {
-            Record::Published { heads, number } => {
-                shard.published = number;
-                for (kind, blob) in heads {
-                    let head = Head { blob, number, moved: 0, absent: BTreeSet::new() };
-                    shard.heads.insert(kind, head);
-                }
-            }
-            Record::Asked { actor, kind, publish, became } => shard.ask(actor, kind, publish, became),
-            Record::Over(actor) => {
-                shard.behind.remove(&actor.bits());
-            }
+            Record::Published { heads, number } => shard.publish(heads, number),
+            Record::Looked { publish, became } => shard.look(publish, became),
+            Record::Stood(made) => shard.stood(made),
         }
     }
 }

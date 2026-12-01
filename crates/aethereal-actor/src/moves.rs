@@ -1,5 +1,5 @@
-//! What a turn reads of guests moving onto their kinds' heads: what each head's publish has moved, and each guest the
-//! engine found behind its kind's head (ADR-0054).
+//! What a turn reads of guests moving onto their kinds' heads: what each head's publish has moved, and each publish's
+//! group that has not moved (ADR-0054).
 
 use crate::ActorName;
 use aethereal_data::KindName;
@@ -11,17 +11,18 @@ use alloc::vec::Vec;
 pub enum Moves {
     /// The table the turn read through reads no heads view: a guest's, as it reads no log.
     Unread,
-    /// The heads, and the guests behind them.
+    /// The heads, and the groups behind them.
     Read(Standings),
 }
 
-/// Each kind's head with what its publish has moved, and each live guest the engine found behind its kind's head
-/// (ADR-0054).
+/// Each kind's head with what its publish has moved, and each publish's group the engine found behind its heads that has
+/// not moved (ADR-0054).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Standings {
     /// Each kind code has been published for: its head's publish, and what that publish has moved.
     pub heads: Vec<HeadMoves>,
-    /// Each live guest the engine found behind its kind's head, asked about the head or still to be.
+    /// Each publish's group that waits or is parked, by the live guest it waits on or that parked it, in the order of
+    /// their publishes.
     pub behind: Vec<Behind>,
 }
 
@@ -37,25 +38,27 @@ pub struct HeadMoves {
     pub absent: Vec<String>,
 }
 
-/// A live guest that runs other code than its kind's head (ADR-0054).
+/// A publish's group that has not moved onto its heads, by the guest of it the group waits on or that parked it
+/// (ADR-0054).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Behind {
+    /// The guest.
     pub actor: ActorName,
+    /// The guest's kind.
     pub kind: KindName,
-    /// The number of the publish whose head it was last found behind.
+    /// The number of the group's publish.
     pub publish: u64,
-    /// What became of it, asked about that head.
+    /// Where the group stands.
     pub standing: Standing,
 }
 
-/// What became of a guest behind its kind's head, asked whether to move onto it (ADR-0054).
+/// Where a publish's group that has not moved stands (ADR-0054).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Standing {
-    /// It is still to be asked: it had mail as the head moved, and is asked before its next batch.
-    Unasked,
-    /// It answered `Later` before each of this many batches.
-    Later { batches: u32 },
-    /// It answered `Now` and its move failed, for `reason`: it runs on its old code until its kind's head moves on.
+    /// The guest answered `Later`, which holds the group, as the group was looked at after each of this many steps.
+    Later { steps: u32 },
+    /// The group did not move, as the guest did not, for `reason`: every guest of it runs its old code until one of its
+    /// heads moves again.
     Parked { reason: String },
 }
 
@@ -66,7 +69,7 @@ impl Standings {
         self.heads.iter().find(|head| head.kind == *kind)
     }
 
-    /// The guests of the kind `kind` behind its head.
+    /// The groups that have not moved whose guest it names is of the kind `kind`.
     pub fn behind_of<'a>(&'a self, kind: &'a KindName) -> impl Iterator<Item = &'a Behind> + 'a {
         self.behind.iter().filter(move |behind| behind.kind == *kind)
     }

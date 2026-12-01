@@ -2555,8 +2555,8 @@ impl<Me, F: Guard<Me>> Doing<'_, Me, F> {
     }
 
     /// Each kind's head, with the publish that made it and how many actors have moved onto it and what their old
-    /// states lacked, and each live guest the engine found behind its kind's head, with what became of asking it, as
-    /// the heads view stood when the step began (ADR-0054). A guest reads [`Moves::Unread`], as it reads no log.
+    /// states lacked, and each publish's group that waits or is parked, by the live guest it waits on or that parked
+    /// it, as the heads view stood when the step began (ADR-0054). A guest reads [`Moves::Unread`], as it reads no log.
     #[must_use]
     pub fn moves(&self) -> Moves {
         self.seat.moves()

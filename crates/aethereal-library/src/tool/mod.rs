@@ -141,17 +141,17 @@ impl Tool for LibraryTool {
                 PUBLISH,
                 "Publishes a guest module of `Code` as the head of every kind it makes, moving the heads of kinds \
                  another module made before, and answers at once with the module's hash and each kind with the number \
-                 of its publish. Each running actor of those kinds is asked before its next batch whether to move onto \
-                 it: `upgrades` shows who has.",
+                 of its publish. The running guests of those kinds move onto it together, between steps, once each \
+                 answers that it moves now: `upgrades` shows whether they have.",
                 Output::Value(SchemaNodes::of(&PublishRecord::SHAPE)),
             ),
             ToolSheet::json::<ReadUpgrades>(
                 UPGRADES,
                 "Shows every kind's head, with the number of the publish that made it, how many actors have moved \
-                 onto it, and the fields their old states lacked; and every running guest that is not on its kind's \
-                 head: still to be asked, behind with how many batches it has answered `Later`, or parked with the \
-                 publish its move failed on and why. A parked guest runs its old code until its kind's head moves \
-                 again.",
+                 onto it, and the fields their old states lacked; and every publish's group of running guests that has \
+                 not moved onto its heads: waiting on a guest that answered `Later`, with how many steps, or parked \
+                 with the guest that did not move and why. A parked group runs its old code until one of its heads \
+                 moves again.",
                 Output::Value(SchemaNodes::of(&Upgrading::SHAPE)),
             ),
         ]

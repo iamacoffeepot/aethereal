@@ -1,12 +1,13 @@
 //! Guests moving onto their kind's new code while the program runs (ADR-0054): the echo guest, and its second build,
-//! `v2`, which a library root publishes as the head of every kind the echo makes. Each guest answers a probe with the
-//! version of the code that handled it and what its state holds; what each answered when the engine asked it whether
-//! to move, and about which publish, is read in the engine's record of its asks.
+//! `v2`, which a library root publishes as the head of every kind the echo makes, so every running guest of the echo is
+//! in the publish's group, which moves between steps, whole or not at all. Each guest answers a probe with the version
+//! of the code that handled it and what its state holds; what each answered when the engine asked it whether to move,
+//! and about which publish, is read in the engine's record of its asks, and where each group stands in its heads view.
 #![cfg(not(target_arch = "wasm32"))]
 
 use aethereal_actor::{
-    Actor, ActorName, ActorRef, Answered, Beginning, Bytes, Ended, Entry, Fault, Given, Handle, How, Level, Publisher,
-    Root, Standing, Turn, Unanswered, Upgrade, actor, path,
+    Actor, ActorName, ActorRef, Answered, Beginning, Bytes, Ended, Entry, Fault, Given, Handle, How, Level, Origin,
+    Publisher, Root, Seated, Standing, Table, Turn, Unanswered, Upgrade, actor, path,
 };
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_data::{ActorPath, Bound, Kind, PathSegment, Plain};
@@ -36,14 +37,6 @@ struct Publish {
     blob: Bytes,
 }
 
-/// A word to the library to publish `blob` as the head of every kind it makes, the mover's among them, and in the same
-/// turn to tell the mover to let go: the mover has mail as the head moves.
-#[derive(Bound)]
-#[kind(name = "aether.test.publish_letting_go")]
-struct PublishLettingGo {
-    blob: Bytes,
-}
-
 /// Why the library did not publish: the engine refused it.
 #[derive(Plain)]
 #[kind(name = "aether.test.unpublished")]
@@ -68,32 +61,6 @@ impl Library {
         let Ok(_) = published else {
             return Err(Fault::new(&Unpublished)?);
         };
-
-        Ok(())
-    }
-}
-
-/// A native root that holds the engine's publisher, publishes the mover's kind's head with the rest, and tells the mover to let go
-/// in the same turn: a library of its own, as one that reaches the mover's path stands only where a mover does.
-#[derive(Bound)]
-#[kind(name = "aether.test.letting_go")]
-struct LettingGo {
-    publisher: Handle<Publisher>,
-}
-
-#[actor(depends(echo::Mover))]
-impl LettingGo {
-    fn begin(shelves: Shelves, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        Ok(Self { publisher: turn.take(shelves.publisher)? })
-    }
-
-    #[tell]
-    fn publish_letting_go(&mut self, publish: PublishLettingGo, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let published = turn.publish(&self.publisher, &[publish.blob]);
-        let Ok(_) = published else {
-            return Err(Fault::new(&Unpublished)?);
-        };
-        turn.to(path::<echo::Mover>(())).send(&echo::LetGo)?;
 
         Ok(())
     }
@@ -370,148 +337,284 @@ fn mail_a_guest_sent_before_it_moved_is_checked_as_the_type_that_sent_it() -> Re
     Ok(())
 }
 
+/// A program on two parts that runs guests with wasmtime: the echo put as code, the guest roots `A` and `B` made from it
+/// with `configs`, seated so that they sit in different parts, the library holding the engine's publisher, and
+/// `seconds` blobs of the echo's second build put as code, each its own blob, for the library to publish.
+struct Pair<A, B> {
+    harness: Harness<Bench>,
+    one: ActorRef<A>,
+    other: ActorRef<B>,
+    library: ActorRef<Library>,
+    second: Vec<Bytes>,
+}
+
+/// The [`Pair`] of `A` and `B`, made with `configs`, with `seconds` blobs of the second build.
+fn pair<A, B>(configs: (&A::Config, &B::Config), seconds: usize) -> Result<Pair<A, B>, Unheard>
+where
+    A: Root + Actor<Key = ()>,
+    B: Root + Actor<Key = ()>,
+{
+    let Some(parts) = NonZeroUsize::new(2) else {
+        panic!("two is not zero");
+    };
+    let mut engine = Engine::new(parts, 1024, 1 << 20, 1 << 23, 64).with_guests(Arc::new(Runtime::default())).ready();
+    let Ok(first) = engine.put_code(ECHO.to_vec()) else {
+        panic!("the echo guest is fit to run");
+    };
+    let second = (0..seconds).map(|_| engine.put_code(ECHO_V2.to_vec()).ok()).collect::<Option<Vec<_>>>();
+    let Some(second) = second else {
+        panic!("the echo guest's second build is fit to run");
+    };
+    engine.add_root_from::<A>(&first, &(), configs.0)?;
+    engine.add_root_from::<B>(&first, &(), configs.1)?;
+    let Ok(publisher) = engine.publisher() else {
+        panic!("the engine hands out its publisher once");
+    };
+    engine.add_root::<Library>(&(), Shelves { publisher })?;
+    let mut harness = Harness::bare(engine)?;
+    let (one, other, library) = (harness.root::<A>(), harness.root::<B>(), harness.root::<Library>());
+    let parts = [one.seated(), other.seated()].map(|seated| seated.seat.index() % 2);
+    assert_ne!(parts[0], parts[1], "the pair sits in different parts");
+
+    Ok(Pair { harness, one, other, library, second })
+}
+
+/// The lines `actor` has logged at `Info` and at `Error`, oldest first.
+fn logged<A>(harness: &mut Harness<Bench>, actor: ActorRef<A>) -> (Vec<String>, Vec<String>) {
+    (lines(harness, actor, Level::Info), lines(harness, actor, Level::Error))
+}
+
 #[test]
-fn a_guest_that_answers_later_runs_its_whole_batch_on_its_old_code_and_is_asked_again_at_its_next()
+fn two_guests_of_one_group_in_different_parts_move_in_the_same_step_once_every_one_answers_now() -> Result<(), Unheard>
+{
+    // Catches a guest moved alone, as soon as it answers `Now`, while another guest of its group, in another part, still
+    // answers `Later`: the keeper would run its new code beside a mover on its old; a group asked only when its guests
+    // have mail, which would never move, as the keeper has none; and a group whose guests move in different steps,
+    // part by part, rather than all between the same two.
+    let Pair { mut harness, one: mover, other: keeper, library, second } = pair::<echo::Mover, echo::Keeper>(
+        (&echo::MoverConfig { holds: true }, &echo::MoverConfig { holds: false }),
+        1,
+    )?;
+    harness.tell(library, &Publish { blob: second[0].clone() })?;
+    harness.settle();
+    let held = (handled(probe(&mut harness, mover)?), handled(probe(&mut harness, keeper)?));
+
+    harness.tell(mover, &echo::LetGo)?;
+    harness.step();
+    let lines_after = (logged(&mut harness, mover), logged(&mut harness, keeper));
+    let after = (handled(probe(&mut harness, mover)?), handled(probe(&mut harness, keeper)?));
+
+    assert_eq!(held, (Ok((1, 1)), Ok((1, 1))), "the keeper, which answers `Now`, waits with the mover's group");
+    let mover_moved = (vec![String::from("moved to publish 1; absent: first_move")], Vec::new());
+    let keeper_moved = (vec![String::from("moved to publish 1; absent: none")], Vec::new());
+    assert_eq!(lines_after, (mover_moved, keeper_moved), "both moved as the step that let the mover go ended");
+    assert_eq!(after, (Ok((2, 2)), Ok((2, 2))), "both run their new code, with their counts");
+    Ok(())
+}
+
+/// Where the engine records the group of the publish numbered `publish`: the guest of it named, and where it stands.
+fn group_standing(harness: &mut Harness<Bench>, publish: u64) -> Option<(ActorName, Standing)> {
+    let found = harness.host().engine().moves();
+    let group = found.behind.into_iter().find(|behind| behind.publish == publish)?;
+
+    Some((group.actor, group.standing))
+}
+
+/// How many guests moved onto the head of the kind `K`, and the fields their old states lacked.
+fn moved_onto<K: Kind>(harness: &mut Harness<Bench>) -> Option<(u64, u64, Vec<String>)> {
+    let found = harness.host().engine().moves();
+    let head = found.head(&K::NAME)?;
+
+    Some((head.publish, head.moved, head.absent.clone()))
+}
+
+/// The name the engine records `actor` by.
+fn name_of<A>(harness: &mut Harness<Bench>, actor: ActorRef<A>) -> ActorName {
+    let Some(path) = harness.host().engine().table().name(actor.seated().id) else {
+        panic!("the guest is live");
+    };
+
+    ActorName::Path(path)
+}
+
+#[test]
+fn a_waiting_group_is_recorded_by_the_guest_it_waits_on_and_its_moves_counted_on_its_heads() -> Result<(), Unheard> {
+    // Catches a group held by `Later` left out of the heads view, recorded by a guest that answered `Now`, or its steps
+    // not counted as it waits; a group still recorded once it has moved; and a move not counted on its kind's head, or
+    // what the old state lacked lost.
+    let Pair { mut harness, one: mover, library, second, .. } = pair::<echo::Mover, echo::Keeper>(
+        (&echo::MoverConfig { holds: true }, &echo::MoverConfig { holds: false }),
+        1,
+    )?;
+    harness.tell(library, &Publish { blob: second[0].clone() })?;
+    harness.step();
+    let first = group_standing(&mut harness, 1);
+    harness.step();
+    let next = group_standing(&mut harness, 1);
+
+    harness.tell(mover, &echo::LetGo)?;
+    harness.settle();
+    let once_moved = group_standing(&mut harness, 1);
+
+    let waits_on = name_of(&mut harness, mover);
+    assert_eq!(first, Some((waits_on.clone(), Standing::Later { steps: 1 })), "it waits on the mover");
+    assert_eq!(next, Some((waits_on, Standing::Later { steps: 2 })), "one step more");
+    assert_eq!(once_moved, None, "a group that moved is let go");
+    let first_move = vec![String::from("first_move")];
+    assert_eq!(moved_onto::<echo::Mover>(&mut harness), Some((1, 1, first_move)));
+    assert_eq!(moved_onto::<echo::Keeper>(&mut harness), Some((1, 1, Vec::new())));
+    Ok(())
+}
+
+/// What every actor answered each time the engine asked it whether to move, and the number of the publish whose group
+/// it was asked with, since the record was last taken, oldest first.
+fn all_asks(harness: &mut Harness<Bench>) -> Vec<(Seated, Upgrade, u64)> {
+    let asked = harness.host().engine().take_asked_to_move();
+
+    asked.iter().map(|ask| (ask.actor, ask.answer, ask.publish)).collect()
+}
+
+#[test]
+fn one_guests_failed_take_over_leaves_its_whole_group_on_its_old_code_parked_until_one_of_its_heads_moves()
 -> Result<(), Unheard> {
-    // Catches an actor asked before each turn instead of once a batch, so it moves in the middle of one; a batch run on
-    // the new code though its actor answered `Later`; an actor never asked again once it has answered `Later`; and a
-    // move that loses what the old code counted.
-    let Program { mut harness, guest: mover, library, second } =
-        program::<echo::Mover>(&echo::MoverConfig { holds: true }, 1)?;
-    let blob = second[0].clone();
-    harness.tell(library, &Publish { blob })?;
+    // Catches a group that moves the guests whose new code took their states and leaves the one whose did not: the
+    // keeper, staged first in the other part, would run its new code beside a stubborn guest on its old; a guest put
+    // back without the state it had; a parked group asked again while its heads stand, failing the same way each
+    // step; and one never asked again once a head moves on.
+    let Pair { mut harness, one: stubborn, other: keeper, library, second } = pair::<echo::Stubborn, echo::Keeper>(
+        (&echo::MoverConfig { holds: false }, &echo::MoverConfig { holds: false }),
+        2,
+    )?;
+    harness.tell(library, &Publish { blob: second[0].clone() })?;
     harness.settle();
-    let idle = asks(&mut harness, mover);
+    let failed = all_asks(&mut harness);
+
+    let parked = (handled(probe(&mut harness, stubborn)?), handled(probe(&mut harness, keeper)?));
+    let again = (handled(probe(&mut harness, stubborn)?), handled(probe(&mut harness, keeper)?));
+    let while_parked = all_asks(&mut harness);
+    harness.tell(library, &Publish { blob: second[1].clone() })?;
+    harness.settle();
+    let after_publish = all_asks(&mut harness);
+    let still = (handled(probe(&mut harness, stubborn)?), handled(probe(&mut harness, keeper)?));
+
+    let (stubborn_at, keeper_at) = (stubborn.seated(), keeper.seated());
+    let asked = |publish| vec![(keeper_at, Upgrade::Now, publish), (stubborn_at, Upgrade::Now, publish)];
+    assert_eq!(failed, asked(1), "each asked once, the keeper first");
+    assert_eq!(parked, (Ok((1, 1)), Ok((1, 1))), "both on their old code, with their states");
+    assert_eq!(again, (Ok((1, 2)), Ok((1, 2))));
+    assert_eq!(while_parked, [], "parked: not asked while its heads stand");
+    assert_eq!(after_publish, asked(2), "asked again once their heads moved on");
+    assert_eq!(still, (Ok((1, 3)), Ok((1, 3))), "parked again, on their old code");
+    let stubborn_path = ActorPath::from_root(&PathSegment::new(echo::Stubborn::NAME, &()));
+    let refused = "the old state has no `answered`";
+    let own = |publish| format!("did not move to publish {publish}: {refused}; parked");
+    let group = |publish| {
+        format!("did not move to publish {publish}: {stubborn_path}, of its group, did not: {refused}; parked")
+    };
+    assert_eq!(logged(&mut harness, stubborn), (Vec::new(), vec![own(1), own(2)]));
+    assert_eq!(logged(&mut harness, keeper), (Vec::new(), vec![group(1), group(2)]));
+    Ok(())
+}
+
+#[test]
+fn a_guest_behind_a_head_a_later_publish_moved_again_joins_its_group_and_moves_onto_the_head_as_it_then_stands()
+-> Result<(), Unheard> {
+    // Catches a guest kept in the group of the publish it was first behind, which would move it onto that publish's
+    // code, behind the head as it now stands, and move it again; and the earlier group still recorded, waiting on a
+    // guest it no longer holds.
+    let Program { mut harness, guest: mover, library, second } =
+        program::<echo::Mover>(&echo::MoverConfig { holds: true }, 2)?;
+    harness.tell(library, &Publish { blob: second[0].clone() })?;
+    harness.settle();
+    harness.tell(library, &Publish { blob: second[1].clone() })?;
+    harness.settle();
+    let groups = harness.host().engine().moves().behind;
+    let _ = all_asks(&mut harness);
 
     harness.tell(mover, &echo::LetGo)?;
-    let held = harness.ask(mover, &echo::Probe)?;
-    let held = handled(report(harness.answer(held)?));
-    let holding = asks(&mut harness, mover);
-    let after = handled(probe(&mut harness, mover)?);
-    let moving = asks(&mut harness, mover);
-    let on_head = handled(probe(&mut harness, mover)?);
-    let asked_on_head = asks(&mut harness, mover);
-
-    assert_eq!(idle, [(Upgrade::Later, 1)], "asked once as the head moved, with no mail");
-    assert_eq!(held, Ok((1, 1)), "the probe after the letting go ran on the old code, in the batch asked `Later`");
-    assert_eq!(holding, [(Upgrade::Later, 1)], "asked once for the batch, before the letting go");
-    assert_eq!(after, Ok((2, 2)), "asked again at its next batch, it moved, and its count came with it");
-    assert_eq!(moving, [(Upgrade::Now, 1)]);
-    assert_eq!(on_head, Ok((2, 3)));
-    assert_eq!(asked_on_head, [], "on its kind's head, it is not asked");
-    Ok(())
-}
-
-#[test]
-fn a_guest_that_answers_now_moves_and_its_batch_runs_on_the_new_code_in_the_same_step() -> Result<(), Unheard> {
-    // Catches a batch run on the old code though its actor answered `Now` before it; a move put off to between steps,
-    // with the batch's mail waiting a step for it; and mail dropped where the move happened.
-    let Program { mut harness, guest: mover, library, second } =
-        program::<echo::Mover>(&echo::MoverConfig { holds: true }, 1)?;
-    let blob = second[0].clone();
-    harness.tell(library, &Publish { blob })?;
     harness.settle();
-    harness.tell(mover, &echo::LetGo)?;
-    harness.settle();
-    let _ = asks(&mut harness, mover);
-
-    let asked = harness.ask(mover, &echo::Probe)?;
-    let turned = harness.step_turns();
-    let asked_in_step = asks(&mut harness, mover);
-    let answered = handled(report(harness.answer(asked)?));
-
-    assert_eq!(asked_in_step, [(Upgrade::Now, 1)], "asked before the probe's batch, in the step it ran in");
-    assert_eq!(turns_of(&turned, mover), 1, "the probe ran in the step it was sent for");
-    assert_eq!(answered, Ok((2, 1)), "on the new code");
-    assert_eq!(lines(&mut harness, mover, Level::Info), ["moved to publish 1; absent: first_move"]);
-    Ok(())
-}
-
-#[test]
-fn a_failed_move_runs_the_batch_on_the_old_code_and_parks_the_guest() -> Result<(), Unheard> {
-    // Catches a failed move that loses the batch's mail, runs it on no code, or loses the state; and a parked actor
-    // asked again before each batch, failing the same way each time.
-    let Program { mut harness, guest: stubborn, library, second } =
-        program::<echo::Stubborn>(&echo::MoverConfig { holds: true }, 1)?;
-    let blob = second[0].clone();
-    harness.tell(library, &Publish { blob })?;
-    harness.settle();
-    harness.tell(stubborn, &echo::LetGo)?;
-    harness.settle();
-    let _ = asks(&mut harness, stubborn);
-
-    let asked = harness.ask(stubborn, &echo::Probe)?;
-    let turned = harness.step_turns();
-    let failed = handled(report(harness.answer(asked)?));
-    let asked_failing = asks(&mut harness, stubborn);
-    let parked = handled(probe(&mut harness, stubborn)?);
-    let asked_parked = asks(&mut harness, stubborn);
-
-    assert_eq!(asked_failing, [(Upgrade::Now, 1)]);
-    assert_eq!(turns_of(&turned, stubborn), 1, "the probe ran in the step its move failed in");
-    assert_eq!(failed, Ok((1, 1)), "on its old code, with its state");
-    assert_eq!(parked, Ok((1, 2)));
-    assert_eq!(asked_parked, [], "parked: not asked before its next batch");
-    let errors = lines(&mut harness, stubborn, Level::Error);
-    assert_eq!(errors, ["did not move to publish 1: the old state has no `answered`; parked"]);
-    Ok(())
-}
-
-#[test]
-fn a_parked_guest_is_not_asked_again_until_its_kinds_head_moves_on() -> Result<(), Unheard> {
-    // Catches a parked actor asked again while the head it failed on stands, and one never asked again once its
-    // kind's head moves on.
-    let Program { mut harness, guest: stubborn, library, second } =
-        program::<echo::Stubborn>(&echo::MoverConfig { holds: false }, 2)?;
-    let first = second[0].clone();
-    harness.tell(library, &Publish { blob: first })?;
-    harness.settle();
-    let failed = asks(&mut harness, stubborn);
-
-    let parked = handled(probe(&mut harness, stubborn)?);
-    let again = handled(probe(&mut harness, stubborn)?);
-    let while_parked = asks(&mut harness, stubborn);
-    let next = second[1].clone();
-    harness.tell(library, &Publish { blob: next })?;
-    harness.settle();
-    let after_publish = asks(&mut harness, stubborn);
-    let unparked = handled(probe(&mut harness, stubborn)?);
-
-    assert_eq!(failed, [(Upgrade::Now, 1)], "asked once, with no mail, as the head moved");
-    assert_eq!(parked, Ok((1, 1)), "on its old code with its state");
-    assert_eq!(again, Ok((1, 2)));
-    assert_eq!(while_parked, [], "parked: not asked before its batches");
-    assert_eq!(after_publish, [(Upgrade::Now, 2)], "asked again once its kind's head moved on");
-    assert_eq!(unparked, Ok((1, 3)), "parked again, on its old code with its state");
-    let errors = lines(&mut harness, stubborn, Level::Error);
-    let expected = [
-        "did not move to publish 1: the old state has no `answered`; parked",
-        "did not move to publish 2: the old state has no `answered`; parked",
-    ];
-    assert_eq!(errors, expected);
-    Ok(())
-}
-
-#[test]
-fn an_idle_guest_behind_its_head_is_asked_once() -> Result<(), Unheard> {
-    // Catches an idle actor never asked, so a publish would never settle, and one asked again every step while it has
-    // no mail.
-    let Program { mut harness, guest: mover, library, second } =
-        program::<echo::Mover>(&echo::MoverConfig { holds: true }, 1)?;
-    let blob = second[0].clone();
-    harness.tell(library, &Publish { blob })?;
-    harness.settle();
-    for _ in 0..4 {
-        harness.step();
-    }
-    let idle = asks(&mut harness, mover);
-
+    let asked = all_asks(&mut harness);
     let version = probe(&mut harness, mover)?.map(|report| report.version);
-    let batch = asks(&mut harness, mover);
 
-    assert_eq!(idle, [(Upgrade::Later, 1)], "asked once while it had no mail, however many steps passed");
-    assert_eq!(version, Ok(1));
-    assert_eq!(batch, [(Upgrade::Later, 1)], "and once before its next batch");
+    let waiting: Vec<(u64, Standing)> = groups.into_iter().map(|group| (group.publish, group.standing)).collect();
+    assert_eq!(waiting, [(2, Standing::Later { steps: 1 })], "the later publish's group alone waits on the mover");
+    assert_eq!(asked, [(mover.seated(), Upgrade::Now, 2)], "asked once, with the later group");
+    assert_eq!(version, Ok(2));
+    assert_eq!(lines(&mut harness, mover, Level::Info), ["moved to publish 2; absent: first_move"], "moved once");
+    assert_eq!(moved_onto::<echo::Mover>(&mut harness), Some((2, 1, vec![String::from("first_move")])));
+    Ok(())
+}
+
+/// A word to a stander to stand up a dropper under nought from the blob it holds.
+#[derive(Plain)]
+#[kind(name = "aether.test.stand")]
+struct Stand;
+
+/// Why a stander stood up nothing: the spawn was refused.
+#[derive(Plain)]
+#[kind(name = "aether.test.unstood")]
+struct Unstood;
+
+/// A native root that, on a word to stand, stands up a dropper from the blob it holds, whatever its kind's head.
+#[derive(Bound)]
+#[kind(name = "aether.test.stander")]
+struct Stander {
+    code: Bytes,
+}
+
+#[actor(spawns(echo::Dropper))]
+impl Stander {
+    fn begin(stander: Self) -> Result<Self, Fault> {
+        Ok(stander)
+    }
+
+    #[tell]
+    fn stand(&mut self, _: Stand, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let config = echo::MoverConfig { holds: false };
+        let Ok(_) = turn.spawn_from::<echo::Dropper>(Origin::Blob(&self.code), &0, &config) else {
+            return Err(Fault::new(&Unstood)?);
+        };
+
+        Ok(())
+    }
+}
+
+#[test]
+fn a_guest_stood_up_from_an_old_blob_after_its_group_moved_moves_onto_its_kinds_head_in_a_later_step()
+-> Result<(), Unheard> {
+    // Catches a guest stood up behind its kind's head never looked at, as the group of the publish that made the head
+    // moved and was let go before it stood: it would run its old code until the head moved again, though it is behind
+    // from its start, and its group moves it as it moves every guest.
+    let mut engine =
+        Engine::new(NonZeroUsize::MIN, 1024, 1 << 20, 1 << 23, 64).with_guests(Arc::new(Runtime::default())).ready();
+    let (Ok(first), Ok(second)) = (engine.put_code(ECHO.to_vec()), engine.put_code(ECHO_V2.to_vec())) else {
+        panic!("the echo guest's builds are fit to run");
+    };
+    engine.add_root::<Stander>(&(), Stander { code: first })?;
+    let Ok(publisher) = engine.publisher() else {
+        panic!("the engine hands out its publisher once");
+    };
+    engine.add_root::<Library>(&(), Shelves { publisher })?;
+    let mut harness = Harness::bare(engine)?;
+    let (stander, library) = (harness.root::<Stander>(), harness.root::<Library>());
+    harness.tell(library, &Publish { blob: second })?;
+    harness.settle();
+
+    harness.tell(stander, &Stand)?;
+    harness.settle();
+    let stander_path = ActorPath::from_root(&PathSegment::new(Stander::NAME, &()));
+    let Ok(path) = stander_path.child(&PathSegment::new(echo::Dropper::NAME, &0_u64)) else {
+        panic!("a dropper beneath a root is not too deep");
+    };
+    let Some(seated) = Table::resolve(harness.host().engine().table(), &path) else {
+        panic!("the stander stood up its dropper");
+    };
+    let dropper = ActorRef::<echo::Dropper>::found(seated);
+    let version = probe(&mut harness, dropper)?.map(|report| report.version);
+
+    assert_eq!(version, Ok(2), "the dropper moved onto its kind's head");
+    assert_eq!(lines(&mut harness, dropper, Level::Info), ["moved to publish 1; absent: none"]);
+    assert_eq!(moved_onto::<echo::Dropper>(&mut harness), Some((1, 1, Vec::new())));
     Ok(())
 }
 
@@ -582,9 +685,9 @@ fn a_moved_guest_keeps_its_path_its_watchers_and_the_references_it_holds() -> Re
     Ok(())
 }
 
-/// A program of one part that runs guests with wasmtime, and in it, from the echo, a breaker, a mover and a keeper,
-/// seated in that order, each holding until it is told to let go, and the library: its harness, those, and a blob
-/// of the echo's second build put as code.
+/// A program of one part that runs guests with wasmtime, and in it, from the echo, a breaker and a mover, each holding
+/// until it is told to let go, a keeper from the echo's second build, which lives in that build's instance in the part,
+/// and the library: its harness, those, and the second build's blob.
 struct Crowd {
     harness: Harness<Bench>,
     breaker: ActorRef<echo::Breaker>,
@@ -604,7 +707,7 @@ fn crowd() -> Result<Crowd, Unheard> {
     let holds = echo::MoverConfig { holds: true };
     engine.add_root_from::<echo::Breaker>(&first, &(), &holds)?;
     engine.add_root_from::<echo::Mover>(&first, &(), &holds)?;
-    engine.add_root_from::<echo::Keeper>(&first, &(), &holds)?;
+    engine.add_root_from::<echo::Keeper>(&second, &(), &holds)?;
     let Ok(publisher) = engine.publisher() else {
         panic!("the engine hands out its publisher once");
     };
@@ -617,12 +720,11 @@ fn crowd() -> Result<Crowd, Unheard> {
 }
 
 #[test]
-fn a_guest_whose_instance_broke_as_another_moved_runs_nothing_more_in_that_instances_place() -> Result<(), Unheard> {
-    // Catches an actor of an instance a trap in another's `take_over` dropped, mid-step, running later in the step on
-    // the instance of the same code the next move made: on whichever actor that instance keeps under its handle,
-    // answering for it and changing its state. The keeper moves first, into the second build's instance; the
-    // breaker's move traps there, ending the keeper; the mover's then makes the instance again; the keeper's probe
-    // runs after both.
+fn a_trap_taking_a_guest_over_ends_the_actors_of_the_new_codes_instance_and_parks_its_group_on_its_old_code()
+-> Result<(), Unheard> {
+    // Catches a trap in `take_over` that leaves the second build's instance in place, so the keeper living there runs
+    // on in an instance whose state cannot be trusted; and a group that moves, or loses a guest's state, once a guest's
+    // new code broke taking it over. The breaker's move traps in the instance the keeper lives in.
     let Crowd { mut harness, breaker, mover, keeper, library, second } = crowd()?;
     harness.tell(library, &Publish { blob: second })?;
     harness.settle();
@@ -632,53 +734,14 @@ fn a_guest_whose_instance_broke_as_another_moved_runs_nothing_more_in_that_insta
 
     let probes =
         (harness.ask(breaker, &echo::Probe)?, harness.ask(mover, &echo::Probe)?, harness.ask(keeper, &echo::Probe)?);
-    let (broke, moved, lost) = harness.answers(probes)?;
-    let again = handled(probe(&mut harness, mover)?);
+    let (broke, held, lost) = harness.answers(probes)?;
 
-    assert_eq!(handled(report(broke)), Ok((1, 1)), "the breaker's batch ran on its old code");
-    assert_eq!(handled(report(moved)), Ok((2, 1)), "the mover's on its new code");
-    assert_eq!(handled(report(lost)), Err(Unanswered::Failed), "the keeper ended with its instance");
-    assert_eq!(again, Ok((2, 2)), "the mover's state is its own");
-    let errors = lines(&mut harness, breaker, Level::Error);
-    let broke_taking_over = errors.iter().any(|line| line.contains("broke taking it over"));
-    assert!(broke_taking_over, "the breaker's move failed as its new code broke: {errors:?}");
-    Ok(())
-}
-
-/// What the engine records of `actor`, behind its kind's head: the publish it was found behind, and where it stands.
-fn standing<A>(harness: &mut Harness<Bench>, actor: ActorRef<A>) -> Option<(u64, Standing)> {
-    let found = harness.host().engine().moves();
-    let name = harness.host().engine().table().name(actor.seated().id)?;
-    let behind = found.behind.into_iter().find(|behind| behind.actor == ActorName::Path(name.clone()))?;
-
-    Some((behind.publish, behind.standing))
-}
-
-#[test]
-fn a_guest_with_mail_as_its_head_moves_is_recorded_still_to_be_asked_until_its_batch_asks_it() -> Result<(), Unheard> {
-    // Catches a guest that has mail as its kind's head moves left out of what the engine records, so `upgrades` would
-    // not list it among the guests still to be asked; and one still recorded as unasked once its batch has asked it. With no hops, the library's word to the mover waits for the next step, so it is
-    // waiting as the head moves.
-    let mut engine =
-        Engine::new(NonZeroUsize::MIN, 1024, 1 << 20, 1 << 23, 0).with_guests(Arc::new(Runtime::default())).ready();
-    let (Ok(first), Ok(second)) = (engine.put_code(ECHO.to_vec()), engine.put_code(ECHO_V2.to_vec())) else {
-        panic!("the echo guest's builds are fit to run");
-    };
-    engine.add_root_from::<echo::Mover>(&first, &(), &echo::MoverConfig { holds: true })?;
-    let Ok(publisher) = engine.publisher() else {
-        panic!("the engine hands out its publisher once");
-    };
-    engine.add_root::<LettingGo>(&(), Shelves { publisher })?;
-    let mut harness = Harness::bare(engine)?;
-    let (mover, library) = (harness.root::<echo::Mover>(), harness.root::<LettingGo>());
-
-    harness.tell(library, &PublishLettingGo { blob: second })?;
-    harness.step();
-    let as_the_head_moved = standing(&mut harness, mover);
-    harness.step();
-    let once_asked = standing(&mut harness, mover);
-
-    assert_eq!(as_the_head_moved, Some((1, Standing::Unasked)), "its word to let go waits as the head moves");
-    assert_eq!(once_asked, Some((1, Standing::Later { batches: 1 })), "asked before the batch that let it go");
+    assert_eq!(handled(report(broke)), Ok((1, 1)), "the breaker runs its old code");
+    assert_eq!(handled(report(held)), Ok((1, 1)), "so does the mover, with its state");
+    assert_eq!(handled(report(lost)), Err(Unanswered::Ended), "the keeper ended with its instance, between steps");
+    let errors = (lines(&mut harness, breaker, Level::Error), lines(&mut harness, mover, Level::Error));
+    let broke_taking_over = errors.0.iter().any(|line| line.contains("its new code broke taking it over"));
+    let parked_with_it = errors.1.iter().any(|line| line.contains("aether.guest.breaker, of its group, did not"));
+    assert!(broke_taking_over && parked_with_it, "the breaker's new code broke, and parked its group: {errors:?}");
     Ok(())
 }

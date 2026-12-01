@@ -667,11 +667,13 @@ fn parked_by(by: &ActorPath) -> String {
 }
 
 #[test]
-fn a_guest_relied_on_for_a_kind_its_new_code_drops_stays_on_its_old_code() -> Result<(), Unheard> {
+fn a_holder_outside_the_group_that_relied_on_a_guest_since_the_publish_was_checked_parks_the_group_naming_it()
+-> Result<(), Unheard> {
     // Catches a guest moved onto code that drops a kind a reference to it was proven for; a parked line that does not
-    // name who relies on it; and a move held back for a guest no proof relies on. The surveyor proves the dropper in
-    // the publish's own step, once the publish's check has read the table, as only a holder outside the group that
-    // took its reliance since the check can (ADR-0054).
+    // name who relies on it; and a group that moves its guests no proof relies on and leaves the one relied on, which
+    // would send what the others' code no longer reads. The surveyor proves the first dropper in the publish's own
+    // step, once the publish's check has read the table, as only a holder outside the group that took its reliance
+    // since the check can (ADR-0054).
     let (mut harness, second) = droppers()?;
     let (surveyor, library) = (harness.root::<Surveyor>(), harness.root::<Library>());
     let (relied, free) = (dropper(&mut harness, 1), dropper(&mut harness, 2));
@@ -685,8 +687,101 @@ fn a_guest_relied_on_for_a_kind_its_new_code_drops_stays_on_its_old_code() -> Re
     assert_eq!(relied_on(&mut harness, relied), vec![held(told_ping, 1)]);
     assert_eq!(relied_version, Some(1), "the dropper relied on for pings runs its first version");
     assert_eq!(errors(&mut harness, relied), vec![parked_by(&root_path::<Surveyor>())]);
-    assert_eq!(free_version, Some(2), "the dropper no proof relies on moved");
-    assert_eq!(errors(&mut harness, free), Vec::<String>::new());
+    assert_eq!(free_version, Some(1), "the dropper no proof relies on stays with its group");
+    let with_it = format!("did not move to publish 1: {}, of its group, did not: ", dropper_path(1));
+    let parked_with = errors(&mut harness, free).iter().all(|line| line.starts_with(&with_it));
+    assert!(parked_with, "the other dropper names the one that did not move");
+
+    Ok(())
+}
+
+/// A word to a patron to stand up a messenger from its kind's head, made with a reference to the actor at the patron's
+/// path.
+#[derive(Plain)]
+#[kind(name = "aether.test.commission")]
+struct Commission;
+
+/// Why a patron stood up nothing: nothing lives at its path, or the spawn was refused.
+#[derive(Plain)]
+#[kind(name = "aether.test.uncommissioned")]
+struct Uncommissioned;
+
+/// A native root that, on each word to commission, stands up a messenger from its kind's head, made with a reference to
+/// the actor at its path that the patron does not prove itself, as a guest could write one: the messenger proves it as
+/// it reads its config, and the patron relies on nothing.
+#[derive(Plain)]
+#[kind(name = "aether.test.patron")]
+struct Patron {
+    at: ActorPath,
+}
+
+#[actor(spawns(echo::Messenger))]
+impl Patron {
+    fn begin(patron: Self) -> Result<Self, Fault> {
+        Ok(patron)
+    }
+
+    #[tell]
+    fn commission(&mut self, _: Commission, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(found) = turn.resolve(&self.at) else {
+            return Err(Fault::new(&Uncommissioned)?);
+        };
+        let deliver = echo::Deliver { to: ProtocolRef::found(found.seated()) };
+        let Ok(_) = turn.spawn_from::<echo::Messenger>(Origin::Head, &(), &deliver) else {
+            return Err(Fault::new(&Uncommissioned)?);
+        };
+
+        Ok(())
+    }
+}
+
+/// An engine running guests, the echo guest and its second build put in it as code, with a dropper under 1 and a mover
+/// that holds until it is told to let go, each made from the first, a patron made for the dropper, and a library
+/// holding the engine's publisher, each a root, and a harness over it: with the second build.
+fn patronage() -> Result<(Harness<Bench>, Bytes), Unheard> {
+    let mut engine =
+        Engine::new(NonZeroUsize::MIN, 1024, 1 << 20, 1 << 23, 0).with_guests(Arc::new(Runtime::default())).ready();
+    let (Ok(first), Ok(second)) = (engine.put_code(ECHO.to_vec()), engine.put_code(ECHO_V2.to_vec())) else {
+        panic!("both builds of the echo guest are fit to run");
+    };
+    engine.add_root_from::<echo::Dropper>(&first, &1, &echo::MoverConfig { holds: false })?;
+    engine.add_root_from::<echo::Mover>(&first, &(), &echo::MoverConfig { holds: true })?;
+    engine.add_root::<Patron>(&(), Patron { at: dropper_path(1) })?;
+    let Ok(publisher) = engine.publisher() else {
+        panic!("the engine hands out its publisher once");
+    };
+    engine.add_root::<Library>(&(), Shelves { publisher })?;
+
+    Ok((Harness::bare(engine)?, second))
+}
+
+#[test]
+fn a_guest_stood_up_on_its_kinds_head_that_relies_on_a_guest_still_behind_parks_the_group_naming_it()
+-> Result<(), Unheard> {
+    // Catches a guest already on its kind's head counted inside the group, as a guest of one of its kinds: it does not
+    // move, so nothing checks its references again, and the dropper would move off the pings the messenger relies on
+    // it for. The messenger is stood up from the new head while the mover holds the group with `Later`, after the
+    // publish was checked (ADR-0054).
+    let (mut harness, second) = patronage()?;
+    let (patron, library, mover) = (harness.root::<Patron>(), harness.root::<Library>(), harness.root::<echo::Mover>());
+    let dropper = dropper(&mut harness, 1);
+    harness.tell(library, &Publish { blob: second })?;
+    harness.settle();
+
+    harness.tell(patron, &Commission)?;
+    harness.settle();
+    harness.tell(mover, &echo::LetGo)?;
+    harness.settle();
+    let version = version(&mut harness, dropper)?;
+
+    let Ok(messenger) = root_path::<Patron>().child(&PathSegment::new(echo::Messenger::NAME, &())) else {
+        panic!("a messenger beneath a root is not too deep");
+    };
+    assert_eq!(version, Some(1), "the dropper the messenger relies on for pings runs its first version");
+    assert_eq!(errors(&mut harness, dropper), vec![parked_by(&messenger)]);
+    let with_it = format!("did not move to publish 1: {}, of its group, did not: ", dropper_path(1));
+    let named: Vec<bool> = errors(&mut harness, mover).iter().map(|line| line.starts_with(&with_it)).collect();
+    assert_eq!(named, [true], "the mover is parked with it, naming the dropper");
 
     Ok(())
 }
@@ -814,29 +909,41 @@ where
 #[test]
 fn a_reference_whose_actor_does_not_keep_its_protocol_does_not_read_and_its_request_is_answered_unreadable()
 -> Result<(), Unheard> {
-    // Catches a protocol reference read as its bytes say, with nothing checked, which a guest could write to any actor
-    // or a holder that has ended could leave behind its target's move: one to a guest that has moved off its kind, and
-    // one whose protocol carries an answer its target does not give, would each be read as proven. Catches, too, a
-    // check against the type the guest left rather than the one it runs, and a refused read that relies on anything.
-    let (mut harness, second) = droppers()?;
-    let (library, recipient) = (harness.root::<Library>(), harness.root::<Recipient>());
-    let (held, moved) = (dropper(&mut harness, 1), dropper(&mut harness, 2));
+    // Catches a protocol reference read as its bytes say, with nothing checked, which a guest could write to any actor:
+    // one whose protocol carries an answer its target does not give would be read as proven; and a refused read that
+    // relies on anything.
+    let (mut harness, _) = droppers()?;
+    let recipient = harness.root::<Recipient>();
+    let held = dropper(&mut harness, 1);
 
     let unanswered = carried(&mut harness, &CarryPings { to: ProtocolRef::found(held.seated()) })?;
-    // The read that holds a dropper is in the publish's own step, once the publish's check has read the table.
-    let asked = harness.ask(recipient, &Carry { to: unproven(held) })?;
-    harness.tell(library, &Publish { blob: second })?;
-    let kept = harness.answer(asked)?;
-    harness.settle();
-    let moved_version = version(&mut harness, moved)?;
-    let dropped = carried(&mut harness, &Carry { to: unproven(moved) })?;
+    let kept = carried(&mut harness, &Carry { to: unproven(held) })?;
 
     let told_ping = relying(KindId::of::<echo::Ping>(), AnsweredWith::NOTHING);
     assert!(matches!(kept, Answered::Yes(Carried)), "a reference to a dropper that takes pings reads");
     assert!(matches!(unanswered, Answered::No(Unanswered::Unreadable)), "a dropper answers no ping with a pong");
+    assert_eq!(harness.holding(recipient), [(held.seated().id, told_ping)]);
+
+    Ok(())
+}
+
+#[test]
+fn a_reference_to_a_guest_that_moved_off_its_kind_does_not_read_and_its_request_is_answered_unreadable()
+-> Result<(), Unheard> {
+    // Catches a reference a holder that has ended could leave behind its target's move read as proven, and a check
+    // against the type the guest left rather than the one it runs; and a refused read that relies on anything.
+    let (mut harness, second) = droppers()?;
+    let (library, recipient) = (harness.root::<Library>(), harness.root::<Recipient>());
+    let moved = dropper(&mut harness, 2);
+    harness.tell(library, &Publish { blob: second })?;
+    harness.settle();
+
+    let moved_version = version(&mut harness, moved)?;
+    let dropped = carried(&mut harness, &Carry { to: unproven(moved) })?;
+
     assert_eq!(moved_version, Some(2), "the dropper no live actor relies on moved");
     assert!(matches!(dropped, Answered::No(Unanswered::Unreadable)), "a dropper that moved takes no pings");
-    assert_eq!(harness.holding(recipient), [(held.seated().id, told_ping)]);
+    assert_eq!(harness.holding(recipient), []);
 
     Ok(())
 }
@@ -973,11 +1080,12 @@ fn a_reference_a_guest_reads_whose_actor_does_not_keep_its_protocol_does_not_rea
 }
 
 #[test]
-fn a_guest_reader_holds_what_its_read_proved_so_a_move_that_drops_the_kind_is_parked_naming_it() -> Result<(), Unheard>
+fn a_guest_reader_holds_what_its_read_proved_so_its_group_moves_only_with_the_guest_it_relies_on() -> Result<(), Unheard>
 {
     // Catches a guest's read that proves a reference to a guest and relies on nothing, or relies held by another actor
-    // than the reader, which would let the guest move off a kind a live actor holds a reference for; and a read made
-    // again that asks for its reliance again, counting its reader twice.
+    // than the reader, which would leave a holder outside the group and park it; and a read made again that asks for its
+    // reliance again, counting its reader twice. The courier is a guest of the dropper's group, its only holder, so the
+    // group moves (ADR-0054).
     let (mut harness, second) = droppers()?;
     let (library, courier, dropper) =
         (harness.root::<Library>(), harness.root::<echo::Courier>(), dropper(&mut harness, 1));
@@ -995,8 +1103,8 @@ fn a_guest_reader_holds_what_its_read_proved_so_a_move_that_drops_the_kind_is_pa
     assert_eq!(reads, [vec![(dropper.seated().id, told_ping)], vec![]], "a read made again asks for nothing");
     assert_eq!(relied_on(&mut harness, dropper), vec![held(told_ping, 1)]);
     assert_eq!(harness.holding(courier), [(dropper.seated().id, told_ping)]);
-    assert_eq!(version(&mut harness, dropper)?, Some(1), "the dropper its reader relies on for pings stays");
-    assert_eq!(errors(&mut harness, dropper), vec![parked_by(&root_path::<echo::Courier>())]);
+    assert_eq!(version(&mut harness, dropper)?, Some(2), "the dropper moved with its reader");
+    assert_eq!(errors(&mut harness, dropper), Vec::<String>::new());
 
     Ok(())
 }

@@ -22,12 +22,12 @@ use aethereal_actor::records::{
 };
 use aethereal_actor::section::{self, Made};
 use aethereal_actor::{
-    Above, Arena, Asked, Batch, Birth, BlobHash, BlobId, BlobType, Broke, Bytes, Children, Claimed, Declared, Defers,
-    Due, FalseRely, FalseSend, FalseStage, FalseWatch, Fault, Gift, Guests, Holds, Hosted, How, Instances, Item,
-    Keeping, Loadable, Maker, Memory as InstanceMemory, Moving, NoDefers, NotHeld, NotOwed, Peeked, Pinning, Preparing,
-    Proof, ProtocolId, Puts, Reads, Refused, Relied, Relying, Request, Runs, SeatNumber, Seated, Seats, SenderType,
-    SentAs, StoodUp, Table, Tie, Tied, Turning, Unfit, Unspawned, Upgrade, Upgraded, Was, Why, Written, holders,
-    take_loose_ticket,
+    Above, Arena, Asked, Batch, Birth, BlobHash, BlobId, BlobType, Broke, Broken, Bytes, Children, Claimed, Declared,
+    Defers, Due, FalseRely, FalseSend, FalseStage, FalseWatch, Fault, Gift, Guests, Holds, Hosted, How, Instances,
+    Item, Keeping, Loadable, Maker, Memory as InstanceMemory, Moving, NoDefers, NotHeld, NotOwed, Peeked, Pinning,
+    Preparing, Proof, ProtocolId, Puts, Reads, Refused, Relying, Request, Runs, SeatNumber, Seated, Seats, SenderType,
+    SentAs, Staged, StoodUp, Table, Tie, Tied, Turning, Unfit, Unspawned, Unstaged, Upgrade, Was, Why, Written,
+    holders, take_loose_ticket,
 };
 use aethereal_data::{
     ActorId, ActorPath, Budget, KeyName, KindId, KindName, SchemaNode, SchemaNodes, from_bytes, to_bytes,
@@ -288,25 +288,15 @@ struct Guest {
     ran: Ran,
     /// What the host gave the batch prepared last, not yet handed to the engine.
     given: Given,
-    /// Whether a move onto its kind's head failed, so it is not asked again until the head moves on (ADR-0054).
-    parked: Parked,
-}
-
-/// Whether a guest actor is parked: its move onto its kind's head failed, and the same code would fail again against
-/// nearly the same state, so it is not asked again until the head moves on (ADR-0054).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Parked {
-    No,
-    /// On the head of this blob, which its move onto failed.
-    On(BlobId),
 }
 
 /// Where a guest actor's state is.
 enum Lives {
     /// In its part's instance, the one numbered `instance`, under the handle the guest knows it by.
     In { handle: u32, instance: u64 },
-    /// Taken out of the instance it began in, which is another part's, as its path and state written at `Within`,
-    /// with the pins on the blobs they refer to: taken into its own part's instance on its first batch.
+    /// Taken out of an instance, as its path and state written at `Within`, with the pins on the blobs they refer to:
+    /// out of the one it began in, another part's, or out of its own part's as its move onto its kind's head was
+    /// staged (ADR-0054). Taken into its own part's instance at its next batch.
     Out { state: Vec<u8>, carried: Vec<Bytes> },
 }
 
@@ -1572,7 +1562,7 @@ impl Guests for Runtime {
 
         let given = Given::default();
 
-        Ok(Box::new(Guest { running, me, lives, declared, ran: Ran::Nothing, given, parked: Parked::No }))
+        Ok(Box::new(Guest { running, me, lives, declared, ran: Ran::Nothing, given }))
     }
 }
 
@@ -1585,100 +1575,6 @@ impl Guest {
         };
 
         instances.get::<Instance>(self.running.code.key).is_none_or(|held| held.number != instance)
-    }
-
-    /// What the actor answers, asked in a call of its own whether to move onto its kind's head, in its part whose
-    /// `instances` are lent (ADR-0054).
-    ///
-    /// # Errors
-    ///
-    /// What became of it when the call broke its instance: it ended, with every other actor of the instance.
-    fn ask(&mut self, instances: &mut Instances) -> Result<Upgrade, Upgraded> {
-        let key = self.running.code.key;
-        let read_limit = instances.read_limit();
-        let instance = instances.get_or_load(key, |number| Instance::load(&self.running.code, read_limit, number));
-        let answer = self.handle_in(instance).and_then(|handle| instance.upgrade(handle));
-
-        answer.map_err(|broke| Upgraded::BrokeAsking { ended: self.ended(broke, instances) })
-    }
-
-    /// Moves the actor onto `head`, its kind's head, in its part whose `instances` are lent: its state taken out of
-    /// the code it runs, at `Within`, and into the head's instance in the part, made there when the part has none: as
-    /// it is, when the kinds are the same, or through its new type's `take_over` when their layouts differ. When the
-    /// state is not taken, it is put back, the actor runs on its old code, and it is parked (ADR-0054). It is parked
-    /// before anything is taken out when the head's code does not keep what `relied` says it is relied on for.
-    fn move_onto(&mut self, head: &Bytes, relied: Relied<'_>, instances: &mut Instances) -> Upgraded {
-        let codes = self.running.code.codes.upgrade();
-        let code = codes.as_deref().and_then(|codes| codes.read().ok()?.get(&head.id()).cloned());
-        let onto = code.and_then(|code| {
-            let made = code.of_kind(self.declared.name())?;
-            let (of, declared) = code.made_of(made.declared.id())?;
-            Some((code, of, declared))
-        });
-        let from = self.running.code.made_of(self.declared.id());
-        let (Some((code, of, declared)), Some((was, _))) = (onto, from) else {
-            // A head is published only for a blob that makes its kind, so this is code its host lost track of.
-            self.parked = Parked::On(head.id());
-            let reason = String::from("the head is not code that makes the kind");
-            return Upgraded::Parked { reason, ended: Vec::new() };
-        };
-        // A guest moves only onto code that takes what it is relied on for, as the step began, so a reference proven
-        // for a kind of it is never sent to code that drops the kind (ADR-0054).
-        if let Some(unkept) = relied.unkept(declared) {
-            self.parked = Parked::On(head.id());
-            let reason = format!("it is relied on for {unkept}, which its new code does not take");
-            return Upgraded::Parked { reason, ended: Vec::new() };
-        }
-        let (state, carried) = match self.take_out_state(instances) {
-            Ok(taken) => taken,
-            Err(broke) => return Upgraded::BrokeMoving { ended: self.ended(broke, instances) },
-        };
-
-        let old = self.declared.state().nodes();
-        let new = declared.state().nodes();
-        let read_limit = instances.read_limit();
-        let fresh = instances.get_or_load(code.key, |number| Instance::load(&code, read_limit, number));
-        let is_same = declared.id() == self.declared.id();
-        let taken = if is_same {
-            fresh.take_in(of, self.me, &state, &carried).map(Ok)
-        } else {
-            to_bytes(&*old)
-                .map_err(|_| Broke::Garbled)
-                .and_then(|schema| fresh.take_over(of, self.me, (&schema, &state), &carried, read_limit))
-        };
-        let (reason, ended) = match taken {
-            Ok(Ok(handle)) => {
-                fresh.actors.push(self.me);
-                self.lives = Lives::In { handle, instance: fresh.number };
-                self.leave(instances);
-                self.running = Running { code, pin: head.clone() };
-                self.declared = declared;
-                self.parked = Parked::No;
-                return Upgraded::Moved { declared, absent: absent(&old, &new) };
-            }
-            Ok(Err(reason)) => {
-                let is_empty = fresh.actors.is_empty();
-                if is_empty {
-                    instances.drop_instance::<Instance>(code.key);
-                }
-                (reason, Vec::new())
-            }
-            Err(broke) => {
-                // What the call left in the new code's instance cannot be trusted, so nothing runs in it again
-                // (ADR-0015).
-                let ended = fresh.actors.iter().map(|actor| (*actor, broke.fault())).collect();
-                instances.drop_instance::<Instance>(code.key);
-                (format!("its new code broke taking it over: {broke:?}"), ended)
-            }
-        };
-        if let Err(broke) = self.put_back(was, &state, &carried, instances) {
-            let mut own = self.ended(broke, instances);
-            own.extend(ended);
-            return Upgraded::BrokeMoving { ended: own };
-        }
-        self.parked = Parked::On(head.id());
-
-        Upgraded::Parked { reason, ended }
     }
 
     /// The actor's state, taken out of the code it runs, at `Within`, with a pin on each blob it refers to: out of its
@@ -1700,25 +1596,6 @@ impl Guest {
         held.actors.retain(|actor| *actor != self.me);
 
         Ok((state, carried))
-    }
-
-    /// Puts the state taken out of the actor, `state` and the pins it carries, `carried`, back where it was: into its
-    /// part's instance as the `was`th type of its code, or kept out as it was (ADR-0054).
-    ///
-    /// # Errors
-    ///
-    /// Why the call that took it back in broke.
-    fn put_back(&mut self, was: u32, state: &[u8], carried: &[Bytes], instances: &mut Instances) -> Result<(), Broke> {
-        let is_out = matches!(self.lives, Lives::Out { .. });
-        if is_out {
-            return Ok(());
-        }
-        let held = instances.get::<Instance>(self.running.code.key).ok_or(Broke::Trapped)?;
-        let handle = held.take_in(was, self.me, state, carried)?;
-        held.actors.push(self.me);
-        self.lives = Lives::In { handle, instance: held.number };
-
-        Ok(())
     }
 
     /// Leaves the instance of the code the actor ran, which drops it when no other actor runs in it (ADR-0015).
@@ -1976,30 +1853,135 @@ impl Runs for Guest {
         ended
     }
 
-    /// Asked before each batch, and once between steps when the actor has no mail as its kind's head moves: when it
-    /// runs other code than `moving`'s head and is not parked there, asks it whether to move, and moves it as
-    /// [`Self::move_onto`] says when it answers `Now` (ADR-0054). An actor a trap ended is not asked.
-    fn upgrade(&mut self, moving: Moving<'_>) -> Upgraded {
-        let Moving { head, instances, relied } = moving;
-        let is_behind = self.is_behind(head.id());
-        let asks = is_behind && !self.is_lost(instances);
-        if !asks {
-            return Upgraded::Unasked;
-        }
+    /// Always: a guest's code moves onto its kind's head with its publish's group (ADR-0054).
+    fn moving(&mut self) -> Option<&mut dyn Moving> {
+        Some(self)
+    }
+}
 
-        match self.ask(instances) {
-            Ok(Upgrade::Later) => Upgraded::Later,
-            Ok(Upgrade::Now) => self.move_onto(head, relied, instances),
-            Err(broke) => broke,
+/// What a guest's move keeps of its new code once it is staged: the code and the head's blob, and the handle the new
+/// code's instance, the one numbered `instance` in its part, keeps the actor's new state under (ADR-0054).
+struct Onto {
+    running: Running,
+    handle: u32,
+    instance: u64,
+}
+
+impl Moving for Guest {
+    fn is_behind(&self, head: BlobId, instances: &mut Instances) -> bool {
+        head != self.running.pin.id() && !self.is_lost(instances)
+    }
+
+    /// Asks in a call into its instance, which takes it in first when it was taken out of another part's.
+    fn ask(&mut self, instances: &mut Instances) -> Result<Upgrade, Broken> {
+        let key = self.running.code.key;
+        let read_limit = instances.read_limit();
+        let instance = instances.get_or_load(key, |number| Instance::load(&self.running.code, read_limit, number));
+        let answer = self.handle_in(instance).and_then(|handle| instance.upgrade(handle));
+
+        answer.map_err(|broke| Broken { ended: self.ended(broke, instances) })
+    }
+
+    /// Its state is taken out of the code it runs at `Within`, and kept out as it was taken: it runs its old code from
+    /// it, taken back in at its next turn, unless its move is committed. Into the head's instance in its part it goes as
+    /// it is, when the old and new kinds are the same, or through its new type's `take_over` when their layouts differ;
+    /// the new code's instance keeps it apart from the actors that live there until the move is committed.
+    fn stage(&mut self, head: &Bytes, instances: &mut Instances) -> Result<Staged, Unstaged> {
+        let codes = self.running.code.codes.upgrade();
+        let code = codes.as_deref().and_then(|codes| codes.read().ok()?.get(&head.id()).cloned());
+        let onto = code.and_then(|code| {
+            let made = code.of_kind(self.declared.name())?;
+            let (of, declared) = code.made_of(made.declared.id())?;
+            Some((code, made, of, declared))
+        });
+        let Some((code, made, of, declared)) = onto else {
+            // A head is published only for a blob that makes its kind, so this is code its host lost track of.
+            let reason = String::from("the head is not code that makes the kind");
+            return Err(Unstaged::Refused { reason, ended: Vec::new() });
+        };
+        let (state, carried) = match self.take_out_state(instances) {
+            Ok(taken) => taken,
+            Err(broke) => return Err(Unstaged::Broke(Broken { ended: self.ended(broke, instances) })),
+        };
+
+        let old = self.declared.state().nodes();
+        let new = declared.state().nodes();
+        let read_limit = instances.read_limit();
+        let fresh = instances.get_or_load(code.key, |number| Instance::load(&code, read_limit, number));
+        let is_same = declared.id() == self.declared.id();
+        let taken = if is_same {
+            fresh.take_in(of, self.me, &state, &carried).map(Ok)
+        } else {
+            to_bytes(&*old)
+                .map_err(|_| Broke::Garbled)
+                .and_then(|schema| fresh.take_over(of, self.me, (&schema, &state), &carried, read_limit))
+        };
+        let instance = fresh.number;
+        let is_empty = fresh.actors.is_empty();
+        self.lives = Lives::Out { state, carried };
+
+        match taken {
+            Ok(Ok(handle)) => {
+                let running = Running { code, pin: head.clone() };
+                let onto = Onto { running, handle, instance };
+
+                Ok(Staged::new(made, absent(&old, &new), Box::new(onto)))
+            }
+            Ok(Err(reason)) => {
+                if is_empty {
+                    instances.drop_instance::<Instance>(code.key);
+                }
+                Err(Unstaged::Refused { reason, ended: Vec::new() })
+            }
+            Err(broke) => {
+                // What the call left in the new code's instance cannot be trusted, so nothing runs in it again
+                // (ADR-0015).
+                let ended = instances
+                    .get::<Instance>(code.key)
+                    .map(|held| held.actors.iter().map(|actor| (*actor, broke.fault())).collect())
+                    .unwrap_or_default();
+                instances.drop_instance::<Instance>(code.key);
+                let reason = format!("its new code broke taking it over: {broke:?}");
+
+                Err(Unstaged::Refused { reason, ended })
+            }
         }
     }
 
-    /// Whether the actor runs other code than `head`, the blob its kind's head names, and is not parked on it.
-    fn is_behind(&self, head: BlobId) -> bool {
-        let runs_other = head != self.running.pin.id();
-        let is_parked = self.parked == Parked::On(head);
+    /// Its new state lives in the new code's instance from now on, and the instance of its old code is dropped when no
+    /// other actor lives there.
+    fn commit(&mut self, staged: Staged, instances: &mut Instances) {
+        let declared = staged.made().declared;
+        let Ok(onto) = staged.into_host().downcast::<Onto>() else {
+            return;
+        };
+        let Onto { running, handle, instance } = *onto;
+        if let Some(fresh) = instances.get::<Instance>(running.code.key) {
+            fresh.actors.push(self.me);
+        }
+        self.leave(instances);
+        self.lives = Lives::In { handle, instance };
+        self.running = running;
+        self.declared = declared;
+    }
 
-        runs_other && !is_parked
+    /// Its new state is dropped from the new code's instance, which is dropped in turn when no actor lives there.
+    /// Nothing when a trap dropped the instance, its new state with it.
+    fn unstage(&mut self, staged: Staged, instances: &mut Instances) {
+        let Ok(onto) = staged.into_host().downcast::<Onto>() else {
+            return;
+        };
+        let key = onto.running.code.key;
+        let Some(fresh) = instances.get::<Instance>(key) else {
+            return;
+        };
+        if fresh.number != onto.instance {
+            return;
+        }
+        fresh.drop_actor(onto.handle);
+        if fresh.actors.is_empty() {
+            instances.drop_instance::<Instance>(key);
+        }
     }
 }
 
@@ -2804,8 +2786,8 @@ fn stand(
                 Lives::Out { state: state.to_vec(), carried }
             }
         };
-        let (running, ran, given, parked) = (running.clone(), Ran::Nothing, Given::default(), Parked::No);
-        let runs = Guest { running, me, lives, declared, ran, given, parked };
+        let (running, ran, given) = (running.clone(), Ran::Nothing, Given::default());
+        let runs = Guest { running, me, lives, declared, ran, given };
         hosted.stand(me, Box::new(runs)).ok_or(Broke::Garbled)?;
     }
 

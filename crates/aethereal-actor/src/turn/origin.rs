@@ -6,7 +6,8 @@ use crate::Bytes;
 ///
 /// A parent of a library's kind names only the kind and takes its head, so updating that kind is one publish for
 /// every parent that makes it; a blob the parent holds is for code no library publishes, as a test's or the chassis's
-/// is. The child runs that blob from then on, whatever the head does after.
+/// is. The child runs that blob until it moves: while the blob is not its kind's head, it is behind the head, in the
+/// group of the publish that made the head, and moves with that group.
 #[derive(Debug, Clone, Copy)]
 pub enum Origin<'a> {
     /// The head the heads view shows for the child's kind as the spawning turn's step began: refused with

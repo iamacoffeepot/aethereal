@@ -132,11 +132,6 @@ impl Table for Since<'_> {
         self.table.path(id)
     }
 
-    /// As the table held it when the step began: a child stood up since relies on nothing there yet.
-    fn holder_of(&self, on: ActorId, relying: Relying) -> Option<ActorPath> {
-        self.table.holder_of(on, relying)
-    }
-
     fn blob(&self, id: BlobId) -> Option<&[u8]> {
         self.blobs.read(id)
     }
