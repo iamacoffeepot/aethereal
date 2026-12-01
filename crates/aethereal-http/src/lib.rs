@@ -20,6 +20,8 @@
 pub mod base64;
 pub mod cgi;
 mod client;
+#[cfg(feature = "fuzz")]
+pub mod fuzz;
 mod http1;
 mod router;
 pub mod stack;

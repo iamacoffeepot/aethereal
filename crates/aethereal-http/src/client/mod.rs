@@ -5,7 +5,7 @@
 //! asks, and stands the client up beneath it.
 
 mod message;
-mod parse;
+pub mod parse;
 mod root;
 mod settings;
 mod write;

@@ -152,3 +152,22 @@ fn a_glyph_that_draws_nothing_has_an_empty_field() {
     assert_eq!(space.flatten().map(|field| (field.width, field.height, field.pixels.len())), Some((0, 0, 0)));
     assert!(font.msdf(GlyphId(u16::MAX), BASE_PIXELS_PER_EM, DEFAULT_PADDING).is_none());
 }
+
+#[test]
+fn an_outline_whose_field_would_exceed_the_side_limit_returns_empty() {
+    // Catches an adversarial font with tiny units_per_em and extreme glyph coordinates allocating gigabytes in
+    // `msdf::generate`.
+    let huge = Outline {
+        contours: vec![Contour {
+            segments: vec![
+                Segment::Line { from: Vec2::new(-30_000.0, -30_000.0), to: Vec2::new(30_000.0, -30_000.0) },
+                Segment::Line { from: Vec2::new(30_000.0, -30_000.0), to: Vec2::new(0.0, 30_000.0) },
+                Segment::Line { from: Vec2::new(0.0, 30_000.0), to: Vec2::new(-30_000.0, -30_000.0) },
+            ],
+        }],
+    };
+    let field = generate(&huge, 3.0, DEFAULT_PADDING);
+    assert_eq!(field.width, 0);
+    assert_eq!(field.height, 0);
+    assert!(field.pixels.is_empty());
+}

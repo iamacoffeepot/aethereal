@@ -103,7 +103,15 @@ fn a_path_that_shapes_every_build_selects_every_package_and_documents_select_non
 
     assert_eq!(selected(&workspace, &[workflow]), Selection::Every(Every::Shaping(workflow.to_owned())));
     assert_eq!(
-        selected(&workspace, &["docs/adr/0001-entry.md", "crates/aethereal-render/fonts/README.md"]),
+        selected(
+            &workspace,
+            &[
+                "docs/adr/0001-entry.md",
+                "crates/aethereal-render/fonts/README.md",
+                "fuzz/fuzz_targets/http_head.rs",
+                ".github/workflows/fuzz.yml",
+            ],
+        ),
         Selection::Nothing
     );
     assert_eq!(

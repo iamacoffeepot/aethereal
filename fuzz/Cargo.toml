@@ -1,0 +1,53 @@
+[package]
+name = "aethereal-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+aethereal-data = { path = "../crates/aethereal-data", features = ["json", "std"] }
+aethereal-http = { path = "../crates/aethereal-http", features = ["fuzz"] }
+aethereal-link = { path = "../crates/aethereal-link", features = ["fuzz"] }
+aethereal-render = { path = "../crates/aethereal-render" }
+aethereal-tools = { path = "../crates/aethereal-tools" }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "http_head"
+path = "fuzz_targets/http_head.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "json_schema"
+path = "fuzz_targets/json_schema.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "plain_bytes"
+path = "fuzz_targets/plain_bytes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "link_frames"
+path = "fuzz_targets/link_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "font_msdf"
+path = "fuzz_targets/font_msdf.rs"
+test = false
+doc = false
+bench = false

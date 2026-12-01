@@ -88,6 +88,8 @@ pub use engines::{
     Origin, Patience, PlaceModules, Placing, RevokeEngine, Runs, Sent, Shown, Spawn, SpawnEngine, SpawnFor, Spawned,
     SpawnedConfig, TakeToken, TerminateEngine, Terminated, TokenFor, TrustedEngine, Unlistened, Vouching,
 };
+#[cfg(feature = "fuzz")]
+pub use frames::read as read_frame;
 pub use frames::{Down, Outcome, PORT, REVISION, Refusal, Up, Within};
 pub use limits::{BlobBytesTooLow, ReadLimitTooLow};
 pub use link::{
