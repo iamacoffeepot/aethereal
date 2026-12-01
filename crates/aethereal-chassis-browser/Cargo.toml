@@ -135,5 +135,10 @@ name = "rims"
 path = "examples/rims/lib.rs"
 crate-type = ["cdylib"]
 
+[[example]]
+name = "files"
+path = "examples/files/lib.rs"
+crate-type = ["cdylib"]
+
 [lints]
 workspace = true

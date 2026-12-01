@@ -16,6 +16,7 @@ mod bins;
 #[cfg(test)]
 mod tests;
 
+use crate::binned::History;
 use crate::colour::Ink;
 use crate::console::Piece;
 use crate::layout::GUTTER_CHARACTERS;
@@ -24,7 +25,6 @@ use aethereal_data::Plain;
 use aethereal_render::stats::{FrameDrawing, FrameStats};
 use bins::Bins;
 use core::mem;
-use std::collections::VecDeque;
 
 /// How far back the chart reaches: sixty seconds of the program's time.
 pub const WINDOW_NANOS: u64 = 60_000_000_000;
@@ -51,7 +51,7 @@ struct Sample {
 /// newest cycle, while it waits on its frame's statistics.
 #[derive(Plain, Debug, Clone, PartialEq, Eq)]
 pub struct FrameTimes {
-    samples: VecDeque<Sample>,
+    samples: History<u64>,
     bins: Bins,
     newest: Newest,
 }
@@ -67,7 +67,7 @@ enum Newest {
 
 impl Default for FrameTimes {
     fn default() -> Self {
-        Self { samples: VecDeque::new(), bins: Bins::new(span_nanos(1)), newest: Newest::Settled }
+        Self { samples: History::default(), bins: Bins::new(span_nanos(1)), newest: Newest::Settled }
     }
 }
 
@@ -134,23 +134,15 @@ impl FrameTimes {
         self.push_sample(Sample { elapsed_nanos: tick.elapsed_nanos, delta_nanos: tick.delta_nanos });
     }
 
-    /// Takes in the cycle of `sample`, and lets go of every cycle more than [`KEPT_NANOS`] older than it.
+    /// Takes in the cycle of `sample`, keeping a bounded thinned history over [`KEPT_NANOS`].
     fn push_sample(&mut self, sample: Sample) {
-        self.samples.push_back(sample);
+        self.samples.push(sample.elapsed_nanos, sample.delta_nanos);
         self.bins.take(sample.elapsed_nanos, sample.delta_nanos);
-        let newest = sample.elapsed_nanos;
-        while let Some(oldest) = self.samples.front() {
-            let kept = newest.saturating_sub(oldest.elapsed_nanos) < KEPT_NANOS;
-            if kept {
-                break;
-            }
-            self.samples.pop_front();
-        }
     }
 
     /// The program's time of the newest cycle: zero while none has been heard.
     fn newest_nanos(&self) -> u64 {
-        self.samples.back().map_or(0, |sample| sample.elapsed_nanos)
+        self.samples.newest_nanos()
     }
 
     /// Cuts the chart into `count` columns, keeping only those some cycle fell in from the newest back to the one
@@ -161,8 +153,8 @@ impl FrameTimes {
         let recut = self.bins.span_nanos() != span_nanos;
         if recut {
             self.bins = Bins::new(span_nanos);
-            for sample in &self.samples {
-                self.bins.take(sample.elapsed_nanos, sample.delta_nanos);
+            for stamped in self.samples.iter() {
+                self.bins.take(stamped.elapsed_nanos, stamped.sample);
             }
         }
         let oldest = (self.newest_nanos() / span_nanos).saturating_sub(u64::from(count) + 1);
@@ -188,14 +180,7 @@ impl FrameTimes {
 
     /// The figures over the window, by nearest rank: zero for each while no cycle has been heard.
     pub fn figures(&self) -> Figures {
-        let newest = self.newest_nanos();
-        let mut sorted: Vec<u64> = self
-            .samples
-            .iter()
-            .rev()
-            .take_while(|sample| newest.saturating_sub(sample.elapsed_nanos) < WINDOW_NANOS)
-            .map(|sample| sample.delta_nanos)
-            .collect();
+        let mut sorted: Vec<u64> = self.samples.window().collect();
         sorted.sort_unstable();
         let rank = |percent: usize| {
             let at = (sorted.len() * percent).div_ceil(100).saturating_sub(1);

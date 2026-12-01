@@ -232,6 +232,39 @@ fn a_cycle_that_drew_nothing_is_left_out_and_one_whose_statistics_never_came_is_
     times.tick(&Tick { delta_nanos: 17 * MILLI, elapsed_nanos: 133 * MILLI });
     times.tick(&Tick { delta_nanos: 18 * MILLI, elapsed_nanos: 151 * MILLI });
 
-    let deltas: Vec<u64> = times.samples.iter().map(|sample| sample.delta_nanos).collect();
+    let deltas: Vec<u64> = times.samples.iter().map(|sample| sample.sample).collect();
     assert_eq!(deltas, [16 * MILLI, 17 * MILLI], "the newest still held");
+}
+
+/// An uncapped high frame rate keeps a bounded number of samples over the kept window and over the 60-second figure
+/// window instead of growing linearly with the frame rate, while keeping accurate figures.
+#[test]
+fn high_frame_rate_keeps_bounded_samples_and_accurate_figures() {
+    use crate::binned::{MOST_KEPT, SLICE_NANOS};
+    use crate::frames::KEPT_NANOS;
+
+    // 3,000 Hz over 100 seconds = 300,000 samples (alternating 300 us and 400 us).
+    let mut times = FrameTimes::default();
+    let mut elapsed_nanos = 0;
+    for index in 0..300_000_u64 {
+        let delta_nanos = if index % 2 == 0 {
+            300_000
+        } else {
+            400_000
+        };
+        elapsed_nanos += delta_nanos;
+        times.push(&Tick { delta_nanos, elapsed_nanos });
+    }
+
+    let kept_cap = usize::try_from(KEPT_NANOS / SLICE_NANOS + 2).unwrap_or_default() * MOST_KEPT;
+    let window_cap = usize::try_from(WINDOW_NANOS / SLICE_NANOS + 2).unwrap_or_default() * MOST_KEPT;
+    assert!(times.samples.len() <= kept_cap, "retained {} samples past cap {kept_cap}", times.samples.len());
+    assert!(times.samples.len() < 30_000, "300,000 samples were not thinned: {}", times.samples.len());
+    let window_count = times.samples.window().count();
+    assert!(window_count <= window_cap, "window held {window_count} samples past cap {window_cap}");
+    let figures = times.figures();
+    assert!(
+        figures.median_nanos() == 300_000 || figures.median_nanos() == 400_000,
+        "median drifted from 0.3-0.4 ms: {figures:?}"
+    );
 }

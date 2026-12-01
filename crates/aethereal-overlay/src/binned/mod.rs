@@ -8,15 +8,19 @@
 //! samples kept. What a column comes to is the bin's to say ([`Accrue`]): a stack of the passes' medians, or the most
 //! of each line. A bin that keeps a sample for a median keeps a bounded one (`thinned`).
 
+mod history;
 #[cfg(test)]
 mod tests;
 mod thinned;
 
+pub use history::History;
+#[cfg(test)]
+pub use history::SLICE_NANOS;
 #[cfg(test)]
 pub use thinned::MOST_KEPT;
 pub use thinned::Thinned;
 
-use crate::frames::{KEPT_NANOS, WINDOW_NANOS, span_nanos};
+use crate::frames::span_nanos;
 use aethereal_data::Plain;
 use core::fmt::Debug;
 use std::collections::VecDeque;
@@ -66,55 +70,33 @@ enum Open<A> {
 #[derive(Plain, Debug, Clone, PartialEq, Eq)]
 pub struct Binned<A: Accrue> {
     span_nanos: u64,
-    samples: VecDeque<Stamped<A::Sample>>,
+    samples: History<A::Sample>,
     closed: VecDeque<Spanned<A::Column>>,
     open: Open<A>,
 }
 
 impl<A: Accrue> Default for Binned<A> {
     fn default() -> Self {
-        Self { span_nanos: span_nanos(1), samples: VecDeque::new(), closed: VecDeque::new(), open: Open::Nothing }
+        Self { span_nanos: span_nanos(1), samples: History::default(), closed: VecDeque::new(), open: Open::Nothing }
     }
 }
 
 impl<A: Accrue> Binned<A> {
-    /// Takes in the sample of the cycle at `elapsed_nanos`, and lets go of every sample more than [`KEPT_NANOS`] older
-    /// than it.
+    /// Takes in the sample of the cycle at `elapsed_nanos`, keeping a bounded thinned history over the last
+    /// [`crate::frames::KEPT_NANOS`].
     pub fn push(&mut self, elapsed_nanos: u64, sample: A::Sample) {
-        self.samples.push_back(Stamped { elapsed_nanos, sample });
-        self.bin(elapsed_nanos, sample);
-        while let Some(oldest) = self.samples.front() {
-            let kept = elapsed_nanos.saturating_sub(oldest.elapsed_nanos) < KEPT_NANOS;
-            if kept {
-                break;
-            }
-            self.samples.pop_front();
-        }
-    }
-
-    /// Takes `sample` into the open column when it falls in its span, or one before it, as a frame told late is
-    /// still of the column it was drawn in; or else into a new one, the open column closed as what it came to.
-    fn bin(&mut self, elapsed_nanos: u64, sample: A::Sample) {
-        let span = elapsed_nanos / self.span_nanos.max(1);
-        if let Open::Filling { span: open, bin } = &mut self.open {
-            let within = span <= *open;
-            if within {
-                bin.take(sample);
-                return;
-            }
-            self.closed.push_back(Spanned { span: *open, column: bin.column() });
-        }
-        self.open = Open::Filling { span, bin: A::first(sample) };
+        self.samples.push(elapsed_nanos, sample);
+        bin_into(&mut self.closed, &mut self.open, self.span_nanos, elapsed_nanos, sample);
     }
 
     /// The newest sample: none while none has been taken in.
     pub fn newest(&self) -> Option<A::Sample> {
-        self.samples.back().map(|stamped| stamped.sample)
+        self.samples.newest()
     }
 
     /// The program's time of the newest sample: zero while none has been taken in.
     fn newest_nanos(&self) -> u64 {
-        self.samples.back().map_or(0, |stamped| stamped.elapsed_nanos)
+        self.samples.newest_nanos()
     }
 
     /// Cuts the columns as a chart of `count` is: binned again from the samples kept when it was last cut into
@@ -127,9 +109,8 @@ impl<A: Accrue> Binned<A> {
             self.span_nanos = span_nanos;
             self.closed.clear();
             self.open = Open::Nothing;
-            for index in 0..self.samples.len() {
-                let stamped = self.samples[index];
-                self.bin(stamped.elapsed_nanos, stamped.sample);
+            for stamped in self.samples.iter() {
+                bin_into(&mut self.closed, &mut self.open, span_nanos, stamped.elapsed_nanos, stamped.sample);
             }
         }
         let oldest = (self.newest_nanos() / span_nanos).saturating_sub(u64::from(count) + 1);
@@ -152,16 +133,31 @@ impl<A: Accrue> Binned<A> {
         open.into_iter().chain(self.closed.iter().rev().copied())
     }
 
-    /// The samples of the last [`WINDOW_NANOS`] before the newest, from the newest back.
+    /// The samples of the last [`crate::frames::WINDOW_NANOS`] before the newest, from the newest back.
     pub fn window(&self) -> impl Iterator<Item = A::Sample> + '_ {
-        let newest = self.newest_nanos();
-
-        self.samples
-            .iter()
-            .rev()
-            .take_while(move |stamped| newest.saturating_sub(stamped.elapsed_nanos) < WINDOW_NANOS)
-            .map(|stamped| stamped.sample)
+        self.samples.window()
     }
+}
+
+/// Takes `sample` into `open` when it falls in its span, or one before it, as a frame told late is still of the column
+/// it was drawn in; or else into a new column, closing `open` into `closed`.
+fn bin_into<A: Accrue>(
+    closed: &mut VecDeque<Spanned<A::Column>>,
+    open: &mut Open<A>,
+    span_nanos: u64,
+    elapsed_nanos: u64,
+    sample: A::Sample,
+) {
+    let span = elapsed_nanos / span_nanos.max(1);
+    if let Open::Filling { span: current, bin } = open {
+        let within = span <= *current;
+        if within {
+            bin.take(sample);
+            return;
+        }
+        closed.push_back(Spanned { span: *current, column: bin.column() });
+    }
+    *open = Open::Filling { span, bin: A::first(sample) };
 }
 
 /// The median of `values` by nearest rank: zero when there are none.

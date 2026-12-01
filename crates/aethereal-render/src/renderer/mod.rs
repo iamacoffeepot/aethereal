@@ -187,6 +187,7 @@ struct Kept {
     windows_memory: GpuMemory,
     text: Texts,
     picker: Picker,
+    stamps: StampPool,
 }
 
 /// A window the renderer draws to: the window, the format of its surface, the renderer's own main frame of it, `own`,
@@ -309,8 +310,9 @@ enum Reading {
     Target { buffer: wgpu::Buffer, copied: Copied, within: Region, region: Region, kind: TargetKind },
     /// Storage's bytes, copied whole.
     Bytes { buffer: wgpu::Buffer },
-    /// A pass's timestamps, each tick `period` nanoseconds, and whether they are named for subscribers.
-    Stamps { buffer: wgpu::Buffer, period: f32, named: Named },
+    /// A frame's timestamps, the first `bytes` bytes of `buffer`, each tick `period` nanoseconds, and whether they are
+    /// named for subscribers.
+    Stamps { buffer: wgpu::Buffer, bytes: usize, period: f32, named: Named },
     /// A window's stacks at its probes, as a frame drew them (ADR-0055).
     Picks(Stacks),
 }
@@ -320,6 +322,22 @@ enum Reading {
 enum Named {
     Unnamed,
     Named { elapsed_nanos: u64, passes: Vec<Ran> },
+}
+
+/// How one `Render` is timed: untimed, timed with no passes to record, or timed across `passes` passes.
+enum FrameTiming {
+    Untimed,
+    Empty,
+    Timed { passes: u32, named: Named },
+}
+
+impl FrameTiming {
+    const fn passes(&self) -> Option<u32> {
+        match self {
+            Self::Timed { passes, .. } => Some(*passes),
+            Self::Untimed | Self::Empty => None,
+        }
+    }
 }
 
 /// A program on the GPU: its pipeline, with what its stages read, what it binds, the layout of each group it binds in,
@@ -541,18 +559,11 @@ impl Renderer {
         let wanted = kept.ready_texts((&device, &queue));
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        let passes = kept.passes(&views);
-        let asked = !self.owed.timings.is_empty();
-        let subscribed = !self.timed.references().is_empty();
-        let timed = asked || subscribed;
-        let stamps = timed.then(|| Stamps::new(&device, passes));
-        let named = if subscribed {
-            Named::Named { elapsed_nanos: render.elapsed_nanos, passes: kept.pass_names(&views) }
-        } else {
-            Named::Unnamed
-        };
+        let frame_timing = self.prepare_timings(&device, kept, &views, render.elapsed_nanos);
+        let empty_timings = matches!(frame_timing, FrameTiming::Empty);
         let mut tally = self.watch.tally();
-        let (once, stacks, past) = kept.run_all(&mut encoder, (&device, &queue), &views, stamps.as_ref(), &mut tally);
+        let (once, stacks, past) =
+            kept.run_all(&mut encoder, (&device, &queue), &views, frame_timing.passes(), &mut tally);
         kept.keep_last(&device, &mut encoder, &frames);
         let copied: Vec<_> = frames
             .iter()
@@ -562,7 +573,12 @@ impl Renderer {
                 asked.then(|| (copy_frame(&device, &mut encoder, frame), owed))
             })
             .collect();
-        let timed = stamps.map(|stamps| stamps.resolve(&mut encoder, queue.get_timestamp_period(), named));
+        let resolved = match frame_timing {
+            FrameTiming::Timed { passes, named } => {
+                kept.stamps.resolve(&device, &mut encoder, passes, queue.get_timestamp_period(), named)
+            }
+            FrameTiming::Untimed | FrameTiming::Empty => None,
+        };
         queue.submit([encoder.finish()]);
         kept.ran_once(&once);
         let stats = match tally {
@@ -586,7 +602,7 @@ impl Renderer {
             let (_, mapping) = kept.reading(Reading::Picks(stacks));
             mappings.push(mapping);
         }
-        if let Some(reading) = timed {
+        if let Some(reading) = resolved {
             let (read, mapping) = kept.reading(reading);
             mappings.push(mapping);
             let timings = mem::take(&mut self.owed.timings);
@@ -599,6 +615,9 @@ impl Renderer {
         }
         for (held, why) in refused {
             turn.answer(held, &Pixels::Refused(why))?;
+        }
+        if empty_timings {
+            self.tell_empty_timings(turn, render.elapsed_nanos)?;
         }
         if past > 0 {
             turn.log(Level::Error, format_args!("{past} draws were not drawn: past the most calls a `Render` binds"));
@@ -1205,8 +1224,16 @@ impl Renderer {
                     turn.answer(held, &answer)?;
                 }
             }
-            Reading::Stamps { buffer, period, named } => {
-                let passes = ready.then(|| mapped_bytes(&buffer, |bytes| timing::passes(bytes, period))).flatten();
+            Reading::Stamps { buffer, bytes, period, named } => {
+                let passes = ready
+                    .then(|| {
+                        mapped_bytes(&buffer, |mapped| mapped.get(..bytes).map(|slice| timing::passes(slice, period)))
+                    })
+                    .flatten()
+                    .flatten();
+                if passes.is_some() {
+                    turn.open(&mut self.kept)?.stamps.give_back(buffer);
+                }
                 if let (Some(nanos), Named::Named { elapsed_nanos, passes: names }) = (&passes, named) {
                     let times = GpuTimes::Took { elapsed_nanos, passes: stats::named(names, nanos) };
                     turn.to(&self.timed).send(&times)?;
@@ -1398,6 +1425,46 @@ enum Told {
 }
 
 impl Renderer {
+    /// Prepares timestamp queries for this `Render` when any caller asked or subscribed to GPU times.
+    fn prepare_timings(
+        &self,
+        device: &wgpu::Device,
+        kept: &mut Kept,
+        views: &[(WindowId, wgpu::TextureView)],
+        elapsed_nanos: u64,
+    ) -> FrameTiming {
+        let asked = !self.owed.timings.is_empty();
+        let subscribed = !self.timed.references().is_empty();
+        let timing = asked || subscribed;
+        if !timing {
+            return FrameTiming::Untimed;
+        }
+        let passes = kept.stamps.prepare(device, kept.passes(views));
+        if passes == 0 {
+            return FrameTiming::Empty;
+        }
+        let named = if subscribed {
+            Named::Named { elapsed_nanos, passes: kept.pass_names(views) }
+        } else {
+            Named::Unnamed
+        };
+
+        FrameTiming::Timed { passes, named }
+    }
+
+    /// Answers callers waiting on a zero-pass timed frame and notifies GPU-time subscribers of its empty passes.
+    fn tell_empty_timings(&mut self, turn: &mut Turn<'_, Self>, elapsed_nanos: u64) -> Result<(), Fault> {
+        for held in mem::take(&mut self.owed.timings) {
+            turn.answer(held, &Timed::Took { passes: Vec::new() })?;
+        }
+        if !self.timed.references().is_empty() {
+            let empty = GpuTimes::Took { elapsed_nanos, passes: Vec::new() };
+            turn.to(&self.timed).send(&empty)?;
+        }
+
+        Ok(())
+    }
+
     /// Tells the maker of each dispatch of `once`, which ran once in a cycle whose commands are submitted, that it ran.
     fn tell_ran(&mut self, turn: &mut Turn<'_, Self>, once: Vec<u64>) -> Result<(), Fault> {
         for ran in once {
@@ -1479,6 +1546,7 @@ impl Kept {
             windows_memory,
             text: Texts::new(device, longest, picker.layout(), faces),
             picker,
+            stamps: StampPool::Unmade,
         }
     }
 
@@ -1747,7 +1815,7 @@ impl Kept {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         issued: FrameIssued<'_>,
-        stamps: Option<&Stamps>,
+        stamps: Option<u32>,
         (tally, stepped): (&mut Tally, &wgpu::BindGroup),
     ) -> Vec<u64> {
         let FrameIssued { frame, walk, end, first, steps } = issued;
@@ -1759,7 +1827,7 @@ impl Kept {
                 Step::Compute => {
                     let mut recording = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                         label: None,
-                        timestamp_writes: stamps.map(|stamps| stamps.compute_writes(at)),
+                        timestamp_writes: stamps.and_then(|passes| self.stamps.compute_writes(at, passes)),
                     });
                     once.extend(self.compute(&mut recording, frame, pass));
                     continue;
@@ -1798,7 +1866,7 @@ impl Kept {
             let mut recording = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(colour)],
                 depth_stencil_attachment: depth,
-                timestamp_writes: stamps.map(|stamps| stamps.writes(at)),
+                timestamp_writes: stamps.and_then(|passes| self.stamps.writes(at, passes)),
                 ..Default::default()
             });
             match step {
@@ -2217,7 +2285,7 @@ impl Kept {
         encoder: &mut wgpu::CommandEncoder,
         gpu: (&wgpu::Device, &wgpu::Queue),
         windows: &[(WindowId, wgpu::TextureView)],
-        stamps: Option<&Stamps>,
+        stamps: Option<u32>,
         tally: &mut Tally,
     ) -> (Vec<u64>, Vec<Stacks>, usize) {
         let (device, queue) = gpu;
@@ -2782,57 +2850,153 @@ fn copy_storage(
     Reading::Bytes { buffer }
 }
 
-/// The timestamps a timed frame's passes write as each begins and ends: where the GPU writes them, where it resolves
-/// them to, and the buffer they are copied into for the chassis to map, with how many there are.
+/// The most passes a timed frame writes timestamps for: two queries each, capped at WebGPU's query set limit.
+const MOST_TIMED_PASSES: u32 = wgpu::QUERY_SET_MAX_QUERIES / 2;
+
+/// The most idle timestamp readback buffers kept to reuse across timed frames.
+const SPARE_STAMP_READS: usize = 4;
+
+/// The query set and buffers reused across timed frames (ADR-0053): made the first time a frame is timed and grown
+/// when a frame runs more passes than it holds, up to [`MOST_TIMED_PASSES`].
+enum StampPool {
+    Unmade,
+    Ready(Stamps),
+}
+
+impl StampPool {
+    /// Ensures room for at least `passes` passes, capped at [`MOST_TIMED_PASSES`], reusing what was made when it
+    /// already holds that many, and answers how many passes this frame writes timestamps for: zero when `passes` is
+    /// zero.
+    fn prepare(&mut self, device: &wgpu::Device, passes: u32) -> u32 {
+        let timed = passes.min(MOST_TIMED_PASSES);
+        if timed == 0 {
+            return 0;
+        }
+        let fits = matches!(self, Self::Ready(stamps) if stamps.capacity >= timed);
+        if !fits {
+            let capacity = timed.next_power_of_two().min(MOST_TIMED_PASSES);
+            *self = Self::Ready(Stamps::new(device, capacity));
+        }
+
+        timed
+    }
+
+    /// Where the pass `at`, counted from zero, writes its timestamps when it is among the `passes` timed this frame:
+    /// the first as it begins, the second as it ends. None past `passes` or when no query set is made.
+    const fn writes(&self, at: u32, passes: u32) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+        let Self::Ready(stamps) = self else {
+            return None;
+        };
+        let within = at < passes && at < stamps.capacity;
+        if !within {
+            return None;
+        }
+
+        Some(wgpu::RenderPassTimestampWrites {
+            query_set: &stamps.set,
+            beginning_of_pass_write_index: Some(2 * at),
+            end_of_pass_write_index: Some(2 * at + 1),
+        })
+    }
+
+    /// Where the compute pass `at`, counted from zero, writes its timestamps, as a pass that draws does. None past
+    /// `passes` or when no query set is made.
+    const fn compute_writes(&self, at: u32, passes: u32) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
+        let Self::Ready(stamps) = self else {
+            return None;
+        };
+        let within = at < passes && at < stamps.capacity;
+        if !within {
+            return None;
+        }
+
+        Some(wgpu::ComputePassTimestampWrites {
+            query_set: &stamps.set,
+            beginning_of_pass_write_index: Some(2 * at),
+            end_of_pass_write_index: Some(2 * at + 1),
+        })
+    }
+
+    /// Resolves the `passes` timed passes' timestamps and copies their bytes into a staging buffer the chassis can
+    /// map, recorded on `encoder` after the passes, each tick `period` nanoseconds, named for subscribers as `named`
+    /// says. None when `passes` is zero or no query set is made.
+    fn resolve(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        passes: u32,
+        period: f32,
+        named: Named,
+    ) -> Option<Reading> {
+        let Self::Ready(stamps) = self else {
+            return None;
+        };
+        let timed = passes.min(stamps.capacity);
+        if timed == 0 {
+            return None;
+        }
+        let queries = 2 * timed;
+        let bytes = u64::from(queries) * u64::from(wgpu::QUERY_SIZE);
+        let read = stamps.take_read(device);
+        encoder.resolve_query_set(&stamps.set, 0..queries, &stamps.resolved, 0);
+        encoder.copy_buffer_to_buffer(&stamps.resolved, 0, &read, 0, bytes);
+        let length = usize::try_from(bytes).unwrap_or(usize::MAX);
+
+        Some(Reading::Stamps { buffer: read, bytes: length, period, named })
+    }
+
+    /// Keeps `buffer` to reuse on a later timed frame when it still matches the current resolve buffer's size and the
+    /// pool is below its cap; otherwise drops it.
+    fn give_back(&mut self, buffer: wgpu::Buffer) {
+        let Self::Ready(stamps) = self else {
+            return;
+        };
+        let reusable = buffer.size() == stamps.resolved.size() && stamps.reads.len() < SPARE_STAMP_READS;
+        if reusable {
+            stamps.reads.push(buffer);
+        }
+    }
+}
+
+/// The timestamps timed frames' passes write as each begins and ends: where the GPU writes them, where it resolves
+/// them to, the readback buffers returned once mapped to reuse, and how many passes they hold, up to
+/// [`MOST_TIMED_PASSES`].
 struct Stamps {
     set: wgpu::QuerySet,
     resolved: wgpu::Buffer,
-    read: wgpu::Buffer,
-    count: u32,
+    reads: Vec<wgpu::Buffer>,
+    capacity: u32,
 }
 
 impl Stamps {
-    /// Room for the timestamps of `passes` passes, two each.
-    fn new(device: &wgpu::Device, passes: u32) -> Self {
-        let count = 2 * passes;
+    /// Room for the timestamps of `capacity` passes, two each, clamped to `1..=MOST_TIMED_PASSES`.
+    fn new(device: &wgpu::Device, capacity: u32) -> Self {
+        let capacity = capacity.clamp(1, MOST_TIMED_PASSES);
+        let count = 2 * capacity;
         let set =
             device.create_query_set(&wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count });
         let bytes = u64::from(count) * u64::from(wgpu::QUERY_SIZE);
-        let buffer = |usage| {
-            device.create_buffer(&wgpu::BufferDescriptor { label: None, size: bytes, usage, mapped_at_creation: false })
-        };
-        let resolved = buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC);
-        let read = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+        let resolved = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: bytes,
+            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
 
-        Self { set, resolved, read, count }
+        Self { set, resolved, reads: Vec::new(), capacity }
     }
 
-    /// Where the pass `at`, counted from zero, writes its timestamps: the first as it begins, the second as it ends.
-    const fn writes(&self, at: u32) -> wgpu::RenderPassTimestampWrites<'_> {
-        wgpu::RenderPassTimestampWrites {
-            query_set: &self.set,
-            beginning_of_pass_write_index: Some(2 * at),
-            end_of_pass_write_index: Some(2 * at + 1),
-        }
-    }
-
-    /// Where the compute pass `at`, counted from zero, writes its timestamps, as a pass that draws does.
-    const fn compute_writes(&self, at: u32) -> wgpu::ComputePassTimestampWrites<'_> {
-        wgpu::ComputePassTimestampWrites {
-            query_set: &self.set,
-            beginning_of_pass_write_index: Some(2 * at),
-            end_of_pass_write_index: Some(2 * at + 1),
-        }
-    }
-
-    /// Resolves the timestamps and copies them where the chassis can map them, recorded on `encoder` after the
-    /// passes, each tick `period` nanoseconds, named for subscribers as `named` says.
-    fn resolve(self, encoder: &mut wgpu::CommandEncoder, period: f32, named: Named) -> Reading {
-        let bytes = u64::from(self.count) * u64::from(wgpu::QUERY_SIZE);
-        encoder.resolve_query_set(&self.set, 0..self.count, &self.resolved, 0);
-        encoder.copy_buffer_to_buffer(&self.resolved, 0, &self.read, 0, bytes);
-
-        Reading::Stamps { buffer: self.read, period, named }
+    /// A staging buffer of the resolve buffer's size for the chassis to map: one returned from an earlier frame when
+    /// one is idle, or a new one.
+    fn take_read(&mut self, device: &wgpu::Device) -> wgpu::Buffer {
+        self.reads.pop().unwrap_or_else(|| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: self.resolved.size(),
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        })
     }
 }
 
