@@ -650,7 +650,7 @@ impl Asker {
 
     #[request]
     fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
-        Ok(Report { version: VERSION, count: self.taken, first_move: false, kept: 0 })
+        Ok(Report { version: VERSION, count: self.taken, since_move: 0, first_move: false, kept: 0 })
     }
 
     #[tell]
@@ -691,7 +691,7 @@ impl Unasker {
 
     #[request]
     fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
-        Ok(Report { version: VERSION, count: self.taken, first_move: false, kept: 0 })
+        Ok(Report { version: VERSION, count: self.taken, since_move: 0, first_move: false, kept: 0 })
     }
 
     #[tell]
@@ -718,7 +718,7 @@ impl Unasker {
 
     #[request]
     fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
-        Ok(Report { version: VERSION, count: self.taken, first_move: false, kept: 0 })
+        Ok(Report { version: VERSION, count: self.taken, since_move: 0, first_move: false, kept: 0 })
     }
 }
 
@@ -746,7 +746,7 @@ impl Reframer {
 
     #[request]
     fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
-        Ok(Report { version: VERSION, count: self.taken, first_move: false, kept: 0 })
+        Ok(Report { version: VERSION, count: self.taken, since_move: 0, first_move: false, kept: 0 })
     }
 
     #[tell]
@@ -773,7 +773,7 @@ impl Reframer {
 
     #[request]
     fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
-        Ok(Report { version: VERSION, count: self.taken, first_move: false, kept: 0 })
+        Ok(Report { version: VERSION, count: self.taken, since_move: 0, first_move: false, kept: 0 })
     }
 
     #[tell]
@@ -821,7 +821,7 @@ impl Rallier {
 
     #[request]
     fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
-        Ok(Report { version: VERSION, count: self.count, first_move: false, kept: 0 })
+        Ok(Report { version: VERSION, count: self.count, since_move: 0, first_move: false, kept: 0 })
     }
 
     #[tell]
@@ -851,7 +851,7 @@ impl Rallier {
 
     #[request]
     fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
-        Ok(Report { version: VERSION, count: self.count, first_move: false, kept: 0 })
+        Ok(Report { version: VERSION, count: self.count, since_move: 0, first_move: false, kept: 0 })
     }
 }
 
@@ -913,7 +913,7 @@ impl Nagger {
 
     #[request]
     fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
-        Ok(Report { version: VERSION, count: self.taken, first_move: false, kept: 0 })
+        Ok(Report { version: VERSION, count: self.taken, since_move: 0, first_move: false, kept: 0 })
     }
 
     #[tell]
@@ -941,7 +941,7 @@ impl Nagger {
 
     #[request]
     fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
-        Ok(Report { version: VERSION, count: self.taken, first_move: false, kept: 0 })
+        Ok(Report { version: VERSION, count: self.taken, since_move: 0, first_move: false, kept: 0 })
     }
 }
 
@@ -977,7 +977,7 @@ impl Onlooker {
 
     #[request]
     fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
-        Ok(Report { version: VERSION, count: self.seen, first_move: false, kept: 0 })
+        Ok(Report { version: VERSION, count: self.seen, since_move: 0, first_move: false, kept: 0 })
     }
 
     #[tell]
@@ -1006,7 +1006,7 @@ impl Onlooker {
 
     #[request]
     fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
-        Ok(Report { version: VERSION, count: self.seen, first_move: false, kept: 0 })
+        Ok(Report { version: VERSION, count: self.seen, since_move: 0, first_move: false, kept: 0 })
     }
 }
 
@@ -1037,7 +1037,7 @@ impl Tocker {
 
     #[request]
     fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
-        Ok(Report { version: VERSION, count: self.ticks, first_move: false, kept: 0 })
+        Ok(Report { version: VERSION, count: self.ticks, since_move: 0, first_move: false, kept: 0 })
     }
 
     #[on]
@@ -1057,7 +1057,7 @@ impl Tocker {
 
     #[request]
     fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
-        Ok(Report { version: VERSION, count: self.ticks, first_move: false, kept: 0 })
+        Ok(Report { version: VERSION, count: self.ticks, since_move: 0, first_move: false, kept: 0 })
     }
 }
 
