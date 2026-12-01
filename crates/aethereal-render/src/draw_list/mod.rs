@@ -384,8 +384,6 @@ pub(crate) struct ListRefused {
 /// Why one entry of a list was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EntryRefused {
-    /// No placement is kept under the id: never made, or released.
-    Placement,
     /// No dispatch is kept under the id: never made, released, or run once already.
     Dispatch,
     /// Another actor made the placement or the dispatch, and only its maker lists it.
@@ -415,6 +413,15 @@ pub(crate) trait Listables {
     fn placement_maker(&self, placement: u64) -> Option<ActorId>;
     /// The maker of the dispatch `dispatch`.
     fn dispatch_maker(&self, dispatch: u64) -> Option<ActorId>;
+}
+
+/// How an entry's ownership check turns out against what the renderer keeps.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Checked {
+    /// Keep the entry in the list.
+    Keep,
+    /// Skip the entry: its placement is not kept (released, or never made; ADR-0031).
+    Skip,
 }
 
 /// What an entry names that a list names once at most: a placement, a dispatch, or a child called.
@@ -451,14 +458,18 @@ impl Lists {
     }
 
     /// Checks `list` whole, sent by `by`, against what `kept` keeps, and keeps it in place of `by`'s last list: each
-    /// placement and dispatch is one `by` made, kept, and no placement, dispatch, or child is named twice. One that
-    /// fails is refused, and `by`'s last list stands.
+    /// placement and dispatch is one `by` made, each dispatch is kept, and no placement, dispatch, or child is named
+    /// twice. A placement id with no kept placement (released, or never made) is skipped, leaving the rest in order
+    /// (ADR-0031). One that fails is refused, and `by`'s last list stands.
     pub fn check(&mut self, list: Vec<Listed>, by: ActorId, kept: &impl Listables) -> Result<(), ListRefused> {
         let mut seen = HashSet::new();
         let mut open: Vec<u32> = Vec::new();
-        for (entry, at) in list.iter().zip(0..) {
+        let mut kept_list = Vec::with_capacity(list.len());
+        for (entry, at) in list.into_iter().zip(0..) {
             let refused = |why| ListRefused { at, why };
-            entry.made_by(by, kept).map_err(refused)?;
+            if entry.made_by(by, kept).map_err(refused)? == Checked::Skip {
+                continue;
+            }
             match entry {
                 Listed::Shift { .. } if open.len() == MOST_SHIFTS => return Err(refused(EntryRefused::Deep)),
                 Listed::Shift { .. } => open.push(at),
@@ -474,17 +485,17 @@ impl Lists {
                 | Listed::Hit { .. }
                 | Listed::Keys { .. } => {}
             }
-            let Some(named) = entry.named() else {
-                continue;
-            };
-            if !seen.insert(named) {
+            if let Some(named) = entry.named()
+                && !seen.insert(named)
+            {
                 return Err(refused(EntryRefused::Twice));
             }
+            kept_list.push(entry);
         }
         if let Some(at) = open.pop() {
             return Err(ListRefused { at, why: EntryRefused::Unclosed });
         }
-        self.kept.insert(by, list);
+        self.kept.insert(by, kept_list);
         self.generation += 1;
 
         Ok(())
@@ -624,20 +635,23 @@ impl Listed {
         }
     }
 
-    /// Checks that `by` made the placement or dispatch it names, as `kept` finds it kept: refused when none is kept
-    /// under its id, or another made it.
-    fn made_by(&self, by: ActorId, kept: &impl Listables) -> Result<(), EntryRefused> {
-        let (maker, unknown) = match *self {
-            Self::Draw { placement, .. } => (kept.placement_maker(placement), EntryRefused::Placement),
-            Self::Run(dispatch) => (kept.dispatch_maker(dispatch), EntryRefused::Dispatch),
+    /// Checks that `by` made the placement or dispatch it names, as `kept` finds it kept: skips a placement with none
+    /// kept (released, or never made; ADR-0031), refuses an unkept dispatch, and refuses one another actor made.
+    fn made_by(&self, by: ActorId, kept: &impl Listables) -> Result<Checked, EntryRefused> {
+        match *self {
+            Self::Draw { placement, .. } => match kept.placement_maker(placement) {
+                Some(maker) if maker == by => Ok(Checked::Keep),
+                Some(_) => Err(EntryRefused::NotOwner),
+                None => Ok(Checked::Skip),
+            },
+            Self::Run(dispatch) => match kept.dispatch_maker(dispatch) {
+                Some(maker) if maker == by => Ok(Checked::Keep),
+                Some(_) => Err(EntryRefused::NotOwner),
+                None => Err(EntryRefused::Dispatch),
+            },
             Self::Call { .. } | Self::Hit { .. } | Self::Shift { .. } | Self::Unshift | Self::Keys { .. } => {
-                return Ok(());
+                Ok(Checked::Keep)
             }
-        };
-        match maker {
-            Some(maker) if maker == by => Ok(()),
-            Some(_) => Err(EntryRefused::NotOwner),
-            None => Err(unknown),
         }
     }
 }

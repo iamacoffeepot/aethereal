@@ -79,9 +79,9 @@ fn lists() -> Lists {
 #[test]
 fn a_list_refused_for_any_of_its_entries_leaves_the_last_list_standing_whole() {
     // Catches a list kept up to the entry that failed, an order nobody declared, and a refused list that blanks or
-    // replaces what its sender drew; and each of the check's refusals let through: a placement or dispatch never made,
-    // or released, one another actor made, which would let one actor draw or run another's where it chose, one named
-    // twice, and a child called twice, which would draw it twice; and a placement's id taken for a dispatch's.
+    // replaces what its sender drew; and each of the check's refusals let through: a dispatch never made or released,
+    // one another actor made, which would let one actor draw or run another's where it chose, one named twice, and a
+    // child called twice, which would draw it twice; and a placement's id taken for a dispatch's.
     let kept = Kept::new();
     let mut lists = lists();
     assert_eq!(lists.check(draws(&[3, 1]), MAKER, &kept), Ok(()));
@@ -89,7 +89,6 @@ fn a_list_refused_for_any_of_its_entries_leaves_the_last_list_standing_whole() {
     let refused = |at, why| Err(ListRefused { at, why });
     let calls_twice = vec![call(HUD), draw(2), call(HUD)];
     let cases = [
-        (draws(&[1, 9]), refused(1, EntryRefused::Placement)),
         (draws(&[2, 5]), refused(1, EntryRefused::NotOwner)),
         (draws(&[1, 2, 1]), refused(2, EntryRefused::Twice)),
         (calls_twice, refused(2, EntryRefused::Twice)),
@@ -102,6 +101,22 @@ fn a_list_refused_for_any_of_its_entries_leaves_the_last_list_standing_whole() {
         assert_eq!(lists.check(refusing.clone(), MAKER, &kept), why, "{refusing:?}");
         assert_eq!(walked(&lists, &[MAKER]), vec![3, 1], "the last list stands after {refusing:?}");
     }
+}
+
+#[test]
+fn a_list_naming_an_unkept_placement_skips_it_and_keeps_the_live_ones_in_order() {
+    // Catches a list refused whole when it still names a released or unmade placement id, and checks that skipping
+    // preserves original entry indices for later refusals (ADR-0031).
+    let kept = Kept::new();
+    let mut lists = lists();
+    assert_eq!(lists.check(draws(&[3, 9, 1]), MAKER, &kept), Ok(()));
+    assert_eq!(walked(&lists, &[MAKER]), vec![3, 1]);
+
+    assert_eq!(lists.check(draws(&[9, 5]), MAKER, &kept), Err(ListRefused { at: 1, why: EntryRefused::NotOwner }));
+    assert_eq!(walked(&lists, &[MAKER]), vec![3, 1]);
+
+    assert_eq!(lists.check(draws(&[9]), MAKER, &kept), Ok(()));
+    assert_eq!(walked(&lists, &[MAKER]), Vec::<u64>::new());
 }
 
 #[test]
