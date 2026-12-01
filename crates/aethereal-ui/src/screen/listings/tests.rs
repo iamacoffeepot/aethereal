@@ -2,7 +2,7 @@
 //! kind of what drawing reads, lays it out again from what was kept, and compares the draws, their order, their clips,
 //! and the hits with those of a screen that kept nothing, holding the same state, laying the changed page out once.
 
-use super::super::input::tests::laid;
+use super::super::input::tests::{Ev, laid};
 use super::super::orders::Order;
 use super::super::tests::{mono, screen};
 use super::super::{DrawKey, Fresh, Outcome, Screen, Slot, Viewport};
@@ -11,7 +11,7 @@ use crate::style::{Edges, Gap, Length, Space, Style};
 use crate::table::Focus;
 use crate::tree::{KeyPath, Node, Segment, Tree};
 use crate::widget::{Arrange, Draws, Laid, Lines, Quad, Sample, Stateless, Widget};
-use crate::widgets::{Column, Row, Scroll, Text};
+use crate::widgets::{Button, Column, Row, Scroll, Text};
 use aethereal_actor::Answered;
 use aethereal_math::Vec2;
 use aethereal_render::font::{Font as FontFile, Metrics};
@@ -154,6 +154,7 @@ fn fresh(screen: &Screen, page: &Page) -> Drawing {
     let _ = fresh.resize(screen.viewport);
     fresh.table = screen.table.clone();
     fresh.unkept.windows = screen.unkept.windows.clone();
+    fresh.unkept.culls = screen.unkept.culls.clone();
     laid(&mut fresh, page.tree(), &[]);
 
     drawing(&fresh)
@@ -373,3 +374,96 @@ fn sans() -> Metrics {
 
 /// The renderer's own proportional font.
 const SANS: &[u8] = include_bytes!("../../../../aethereal-render/fonts/IBMPlexSans-Regular.ttf");
+
+#[test]
+fn off_screen_widgets_outside_clip_and_margin_list_no_draw_or_hit_while_layers_stay_made() {
+    // Catches off-screen rows in a non-windowed scroll still emitting Draw/Hit slots when their rects miss the scroll
+    // clip grown by its half-view margin, or retiring their made layers when culled.
+    let mono = Style { font: Font::Mono, ..Style::default() };
+    let row_style = Style { height: Length::Pixels(20.0), ..Style::default() };
+    let rows: Vec<Node> = (0..30u32)
+        .map(|i| {
+            let label = Node::new(Segment::Place(0), Text::new(&format!("row {i}")), mono.clone(), Vec::new());
+            Node::new(Segment::Item(i.into()), Button::new(Ev::Click(i)), row_style.clone(), vec![label])
+        })
+        .collect();
+    let scrolled = Style { width: Length::Pixels(160.0), height: Length::Pixels(60.0), ..Style::default() };
+    let tree = Tree::new(Node::new(Segment::Place(0), Scroll::down(), scrolled, rows));
+    let mut screen = ready();
+    laid(&mut screen, tree, &[]);
+
+    let row_path = |i: u32| KeyPath::of(&[Segment::Place(0), Segment::Item(i.into())]);
+    let label_path = |i: u32| KeyPath::of(&[Segment::Place(0), Segment::Item(i.into()), Segment::Place(0)]);
+    let has_draw = |s: &Screen, i: u32| {
+        let target = label_path(i);
+        s.order.iter().any(|slot| matches!(slot, Slot::Draw(key) if key.path == target))
+    };
+    let has_hit = |s: &Screen, i: u32| {
+        let target = row_path(i);
+        s.order.iter().any(|slot| matches!(slot, Slot::Hit { path, .. } if *path == target))
+    };
+
+    // Viewport is 60px tall (half-view margin = 30px), so rows 0..=4 (0..100px) overlap 0..90px, while rows 10..30
+    // (200..600px) are well outside the clip plus margin.
+    for i in 0..3u32 {
+        assert!(has_draw(&screen, i), "visible row {i} should list its draw");
+        assert!(has_hit(&screen, i), "visible row {i} should list its hit");
+    }
+    for i in 10..30u32 {
+        assert!(!has_draw(&screen, i), "off-screen row {i} should omit its draw");
+        assert!(!has_hit(&screen, i), "off-screen row {i} should omit its hit");
+        let target = label_path(i);
+        let kept = screen.layers.iter().any(|layer| *layer.key() == DrawKey { path: target.clone(), layer: 0 });
+        assert!(kept, "off-screen row {i} should keep its layer made");
+    }
+}
+
+#[test]
+fn scrolling_within_margin_relists_only_shift_and_scrolling_past_margin_relists_from_kept_layers() {
+    // Catches a small scroll inside the half-view margin changing listed Draw/Hit entries instead of moving only Shift,
+    // or a larger scroll past the margin failing to list newly visible rows immediately from already-made layers.
+    let build = || {
+        let mono = Style { font: Font::Mono, ..Style::default() };
+        let row_style = Style { height: Length::Pixels(20.0), ..Style::default() };
+        let rows: Vec<Node> = (0..30u32)
+            .map(|i| {
+                let label = Node::new(Segment::Place(0), Text::new(&format!("row {i}")), mono.clone(), Vec::new());
+                Node::new(Segment::Item(i.into()), Button::new(Ev::Click(i)), row_style.clone(), vec![label])
+            })
+            .collect();
+        let scrolled = Style { width: Length::Pixels(160.0), height: Length::Pixels(60.0), ..Style::default() };
+        Tree::new(Node::new(Segment::Place(0), Scroll::down(), scrolled, rows))
+    };
+    let scroll_path = KeyPath::of(&[Segment::Place(0)]);
+    let label_path = |i: u32| KeyPath::of(&[Segment::Place(0), Segment::Item(i.into()), Segment::Place(0)]);
+    let mut screen = ready();
+    laid(&mut screen, build(), &[]);
+    let before = screen.order.clone();
+
+    // Slide by 10px: strictly inside the 30px half-view margin.
+    let _ = screen.wheel(&scroll_path, Vec2::new(0.0, 10.0));
+    let prepared = screen.prepare(build(), &[]);
+    let reordered_slots: Vec<usize> =
+        before.iter().zip(&screen.order).enumerate().filter_map(|(i, (a, b))| (a != b).then_some(i)).collect();
+    assert_eq!(before.len(), screen.order.len(), "within-margin scroll must keep identical entry count");
+    assert_eq!(reordered_slots.len(), 1, "within-margin scroll must change only the Shift slot");
+    assert!(matches!(screen.order[reordered_slots[0]], Slot::Shift { .. }), "changed slot must be Shift");
+    let made_or_released = prepared.orders.orders().iter().any(|order| {
+        matches!(order, Order::Instances { .. } | Order::Text { .. } | Order::Place { .. } | Order::Release(_))
+    });
+    assert!(!made_or_released, "within-margin scroll must not make or release any layer");
+
+    // Slide by another 200px (total 210px): leaves the margin and re-centers around rows 10..13.
+    let _ = screen.wheel(&scroll_path, Vec2::new(0.0, 200.0));
+    let prepared = screen.prepare(build(), &[]);
+    let made_or_released = prepared.orders.orders().iter().any(|order| {
+        matches!(order, Order::Instances { .. } | Order::Text { .. } | Order::Place { .. } | Order::Release(_))
+    });
+    assert!(!made_or_released, "scrolling culled rows back in must reuse made layers without waiting");
+    let has_draw = |i: u32| {
+        let target = label_path(i);
+        screen.order.iter().any(|slot| matches!(slot, Slot::Draw(key) if key.path == target))
+    };
+    assert!(has_draw(11), "newly visible row 11 must now be listed");
+    assert!(!has_draw(0), "row 0 far above the re-centered margin must now be omitted");
+}

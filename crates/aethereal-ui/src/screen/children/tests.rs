@@ -459,3 +459,36 @@ fn the_hit_over_a_child_raises_nothing_and_takes_no_hover_move_release_or_wheel(
     assert!(screen.reached.is_empty(), "{:?}", screen.reached);
     assert_eq!(again.outcome, Outcome::Unchanged);
 }
+
+#[test]
+fn an_off_screen_child_keeps_its_call_listed_while_its_hit_is_omitted() {
+    // Catches an off-screen child actor Call being dropped by culling (its Run entries must still walk) or its Hit
+    // still being listed outside the scroll clip plus margin.
+    let build = || {
+        let spacer = block(0, 120.0, 400.0);
+        let child = slot(1, 7, CallArea::Inherit, 120.0, 40.0);
+        let scrolled = Style { width: Length::Pixels(120.0), height: Length::Pixels(60.0), ..Style::default() };
+        Tree::new(Node::new(Segment::Place(0), Scroll::down(), scrolled, vec![spacer, child]))
+    };
+    let scroll_path = KeyPath::of(&[Segment::Place(0)]);
+    let child_path = KeyPath::of(&[Segment::Place(0), Segment::Place(1)]);
+    let mut screen = screen();
+    let (_, orders) = laid(&mut screen, build(), &[]);
+
+    let called = drawn_and_called(&orders).into_iter().flatten().any(|(called, _)| called == callee(7));
+    assert!(called, "off-screen child actor Call must remain listed");
+    assert!(
+        !screen.listing.contains(&Listed::Child(child_path.clone())),
+        "off-screen child Hit must be omitted outside clip plus margin"
+    );
+
+    // Scroll down to bring the child (y = 400..440) into the 60px viewport.
+    let _ = screen.wheel(&scroll_path, Vec2::new(0.0, 390.0));
+    let (_, orders) = laid(&mut screen, build(), &[]);
+    let called = drawn_and_called(&orders).into_iter().flatten().any(|(called, _)| called == callee(7));
+    assert!(called, "in-view child actor Call must stay listed");
+    assert!(
+        screen.listing.contains(&Listed::Child(child_path)),
+        "in-view child Hit must be listed once scrolled into the margin"
+    );
+}
