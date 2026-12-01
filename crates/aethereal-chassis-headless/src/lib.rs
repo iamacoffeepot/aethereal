@@ -14,6 +14,7 @@ mod clock;
 mod files;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod guest;
+pub mod guide;
 mod jobs;
 mod link;
 pub mod native;

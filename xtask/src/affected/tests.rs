@@ -133,6 +133,9 @@ fn a_file_read_from_another_package_selects_its_reader() {
     assert!(font.contains("aethereal-ui"), "{font:?}");
     let builders = names(&["aethereal-chassis-headless", "aethereal-chassis-desktop", "aethereal-overlay"]);
     assert!(guest.is_superset(&builders), "{guest:?}");
+    let guide = packages(selected(&workspace, &["docs/guide/first-actor-and-program.md"]));
+
     assert!(image.contains("xtask"), "{image:?}");
     assert!(page.contains("xtask"), "{page:?}");
+    assert!(guide.contains("aethereal-chassis-headless"), "{guide:?}");
 }
