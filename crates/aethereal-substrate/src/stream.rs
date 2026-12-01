@@ -168,6 +168,15 @@ enum Stored {
     Ended(usize),
 }
 
+/// An item that waits in a part between steps, as a move onto new code reads it (ADR-0054).
+#[derive(Clone, Copy)]
+pub enum Queued<'a> {
+    /// A piece of mail, or a run of them, and its id: its sender's bits and that sender's count.
+    Mail { id: MailId, envelope: &'a Envelope },
+    /// The ending of an actor its receiver watched.
+    Ended,
+}
+
 /// An item handed out, as a turn reads it.
 #[derive(Clone, Copy)]
 pub enum Handed<'a> {
@@ -480,15 +489,22 @@ impl Shard {
         })
     }
 
-    /// Each piece of mail that waits here between steps, in no order, with the bits of the actor it is for: arrived
-    /// since the step began, or carried over to hand out at the next, as [`Self::holds_chain`] reads them. A run of mail
-    /// is one envelope, of one kind.
-    pub fn queued(&self) -> impl Iterator<Item = (u64, &Envelope)> {
+    /// Each item that waits here between steps, in no order, with the bits of the actor it is for: arrived since the
+    /// step began, or carried over to hand out at the next, as [`Self::holds_chain`] reads them. A run of mail is one
+    /// item, of one kind.
+    pub fn queued(&self) -> impl Iterator<Item = (u64, Queued<'_>)> {
         let carried = self.segments.iter().flat_map(|segment| &self.backlog[segment.range.clone()]);
 
-        self.arrived.iter().chain(carried).filter_map(|(_, entry)| match &entry.item {
-            Stored::Mail(envelope) => Some((entry.to, envelope)),
-            Stored::Ended(_) => None,
+        self.arrived.iter().chain(carried).map(|(_, entry)| {
+            let queued = match &entry.item {
+                Stored::Mail(envelope) => {
+                    let (sender, count) = entry.order;
+                    Queued::Mail { id: MailId { sender: ActorId::new(sender), count }, envelope }
+                }
+                Stored::Ended(_) => Queued::Ended,
+            };
+
+            (entry.to, queued)
         })
     }
 
@@ -818,6 +834,25 @@ mod tests {
         assert!(part.arrived.is_empty());
         assert!(part.holds_chain(chain), "the ending is carried over");
         assert!(!part.holds_chain(other));
+    }
+
+    #[test]
+    fn a_part_queues_what_it_carried_over_beside_what_arrived() {
+        // Catches a flush that reads only what arrived since the step began, so an item an actor cut off at its slice
+        // carried over is passed over, and the group moves with it still to be handed to its new code (ADR-0054).
+        let chain = MailId { sender: ActorId::new(7), count: 0 };
+        let ended = Ended::new(Seated { id: ActorId::new(3), seat: SeatNumber::new(0) }, aethereal_actor::How::Closed);
+        let mut part = Shard::default();
+        part.arrived_endings.push((ended, Context { root: chain, depth: 1 }));
+        part.arrived.push((0, Entry { to: 1, order: (3, u64::MAX), item: Stored::Ended(0) }));
+        let mut runs = Vec::new();
+        part.hand(&mut runs);
+        part.carry(&runs[0], 0, &[]);
+        part.arrived.push((0, Entry { to: 2, order: (3, u64::MAX), item: Stored::Ended(0) }));
+
+        let mut queued: Vec<u64> = part.queued().map(|(to, _)| to).collect();
+        queued.sort_unstable();
+        assert_eq!(queued, [1, 2], "the carried ending, and the one that arrived");
     }
 
     #[test]

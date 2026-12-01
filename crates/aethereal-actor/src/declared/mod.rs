@@ -255,15 +255,24 @@ impl Declared {
     #[allow(clippy::inline_always, reason = "read by every cast, where the protocol's kinds are constants to fold")]
     #[inline(always)]
     fn keeps_listed(&self, relying: Relying) -> bool {
-        let answer = self.handlers.iter().find_map(|handler| match *handler {
-            Handler::Kind { kind, answer } if kind == relying.kind => Some(answer),
-            _ => None,
-        });
-        match (answer, relying.answer.is_nothing()) {
+        match (self.answers_with(relying.kind), relying.answer.is_nothing()) {
             (None, _) => false,
             (Some(_), true) => true,
             (Some(answer), false) => answer == relying.answer,
         }
+    }
+
+    /// What its handler that lists `kind` answers it with, one kind or nothing: none when no handler lists the kind,
+    /// as when only a fallback or a stage's handler takes it. What a cast reads, and what a move compares for a request
+    /// still on its way to a guest (ADR-0016, ADR-0054).
+    #[allow(clippy::inline_always, reason = "read by every cast, where the protocol's kinds are constants to fold")]
+    #[inline(always)]
+    #[must_use]
+    pub fn answers_with(&self, kind: KindId) -> Option<AnsweredWith> {
+        self.handlers.iter().find_map(|handler| match *handler {
+            Handler::Kind { kind: listed, answer } if listed == kind => Some(answer),
+            _ => None,
+        })
     }
 
     /// Whether an actor of the type runs a guest's code, which may move onto other code (ADR-0054).

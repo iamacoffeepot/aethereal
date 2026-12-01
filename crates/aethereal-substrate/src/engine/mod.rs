@@ -71,7 +71,7 @@ use plan::Packing;
 use since::{Sees, Since};
 use std::collections::VecDeque;
 use std::mem;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -195,9 +195,9 @@ pub struct Engine {
     unbuffered: Vec<Change>,
     /// The most bytes of buffers each actor keeps, freed from the blobs it put, to put in again (ADR-0042).
     most_kept_bytes: usize,
-    /// The most steps a publish's group waits on mail or an ask on its way to one of its guests that its new code would
+    /// The most steps a publish's group waits on mail or an ask its guests sent one another that its new code would
     /// drop, before it is parked (ADR-0054).
-    most_flush_steps: u64,
+    most_flush_steps: NonZeroU32,
     /// The resources the chassis has handed in for the configs of roots it has not made yet (ADR-0010).
     handed: Vec<Gift>,
     /// The sources the chassis has made, to bring what it pushes onto their feeds in (ADR-0010).
@@ -576,9 +576,9 @@ impl Engine {
         self
     }
 
-    /// The engine, which parks a publish's group once it has waited `steps` steps on mail or an ask on its way to one
-    /// of its guests that its new code would drop (ADR-0054).
-    const fn with_most_flush_steps(mut self, steps: u64) -> Self {
+    /// The engine, which parks a publish's group once it has waited `steps` steps on mail or an ask its guests sent
+    /// one another that its new code would drop (ADR-0054).
+    const fn with_most_flush_steps(mut self, steps: NonZeroU32) -> Self {
         self.most_flush_steps = steps;
 
         self
@@ -2758,9 +2758,9 @@ const ROOTS: usize = 0;
 /// The most bytes of buffers each actor keeps unless the engine is set otherwise: 16 MiB (ADR-0042).
 pub const MOST_KEPT_BYTES: usize = 16 << 20;
 
-/// The most steps a publish's group waits on mail or an ask on its way to one of its guests that its new code would
-/// drop, before it is parked, unless the engine is set otherwise (ADR-0054).
-pub const MOST_FLUSH_STEPS: u64 = 64;
+/// The most steps a publish's group waits on mail or an ask its guests sent one another that its new code would drop,
+/// before it is parked, unless the engine is set otherwise: 64 (ADR-0054).
+pub const MOST_FLUSH_STEPS: NonZeroU32 = NonZeroU32::MIN.saturating_add(63);
 
 /// How many seats in other parts a part is given in each step it runs, for its children past its room.
 const ASIDE: usize = 8;

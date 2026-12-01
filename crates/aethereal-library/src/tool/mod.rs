@@ -150,9 +150,10 @@ impl Tool for LibraryTool {
                 "Shows every kind's head, with the number of the publish that made it, how many actors have moved \
                  onto it, and the fields their old states lacked; and every publish's group of running guests that has \
                  not moved onto its heads: waiting on a guest, with how many steps, as it answered `Later`, as mail \
-                 its new code does not take is on its way to it, or as an ask of it waits on an answer its new code \
-                 would not take; or parked with the guest that did not move and why. A parked group runs its old code \
-                 until one of its heads moves again.",
+                 its new code does not take as its old code does is on its way to it, as an ask of it waits on an \
+                 answer its new code would not take, or as the ending of an actor it watched is on its way to it and \
+                 its new code has no handler for endings; or parked with the guest that did not move and why. A parked \
+                 group runs its old code until one of its heads moves again.",
                 Output::Value(SchemaNodes::of(&Upgrading::SHAPE)),
             ),
         ]

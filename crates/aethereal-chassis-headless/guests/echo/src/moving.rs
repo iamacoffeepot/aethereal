@@ -8,6 +8,8 @@ use aethereal_actor::{
     Answered, Anywhere, Beginning, Bytes, Fault, Given, Handle, Portability, ProtocolRef, Speaks, Turn, Upgrade,
     Upgrades, actor, path, protocol,
 };
+#[cfg(not(echo_v2))]
+use aethereal_actor::{Ended, Tick};
 #[cfg(echo_v2)]
 use aethereal_actor::{Portable, TakeOverError};
 use aethereal_data::{ActorPath, Bound, Plain};
@@ -42,6 +44,11 @@ pub struct Keep {
 #[derive(Plain)]
 #[kind(name = "aether.guest.let_go")]
 pub struct LetGo;
+
+/// A word to hold again, on which a mover answers `Later` from then on.
+#[derive(Plain)]
+#[kind(name = "aether.guest.hold")]
+pub struct Hold;
 
 /// What a probe is answered with: the version of the code that handled it; how many probes the actor has answered,
 /// this one among them; whether its new code found a field absent as it took its state over; and how many bytes the
@@ -138,6 +145,13 @@ impl Mover {
     #[tell]
     fn let_go(&mut self, _: LetGo) -> Result<(), Fault> {
         self.holds = false;
+
+        Ok(())
+    }
+
+    #[tell]
+    fn hold(&mut self, _: Hold) -> Result<(), Fault> {
+        self.holds = true;
 
         Ok(())
     }
@@ -346,9 +360,10 @@ impl Upgrades for Breaker {
     }
 }
 
-/// An actor whose second version no longer takes pings: one relied on for pings does not move onto it, and one no
-/// proof relies on does (ADR-0054). Its state's layout is the same in both, so a move takes its state in as it is. It
-/// counts each probe it answers and each ping its first version takes.
+/// An actor whose second version no longer takes pings, and answers a tally with a report where its first answered a
+/// pong: one relied on for pings does not move onto it, and one no proof relies on does (ADR-0054). Its state's layout
+/// is the same in both, so a move takes its state in as it is. It counts each probe it answers and each ping its first
+/// version takes.
 #[derive(Bound, Portability)]
 #[kind(name = "aether.guest.dropper")]
 pub struct Dropper {
@@ -382,6 +397,12 @@ impl Dropper {
 
         Ok(())
     }
+
+    /// A pong of the version of the code that answered.
+    #[request]
+    fn tally(&mut self, _: Tally) -> Result<Pong, Fault> {
+        Ok(Pong { n: VERSION })
+    }
 }
 
 #[cfg(echo_v2)]
@@ -393,6 +414,12 @@ impl Dropper {
 
     #[request]
     fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
+        Ok(self.report())
+    }
+
+    /// A report, where its first version answered a pong: another kind, which an asker of the first does not read.
+    #[request]
+    fn tally(&mut self, _: Tally) -> Result<Report, Fault> {
         Ok(self.report())
     }
 }
@@ -1078,6 +1105,178 @@ impl Rallied {
 }
 
 impl Upgrades for Rallied {
+    fn upgrade(&self) -> Upgrade {
+        Upgrade::Now
+    }
+}
+
+/// An asker that asks the keeper a probe when told to, and again each time its first version takes the answer, so a
+/// guest of its group always waits on another for an answer its second version has no handler for: a group that waits
+/// for it to stop waits for ever (ADR-0054). Its state's layout is the same in both.
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.nagger")]
+pub struct Nagger {
+    taken: u64,
+}
+
+#[cfg(not(echo_v2))]
+#[actor(depends(Keeper))]
+impl Nagger {
+    fn begin(_: MoverConfig) -> Result<Self, Fault> {
+        Ok(Self { taken: 0 })
+    }
+
+    #[request]
+    fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
+        Ok(Report { version: VERSION, count: self.taken, first_move: false, kept: 0 })
+    }
+
+    #[tell]
+    fn ask_keeper(&mut self, _: AskKeeper, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.to(path::<Keeper>(())).ask(&Probe, &Probing { taken: self.taken })?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn report(&mut self, _: (Answered<Report>, Probing), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.taken += 1;
+        turn.to(path::<Keeper>(())).ask(&Probe, &Probing { taken: self.taken })?;
+
+        Ok(())
+    }
+}
+
+#[cfg(echo_v2)]
+#[actor]
+impl Nagger {
+    fn begin(_: MoverConfig) -> Result<Self, Fault> {
+        Ok(Self { taken: 0 })
+    }
+
+    #[request]
+    fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
+        Ok(Report { version: VERSION, count: self.taken, first_move: false, kept: 0 })
+    }
+}
+
+impl Upgrades for Nagger {
+    fn upgrade(&self) -> Upgrade {
+        Upgrade::Now
+    }
+}
+
+/// A word to an onlooker to watch the actor at `at`.
+#[derive(Plain)]
+#[kind(name = "aether.guest.look")]
+pub struct Look {
+    pub at: ActorPath,
+}
+
+/// An actor whose first version watches what it is told to and counts each ending it is shown, and whose second has no
+/// handler for endings: one that still watches does not move onto it, and one whose watched actor's ending is on its
+/// way to it moves once its first version has taken it (ADR-0054). It answers a probe with the version of the code that
+/// handled it and the endings it was shown, and its state's layout is the same in both.
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.onlooker")]
+pub struct Onlooker {
+    seen: u64,
+}
+
+#[cfg(not(echo_v2))]
+#[actor]
+impl Onlooker {
+    fn begin(_: MoverConfig) -> Result<Self, Fault> {
+        Ok(Self { seen: 0 })
+    }
+
+    #[request]
+    fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
+        Ok(Report { version: VERSION, count: self.seen, first_move: false, kept: 0 })
+    }
+
+    #[tell]
+    fn look(&mut self, look: Look, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Some(found) = turn.resolve(&look.at) {
+            turn.watch(found);
+        }
+
+        Ok(())
+    }
+
+    #[ended]
+    fn ended(&mut self, _: Ended) -> Result<(), Fault> {
+        self.seen += 1;
+
+        Ok(())
+    }
+}
+
+#[cfg(echo_v2)]
+#[actor]
+impl Onlooker {
+    fn begin(_: MoverConfig) -> Result<Self, Fault> {
+        Ok(Self { seen: 0 })
+    }
+
+    #[request]
+    fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
+        Ok(Report { version: VERSION, count: self.seen, first_move: false, kept: 0 })
+    }
+}
+
+impl Upgrades for Onlooker {
+    fn upgrade(&self) -> Upgrade {
+        Upgrade::Now
+    }
+}
+
+/// An actor whose first version subscribes to `Tick` as it begins and counts each tick it takes, and whose second has
+/// no handler for the stage: one still subscribed does not move onto it (ADR-0020, ADR-0054). It answers a probe with
+/// the version of the code that handled it and the ticks it took, and its state's layout is the same in both. An engine
+/// whose cycle runs no `Tick` does not make it.
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.tocker")]
+pub struct Tocker {
+    ticks: u64,
+}
+
+#[cfg(not(echo_v2))]
+#[actor]
+impl Tocker {
+    fn begin(_: MoverConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        turn.subscribe::<Tick>();
+
+        Ok(Self { ticks: 0 })
+    }
+
+    #[request]
+    fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
+        Ok(Report { version: VERSION, count: self.ticks, first_move: false, kept: 0 })
+    }
+
+    #[on]
+    fn tick(&mut self, _: Tick) -> Result<(), Fault> {
+        self.ticks += 1;
+
+        Ok(())
+    }
+}
+
+#[cfg(echo_v2)]
+#[actor]
+impl Tocker {
+    fn begin(_: MoverConfig) -> Result<Self, Fault> {
+        Ok(Self { ticks: 0 })
+    }
+
+    #[request]
+    fn probe(&mut self, _: Probe) -> Result<Report, Fault> {
+        Ok(Report { version: VERSION, count: self.ticks, first_move: false, kept: 0 })
+    }
+}
+
+impl Upgrades for Tocker {
     fn upgrade(&self) -> Upgrade {
         Upgrade::Now
     }

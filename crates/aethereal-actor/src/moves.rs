@@ -68,11 +68,15 @@ pub enum Standing {
 pub enum WaitsOn {
     /// The guest answered `Later`.
     Later,
-    /// Mail its old code takes and its new code does not is on its way to it: its old code takes it first.
+    /// Mail its old code takes and its new code does not, or, for a request, does not answer with the kind its old
+    /// code does, is on its way to it: its old code takes it first.
     Mail,
     /// A request or job it asked still waits on its answer, which its new code has no handler for, or would hand with
     /// another kind of context than the one the ask kept: its old code takes the answer first.
     Ask,
+    /// The ending of an actor it watched is on its way to it, and its new code has no handler for endings: its old
+    /// code takes it first.
+    Ending,
 }
 
 impl WaitsOn {
@@ -81,8 +85,9 @@ impl WaitsOn {
     pub const fn what(self) -> &'static str {
         match self {
             Self::Later => "a guest that answers `Later`",
-            Self::Mail => "mail its old code takes and its new code does not",
+            Self::Mail => "mail its new code does not take as its old code does",
             Self::Ask => "an answer its new code does not take as its old code does",
+            Self::Ending => "the ending of an actor it watched, which its new code has no handler for",
         }
     }
 }
