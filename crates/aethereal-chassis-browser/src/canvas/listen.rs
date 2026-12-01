@@ -2,7 +2,7 @@
 //! pointer and the wheel over the canvas, the keys, its focus, and a resize, which push each event onto the window's
 //! feed and return.
 
-use super::dom::{Alt, Canvas, Density, Measured, Modifiers, Pointing, prevents_default, typed};
+use super::dom::{Alt, Canvas, Density, Measured, Modifiers, PointerState, prevents_default, typed};
 use crate::Listening;
 use aethereal_window::{Event, Mode, Opening, Surface, WindowFeed, WindowId};
 use core::cell::Cell;
@@ -109,24 +109,8 @@ pub fn listen(canvas: &HtmlCanvasElement, shown: &Shown, density: Density) -> Re
     let mut listening = Listening::new();
     let (window, sized) = (&shown.feed, shown.size());
 
-    for (event, pointing) in
-        [("pointermove", Pointing::Moved), ("pointerdown", Pointing::Down), ("pointerup", Pointing::Up)]
-    {
-        let (shown, feed, size, focused_page) = (canvas.clone(), window.clone(), Rc::clone(&sized), page.clone());
-        listening.on(canvas, event, move |event| {
-            let Some(pointer) = event.dyn_ref::<PointerEvent>() else {
-                return;
-            };
-            let is_down = matches!(pointing, Pointing::Down);
-            let needs_focus = is_down && focused_page.document().is_some_and(|document| !is_active(&document, &shown));
-            if needs_focus {
-                focus_canvas(&shown);
-            }
-            if let Some(event) = pointing.event(at(&shown, size.get(), pointer), pointer.button()) {
-                feed.push(event).ok();
-            }
-        })?;
-    }
+    let pointer = Rc::new(Cell::new(PointerState::default()));
+    listen_pointer(&mut listening, canvas, &page, window, &sized, &pointer)?;
 
     let (shown, turned, size) = (canvas.clone(), window.clone(), Rc::clone(&sized));
     listening.on_preventing(canvas, "wheel", move |event| {
@@ -141,7 +125,7 @@ pub fn listen(canvas: &HtmlCanvasElement, shown: &Shown, density: Density) -> Re
     })?;
 
     listen_keys(&mut listening, canvas, window)?;
-    listen_focus(&mut listening, canvas, &page, window)?;
+    listen_focus(&mut listening, canvas, &page, window, &pointer)?;
 
     // The page's resize says its device pixels to each CSS pixel may have changed, as when it is zoomed, which the
     // observer does not see when the canvas's device pixels stay as they were.
@@ -309,21 +293,114 @@ fn listen_keys(listening: &mut Listening, canvas: &HtmlCanvasElement, window: &W
     Ok(())
 }
 
+/// Listens to `canvas` for pointer motion, presses, releases, cancellations, and lost capture: captures the primary
+/// pointer on `pointerdown` so releases off the canvas still reach it, diffs `buttons` across events so chorded
+/// buttons pressed or released during `pointermove` are emitted, and releases any held buttons on `pointercancel` or
+/// `lostpointercapture`.
+fn listen_pointer(
+    listening: &mut Listening,
+    canvas: &HtmlCanvasElement,
+    page: &web_sys::Window,
+    window: &WindowFeed,
+    sized: &Rc<Cell<(u32, u32)>>,
+    pointer_state: &Rc<Cell<PointerState>>,
+) -> Result<(), JsError> {
+    let (shown, feed, size, focused_page, state) =
+        (canvas.clone(), window.clone(), Rc::clone(sized), page.clone(), Rc::clone(pointer_state));
+    listening.on(canvas, "pointerdown", move |event| {
+        let Some(pointer) = event.dyn_ref::<PointerEvent>() else {
+            return;
+        };
+        if !pointer.is_primary() {
+            return;
+        }
+        let needs_focus = focused_page.document().is_some_and(|document| !is_active(&document, &shown));
+        if needs_focus {
+            focus_canvas(&shown);
+        }
+        shown.set_pointer_capture(pointer.pointer_id()).ok();
+        let mut current = state.get();
+        current.down(at(&shown, size.get(), pointer), pointer.button(), pointer.buttons(), &mut |ev| {
+            feed.push(ev).ok();
+        });
+        state.set(current);
+    })?;
+
+    let (shown, feed, size, state) = (canvas.clone(), window.clone(), Rc::clone(sized), Rc::clone(pointer_state));
+    listening.on(canvas, "pointermove", move |event| {
+        let Some(pointer) = event.dyn_ref::<PointerEvent>() else {
+            return;
+        };
+        if !pointer.is_primary() {
+            return;
+        }
+        let mut current = state.get();
+        current.moved(at(&shown, size.get(), pointer), pointer.buttons(), &mut |ev| {
+            feed.push(ev).ok();
+        });
+        state.set(current);
+    })?;
+
+    let (shown, feed, size, state) = (canvas.clone(), window.clone(), Rc::clone(sized), Rc::clone(pointer_state));
+    listening.on(canvas, "pointerup", move |event| {
+        let Some(pointer) = event.dyn_ref::<PointerEvent>() else {
+            return;
+        };
+        if !pointer.is_primary() {
+            return;
+        }
+        let mut current = state.get();
+        current.up(at(&shown, size.get(), pointer), pointer.button(), pointer.buttons(), &mut |ev| {
+            feed.push(ev).ok();
+        });
+        state.set(current);
+        let should_release = !current.has_held() && shown.has_pointer_capture(pointer.pointer_id());
+        if should_release {
+            shown.release_pointer_capture(pointer.pointer_id()).ok();
+        }
+    })?;
+
+    for event_name in ["pointercancel", "lostpointercapture"] {
+        let (shown, feed, size, state) = (canvas.clone(), window.clone(), Rc::clone(sized), Rc::clone(pointer_state));
+        listening.on(canvas, event_name, move |event| {
+            let Some(pointer) = event.dyn_ref::<PointerEvent>() else {
+                return;
+            };
+            if !pointer.is_primary() {
+                return;
+            }
+            let mut current = state.get();
+            current.release_all(Some(at(&shown, size.get(), pointer)), &mut |ev| {
+                feed.push(ev).ok();
+            });
+            state.set(current);
+        })?;
+    }
+
+    Ok(())
+}
+
 /// Listens to `canvas` and `page` for focus changes: leaving or returning to the browser tab or OS window keeps
-/// `activeElement` on the canvas in browsers, so the page's blur drops focus and its focus restores it only when this
-/// canvas is the active element.
+/// `activeElement` on the canvas in browsers, so the page's blur drops focus (and releases any held pointer buttons)
+/// and its focus restores it only when this canvas is the active element.
 fn listen_focus(
     listening: &mut Listening,
     canvas: &HtmlCanvasElement,
     page: &web_sys::Window,
     window: &WindowFeed,
+    pointer_state: &Rc<Cell<PointerState>>,
 ) -> Result<(), JsError> {
     let gained = window.clone();
     listening.on(canvas, "focus", move |_| {
         gained.push(Event::FocusGained).ok();
     })?;
-    let lost = window.clone();
+    let (lost, state) = (window.clone(), Rc::clone(pointer_state));
     listening.on(canvas, "blur", move |_| {
+        let mut current = state.get();
+        current.release_all(None, &mut |ev| {
+            lost.push(ev).ok();
+        });
+        state.set(current);
         lost.push(Event::FocusLost).ok();
     })?;
     let (gained, shown, focused_page) = (window.clone(), canvas.clone(), page.clone());
@@ -333,8 +410,13 @@ fn listen_focus(
             gained.push(Event::FocusGained).ok();
         }
     })?;
-    let lost = window.clone();
+    let (lost, state) = (window.clone(), Rc::clone(pointer_state));
     listening.on(page, "blur", move |_| {
+        let mut current = state.get();
+        current.release_all(None, &mut |ev| {
+            lost.push(ev).ok();
+        });
+        state.set(current);
         lost.push(Event::FocusLost).ok();
     })?;
 
