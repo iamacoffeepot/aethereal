@@ -133,7 +133,7 @@ impl Engine {
                 let Member { was, onto, .. } = members[at];
                 // An answer is handed as its ask says, which `awaits_unread` reads.
                 let is_answer = envelope.tying.answers();
-                let is_dropped = was.takes(envelope.kind) && !onto.takes(envelope.kind);
+                let is_dropped = was.handles_mail_of(envelope.kind) && !onto.handles_mail_of(envelope.kind);
                 let holds = !is_answer && is_dropped;
                 if holds {
                     first = Some(first.map_or(at, |earlier: usize| earlier.min(at)));

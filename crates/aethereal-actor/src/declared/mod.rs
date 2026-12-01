@@ -278,6 +278,13 @@ impl Declared {
         self.lists(kind) || self.handles(Role::Others)
     }
 
+    /// Whether mail of `kind` is handed to one of its handlers: the one that lists the kind, the one for the stage of
+    /// that kind, or its fallback, as a turn hands it (ADR-0013, ADR-0020).
+    #[must_use]
+    pub fn handles_mail_of(&self, kind: KindId) -> bool {
+        self.takes(kind) || self.stages(kind)
+    }
+
     /// Whether the type handles the ending of an actor it watches.
     #[must_use]
     pub fn handles_endings(&self) -> bool {
