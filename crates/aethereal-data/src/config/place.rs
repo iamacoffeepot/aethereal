@@ -56,6 +56,7 @@ impl<'schema> Place<'schema> {
             | SchemaNode::Json
             | SchemaNode::Option(_)
             | SchemaNode::Sequence(_)
+            | SchemaNode::Set(_)
             | SchemaNode::Array { .. }
             | SchemaNode::Tuple { .. }
             | SchemaNode::Enum { .. }
@@ -71,7 +72,9 @@ impl<'schema> Place<'schema> {
             return self;
         };
         let child = match at.node() {
-            SchemaNode::Sequence(element) | SchemaNode::Array { element, .. } => Some(*element),
+            SchemaNode::Sequence(element) | SchemaNode::Set(element) | SchemaNode::Array { element, .. } => {
+                Some(*element)
+            }
             SchemaNode::Tuple { elements } => elements.get(index).copied(),
             SchemaNode::Struct { fields, .. } => {
                 let Layout::Several(indices) = Layout::of_struct(fields) else {
@@ -149,6 +152,7 @@ impl<'schema> Place<'schema> {
                 | SchemaNode::Bytes
                 | SchemaNode::Json
                 | SchemaNode::Sequence(_)
+                | SchemaNode::Set(_)
                 | SchemaNode::Array { .. }
                 | SchemaNode::Map { .. }
                 | SchemaNode::Tuple { .. }

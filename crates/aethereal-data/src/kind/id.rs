@@ -101,7 +101,7 @@ mod tests {
         assert_eq!(bits(NOTE_ON), 0x9251_7d75_a231_5db8);
         assert_eq!(bits(KindId::of::<Path>()), 0xab80_51b7_e01c_dcfa);
         assert_eq!(bits(KindId::of::<Command>()), 0xfdcb_694d_1629_889f);
-        assert_eq!(bits(KindId::of::<Ledger>()), 0xac5f_d9f5_f668_7cea);
+        assert_eq!(bits(KindId::of::<Ledger>()), 0xc639_026b_9a3e_7bbc);
         assert_eq!(bits(KindId::of::<Echo>()), 0x122c_ad44_bbaf_e9f6);
         assert_eq!(bits(KindId::of::<Holder>()), 0x6586_1399_22bf_229b);
         assert_eq!(bits(KindId::of::<Asking>()), 0xb359_46d9_3d16_96f7);

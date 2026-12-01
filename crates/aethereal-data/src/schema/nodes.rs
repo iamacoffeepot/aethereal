@@ -53,6 +53,9 @@ pub enum SchemaNode {
         written: u32,
         protocol: Vec<Answered>,
     },
+    /// A set of unique key elements in strictly ascending key order (ADR-0002, ADR-0003). After `Reference`, so the
+    /// variants before it keep their selectors.
+    Set(u32),
 }
 
 impl SchemaNode {
@@ -60,7 +63,9 @@ impl SchemaNode {
     fn children(&self) -> Vec<u32> {
         match self {
             Self::Boolean | Self::Integer(_) | Self::Float(_) | Self::String | Self::Bytes | Self::Json => Vec::new(),
-            Self::Option(child) | Self::Sequence(child) | Self::Reference { written: child, .. } => Vec::from([*child]),
+            Self::Option(child) | Self::Sequence(child) | Self::Set(child) | Self::Reference { written: child, .. } => {
+                Vec::from([*child])
+            }
             Self::Array { element, .. } => Vec::from([*element]),
             Self::Map { key, value } => Vec::from([*key, *value]),
             Self::Struct { fields, .. } => fields.iter().map(|field| field.shape).collect(),
@@ -300,6 +305,10 @@ fn node_of(shape: &Shape, earlier: &mut Vec<SchemaNode>) -> SchemaNode {
             let child = intern(inner, earlier);
             SchemaNode::Sequence(child)
         }
+        Shape::Set(inner) => {
+            let child = intern(inner, earlier);
+            SchemaNode::Set(child)
+        }
         Shape::Array { element, length } => {
             let child = intern(element, earlier);
             SchemaNode::Array { element: child, length }
@@ -402,17 +411,32 @@ fn reject_forward(nodes: &[SchemaNode]) -> Result<(), DecodeError> {
     Ok(())
 }
 
-/// Refuses the first map whose key is not a key shape.
+/// Refuses the first map or set whose key/element is not a key shape.
 fn reject_bad_key(nodes: &[SchemaNode]) -> Result<(), DecodeError> {
     for (position, node) in nodes.iter().enumerate() {
-        if let SchemaNode::Map { key, .. } = node {
-            let key_ok = is_key_shape(nodes, *key);
-            if !key_ok {
-                let index = node_index(position);
-                let fault = SchemaFault::KeyShape;
+        let key = match node {
+            SchemaNode::Map { key, .. } => *key,
+            SchemaNode::Set(element) => *element,
+            SchemaNode::Boolean
+            | SchemaNode::Integer(_)
+            | SchemaNode::Float(_)
+            | SchemaNode::String
+            | SchemaNode::Bytes
+            | SchemaNode::Json
+            | SchemaNode::Option(_)
+            | SchemaNode::Sequence(_)
+            | SchemaNode::Array { .. }
+            | SchemaNode::Struct { .. }
+            | SchemaNode::Tuple { .. }
+            | SchemaNode::Enum { .. }
+            | SchemaNode::Reference { .. } => continue,
+        };
+        let key_ok = is_key_shape(nodes, key);
+        if !key_ok {
+            let index = node_index(position);
+            let fault = SchemaFault::KeyShape;
 
-                return Err(DecodeError::InvalidSchema { node: index, fault });
-            }
+            return Err(DecodeError::InvalidSchema { node: index, fault });
         }
     }
 
@@ -461,6 +485,7 @@ fn is_key_shape(nodes: &[SchemaNode], mut index: u32) -> bool {
             | SchemaNode::Json
             | SchemaNode::Option(_)
             | SchemaNode::Sequence(_)
+            | SchemaNode::Set(_)
             | SchemaNode::Map { .. }
             | SchemaNode::Tuple { .. }
             | SchemaNode::Enum { .. }
@@ -734,6 +759,18 @@ mod tests {
             let expected = Err(DecodeError::InvalidSchema { node: 0, fault: SchemaFault::ForwardReference });
             assert_eq!(refused, expected);
         }
+    }
+
+    #[test]
+    fn non_key_set_is_refused() {
+        // Catches a decoder that accepts a set element outside the key shapes.
+        let nodes = vec![SchemaNode::Boolean, SchemaNode::Set(0)];
+        let Ok(bytes) = to_bytes(&nodes) else {
+            panic!("nodes encode");
+        };
+        let mut budget = Budget::new(256);
+        let refused = from_bytes::<SchemaNodes>(&bytes, &mut budget);
+        assert_eq!(refused, Err(DecodeError::InvalidSchema { node: 1, fault: SchemaFault::KeyShape }));
     }
 
     #[test]

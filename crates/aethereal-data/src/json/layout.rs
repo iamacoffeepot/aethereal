@@ -78,6 +78,7 @@ impl<'schema> At<'schema> {
                 | SchemaNode::String
                 | SchemaNode::Bytes
                 | SchemaNode::Sequence(_)
+                | SchemaNode::Set(_)
                 | SchemaNode::Array { .. }
                 | SchemaNode::Map { .. }
                 | SchemaNode::Tuple { .. }

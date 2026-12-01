@@ -26,6 +26,7 @@ const TUPLE: usize = 10;
 const ENUM: usize = 11;
 const JSON: usize = 12;
 const REFERENCE: usize = 13;
+const SET: usize = 14;
 
 // The selector of each case of `FieldsNode`.
 const NAMED: usize = 0;
@@ -38,6 +39,7 @@ pub(super) const fn shapes(shape: &Shape) -> usize {
         Shape::Boolean | Shape::Integer(_) | Shape::Float(_) | Shape::String | Shape::Bytes | Shape::Json => 0,
         Shape::Option(inner)
         | Shape::Sequence(inner)
+        | Shape::Set(inner)
         | Shape::Array { element: inner, .. }
         | Shape::Reference { written: inner, .. } => shapes(inner),
         Shape::Map { key, value } => shapes(key) + shapes(value),
@@ -163,6 +165,7 @@ const fn children<const ROOM: usize>(
         Shape::Boolean | Shape::Integer(_) | Shape::Float(_) | Shape::String | Shape::Bytes | Shape::Json => at,
         Shape::Option(inner)
         | Shape::Sequence(inner)
+        | Shape::Set(inner)
         | Shape::Array { element: inner, .. }
         | Shape::Reference { written: inner, .. } => intern(out, at, inner, nodes),
         Shape::Map { key, value } => {
@@ -243,6 +246,11 @@ const fn node<const ROOM: usize>(out: &mut [u8], at: usize, shape: &Shape, nodes
         }
         Shape::Sequence(inner) => {
             let at = count(out, at, SEQUENCE);
+
+            count(out, at, nodes.index(inner))
+        }
+        Shape::Set(inner) => {
+            let at = count(out, at, SET);
 
             count(out, at, nodes.index(inner))
         }
@@ -384,7 +392,9 @@ const fn same(one: &Shape, other: &Shape) -> bool {
         | (Shape::Json, Shape::Json) => true,
         (Shape::Integer(one), Shape::Integer(other)) => integer_selector(one) == integer_selector(other),
         (Shape::Float(one), Shape::Float(other)) => float_selector(one) == float_selector(other),
-        (Shape::Option(one), Shape::Option(other)) | (Shape::Sequence(one), Shape::Sequence(other)) => same(one, other),
+        (Shape::Option(one), Shape::Option(other))
+        | (Shape::Sequence(one), Shape::Sequence(other))
+        | (Shape::Set(one), Shape::Set(other)) => same(one, other),
         (Shape::Array { element, length }, Shape::Array { element: other_element, length: other_length }) => {
             length == other_length && same(element, other_element)
         }

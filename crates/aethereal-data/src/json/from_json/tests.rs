@@ -3,7 +3,7 @@
 use super::from_json;
 use crate::json::rows::rows;
 use crate::{Budget, DecodeError, Json, JsonFault, JsonForm, Plain, Schema, SchemaNodes, TextFault, from_bytes};
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -370,4 +370,43 @@ fn json_takes_any_value_and_keeps_it_compact() {
         let read = from_bytes::<Json>(&bytes, &mut budget).map(|value| String::from(value.as_str()));
         assert_eq!(read, Ok(String::from(kept)), "`{typed}`");
     }
+}
+
+#[derive(Plain, Debug, PartialEq, Eq)]
+struct Tagged {
+    tags: BTreeSet<String>,
+}
+
+#[test]
+fn set_elements_are_sorted_into_key_order_and_decode() {
+    // Catches `from_json` writing set elements in arrival order, which `BTreeSet::decode` refuses with `KeyOrder`.
+    let string_schema = SchemaNodes::of(&<BTreeSet<String> as Schema>::SHAPE);
+    let mut budget = Budget::new(1024);
+    let Ok(bytes) = from_json(&string_schema, "[\"b\",\"ab\",\"a\"]", &mut budget) else {
+        panic!("unsorted string set should encode");
+    };
+    let mut read_budget = Budget::new(1024);
+    let decoded = from_bytes::<BTreeSet<String>>(&bytes, &mut read_budget);
+    assert_eq!(decoded, Ok(BTreeSet::from([String::from("a"), String::from("ab"), String::from("b")])),);
+
+    let int_schema = SchemaNodes::of(&<BTreeSet<i32> as Schema>::SHAPE);
+    let mut budget = Budget::new(1024);
+    let Ok(bytes) = from_json(&int_schema, "[10,-1,2]", &mut budget) else {
+        panic!("unsorted integer set should encode");
+    };
+    let mut read_budget = Budget::new(1024);
+    let decoded = from_bytes::<BTreeSet<i32>>(&bytes, &mut read_budget);
+    assert_eq!(decoded, Ok(BTreeSet::from([-1, 2, 10])));
+}
+
+#[test]
+fn repeated_set_elements_are_refused_with_path() {
+    // Catches `from_json` accepting duplicate set elements that `BTreeSet::decode` would refuse with `KeyOrder`.
+    let schema = SchemaNodes::of(&<Tagged as Schema>::SHAPE);
+    let mut budget = Budget::new(1024);
+    let Err(error) = from_json(&schema, "{\"tags\":[\"b\",\"a\",\"b\"]}", &mut budget) else {
+        panic!("duplicate set element must be refused");
+    };
+    assert_eq!(error.fault(), JsonFault::RepeatedElement);
+    assert_eq!(error.path().to_string(), "tags[2]");
 }

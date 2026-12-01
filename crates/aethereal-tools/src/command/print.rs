@@ -97,9 +97,10 @@ impl Printer<'_, '_> {
                 [only] => self.value(only.shape, value, depth + 1),
                 _ => self.json(value),
             },
-            (SchemaNode::Sequence(element) | SchemaNode::Array { element, .. }, JsonValue::Array(span)) => {
-                self.blocks(*element, value, self.tree.elements(*span), depth)
-            }
+            (
+                SchemaNode::Sequence(element) | SchemaNode::Set(element) | SchemaNode::Array { element, .. },
+                JsonValue::Array(span),
+            ) => self.blocks(*element, value, self.tree.elements(*span), depth),
             (SchemaNode::Enum { variants, .. }, JsonValue::String(name)) => {
                 let known = variants.iter().any(|variant| variant.name == *name);
                 if !known {

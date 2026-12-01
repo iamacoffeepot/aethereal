@@ -94,6 +94,10 @@ impl Walk<'_, '_> {
                 let child_index = *child;
                 self.sequence(at, child_index)
             }
+            SchemaNode::Set(child) => {
+                let child_index = *child;
+                self.set(at, child_index)
+            }
             SchemaNode::Array { element, length } => {
                 let element_index = *element;
                 let length_value = *length;
@@ -222,6 +226,35 @@ impl Walk<'_, '_> {
             if !first {
                 self.out.push(',');
             }
+            self.value(child_at).map_err(|error| error.within(JsonStep::Index(position)))?;
+        }
+        self.out.push(']');
+        Ok(())
+    }
+
+    /// Writes a set's elements as an array, refusing elements out of strictly ascending key order.
+    fn set(&mut self, at: At<'_>, child: u32) -> Result<(), JsonError> {
+        let count = read_count(&mut self.input)?;
+        let length = count as usize;
+        let child_at = at.child(child)?;
+        let shape = key::shape(child_at)?;
+        self.out.push('[');
+        let mut orders = Vec::new();
+        for position in 0..length {
+            if position != 0 {
+                self.out.push(',');
+            }
+            let mut peek = self.input;
+            let taken = key::take(shape, &mut peek)
+                .map_err(JsonError::from)
+                .map_err(|error| error.within(JsonStep::Index(position)))?;
+            let follows = orders.last().is_none_or(|prior| taken.order > *prior);
+            if !follows {
+                let refused: JsonError = DecodeError::KeyOrder.into();
+                return Err(refused.within(JsonStep::Index(position)));
+            }
+            orders.clear();
+            orders.push(taken.order);
             self.value(child_at).map_err(|error| error.within(JsonStep::Index(position)))?;
         }
         self.out.push(']');

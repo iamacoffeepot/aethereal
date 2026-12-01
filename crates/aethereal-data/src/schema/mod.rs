@@ -66,6 +66,8 @@ pub enum Shape {
     Option(&'static Self),
     /// A count, then that many elements (ADR-0002).
     Sequence(&'static Self),
+    /// A count, then that many unique key elements in strictly ascending key order (ADR-0002, ADR-0003).
+    Set(&'static Self),
     /// The elements, with no count (ADR-0002).
     Array {
         /// The shape of each element.
@@ -120,7 +122,9 @@ impl Shape {
         match *self {
             Self::Boolean | Self::Integer(_) | Self::Float(_) | Self::String | Self::Bytes | Self::Json => false,
             Self::Reference { .. } => true,
-            Self::Option(inner) | Self::Sequence(inner) | Self::Array { element: inner, .. } => inner.holds_reference(),
+            Self::Option(inner) | Self::Sequence(inner) | Self::Set(inner) | Self::Array { element: inner, .. } => {
+                inner.holds_reference()
+            }
             Self::Map { key, value } => key.holds_reference() || value.holds_reference(),
             Self::Struct { fields, .. } => fields_hold_reference(fields),
             Self::Tuple { elements } => shapes_hold_reference(elements),

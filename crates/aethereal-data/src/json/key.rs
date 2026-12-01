@@ -85,6 +85,7 @@ pub(super) fn shape(mut at: At<'_>) -> Result<KeyShape, JsonError> {
             | SchemaNode::Json
             | SchemaNode::Option(_)
             | SchemaNode::Sequence(_)
+            | SchemaNode::Set(_)
             | SchemaNode::Map { .. }
             | SchemaNode::Tuple { .. }
             | SchemaNode::Enum { .. }

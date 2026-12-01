@@ -21,6 +21,7 @@ const TUPLE: u8 = 10;
 const ENUM: u8 = 11;
 const JSON: u8 = 12;
 const REFERENCE: u8 = 13;
+const SET: u8 = 14;
 
 /// The tag byte of an integer width: `0` to `7` for `U8`, `U16`, `U32`, `U64`, `I8`, `I16`, `I32`, `I64`.
 pub const fn integer_code(kind: Integer) -> u8 {
@@ -57,6 +58,7 @@ pub const fn shape_layout(shape: &Shape) -> u64 {
         Shape::Json => Fnv::new().byte(JSON).finish(),
         Shape::Option(inner) => Fnv::new().byte(OPTION).hash(shape_layout(inner)).finish(),
         Shape::Sequence(inner) => Fnv::new().byte(SEQUENCE).hash(shape_layout(inner)).finish(),
+        Shape::Set(inner) => Fnv::new().byte(SET).hash(shape_layout(inner)).finish(),
         Shape::Array { element, length } => Fnv::new().byte(ARRAY).hash(shape_layout(element)).number(length).finish(),
         Shape::Map { key, value } => Fnv::new().byte(MAP).hash(shape_layout(key)).hash(shape_layout(value)).finish(),
         Shape::Struct { fields, .. } => fold_fields(Fnv::new().byte(STRUCT), fields).finish(),
@@ -144,6 +146,7 @@ fn node_layout(node: &SchemaNode, earlier: &[u64]) -> u64 {
         SchemaNode::Json => Fnv::new().byte(JSON).finish(),
         SchemaNode::Option(child) => Fnv::new().byte(OPTION).hash(hash_at(earlier, *child)).finish(),
         SchemaNode::Sequence(child) => Fnv::new().byte(SEQUENCE).hash(hash_at(earlier, *child)).finish(),
+        SchemaNode::Set(child) => Fnv::new().byte(SET).hash(hash_at(earlier, *child)).finish(),
         SchemaNode::Array { element, length } => {
             Fnv::new().byte(ARRAY).hash(hash_at(earlier, *element)).number(*length).finish()
         }
@@ -198,6 +201,7 @@ mod tests {
     use super::*;
     use crate::Schema;
     use alloc::collections::BTreeMap;
+    use alloc::collections::BTreeSet;
 
     #[test]
     fn pinned_layout_hashes_match() {
@@ -206,7 +210,7 @@ mod tests {
         assert_eq!(shape_layout(&NoteOn::SHAPE), 0xcfad_3ea2_0cdb_75b6);
         assert_eq!(shape_layout(&Path::SHAPE), 0x952c_c7a2_c575_79ed);
         assert_eq!(shape_layout(&Command::SHAPE), 0x6244_b875_ee15_b97e);
-        assert_eq!(shape_layout(&Ledger::SHAPE), 0x79e1_fedc_d5e5_d3e5);
+        assert_eq!(shape_layout(&Ledger::SHAPE), 0x05b1_f379_873d_80ba);
     }
 
     #[test]
@@ -216,6 +220,12 @@ mod tests {
         assert_eq!(nodes_layout(&SchemaNodes::of(&Path::SHAPE)), shape_layout(&Path::SHAPE));
         assert_eq!(nodes_layout(&SchemaNodes::of(&Command::SHAPE)), shape_layout(&Command::SHAPE));
         assert_eq!(nodes_layout(&SchemaNodes::of(&Ledger::SHAPE)), shape_layout(&Ledger::SHAPE));
+    }
+
+    #[test]
+    fn set_and_sequence_share_no_layout() {
+        // Catches a set hashed with the sequence tag: `Vec<u16>` accepts unordered/duplicate bytes that `BTreeSet<u16>` refuses.
+        assert_ne!(shape_layout(&<BTreeSet<u16> as Schema>::SHAPE), shape_layout(&<Vec<u16> as Schema>::SHAPE),);
     }
 
     #[test]

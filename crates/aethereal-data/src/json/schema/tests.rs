@@ -5,6 +5,7 @@ use crate::json::reader;
 use crate::json::rows::rows;
 use crate::json::tree::{Span, Tree, Value};
 use crate::{Budget, DecodeError, JsonFault, Plain, Schema, SchemaNode, SchemaNodes, from_json};
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -132,6 +133,7 @@ impl Check<'_> {
             ("minItems", Value::Number(bound)) => self.count(value).is_none_or(|count| count >= number(bound)),
             ("maxItems", Value::Number(bound)) => self.count(value).is_none_or(|count| count <= number(bound)),
             ("items", child) => self.items(child, value),
+            ("uniqueItems", Value::Boolean(true)) => self.unique_items(value),
             ("prefixItems", Value::Array(span)) => self.prefix(self.schema.elements(*span), value),
             ("properties", Value::Object(span)) => self.properties(*span, value),
             ("required", Value::Array(span)) => self.required(self.schema.elements(*span), value),
@@ -162,6 +164,48 @@ impl Check<'_> {
         };
 
         self.value.elements(*span).iter().all(|element| self.fits(child, element))
+    }
+
+    /// Whether every element of an array is distinct.
+    fn unique_items(&self, value: &Value<'_>) -> bool {
+        let Value::Array(span) = value else {
+            return true;
+        };
+        let elements = self.value.elements(*span);
+        for (left_index, left) in elements.iter().enumerate() {
+            for right in elements.iter().skip(left_index + 1) {
+                if self.same_value(left, right) {
+                    return false;
+                }
+            }
+        }
+
+        true
+    }
+
+    /// JSON Schema equality of two values in `self.value`.
+    fn same_value(&self, left: &Value<'_>, right: &Value<'_>) -> bool {
+        match (left, right) {
+            (Value::Null, Value::Null) => true,
+            (Value::Boolean(a), Value::Boolean(b)) => a == b,
+            (Value::Number(a), Value::Number(b)) => number(a) == number(b),
+            (Value::String(a), Value::String(b)) => a == b,
+            (Value::Array(a), Value::Array(b)) => {
+                let left_items = self.value.elements(*a);
+                let right_items = self.value.elements(*b);
+                left_items.len() == right_items.len()
+                    && left_items.iter().zip(right_items).all(|(x, y)| self.same_value(x, y))
+            }
+            (Value::Object(a), Value::Object(b)) => {
+                let left_members = self.value.members(*a);
+                let right_members = self.value.members(*b);
+                left_members.len() == right_members.len()
+                    && left_members.iter().all(|member| {
+                        self.value.member(*b, &member.name).is_some_and(|other| self.same_value(&member.value, other))
+                    })
+            }
+            _ => false,
+        }
     }
 
     /// Whether each element of an array meets the schema at its place.
@@ -375,4 +419,13 @@ fn a_schema_past_the_depth_limit_is_refused() {
     let mut budget = Budget::new(1 << 20);
 
     assert_eq!(json_schema(&deep, &mut budget).map(|_| ()), Err(JsonFault::SchemaTooDeep.into()));
+}
+
+#[test]
+fn set_schema_writes_unique_items_and_matches_from_json() {
+    // Catches a set emitted as a plain array without `uniqueItems: true`.
+    let schema = SchemaNodes::of(&<BTreeSet<String> as Schema>::SHAPE);
+    assert_eq!(schema_text(&schema), "{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"uniqueItems\":true}");
+    assert!(meets(&schema, "[\"b\",\"a\"]"));
+    assert!(!meets(&schema, "[\"a\",\"a\"]"));
 }
