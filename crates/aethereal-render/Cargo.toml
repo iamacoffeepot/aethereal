@@ -57,6 +57,7 @@ wesl = { version = "=0.6.0", features = ["package"] }
 # runs the WGSL `Segment` on a Vulkan adapter and compares it with `aethereal-math`'s on the table of cases both follow;
 # each skips without an adapter.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
 wgpu = { version = "30.0.1", default-features = false, features = ["noop", "dx12", "metal", "vulkan"] }
 wesl = "=0.6.0"
 aethereal-math = { path = "../aethereal-math", features = ["cases"] }

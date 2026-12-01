@@ -7,11 +7,15 @@ mod same_layout;
 #[cfg(test)]
 mod tests;
 
-pub use named_fields::{FieldBytes, NamedFields};
+pub use named_fields::{FieldBytes, NamedFields, NamedSchema, NamedValue};
 pub use nodes::{FieldNode, FieldsNode, SchemaFault, SchemaNode, SchemaNodes, VariantNode};
 pub use protocol::{AnswerKey, Answered, ProtocolSet};
 
 use crate::Plain;
+
+/// The deepest schema nesting a walk follows: the most nodes below the root any node may lie, which a schema that
+/// arrives as bytes is held to wherever it is walked down node by node (ADR-0007, ADR-0054).
+pub const DEPTH_LIMIT: u32 = 128;
 
 /// An integer width and signedness in the schema vocabulary (ADR-0003).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]

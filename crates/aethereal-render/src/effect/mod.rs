@@ -267,7 +267,7 @@ pub fn check(create: &CreateEffect, wgsl: &str, limits: &wgpu::Limits) -> Result
     let (module, info) = parsed(wgsl)?;
     let vertex = entry(&cover, Stage::Vertex, COVER_ENTRY)?;
     let fragment = entry(&module, Stage::Fragment, &create.fragment)?;
-    check_stages((&cover, vertex), (&module, fragment))?;
+    check_stages((&cover, vertex), (&module, fragment), limits)?;
     check_output(&module, fragment, create.shape.colour)?;
     // Group 0 is its reads' whatever their count, and it lists nothing there, so one that reads none binds nothing
     // there.

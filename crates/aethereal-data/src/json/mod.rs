@@ -26,3 +26,4 @@ pub use from_json::{from_json, from_value};
 pub use schema::{is_object, json_schema};
 pub use text::Json;
 pub use to_json::to_json;
+pub use to_json::to_json_at;

@@ -659,6 +659,24 @@ fn a_changed_layout_is_read_by_field_name_and_a_field_the_old_state_lacks_is_abs
 }
 
 #[test]
+fn a_field_added_inside_a_value_the_state_holds_is_new_and_the_rest_of_the_value_is_carried() -> Result<(), Unheard> {
+    // Catches a value inside the state read whole by its layout, so the field its second version adds inside it
+    // refuses the move; and one whose fields the move does not carry, so the probes it counted start again.
+    let Program { mut harness, guest: mover, library, second } =
+        program::<echo::Mover>(&echo::MoverConfig { holds: false }, 1)?;
+    let before = probe(&mut harness, mover)?.map(|report| (report.version, report.count, report.since_move));
+    let blob = second[0].clone();
+    harness.tell(library, &Publish { blob })?;
+    harness.settle();
+
+    let after = probe(&mut harness, mover)?.map(|report| (report.version, report.count, report.since_move));
+
+    assert_eq!(before, Ok((1, 1, 0)));
+    assert_eq!(after, Ok((2, 2, 1)), "the probes carried inside the counts, and the probes since the move new");
+    Ok(())
+}
+
+#[test]
 fn a_moved_guest_keeps_its_path_its_watchers_and_the_references_it_holds() -> Result<(), Unheard> {
     // Catches a move that ends the actor and begins another, which its watchers would be shown; one that gives it
     // another path; and one that drops the references in its state, whose blobs it could then not read.

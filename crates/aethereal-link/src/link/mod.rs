@@ -14,8 +14,8 @@ use crate::frames::{self, Written};
 use crate::limits;
 use crate::{Down, Outcome, REVISION, Refusal, Up};
 use aethereal_actor::{
-    ActorRef, Answered, Beginning, Due, Ended, Fault, Level, Number, Part, Speaks, Streams, Subscribers, Taken, Turn,
-    Unanswered, actor, path,
+    ActorRef, Answered, Beginning, Bytes, Due, Ended, Fault, Level, Number, Part, Speaks, Streams, Subscribers, Taken,
+    Turn, Unanswered, actor, path,
 };
 use aethereal_data::{Bound, Plain, to_bytes};
 use aethereal_sessions::{Chat, ShowAsk, ShowDeclined, ShowEvents};
@@ -31,11 +31,12 @@ use std::num::NonZeroU32;
 pub struct Connecting;
 
 /// What the root keeps for a write: the stream of the connection it was written to, so the answer of a write once the
-/// link has ended is passed over.
+/// link has ended is passed over, and the write's sequence number so a write refused `Full` is queued in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.link.sending")]
 pub struct Sending {
     reader: Number,
+    write: u64,
 }
 
 /// What the root keeps for a call it asked of the engine's tools: which it was.
@@ -78,6 +79,9 @@ enum Set {
 /// The frames of its connection the root is sent ahead of reading them.
 const READING_WINDOW: NonZeroU32 = NonZeroU32::MIN.saturating_add(3);
 
+/// The most frames kept waiting behind a full connection before giving up on a hub that stays full (ADR-0033).
+const MOST_QUEUED_WRITES: usize = 64;
+
 /// The engine's end of the link (ADR-0038, ADR-0040, ADR-0053). It holds no tools: it [`Subscribe`]s to the engine's
 /// [`Tools`], listed before it, as it begins. It dials its hub once, as it begins, writes [`Up::Hello`] with the token
 /// its hub minted and then [`Up::Sheets`], the set `Tools` last sent with `Tools`'s revision, and writes the whole set
@@ -107,6 +111,11 @@ pub struct Link {
     /// Each call of the open connection asked of `Tools`, by the root's own number, with the hub's number for it.
     calls: BTreeMap<u64, u64>,
     next: u64,
+    /// Writes asked of the open connection and not yet answered, kept so one refused `Full` can be retried.
+    in_flight: BTreeMap<u64, Bytes>,
+    /// Frames waiting to be written once an in-flight write finishes, ordered by their original write number.
+    queued: BTreeMap<u64, Bytes>,
+    next_write: u64,
     /// What the hub has shown the engine of the chat, handed to a listener as it comes.
     shown: Shown,
     /// The actors shown the chat.
@@ -145,6 +154,9 @@ impl Link {
             reading: Streams::new(READING_WINDOW),
             calls: BTreeMap::new(),
             next: 0,
+            in_flight: BTreeMap::new(),
+            queued: BTreeMap::new(),
+            next_write: 0,
             shown: Shown::Nothing,
             listeners: Subscribers::new(),
         })
@@ -237,22 +249,45 @@ impl Link {
         Ok(())
     }
 
-    /// A write to the open connection that was not sent ends the link.
+    /// A write answered `Sent` drains the next queued frame, if any; `Wrote::Full` is backpressure, keeping the frame
+    /// to write again once an in-flight write finishes unless nothing is in flight or the queue is full. Any other
+    /// write failure ends the link.
     #[answer]
     fn wrote(
         &mut self,
         (answered, sending): (Answered<Wrote>, Sending),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let is_sent = answered == Answered::Yes(Wrote::Sent);
         let is_current = self.line.is_read_by(sending.reader);
-        let ends = is_current && !is_sent;
-        if !ends {
+        if !is_current {
             return Ok(());
         }
-        turn.log(Level::Info, format_args!("a frame to the hub was not sent: {answered:?}"));
-
-        self.hang_up(turn)
+        let frame = self.in_flight.remove(&sending.write);
+        match answered {
+            Answered::Yes(Wrote::Sent) => {
+                if let Some((write, next)) = self.queued.pop_first() {
+                    return self.send_frame(turn, write, next);
+                }
+                Ok(())
+            }
+            Answered::Yes(Wrote::Full) => {
+                let Some(frame) = frame else {
+                    turn.log(Level::Info, "a frame to the hub was refused full after it was already forgotten");
+                    return self.hang_up(turn);
+                };
+                let stalled = self.in_flight.is_empty() || self.queued.len() >= MOST_QUEUED_WRITES;
+                if stalled {
+                    turn.log(Level::Info, "a frame to the hub was not sent: the connection stayed full");
+                    return self.hang_up(turn);
+                }
+                self.queued.insert(sending.write, frame);
+                Ok(())
+            }
+            other => {
+                turn.log(Level::Info, format_args!("a frame to the hub was not sent: {other:?}"));
+                self.hang_up(turn)
+            }
+        }
     }
 
     /// What `Tools` answered, written to the hub: one that comes once the link has ended is dropped.
@@ -344,7 +379,7 @@ impl Link {
     /// dial is answered, the connection is written the whole set once it opens; after the link has ended, nothing is. A
     /// frame the engine has no room to hold ends the link, as a write not sent does.
     fn write(&mut self, turn: &mut Turn<'_, Self>, bytes: Vec<u8>) -> Result<(), Fault> {
-        let Line::Open { connection, reader } = self.line else {
+        let Line::Open { .. } = self.line else {
             return Ok(());
         };
         let Ok(frame) = turn.put(bytes) else {
@@ -352,7 +387,30 @@ impl Link {
             self.end_link(turn);
             return Ok(());
         };
-        turn.to(connection.protocol::<Writing>()).ask(&Write { parts: vec![frame] }, &Sending { reader })?;
+        let write = self.next_write;
+        self.next_write += 1;
+        if !self.queued.is_empty() {
+            if self.queued.len() >= MOST_QUEUED_WRITES {
+                turn.log(Level::Warn, "the hub stayed full, and the link ends");
+                return self.hang_up(turn);
+            }
+            self.queued.insert(write, frame);
+            return Ok(());
+        }
+
+        self.send_frame(turn, write, frame)
+    }
+
+    /// Sends `frame` as write `write` over the open connection, keeping a pin on it until `Dialed` answers.
+    fn send_frame(&mut self, turn: &mut Turn<'_, Self>, write: u64, frame: Bytes) -> Result<(), Fault> {
+        let Line::Open { connection, reader } = self.line else {
+            return Ok(());
+        };
+        let parts = vec![frame.clone()];
+        self.in_flight.insert(write, frame);
+        turn.to(connection.protocol::<Writing>())
+            .within(Due::Never)
+            .ask(&Write { parts }, &Sending { reader, write })?;
 
         Ok(())
     }
@@ -373,6 +431,8 @@ impl Link {
         turn.quit();
         self.line = Line::Ended;
         self.calls.clear();
+        self.in_flight.clear();
+        self.queued.clear();
     }
 }
 

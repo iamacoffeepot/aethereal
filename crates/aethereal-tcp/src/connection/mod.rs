@@ -239,7 +239,8 @@ impl Connection {
             read: Vec::new(),
             unsent: Vec::new(),
             written: 0,
-            most_unsent_bytes: u64::from(config.most_unsent_bytes),
+            // A length-prefixed connection always holds at least one maximum legal frame plus its 4-byte prefix.
+            most_unsent_bytes: u64::from(config.most_unsent_bytes).max(config.framing.min_unsent_bytes()),
             told_unsent: 0,
             write_half: WriteHalf::Open,
             after_peer,

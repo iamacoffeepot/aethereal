@@ -7,7 +7,7 @@ mod tests;
 use super::layout::At;
 use super::{JsonError, JsonStep, escape, float, hex, integer, key, text};
 use crate::plain::{read_count, take_bytes};
-use crate::{Budget, DecodeError, Float, Integer, SchemaNode, SchemaNodes};
+use crate::{Budget, DecodeError, Float, Integer, SchemaFault, SchemaNode, SchemaNodes};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::str::from_utf8;
@@ -28,6 +28,17 @@ struct Walk<'bytes, 'budget> {
 pub fn to_json(schema: &SchemaNodes, bytes: &[u8], budget: &mut Budget) -> Result<String, JsonError> {
     let mut walk = Walk { input: bytes, out: String::new(), budget, paid: 0 };
     walk.value(At::root(schema))?;
+    walk.finish()
+}
+
+/// The JSON text of the value `bytes` holds for the node at `node` of `schema`, walked from there as from a root: a
+/// value nested inside another, found where the other's bytes hold it (ADR-0007, ADR-0054). The text written is
+/// charged to `budget`.
+pub fn to_json_at(schema: &SchemaNodes, node: u32, bytes: &[u8], budget: &mut Budget) -> Result<String, JsonError> {
+    let at =
+        At::rooted(schema, node).ok_or(DecodeError::InvalidSchema { node, fault: SchemaFault::ForwardReference })?;
+    let mut walk = Walk { input: bytes, out: String::new(), budget, paid: 0 };
+    walk.value(at)?;
     walk.finish()
 }
 

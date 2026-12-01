@@ -31,7 +31,8 @@ use crate::placement::{
     Sampling, Wrap,
 };
 use crate::program::{
-    self, Access, Binding, BindingKind, Blend, Coverage, CreateProgram, Cull, Depth, PerInstance, ProgramId, Programmed,
+    self, Access, Binding, BindingKind, Blend, Coverage, CreateProgram, Cull, Depth, PerInstance, ProgramId,
+    ProgramRefused, Programmed,
 };
 use crate::readback::{
     self, Copied, Order, Pixels, ReadBack, ReadFrameTarget, ReadRefused, ReadStorage, Readable, Region,
@@ -60,6 +61,12 @@ use aethereal_actor::{
 use aethereal_data::{ActorId, Bound, PathSegment, Plain};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_window::{Hearer, KeyHearer, KeysEntry, KeysListed, Probed, SubscribeProbes, Window, WindowId};
+#[cfg(not(target_arch = "wasm32"))]
+use core::future::Future;
+#[cfg(not(target_arch = "wasm32"))]
+use core::pin::pin;
+#[cfg(not(target_arch = "wasm32"))]
+use core::task::{Context, Poll, Waker};
 use groups::{Binds, Entry, Groups};
 use picking::{InPass, Picker, Picking, Probing, Stacks};
 use std::collections::HashMap;
@@ -193,9 +200,19 @@ struct Kept {
 /// A window the renderer draws to: the window, the format of its surface, the renderer's own main frame of it, `own`,
 /// which frame is its main frame, `main`, the last frame drawn onto it, kept, its probes, and the `Keys` entries its
 /// actor was last sent, the last called first (ADR-0055).
+/// Whether a window is shown, as its chassis last said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    /// Shown, at a size: it is handed frames to draw.
+    Shown,
+    /// Hidden, minimised, covered whole, or of no size: it is handed no frame.
+    Hidden,
+}
+
 struct Windowed {
     window: WindowId,
     format: ColourFormat,
+    shown: Shown,
     own: Walk,
     main: Main,
     last: Last,
@@ -259,6 +276,7 @@ impl Windowed {
         Ok(Self {
             window,
             format,
+            shown: Shown::Shown,
             own,
             main: Main::Own,
             last: Last::Undrawn,
@@ -587,7 +605,8 @@ impl Renderer {
         };
 
         let mut mappings = Vec::new();
-        let mut refused = Vec::new();
+        let mut refused: Vec<_> =
+            mem::take(&mut self.owed.frames).into_iter().map(|(_, held)| (held, ReadRefused::Unshown)).collect();
         for (copy, owed) in copied {
             match copy {
                 Ok(reading) => {
@@ -633,6 +652,7 @@ impl Renderer {
         if let (Some(stats), Watch::Watched { subscribers, .. }) = (stats, &self.watch) {
             turn.to(subscribers).send(&stats)?;
         }
+        self.log_gpu_errors(turn)?;
 
         Ok(())
     }
@@ -642,7 +662,8 @@ impl Renderer {
         // Copied out of the store: the bytes are read through the turn, as the GPU is opened through it.
         let vertices = turn.read(&create.vertices).to_vec();
         let indices = turn.read(&create.indices).to_vec();
-        let counted = match mesh::check(&create.layout, &vertices, &indices) {
+        let limits = turn.open(&mut self.gpu)?.device().limits();
+        let counted = match mesh::check(&create.layout, &vertices, &indices, &limits) {
             Ok(counted) => counted,
             Err(why) => return Ok(Meshed::Refused(why)),
         };
@@ -708,8 +729,12 @@ impl Renderer {
 
         let picking = turn.open(&mut self.kept)?.picker.layout().clone();
         let gpu = turn.open(&mut self.gpu)?;
-        let made = pipeline(gpu, &create, &wgsl, &picking);
+        let made = match validated(gpu.device(), || pipeline(gpu, &create, &wgsl, &picking)) {
+            Ok(made) => made,
+            Err(message) => return Ok(Programmed::Refused(ProgramRefused::Invalid { message })),
+        };
         let id = self.made(turn, |kept, id, maker| kept.programs.keep(id, maker, made))?;
+        self.log_gpu_errors(turn)?;
 
         Ok(Programmed::Made(ProgramId { id }))
     }
@@ -725,8 +750,12 @@ impl Renderer {
         };
 
         let gpu = turn.open(&mut self.gpu)?;
-        let made = compute_pipeline(gpu.device(), &create, wgsl, checked);
+        let made = match validated(gpu.device(), || compute_pipeline(gpu.device(), &create, wgsl, checked)) {
+            Ok(made) => made,
+            Err(message) => return Ok(Computed::Refused(ProgramRefused::Invalid { message })),
+        };
         let id = self.made(turn, |kept, id, maker| kept.computes.keep(id, maker, made))?;
+        self.log_gpu_errors(turn)?;
 
         Ok(Computed::Made(ComputeId { id }))
     }
@@ -735,8 +764,8 @@ impl Renderer {
     fn create_instances(&mut self, create: CreateInstances, turn: &mut Turn<'_, Self>) -> Result<Instanced, Fault> {
         let CreateInstances { layout, capacity, records } = create;
         let records = turn.read(&records).to_vec();
-        let most = turn.open(&mut self.gpu)?.device().limits().max_buffer_size;
-        let length = match instances::check(&layout, capacity, &records, most) {
+        let limits = turn.open(&mut self.gpu)?.device().limits();
+        let length = match instances::check(&layout, capacity, &records, &limits) {
             Ok(length) => length,
             Err(why) => return Ok(Instanced::Refused(why)),
         };
@@ -999,8 +1028,12 @@ impl Renderer {
         };
 
         let gpu = turn.open(&mut self.gpu)?;
-        let made = effect_pipeline(gpu.device(), &create, wgsl);
+        let made = match validated(gpu.device(), || effect_pipeline(gpu.device(), &create, wgsl)) {
+            Ok(made) => made,
+            Err(message) => return Ok(Effected::Refused(ProgramRefused::Invalid { message })),
+        };
         let id = self.made(turn, |kept, id, maker| kept.programs.keep(id, maker, made))?;
+        self.log_gpu_errors(turn)?;
 
         Ok(Effected::Made(MadeEffect { program: ProgramId { id }, reads: create.reads }))
     }
@@ -1065,15 +1098,18 @@ impl Renderer {
         let kept = turn.open(&mut self.kept)?;
         let texture = match read.of {
             Readable::Texture(texture) => texture,
-            Readable::Frame(window) if kept.windowed(window).is_none() => {
-                return Ok(Reply::Now(Pixels::Refused(ReadRefused::Window)));
-            }
-            Readable::Frame(window) => {
-                // Read when the window's next frame is drawn.
-                let (held, later) = turn.hold();
-                self.owed.frames.push((window, held));
-                return Ok(Reply::Later(later));
-            }
+            Readable::Frame(window) => match kept.windowed(window) {
+                None => return Ok(Reply::Now(Pixels::Refused(ReadRefused::Window))),
+                Some(windowed) if windowed.shown == Shown::Hidden => {
+                    return Ok(Reply::Now(Pixels::Refused(ReadRefused::Unshown)));
+                }
+                Some(_) => {
+                    // Read when the window's next frame is drawn.
+                    let (held, later) = turn.hold();
+                    self.owed.frames.push((window, held));
+                    return Ok(Reply::Later(later));
+                }
+            },
             Readable::Last(window) => {
                 let last = match kept.windowed(window).map(|windowed| &windowed.last) {
                     None => Err(ReadRefused::Window),
@@ -1297,6 +1333,19 @@ impl Renderer {
                 }
                 self.tell_unjoined(turn)?;
             }
+            Surfaced::Shown { window } => {
+                if let Some(windowed) = kept.windowed_mut(window) {
+                    windowed.shown = Shown::Shown;
+                }
+            }
+            Surfaced::Hidden { window } => {
+                if let Some(windowed) = kept.windowed_mut(window) {
+                    windowed.shown = Shown::Hidden;
+                }
+                for read in owed_by(&mut self.owed.frames, window) {
+                    turn.answer(read, &Pixels::Refused(ReadRefused::Unshown))?;
+                }
+            }
         }
 
         Ok(())
@@ -1450,6 +1499,16 @@ impl Renderer {
         };
 
         FrameTiming::Timed { passes, named }
+    }
+
+    /// Logs any uncaptured GPU errors captured since the last drain at `Error`.
+    fn log_gpu_errors(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let drained = turn.open(&mut self.gpu)?.drain_errors();
+        for error in drained {
+            turn.log(Level::Error, format_args!("uncaptured GPU error: {error}"));
+        }
+
+        Ok(())
     }
 
     /// Answers callers waiting on a zero-pass timed frame and notifies GPU-time subscribers of its empty passes.
@@ -1912,6 +1971,11 @@ impl Kept {
     /// The window `window`, as the renderer draws to it: none when it does not.
     fn windowed(&self, window: WindowId) -> Option<&Windowed> {
         self.windows.iter().find(|windowed| windowed.window == window)
+    }
+
+    /// Mutable access to `window`, as the renderer draws to it: none when it does not.
+    fn windowed_mut(&mut self, window: WindowId) -> Option<&mut Windowed> {
+        self.windows.iter_mut().find(|windowed| windowed.window == window)
     }
 
     /// The main frame of the window `windowed`.
@@ -3311,6 +3375,34 @@ fn upload(gpu: &Gpu, bytes: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
     gpu.queue().write_buffer(&buffer, 0, bytes);
 
     buffer
+}
+
+/// Runs `make` inside a wgpu validation error scope when the backend pops scopes synchronously (native `wgpu-core`),
+/// turning any missed validation error into `Err(message)` instead of triggering the uncaptured error handler.
+#[cfg(not(target_arch = "wasm32"))]
+fn validated<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> Result<T, String> {
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let value = make();
+    immediate(scope.pop()).flatten().map_or_else(|| Ok(value), |error| Err(error.to_string()))
+}
+
+/// On browser WebGPU, `ErrorScopeGuard::pop` resolves asynchronously on the page's event loop, so uncaptured errors
+/// are handled by the device's `on_uncaptured_error` sink installed in [`Gpu::new`].
+#[cfg(target_arch = "wasm32")]
+#[allow(clippy::unnecessary_wraps)] // Matches the native signature where validation scopes return errors.
+fn validated<T>(_device: &wgpu::Device, make: impl FnOnce() -> T) -> Result<T, String> {
+    Ok(make())
+}
+
+/// Polls `future` once with a no-op waker, returning its output when immediately ready.
+#[cfg(not(target_arch = "wasm32"))]
+fn immediate<T>(future: impl Future<Output = T>) -> Option<T> {
+    let mut future = pin!(future);
+    let mut context = Context::from_waker(Waker::noop());
+    match future.as_mut().poll(&mut context) {
+        Poll::Ready(output) => Some(output),
+        Poll::Pending => None,
+    }
 }
 
 /// The pipeline `create` asks for, of `wgsl`, the WGSL its blob holds with the picking step added, drawing into passes

@@ -38,11 +38,23 @@ pub struct ChatTo {
     pub to: ProtocolRef<Chatting>,
 }
 
-/// What an engine keeps for a write: whether it closes once the write is sent.
+/// What a write from an engine carries, so its answer knows how to handle `Sent` and `Full`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+enum SendingKind {
+    /// A tool call numbered `call`: `Wrote::Full` refuses that call without ending the link.
+    Call { call: u64 },
+    /// A refusal before closing: closes the connection once sent or refused.
+    Closing,
+    /// A chat or session notice: `Wrote::Full` logs and drops the notice without ending the link.
+    Notice,
+}
+
+/// What an engine keeps for a write: what it carried, so `Wrote::Full` can refuse one call or drop a notice without
+/// ending the link, and a closing refusal shuts the connection once written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.link.sent")]
 pub struct Sent {
-    closes: bool,
+    kind: SendingKind,
 }
 
 /// What an engine keeps for the take of its token: nothing, as it asks one.
@@ -230,16 +242,28 @@ impl Engine {
         Ok(())
     }
 
-    /// A write that was not sent ends the connection, as one sent that closes it does.
+    /// A write that was not sent ends the connection, except `Wrote::Full`, which is backpressure: a call whose write
+    /// was refused `Full` is refused without ending the link, and a notice is logged and dropped. A closing write
+    /// shuts the connection once sent or refused.
     #[answer]
     fn wrote(&mut self, (answered, sent): (Answered<Wrote>, Sent), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let is_sent = answered == Answered::Yes(Wrote::Sent);
-        let stays = is_sent && !sent.closes;
-        if stays {
-            return Ok(());
+        match (answered, sent.kind) {
+            (Answered::Yes(Wrote::Sent), SendingKind::Call { .. } | SendingKind::Notice) => Ok(()),
+            (Answered::Yes(Wrote::Full), SendingKind::Call { call }) => {
+                if let Some(Out { held, deadline }) = self.calls.remove(&call) {
+                    if let Deadline::Sleeping { sleep } = deadline {
+                        turn.cancel(sleep);
+                    }
+                    turn.answer(held, &Called::Refused(String::from("the link is busy")))?;
+                }
+                Ok(())
+            }
+            (Answered::Yes(Wrote::Full), SendingKind::Notice) => {
+                turn.log(Level::Warn, format_args!("a frame to engine {} was dropped: the link is busy", self.id));
+                Ok(())
+            }
+            _ => self.shut(turn),
         }
-
-        self.shut(turn)
     }
 
     /// Its token taken, the engine is linked, trusted as `Engines` says, and `Engines` told what it shows; a trusted
@@ -258,7 +282,7 @@ impl Engine {
         };
         let Answered::Yes(TokenFor::External { trust } | TokenFor::Spawned { trust }) = answered else {
             turn.log(Level::Info, format_args!("an engine's token was refused: {answered:?}"));
-            return self.write(turn, to_bytes(&Down::Refused(Refusal::Token))?, true);
+            return self.write(turn, to_bytes(&Down::Refused(Refusal::Token))?, SendingKind::Closing);
         };
         let shown = shown(&name, &tools);
         self.said = Said::Linked { name, tools, trust };
@@ -322,9 +346,10 @@ impl Engine {
                 Deadline::Sleeping { sleep: turn.run(&Sleep { until }, &Lapsing { call: self.next })? }
             }
         };
-        self.calls.insert(self.next, Out { held, deadline });
+        let number = self.next;
+        self.calls.insert(number, Out { held, deadline });
         self.next += 1;
-        self.write(turn, call, false)?;
+        self.write(turn, call, SendingKind::Call { call: number })?;
 
         Ok(later)
     }
@@ -375,7 +400,7 @@ impl Engine {
                     continue;
                 }
             };
-            self.write(turn, bytes, false)?;
+            self.write(turn, bytes, SendingKind::Notice)?;
         }
 
         Ok(())
@@ -464,7 +489,7 @@ impl Engine {
             turn.log(Level::Info, format_args!("an engine of revision {revision} was refused"));
             self.said = Said::Refused;
             let refused = Down::Refused(Refusal::Revision { revision: REVISION });
-            return self.write(turn, to_bytes(&refused)?, true);
+            return self.write(turn, to_bytes(&refused)?, SendingKind::Closing);
         }
         turn.to(path::<Engines>(())).ask(&TakeToken { token }, &Vouching)?;
         self.said = Said::Vouching { name, tools: Described::NotYet };
@@ -478,14 +503,14 @@ impl Engine {
     /// A write is the connection's, not the call it may carry: one that is not sent ends the connection, so it states
     /// no deadline, where in a turn that handles a call it would inherit the call's and end the link when it expired
     /// (ADR-0041).
-    fn write(&self, turn: &mut Turn<'_, Self>, bytes: Vec<u8>, closes: bool) -> Result<(), Fault> {
+    fn write(&self, turn: &mut Turn<'_, Self>, bytes: Vec<u8>, kind: SendingKind) -> Result<(), Fault> {
         let Ok(frame) = turn.put(bytes) else {
             turn.log(Level::Warn, "the hub had no room to hold a frame to an engine, and closes its connection");
             turn.close();
             return Ok(());
         };
         let connection = self.connection.protocol::<Writing>();
-        turn.to(connection).within(Due::Never).ask(&Write { parts: vec![frame] }, &Sent { closes })?;
+        turn.to(connection).within(Due::Never).ask(&Write { parts: vec![frame] }, &Sent { kind })?;
 
         Ok(())
     }
@@ -527,7 +552,7 @@ impl Engine {
     /// Writes `frame` down the link, unless it is too large for one, which is logged and left out.
     fn write_down(&self, turn: &mut Turn<'_, Self>, frame: &Down) -> Result<(), Fault> {
         match frames::written(frame, self.most_bytes)? {
-            Written::Fits(bytes) => self.write(turn, bytes, false),
+            Written::Fits(bytes) => self.write(turn, bytes, SendingKind::Notice),
             Written::TooLarge => {
                 turn.log(Level::Warn, format_args!("a frame too large for the link was not written to {}", self.id));
                 Ok(())
