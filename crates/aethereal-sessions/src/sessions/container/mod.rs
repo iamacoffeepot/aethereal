@@ -9,7 +9,7 @@ mod tests;
 use super::Bearer;
 use super::record::Conversation;
 use super::settings::{
-    BOOTSTRAP_LABEL, CARGO, CLAUDE, HOME, SESSION_LABEL, START, SessionsSettings, TARGET, Unlabelled,
+    BOOTSTRAP_LABEL, CARGO, CLAUDE, HOME, SCCACHE, SESSION_LABEL, START, SessionsSettings, TARGET, Unlabelled,
 };
 use crate::{Access, Bind, ContainerSpec, CreateVolume, Label, Network, Stdin, Variable, Volume, VolumeName};
 use aethereal_data::write_json_string;
@@ -175,6 +175,12 @@ pub fn spec(settings: &SessionsSettings, made: Made<'_>) -> Result<ContainerSpec
         variables.push(variable(GIT_URL_VARIABLE, settings.git_url.clone()));
     }
     variables.push(variable(BEARER_VARIABLE, bearer.hex()));
+    if !settings.sccache_url.is_empty() {
+        variables.push(variable("RUSTC_WRAPPER", String::from(SCCACHE)));
+        variables.push(variable("SCCACHE_WEBDAV_ENDPOINT", settings.sccache_url.clone()));
+        variables.push(variable("SCCACHE_WEBDAV_DISABLE_CREATE_DIR", String::from("true")));
+        variables.push(variable("CARGO_INCREMENTAL", String::from("0")));
+    }
     let volumes =
         shelves(settings, session)?.map(|shelf| Volume { name: shelf.name, target: String::from(shelf.target) });
 

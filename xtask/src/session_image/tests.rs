@@ -172,6 +172,9 @@ fn the_build_hands_the_dockerfile_every_argument_it_declares_with_what_is_pinned
         ("CLAUDE_CHANNEL", String::from("latest")),
         ("CLAUDE_VERSION", String::from("2.1.310")),
         ("CLAUDE_RELEASE_FINGERPRINT", String::from(pins::CLAUDE_RELEASE_FINGERPRINT)),
+        ("SCCACHE_VERSION", String::from(pins::SCCACHE_VERSION)),
+        ("SCCACHE_SHA256_AMD64", String::from(pins::SCCACHE_SHA256_AMD64)),
+        ("SCCACHE_SHA256_ARM64", String::from(pins::SCCACHE_SHA256_ARM64)),
         ("SESSION_UID", String::from("1001")),
         ("SESSION_GID", String::from("1002")),
     ];

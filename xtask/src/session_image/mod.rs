@@ -106,6 +106,9 @@ impl Request {
             ("CLAUDE_CHANNEL", String::from(channel.name())),
             ("CLAUDE_VERSION", version.to_string()),
             ("CLAUDE_RELEASE_FINGERPRINT", String::from(pins::CLAUDE_RELEASE_FINGERPRINT)),
+            ("SCCACHE_VERSION", String::from(pins::SCCACHE_VERSION)),
+            ("SCCACHE_SHA256_AMD64", String::from(pins::SCCACHE_SHA256_AMD64)),
+            ("SCCACHE_SHA256_ARM64", String::from(pins::SCCACHE_SHA256_ARM64)),
             ("SESSION_UID", self.uid.to_string()),
             ("SESSION_GID", self.gid.to_string()),
         ];
