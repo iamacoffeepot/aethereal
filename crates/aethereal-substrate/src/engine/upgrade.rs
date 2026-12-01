@@ -1,25 +1,28 @@
 //! Guests moving onto their kinds' new code, a publish's group at a time: between steps, where the engine holds every
 //! part, each publish's group that is behind its heads is looked at, in the order of the publishes, and moves whole or
-//! not at all (ADR-0054).
+//! not at all, once its old code has taken what is on its way to it that its new code would not (ADR-0054).
 
 #[cfg(any(test, feature = "harness"))]
 use super::outside;
 use super::{Engine, Held, Holding, part};
 use crate::heads::{self, Became, HEADS};
-use crate::{BySeat, Context, lives, log};
+use crate::stream::Queued;
+use crate::{BySeat, Context, lives, log, stages};
 use aethereal_actor::{
-    BlobId, Bytes, Declared, Effect, Fault, Guests, Level, LiveGuest, MailId, Moving, Seated, Staged, Table, Unkept,
-    Unstaged, Upgrade, What, unkept,
+    Awaited, BlobId, Bytes, Declared, Effect, Fault, Guests, Level, LiveGuest, MailId, Moving, Seated, Staged, Table,
+    Tied, Unkept, Unstaged, Upgrade, WaitsOn, What, unkept,
 };
-use aethereal_data::{ActorId, ActorPath, KindName};
+use aethereal_data::{ActorId, ActorPath, KindId, KindName};
 use std::slice;
 
-/// A guest of a publish's group: where it sits, its kind, and its kind's head (ADR-0054).
+/// A guest of a publish's group: where it sits, what the type of the code it runs declares, its kind's head, and what
+/// the head's type of its kind declares (ADR-0054).
 struct Member {
     me: Seated,
     part: usize,
-    kind: KindName,
+    was: &'static Declared,
     head: Bytes,
+    onto: &'static Declared,
 }
 
 /// The guests of a publish's group, and whether what they are relied on for lets the group move.
@@ -36,6 +39,49 @@ enum Checked {
     /// The guest `guest`, of the kind `kind`, is relied on for what its new code does not keep, by the holder outside
     /// the group `unkept` names, with the reliance: the group is parked.
     Unkept { guest: ActorId, kind: KindName, unkept: Unkept },
+}
+
+/// What holds a group whose every guest answered `Now` from moving (ADR-0054).
+#[derive(Clone, Copy)]
+struct Holds {
+    /// Where among the group's guests the guest is whose old code is to take it.
+    at: usize,
+    on: WaitsOn,
+    /// Whether a guest of the group sent it: mail one guest sent another, or an ask one guest waits on that it asked of
+    /// another. Only a step held so counts toward `most_flush_steps`: what comes from outside the group stops without
+    /// the group's doing, and an ask of an actor outside it has its own due time.
+    within: bool,
+}
+
+/// What waits in the parts a group's guests sit in, as the flush reads it.
+struct Queue {
+    /// The item that holds the group that names its guest, as [`sooner`] picks it: none when nothing that waits does.
+    first: Option<Holds>,
+    /// Each ask of a guest of the group whose request or answer waits between two of its guests: the asker's id's bits,
+    /// and its count of the ask.
+    asked: Vec<(u64, u64)>,
+}
+
+/// What a guest stays subscribed to that its new code has no handler for, which parks its group (ADR-0054).
+#[derive(Clone, Copy)]
+enum Unheeded {
+    /// The endings of the actors it watches whose endings are still to come.
+    Endings,
+    /// The stage of this kind (ADR-0020).
+    Stage(KindId),
+}
+
+impl Unheeded {
+    /// Why a group is parked on a guest that stays subscribed to it.
+    fn reason(self) -> String {
+        match self {
+            Self::Endings => String::from("it watches an actor whose ending its new code has no handler for"),
+            Self::Stage(stage) => {
+                let bits = stages::key(stage);
+                format!("it is subscribed to the stage of kind {bits:#018x}, which its new code has no handler for")
+            }
+        }
+    }
 }
 
 impl Engine {
@@ -55,8 +101,11 @@ impl Engine {
     }
 
     /// Looks at the group of the publish numbered `publish`: let go of when no guest is behind its heads; parked when
-    /// one is relied on, for what its new code does not keep, by a holder outside it; held by a guest that answers
-    /// `Later`; and moved when every guest answers `Now` and is staged onto its new code.
+    /// one is relied on, for what its new code does not keep, by a holder outside it, or stays subscribed to what its new
+    /// code has no handler for; held by a guest that answers `Later`, or by what is on its way to a guest that its new
+    /// code would not take as its old code does, until it has waited `most_flush_steps` steps on what its guests sent
+    /// one another, when it is parked; and moved when every guest answers `Now`, nothing is on its way that holds it,
+    /// and every guest is staged onto its new code.
     fn look(&mut self, publish: u64) {
         let Gathered { members, checked } = self.group_of(publish);
         if members.is_empty() {
@@ -68,10 +117,160 @@ impl Engine {
             self.park(publish, &members, (guest, kind), reason);
             return;
         }
-        let asks_now = self.ask_each(publish, &members);
-        if asks_now {
-            self.move_each(publish, members);
+        if let Some((at, unheeded)) = self.unheeded(&members) {
+            let Member { me, onto, .. } = members[at];
+            self.park(publish, &members, (me.id, onto.name().clone()), unheeded.reason());
+            return;
         }
+        let asks_now = self.ask_each(publish, &members);
+        if !asks_now {
+            return;
+        }
+        if let Some(Holds { at, on, within }) = self.on_its_way(&members) {
+            let Member { me, onto, .. } = members[at];
+            // Its guests keep sending one another what their new code drops, or keep asking one another what it does
+            // not take the answer to as their old code does. What comes from outside the group stops without it.
+            let most = self.most_flush_steps;
+            let is_past_most = self.heads.shard(HEADS).flushed_after(publish, self.step) > u64::from(most.get());
+            let is_spent = within && is_past_most;
+            if is_spent {
+                let reason = format!("it waited {most} steps, the most a group waits, on {}", on.what());
+                self.park(publish, &members, (me.id, onto.name().clone()), reason);
+                return;
+            }
+            let became = Became::Waiting { guest: me.id, kind: onto.name().clone(), on, within, step: self.step };
+            self.heads.fold_records([heads::looked(publish, became)], &[]);
+            return;
+        }
+
+        self.move_each(publish, members);
+    }
+
+    /// Where among `members` the first guest is that stays subscribed to what its new code has no handler for, and
+    /// what that is: the endings of actors it watches that are still to come, or a stage. The next such ending, or
+    /// the stage's next sending, would be handed to code with no handler for it, which traps its instance, and only
+    /// the watched actor's ending or the guest's own word ends either, so waiting would not clear it (ADR-0020,
+    /// ADR-0054). None when no guest does. Read between steps, as the views stand.
+    fn unheeded(&self, members: &[Member]) -> Option<(usize, Unheeded)> {
+        for (at, member) in members.iter().enumerate() {
+            let Member { me, was, onto, .. } = *member;
+            // Only a type with a handler for endings watches, so the watches are walked only for a guest whose new
+            // code drops it.
+            let drops_endings = was.handles_endings() && !onto.handles_endings();
+            if drops_endings {
+                let watches = self.watches.shards().any(|part| part.is_watching(me.id));
+                if watches {
+                    return Some((at, Unheeded::Endings));
+                }
+            }
+            // A stage its old code handles is one it may be subscribed to.
+            let heeds = |stage| onto.stages(stage) || !self.stages.shard(stages::key(stage)).subscribes(stage, me.id);
+            if let Some(stage) = was.unstaged(heeds) {
+                return Some((at, Unheeded::Stage(stage)));
+            }
+        }
+
+        None
+    }
+
+    /// What holds `members`, a group whose every guest answered `Now`, from moving, if anything does: a guest whose
+    /// old code is to take what is on its way to it, and what that is. An ask it waits on whose answer its new code
+    /// has no handler for, or would hand with another kind of context than the ask kept; mail its old code takes and
+    /// its new code does not, or, for a request, does not answer with the kind its old code does; or the ending of an
+    /// actor it watched, when its new code has no handler for endings. Each would be dropped by the move, or handed
+    /// to code that does not take it as it was proven to be (ADR-0054). Of several, the first guest held by what its
+    /// guests sent one another, then the first held at all: an ask before mail. None when the group may move.
+    ///
+    /// Each guest's asks are read in its seat, and the items waiting in each part a guest sits in are read once.
+    fn on_its_way(&self, members: &[Member]) -> Option<Holds> {
+        let mut by_id: Vec<(u64, usize)> =
+            members.iter().enumerate().map(|(at, member)| (member.me.id.bits(), at)).collect();
+        by_id.sort_unstable();
+        let member_at = |bits: u64| by_id.binary_search_by_key(&bits, |(member, _)| *member).ok().map(|at| by_id[at].1);
+        let Queue { first, mut asked } = self.queued_for(members, &member_at);
+        asked.sort_unstable();
+
+        let mut held = None;
+        for (at, member) in members.iter().enumerate() {
+            let Some(waits) = self.actors[member.part].get(member.me) else {
+                continue;
+            };
+            for (count, awaited) in waits.waiting.awaits() {
+                if hands_alike(member.was, member.onto, awaited.asking().answer) {
+                    continue;
+                }
+                let is_request = matches!(awaited, Awaited::Request(_));
+                let within = is_request && self.asked_within(members, (member.me, count), &asked);
+                held = Some(sooner(held, Holds { at, on: WaitsOn::Ask, within }));
+            }
+        }
+
+        first.into_iter().fold(held, |held, other| Some(sooner(held, other)))
+    }
+
+    /// What waits, between steps, in the parts the guests of `members` sit in, for one of them, whose index among them
+    /// `member_at` finds by its id's bits: the item that holds the group that names its guest, when one does; and the
+    /// asks of a guest of it that another is still to answer, or whose answer from
+    /// another waits, by its id's bits and its count of the ask.
+    fn queued_for(&self, members: &[Member], member_at: &impl Fn(u64) -> Option<usize>) -> Queue {
+        let mut parts: Vec<usize> = members.iter().map(|member| member.part).collect();
+        parts.sort_unstable();
+        parts.dedup();
+
+        let mut queue = Queue { first: None, asked: Vec::new() };
+        for part in parts {
+            for (to, queued) in self.streams.at(part).queued() {
+                let Some(at) = member_at(to) else {
+                    continue;
+                };
+                let Member { was, onto, .. } = members[at];
+                let (holds, within) = match queued {
+                    Queued::Ended => (was.handles_endings() && !onto.handles_endings(), false),
+                    Queued::Mail { id, envelope } => {
+                        let kind = envelope.kind;
+                        let within = member_at(id.sender.bits()).is_some();
+                        match envelope.tying.tie(id.count).read() {
+                            // An answer is handed as its ask says, which the ask's own check reads.
+                            Tied::Answers(count) | Tied::Unanswered(count) => {
+                                if within {
+                                    queue.asked.push((to, count));
+                                }
+                                (false, within)
+                            }
+                            Tied::Asks(count) => {
+                                if within {
+                                    queue.asked.push((id.sender.bits(), count));
+                                }
+                                (was.handles_mail_of(kind) && !answers_alike(was, onto, kind), within)
+                            }
+                            Tied::Tell => (was.handles_mail_of(kind) && !onto.handles_mail_of(kind), within),
+                        }
+                    }
+                };
+                if holds {
+                    let on = match queued {
+                        Queued::Ended => WaitsOn::Ending,
+                        Queued::Mail { .. } => WaitsOn::Mail,
+                    };
+                    queue.first = Some(sooner(queue.first, Holds { at, on, within }));
+                }
+            }
+        }
+
+        queue
+    }
+
+    /// Whether the ask the guest `asker` of `members` waits on, of the count paired with it, was asked of another guest
+    /// of them: that guest still holds it, or, as `between` says, sorted, its request or its answer waits between them.
+    fn asked_within(&self, members: &[Member], (asker, count): (Seated, u64), between: &[(u64, u64)]) -> bool {
+        let is_on_its_way = between.binary_search(&(asker.id.bits(), count)).is_ok();
+        let is_held = members.iter().any(|member| {
+            let held = self.actors[member.part].get(member.me);
+
+            held.is_some_and(|held| held.debts.owes(asker, count))
+        });
+
+        is_on_its_way || is_held
     }
 
     /// The guests of the group of the publish numbered `publish`: each live guest of a kind whose head that publish
@@ -101,11 +300,11 @@ impl Engine {
                 };
                 if moving.is_behind(head.blob().id(), &mut instances[part]) {
                     behind.push((guest, onto));
-                    members.push(Member { me, part, kind: kind.clone(), head: head.blob().clone() });
+                    members.push(Member { me, part, was: guest.declared, head: head.blob().clone(), onto });
                 }
             });
         }
-        members.sort_by(|a, b| (&a.kind, a.me.id.bits()).cmp(&(&b.kind, b.me.id.bits())));
+        members.sort_by(|a, b| (a.onto.name(), a.me.id.bits()).cmp(&(b.onto.name(), b.me.id.bits())));
         behind.sort_by(|(a, _), (b, _)| (a.declared.name(), a.id.bits()).cmp(&(b.declared.name(), b.id.bits())));
 
         let checked = match unkept(&*table, &behind) {
@@ -146,7 +345,9 @@ impl Engine {
             match asked {
                 Ok(Upgrade::Now) => {}
                 Ok(Upgrade::Later) => {
-                    let became = Became::Waiting { guest: me.id, kind: member.kind.clone(), step: self.step };
+                    let kind = member.onto.name().clone();
+                    let on = WaitsOn::Later;
+                    let became = Became::Waiting { guest: me.id, kind, on, within: false, step: self.step };
                     self.heads.fold_records([heads::looked(publish, became)], &[]);
                     return false;
                 }
@@ -185,7 +386,7 @@ impl Engine {
                     match unstaged {
                         Unstaged::Refused { reason, ended } => {
                             self.end(ended);
-                            self.park(publish, &members, (me.id, member.kind.clone()), reason);
+                            self.park(publish, &members, (me.id, member.onto.name().clone()), reason);
                         }
                         Unstaged::Broke(broken) => self.end(broken.ended),
                     }
@@ -198,7 +399,7 @@ impl Engine {
         let mut effects = Vec::with_capacity(members.len());
         let mut said = Vec::with_capacity(members.len());
         for (member, staged) in members.into_iter().zip(staged) {
-            let Member { me, part, kind, .. } = member;
+            let Member { me, part, onto, .. } = member;
             let (made, absent) = (staged.made(), staged.absent().to_vec());
             {
                 let Self { actors, instances, .. } = self;
@@ -220,7 +421,7 @@ impl Engine {
             };
             said.push(log::said(me, Level::Info, format!("moved to publish {publish}; absent: {listed}")));
             effects.push(Effect::new(me, What::Moved { made }));
-            moved.push((kind, absent));
+            moved.push((onto.name().clone(), absent));
         }
         self.log.fold_records(said, &[]);
         self.heads.fold_records([heads::looked(publish, Became::Moved(moved))], &[]);
@@ -286,6 +487,44 @@ impl Engine {
             self.expected[part] = self.expect(part);
         }
         self.waiting.extend(0..self.seating.len());
+    }
+}
+
+/// Whether the new code `onto` hands the answer of the kind `answer`, to an ask the old code `was` made, the context the
+/// ask kept: it has a handler for the answer, of the context kind the old code's handler has (ADR-0017, ADR-0054).
+fn hands_alike(was: &Declared, onto: &Declared, answer: KindId) -> bool {
+    let context = onto.context_of(answer);
+    let is_handled = context.is_some();
+    let is_same = context == was.context_of(answer);
+
+    is_handled && is_same
+}
+
+/// Whether the new code `onto` answers a request of `kind` as the old code `was` does: it lists the kind, and answers
+/// it with the kind its old code's handler does, or with nothing as it does; or, as the old code, takes it only by a
+/// fallback or a stage's handler. What a reliance's `kept_by` reads, for a request on its way (ADR-0054).
+fn answers_alike(was: &Declared, onto: &Declared, kind: KindId) -> bool {
+    let is_handled = onto.handles_mail_of(kind);
+    let is_same = onto.answers_with(kind) == was.answers_with(kind);
+
+    is_handled && is_same
+}
+
+/// `held`, when there is one, or `other`, whichever names the guest a group is held by: one held by what its guests sent one another
+/// before one held by what came from outside it, then the first guest, then the one found first.
+fn sooner(held: Option<Holds>, other: Holds) -> Holds {
+    let Some(held) = held else {
+        return other;
+    };
+    let is_within_first = other.within && !held.within;
+    let is_alike = other.within == held.within;
+    let is_earlier = is_alike && other.at < held.at;
+    let is_sooner = is_within_first || is_earlier;
+
+    if is_sooner {
+        other
+    } else {
+        held
     }
 }
 

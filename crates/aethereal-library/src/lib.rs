@@ -22,6 +22,6 @@ pub use library::{Library, LibraryConfig};
 pub use publish::{Holder, Made, ModulesPublished, PublishModules, Unloaded};
 #[cfg(feature = "tools")]
 pub use tool::{
-    BehindGuest, Calling, GuestStanding, HeadRecord, HolderRecord, LibraryTool, LibraryToolConfig, ModuleRecord,
-    Publish, PublishRecord, ReadUpgrades, Upgrading,
+    BehindGuest, Calling, GuestStanding, GuestWaits, HeadRecord, HolderRecord, LibraryTool, LibraryToolConfig,
+    ModuleRecord, Publish, PublishRecord, ReadUpgrades, Upgrading,
 };

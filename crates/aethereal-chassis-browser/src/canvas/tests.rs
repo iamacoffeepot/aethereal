@@ -1,7 +1,9 @@
 //! The canvas's tests: what the page's pointer and wheel events read as, in the canvas's pixels and its buttons, the
 //! text a key typed, and how many pixels the canvas is drawn at.
 
-use super::dom::{Canvas, Density, Measured, Pointing, button_of, css_pixels, is_chord, typed};
+use super::dom::{
+    Alt, Canvas, Density, Measured, Modifiers, Pointing, button_of, css_pixels, is_chord, prevents_default, typed,
+};
 use aethereal_window::{Button, Event};
 
 /// Every device pixel of the screen.
@@ -135,4 +137,53 @@ fn alt_gr_is_not_a_chord_while_plain_ctrl_and_meta_are() {
     assert_eq!(typed("@", false, is_chord(true, false, true)), Some(String::from("@")));
     assert_eq!(typed("{", false, is_chord(true, false, true)), Some(String::from("{")));
     assert_eq!(typed("c", false, is_chord(true, false, false)), None);
+}
+
+#[test]
+fn browser_defaults_are_prevented_for_canvas_navigation_keys_unless_composing_or_in_a_browser_chord() {
+    // Catches Tab moving focus off the canvas, Space/arrows/PageUp/PageDown/Home/End scrolling the page,
+    // Backspace/slash/apostrophe triggering browser navigation or quick-find, or preventDefault interfering with
+    // IME composition, browser shortcut chords (Ctrl/Meta/Alt), or function keys.
+    let plain = Modifiers::default();
+    let ctrl = Modifiers { ctrl: true, ..plain };
+    let meta = Modifiers { meta: true, ..plain };
+    let alt = Modifiers { alt: Alt::of(true, false), ..plain };
+    let alt_gr = Modifiers { ctrl: true, alt: Alt::of(true, false), ..plain };
+    let alt_graph = Modifiers { alt: Alt::of(false, true), ..plain };
+    assert_eq!(Alt::of(false, false), Alt::None);
+    assert_eq!(Alt::of(true, true), Alt::Graph);
+
+    for key in [
+        "Tab",
+        " ",
+        "ArrowUp",
+        "ArrowDown",
+        "ArrowLeft",
+        "ArrowRight",
+        "PageUp",
+        "PageDown",
+        "Home",
+        "End",
+        "Backspace",
+        "/",
+        "'",
+    ] {
+        assert!(prevents_default(key, false, plain.is_browser_chord()), "{key} prevents default on focused canvas");
+        assert!(!prevents_default(key, true, plain.is_browser_chord()), "{key} keeps default while IME composes");
+        assert!(!prevents_default(key, false, ctrl.is_browser_chord()), "Ctrl+{key} keeps browser shortcut");
+        assert!(!prevents_default(key, false, meta.is_browser_chord()), "Meta+{key} keeps browser shortcut");
+        assert!(!prevents_default(key, false, alt.is_browser_chord()), "Alt+{key} keeps browser shortcut");
+    }
+
+    for key in ["w", "`", "Enter", "Escape", "F5", "F11", "F12"] {
+        assert!(!prevents_default(key, false, plain.is_browser_chord()), "{key} leaves default untouched");
+    }
+
+    assert!(!alt_gr.is_browser_chord(), "AltGr (Ctrl+Alt) is not a browser chord");
+    assert!(!alt_graph.is_browser_chord(), "AltGraph is not a browser chord");
+    assert!(!alt_gr.is_typing_chord(), "AltGr types characters");
+    assert!(!alt_graph.is_typing_chord(), "AltGraph types characters");
+    assert!(alt.is_browser_chord(), "plain Alt is a browser chord");
+    assert!(!alt.is_typing_chord(), "plain Alt does not block typed characters");
+    assert!(prevents_default("/", false, alt_gr.is_browser_chord()), "AltGr+/ still prevents quick-find");
 }

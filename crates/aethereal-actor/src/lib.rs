@@ -111,7 +111,7 @@ pub use job::{JobList, JobType, Lending, Outcome, Produced, lending};
 pub use log::{ActorName, Entry, KeptLog, Logged, Named, Recent, RecentRing, Recorded};
 pub use macros::{Guard, Sent, actor, protocol};
 pub use mail::{Mail, MailId, SentAs};
-pub use moves::{Behind, HeadMoves, Moves, Standing, Standings};
+pub use moves::{Behind, HeadMoves, Moves, Standing, Standings, WaitsOn};
 pub use path::{
     Beneath, Child, Fits, Follow, HasRoot, Here, HoldsRoot, MadeAfter, NeedsIn, Ordered, Parent, Path, PathTo, Placed,
     RootAbove, Rooted, Skip, There, TypeSegment, Walked, child, parent, path,

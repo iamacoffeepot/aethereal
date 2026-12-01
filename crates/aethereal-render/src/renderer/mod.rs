@@ -1980,10 +1980,7 @@ impl Kept {
 
     /// The main frame of the window `windowed`.
     fn main_of<'a>(&'a self, windowed: &'a Windowed) -> &'a Walk {
-        match windowed.main {
-            Main::Own => &windowed.own,
-            Main::Made(id) => self.frames.get(id).unwrap_or(&windowed.own),
-        }
+        main_of(windowed, &self.frames)
     }
 
     /// Keeps each frame of `frames`, just drawn onto its window, as the window's last, on `encoder`.
@@ -2008,10 +2005,7 @@ impl Kept {
 
     /// The frame `frame` names: a window's main frame, or one kept under its id. None when there is none.
     fn walk(&self, frame: Frame) -> Option<&Walk> {
-        match frame {
-            Frame::Main(window) => self.main(window),
-            Frame::Texture(id) => self.frames.get(id.id),
-        }
+        walk_in(&self.windows, &self.frames, frame)
     }
 
     /// What the copy of `region`, in the end's pixels, of the target at `target` of `frame` reads: the target's kind,
@@ -3725,5 +3719,21 @@ fn binding_type(kind: BindingKind) -> wgpu::BindingType {
             multisampled: false,
         },
         BindingKind::Sampler => wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+    }
+}
+
+/// The main frame of `windowed`, among `frames`.
+fn main_of<'a>(windowed: &'a Windowed, frames: &'a Weighed<Walk>) -> &'a Walk {
+    match windowed.main {
+        Main::Own => &windowed.own,
+        Main::Made(id) => frames.get(id).unwrap_or(&windowed.own),
+    }
+}
+
+/// The frame `frame` names among `windows` and `frames`: none when there is none.
+fn walk_in<'a>(windows: &'a [Windowed], frames: &'a Weighed<Walk>, frame: Frame) -> Option<&'a Walk> {
+    match frame {
+        Frame::Main(window) => windows.iter().find(|windowed| windowed.window == window).map(|w| main_of(w, frames)),
+        Frame::Texture(id) => frames.get(id.id),
     }
 }

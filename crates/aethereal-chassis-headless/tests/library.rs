@@ -13,8 +13,8 @@ use aethereal_data::{ActorPath, Budget, FilePath, Kind, KindId, KindName, PathSe
 use aethereal_files::Files;
 use aethereal_guest_echo as echo;
 use aethereal_library::{
-    Defaulted, Defaults, GuestStanding, HeadRecord, HolderRecord, Library, LibraryTool, LibraryToolConfig, Publish,
-    PublishRecord, ReadUpgrades, Upgrading,
+    Defaulted, Defaults, GuestStanding, GuestWaits, HeadRecord, HolderRecord, Library, LibraryTool, LibraryToolConfig,
+    Publish, PublishRecord, ReadUpgrades, Upgrading,
 };
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{Halted, Head, Host, Lifecycle, Program};
@@ -381,10 +381,11 @@ fn upgrades_shows_the_guest_a_waiting_group_waits_on_and_what_the_group_moved_on
     let mover_path = spoken(running.mover, &mut running.harness);
     let publish = numbered(&record);
     let (waiting, waited) = (listed(&waiting), listed(&waited));
-    let [(path, kind, number, GuestStanding::Later { steps: first })] = waiting.as_slice() else {
+    let [(path, kind, number, GuestStanding::Waiting { on: GuestWaits::Later, steps: first })] = waiting.as_slice()
+    else {
         panic!("one group waits: {waiting:?}");
     };
-    let [(_, _, _, GuestStanding::Later { steps: then })] = waited.as_slice() else {
+    let [(_, _, _, GuestStanding::Waiting { on: GuestWaits::Later, steps: then })] = waited.as_slice() else {
         panic!("the group still waits: {waited:?}");
     };
     assert_eq!((path, kind, *number), (&mover_path, &echo::Mover::NAME, publish), "on the mover, under its publish");

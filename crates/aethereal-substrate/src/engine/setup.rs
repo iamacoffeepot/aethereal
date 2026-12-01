@@ -9,6 +9,7 @@ use aethereal_actor::{
 };
 use aethereal_data::{Encode, Kind};
 use core::marker::PhantomData;
+use core::num::NonZeroU32;
 use core::time::Duration;
 use std::sync::Arc;
 use std::task::Waker;
@@ -133,6 +134,13 @@ impl Setup<()> {
     /// again: 16 MiB unless set (ADR-0042).
     pub fn with_most_kept_bytes(self, bytes: usize) -> Self {
         Self::of(self.engine.with_most_kept_bytes(bytes))
+    }
+
+    /// The engine, which parks a publish's group once it has waited `steps` steps on mail or an ask its guests sent one
+    /// another that its new code would drop, as they keep sending it: 64 unless set (ADR-0054). A step held only by
+    /// what came from outside the group does not count.
+    pub fn with_most_flush_steps(self, steps: NonZeroU32) -> Self {
+        Self::of(self.engine.with_most_flush_steps(steps))
     }
 
     /// The engine, whose log keeps at most `most` entries for each actor: 32 unless set (ADR-0044).
