@@ -148,6 +148,8 @@ pub enum JsonFault {
     OddHexLength,
     /// A character in a hexadecimal string that is not `0`-`9` or `a`-`f`.
     HexDigit,
+    /// A set array contains two equal elements.
+    RepeatedElement,
     /// An array, tuple, byte array, or wrapped option with the wrong number of elements.
     WrongLength { expected: usize, found: usize },
     /// The field the path ends at is absent and its shape is not an option.
@@ -180,6 +182,7 @@ impl fmt::Display for JsonFault {
             Self::NotDecimal => f.write_str("not decimal digits"),
             Self::OddHexLength => f.write_str("odd hexadecimal length"),
             Self::HexDigit => f.write_str("bad hexadecimal digit"),
+            Self::RepeatedElement => f.write_str("repeated set element"),
             Self::WrongLength { expected, found } => {
                 write!(f, "wrong length: expected {expected}, found {found}")
             }

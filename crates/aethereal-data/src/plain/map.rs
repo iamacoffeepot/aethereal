@@ -51,7 +51,7 @@ impl<K: Key, V: Plain> Plain for BTreeMap<K, V> {}
 impl<B: Boundary, K, V> Element<B> for BTreeMap<K, V> {}
 
 impl<T: Key> Schema for BTreeSet<T> {
-    const SHAPE: Shape = Shape::Sequence(&T::SHAPE);
+    const SHAPE: Shape = Shape::Set(&T::SHAPE);
 }
 
 impl<B: Boundary, T: Encode<B>> Encode<B> for BTreeSet<T> {
@@ -143,7 +143,7 @@ impl<B: Boundary, K, V, S> Element<B> for HashMap<K, V, S> {}
 
 #[cfg(feature = "std")]
 impl<T: Key + Hash, S: BuildHasher> Schema for HashSet<T, S> {
-    const SHAPE: Shape = Shape::Sequence(&T::SHAPE);
+    const SHAPE: Shape = Shape::Set(&T::SHAPE);
 }
 
 #[cfg(feature = "std")]

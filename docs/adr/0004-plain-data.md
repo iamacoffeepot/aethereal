@@ -129,7 +129,7 @@ struct PlayerId(u64);
 | `Result<T, E>` | Enum, `Ok` = 0 and `Err` = 1 | |
 | `Vec<T>`, `VecDeque<T>` | Sequence | |
 | `Vec<u8>` | Bytes | |
-| `BTreeSet<T>`, `T: Key` | Sequence | ascending key order, none repeated |
+| `BTreeSet<T>`, `T: Key` | Set | ascending key order, none repeated |
 | `[T; N]` | Array | |
 | `BTreeMap<K, V>`, `K: Key` | Map | ascending key order, none repeated |
 | `()` and tuples to twelve elements | Tuple | |
@@ -137,7 +137,7 @@ struct PlayerId(u64);
 | a derived struct, with named, unnamed, or no fields | Struct | |
 | a derived enum | Enum | |
 
-With the `std` feature, `HashMap<K, V>` is a Map and `HashSet<T>` a Sequence under the same rules, for `K: Key + Hash` and `T: Key + Hash`. A `BTreeMap` or `BTreeSet` is already in key order and is written as it iterates. A hash map or hash set is sorted by `Ord` on encode.
+With the `std` feature, `HashMap<K, V>` is a Map and `HashSet<T>` a Set under the same rules, for `K: Key + Hash` and `T: Key + Hash`. A `BTreeMap` or `BTreeSet` is already in key order and is written as it iterates. A hash map or hash set is sorted by `Ord` on encode.
 
 A `Box<T>` is its contents. It has `T`'s shape, `T`'s bytes, and `T`'s layout, so boxing a field changes no schema and no kind id (ADR-0006). The box says only where Rust keeps the value. It does not admit a type that contains itself: that type's schema would be a constant that refers to itself (ADR-0003).
 

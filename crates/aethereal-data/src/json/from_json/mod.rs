@@ -67,6 +67,10 @@ impl Walk<'_, '_> {
                 let child_index = *child;
                 self.sequence(at, child_index, value, out)
             }
+            SchemaNode::Set(child) => {
+                let child_index = *child;
+                self.set(at, child_index, value, out)
+            }
             SchemaNode::Array { element, length } => {
                 let element_index = *element;
                 let length_value = *length;
@@ -202,6 +206,38 @@ impl Walk<'_, '_> {
         write_count(out, elements.len())?;
         for (position, element) in elements.iter().enumerate() {
             self.value(child_at, element, out).map_err(|error| error.within(JsonStep::Index(position)))?;
+        }
+        Ok(())
+    }
+
+    /// Reads a set's elements from an array, sorted into ADR-0002 key order, refusing duplicates.
+    fn set(&self, at: At<'_>, child: u32, value: &Value<'_>, out: &mut Vec<u8>) -> Result<(), JsonError> {
+        let Value::Array(span) = value else {
+            return Err(JsonFault::Expected(JsonForm::Array).into());
+        };
+        let span_value = *span;
+        let elements = self.tree.elements(span_value);
+        let child_at = at.child(child)?;
+        let shape = key::shape(child_at)?;
+        let mut entries: Vec<(key::KeyOrder, usize, Vec<u8>)> = Vec::with_capacity(elements.len());
+        for (position, element) in elements.iter().enumerate() {
+            let mut buffer = Vec::new();
+            self.value(child_at, element, &mut buffer).map_err(|error| error.within(JsonStep::Index(position)))?;
+            let mut slice = buffer.as_slice();
+            let taken = key::take(shape, &mut slice)
+                .map_err(JsonError::from)
+                .map_err(|error| error.within(JsonStep::Index(position)))?;
+            entries.push((taken.order, position, buffer));
+        }
+        entries.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+        for pair in entries.windows(2) {
+            if pair[0].0 == pair[1].0 {
+                return Err(JsonError::from(JsonFault::RepeatedElement).within(JsonStep::Index(pair[1].1)));
+            }
+        }
+        write_count(out, entries.len())?;
+        for (_, _, buffer) in entries {
+            out.extend_from_slice(&buffer);
         }
         Ok(())
     }

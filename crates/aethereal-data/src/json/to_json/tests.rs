@@ -3,7 +3,7 @@
 use super::to_json;
 use crate::json::rows::rows;
 use crate::{Budget, DecodeError, Json, JsonFault, Plain, Schema, SchemaNodes};
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -168,4 +168,19 @@ fn budget_exactly_covers_tick() {
     assert_eq!(budget.remaining(), 0);
     let mut short = Budget::new(len - 1);
     assert!(to_json(&row.schema, &row.bytes, &mut short).is_err());
+}
+
+#[test]
+fn unordered_or_repeated_set_elements_are_refused() {
+    // Catches `to_json` writing unsorted or duplicate set bytes without checking ADR-0002 key order.
+    let schema = SchemaNodes::of(&<BTreeSet<u8> as Schema>::SHAPE);
+    let mut budget = Budget::new(1024);
+    let unordered =
+        to_json(&schema, &[0x02, 0x00, 0x00, 0x00, 0x02, 0x01], &mut budget).map(|_| ()).map_err(|error| error.fault());
+    assert_eq!(unordered, Err(JsonFault::Decode(DecodeError::KeyOrder)));
+
+    let mut budget = Budget::new(1024);
+    let repeated =
+        to_json(&schema, &[0x02, 0x00, 0x00, 0x00, 0x01, 0x01], &mut budget).map(|_| ()).map_err(|error| error.fault());
+    assert_eq!(repeated, Err(JsonFault::Decode(DecodeError::KeyOrder)));
 }

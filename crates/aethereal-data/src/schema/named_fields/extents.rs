@@ -102,7 +102,7 @@ impl<'a> Extents<'a> {
                     other => return Err(DecodeError::InvalidOption(other)),
                 }
             }
-            SchemaNode::Sequence(element) => {
+            SchemaNode::Sequence(element) | SchemaNode::Set(element) => {
                 let left = read_count(&mut self.input)?;
                 steps.push(Step::Many { node: *element, left });
             }
@@ -210,6 +210,7 @@ fn size_of(node: &SchemaNode, earlier: &[Size]) -> Size {
         | SchemaNode::Json
         | SchemaNode::Option(_)
         | SchemaNode::Sequence(_)
+        | SchemaNode::Set(_)
         | SchemaNode::Map { .. }
         | SchemaNode::Enum { .. } => Size::Varies,
         SchemaNode::Reference { written, .. } => size_at(earlier, *written),

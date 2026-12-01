@@ -50,7 +50,7 @@ pub enum Fields {
 }
 ```
 
-`Json`, a JSON value carried as its text, was added to the vocabulary by ADR-0038.
+`Json`, a JSON value carried as its text, was added to the vocabulary by ADR-0038. `Set(&'static Shape)` / `SchemaNode::Set(u32)` was added so sets (`BTreeSet`, `HashSet`) carry their key-order and uniqueness invariant into schemas, JSON conversion (`from_json` sorts and refuses duplicates), and JSON Schema (`uniqueItems: true`).
 
 A struct with unnamed fields (`struct Pair(u32, u32)`) is `Struct` with fields named by position, `"0"` and `"1"`. A variant with no fields is `Unnamed(&[])`.
 
@@ -115,4 +115,4 @@ There are two forms because there are two places a schema lives: `Shape` in a co
 
 - **One recursive form with boxed children.** One type for both places, at the cost of a recursive wire type, a nesting limit in every decoder, and the one type in plain data that contains itself.
 - **A schema built by a function at run time.** Simpler to write than constants, and it gives up computing anything from a schema at compile time.
-- **A larger vocabulary (sets, durations, characters, wide integers).** Each is expressible as a shape already present, so each would be a cost in every language for no new capability.
+- **A larger vocabulary (durations, characters, wide integers).** Each is expressible as a shape already present, so each would be a cost in every language for no new capability. Sets (`Shape::Set`) were later added because their wire invariant (strictly ascending key order with no duplicates) cannot be enforced by a writer that sees only `Sequence`.

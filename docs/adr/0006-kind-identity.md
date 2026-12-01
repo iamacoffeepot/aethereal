@@ -109,6 +109,8 @@ A shape's **layout hash** is the hash of one tag byte followed by the shape's pa
 
 `Json` was added by ADR-0038 with the tag `12` and nothing after it, so it never hashes as String does.
 
+A set (`Shape::Set`) has the tag `14`, then the layout hash of its element shape.
+
 A reference (ADR-0016) has the tag `13`, then the kinds its protocol names, as a **set**: their count, then for each kind, ascending by its key, its key and the key of what it is answered with, or eight zero bytes for a kind that is told. A handler answers with one kind or none (ADR-0059), so a kind has one answer. A kind a named protocol lists twice is written once, with the answer of its first entry. A reference is always written as the same sixteen bytes, and a tuple of tells is the set with no answers, so neither is written.
 
 **A reference names each kind by its key.** A named kind's key is the hash of its name's UTF-8 bytes, and does not depend on its layout. Any other kind's key is its id. So a kind's id depends on another kind's layout only through the generic kinds its references name: `aether.window.pointed` holds, for a release, a reference to the actor it was over, which hears `aether.window.pointed`, and the reference names it by its name, so it is hashed as every kind is. A generic kind that reaches itself through references that name only generic kinds would need its own id to compute it, and does not build.

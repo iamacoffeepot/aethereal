@@ -85,6 +85,11 @@ impl Walk<'_> {
                 self.value(at.child(*child)?)?;
                 self.out.push('}');
             }
+            SchemaNode::Set(child) => {
+                self.out.push_str("{\"type\":\"array\",\"items\":");
+                self.value(at.child(*child)?)?;
+                self.out.push_str(",\"uniqueItems\":true}");
+            }
             SchemaNode::Array { element, length } => self.array(at, *element, *length)?,
             SchemaNode::Map { key, value } => self.map(at, *key, *value)?,
             SchemaNode::Tuple { elements } => self.positional(at, elements)?,

@@ -67,6 +67,7 @@ enum Nameless {
     Json,
     Option(u32),
     Sequence(u32),
+    Set(u32),
     Array {
         element: u32,
         length: u32,
@@ -180,6 +181,7 @@ fn nameless(node: &SchemaNode, earlier: &[u32], protocols: Protocols) -> Nameles
         SchemaNode::Json => Nameless::Json,
         SchemaNode::Option(child) => Nameless::Option(class_at(earlier, *child)),
         SchemaNode::Sequence(child) => Nameless::Sequence(class_at(earlier, *child)),
+        SchemaNode::Set(child) => Nameless::Set(class_at(earlier, *child)),
         SchemaNode::Array { element, length } => {
             Nameless::Array { element: class_at(earlier, *element), length: *length }
         }

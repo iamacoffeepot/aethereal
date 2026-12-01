@@ -177,6 +177,7 @@ impl NumberForm {
             | SchemaNode::Json
             | SchemaNode::Option(_)
             | SchemaNode::Sequence(_)
+            | SchemaNode::Set(_)
             | SchemaNode::Array { .. }
             | SchemaNode::Map { .. }
             | SchemaNode::Struct { .. }
@@ -372,7 +373,7 @@ impl Form {
                 };
                 Self::size(at, *first, *second)
             }
-            SchemaNode::Sequence(element) => Self::list(at, *element),
+            SchemaNode::Sequence(element) | SchemaNode::Set(element) => Self::list(at, *element),
             SchemaNode::Integer(_)
             | SchemaNode::Float(_)
             | SchemaNode::Json
