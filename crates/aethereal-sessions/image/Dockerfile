@@ -65,9 +65,10 @@ RUN rustup component add clippy rustfmt rust-src \
 # repository below.
 # ripgrep: the fast search Claude Code reaches for in a large tree.
 # jq: reading and writing JSON from the shell, as Claude Code's own stream and Docker's answers are.
+# mold: fast linker for Linux builds (amd64 and arm64), leaving wasm32 targets on rust-lld.
 # python3: small scripts, which a coding session writes often.
 RUN apt-get update \
-    && apt-get install --yes --no-install-recommends ca-certificates git jq python3 ripgrep \
+    && apt-get install --yes --no-install-recommends ca-certificates git jq mold python3 ripgrep \
     && rm -rf /var/lib/apt/lists/*
 
 # Claude Code, at the exact version asked, from Anthropic's apt repository of the channel: apt verifies the
@@ -91,6 +92,10 @@ RUN groupadd --gid "${SESSION_GID}" session \
         --shell /bin/bash session \
     && mkdir --parents /session/home /session/target /session/cargo \
     && chown "${SESSION_UID}:${SESSION_GID}" /session/home /session/target /session/cargo
+
+# Use `mold` for native Linux targets (both amd64 and arm64) without affecting `wasm32-unknown-unknown` guest builds.
+ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold" \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold"
 
 USER ${SESSION_UID}:${SESSION_GID}
 WORKDIR /session/home
