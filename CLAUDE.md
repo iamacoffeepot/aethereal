@@ -4,18 +4,18 @@ Guidance for Claude Code working in this repository. The code wins where this fi
 
 ## Status
 
-Pre-1.0 Rust project (edition 2024). A game engine: a thin native or browser **host** owns I/O, GPU, and audio and runs **actors**, which communicate only by **mail**. The repository is built one piece at a time, lowest layer first, and holds only what has entered so far — read the tree, do not assume a crate exists.
+Pre-1.0 Rust project (edition 2024). A game engine: a thin native or browser **chassis** (the `Host` trait) owns I/O, GPU, and audio and runs **actors**, which communicate only by **mail**. The repository is built one piece at a time, lowest layer first, and holds only what has entered so far — read the tree, do not assume a crate exists.
 
 Load-bearing design is recorded as ADRs in `docs/adr/NNNN-title.md` (start one from `docs/adr/TEMPLATE.md`). Read the cited ADR before changing what it governs.
 
 ## Entry rules (ADR-0001)
 
 - A piece enters only in its final shape, with its reasons in ADR text here. Nothing is carried in to be reworked later, and a reference to another repository's issue or ADR is not a reason.
-- Every crate builds for `wasm32-unknown-unknown` **as a host**, unless it is a native host crate that says so.
+- Every crate builds for `wasm32-unknown-unknown` **as a host** (a browser chassis), unless it is a native chassis crate that says so.
 - Guest-only code is selected by a feature or custom cfg, never `target_arch = "wasm32"`.
 - Nothing outside the guest-runtime seam names a wasm runtime's types.
 - Nothing blocks, sleeps, or spawns a thread; the scheduler is complete in its single-threaded pumped mode.
-- Time and devices are handed in by the host: no `Instant::now()`, no `block_on`.
+- Time and devices are handed in by the chassis (the `Host` trait): no `Instant::now()`, no `block_on`.
 
 ## Public repository
 
