@@ -24,7 +24,7 @@ use crate::Gpu;
 use crate::shape::ColourFormat;
 use aethereal_data::Plain;
 use aethereal_window::WindowId;
-use front::Handing;
+pub(crate) use front::Handing;
 use std::mem;
 
 /// A window the render root draws to, and the format of its surface: what its config names of each window, as its
@@ -44,6 +44,11 @@ pub enum Surfaced {
     Opened { window: WindowId, format: ColourFormat },
     /// The window's surface is dropped, and its slot taken out of the front: the render root drops its main frame.
     Closed { window: WindowId },
+    /// The window is shown again, at a size, and will be handed frames to draw.
+    Shown { window: WindowId },
+    /// The window is hidden, minimised, covered whole, or of no size: it is handed no frame, and frame reads of it are
+    /// refused `Unshown` until it is shown again.
+    Hidden { window: WindowId },
 }
 
 /// A window's surface, as its chassis keeps it: configured in the format of its own, at the size its window was last
