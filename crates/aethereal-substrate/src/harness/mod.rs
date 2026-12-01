@@ -124,8 +124,8 @@ pub struct Asked<O> {
 
 /// A request asked of the outside, which waits on [`Harness::reply`] or [`Harness::unanswered`]: its contents are
 /// [`Self::request`]. One the test never answers waits, since the outside never ends.
-#[must_use = "a request held is answered, or its asker waits"]
-pub struct Held<K> {
+#[must_use = "a request asked of the outside is answered, or its asker waits"]
+pub struct Requested<K> {
     /// What was asked.
     pub request: K,
     owed: Owed,
@@ -439,12 +439,12 @@ impl<H: Steps> Harness<H> {
         read_as(&arrival).map(Answered::Yes)
     }
 
-    /// Steps until mail of kind `K` asked of the outside has arrived, and answers with it, held.
+    /// Steps until mail of kind `K` asked of the outside has arrived, and answers with it.
     ///
     /// # Errors
     ///
     /// [`Unheard::OtherKind`] when another request came and none of `K`, and [`Unheard::Spent`] when none did.
-    pub fn asked<K: Kind + Decode<Actors>>(&mut self) -> Result<Held<K>, Unheard> {
+    pub fn asked<K: Kind + Decode<Actors>>(&mut self) -> Result<Requested<K>, Unheard> {
         let is_request = |arrival: &Arrival| matches!(arrival.reached(), Reached::Asked(_));
         let taken = self.take::<K>(is_request)?;
         let Reached::Asked(owed) = taken.reached() else {
@@ -452,7 +452,7 @@ impl<H: Steps> Harness<H> {
         };
         let request = read_as(&taken)?;
 
-        Ok(Held { request, owed })
+        Ok(Requested { request, owed })
     }
 
     /// Steps until mail of kind `K` told to the outside has arrived, and reads it.
@@ -466,27 +466,27 @@ impl<H: Steps> Harness<H> {
         read_as(&self.take::<K>(is_told)?)
     }
 
-    /// Answers `held` with `answer`.
+    /// Answers `requested` with `answer`.
     ///
     /// # Errors
     ///
     /// [`Unheard::OtherAnswer`] when the asker waits on another kind, and why it does not encode.
     #[allow(clippy::needless_pass_by_value, reason = "a request is answered once, so it is taken")]
-    pub fn reply<K, A: Kind + Encode<Actors>>(&mut self, held: Held<K>, answer: &A) -> Result<(), Unheard> {
-        self.host.engine().answer_outside(held.owed, answer).map_err(|unsent| match unsent {
+    pub fn reply<K, A: Kind + Encode<Actors>>(&mut self, requested: Requested<K>, answer: &A) -> Result<(), Unheard> {
+        self.host.engine().answer_outside(requested.owed, answer).map_err(|unsent| match unsent {
             Unsent::Unwritten(error) => Unheard::Unwritten(error),
             Unsent::OtherAnswer { wanted, found } => Unheard::OtherAnswer { wanted, found },
         })
     }
 
-    /// Lets `held` go, its asker told `why`: as a receiver that ended, failed, or stayed silent would leave it.
+    /// Lets `requested` go, its asker told `why`: as a receiver that ended, failed, or stayed silent would leave it.
     ///
     /// # Errors
     ///
     /// Never, in practice: a reason is one byte.
     #[allow(clippy::needless_pass_by_value, reason = "a request is let go of once, so it is taken")]
-    pub fn unanswered<K>(&mut self, held: Held<K>, why: Unanswered) -> Result<(), Unheard> {
-        self.host.engine().unanswered_outside(held.owed, why)?;
+    pub fn unanswered<K>(&mut self, requested: Requested<K>, why: Unanswered) -> Result<(), Unheard> {
+        self.host.engine().unanswered_outside(requested.owed, why)?;
 
         Ok(())
     }
