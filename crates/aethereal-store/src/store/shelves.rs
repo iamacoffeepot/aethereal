@@ -141,6 +141,14 @@ impl Shelves {
         Held::Done
     }
 
+    /// The entry `binary` names: none when the store holds no entry of that name or hash.
+    pub fn find(&self, binary: &Binary) -> Option<StoreHash> {
+        match binary {
+            Binary::Named(name) => self.names.get(name).copied(),
+            Binary::Hash(hash) => self.entries.contains_key(hash).then_some(*hash),
+        }
+    }
+
     /// Holds the entry `binary` names for `holder` until it ends, counting it as a use, as [`Shelves::hold`] does, and
     /// names its launch copy: by the name asked, or for a hash, the first name pointing at it in the order of their
     /// bytes, or its first 12 hexadecimal digits when none does.

@@ -1,16 +1,16 @@
-//! One engine the hub spawned: the actor that holds its build, owns its process, and says how its spawn went
-//! (ADR-0040).
+//! One engine the hub spawned: the actor that holds its build, owns its process, places guest modules in its `Code`,
+//! and says how its spawn went (ADR-0040).
 
-use super::{Engines, Spawn};
-use aethereal_actor::{ActorRef, Answered, Beginning, Fault, JobId, Level, Sleep, Slept, Turn, actor, path};
+use super::{Engines, PlaceModules, Placing, Spawn};
+use aethereal_actor::{ActorRef, Answered, Beginning, Fault, JobId, Level, Reply, Sleep, Slept, Turn, actor, path};
 use aethereal_data::{Bound, Plain};
 use aethereal_process::{Environment, Exited, Process, Processes, Start, Started, Stdio, Stop};
-use aethereal_store::{Binary, Launch, Launched, Store, StoreHash};
+use aethereal_store::{Binary, Launch, Launched, Place, Placed, Store, StoreHash};
 use core::mem;
 use core::time::Duration;
 
 /// What a spawn is made from: the binary to launch, the arguments to start it with, the agent's then the link's own
-/// (`--hub`, `--port`, `--hub-token`), and how long its program is given to link.
+/// (`--hub`, `--port`, `--hub-token`), to which the spawn adds `--code`, and how long its program is given to link.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.link.spawned_config")]
 pub struct SpawnedConfig {
@@ -57,11 +57,12 @@ enum Stage {
     /// link once it starts.
     Fetching { args: Vec<String>, link_within_millis: u64 },
     /// `Processes` is asked to start the launch copy, which is given `link_within_millis` to link once it starts.
-    Booting { link_within_millis: u64 },
+    /// `launch` is the store's number of the launch, whose `Code` the program reads.
+    Booting { link_within_millis: u64, launch: u64 },
     /// Its program runs and has not linked: the sleep `patience` is answered once `link_within_millis` has passed.
-    Linking { process: ActorRef<Process>, patience: JobId },
-    /// Its program linked, and the spawn was answered `Linked`.
-    Linked { process: ActorRef<Process> },
+    Linking { process: ActorRef<Process>, patience: JobId, launch: u64 },
+    /// Its program linked, and the spawn was answered `Linked`: modules are placed in the `Code` of `launch`.
+    Linked { process: ActorRef<Process>, launch: u64 },
     /// Its process was asked to stop, as its program did not link in time or the agent terminated it, and the spawn
     /// was answered: its exit is awaited.
     Stopping { process: ActorRef<Process> },
@@ -69,8 +70,10 @@ enum Stage {
 
 /// One engine the hub spawned, beneath `Engines`, keyed by `Engines`' count of spawns (ADR-0040). As it begins it asks
 /// the store to [`Launch`] its binary, so the build is held for as long as it lives, then tells `Engines` the build
-/// it [`Runs`], and asks `Processes` to [`Start`] the launch copy with its arguments, naming itself to be told how the
-/// program exited.
+/// it [`Runs`], and asks `Processes` to [`Start`] the launch copy with its arguments, then `--code` naming the launch's
+/// `Code`, naming itself to be told how the program exited. A flag given twice takes the last, so the engine reads the
+/// `Code` the store made for it whatever the agent's arguments say. Once its engine has linked, `Engines` asks it to
+/// [`PlaceModules`] there, which it asks of the store under its launch.
 ///
 /// It tells `Engines` the [`Spawn`] once, as soon as it is known: `Linked` when `Engines` tells it the engine's id,
 /// `Exited` when the program ends before that, `Unlinked` when it has not linked within `link_within_millis`, its
@@ -106,16 +109,18 @@ impl Spawned {
         let Stage::Fetching { args, link_within_millis } = &mut self.stage else {
             return Ok(());
         };
-        let args = mem::take(args);
-        self.stage = Stage::Booting { link_within_millis: *link_within_millis };
-        let (program, hash) = match answered {
-            Answered::Yes(Launched::Ready { program, hash }) => (program, hash),
+        let mut args = mem::take(args);
+        let link_within_millis = *link_within_millis;
+        let (program, hash, code, launch) = match answered {
+            Answered::Yes(Launched::Ready { program, hash, code, launch }) => (program, hash, code, launch),
             Answered::Yes(Launched::NotStored) => return answer_and_end(turn, &Spawn::NotStored),
             Answered::Yes(Launched::Failed) | Answered::No(_) => {
                 turn.log(Level::Warn, format_args!("no launch copy was made: {answered:?}"));
                 return answer_and_end(turn, &Spawn::Refused);
             }
         };
+        self.stage = Stage::Booting { link_within_millis, launch };
+        args.extend([String::from("--code"), code]);
         turn.to(turn.parent()).send(&Runs { hash })?;
         let start = Start {
             program,
@@ -138,7 +143,7 @@ impl Spawned {
         (answered, Booting): (Answered<Started>, Booting),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Stage::Booting { link_within_millis } = self.stage else {
+        let Stage::Booting { link_within_millis, launch } = self.stage else {
             return Ok(());
         };
         let Answered::Yes(Started::Running { process, .. }) = answered else {
@@ -147,7 +152,7 @@ impl Spawned {
         };
         let until = turn.now() + Duration::from_millis(link_within_millis);
         let patience = turn.run(&Sleep { until }, &Patience)?;
-        self.stage = Stage::Linking { process, patience };
+        self.stage = Stage::Linking { process, patience, launch };
 
         Ok(())
     }
@@ -171,8 +176,8 @@ impl Spawned {
     #[tell]
     fn exited(&mut self, exited: Exited, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let (process, unanswered) = match self.stage {
-            Stage::Linking { process, patience } => (process, Unanswered::Waiting(patience)),
-            Stage::Linked { process } | Stage::Stopping { process } => (process, Unanswered::No),
+            Stage::Linking { process, patience, .. } => (process, Unanswered::Waiting(patience)),
+            Stage::Linked { process, .. } | Stage::Stopping { process } => (process, Unanswered::No),
             Stage::Fetching { .. } | Stage::Booting { .. } => return Ok(()),
         };
         let is_its_process = turn.sender().id() == process.id();
@@ -195,7 +200,7 @@ impl Spawned {
     #[tell]
     fn linked_as(&mut self, linked: LinkedAs, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let is_from_parent = turn.sender().id() == turn.parent().id();
-        let Stage::Linking { process, patience } = self.stage else {
+        let Stage::Linking { process, patience, launch } = self.stage else {
             return Ok(());
         };
         if !is_from_parent {
@@ -203,7 +208,7 @@ impl Spawned {
         }
         turn.cancel(patience);
         turn.to(turn.parent()).send(&Spawn::Linked { engine: linked.engine })?;
-        self.stage = Stage::Linked { process };
+        self.stage = Stage::Linked { process, launch };
 
         Ok(())
     }
@@ -220,12 +225,46 @@ impl Spawned {
             Stage::Linking { process, .. } => {
                 turn.to(process).send(&Stop)?;
             }
-            Stage::Linked { process } => {
+            Stage::Linked { process, .. } => {
                 turn.to(process).send(&Stop)?;
                 self.stage = Stage::Stopping { process };
             }
             Stage::Fetching { .. } | Stage::Booting { .. } | Stage::Stopping { .. } => {}
         }
+
+        Ok(())
+    }
+
+    /// `Engines` asks it to place stored modules in its engine's `Code`: asked of the store under its launch, and
+    /// answered as the store answers. Before its engine has linked, once it is stopping, or from any other actor, it is
+    /// answered `NotLaunched`, as no engine of its is linked to read them.
+    #[request]
+    fn place_modules(&mut self, place: PlaceModules, turn: &mut Turn<'_, Self>) -> Result<Reply<Placed>, Fault> {
+        let is_from_parent = turn.sender().id() == turn.parent().id();
+        let Stage::Linked { launch, .. } = self.stage else {
+            return Ok(Reply::Now(Placed::NotLaunched));
+        };
+        if !is_from_parent {
+            return Ok(Reply::Now(Placed::NotLaunched));
+        }
+        let (held, later) = turn.hold();
+        turn.to(path::<Store>(())).ask(&Place { launch, modules: place.modules }, &Placing { held })?;
+
+        Ok(Reply::Later(later))
+    }
+
+    /// The store's answer to a place, passed on to the request it was asked for: one it never answered fails.
+    #[answer]
+    fn placed(
+        &mut self,
+        (answered, Placing { held }): (Answered<Placed>, Placing),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let placed = match answered {
+            Answered::Yes(placed) => placed,
+            Answered::No(_) => Placed::Failed,
+        };
+        turn.answer(held, &placed)?;
 
         Ok(())
     }

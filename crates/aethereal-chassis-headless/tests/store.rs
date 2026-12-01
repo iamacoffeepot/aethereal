@@ -158,7 +158,7 @@ fn launch(harness: &mut Harness<Headless>, binary: Binary) -> Result<Launched, U
 /// The launch copy the harness's launch of `binary` is answered with, which the test expects to be made, and the hash
 /// of the entry it copies.
 fn launched(harness: &mut Harness<Headless>, binary: &Binary) -> Result<(PathBuf, StoreHash), Unheard> {
-    let Launched::Ready { program, hash } = launch(harness, binary.clone())? else {
+    let Launched::Ready { program, hash, .. } = launch(harness, binary.clone())? else {
         panic!("{binary:?} is launched");
     };
 
@@ -558,10 +558,10 @@ fn a_launch_by_hash_is_named_for_a_name_pointing_at_it_or_for_its_digits() -> Re
 }
 
 #[test]
-fn a_launch_holds_its_build_until_the_asker_ends_and_then_its_copy_goes() -> Result<(), Unheard> {
+fn a_launch_holds_its_build_until_the_asker_ends_and_then_its_copy_and_code_go() -> Result<(), Unheard> {
     // Catches a launch that does not hold its entry, so a check-in prunes the build an engine runs; a store that never
-    // watches the asker, so the hold and the launch copy outlive it; and the launch copies of every asker removed when
-    // one ends, or of none.
+    // watches the asker, so the hold, the launch copy, and its `Code` outlive it; and the launch copies and `Code` of
+    // every asker removed when one ends, or of none.
     let dir = Dir::new("launch-hold");
     let mut harness = store(dir.settings(8, 1 << 10))?;
     let (launched_hash, _) = stored(&mut harness, &dir.file("a", b"aaaa"), "x")?;
@@ -569,10 +569,15 @@ fn a_launch_holds_its_build_until_the_asker_ends_and_then_its_copy_goes() -> Res
     harness.add_root::<Holder>(&(), HolderConfig)?;
     let holder = harness.root::<Holder>();
     let asked = harness.ask(holder, &LaunchFor { binary: Binary::Hash(launched_hash) })?;
-    let Answered::Yes(Launched::Ready { program, .. }) = harness.answer(asked)? else {
+    let Answered::Yes(Launched::Ready { program, code, .. }) = harness.answer(asked)? else {
         panic!("the holder's launch is made");
     };
-    let (kept_program, _) = launched(&mut harness, &Binary::Named(name("x")))?;
+    let Launched::Ready { program: kept_program, code: kept_code, .. } =
+        launch(&mut harness, Binary::Named(name("x")))?
+    else {
+        panic!("the harness's launch is made");
+    };
+    assert!(PathBuf::from(&code).is_dir(), "the launch's `Code` is made");
     let held = entries(&mut harness)?.into_iter().find(|entry| entry.hash == launched_hash).map(|entry| entry.held);
     assert_eq!(held, Some(true), "the launched entry is listed held");
 
@@ -586,7 +591,9 @@ fn a_launch_holds_its_build_until_the_asker_ends_and_then_its_copy_goes() -> Res
     written(&mut harness, &dir)?;
 
     assert!(!PathBuf::from(&program).exists(), "the ended asker's launch copy is removed");
-    assert!(kept_program.exists(), "the live asker's launch copy stays");
+    assert!(!PathBuf::from(&code).exists(), "the ended asker's `Code` is removed");
+    assert!(PathBuf::from(&kept_program).exists(), "the live asker's launch copy stays");
+    assert!(PathBuf::from(&kept_code).is_dir(), "the live asker's `Code` stays");
     let (fits, _) = stored(&mut harness, &dir.path("c"), "y")?;
     assert_eq!(hashes(&mut harness)?, vec![fits, named], "once its asker ended, the launched entry was pruned");
 

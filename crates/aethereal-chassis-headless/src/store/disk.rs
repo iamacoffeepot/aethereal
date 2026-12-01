@@ -1,6 +1,6 @@
-//! What the native stockroom does to the disk, each blocking on its thread (ADR-0039, ADR-0040).
+//! What the native stockroom does to the disk, each blocking on its thread (ADR-0039, ADR-0040, ADR-0054).
 
-use aethereal_store::{Copied, NamesFile, RecordFile, Shelf, StoreHash, Uncopied, Unkept};
+use aethereal_store::{Copied, NamesFile, PlacedModule, RecordFile, Shelf, StoreHash, Uncopied, Unkept};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -13,6 +13,8 @@ const ENTRIES: &str = "entries";
 const NAMES: &str = "names";
 /// The directory beside it that holds the launch copies.
 const RUNNING: &str = "running";
+/// The directory beside it that holds each launch's `Code`, by the launch's number.
+const CODE: &str = "code";
 /// The directory beside it that holds each session's drop box, by the session's number (ADR-0057).
 const DROPS: &str = "drops";
 /// What a launch copy is marked, where the host marks files so: read and run by anyone, written by its owner.
@@ -186,11 +188,12 @@ fn stream(source: &mut File, part: &Path, most_bytes: u64) -> Result<(StoreHash,
 }
 
 /// Reads every record and the names file of the store at `root`, removing on the way an entry without its record, a
-/// record without its entry, every stray, and every launch copy.
+/// record without its entry, every stray, and every launch copy and launch's `Code`.
 pub fn count(root: &Path) -> Result<Shelf, Unkept> {
-    // Nothing the store began before runs from a launch copy now; one the removal misses is replaced by the launch
-    // that takes its name, or removed at the next recount.
+    // Nothing the store began before runs from a launch copy or reads a `Code` now; one the removal misses is replaced
+    // by the launch that takes its name, or removed at the next recount.
     let _ = fs::remove_dir_all(root.join(RUNNING));
+    let _ = fs::remove_dir_all(root.join(CODE));
     let entries = root.join(ENTRIES);
     fs::create_dir_all(&entries).map_err(|_| Unkept)?;
     let mut bytes = BTreeSet::new();
@@ -357,13 +360,71 @@ fn mark_executable(_: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Removes each of the launch copies `copies` from `running/` in the store at `root`. One already gone is not missed;
-/// any other that is not removed is told once all have been tried.
-pub fn unlaunch(root: &Path, copies: &[String]) -> Result<(), Unkept> {
+/// The `Code` of the launch numbered `launch` in the store at `root`.
+fn code_of(root: &Path, launch: u64) -> PathBuf {
+    root.join(CODE).join(launch.to_string())
+}
+
+/// Makes the `Code` of the launch numbered `launch` in the store at `root`, empty, removing what a removal missed
+/// there, and answers its absolute path.
+pub fn open_code(root: &Path, launch: u64) -> Result<String, Unkept> {
+    let code = code_of(root, launch);
+    let cleared = fs::remove_dir_all(&code);
+    let is_left = cleared.is_err_and(|error| error.kind() != ErrorKind::NotFound);
+    if is_left {
+        return Err(Unkept);
+    }
+    fs::create_dir_all(&code).map_err(|_| Unkept)?;
+
+    path::absolute(&code).map_err(|_| Unkept)?.into_os_string().into_string().map_err(|_| Unkept)
+}
+
+/// Copies each of `modules`' entries in the store at `root` to its path in the `Code` of the launch numbered `launch`,
+/// checking its bytes still hash to it, each written beside its path and renamed over it once whole. A path is a
+/// `FilePath`, whose segments are never `.` or `..` and never begin a path at the root, so each lands inside that
+/// `Code`. It stops at the first that is not placed; those before it stay placed.
+pub fn place(root: &Path, launch: u64, modules: &[PlacedModule]) -> Result<(), Unkept> {
+    let code = code_of(root, launch);
+    let entries = root.join(ENTRIES);
+    for PlacedModule { path, hash } in modules {
+        let file = code.join(path.as_str());
+        place_one(&bytes_file(&entries, *hash), &file, *hash).map_err(|_| Unkept)?;
+    }
+
+    Ok(())
+}
+
+/// Copies `source`, checked against `hash`, to `file`, through a file beside it renamed over it once whole, and syncs
+/// the directory, making the directories `file` is in.
+fn place_one(source: &Path, file: &Path, hash: StoreHash) -> io::Result<()> {
+    let directory = file.parent().ok_or_else(|| io::Error::from(ErrorKind::InvalidInput))?;
+    fs::create_dir_all(directory)?;
+    let mut part = OsString::from(file);
+    part.push(PART);
+    let part = PathBuf::from(part);
+    let placed = copy_checked(source, &part, hash).and_then(|()| fs::rename(&part, file));
+    if placed.is_err() {
+        // One the removal misses goes with the `Code` it is in.
+        let _ = fs::remove_file(&part);
+    }
+    placed?;
+
+    sync_dir(directory)
+}
+
+/// Removes each of the launch copies `copies` from `running/`, and the `Code` of each launch `codes` numbers, with all
+/// it holds, in the store at `root`. One already gone is not missed; any other that is not removed is told once all
+/// have been tried.
+pub fn unlaunch(root: &Path, copies: &[String], codes: &[u64]) -> Result<(), Unkept> {
     let running = root.join(RUNNING);
     let mut kept = false;
     for copy in copies {
         let removed = fs::remove_file(running.join(copy));
+        let is_left = removed.is_err_and(|error| error.kind() != ErrorKind::NotFound);
+        kept |= is_left;
+    }
+    for launch in codes {
+        let removed = fs::remove_dir_all(code_of(root, *launch));
         let is_left = removed.is_err_and(|error| error.kind() != ErrorKind::NotFound);
         kept |= is_left;
     }

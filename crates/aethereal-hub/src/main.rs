@@ -1,5 +1,6 @@
 //! The hub: an MCP server whose tools list the engines linked to it, describe an engine's tools, call one, mint a token
-//! for an engine started by hand, spawn an engine from its store, and terminate one (ADR-0037, ADR-0038, ADR-0040),
+//! for an engine started by hand, spawn an engine from its store, place guest modules from its store in the `Code` of
+//! an engine it spawned, and terminate one (ADR-0037, ADR-0038, ADR-0040, ADR-0054),
 //! and check binaries into its store, list them, and pin them (ADR-0039). It lists `Processes`, which starts each
 //! engine it spawns, and `actor_logs`, which reads what its own actors logged (ADR-0044). It runs the Claude sessions
 //! its caller opens, each in a Docker container of its own, and offers them as the `session_*` tools (ADR-0057), puts

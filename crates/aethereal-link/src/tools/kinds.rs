@@ -1,9 +1,10 @@
 //! What the agent writes to the hub's tools, and what it reads back, where the link's own kinds will not do
 //! (ADR-0037, ADR-0038): `list_engines` takes and answers the link's own `ListEngines` and `EngineList`, `mint_token`
-//! its `MintToken` and `Minted`, `spawn_engine` its `SpawnEngine`, and `terminate_engine` its `TerminateEngine`
-//! (ADR-0040).
+//! its `MintToken` and `Minted`, `spawn_engine` its `SpawnEngine`, `terminate_engine` its `TerminateEngine`, and
+//! `place_modules` its `PlaceModules` (ADR-0040).
 
 use aethereal_data::{Json, Plain};
+use aethereal_store::PlacedModule;
 
 /// Which of an engine's tools `describe_engine` shows, and how much of each.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -92,4 +93,12 @@ pub struct EngineAnswer {
 #[kind(name = "aether.link.spawned_engine")]
 pub struct SpawnedEngine {
     pub engine: u32,
+}
+
+/// The modules `place_modules` placed: each one's path in the engine's `Code`, and the hash of the build there, which
+/// the engine's `publish` answers as the module's hash.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.link.placed_modules")]
+pub struct PlacedModules {
+    pub modules: Vec<PlacedModule>,
 }

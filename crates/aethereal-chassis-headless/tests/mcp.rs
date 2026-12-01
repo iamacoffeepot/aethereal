@@ -1410,8 +1410,8 @@ fn unreached(read: &Read, engine: u32) -> bool {
 
 #[test]
 fn a_session_reaches_only_the_engines_it_started_and_the_owner_reaches_every_one() -> Result<(), Unheard> {
-    // Catches a session's `describe_engine`, `call_tool`, or `terminate_engine` reaching the owner's engine, so a
-    // session could drive, capture, or end it; a session reaching another session's engine, as if being untrusted were
+    // Catches a session's `describe_engine`, `call_tool`, `terminate_engine`, or `place_modules` reaching the owner's
+    // engine, so a session could drive, capture, end, or put code in it; a session reaching another session's engine, as if being untrusted were
     // enough; a session refused its own engine; an id no engine has refused other than the owner's engine is, which
     // would tell a session which ids the owner runs; and the owner's own calls checked or refused (ADR-0057). Each
     // call goes over real HTTP, so the caller is what its stack's layer attached.
@@ -1421,8 +1421,9 @@ fn a_session_reaches_only_the_engines_it_started_and_the_owner_reaches_every_one
         call_tool("call_tool", &format!("{{\"engine\":{engine},\"tool\":\"say\",\"input\":{{\"text\":\"hi\"}}}}"))
     };
     let terminate = call_tool("terminate_engine", "{\"engine\":0}");
+    let place = call_tool("place_modules", "{\"engine\":0,\"modules\":[]}");
 
-    for refused in [describe(0), say_on(0), terminate] {
+    for refused in [describe(0), say_on(0), terminate, place] {
         let read = answered(&mut harness, badge, &borne(&refused, "3"));
         assert!(unreached(&read, 0), "{read:?}");
     }

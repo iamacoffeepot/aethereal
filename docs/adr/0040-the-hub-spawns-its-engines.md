@@ -31,8 +31,9 @@ agent ── spawn_engine { binary, args } ──> Engines ── spawns Spawned
 agent ── mint_token {} ──> Engines ── answers a token, and the arguments to start an engine with
   the agent starts the engine itself; its Hello brings the token, and it is listed as external
 
-agent ── place_modules { engine, modules } ──> Engines ── Spawned:n ── Place { modules } ──> Store ── copies into code/<n>
-  the agent then calls the engine's own publish { paths } (ADR-0054)
+agent ── place_modules { engine, modules: [{ binary, path }] } ──> Engines ── PlaceModules ──> Spawned:n
+  Spawned ── Place { launch: n, modules } ──> Store ── copies each to code/<n>/<path>, written beside it and renamed over it
+  the agent then calls the engine's own publish naming those paths (ADR-0054)
 ```
 
 ### Tokens
@@ -102,7 +103,11 @@ impl Carries<Launch> for Store { type Answers = (Launched,); }
 
 pub struct Launch { pub binary: Binary }
 pub enum Binary { Named(StoreName), Hash(StoreHash) }
-pub enum Launched { Ready { program: String, hash: StoreHash }, NotStored, Failed }   // `Failed`: the host could not copy it
+pub enum Launched {
+    Ready { program: String, hash: StoreHash, code: String, launch: u64 },   // `code`: code/<n>, absolute; `launch`: <n>
+    NotStored,
+    Failed,                                                                  // the host could not copy it
+}
 ```
 
 - **The store copies the entry to a launch copy,** `running/<name>-<n>` beneath its root, marked executable, and answers its absolute path. `<name>` is the name the launch asked by; a launch by hash takes the first name pointing at it, in the order of their bytes, or the hash's first 12 hexadecimal digits when none does. `<n>` counts the store's launches since it began. The copy is named for the binary, so the process is shown by that name (a desktop's menu bar takes the file's), and the store's entries are never executable. Copying a binary of a few megabytes takes milliseconds.
@@ -116,12 +121,21 @@ A guest is built where its agent works, in a session's container (ADR-0057), and
 ```rust
 impl Carries<Place> for Store { type Answers = (Placed,); }
 
-pub struct Place { pub launch: u32, pub modules: Vec<Binary> }   // `launch`: the `<n>` of the asker's launch
-pub enum Placed { Ready { paths: Vec<String> }, NotStored { modules: Vec<Binary> }, Failed }
+pub struct Place { pub launch: u64, pub modules: Vec<Module> }   // `launch`: the `<n>` of the asker's launch
+pub struct Module { pub binary: Binary, pub path: FilePath }      // `path`: where in `Code` (ADR-0032: `FilePath`)
+pub struct PlacedModule { pub path: FilePath, pub hash: StoreHash }
+pub enum Placed {
+    Ready { modules: Vec<PlacedModule> },   // each path, and the hash of the build copied there
+    NotStored { modules: Vec<Binary> },     // nothing copied
+    NotLaunched,                            // the asker has no live launch of that number
+    Failed,                                 // the host could not copy every one
+}
 ```
 
-- **A `Launch` also makes the engine's `Code`,** `code/<n>` beneath the store's root, empty, under the launch's number, and the `Spawned` starts the engine with `--code` naming it, beside the link's arguments: the setting `code` of `Files` (ADR-0054). The store removes it when the asker ends, as it removes the launch copy, and clears `code/` as it begins. A `spawn_engine` whose `args` name `--code` is answered `Refused`, so every engine the hub spawns reads the `Code` the hub fills.
-- **`Place` copies stored entries into a launch's `Code`,** each as `<name>.wasm`, named as a launch copy is, replacing a file of that name, and answers the paths, relative to `Code`, that a publish names. It copies all or none: a module the store does not hold is answered `NotStored`, naming each, and nothing is copied. The store copies a file, as it does for a launch, and answers no bytes (ADR-0039). The copy is the engine's, so a later check-in under the same name changes nothing placed.
+- **A `Launch` also makes the engine's `Code`,** `code/<n>` beneath the store's root, empty, under the launch's number, and answers its absolute path and its number. The `Spawned` starts the engine with `--code` naming it, after the agent's arguments and the link's: the setting `code` of `Files` (ADR-0054). A flag given twice takes the last (ADR-0028), so every engine the hub spawns reads the `Code` the hub fills, whatever the agent's arguments say, and an engine binary the hub spawns lists `Files`, as it lists `Link`. The store removes the `Code` when the asker ends, as it removes the launch copy, and clears `code/` as it begins.
+- **`Place` copies stored entries into a launch's `Code`,** each at the path its module names. A path is a `FilePath` (ADR-0032): lower-case segments joined by `/`, none `.` or `..`, never absolute, so no placing climbs out of its `Code`, and text that is not one is refused where the agent's input is read. Only the actor that asked for the launch places in its `Code`; any other, or a launch that has ended, is answered `NotLaunched`. It places all or none of what is stored: a module the store does not hold is answered `NotStored`, naming each, and nothing is copied. Each entry is held for the asker, as a `Hold` is, until it ends, so a check-in does not prune a build between the ask and its copy. The store copies a file, checking that its bytes still hash to its entry, as it does for a launch, and answers no bytes (ADR-0039). The copy is the engine's, so a later check-in under the same name changes nothing placed.
+- **A path placed again is a new file.** Each copy is written beside its path, then renamed over it, so the engine's library, which reads a module once, as a publish names it (ADR-0054), reads the old build or the new, never part of one. Placing a rebuild at the path the engine already publishes, then publishing that path, moves its guests onto the rebuild.
+- **`Engines` asks the engine's `Spawned`,** which asks the store under its own launch, and each passes the answer back to the request it holds. An engine started outside the hub, an id no engine is linked under, and a spawn whose engine has not linked or is stopping are answered `NotLaunched`.
 - **The agent publishes what it placed with the engine's own tool,** `publish { paths }`, which `Library` serves (ADR-0054), and reads how its guests moved with `upgrades`. The hub places a file where the engine reads it, and the engine's library decides what runs.
 - **An engine started outside the hub has no `Code` the hub knows,** so `place_modules` refuses it, as `terminate_engine` refuses an engine of no id.
 
@@ -168,11 +182,14 @@ pub enum Terminated { Stopping, NotLinked }                      // `NotLinked`:
 spawn_engine { binary: String, args: [String] }   -> { engine }        // refused with how it failed
 mint_token {}                                     -> { token, args }   // to start an engine by hand
 terminate_engine { engine }                       -> {}                // refused if no engine of that id is linked
-place_modules { engine, modules: [String] }       -> { paths }         // refused for an engine the hub did not spawn, or a module not stored
+place_modules { engine, modules: [{ binary, path }] } -> { modules: [{ path, hash }] }
+                                                  // refused for an engine the hub did not spawn, a module not stored,
+                                                  // or a path that is not a `FilePath`
 list_engines {}                                   -> { engines: [{ engine, name, tools, origin }], exited: [{ binary, status, stderr }] }
                                                   // origin: { Spawned: { binary, hash } } | "External"
 ```
 
+- `place_modules` answers each path with the hash of the build copied there, which the engine's `publish` answers as the module's hash, so the agent can tell which build a path holds. It reaches an engine as `describe_engine`, `call_tool`, and `terminate_engine` do: a session only the engines it started (ADR-0057).
 - `exited` keeps the last few engines the hub spawned that have ended, with how, bounded by the setting `most_exited`, so an engine that crashed after linking is not just gone from the list. Each one's stderr is its head and its tail, bounded as above, so the list stays a few kilobytes per ended engine.
 
 ## Consequences
@@ -194,6 +211,8 @@ list_engines {}                                   -> { engines: [{ engine, name,
 - **Run the store's entry in place.** No copy, but the entry must be executable, and the process is named by its hash wherever it is shown.
 - **Spawning inside `Engines`, with no `Processes`.** Starting and watching a process is not the link's, and would be written again by the next thing that starts one.
 - **Answer `spawn_engine` as soon as the process starts.** The agent would then poll `list_engines` to learn when it can call the engine's tools, or that it never could.
+- **Paths the store names, `<name>.wasm` for the name a module was asked by.** A module placed by its hash would get a path of digits, and a rebuild checked in under another name could not replace the module the engine already publishes. The agent names each path, so it lays out `Code` as its engine publishes it, and replacing a module is placing its rebuild at the same path.
+- **Refusing a `spawn_engine` whose `args` name `--code`.** The engine would still read the hub's `Code` had the hub's flag come last, and `--set files.code=…` or a flag of another spelling would slip past a check of the text. The hub's `--code` comes last, and the last of a flag wins.
 - **`place_modules` that also publishes,** the hub calling the engine's `publish` itself. The hub would make tool calls of its own over a link it otherwise only relays, and what a publish answers and refuses is the engine's library's to say.
 - **The hub sending a module's bytes to the engine over its link.** The store answers no bytes (ADR-0039), how a blob crosses between engines is not decided (ADR-0014), and an engine reads `Code` through `Files`, natively and in a browser, so a file where `Files` reads is all it needs.
 - **One `Code` shared by every engine the hub spawns.** A module placed for one engine would be published by any other that lists `Code`, as each does when it starts.

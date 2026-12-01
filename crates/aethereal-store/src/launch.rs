@@ -1,4 +1,5 @@
-//! Launching a stored binary: a copy of it to run, its build held while the asker lives (ADR-0040).
+//! Launching a stored binary: a copy of it to run, and an empty `Code` for the engine it runs, its build held while
+//! the asker lives (ADR-0040).
 
 use crate::{StoreHash, StoreName};
 use aethereal_data::{
@@ -15,7 +16,9 @@ const REFUSED: DecodeError = DecodeError::Refused {
 
 /// Copy the entry `binary` names to a launch copy, a file to run, and hold the entry for as long as the asker lives:
 /// asked of [`Store`](crate::Store), and answered [`Launched`]. The hold is a [`Hold`](crate::Hold)'s, and counts as the
-/// entry's use. The launch copy is removed when the asker ends, and every one is removed as the store begins.
+/// entry's use. The launch also makes an empty `Code` of its own, where [`Place`](crate::Place) puts guest modules for
+/// the engine it runs. The launch copy and its `Code` are removed when the asker ends, and every one is removed as the
+/// store begins.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.store.launch")]
 pub struct Launch {
@@ -94,6 +97,11 @@ pub enum Launched {
         program: String,
         /// The hash of the entry it copies.
         hash: StoreHash,
+        /// The absolute path of the launch's `Code`, `code/<n>` beneath the store's directory: empty, and the engine's
+        /// `--code` (ADR-0054).
+        code: String,
+        /// The launch's number, `<n>`, which a [`Place`](crate::Place) names.
+        launch: u64,
     },
     /// The store holds no entry of that name or hash, so nothing is held.
     NotStored,

@@ -4,12 +4,12 @@ mod launches;
 mod shelves;
 
 use crate::jobs::{
-    Counted, Counting, Issue, Issued, Issuing, Recall, Recalled, Recalling, Recount, Shelve, Shelved, Shelving, Source,
-    Stock, Stocked, Stocking,
+    Counted, Counting, Deliver, Delivered, Delivering, Issue, Issued, Issuing, Recall, Recalled, Recalling, Recount,
+    Shelve, Shelved, Shelving, Source, Stock, Stocked, Stocking,
 };
 use crate::{
-    Binary, CheckIn, CheckInDropped, CheckedIn, Held, Hold, Launch, Launched, ListStored, Pin, Pinned, StoreConfig,
-    StoreHash, StoreName, Stored, StoredBinary, Unpin,
+    Binary, CheckIn, CheckInDropped, CheckedIn, Held, Hold, Launch, Launched, ListStored, Module, Pin, Pinned, Place,
+    Placed, PlacedModule, StoreConfig, StoreHash, StoreName, Stored, StoredBinary, Unpin,
 };
 use aethereal_actor::Held as Debt;
 use aethereal_actor::{Answered, Beginning, Ended, ErasedActorRef, Fault, Later, Level, Turn, actor};
@@ -21,13 +21,13 @@ use std::mem;
 
 /// The store: keeps binaries checked in from a path on the host's machine, each named by the BLAKE3 hash of its bytes,
 /// under names that move to the latest build, pruned to a byte budget (ADR-0039). An actor asks it at its typed path,
-/// `path::<Store>(())`: [`CheckIn`], [`CheckInDropped`], [`ListStored`], [`Pin`], [`Unpin`], [`Hold`], and [`Launch`]
-/// (ADR-0040). Its bytes
-/// are never given back; a launch copy of an entry is, to run, removed when its asker ends.
+/// `path::<Store>(())`: [`CheckIn`], [`CheckInDropped`], [`ListStored`], [`Pin`], [`Unpin`], [`Hold`], [`Launch`], and
+/// [`Place`] (ADR-0040). Its bytes are never given back; a launch copy of an entry is, to run, and copies of entries
+/// are placed in a launch's `Code`, each removed when its asker ends.
 ///
 /// It reads its index from its host's stockroom as it begins, holding what it is asked until it has. It runs one job
 /// of its stockroom at a time, so a removal is done before a later copy of the same bytes, and writes land in the
-/// order they were made: check-ins, launch copies, and their removals wait their turn, and the records each change
+/// order they were made: check-ins, launch copies, placings, and their removals wait their turn, and the records each change
 /// dirties are written together once the job before is done.
 #[derive(Bound)]
 #[kind(name = "aether.store")]
@@ -59,6 +59,7 @@ enum Ask {
     Unpin { debt: Debt<Pinned>, hash: StoreHash },
     Hold { debt: Debt<Held>, hash: StoreHash, holder: ErasedActorRef },
     Launch { debt: Debt<Launched>, binary: Binary, asker: ErasedActorRef },
+    Place { debt: Debt<Placed>, launch: u64, modules: Vec<Module>, asker: ErasedActorRef },
 }
 
 /// A job of the stockroom waiting for the lane.
@@ -66,10 +67,13 @@ enum Ask {
 enum Waiting {
     /// A check-in to `name` of the file `from` names, waiting for its copy.
     CheckIn { debt: Debt<CheckedIn>, from: Source, name: StoreName },
-    /// A launch of the entry `hash`, held already, waiting for its launch copy `copy`.
-    Launch { debt: Debt<Launched>, hash: StoreHash, copy: String },
-    /// The launch copies of an asker that has ended, waiting to be removed.
-    Recall { copies: Vec<String> },
+    /// The launch numbered `launch` of the entry `hash`, held already, waiting for its launch copy `copy` and its
+    /// `Code`.
+    Launch { debt: Debt<Launched>, hash: StoreHash, copy: String, launch: u64 },
+    /// Entries, held already, waiting to be placed in the `Code` of the launch numbered `launch`.
+    Place { debt: Debt<Placed>, launch: u64, modules: Vec<PlacedModule> },
+    /// The launch copies and `Code` of an asker that has ended, waiting to be removed.
+    Recall { copies: Vec<String>, codes: Vec<u64> },
 }
 
 /// The job of the stockroom the store is running.
@@ -81,8 +85,10 @@ enum Lane {
     Stocking { debt: Debt<CheckedIn>, name: StoreName },
     /// A write.
     Shelving,
-    /// The launch copy of `hash`, which `debt` is answered with.
-    Issuing { debt: Debt<Launched>, hash: StoreHash },
+    /// The launch copy of `hash` and the `Code` of the launch numbered `launch`, which `debt` is answered with.
+    Issuing { debt: Debt<Launched>, hash: StoreHash, launch: u64 },
+    /// The placing of `modules`, which `debt` is answered with.
+    Placing { debt: Debt<Placed>, modules: Vec<PlacedModule> },
     /// A removal of launch copies.
     Recalling,
 }
@@ -147,6 +153,7 @@ impl Open {
                 turn.answer(debt, &held)?;
             }
             Ask::Launch { debt, binary, asker } => self.launch(debt, &binary, asker, turn)?,
+            Ask::Place { debt, launch, modules, asker } => self.place(debt, launch, modules, asker, turn)?,
         }
 
         Ok(())
@@ -167,18 +174,54 @@ impl Open {
         };
         turn.watch(asker);
         self.unwritten.record(hash);
-        let copy = self.launches.hand(asker, &name);
-        self.queue.push_back(Waiting::Launch { debt, hash, copy });
+        let (copy, launch) = self.launches.hand(asker, &name);
+        self.queue.push_back(Waiting::Launch { debt, hash, copy, launch });
 
         Ok(())
     }
 
-    /// Lets go of what `actor`, which has ended, held: its holds, and its launch copies, queued for removal.
+    /// Holds each entry `modules` names for `asker`, and queues their placing in the `Code` of `asker`'s launch
+    /// numbered `launch`; or answers `debt` that the launch is not `asker`'s, or naming each binary not stored, placing
+    /// none. The store watches `asker` already, since its launch.
+    fn place(
+        &mut self,
+        debt: Debt<Placed>,
+        launch: u64,
+        modules: Vec<Module>,
+        asker: ErasedActorRef,
+        turn: &mut Turn<'_, Store>,
+    ) -> Result<(), Fault> {
+        if !self.launches.is_of(asker, launch) {
+            turn.answer(debt, &Placed::NotLaunched)?;
+            return Ok(());
+        }
+        let mut found = Vec::new();
+        let mut missing = Vec::new();
+        for Module { binary, path } in modules {
+            match self.shelves.find(&binary) {
+                Some(hash) => found.push(PlacedModule { path, hash }),
+                None => missing.push(binary),
+            }
+        }
+        if !missing.is_empty() {
+            turn.answer(debt, &Placed::NotStored { modules: missing })?;
+            return Ok(());
+        }
+        for module in &found {
+            self.shelves.hold(module.hash, asker);
+            self.unwritten.record(module.hash);
+        }
+        self.queue.push_back(Waiting::Place { debt, launch, modules: found });
+
+        Ok(())
+    }
+
+    /// Lets go of what `actor`, which has ended, held: its holds, and its launch copies and `Code`, queued for removal.
     fn ended(&mut self, actor: ErasedActorRef) {
         self.shelves.ended(actor);
-        let copies = self.launches.ended(actor);
+        let (copies, codes) = self.launches.ended(actor);
         if !copies.is_empty() {
-            self.queue.push_back(Waiting::Recall { copies });
+            self.queue.push_back(Waiting::Recall { copies, codes });
         }
     }
 
@@ -224,12 +267,16 @@ impl Open {
                 turn.run(&Stock { from, most_file_bytes: config.most_file_bytes }, &Stocking)?;
                 Lane::Stocking { debt, name }
             }
-            Waiting::Launch { debt, hash, copy } => {
-                turn.run(&Issue { hash, copy }, &Issuing)?;
-                Lane::Issuing { debt, hash }
+            Waiting::Launch { debt, hash, copy, launch } => {
+                turn.run(&Issue { hash, copy, launch }, &Issuing)?;
+                Lane::Issuing { debt, hash, launch }
             }
-            Waiting::Recall { copies } => {
-                turn.run(&Recall { copies }, &Recalling)?;
+            Waiting::Place { debt, launch, modules } => {
+                turn.run(&Deliver { launch, modules: modules.clone() }, &Delivering)?;
+                Lane::Placing { debt, modules }
+            }
+            Waiting::Recall { copies, codes } => {
+                turn.run(&Recall { copies, codes }, &Recalling)?;
                 Lane::Recalling
             }
         };
@@ -243,7 +290,7 @@ impl Open {
         let (debt, name) = match mem::replace(&mut self.lane, Lane::Idle) {
             Lane::Stocking { debt, name } => (debt, name),
             // A copy is answered only while it runs, so this is never another job's lane.
-            running @ (Lane::Idle | Lane::Shelving | Lane::Issuing { .. } | Lane::Recalling) => {
+            running @ (Lane::Idle | Lane::Shelving | Lane::Issuing { .. } | Lane::Placing { .. } | Lane::Recalling) => {
                 self.lane = running;
                 return Ok(());
             }
@@ -262,19 +309,40 @@ impl Open {
 
     /// Answers the launch whose copy came to `issued`.
     fn issued(&mut self, issued: Issued, turn: &mut Turn<'_, Store>) -> Result<(), Fault> {
-        let (debt, hash) = match mem::replace(&mut self.lane, Lane::Idle) {
-            Lane::Issuing { debt, hash } => (debt, hash),
+        let (debt, hash, launch) = match mem::replace(&mut self.lane, Lane::Idle) {
+            Lane::Issuing { debt, hash, launch } => (debt, hash, launch),
             // A launch copy is answered only while it is made, so this is never another job's lane.
-            running @ (Lane::Idle | Lane::Stocking { .. } | Lane::Shelving | Lane::Recalling) => {
+            running
+            @ (Lane::Idle | Lane::Stocking { .. } | Lane::Shelving | Lane::Placing { .. } | Lane::Recalling) => {
                 self.lane = running;
                 return Ok(());
             }
         };
         let launched = match issued {
-            Issued::Ready { program } => Launched::Ready { program, hash },
+            Issued::Ready { program, code } => Launched::Ready { program, hash, code, launch },
             Issued::Failed => Launched::Failed,
         };
         turn.answer(debt, &launched)?;
+
+        Ok(())
+    }
+
+    /// Answers the placing that came to `delivered`.
+    fn delivered(&mut self, delivered: Delivered, turn: &mut Turn<'_, Store>) -> Result<(), Fault> {
+        let (debt, modules) = match mem::replace(&mut self.lane, Lane::Idle) {
+            Lane::Placing { debt, modules } => (debt, modules),
+            // A placing is answered only while it runs, so this is never another job's lane.
+            running
+            @ (Lane::Idle | Lane::Stocking { .. } | Lane::Shelving | Lane::Issuing { .. } | Lane::Recalling) => {
+                self.lane = running;
+                return Ok(());
+            }
+        };
+        let placed = match delivered {
+            Delivered::Done => Placed::Ready { modules },
+            Delivered::Failed => Placed::Failed,
+        };
+        turn.answer(debt, &placed)?;
 
         Ok(())
     }
@@ -385,8 +453,17 @@ impl Store {
         Ok(later)
     }
 
-    /// A holder has ended: its holds go, and its launch copies are removed. Nothing is held and no launch copy handed
-    /// out while the index is read, as each is taken only once it is.
+    #[request]
+    fn place(&mut self, Place { launch, modules }: Place, turn: &mut Turn<'_, Self>) -> Result<Later<Placed>, Fault> {
+        let (debt, later) = turn.hold();
+        let asker = turn.sender();
+        self.take(Ask::Place { debt, launch, modules, asker }, turn)?;
+
+        Ok(later)
+    }
+
+    /// A holder has ended: its holds go, and its launch copies and `Code` are removed. Nothing is held and no launch
+    /// copy handed out while the index is read, as each is taken only once it is.
     #[ended]
     fn ended(&mut self, ended: Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Stage::Open { open } = &mut self.stage else {
@@ -477,6 +554,23 @@ impl Store {
     }
 
     #[answer]
+    fn delivered(
+        &mut self,
+        (answered, Delivering): (Answered<Delivered>, Delivering),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Stage::Open { open } = &mut self.stage else {
+            return Ok(());
+        };
+        let delivered = match answered {
+            Answered::Yes(delivered) => delivered,
+            Answered::No(_) => Delivered::Failed,
+        };
+        open.delivered(delivered, turn)?;
+        open.pump(self.config, turn)
+    }
+
+    #[answer]
     fn recalled(
         &mut self,
         (answered, Recalling): (Answered<Recalled>, Recalling),
@@ -488,7 +582,7 @@ impl Store {
         open.lane = Lane::Idle;
         let is_done = matches!(answered, Answered::Yes(Recalled::Done));
         if !is_done {
-            // A launch copy left behind is removed as the store next begins.
+            // A launch copy or a `Code` left behind is removed as the store next begins.
             turn.log(Level::Warn, format_args!("the store's launch copies were not all removed: {answered:?}"));
         }
         open.pump(self.config, turn)

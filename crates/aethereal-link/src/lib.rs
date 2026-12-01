@@ -82,9 +82,9 @@ pub use chat_to_sessions::ChatToSessions;
 pub use engines::{
     Binding, Booting, CallEngine, ChatTo, Chatting, DescribeEngine, Described, Engine, EngineConfig, EngineList,
     EngineListing, EngineTrust, Engines, EnginesSettings, ExitedEngine, Fetching, HearTrusted, Hearing, Lapsing,
-    LinkedAs, ListEngines, MintFor, MintToken, Minted, Minting, Origin, Patience, Runs, Sent, Shown, Spawn,
-    SpawnEngine, SpawnFor, Spawned, SpawnedConfig, TakeToken, TerminateEngine, Terminated, TokenFor, TrustOf,
-    TrustedEngine, Unlistened, Vouching,
+    LinkedAs, ListEngines, MintFor, MintToken, Minted, Minting, Origin, Patience, PlaceModules, Placing, Runs, Sent,
+    Shown, Spawn, SpawnEngine, SpawnFor, Spawned, SpawnedConfig, TakeToken, TerminateEngine, Terminated, TokenFor,
+    TrustOf, TrustedEngine, Unlistened, Vouching,
 };
 pub use frames::{Down, Outcome, PORT, REVISION, Refusal, Up, Within};
 pub use limits::{BlobBytesTooLow, ReadLimitTooLow};
@@ -93,6 +93,6 @@ pub use token::Token;
 #[cfg(feature = "tools")]
 pub use tools::{
     Asking, DescribeTools, DescribedTools, EngineAnswer, EngineCall, EngineDescription, EngineTools, EngineToolsConfig,
-    JsonSheet, SpawnedEngine, ToolSummary, ToolsShown,
+    JsonSheet, PlacedModules, SpawnedEngine, ToolSummary, ToolsShown,
 };
 pub use trust::Trust;
