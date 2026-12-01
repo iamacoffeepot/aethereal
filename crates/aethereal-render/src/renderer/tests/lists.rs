@@ -186,8 +186,21 @@ fn a_list_refused_leaves_the_last_drawing_and_a_listed_placement_released_leaves
     assert_eq!(drawn_in_main(&kept), vec![a.id, b.id, c.id]);
     assert_eq!(kept.release_placement(b.id, MAKER), Owned::Mine(()));
     assert_eq!(drawn_in_main(&kept), vec![a.id, c.id]);
-    let named_released = Err(ListRefused { at: 0, why: EntryRefused::Placement });
-    assert_eq!(kept.listed(main_list(&[b]), MAKER), named_released);
+}
+
+#[test]
+fn a_list_naming_a_released_placement_among_live_ones_is_kept_and_draws_the_live_ones_in_order() {
+    // Catches a draw list refused whole when the actor's copy still holds a placement id it released (ADR-0031).
+    let (gpu, mut kept, program) = nothing_drawn();
+    let [a, b, c] = [(); 3].map(|()| whole(&gpu, &mut kept, program));
+    assert_eq!(kept.listed(main_list(&[a, b, c]), MAKER), Ok(()));
+    assert_eq!(kept.release_placement(b.id, MAKER), Owned::Mine(()));
+
+    assert_eq!(kept.listed(main_list(&[c, b, a]), MAKER), Ok(()));
+    assert_eq!(drawn_in_main(&kept), vec![c.id, a.id]);
+
+    assert_eq!(kept.listed(main_list(&[b]), MAKER), Ok(()));
+    assert_eq!(drawn_in_main(&kept), Vec::<u64>::new());
 }
 
 #[test]
