@@ -6,6 +6,11 @@ license.workspace = true
 publish.workspace = true
 description = "The widget library: a screen's tree of widgets, laid out with Taffy and drawn through its actor's own draw list (ADR-0056)"
 
+[features]
+# `CorkBoard` and its tools (`pin_screen`, `unpin_screen`, `reorder_screen`, `list_screens`), for programs that host
+# dynamically published guest screens (ADR-0059).
+board = ["dep:aethereal-substrate", "dep:aethereal-tools"]
+
 # Plain code inside the actor that uses it, so it compiles into a guest as into a native actor: it names the actor
 # framework's turn and the renderer's mail, and adds nothing to either (ADR-0056: A screen is an actor).
 [dependencies]
@@ -18,6 +23,9 @@ aethereal-render = { path = "../aethereal-render" }
 aethereal-ui-macros = { path = "../aethereal-ui-macros" }
 # The pointer, the keys, and the input method a screen's list reaches, and the cursor it declares (ADR-0055, ADR-0051).
 aethereal-window = { path = "../aethereal-window" }
+# Optional host-side root (`CorkBoard`) and its tools, behind the `board` feature so WASM guests stay lean.
+aethereal-substrate = { path = "../aethereal-substrate", optional = true }
+aethereal-tools = { path = "../aethereal-tools", optional = true }
 # Flexbox and CSS grid over the library's own tree, through Taffy's low-level traits, never its tree type (MIT):
 # pinned exactly, with only what flex and grid need (ADR-0056: Layout is Taffy).
 # Markdown read into blocks (ADR-0056: Markdown): CommonMark with GFM's tables and strikethrough, by a pull parser
@@ -33,6 +41,7 @@ taffy = { version = "=0.15.1", default-features = false, features = ["std", "fle
 # The program's tests make its pipeline on the device that draws nothing, which checks it on every machine, and draw its
 # records on whatever adapter the machine has, by the desktop chassis's backends, skipping without one.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl", "noop", "dx12", "metal", "vulkan"] }
 pollster = { workspace = true }
 
