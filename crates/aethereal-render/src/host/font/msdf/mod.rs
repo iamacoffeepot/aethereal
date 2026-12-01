@@ -131,27 +131,40 @@ impl Msdf {
     }
 }
 
+/// The widest or tallest field `generate` will build, in texels: far past any glyph at [`BASE_PIXELS_PER_EM`], while
+/// capping memory and time when an adversarial font carries outsized coordinates.
+const MAX_SIDE: usize = 512;
+
 impl Grid {
-    /// The grid of whole pixels around `contours`' bounds, `padding` pixels past them on every side, if there are any.
-    #[allow(clippy::cast_possible_truncation, reason = "a glyph's bounds in pixels are far inside i32")]
+    /// The grid of whole pixels around `contours`' bounds, `padding` pixels past them on every side, if there are any
+    /// and they fit within [`MAX_SIDE`].
+    #[allow(clippy::cast_possible_truncation, reason = "bounds are checked finite and inside i32 before conversion")]
     fn around(contours: &[Vec<Edge>], padding: u32) -> Option<Self> {
         let mut points = contours.iter().flatten().flat_map(|&edge| corners(edge));
         let first = points.next()?;
         let (low, high) = points.fold((first, first), |(low, high), point| {
             (Point::new(low.x.min(point.x), low.y.min(point.y)), Point::new(high.x.max(point.x), high.y.max(point.y)))
         });
+        if !low.x.is_finite() || !low.y.is_finite() || !high.x.is_finite() || !high.y.is_finite() {
+            return None;
+        }
+        let max_coord = f64::from(i32::MAX / 2);
+        if low.x.abs() > max_coord || low.y.abs() > max_coord || high.x.abs() > max_coord || high.y.abs() > max_coord {
+            return None;
+        }
 
         let padding = i64::from(padding);
-        let left = low.x.floor() as i64 - padding;
-        let right = high.x.ceil() as i64 + padding;
-        let bottom = low.y.floor() as i64 - padding;
-        let top = high.y.ceil() as i64 + padding;
-        Some(Self {
-            left: i32::try_from(left).ok()?,
-            top: i32::try_from(top).ok()?,
-            width: usize::try_from(right - left).ok()?,
-            height: usize::try_from(top - bottom).ok()?,
-        })
+        let left = (low.x.floor() as i64).checked_sub(padding)?;
+        let right = (high.x.ceil() as i64).checked_add(padding)?;
+        let bottom = (low.y.floor() as i64).checked_sub(padding)?;
+        let top = (high.y.ceil() as i64).checked_add(padding)?;
+        let width = usize::try_from(right.checked_sub(left)?).ok()?;
+        let height = usize::try_from(top.checked_sub(bottom)?).ok()?;
+        if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
+            return None;
+        }
+
+        Some(Self { left: i32::try_from(left).ok()?, top: i32::try_from(top).ok()?, width, height })
     }
 
     /// The centre of the texel at `column` from the left and `row` from the top, in pixels from the glyph's origin.
