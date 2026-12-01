@@ -616,3 +616,54 @@ fn on_a_gpu_drawn_text_follows_a_move_and_a_frame_resize() {
     assert_glyph_at(&mut kept, moved_to, 64, "after move");
     assert_glyph_at(&mut kept, moved_to, 128, "after resize");
 }
+
+#[test]
+fn mark_drawn_recomputes_only_when_lists_change_and_keeps_exact_glyph_recency() {
+    // Catches still frames rebuilding the listed-text set on every Render, stale recency for texts that stay listed
+    // across still frames, and lost last-drawn stamps when a text is removed from lists or released.
+    let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let gpu = (&device, &queue);
+    let mut kept = kept(&device);
+    let text_a = made(&mut kept, MAKER, "A", 20.0);
+    let text_b = made(&mut kept, MAKER, "B", 20.0);
+    let place_a = placed_text(&mut kept, &device, (MAKER, text_a), Vec2::new(4.0, 4.0));
+    let place_b = placed_text(&mut kept, &device, (MAKER, text_b), Vec2::new(4.0, 28.0));
+    generated(&mut kept, gpu);
+    kept.text.refresh(gpu);
+
+    let key_a = keys_of(&kept, "A")[0];
+    let key_b = keys_of(&kept, "B")[0];
+
+    // Render 1: empty lists, no recompute needed.
+    assert!(!kept.text.mark_drawn(&kept.lists), "initial empty lists match initial generation");
+    assert_eq!(kept.text.recency().get(&key_a), Some(&0));
+
+    // Render 2: both texts listed -> recomputes once.
+    assert_eq!(kept.listed(main_list(&[place_a, place_b]), MAKER), Ok(()));
+    assert!(kept.text.mark_drawn(&kept.lists), "list change triggers recompute");
+    let rec = kept.text.recency();
+    assert_eq!((rec.get(&key_a), rec.get(&key_b)), (Some(&2), Some(&2)));
+
+    // Renders 3 & 4: still frames skip recompute while recency still advances to current render.
+    assert!(!kept.text.mark_drawn(&kept.lists), "still frame skips recompute");
+    assert!(!kept.text.mark_drawn(&kept.lists), "second still frame skips recompute");
+    let rec = kept.text.recency();
+    assert_eq!((rec.get(&key_a), rec.get(&key_b)), (Some(&4), Some(&4)));
+
+    // Render 5: list drops text_a, keeps text_b -> text_a freezes at 4, text_b advances to 5.
+    assert_eq!(kept.listed(main_list(&[place_b]), MAKER), Ok(()));
+    assert!(kept.text.mark_drawn(&kept.lists), "updated list triggers recompute");
+    let rec = kept.text.recency();
+    assert_eq!((rec.get(&key_a), rec.get(&key_b)), (Some(&4), Some(&5)));
+
+    // Render 6: still frame -> text_a stays at 4, text_b advances to 6 without recomputing.
+    assert!(!kept.text.mark_drawn(&kept.lists), "still frame after edit skips recompute");
+    let rec = kept.text.recency();
+    assert_eq!((rec.get(&key_a), rec.get(&key_b)), (Some(&4), Some(&6)));
+
+    // Releasing text_b's placement edits the list and triggers recompute on Render 7; text_b freezes at 6.
+    assert_eq!(kept.text.release_placement(place_b.id, MAKER, &mut kept.lists), Owned::Mine(()));
+    assert!(kept.text.mark_drawn(&kept.lists), "releasing a listed placement triggers recompute");
+    let rec = kept.text.recency();
+    assert_eq!((rec.get(&key_a), rec.get(&key_b)), (Some(&4), Some(&6)));
+}
