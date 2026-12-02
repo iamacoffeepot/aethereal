@@ -436,6 +436,7 @@ aethereal_ui::view! { Overlay, ui,
                         enter: Enter::Submits,
                         change => self.edit(),
                         submit => self.enter(),
+                        blur: Raises::Nothing,
                     }
                     Hint { style: mono, runs: self.hint_runs() }
                 }

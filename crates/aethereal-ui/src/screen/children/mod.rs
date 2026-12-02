@@ -11,13 +11,17 @@
 //! in the screen's coordinates, and moves with it. A child is told its size from the `Prepare` that laid its slot out,
 //! and lays out to it at its own next `Prepare`, so it learns a new size a frame after its parent decides it; the
 //! call's clip contains the mismatch for that frame.
+//!
+//! The children shown are those the list last sent calls: a press of the main button that lands in the screen outside
+//! one of them mails it an `Unfocus`.
 
 #[cfg(test)]
 mod tests;
 
 use super::orders::Orders;
-use super::{Screen, Viewport};
-use crate::child::{Calling, Resize, Resizes};
+use super::{Listed, Screen, Viewport};
+use crate::child::{Calling, Resize, Tells, calling};
+use crate::tree::KeyPath;
 use crate::widget::Laid;
 use aethereal_actor::ProtocolRef;
 use aethereal_data::Bound;
@@ -25,7 +29,7 @@ use aethereal_data::Bound;
 /// A size a child was told: the child, by the reference its size is mailed through, and the viewport it lays out to.
 #[derive(Debug, Clone, Copy, PartialEq, Bound)]
 pub(super) struct Told {
-    pub child: ProtocolRef<Resizes>,
+    pub child: ProtocolRef<Tells>,
     pub viewport: Viewport,
 }
 
@@ -33,7 +37,7 @@ impl Told {
     /// What the child placed in `slot`, laid at `laid` in a screen whose viewport is `screen`, is told: the size of the
     /// slot's content box, in the screen's frame and at its UI scale.
     pub(super) fn of(slot: &Calling, laid: &Laid, screen: Viewport) -> Self {
-        Self { child: slot.sized(), viewport: Viewport { size: laid.content.size(), ..screen } }
+        Self { child: slot.told(), viewport: Viewport { size: laid.content.size(), ..screen } }
     }
 }
 
@@ -50,5 +54,20 @@ impl Screen {
             }
         }
         self.told = told;
+    }
+
+    /// Each child the list last sent calls, by its slot's path, with the reference it is mailed through.
+    pub(super) fn shown_children(&self) -> Vec<(KeyPath, ProtocolRef<Tells>)> {
+        self.listing
+            .iter()
+            .filter_map(|listed| match listed {
+                Listed::Call(slot) => Some(slot),
+                _ => None,
+            })
+            .filter_map(|slot| {
+                let child = self.widget(slot).and_then(calling)?.told();
+                Some((slot.clone(), child))
+            })
+            .collect()
     }
 }

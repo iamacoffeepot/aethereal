@@ -7,7 +7,7 @@ use super::super::input::tests::{
 use super::super::orders::Order;
 use super::super::tests::{last_list, screen, sent};
 use super::super::{Listed, Outcome, Screen, Viewport};
-use crate::child::{CallArea, Called, Resize, Resizes};
+use crate::child::{CallArea, Called, Resize, Tells, Unfocus};
 use crate::input::Raised;
 use crate::style::{Edges, Length, Space, Style};
 use crate::table::Focus;
@@ -22,7 +22,8 @@ use aethereal_render::draw_list::{Area, Callee, Clip, Entry, Pointer};
 use aethereal_render::text::Colour;
 use aethereal_window::{AllowIme, Button as Pressed, PointerEvent, Windows};
 
-/// A child the tests' screens place, keyed by a number: it takes its size, and does nothing with it.
+/// A child the tests' screens place, keyed by a number: it takes its size and that it lost focus, and does nothing with
+/// either.
 #[derive(Debug, Plain)]
 #[kind(name = "aether.test.ui.minimap")]
 struct Minimap;
@@ -35,6 +36,11 @@ impl Minimap {
 
     #[tell]
     fn resize(&mut self, _: Resize) -> Result<(), Fault> {
+        Ok(())
+    }
+
+    #[tell]
+    fn unfocus(&mut self, _: Unfocus) -> Result<(), Fault> {
         Ok(())
     }
 }
@@ -57,7 +63,7 @@ fn callee(key: u64) -> Callee {
 }
 
 /// What the minimap under `key` is told its size through.
-fn told(key: u64) -> ProtocolRef<Resizes> {
+fn told(key: u64) -> ProtocolRef<Tells> {
     spawned(key).protocol()
 }
 
@@ -109,7 +115,7 @@ fn area_of(orders: &[Order], key: u64) -> Area {
 }
 
 /// Each size `orders` tell a child, in order.
-fn resizes(orders: &[Order]) -> Vec<(ProtocolRef<Resizes>, Viewport)> {
+fn resizes(orders: &[Order]) -> Vec<(ProtocolRef<Tells>, Viewport)> {
     orders
         .iter()
         .filter_map(|order| match order {
@@ -406,6 +412,31 @@ fn a_press_into_a_child_clears_the_screen_s_focus_and_stops_its_input_method_and
 }
 
 #[test]
+fn a_press_outside_a_shown_child_tells_it_to_unfocus_and_one_into_it_tells_only_the_others() {
+    // Catches a child screen whose text input keeps its caret and its keys after a click in its parent, so two carets
+    // blink and both take keys; a sibling left focused when the press lands in the other child; and the child pressed
+    // told to unfocus, losing the focus the same press gives it.
+    let mut screen = screen_with_fonts();
+    let tree = || {
+        column(vec![
+            text_input("gold"),
+            slot(1, 1, CallArea::Inherit, 80.0, 30.0),
+            slot(2, 2, CallArea::Inherit, 80.0, 30.0),
+        ])
+    };
+    laid(&mut screen, tree(), &[]);
+    let field = hit(&screen, &at(0));
+    let into_first = into_child(&screen, &at(1));
+
+    let in_screen = press(&mut screen, field, 5.0, 5.0);
+    release(&mut screen, field, 5.0, 5.0, over(field, 5.0, 5.0));
+    let in_child = press(&mut screen, into_first, 10.0, 30.0);
+
+    assert_eq!(in_screen.unfocused, vec![told(1), told(2)]);
+    assert_eq!(in_child.unfocused, vec![told(2)]);
+}
+
+#[test]
 fn a_press_into_a_child_shuts_an_open_popup_it_is_outside_of_and_not_one_it_is_within() {
     // Catches a screen's open menu left open after a click into a child beside it; and a press into a child within the
     // menu's own content that shuts the menu, so the child can never be used.
@@ -500,7 +531,7 @@ fn a_child_spawned_by_name_is_called_and_told_its_size_through_its_protocol() {
     use aethereal_actor::protocol;
     use aethereal_data::Kind;
 
-    #[protocol(Resize)]
+    #[protocol(Resize, Unfocus)]
     struct Pinned;
 
     let pinned: ProtocolRef<Pinned> = spawned(7).protocol();

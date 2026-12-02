@@ -24,7 +24,7 @@ use crate::stop::Stop;
 use aethereal_actor::{Fault, Tick, Turn, path};
 use aethereal_render::Renderer;
 use aethereal_render::stats::{SubscribeFrameStats, SubscribeGpuTimes, UnsubscribeFrameStats, UnsubscribeGpuTimes};
-use aethereal_ui::{Controls, First, Jump, Key, KeyPath, View, take_in};
+use aethereal_ui::{Controls, First, Jump, Key, KeyPath, take_in};
 
 /// The key that steps the overlay, by its place on the keyboard: the backtick, left of the 1 (ADR-0053).
 const STEP_KEY: &str = "Backquote";
@@ -207,8 +207,8 @@ impl Overlay {
 
     /// Steps to the next stop: shown, it hears each `Tick`, each frame's statistics, and the GPU's times; hidden, it
     /// hears neither and draws nothing. Opening the console clears the count of warnings and errors, which the console
-    /// shows, and gives its line the screen's focus, so it takes every key; the text the backtick typed is dropped, as
-    /// the screen took its key.
+    /// shows, and gives its line the screen's focus once the view builds it, so it takes every key; the text the backtick
+    /// typed is dropped, as the screen took its key.
     fn step(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let was = self.stop;
         self.stop = was.next();
@@ -230,8 +230,6 @@ impl Overlay {
         let opened = !was.console() && self.stop.console();
         if opened {
             self.alerts.clear();
-            let tree = View::view(self);
-            self.ui.rebuilt(tree);
             self.ui.focus(&OverlayNode::Prompt.path());
         }
 

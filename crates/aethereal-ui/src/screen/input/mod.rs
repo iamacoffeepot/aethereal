@@ -16,6 +16,12 @@
 //! reaches only its backdrop, which shuts it. The pointer coming onto and leaving each hit is kept, for the tooltips the
 //! next `Prepare` looks at (ADR-0056: Popups draw in one top layer per screen).
 //!
+//! A screen that gives focus to a widget its tree does not hold yet, one its methods just revealed, waits to give it
+//! until its view builds the tree again, and gives it then, if the widget stands there and can hold it.
+//!
+//! A press of the main button that lands in the screen outside a child it places mails that child an `Unfocus`, so the
+//! child clears its focus as its parent takes the press (ADR-0056: Child actors).
+//!
 //! A widget changes its own state, kept in the table, and a change lays the screen out at the next `Prepare` though
 //! its tree is the same, as a change of focus does. What it raises, and the keys nothing used, are handed back in
 //! [`Heard`] for the screen's handler to take in with its `&mut self` and its turn.
@@ -34,12 +40,13 @@ use super::keys::{self, ESCAPE, Role, TAB};
 use super::popups::{self, Pressing};
 use super::selection::Copies;
 use super::{Fresh, Last, Listed, Orders, Screen, Worked};
+use crate::child::Tells;
 use crate::fonts::Asker;
 use crate::input::{Erased, First, Hears, Input, Key, Pointing, Raised, Selecting, Used};
 use crate::table::{Focus, Selection};
 use crate::tree::{KeyPath, Node, Shape, Tree};
 use crate::widget::Built;
-use aethereal_actor::{Answered, Level, Time};
+use aethereal_actor::{Answered, Level, ProtocolRef, Time};
 use aethereal_data::{ActorId, Plain};
 use aethereal_math::Vec2;
 use aethereal_render::draw_list::{Entry, Pointer};
@@ -52,14 +59,16 @@ pub struct ImeAsked;
 
 /// What a turn of input leaves for the screen's handler: the events its widgets raised, for the screen's methods; the
 /// keys that neither its focus nor its focus keys used, for its `key`; what to ask of its window's input method; the
-/// drags dropped on other actors, to mail; what to ask of the clipboard; whether to copy the screen's selection, which
-/// the handler builds the view again for; and the lines to log.
+/// drags dropped on other actors, to mail; the children a press outside them leaves, to mail an `Unfocus`; what to ask
+/// of the clipboard; whether to copy the screen's selection, which the handler builds the view again for; and the lines
+/// to log.
 #[derive(Debug, Default)]
 pub struct Heard {
     pub(crate) raised: Vec<Raised<Erased>>,
     pub(crate) keys: Vec<Key>,
     pub(crate) imes: Vec<AllowIme>,
     pub(crate) away: Vec<Away>,
+    pub(crate) unfocused: Vec<ProtocolRef<Tells>>,
     pub(crate) clips: Vec<Clipping>,
     pub(crate) copies: Copies,
     pub(crate) lines: Vec<(Level, String)>,
@@ -87,6 +96,15 @@ pub(in crate::screen) enum Typed {
     #[default]
     Focus,
     Dropped,
+}
+
+/// The focus a screen waits to give a widget its tree does not hold yet, until its view builds the tree again.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+pub(in crate::screen) enum PendingFocus {
+    /// It waits to give none.
+    None,
+    /// It gives the widget at this path focus in the next tree built, if it stands there and can hold it.
+    On(KeyPath),
 }
 
 /// `event`, through an entry of the screen's list drawn `moved` from the screen's own coordinates, as the screen's own
@@ -157,7 +175,7 @@ impl Screen {
             }
             Listed::Child(slot) => {
                 if let PointerEvent::PointerDown { button, .. } = event {
-                    self.pressed_into(slot, button, &mut heard);
+                    self.pressed_into(&slot, button, &mut heard);
                 }
                 return heard;
             }
@@ -181,6 +199,7 @@ impl Screen {
                 self.pressed_in(&Pressing::At(path.clone()));
                 if button == Button::Main {
                     self.grip(&path, Vec2::new(x, y));
+                    heard.unfocused.extend(self.shown_children().into_iter().map(|(_, child)| child));
                 }
                 Ended::Press
             }
@@ -239,9 +258,9 @@ impl Screen {
     }
 
     /// Takes in a press of the main button through the hit numbered `entry` over the widget at `path`, at `at` in the
-    /// screen's pixels, the `presses`th in a row: unless the hit passes the pointer on to what is beneath it, it focuses
-    /// the widget when it can hold focus, and clears focus when it cannot, and starts or clears the selection there,
-    /// reaching the widget as a panel when its hit blocks the pointer with the default cursor.
+    /// screen's pixels, the `presses`th in a row: unless the hit passes the pointer on to what is beneath it, it gives
+    /// focus to the widget the press lands on ([`pressed_focus`](Self::pressed_focus)), and starts or clears the
+    /// selection there, reaching the widget as a panel when its hit blocks the pointer with the default cursor.
     fn press_main(&mut self, path: &KeyPath, entry: u32, (at, presses): (Vec2, u32), heard: &mut Heard) {
         let hit = self.listed.get(place(entry));
         let passes = matches!(hit, Some(Entry::Hit { pointer: Pointer::Passes(_), .. }));
@@ -249,25 +268,38 @@ impl Screen {
         if passes {
             return;
         }
-        let focusable = self.widget(path).is_some_and(Built::focusable);
-        let focus = if focusable {
-            Focus::On(path.clone())
-        } else {
-            Focus::Nowhere
-        };
+        let focus = self.pressed_focus(path);
         self.refocus(focus, heard);
         self.press_select(path, at, (presses, panel), heard);
     }
 
+    /// The focus a press of the main button on the widget at `path` gives: the widget, when it can hold focus;
+    /// otherwise the nearest widget around it on its surface that can, when a press within it is a press on it, as on an
+    /// icon a program draws on a button; and none when the nearest holds content of its own, as a scroll's rows and a
+    /// tab's panel are, or none around it can hold focus, so a press on a panel clears focus.
+    fn pressed_focus(&self, path: &KeyPath) -> Focus {
+        if self.widget(path).is_some_and(Built::focusable) {
+            return Focus::On(path.clone());
+        }
+        let nearest = self.surfaced(path).into_iter().find(|around| self.widget(around).is_some_and(Built::focusable));
+        match nearest {
+            Some(around) if self.widget(&around).is_some_and(Built::presses_within) => Focus::On(around),
+            Some(_) | None => Focus::Nowhere,
+        }
+    }
+
     /// Takes in a press of `button` into the child placed in the slot at `slot`, as a press on the screen that reaches
-    /// no widget that holds focus: the main button clears focus, stopping the window's input method, and any button
-    /// shuts each open popup it lands outside of. The child hears the press itself, so the screen raises nothing.
-    fn pressed_into(&mut self, slot: KeyPath, button: Button, heard: &mut Heard) {
-        self.pressed_in(&Pressing::At(slot));
+    /// no widget that holds focus: the main button clears focus, stopping the window's input method, and mails each
+    /// other child shown an `Unfocus`; and any button shuts each open popup it lands outside of. The child hears the
+    /// press itself, so the screen raises nothing of its own.
+    fn pressed_into(&mut self, slot: &KeyPath, button: Button, heard: &mut Heard) {
+        self.pressed_in(&Pressing::At(slot.clone()));
         if button == Button::Main {
             self.refocus(Focus::Nowhere, heard);
             self.table.select(Selection::Nothing);
             self.fresh = Fresh::Stale;
+            let others = self.shown_children().into_iter().filter(|(shown, _)| shown != slot);
+            heard.unfocused.extend(others.map(|(_, child)| child));
         }
     }
 
@@ -311,16 +343,49 @@ impl Screen {
         heard
     }
 
-    /// Gives the screen's focus to the widget at `path` in the tree it last built, as a press on it would, when it can
-    /// hold focus: for a screen that brings focus to a widget of its own accord, as a console to its line as it opens.
-    /// The next `Prepare` lays the screen out, and allows the window's input method when the widget types.
+    /// Gives the screen's focus to the widget at `path`, as a press on it would, when it can hold focus: for a screen
+    /// that brings focus to a widget of its own accord, as a console to its line as it opens. A widget the tree it last
+    /// built holds is given it now; one it does not hold yet, as a line its methods just revealed, is given it once the
+    /// view builds the tree again, if it stands there then. The next `Prepare` lays the screen out, and allows the
+    /// window's input method when the widget types.
     pub fn focus(&mut self, path: &KeyPath) {
+        self.pending = match self.widget(path) {
+            Some(_) => PendingFocus::None,
+            None => PendingFocus::On(path.clone()),
+        };
+        self.focus_now(path);
+    }
+
+    /// Clears the screen's focus, and any it waits to give, and answers what that raised, for the screen's handler to
+    /// take in: the `blur` of a text input that had it, and the stop of the window's input method. As a screen does on
+    /// an `Unfocus` from the screen that places it, when a press lands in that screen outside it.
+    pub fn clear_focus(&mut self) -> Heard {
+        let mut heard = Heard::default();
+        self.refocus(Focus::Nowhere, &mut heard);
+
+        heard
+    }
+
+    /// Gives focus to the widget at `path` in the tree it last built, when it stands there and can hold it.
+    fn focus_now(&mut self, path: &KeyPath) {
         let focusable = self.widget(path).is_some_and(Built::focusable);
         let moves = focusable && *self.table.focus() != Focus::On(path.clone());
         if moves {
             self.table.focus_on(Focus::On(path.clone()));
             self.fresh = Fresh::Stale;
         }
+    }
+
+    /// Gives the focus the screen waits to give, now that its view built the tree again: to the widget it names if it
+    /// stands there and can hold it, and to none otherwise, as the screen asked for focus on a widget its view did not
+    /// build.
+    pub(super) fn settle_focus(&mut self) {
+        let PendingFocus::On(path) = &self.pending else {
+            return;
+        };
+        let path = path.clone();
+        self.pending = PendingFocus::None;
+        self.focus_now(&path);
     }
 
     /// Hands `key` to the widget at `path` in the tree it last built as though it had the screen's focus, and answers
@@ -337,6 +402,7 @@ impl Screen {
     /// its widgets as they now are; the next `Prepare` lays it out.
     pub fn rebuilt(&mut self, tree: Tree) {
         self.unkept.built(tree);
+        self.settle_focus();
         self.fresh = Fresh::Stale;
     }
 
@@ -435,11 +501,16 @@ impl Screen {
         Used::Used
     }
 
-    /// Gives the screen's focus to `focus`: a change lays the screen out at the next `Prepare`, and allows or stops the
-    /// window's input method as a widget that types gains or loses it.
+    /// Gives the screen's focus to `focus`, in place of any it waits to give: a change lays the screen out at the next
+    /// `Prepare`, tells the widget that had it that it lost it, which a text input raises its `blur` for, and allows or
+    /// stops the window's input method as a widget that types gains or loses it.
     pub(super) fn refocus(&mut self, focus: Focus, heard: &mut Heard) {
+        self.pending = PendingFocus::None;
         if *self.table.focus() == focus {
             return;
+        }
+        if let Focus::On(had) = self.table.focus().clone() {
+            self.input(&had, heard, |widget, state, input| widget.blurred(state, input));
         }
         let typing = match &focus {
             Focus::On(path) => self.widget(path).is_some_and(|widget| widget.hears() == Hears::Typing),

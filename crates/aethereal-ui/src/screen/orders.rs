@@ -10,7 +10,7 @@ use super::layers::{Instancing, Placing, TextPlacing, Texting};
 use super::pictures::{Picturing, Texturing};
 use super::popups::Tipping;
 use super::program::{Asked, Meshing, MetricsAsked, Programming, Uniforming, Whitening};
-use crate::child::{Resize, Resizes};
+use crate::child::{Resize, Tells};
 use crate::draw::{FRAME_BYTES, PLACE, SHADE, corner_layout, corners, fill_layout, record_layout, triangles};
 use crate::pixels::Pixels;
 use aethereal_actor::{Answer, DependsOn, Fault, Level, ProtocolRef, Receives, Sleep, Slept, Turn, path};
@@ -114,7 +114,7 @@ pub enum Order {
     AllowIme(AllowIme),
     /// The size a child the screen places lays out to, mailed to it.
     Resize {
-        child: ProtocolRef<Resizes>,
+        child: ProtocolRef<Tells>,
         resize: Resize,
     },
     /// A sleep of `delay` from the turn's step, for a tooltip's wait.
@@ -206,7 +206,7 @@ impl Orders {
         self.orders.push(Order::AllowIme(allow));
     }
 
-    pub(super) fn tell_size(&mut self, child: ProtocolRef<Resizes>, resize: Resize) {
+    pub(super) fn tell_size(&mut self, child: ProtocolRef<Tells>, resize: Resize) {
         self.orders.push(Order::Resize { child, resize });
     }
 

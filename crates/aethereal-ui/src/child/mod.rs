@@ -3,7 +3,9 @@
 //! slot takes its place in layout as a widget does, sized by its style, and the library lists a call of the child at
 //! the slot's content box, at the slot's place in draw order, in the area the markup names. Whenever the size of the
 //! slot's content box, or the screen's frame or UI scale, changes, the library mails the child a [`Resize`], and a
-//! child that is a screen lays out to it; moving the slot sends nothing.
+//! child that is a screen lays out to it; moving the slot sends nothing. A press of the main button in the screen that
+//! does not land in the child mails it an [`Unfocus`], and a child that is a screen clears its focus, so the screen and
+//! its children never hold focus at once.
 //!
 //! ```text
 //! child { actor: self.minimap, area: CallArea::Inherit, style: minimap_slot }
@@ -30,11 +32,20 @@ pub struct Resize {
     pub viewport: Viewport,
 }
 
-/// What a child a screen places is reached by: an actor that takes [`Resize`].
-pub type Resizes = (Resize,);
+/// What a screen mails each shown child it places when a press of the main button lands in the screen outside that
+/// child: in the screen itself, or in another child. A child that is a screen clears its focus, as
+/// [`Screen::clear_focus`](crate::Screen::clear_focus) does, as [`screen!`](crate::screen!) writes its handler, so a
+/// caret never blinks in two places of one window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.ui.unfocus")]
+pub struct Unfocus;
+
+/// What a child a screen places is reached by: an actor that takes [`Resize`] and [`Unfocus`].
+pub type Tells = (Resize, Unfocus);
 
 /// A child actor a screen places in a slot of its tree, as its markup's `actor: self.minimap` reads it: where the
-/// renderer finds the child beneath the screen, which a call names, and the reference its size is mailed through. The
+/// renderer finds the child beneath the screen, which a call names, and the reference its size, and that it lost
+/// focus, are mailed through. The
 /// screen makes it once, from the child it spawned, and keeps it in its state; the view copies it into the slot each
 /// time it builds, so a tree whose children stand as they stood compares equal and is skipped.
 ///
@@ -113,30 +124,30 @@ pub type Resizes = (Resize,);
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 pub struct Called {
     callee: Callee,
-    sized: ProtocolRef<Resizes>,
+    told: ProtocolRef<Tells>,
 }
 
 impl Called {
     /// The child `reference` refers to, which stands at `child` beneath the screen, as [`child`](aethereal_actor::child)
     /// names it with the key the screen spawned it under: it builds only for a child of the screen's own that takes
-    /// [`Resize`].
+    /// [`Resize`] and [`Unfocus`].
     #[must_use]
     pub fn new<C>(child: Child<C>, reference: ActorRef<C>) -> Self
     where
-        C: ChildOf + Conforms<Resizes>,
+        C: ChildOf + Conforms<Tells>,
     {
-        Self { callee: Callee::of(child), sized: reference.protocol() }
+        Self { callee: Callee::of(child), told: reference.protocol() }
     }
 
     /// The child `reference` refers to, named by `callee`, as [`Callee::named`] names a child spawned by name
-    /// (ADR-0059: `turn.spawn_named`): it builds only for a protocol `P` whose kinds cover [`Resize`].
+    /// (ADR-0059: `turn.spawn_named`): it builds only for a protocol `P` whose kinds cover [`Resize`] and [`Unfocus`].
     #[must_use]
     pub fn named<P, Is>(callee: Callee, reference: ProtocolRef<P>) -> Self
     where
         P: Listed,
-        P::Kinds: Covers<Resizes, Is>,
+        P::Kinds: Covers<Tells, Is>,
     {
-        Self { callee, sized: reference.narrow() }
+        Self { callee, told: reference.narrow() }
     }
 }
 
@@ -186,9 +197,9 @@ impl Calling {
         &self.called.callee
     }
 
-    /// The reference its child is told its size through.
-    pub const fn sized(&self) -> ProtocolRef<Resizes> {
-        self.called.sized
+    /// The reference its child is told its size, and that it lost focus, through.
+    pub const fn told(&self) -> ProtocolRef<Tells> {
+        self.called.told
     }
 
     /// Where its child is placed, the slot laid at `listed` in the coordinates its screen lists it in, and at `placed`

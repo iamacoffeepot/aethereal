@@ -34,8 +34,9 @@
 //!   screen's, taken by its methods through [`PartMethod`] with no turn, and what it hands up, read by [`PartResult`],
 //!   handed to the screen's method its `out` names.
 //! - [`Called`] and [`Node::call`]: a child actor the screen spawns and holds, placed in a slot of its tree, called
-//!   there in the area [`CallArea`] names, and mailed its size, a [`Resize`], whenever it changes; a child that is a
-//!   screen lays out to it.
+//!   there in the area [`CallArea`] names, and mailed its size, a [`Resize`], whenever it changes, and an [`Unfocus`]
+//!   when a press lands in the screen outside it; a child that is a screen lays out to the one and clears its focus on
+//!   the other.
 //! - [`DragSource`] and [`DropTarget`]: a widget a press and a move past [`DRAG_THRESHOLD`] drag, carrying the
 //!   [`Payload`] its view copied, and one that takes a payload of the kind its drop's method takes last. A drop on the
 //!   screen's own widget raises that widget's drop; one on another actor mails it [`Dropped`], which a screen's library
@@ -143,7 +144,7 @@ pub use board::{
     Answering, BoardControl, BoardReply, CorkBoard, CorkBoardConfig, CorkBoardTools, CorkBoardToolsConfig, DefaultPins,
     DefaultSpec, Defaulting, ListScreens, Offering, PinScreen, PinnedScreen, ReorderScreen, ScreenList, UnpinScreen,
 };
-pub use child::{CallArea, Called, Resize, Resizes};
+pub use child::{CallArea, Called, Resize, Tells, Unfocus};
 pub use drag::{
     Carried, DRAG_THRESHOLD, DragSource, DropAnswered, DropMethod, DropOutcome, DropTarget, Dropped, Drops, Payload,
     dropped,
@@ -182,8 +183,8 @@ pub mod prelude {
     pub use crate::{
         Alignment, Border, CallArea, Called, Controls, Distribute, DragSource, DropTarget, Edges, Gap, Inside, ItemKey,
         Key, KeyPath, Length, Node, Part, Payload, PinConfig, PinName, Pinned, Placed, Raised, Raises, Resize, Rows,
-        Screen, Segment, Selects, SelfAlign, Shaping, Side, Space, Style, Target, Track, Tree, Unpin, View, Viewport,
-        rgb, rgba,
+        Screen, Segment, Selects, SelfAlign, Shaping, Side, Space, Style, Target, Track, Tree, Unfocus, Unpin, View,
+        Viewport, rgb, rgba,
     };
 }
 
@@ -209,7 +210,7 @@ pub mod __private {
 /// A screen's `Handles`: what the library handles, `Prepare`, the pointer and the keys its list reaches, the answer to
 /// each of its asks with the ask's context, the end of a tooltip's sleep with the tooltip and its hover, the clipboard's
 /// answers to a paste and a copy with the widget that asked, the size a
-/// screen that places it as a child mails it, a drag another actor dropped on it, and the answer, taken or refused, to
+/// screen that places it as a child mails it and that it lost focus, a drag another actor dropped on it, and the answer, taken or refused, to
 /// one it dropped on another, one kind with its outcome; then each of `$own`, what the screen handles of its own. An
 /// actor block writes it from `#[actor(with(aethereal_ui::screen))]`, of the kinds its own handlers take, in order
 /// (ADR-0059).
@@ -235,6 +236,7 @@ macro_rules! handles {
             $crate::__private::Answer<$crate::__private::Pasted, $crate::Pasting>,
             $crate::__private::Answer<$crate::__private::Copied, $crate::Copying>,
             $crate::Resize,
+            $crate::Unfocus,
             $crate::Dropped,
             $crate::DropAnswered,
             $($own,)*
@@ -261,7 +263,8 @@ macro_rules! depends {
 /// library's asks bring; the end of each tooltip's sleep; the clipboard's answers, which paste into the widget that
 /// asked, or cut its selection, and call its methods with what that raises; the size a screen that places it as a child
 /// mails it, which it
-/// lays out to as a root screen lays out to its window's; and a drag dropped on it by another actor, which raises its
+/// lays out to as a root screen lays out to its window's, and that it lost focus, which clears its focus and calls its
+/// methods with the `blur` that raises; and a drag dropped on it by another actor, which raises its
 /// target's drop as a drop of its own does and is answered once, taken or refused, and the answer to one it dropped,
 /// whose outcome raises its source's `drop_accepted` or `drop_outside`. A screen's markup compiles into a call of it.
 #[macro_export]
@@ -370,6 +373,20 @@ macro_rules! screen {
                 turn: &mut $crate::__private::Turn<'_, Self>,
             ) -> ::core::result::Result<(), $crate::__private::Fault> {
                 self.$field.resize(resize.viewport).send(turn)
+            }
+        }
+
+        impl $crate::__private::Handles<$crate::Unfocus> for $screen {
+            type From = $crate::__private::Anyone;
+            type Returns = ();
+
+            fn handle(
+                &mut self,
+                _: $crate::Unfocus,
+                turn: &mut $crate::__private::Turn<'_, Self>,
+            ) -> ::core::result::Result<(), $crate::__private::Fault> {
+                let heard = self.$field.clear_focus();
+                $crate::screen!(@take $field, self, heard, turn)
             }
         }
 

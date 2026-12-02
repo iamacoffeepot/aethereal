@@ -95,7 +95,7 @@ use around::{Around, Holding, Slid, Stood};
 use children::Told;
 use core::mem::discriminant;
 use drags::Grip;
-use input::{Hold, Presses, Typed};
+use input::{Hold, PendingFocus, Presses, Typed};
 use keys::{Declared, Ime, Modifiers, Role, Taking};
 use layers::Layer;
 use listings::{Listed as Listing, Listings, Reading};
@@ -159,7 +159,8 @@ const MAX_UI_SCALE: f32 = 4.0;
 /// table, what it has drawn by key, what it drew that the list it last sent may still name, and what it lists in what
 /// order, whether it takes every key, the list it last sent and what each entry of it is, what each entry a press reached was when it reached it,
 /// while a button is down on it, whether what it last laid out is current, the modifiers held, where the text the last
-/// key typed goes, what it last asked of its window's input method, what its tooltips wait on: the hits the pointer
+/// key typed goes, what it last asked of its window's input method, the focus it waits to give a widget its next tree
+/// builds, what its tooltips wait on: the hits the pointer
 /// reaches, the number of the last hover, and whether the pointer moved since its tooltips were looked at; the size it
 /// last told each child it places; where it stands with a drag; its last press, which the next may follow in a row; and
 /// whether its view is being built to copy its selection.
@@ -198,6 +199,7 @@ pub struct Screen {
     /// Where the text the last key typed goes, as it follows its key.
     typed: Typed,
     ime: Ime,
+    pending: PendingFocus,
     /// The paths of the widgets whose hits the pointer reaches, as the window said it came onto and left each.
     reached: Vec<KeyPath>,
     /// The number of the last hover of a tooltip's anchor: a tooltip's sleep for any other opens nothing.
@@ -428,6 +430,7 @@ impl Screen {
             modifiers: Modifiers::default(),
             typed: Typed::Focus,
             ime: Ime::Stopped,
+            pending: PendingFocus::None,
             reached: Vec::new(),
             hovers: 0,
             hover: Hover::Settled,
@@ -530,10 +533,11 @@ impl Screen {
     /// last tree and nothing outside it changed; otherwise it is laid out and what changed of its draws is sent, with
     /// the keys it declares: `hotkeys`, the screen's own, by their places on the keyboard, and the focus keys. When the
     /// tree changed or the pointer moved onto or off a hit, its tooltips are looked at first: one newly hovered sleeps
-    /// for its delay, and one left shuts.
+    /// for its delay, and one left shuts. Focus the screen waits to give a widget it did not hold is given in it now.
     pub fn prepare(&mut self, tree: Tree, hotkeys: &[&str]) -> Prepared {
         let mut orders = Orders::default();
         let same = self.unkept.built(tree) == Difference::Same;
+        self.settle_focus();
         let moved = self.hover == Hover::Moved;
         let looks = moved || !same;
         if looks {

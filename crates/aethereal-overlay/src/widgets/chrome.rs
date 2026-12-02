@@ -393,6 +393,7 @@ aethereal_ui::widget! {
                     enter: Enter::Submits,
                     change => change,
                     submit => submit,
+                    blur: Raises::Nothing,
                 }
             }
             Button {
@@ -435,6 +436,7 @@ aethereal_ui::widget! {
                 enter: enter,
                 change => change,
                 submit => submit,
+                blur: Raises::Nothing,
             }
         }
     }

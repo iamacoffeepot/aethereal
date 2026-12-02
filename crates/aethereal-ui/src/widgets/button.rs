@@ -51,6 +51,10 @@ impl<E: Event> Widget for Button<E> {
         Hears::Keys(PRESSES)
     }
 
+    fn presses_within(&self) -> bool {
+        true
+    }
+
     fn pointed(&self, press: &mut Press, pointing: Pointing, input: &mut Input<'_, '_>) {
         let clicked = press.pointed(pointing);
         if clicked {
