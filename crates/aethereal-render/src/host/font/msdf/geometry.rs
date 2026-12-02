@@ -2,7 +2,7 @@
 //! exact to a line, and to a quadratic curve by the roots of a cubic, as msdfgen measures them.
 
 use crate::font::outline::Segment;
-use std::f64::consts::PI;
+use aethereal_math::QuadraticBezier;
 use std::ops::{Add, Mul, Neg, Sub};
 
 /// A point, or a vector, in the field's pixels, `y` up.
@@ -42,6 +42,16 @@ pub struct Nearest {
 impl Point {
     /// The point at `x` and `y`.
     pub const fn new(x: f64, y: f64) -> Self {
+        Self { x, y }
+    }
+
+    /// The point as `[x, y]`.
+    pub const fn array(self) -> [f64; 2] {
+        [self.x, self.y]
+    }
+
+    /// The point from `[x, y]`.
+    pub const fn from_array([x, y]: [f64; 2]) -> Self {
         Self { x, y }
     }
 
@@ -116,6 +126,11 @@ impl Distance {
     }
 }
 
+/// Converts three pixel-space points into a `QuadraticBezier`.
+const fn bezier([start, control, end]: [Point; 3]) -> QuadraticBezier {
+    QuadraticBezier::new(start.array(), control.array(), end.array())
+}
+
 impl Edge {
     /// `segment`, in font units, scaled by `scale` into the field's pixels.
     pub fn from_segment(segment: Segment, scale: f64) -> Self {
@@ -144,7 +159,7 @@ impl Edge {
     pub fn is_degenerate(self) -> bool {
         match self {
             Self::Line([start, end]) => start == end,
-            Self::Quadratic([start, control, end]) => start == control && control == end,
+            Self::Quadratic(points) => bezier(points).is_degenerate(),
         }
     }
 
@@ -152,7 +167,7 @@ impl Edge {
     pub fn point(self, along: f64) -> Point {
         match self {
             Self::Line([start, end]) => start.lerp(end, along),
-            Self::Quadratic([start, control, end]) => start.lerp(control, along).lerp(control.lerp(end, along), along),
+            Self::Quadratic(points) => Point::from_array(bezier(points).point(along)),
         }
     }
 
@@ -161,15 +176,7 @@ impl Edge {
     pub fn direction(self, along: f64) -> Point {
         match self {
             Self::Line([start, end]) => end - start,
-            Self::Quadratic([start, control, end]) => {
-                let tangent = (control - start).lerp(end - control, along);
-                let still = tangent.x == 0.0 && tangent.y == 0.0;
-                if still {
-                    end - start
-                } else {
-                    tangent
-                }
-            }
+            Self::Quadratic(points) => Point::from_array(bezier(points).tangent(along)),
         }
     }
 
@@ -180,15 +187,13 @@ impl Edge {
                 let (first, second) = (start.lerp(end, 1.0 / 3.0), start.lerp(end, 2.0 / 3.0));
                 [Self::Line([start, first]), Self::Line([first, second]), Self::Line([second, end])]
             }
-            Self::Quadratic([start, control, end]) => {
-                let (first, second) = (self.point(1.0 / 3.0), self.point(2.0 / 3.0));
-                let middle = start.lerp(control, 5.0 / 9.0).lerp(control.lerp(end, 4.0 / 9.0), 0.5);
-                [
-                    Self::Quadratic([start, start.lerp(control, 1.0 / 3.0), first]),
-                    Self::Quadratic([first, middle, second]),
-                    Self::Quadratic([second, control.lerp(end, 2.0 / 3.0), end]),
-                ]
-            }
+            Self::Quadratic(points) => bezier(points).thirds().map(|piece| {
+                Self::Quadratic([
+                    Point::from_array(piece.start),
+                    Point::from_array(piece.control),
+                    Point::from_array(piece.end),
+                ])
+            }),
         }
     }
 
@@ -233,15 +238,11 @@ impl Edge {
     /// The signed distance from `origin` to a quadratic curve: the nearest of its ends and of the points where the
     /// way from `origin` is square to the curve, which are the roots of a cubic.
     fn quadratic_nearest(self, start: Point, control: Point, end: Point, origin: Point) -> Nearest {
+        let curve = bezier([start, control, end]);
         let to_start = start - origin;
         let first = control - start;
         let bend = end - control - first;
-        let roots = cubic(
-            bend.dot(bend),
-            3.0 * first.dot(bend),
-            2.0 * first.dot(first) + to_start.dot(bend),
-            to_start.dot(first),
-        );
+        let roots = curve.nearest_candidates(origin.array());
 
         let leaving = self.direction(0.0);
         let mut distance = sign(leaving.cross(to_start)) * to_start.length();
@@ -308,98 +309,4 @@ fn sign(value: f64) -> f64 {
     } else {
         -1.0
     }
-}
-
-/// Up to three real roots of an equation, kept without allocating, as one is solved for every texel and edge.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Roots {
-    values: [f64; 3],
-    count: usize,
-}
-
-impl Roots {
-    /// No roots.
-    const NONE: Self = Self { values: [0.0; 3], count: 0 };
-
-    /// The roots `values`.
-    fn of<const N: usize>(values: [f64; N]) -> Self {
-        let mut roots = Self::NONE;
-        roots.values[..N].copy_from_slice(&values);
-        roots.count = N;
-        roots
-    }
-
-    /// Each root.
-    pub fn iter(self) -> impl Iterator<Item = f64> {
-        self.values.into_iter().take(self.count)
-    }
-}
-
-/// The real roots of `a x³ + b x² + c x + d`, as msdfgen solves it: a cubic whose `a` is tiny beside `b` is solved as
-/// the quadratic it nearly is.
-pub fn cubic(a: f64, b: f64, c: f64, d: f64) -> Roots {
-    let normed = b / a;
-    let cubic = a != 0.0 && normed.abs() < 1e6;
-    if cubic {
-        return normed_cubic(normed, c / a, d / a);
-    }
-    quadratic(b, c, d)
-}
-
-/// The real roots of `x³ + a2 x² + a1 x + a0`, by Cardano's and Viète's formulas.
-fn normed_cubic(a2: f64, a1: f64, a0: f64) -> Roots {
-    let a2_squared = a2 * a2;
-    let q = (a2_squared - 3.0 * a1) / 9.0;
-    let r = (a2 * (2.0 * a2_squared - 9.0 * a1) + 27.0 * a0) / 54.0;
-    let r_squared = r * r;
-    let q_cubed = q * q * q;
-    let shift = a2 / 3.0;
-    if r_squared < q_cubed {
-        let angle = (r / q_cubed.sqrt()).clamp(-1.0, 1.0).acos();
-        let scale = -2.0 * q.sqrt();
-        return Roots::of([
-            scale * (angle / 3.0).cos() - shift,
-            scale * ((angle + 2.0 * PI) / 3.0).cos() - shift,
-            scale * ((angle - 2.0 * PI) / 3.0).cos() - shift,
-        ]);
-    }
-
-    let magnitude = (r.abs() + (r_squared - q_cubed).sqrt()).cbrt();
-    let u = if r < 0.0 {
-        magnitude
-    } else {
-        -magnitude
-    };
-    let v = if u == 0.0 {
-        0.0
-    } else {
-        q / u
-    };
-    let one = (u + v) - shift;
-    let double = u == v || (u - v).abs() < 1e-12 * (u + v).abs();
-    if double {
-        return Roots::of([one, -0.5 * (u + v) - shift]);
-    }
-    Roots::of([one])
-}
-
-/// The real roots of `a x² + b x + c`: none for an equation true of every `x`, or of none.
-fn quadratic(a: f64, b: f64, c: f64) -> Roots {
-    let linear = a == 0.0 || b.abs() > 1e12 * a.abs();
-    if linear {
-        if b == 0.0 {
-            return Roots::NONE;
-        }
-        return Roots::of([-c / b]);
-    }
-
-    let discriminant = b * b - 4.0 * a * c;
-    if discriminant > 0.0 {
-        let root = discriminant.sqrt();
-        return Roots::of([(-b + root) / (2.0 * a), (-b - root) / (2.0 * a)]);
-    }
-    if discriminant == 0.0 {
-        return Roots::of([-b / (2.0 * a)]);
-    }
-    Roots::NONE
 }
