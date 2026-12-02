@@ -1,14 +1,15 @@
 //! The browser's storage: the program's assets and guest modules fetched relative to the page, whole or a range at a
-//! time, the modules listed from a manifest beside them, and its saves in the origin private file system (ADR-0032,
-//! ADR-0039, ADR-0054).
+//! time, or stated by a `HEAD` request, the modules listed from a manifest beside them, and its saves in the origin
+//! private file system (ADR-0032, ADR-0039, ADR-0054).
 
 use aethereal_actor::Spares;
+use aethereal_actor::WallTime;
 use aethereal_data::{FilePath, Plain};
 use aethereal_files::{
-    ByteRange, Listing, Manifest, Namespace, Part, Read, ReadPart, Reading, ReadingPart, Removing, Storage, Unlisted,
-    Unread, Unremoved, Unwritten, Writing,
+    ByteRange, Listing, Manifest, Namespace, Part, Read, ReadPart, Reading, ReadingPart, Removing, Stat, Stating,
+    Storage, Unlisted, Unread, Unremoved, Unwritten, Writing,
 };
-use js_sys::{Promise, Reflect, Uint8Array};
+use js_sys::{Date, Promise, Reflect, Uint8Array};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future;
@@ -94,7 +95,8 @@ impl StagedStream {
 /// file system, whose writable stream replaces a file whole as it is closed, or, keeping its data, appends to it, and
 /// whose directory removes an entry by its name. A staged write is one writable stream, written part by part and closed
 /// as it is committed. Each is a promise the page's event loop drives. A range of an asset or a module is fetched with a
-/// `Range` header, and one of a save is a slice of its file. A page served beside its assets and its code, an artifact
+/// `Range` header, and one of a save is a slice of its file. An asset or a module is stated by a `HEAD` request, and a
+/// save by its file's size and time of change. A page served beside its assets and its code, an artifact
 /// among them, reads them with no setting. Dropping it aborts each staged write it holds open.
 pub struct Fetching {
     /// The URL of the program's assets, with no `/` at its end.
@@ -177,6 +179,16 @@ impl Storage for Fetching {
             };
 
             filled_part(part, lent)
+        })
+    }
+
+    fn stat<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Stating<'a> {
+        Box::pin(async move {
+            match namespace {
+                Namespace::Assets => stat_fetched(format!("{}/{path}", self.assets)).await,
+                Namespace::Code => stat_fetched(format!("{}/{path}", self.code)).await,
+                Namespace::Save => stat_saved(path).await,
+            }
         })
     }
 
@@ -328,11 +340,12 @@ struct Fetched {
 }
 
 impl Fetched {
-    /// The fetch of `url` with `headers`, once the server has answered it: failed when it cannot be made.
-    async fn of(url: &str, headers: Option<&Headers>) -> Result<Self, Unread> {
+    /// The fetch of `url` by `method` with `headers`, once the server has answered it: failed when it cannot be made.
+    async fn of(url: &str, method: &str, headers: Option<&Headers>) -> Result<Self, Unread> {
         let window = web_sys::window().ok_or(Unread::Unavailable)?;
         let controller = AbortController::new().map_err(|_| Unread::Failed)?;
         let init = RequestInit::new();
+        init.set_method(method);
         init.set_signal(Some(&controller.signal()));
         if let Some(headers) = headers {
             init.set_headers(headers);
@@ -372,7 +385,7 @@ impl Fetched {
 /// The bytes at `url`: missing when the server answers it is not found, and failed when the fetch cannot be made or
 /// the server answers anything else but success. Dropping the future aborts the in-flight fetch.
 async fn fetch(url: String) -> Result<Uint8Array, Unread> {
-    let fetched = Fetched::of(&url, None).await?;
+    let fetched = Fetched::of(&url, "GET", None).await?;
     if fetched.status() == 404 {
         return Err(Unread::Missing);
     }
@@ -381,6 +394,47 @@ async fn fetch(url: String) -> Result<Uint8Array, Unread> {
     }
 
     fetched.body().await
+}
+
+/// How many bytes the file at `url` holds, and when it last changed, as the server answers a `HEAD` request for it,
+/// which fetches no body: missing when the server answers it is not found, and failed when the fetch cannot be made,
+/// the server answers anything else but success, or its answer has no `Content-Length` to say the file's size. Its
+/// time of change is the `Last-Modified` it answers, none when it answers none or one that is no date. Dropping the
+/// future aborts the fetch.
+async fn stat_fetched(url: String) -> Result<Stat, Unread> {
+    let fetched = Fetched::of(&url, "HEAD", None).await?;
+    if fetched.status() == 404 {
+        return Err(Unread::Missing);
+    }
+    if !fetched.is_success() {
+        return Err(Unread::Failed);
+    }
+    let bytes = fetched.header("Content-Length").and_then(|length| length.trim().parse().ok()).ok_or(Unread::Failed)?;
+    let modified = fetched.header("Last-Modified").as_deref().and_then(http_date);
+    // A `HEAD` answer has no body to read, so the fetch is done, and dropping it aborts nothing.
+
+    Ok(Stat { bytes, modified })
+}
+
+/// The wall time `date`, an HTTP date such as a `Last-Modified` header holds, says: none when it is no date, or one
+/// before the Unix epoch.
+fn http_date(date: &str) -> Option<WallTime> {
+    let millis = Date::parse(date);
+    if !millis.is_finite() || millis < 0.0 {
+        return None;
+    }
+
+    Some(wall_time_from_millis(millis))
+}
+
+/// The wall time `millis`, milliseconds since the Unix epoch as a page's dates count them, says, cut to whole
+/// milliseconds. It is finite and not negative.
+fn wall_time_from_millis(millis: f64) -> WallTime {
+    // A page's date is a whole number of milliseconds within ±8.64e15, which a `u64` holds exactly.
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a date is whole and not negative")]
+    let millis = millis as u64;
+
+    WallTime::from_millis(millis)
 }
 
 /// The bytes of `range` of the file at `url`, and how many the whole file holds, fetched with a `Range` header. The
@@ -392,7 +446,7 @@ async fn fetch_range(url: String, range: ByteRange) -> Result<(Uint8Array, u64),
     let last = range.offset.saturating_add(range.bytes.max(1) - 1);
     let headers = Headers::new().map_err(|_| Unread::Failed)?;
     headers.set("Range", &format!("bytes={}-{last}", range.offset)).map_err(|_| Unread::Failed)?;
-    let fetched = Fetched::of(&url, Some(&headers)).await?;
+    let fetched = Fetched::of(&url, "GET", Some(&headers)).await?;
     match fetched.status() {
         404 => Err(Unread::Missing),
         416 => {
@@ -559,6 +613,21 @@ async fn read_saved(path: &FilePath) -> Result<Uint8Array, Unread> {
     let buffer = JsFuture::from(file.array_buffer()).await.map_err(|_| Unread::Failed)?;
 
     Ok(Uint8Array::new(&buffer))
+}
+
+/// How many bytes the save at `path` holds, and when it last changed, as its file says, without reading it. A directory
+/// of that name is missing, as a read of it is.
+async fn stat_saved(path: &FilePath) -> Result<Stat, Unread> {
+    let (directory, name) = directory_of(path, false).await?;
+    let handle: FileSystemFileHandle = resolved(directory.get_file_handle(name)).await?;
+    let file: File = resolved(handle.get_file()).await?;
+    // A file's size is a whole number of bytes, far below where an `f64` stops counting each one.
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a size is a whole, positive number")]
+    let bytes = file.size() as u64;
+    // A file's time of change is a page's date, which is finite; one before the epoch is the epoch.
+    let modified = wall_time_from_millis(file.last_modified().max(0.0));
+
+    Ok(Stat { bytes, modified: Some(modified) })
 }
 
 /// The bytes of `range` of the save at `path`, a slice of its file, and how many the whole file holds.

@@ -1,16 +1,17 @@
-//! The native host's storage: a directory for each namespace, read whole or in ranges, written, removed from, and
-//! listed on threads of its own (ADR-0032, ADR-0039, ADR-0054).
+//! The native host's storage: a directory for each namespace, read whole or in ranges, stated, written, removed from,
+//! and listed on threads of its own (ADR-0032, ADR-0039, ADR-0054).
 
 #[cfg(test)]
 mod tests;
 
 use crate::Headless;
 use crate::blocking::{BlockingPool, Deliver, Oneshot};
+use crate::clock::wall_time_of;
 use aethereal_actor::{Service, Spares};
 use aethereal_data::{FilePath, Plain};
 use aethereal_files::{
-    ByteRange, Files, FilesConfig, Listing, Namespace, Part, Read, ReadPart, Reading, ReadingPart, Removing, Storage,
-    Unlisted, Unread, Unremoved, Unwritten, Writing,
+    ByteRange, Files, FilesConfig, Listing, Namespace, Part, Read, ReadPart, Reading, ReadingPart, Removing, Stat,
+    Stating, Storage, Unlisted, Unread, Unremoved, Unwritten, Writing,
 };
 use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
 use std::collections::HashMap;
@@ -52,9 +53,9 @@ impl Default for FileRoots {
     }
 }
 
-/// The native host's storage (ADR-0032, ADR-0039, ADR-0054): each namespace a directory, each read, ranged read, write,
-/// removal, step of a staged write, and listing done on one of threads of its own, so none blocks the thread that polls
-/// it, and woken once it is done. A write goes to a sibling of its file, synced, and renamed over the file, so a reader
+/// The native host's storage (ADR-0032, ADR-0039, ADR-0054): each namespace a directory, each read, ranged read, stat,
+/// write, removal, step of a staged write, and listing done on one of threads of its own, so none blocks the thread that
+/// polls it, and woken once it is done. A stat asks the file's metadata, and reads none of it. A write goes to a sibling of its file, synced, and renamed over the file, so a reader
 /// sees the file as it was or as it is written, never half of it. An append is written after the file's end where it
 /// is, and synced before it is answered. A removal unlinks the file and syncs its directory before it is answered. A
 /// staged write is written to a sibling of its file part by part, and synced and renamed over the file as it is
@@ -88,6 +89,8 @@ enum Asked {
     Read { file: PathBuf, lent: Spares, delivery: Deliver<Read> },
     /// Read the bytes of `range` of `file` into a buffer taken from `lent`.
     ReadRange { file: PathBuf, range: ByteRange, lent: Spares, delivery: Deliver<ReadPart> },
+    /// Find how many bytes `file` holds, and when it last changed.
+    Stat { file: PathBuf, delivery: Deliver<Result<Stat, Unread>> },
     /// Write `bytes` as the whole of `file`, by way of `sibling`.
     Write { file: PathBuf, sibling: PathBuf, bytes: Vec<u8>, delivery: Deliver<Result<(), Unwritten>> },
     /// Append `bytes` to `file`, making it when it is missing.
@@ -174,6 +177,13 @@ impl Storage for Directories {
         Box::pin(async move {
             reading.await.unwrap_or_else(|_| ReadPart { part: Err(Unread::Failed), lent: Spares::new() })
         })
+    }
+
+    fn stat<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Stating<'a> {
+        let file = self.root(namespace).join(path.as_str());
+        let stating = self.ask(|delivery| Asked::Stat { file, delivery });
+
+        Box::pin(async move { stating.await.unwrap_or(Err(Unread::Failed)) })
     }
 
     fn write<'a>(&'a self, namespace: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
@@ -293,8 +303,8 @@ impl Bootstrap<Headless> for Files {
     }
 }
 
-/// Runs one queued read, ranged read, write, append, removal, step of a staged write, or listing on a blocking worker
-/// thread.
+/// Runs one queued read, ranged read, stat, write, append, removal, step of a staged write, or listing on a blocking
+/// worker thread.
 fn run_asked(asked: Asked, most_bytes: usize) {
     match asked {
         Asked::Read { file, mut lent, delivery } => {
@@ -304,6 +314,9 @@ fn run_asked(asked: Asked, most_bytes: usize) {
         Asked::ReadRange { file, range, mut lent, delivery } => {
             let part = read_part(&file, range, &mut lent, most_bytes);
             delivery.deliver(ReadPart { part, lent });
+        }
+        Asked::Stat { file, delivery } => {
+            delivery.deliver(stat_regular(&file));
         }
         Asked::Write { file, sibling, bytes, delivery } => {
             delivery.deliver(write_whole(&file, &sibling, &bytes).map_err(|_| Unwritten::Failed));
@@ -385,6 +398,17 @@ fn read_part(file: &Path, range: ByteRange, lent: &mut Spares, most_bytes: usize
     }
 
     Ok(Part { bytes, total_bytes })
+}
+
+/// How many bytes `file` holds, and when it last changed, when it is a regular file, by the rule a ranged read finds it
+/// by: a directory is missing, and any other non-regular file fails. Its metadata alone is asked, so a pipe is never
+/// opened, and a file of any size is stated. A link is followed, as a read follows it. A platform that keeps no time of
+/// a change leaves it none.
+fn stat_regular(file: &Path) -> Result<Stat, Unread> {
+    let found = fs::metadata(file).map_err(|error| unread(error.kind()))?;
+    check_regular(&found)?;
+
+    Ok(Stat { bytes: found.len(), modified: found.modified().ok().map(wall_time_of) })
 }
 
 /// Whether `metadata` is of a file that may be read: a directory is missing, and any other non-regular file fails.

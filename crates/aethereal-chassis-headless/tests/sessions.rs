@@ -9,7 +9,7 @@ use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_chassis_headless::{Directories, FileRoots, Headless};
 use aethereal_data::{Bound, Budget, FilePath, Plain, Schema, SchemaNodes, from_bytes, to_bytes};
 use aethereal_files::{
-    ByteRange, Files, Listing, Namespace, Reading, ReadingPart, Removing, Storage, Unwritten, Writing,
+    ByteRange, Files, Listing, Namespace, Reading, ReadingPart, Removing, Stating, Storage, Unwritten, Writing,
 };
 use aethereal_git::{Git, GitSettings, Readiness};
 use aethereal_http::stack::{LayerForm, StackSettings};
@@ -2597,6 +2597,10 @@ impl Storage for Recording {
         self.directories.read_range(namespace, path, range, lent)
     }
 
+    fn stat<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Stating<'a> {
+        self.directories.stat(namespace, path)
+    }
+
     fn write<'a>(&'a self, namespace: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
         logged(&self.log, &format!("begun {path}"));
         let writing = self.directories.write(namespace, path, bytes);
@@ -2858,6 +2862,10 @@ impl Storage for Withholding {
         lent: Spares,
     ) -> ReadingPart<'a> {
         self.directories.read_range(namespace, path, range, lent)
+    }
+
+    fn stat<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Stating<'a> {
+        self.directories.stat(namespace, path)
     }
 
     fn write<'a>(&'a self, namespace: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {

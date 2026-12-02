@@ -1,20 +1,19 @@
-//! The file capability (ADR-0032, ADR-0039, ADR-0054): one root, [`Files`], that reads, writes, removes, and lists
-//! files for every other actor, in named namespaces, by path.
+//! The file capability (ADR-0032, ADR-0039, ADR-0054): one root, [`Files`], that reads, states, writes, removes, and
+//! lists files for every other actor, in named namespaces, by path.
 //!
-//! An actor asks it with a [`ReadFile`] and is answered a [`FileRead`] once
-//! the read is done, with a [`ReadRange`] and is answered a [`RangeRead`], with a [`WriteFile`] and is answered a
-//! [`FileWritten`], with a [`RemoveFile`] and is answered a [`FileRemoved`], or with a [`ListFiles`] and is answered a
-//! [`FilesListed`]. A file written in parts is opened with an [`OpenStaged`], answered a [`Staged`] beneath the root,
-//! which is asked each [`WritePart`] and a [`CommitStaged`], or sent a [`DiscardStaged`]. Each read, write, removal,
-//! step of a staged write, and listing is a job only this crate can make,
-//! done through the host's [`Storage`]: a directory for each namespace
-//! natively, and fetches relative to the page and the origin private file
-//! system in a browser. Each host's crate
-//! implements the storage, bootstraps the root, and serves its storage into
-//! the services its runners hand every job (ADR-0034).
+//! An actor asks it with a [`ReadFile`] and is answered a [`FileRead`] once the read is done, with a [`ReadRange`] and
+//! is answered a [`RangeRead`], with a [`StatFile`] and is answered a [`FileStat`], with a [`WriteFile`] and is
+//! answered a [`FileWritten`], with a [`RemoveFile`] and is answered a [`FileRemoved`], or with a [`ListFiles`] and is
+//! answered a [`FilesListed`]. A file written in parts is opened with an [`OpenStaged`], answered a [`Staged`] beneath
+//! the root, which is asked each [`WritePart`] and a [`CommitStaged`], or sent a [`DiscardStaged`]. Each read, stat,
+//! write, removal, step of a staged write, and listing is a job only this crate can make, done through the host's
+//! [`Storage`]: a directory for each namespace natively, and fetches relative to the page and the origin private file
+//! system in a browser. Each host's crate implements the storage, bootstraps the root, and serves its storage into the
+//! services its runners hand every job (ADR-0034).
 
 mod erase;
 mod files;
+mod inspect;
 mod list;
 mod load;
 mod load_range;
@@ -26,6 +25,7 @@ mod scan;
 mod stage;
 mod staged;
 mod staging;
+mod stat;
 mod storage;
 #[cfg(feature = "tools")]
 mod tool;
@@ -38,9 +38,10 @@ pub use read::{FileRead, RangeRead, ReadFile, ReadRange};
 pub use remove::{FileRemoved, RemoveFile};
 pub use staged::Staged;
 pub use staging::{CommitStaged, DiscardStaged, OpenStaged, StagedOpened, WritePart};
+pub use stat::{FileStat, StatFile};
 pub use storage::{
-    ByteRange, Listing, Namespace, Part, Read, ReadPart, Reading, ReadingPart, Removing, Storage, Unlisted, Unread,
-    Unremoved, Unwritten, Writing,
+    ByteRange, Listing, Namespace, Part, Read, ReadPart, Reading, ReadingPart, Removing, Stat, Stating, Storage,
+    Unlisted, Unread, Unremoved, Unwritten, Writing,
 };
 #[cfg(feature = "tools")]
 pub use tool::{Calling, FileContents, ReadTool, ReadToolConfig, TextFile, WriteTool, WriteToolConfig};

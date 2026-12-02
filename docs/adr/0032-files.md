@@ -51,6 +51,24 @@ pub enum RangeRead {
 - **A range asking more than the budget for blobs fails before anything is read** (`ByteRange::is_over`), on every host, whatever the file holds of it: a part that could not be put is never read into memory, and an asker learns that its parts are too large, not that its file is. A part that fits is put as a whole file's bytes are, so one the store has no room left for fails as the job's put does.
 - **Its job, `LoadRange`, is private to `aethereal-files`,** as `Load` is, runs on `Io` beside it, and fills the buffer it is lent (ADR-0042). The storage reads the range: natively, a seek and a read of at most `bytes` on its threads, after the file's metadata says it is a regular file and how long it is; in a browser, an asset or a module is fetched with a `Range` header, answered `206 Partial Content` with a `Content-Range` that says where it begins and the file's total, `416 Range Not Satisfiable` for one that begins past the end, or `200 OK` with the whole file by a server that serves no ranges, whose range is cut from it; and a save is a slice of its OPFS file (`Blob.slice`).
 
+**A file is stated without being read,** so an actor learns whether it is there, how large it is, and when it last changed, before it reads it, or instead of reading it: whether to read a file larger than the budget for blobs in parts, or whether one it read before has changed. `StatFile` is a request of its own beside `ReadFile` and `ReadRange`, allowed of every namespace, as a read is:
+
+```rust
+turn.to(files).ask(&StatFile { namespace: Namespace::Save, path }, &Checking { slot })?;
+
+pub enum FileStat {
+    Found { bytes: u64, modified: Option<WallTime> },   // how many bytes the whole file holds, and when it last changed
+    Missing,                                            // no file at that path, or a directory, as a read of it is
+    Unavailable,
+    Failed,                                             // the host could not say, or what is there is no file, as a pipe is
+}
+```
+
+- **A stat reads no bytes,** so it puts no blob, and a file of any size is stated, however much larger than the budget for blobs: the size is what an asker reads its parts against.
+- **Its time is the wall clock's** (ADR-0001: `WallTime`), the moment the host's storage says the file last changed, never a time the engine reads. Natively, and for a save in a browser, there is always one. A server need not say when a file it serves changed, so an asset or a module in a browser has one only when the server answers a `Last-Modified` that reads as a date, and `None` is that, not a failure.
+- **Its job, `Inspect`, is private to `aethereal-files`,** as `Load` is, and runs on `Io` beside it, lent no buffer. A stat is no change of its file, so `Files` runs it at once, beside any change of that file in flight, and it finds the file as it was before that change or as the change left it.
+- **Natively,** `Directories` asks the file's metadata on its own threads, following a link as a read does, by the rule a ranged read checks a file by: a directory is `Missing`, and anything else that is not a regular file `Failed`, so a pipe is never opened; its size is the metadata's length and its time the metadata's time of change. **In a browser,** a save's OPFS file says its size and its `lastModified`; an asset or a module is asked of the server with a `HEAD` request, which fetches no body: `404` is `Missing`, any other answer but success `Failed`, and its size is the answer's `Content-Length`, with none to read `Failed`. A server that compresses what it serves says the size it sends, which is less than the bytes a read of it is answered, since a fetch decodes what it receives: a program's assets and modules are served as they are, or stated knowing this.
+
 **The read is a job that only `Files` can make.** `Files` runs it on the asker's behalf, keeps the asker's held request until it is answered, and answers with what it read. The job's fields are private to `aethereal-files`, so no other actor can write one, and what an actor reads goes through the one actor that checks it.
 
 ```rust
@@ -75,6 +93,7 @@ impl Job for Load {
 pub trait Storage: Send + Sync {
     fn read<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Reading<'a>;   // the bytes, or `Unread`
     fn read_range<'a>(&'a self, namespace: Namespace, path: &'a FilePath, range: ByteRange) -> ReadingPart<'a>;   // a `Part`: the bytes and the file's total, or `Unread`
+    fn stat<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Stating<'a>;   // a `Stat`, `{ bytes, modified }`, or `Unread`
 }
 
 pub enum Unread { Missing, Unavailable, Failed }
@@ -82,8 +101,8 @@ pub enum Unread { Missing, Unavailable, Failed }
 let storage = job.service::<dyn Storage>();   // none when the host serves no storage
 ```
 
-- `Storage`, `Reading`, `Unread`, and `Namespace` are in `aethereal-files`. `FilePath` is in `aethereal-data`, beside the other checked names (`KeyName`, `KindName`), refused at decode with `DecodeError::InvalidFilePath`. A storage answers bytes, and the job puts them; `FileRead`, which holds the blob, is in `aethereal-files`, as a blob's reference is native code's.
-- **A host with no storage serves none,** and `Load` answers every read `Unavailable`.
+- `Storage`, `Reading`, `Stating`, `Stat`, `Unread`, and `Namespace` are in `aethereal-files`. `FilePath` is in `aethereal-data`, beside the other checked names (`KeyName`, `KindName`), refused at decode with `DecodeError::InvalidFilePath`. A storage answers bytes, and the job puts them; `FileRead`, which holds the blob, is in `aethereal-files`, as a blob's reference is native code's.
+- **A host with no storage serves none,** and `Load` answers every read `Unavailable`, as `Inspect` does every stat.
 
 **Each host's crate bootstraps `Files`, and hands its storage to its runners.** ADR-0029 has a host's crate write the bootstrap of a root that needs the host (`Bootstrap<H>`). The headless and desktop hosts' storage reads a directory for each namespace; the browser's fetches each asset from a URL relative to the page. The bootstrap begins `Files` and serves the host its storage and the job type it runs (ADR-0029: `cx.serve`), and the host makes its runners with both once its roots have bootstrapped (ADR-0029: `Engine::set_jobs`):
 
@@ -136,7 +155,7 @@ pub enum Unremoved { Missing, ReadOnly, Unavailable, Failed }
 - **A directory is never removed.** A path naming one is answered `Missing`, as a read of it is, and the directories a removed file's path named are left as they are.
 - **Natively,** `Directories` removes the file on its own threads, the path itself and never what a link there points at, and syncs the directory it was in before it answers, so the removal outlasts a crash, as a write's rename does. **In a browser,** `Fetching` finds the file's handle in OPFS, so a directory of that name is `Missing`, and removes it from its directory with `removeEntry`; a browser that refuses its storage answers `Unavailable`, as it does a write. Both hosts remove, so neither answers `Unavailable` for want of a way to.
 
-**This record builds reading the files a program ships with, whole or a range at a time, listing its modules, and removing a file that is written.** What comes after, each its own piece:
+**This record builds reading the files a program ships with, whole or a range at a time, stating a file, listing its modules, and removing a file that is written.** What comes after, each its own piece:
 
 - **Saving**, in the namespaces `Save` (built by ADR-0039) and `Config`, which are written: a directory natively, written whole by writing a sibling and renaming it over the file, and OPFS in a browser, whose writable stream replaces a file whole as it is closed. A browser that refuses its storage, as a private window or a sandboxed frame may, answers `Unavailable`.
 - **Listing the other namespaces**, `Assets` among them: a browser lists one from a manifest of the files the program ships, written when the page is built.
@@ -147,6 +166,7 @@ pub enum Unremoved { Missing, ReadOnly, Unavailable, Failed }
 - An actor reads a file one way on every host, and what it may read is what the program's namespaces hold.
 - A read costs a job and an ask: its bytes are copied once out of the host into the blob store, and the asker is answered a step or more after it asked.
 - A file larger than the engine's budget for blobs cannot be read whole: its job's put does not fit, and its read is answered `Failed`, as the job is answered `Faulted` (ADR-0018). It is read in ranges that each fit, the first answer saying how many bytes the whole file holds.
+- A stat costs a job and an ask, and in a browser a request to the server for an asset or a module, but no bytes of the file: an asker that only needs its size or its time of change never reads it.
 - A range costs a job and an ask as a whole read does, so a file read in parts costs one of each a part; and a browser whose server serves no ranges fetches the whole file for each part and keeps only its range.
 - The storage is one entry in the host's set of services (ADR-0034), which every runner hands every job; a runner made for a test with no files serves none.
 - The native storage holds a few threads of its own beside the runners' (its setting `readers`, four by default), which park when there is nothing to read.
@@ -158,6 +178,7 @@ pub enum Unremoved { Missing, ReadOnly, Unavailable, Failed }
 ## Alternatives considered
 
 - **A capability with a controller and a source** (ADR-0019: `Controller`, `Requests`): `Files` pushes each read to the host, and the host's storage brings each result back on a feed. It is how windows are made, but a window is a resource the host makes, and a read is bytes in and bytes out. It would write again, in each host, what jobs already give: running work off the steps, holding it in flight, and answering it.
+- **A stat as a range of no bytes,** `ReadRange { bytes: 0, .. }`, whose answer already says the file's total. It would say no time of change, and a browser whose server serves no ranges would fetch the whole file to learn its size.
 - **A range on `ReadFile`, `range: Option<ByteRange>`.** One request for both, but every whole read would spell the range it does not ask for, and a whole read's answer would carry a total it does not need.
 - **A job any actor may run, with a path to a file.** No capability. Every actor could then read any path the host can, which is what the namespaces exist to stop.
 - **Each host's code in the job, chosen by `target_arch`.** No storage on `Running`. The browser's fetch would then be built into a crate every guest builds, and a guest built for the browser's machine would carry it.
