@@ -1,9 +1,10 @@
-//! The library as the program starts: `Code` listed, each module read, and every kind each makes published, or the
-//! program stopped naming the modules that kept it from starting (ADR-0054).
+//! The library as the program starts: `Code` listed, each module read and compiled off the step thread, and every kind
+//! each makes published once all have compiled, or the program stopped naming the modules that kept it from starting
+//! (ADR-0054).
 
-use super::{Deferred, Library, Listing, Module, Reading, ReadingModule, Stage};
+use super::{CompilingModule, CompilingStart, Deferred, Library, Listing, Module, Reading, ReadingModule, Stage};
 use crate::Defaulted;
-use aethereal_actor::{Answered, Bytes, Fault, Level, Turn, path};
+use aethereal_actor::{Answered, Bytes, CodeCompiled, CompileCode, CompiledCode, Fault, Handle, Level, Turn, path};
 use aethereal_data::{FilePath, KindName};
 use aethereal_files::{FileRead, Files, FilesListed, Namespace, ReadFile};
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,7 +30,7 @@ impl Library {
             Answered::No(why) => return self.stop(turn, &format!("`Files` did not list `Code`: {why:?}"), deferred),
         };
         if paths.is_empty() {
-            return self.open(Vec::new(), deferred, turn);
+            return self.open_empty(deferred, turn);
         }
         let left = u32::try_from(paths.len()).unwrap_or(u32::MAX);
         for module in paths {
@@ -43,8 +44,8 @@ impl Library {
 }
 
 impl Library {
-    /// The module of `Code` at `path`, read as the program starts, as `answered` says: `Code` published once the last
-    /// is read.
+    /// The module of `Code` at `path`, read as the program starts, as `answered` says: once the last is read, every
+    /// module is compiled off the step thread before any is committed.
     pub(super) fn read_as_starting(
         &mut self,
         path: FilePath,
@@ -64,28 +65,100 @@ impl Library {
         if !is_read {
             return Ok(());
         }
-        let (read, deferred) = (mem::take(&mut reading.read), mem::take(&mut reading.deferred));
+        let (mut modules, deferred) = (mem::take(&mut reading.read), mem::take(&mut reading.deferred));
+        modules.sort_by(|a, b| a.path.cmp(&b.path));
+        let mut jobs = BTreeMap::new();
+        for (place, module) in (0..).zip(&modules) {
+            let job = turn.run(&CompileCode { code: module.blob.clone() }, &CompilingModule::Starting { place })?;
+            jobs.insert(place, job);
+        }
+        self.stage = Stage::Compiling(CompilingStart { modules, jobs, compiled: BTreeMap::new(), deferred });
 
-        self.open(read, deferred, turn)
+        Ok(())
     }
 
-    /// Publishes every kind the modules `read` make, as one group, and opens: the defaults `deferred` held meanwhile are
-    /// taken, in the order asked. Two modules that make one kind, or one the guests' host refuses, stop the program
-    /// instead, as does a refused publish. A module that makes no actor type is in no group.
-    fn open(&mut self, mut read: Vec<Module>, deferred: Vec<Deferred>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        read.sort_by(|a, b| a.path.cmp(&b.path));
+    /// The module at `place` in `Code`, compiled as the program starts: once every module has compiled, all are
+    /// committed and published as one group. One that fails cancels the rest, discards what compiled, and stops the
+    /// program without committing any module.
+    pub(super) fn compiled_as_starting(
+        &mut self,
+        place: u32,
+        answered: Answered<CodeCompiled>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Stage::Compiling(compiling) = &mut self.stage else {
+            return Ok(());
+        };
+        compiling.jobs.remove(&place);
+        let why = match answered {
+            Answered::Yes(CodeCompiled::Compiled { compiled }) => {
+                let handle = turn.take(compiled)?;
+                compiling.compiled.insert(place, handle);
+                let is_compiled = compiling.compiled.len() == compiling.modules.len();
+                if !is_compiled {
+                    return Ok(());
+                }
+                let Stage::Compiling(CompilingStart { modules, compiled, deferred, .. }) =
+                    mem::replace(&mut self.stage, Stage::Stopped)
+                else {
+                    return Ok(());
+                };
+
+                return self.open(&modules, compiled, deferred, turn);
+            }
+            Answered::Yes(CodeCompiled::Unfit { why }) => format!("is no module this engine runs: {why:?}"),
+            Answered::No(why) => format!("could not be compiled: {why:?}"),
+        };
+        let Stage::Compiling(CompilingStart { modules, jobs, compiled, deferred }) =
+            mem::replace(&mut self.stage, Stage::Stopped)
+        else {
+            return Ok(());
+        };
+        Self::cancel_and_discard(jobs, compiled, turn)?;
+        let reason = usize::try_from(place)
+            .ok()
+            .and_then(|at| modules.get(at))
+            .map_or_else(|| format!("a module in `Code` {why}"), |module| format!("`{}` in `Code` {why}", module.path));
+
+        self.stop(turn, &reason, deferred)
+    }
+
+    /// Opens when `Code` held no modules, taking any defaults held meanwhile in arrival order.
+    fn open_empty(&mut self, deferred: Vec<Deferred>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.stage = Stage::Open;
+        self.enqueue_defaults(deferred, turn)
+    }
+
+    /// Commits every compiled module of `modules`, publishes every kind they make as one group, and opens: the defaults
+    /// `deferred` held meanwhile are taken in the order asked. Two modules that make one kind, or one the guests' host
+    /// refuses, stop the program instead, as does a refused publish. A module that makes no actor type is in no group.
+    fn open(
+        &mut self,
+        modules: &[Module],
+        mut compiled: BTreeMap<u32, Handle<CompiledCode>>,
+        deferred: Vec<Deferred>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
         let mut made: BTreeMap<KindName, usize> = BTreeMap::new();
-        for (at, module) in read.iter().enumerate() {
-            let kinds = match turn.load_code(&module.blob) {
+        for (at, module) in modules.iter().enumerate() {
+            let place = u32::try_from(at).unwrap_or(u32::MAX);
+            let Some(handle) = compiled.remove(&place) else {
+                Self::discard_all(compiled, turn)?;
+                let why = format!("`{}` in `Code` had no compiled code", module.path);
+                return self.stop(turn, &why, deferred);
+            };
+            let kinds = match turn.commit_code(&module.blob, handle)? {
                 Ok(kinds) => kinds,
                 Err(unfit) => {
+                    Self::discard_all(compiled, turn)?;
                     let why = format!("`{}` in `Code` is no module this engine runs: {unfit:?}", module.path);
                     return self.stop(turn, &why, deferred);
                 }
             };
             for kind in kinds {
                 if let Some(&first) = made.get(&kind) {
-                    let first = &read[first].path;
+                    Self::discard_all(compiled, turn)?;
+                    let first = &modules[first].path;
                     let why = format!("`{first}` and `{}` in `Code` both make `{kind}`", module.path);
                     return self.stop(turn, &why, deferred);
                 }
@@ -93,19 +166,13 @@ impl Library {
             }
         }
         let making: BTreeSet<usize> = made.values().copied().collect();
-        let group: Vec<Bytes> = making.into_iter().map(|at| read[at].blob.clone()).collect();
+        let group: Vec<Bytes> = making.into_iter().map(|at| modules[at].blob.clone()).collect();
         let is_empty = group.is_empty();
         if !is_empty && let Err(refused) = self.publish(&group, made.into_keys(), turn) {
             return self.stop(turn, &format!("`Code` was not published: {refused:?}"), deferred);
         }
         self.stage = Stage::Open;
-
-        for Deferred { held, modules } in deferred {
-            let defaulted = self.take_defaults(&modules, turn);
-            turn.answer(held, &defaulted)?;
-        }
-
-        Ok(())
+        self.enqueue_defaults(deferred, turn)
     }
 
     /// Stops the program as it starts, for `why`, logged as the library's own: the defaults `deferred` held meanwhile

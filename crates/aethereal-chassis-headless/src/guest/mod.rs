@@ -32,8 +32,8 @@ use replay::count;
 use aethereal_actor::records::{Born, Parent, TurnEnds};
 use aethereal_actor::section::{self, Made};
 use aethereal_actor::{
-    Above, Birth, BlobHash, BlobId, BlobType, Bytes, Declared, Guests, Holds, Hosted, Instances, Reads, Refused, Runs,
-    Unfit,
+    Above, Birth, BlobHash, BlobId, BlobType, Bytes, CompiledCode, Declared, Guests, Holds, Hosted, Instances, Reads,
+    Refused, Runs, Unfit,
 };
 use aethereal_data::{Budget, KindId, KindName, SchemaNode, SchemaNodes, to_bytes};
 use std::collections::HashMap;
@@ -72,6 +72,14 @@ struct Compiled {
     key: u64,
     module: InstancePre<Lending>,
     made: Arc<[&'static Declared]>,
+}
+
+/// A module compiled off-thread by [`Runtime::compile_bytes`], awaiting [`Runtime::commit_compiled`] under a blob id.
+enum PreCompiled {
+    /// Already compiled and cached under this hash; reusing it leaks no new declarations.
+    Cached { hash: BlobHash, module: InstancePre<Lending>, made: Arc<[&'static Declared]> },
+    /// Freshly compiled; its declarations are leaked only if committed under a hash not yet cached.
+    Fresh { hash: BlobHash, module: InstancePre<Lending>, made: Vec<Made> },
 }
 
 /// A blob of guest code, compiled, and what each actor type it makes declares: what every part makes its instance
@@ -124,26 +132,40 @@ impl Runtime {
         Self { engine, codes: Arc::default(), compiled: RwLock::default() }
     }
 
-    /// The code of the blob `blob`, of `bytes`: compiled, and what it makes read, unless the same bytes were before.
-    /// Refused when it is not fit to run.
-    fn code(&self, blob: BlobId, bytes: &[u8]) -> Result<Code, Unfit> {
+    /// Compiles `bytes` as guest code without taking it in under any blob id, reusing cached compiled code for the same
+    /// bytes when held: refused when it is not fit to run. Holds no lock while compiling and leaks no declarations.
+    fn compile_bytes(&self, bytes: &[u8]) -> Result<PreCompiled, Unfit> {
         let hash = BlobHash::of(bytes);
         let known = self.compiled.read().ok().and_then(|compiled| compiled.by_hash.get(&hash).cloned());
-        let Compiled { key, module, made } = if let Some(compiled) = known {
-            compiled
-        } else {
-            let (module, made) = self.compile(bytes)?;
-            // Nothing done under the lock panics, so one poisoned holds what it held.
-            self.compiled.write().unwrap_or_else(PoisonError::into_inner).keep(hash, module, made)
+        if let Some(Compiled { module, made, .. }) = known {
+            return Ok(PreCompiled::Cached { hash, module, made });
+        }
+        let (module, made) = self.compile_module(bytes)?;
+
+        Ok(PreCompiled::Fresh { hash, module, made })
+    }
+
+    /// Commits `precompiled` under the blob `blob`, reusing any identical hash committed since compilation started.
+    fn commit_compiled(&self, blob: BlobId, precompiled: PreCompiled) -> Code {
+        let (hash, module, made) = match precompiled {
+            PreCompiled::Cached { hash, module, made } => (hash, module, Ok(made)),
+            PreCompiled::Fresh { hash, module, made } => (hash, module, Err(made)),
         };
+        // Nothing done under the lock panics, so one poisoned holds what it held.
+        let mut compiles = self.compiled.write().unwrap_or_else(PoisonError::into_inner);
+        let Compiled { key, module, made } = compiles.by_hash.get(&hash).cloned().unwrap_or_else(|| {
+            let made = made.unwrap_or_else(|fresh| fresh.iter().map(Made::leak).collect());
+            compiles.keep(hash, module, made)
+        });
+        drop(compiles);
 
         let types = made.iter().map(|&declared| &*Box::leak(Box::new(BlobType { blob, declared }))).collect();
 
-        Ok(Code { types, codes: Arc::downgrade(&self.codes), key, module, made })
+        Code { types, codes: Arc::downgrade(&self.codes), key, module, made }
     }
 
     /// Compiles `bytes` as guest code, and reads what it makes: refused when it is not fit to run.
-    fn compile(&self, bytes: &[u8]) -> Result<(InstancePre<Lending>, Arc<[&'static Declared]>), Unfit> {
+    fn compile_module(&self, bytes: &[u8]) -> Result<(InstancePre<Lending>, Vec<Made>), Unfit> {
         let module = Module::new(&self.engine, bytes).map_err(|error| Unfit::Uncompiled(error.to_string()))?;
         let section = declared_section(bytes).ok_or(Unfit::Undeclared)?;
         let mut budget = Budget::new(1 << 20);
@@ -155,14 +177,14 @@ impl Runtime {
         for export in exports.into_iter().chain(more) {
             let has = module.get_export(export).is_some();
             if !has {
-                return Err(Unfit::Unexported(export));
+                return Err(Unfit::Unexported(export.into()));
             }
         }
         let module = calls_out(&self.engine)
             .and_then(|linker| linker.instantiate_pre(&module))
             .map_err(|error| Unfit::Unlinked(error.to_string()))?;
 
-        Ok((module, made.iter().map(Made::leak).collect()))
+        Ok((module, made))
     }
 }
 
@@ -200,13 +222,27 @@ impl Code {
 }
 
 impl Guests for Runtime {
-    fn load(&self, code: BlobId, bytes: &[u8]) -> Result<(), Unfit> {
-        let compiled = self.code(code, bytes)?;
+    fn compile(&self, bytes: &[u8]) -> Result<CompiledCode, Unfit> {
+        self.compile_bytes(bytes).map(CompiledCode::new)
+    }
+
+    fn commit(&self, code: BlobId, bytes: &[u8], compiled: CompiledCode) -> Result<(), Unfit> {
+        let precompiled = match compiled.downcast::<PreCompiled>() {
+            Ok(precompiled) => precompiled,
+            Err(_) => self.compile_bytes(bytes)?,
+        };
+        let committed = self.commit_compiled(code, precompiled);
         if let Ok(mut codes) = self.codes.write() {
-            codes.insert(code, compiled);
+            codes.insert(code, committed);
         }
 
         Ok(())
+    }
+
+    fn load(&self, code: BlobId, bytes: &[u8]) -> Result<(), Unfit> {
+        let compiled = Guests::compile(self, bytes)?;
+
+        Guests::commit(self, code, bytes, compiled)
     }
 
     /// Lets go of the blob's code, and of its bytes' compiled code once no blob of those bytes is left: code put again

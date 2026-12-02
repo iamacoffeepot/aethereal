@@ -15,7 +15,7 @@ use crate::{
     Within,
 };
 #[cfg(feature = "std")]
-use crate::{Buffer, Given, NotHeld, Pool, Resource, Services, pins};
+use crate::{Buffer, Bytes, CompiledCode, Given, Guests, NotHeld, Pool, Resource, Services, Unfit, pins};
 use aethereal_data::{
     ActorId, Boundary, Budget, Decode, DecodeError, Element, Encode, EncodeError, Field, Kind, KindId, Reader, Schema,
     Shape, Writer,
@@ -107,6 +107,9 @@ pub struct Working {
     /// The services its host serves its jobs (ADR-0034).
     #[cfg(feature = "std")]
     services: Arc<Services>,
+    /// The engine's guests host, for jobs that compile guest modules off the step thread (ADR-0015, ADR-0018).
+    #[cfg(feature = "std")]
+    guests: Arc<dyn Guests>,
 }
 
 #[cfg(feature = "std")]
@@ -164,7 +167,7 @@ impl Working {
     /// reference a job holds was read out of its bytes or made by its puts, so a reference to any other, which no job
     /// can come to hold, reads as no bytes.
     #[must_use]
-    pub fn read(&self, blob: &crate::Bytes) -> &[u8] {
+    pub fn read(&self, blob: &Bytes) -> &[u8] {
         let id = blob.id();
         if let Some(index) = id.made_index() {
             let put = usize::try_from(index).ok().and_then(|index| self.put.get(index));
@@ -188,16 +191,26 @@ impl Working {
         self.services.get::<S>()
     }
 
+    /// Compiles the guest module in `code` on this job's thread without committing it under any blob id
+    /// (ADR-0015, ADR-0018).
+    ///
+    /// # Errors
+    ///
+    /// Why the guests' host refused it.
+    pub fn compile_code(&self, code: &Bytes) -> Result<CompiledCode, Unfit> {
+        self.guests.compile(self.read(code))
+    }
+
     /// Puts `bytes` as a blob, which nobody changes from then on, and answers with a reference to it, to hold in what
     /// the job answers with. The engine puts it in its store when the job is answered, out of its budget for blobs,
     /// and writes the blob's own reference over this one where it lies in the answer; a blob that does not fit
     /// answers the job [`Faulted`](crate::Unanswered::Faulted). So no reference a job made reaches an actor before its
     /// blob is in the store.
-    pub fn put(&mut self, bytes: impl Into<Vec<u8>>) -> crate::Bytes {
+    pub fn put(&mut self, bytes: impl Into<Vec<u8>>) -> Bytes {
         let index = u64::try_from(self.put.len()).unwrap_or(u64::MAX);
         self.put.push(bytes.into());
 
-        crate::Bytes::pin(BlobId::made(self.engine, index))
+        Bytes::pin(BlobId::made(self.engine, index))
     }
 
     /// Takes the resource `given` names, which the turn that ran the job gave it, as the job's own: the actor gave it
@@ -305,12 +318,15 @@ pub struct Lending {
     queue: pins::Queue,
     /// The most bytes of buffers its actor keeps, which a buffer it drops unput is kept under (ADR-0042).
     most_kept_bytes: usize,
+    /// The engine's guests host (ADR-0015, ADR-0018).
+    guests: Arc<dyn Guests>,
 }
 
 #[cfg(feature = "std")]
 impl Lending {
     /// The copies `blobs`, the buffers `buffers`, and the resources `given`, lent by the engine numbered `engine`,
-    /// the changes to whose pins go onto `queue`, by an actor that keeps at most `most_kept_bytes` of buffers.
+    /// the changes to whose pins go onto `queue`, by an actor that keeps at most `most_kept_bytes` of buffers, with
+    /// the engine's `guests` host.
     #[must_use]
     pub const fn new(
         engine: u32,
@@ -319,8 +335,9 @@ impl Lending {
         given: Vec<Kept>,
         queue: pins::Queue,
         most_kept_bytes: usize,
+        guests: Arc<dyn Guests>,
     ) -> Self {
-        Self { blobs, buffers, given, engine, queue, most_kept_bytes }
+        Self { blobs, buffers, given, engine, queue, most_kept_bytes, guests }
     }
 }
 
@@ -576,7 +593,7 @@ fn drive<J: Job>(
     timer: Arc<dyn Timer>,
     services: Arc<Services>,
 ) -> Driven {
-    let Lending { blobs, buffers, given, engine, queue, most_kept_bytes } = lent;
+    let Lending { blobs, buffers, given, engine, queue, most_kept_bytes, guests } = lent;
     let running = Box::pin(async move {
         let mut budget = Budget::new(limit);
         let pins = crate::PinSource::job(&blobs);
@@ -584,7 +601,7 @@ fn drive<J: Job>(
         let offers = ActorsReader::of(&pins, Refs::Refused);
         let job = J::decode(&mut Reader::<Actors>::new(&bytes, &mut budget, offers))?;
         let (put, handed) = (Vec::new(), Vec::new());
-        let working = Working { blobs, engine, put, handed, given, timer, services };
+        let working = Working { blobs, engine, put, handed, given, timer, services, guests };
         let mut running = Running { working, buffers, most_kept_bytes };
         let done = job.run(&mut running).await?;
         let Running { working: Working { put, handed, given, .. }, buffers, .. } = running;
@@ -633,7 +650,7 @@ impl Drop for Queued {
 ///
 /// Why it could not be written.
 #[cfg(feature = "std")]
-pub fn lending<K: Encode<Actors>>(value: &K) -> Result<(Vec<u8>, Vec<crate::Bytes>), EncodeError> {
+pub fn lending<K: Encode<Actors>>(value: &K) -> Result<(Vec<u8>, Vec<Bytes>), EncodeError> {
     let mut held = Vec::new();
     let mut out = Writer::<Actors>::appending(Vec::new(), ActorsWriter::new(&mut held));
     value.encode(&mut out)?;
@@ -647,7 +664,7 @@ pub fn lending<K: Encode<Actors>>(value: &K) -> Result<(Vec<u8>, Vec<crate::Byte
 #[cfg(feature = "std")]
 pub struct WrittenJob {
     pub bytes: Vec<u8>,
-    pub lent: Vec<crate::Bytes>,
+    pub lent: Vec<Bytes>,
     pub carried: Vec<u64>,
 }
 

@@ -35,7 +35,10 @@ use crate::{
     Above, Actors, ActorsReader, Asked, Asking, BlobHash, BlobId, Bytes, ChildOf, Children, Declared, Due, Ended,
     EngineStats, Fault, How, Item, Recent, RecentWire, Tie, Tied, Unanswered,
 };
-use crate::{Beginning, Birth, BlobType, Closing, Guests, Instances, Keeps, Mail, PinSource, Preparing, Puts, Refused};
+use crate::{
+    Beginning, Birth, BlobType, Closing, CompiledCode, Guests, Instances, Keeps, Mail, PinSource, Preparing, Puts,
+    Refused,
+};
 use crate::{
     Effect, OldState, Owed, Owes, Proof, Proving, Relying, Runs, SeatNumber, Seated, Seats, SenderType, Table, Time,
     Turning, Unfit, What,
@@ -1537,6 +1540,11 @@ struct Calling {
 }
 
 impl Guests for Calling {
+    /// Refused: a guest takes in no code.
+    fn compile(&self, _: &[u8]) -> Result<CompiledCode, Unfit> {
+        Err(Unfit::NoRuntime)
+    }
+
     /// Refused: a guest takes in no code.
     fn load(&self, _: BlobId, _: &[u8]) -> Result<(), Unfit> {
         Err(Unfit::NoRuntime)

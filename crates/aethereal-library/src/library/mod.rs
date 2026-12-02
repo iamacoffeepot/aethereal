@@ -7,7 +7,8 @@ mod start;
 
 use crate::{Defaulted, Defaults, ModulesPublished, PublishModules};
 use aethereal_actor::{
-    Answered, Beginning, Bytes, Fault, Given, Handle, Held, Publisher, Refused, Reply, Turn, actor, path,
+    Answered, Beginning, Bytes, CodeCompiled, CompiledCode, Fault, Given, Handle, Held, JobId, Publisher, Refused,
+    Reply, Turn, actor, path,
 };
 use aethereal_data::{Bound, FilePath, KindName, Plain};
 use aethereal_files::{FileRead, Files, FilesListed, ListFiles, Namespace};
@@ -23,12 +24,12 @@ pub struct LibraryConfig {
 /// The program's code: a singleton root that holds the engine's one publisher and says which blob each kind's head is
 /// (ADR-0054). A program lists it after `Files`, with nothing to set. It has no children.
 ///
-/// As it begins it lists `Code`, reads every module there, and publishes them as one group: the head of every kind each
-/// makes. Two modules that make one kind, a module the guests' host refuses, and a listing or a read that fails each
-/// stop the program as it starts, logged naming the modules, as a refused tool offer does: the code a program runs is
-/// fixed where it is built, so each is a program built wrong. Once `Code` is published it is open: it takes
-/// [`Defaults`], for the kinds that have no head, and publishes modules of `Code` again, as one group, for a
-/// [`PublishModules`].
+/// As it begins it lists `Code`, reads every module there, compiles them off the step thread, and publishes them as one
+/// group: the head of every kind each makes. Two modules that make one kind, a module the guests' host refuses, and a
+/// listing or a read that fails each stop the program as it starts, logged naming the modules, as a refused tool offer
+/// does: the code a program runs is fixed where it is built, so each is a program built wrong. Once `Code` is published
+/// it is open: it takes [`Defaults`], for the kinds that have no head, and publishes modules of `Code` again, as one
+/// group, for a [`PublishModules`], compiling every module off the step thread before committing and publishing.
 #[derive(Bound)]
 #[kind(name = "aether.library")]
 pub struct Library {
@@ -36,9 +37,11 @@ pub struct Library {
     /// Each kind it has published code for: every kind with a head, as it holds the engine's one publisher.
     heads: BTreeSet<KindName>,
     stage: Stage,
+    /// Defaults currently compiling, and those queued behind them in arrival order, once `Code` is published.
+    defaulting: Defaulting,
     /// The publishes asked of it while it is open, each by the number of the read it asked for it.
     fetching: BTreeMap<u64, Fetching>,
-    /// The number of the next read it asks for a publish.
+    /// The number of the next read or compile batch it asks for.
     next: u64,
 }
 
@@ -49,6 +52,8 @@ enum Stage {
     Listing(Vec<Deferred>),
     /// Reading the modules `Code` lists.
     Reading(Reading),
+    /// Compiling the modules read from `Code` off the step thread before committing and publishing them.
+    Compiling(CompilingStart),
     /// `Code` is published: defaults are taken, and modules published, as they are asked.
     Open,
     /// `Code` could not be published, and the program stops.
@@ -66,6 +71,19 @@ struct Reading {
     deferred: Vec<Deferred>,
 }
 
+/// The modules of `Code` as the library compiles them off the step thread as the program starts.
+#[derive(Bound)]
+struct CompilingStart {
+    /// The modules read from `Code`, sorted by path.
+    modules: Vec<Module>,
+    /// The in-flight compile jobs, each by its module's place in `modules`.
+    jobs: BTreeMap<u32, JobId>,
+    /// The compiled modules received so far, each by its module's place in `modules`.
+    compiled: BTreeMap<u32, Handle<CompiledCode>>,
+    /// The defaults asked meanwhile, in the order asked.
+    deferred: Vec<Deferred>,
+}
+
 /// A module of `Code`, read.
 #[derive(Bound)]
 struct Module {
@@ -73,16 +91,45 @@ struct Module {
     blob: Bytes,
 }
 
-/// A publish asked while the library is open: held while the modules at `paths` in `Code` are read.
+/// Where the library stands on [`Defaults`] once `Code` is published.
+#[derive(Bound)]
+enum Defaulting {
+    /// No defaults are currently compiling.
+    Idle,
+    /// One defaults request is compiling, with any asked meanwhile queued behind it in arrival order.
+    Compiling { active: CompilingDefaults, queued: Vec<Deferred> },
+}
+
+/// A defaults request whose modules are compiling off the step thread.
+#[derive(Bound)]
+struct CompilingDefaults {
+    number: u64,
+    held: Held<Defaulted>,
+    modules: Vec<Bytes>,
+    /// The in-flight compile jobs, each by its module's place in `modules`.
+    jobs: BTreeMap<u32, JobId>,
+    /// The compiled modules received so far, each by its module's place in `modules`.
+    compiled: BTreeMap<u32, Handle<CompiledCode>>,
+}
+
+/// A publish asked while the library is open: held while the modules at `paths` in `Code` are read and compiled.
 #[derive(Bound)]
 struct Fetching {
     held: Held<ModulesPublished>,
     paths: Vec<FilePath>,
-    /// The modules read so far, each by its place in `paths`.
-    read: BTreeMap<u32, Bytes>,
+    phase: FetchPhase,
 }
 
-/// Defaults asked before `Code` was published: held, and taken once it is.
+/// Where a publish asked while open stands: reading its modules from `Files`, then compiling them off the step thread.
+#[derive(Bound)]
+enum FetchPhase {
+    /// Reading the modules at `paths`: the ones read so far, each by its place in `paths`.
+    Reading(BTreeMap<u32, Bytes>),
+    /// Compiling every module of `modules` off the step thread before committing and publishing the group.
+    Compiling { modules: Vec<Bytes>, jobs: BTreeMap<u32, JobId>, compiled: BTreeMap<u32, Handle<CompiledCode>> },
+}
+
+/// Defaults asked before `Code` was published, or while earlier defaults are compiling: held, and taken in order.
 #[derive(Bound)]
 struct Deferred {
     held: Held<Defaulted>,
@@ -104,6 +151,18 @@ pub enum ReadingModule {
     Publishing { number: u64, place: u32 },
 }
 
+/// What the library keeps for a compile job: what it compiles the module for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.library.compiling_module")]
+pub enum CompilingModule {
+    /// To publish as the program starts: the module at `place` in the sorted modules read from `Code`.
+    Starting { place: u32 },
+    /// To publish as defaults under `number`: the module at `place` in its modules.
+    Defaulting { number: u64, place: u32 },
+    /// To publish while open, for the publish asked under `number`: the module at `place` in its paths.
+    Publishing { number: u64, place: u32 },
+}
+
 /// The library is a root, listed by the program.
 #[actor(depends(Files))]
 impl Library {
@@ -115,6 +174,7 @@ impl Library {
             publisher,
             heads: BTreeSet::new(),
             stage: Stage::Listing(Vec::new()),
+            defaulting: Defaulting::Idle,
             fetching: BTreeMap::new(),
             next: 0,
         })
@@ -143,14 +203,29 @@ impl Library {
         }
     }
 
-    /// Taken at once while the library is open; held until `Code` is published while it starts, so `Code` comes first;
-    /// and answered that it stopped once it has.
+    /// A module compiled off the step thread, for what it was compiled for.
+    #[answer]
+    fn code_compiled(
+        &mut self,
+        (answered, compiling): (Answered<CodeCompiled>, CompilingModule),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        match compiling {
+            CompilingModule::Starting { place } => self.compiled_as_starting(place, answered, turn),
+            CompilingModule::Defaulting { number, place } => self.compiled_for_defaults(number, place, answered, turn),
+            CompilingModule::Publishing { number, place } => self.compiled_to_publish(number, place, answered, turn),
+        }
+    }
+
+    /// Taken once `Code` is published, in arrival order; held until then while it starts, so `Code` comes first; and
+    /// answered that it stopped once it has.
     #[request]
     fn defaults(&mut self, defaults: Defaults, turn: &mut Turn<'_, Self>) -> Result<Reply<Defaulted>, Fault> {
         self.handle_defaults(defaults, turn)
     }
 
-    /// Reads the modules, once `Code` is published: answered once each is read, or one is not.
+    /// Reads and compiles the modules, once `Code` is published: answered once each is compiled and published, or one
+    /// is refused.
     #[request]
     fn publish_modules(
         &mut self,
@@ -162,6 +237,14 @@ impl Library {
 }
 
 impl Library {
+    /// Allocates the next batch number for a publish or defaults compile.
+    fn next_number(&mut self) -> u64 {
+        let number = self.next;
+        self.next += 1;
+
+        number
+    }
+
     /// Publishes `group` as one group, the head of every kind of `kinds`, the kinds its modules make, and answers with
     /// the number the engine gives the publish.
     ///
@@ -183,5 +266,27 @@ impl Library {
     /// Whether code has been published for `kind`.
     fn has_head(&self, kind: &KindName) -> bool {
         self.heads.contains(kind)
+    }
+
+    /// Discards every compiled module handle in `compiled`, removing each from this actor's keeping.
+    fn discard_all(compiled: BTreeMap<u32, Handle<CompiledCode>>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        for handle in compiled.into_values() {
+            turn.discard_code(handle)?;
+        }
+
+        Ok(())
+    }
+
+    /// Cancels every remaining compile job in `jobs` and discards every compiled module already received in `compiled`.
+    fn cancel_and_discard(
+        jobs: BTreeMap<u32, JobId>,
+        compiled: BTreeMap<u32, Handle<CompiledCode>>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        for job in jobs.into_values() {
+            turn.cancel(job);
+        }
+
+        Self::discard_all(compiled, turn)
     }
 }

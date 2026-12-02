@@ -260,6 +260,7 @@ impl Engine {
             given,
             Arc::clone(&self.job_pins),
             self.most_kept_bytes,
+            Arc::clone(&self.guests),
         );
         if let Runner::Made(jobs) = &self.runner {
             jobs.start(id, of, Taken { bytes, lent, limit: self.read_limit, finish });
@@ -427,6 +428,7 @@ impl Engine {
             Vec::new(),
             Arc::clone(&self.job_pins),
             self.most_kept_bytes,
+            Arc::clone(&self.guests),
         );
         let finish = Finish { to: Finishing::Alarm(at), feed: Arc::clone(&self.finished), bell: self.bell.clone() };
         jobs.start(id, JobType::of::<Sleep>(), Taken { bytes, lent, limit: self.read_limit, finish });

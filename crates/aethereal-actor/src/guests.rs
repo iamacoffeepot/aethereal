@@ -5,15 +5,62 @@ use crate::ActorsWriter;
 use crate::decoded::{Decoded, Refs};
 use crate::{
     Above, Actors, ActorsReader, Asked, Beginning, BlobId, BlobType, ChildOf, Declared, Fault, Instances, Keeping,
-    Refused, Runs, SeatNumber, Seated, Table,
+    Refused, Resource, Runs, SeatNumber, Seated, Table,
 };
-use aethereal_data::{ActorId, ActorPath, Budget, Decode, KindName, Reader};
+use aethereal_data::{ActorId, ActorPath, Budget, Decode, KindName, Plain, Reader};
 #[cfg(feature = "std")]
 use aethereal_data::{Encode, EncodeError, Writer};
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::any::Any;
+
+/// A guest module compiled by a [`Guests`] host, ready to be committed under a blob's id without compiling again
+/// (ADR-0015, ADR-0018).
+///
+/// Its inner value is the host's own, opaque outside the guest-runtime seam (ADR-0001). It is a [`Resource`] so a
+/// compute job can compile a module off the step thread and hand it back to the actor that asked for it, which then
+/// commits it into the host in its turn.
+pub struct CompiledCode(Prepared);
+
+/// Whether a host compiled the module ahead of committing it.
+enum Prepared {
+    /// Compiled by the host's [`Guests::compile`].
+    Compiled(Box<dyn Any + Send + Sync>),
+    /// The host does no work ahead of [`Guests::commit`], which falls back to [`Guests::load`].
+    Deferred,
+}
+
+impl CompiledCode {
+    /// Wraps a host's compiled module value.
+    #[must_use]
+    pub fn new<T: Any + Send + Sync>(value: T) -> Self {
+        Self(Prepared::Compiled(Box::new(value)))
+    }
+
+    /// A marker for a host that does no work ahead of [`Guests::commit`].
+    #[must_use]
+    pub const fn deferred() -> Self {
+        Self(Prepared::Deferred)
+    }
+
+    /// Unwraps the host's compiled module value when it is of type `T`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `self` unchanged when it is deferred or holds another type.
+    pub fn downcast<T: Any + Send + Sync>(self) -> Result<T, Self> {
+        match self.0 {
+            Prepared::Compiled(inner) => {
+                inner.downcast::<T>().map(|value| *value).map_err(|inner| Self(Prepared::Compiled(inner)))
+            }
+            Prepared::Deferred => Err(Self(Prepared::Deferred)),
+        }
+    }
+}
+
+impl Resource for CompiledCode {}
 
 /// The guests' code an engine runs: the blobs that are code, and how a child of one begins (ADR-0015).
 ///
@@ -21,6 +68,31 @@ use alloc::vec::Vec;
 /// carries it, so a turn that spawns from a blob reaches it through what it
 /// is lent. Nothing outside an implementation names a runtime's types.
 pub trait Guests: Send + Sync {
+    /// Compiles `bytes` as guest code without taking it in under any blob id: pure compute work, safe to run on a
+    /// background job thread while steps continue (ADR-0015, ADR-0018).
+    ///
+    /// The default returns [`CompiledCode::deferred`], so a host whose [`Self::load`] does no heavy compilation needs
+    /// no separate compile step and [`Self::commit`] falls back to [`Self::load`].
+    ///
+    /// # Errors
+    ///
+    /// Why it is not fit.
+    fn compile(&self, _bytes: &[u8]) -> Result<CompiledCode, Unfit> {
+        Ok(CompiledCode::deferred())
+    }
+
+    /// Takes in the blob `code`, whose bytes are `bytes`, using `compiled` produced by [`Self::compile`], without
+    /// compiling again (ADR-0015, ADR-0018).
+    ///
+    /// The default delegates to [`Self::load`].
+    ///
+    /// # Errors
+    ///
+    /// Why it is not fit.
+    fn commit(&self, code: BlobId, bytes: &[u8], _compiled: CompiledCode) -> Result<(), Unfit> {
+        self.load(code, bytes)
+    }
+
     /// Takes in the blob `code`, whose bytes are `bytes`, as code its actors can be made from: refused when it is
     /// not fit to run, and then nothing is made from it.
     ///
@@ -86,6 +158,10 @@ pub trait Guests: Send + Sync {
 pub struct NoGuests;
 
 impl Guests for NoGuests {
+    fn compile(&self, _: &[u8]) -> Result<CompiledCode, Unfit> {
+        Err(Unfit::NoRuntime)
+    }
+
     fn load(&self, _: BlobId, _: &[u8]) -> Result<(), Unfit> {
         Err(Unfit::NoRuntime)
     }
@@ -251,7 +327,8 @@ pub fn config_bytes<C: Encode<Actors>>(config: &C) -> Result<Config, EncodeError
 }
 
 /// Why a blob was not taken in as code.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.actor.unfit")]
 pub enum Unfit {
     /// The engine runs no guests.
     NoRuntime,
@@ -263,7 +340,7 @@ pub enum Unfit {
     /// (ADR-0006, ADR-0054).
     Misstated(KindName),
     /// It lacks the export of this name.
-    Unexported(&'static str),
+    Unexported(String),
     /// It imports what the host does not give.
     Unlinked(String),
 }
