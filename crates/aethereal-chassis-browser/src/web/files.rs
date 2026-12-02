@@ -27,8 +27,12 @@ use web_sys::{
 /// directory of its own.
 const SAVES: &str = "save";
 
+/// The directory of the origin private file system the program's cache is in, beside the saves', so a cache is
+/// evicted or cleared without touching a save.
+const CACHE: &str = "cache";
+
 /// Where the browser reads each namespace from: the file capability's section, `files` (ADR-0028, ADR-0032, ADR-0054).
-/// Its saves are the origin's, so they have nothing to set (ADR-0039).
+/// Its saves and its cache are the origin's, so they have nothing to set (ADR-0039).
 #[derive(Plain, Debug, Clone, PartialEq, Eq)]
 #[kind(name = "aether.files.urls")]
 #[settings]
@@ -90,8 +94,8 @@ impl StagedStream {
 }
 
 /// The browser's storage (ADR-0032, ADR-0039, ADR-0054): each asset and module fetched from beneath its URL, the
-/// modules listed from the [`Manifest`] beneath theirs, and each save read, written, and removed in the origin private
-/// file system, whose writable stream replaces a file whole as it is closed, or, keeping its data, appends to it, and
+/// modules listed from the [`Manifest`] beneath theirs, and each save and each file of the cache read, written, and
+/// removed in the origin private file system, in a directory for each, whose writable stream replaces a file whole as it is closed, or, keeping its data, appends to it, and
 /// whose directory removes an entry by its name. A staged write is one writable stream, written part by part and closed
 /// as it is committed. Each is a promise the page's event loop drives. A range of an asset or a module is fetched with a
 /// `Range` header, and one of a save is a slice of its file. An asset or a module is stated by a `HEAD` request, and a
@@ -125,6 +129,14 @@ impl Fetching {
         STAGED.with_borrow_mut(|staged| staged.remove(&(self.staging, number)))
     }
 
+    /// Opens the staged write `number` of the file at `path` of the namespace written in `root`, and holds it open.
+    async fn open_staged_in(&self, root: &str, number: u64, path: &FilePath) -> Result<(), Unwritten> {
+        let opened = open_staged(root, path).await?;
+        STAGED.with_borrow_mut(|staged| staged.insert((self.staging, number), opened));
+
+        Ok(())
+    }
+
     /// The stream of the staged write `number` it holds open: none when it holds none.
     fn stream(&self, number: u64) -> Option<FileSystemWritableFileStream> {
         STAGED.with_borrow(|staged| staged.get(&(self.staging, number)).map(|open| open.stream.clone()))
@@ -152,7 +164,8 @@ impl Storage for Fetching {
             let array = match namespace {
                 Namespace::Assets => fetch(format!("{}/{path}", self.assets)).await,
                 Namespace::Code => fetch(format!("{}/{path}", self.code)).await,
-                Namespace::Save => read_saved(path).await,
+                Namespace::Save => read_saved(SAVES, path).await,
+                Namespace::Cache => read_saved(CACHE, path).await,
             };
 
             filled(array, lent)
@@ -174,7 +187,8 @@ impl Storage for Fetching {
             let part = match namespace {
                 Namespace::Assets => fetch_range(format!("{}/{path}", self.assets), range).await,
                 Namespace::Code => fetch_range(format!("{}/{path}", self.code), range).await,
-                Namespace::Save => read_saved_range(path, range).await,
+                Namespace::Save => read_saved_range(SAVES, path, range).await,
+                Namespace::Cache => read_saved_range(CACHE, path, range).await,
             };
 
             filled_part(part, lent)
@@ -186,7 +200,8 @@ impl Storage for Fetching {
             match namespace {
                 Namespace::Assets => stat_fetched(format!("{}/{path}", self.assets)).await,
                 Namespace::Code => stat_fetched(format!("{}/{path}", self.code)).await,
-                Namespace::Save => stat_saved(path).await,
+                Namespace::Save => stat_saved(SAVES, path).await,
+                Namespace::Cache => stat_saved(CACHE, path).await,
             }
         })
     }
@@ -194,33 +209,32 @@ impl Storage for Fetching {
     fn write<'a>(&'a self, namespace: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
         match namespace {
             Namespace::Assets | Namespace::Code => Box::pin(future::ready(Err(Unwritten::ReadOnly))),
-            Namespace::Save => Box::pin(write_saved(path, bytes)),
+            Namespace::Save => Box::pin(write_saved(SAVES, path, bytes)),
+            Namespace::Cache => Box::pin(write_saved(CACHE, path, bytes)),
         }
     }
 
     fn append<'a>(&'a self, namespace: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
         match namespace {
             Namespace::Assets | Namespace::Code => Box::pin(future::ready(Err(Unwritten::ReadOnly))),
-            Namespace::Save => Box::pin(append_saved(path, bytes)),
+            Namespace::Save => Box::pin(append_saved(SAVES, path, bytes)),
+            Namespace::Cache => Box::pin(append_saved(CACHE, path, bytes)),
         }
     }
 
     fn remove<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Removing<'a> {
         match namespace {
             Namespace::Assets | Namespace::Code => Box::pin(future::ready(Err(Unremoved::ReadOnly))),
-            Namespace::Save => Box::pin(remove_saved(path)),
+            Namespace::Save => Box::pin(remove_saved(SAVES, path)),
+            Namespace::Cache => Box::pin(remove_saved(CACHE, path)),
         }
     }
 
     fn open_staged<'a>(&'a self, number: u64, namespace: Namespace, path: &'a FilePath) -> Writing<'a> {
         match namespace {
             Namespace::Assets | Namespace::Code => Box::pin(future::ready(Err(Unwritten::ReadOnly))),
-            Namespace::Save => Box::pin(async move {
-                let opened = open_staged(path).await?;
-                STAGED.with_borrow_mut(|staged| staged.insert((self.staging, number), opened));
-
-                Ok(())
-            }),
+            Namespace::Save => Box::pin(self.open_staged_in(SAVES, number, path)),
+            Namespace::Cache => Box::pin(self.open_staged_in(CACHE, number, path)),
         }
     }
 
@@ -270,14 +284,15 @@ impl Storage for Fetching {
     fn list(&self, namespace: Namespace) -> Listing<'_> {
         match namespace {
             Namespace::Code => Box::pin(listed(format!("{}/{}", self.code, Manifest::PATH), namespace)),
-            Namespace::Assets | Namespace::Save => Box::pin(future::ready(Err(Unlisted::NotListed))),
+            Namespace::Assets | Namespace::Save | Namespace::Cache => Box::pin(future::ready(Err(Unlisted::NotListed))),
         }
     }
 
     fn list_entries<'a>(&'a self, namespace: Namespace, prefix: Option<&'a FilePath>) -> ListingEntries<'a> {
         match namespace {
             Namespace::Assets | Namespace::Code => Box::pin(future::ready(Err(Unlisted::NotListed))),
-            Namespace::Save => Box::pin(async move { list_saved(prefix).await.map_err(Unlisted::from) }),
+            Namespace::Save => Box::pin(async move { list_saved(SAVES, prefix).await.map_err(Unlisted::from) }),
+            Namespace::Cache => Box::pin(async move { list_saved(CACHE, prefix).await.map_err(Unlisted::from) }),
         }
     }
 }
@@ -608,23 +623,27 @@ fn check_writable(handle: &FileSystemFileHandle) -> Result<(), Refused> {
     Ok(())
 }
 
-/// The directory of the saves the save at `path` is in, each directory on the way made when `make` says so, and the
-/// file's name in it.
-async fn directory_of(path: &FilePath, make: bool) -> Result<(FileSystemDirectoryHandle, &str), Refused> {
+/// The directory the file at `path` of the namespace written in `root`, [`SAVES`] or [`CACHE`], is in, each directory
+/// on the way made when `make` says so, and the file's name in it.
+async fn directory_of<'a>(
+    root: &str,
+    path: &'a FilePath,
+    make: bool,
+) -> Result<(FileSystemDirectoryHandle, &'a str), Refused> {
     let options = FileSystemGetDirectoryOptions::new();
     options.set_create(make);
     let (folders, name) = path.as_str().rsplit_once('/').unwrap_or(("", path.as_str()));
     let mut directory = storage_root().await?;
-    for folder in iter::once(SAVES).chain(folders.split('/').filter(|folder| !folder.is_empty())) {
+    for folder in iter::once(root).chain(folders.split('/').filter(|folder| !folder.is_empty())) {
         directory = resolved(directory.get_directory_handle_with_options(folder, &options)).await?;
     }
 
     Ok((directory, name))
 }
 
-/// The whole of the save at `path`.
-async fn read_saved(path: &FilePath) -> Result<Uint8Array, Unread> {
-    let (directory, name) = directory_of(path, false).await?;
+/// The whole of the file at `path` of the namespace written in `root`.
+async fn read_saved(root: &str, path: &FilePath) -> Result<Uint8Array, Unread> {
+    let (directory, name) = directory_of(root, path, false).await?;
     let handle: FileSystemFileHandle = resolved(directory.get_file_handle(name)).await?;
     let file: File = resolved(handle.get_file()).await?;
     let buffer = JsFuture::from(file.array_buffer()).await.map_err(|_| Unread::Failed)?;
@@ -632,10 +651,10 @@ async fn read_saved(path: &FilePath) -> Result<Uint8Array, Unread> {
     Ok(Uint8Array::new(&buffer))
 }
 
-/// How many bytes the save at `path` holds, and when it last changed, as its file says, without reading it. A directory
-/// of that name is missing, as a read of it is.
-async fn stat_saved(path: &FilePath) -> Result<Stat, Unread> {
-    let (directory, name) = directory_of(path, false).await?;
+/// How many bytes the file at `path` of the namespace written in `root` holds, and when it last changed, as its file
+/// says, without reading it. A directory of that name is missing, as a read of it is.
+async fn stat_saved(root: &str, path: &FilePath) -> Result<Stat, Unread> {
+    let (directory, name) = directory_of(root, path, false).await?;
     let handle: FileSystemFileHandle = resolved(directory.get_file_handle(name)).await?;
     let file: File = resolved(handle.get_file()).await?;
     // A file's size is a whole number of bytes, far below where an `f64` stops counting each one.
@@ -647,9 +666,10 @@ async fn stat_saved(path: &FilePath) -> Result<Stat, Unread> {
     Ok(Stat { bytes, modified: Some(modified) })
 }
 
-/// The bytes of `range` of the save at `path`, a slice of its file, and how many the whole file holds.
-async fn read_saved_range(path: &FilePath, range: ByteRange) -> Result<(Uint8Array, u64), Unread> {
-    let (directory, name) = directory_of(path, false).await?;
+/// The bytes of `range` of the file at `path` of the namespace written in `root`, a slice of its file, and how many the
+/// whole file holds.
+async fn read_saved_range(root: &str, path: &FilePath, range: ByteRange) -> Result<(Uint8Array, u64), Unread> {
+    let (directory, name) = directory_of(root, path, false).await?;
     let handle: FileSystemFileHandle = resolved(directory.get_file_handle(name)).await?;
     let file: File = resolved(handle.get_file()).await?;
     // A file's size is a whole number of bytes, far below where an `f64` stops counting each one.
@@ -665,11 +685,11 @@ async fn read_saved_range(path: &FilePath, range: ByteRange) -> Result<(Uint8Arr
     Ok((Uint8Array::new(&buffer), total_bytes))
 }
 
-/// Writes `bytes` as the whole of the save at `path`, making the directories it names. The writable stream writes
-/// beside the file and replaces it as it is closed, so a reader never sees half of it; one that could not be written
-/// is aborted, and the file is left as it was.
-async fn write_saved(path: &FilePath, bytes: Vec<u8>) -> Result<(), Unwritten> {
-    let (directory, name) = directory_of(path, true).await?;
+/// Writes `bytes` as the whole of the file at `path` of the namespace written in `root`, making the directories it
+/// names. The writable stream writes beside the file and replaces it as it is closed, so a reader never sees half of
+/// it; one that could not be written is aborted, and the file is left as it was.
+async fn write_saved(root: &str, path: &FilePath, bytes: Vec<u8>) -> Result<(), Unwritten> {
+    let (directory, name) = directory_of(root, path, true).await?;
     let options = FileSystemGetFileOptions::new();
     options.set_create(true);
     let handle: FileSystemFileHandle = resolved(directory.get_file_handle_with_options(name, &options)).await?;
@@ -687,9 +707,10 @@ async fn write_saved(path: &FilePath, bytes: Vec<u8>) -> Result<(), Unwritten> {
     Ok(())
 }
 
-/// Opens a writable stream on the save at `path`, making the directories it names, and the file when it is missing.
-async fn open_staged(path: &FilePath) -> Result<StagedStream, Unwritten> {
-    let (directory, name) = directory_of(path, true).await?;
+/// Opens a writable stream on the file at `path` of the namespace written in `root`, making the directories it names,
+/// and the file when it is missing.
+async fn open_staged(root: &str, path: &FilePath) -> Result<StagedStream, Unwritten> {
+    let (directory, name) = directory_of(root, path, true).await?;
     let found: Result<FileSystemFileHandle, Refused> = resolved(directory.get_file_handle(name)).await;
     let (handle, made) = match found {
         Ok(handle) => (handle, false),
@@ -719,11 +740,11 @@ async fn open_staged(path: &FilePath) -> Result<StagedStream, Unwritten> {
     Ok(StagedStream { stream, directory, name, made })
 }
 
-/// Appends `bytes` after what the save at `path` holds, making it and the directories it names when they are missing.
-/// The writable stream keeps the file's data, is moved to its end, and lands what it wrote as it is closed; one that
-/// could not be written is aborted, and the file is left as it was.
-async fn append_saved(path: &FilePath, bytes: Vec<u8>) -> Result<(), Unwritten> {
-    let (directory, name) = directory_of(path, true).await?;
+/// Appends `bytes` after what the file at `path` of the namespace written in `root` holds, making it and the
+/// directories it names when they are missing. The writable stream keeps the file's data, is moved to its end, and
+/// lands what it wrote as it is closed; one that could not be written is aborted, and the file is left as it was.
+async fn append_saved(root: &str, path: &FilePath, bytes: Vec<u8>) -> Result<(), Unwritten> {
+    let (directory, name) = directory_of(root, path, true).await?;
     let options = FileSystemGetFileOptions::new();
     options.set_create(true);
     let handle: FileSystemFileHandle = resolved(directory.get_file_handle_with_options(name, &options)).await?;
@@ -741,25 +762,25 @@ async fn append_saved(path: &FilePath, bytes: Vec<u8>) -> Result<(), Unwritten> 
     Ok(())
 }
 
-/// Removes the save at `path`. Its file's handle is found first, so a directory of that name is missing, as a read of
-/// it is, and never removed; the directories its path names are left as they are.
-async fn remove_saved(path: &FilePath) -> Result<(), Unremoved> {
-    let (directory, name) = directory_of(path, false).await?;
+/// Removes the file at `path` of the namespace written in `root`. Its handle is found first, so a directory of that
+/// name is missing, as a read of it is, and never removed; the directories its path names are left as they are.
+async fn remove_saved(root: &str, path: &FilePath) -> Result<(), Unremoved> {
+    let (directory, name) = directory_of(root, path, false).await?;
     let _: FileSystemFileHandle = resolved(directory.get_file_handle(name)).await?;
     JsFuture::from(directory.remove_entry(name)).await.map_err(|error| Unremoved::from(refused(&error)))?;
 
     Ok(())
 }
 
-/// Every file of the saves beneath the directory `prefix` names, or beneath their root with none, however deep, walked
-/// with a stack of the directories still to read rather than by recursion. Each name is taken by
+/// Every file of the namespace written in `root` beneath the directory `prefix` names, or beneath its root with none,
+/// however deep, walked with a stack of the directories still to read rather than by recursion. Each name is taken by
 /// [`FileEntry::path_of`], so a hidden one, or one no path spells, is left out, and a directory so named is not walked.
-/// A file or a directory removed while it is walked is left out. No directory of the saves yet, or a prefix naming
+/// A file or a directory removed while it is walked is left out. No directory of the namespace yet, or a prefix naming
 /// nothing or a file, is missing.
-async fn list_saved(prefix: Option<&FilePath>) -> Result<Vec<FileEntry>, Refused> {
+async fn list_saved(root: &str, prefix: Option<&FilePath>) -> Result<Vec<FileEntry>, Refused> {
     let folders = prefix.map(FilePath::as_str).into_iter().flat_map(|prefix| prefix.split('/'));
     let mut start = storage_root().await?;
-    for folder in iter::once(SAVES).chain(folders) {
+    for folder in iter::once(root).chain(folders) {
         start = resolved(start.get_directory_handle(folder)).await?;
     }
     let mut entries = Vec::new();

@@ -45,13 +45,14 @@ impl Dir {
         }
     }
 
-    /// Settings naming its assets', saves', and code's directories, read and written on `readers` threads.
+    /// Settings naming its assets', saves', code's, and cache's directories, read and written on `readers` threads.
     fn roots(&self, readers: u32) -> FileRoots {
         let assets = self.0.join("assets").display().to_string();
         let save = self.0.join("save").display().to_string();
         let code = self.0.join("code").display().to_string();
+        let cache = self.0.join("cache").display().to_string();
 
-        FileRoots { assets, save, code, readers }
+        FileRoots { assets, save, code, cache, readers }
     }
 
     /// Where the file at `path` in `namespace` is on the disk.
@@ -60,6 +61,7 @@ impl Dir {
             Namespace::Assets => "assets",
             Namespace::Save => "save",
             Namespace::Code => "code",
+            Namespace::Cache => "cache",
         };
 
         self.0.join(directory).join(path)
@@ -1083,6 +1085,69 @@ fn an_actor_lists_saves_through_the_file_capability_and_assets_is_refused_in_the
     let listed = harness.ask(files, &cache)?;
     let entries = vec![entry("cache/ab/deadbeef", 4, at(1_650_000_000, 125))];
     assert_eq!(harness.answer(listed)?, Answered::Yes(EntriesListed::Listed { entries }));
+
+    Ok(())
+}
+
+#[test]
+fn the_cache_is_written_staged_stated_removed_and_listed_in_a_directory_of_its_own() {
+    // Catches `Cache` routed to the saves' directory, so a cache entry overwrites a save of the same name, an eviction
+    // removes a save, or the cache's listing counts the saves as entries of its own.
+    let dir = Dir::new("cache-apart", &[]);
+    let storage = Directories::new(&dir.roots(2), BUDGET_BYTES);
+    assert_eq!(write(&storage, Namespace::Save, "a/b/c/1f", b"a save"), Ok(()));
+    assert_eq!(write(&storage, Namespace::Cache, "a/b/c/1f", b"cached"), Ok(()));
+    let staged_path = checked("d/e/f/2a");
+    assert_eq!(staged(storage.open_staged(5, Namespace::Cache, &staged_path)), Ok(()));
+    assert_eq!(staged(storage.write_staged(5, b"staged entry".to_vec())), Ok(()));
+    assert_eq!(staged(storage.commit_staged(5)), Ok(()));
+
+    assert_eq!(fs::read(dir.file(Namespace::Cache, "a/b/c/1f")).ok(), Some(b"cached".to_vec()));
+    assert_eq!(fs::read(dir.file(Namespace::Cache, "d/e/f/2a")).ok(), Some(b"staged entry".to_vec()));
+    assert_eq!(stat(&storage, Namespace::Cache, "d/e/f/2a").map(|stat| stat.bytes), Ok(12));
+    assert_eq!(stat(&storage, Namespace::Save, "d/e/f/2a"), Err(Unread::Missing));
+    let paths = |namespace: Namespace| -> Vec<String> {
+        let Ok(listed) = entries(&storage, namespace, None) else {
+            panic!("the namespace is listed");
+        };
+        listed.into_iter().map(|entry| entry.path.as_str().to_owned()).collect()
+    };
+    assert_eq!(paths(Namespace::Cache), vec![String::from("a/b/c/1f"), String::from("d/e/f/2a")]);
+    assert_eq!(paths(Namespace::Save), vec![String::from("a/b/c/1f")]);
+
+    assert_eq!(remove(&storage, Namespace::Cache, "a/b/c/1f"), Ok(()));
+    assert_eq!(read_in(&storage, Namespace::Cache, "a/b/c/1f"), Err(Unread::Missing));
+    assert_eq!(read_in(&storage, Namespace::Save, "a/b/c/1f"), Ok(b"a save".to_vec()));
+}
+
+#[test]
+fn an_actor_writes_the_cache_in_parts_through_the_file_capability_beside_a_save_of_one_name() -> Result<(), Unheard> {
+    // Catches a host whose storage refuses `Cache` as a namespace not written, and a staged cache write committed
+    // into the saves' directory, or over a save of the same name written through the capability at once.
+    let dir = Dir::new("capability-cache", &[]);
+    let mut harness = Harness::of(Headless::program().with_cycle::<(Tick,)>().root_with::<Files>(dir.roots(2)))?;
+    let files = harness.root::<Files>();
+    let save = write_file(&mut harness, Namespace::Save, "slot", b"a save", Writes::Whole);
+    let saving = harness.ask(files, &save)?;
+    let open = harness.ask(files, &OpenStaged { namespace: Namespace::Cache, path: checked("slot") })?;
+    let Answered::Yes(StagedOpened::Opened { staged }) = harness.answer(open)? else {
+        panic!("the staged cache write opens");
+    };
+
+    let bytes = harness.put(b"cached".to_vec())?;
+    let part = harness.ask(staged, &WritePart { bytes })?;
+    let commit = harness.ask(staged, &CommitStaged)?;
+
+    let written = Answered::Yes(FileWritten::Written);
+    assert_eq!(harness.answers((saving, part, commit))?, (written.clone(), written.clone(), written));
+    assert_eq!(fs::read(dir.file(Namespace::Cache, "slot")).ok(), Some(b"cached".to_vec()));
+    assert_eq!(fs::read(dir.file(Namespace::Save, "slot")).ok(), Some(b"a save".to_vec()));
+    let listed = harness.ask(files, &ListEntries { namespace: Namespace::Cache, prefix: None })?;
+    let Answered::Yes(EntriesListed::Listed { entries }) = harness.answer(listed)? else {
+        panic!("the cache is listed");
+    };
+    let paths: Vec<&str> = entries.iter().map(|entry| entry.path.as_str()).collect();
+    assert_eq!(paths, vec!["slot"]);
 
     Ok(())
 }

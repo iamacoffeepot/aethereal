@@ -6,7 +6,8 @@ use aethereal_data::{FilePath, Plain};
 
 /// Removes the file at `path` in `namespace` through the host's storage. It is private to this crate, so no actor but
 /// [`Files`](crate::Files) makes one, and what an actor removes goes through the one actor that checks it. It is named
-/// for what it does, as `Load` and `Save` are; the namespace it removes from is always spelled [`Namespace::Save`].
+/// for what it does, as `Load` and `Save` are; the namespace it removes from is one written, [`Namespace::Save`] or
+/// [`Namespace::Cache`].
 #[derive(Plain)]
 #[kind(name = "aether.files.erase")]
 pub struct Erase {
