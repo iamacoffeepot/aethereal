@@ -1,7 +1,7 @@
-//! The host's storage, which the file capability's reads, writes, and listings are done through: a service the host
-//! serves its jobs (ADR-0032, ADR-0034, ADR-0039, ADR-0054).
+//! The host's storage, which the file capability's reads, stats, writes, and listings are done through: a service
+//! the host serves its jobs (ADR-0032, ADR-0034, ADR-0039, ADR-0054).
 
-use aethereal_actor::Spares;
+use aethereal_actor::{Spares, WallTime};
 use aethereal_data::{FilePath, Plain};
 use std::future::Future;
 use std::ops::Range;
@@ -190,6 +190,19 @@ pub struct ReadPart {
 /// A ranged read of a file, as its storage does it.
 pub type ReadingPart<'a> = Pin<Box<dyn Future<Output = ReadPart> + 'a>>;
 
+/// What a storage found of a file without reading it: how many bytes it holds, and when it last changed (ADR-0032).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stat {
+    /// How many bytes the whole file holds.
+    pub bytes: u64,
+    /// When the file last changed, on the wall clock: none when the host does not say, as a server that sends no
+    /// `Last-Modified` does not.
+    pub modified: Option<WallTime>,
+}
+
+/// A stat of a file, as its storage does it: what it found, or why it found no file.
+pub type Stating<'a> = Pin<Box<dyn Future<Output = Result<Stat, Unread>> + 'a>>;
+
 /// A listing of a namespace, as its storage does it: the paths of the files its listing holds, or why it was not
 /// listed.
 pub type Listing<'a> = Pin<Box<dyn Future<Output = Result<Vec<FilePath>, Unlisted>> + 'a>>;
@@ -200,12 +213,13 @@ pub type Writing<'a> = Pin<Box<dyn Future<Output = Result<(), Unwritten>> + 'a>>
 /// A removal of a file, as its storage does it: done, or why it was not removed.
 pub type Removing<'a> = Pin<Box<dyn Future<Output = Result<(), Unremoved>> + 'a>>;
 
-/// The host's storage, which the file capability's reads, ranged reads, writes, removals, and listings are done through
+/// The host's storage, which the file capability's reads, ranged reads, stats, writes, removals, and listings are done
+/// through
 /// (ADR-0032, ADR-0039, ADR-0054): a directory for each namespace natively, and fetches relative to the page and the
 /// origin private file system in a browser. A host serves it into the services its runners hand every job (ADR-0034),
-/// and a host that serves none leaves every read, write, removal, and listing unavailable.
+/// and a host that serves none leaves every read, stat, write, removal, and listing unavailable.
 ///
-/// A read, a write, a removal, or a listing never blocks the thread that polls it: a host whose work blocks does it on
+/// A read, a stat, a write, a removal, or a listing never blocks the thread that polls it: a host whose work blocks does it on
 /// threads of its own, and wakes each once it is done.
 ///
 /// It need promise no order between two changes of one file, writes, removals, or staged writes: [`Files`](crate::Files)
@@ -230,6 +244,11 @@ pub trait Storage: Send + Sync {
         range: ByteRange,
         lent: Spares,
     ) -> ReadingPart<'a>;
+
+    /// Finds how many bytes the file at `path` in `namespace` holds, and when it last changed, without reading it, so a
+    /// file of any size is stated. A path with no file at it, or a directory, is [`Unread::Missing`], as a read of it
+    /// is, and anything else there that is not a regular file, such as a pipe, is [`Unread::Failed`].
+    fn stat<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Stating<'a>;
 
     /// Writes `bytes` as the whole file at `path` in `namespace`, making the directories its path names. A reader
     /// never sees half of it: it sees the file as it was before, or all of `bytes`. A namespace that is not written

@@ -5,10 +5,10 @@ mod staged;
 
 use super::*;
 use crate::{
-    ByteRange, Listing, Namespace, Read, ReadPart, ReadingPart, Removing, Storage, Unlisted, Unread, Unremoved,
-    Unwritten, Writes, Writing,
+    ByteRange, Listing, Namespace, Read, ReadPart, ReadingPart, Removing, Stat, Stating, Storage, Unlisted, Unread,
+    Unremoved, Unwritten, Writes, Writing,
 };
-use aethereal_actor::{JobId, JobType, Service, Services, Spares};
+use aethereal_actor::{JobId, JobType, Service, Services, Spares, WallTime};
 use aethereal_data::{FilePath, KindId};
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, Jobs, Taken, Unbuilt};
@@ -34,11 +34,12 @@ impl Bootstrap<Desk> for Files {
     }
 }
 
-/// A storage that keeps each file in memory, by its path, whatever its namespace, and each staged write open, by its
-/// number, beside them, holding at most `most_staged_bytes` in any one: a disk that fills. Its locks are its own, as a
-/// storage is reached through `&self` from the threads that run jobs; what it holds is read back through the root.
+/// A storage that keeps each file in memory, by its path, whatever its namespace, with when it last changed, and each
+/// staged write open, by its number, beside them, holding at most `most_staged_bytes` in any one: a disk that fills.
+/// Its locks are its own, as a storage is reached through `&self` from the threads that run jobs; what it holds is read
+/// back through the root.
 struct Memory {
-    files: Mutex<BTreeMap<FilePath, Vec<u8>>>,
+    files: Mutex<BTreeMap<FilePath, Stored>>,
     staged: Mutex<BTreeMap<u64, (FilePath, Vec<u8>)>>,
     most_staged_bytes: usize,
 }
@@ -50,8 +51,18 @@ impl Memory {
     }
 
     /// The files it holds, whatever a thread that panicked holding them left.
-    fn files(&self) -> MutexGuard<'_, BTreeMap<FilePath, Vec<u8>>> {
+    fn files(&self) -> MutexGuard<'_, BTreeMap<FilePath, Stored>> {
         self.files.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Changes the file at `path`, made empty when it is missing, by `edit`, and stamps it one millisecond after it
+    /// last changed: a clock of its own, so each change of a file is seen to change it.
+    fn change(&self, path: &FilePath, edit: impl FnOnce(&mut Vec<u8>)) {
+        let mut files = self.files();
+        let stored = files.entry(path.clone()).or_insert_with(|| Stored::new(Vec::new()));
+        edit(&mut stored.bytes);
+        stored.modified = WallTime::from_millis(stored.modified.millis() + 1);
+        drop(files);
     }
 
     /// The staged writes it holds open, whatever a thread that panicked holding them left.
@@ -67,7 +78,7 @@ impl Memory {
 
 impl Storage for Memory {
     fn read<'a>(&'a self, _: Namespace, path: &'a FilePath, lent: Spares) -> crate::Reading<'a> {
-        let bytes = self.files().get(path).cloned().ok_or(Unread::Missing);
+        let bytes = self.files().get(path).map(|stored| stored.bytes.clone()).ok_or(Unread::Missing);
 
         Box::pin(future::ready(Read { bytes, lent }))
     }
@@ -75,19 +86,26 @@ impl Storage for Memory {
     /// It does not refuse a range over the engine's budget for blobs, which it does not know: the part it reads is
     /// put, and the engine refuses it.
     fn read_range<'a>(&'a self, _: Namespace, path: &'a FilePath, range: ByteRange, lent: Spares) -> ReadingPart<'a> {
-        let part = self.files().get(path).map(|file| range.part_of(file)).ok_or(Unread::Missing);
+        let part = self.files().get(path).map(|stored| range.part_of(&stored.bytes)).ok_or(Unread::Missing);
 
         Box::pin(future::ready(ReadPart { part, lent }))
     }
 
     fn write<'a>(&'a self, _: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
-        self.files().insert(path.clone(), bytes);
+        self.change(path, |held| *held = bytes);
 
         Self::done(Ok(()))
     }
 
+    /// It knows every file's size without reading it, so a file of any size is stated.
+    fn stat<'a>(&'a self, _: Namespace, path: &'a FilePath) -> Stating<'a> {
+        let stat = self.files().get(path).map(Stored::stat).ok_or(Unread::Missing);
+
+        Box::pin(future::ready(stat))
+    }
+
     fn append<'a>(&'a self, _: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
-        self.files().entry(path.clone()).or_default().extend(bytes);
+        self.change(path, |held| held.extend(bytes));
 
         Self::done(Ok(()))
     }
@@ -121,7 +139,7 @@ impl Storage for Memory {
         let Some((path, bytes)) = self.staged().remove(&number) else {
             return Self::done(Err(Unwritten::Failed));
         };
-        self.files().insert(path, bytes);
+        self.change(&path, |held| *held = bytes);
 
         Self::done(Ok(()))
     }
@@ -143,6 +161,28 @@ impl Storage for Memory {
     }
 }
 
+/// A file a [`Memory`] keeps: its bytes, and when it last changed.
+struct Stored {
+    bytes: Vec<u8>,
+    modified: WallTime,
+}
+
+impl Stored {
+    /// A file of `bytes`, made at the moment its storage's clock begins.
+    const fn new(bytes: Vec<u8>) -> Self {
+        Self { bytes, modified: MADE }
+    }
+
+    /// What a stat of it finds.
+    fn stat(&self) -> Stat {
+        Stat { bytes: u64::try_from(self.bytes.len()).unwrap_or(u64::MAX), modified: Some(self.modified) }
+    }
+}
+
+/// When a [`Memory`]'s clock begins: a file it holds from the start was made then, and each change of one is stamped a
+/// millisecond after the one before.
+const MADE: WallTime = WallTime::from_millis(1_700_000_000_000);
+
 /// Runs every job inline as it is handed out, over a [`Memory`], but each write and each removal, which it holds until
 /// the test lets the one handed out last go: so two changes in flight at once finish in the other order from the one
 /// they were asked in, as two of a host's threads may finish them. A runner is handed jobs through `&self`, so the
@@ -155,7 +195,7 @@ struct LastFirst {
 impl Memory {
     /// A storage holding `files`, each a path and its bytes.
     fn holding(files: &[(&str, &[u8])]) -> Self {
-        let files = files.iter().map(|(path, bytes)| (checked(path), bytes.to_vec())).collect();
+        let files = files.iter().map(|(path, bytes)| (checked(path), Stored::new(bytes.to_vec()))).collect();
 
         Self { files: Mutex::new(files), staged: Mutex::default(), most_staged_bytes: 0 }
     }
@@ -370,6 +410,81 @@ fn a_range_of_a_missing_file_is_missing_and_one_over_the_budget_for_blobs_fails(
     assert_eq!(part(&mut harness, &range("none.bin", 0, 8))?, Err(NotRead::Missing));
     assert_eq!(part(&mut harness, &range("big.bin", 0, 33))?, Err(NotRead::Failed));
     assert_eq!(part(&mut harness, &range("big.bin", 68, 32))?, Ok((counting(100)[68..].to_vec(), 100)));
+
+    Ok(())
+}
+
+/// What `harness`'s `Files` answered a stat of the file at `path` in `namespace`.
+fn stat(harness: &mut Harness<Desk>, namespace: Namespace, path: &str) -> Result<Answered<FileStat>, Unheard> {
+    let files = harness.root::<Files>();
+    let asked = harness.ask(files, &StatFile { namespace, path: checked(path) })?;
+
+    harness.answer(asked)
+}
+
+/// What a stat finds of a file of `bytes` its storage last changed at `modified`.
+const fn found(bytes: u64, modified: WallTime) -> Answered<FileStat> {
+    Answered::Yes(FileStat::Found { bytes, modified: Some(modified) })
+}
+
+#[test]
+fn a_file_over_the_budget_for_blobs_is_stated_whole_where_a_read_of_it_fails() -> Result<(), Unheard> {
+    // Catches a stat run as a read, whose bytes the engine refuses to put past its budget for blobs, so a file too
+    // large to read cannot be sized either; a size or a time dropped on the way from the storage to the asker; and a
+    // file not there answered as anything but missing.
+    let mut harness = over(Memory::holding(&[("big.bin", &counting(100))]), 32)?;
+    let files = harness.root::<Files>();
+
+    let read = harness.ask(files, &ReadFile { namespace: Namespace::Assets, path: checked("big.bin") })?;
+    let Answered::Yes(FileRead::Failed) = harness.answer(read)? else {
+        panic!("a file over the budget for blobs is not read whole");
+    };
+    assert_eq!(stat(&mut harness, Namespace::Assets, "big.bin")?, found(100, MADE));
+    assert_eq!(stat(&mut harness, Namespace::Assets, "none.bin")?, Answered::Yes(FileStat::Missing));
+
+    Ok(())
+}
+
+#[test]
+fn a_stat_finds_a_save_as_its_writes_and_its_removal_left_it() -> Result<(), Unheard> {
+    // Catches a stat answered from what `Files` saw before rather than from the storage, so a file written or removed
+    // since is stated as it was; and two stats in flight answered to each other's askers.
+    let mut harness = over(Memory::holding(&[]), 1 << 20)?;
+    let files = harness.root::<Files>();
+    let later = WallTime::from_millis(MADE.millis() + 1);
+
+    assert_eq!(stat(&mut harness, Namespace::Save, "slot1")?, Answered::Yes(FileStat::Missing));
+    let first = save(&mut harness, "slot1", b"first")?;
+    let written = harness.ask(files, &first)?;
+    assert_eq!(harness.answer(written)?, Answered::Yes(FileWritten::Written));
+    let other = save(&mut harness, "slot2", b"other save")?;
+    let written = harness.ask(files, &other)?;
+    assert_eq!(harness.answer(written)?, Answered::Yes(FileWritten::Written));
+
+    let one = harness.ask(files, &StatFile { namespace: Namespace::Save, path: checked("slot1") })?;
+    let two = harness.ask(files, &StatFile { namespace: Namespace::Save, path: checked("slot2") })?;
+    assert_eq!(harness.answers((one, two))?, (found(5, later), found(10, later)));
+
+    let shorter = save(&mut harness, "slot1", b"one")?;
+    let written = harness.ask(files, &shorter)?;
+    assert_eq!(harness.answer(written)?, Answered::Yes(FileWritten::Written));
+    assert_eq!(stat(&mut harness, Namespace::Save, "slot1")?, found(3, WallTime::from_millis(MADE.millis() + 2)));
+
+    let removed = harness.ask(files, &RemoveFile { namespace: Namespace::Save, path: checked("slot1") })?;
+    assert_eq!(harness.answer(removed)?, Answered::Yes(FileRemoved::Removed));
+    assert_eq!(stat(&mut harness, Namespace::Save, "slot1")?, Answered::Yes(FileStat::Missing));
+
+    Ok(())
+}
+
+#[test]
+fn a_stat_on_a_host_that_serves_no_storage_is_unavailable() -> Result<(), Unheard> {
+    // Catches a stat with no storage to ask answered failed or missing, which tells its asker the file is broken or
+    // gone where the host only has nowhere to look, or answered to no one.
+    let mut harness = Harness::of(Desk::program().with_cycle::<()>().root::<Files>())?;
+    Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(Services::none()))));
+
+    assert_eq!(stat(&mut harness, Namespace::Code, "guest.wasm")?, Answered::Yes(FileStat::Unavailable));
 
     Ok(())
 }

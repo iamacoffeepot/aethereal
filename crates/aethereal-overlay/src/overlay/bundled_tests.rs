@@ -10,8 +10,8 @@ use aethereal_actor::{Answered, Prepare, Render, Service, Services, Spares, Tick
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_data::{Budget, FilePath, Kind, Plain, from_bytes, to_bytes};
 use aethereal_files::{
-    ByteRange, Files, FilesConfig, Listing, Namespace, Read, ReadPart, Reading, ReadingPart, Removing, Storage, Unread,
-    Unremoved, Unwritten, Writing,
+    ByteRange, Files, FilesConfig, Listing, Namespace, Read, ReadPart, Reading, ReadingPart, Removing, Stat, Stating,
+    Storage, Unread, Unremoved, Unwritten, Writing,
 };
 use aethereal_library::{Library, LibraryTool, Publish, PublishRecord, ReadUpgrades, Upgrading};
 use aethereal_render::shape::ColourFormat;
@@ -59,6 +59,14 @@ impl Storage for MemoryCode {
         let part = part.ok_or(Unread::Missing);
 
         Box::pin(future::ready(ReadPart { part, lent }))
+    }
+
+    fn stat<'a>(&'a self, _: Namespace, path: &'a FilePath) -> Stating<'a> {
+        let bytes = self.files.lock().unwrap_or_else(PoisonError::into_inner).get(path).map(Vec::len);
+        let stat = bytes.map(|bytes| Stat { bytes: u64::try_from(bytes).unwrap_or(u64::MAX), modified: None });
+        let stat = stat.ok_or(Unread::Missing);
+
+        Box::pin(future::ready(stat))
     }
 
     fn write<'a>(&'a self, _: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {

@@ -62,7 +62,15 @@ impl WallClock {
 /// The system's wall clock as it reads now, in whole milliseconds since the Unix epoch.
 fn system_wall_time() -> WallTime {
     #[allow(clippy::disallowed_methods, reason = "the native host owns the real wall clock (ADR-0001)")]
-    let since_epoch = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+    let now = SystemTime::now();
+
+    wall_time_of(now)
+}
+
+/// The wall time `moment`, a time on the system's wall clock, says, in whole milliseconds since the Unix epoch: the
+/// epoch itself for a moment before it.
+pub fn wall_time_of(moment: SystemTime) -> WallTime {
+    let since_epoch = moment.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
 
     WallTime::from_millis(u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX))
 }

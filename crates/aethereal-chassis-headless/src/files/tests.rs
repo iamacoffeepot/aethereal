@@ -1,15 +1,16 @@
 //! The native host's storage, and the file capability on the headless host (ADR-0032, ADR-0039, ADR-0054).
 
 use super::*;
-use aethereal_actor::{Answered, Tick};
+use aethereal_actor::{Answered, Tick, WallTime};
 use aethereal_files::{
-    CommitStaged, FileRead, FileRemoved, FileWritten, FilesListed, ListFiles, OpenStaged, RangeRead, ReadFile,
-    ReadRange, RemoveFile, StagedOpened, WriteFile, WritePart, Writes,
+    CommitStaged, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, ListFiles, OpenStaged, RangeRead,
+    ReadFile, ReadRange, RemoveFile, StagedOpened, StatFile, WriteFile, WritePart, Writes,
 };
-use aethereal_substrate::Host;
 use aethereal_substrate::harness::{Harness, Unheard};
+use aethereal_substrate::{EngineSettings, Host};
 use std::env;
 use std::process;
+use std::time::{Duration, SystemTime};
 
 /// A read budget roomy enough for the small test files that do not test the limit.
 const BUDGET_BYTES: usize = 1 << 20;
@@ -60,6 +61,14 @@ impl Dir {
         };
 
         self.0.join(directory).join(path)
+    }
+
+    /// Stamps the file at `path` in `namespace` as last changed at `at`, so a test states the time it reasons about.
+    fn stamp(&self, namespace: Namespace, path: &str, at: WallTime) {
+        let moment = SystemTime::UNIX_EPOCH + Duration::from_millis(at.millis());
+        let stamped =
+            File::options().write(true).open(self.file(namespace, path)).and_then(|file| file.set_modified(moment));
+        assert!(stamped.is_ok(), "the test's file `{path}` is stamped");
     }
 
     /// The names in the directory holding the save at `path`.
@@ -788,6 +797,115 @@ fn an_actor_writes_a_save_in_parts_through_the_file_capability() -> Result<(), U
     assert_eq!(harness.answer(after)?, Answered::Yes(FileWritten::Written));
     assert_eq!(fs::read(dir.file(Namespace::Save, "big/file")).ok(), Some(b"one,two,threeafter".to_vec()));
     assert_eq!(dir.beside("big/file"), vec![String::from("file")]);
+
+    Ok(())
+}
+
+/// What `storage` found of the file at `path` in `namespace`.
+fn stat(storage: &Directories, namespace: Namespace, path: &str) -> Result<Stat, Unread> {
+    pollster::block_on(storage.stat(namespace, &checked(path)))
+}
+
+/// A moment the test stamps a file with: whole milliseconds, which every disk keeps.
+const STAMPED: WallTime = WallTime::from_millis(1_700_000_000_123);
+
+#[test]
+fn the_storage_states_a_file_in_each_namespace_beneath_its_directory_without_reading_it() {
+    // Catches a stat of the wrong namespace's directory, a size read from what fits the budget rather than the file, a
+    // stat that reads the file and so refuses one over the budget, and a time of a change dropped, taken from the
+    // wrong clock, or cut to seconds.
+    let dir = Dir::new("stat", &[("big.bin", &counting(100))]);
+    dir.make(Namespace::Save, &[("slots/one.sav", b"a save"), ("big.bin", b"save")]);
+    dir.make(Namespace::Code, &[("guest.wasm", b"module")]);
+    for (namespace, path) in
+        [(Namespace::Assets, "big.bin"), (Namespace::Save, "slots/one.sav"), (Namespace::Code, "guest.wasm")]
+    {
+        dir.stamp(namespace, path, STAMPED);
+    }
+    let storage = Directories::new(&dir.roots(1), 8);
+
+    assert_eq!(read(&storage, "big.bin"), Err(Unread::Failed));
+    assert_eq!(stat(&storage, Namespace::Assets, "big.bin"), Ok(Stat { bytes: 100, modified: Some(STAMPED) }));
+    assert_eq!(stat(&storage, Namespace::Save, "slots/one.sav"), Ok(Stat { bytes: 6, modified: Some(STAMPED) }));
+    assert_eq!(stat(&storage, Namespace::Code, "guest.wasm"), Ok(Stat { bytes: 6, modified: Some(STAMPED) }));
+    let Ok(Stat { bytes: 4, .. }) = stat(&storage, Namespace::Save, "big.bin") else {
+        panic!("the save of the asset's name is the save's");
+    };
+}
+
+#[test]
+fn a_stat_of_no_file_or_of_a_directory_is_missing_as_a_read_of_it_is() {
+    // Catches a directory stated as a file of its entry's size, where a read of it is missing; a path beneath a file
+    // answered failed rather than missing; and a file not there answered as a broken disk.
+    let dir = Dir::new("stat-missing", &[("a.txt", b"a")]);
+    dir.make(Namespace::Save, &[("slots/one.sav", b"one")]);
+    let storage = Directories::new(&dir.roots(1), BUDGET_BYTES);
+
+    assert_eq!(stat(&storage, Namespace::Save, "slots"), Err(Unread::Missing));
+    assert_eq!(stat(&storage, Namespace::Save, "slots/two.sav"), Err(Unread::Missing));
+    assert_eq!(stat(&storage, Namespace::Assets, "a.txt/b.txt"), Err(Unread::Missing));
+    assert_eq!(stat(&storage, Namespace::Code, "guest.wasm"), Err(Unread::Missing));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stat_of_a_fifo_fails_without_opening_it() {
+    // Catches a stat that opens what it states, which blocks its thread for good on a FIFO with no writer, and a FIFO
+    // stated as a file of no bytes, which an asker would then read.
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = Dir::new("stat-fifo", &[("after.txt", b"after")]);
+    let fifo = dir.file(Namespace::Assets, "pipe");
+    let Ok(path) = CString::new(fifo.as_os_str().as_bytes()) else {
+        panic!("the FIFO path holds no NUL byte");
+    };
+    // SAFETY: `path` is a valid NUL-terminated C string pointing inside this test's temporary directory.
+    let made = unsafe { libc::mkfifo(path.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "the test creates a FIFO");
+    let storage = Directories::new(&dir.roots(1), BUDGET_BYTES);
+
+    assert_eq!(stat(&storage, Namespace::Assets, "pipe"), Err(Unread::Failed));
+    let Ok(Stat { bytes: 5, .. }) = stat(&storage, Namespace::Assets, "after.txt") else {
+        panic!("the file after the FIFO is stated");
+    };
+}
+
+#[test]
+fn an_actor_states_files_through_the_file_capability_as_its_writes_and_removals_leave_them() -> Result<(), Unheard> {
+    // Catches a host that serves its runners not the capability's stat job (every stat failed), a stat answered to the
+    // wrong request, a budget for blobs that refuses a stat of a file too large to read, and a stat that sees a save
+    // as it was before a write or a removal answered since.
+    let dir = Dir::new("capability-stat", &[("big.bin", &counting(100))]);
+    dir.stamp(Namespace::Assets, "big.bin", STAMPED);
+    let program = Headless::program()
+        .with_engine(EngineSettings { blob_bytes: 32, ..Default::default() })
+        .with_cycle::<(Tick,)>()
+        .root_with::<Files>(dir.roots(2));
+    let mut harness = Harness::of(program)?;
+    let files = harness.root::<Files>();
+    let save = StatFile { namespace: Namespace::Save, path: checked("slot.sav") };
+
+    let big = harness.ask(files, &StatFile { namespace: Namespace::Assets, path: checked("big.bin") })?;
+    let none = harness.ask(files, &save)?;
+    let answers = harness.answers((big, none))?;
+    assert_eq!(
+        answers,
+        (Answered::Yes(FileStat::Found { bytes: 100, modified: Some(STAMPED) }), Answered::Yes(FileStat::Missing))
+    );
+
+    let write = write_file(&mut harness, Namespace::Save, "slot.sav", b"saved", Writes::Whole);
+    let written = harness.ask(files, &write)?;
+    assert_eq!(harness.answer(written)?, Answered::Yes(FileWritten::Written));
+    let stated = harness.ask(files, &save)?;
+    let Answered::Yes(FileStat::Found { bytes: 5, modified: Some(_) }) = harness.answer(stated)? else {
+        panic!("the written save is stated with its size and a time of its change");
+    };
+
+    let removed = harness.ask(files, &RemoveFile { namespace: Namespace::Save, path: checked("slot.sav") })?;
+    assert_eq!(harness.answer(removed)?, Answered::Yes(FileRemoved::Removed));
+    let stated = harness.ask(files, &save)?;
+    assert_eq!(harness.answer(stated)?, Answered::Yes(FileStat::Missing));
 
     Ok(())
 }

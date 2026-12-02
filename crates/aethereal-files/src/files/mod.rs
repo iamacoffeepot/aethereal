@@ -4,6 +4,7 @@
 mod tests;
 
 use crate::erase::Erase;
+use crate::inspect::Inspect;
 use crate::load::Load;
 use crate::load_range::LoadRange;
 use crate::save::Save;
@@ -11,22 +12,22 @@ use crate::scan::Scan;
 use crate::stage::Stage;
 use crate::staged::StagedConfig;
 use crate::{
-    FileRead, FileRemoved, FileWritten, FilesListed, ListFiles, Namespace, OpenStaged, RangeRead, ReadFile, ReadRange,
-    RemoveFile, Staged, StagedOpened, WriteFile, Writes,
+    FileRead, FileRemoved, FileStat, FileWritten, FilesListed, ListFiles, Namespace, OpenStaged, RangeRead, ReadFile,
+    ReadRange, RemoveFile, Staged, StagedOpened, StatFile, WriteFile, Writes,
 };
 use aethereal_actor::{ActorRef, Answered, Bytes, Ended, ErasedActorRef, Fault, Held, How, Later, Reply, Turn, actor};
 use aethereal_data::{Bound, FilePath, Plain};
 use std::collections::{BTreeMap, VecDeque};
 
-/// The file capability: reads, writes, removes, and lists files for every other actor, in named namespaces, by path
-/// (ADR-0032, ADR-0039, ADR-0054). An actor asks it a [`ReadFile`], a [`ReadRange`], a [`WriteFile`], a
-/// [`RemoveFile`], an [`OpenStaged`], or a [`ListFiles`] at its typed path, `path::<Files>(())`, and is answered a
-/// [`FileRead`], a [`RangeRead`], a [`FileWritten`], a [`FileRemoved`], a [`StagedOpened`], or a [`FilesListed`] once
-/// the work is done.
+/// The file capability: reads, states, writes, removes, and lists files for every other actor, in named namespaces, by
+/// path (ADR-0032, ADR-0039, ADR-0054). An actor asks it a [`ReadFile`], a [`ReadRange`], a [`StatFile`], a
+/// [`WriteFile`], a [`RemoveFile`], an [`OpenStaged`], or a [`ListFiles`] at its typed path, `path::<Files>(())`, and is
+/// answered a [`FileRead`], a [`RangeRead`], a [`FileStat`], a [`FileWritten`], a [`FileRemoved`], a [`StagedOpened`],
+/// or a [`FilesListed`] once the work is done.
 ///
-/// It holds each request, runs a read, a write, a removal, the opening of a staged write, or a listing for it, and
-/// answers it with what that came to; one the host could not run is answered `Failed`. A write, a removal, or a staged
-/// write in a namespace that is not written is answered `ReadOnly`, and a listing of one that is not listed
+/// It holds each request, runs a read, a stat, a write, a removal, the opening of a staged write, or a listing for it,
+/// and answers it with what that came to; one the host could not run is answered `Failed`. A write, a removal, or a
+/// staged write in a namespace that is not written is answered `ReadOnly`, and a listing of one that is not listed
 /// [`FilesListed::NotListed`], in the turn that asks, with no job run.
 ///
 /// It runs one change of a file at a time, a write, a removal, or a staged write, which counts as one from its opening
@@ -40,6 +41,8 @@ pub struct Files {
     waiting: BTreeMap<u64, Held<FileRead>>,
     /// The ranged reads it holds, each by the number of the job it ran for it.
     parts: BTreeMap<u64, Held<RangeRead>>,
+    /// The stats it holds, each by the number of the job it ran for it.
+    stats: BTreeMap<u64, Held<FileStat>>,
     /// The files of [`Namespace::Save`] a change runs for, each with the changes asked of it after that one, in the
     /// order asked. `Save` is the one namespace written.
     changing: BTreeMap<FilePath, VecDeque<Change>>,
@@ -71,6 +74,13 @@ pub struct Reading {
 #[derive(Debug, PartialEq, Eq, Plain)]
 #[kind(name = "aether.files.reading_range")]
 pub struct ReadingRange {
+    number: u64,
+}
+
+/// What the file capability keeps for a stat it runs: which request it was run for.
+#[derive(Debug, PartialEq, Eq, Plain)]
+#[kind(name = "aether.files.inspecting")]
+pub struct Inspecting {
     number: u64,
 }
 
@@ -129,6 +139,7 @@ impl Files {
         Ok(Self {
             waiting: BTreeMap::new(),
             parts: BTreeMap::new(),
+            stats: BTreeMap::new(),
             changing: BTreeMap::new(),
             writes: BTreeMap::new(),
             removals: BTreeMap::new(),
@@ -193,6 +204,37 @@ impl Files {
             Answered::No(_) => RangeRead::Failed,
         };
         turn.answer(held, &read)?;
+
+        Ok(())
+    }
+
+    /// A stat reads no bytes, so it runs on a file of any size and is never refused for the budget for blobs. It is no
+    /// change of its file, so it runs at once, beside a change of that file in flight, and finds the file as it was or
+    /// as that change left it.
+    #[request]
+    fn stat(&mut self, stat: StatFile, turn: &mut Turn<'_, Self>) -> Result<Later<FileStat>, Fault> {
+        let (held, later) = turn.hold();
+        let number = self.number();
+        turn.run(&Inspect::new(stat.namespace, stat.path), &Inspecting { number })?;
+        self.stats.insert(number, held);
+
+        Ok(later)
+    }
+
+    #[answer]
+    fn inspected(
+        &mut self,
+        (answered, inspecting): (Answered<FileStat>, Inspecting),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(held) = self.stats.remove(&inspecting.number) else {
+            return Ok(());
+        };
+        let stat = match answered {
+            Answered::Yes(stat) => stat,
+            Answered::No(_) => FileStat::Failed,
+        };
+        turn.answer(held, &stat)?;
 
         Ok(())
     }
