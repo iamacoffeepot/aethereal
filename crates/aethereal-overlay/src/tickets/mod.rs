@@ -5,16 +5,27 @@
 //! [`TicketsRelay`](crate::TicketsRelay); and inspect magnified previews with retroactive editing and comments.
 
 mod canvas;
+mod composer;
+mod detail;
 mod events;
+mod logs;
+mod paint;
+mod prefs;
 mod present;
 mod styles;
 mod view;
 
 pub use canvas::{DrawTool, PaintCanvas, SIZES, SWATCH_NAMES, SWATCHES, Stroke};
+pub use prefs::{BarPrefs, BarTab};
+
+use composer::Composer;
+use detail::DetailCard;
+use logs::{LogEntry, LogsTab, MAX_RECENT_LOGS, warnings_and_errors};
+use paint::Paint;
 
 use crate::colour::{Ink, Palette, Surface, Theme};
 use crate::relay::{SubscribeTickets, TicketsRelay, TicketsRelaying, TicketsRelays};
-use crate::widgets::{ConfirmButton, Lightbox, TagEditor, TagSuggestion};
+use crate::widgets::{Lightbox, TagSuggestion};
 use aethereal_actor::{
     Answered, Anywhere, Beginning, Fault, Level, Portability, Portable, ProtocolRef, Speaks, TakeOverError, Tick, Turn,
     Upgrade, Upgrades, actor, path,
@@ -23,7 +34,7 @@ use aethereal_data::{ActorPath, Bound, Budget, Ephemeral, Kind, PathSegment, Pla
 use aethereal_link::{TicketAction, TicketContext, TicketEvent, TicketRow};
 use aethereal_render::pass::Interface;
 use aethereal_render::text::Colour;
-use aethereal_tools::{CallTool, Called, Caller, LogLevel, Output, RecentLog, Sheets, ToolSheet, Tools};
+use aethereal_tools::{CallTool, Called, Caller, Output, RecentLog, Sheets, ToolSheet, Tools};
 use aethereal_ui::pixels::Pixels;
 use aethereal_ui::{Controls, Key, PinConfig, Screen, Target, Unpin};
 use core::mem;
@@ -45,20 +56,8 @@ const TOOL_BYTES: usize = 512 * 1024;
 /// Maximum decoded PNG previews kept in guest memory at once.
 const MAX_CACHED_PREVIEWS: usize = 12;
 
-/// Maximum recent `Warn`/`Error` log entries surfaced in the `Logs` tab and attached to saved tickets.
-const MAX_RECENT_LOGS: usize = 25;
-
 /// Default label suggestion chips merged after labels already present on existing tickets.
 const DEFAULT_LABELS: [&str; 7] = ["Bug", "Overlay", "UI", "Layout", "Tickets", "Feature", "Perf"];
-
-/// Which tab is active inside the expanded Ticket Bar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.overlay.ticket_bar_tab")]
-pub enum BarTab {
-    New,
-    Tickets,
-    Logs,
-}
 
 /// Filter on the `Tickets` tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -119,68 +118,26 @@ enum CaptureStage {
     },
 }
 
-/// One parsed `Warn` or `Error` entry from `read_recent`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.overlay.ticket_log_entry")]
-pub struct LogEntry {
-    pub is_error: bool,
-    pub actor: String,
-    pub text: String,
-}
-
-impl LogEntry {
-    /// Formatted single-line representation stored in `TicketContext.recent_logs`.
-    #[must_use]
-    pub fn formatted(&self) -> String {
-        let level = if self.is_error {
-            "ERROR"
-        } else {
-            "WARN"
-        };
-        format!("[{level}] {}: {}", self.actor, self.text)
-    }
-}
-
 /// Standalone collapsible bottom **Ticket Bar** for work intake, console-error capture, visual annotation, and
 /// hub-synced ticket tracking.
 #[derive(Bound, Portability)]
 #[kind(name = "aether.overlay.ticket_bar")]
-#[allow(clippy::struct_excessive_bools, reason = "independent UI toggle flags on TicketBar")]
 pub struct TicketBar {
     pub(super) ui: Screen,
     relay: RelayLink,
     sheets: Option<Sheets>,
     pub(super) palette: Palette,
-    pub(super) expanded: bool,
-    pub(super) tab: BarTab,
+    pub(super) prefs: BarPrefs,
+    pub(super) paint: Paint,
+    pub(super) composer: Composer,
+    pub(super) logs: LogsTab,
+    pub(super) tickets: Vec<TicketRow>,
     pub(super) filter: TicketsFilter,
     pub(super) filter_tag: String,
-    pub(super) paint_open: bool,
-    pub(super) paused: bool,
-    pub(super) include_screenshot: bool,
-    pub(super) lightbox: Lightbox,
-    pub(super) wide: bool,
-    pub(super) dock_top: bool,
-    pub(super) tray_list_height: f32,
-    pub(super) preview_height: f32,
-    pub(super) colour: u8,
-    pub(super) size_idx: u8,
-    pub(super) tool: DrawTool,
-    pub(super) strokes: Vec<Stroke>,
-    pub(super) redo_stack: Vec<Stroke>,
-    pub(super) preview: Option<Stroke>,
-    pub(super) draft_tags: TagEditor,
     pub(super) saved_tags: Vec<String>,
-    pub(super) body: String,
-    pub(super) color_notes: Vec<String>,
-    pub(super) attached_logs: Vec<String>,
-    pub(super) recent_logs: Vec<LogEntry>,
-    pub(super) tickets: Vec<TicketRow>,
-    pub(super) selected_id: Option<u64>,
-    pub(super) edit_tags: TagEditor,
-    pub(super) confirm_delete: ConfirmButton,
-    pub(super) edit_body: String,
-    pub(super) reply_draft: String,
+    /// The ticket selected, shown and edited, while one is.
+    pub(super) detail: Option<DetailCard>,
+    pub(super) lightbox: Lightbox,
     capture: CaptureStage,
     next_capture_id: u64,
     pub(super) toast: String,
@@ -214,36 +171,16 @@ impl TicketBar {
             relay: RelayLink::Unlinked,
             sheets: None,
             palette: Palette::new(Theme::default()),
-            expanded: false,
-            tab: BarTab::New,
+            prefs: BarPrefs::default(),
+            paint: Paint::default(),
+            composer: Composer::default(),
+            logs: LogsTab::default(),
+            tickets: Vec::new(),
             filter: TicketsFilter::Open,
             filter_tag: String::new(),
-            paint_open: false,
-            paused: false,
-            include_screenshot: true,
-            lightbox: Lightbox::default(),
-            wide: false,
-            dock_top: false,
-            tray_list_height: 240.0,
-            preview_height: 360.0,
-            colour: 0,
-            size_idx: 1,
-            tool: DrawTool::Navigate,
-            strokes: Vec::new(),
-            redo_stack: Vec::new(),
-            preview: None,
-            draft_tags: TagEditor::default(),
             saved_tags: Vec::new(),
-            body: String::new(),
-            color_notes: vec![String::new(); SWATCHES.len()],
-            attached_logs: Vec::new(),
-            recent_logs: Vec::new(),
-            tickets: Vec::new(),
-            selected_id: None,
-            edit_tags: TagEditor::default(),
-            confirm_delete: ConfirmButton::default(),
-            edit_body: String::new(),
-            reply_draft: String::new(),
+            detail: None,
+            lightbox: Lightbox::default(),
             capture: CaptureStage::Idle,
             next_capture_id: 1,
             toast: String::from("File a ticket, attach console logs, or open Paint / F10 Snap UI to annotate"),
@@ -286,12 +223,8 @@ impl TicketBar {
         match event {
             TicketEvent::Listed { tickets } => {
                 self.tickets = tickets;
-                if let Some(sel) = self.selected_id
-                    && !self.tickets.iter().any(|t| t.id == sel)
-                {
-                    self.selected_id = None;
-                    self.lightbox.close();
-                    self.confirm_delete.reset();
+                if self.selected_ticket().is_none() {
+                    self.close_detail();
                 }
                 self.refresh_tag_suggestions();
             }
@@ -387,14 +320,10 @@ impl TicketBar {
                         && let Ok(pixels) = Pixels::decode(turn.read(&png))
                     {
                         *self.frozen_frame = Some(pixels);
-                        self.paused = true;
-                        self.expanded = true;
-                        self.tab = BarTab::New;
-                        self.paint_open = true;
+                        self.paint.freeze();
+                        self.prefs.expanded = true;
+                        self.prefs.tab = BarTab::New;
                         self.lightbox.close();
-                        if self.tool == DrawTool::Navigate {
-                            self.tool = DrawTool::Brush;
-                        }
                         self.toast =
                             String::from("Snapshot frozen — annotate freely, click Create (auto-unfreezes) or Esc");
                     } else {
@@ -419,7 +348,7 @@ impl TicketBar {
             }
             TicketCall::ContextLogs { capture_id } => {
                 if let Some(parsed) = decode_recent_logs(&answered, turn) {
-                    self.recent_logs.clone_from(&parsed);
+                    self.logs.set_entries(parsed.clone());
                     self.set_capture_context(capture_id, |ctx| {
                         for entry in &parsed {
                             let line = entry.formatted();
@@ -432,7 +361,7 @@ impl TicketBar {
             }
             TicketCall::RefreshLogs => {
                 if let Some(parsed) = decode_recent_logs(&answered, turn) {
-                    self.recent_logs = parsed;
+                    self.logs.set_entries(parsed);
                 }
             }
             TicketCall::CaptureFrame { capture_id } => {
@@ -478,50 +407,32 @@ impl Upgrades for TicketBar {
     }
 
     fn take_over(old: Portable<Self>) -> Result<Self, TakeOverError> {
-        let Some(ui) = old.form.ui? else {
+        let form = old.form;
+        let Some(ui) = form.ui? else {
             return Err(TakeOverError::missing("ui"));
         };
-        let mut color_notes = old.form.color_notes?.unwrap_or_default();
-        color_notes.resize(SWATCHES.len(), String::new());
+        // A part carried from a version that laid it out otherwise starts afresh rather than failing the move.
+        let mut paint: Paint = form.paint.ok().flatten().unwrap_or_default();
+        paint.thaw();
 
         let mut bar = Self {
             ui,
-            relay: old.form.relay?.unwrap_or(RelayLink::Unlinked),
-            sheets: old.form.sheets?.unwrap_or(None),
-            palette: old.form.palette?.unwrap_or_default(),
-            expanded: old.form.expanded?.unwrap_or(false),
-            tab: old.form.tab?.unwrap_or(BarTab::New),
-            filter: old.form.filter.ok().flatten().unwrap_or(TicketsFilter::Open),
-            filter_tag: old.form.filter_tag?.unwrap_or_default(),
-            paint_open: old.form.paint_open?.unwrap_or(false),
-            paused: false,
-            include_screenshot: old.form.include_screenshot?.unwrap_or(true),
+            relay: form.relay?.unwrap_or(RelayLink::Unlinked),
+            sheets: form.sheets?.unwrap_or(None),
+            palette: form.palette?.unwrap_or_default(),
+            prefs: form.prefs.ok().flatten().unwrap_or_default().clamped(),
+            paint,
+            composer: form.composer.ok().flatten().unwrap_or_default(),
+            logs: form.logs.ok().flatten().unwrap_or_default(),
+            tickets: form.tickets?.unwrap_or_default(),
+            filter: form.filter.ok().flatten().unwrap_or(TicketsFilter::Open),
+            filter_tag: form.filter_tag?.unwrap_or_default(),
+            saved_tags: form.saved_tags?.unwrap_or_default(),
+            detail: form.detail.ok().flatten().flatten().map(DetailCard::settled),
             lightbox: Lightbox::default(),
-            wide: old.form.wide?.unwrap_or(false),
-            dock_top: old.form.dock_top?.unwrap_or(false),
-            tray_list_height: old.form.tray_list_height?.unwrap_or(240.0).clamp(120.0, 720.0),
-            preview_height: old.form.preview_height?.unwrap_or(360.0).clamp(220.0, 820.0),
-            colour: old.form.colour?.unwrap_or(0),
-            size_idx: old.form.size_idx?.unwrap_or(1),
-            tool: old.form.tool?.unwrap_or(DrawTool::Navigate),
-            strokes: old.form.strokes?.unwrap_or_default(),
-            redo_stack: old.form.redo_stack?.unwrap_or_default(),
-            preview: old.form.preview?.unwrap_or(None),
-            draft_tags: old.form.draft_tags?.unwrap_or_default(),
-            saved_tags: old.form.saved_tags?.unwrap_or_default(),
-            body: old.form.body?.unwrap_or_default(),
-            color_notes,
-            attached_logs: old.form.attached_logs?.unwrap_or_default(),
-            recent_logs: old.form.recent_logs?.unwrap_or_default(),
-            tickets: old.form.tickets?.unwrap_or_default(),
-            selected_id: old.form.selected_id?.unwrap_or(None),
-            edit_tags: old.form.edit_tags?.unwrap_or_default(),
-            confirm_delete: ConfirmButton::default(),
-            edit_body: old.form.edit_body?.unwrap_or_default(),
-            reply_draft: old.form.reply_draft?.unwrap_or_default(),
             capture: CaptureStage::Idle,
-            next_capture_id: old.form.next_capture_id?.unwrap_or(1),
-            toast: old.form.toast?.unwrap_or_default(),
+            next_capture_id: form.next_capture_id?.unwrap_or(1),
+            toast: form.toast?.unwrap_or_default(),
             previews: Ephemeral::default(),
             frozen_frame: Ephemeral::default(),
         };
@@ -544,8 +455,8 @@ impl Controls for TicketBar {
         }
         match key.code.as_str() {
             TOGGLE_KEY => {
-                self.expanded = !self.expanded;
-                if self.expanded {
+                self.prefs.expanded = !self.prefs.expanded;
+                if self.prefs.expanded {
                     self.request_recent_logs(turn)?;
                 } else {
                     self.lightbox.close();
@@ -556,24 +467,21 @@ impl Controls for TicketBar {
             }
             "KeyZ" if key.held.command() => {
                 if key.held.shift {
-                    self.redo_stroke();
+                    self.paint.redo();
                 } else {
-                    self.undo_stroke();
+                    self.paint.undo();
                 }
             }
             "KeyY" if key.held.command() => {
-                self.redo_stroke();
+                self.paint.redo();
             }
             "Escape" => {
                 if self.lightbox.is_open() {
                     self.lightbox.close();
-                } else if self.paused || self.frozen_frame.is_some() {
-                    *self.frozen_frame = None;
-                    self.paused = false;
-                    self.tool = DrawTool::Navigate;
+                } else if self.is_frozen() {
+                    self.unfreeze();
                     self.toast = String::from("Unfroze view · back to Nav mode");
-                } else if self.tool.paints() {
-                    self.tool = DrawTool::Navigate;
+                } else if self.paint.put_down() {
                     self.toast = String::from("Switched to Nav mode (clicks pass through)");
                 }
             }
@@ -597,7 +505,7 @@ impl TicketBar {
             .flat_map(|row| &row.labels)
             .map(|tag| TagSuggestion { label: tag.clone(), custom: false });
         let defaults = DEFAULT_LABELS.iter().map(|&tag| TagSuggestion { label: String::from(tag), custom: false });
-        self.draft_tags.set_suggestions(saved.chain(ticketed).chain(defaults));
+        self.composer.set_suggestions(saved.chain(ticketed).chain(defaults));
     }
 
     /// Remembers each of `tags` among the saved tags, newest first, and offers it.
@@ -610,44 +518,18 @@ impl TicketBar {
         self.refresh_tag_suggestions();
     }
 
-    /// Adds the tags typed into the composer's unsubmitted inline input, remembering them.
-    pub(super) fn flush_draft_tags(&mut self) {
-        let typed = self.draft_tags.commit_draft();
-        self.remember_tags(&typed);
-    }
-
-    /// Adds the tags typed into Ticket Detail's unsubmitted inline input, remembering them.
-    pub(super) fn flush_edit_tags(&mut self) {
-        let typed = self.edit_tags.commit_draft();
-        self.remember_tags(&typed);
-    }
-
+    /// Starts a new ticket afresh, as one is filed, and says `toast`.
     pub(super) fn reset_compose_neutral(&mut self, toast: &str) {
-        self.body.clear();
-        for entry in &mut self.color_notes {
-            entry.clear();
-        }
-        self.attached_logs.clear();
-        self.strokes.clear();
-        self.redo_stack.clear();
-        self.preview = None;
+        self.composer.reset();
+        self.paint.reset();
         *self.frozen_frame = None;
-        self.paused = false;
-        self.paint_open = false;
-        self.tool = DrawTool::Navigate;
         self.toast = String::from(toast);
     }
 
-    pub(super) fn undo_stroke(&mut self) {
-        if let Some(stroke) = self.strokes.pop() {
-            self.redo_stack.push(stroke);
-        }
-    }
-
-    pub(super) fn redo_stroke(&mut self) {
-        if let Some(stroke) = self.redo_stack.pop() {
-            self.strokes.push(stroke);
-        }
+    /// Closes the selected ticket's card, dropping its edits, and its magnified screenshot.
+    pub(super) fn close_detail(&mut self) {
+        self.detail = None;
+        self.lightbox.close();
     }
 
     pub(super) fn start_freeze(&mut self, turn: &mut Turn<'_, Self>, keep_chrome: bool) {
@@ -770,43 +652,16 @@ impl TicketBar {
         self.previews.insert(id, pixels);
     }
 
+    /// The ticket selected, if one is.
+    pub(super) fn selected_id(&self) -> Option<u64> {
+        self.detail.as_ref().map(DetailCard::id)
+    }
+
+    /// The row of the ticket selected, if one is and it is listed.
     pub(super) fn selected_ticket(&self) -> Option<&TicketRow> {
-        let id = self.selected_id?;
+        let id = self.selected_id()?;
 
         self.tickets.iter().find(|t| t.id == id)
-    }
-
-    pub(super) fn active_color_indices(&self) -> Vec<u8> {
-        let mut found = Vec::new();
-        for stroke in &self.strokes {
-            let idx = stroke.colour_idx();
-            if usize::from(idx) < SWATCHES.len() && !found.contains(&idx) {
-                found.push(idx);
-            }
-        }
-
-        found
-    }
-
-    pub(super) fn composed_ticket_body(&self) -> String {
-        let active = self.active_color_indices();
-        let mut lines = Vec::new();
-        let main = self.body.trim();
-        if !main.is_empty() {
-            lines.push(main.to_owned());
-        }
-        if active.len() >= 2 {
-            for idx in active {
-                if let Some(text) = self.color_notes.get(usize::from(idx)) {
-                    let trimmed = text.trim();
-                    if !trimmed.is_empty() {
-                        lines.push(format!("[{}] {trimmed}", SWATCH_NAMES[usize::from(idx)]));
-                    }
-                }
-            }
-        }
-
-        lines.join("\n")
     }
 
     pub(super) fn begin_save_capture(
@@ -868,9 +723,15 @@ impl TicketBar {
         self.frozen_frame.clone().unwrap_or_else(|| Pixels::new(1, 1, vec![0, 0, 0, 0]).expect("1x1 fallback pixel"))
     }
 
-    pub(super) fn clear_frozen_frame(&mut self) {
+    /// Whether the owner paints over a frozen frame.
+    pub(super) fn is_frozen(&self) -> bool {
+        self.paint.is_paused() || self.has_frozen_frame()
+    }
+
+    /// Lets go of the frozen frame and puts the paint tool down.
+    pub(super) fn unfreeze(&mut self) {
         *self.frozen_frame = None;
-        self.paused = false;
+        self.paint.unfreeze();
     }
 
     pub(super) fn has_cached_preview(&self, id: u64) -> bool {
@@ -913,55 +774,4 @@ fn decode_recent_logs(answered: &Answered<Called>, turn: &Turn<'_, TicketBar>) -
     let recent = from_bytes::<RecentLog>(turn.read(bytes), &mut Budget::new(TOOL_BYTES)).ok()?;
 
     Some(warnings_and_errors(&recent))
-}
-
-/// The `Warn` and `Error` entries of `recent`, newest first, bounded to [`MAX_RECENT_LOGS`].
-fn warnings_and_errors(recent: &RecentLog) -> Vec<LogEntry> {
-    recent
-        .entries
-        .iter()
-        .rev()
-        .filter_map(|recent| {
-            let is_error = match recent.level {
-                LogLevel::Error => true,
-                LogLevel::Warn => false,
-                LogLevel::Debug | LogLevel::Info => return None,
-            };
-            let actor = recent.actor.rsplit('/').next().unwrap_or(&recent.actor).to_owned();
-
-            Some(LogEntry { is_error, actor, text: recent.entry.text().to_owned() })
-        })
-        .take(MAX_RECENT_LOGS)
-        .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::warnings_and_errors;
-    use aethereal_tools::{LogLevel, LoggedEntry, RecentEntry, RecentLog};
-
-    fn line(actor: &str, level: LogLevel, text: &str) -> RecentEntry {
-        let entry = LoggedEntry::Line { level, text: String::from(text) };
-
-        RecentEntry { actor: String::from(actor), level, step: 0, entry }
-    }
-
-    #[test]
-    fn keeps_error_and_warn_entries_newest_first() {
-        // Catches a conversion that keeps info lines, keeps the log's oldest-first order, or keeps the whole path.
-        let entries = vec![
-            line("a/b/info:0", LogLevel::Info, "ignored"),
-            line("a/b/cork:1", LogLevel::Warn, "warn one"),
-            line("a/b/overlay:0", LogLevel::Error, "err two"),
-        ];
-        let parsed = warnings_and_errors(&RecentLog { entries, next: 3, left: 0, cut: 0 });
-
-        assert_eq!(parsed.len(), 2);
-        assert!(parsed[0].is_error);
-        assert_eq!(parsed[0].actor, "overlay:0");
-        assert_eq!(parsed[0].text, "err two");
-        assert!(!parsed[1].is_error);
-        assert_eq!(parsed[1].actor, "cork:1");
-        assert_eq!(parsed[1].text, "warn one");
-    }
 }

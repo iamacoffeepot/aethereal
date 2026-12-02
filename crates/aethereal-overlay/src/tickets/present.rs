@@ -1,20 +1,13 @@
 //! View-model items and read-only presentation helpers for [`TicketBar`].
 
-use super::{BarTab, SWATCH_NAMES, SWATCHES, TicketBar, TicketsFilter};
+use super::detail::{self, DetailLayout, DetailTicket};
+use super::{BarTab, TicketBar, TicketsFilter};
 use crate::colour::{Ink, Surface};
 use crate::widgets::{Tone, tag_key};
 use aethereal_link::{TicketRow, TicketStatus};
 use aethereal_render::text::{Colour, Run};
 use aethereal_ui::pixels::Pixels;
 use aethereal_ui::prelude::*;
-
-/// One swatch item passed to `view!`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SwatchItem {
-    pub idx: u8,
-    pub colour: Colour,
-    pub border: Border,
-}
 
 /// Whether `row` has an agent/session reply that the owner has not replied to yet.
 fn needs_owner_reply(row: &TicketRow) -> bool {
@@ -37,15 +30,6 @@ pub struct FilterTagChip {
     pub active: bool,
 }
 
-/// One active color-keyed annotation row shown when strokes use 2+ colors.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ColorNoteItem {
-    pub idx: u8,
-    pub name: String,
-    pub colour: Colour,
-    pub text: String,
-}
-
 /// Compact ticket row item passed to `view!` in the `Tickets` tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TicketListItem {
@@ -59,25 +43,6 @@ pub struct TicketListItem {
     pub meta: String,
 }
 
-/// One comment item passed to `view!` inside the detail popout card.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommentItem {
-    pub index: u32,
-    pub author: String,
-    pub body: String,
-}
-
-/// One console log item passed to `view!` in the `Logs` tab.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LogListItem {
-    pub idx: u16,
-    pub is_error: bool,
-    pub badge: String,
-    pub actor: String,
-    pub text: String,
-    pub attached: bool,
-}
-
 impl TicketBar {
     pub(super) fn active_bg(&self) -> Colour {
         self.surface(Surface::Raised)
@@ -86,16 +51,13 @@ impl TicketBar {
         self.surface(Surface::Inset)
     }
     pub(super) fn divider_border(&self) -> Border {
-        Border { width: 1.0, colour: self.ink(Ink::Divider) }
+        self.palette.border(Ink::Divider)
     }
     pub(super) fn active_border(&self) -> Border {
-        Border { width: 1.0, colour: self.ink(Ink::Lichen) }
-    }
-    pub(super) fn danger_border(&self) -> Border {
-        Border { width: 1.0, colour: self.ink(Ink::Error) }
+        self.palette.border(Ink::Lichen)
     }
     pub(super) fn dock_justify(&self) -> Distribute {
-        if self.dock_top {
+        if self.prefs.dock_top {
             Distribute::Start
         } else {
             Distribute::End
@@ -105,122 +67,60 @@ impl TicketBar {
         (self.ui.logical_size().x - 32.0).max(480.0)
     }
     pub(super) fn tray_width(&self) -> Length {
-        let base: f32 = if self.wide {
+        let base: f32 = if self.prefs.wide {
             1500.0
         } else {
             980.0
         };
         Length::Pixels(base.min(self.max_panel_width()).round())
     }
-    pub(super) fn preview_width_px(&self) -> f32 {
-        let base: f32 = if self.wide {
+    fn preview_width_px(&self) -> f32 {
+        let base: f32 = if self.prefs.wide {
             1560.0
         } else {
             1060.0
         };
         base.min(self.max_panel_width()).round()
     }
-    pub(super) fn preview_width(&self) -> Length {
-        Length::Pixels(self.preview_width_px())
-    }
-    pub(super) fn preview_img_width_px(&self) -> f32 {
+    fn preview_img_width_px(&self) -> f32 {
         let max_img = (self.preview_width_px() * 0.56).round();
-        (self.preview_height * 1.55).round().min(max_img)
+        (self.prefs.preview_height * 1.55).round().min(max_img)
     }
-    pub(super) fn preview_img_width(&self) -> Length {
-        Length::Pixels(self.preview_img_width_px())
-    }
-    pub(super) fn preview_side_width(&self) -> Length {
-        let avail = (self.preview_width_px() - self.preview_img_width_px() - 40.0).max(280.0);
-        Length::Pixels(avail.round())
-    }
-    pub(super) fn preview_img_height(&self) -> Length {
-        Length::Pixels(self.preview_height.round())
+    /// How large the selected ticket's card is drawn.
+    pub(super) fn detail_layout(&self) -> DetailLayout {
+        let side = (self.preview_width_px() - self.preview_img_width_px() - 40.0).max(280.0);
+        DetailLayout {
+            width: Length::Pixels(self.preview_width_px()),
+            image_width: Length::Pixels(self.preview_img_width_px()),
+            image_height: Length::Pixels(self.prefs.preview_height.round()),
+            side_width: Length::Pixels(side.round()),
+            comments_height: Length::Pixels((self.prefs.preview_height - 175.0).max(96.0).round()),
+        }
     }
     pub(super) fn list_max_height(&self) -> Length {
-        Length::Pixels(self.tray_list_height.round())
-    }
-    pub(super) fn comments_height(&self) -> Length {
-        Length::Pixels((self.preview_height - 175.0).max(96.0).round())
-    }
-    pub(super) fn shows_paint_strip(&self) -> bool {
-        self.paint_open || !self.strokes.is_empty() || self.paused
+        Length::Pixels(self.prefs.tray_list_height.round())
     }
     pub(super) fn forces_screenshot(&self) -> bool {
-        !self.strokes.is_empty() || self.has_frozen_frame()
-    }
-    pub(super) fn can_toggle_screenshot(&self) -> bool {
-        !self.forces_screenshot()
+        self.paint.has_strokes() || self.has_frozen_frame()
     }
     pub(super) fn can_draw(&self) -> bool {
-        self.expanded
-            && self.tab == BarTab::New
-            && self.tool.paints()
-            && !self.lightbox.is_open()
-            && self.is_capture_idle()
+        self.prefs.shows(BarTab::New) && self.paint.paints() && !self.lightbox.is_open() && self.is_capture_idle()
     }
     pub(super) fn shows_preview(&self) -> bool {
-        self.expanded && self.tab == BarTab::Tickets && self.selected_ticket().is_some()
+        self.prefs.shows(BarTab::Tickets) && self.selected_ticket().is_some()
     }
     pub(super) fn has_selected_picture(&self) -> bool {
-        self.selected_id.is_some_and(|id| self.has_cached_preview(id))
+        self.selected_id().is_some_and(|id| self.has_cached_preview(id))
     }
     pub(super) fn selected_picture(&self) -> Pixels {
-        self.selected_id
-            .and_then(|id| self.cached_preview(id))
-            .unwrap_or_else(|| Pixels::new(1, 1, vec![0, 0, 0, 0]).expect("1x1 fallback pixel"))
-    }
-    pub(super) fn preview_placeholder(&self) -> String {
-        match self.selected_ticket() {
-            Some(row) if row.image_bytes == 0 => String::from("(text / log ticket)"),
-            Some(_) => String::from("Loading screenshot..."),
-            None => String::new(),
-        }
+        self.selected_id().and_then(|id| self.cached_preview(id)).unwrap_or_else(detail::blank)
     }
     pub(super) fn selected_header(&self) -> String {
-        let Some(row) = self.selected_ticket() else {
-            return String::new();
-        };
-
-        format!(
-            "#{} · {} · {}x{} · {} markup · {} logs",
-            row.id,
-            row.status.as_str(),
-            row.width,
-            row.height,
-            row.context.markup.len(),
-            row.context.recent_logs.len()
-        )
+        self.selected_ticket().map(detail::header).unwrap_or_default()
     }
-    pub(super) fn selected_has_logs(&self) -> bool {
-        self.selected_ticket().is_some_and(|t| !t.context.recent_logs.is_empty())
-    }
-    pub(super) fn selected_logs_summary(&self) -> String {
-        let Some(row) = self.selected_ticket() else {
-            return String::new();
-        };
-        let count = row.context.recent_logs.len();
-        let first = row.context.recent_logs.first().map_or("", String::as_str);
-        if count <= 1 {
-            format!("Log: {first}")
-        } else {
-            format!("Logs ({count}): {first}")
-        }
-    }
-    pub(super) fn selected_comments(&self) -> Vec<CommentItem> {
-        let Some(row) = self.selected_ticket() else {
-            return Vec::new();
-        };
-
-        row.comments
-            .iter()
-            .enumerate()
-            .map(|(i, c)| CommentItem {
-                index: u32::try_from(i).unwrap_or(u32::MAX),
-                author: c.author.clone(),
-                body: c.body.clone(),
-            })
-            .collect()
+    /// What the selected ticket's card shows of it.
+    pub(super) fn detail_ticket(&self) -> DetailTicket {
+        self.selected_ticket().map(|row| DetailTicket::of(row, self.cached_preview(row.id))).unwrap_or_default()
     }
 
     pub(super) fn visible_tickets(&self) -> Vec<TicketListItem> {
@@ -271,7 +171,7 @@ impl TicketBar {
                 );
                 TicketListItem {
                     id: row.id,
-                    selected: self.selected_id == Some(row.id),
+                    selected: self.selected_id() == Some(row.id),
                     status_tag: String::from(row.status.as_str()),
                     tags,
                     body,
@@ -312,60 +212,6 @@ impl TicketBar {
         !self.visible_tickets().is_empty()
     }
 
-    pub(super) fn log_items(&self) -> Vec<LogListItem> {
-        self.recent_logs
-            .iter()
-            .enumerate()
-            .map(|(i, entry)| {
-                let formatted = entry.formatted();
-                LogListItem {
-                    idx: u16::try_from(i).unwrap_or(u16::MAX),
-                    is_error: entry.is_error,
-                    badge: String::from(if entry.is_error {
-                        "ERROR"
-                    } else {
-                        "WARN"
-                    }),
-                    actor: entry.actor.clone(),
-                    text: entry.text.clone(),
-                    attached: self.attached_logs.contains(&formatted),
-                }
-            })
-            .collect()
-    }
-
-    pub(super) fn has_multi_color_strokes(&self) -> bool {
-        self.active_color_indices().len() >= 2
-    }
-    pub(super) fn active_color_notes(&self) -> Vec<ColorNoteItem> {
-        let active = self.active_color_indices();
-        if active.len() < 2 {
-            return Vec::new();
-        }
-        active
-            .into_iter()
-            .map(|idx| {
-                let i = usize::from(idx);
-                ColorNoteItem {
-                    idx,
-                    name: String::from(SWATCH_NAMES[i]),
-                    colour: SWATCHES[i],
-                    text: self.color_notes.get(i).cloned().unwrap_or_default(),
-                }
-            })
-            .collect()
-    }
-
-    pub(super) fn attached_logs_summary(&self) -> String {
-        let count = self.attached_logs.len();
-        let first = self.attached_logs.first().map_or("", String::as_str);
-        if count <= 1 {
-            format!("Attached log: {first}")
-        } else {
-            format!("Attached logs ({count}): {first}")
-        }
-    }
-
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub(super) fn scale_label(&self) -> String {
         format!("{}%", (self.ui.ui_scale() * 100.0).round() as u32)
@@ -373,7 +219,7 @@ impl TicketBar {
 
     pub(super) fn collapsed_runs(&self) -> Vec<Run> {
         let open = self.tickets.iter().filter(|t| t.status != TicketStatus::Resolved).count();
-        let err_count = self.recent_logs.iter().filter(|l| l.is_error).count();
+        let err_count = self.logs.errors();
         let mut runs = vec![Run {
             text: if open == 0 {
                 String::from("Tickets")
@@ -391,17 +237,17 @@ impl TicketBar {
         format!("Tickets ({})", self.tickets.len())
     }
     pub(super) fn logs_tab_label(&self) -> String {
-        format!("Logs ({})", self.recent_logs.len())
+        format!("Logs ({})", self.logs.len())
     }
     pub(super) fn tab_tone(&self, tab: BarTab) -> Tone {
-        if self.tab == tab {
+        if self.prefs.tab == tab {
             return Tone::Active;
         }
         if tab == BarTab::Logs {
-            if self.recent_logs.iter().any(|l| l.is_error) {
+            if self.logs.errors() > 0 {
                 return Tone::ErrorText;
             }
-            if !self.recent_logs.is_empty() {
+            if !self.logs.is_empty() {
                 return Tone::Warn;
             }
             return Tone::Muted;
@@ -430,41 +276,6 @@ impl TicketBar {
             String::from("Replied")
         }
     }
-    pub(super) fn paint_toggle_label(&self) -> String {
-        let count = self.strokes.len();
-        if count == 0 {
-            String::from("Paint")
-        } else {
-            format!("Paint ({count})")
-        }
-    }
-    pub(super) fn logs_attach_label(&self) -> String {
-        let attached = self.attached_logs.len();
-        let total = self.recent_logs.len();
-        if attached > 0 {
-            format!("Logs ({attached} pinned)")
-        } else if total > 0 {
-            format!("+ Logs ({total})")
-        } else {
-            String::from("+ Logs")
-        }
-    }
-    pub(super) fn logs_attach_tone(&self) -> Tone {
-        if !self.attached_logs.is_empty() {
-            Tone::Mark
-        } else if !self.recent_logs.is_empty() {
-            Tone::Neutral
-        } else {
-            Tone::Muted
-        }
-    }
-    pub(super) fn selected_resolve_label(&self) -> &'static str {
-        if self.selected_ticket().is_some_and(|t| t.status == TicketStatus::Resolved) {
-            "Reopen"
-        } else {
-            "Resolve"
-        }
-    }
     pub(super) fn row_bg(&self, selected: bool) -> Colour {
         if selected {
             self.active_bg()
@@ -478,34 +289,5 @@ impl TicketBar {
         } else {
             self.divider_border()
         }
-    }
-    pub(super) fn log_row_border(&self, is_error: bool) -> Border {
-        if is_error {
-            self.danger_border()
-        } else {
-            self.divider_border()
-        }
-    }
-    pub(super) fn log_badge_ink(&self, is_error: bool) -> Colour {
-        if is_error {
-            self.ink(Ink::Error)
-        } else {
-            self.ink(Ink::Mark)
-        }
-    }
-    pub(super) fn swatches(&self) -> Vec<SwatchItem> {
-        SWATCHES
-            .iter()
-            .enumerate()
-            .map(|(i, &colour)| {
-                let idx = u8::try_from(i).unwrap_or(0);
-                let border = if self.colour == idx {
-                    Border { width: 2.0, colour: self.ink(Ink::Text) }
-                } else {
-                    Border { width: 1.0, colour: self.ink(Ink::Divider) }
-                };
-                SwatchItem { idx, colour, border }
-            })
-            .collect()
     }
 }

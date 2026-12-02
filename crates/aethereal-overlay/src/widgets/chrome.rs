@@ -35,7 +35,7 @@ pub(super) fn gap(columns: f32, rows: f32) -> Gap {
 }
 
 pub(super) fn border_of(palette: &Palette, ink: Ink) -> Border {
-    Border { width: 1.0, colour: palette.ink(ink) }
+    palette.border(ink)
 }
 
 /// Visual tone for themed chrome buttons and chips, mapped through [`Palette`].
