@@ -5,10 +5,13 @@
 //! Each refusal is an error at the token that caused it; every one found is reported, not only the first.
 
 use super::reference::{Head, Reference};
-use super::{Call, CallArg, Condition, Dropping, Element, Kind, Look, Memo, Naming, Raising, Repeat, Rest, Shown};
+use super::{
+    Call, CallArg, Condition, Dropping, Element, Kind, Look, Memo, Naming, Raising, Repeat, Rest, Shown, Value,
+};
 use crate::style;
-use proc_macro2::Span;
-use syn::Ident;
+use proc_macro2::{Span, TokenStream, TokenTree};
+use quote::ToTokens;
+use syn::{ExprClosure, Ident, Pat};
 
 /// What one macro allows its markup to name.
 pub trait Names {
@@ -286,16 +289,80 @@ fn look(look: &Look, found: &mut Found) {
 }
 
 /// Checks a setting's value.
-fn value(value: &super::Value, names: &impl Names, scope: &Scope, found: &mut Found) {
-    if let super::Value::Reference(read) = value {
+fn value(value: &Value, names: &impl Names, scope: &Scope, found: &mut Found) {
+    if let Value::Reference(read) = value {
         reference(read, names, scope, found);
     }
 }
 
-/// Checks an event's call, and its arguments.
+/// Checks an event's call, and its arguments or its closure.
 fn call(called: &Call, names: &impl Names, scope: &Scope, found: &mut Found) {
     found.keep(names.event(called));
     arguments(called, names, scope, found);
+    if let Call::Closure(closure) = called {
+        found.keep(closure_shape(closure));
+        found.keep(closure_locals(closure, scope));
+    }
+}
+
+/// Refuses a closure an event cannot run: one that is `async`, or that takes more than the one hand a widget hands.
+fn closure_shape(closure: &ExprClosure) -> syn::Result<()> {
+    if let Some(word) = &closure.asyncness {
+        let message = "an event's closure runs in the screen's turn, which awaits nothing: it is not `async`";
+        return Err(syn::Error::new(word.span, message));
+    }
+    if let Some(second) = closure.inputs.iter().nth(1) {
+        let message = "an event's closure takes no parameter, `|| self.wide = !self.wide`, or the one its widget \
+                       hands, `|v| self.body = v`";
+        return Err(syn::Error::new_spanned(second, message));
+    }
+
+    Ok(())
+}
+
+/// Refuses a closure that reads a local of the view: it runs when the event is taken, not as the view is built, where
+/// no local stands. A value the view reads is a method's argument, copied into the event.
+fn closure_locals(closure: &ExprClosure, scope: &Scope) -> syn::Result<()> {
+    let mut stack: Vec<TokenStream> = vec![closure.body.to_token_stream()];
+    while let Some(tokens) = stack.pop() {
+        // A name after `.` is a field or a method, and after `::` an item's segment, never a local.
+        let mut after_step = false;
+        let mut colon = false;
+        for tree in tokens {
+            match &tree {
+                TokenTree::Group(group) => stack.push(group.stream()),
+                TokenTree::Ident(name) => {
+                    let read = !after_step && scope.holds(name) && !parameter(closure, name);
+                    if read {
+                        let message = format!(
+                            "an event's closure runs when the event is taken, where the view's local `{name}` does \
+                             not stand: a value the view reads is a method's argument, `click => self.pick({name})`"
+                        );
+                        return Err(syn::Error::new(name.span(), message));
+                    }
+                }
+                TokenTree::Punct(_) | TokenTree::Literal(_) => {}
+            }
+            let (dot, colon_now) = match &tree {
+                TokenTree::Punct(punct) => (punct.as_char() == '.', punct.as_char() == ':'),
+                _ => (false, false),
+            };
+            after_step = dot || (colon && colon_now);
+            colon = colon_now;
+        }
+    }
+
+    Ok(())
+}
+
+/// Whether `name` is one of `closure`'s parameters, which shadows a local of the same name.
+fn parameter(closure: &ExprClosure, name: &Ident) -> bool {
+    closure.inputs.iter().any(|input| pattern_names(input, name))
+}
+
+/// Whether `pattern` binds `name`.
+fn pattern_names(pattern: &Pat, name: &Ident) -> bool {
+    pattern.to_token_stream().into_iter().any(|tree| matches!(tree, TokenTree::Ident(bound) if bound == *name))
 }
 
 /// Checks the arguments a call copies.

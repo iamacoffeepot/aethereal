@@ -1,0 +1,5 @@
+error: a composite has no `self` a closure runs in: it passes an event on as one of its `raises`, `click => click`, and the screen that places it runs its own closures
+ --> tests/refusals/closure_composite.rs:5:23
+  |
+5 |     Button { click => || self.open = true }
+  |                       ^

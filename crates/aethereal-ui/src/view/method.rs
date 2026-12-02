@@ -12,9 +12,14 @@
 //!
 //! A screen's markup names a widget's event and the method it calls, but not what the widget hands, which only the
 //! widget's type knows. The method's signature says it: rustc picks the call by the parameters the method has, as a
-//! drop's [`DropMethod`](crate::DropMethod) is read, so a method that takes a hand gets it, by its type. An event raised
-//! with another hand than its method takes, which only a tree built by hand can raise, is logged as
-//! [`unmatched`](super::unmatched).
+//! drop's [`DropMethod`](crate::DropMethod) is read, so a method that takes a hand gets it, by its type, and a method
+//! that takes none is called whatever its widget handed, the hand dropped: a submit that only acts needs no parameter for
+//! the text it is raised with. An event raised with another hand than its method takes, which only a tree built by hand
+//! can raise, is logged as [`unmatched`](super::unmatched), as is a drop's payload, which a drop's own method reads.
+//!
+//! An inline closure in markup, `click => || self.wide = !self.wide` or `change => |v| self.body = v`, runs through
+//! [`plain`], or [`handed`] when it takes a parameter, which is the hand by its type, checked as a method's last
+//! parameter is; at a drag's end through [`ended`].
 
 use super::{View, unmatched};
 use crate::input::Raised;
@@ -101,6 +106,61 @@ impl Handed for u32 {
     }
 }
 
+/// Runs `action`, an inline closure of a screen's markup that takes no hand, `click => || self.wide = !self.wide`: what a
+/// generated [`View::on`] calls for it, whatever its widget handed, the hand dropped. A drop's payload, which only a
+/// drop's own method reads, is logged as [`unmatched`](super::unmatched).
+///
+/// # Errors
+///
+/// The closure's fault, when it returns a `Result`.
+pub fn plain<A: View, R: EventResult>(
+    turn: &mut Turn<'_, A>,
+    raised: &Raised<A::Event>,
+    action: impl FnOnce() -> R,
+) -> Result<(), Fault> {
+    match raised {
+        Raised::Dropped(..) => unmatched(turn, raised),
+        _ => action().into_result(),
+    }
+}
+
+/// Runs `action`, an inline closure of a screen's markup that takes what its widget hands, `change => |v| self.body = v`,
+/// with that hand: a text, a flag, a number, or a choice, by the type of the closure's parameter, which rustc infers
+/// from its body as it does a method's. An event raised with another hand, which only a tree built by hand can raise,
+/// is logged as [`unmatched`](super::unmatched), and the closure not run.
+///
+/// # Errors
+///
+/// The closure's fault, when it returns a `Result`.
+pub fn handed<A: View, T: Handed, R: EventResult>(
+    turn: &mut Turn<'_, A>,
+    raised: Raised<A::Event>,
+    action: impl FnOnce(T) -> R,
+) -> Result<(), Fault> {
+    match T::handed(raised) {
+        Ok(hand) => action(hand).into_result(),
+        Err(other) => unmatched(turn, &other),
+    }
+}
+
+/// Runs `action`, an inline closure of a screen's markup at a drag's end, `drop_outside => || self.dragging = false`,
+/// for the payload it was raised with, which the closure does not read. Any other event is logged as
+/// [`unmatched`](super::unmatched), as a drag's end's method meets it.
+///
+/// # Errors
+///
+/// The closure's fault, when it returns a `Result`.
+pub fn ended<A: View, R: EventResult>(
+    turn: &mut Turn<'_, A>,
+    raised: &Raised<A::Event>,
+    action: impl FnOnce() -> R,
+) -> Result<(), Fault> {
+    match raised {
+        Raised::Dropped(..) => action().into_result(),
+        _ => unmatched(turn, raised),
+    }
+}
+
 /// A screen's method an event calls: a function of the screen, optionally its turn, the arguments `Args` the view copied,
 /// and what the widget hands when it takes it. `Marker` is the method's signature, which the compiler infers.
 pub trait Method<A: View, Args, Marker> {
@@ -112,7 +172,8 @@ pub trait Method<A: View, Args, Marker> {
     fn call(self, screen: &mut A, turn: &mut Turn<'_, A>, args: Args, raised: Raised<A::Event>) -> Result<(), Fault>;
 }
 
-/// A method of each count of copied arguments, taking a turn or not, and taking a hand after them or none.
+/// A method of each count of copied arguments, taking a turn or not, and taking a hand after them or none: one that takes
+/// none is called with any hand but a drop's payload, the hand dropped.
 macro_rules! methods {
     ($( [$($argument:ident $value:ident)*] )*) => {$(
         impl<A: View, F, R: EventResult, $($argument,)*> Method<A, ($($argument,)*), WithTurn<fn($($argument,)*) -> R>> for F
@@ -127,8 +188,8 @@ macro_rules! methods {
                 raised: Raised<A::Event>,
             ) -> Result<(), Fault> {
                 match raised {
-                    Raised::Event(_) => self(screen, turn, $($value,)*).into_result(),
-                    other => unmatched(turn, &other),
+                    Raised::Dropped(..) => unmatched(turn, &raised),
+                    _ => self(screen, turn, $($value,)*).into_result(),
                 }
             }
         }
@@ -163,8 +224,8 @@ macro_rules! methods {
                 raised: Raised<A::Event>,
             ) -> Result<(), Fault> {
                 match raised {
-                    Raised::Event(_) => self(screen, $($value,)*).into_result(),
-                    other => unmatched(turn, &other),
+                    Raised::Dropped(..) => unmatched(turn, &raised),
+                    _ => self(screen, $($value,)*).into_result(),
                 }
             }
         }

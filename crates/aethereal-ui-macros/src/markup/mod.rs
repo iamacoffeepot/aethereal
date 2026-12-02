@@ -6,6 +6,10 @@
 //!                      └──emit (Owner: a screen's view or a composite's tree)──> Node, built by the runtime's own calls
 //! ```
 //!
+//! An event of a screen calls a method, `click => self.select(item.id)`, or runs an inline closure in the screen's
+//! place, `click => || self.wide = !self.wide`, or with what the widget hands, `change => |v| self.body = v`, which no
+//! method `#[events]` declares.
+//!
 //! A lowercase name is a keyword: the element `child`, and the settings `style`, `show`, `items`, `drag`, and `name`,
 //! and the events `drop`, `drop_accepted`, and `drop_outside`, which belong to the node rather than the widget; and
 //! `memo`, written alone among the settings, which keeps a composite while what the markup writes into it stands. Every
@@ -24,7 +28,8 @@ pub use reference::Head;
 use crate::style::Property;
 use proc_macro2::{Span, TokenStream};
 use reference::Reference;
-use syn::{Ident, LitStr, Path, Token};
+use syn::spanned::Spanned;
+use syn::{ExprClosure, Ident, LitStr, Path, Token};
 use text::Text;
 
 /// One element of markup: a widget, or the slot of a child actor, with what its markup gives it.
@@ -92,6 +97,9 @@ pub enum Call {
     Method { this: Token![self], method: Ident, arguments: Vec<CallArg> },
     /// One of a composite's `raises`, passed on: `click`.
     Raise(Ident),
+    /// An inline closure, run in the screen's place when the event is taken: `|| self.wide = !self.wide`, or with what
+    /// the widget hands, `|v| self.body = v`.
+    Closure(ExprClosure),
 }
 
 /// The style an element names.
@@ -240,6 +248,7 @@ impl Call {
         match self {
             Self::Method { method, .. } => method.span(),
             Self::Raise(name) => name.span(),
+            Self::Closure(closure) => closure.span(),
         }
     }
 }

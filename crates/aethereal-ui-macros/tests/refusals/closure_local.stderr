@@ -1,0 +1,5 @@
+error: an event's closure runs when the event is taken, where the view's local `item` does not stand: a value the view reads is a method's argument, `click => self.pick(item)`
+ --> tests/refusals/closure_local.rs:4:44
+  |
+4 |         Button { click => || self.chosen = item.id }
+  |                                            ^^^^
