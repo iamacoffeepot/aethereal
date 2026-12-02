@@ -150,6 +150,12 @@ impl Viewport {
     }
 }
 
+/// The lowest multiplier [`Screen::set_ui_scale`] accepts, keeping layout sizes well above zero.
+const MIN_UI_SCALE: f32 = 0.25;
+
+/// The highest multiplier [`Screen::set_ui_scale`] accepts, keeping glyph and quad sizes bounded.
+const MAX_UI_SCALE: f32 = 4.0;
+
 /// What the library keeps of a screen: where it draws, how big it is, the program it draws quads with, its widget
 /// table, what it has drawn by key, what it drew that the list it last sent may still name, and what it lists in what
 /// order, whether it takes every key, the list it last sent and what each entry of it is, what each entry a press reached was when it reached it,
@@ -162,6 +168,7 @@ impl Viewport {
 pub struct Screen {
     target: Target,
     viewport: Viewport,
+    ui_scale: f32,
     program: Program,
     table: Table,
     /// What each draw is, and what the renderer made of it, by key.
@@ -405,6 +412,7 @@ impl Screen {
         Self {
             target,
             viewport,
+            ui_scale: 1.0,
             program: Program::Making,
             table: Table::default(),
             layers: Vec::new(),
@@ -458,6 +466,37 @@ impl Screen {
     #[must_use]
     pub const fn viewport(&self) -> Viewport {
         self.viewport
+    }
+
+    /// Its per-screen UI scale multiplier (`1.0` by default).
+    #[must_use]
+    pub const fn ui_scale(&self) -> f32 {
+        self.ui_scale
+    }
+
+    /// The effective scale this screen lays out and draws at: `viewport.scale * ui_scale`.
+    #[must_use]
+    pub fn scale(&self) -> f32 {
+        self.viewport.scale * self.ui_scale
+    }
+
+    /// The screen's size in its own logical pixels (`viewport.size / scale()`).
+    pub fn logical_size(&self) -> Vec2 {
+        self.viewport.size / self.scale().max(f32::MIN_POSITIVE)
+    }
+
+    /// Sets this screen's UI scale multiplier, clamped to `[0.25, 4.0]` (non-finite values are ignored): a change
+    /// lays it out at the next `Prepare` though its tree is the same.
+    pub fn set_ui_scale(&mut self, scale: f32) {
+        if !scale.is_finite() {
+            return;
+        }
+        let clamped = scale.clamp(MIN_UI_SCALE, MAX_UI_SCALE);
+        if clamped == self.ui_scale {
+            return;
+        }
+        self.ui_scale = clamped;
+        self.fresh = Fresh::Stale;
     }
 
     /// Where its last layout put the widget at `path`: its box, content box, and clip in the screen's pixels, and the
@@ -532,6 +571,7 @@ impl Screen {
         if unmade {
             return Outcome::Waiting;
         }
+        let scale = self.scale();
         let lit = self.lit();
         let builds = (self.unkept.builds, self.unkept.relaid);
         let Worked {
@@ -558,7 +598,7 @@ impl Screen {
         let surfaces = popups::stood(flat, &mut self.table);
         let (focus, selected) = (self.table.focus().clone(), selection::parts(flat, self.table.selection()));
         let tops = popups::tops(flat, &surfaces);
-        let viewport = self.viewport;
+        let viewport = Viewport { scale, ..self.viewport };
         texts.begin(viewport.scale);
         let mut measuring = fonts.measuring(texts, viewport.scale);
         let Laidout { boxes, placements } =

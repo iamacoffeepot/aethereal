@@ -485,6 +485,7 @@ impl Screen {
         heard: &mut Heard,
         take: impl FnOnce(&dyn Built, &mut Vec<u8>, &mut Input<'_, '_>) -> T,
     ) -> Option<T> {
+        let scale = self.scale();
         let Worked { last: Last::Built(tree), fonts, texts, placed, .. } = &mut *self.unkept else {
             return None;
         };
@@ -493,7 +494,7 @@ impl Screen {
         let widget = node.widget();
         let mut state = self.table.bytes(path).map_or_else(|| widget.first_state(), <[u8]>::to_vec);
         let before = state.clone();
-        let mut measuring = fonts.measuring(texts, self.viewport.scale);
+        let mut measuring = fonts.measuring(texts, scale);
         measuring.at(path, Asker::Drawing);
         let (mut clips, mut selecting) = (Vec::new(), Vec::new());
         let mut input =

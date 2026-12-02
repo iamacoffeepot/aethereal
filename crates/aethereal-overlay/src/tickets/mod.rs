@@ -208,7 +208,6 @@ pub struct TicketBar {
     pub(super) lightbox_open: bool,
     pub(super) wide: bool,
     pub(super) dock_top: bool,
-    pub(super) ui_scale: f32,
     pub(super) tray_list_height: f32,
     pub(super) preview_height: f32,
     pub(super) colour: u8,
@@ -248,7 +247,8 @@ impl aethereal_ui::DefaultPin for TicketBar {
 impl TicketBar {
     fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let target = Target::of::<Interface>(config.frame);
-        let ui = Screen::begin(target, config.viewport, turn)?;
+        let mut ui = Screen::begin(target, config.viewport, turn)?;
+        ui.set_ui_scale(1.25);
         turn.to(path::<Tools>(())).send(&aethereal_tools::Subscribe)?;
         let relay_path = ActorPath::from_root(&PathSegment::new(TicketsRelay::NAME, &()));
         if let Some(relay) = turn.resolve(&relay_path).and_then(|found| turn.cast::<(SubscribeTickets,)>(found)) {
@@ -272,7 +272,6 @@ impl TicketBar {
             lightbox_open: false,
             wide: false,
             dock_top: false,
-            ui_scale: 1.25,
             tray_list_height: 240.0,
             preview_height: 360.0,
             colour: 0,
@@ -547,7 +546,6 @@ impl Upgrades for TicketBar {
             lightbox_open: false,
             wide: old.form.wide?.unwrap_or(false),
             dock_top: old.form.dock_top?.unwrap_or(false),
-            ui_scale: old.form.ui_scale?.unwrap_or(1.25).clamp(1.0, 2.0),
             tray_list_height: old.form.tray_list_height?.unwrap_or(240.0).clamp(120.0, 720.0),
             preview_height: old.form.preview_height?.unwrap_or(360.0).clamp(220.0, 820.0),
             colour: old.form.colour?.unwrap_or(0),

@@ -1,6 +1,5 @@
 //! View-model items and read-only presentation helpers for [`TicketBar`].
 
-use super::styles::gap;
 use super::{BarTab, DEFAULT_LABELS, DrawTool, MAX_LABEL_CHIPS, SWATCH_NAMES, SWATCHES, TicketBar, TicketsFilter};
 use crate::colour::{Ink, Surface};
 use aethereal_link::{TicketRow, TicketStatus};
@@ -123,15 +122,6 @@ impl TicketBar {
     pub(super) fn danger_border(&self) -> Border {
         Border { width: 1.0, colour: self.ink(Ink::Error) }
     }
-    pub(super) fn font_body(&self) -> f32 {
-        (13.0 * self.ui_scale).round()
-    }
-    pub(super) fn font_small(&self) -> f32 {
-        (12.0 * self.ui_scale).round()
-    }
-    pub(super) fn label_col_width(&self) -> Length {
-        Length::Pixels((86.0 * self.ui_scale).round())
-    }
     pub(super) fn dock_justify(&self) -> Distribute {
         if self.dock_top {
             Distribute::Start
@@ -139,24 +129,24 @@ impl TicketBar {
             Distribute::End
         }
     }
-    pub(super) fn dock_gap(&self) -> Gap {
-        gap(0.0, (22.0 * self.ui_scale).round())
+    fn max_panel_width(&self) -> f32 {
+        (self.ui.logical_size().x - 32.0).max(480.0)
     }
     pub(super) fn tray_width(&self) -> Length {
-        let base = if self.wide {
+        let base: f32 = if self.wide {
             1500.0
         } else {
             980.0
         };
-        Length::Pixels((base * self.ui_scale).round())
+        Length::Pixels(base.min(self.max_panel_width()).round())
     }
     pub(super) fn preview_width_px(&self) -> f32 {
-        let base = if self.wide {
+        let base: f32 = if self.wide {
             1560.0
         } else {
             1060.0
         };
-        (base * self.ui_scale).round()
+        base.min(self.max_panel_width()).round()
     }
     pub(super) fn preview_width(&self) -> Length {
         Length::Pixels(self.preview_width_px())
@@ -181,17 +171,10 @@ impl TicketBar {
     pub(super) fn comments_height(&self) -> Length {
         Length::Pixels((self.preview_height - 175.0).max(96.0).round())
     }
-    pub(super) fn swatch_px(&self) -> Length {
-        Length::Pixels((20.0 * self.ui_scale).round())
-    }
-    pub(super) fn color_dot_px(&self) -> Length {
-        Length::Pixels((10.0 * self.ui_scale).round())
-    }
     pub(super) fn lightbox_dims(&self) -> (f32, f32) {
-        let vp = self.ui.viewport();
-        let scale = vp.scale.max(0.001);
-        let vw = (vp.size.x / scale).max(640.0);
-        let vh = (vp.size.y / scale).max(400.0);
+        let size = self.ui.logical_size();
+        let vw = size.x.max(480.0);
+        let vh = size.y.max(320.0);
         ((vw * 0.90).round(), (vh * 0.80).round())
     }
     pub(super) fn lightbox_width(&self) -> Length {
@@ -502,7 +485,7 @@ impl TicketBar {
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub(super) fn scale_label(&self) -> String {
-        format!("{}%", (self.ui_scale * 100.0).round() as u32)
+        format!("{}%", (self.ui.ui_scale() * 100.0).round() as u32)
     }
 
     pub(super) fn collapsed_runs(&self) -> Vec<Run> {

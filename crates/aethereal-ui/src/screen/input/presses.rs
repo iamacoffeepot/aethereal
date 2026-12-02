@@ -31,7 +31,7 @@ impl Screen {
         if button != Button::Main {
             return 1;
         }
-        let near = DRAG_THRESHOLD * self.viewport.scale;
+        let near = DRAG_THRESHOLD * self.scale();
         let count = match &self.presses {
             Presses::Pressed { path: last, at: was, time, count } => {
                 let same = last == path;

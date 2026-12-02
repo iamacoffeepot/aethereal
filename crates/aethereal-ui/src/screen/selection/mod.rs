@@ -398,11 +398,12 @@ impl Screen {
     /// The boundary of the text of the widget at `path` nearest `at`, in the screen's pixels, as its last layout drew it.
     fn boundary_at(&mut self, path: &KeyPath, at: Vec2) -> Option<u32> {
         let laid = self.laid(path)?;
+        let scale = self.scale();
         let Worked { last: Last::Built(tree), fonts, texts, .. } = &mut *self.unkept else {
             return None;
         };
         let node = tree.find(path)?;
-        let mut measuring = fonts.measuring(texts, self.viewport.scale);
+        let mut measuring = fonts.measuring(texts, scale);
         measuring.at(path, Asker::Drawing);
 
         Some(node.widget().boundary(at, node.style(), &laid, &mut measuring))

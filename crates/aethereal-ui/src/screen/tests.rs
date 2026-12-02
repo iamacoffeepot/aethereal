@@ -353,3 +353,61 @@ fn laid_answers_the_box_the_last_layout_gave_a_widget() {
     assert_eq!(resized, Some(200.0), "half the 400 pixels across");
     assert_eq!(screen.laid(&unplaced), None);
 }
+
+#[test]
+fn ui_scale_multiplies_layout_and_re_lays_out_the_same_tree() {
+    // Catches `set_ui_scale` failing to mark the screen stale for an identical tree, failing to multiply layout boxes
+    // and `laid.scale` by `viewport.scale * ui_scale`, or losing `ui_scale` across a window resize.
+    let mut screen = screen();
+    let tree = || stack(vec![Node::new(Segment::Place(0), Stack, filled(Colour::opaque(1.0, 0.0, 0.0)), Vec::new())]);
+    let path = KeyPath::of(&[Segment::Place(0), Segment::Place(0)]);
+
+    let first = screen.prepare(tree(), &[]);
+    answered(&mut screen, &first.orders, false);
+    assert_eq!(screen.ui_scale(), 1.0);
+    assert_eq!(screen.scale(), 1.0);
+    assert_eq!(screen.logical_size(), Vec2::new(200.0, 100.0));
+    assert_eq!(screen.laid(&path).map(|laid| (laid.rect.size(), laid.scale)), Some((Vec2::new(20.0, 10.0), 1.0)));
+
+    screen.set_ui_scale(2.0);
+    let scaled = screen.prepare(tree(), &[]);
+    answered(&mut screen, &scaled.orders, false);
+    assert_eq!(scaled.outcome, Outcome::Laid);
+    assert_eq!(screen.ui_scale(), 2.0);
+    assert_eq!(screen.scale(), 2.0);
+    assert_eq!(screen.logical_size(), Vec2::new(100.0, 50.0));
+    assert_eq!(screen.laid(&path).map(|laid| (laid.rect.size(), laid.scale)), Some((Vec2::new(40.0, 20.0), 2.0)));
+
+    // Setting the same scale again leaves the screen current so no relayout runs.
+    screen.set_ui_scale(2.0);
+    assert_eq!(screen.prepare(tree(), &[]).outcome, Outcome::Unchanged);
+
+    // Resizing the viewport combines the new viewport scale with the kept `ui_scale`.
+    let _ = screen.resize(Viewport::window(200, 100, 1.5));
+    let combined = screen.prepare(tree(), &[]);
+    assert_eq!(combined.outcome, Outcome::Laid);
+    assert_eq!(screen.ui_scale(), 2.0);
+    assert_eq!(screen.scale(), 3.0);
+    assert_eq!(screen.laid(&path).map(|laid| (laid.rect.size(), laid.scale)), Some((Vec2::new(60.0, 30.0), 3.0)));
+}
+
+#[test]
+fn set_ui_scale_clamps_bounds_and_ignores_non_finite_values() {
+    // Catches zero, negative, or non-finite multipliers corrupting layout dimensions or triggering needless relayouts.
+    let mut screen = screen();
+    let tree = || stack(vec![Node::new(Segment::Place(0), Stack, filled(Colour::opaque(1.0, 0.0, 0.0)), Vec::new())]);
+    let first = screen.prepare(tree(), &[]);
+    answered(&mut screen, &first.orders, false);
+
+    screen.set_ui_scale(f32::NAN);
+    screen.set_ui_scale(f32::INFINITY);
+    screen.set_ui_scale(f32::NEG_INFINITY);
+    assert_eq!(screen.ui_scale(), 1.0);
+    assert_eq!(screen.prepare(tree(), &[]).outcome, Outcome::Unchanged);
+
+    screen.set_ui_scale(0.05);
+    assert_eq!(screen.ui_scale(), MIN_UI_SCALE);
+
+    screen.set_ui_scale(10.0);
+    assert_eq!(screen.ui_scale(), MAX_UI_SCALE);
+}

@@ -95,11 +95,12 @@ impl Screen {
     /// from the press of the source it gripped, its drag begins, and the next `Prepare` lists its hit with the drag's
     /// cursor.
     pub(super) fn drag_to(&mut self, path: &KeyPath, at: Vec2) {
+        let scale = self.scale();
         let Grip::Pressed { path: gripped, from, payload } = &self.grip else {
             return;
         };
         let here = gripped == path;
-        let past = (at - *from).length() > DRAG_THRESHOLD * self.viewport.scale;
+        let past = (at - *from).length() > DRAG_THRESHOLD * scale;
         let begins = here && past;
         if !begins {
             return;
