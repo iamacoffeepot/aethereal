@@ -35,9 +35,9 @@ pub use status::{Icon, Status};
 use transcript::Tone;
 pub use transcript::{Look, Mine, Row};
 
-use crate::colour::{Ink, Palette, Surface};
 use crate::console::Mode;
 use aethereal_data::Plain;
+use aethereal_lattice::palette::{Ink, Palette, Surface};
 use aethereal_render::text::Colour;
 use aethereal_sessions::{Chat, Entry, Numbered, Refusal, SessionRow, ShowAsk, Speaker, State};
 use aethereal_ui::markdown::Blocks;

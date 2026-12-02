@@ -1,0 +1,148 @@
+//! The styles screens share (ADR-0060; ADR-0056: Styles are Rust items): each that colours takes the palette and the
+//! role it colours by, so a screen writes `style: mono_small(&self.palette, Ink::Dim)` and never repeats a colour in an
+//! extension; and the measures and layouts their screens lay out by.
+//!
+//! ```text
+//! text      mono, mono_small (unbroken)     mono_wrap, mono_wrap_small     in (palette, ink)
+//! surfaces  surfaced (palette, surface, edge ink)     toned (palette, tone)
+//! controls  button, cta_button, chip                  in (palette, tone)
+//! rules     rule_across, rule_down                    in (palette)
+//! layout    full_width, rule_spaced, row_bar, row_wrap, row_between
+//! ```
+//!
+//! A screen's own style starts from one of these and adds its layout: `pub tray(p: &Palette): surfaced(p,
+//! Surface::Sheet, Ink::Divider) { radius: 6.0 }`.
+
+use crate::controls::Tone;
+use crate::palette::{Ink, Palette, Surface};
+use aethereal_render::text::Font;
+use aethereal_ui::prelude::*;
+
+/// How thick a divider is, a rule or a grip's shadow, in logical pixels.
+pub const DIVIDER_PIXELS: f32 = 1.0;
+
+/// Padding of `left`, `right`, `top`, and `bottom` logical pixels.
+#[must_use]
+pub const fn pad(left: f32, right: f32, top: f32, bottom: f32) -> Edges<Space> {
+    Edges {
+        left: Space::Pixels(left),
+        right: Space::Pixels(right),
+        top: Space::Pixels(top),
+        bottom: Space::Pixels(bottom),
+    }
+}
+
+/// A margin of `left`, `right`, `top`, and `bottom` logical pixels.
+#[must_use]
+pub const fn margin(left: f32, right: f32, top: f32, bottom: f32) -> Edges<Length> {
+    Edges {
+        left: Length::Pixels(left),
+        right: Length::Pixels(right),
+        top: Length::Pixels(top),
+        bottom: Length::Pixels(bottom),
+    }
+}
+
+/// A gap of `columns` logical pixels between columns and `rows` between rows.
+#[must_use]
+pub const fn gap(columns: f32, rows: f32) -> Gap {
+    Gap { rows: Space::Pixels(rows), columns: Space::Pixels(columns) }
+}
+
+aethereal_ui::style! {
+    /// Body text in the monospace font, on one line, in `ink`.
+    pub mono(p: &Palette, ink: Ink) {
+        font: Font::Mono,
+        font_size: 13.0,
+        shrink: 0.0,
+        text_flow: Flow::Unbroken,
+        colour: p.ink(ink),
+    }
+    /// A label in the monospace font, on one line, in `ink`.
+    pub mono_small(p: &Palette, ink: Ink): mono(p, ink) { font_size: 12.0 }
+    /// Body text in the monospace font, wrapped at its width, in `ink`.
+    pub mono_wrap(p: &Palette, ink: Ink) { font: Font::Mono, font_size: 13.0, colour: p.ink(ink) }
+    /// A label in the monospace font, wrapped at its width, in `ink`.
+    pub mono_wrap_small(p: &Palette, ink: Ink): mono_wrap(p, ink) { font_size: 12.0 }
+
+    /// A panel on `surface`, edged in `edge`.
+    pub surfaced(p: &Palette, surface: Surface, edge: Ink) { background: p.surface(surface), border: p.border(edge) }
+    /// A control's face and edge, as `tone` colours them.
+    pub toned(p: &Palette, tone: Tone) { background: tone.background(p), border: tone.border(p) }
+
+    /// A compact button.
+    pub button(p: &Palette, tone: Tone): toned(p, tone) {
+        radius: 4.0,
+        padding: pad(9.0, 9.0, 4.0, 4.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+    /// A primary call to action: a button wider about its label.
+    pub cta_button(p: &Palette, tone: Tone): button(p, tone) { padding: pad(14.0, 14.0, 5.0, 5.0) }
+    /// A rounded chip: a tag, a filter, an inline `+`.
+    pub chip(p: &Palette, tone: Tone): toned(p, tone) {
+        radius: 10.0,
+        padding: pad(8.0, 8.0, 2.0, 2.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+
+    /// A divider's line across its parent.
+    pub rule_across(p: &Palette) {
+        width: Length::Share(1.0),
+        height: Length::Pixels(DIVIDER_PIXELS),
+        background: p.ink(Ink::Divider),
+    }
+    /// A divider's line down a toolbar, between its controls.
+    pub rule_down(p: &Palette) {
+        width: Length::Pixels(DIVIDER_PIXELS),
+        height: Length::Pixels(18.0),
+        margin: margin(3.0, 3.0, 0.0, 0.0),
+        shrink: 0.0,
+        background: p.ink(Ink::Divider),
+    }
+
+    /// Its parent's whole width, its children stretched across it.
+    pub full_width { width: Length::Share(1.0), align_items: Alignment::Stretch }
+    /// Its parent's whole width, with room above and below a rule across it.
+    pub rule_spaced { width: Length::Share(1.0), margin: margin(0.0, 0.0, 3.0, 3.0) }
+    /// A row of controls, centred across it.
+    pub row_bar { gap: gap(6.0, 0.0), align_items: Alignment::Center }
+    /// A row of controls that wraps onto more lines.
+    pub row_wrap { gap: gap(6.0, 4.0), align_items: Alignment::Center, wrap: true }
+    /// A row across its parent, its children spread to its ends.
+    pub row_between {
+        width: Length::Share(1.0),
+        justify_content: Distribute::SpaceBetween,
+        align_items: Alignment::Center,
+        gap: gap(10.0, 0.0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{button, chip, cta_button, mono, mono_small, mono_wrap, mono_wrap_small, surfaced};
+    use crate::controls::Tone;
+    use crate::palette::{Ink, Palette, Surface, Theme};
+    use aethereal_ui::Style;
+
+    #[test]
+    fn a_control_takes_its_tone_s_face_and_edge_and_a_label_its_ink() {
+        // Catches a control's style started from a base that drops its tone, so a selected button draws as an idle
+        // one; a cta that loses the button's face; a label's ink read from another role; and a small label that loses
+        // the body text's one line, or its wrapped kin its wrapping.
+        let palette = Palette::new(Theme::Slate);
+        for tone in [Tone::Neutral, Tone::Selected, Tone::Danger, Tone::Chip] {
+            let face = (tone.background(&palette), tone.border(&palette));
+            for style in [button(&palette, tone), cta_button(&palette, tone), chip(&palette, tone)] {
+                assert_eq!((style.background, style.border), face, "{tone:?}");
+            }
+        }
+        let card = surfaced(&palette, Surface::Sheet, Ink::Lichen);
+
+        assert_eq!((card.background, card.border), (palette.surface(Surface::Sheet), palette.border(Ink::Lichen)));
+        assert_eq!(mono_small(&palette, Ink::Dim), Style { font_size: 12.0, ..mono(&palette, Ink::Dim) });
+        assert_eq!(mono_wrap_small(&palette, Ink::Mark), Style { font_size: 12.0, ..mono_wrap(&palette, Ink::Mark) });
+        assert_eq!(mono(&palette, Ink::Error).colour, palette.ink(Ink::Error));
+    }
+}

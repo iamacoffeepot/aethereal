@@ -3,14 +3,13 @@
 //! and its footer, which opens the paint toolbar, the `Logs` tab, and files the ticket.
 
 use super::logs::LogEntry;
-use super::styles::{color_dot, color_notes_col, gap, label_col, mono_small, row_bar, row_between};
+use super::styles::{color_dot, color_notes_col, label_col};
 use super::{SWATCH_NAMES, SWATCHES};
-use crate::colour::{Ink, Palette};
-use crate::widgets::{
-    ChromeButton, InputBox, PrimaryButton, RuleH, TagEditor, TagEditorOut, TagEditorProps, TagSuggestion, Tone,
-    chrome_rule_h_spaced,
-};
+use crate::widgets::{TagEditor, TagEditorOut, TagEditorProps, TagSuggestion};
 use aethereal_data::Plain;
+use aethereal_lattice::controls::{ChromeButton, InputBox, PrimaryButton, RuleH, Tone};
+use aethereal_lattice::palette::{Ink, Palette};
+use aethereal_lattice::styles::{gap, mono_small, row_bar, row_between, rule_spaced};
 use aethereal_render::text::Colour;
 use aethereal_ui::prelude::*;
 use core::iter;
@@ -72,7 +71,7 @@ aethereal_ui::part! {
     Column { style: row_between { gap: gap(0.0, 8.0) },
         Row { style: row_bar { width: Length::Share(1.0) },
             Row { style: label_col,
-                Text { style: mono_small { colour: palette.ink(Ink::Dim) }, "Ticket:" }
+                Text { style: mono_small(&palette, Ink::Dim), "Ticket:" }
             }
             InputBox {
                 palette: palette,
@@ -88,7 +87,7 @@ aethereal_ui::part! {
             Row { style: row_bar { width: Length::Share(1.0) },
                 Row { style: label_col,
                     Row { style: color_dot { background: cn.colour } }
-                    Text { style: mono_small { colour: palette.ink(Ink::Text) }, "{cn.name}:" }
+                    Text { style: mono_small(&palette, Ink::Text), "{cn.name}:" }
                 }
                 InputBox {
                     palette: palette,
@@ -103,17 +102,17 @@ aethereal_ui::part! {
 
         Row { style: row_bar { width: Length::Share(1.0) },
             Row { style: label_col,
-                Text { style: mono_small { colour: palette.ink(Ink::Dim) }, "Tags:" }
+                Text { style: mono_small(&palette, Ink::Dim), "Tags:" }
             }
             self.tags: TagEditor { palette: palette, out => self.tagged() }
         }
 
         Row { show: self.has_attached_logs(), style: row_between,
-            Text { style: mono_small { colour: palette.ink(Ink::Mark) }, "{self.attached_logs_summary()}" }
+            Text { style: mono_small(&palette, Ink::Mark), "{self.attached_logs_summary()}" }
             ChromeButton { palette: palette, tone: Tone::Muted, click => || self.attached_logs.clear(), "Clear Logs" }
         }
 
-        RuleH { style: chrome_rule_h_spaced, palette: palette }
+        RuleH { style: rule_spaced, palette: palette }
 
         Row { style: row_between,
             Row { style: row_bar,
@@ -125,11 +124,11 @@ aethereal_ui::part! {
                     click => || self.include_screenshot = !self.include_screenshot,
                     if self.include_screenshot { "+ Screen" } else { "Text Only" }
                 }
-                Text { show: forced_shot, style: mono_small { colour: palette.ink(Ink::Lichen) }, "Shot + Paint" }
+                Text { show: forced_shot, style: mono_small(&palette, Ink::Lichen), "Shot + Paint" }
                 ChromeButton { palette: palette, tone: self.logs_tone(logs), click => self.show_logs(), "{self.logs_label(logs)}" }
             }
             Row { style: row_bar,
-                Text { show: frozen, style: mono_small { colour: palette.ink(Ink::Mark) }, "Frozen 1:1" }
+                Text { show: frozen, style: mono_small(&palette, Ink::Mark), "Frozen 1:1" }
                 PrimaryButton { palette: palette, tone: Tone::Active, click => self.create(), "Create Ticket" }
             }
         }

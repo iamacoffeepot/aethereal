@@ -9,10 +9,10 @@
 //! its props: so the editor keeps the suggestions its holder sets ([`TagEditor::set_suggestions`]) as its own state,
 //! to find the label a key names.
 
-use super::chrome::gap;
-use super::{ChipButton, InlineTagInput, TagChip, Tone};
-use crate::colour::Palette;
 use aethereal_data::Plain;
+use aethereal_lattice::controls::{ChipButton, InlineTagInput, TagChip, Tone};
+use aethereal_lattice::palette::Palette;
+use aethereal_lattice::styles::gap;
 use aethereal_ui::prelude::*;
 
 /// The most suggestions shown at once, the first ones not chosen yet.

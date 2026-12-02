@@ -3,9 +3,9 @@ use super::history::MOST_METER_COLUMNS;
 use super::widget::drawn;
 use super::{EngineMemory, Held, MemoryFigures, Meter, MeterHistories, ProcessMemory};
 use crate::chart::tests::{Record, read};
-use crate::colour::{Ink, Palette};
 use crate::frames::{Slide, span_nanos};
 use crate::layout::Scale;
+use aethereal_lattice::palette::{Ink, Palette};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::stats::{Alive, AtlasFill, FrameBudget, FrameDrawing, FrameDrawn, FrameStats, GpuMemory};
 

@@ -3,15 +3,14 @@
 //! reply. Its holder keeps one while a ticket is selected, so closing it drops every edit at once.
 
 use super::styles::{
-    comments_box, mono_accent, mono_small, mono_wrap_small, preview_card, preview_image_btn, preview_img_col,
-    preview_picture, preview_shell, preview_side, row_bar, row_between,
+    comments_box, mono_accent, preview_card, preview_image_btn, preview_img_col, preview_picture, preview_shell,
+    preview_side,
 };
-use crate::colour::{Ink, Palette, Surface};
-use crate::widgets::{
-    ChromeButton, ConfirmButton, ConfirmButtonProps, Confirmed, GripBar, InputBox, TagEditor, TagEditorOut,
-    TagEditorProps, Tone, chrome_full_width,
-};
+use crate::widgets::{ConfirmButton, ConfirmButtonProps, Confirmed, TagEditor, TagEditorOut, TagEditorProps};
 use aethereal_data::Plain;
+use aethereal_lattice::controls::{ChromeButton, GripBar, InputBox, Tone};
+use aethereal_lattice::palette::{Ink, Palette};
+use aethereal_lattice::styles::{full_width, mono_small, mono_wrap_small, row_bar, row_between};
 use aethereal_link::{TicketRow, TicketStatus};
 use aethereal_ui::pixels::Pixels;
 use aethereal_ui::prelude::*;
@@ -153,30 +152,21 @@ pub struct DetailCard {
 
 aethereal_ui::part! { DetailCard, (palette: Palette, ticket: DetailTicket, layout: DetailLayout) -> DetailOut,
     Column {
-        style: preview_shell {
-            width: layout.width,
-            background: palette.surface(Surface::Sheet),
-            border: palette.border(Ink::Lichen),
-        },
+        style: preview_shell(&palette) { width: layout.width },
         GripBar { palette: palette, change => self.resize() }
         Row { style: preview_card,
             Column { style: preview_img_col,
                 Button {
-                    style: preview_image_btn {
-                        width: layout.image_width,
-                        height: layout.image_height,
-                        background: palette.surface(Surface::Deepest),
-                        border: palette.border(Ink::Divider),
-                    },
+                    style: preview_image_btn(&palette) { width: layout.image_width, height: layout.image_height },
                     click => self.magnify(),
                     Picture { show: ticket.has_picture, style: preview_picture, pixels: ticket.picture, fit: PictureFit::ScaleDown }
-                    Text { show: !ticket.has_picture, style: mono_small { colour: palette.ink(Ink::Dim) }, "{ticket.placeholder}" }
+                    Text { show: !ticket.has_picture, style: mono_small(&palette, Ink::Dim), "{ticket.placeholder}" }
                 }
-                Text { show: ticket.has_picture, style: mono_small { colour: palette.ink(Ink::Dim) }, "Click image to magnify" }
+                Text { show: ticket.has_picture, style: mono_small(&palette, Ink::Dim), "Click image to magnify" }
             }
             Column { style: preview_side { width: layout.side_width },
                 Row { style: row_between,
-                    Text { style: mono_accent { font_size: 13.0, colour: palette.ink(Ink::Lichen) }, "{ticket.header}" }
+                    Text { style: mono_accent(&palette, Ink::Lichen) { font_size: 13.0 }, "{ticket.header}" }
                     Row { style: row_bar,
                         ChromeButton { show: ticket.has_picture, palette: palette, tone: Tone::Neutral, click => self.magnify(), "Magnify" }
                         ChromeButton { palette: palette, tone: Tone::Neutral, click => self.close(), "Close" }
@@ -184,12 +174,12 @@ aethereal_ui::part! { DetailCard, (palette: Palette, ticket: DetailTicket, layou
                 }
 
                 Row { style: row_bar { width: Length::Share(1.0) },
-                    Text { style: mono_small { colour: palette.ink(Ink::Dim) }, "Tags:" }
+                    Text { style: mono_small(&palette, Ink::Dim), "Tags:" }
                     self.tags: TagEditor { palette: palette, out => self.tagged() }
                 }
 
                 InputBox {
-                    style: chrome_full_width,
+                    style: full_width,
                     palette: palette,
                     text: self.body,
                     most_lines: 8,
@@ -197,7 +187,7 @@ aethereal_ui::part! { DetailCard, (palette: Palette, ticket: DetailTicket, layou
                     change => |text| self.body = text,
                     submit => self.save(),
                 }
-                Text { show: ticket.has_logs, style: mono_small { colour: palette.ink(Ink::Mark) }, "{ticket.logs_summary}" }
+                Text { show: ticket.has_logs, style: mono_small(&palette, Ink::Mark), "{ticket.logs_summary}" }
                 Row { style: row_between,
                     Row { style: row_bar,
                         ChromeButton { palette: palette, tone: Tone::Active, click => self.save(), "Save Changes" }
@@ -211,17 +201,12 @@ aethereal_ui::part! { DetailCard, (palette: Palette, ticket: DetailTicket, layou
                     }
                 }
                 Scroll { ..,
-                    style: comments_box {
-                        height: layout.comments_height,
-                        grow: 1.0,
-                        background: palette.surface(Surface::Deepest),
-                        border: palette.border(Ink::Divider),
-                    },
+                    style: comments_box(&palette) { height: layout.comments_height, grow: 1.0 },
                     keeps: Keeps::End,
                     items: ticket.comments as c key c.index,
                     Row { style: row_bar { width: Length::Share(1.0) },
-                        Text { style: mono_accent { colour: palette.ink(Ink::Label) }, "{c.author}:" }
-                        Text { style: mono_wrap_small { colour: palette.ink(Ink::Text) }, "{c.body}" }
+                        Text { style: mono_accent(&palette, Ink::Label), "{c.author}:" }
+                        Text { style: mono_wrap_small(&palette, Ink::Text), "{c.body}" }
                     }
                 }
                 Row { style: row_bar { width: Length::Share(1.0) },

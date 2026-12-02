@@ -46,7 +46,6 @@
 mod binned;
 mod chart;
 mod chat;
-mod colour;
 mod console;
 mod frames;
 mod gpu;

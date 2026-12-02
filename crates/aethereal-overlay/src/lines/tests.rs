@@ -1,9 +1,9 @@
 use super::figures::count;
 use super::{FrameLines, rows};
 use crate::chart::tests::read;
-use crate::colour::{Ink, Palette};
 use crate::frames::Slide;
 use crate::layout::Scale;
+use aethereal_lattice::palette::{Ink, Palette};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::stats::FrameDrawn;
 

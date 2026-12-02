@@ -4,8 +4,8 @@
 //! is offered in every engine, trusted or not, and called by anyone: it changes nothing but how this engine's overlay
 //! looks. The choice is the engine's own, as the console's height is, and is not kept past the engine's end.
 
-use crate::colour::{Palette, Theme};
 use aethereal_data::{Plain, Schema, SchemaNodes};
+use aethereal_lattice::palette::{Palette, Theme};
 use aethereal_tools::{Output, ToolSheet};
 
 /// The tool that names the overlay's theme.

@@ -70,17 +70,9 @@ pub const GAP_PIXELS: f32 = 4.0;
 /// The space above and below the prompt's line inside its strip, in logical pixels.
 pub const STRIP_PADDING_PIXELS: f32 = 6.0;
 
-/// How thick the lines between the scrollback and the prompt's strip, between the prompt's strip and the tabs', between
-/// the band's two columns, between the left column's sections, and between the tabs are, and the grip's shadow, in
-/// logical pixels.
-pub const DIVIDER_PIXELS: f32 = 1.0;
-
-/// How wide the grip's handle is, centred across it, in logical pixels: a mark to take hold of, while the whole grip
-/// takes the drag.
-pub const HANDLE_WIDTH_PIXELS: f32 = 28.0;
-
-/// How tall the grip's handle is, in logical pixels.
-pub const HANDLE_PIXELS: f32 = 3.0;
+/// The lines between the scrollback and the prompt's strip, between the prompt's strip and the tabs', between the
+/// band's two columns, between the left column's sections, and between the tabs are the design system's divider.
+pub use aethereal_lattice::styles::DIVIDER_PIXELS;
 
 /// The space above and below a tab's title inside the tab, in logical pixels; [`TAB_SIDE_PIXELS`] stand either side.
 /// The tabs fill their strip's height, which has no padding of its own, so this is the strip's space above and below

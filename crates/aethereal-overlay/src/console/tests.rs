@@ -4,10 +4,10 @@
 
 use super::scrollback::{MOST_ROWS, Scrollback};
 use super::*;
-use crate::colour::Ink;
 use crate::tools::OverlayTools;
 use aethereal_actor::Level;
 use aethereal_data::from_bytes;
+use aethereal_lattice::palette::Ink;
 use aethereal_tools::{LogLevel, LogsTool, ReadRecent, Tool};
 use core::error::Error;
 

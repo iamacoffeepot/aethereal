@@ -1,0 +1,21 @@
+[package]
+name = "aethereal-lattice"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The design system above the widget library: a themed palette, parameterized styles, and chrome controls that screens share (ADR-0060)"
+
+# Only the widget library and what it draws with, so a screen in any crate, or in a guest, can take it in (ADR-0060:
+# Its boundary).
+[dependencies]
+# A palette's theme and opacity, and a grip's state, are plain kinds a screen keeps.
+aethereal-data = { path = "../aethereal-data" }
+aethereal-math = { path = "../aethereal-math" }
+aethereal-render = { path = "../aethereal-render" }
+aethereal-ui = { path = "../aethereal-ui" }
+# A grip names the pointer's button and the cursor it shows.
+aethereal-window = { path = "../aethereal-window" }
+
+[lints]
+workspace = true

@@ -4,11 +4,11 @@
 
 use super::{Values, rows};
 use crate::binned::Spanned;
-use crate::chart::Fill;
-use crate::colour::Palette;
 use crate::frames::Slide;
 use crate::layout::Scale;
-use crate::widgets::paint;
+use aethereal_lattice::controls::Fill;
+use aethereal_lattice::controls::paint;
+use aethereal_lattice::palette::Palette;
 use aethereal_ui::{Arrange, Draws, Laid, Stateless, Style, Widget};
 
 /// What the lines' rows show: their columns, newest first, and where they stand.

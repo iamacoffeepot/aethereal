@@ -17,11 +17,11 @@ mod bins;
 mod tests;
 
 use crate::binned::History;
-use crate::colour::Ink;
 use crate::console::Piece;
 use crate::layout::GUTTER_CHARACTERS;
 use aethereal_actor::Tick;
 use aethereal_data::Plain;
+use aethereal_lattice::palette::Ink;
 use aethereal_render::stats::{FrameDrawing, FrameStats};
 use bins::Bins;
 use core::mem;

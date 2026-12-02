@@ -1,6 +1,6 @@
 use super::*;
-use crate::colour::{Opacity, Palette, Theme};
 use crate::console::{Command, Console};
+use aethereal_lattice::palette::{Opacity, Palette, Theme};
 use aethereal_tools::{CommandLine, FlagsFault, Sheets};
 
 #[test]

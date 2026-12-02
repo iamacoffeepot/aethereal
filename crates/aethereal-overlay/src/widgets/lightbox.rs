@@ -3,10 +3,10 @@
 //! places it with `show: self.lightbox.is_open()`, as a part's root is always shown, and hands it the screen's logical
 //! size, which it frames at 90% of the width and 80% of the height.
 
-use super::chrome::{gap, pad};
-use super::{ChromeTab, Tone};
-use crate::colour::{Ink, Palette, Surface};
 use aethereal_data::Plain;
+use aethereal_lattice::controls::{ChromeTab, Tone};
+use aethereal_lattice::palette::{Ink, Palette, Surface};
+use aethereal_lattice::styles::{gap, pad};
 use aethereal_math::Vec2;
 use aethereal_render::text::{Colour, Font};
 use aethereal_ui::pixels::Pixels;

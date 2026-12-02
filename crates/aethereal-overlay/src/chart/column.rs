@@ -14,8 +14,8 @@
 
 use super::scale::height_fraction;
 use super::{Fill, push};
-use crate::colour::{Ink, Palette};
 use crate::frames::Column;
+use aethereal_lattice::palette::{Ink, Palette};
 use aethereal_math::{Rect2, Vec2};
 
 /// Where one column is drawn: its left edge and width, before it is cut to the chart; the chart; and the budget it is

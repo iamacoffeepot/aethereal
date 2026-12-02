@@ -6,10 +6,10 @@
 //! the limit, so every value fits the gutter and no line is cut as its value changes.
 
 use super::{EngineMemory, Held, MemoryFigures, Meter, ProcessMemory};
-use crate::colour::Ink;
 use crate::console::Piece;
 use crate::layout::{GUTTER_CHARACTERS, GUTTER_LABEL_CHARACTERS};
 use crate::tools::bytes_shown;
+use aethereal_lattice::palette::Ink;
 
 /// How many characters a value is given, flush right: the gutter's after its label's.
 const VALUE_CHARACTERS: usize = GUTTER_CHARACTERS - GUTTER_LABEL_CHARACTERS;

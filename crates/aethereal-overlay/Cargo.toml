@@ -19,6 +19,8 @@ aethereal-guest-build = { path = "../aethereal-guest-build" }
 aethereal-actor = { path = "../aethereal-actor", features = ["guest"] }
 # A session's events are Claude Code's stream-json, read with the workspace's own JSON (ADR-0057).
 aethereal-data = { path = "../aethereal-data", features = ["json"] }
+# Its palette, its shared styles, and its chrome controls are the design system's (ADR-0060).
+aethereal-lattice = { path = "../aethereal-lattice" }
 # The console is the chat of an engine its hub trusts: it listens to the engine's link, and tells it what the owner
 # does (ADR-0057: The console is the chat).
 aethereal-link = { path = "../aethereal-link" }

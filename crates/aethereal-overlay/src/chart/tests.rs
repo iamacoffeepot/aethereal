@@ -1,8 +1,8 @@
 use super::scale::height_fraction;
 use super::{Fill, marks, records};
-use crate::colour::{Ink, Palette};
 use crate::frames::{Column, Slide};
 use crate::layout::Scale;
+use aethereal_lattice::palette::{Ink, Palette};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::stats::FrameBudget;
 use aethereal_render::text::Colour;

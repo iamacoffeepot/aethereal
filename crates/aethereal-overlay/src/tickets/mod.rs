@@ -23,7 +23,6 @@ use detail::DetailCard;
 use logs::{LogEntry, LogsTab, MAX_RECENT_LOGS, warnings_and_errors};
 use paint::Paint;
 
-use crate::colour::{Ink, Palette, Surface, Theme};
 use crate::relay::{SubscribeTickets, TicketsRelay, TicketsRelaying, TicketsRelays};
 use crate::widgets::{Lightbox, TagSuggestion};
 use aethereal_actor::{
@@ -31,6 +30,7 @@ use aethereal_actor::{
     Upgrade, Upgrades, actor, path,
 };
 use aethereal_data::{ActorPath, Bound, Budget, Ephemeral, Kind, PathSegment, Plain, from_bytes, from_json, to_json};
+use aethereal_lattice::palette::{Ink, Palette, Theme};
 use aethereal_link::{TicketAction, TicketContext, TicketEvent, TicketRow};
 use aethereal_render::pass::Interface;
 use aethereal_render::text::Colour;
@@ -744,10 +744,6 @@ impl TicketBar {
 
     pub(super) fn remove_cached_preview(&mut self, id: u64) {
         self.previews.remove(&id);
-    }
-
-    pub(super) fn surface(&self, surface: Surface) -> Colour {
-        self.palette.surface(surface)
     }
 
     pub(super) fn ink(&self, ink: Ink) -> Colour {

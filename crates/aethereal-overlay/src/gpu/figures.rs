@@ -2,9 +2,9 @@
 //! pass's colour so the line doubles as the graph's legend, and the share of a frame the GPU was busy, its median frame
 //! against the frame chart's median cycle.
 
-use crate::colour::{Ink, PASSES};
 use crate::console::Piece;
 use aethereal_data::Plain;
+use aethereal_lattice::palette::{Ink, PASSES};
 
 /// What a pass's figure is shown to: a hundredth of a millisecond, as a pass takes a fraction of one.
 const SHOWN_NANOS: u64 = 10_000;

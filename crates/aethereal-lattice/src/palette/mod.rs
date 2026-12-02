@@ -1,15 +1,17 @@
-//! The overlay's colours (ADR-0053: Colours): one ladder of greys at one hue, its surfaces and its inks, tinted by the
+//! The palette (ADR-0053: Colours), shared by every screen through the design system (ADR-0060): one ladder of greys at one hue, its surfaces and its inks, tinted by the
 //! theme, and accents that keep their meaning whatever the theme. Healthy is one cool colour, and only warm colours mean
 //! trouble; the frame chart's three bars are told apart by colour alone, the same whatever the budget, as their height
 //! against the budget's line says over or under, and the GPU graph's passes by colours of their own. A widget asks for
-//! a colour by its role, a [`Surface`] or an [`Ink`], and the overlay's [`Palette`] answers it.
+//! a colour by its role, a [`Surface`] or an [`Ink`], and the screen's [`Palette`] answers it.
 //!
 //! ```text
 //! Theme ──> hue, surface chroma, ink chroma ──> each role's lightness, chroma, hue (OKLCH) ──> sRGB, eight bits a
 //!           channel, as the owner's palette sheet shows it ──> linear light, as the renderer draws ──> Palette
 //! ```
 //!
-//! The palette is worked out once, when the overlay begins and when its theme changes, never as a frame is drawn.
+//! The palette is worked out once, when a screen begins and when its theme changes, never as a frame is drawn. Its
+//! theme and opacity keep the kind names they were first saved under, `aether.overlay.*`, so a screen's saved state and
+//! a guest's still read.
 
 #[cfg(test)]
 mod tests;
@@ -73,7 +75,7 @@ impl Theme {
     }
 }
 
-/// How opaque the overlay's panels are drawn: translucent by default, lighter over bright scenes, or solid over dark
+/// How opaque a screen's panels are drawn: translucent by default, lighter over bright scenes, or solid over dark
 /// scenes so semi-transparent surfaces never blend dark-on-dark. Each is named by its word, as `set_opacity` takes it.
 #[derive(Plain, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[kind(name = "aether.overlay.opacity")]

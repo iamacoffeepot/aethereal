@@ -1,13 +1,12 @@
-//! [`Grip`]: the seam between the band and the console, which a press and a drag move to set how tall the console is
-//! (ADR-0057: The console is the chat). On its background, the well, it draws a divider's thickness of near-black
-//! along its top, the shadow the console's sheet casts on the band it is laid over, and a short handle in its style's
-//! colour centred in its box; the whole box takes the drag, not only the handle, so the seam is easy to take hold of.
-//! While a press on it is held it raises its `change` with each move, the logical pixels the pointer moved down since
-//! the last, as the window keeps sending moves to what a press reached (ADR-0055: capture).
+//! [`Grip`]: a seam a press and a drag move, as the one between a band and a console beneath it sets how tall the
+//! console is. On its background, the well, it draws a divider's thickness of near-black along its top, the shadow the
+//! sheet below casts on what it is laid over, and a short handle in its style's colour centred in its box; the whole box
+//! takes the drag, not only the handle, so the seam is easy to take hold of. While a press on it is held it raises its
+//! `change` with each move, the logical pixels the pointer moved down since the last, as the window keeps sending moves
+//! to what a press reached (ADR-0055: capture).
 
-use crate::chart::Fill;
-use crate::layout::{DIVIDER_PIXELS, HANDLE_PIXELS, HANDLE_WIDTH_PIXELS};
-use crate::widgets::paint;
+use super::{Fill, paint};
+use crate::styles::DIVIDER_PIXELS;
 use aethereal_data::Plain;
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::draw_list::Pointer;
@@ -15,8 +14,15 @@ use aethereal_render::text::Colour;
 use aethereal_ui::{Arrange, Draws, Event, Input, Laid, Pointing, Raised, Raising, Style, Widget};
 use aethereal_window::{Button, Cursor};
 
-/// The shadow along the grip's top: black at 63%, dark enough to read as the console's edge against the band's
-/// graphs, and soft enough to read as a shadow and not a line drawn.
+/// How wide the handle is, centred across the grip, in logical pixels: a mark to take hold of, while the whole grip
+/// takes the drag.
+const HANDLE_WIDTH_PIXELS: f32 = 28.0;
+
+/// How tall the handle is, in logical pixels.
+const HANDLE_PIXELS: f32 = 3.0;
+
+/// The shadow along the grip's top: black at 63%, dark enough to read as the sheet's edge against graphs beneath it,
+/// and soft enough to read as a shadow and not a line drawn.
 const SHADOW: Colour = Colour { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.63 };
 
 /// A seam a drag moves, raising `change` with how far down it moved.

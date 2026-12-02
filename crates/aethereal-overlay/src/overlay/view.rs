@@ -30,7 +30,6 @@
 use super::Overlay;
 use crate::chart::{ChartShown, FrameChart};
 use crate::chat::{Icon, Mine, Open, Parting, Row as TranscriptRow, Status, Title};
-use crate::colour::{Ink, Palette, Surface};
 use crate::console::{LOCAL, Piece, Row as PrintedRow, Shade};
 use crate::gpu::{self, GpuGraph, GpuShown, GpuTiming, GraphTop};
 use crate::layout::{
@@ -40,8 +39,10 @@ use crate::layout::{
 };
 use crate::lines::{LineRows, LinesShown};
 use crate::meters::{self, Meter, MeterDrawn, MeterGraph};
-use crate::widgets::{Grip, Hint, Shape, StatusIcon, TabButton, Tint, runs_of};
+use crate::widgets::{Hint, TabButton, runs_of};
 use aethereal_actor::{Fault, Level, Turn};
+use aethereal_lattice::controls::{Grip, Shape, StatusIcon, Tint};
+use aethereal_lattice::palette::{Ink, Palette, Surface};
 use aethereal_render::text::{Colour, Font, Run};
 use aethereal_sessions::engine_words;
 use aethereal_ui::markdown::{Images, Inks, MarkdownBlock, Prose};

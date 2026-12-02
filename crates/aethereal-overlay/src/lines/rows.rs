@@ -5,10 +5,11 @@
 
 use super::{Line, Values};
 use crate::binned::Spanned;
-use crate::chart::{Fill, left_from, push};
-use crate::colour::{Ink, Palette};
+use crate::chart::{left_from, push};
 use crate::frames::Slide;
 use crate::layout::Scale;
+use aethereal_lattice::controls::Fill;
+use aethereal_lattice::palette::{Ink, Palette};
 use aethereal_math::{Rect2, Vec2};
 
 /// How opaque a row's bars are drawn, dim: quieter than the graphs above, as the rows are a glance.

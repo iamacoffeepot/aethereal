@@ -1,8 +1,8 @@
 use super::{GpuFigures, GraphTop, PassTimes, graph};
 use crate::chart::tests::{Record, read};
-use crate::colour::{Ink, PASSES, Palette};
 use crate::frames::Slide;
 use crate::layout::{GUTTER_CHARACTERS, Scale};
+use aethereal_lattice::palette::{Ink, PASSES, Palette};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::stats::FrameBudget;
 

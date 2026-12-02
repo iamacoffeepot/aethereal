@@ -1,0 +1,46 @@
+# ADR-0060: Shared screens take their look from the lattice design system
+
+- **Status:** Proposed
+- **Date:** 2026-12-02
+
+## Context
+
+The widget library (ADR-0056) gives a screen its mechanism: markup, layout, input, focus, and drawing. It decides nothing about how a screen looks; a screen names its own styles (ADR-0056: Styles are Rust items) and draws what no stock widget does as primitives of its own (ADR-0056: Your own widgets).
+
+The dev overlay (ADR-0053) grew the only look the engine has: one palette of greys and accents worked out from a theme and an opacity (ADR-0053: Colours, `Palette`, `Theme`, `Opacity`, `Surface`, `Ink`), primitives that paint what it works out (`Fill`, `paint`, `Tint`), a seam a drag moves (`Grip`), status shapes (`StatusIcon`), and themed chrome, buttons, chips, tags, inputs, rules, each coloured by a `Tone`. All of it lived in `aethereal-overlay`, which depends on the sessions, the link, the tools, and the substrate. A second screen in another crate, a review tool or a game's own panel, could take none of it without taking the overlay's dependencies with it, and would copy the palette instead, so two screens would drift apart in look.
+
+Within the overlay the look was also repeated: every text and panel extended a style to write its colours, `mono_small { colour: palette.ink(Ink::Dim) }` and `{ background: palette.surface(Surface::Sheet), border: palette.border(Ink::Divider) }`, because a style could not take the palette. Styles now take parameters (ADR-0056: Styles are Rust items, `style!`), so a style can name the role it colours by.
+
+## Decision
+
+**The engine's look is a crate of its own, `aethereal-lattice`, above the widget library and below every crate whose screens share it.**
+
+### What it holds
+
+- **`palette`**: `Palette`, worked out once from a `Theme` and an `Opacity`, answering each role, a `Surface` or an `Ink`, as ADR-0053's Colours describes. Its kinds keep the names they were first saved under, `aether.overlay.theme` and `aether.overlay.opacity`, as does a grip's `aether.overlay.gripping`, so a screen's saved state and a guest's still read.
+- **`styles`**: styles that take the palette and the role they colour by, so a screen writes `style: mono_small(&self.palette, Ink::Dim)` and `style: button(&palette, tone)`: monospace text in an ink; a panel on a surface edged in an ink (`surfaced`); a control's face and edge in a tone (`toned`), and the buttons and chips built on it; rules; and the measures (`pad`, `gap`, `margin`, `DIVIDER_PIXELS`) and row layouts its screens share. A screen's own style starts from one of them and adds its layout: `tray_shell(p: &Palette): surfaced(p, Surface::Sheet, Ink::Divider) { radius: 6.0 }`.
+- **`controls`**: the primitives no stock widget draws (`Fill`, `paint`, `Tint`, `Grip`, `StatusIcon` and its `Shape`), `Tone`, and the themed chrome written in markup (`ChromeButton`, `ChromeTab`, `PrimaryButton`, `ChipButton`, `TagChip`, `TagBadge`, `InlineTagInput`, `InputBox`, `GripBar`, `RuleH`, `RuleV`).
+
+### Its boundary
+
+- **It depends on `aethereal-ui`, `aethereal-render`, `aethereal-math`, `aethereal-data`, and `aethereal-window` alone.** Never the sessions, the link, the tools, the substrate, or a capability's host side: a screen in any crate takes it in without taking an engine's services, and it builds for a browser's host and inside a guest as the widget library does (ADR-0001).
+- **What enters is what a screen already uses**, lifted from that screen in its final shape, with the screen moved onto it in the same change. A widget no screen uses yet does not enter ahead of its first user.
+
+### What belongs where
+
+- **`aethereal-ui`, the mechanism:** markup, layout, input, focus, drawing, and the stock widgets every interface needs whatever it looks like. It names no colour of its own and no role.
+- **`aethereal-lattice`, the look:** the palette, the styles that colour by its roles, and the controls drawn in it. Anything whose reason is "so these screens look alike" belongs here.
+- **An app crate, its domain:** a screen's own widgets and parts that know its domain (the overlay's console hint and session tabs, its charts, its ticket editor), its layouts, and its own styles started from the lattice's. A domain-agnostic piece an app crate grew moves down into the lattice when a second screen needs it.
+
+## Consequences
+
+- `aethereal-overlay` depends on `aethereal-lattice` and keeps only what knows its domain. Its ticket bar's texts and panels name roles through the lattice's styles, and its colour helpers that only restated the palette are gone.
+- The overlay's parts that are domain-agnostic but used by it alone, `ConfirmButton`, `Lightbox`, and `TagEditor`, stay in the overlay until a second screen needs them.
+- A new screen in any crate draws in the engine's look by depending on one crate, and a change of the palette or a control reaches every screen at once.
+- The palette's inks still include the overlay's chart roles (`Fast`, `Median`, `Slow`, `Pass1` to `Pass3`): one palette, one set of roles, worked out together.
+
+## Alternatives considered
+
+- **Keep the look in `aethereal-overlay` and depend on it:** every user would take the overlay's sessions, link, tools, and substrate for a palette.
+- **Put the look in `aethereal-ui`:** the mechanism would carry one program's taste, and a screen that wants another look would carry both.
+- **Copy the palette into each crate that needs it:** the copies drift, and a theme changed in one place is changed in one screen.

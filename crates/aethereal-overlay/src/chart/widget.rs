@@ -3,10 +3,10 @@
 //! laid it out at, as tall as the window's share it is given and as wide as its row leaves it.
 
 use super::{Fill, marks, records};
-use crate::colour::Palette;
 use crate::frames::{Column, Slide};
 use crate::layout::Scale;
-use crate::widgets::paint;
+use aethereal_lattice::controls::paint;
+use aethereal_lattice::palette::Palette;
 use aethereal_math::Vec2;
 use aethereal_render::stats::FrameBudget;
 use aethereal_ui::{Arrange, Draws, Laid, Measuring, Offer, Stateless, Style, Widget};
