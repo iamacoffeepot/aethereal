@@ -27,6 +27,7 @@ The earlier engine's hub kept such a store. Its lessons kept here: binaries are 
 pub enum Namespace {
     Assets,   // the files the program ships with: read, never written
     Save,     // what the program saves: read and written
+    Cache,    // what the program caches: read, written, and evicted, apart from its saves
 }
 
 impl Carries<WriteFile> for Files { type Answers = (FileWritten,); }
@@ -50,6 +51,7 @@ pub enum FileWritten {
 - **`ReadOnly` is answered in the turn that asks,** with no job run.
 - **The bytes are inline,** as a TCP write's are (ADR-0033): a save is written once, and a blob would cost a put and a hash for bytes not read again.
 - **Each host's settings gain the root of `Save`:** `save`, beside the program, natively, and nothing to set in a browser, whose OPFS is the origin's.
+- **`Cache` is written as `Save` is, in a root of its own:** `cache` natively (`files.cache`, `--cache`), and the directory `cache` beside `save` in OPFS. What a program caches it may evict by the thousand, or a host may clear whole, and neither should ever reach a save; and a cache's entries are listed to be evicted oldest first (ADR-0032: `ListEntries`), which a listing that held the saves too would count among them. Each of its writes, removals, and staged writes is a change of its file as a save's is, and a file is its namespace and its path, so a file of `Cache` and one of `Save` at the same path are two files, whose changes never wait on each other. The hub's shared build cache keeps its entries there (ADR-0057).
 - **`WriteTool`** (`aethereal-files`, behind `tools`) writes text: `write_file { namespace, path, text } -> {}`, refused for `Assets`. With `ReadTool`, an agent reads and writes a program's saves.
 
 ### Staged writes
@@ -168,7 +170,7 @@ unpin { hash }                            -> {}
 - **A rebuild is a check-in,** under the same name. Engines already running keep their build, held.
 - **Check-in executes nothing.** What a binary is, beyond its bytes, is known once it runs and links.
 - **The store's bytes are never read back through it.** An ask that answered them would make check-in a way to read any file the hub's user can, and would need this ADR revisited.
-- `Files` writes one namespace, `Save`, and lists what is written in it beneath a prefix (ADR-0032: `ListEntries`). `Config` is still to come.
+- `Files` writes two namespaces, `Save` and `Cache`, and lists what is written in each beneath a prefix (ADR-0032: `ListEntries`). `Config` is still to come.
 - A file larger than the budget for blobs is written as a staged write, in parts that each fit it, and read back with ranged reads, a part at a time (ADR-0032).
 - A browser host has no store, as it has no processes to spawn.
 

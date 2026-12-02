@@ -17,7 +17,7 @@ use crate::{
     OpenStaged, RangeRead, ReadFile, ReadRange, RemoveFile, Staged, StagedOpened, StatFile, WriteFile, Writes,
 };
 use aethereal_actor::{ActorRef, Answered, Bytes, Ended, ErasedActorRef, Fault, Held, How, Later, Reply, Turn, actor};
-use aethereal_data::{Bound, FilePath, Plain};
+use aethereal_data::{Bound, FilePath, Key, Plain};
 use std::collections::{BTreeMap, VecDeque};
 
 /// The file capability: reads, states, writes, removes, and lists files for every other actor, in named namespaces, by
@@ -45,9 +45,10 @@ pub struct Files {
     parts: BTreeMap<u64, Held<RangeRead>>,
     /// The stats it holds, each by the number of the job it ran for it.
     stats: BTreeMap<u64, Held<FileStat>>,
-    /// The files of [`Namespace::Save`] a change runs for, each with the changes asked of it after that one, in the
-    /// order asked. `Save` is the one namespace written.
-    changing: BTreeMap<FilePath, VecDeque<Change>>,
+    /// The files of a namespace written a change runs for, each by its namespace and path, with the changes asked of
+    /// it after that one, in the order asked. A file of `Save` and one of `Cache` at the same path are two files, so
+    /// neither's changes wait on the other's.
+    changing: BTreeMap<Changed, VecDeque<Change>>,
     /// The writes it holds, each by the number of the job it runs or will run for it.
     writes: BTreeMap<u64, Held<FileWritten>>,
     /// The removals it holds, each by the number of the job it runs or will run for it.
@@ -88,26 +89,36 @@ pub struct Inspecting {
     number: u64,
 }
 
-/// What the file capability keeps for a write it runs, or the opening or discarding of a staged write: the path of the
-/// file of [`Namespace::Save`] it writes, which runs no other change until it is answered, and the number of the request
-/// or the staged write it was run for.
+/// A file of a namespace written, as its changes are run one at a time: its namespace, and its path in it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Plain)]
+#[kind(name = "aether.files.changed")]
+pub struct Changed {
+    namespace: Namespace,
+    path: FilePath,
+}
+
+impl Key for Changed {}
+
+/// What the file capability keeps for a write it runs, or the opening or discarding of a staged write: the file of a
+/// namespace written it writes, which runs no other change until it is answered, and the number of the request or the
+/// staged write it was run for.
 #[derive(Debug, PartialEq, Eq, Plain)]
 #[kind(name = "aether.files.saving")]
 pub struct Saving {
-    path: FilePath,
+    file: Changed,
     number: u64,
 }
 
-/// What the file capability keeps for a removal it runs: the path of the file of [`Namespace::Save`] it removes,
-/// which runs no other change until it is answered, and which request it was run for.
+/// What the file capability keeps for a removal it runs: the file of a namespace written it removes, which runs no
+/// other change until it is answered, and which request it was run for.
 #[derive(Debug, PartialEq, Eq, Plain)]
 #[kind(name = "aether.files.erasing")]
 pub struct Erasing {
-    path: FilePath,
+    file: Changed,
     number: u64,
 }
 
-/// A change of a file of [`Namespace::Save`] asked while another of it runs, waiting its turn: what it does, and the
+/// A change of a file of a namespace written asked while another of it runs, waiting its turn: what it does, and the
 /// number its asker is held by.
 #[derive(Bound)]
 enum Change {
@@ -124,8 +135,8 @@ enum Change {
 enum Stand {
     /// Asked by `opener`, held: waiting its turn, or opening.
     Asked { held: Held<StagedOpened>, opener: ErasedActorRef },
-    /// Open beneath the root as `staged`, the file at `path` running no other change until it ends.
-    Open { staged: ActorRef<Staged>, path: FilePath },
+    /// Open beneath the root as `staged`, its file running no other change until it ends.
+    Open { staged: ActorRef<Staged>, file: Changed },
     /// Ended with no one to discard it, and being discarded by the root.
     Discarding,
 }
@@ -254,16 +265,16 @@ impl Files {
     #[request]
     fn write(&mut self, write: WriteFile, turn: &mut Turn<'_, Self>) -> Result<Reply<FileWritten>, Fault> {
         let WriteFile { namespace, path, bytes, how } = write;
-        // `Save` is the one namespace written, so it alone has the map of changes its jobs run in. Making another
-        // namespace written stops this compiling until that namespace is given changes of its own.
+        // `Save` and `Cache` are the namespaces written, each file of them keyed in the map of changes by its namespace
+        // as well as its path. Making another namespace written stops this compiling until it is weighed here.
         match namespace {
-            Namespace::Save => {}
+            Namespace::Save | Namespace::Cache => {}
             Namespace::Assets | Namespace::Code => return Ok(Reply::Now(FileWritten::ReadOnly)),
         }
         let (held, later) = turn.hold();
         let number = self.number();
         self.writes.insert(number, held);
-        self.change(path, Change::Write { number, bytes, how }, turn)?;
+        self.change(Changed { namespace, path }, Change::Write { number, bytes, how }, turn)?;
 
         Ok(Reply::Later(later))
     }
@@ -271,7 +282,7 @@ impl Files {
     #[answer]
     fn saved(
         &mut self,
-        (answered, Saving { path, number }): (Answered<FileWritten>, Saving),
+        (answered, Saving { file, number }): (Answered<FileWritten>, Saving),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let written = match answered {
@@ -280,40 +291,40 @@ impl Files {
         };
         if let Some(held) = self.writes.remove(&number) {
             turn.answer(held, &written)?;
-            return self.changed(path, turn);
+            return self.changed(file, turn);
         }
 
         // Not a write's: the opening of a staged write, or its discarding.
         match self.staging.remove(&number) {
-            Some(Stand::Asked { held, opener }) => self.opened(path, number, Asker { held, opener }, written, turn),
+            Some(Stand::Asked { held, opener }) => self.opened(file, number, Asker { held, opener }, written, turn),
             // No job of a staged write open is the root's, so none answers here; it stands as it was.
             Some(open @ Stand::Open { .. }) => {
                 self.staging.insert(number, open);
                 Ok(())
             }
-            Some(Stand::Discarding) | None => self.changed(path, turn),
+            Some(Stand::Discarding) | None => self.changed(file, turn),
         }
     }
 
     #[request]
     fn open_staged(&mut self, open: OpenStaged, turn: &mut Turn<'_, Self>) -> Result<Reply<StagedOpened>, Fault> {
         let OpenStaged { namespace, path } = open;
-        // As for a write: `Save` is the one namespace written.
+        // As for a write: `Save` and `Cache` are the namespaces written.
         match namespace {
-            Namespace::Save => {}
+            Namespace::Save | Namespace::Cache => {}
             Namespace::Assets | Namespace::Code => return Ok(Reply::Now(StagedOpened::ReadOnly)),
         }
         let (held, later) = turn.hold();
         let number = self.number();
         self.staging.insert(number, Stand::Asked { held, opener: turn.sender() });
-        self.change(path, Change::Open { number }, turn)?;
+        self.change(Changed { namespace, path }, Change::Open { number }, turn)?;
 
         Ok(Reply::Later(later))
     }
 
     #[ended]
     fn ended(&mut self, ended: Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some((number, path)) = self.open_as(ended.actor()) else {
+        let Some((number, file)) = self.open_as(ended.actor()) else {
             return Ok(());
         };
 
@@ -321,24 +332,24 @@ impl Files {
         // have left what it held, so it is discarded before the file's next change runs.
         if matches!(ended.how(), How::Closed) {
             self.staging.remove(&number);
-            return self.changed(path, turn);
+            return self.changed(file, turn);
         }
 
-        self.discard(path, number, turn)
+        self.discard(file, number, turn)
     }
 
     #[request]
     fn remove(&mut self, remove: RemoveFile, turn: &mut Turn<'_, Self>) -> Result<Reply<FileRemoved>, Fault> {
         let RemoveFile { namespace, path } = remove;
-        // As for a write: `Save` is the one namespace written.
+        // As for a write: `Save` and `Cache` are the namespaces written.
         match namespace {
-            Namespace::Save => {}
+            Namespace::Save | Namespace::Cache => {}
             Namespace::Assets | Namespace::Code => return Ok(Reply::Now(FileRemoved::ReadOnly)),
         }
         let (held, later) = turn.hold();
         let number = self.number();
         self.removals.insert(number, held);
-        self.change(path, Change::Remove { number }, turn)?;
+        self.change(Changed { namespace, path }, Change::Remove { number }, turn)?;
 
         Ok(Reply::Later(later))
     }
@@ -346,7 +357,7 @@ impl Files {
     #[answer]
     fn erased(
         &mut self,
-        (answered, Erasing { path, number }): (Answered<FileRemoved>, Erasing),
+        (answered, Erasing { file, number }): (Answered<FileRemoved>, Erasing),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let removed = match answered {
@@ -357,7 +368,7 @@ impl Files {
             turn.answer(held, &removed)?;
         }
 
-        self.changed(path, turn)
+        self.changed(file, turn)
     }
 
     #[request]
@@ -426,96 +437,95 @@ impl Files {
         Ok(())
     }
 
-    /// Runs `change` of the file of [`Namespace::Save`] at `path`, or queues it behind the change of it that runs.
-    fn change(&mut self, path: FilePath, change: Change, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Some(queued) = self.changing.get_mut(&path) {
+    /// Runs `change` of `file`, or queues it behind the change of it that runs.
+    fn change(&mut self, file: Changed, change: Change, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Some(queued) = self.changing.get_mut(&file) {
             queued.push_back(change);
             return Ok(());
         }
-        Self::run(path.clone(), change, turn)?;
-        self.changing.insert(path, VecDeque::new());
+        Self::run(file.clone(), change, turn)?;
+        self.changing.insert(file, VecDeque::new());
 
         Ok(())
     }
 
-    /// The change of the file at `path` that ran is answered: the one asked after it runs only now, so the two never
-    /// land out of order; with none waiting, the file leaves the map.
-    fn changed(&mut self, path: FilePath, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(queued) = self.changing.get_mut(&path) else {
+    /// The change of `file` that ran is answered: the one asked after it runs only now, so the two never land out of
+    /// order; with none waiting, the file leaves the map.
+    fn changed(&mut self, file: Changed, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(queued) = self.changing.get_mut(&file) else {
             return Ok(());
         };
         let Some(next) = queued.pop_front() else {
-            self.changing.remove(&path);
+            self.changing.remove(&file);
             return Ok(());
         };
 
-        Self::run(path, next, turn)
+        Self::run(file, next, turn)
     }
 
-    /// Runs the job that makes `change` of the file of [`Namespace::Save`] at `path`.
-    fn run(path: FilePath, change: Change, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    /// Runs the job that makes `change` of `file`, in the namespace it is in.
+    fn run(file: Changed, change: Change, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Changed { namespace, path } = file.clone();
         match change {
             Change::Write { number, bytes, how } => {
-                let save = Save::new(Namespace::Save, path.clone(), bytes, how);
-                turn.run(&save, &Saving { path, number })?;
+                turn.run(&Save::new(namespace, path, bytes, how), &Saving { file, number })?;
             }
             Change::Remove { number } => {
-                turn.run(&Erase::new(Namespace::Save, path.clone()), &Erasing { path, number })?;
+                turn.run(&Erase::new(namespace, path), &Erasing { file, number })?;
             }
             Change::Open { number } => {
-                turn.run(&Stage::open(number, Namespace::Save, path.clone()), &Saving { path, number })?;
+                turn.run(&Stage::open(number, namespace, path), &Saving { file, number })?;
             }
         }
 
         Ok(())
     }
 
-    /// The number of the staged write open that `actor` is, and the path of its file: none when it is no staged write
-    /// open.
-    fn open_as(&self, actor: ErasedActorRef) -> Option<(u64, FilePath)> {
-        self.staging.iter().find_map(|(number, stand)| stand.open_as(actor).map(|path| (*number, path.clone())))
+    /// The number of the staged write open that `actor` is, and its file: none when it is no staged write open.
+    fn open_as(&self, actor: ErasedActorRef) -> Option<(u64, Changed)> {
+        self.staging.iter().find_map(|(number, stand)| stand.open_as(actor).map(|file| (*number, file.clone())))
     }
 
-    /// Answers `asker` of the staged write `number` of the file at `path`, now its opening is answered `written`: with
-    /// the staged write, stood up beneath the root, or with why it did not open, when the file's next change runs.
+    /// Answers `asker` of the staged write `number` of `file`, now its opening is answered `written`: with the staged
+    /// write, stood up beneath the root, or with why it did not open, when the file's next change runs.
     fn opened(
         &mut self,
-        path: FilePath,
+        file: Changed,
         number: u64,
         asker: Asker,
         written: FileWritten,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let refused = match written {
-            FileWritten::Written => return self.stand(path, number, asker, turn),
+            FileWritten::Written => return self.stand(file, number, asker, turn),
             FileWritten::ReadOnly => StagedOpened::ReadOnly,
             FileWritten::Unavailable => StagedOpened::Unavailable,
             FileWritten::Failed => StagedOpened::Failed,
         };
         turn.answer(asker.held, &refused)?;
 
-        self.changed(path, turn)
+        self.changed(file, turn)
     }
 
-    /// Stands the staged write `number` of the file at `path` up beneath the root, watched, and answers `asker` with it.
-    fn stand(&mut self, path: FilePath, number: u64, asker: Asker, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    /// Stands the staged write `number` of `file` up beneath the root, watched, and answers `asker` with it.
+    fn stand(&mut self, file: Changed, number: u64, asker: Asker, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Asker { held, opener } = asker;
         let Ok(staged) = turn.spawn::<Staged>(&number, StagedConfig::new(number, opener)) else {
             // Nothing stands to write or discard it, so it is discarded here before the file's next change runs.
             turn.answer(held, &StagedOpened::Failed)?;
-            return self.discard(path, number, turn);
+            return self.discard(file, number, turn);
         };
         turn.watch(staged);
-        self.staging.insert(number, Stand::Open { staged, path });
+        self.staging.insert(number, Stand::Open { staged, file });
         turn.answer(held, &StagedOpened::Opened { staged })?;
 
         Ok(())
     }
 
-    /// Discards the staged write `number` of the file at `path`, which nothing else will, and runs the file's next
-    /// change once it is answered.
-    fn discard(&mut self, path: FilePath, number: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        turn.run(&Stage::discard(number), &Saving { path, number })?;
+    /// Discards the staged write `number` of `file`, which nothing else will, and runs the file's next change once it
+    /// is answered.
+    fn discard(&mut self, file: Changed, number: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.run(&Stage::discard(number), &Saving { file, number })?;
         self.staging.insert(number, Stand::Discarding);
 
         Ok(())
@@ -537,10 +547,10 @@ struct Asker {
 }
 
 impl Stand {
-    /// The path of the file whose staged write stands open as `actor`: none when it is not that one, or not open.
-    fn open_as(&self, actor: ErasedActorRef) -> Option<&FilePath> {
+    /// The file whose staged write stands open as `actor`: none when it is not that one, or not open.
+    fn open_as(&self, actor: ErasedActorRef) -> Option<&Changed> {
         match self {
-            Self::Open { staged, path } if ErasedActorRef::from(*staged) == actor => Some(path),
+            Self::Open { staged, file } if ErasedActorRef::from(*staged) == actor => Some(file),
             Self::Asked { .. } | Self::Open { .. } | Self::Discarding => None,
         }
     }

@@ -412,7 +412,13 @@ impl Daemon {
     fn files(&self) -> FileRoots {
         let directory = |name: &str| self.dir.join(name).display().to_string();
 
-        FileRoots { assets: directory("assets"), save: directory("save"), code: directory("code"), readers: 2 }
+        FileRoots {
+            assets: directory("assets"),
+            save: directory("save"),
+            code: directory("code"),
+            cache: directory("cache"),
+            readers: 2,
+        }
     }
 
     /// Where the file at `path` in `Files`' `Save` is on the disk.
@@ -3248,6 +3254,7 @@ fn live_hub(root: &FsPath, label: &str) -> Result<Harness<Headless>, Unheard> {
         assets: root.join("assets").display().to_string(),
         save: root.join("save").display().to_string(),
         code: root.join("code").display().to_string(),
+        cache: root.join("cache").display().to_string(),
         readers: 2,
     };
     let settings = SessionsSettings {

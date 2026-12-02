@@ -10,7 +10,7 @@ use std::pin::Pin;
 
 /// A namespace of files: a name the engine fixes, never a place (ADR-0032). Where each one's files are is the
 /// host's, set by its settings, and an actor never learns it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Plain)]
 pub enum Namespace {
     /// The files the program ships with: read, never written.
     Assets,
@@ -18,26 +18,29 @@ pub enum Namespace {
     Save,
     /// The guest modules the program runs: read, never written, and listed, so they can be found (ADR-0054).
     Code,
+    /// What the program caches: read, written, and listed by [`ListEntries`](crate::ListEntries), as `Save` is, but
+    /// kept apart from it, so a cache may be evicted, or its directory cleared, without touching a save (ADR-0032).
+    Cache,
 }
 
 impl Namespace {
-    /// Whether its files are written: `Save`'s are, and `Assets`' and `Code`'s never.
+    /// Whether its files are written: `Save`'s and `Cache`'s are, and `Assets`' and `Code`'s never.
     #[must_use]
     pub const fn is_written(self) -> bool {
         match self {
             Self::Assets | Self::Code => false,
-            Self::Save => true,
+            Self::Save | Self::Cache => true,
         }
     }
 
     /// Whether its files are listed by [`ListFiles`](crate::ListFiles): `Code`'s are, so the program's modules can be
-    /// found; `Assets`' and `Save`'s are not. `Save`'s, as a namespace written, are listed by
+    /// found; `Assets`', `Save`'s, and `Cache`'s are not. `Save`'s and `Cache`'s, as namespaces written, are listed by
     /// [`ListEntries`](crate::ListEntries) instead.
     #[must_use]
     pub const fn is_listed(self) -> bool {
         match self {
             Self::Code => true,
-            Self::Assets | Self::Save => false,
+            Self::Assets | Self::Save | Self::Cache => false,
         }
     }
 
@@ -63,7 +66,7 @@ impl Namespace {
 
                 is_direct && is_module
             }
-            Self::Assets | Self::Save => false,
+            Self::Assets | Self::Save | Self::Cache => false,
         }
     }
 }

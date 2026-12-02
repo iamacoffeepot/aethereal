@@ -42,6 +42,7 @@ ExecStart=%h/.local/share/aethereal-hub/bin/aethereal-hub \
     --link-port 8892 \
     --root %h/.local/share/aethereal-hub/store \
     --save %h/.local/share/aethereal-hub/save \
+    --cache %h/.local/share/aethereal-hub/sccache \
     --link-most-bytes 16777216 \
     --set engine.read_limit=16777216 \
     --most-unsent-bytes 16777216 \

@@ -1,6 +1,7 @@
 //! The file capability's root, on a desk whose writes and removals a runner of the test's own finishes last asked first,
 //! as a host's threads may: the changes of one file land in the order they were asked (ADR-0032, ADR-0039).
 
+mod cache;
 mod entries;
 mod staged;
 
@@ -35,13 +36,16 @@ impl Bootstrap<Desk> for Files {
     }
 }
 
-/// A storage that keeps each file in memory, by its path, whatever its namespace, with when it last changed, and each
-/// staged write open, by its number, beside them, holding at most `most_staged_bytes` in any one: a disk that fills.
-/// Its locks are its own, as a storage is reached through `&self` from the threads that run jobs; what it holds is read
-/// back through the root.
+/// A file a [`Memory`] keeps, by its namespace and its path.
+type Kept = (Namespace, FilePath);
+
+/// A storage that keeps each file in memory, by its namespace and its path, so a file of one namespace is never seen in
+/// another, with when it last changed, and each staged write open, by its number, beside them, holding at most
+/// `most_staged_bytes` in any one: a disk that fills. Its locks are its own, as a storage is reached through `&self`
+/// from the threads that run jobs; what it holds is read back through the root.
 struct Memory {
-    files: Mutex<BTreeMap<FilePath, Stored>>,
-    staged: Mutex<BTreeMap<u64, (FilePath, Vec<u8>)>>,
+    files: Mutex<BTreeMap<Kept, Stored>>,
+    staged: Mutex<BTreeMap<u64, (Kept, Vec<u8>)>>,
     most_staged_bytes: usize,
 }
 
@@ -52,22 +56,22 @@ impl Memory {
     }
 
     /// The files it holds, whatever a thread that panicked holding them left.
-    fn files(&self) -> MutexGuard<'_, BTreeMap<FilePath, Stored>> {
+    fn files(&self) -> MutexGuard<'_, BTreeMap<Kept, Stored>> {
         self.files.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Changes the file at `path`, made empty when it is missing, by `edit`, and stamps it one millisecond after it
-    /// last changed: a clock of its own, so each change of a file is seen to change it.
-    fn change(&self, path: &FilePath, edit: impl FnOnce(&mut Vec<u8>)) {
+    /// Changes the file at `file`, a namespace and a path, made empty when it is missing, by `edit`, and stamps it one
+    /// millisecond after it last changed: a clock of its own, so each change of a file is seen to change it.
+    fn change(&self, file: Kept, edit: impl FnOnce(&mut Vec<u8>)) {
         let mut files = self.files();
-        let stored = files.entry(path.clone()).or_insert_with(|| Stored::new(Vec::new()));
+        let stored = files.entry(file).or_insert_with(|| Stored::new(Vec::new()));
         edit(&mut stored.bytes);
         stored.modified = WallTime::from_millis(stored.modified.millis() + 1);
         drop(files);
     }
 
     /// The staged writes it holds open, whatever a thread that panicked holding them left.
-    fn staged(&self) -> MutexGuard<'_, BTreeMap<u64, (FilePath, Vec<u8>)>> {
+    fn staged(&self) -> MutexGuard<'_, BTreeMap<u64, (Kept, Vec<u8>)>> {
         self.staged.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -78,41 +82,52 @@ impl Memory {
 }
 
 impl Storage for Memory {
-    fn read<'a>(&'a self, _: Namespace, path: &'a FilePath, lent: Spares) -> crate::Reading<'a> {
-        let bytes = self.files().get(path).map(|stored| stored.bytes.clone()).ok_or(Unread::Missing);
+    fn read<'a>(&'a self, namespace: Namespace, path: &'a FilePath, lent: Spares) -> crate::Reading<'a> {
+        let bytes =
+            self.files().get(&(namespace, path.clone())).map(|stored| stored.bytes.clone()).ok_or(Unread::Missing);
 
         Box::pin(future::ready(Read { bytes, lent }))
     }
 
     /// It does not refuse a range over the engine's budget for blobs, which it does not know: the part it reads is
     /// put, and the engine refuses it.
-    fn read_range<'a>(&'a self, _: Namespace, path: &'a FilePath, range: ByteRange, lent: Spares) -> ReadingPart<'a> {
-        let part = self.files().get(path).map(|stored| range.part_of(&stored.bytes)).ok_or(Unread::Missing);
+    fn read_range<'a>(
+        &'a self,
+        namespace: Namespace,
+        path: &'a FilePath,
+        range: ByteRange,
+        lent: Spares,
+    ) -> ReadingPart<'a> {
+        let part = self
+            .files()
+            .get(&(namespace, path.clone()))
+            .map(|stored| range.part_of(&stored.bytes))
+            .ok_or(Unread::Missing);
 
         Box::pin(future::ready(ReadPart { part, lent }))
     }
 
-    fn write<'a>(&'a self, _: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
-        self.change(path, |held| *held = bytes);
+    fn write<'a>(&'a self, namespace: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
+        self.change((namespace, path.clone()), |held| *held = bytes);
 
         Self::done(Ok(()))
     }
 
     /// It knows every file's size without reading it, so a file of any size is stated.
-    fn stat<'a>(&'a self, _: Namespace, path: &'a FilePath) -> Stating<'a> {
-        let stat = self.files().get(path).map(Stored::stat).ok_or(Unread::Missing);
+    fn stat<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Stating<'a> {
+        let stat = self.files().get(&(namespace, path.clone())).map(Stored::stat).ok_or(Unread::Missing);
 
         Box::pin(future::ready(stat))
     }
 
-    fn append<'a>(&'a self, _: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
-        self.change(path, |held| held.extend(bytes));
+    fn append<'a>(&'a self, namespace: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
+        self.change((namespace, path.clone()), |held| held.extend(bytes));
 
         Self::done(Ok(()))
     }
 
-    fn open_staged<'a>(&'a self, number: u64, _: Namespace, path: &'a FilePath) -> Writing<'a> {
-        self.staged().insert(number, (path.clone(), Vec::new()));
+    fn open_staged<'a>(&'a self, number: u64, namespace: Namespace, path: &'a FilePath) -> Writing<'a> {
+        self.staged().insert(number, ((namespace, path.clone()), Vec::new()));
 
         Self::done(Ok(()))
     }
@@ -137,10 +152,10 @@ impl Storage for Memory {
     }
 
     fn commit_staged(&self, number: u64) -> Writing<'_> {
-        let Some((path, bytes)) = self.staged().remove(&number) else {
+        let Some((file, bytes)) = self.staged().remove(&number) else {
             return Self::done(Err(Unwritten::Failed));
         };
-        self.change(&path, |held| *held = bytes);
+        self.change(file, |held| *held = bytes);
 
         Self::done(Ok(()))
     }
@@ -151,8 +166,8 @@ impl Storage for Memory {
         Self::done(Ok(()))
     }
 
-    fn remove<'a>(&'a self, _: Namespace, path: &'a FilePath) -> Removing<'a> {
-        let removed = self.files().remove(path).map(drop).ok_or(Unremoved::Missing);
+    fn remove<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Removing<'a> {
+        let removed = self.files().remove(&(namespace, path.clone())).map(drop).ok_or(Unremoved::Missing);
 
         Box::pin(future::ready(removed))
     }
@@ -171,6 +186,8 @@ impl Storage for Memory {
         let found: Vec<FileEntry> = self
             .files()
             .iter()
+            .filter(|((held_in, _), _)| *held_in == namespace)
+            .map(|((_, path), stored)| (path, stored))
             .filter(|(path, _)| beneath.as_deref().is_none_or(|beneath| path.as_str().starts_with(beneath)))
             .map(|(path, stored)| FileEntry {
                 path: path.clone(),
@@ -220,9 +237,10 @@ struct LastFirst {
 }
 
 impl Memory {
-    /// A storage holding `files`, each a path and its bytes.
+    /// A storage holding `files`, each a path in `Save` and its bytes.
     fn holding(files: &[(&str, &[u8])]) -> Self {
-        let files = files.iter().map(|(path, bytes)| (checked(path), Stored::new(bytes.to_vec()))).collect();
+        let files =
+            files.iter().map(|(path, bytes)| ((Namespace::Save, checked(path)), Stored::new(bytes.to_vec()))).collect();
 
         Self { files: Mutex::new(files), staged: Mutex::default(), most_staged_bytes: 0 }
     }
@@ -462,12 +480,12 @@ fn a_file_over_the_budget_for_blobs_is_stated_whole_where_a_read_of_it_fails() -
     let mut harness = over(Memory::holding(&[("big.bin", &counting(100))]), 32)?;
     let files = harness.root::<Files>();
 
-    let read = harness.ask(files, &ReadFile { namespace: Namespace::Assets, path: checked("big.bin") })?;
+    let read = harness.ask(files, &ReadFile { namespace: Namespace::Save, path: checked("big.bin") })?;
     let Answered::Yes(FileRead::Failed) = harness.answer(read)? else {
         panic!("a file over the budget for blobs is not read whole");
     };
-    assert_eq!(stat(&mut harness, Namespace::Assets, "big.bin")?, found(100, MADE));
-    assert_eq!(stat(&mut harness, Namespace::Assets, "none.bin")?, Answered::Yes(FileStat::Missing));
+    assert_eq!(stat(&mut harness, Namespace::Save, "big.bin")?, found(100, MADE));
+    assert_eq!(stat(&mut harness, Namespace::Save, "none.bin")?, Answered::Yes(FileStat::Missing));
 
     Ok(())
 }

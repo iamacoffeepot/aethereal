@@ -6,8 +6,8 @@ use aethereal_data::{Bound, FilePath};
 
 /// Writes `bytes` to the file at `path` in `namespace` through the host's storage, as `how` says. It is private to this
 /// crate, so no actor but [`Files`](crate::Files) makes one, and what an actor writes goes through the one actor that
-/// checks it. It is named for what it does, as `Load` is; the namespace it writes is always spelled
-/// [`Namespace::Save`].
+/// checks it. It is named for what it does, as `Load` is; the namespace it writes is one written, [`Namespace::Save`] or
+/// [`Namespace::Cache`].
 #[derive(Bound)]
 #[kind(name = "aether.files.save")]
 pub struct Save {

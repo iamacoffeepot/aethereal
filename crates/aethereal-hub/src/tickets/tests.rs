@@ -36,7 +36,13 @@ impl Saves {
     fn roots(&self) -> FileRoots {
         let beneath = |name: &str| self.0.join(name).display().to_string();
 
-        FileRoots { assets: beneath("assets"), save: beneath("save"), code: beneath("code"), readers: 2 }
+        FileRoots {
+            assets: beneath("assets"),
+            save: beneath("save"),
+            code: beneath("code"),
+            cache: beneath("cache"),
+            readers: 2,
+        }
     }
 
     /// Where the save at `path` is on the disk.

@@ -66,7 +66,7 @@ impl Dir {
     fn roots(&self) -> FileRoots {
         let at = |name: &str| self.0.join(name).display().to_string();
 
-        FileRoots { assets: at("assets"), save: at("save"), code: at("code"), readers: 2 }
+        FileRoots { assets: at("assets"), save: at("save"), code: at("code"), cache: at("cache"), readers: 2 }
     }
 }
 

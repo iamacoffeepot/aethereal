@@ -1,6 +1,6 @@
 //! The native host's storage: a directory for each namespace, read whole or in ranges, stated, written, removed from,
-//! and listed, the modules of `Code` and the files written in `Save`, on threads of its own (ADR-0032, ADR-0039,
-//! ADR-0054).
+//! and listed, the modules of `Code` and the files written in `Save` and `Cache`, on threads of its own (ADR-0032,
+//! ADR-0039, ADR-0054).
 
 #[cfg(test)]
 mod tests;
@@ -43,6 +43,10 @@ pub struct FileRoots {
     /// absolute. A module is built where it points, so a rebuild is a new file to read (ADR-0054).
     #[flag]
     pub code: String,
+    /// The directory the program's cache is read from, written to, and evicted from: relative to where the program
+    /// runs, or absolute. Kept apart from the saves', so a cache may be cleared without touching a save.
+    #[flag]
+    pub cache: String,
     /// How many threads read and write files.
     #[flag]
     pub readers: u32,
@@ -50,7 +54,13 @@ pub struct FileRoots {
 
 impl Default for FileRoots {
     fn default() -> Self {
-        Self { assets: String::from("assets"), save: String::from("save"), code: String::from("code"), readers: 4 }
+        Self {
+            assets: String::from("assets"),
+            save: String::from("save"),
+            code: String::from("code"),
+            cache: String::from("cache"),
+            readers: 4,
+        }
     }
 }
 
@@ -69,6 +79,8 @@ pub struct Directories {
     save: PathBuf,
     /// The directory of the program's guest modules.
     code: PathBuf,
+    /// The directory of the program's cache.
+    cache: PathBuf,
     pool: BlockingPool<Asked>,
     /// The number of the next write asked, which names a write's sibling file. An atomic, as jobs ask from whichever
     /// thread polls them.
@@ -128,6 +140,7 @@ impl Directories {
             assets: PathBuf::from(&roots.assets),
             save: PathBuf::from(&roots.save),
             code: PathBuf::from(&roots.code),
+            cache: PathBuf::from(&roots.cache),
             pool,
             next_sibling: AtomicUsize::new(0),
             staged: Mutex::default(),
@@ -140,6 +153,7 @@ impl Directories {
             Namespace::Assets => &self.assets,
             Namespace::Save => &self.save,
             Namespace::Code => &self.code,
+            Namespace::Cache => &self.cache,
         }
     }
 
