@@ -4,7 +4,10 @@
 
 use super::Grid;
 use super::colour::Coloured;
-use super::geometry::{Edge, Point};
+use super::geometry::Edge;
+#[cfg(test)]
+use super::geometry::Point;
+use aethereal_math::QuadraticBezier;
 
 /// Where a contour crosses a row, and which way: `1` going up, `-1` going down.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -100,37 +103,34 @@ fn filled(crossings: &[Crossing], x: f64) -> bool {
 fn crossings(edges: impl Iterator<Item = Edge>, y: f64) -> Vec<Crossing> {
     let mut crossings = Vec::new();
     for edge in edges {
-        let [start, control, end] = match edge {
-            Edge::Line([start, end]) => [start, start.lerp(end, 0.5), end],
-            Edge::Quadratic(points) => points,
+        let curve = match edge {
+            Edge::Line([start, end]) => QuadraticBezier::new(start.array(), start.lerp(end, 0.5).array(), end.array()),
+            Edge::Quadratic([start, control, end]) => QuadraticBezier::new(start.array(), control.array(), end.array()),
         };
-        let bend = start.y - 2.0 * control.y + end.y;
-        let turn = (start.y - control.y) / bend;
-        let turns = bend != 0.0 && turn > 0.0 && turn < 1.0;
-        if turns {
-            let (first, second) = (start.lerp(control, turn), control.lerp(end, turn));
-            let middle = first.lerp(second, turn);
-            crossings.extend(cross([start, first, middle], y));
-            crossings.extend(cross([middle, second, end], y));
+        if let Some(turn) = curve.y_extremum() {
+            let (first, second) = curve.split(turn);
+            crossings.extend(cross(first, y));
+            crossings.extend(cross(second, y));
         } else {
-            crossings.extend(cross([start, control, end], y));
+            crossings.extend(cross(curve, y));
         }
     }
     crossings
 }
 
 /// Where a quadratic curve that only rises or only falls crosses the row at `y`, if it does.
-fn cross([start, control, end]: [Point; 3], y: f64) -> Option<Crossing> {
-    let rising = start.y <= y && y < end.y;
-    let falling = end.y <= y && y < start.y;
+fn cross(curve: QuadraticBezier, y: f64) -> Option<Crossing> {
+    let [start_y, control_y, end_y] = [curve.start[1], curve.control[1], curve.end[1]];
+    let rising = start_y <= y && y < end_y;
+    let falling = end_y <= y && y < start_y;
     let crosses = rising || falling;
     if !crosses {
         return None;
     }
 
-    let bend = start.y - 2.0 * control.y + end.y;
-    let slope = 2.0 * (control.y - start.y);
-    let offset = start.y - y;
+    let bend = start_y - 2.0 * control_y + end_y;
+    let slope = 2.0 * (control_y - start_y);
+    let offset = start_y - y;
     let along = if bend.abs() < 1e-12 {
         -offset / slope
     } else {
@@ -146,7 +146,7 @@ fn cross([start, control, end]: [Point; 3], y: f64) -> Option<Crossing> {
     };
 
     let along = along.clamp(0.0, 1.0);
-    let x = start.lerp(control, along).lerp(control.lerp(end, along), along).x;
+    let x = curve.point(along)[0];
     let winding = if rising {
         1
     } else {
