@@ -1,5 +1,5 @@
 use super::*;
-use crate::colour::{Palette, Theme};
+use crate::colour::{Opacity, Palette, Theme};
 use crate::console::{Command, Console};
 use aethereal_tools::{CommandLine, FlagsFault, Sheets};
 
@@ -59,13 +59,41 @@ fn set_theme_reads_its_word_and_switches_the_palette() {
 }
 
 #[test]
+fn set_opacity_reads_its_word_and_preserves_theme_across_switches() {
+    // Catches `set_opacity` failing to parse its positional preset, resetting the active theme, or `set_theme`
+    // dropping a configured opacity preset.
+    let mut console = Console::default();
+    console.hear(Sheets { revision: 1, tools: vec![opacity_sheet()] });
+    let mut read = |line: &str| match console.submitted(line) {
+        Command::Call { input, .. } => from_bytes::<ChooseOpacity>(&input, &mut Budget::new(INPUT_BYTES)).ok(),
+        Command::Blank | Command::Shown(_) | Command::Clear | Command::Refused(_) => None,
+    };
+
+    assert_eq!(read("set_opacity solid").map(ChooseOpacity::choice), Some(OpacityChoice::Switch(Opacity::Solid)));
+    assert_eq!(read("set_opacity").map(ChooseOpacity::choice), Some(OpacityChoice::List));
+    assert_eq!(read("set_opacity glass"), None);
+
+    let (solid, answered) = chosen_opacity(&Palette::new(Theme::Slate), OpacityChoice::Switch(Opacity::Solid));
+    assert_eq!(solid, Palette::of(Theme::Slate, Opacity::Solid));
+    assert_eq!(answered.current, "solid");
+    assert_eq!(answered.opacities, ["translucent", "clear", "solid"]);
+
+    let (rethemed, _) = chosen(&solid, Choice::Switch(Theme::Stone));
+    assert_eq!(rethemed, Palette::of(Theme::Stone, Opacity::Solid));
+
+    let (kept, listed) = chosen_opacity(&rethemed, OpacityChoice::List);
+    assert_eq!(kept, rethemed);
+    assert_eq!(listed.current, "solid");
+}
+
+#[test]
 fn every_list_sheet_is_bounded() {
     // Catches a tool whose output carries an unbounded sequence without a limit and omitted count (ADR-0037).
     let sheets = OverlayTools::sheets().into_iter().chain(chat_sheets()).collect::<Vec<_>>();
     let refused: Vec<(&str, aethereal_tools::ListBoundFault)> = sheets
         .iter()
-        // `memory` already bounds its top-N meters with `most`; `set_theme` returns the fixed built-in theme list.
-        .filter(|sheet| !&["memory", "set_theme"].contains(&sheet.name.as_str()))
+        // `memory` already bounds its top-N meters with `most`; `set_theme` and `set_opacity` return fixed built-in lists.
+        .filter(|sheet| !&["memory", "set_theme", "set_opacity"].contains(&sheet.name.as_str()))
         .filter_map(|sheet| aethereal_tools::list_bound(sheet).err().map(|fault| (sheet.name.as_str(), fault)))
         .collect();
 

@@ -4,8 +4,8 @@
 //! toggled open, and hot-reloads in place via `Library` `publish` preserving state across `Upgrades::take_over`.
 
 use super::Overlay;
-use crate::colour::Theme;
-use crate::tools::{ChooseTheme, Mark, Memory, MemoryShown, OverlayTools, ThemesShown};
+use crate::colour::{Opacity, Theme};
+use crate::tools::{ChooseOpacity, ChooseTheme, Mark, Memory, MemoryShown, OpacitiesShown, OverlayTools, ThemesShown};
 use aethereal_actor::{Answered, Prepare, Render, Service, Services, Spares, Tick};
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_data::{Budget, FilePath, Kind, Plain, from_bytes, to_bytes};
@@ -249,6 +249,9 @@ fn bundled_overlay_pins_as_wasm_guest_serves_tools_and_renders() -> Result<(), U
     let themed: ThemesShown =
         call_tool(&mut harness, "set_theme", &ChooseTheme::naming(Theme::Slate))?.expect("set_theme succeeds");
     assert_eq!(themed.current, Theme::Slate.name());
+    let opacitied: OpacitiesShown =
+        call_tool(&mut harness, "set_opacity", &ChooseOpacity::naming(Opacity::Solid))?.expect("set_opacity succeeds");
+    assert_eq!(opacitied.current, Opacity::Solid.name());
 
     // Step through Hidden -> Band -> Console with backtick, stepping frames so the WASM guest reads `turn.recent()`,
     // lays out its full `view!` tree, and renders cleanly on noop wgpu without trapping.
@@ -277,6 +280,9 @@ fn bundled_overlay_hot_reloads_in_place_via_library_publish() -> Result<(), Unhe
     let themed: ThemesShown =
         call_tool(&mut harness, "set_theme", &ChooseTheme::naming(Theme::Slate))?.expect("set_theme succeeds");
     assert_eq!(themed.current, Theme::Slate.name());
+    let opacitied: OpacitiesShown =
+        call_tool(&mut harness, "set_opacity", &ChooseOpacity::naming(Opacity::Solid))?.expect("set_opacity succeeds");
+    assert_eq!(opacitied.current, Opacity::Solid.name());
 
     // Place a patched overlay module in `Code` and publish it through `LibraryTool`.
     code.put("overlay-v2.wasm", patched_overlay_wasm());
@@ -308,6 +314,9 @@ fn bundled_overlay_hot_reloads_in_place_via_library_publish() -> Result<(), Unhe
     let after: ThemesShown =
         call_tool(&mut harness, "set_theme", &ChooseTheme::listing())?.expect("set_theme query after reload");
     assert_eq!(after.current, Theme::Slate.name(), "theme must persist across hot-reload");
+    let after_opacity: OpacitiesShown =
+        call_tool(&mut harness, "set_opacity", &ChooseOpacity::listing())?.expect("set_opacity query after reload");
+    assert_eq!(after_opacity.current, Opacity::Solid.name(), "opacity must persist across hot-reload");
 
     // Still pinned once in Top.
     let listed: ScreenList = call_tool(&mut harness, "list_screens", &ListScreens)?.expect("list_screens");

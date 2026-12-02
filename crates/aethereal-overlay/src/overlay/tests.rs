@@ -6,12 +6,13 @@ use super::stats::{Columns, MOST_COLUMNS};
 use super::view::OverlayNode;
 use super::{Overlay, OverlayHost};
 use crate::chat::Open;
+use crate::colour::Opacity;
 use crate::colour::{Palette, Theme};
 use crate::console::Shade;
 use crate::layout::Scale;
 use crate::meters::{MOST_METER_COLUMNS, Meter};
 use crate::stop::Stop;
-use crate::tools::{ChooseTheme, GrantSession, NewSession, OverlayTools, RevokeSession};
+use crate::tools::{ChooseOpacity, ChooseTheme, GrantSession, NewSession, OverlayTools, RevokeSession};
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Held, Prepare, Render, Reply, Tick, Turn, actor, path};
 use aethereal_data::{Bound, Budget, Json, Plain, Schema, SchemaNodes, to_bytes};
 use aethereal_render::shape::ColourFormat;
@@ -516,6 +517,7 @@ fn the_worker_asks_the_overlay_for_a_session_s_theme_and_refuses_it_the_chat_s_w
     let session = Caller::Session { session: 1 };
 
     let themed = called(&mut harness, session, "set_theme", &ChooseTheme::naming(Theme::Stone))?;
+    let opacitied = called(&mut harness, session, "set_opacity", &ChooseOpacity::naming(Opacity::Solid))?;
     let palette = harness.state(overlay)?.palette;
     let worded = called(&mut harness, session, "new_session", &NewSession { name: String::from("more") })?;
     let granted =
@@ -524,7 +526,8 @@ fn the_worker_asks_the_overlay_for_a_session_s_theme_and_refuses_it_the_chat_s_w
     let expected = Err(String::from("the chat's words are the owner's, not session 1's"));
 
     assert_eq!(themed, Ok(()));
-    assert_eq!(palette, Palette::new(Theme::Stone));
+    assert_eq!(opacitied, Ok(()));
+    assert_eq!(palette, Palette::of(Theme::Stone, Opacity::Solid));
     assert_eq!(worded, expected);
     assert_eq!(granted, expected);
     assert_eq!(revoked, expected);

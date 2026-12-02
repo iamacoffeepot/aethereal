@@ -17,11 +17,13 @@
 //!   the chat's words ──> the owner's alone ──> ChatWord asked of the overlay ──> Worded ──> Called: done, or refused
 //! ```
 
+mod opacity;
 #[cfg(test)]
 mod tests;
 mod theme;
 mod words;
 
+pub use opacity::{ChooseOpacity, OpacitiesShown, OpacityChoice, chosen_opacity};
 pub use theme::{Choice, ChooseTheme, ThemesShown, chosen};
 pub use words::{ChatWord, GrantSession, NewSession, RevokeSession, Worded, chat_sheets};
 
@@ -31,6 +33,7 @@ use aethereal_actor::{
 };
 use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, from_bytes, to_bytes};
 use aethereal_tools::{Call, Called, Caller, Done, Output, ToolSheet, Tooling};
+use opacity::{SET_OPACITY, opacity_sheet};
 use std::collections::BTreeMap;
 use theme::{SET_THEME, theme_sheet};
 use words::{
@@ -117,7 +120,7 @@ pub struct Answering {
 
 /// The protocol [`Overlay`](crate::Overlay) speaks to its [`OverlayTools`] worker, whether native or running as a
 /// WebAssembly guest.
-#[protocol(Marked, Choice(answers = ThemesShown), ChatWord(answers = Worded))]
+#[protocol(Marked, Choice(answers = ThemesShown), OpacityChoice(answers = OpacitiesShown), ChatWord(answers = Worded))]
 pub struct OverlayControl;
 
 /// What the overlay's tools' worker is made from: a handle to its overlay under [`OverlayControl`].
@@ -146,6 +149,7 @@ enum Order {
     Mark(Mark),
     Memory(Memory),
     Theme(Choice),
+    Opacity(OpacityChoice),
     Word(ChatWord),
 }
 
@@ -165,6 +169,7 @@ impl OverlayTools {
             MARK => read(MARK, input).map(Order::Mark),
             MEMORY => read(MEMORY, input).map(Order::Memory),
             SET_THEME => read(SET_THEME, input).map(|choose: ChooseTheme| Order::Theme(choose.choice())),
+            SET_OPACITY => read(SET_OPACITY, input).map(|choose: ChooseOpacity| Order::Opacity(choose.choice())),
             NEW_SESSION => owned(call.caller)
                 .and_then(|()| read(NEW_SESSION, input))
                 .map(|new: NewSession| Order::Word(ChatWord::New { name: new.name })),
@@ -202,6 +207,12 @@ impl OverlayTools {
 
                 Ok(Reply::Later(later))
             }
+            Ok(Order::Opacity(choice)) => {
+                let (answering, later) = self.hold(turn);
+                turn.to(self.overlay).ask(&choice, &answering)?;
+
+                Ok(Reply::Later(later))
+            }
             Ok(Order::Word(word)) => {
                 let (answering, later) = self.hold(turn);
                 turn.to(self.overlay).ask(&word, &answering)?;
@@ -210,6 +221,20 @@ impl OverlayTools {
             }
             Err(why) => Ok(Reply::Now(Called::Refused(why))),
         }
+    }
+
+    /// The overlay chose the surface opacity preset, and answered the presets and the one in use; or no overlay answered.
+    #[answer]
+    fn opacities_shown(
+        &mut self,
+        (answered, answering): (Answered<OpacitiesShown>, Answering),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let called = match answered {
+            Answered::Yes(shown) => Called::output(turn, to_bytes(&shown)?),
+            Answered::No(_) => Called::Refused(String::from("the overlay ended before it could set its opacity")),
+        };
+        self.answer(answering, &called, turn)
     }
 
     /// The overlay chose the theme, and answered the themes and the one in use; or no overlay answered.
@@ -284,6 +309,7 @@ impl OverlayTools {
             ToolSheet::of::<Mark>(MARK, mark, Output::Value(SchemaNodes::of(&Done::SHAPE))),
             ToolSheet::of::<Memory>(MEMORY, &memory, Output::Value(SchemaNodes::of(&MemoryShown::SHAPE))),
             theme_sheet(),
+            opacity_sheet(),
         ]
     }
 

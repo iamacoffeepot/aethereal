@@ -8,7 +8,8 @@
 use super::Overlay;
 use super::console::Offering;
 use crate::tools::{
-    ChatWord, Choice, Marked, OverlayTools, OverlayToolsConfig, ThemesShown, Worded, chat_sheets, chosen,
+    ChatWord, Choice, Marked, OpacitiesShown, OpacityChoice, OverlayTools, OverlayToolsConfig, ThemesShown, Worded,
+    chat_sheets, chosen, chosen_opacity,
 };
 use aethereal_actor::{ActorRef, Beginning, Fault, Spawn, Turn, path};
 use aethereal_data::Kind;
@@ -51,11 +52,21 @@ impl Overlay {
         Ok(())
     }
 
-    /// A theme chosen through `set_theme`: the palette changed to the theme it names, for the next frame to draw in,
-    /// and answered the themes and the one in use.
+    /// A theme chosen through `set_theme`: the palette changed to the theme it names, preserving its surface opacity,
+    /// for the next frame to draw in, and answered the themes and the one in use.
     #[allow(clippy::unnecessary_wraps, reason = "its handler's body, which answers a fault as every handler does")]
     pub(super) fn handle_choice(&mut self, choice: Choice) -> Result<ThemesShown, Fault> {
         let (palette, shown) = chosen(&self.palette, choice);
+        self.palette = palette;
+
+        Ok(shown)
+    }
+
+    /// An opacity preset chosen through `set_opacity`: the palette rebuilt with that surface opacity, preserving its
+    /// theme, for the next frame to draw in, and answered the presets and the one in use.
+    #[allow(clippy::unnecessary_wraps, reason = "its handler's body, which answers a fault as every handler does")]
+    pub(super) fn handle_opacity_choice(&mut self, choice: OpacityChoice) -> Result<OpacitiesShown, Fault> {
+        let (palette, shown) = chosen_opacity(&self.palette, choice);
         self.palette = palette;
 
         Ok(shown)

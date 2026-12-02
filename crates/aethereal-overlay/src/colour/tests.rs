@@ -1,4 +1,5 @@
 use super::{Ink, Oklch, Palette, Surface, Theme, linear};
+use crate::colour::Opacity;
 use aethereal_render::text::Colour;
 use aethereal_ui::widgets::SELECTION_STRENGTH;
 
@@ -71,4 +72,30 @@ fn a_selection_is_seen_on_every_surface_a_selectable_line_lies_on_in_every_theme
             assert!(contrast >= SEEN_CONTRAST, "{theme:?} on {surface:?}: {contrast}");
         }
     }
+}
+
+#[test]
+fn surface_opacity_presets_scale_alphas_and_preserve_theme_across_switches() {
+    // Catches solid opacity leaving a semi-transparent surface, clear failing to be lighter than translucent, or
+    // switching theme/opacity resetting the other setting.
+    let translucent = Palette::of(Theme::Slate, Opacity::Translucent);
+    let clear = Palette::of(Theme::Slate, Opacity::Clear);
+    let solid = Palette::of(Theme::Slate, Opacity::Solid);
+
+    assert_eq!(translucent.surface(Surface::Band).alpha, 0.85);
+    assert_eq!(translucent.surface(Surface::Sheet).alpha, 0.96);
+    assert!(clear.surface(Surface::Band).alpha < translucent.surface(Surface::Band).alpha);
+    assert!(clear.surface(Surface::Sheet).alpha < translucent.surface(Surface::Sheet).alpha);
+    for surface in Surface::ALL {
+        assert_eq!(solid.surface(surface).alpha, 1.0, "{surface:?} must be opaque under Solid");
+    }
+
+    let rethemed = solid.with_theme(Theme::Stone);
+    assert_eq!(rethemed.theme(), Theme::Stone);
+    assert_eq!(rethemed.opacity(), Opacity::Solid);
+    assert_eq!(rethemed.surface(Surface::Band).alpha, 1.0);
+
+    let reopacitied = rethemed.with_opacity(Opacity::Clear);
+    assert_eq!(reopacitied.theme(), Theme::Stone);
+    assert_eq!(reopacitied.opacity(), Opacity::Clear);
 }
