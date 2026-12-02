@@ -1,5 +1,6 @@
 //! The native host's storage: a directory for each namespace, read whole or in ranges, stated, written, removed from,
-//! and listed on threads of its own (ADR-0032, ADR-0039, ADR-0054).
+//! and listed, the modules of `Code` and the files written in `Save`, on threads of its own (ADR-0032, ADR-0039,
+//! ADR-0054).
 
 #[cfg(test)]
 mod tests;
@@ -7,11 +8,11 @@ mod tests;
 use crate::Headless;
 use crate::blocking::{BlockingPool, Deliver, Oneshot};
 use crate::clock::wall_time_of;
-use aethereal_actor::{Service, Spares};
+use aethereal_actor::{Service, Spares, WallTime};
 use aethereal_data::{FilePath, Plain};
 use aethereal_files::{
-    ByteRange, Files, FilesConfig, Listing, Namespace, Part, Read, ReadPart, Reading, ReadingPart, Removing, Stat,
-    Stating, Storage, Unlisted, Unread, Unremoved, Unwritten, Writing,
+    ByteRange, FileEntry, Files, FilesConfig, Listing, ListingEntries, Namespace, Part, Read, ReadPart, Reading,
+    ReadingPart, Removing, Stat, Stating, Storage, Unlisted, Unread, Unremoved, Unwritten, Writing,
 };
 use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
 use std::collections::HashMap;
@@ -107,6 +108,8 @@ enum Asked {
     DiscardStaged { staging: PathBuf, delivery: Deliver<Result<(), Unwritten>> },
     /// List the files directly in `directory` that `namespace`'s listing holds.
     List { directory: PathBuf, namespace: Namespace, delivery: Deliver<Result<Vec<FilePath>, Unlisted>> },
+    /// List every regular file beneath `prefix` of the namespace whose directory is `root`, however deep.
+    ListEntries { root: PathBuf, prefix: Option<FilePath>, delivery: Deliver<Result<Vec<FileEntry>, Unlisted>> },
 }
 
 impl Directories {
@@ -275,6 +278,16 @@ impl Storage for Directories {
 
         Box::pin(async move { listing.await.unwrap_or(Err(Unlisted::Failed)) })
     }
+
+    fn list_entries<'a>(&'a self, namespace: Namespace, prefix: Option<&'a FilePath>) -> ListingEntries<'a> {
+        if !namespace.is_written() {
+            return Box::pin(future::ready(Err(Unlisted::NotListed)));
+        }
+        let (root, prefix) = (self.root(namespace).clone(), prefix.cloned());
+        let listing = self.ask(|delivery| Asked::ListEntries { root, prefix, delivery });
+
+        Box::pin(async move { listing.await.unwrap_or(Err(Unlisted::Failed)) })
+    }
 }
 
 /// Removes the sibling of each staged write still open, which no commit or discard will now come for.
@@ -341,6 +354,9 @@ fn run_asked(asked: Asked, most_bytes: usize) {
         }
         Asked::List { directory, namespace, delivery } => {
             delivery.deliver(list_whole(&directory, namespace).map_err(|error| unlisted(error.kind())));
+        }
+        Asked::ListEntries { root, prefix, delivery } => {
+            delivery.deliver(list_entries(&root, prefix));
         }
     }
 }
@@ -582,6 +598,51 @@ fn list_whole(directory: &Path, namespace: Namespace) -> io::Result<Vec<FilePath
     }
 
     Ok(namespace.listing(found))
+}
+
+/// Every regular file beneath `prefix` of the namespace whose directory is `root`, or beneath `root` with none, however
+/// deep, walked with a stack of the directories still to read rather than by recursion. Each name is taken by
+/// [`FileEntry::path_of`], so a hidden one, as a write's or a staged write's sibling is, or one no path spells, is left
+/// out, and a directory so named is not walked. A link is no regular file and is neither listed nor followed, so the
+/// walk never leaves the namespace or goes round a loop; nor is any other entry that is not a file or a directory. A
+/// file or a directory removed while it is walked is left out. A prefix naming nothing, or a file, is missing.
+fn list_entries(root: &Path, prefix: Option<FilePath>) -> Result<Vec<FileEntry>, Unlisted> {
+    let start = prefix.as_ref().map_or_else(|| root.to_path_buf(), |prefix| root.join(prefix.as_str()));
+    // Asked of the path itself, so a link at the prefix is no directory, as a link beneath it is not walked.
+    let found = fs::symlink_metadata(&start).map_err(|error| unlisted(error.kind()))?;
+    if !found.is_dir() {
+        return Err(Unlisted::Missing);
+    }
+    let mut entries = Vec::new();
+    let mut directories = vec![(start, prefix)];
+    while let Some((directory, at)) = directories.pop() {
+        let read = match fs::read_dir(&directory) {
+            Ok(read) => read,
+            // Removed since it was found: nothing beneath it is there to list.
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(_) => return Err(Unlisted::Failed),
+        };
+        for entry in read {
+            let entry = entry.map_err(|_| Unlisted::Failed)?;
+            let Some(path) = entry.file_name().to_str().and_then(|name| FileEntry::path_of(at.as_ref(), name)) else {
+                continue;
+            };
+            // Asked of the entry itself, not what a link there points at.
+            let metadata = match entry.metadata() {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                Err(_) => return Err(Unlisted::Failed),
+            };
+            if metadata.is_dir() {
+                directories.push((entry.path(), Some(path)));
+            } else if metadata.is_file() {
+                let modified = metadata.modified().map_or(WallTime::ZERO, wall_time_of);
+                entries.push(FileEntry { path, bytes: metadata.len(), modified });
+            }
+        }
+    }
+
+    Ok(FileEntry::in_order(entries))
 }
 
 /// Why a namespace was not listed, as the disk said.

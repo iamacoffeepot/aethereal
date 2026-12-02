@@ -168,7 +168,7 @@ unpin { hash }                            -> {}
 - **A rebuild is a check-in,** under the same name. Engines already running keep their build, held.
 - **Check-in executes nothing.** What a binary is, beyond its bytes, is known once it runs and links.
 - **The store's bytes are never read back through it.** An ask that answered them would make check-in a way to read any file the hub's user can, and would need this ADR revisited.
-- `Files` writes one namespace, `Save`. `Config`, and listing a directory, are still to come (ADR-0032).
+- `Files` writes one namespace, `Save`, and lists what is written in it beneath a prefix (ADR-0032: `ListEntries`). `Config` is still to come.
 - A file larger than the budget for blobs is written as a staged write, in parts that each fit it, and read back with ranged reads, a part at a time (ADR-0032).
 - A browser host has no store, as it has no processes to spawn.
 

@@ -127,7 +127,34 @@ impl Bootstrap<Headless> for Files {
 
 **What a host cannot do is an answer, never a difference an actor must know of.** Each host answers every request in the same `FileRead`. A native host's storage answers `Missing` for a file that is not there and `Failed` for a read the disk refused; a browser's answers `Missing` for a fetch the server answered 404, and `Failed` for one it could not make.
 
-**`Code` is listed, and no other namespace yet** (ADR-0054). `ListFiles { namespace }` is answered `FilesListed`: `Listed { paths }`, the files directly in the namespace whose names end in `.wasm`, sorted, its modules, and not the whole tree, since a build directory holds a second copy of each module beneath it; `NotListed` in the turn that asks, for a namespace that is not listed; `Missing`, for one with no directory natively or no manifest in a browser; or `Unavailable` or `Failed`, as a read is. Natively the storage reads the directory. A fetch cannot list, so in a browser it fetches `manifest` beneath the namespace's URL, one path a line, which the page's build writes from the page's `code/` by the same rule (`Manifest`). A listing is one piece of mail, so one past the engine's `read_limit` is answered `Failed`.
+**`Code`'s modules are listed** (ADR-0054). `ListFiles { namespace }` is answered `FilesListed`: `Listed { paths }`, the files directly in the namespace whose names end in `.wasm`, sorted, its modules, and not the whole tree, since a build directory holds a second copy of each module beneath it; `NotListed` in the turn that asks, for a namespace that is not listed; `Missing`, for one with no directory natively or no manifest in a browser; or `Unavailable` or `Failed`, as a read is. Natively the storage reads the directory. A fetch cannot list, so in a browser it fetches `manifest` beneath the namespace's URL, one path a line, which the page's build writes from the page's `code/` by the same rule (`Manifest`). A listing is one piece of mail, so one past the engine's `read_limit` is answered `Failed`.
+
+**The files of a namespace that is written are listed, beneath a prefix, each with its size and when it was last written.** An actor that keeps files it writes, such as a cache of built artifacts it prunes by age and size, or the records of sessions it numbers, must be able to find them without keeping its own list of them beside them, which a crash between a write and the write of the list leaves out of step with the files. `ListEntries` is a request of its own beside `ListFiles`, as `ReadRange` is beside `ReadFile`, so a listing of `Code`'s modules is spelled and answered as it was:
+
+```rust
+turn.to(files).ask(&ListEntries { namespace: Namespace::Save, prefix: Some(FilePath::new("cache")?) }, &Pruning)?;
+
+pub struct FileEntry { pub path: FilePath, pub bytes: u64, pub modified: WallTime }
+pub enum EntriesListed {
+    Listed { entries: Vec<FileEntry> },   // every file beneath the prefix, however deep, sorted by path
+    NotListed,                            // the namespace is not written: answered in the turn that asks, with no job run
+    Missing,                              // no directory of the namespace yet, or the prefix names nothing, or a file
+    Unavailable,
+    Failed,                               // as a listing of modules fails, or one larger than the engine's `read_limit`
+}
+
+pub trait Storage: Send + Sync {
+    // ..
+    fn list_entries<'a>(&'a self, namespace: Namespace, prefix: Option<&'a FilePath>) -> ListingEntries<'a>;   // the entries, or `Unlisted`
+}
+```
+
+- **An entry's path is the file's whole path in its namespace,** whatever prefix was listed, so it is read, read a range of, or removed as it stands. The entries are in one order on every host, sorted by path, each path once (`FileEntry::in_order`).
+- **What a listing walks is what a path can name.** Every host takes each name it finds by one rule (`FileEntry::path_of`): a name that begins with `.` is left out, and so is one whose path no `FilePath` spells, and a directory so named is not walked. So a write's sibling and a staged write's, each named with a leading `.`, are never listed while they are written, and a stray file no path could read neither appears nor fails the listing. A file or a directory removed while it is walked is left out.
+- **`modified` is the wall time the host's file system says the file was last written** (ADR-0001: `WallTime`), in milliseconds since the Unix epoch, the epoch when it says one before it. It orders files by age; like any wall time, it may go back when a clock is set back.
+- **Its job, `ScanEntries`, is private to `aethereal-files`,** beside `Scan`, on `Io`. A listing is one piece of mail, so one past the engine's `read_limit` is answered `Failed`, and an actor that keeps more files than that lists them a prefix at a time.
+- **Natively,** `Directories` walks the namespace's directory on its own threads, with a stack of the directories still to read: it lists each regular file with its length and its modification time, and neither lists nor follows a link, so the walk never leaves the namespace or goes round a loop. **In a browser,** `Fetching` walks the saves' directory of OPFS from the prefix's handle, iterating each directory's handles (`values()`), and reads each file's `size` and `lastModified`; a browser that refuses its storage answers `Unavailable`.
+- **It is a separate request, not a prefix on `ListFiles`.** `ListFiles` lists one level of `Code` by a rule of its own, files ending in `.wasm`, and answers paths alone, from a manifest in a browser; a listing of written files walks the whole tree and answers each file's size and time. One request for both would carry a prefix `Code` ignores and an answer whose sizes and times a module listing has no way to fill from a manifest.
 
 **A file of a namespace that is written is removed as it is written: by an ask of `Files`, through a job only it makes, in its place among the file's writes.** An actor that keeps a file it no longer needs, such as a screenshot of a ticket it deletes, must be able to remove it without reaching the host's disk itself, and a removal that overtook a write of the same file would leave the file there though the removal was answered:
 
@@ -155,10 +182,10 @@ pub enum Unremoved { Missing, ReadOnly, Unavailable, Failed }
 - **A directory is never removed.** A path naming one is answered `Missing`, as a read of it is, and the directories a removed file's path named are left as they are.
 - **Natively,** `Directories` removes the file on its own threads, the path itself and never what a link there points at, and syncs the directory it was in before it answers, so the removal outlasts a crash, as a write's rename does. **In a browser,** `Fetching` finds the file's handle in OPFS, so a directory of that name is `Missing`, and removes it from its directory with `removeEntry`; a browser that refuses its storage answers `Unavailable`, as it does a write. Both hosts remove, so neither answers `Unavailable` for want of a way to.
 
-**This record builds reading the files a program ships with, whole or a range at a time, stating a file, listing its modules, and removing a file that is written.** What comes after, each its own piece:
+**This record builds reading the files a program ships with, whole or a range at a time, stating a file, listing its modules, listing the files that are written, and removing a file that is written.** What comes after, each its own piece:
 
 - **Saving**, in the namespaces `Save` (built by ADR-0039) and `Config`, which are written: a directory natively, written whole by writing a sibling and renaming it over the file, and OPFS in a browser, whose writable stream replaces a file whole as it is closed. A browser that refuses its storage, as a private window or a sandboxed frame may, answers `Unavailable`.
-- **Listing the other namespaces**, `Assets` among them: a browser lists one from a manifest of the files the program ships, written when the page is built.
+- **Listing `Assets`**: a browser lists it from a manifest of the files the program ships, written when the page is built.
 - **A streamed read** (ADR-0017: `Stream`), over ranged reads, for a file read as it is played: the asker asks its parts one after another today.
 
 ## Consequences
@@ -172,13 +199,15 @@ pub enum Unremoved { Missing, ReadOnly, Unavailable, Failed }
 - The native storage holds a few threads of its own beside the runners' (its setting `readers`, four by default), which park when there is nothing to read.
 - A host makes its runners once its roots have bootstrapped (ADR-0029), so they are made with the storage the roots served, and no runner changes after it is made.
 - Two engines on one host share nothing through `Files`: each reads its namespaces' roots, and two that write one file write it as two programs would.
-- An actor keeps its files whole through `Files`, writing, reading, and removing them, and needs no job of its own that reaches the disk: one that did would lose the order `Files` keeps among a file's changes, and put host file code in an actor's crate.
+- A listing of written files costs a walk of the tree beneath its prefix, and a browser's a promise for each directory's handles and each file it reads the size of; an actor lists beneath the prefix it needs, not the whole namespace.
+- An actor keeps its files whole through `Files`, writing, reading, listing, and removing them, and needs no job of its own that reaches the disk: one that did would lose the order `Files` keeps among a file's changes, and put host file code in an actor's crate.
 - A browser's assets are fetched relative to the page, so a page served beside its assets, an artifact among them, reads them with no setting.
 
 ## Alternatives considered
 
 - **A capability with a controller and a source** (ADR-0019: `Controller`, `Requests`): `Files` pushes each read to the host, and the host's storage brings each result back on a feed. It is how windows are made, but a window is a resource the host makes, and a read is bytes in and bytes out. It would write again, in each host, what jobs already give: running work off the steps, holding it in flight, and answering it.
 - **A stat as a range of no bytes,** `ReadRange { bytes: 0, .. }`, whose answer already says the file's total. It would say no time of change, and a browser whose server serves no ranges would fetch the whole file to learn its size.
+- **A prefix on `ListFiles`, with each path's size and time in `FilesListed`.** One request for both listings, but `Code`'s would ignore the prefix, and a browser's, read from a manifest, would have no size or time to answer.
 - **A range on `ReadFile`, `range: Option<ByteRange>`.** One request for both, but every whole read would spell the range it does not ask for, and a whole read's answer would carry a total it does not need.
 - **A job any actor may run, with a path to a file.** No capability. Every actor could then read any path the host can, which is what the namespaces exist to stop.
 - **Each host's code in the job, chosen by `target_arch`.** No storage on `Running`. The browser's fetch would then be built into a crate every guest builds, and a guest built for the browser's machine would carry it.

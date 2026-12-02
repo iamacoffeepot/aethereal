@@ -1,15 +1,14 @@
 //! The browser's storage: the program's assets and guest modules fetched relative to the page, whole or a range at a
 //! time, or stated by a `HEAD` request, the modules listed from a manifest beside them, and its saves in the origin
-//! private file system (ADR-0032, ADR-0039, ADR-0054).
+//! private file system, listed by walking it (ADR-0032, ADR-0039, ADR-0054).
 
-use aethereal_actor::Spares;
-use aethereal_actor::WallTime;
+use aethereal_actor::{Spares, WallTime};
 use aethereal_data::{FilePath, Plain};
 use aethereal_files::{
-    ByteRange, Listing, Manifest, Namespace, Part, Read, ReadPart, Reading, ReadingPart, Removing, Stat, Stating,
-    Storage, Unlisted, Unread, Unremoved, Unwritten, Writing,
+    ByteRange, FileEntry, Listing, ListingEntries, Manifest, Namespace, Part, Read, ReadPart, Reading, ReadingPart,
+    Removing, Stat, Stating, Storage, Unlisted, Unread, Unremoved, Unwritten, Writing,
 };
-use js_sys::{Date, Promise, Reflect, Uint8Array};
+use js_sys::{AsyncIterator, Date, IteratorNext, Promise, Reflect, Uint8Array};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future;
@@ -20,8 +19,8 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
     AbortController, Blob, DomException, File, FileSystemCreateWritableOptions, FileSystemDirectoryHandle,
-    FileSystemFileHandle, FileSystemGetDirectoryOptions, FileSystemGetFileOptions, FileSystemWritableFileStream,
-    Headers, RequestInit, Response, StorageManager,
+    FileSystemFileHandle, FileSystemGetDirectoryOptions, FileSystemGetFileOptions, FileSystemHandle,
+    FileSystemWritableFileStream, Headers, RequestInit, Response, StorageManager,
 };
 
 /// The directory of the origin private file system the program's saves are in, so each namespace written there has a
@@ -274,6 +273,13 @@ impl Storage for Fetching {
             Namespace::Assets | Namespace::Save => Box::pin(future::ready(Err(Unlisted::NotListed))),
         }
     }
+
+    fn list_entries<'a>(&'a self, namespace: Namespace, prefix: Option<&'a FilePath>) -> ListingEntries<'a> {
+        match namespace {
+            Namespace::Assets | Namespace::Code => Box::pin(future::ready(Err(Unlisted::NotListed))),
+            Namespace::Save => Box::pin(async move { list_saved(prefix).await.map_err(Unlisted::from) }),
+        }
+    }
 }
 
 /// What `namespace` lists from the manifest at `url`: missing when the server answers it is not found, as a page
@@ -523,6 +529,17 @@ impl From<Refused> for Unread {
     }
 }
 
+/// A listing that found nothing at its prefix, or a file there, had nothing to list.
+impl From<Refused> for Unlisted {
+    fn from(refused: Refused) -> Self {
+        match refused {
+            Refused::Missing => Self::Missing,
+            Refused::Unavailable => Self::Unavailable,
+            Refused::Failed => Self::Failed,
+        }
+    }
+}
+
 /// A write that found a file where a directory was asked for, or a directory where its file was, could not be done.
 impl From<Refused> for Unwritten {
     fn from(refused: Refused) -> Self {
@@ -732,6 +749,75 @@ async fn remove_saved(path: &FilePath) -> Result<(), Unremoved> {
     JsFuture::from(directory.remove_entry(name)).await.map_err(|error| Unremoved::from(refused(&error)))?;
 
     Ok(())
+}
+
+/// Every file of the saves beneath the directory `prefix` names, or beneath their root with none, however deep, walked
+/// with a stack of the directories still to read rather than by recursion. Each name is taken by
+/// [`FileEntry::path_of`], so a hidden one, or one no path spells, is left out, and a directory so named is not walked.
+/// A file or a directory removed while it is walked is left out. No directory of the saves yet, or a prefix naming
+/// nothing or a file, is missing.
+async fn list_saved(prefix: Option<&FilePath>) -> Result<Vec<FileEntry>, Refused> {
+    let folders = prefix.map(FilePath::as_str).into_iter().flat_map(|prefix| prefix.split('/'));
+    let mut start = storage_root().await?;
+    for folder in iter::once(SAVES).chain(folders) {
+        start = resolved(start.get_directory_handle(folder)).await?;
+    }
+    let mut entries = Vec::new();
+    let mut directories = vec![(start, prefix.cloned())];
+    while let Some((directory, at)) = directories.pop() {
+        let handles = directory.values();
+        loop {
+            let next = match next_of(&handles).await {
+                Ok(next) => next,
+                // Removed since it was found: nothing beneath it is there to list.
+                Err(Refused::Missing) => break,
+                Err(refused) => return Err(refused),
+            };
+            if next.done() {
+                break;
+            }
+            let Ok(handle) = next.value().dyn_into::<FileSystemHandle>() else {
+                continue;
+            };
+            let Some(path) = FileEntry::path_of(at.as_ref(), &handle.name()) else {
+                continue;
+            };
+            if let Some(found) = handle.dyn_ref::<FileSystemDirectoryHandle>() {
+                directories.push((found.clone(), Some(path)));
+                continue;
+            }
+            let Some(found) = handle.dyn_ref::<FileSystemFileHandle>() else {
+                continue;
+            };
+            match entry_of(found, path).await {
+                Ok(entry) => entries.push(entry),
+                // Removed since it was found.
+                Err(Refused::Missing) => {}
+                Err(refused) => return Err(refused),
+            }
+        }
+    }
+
+    Ok(FileEntry::in_order(entries))
+}
+
+/// The next of `handles`, a directory's entries, as its iterator resolves it.
+async fn next_of(handles: &AsyncIterator) -> Result<IteratorNext, Refused> {
+    let promise = handles.next().map_err(|error| refused(&error))?;
+    let next = JsFuture::from(promise).await.map_err(|error| refused(&error))?;
+
+    Ok(next.unchecked_into())
+}
+
+/// The entry of the file `handle` is, at `path`: its size, and when it was last written.
+async fn entry_of(handle: &FileSystemFileHandle, path: FilePath) -> Result<FileEntry, Refused> {
+    let file: File = resolved(handle.get_file()).await?;
+    // A size and a time are whole numbers far below where an `f64` stops counting each one; a time before the epoch is
+    // cast to the epoch.
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "each is a whole, positive number")]
+    let (bytes, millis) = (file.size() as u64, file.last_modified() as u64);
+
+    Ok(FileEntry { path, bytes, modified: WallTime::from_millis(millis) })
 }
 
 /// Waits for `step`, a promise of `stream`'s; one that fails aborts the stream, which leaves its file as it was.

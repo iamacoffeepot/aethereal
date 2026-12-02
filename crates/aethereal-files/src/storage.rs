@@ -1,6 +1,7 @@
 //! The host's storage, which the file capability's reads, stats, writes, and listings are done through: a service
 //! the host serves its jobs (ADR-0032, ADR-0034, ADR-0039, ADR-0054).
 
+use crate::FileEntry;
 use aethereal_actor::{Spares, WallTime};
 use aethereal_data::{FilePath, Plain};
 use std::future::Future;
@@ -29,8 +30,9 @@ impl Namespace {
         }
     }
 
-    /// Whether its files are listed: `Code`'s are, so the program's modules can be found; `Assets`' and `Save`'s are
-    /// not yet.
+    /// Whether its files are listed by [`ListFiles`](crate::ListFiles): `Code`'s are, so the program's modules can be
+    /// found; `Assets`' and `Save`'s are not. `Save`'s, as a namespace written, are listed by
+    /// [`ListEntries`](crate::ListEntries) instead.
     #[must_use]
     pub const fn is_listed(self) -> bool {
         match self {
@@ -77,12 +79,13 @@ pub enum Unread {
     Failed,
 }
 
-/// Why a namespace was not listed.
+/// Why a namespace was not listed, or the files written in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unlisted {
-    /// The namespace is not listed, as `Assets` is not.
+    /// The namespace is not listed, as `Assets` is not; or, for its entries, it is not written.
     NotListed,
-    /// The namespace has nothing to list from: no directory natively, and no manifest in a browser.
+    /// The namespace has nothing to list from: no directory natively, and no manifest in a browser; or, for its
+    /// entries, no directory, or none at the prefix asked.
     Missing,
     /// The host has nowhere to list it from.
     Unavailable,
@@ -207,6 +210,10 @@ pub type Stating<'a> = Pin<Box<dyn Future<Output = Result<Stat, Unread>> + 'a>>;
 /// listed.
 pub type Listing<'a> = Pin<Box<dyn Future<Output = Result<Vec<FilePath>, Unlisted>> + 'a>>;
 
+/// A listing of the files written in a namespace beneath a prefix, as its storage does it: each file's entry, sorted
+/// by path, or why they were not listed.
+pub type ListingEntries<'a> = Pin<Box<dyn Future<Output = Result<Vec<FileEntry>, Unlisted>> + 'a>>;
+
 /// A write of a file, as its storage does it: done, or why it was not written.
 pub type Writing<'a> = Pin<Box<dyn Future<Output = Result<(), Unwritten>> + 'a>>;
 
@@ -291,4 +298,13 @@ pub trait Storage: Send + Sync {
     /// its directory; in a browser, of the paths its [`Manifest`](crate::Manifest) names. A namespace that is not
     /// listed is refused [`Unlisted::NotListed`].
     fn list(&self, namespace: Namespace) -> Listing<'_>;
+
+    /// Lists every regular file in `namespace`, a namespace that is written, beneath the directory `prefix` names, or
+    /// beneath its root with none, however deep, each with its path from the namespace's root, its size, and when it was
+    /// last written, in [`FileEntry::in_order`]. It walks by [`FileEntry::path_of`], so a hidden name, as a write's or a
+    /// staged write's sibling is, and a name no path spells are left out, a hidden directory or one no path spells is not
+    /// walked, and neither fails the listing. A file removed while it is walked is left out. A namespace that is not
+    /// written is refused [`Unlisted::NotListed`]; one with no directory, or a prefix naming no directory, nothing or a
+    /// file, is [`Unlisted::Missing`].
+    fn list_entries<'a>(&'a self, namespace: Namespace, prefix: Option<&'a FilePath>) -> ListingEntries<'a>;
 }
