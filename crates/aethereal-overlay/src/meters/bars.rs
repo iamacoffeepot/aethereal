@@ -5,8 +5,9 @@
 //! actor holds bytes unsent, the trough is drawn empty.
 
 use super::Held;
-use crate::chart::{Fill, push};
-use crate::colour::{Ink, Palette};
+use crate::chart::push;
+use aethereal_lattice::controls::Fill;
+use aethereal_lattice::palette::{Ink, Palette};
 use aethereal_math::{Rect2, Vec2};
 
 /// How opaque a bar's trough, and a history's, is drawn, dim: faint, as the fill or bars over it carry the

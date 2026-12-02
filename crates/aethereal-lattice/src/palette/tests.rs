@@ -1,5 +1,4 @@
-use super::{Ink, Oklch, Palette, Surface, Theme, linear};
-use crate::colour::Opacity;
+use super::{Ink, Oklch, Opacity, Palette, Surface, Theme, linear};
 use aethereal_render::text::Colour;
 use aethereal_ui::widgets::SELECTION_STRENGTH;
 

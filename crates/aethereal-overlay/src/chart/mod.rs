@@ -13,9 +13,10 @@ mod widget;
 
 pub use widget::{ChartShown, FrameChart};
 
-use crate::colour::{Ink, Palette};
 use crate::frames::{Column, Slide};
 use crate::layout::Scale;
+use aethereal_lattice::controls::Fill;
+use aethereal_lattice::palette::{Ink, Palette};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::stats::FrameBudget;
 use aethereal_render::text::Colour;
@@ -49,13 +50,6 @@ const TICK_PIXELS: f32 = 2.0;
 /// How opaque the line at twice the budget is drawn, dim: faint, a guide to a doubling over the budget, as
 /// the figures beneath the chart carry the numbers.
 const TWICE_BUDGET_OPACITY: f32 = 0.15;
-
-/// One box the overlay's own drawing fills, in the window's pixels, and its colour.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Fill {
-    pub area: Rect2,
-    pub colour: Colour,
-}
 
 /// Appends to `fills` the frame chart in `area`, at `scale`, in `palette`: a faint dim line at twice `budget`; each of
 /// `columns`, scaled against it; and the dashed budget line, in the text's ink, drawn lighter when the budget is a

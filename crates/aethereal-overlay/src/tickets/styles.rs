@@ -1,25 +1,16 @@
-//! Layout and visual styles specific to [`TicketBar`](super::TicketBar).
+//! The layouts specific to [`TicketBar`](super::TicketBar), each panel's colours taken from the design system's
+//! styles it starts from (ADR-0060), so its markup names a panel and never repeats its surface and edge.
 //!
-//! Shared buttons, chips, text inputs, grips, and rules live in [`crate::widgets`].
+//! Shared text, buttons, chips, inputs, grips, rules, and rows are the design system's (`aethereal_lattice`).
 
-use aethereal_render::text::Font;
+use aethereal_lattice::palette::{Ink, Palette, Surface};
+use aethereal_lattice::styles::{gap, mono_small, pad, surfaced};
 use aethereal_ui::prelude::*;
-
-fn pad(l: f32, r: f32, t: f32, b: f32) -> Edges<Space> {
-    Edges { left: Space::Pixels(l), right: Space::Pixels(r), top: Space::Pixels(t), bottom: Space::Pixels(b) }
-}
-
-pub(super) fn gap(c: f32, r: f32) -> Gap {
-    Gap { rows: Space::Pixels(r), columns: Space::Pixels(c) }
-}
 
 aethereal_ui::style! {
     pub whole { width: Length::Share(1.0), height: Length::Share(1.0) }
-    pub mono { font: Font::Mono, font_size: 13.0, shrink: 0.0, text_flow: Flow::Unbroken }
-    pub mono_small { font: Font::Mono, font_size: 12.0, shrink: 0.0, text_flow: Flow::Unbroken }
-    pub mono_wrap { font: Font::Mono, font_size: 13.0 }
-    pub mono_wrap_small { font: Font::Mono, font_size: 12.0 }
-    pub mono_accent { font: Font::Mono, font_size: 12.0, text_flow: Flow::Unbroken }
+    /// A label on one line that may shrink, as a ticket's number and its comments' authors do.
+    pub mono_accent(p: &Palette, ink: Ink): mono_small(p, ink) { shrink: 1.0 }
 
     pub dock_anchor {
         width: Length::Share(1.0),
@@ -29,13 +20,13 @@ aethereal_ui::style! {
         gap: gap(0.0, 22.0),
     }
 
-    pub collapsed_pill {
+    pub collapsed_pill(p: &Palette): surfaced(p, Surface::Sheet, Ink::Divider) {
         radius: 14.0,
         padding: pad(14.0, 14.0, 5.0, 5.0),
         align_items: Alignment::Center,
     }
 
-    pub preview_shell {
+    pub preview_shell(p: &Palette): surfaced(p, Surface::Sheet, Ink::Lichen) {
         radius: 6.0,
         gap: gap(0.0, 0.0),
     }
@@ -50,7 +41,7 @@ aethereal_ui::style! {
         align_items: Alignment::Center,
         shrink: 0.0,
     }
-    pub preview_image_btn {
+    pub preview_image_btn(p: &Palette): surfaced(p, Surface::Deepest, Ink::Divider) {
         radius: 4.0,
         padding: pad(4.0, 4.0, 4.0, 4.0),
         justify_content: Distribute::Center,
@@ -65,14 +56,14 @@ aethereal_ui::style! {
         gap: gap(0.0, 7.0),
         shrink: 0.0,
     }
-    pub comments_box {
+    pub comments_box(p: &Palette): surfaced(p, Surface::Deepest, Ink::Divider) {
         width: Length::Share(1.0),
         radius: 4.0,
         padding: pad(8.0, 8.0, 5.0, 5.0),
         gap: gap(0.0, 4.0),
     }
 
-    pub tray_shell {
+    pub tray_shell(p: &Palette): surfaced(p, Surface::Sheet, Ink::Divider) {
         radius: 6.0,
         gap: gap(0.0, 0.0),
     }
@@ -82,14 +73,6 @@ aethereal_ui::style! {
         gap: gap(0.0, 8.0),
     }
 
-    pub row_bar { gap: gap(6.0, 0.0), align_items: Alignment::Center }
-    pub row_wrap { gap: gap(6.0, 4.0), align_items: Alignment::Center, wrap: true }
-    pub row_between {
-        width: Length::Share(1.0),
-        justify_content: Distribute::SpaceBetween,
-        align_items: Alignment::Center,
-        gap: gap(10.0, 0.0),
-    }
     pub label_col {
         width: Length::Pixels(86.0),
         gap: gap(5.0, 0.0),
@@ -118,7 +101,7 @@ aethereal_ui::style! {
         justify_content: Distribute::Center,
         align_items: Alignment::Center,
     }
-    pub list_row_card {
+    pub list_row_card(p: &Palette, surface: Surface, edge: Ink): surfaced(p, surface, edge) {
         width: Length::Share(1.0),
         radius: 4.0,
         padding: pad(10.0, 10.0, 6.0, 6.0),
@@ -133,7 +116,7 @@ aethereal_ui::style! {
         grow: 1.0,
         gap: gap(0.0, 2.0),
     }
-    pub paint_strip {
+    pub paint_strip(p: &Palette): surfaced(p, Surface::Deepest, Ink::Divider) {
         width: Length::Share(1.0),
         radius: 4.0,
         padding: pad(8.0, 8.0, 5.0, 5.0),

@@ -28,8 +28,8 @@ pub use logs::{Alerts, Logged};
 pub use mode::Mode;
 pub use scrollback::{Piece, Row, Shade};
 
-use crate::colour::Ink;
 use aethereal_data::{Budget, Plain, SchemaNodes};
+use aethereal_lattice::palette::Ink;
 use aethereal_tools::{Output, Sheets, print_image, print_value};
 use completion::Completion;
 use history::History;

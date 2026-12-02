@@ -2,8 +2,8 @@
 //! `solid`) for the next frame; named nothing, it lists the presets and says which is in use. Offered in every engine,
 //! trusted or not, and called by anyone: it changes nothing but how this engine's overlay looks.
 
-use crate::colour::{Opacity, Palette};
 use aethereal_data::{Plain, Schema, SchemaNodes};
+use aethereal_lattice::palette::{Opacity, Palette};
 use aethereal_tools::{Output, ToolSheet};
 
 /// The tool that sets the overlay's panel opacity preset.

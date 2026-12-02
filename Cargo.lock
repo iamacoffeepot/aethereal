@@ -209,6 +209,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "aethereal-lattice"
+version = "0.1.0"
+dependencies = [
+ "aethereal-data",
+ "aethereal-math",
+ "aethereal-render",
+ "aethereal-ui",
+ "aethereal-window",
+]
+
+[[package]]
 name = "aethereal-library"
 version = "0.1.0"
 dependencies = [
@@ -262,6 +273,7 @@ dependencies = [
  "aethereal-data",
  "aethereal-files",
  "aethereal-guest-build",
+ "aethereal-lattice",
  "aethereal-library",
  "aethereal-link",
  "aethereal-math",

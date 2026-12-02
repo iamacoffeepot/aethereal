@@ -8,14 +8,14 @@ use super::events::__TicketBarEventArgs;
 use super::logs::{LogsTab, LogsTabProps};
 use super::paint::{Paint, PaintProps};
 use super::styles::{
-    collapsed_pill, dock_anchor, empty_list_box, gap, list_row_card, list_scroll, mono, mono_accent, mono_small,
-    mono_wrap, mono_wrap_small, row_bar, row_between, row_body_col, row_wrap, tray_body, tray_shell, whole,
+    collapsed_pill, dock_anchor, empty_list_box, list_row_card, list_scroll, mono_accent, row_body_col, tray_body,
+    tray_shell, whole,
 };
 use super::{BarTab, PaintCanvas, TicketBar, TicketsFilter};
-use crate::colour::{Ink, Surface};
-use crate::widgets::{
-    ChipButton, ChromeButton, ChromeTab, GripBar, Lightbox, LightboxProps, RuleH, RuleV, TagBadge, Tone,
-};
+use crate::widgets::{Lightbox, LightboxProps};
+use aethereal_lattice::controls::{ChipButton, ChromeButton, ChromeTab, GripBar, RuleH, RuleV, TagBadge, Tone};
+use aethereal_lattice::palette::Ink;
+use aethereal_lattice::styles::{gap, mono, mono_small, mono_wrap, mono_wrap_small, row_bar, row_between, row_wrap};
 use aethereal_ui::prelude::*;
 use aethereal_ui::widgets::Rich;
 
@@ -47,22 +47,15 @@ aethereal_ui::view! { TicketBar, ui,
             // Collapsed pill
             Button {
                 show: !self.prefs.expanded,
-                style: collapsed_pill {
-                    background: self.surface(Surface::Sheet),
-                    border: self.divider_border(),
-                },
+                style: collapsed_pill(&self.palette),
                 click => self.expand(),
-                Rich { .., style: mono, runs: self.collapsed_runs(), flow: Flow::Unbroken }
+                Rich { .., style: mono(&self.palette, Ink::Text), runs: self.collapsed_runs(), flow: Flow::Unbroken }
             }
 
             // Expanded Ticket Bar (resizable via top GripBar + scale/width/dock controls)
             Column {
                 show: self.prefs.expanded,
-                style: tray_shell {
-                    width: self.tray_width(),
-                    background: self.surface(Surface::Sheet),
-                    border: self.divider_border(),
-                },
+                style: tray_shell(&self.palette) { width: self.tray_width() },
                 GripBar { show: self.prefs.tab != BarTab::New, palette: self.palette, change => self.resize_tray() }
                 Column { style: tray_body,
                     Row { style: row_between,
@@ -103,7 +96,7 @@ aethereal_ui::view! { TicketBar, ui,
                         }
                         Row { style: row_bar,
                             ChromeButton { palette: self.palette, tone: Tone::Muted, click => self.step_scale(-0.25), "A-" }
-                            Text { style: mono_small { colour: self.ink(Ink::Dim) }, "{self.scale_label()}" }
+                            Text { style: mono_small(&self.palette, Ink::Dim), "{self.scale_label()}" }
                             ChromeButton { palette: self.palette, tone: Tone::Muted, click => self.step_scale(0.25), "A+" }
                             ChromeButton { palette: self.palette, tone: Tone::raised_if(self.prefs.wide), click => || self.prefs.wide = !self.prefs.wide, "Wide" }
                             ChromeButton { palette: self.palette, tone: Tone::raised_if(self.prefs.dock_top), click => || self.prefs.dock_top = !self.prefs.dock_top, if self.prefs.dock_top { "Bottom" } else { "Top" } }
@@ -130,13 +123,13 @@ aethereal_ui::view! { TicketBar, ui,
                             out => self.composed(),
                         }
                         self.paint: Paint { show: self.paint.shows_strip(), palette: self.palette, out => self.painted() }
-                        Text { show: !self.toast.is_empty(), style: mono_accent { colour: self.ink(Ink::Dim) }, "{self.toast}" }
+                        Text { show: !self.toast.is_empty(), style: mono_accent(&self.palette, Ink::Dim), "{self.toast}" }
                     }
 
                     // Tab 2: Tickets List
                     Column { show: self.prefs.tab == BarTab::Tickets, style: row_between { gap: gap(0.0, 6.0) },
                         Row { show: self.has_filter_tags(), style: row_wrap { width: Length::Share(1.0) },
-                            Text { style: mono_small { colour: self.ink(Ink::Dim) }, "Filter:" }
+                            Text { style: mono_small(&self.palette, Ink::Dim), "Filter:" }
                             ChipButton { palette: self.palette, tone: Tone::chip_if(self.filter_tag.is_empty()), click => || self.filter_tag.clear(), "All Tags" }
                             Row { style: row_wrap, items: self.filter_tag_chips() as ft key ft.key,
                                 ChipButton { palette: self.palette, tone: Tone::chip_if(ft.active), click => self.select_filter_tag(ft.idx), "{ft.label}" }
@@ -146,7 +139,7 @@ aethereal_ui::view! { TicketBar, ui,
                             show: !self.has_visible_tickets(),
                             style: empty_list_box { height: self.list_max_height() },
                             Text {
-                                style: mono_wrap { colour: self.ink(Ink::Dim) },
+                                style: mono_wrap(&self.palette, Ink::Dim),
                                 "No tickets match this filter — switch to + New to file one."
                             }
                         }
@@ -155,26 +148,23 @@ aethereal_ui::view! { TicketBar, ui,
                             style: list_scroll { height: self.list_max_height() },
                             items: self.visible_tickets() as row key row.id,
                             Button {
-                                style: list_row_card {
-                                    background: self.row_bg(row.selected),
-                                    border: self.row_border(row.selected),
-                                },
+                                style: list_row_card(&self.palette, row.surface(), row.edge()),
                                 click => self.select_ticket(row.id),
                                 Column { style: row_body_col,
                                     Row { style: row_between,
                                         Row { style: row_bar,
-                                            Text { style: mono_accent { colour: self.ink(Ink::Lichen) }, "#{row.id}" }
+                                            Text { style: mono_accent(&self.palette, Ink::Lichen), "#{row.id}" }
                                             Row { style: row_bar, items: row.tags as tag key tag.key,
                                                 TagBadge { palette: self.palette, "{tag.label}" }
                                             }
-                                            Text { style: mono_small { colour: self.ink(Ink::Dim) }, "({row.status_tag})" }
+                                            Text { style: mono_small(&self.palette, Ink::Dim), "({row.status_tag})" }
                                         }
-                                        Text { style: mono_small { colour: self.ink(Ink::Dim) }, "{row.meta}" }
+                                        Text { style: mono_small(&self.palette, Ink::Dim), "{row.meta}" }
                                     }
-                                    Text { style: mono_wrap { colour: self.ink(Ink::Text) }, "{row.body}" }
+                                    Text { style: mono_wrap(&self.palette, Ink::Text), "{row.body}" }
                                     Text {
                                         show: row.has_reply_preview,
-                                        style: mono_wrap_small { colour: self.ink(Ink::Lichen) },
+                                        style: mono_wrap_small(&self.palette, Ink::Lichen),
                                         "{row.reply_preview}"
                                     }
                                 }

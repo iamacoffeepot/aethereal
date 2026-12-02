@@ -1,9 +1,9 @@
-//! [`StatusIcon`]: the small shape before a session's tab's title that marks its status (ADR-0057: The console is the
-//! chat). The engine has no font with such symbols, so each is drawn as quads, rounded to circles where it is round,
-//! centred in its box, which its style makes a fixed slot so the title beside it never moves as the shape changes.
+//! [`StatusIcon`]: a small shape that marks a status, as the one before a session's tab's title does (ADR-0057: The
+//! console is the chat). The engine has no font with such symbols, so each is drawn as quads, rounded to circles where
+//! it is round, centred in its box, which its style makes a fixed slot so the title beside it never moves as the shape
+//! changes.
 
-use crate::chart::Fill;
-use crate::widgets::paint;
+use super::{Fill, paint};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::text::Colour;
 use aethereal_ui::{Arrange, Draws, Laid, Quad, Sample, Stateless, Style, Widget};
@@ -34,7 +34,7 @@ pub enum Shape {
     Dash,
     /// A small square, slightly rounded.
     Square,
-    /// Nothing: the console's own tab, which has no status.
+    /// Nothing: what has no status, as the console's own tab.
     Blank,
 }
 

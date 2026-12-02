@@ -196,6 +196,7 @@ The owner's sent lines read the same in the console's own tab and a session's: `
 
 - **`aethereal-overlay`,** a crate of its own. It reads the window, the renderer, the tools, and the lifecycle, and both the desktop and browser chassis list it, so no capability's crate can hold it.
 - **`Tools` lives in `aethereal-tools`; the key cascade in `aethereal-window`; frame statistics in `aethereal-render`; `EngineStats` in `aethereal-substrate`.** Each is useful without the overlay.
+- **Its palette, the styles that colour by it, and its chrome controls live in `aethereal-lattice`** (ADR-0060), so another crate's screens share its look without its dependencies.
 
 ## Consequences
 

@@ -3,11 +3,12 @@
 //! the swatches, the sizes, and undo, redo, and clear. Its holder draws the strokes with [`PaintCanvas`](super::PaintCanvas)
 //! wherever they belong, and hands each of the canvas's drags to [`Paint::on_draw`].
 
-use super::styles::{paint_strip, row_bar, swatch};
+use super::styles::{paint_strip, swatch};
 use super::{DrawTool, SIZES, SWATCHES, Stroke};
-use crate::colour::{Ink, Palette, Surface};
-use crate::widgets::{ChromeButton, RuleV, Tone};
 use aethereal_data::Plain;
+use aethereal_lattice::controls::{ChromeButton, RuleV, Tone};
+use aethereal_lattice::palette::{Ink, Palette};
+use aethereal_lattice::styles::row_bar;
 use aethereal_link::TicketMarkup;
 use aethereal_math::Vec2;
 use aethereal_render::text::Colour;
@@ -83,10 +84,7 @@ impl Default for Paint {
 
 aethereal_ui::part! { Paint, (palette: Palette) -> PaintOut,
     Row {
-        style: paint_strip {
-            background: palette.surface(Surface::Deepest),
-            border: palette.border(Ink::Divider),
-        },
+        style: paint_strip(&palette),
         Row { style: row_bar,
             ChromeButton { palette: palette, tone: Tone::selected_if(self.tool == DrawTool::Navigate), click => self.pick_tool(DrawTool::Navigate), "Nav" }
             ChromeButton { palette: palette, tone: Tone::selected_if(self.tool == DrawTool::Brush), click => self.pick_tool(DrawTool::Brush), "Pen" }

@@ -1,10 +1,10 @@
 //! [`ConfirmButton`], a part (ADR-0056: Parts) for an action that cannot be taken back: a danger button that asks
 //! first, turning into a confirm button and a cancel button, and hands up [`Confirmed`] only from the confirm.
 
-use super::chrome::gap;
-use super::{ChromeButton, Tone};
-use crate::colour::Palette;
 use aethereal_data::Plain;
+use aethereal_lattice::controls::{ChromeButton, Tone};
+use aethereal_lattice::palette::Palette;
+use aethereal_lattice::styles::gap;
 use aethereal_ui::prelude::*;
 
 /// What a [`ConfirmButton`] hands up when the owner confirms its action.

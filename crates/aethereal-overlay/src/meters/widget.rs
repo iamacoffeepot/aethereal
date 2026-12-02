@@ -5,12 +5,13 @@
 use super::Held;
 use super::bars::{TROUGH_OPACITY, bar};
 use crate::binned::Spanned;
-use crate::chart::{Fill, push};
-use crate::colour::{Ink, Palette};
+use crate::chart::push;
 use crate::frames::Slide;
 use crate::layout::Scale;
 use crate::lines;
-use crate::widgets::paint;
+use aethereal_lattice::controls::Fill;
+use aethereal_lattice::controls::paint;
+use aethereal_lattice::palette::{Ink, Palette};
 use aethereal_math::Rect2;
 use aethereal_ui::{Arrange, Draws, Laid, Stateless, Style, Widget};
 

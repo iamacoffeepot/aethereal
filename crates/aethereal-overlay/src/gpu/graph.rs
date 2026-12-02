@@ -16,12 +16,13 @@
 
 use super::Stack;
 use crate::binned::Spanned;
-use crate::chart::{Fill, dashes, left_of, push};
-use crate::colour::{Ink, PASSES, Palette};
+use crate::chart::{dashes, left_of, push};
 use crate::console::Piece;
 use crate::frames::Slide;
 use crate::layout::{GUTTER_CHARACTERS, Scale};
 use aethereal_data::Plain;
+use aethereal_lattice::controls::Fill;
+use aethereal_lattice::palette::{Ink, PASSES, Palette};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::stats::FrameBudget;
 

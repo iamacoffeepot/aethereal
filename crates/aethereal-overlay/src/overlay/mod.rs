@@ -33,7 +33,6 @@ pub use console::{Calling, Offering};
 pub use host::{OverlayHost, OverlayHostConfig};
 
 use crate::chat::Chats;
-use crate::colour::Palette;
 use crate::console::{Alerts, Console};
 use crate::frames::{Figures, FrameTimes};
 use crate::gpu::{GpuFigures, GpuTiming};
@@ -49,6 +48,7 @@ use aethereal_actor::{
     Upgrades, actor, path,
 };
 use aethereal_data::{ActorPath, Bound, Kind, PathSegment};
+use aethereal_lattice::palette::Palette;
 use aethereal_render::pass::Interface;
 use aethereal_render::stats::{FrameBudget, FrameStats, GpuTimes};
 use aethereal_sessions::{ShowAsk, ShowDeclined, ShowEvents, ShowSessions};

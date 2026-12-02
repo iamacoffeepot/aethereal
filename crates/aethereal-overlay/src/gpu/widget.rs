@@ -4,11 +4,11 @@
 
 use super::{Stack, graph};
 use crate::binned::Spanned;
-use crate::chart::Fill;
-use crate::colour::Palette;
 use crate::frames::Slide;
 use crate::layout::Scale;
-use crate::widgets::paint;
+use aethereal_lattice::controls::Fill;
+use aethereal_lattice::controls::paint;
+use aethereal_lattice::palette::Palette;
 use aethereal_math::Vec2;
 use aethereal_render::stats::FrameBudget;
 use aethereal_ui::{Arrange, Draws, Laid, Measuring, Offer, Stateless, Style, Widget};

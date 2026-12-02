@@ -4,7 +4,6 @@
 //! toggled open, and hot-reloads in place via `Library` `publish` preserving state across `Upgrades::take_over`.
 
 use super::Overlay;
-use crate::colour::{Opacity, Theme};
 use crate::tools::{ChooseOpacity, ChooseTheme, Mark, Memory, MemoryShown, OpacitiesShown, OverlayTools, ThemesShown};
 use aethereal_actor::{Answered, Prepare, Render, Service, Services, Spares, Tick};
 use aethereal_chassis_headless::guest::Runtime;
@@ -13,6 +12,7 @@ use aethereal_files::{
     ByteRange, Files, FilesConfig, Listing, ListingEntries, Namespace, Read, ReadPart, Reading, ReadingPart, Removing,
     Stat, Stating, Storage, Unlisted, Unread, Unremoved, Unwritten, Writing,
 };
+use aethereal_lattice::palette::{Opacity, Theme};
 use aethereal_library::{Library, LibraryTool, Publish, PublishRecord, ReadUpgrades, Upgrading};
 use aethereal_render::shape::ColourFormat;
 use aethereal_render::stats::FrameBudget;

@@ -2,10 +2,11 @@
 
 use super::detail::{self, DetailLayout, DetailTicket};
 use super::{BarTab, TicketBar, TicketsFilter};
-use crate::colour::{Ink, Surface};
-use crate::widgets::{Tone, tag_key};
+use crate::widgets::tag_key;
+use aethereal_lattice::controls::Tone;
+use aethereal_lattice::palette::{Ink, Surface};
 use aethereal_link::{TicketRow, TicketStatus};
-use aethereal_render::text::{Colour, Run};
+use aethereal_render::text::Run;
 use aethereal_ui::pixels::Pixels;
 use aethereal_ui::prelude::*;
 
@@ -43,19 +44,27 @@ pub struct TicketListItem {
     pub meta: String,
 }
 
+impl TicketListItem {
+    /// The surface its card is drawn on: raised while it is selected.
+    pub(super) const fn surface(&self) -> Surface {
+        if self.selected {
+            Surface::Raised
+        } else {
+            Surface::Inset
+        }
+    }
+
+    /// The ink its card is edged in: lichen while it is selected.
+    pub(super) const fn edge(&self) -> Ink {
+        if self.selected {
+            Ink::Lichen
+        } else {
+            Ink::Divider
+        }
+    }
+}
+
 impl TicketBar {
-    pub(super) fn active_bg(&self) -> Colour {
-        self.surface(Surface::Raised)
-    }
-    pub(super) fn idle_bg(&self) -> Colour {
-        self.surface(Surface::Inset)
-    }
-    pub(super) fn divider_border(&self) -> Border {
-        self.palette.border(Ink::Divider)
-    }
-    pub(super) fn active_border(&self) -> Border {
-        self.palette.border(Ink::Lichen)
-    }
     pub(super) fn dock_justify(&self) -> Distribute {
         if self.prefs.dock_top {
             Distribute::Start
@@ -274,20 +283,6 @@ impl TicketBar {
             format!("Replied ({count})")
         } else {
             String::from("Replied")
-        }
-    }
-    pub(super) fn row_bg(&self, selected: bool) -> Colour {
-        if selected {
-            self.active_bg()
-        } else {
-            self.idle_bg()
-        }
-    }
-    pub(super) fn row_border(&self, selected: bool) -> Border {
-        if selected {
-            self.active_border()
-        } else {
-            self.divider_border()
         }
     }
 }

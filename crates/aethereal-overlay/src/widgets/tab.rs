@@ -5,10 +5,10 @@
 //! closed, as the open tab is already lit. The open tab's line along its bottom edge is drawn here too, inset from
 //! either side, so two tabs side by side never read as joined. It takes no focus: the console's line keeps the keys.
 
-use crate::chart::Fill;
-use crate::colour::{Ink, Palette, Surface};
 use crate::layout::{TAB_ACCENT_INSET_PIXELS, TAB_ACCENT_PIXELS};
-use crate::widgets::paint;
+use aethereal_lattice::controls::Fill;
+use aethereal_lattice::controls::paint;
+use aethereal_lattice::palette::{Ink, Palette, Surface};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::draw_list::Pointer;
 use aethereal_ui::widgets::Press;

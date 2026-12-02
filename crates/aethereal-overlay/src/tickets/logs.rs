@@ -1,11 +1,11 @@
 //! [`LogsTab`], a part (ADR-0056: Parts) that lists the engine's recent warnings and errors, each with a button that
 //! attaches it to the ticket being composed and one that drafts a `[Bug]` ticket from it.
 
-use super::styles::{empty_list_box, list_row_card, list_scroll, log_text_col, mono_small, mono_wrap, mono_wrap_small};
-use super::styles::{gap, row_bar, row_between};
-use crate::colour::{Ink, Palette, Surface};
-use crate::widgets::{ChromeButton, Tone};
+use super::styles::{empty_list_box, list_row_card, list_scroll, log_text_col};
 use aethereal_data::Plain;
+use aethereal_lattice::controls::{ChromeButton, Tone};
+use aethereal_lattice::palette::{Ink, Palette, Surface};
+use aethereal_lattice::styles::{gap, mono_small, mono_wrap, mono_wrap_small, row_bar, row_between};
 use aethereal_tools::{LogLevel, RecentLog};
 use aethereal_ui::prelude::*;
 
@@ -64,16 +64,16 @@ pub struct LogsTab {
 aethereal_ui::part! { LogsTab, (palette: Palette, height: Length, attached: Vec<String>) -> LogsOut,
     Column { style: row_between { gap: gap(0.0, 6.0) },
         Column { show: self.is_empty(), style: empty_list_box { height: height },
-            Text { style: mono_wrap { colour: palette.ink(Ink::Dim) }, "No recent warnings or errors in engine logs." }
+            Text { style: mono_wrap(&palette, Ink::Dim), "No recent warnings or errors in engine logs." }
         }
         Scroll { ..,
             show: !self.is_empty(),
             style: list_scroll { height: height },
             items: self.items(attached) as entry key entry.idx,
-            Row { style: list_row_card { background: palette.surface(Surface::Inset), border: palette.border(entry.edge) },
+            Row { style: list_row_card(&palette, Surface::Inset, entry.edge),
                 Column { style: log_text_col,
-                    Text { style: mono_small { colour: palette.ink(entry.heading_ink) }, "{entry.heading}" }
-                    Text { style: mono_wrap_small { colour: palette.ink(Ink::Text) }, "{entry.text}" }
+                    Text { style: mono_small(&palette, entry.heading_ink), "{entry.heading}" }
+                    Text { style: mono_wrap_small(&palette, Ink::Text), "{entry.text}" }
                 }
                 Row { style: row_bar,
                     ChromeButton { palette: palette, tone: Tone::raised_if(entry.attached), click => self.attach(entry.idx), "Attach" }

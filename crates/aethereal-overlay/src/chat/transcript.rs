@@ -17,9 +17,9 @@
 //! only the rows in view.
 
 use super::read::{Read, Told, Under, read};
-use crate::colour::{Ink, Palette};
 use crate::console::{LOCAL, Mode, Shade};
 use aethereal_data::Plain;
+use aethereal_lattice::palette::{Ink, Palette};
 use aethereal_render::text::Run;
 use aethereal_sessions::{Numbered, Speaker, engine_words};
 use aethereal_ui::markdown::{Blocks, Document};

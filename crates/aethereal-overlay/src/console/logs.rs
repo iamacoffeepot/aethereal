@@ -3,10 +3,10 @@
 //! counted for the band.
 
 use super::scrollback::Piece;
-use crate::colour::Ink;
 use crate::layout::GUTTER_CHARACTERS;
 use aethereal_actor::{ActorName, Entry, Level};
 use aethereal_data::Plain;
+use aethereal_lattice::palette::Ink;
 
 /// How wide a level is printed: as wide as `error`.
 const LEVEL_WIDTH: usize = 5;

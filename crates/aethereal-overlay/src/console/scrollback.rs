@@ -2,8 +2,8 @@
 //! it was printed, so the scroll that shows them keeps each row by its number while older ones leave. A row is never
 //! cut to the console's width here: the scroll lays each out wrapped at the width it gives it, by the font's measure.
 
-use crate::colour::Ink;
 use aethereal_data::Plain;
+use aethereal_lattice::palette::Ink;
 use std::collections::VecDeque;
 
 /// The most rows kept: the last 2,000 (ADR-0053).

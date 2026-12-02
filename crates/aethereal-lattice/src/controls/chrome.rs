@@ -1,0 +1,262 @@
+//! Themed chrome: buttons, chips, tags, inputs, a grip bar, and rules, written in markup (ADR-0056: Your own widgets).
+//!
+//! Each takes a [`Palette`] and, where it is pressed, a [`Tone`], and is coloured by the shared styles that take them
+//! (`crate::styles`), so a screen places a control by its role and never repeats its colours.
+
+use super::{Grip, Tone};
+use crate::palette::{Ink, Palette, Surface};
+use crate::styles::{
+    button, chip, cta_button, full_width, gap, mono, mono_small, pad, rule_across, rule_down, surfaced,
+};
+use aethereal_render::text::{Colour, Font};
+use aethereal_ui::prelude::*;
+
+/// How opaque a [`GripBar`]'s handle is drawn.
+const HANDLE_OPACITY: f32 = 0.35;
+
+aethereal_ui::style! {
+    wrapped { shrink: 0.0 }
+    grown { grow: 1.0, align_items: Alignment::Stretch }
+    input(p: &Palette) {
+        font: Font::Mono,
+        font_size: 13.0,
+        width: Length::Share(1.0),
+        grow: 1.0,
+        colour: p.ink(Ink::Input),
+    }
+    input_small(p: &Palette): input(p) { font_size: 12.0 }
+    bare {
+        radius: 8.0,
+        padding: pad(4.0, 4.0, 1.0, 1.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+        background: Colour::CLEAR,
+    }
+    chip_group(p: &Palette): surfaced(p, Surface::Deepest, Ink::Divider) {
+        radius: 10.0,
+        padding: pad(4.0, 4.0, 1.0, 1.0),
+        gap: gap(1.0, 0.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+    input_pill(p: &Palette): surfaced(p, Surface::Inset, Ink::Lichen) {
+        radius: 10.0,
+        padding: pad(8.0, 4.0, 1.0, 1.0),
+        gap: gap(3.0, 0.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+    input_field { width: Length::Pixels(96.0), align_items: Alignment::Stretch, shrink: 0.0 }
+    tag_badge(p: &Palette): surfaced(p, Surface::Deepest, Ink::Lichen) {
+        radius: 9.0,
+        padding: pad(7.0, 7.0, 1.0, 1.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+    input_box(p: &Palette): surfaced(p, Surface::Inset, Ink::Divider) {
+        width: Length::Share(1.0),
+        grow: 1.0,
+        radius: 4.0,
+        padding: pad(8.0, 8.0, 5.0, 5.0),
+        align_items: Alignment::Stretch,
+    }
+    grip_wrap { width: Length::Share(1.0), shrink: 0.0 }
+    grip_bar(p: &Palette) {
+        width: Length::Share(1.0),
+        height: Length::Pixels(10.0),
+        shrink: 0.0,
+        background: p.surface(Surface::Inset),
+        colour: p.faded(Ink::Dim, HANDLE_OPACITY),
+    }
+}
+
+aethereal_ui::widget! {
+    /// A compact themed action or toggle button with an unbroken 12px monospace label.
+    pub struct ChromeButton {
+        palette: Palette,
+        tone: Tone,
+        text: String,
+    }
+    raises click;
+
+    Row { style: wrapped,
+        Button { style: button(&palette, tone), click => click,
+            Text { style: mono_small(&palette, tone.label()), "{text}" }
+        }
+    }
+}
+
+aethereal_ui::widget! {
+    /// A body-sized (13px) themed tab or header button with an unbroken monospace label.
+    pub struct ChromeTab {
+        palette: Palette,
+        tone: Tone,
+        text: String,
+    }
+    raises click;
+
+    Row { style: wrapped,
+        Button { style: button(&palette, tone), click => click,
+            Text { style: mono(&palette, tone.label()), "{text}" }
+        }
+    }
+}
+
+aethereal_ui::widget! {
+    /// A prominent primary call-to-action button with wider horizontal padding.
+    pub struct PrimaryButton {
+        palette: Palette,
+        tone: Tone,
+        text: String,
+    }
+    raises click;
+
+    Row { style: wrapped,
+        Button { style: cta_button(&palette, tone), click => click,
+            Text { style: mono(&palette, tone.label()), "{text}" }
+        }
+    }
+}
+
+aethereal_ui::widget! {
+    /// A rounded pill button for removable tag pills, filters, and inline `+` triggers.
+    pub struct ChipButton {
+        palette: Palette,
+        tone: Tone,
+        text: String,
+    }
+    raises click;
+
+    Row { style: wrapped,
+        Button { style: chip(&palette, tone), click => click,
+            Text { style: mono_small(&palette, tone.label()), "{text}" }
+        }
+    }
+}
+
+aethereal_ui::widget! {
+    /// A reusable tag suggestion chip (`+ label`) with an optional `×` forget button when `removable` is true.
+    pub struct TagChip {
+        palette: Palette,
+        label: String,
+        removable: bool,
+    }
+    raises select, remove;
+
+    Row { style: wrapped,
+        Row { style: chip_group(&palette),
+            Button { style: bare, click => select,
+                Text { style: mono_small(&palette, Ink::Dim), "+ {label}" }
+            }
+            Button { show: removable, style: bare, click => remove,
+                Text { style: mono_small(&palette, Ink::Error), "×" }
+            }
+        }
+    }
+}
+
+aethereal_ui::widget! {
+    /// A read-only rounded tag pill rendered inside list rows and summaries.
+    pub struct TagBadge {
+        palette: Palette,
+        text: String,
+    }
+
+    Row { style: wrapped,
+        Row { style: tag_badge(&palette),
+            Text { style: mono_small(&palette, Ink::Lichen), "{text}" }
+        }
+    }
+}
+
+aethereal_ui::widget! {
+    /// An inline expandable tag-entry pill: compact `TextInput` plus `Add` and `×` buttons.
+    pub struct InlineTagInput {
+        palette: Palette,
+        value: String,
+    }
+    raises change, submit, add, cancel;
+
+    Row { style: wrapped,
+        Row { style: input_pill(&palette),
+            Row { style: input_field,
+                TextInput {
+                    style: input_small(&palette),
+                    text: value,
+                    most_lines: 1,
+                    enter: Enter::Submits,
+                    change => change,
+                    submit => submit,
+                    blur: Raises::Nothing,
+                }
+            }
+            Button { style: bare, click => add,
+                Text { style: mono_small(&palette, Ink::Lichen), "Add" }
+            }
+            Button { style: bare, click => cancel,
+                Text { style: mono_small(&palette, Ink::Dim), "×" }
+            }
+        }
+    }
+}
+
+aethereal_ui::widget! {
+    /// An inset, bordered [`TextInput`] box themed by [`Palette`].
+    ///
+    /// Defaults to `grow: 1.0` for placement inside a `Row`; pass `style: full_width` when placing inside a `Column`.
+    pub struct InputBox {
+        palette: Palette,
+        text: String,
+        most_lines: u32,
+        enter: Enter,
+    }
+    raises change, submit;
+
+    Row { style: grown,
+        Row { style: input_box(&palette),
+            TextInput {
+                style: input(&palette),
+                text: text,
+                most_lines: most_lines,
+                enter: enter,
+                change => change,
+                submit => submit,
+                blur: Raises::Nothing,
+            }
+        }
+    }
+}
+
+aethereal_ui::widget! {
+    /// A full-width 10px resize [`Grip`] on the inset surface, its handle a faded dim ink.
+    pub struct GripBar {
+        palette: Palette,
+    }
+    raises change;
+
+    Row { style: grip_wrap,
+        Grip { style: grip_bar(&palette), change => change }
+    }
+}
+
+aethereal_ui::widget! {
+    /// A 1px horizontal divider in [`Ink::Divider`]. Pass `style: rule_spaced` for room above and below it.
+    pub struct RuleH {
+        palette: Palette,
+    }
+
+    Row { style: full_width,
+        Row { style: rule_across(&palette) }
+    }
+}
+
+aethereal_ui::widget! {
+    /// A 1px vertical toolbar separator in [`Ink::Divider`].
+    pub struct RuleV {
+        palette: Palette,
+    }
+
+    Row { style: wrapped,
+        Row { style: rule_down(&palette) }
+    }
+}
