@@ -1,20 +1,23 @@
-//! The browser's storage: the program's assets and guest modules fetched relative to the page, the modules listed from
-//! a manifest beside them, and its saves in the origin private file system (ADR-0032, ADR-0039, ADR-0054).
+//! The browser's storage: the program's assets and guest modules fetched relative to the page, whole or a range at a
+//! time, the modules listed from a manifest beside them, and its saves in the origin private file system (ADR-0032,
+//! ADR-0039, ADR-0054).
 
 use aethereal_actor::Spares;
 use aethereal_data::{FilePath, Plain};
 use aethereal_files::{
-    Listing, Manifest, Namespace, Read, Reading, Removing, Storage, Unlisted, Unread, Unremoved, Unwritten, Writing,
+    ByteRange, Listing, Manifest, Namespace, Part, Read, ReadPart, Reading, ReadingPart, Removing, Storage, Unlisted,
+    Unread, Unremoved, Unwritten, Writing,
 };
 use js_sys::{Promise, Reflect, Uint8Array};
 use std::future;
 use std::iter;
+use std::ops::Range;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
-    AbortController, DomException, File, FileSystemCreateWritableOptions, FileSystemDirectoryHandle,
+    AbortController, Blob, DomException, File, FileSystemCreateWritableOptions, FileSystemDirectoryHandle,
     FileSystemFileHandle, FileSystemGetDirectoryOptions, FileSystemGetFileOptions, FileSystemWritableFileStream,
-    RequestInit, Response, StorageManager,
+    Headers, RequestInit, Response, StorageManager,
 };
 
 /// The directory of the origin private file system the program's saves are in, so each namespace written there has a
@@ -45,22 +48,26 @@ impl Default for FileUrls {
 /// The browser's storage (ADR-0032, ADR-0039, ADR-0054): each asset and module fetched from beneath its URL, the
 /// modules listed from the [`Manifest`] beneath theirs, and each save read, written, and removed in the origin private
 /// file system, whose writable stream replaces a file whole as it is closed, or, keeping its data, appends to it, and
-/// whose directory removes an entry by its name. Each is a promise the page's event loop drives.
-/// A page served beside its assets and its code, an artifact among them, reads them with no setting.
+/// whose directory removes an entry by its name. Each is a promise the page's event loop drives. A range of an asset or
+/// a module is fetched with a `Range` header, and one of a save is a slice of its file. A page served beside its assets
+/// and its code, an artifact among them, reads them with no setting.
 pub struct Fetching {
     /// The URL of the program's assets, with no `/` at its end.
     assets: String,
     /// The URL of the program's guest modules, with no `/` at its end.
     code: String,
+    /// The engine's budget for blobs, which a range asking more is refused past before it is fetched.
+    most_bytes: usize,
 }
 
 impl Fetching {
-    /// The storage fetching from beneath the URLs `urls` names.
+    /// The storage fetching from beneath the URLs `urls` names, refusing a range asking more than `most_bytes`.
     #[must_use]
-    pub fn new(urls: &FileUrls) -> Self {
+    pub fn new(urls: &FileUrls, most_bytes: usize) -> Self {
         Self {
             assets: String::from(urls.assets.trim_end_matches('/')),
             code: String::from(urls.code.trim_end_matches('/')),
+            most_bytes,
         }
     }
 }
@@ -75,6 +82,28 @@ impl Storage for Fetching {
             };
 
             filled(array, lent)
+        })
+    }
+
+    fn read_range<'a>(
+        &'a self,
+        namespace: Namespace,
+        path: &'a FilePath,
+        range: ByteRange,
+        lent: Spares,
+    ) -> ReadingPart<'a> {
+        if range.is_over(self.most_bytes) {
+            return Box::pin(future::ready(ReadPart { part: Err(Unread::Failed), lent }));
+        }
+
+        Box::pin(async move {
+            let part = match namespace {
+                Namespace::Assets => fetch_range(format!("{}/{path}", self.assets), range).await,
+                Namespace::Code => fetch_range(format!("{}/{path}", self.code), range).await,
+                Namespace::Save => read_saved_range(path, range).await,
+            };
+
+            filled_part(part, lent)
         })
     }
 
@@ -127,16 +156,26 @@ const fn unlisted(unread: Unread) -> Unlisted {
 /// What a read that came to `array` comes to: its bytes copied into a buffer taken from `lent` for their size, which
 /// is one `lent` holds when it fits them, and what is left of `lent` (ADR-0042).
 fn filled(array: Result<Uint8Array, Unread>, mut lent: Spares) -> Read {
-    let bytes = array.and_then(|array| {
-        let size = usize::try_from(array.length()).map_err(|_| Unread::Failed)?;
-        let mut bytes = lent.take(size);
-        bytes.resize(size, 0);
-        array.copy_to(&mut bytes);
-
-        Ok(bytes)
-    });
+    let bytes = array.and_then(|array| copied(&array, &mut lent));
 
     Read { bytes, lent }
+}
+
+/// What a ranged read that came to `part`, its bytes and the file's total, comes to, as [`filled`] fills a whole one.
+fn filled_part(part: Result<(Uint8Array, u64), Unread>, mut lent: Spares) -> ReadPart {
+    let part = part.and_then(|(array, total_bytes)| Ok(Part { bytes: copied(&array, &mut lent)?, total_bytes }));
+
+    ReadPart { part, lent }
+}
+
+/// The bytes of `array`, copied into a buffer taken from `lent` for their size.
+fn copied(array: &Uint8Array, lent: &mut Spares) -> Result<Vec<u8>, Unread> {
+    let size = usize::try_from(array.length()).map_err(|_| Unread::Failed)?;
+    let mut bytes = lent.take(size);
+    bytes.resize(size, 0);
+    array.copy_to(&mut bytes);
+
+    Ok(bytes)
 }
 
 /// Aborts an in-flight `fetch` if its future is dropped before completing, as when the job running it is stopped
@@ -154,28 +193,131 @@ impl Drop for FetchGuard {
     }
 }
 
+/// A fetch the server has answered, whose body is still to be read: dropping it before then aborts it.
+struct Fetched {
+    response: Response,
+    guard: FetchGuard,
+}
+
+impl Fetched {
+    /// The fetch of `url` with `headers`, once the server has answered it: failed when it cannot be made.
+    async fn of(url: &str, headers: Option<&Headers>) -> Result<Self, Unread> {
+        let window = web_sys::window().ok_or(Unread::Unavailable)?;
+        let controller = AbortController::new().map_err(|_| Unread::Failed)?;
+        let init = RequestInit::new();
+        init.set_signal(Some(&controller.signal()));
+        if let Some(headers) = headers {
+            init.set_headers(headers);
+        }
+        let guard = FetchGuard { controller, completed: false };
+        let answered = JsFuture::from(window.fetch_with_str_and_init(url, &init)).await.map_err(|_| Unread::Failed)?;
+        let response: Response = answered.dyn_into().map_err(|_| Unread::Failed)?;
+
+        Ok(Self { response, guard })
+    }
+
+    /// The status the server answered.
+    fn status(&self) -> u16 {
+        self.response.status()
+    }
+
+    /// Whether the server answered it succeeded, any status of `200` to `299`.
+    fn is_success(&self) -> bool {
+        self.response.ok()
+    }
+
+    /// The header `name` the server answered, when it answered one the page may read.
+    fn header(&self, name: &str) -> Option<String> {
+        self.response.headers().get(name).ok().flatten()
+    }
+
+    /// Its body, read whole.
+    async fn body(mut self) -> Result<Uint8Array, Unread> {
+        let body = self.response.array_buffer().map_err(|_| Unread::Failed)?;
+        let buffer = JsFuture::from(body).await.map_err(|_| Unread::Failed)?;
+        self.guard.completed = true;
+
+        Ok(Uint8Array::new(&buffer))
+    }
+}
+
 /// The bytes at `url`: missing when the server answers it is not found, and failed when the fetch cannot be made or
 /// the server answers anything else but success. Dropping the future aborts the in-flight fetch.
 async fn fetch(url: String) -> Result<Uint8Array, Unread> {
-    let window = web_sys::window().ok_or(Unread::Unavailable)?;
-    let controller = AbortController::new().map_err(|_| Unread::Failed)?;
-    let init = RequestInit::new();
-    init.set_signal(Some(&controller.signal()));
-    let mut guard = FetchGuard { controller, completed: false };
-    let answered = JsFuture::from(window.fetch_with_str_and_init(&url, &init)).await.map_err(|_| Unread::Failed)?;
-    let response: Response = answered.dyn_into().map_err(|_| Unread::Failed)?;
-    let is_missing = response.status() == 404;
-    if is_missing {
+    let fetched = Fetched::of(&url, None).await?;
+    if fetched.status() == 404 {
         return Err(Unread::Missing);
     }
-    if !response.ok() {
+    if !fetched.is_success() {
         return Err(Unread::Failed);
     }
-    let body = response.array_buffer().map_err(|_| Unread::Failed)?;
-    let buffer = JsFuture::from(body).await.map_err(|_| Unread::Failed)?;
-    guard.completed = true;
 
-    Ok(Uint8Array::new(&buffer))
+    fetched.body().await
+}
+
+/// The bytes of `range` of the file at `url`, and how many the whole file holds, fetched with a `Range` header. The
+/// server answers a range it serves `206 Partial Content`, its `Content-Range` saying where it begins and the file's
+/// total; one that begins past the file's end `416 Range Not Satisfiable`, its `Content-Range` saying the total, which
+/// reads no bytes; and, when it serves no ranges, `200 OK` with the whole file, whose range is cut from it. A range of
+/// no bytes cannot be spelled in a header, so it asks for one and reads none. Dropping the future aborts the fetch.
+async fn fetch_range(url: String, range: ByteRange) -> Result<(Uint8Array, u64), Unread> {
+    let last = range.offset.saturating_add(range.bytes.max(1) - 1);
+    let headers = Headers::new().map_err(|_| Unread::Failed)?;
+    headers.set("Range", &format!("bytes={}-{last}", range.offset)).map_err(|_| Unread::Failed)?;
+    let fetched = Fetched::of(&url, Some(&headers)).await?;
+    match fetched.status() {
+        404 => Err(Unread::Missing),
+        416 => {
+            let total_bytes = fetched.header("Content-Range").as_deref().and_then(unsatisfied_total);
+            total_bytes.map(|total_bytes| (Uint8Array::new_with_length(0), total_bytes)).ok_or(Unread::Failed)
+        }
+        206 => {
+            let served = fetched.header("Content-Range").as_deref().and_then(served_range).ok_or(Unread::Failed)?;
+            // A server may serve less than was asked, never another place.
+            if served.start != range.offset {
+                return Err(Unread::Failed);
+            }
+            let within = range.within(served.total_bytes);
+            let array = fetched.body().await?;
+            Ok((cut(&array, 0..within.end - within.start)?, served.total_bytes))
+        }
+        200 => {
+            let array = fetched.body().await?;
+            let total_bytes = u64::from(array.length());
+            Ok((cut(&array, range.within(total_bytes))?, total_bytes))
+        }
+        _ => Err(Unread::Failed),
+    }
+}
+
+/// What a `206 Partial Content`'s `Content-Range` says: where the bytes served begin, and how many the whole file
+/// holds.
+struct Served {
+    start: u64,
+    total_bytes: u64,
+}
+
+/// What `header`, a `206 Partial Content`'s `Content-Range`, `bytes <first>-<last>/<total>`, says: none when it is not
+/// one, or its total is unknown, `*`, which leaves an asker no way to know where the file ends.
+fn served_range(header: &str) -> Option<Served> {
+    let (span, total) = header.trim().strip_prefix("bytes ")?.split_once('/')?;
+    let (first, _) = span.split_once('-')?;
+
+    Some(Served { start: first.trim().parse().ok()?, total_bytes: total.trim().parse().ok()? })
+}
+
+/// The total a `416 Range Not Satisfiable`'s `Content-Range`, `bytes */<total>`, says the file holds.
+fn unsatisfied_total(header: &str) -> Option<u64> {
+    header.trim().strip_prefix("bytes */")?.trim().parse().ok()
+}
+
+/// The bytes of `array` `within` names, cut back to its end: a view of the same buffer, copied out once it is filled.
+fn cut(array: &Uint8Array, within: Range<u64>) -> Result<Uint8Array, Unread> {
+    let length = u64::from(array.length());
+    let start = u32::try_from(within.start.min(length)).map_err(|_| Unread::Failed)?;
+    let end = u32::try_from(within.end.min(length)).map_err(|_| Unread::Failed)?;
+
+    Ok(array.subarray(start, end))
 }
 
 /// Why the origin private file system did not do what was asked, as the exception it rejected with names it.
@@ -289,6 +431,24 @@ async fn read_saved(path: &FilePath) -> Result<Uint8Array, Unread> {
     let buffer = JsFuture::from(file.array_buffer()).await.map_err(|_| Unread::Failed)?;
 
     Ok(Uint8Array::new(&buffer))
+}
+
+/// The bytes of `range` of the save at `path`, a slice of its file, and how many the whole file holds.
+async fn read_saved_range(path: &FilePath, range: ByteRange) -> Result<(Uint8Array, u64), Unread> {
+    let (directory, name) = directory_of(path, false).await?;
+    let handle: FileSystemFileHandle = resolved(directory.get_file_handle(name)).await?;
+    let file: File = resolved(handle.get_file()).await?;
+    // A file's size is a whole number of bytes, far below where an `f64` stops counting each one.
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a size is a whole, positive number")]
+    let total_bytes = file.size() as u64;
+    let within = range.within(total_bytes);
+    // Its ends are at most the file's size, which an `f64` holds exactly.
+    #[expect(clippy::cast_precision_loss, reason = "each end is at most a file's size")]
+    let slice: Blob =
+        file.slice_with_f64_and_f64(within.start as f64, within.end as f64).map_err(|_| Unread::Failed)?;
+    let buffer = JsFuture::from(slice.array_buffer()).await.map_err(|_| Unread::Failed)?;
+
+    Ok((Uint8Array::new(&buffer), total_bytes))
 }
 
 /// Writes `bytes` as the whole of the save at `path`, making the directories it names. The writable stream writes

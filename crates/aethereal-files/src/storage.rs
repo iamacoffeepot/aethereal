@@ -4,6 +4,7 @@
 use aethereal_actor::Spares;
 use aethereal_data::{FilePath, Plain};
 use std::future::Future;
+use std::ops::Range;
 use std::pin::Pin;
 
 /// A namespace of files: a name the engine fixes, never a place (ADR-0032). Where each one's files are is the
@@ -126,6 +127,69 @@ pub struct Read {
 /// A read of a file, as its storage does it.
 pub type Reading<'a> = Pin<Box<dyn Future<Output = Read> + 'a>>;
 
+/// The bytes of a file a ranged read asks for: `bytes` of them from `offset` on, of which it reads those the file holds
+/// (ADR-0032).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ByteRange {
+    /// Where in the file the range begins.
+    pub offset: u64,
+    /// The most bytes it holds.
+    pub bytes: u64,
+}
+
+impl ByteRange {
+    /// The bytes of a file of `total_bytes` it reads: from its offset to its end, each cut back to the file's end. One
+    /// that begins at or past the end reads none, so every storage reads a range the same way.
+    #[must_use]
+    pub fn within(self, total_bytes: u64) -> Range<u64> {
+        let start = self.offset.min(total_bytes);
+        let end = self.offset.saturating_add(self.bytes).min(total_bytes);
+
+        start..end
+    }
+
+    /// What it reads of `file`, a whole file a storage holds in memory: the bytes of it [`Self::within`] names, copied,
+    /// and how many the whole file holds.
+    #[must_use]
+    pub fn part_of(self, file: &[u8]) -> Part {
+        let total_bytes = u64::try_from(file.len()).unwrap_or(u64::MAX);
+        let within = self.within(total_bytes);
+        // Each end is at most the file's length, so it is an index into it.
+        let (start, end) = (usize::try_from(within.start).unwrap_or(0), usize::try_from(within.end).unwrap_or(0));
+
+        Part { bytes: file[start..end].to_vec(), total_bytes }
+    }
+
+    /// Whether it asks more than `most_bytes`, which a storage refuses before reading, as it refuses a whole file
+    /// larger than the engine's budget for blobs, whatever the file holds of it.
+    #[must_use]
+    pub fn is_over(self, most_bytes: usize) -> bool {
+        self.bytes > u64::try_from(most_bytes).unwrap_or(u64::MAX)
+    }
+}
+
+/// What a ranged read of a file read: the bytes of its range the file holds, and how many the whole file holds.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Part {
+    /// The bytes read, none when the range begins at or past the file's end.
+    pub bytes: Vec<u8>,
+    /// How many bytes the whole file holds.
+    pub total_bytes: u64,
+}
+
+/// What a ranged read of a file comes to: what it read, or why it was not read, and the buffers it was lent to read
+/// into that it did not read into (ADR-0042).
+#[derive(Debug)]
+pub struct ReadPart {
+    /// What it read, in a buffer it was lent when one fit it, or why it was not read.
+    pub part: Result<Part, Unread>,
+    /// The buffers it was lent that it did not read into, for the job to give back.
+    pub lent: Spares,
+}
+
+/// A ranged read of a file, as its storage does it.
+pub type ReadingPart<'a> = Pin<Box<dyn Future<Output = ReadPart> + 'a>>;
+
 /// A listing of a namespace, as its storage does it: the paths of the files its listing holds, or why it was not
 /// listed.
 pub type Listing<'a> = Pin<Box<dyn Future<Output = Result<Vec<FilePath>, Unlisted>> + 'a>>;
@@ -136,10 +200,10 @@ pub type Writing<'a> = Pin<Box<dyn Future<Output = Result<(), Unwritten>> + 'a>>
 /// A removal of a file, as its storage does it: done, or why it was not removed.
 pub type Removing<'a> = Pin<Box<dyn Future<Output = Result<(), Unremoved>> + 'a>>;
 
-/// The host's storage, which the file capability's reads, writes, removals, and listings are done through (ADR-0032,
-/// ADR-0039, ADR-0054): a directory for each namespace natively, and fetches relative to the page and the origin private
-/// file system in a browser. A host serves it into the services its runners hand every job (ADR-0034), and a host that
-/// serves none leaves every read, write, removal, and listing unavailable.
+/// The host's storage, which the file capability's reads, ranged reads, writes, removals, and listings are done through
+/// (ADR-0032, ADR-0039, ADR-0054): a directory for each namespace natively, and fetches relative to the page and the
+/// origin private file system in a browser. A host serves it into the services its runners hand every job (ADR-0034),
+/// and a host that serves none leaves every read, write, removal, and listing unavailable.
 ///
 /// A read, a write, a removal, or a listing never blocks the thread that polls it: a host whose work blocks does it on
 /// threads of its own, and wakes each once it is done.
@@ -152,6 +216,19 @@ pub trait Storage: Send + Sync {
     /// a job's own buffers are handed out by, and in a new one otherwise; and answers with what is left of `lent`
     /// (ADR-0042).
     fn read<'a>(&'a self, namespace: Namespace, path: &'a FilePath, lent: Spares) -> Reading<'a>;
+
+    /// Reads the bytes of `range` the file at `path` in `namespace` holds ([`ByteRange::within`]), and learns how many
+    /// the whole file holds, into a buffer taken from `lent` for as many bytes as it reads, as [`Self::read`] does. A
+    /// range that begins at or past the file's end reads no bytes and is no failure. A range asking more bytes than the
+    /// engine's budget for blobs is refused [`Unread::Failed`] before anything is read ([`ByteRange::is_over`]), so a
+    /// file of any size is read in parts that each fit.
+    fn read_range<'a>(
+        &'a self,
+        namespace: Namespace,
+        path: &'a FilePath,
+        range: ByteRange,
+        lent: Spares,
+    ) -> ReadingPart<'a>;
 
     /// Writes `bytes` as the whole file at `path` in `namespace`, making the directories its path names. A reader
     /// never sees half of it: it sees the file as it was before, or all of `bytes`. A namespace that is not written

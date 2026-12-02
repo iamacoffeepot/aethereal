@@ -10,7 +10,8 @@ use aethereal_actor::{
 };
 use aethereal_data::{Budget, FilePath, Schema, SchemaNodes, from_bytes, from_json, to_bytes, to_json};
 use aethereal_files::{
-    Files, FilesConfig, Listing, Namespace, Read, Reading, Removing, Storage, Unread, Unremoved, Writing,
+    ByteRange, Files, FilesConfig, Listing, Namespace, Read, ReadPart, Reading, ReadingPart, Removing, Storage, Unread,
+    Unremoved, Writing,
 };
 use aethereal_library::Library;
 use aethereal_render::Renderer;
@@ -276,6 +277,13 @@ impl Storage for MemoryCode {
         let bytes = self.files.lock().unwrap_or_else(PoisonError::into_inner).get(path).cloned().ok_or(Unread::Missing);
 
         Box::pin(future::ready(Read { bytes, lent }))
+    }
+
+    fn read_range<'a>(&'a self, _: Namespace, path: &'a FilePath, range: ByteRange, lent: Spares) -> ReadingPart<'a> {
+        let part = self.files.lock().unwrap_or_else(PoisonError::into_inner).get(path).map(|file| range.part_of(file));
+        let part = part.ok_or(Unread::Missing);
+
+        Box::pin(future::ready(ReadPart { part, lent }))
     }
 
     fn write<'a>(&'a self, _: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {

@@ -8,7 +8,8 @@ use aethereal_files::{Files, FilesConfig, Storage};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
 use std::sync::Arc;
 
-/// Begins the file capability, and gives the browser its storage: fetches beneath the URLs its settings name.
+/// Begins the file capability, and gives the browser its storage: fetches beneath the URLs its settings name, refusing a
+/// range past the engine's budget for blobs.
 impl Bootstrap<Browser<Performance>> for Files {
     const SECTION: &'static str = "files";
     type Settings = FileUrls;
@@ -20,7 +21,7 @@ impl Bootstrap<Browser<Performance>> for Files {
         (): (),
         cx: &mut Bootstrapping<'_, Browser<Performance>, Self>,
     ) -> Result<(), Unbuilt> {
-        cx.serve(Service::<dyn Storage>::of(Arc::new(Fetching::new(&urls))));
+        cx.serve(Service::<dyn Storage>::of(Arc::new(Fetching::new(&urls, cx.blob_bytes()))));
         cx.begin(&(), FilesConfig)?;
 
         Ok(())
