@@ -100,6 +100,19 @@ pub enum Unwritten {
     Failed,
 }
 
+/// Why a file was not removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unremoved {
+    /// No file is at that path.
+    Missing,
+    /// The namespace is not written, as `Assets` is not.
+    ReadOnly,
+    /// The host has nowhere to remove it from.
+    Unavailable,
+    /// The host could not remove it.
+    Failed,
+}
+
 /// What a read of a file comes to: the file's bytes, or why it was not read, and the buffers it was lent to read into
 /// that it did not read into (ADR-0042).
 #[derive(Debug)]
@@ -120,16 +133,19 @@ pub type Listing<'a> = Pin<Box<dyn Future<Output = Result<Vec<FilePath>, Unliste
 /// A write of a file, as its storage does it: done, or why it was not written.
 pub type Writing<'a> = Pin<Box<dyn Future<Output = Result<(), Unwritten>> + 'a>>;
 
-/// The host's storage, which the file capability's reads, writes, and listings are done through (ADR-0032, ADR-0039,
-/// ADR-0054): a directory for each namespace natively, and fetches relative to the page and the origin private file
-/// system in a browser. A host serves it into the services its runners hand every job (ADR-0034), and a host that
-/// serves none leaves every read, write, and listing unavailable.
+/// A removal of a file, as its storage does it: done, or why it was not removed.
+pub type Removing<'a> = Pin<Box<dyn Future<Output = Result<(), Unremoved>> + 'a>>;
+
+/// The host's storage, which the file capability's reads, writes, removals, and listings are done through (ADR-0032,
+/// ADR-0039, ADR-0054): a directory for each namespace natively, and fetches relative to the page and the origin private
+/// file system in a browser. A host serves it into the services its runners hand every job (ADR-0034), and a host that
+/// serves none leaves every read, write, removal, and listing unavailable.
 ///
-/// A read, a write, or a listing never blocks the thread that polls it: a host whose work blocks does it on threads of
-/// its own, and wakes each once it is done.
+/// A read, a write, a removal, or a listing never blocks the thread that polls it: a host whose work blocks does it on
+/// threads of its own, and wakes each once it is done.
 ///
-/// It need promise no order between two writes of one file: [`Files`](crate::Files) asks it one write of a file at a
-/// time, the next once the one before is answered (ADR-0039).
+/// It need promise no order between two writes or removals of one file: [`Files`](crate::Files) asks it one of a file
+/// at a time, the next once the one before is answered (ADR-0032, ADR-0039).
 pub trait Storage: Send + Sync {
     /// Reads the whole file at `path` in `namespace` into a buffer taken from `lent`, the buffers its job was lent,
     /// with [`Spares::take`] once it knows the file's size, so the file lands in one of them when it fits by the rule
@@ -147,6 +163,11 @@ pub trait Storage: Send + Sync {
     /// `bytes` at the file's end. Two appends to one file asked at once may land in either order. A namespace that is
     /// not written is refused [`Unwritten::ReadOnly`].
     fn append<'a>(&'a self, namespace: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a>;
+
+    /// Removes the file at `path` in `namespace`, so a read of it is [`Unread::Missing`] from then on. A path with no
+    /// file at it, or a directory, is [`Unremoved::Missing`], and a namespace that is not written is refused
+    /// [`Unremoved::ReadOnly`]. The directories its path names are left as they are.
+    fn remove<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Removing<'a>;
 
     /// Lists the files of `namespace` its listing holds ([`Namespace::listing`]): natively, of the files directly in
     /// its directory; in a browser, of the paths its [`Manifest`](crate::Manifest) names. A namespace that is not

@@ -3,36 +3,42 @@
 #[cfg(test)]
 mod tests;
 
+use crate::erase::Erase;
 use crate::load::Load;
 use crate::save::Save;
 use crate::scan::Scan;
-use crate::{FileRead, FileWritten, FilesListed, ListFiles, Namespace, ReadFile, WriteFile, Writes};
+use crate::{
+    FileRead, FileRemoved, FileWritten, FilesListed, ListFiles, Namespace, ReadFile, RemoveFile, WriteFile, Writes,
+};
 use aethereal_actor::{Answered, Bytes, Fault, Held, Later, Reply, Turn, actor};
 use aethereal_data::{Bound, FilePath, Plain};
 use std::collections::{BTreeMap, VecDeque};
-use std::mem;
 
-/// The file capability: reads, writes, and lists files for every other actor, in named namespaces, by path (ADR-0032,
-/// ADR-0039, ADR-0054). An actor asks it a [`ReadFile`], a [`WriteFile`], or a [`ListFiles`] at its typed path,
-/// `path::<Files>(())`, and is answered a [`FileRead`], a [`FileWritten`], or a [`FilesListed`] once the work is done.
+/// The file capability: reads, writes, removes, and lists files for every other actor, in named namespaces, by path
+/// (ADR-0032, ADR-0039, ADR-0054). An actor asks it a [`ReadFile`], a [`WriteFile`], a [`RemoveFile`], or a
+/// [`ListFiles`] at its typed path, `path::<Files>(())`, and is answered a [`FileRead`], a [`FileWritten`], a
+/// [`FileRemoved`], or a [`FilesListed`] once the work is done.
 ///
-/// It holds each request, runs a read, a write, or a listing for it, and answers it
-/// with what that came to; one the host could not run is answered `Failed`. A write
-/// to a namespace that is not written is answered [`FileWritten::ReadOnly`], and a
-/// listing of one that is not listed [`FilesListed::NotListed`], in the turn that
-/// asks, with no job run.
+/// It holds each request, runs a read, a write, a removal, or a listing for it, and answers it with what that came to;
+/// one the host could not run is answered `Failed`. A write or a removal in a namespace that is not written is answered
+/// [`FileWritten::ReadOnly`] or [`FileRemoved::ReadOnly`], and a listing of one that is not listed
+/// [`FilesListed::NotListed`], in the turn that asks, with no job run.
 ///
-/// It runs one write of a file at a time: a write asked of a file while another of it runs waits until that one is
-/// answered, so a file's writes land in the order they were asked, whichever of its threads a host would finish first
-/// (ADR-0039).
+/// It runs one change of a file at a time, a write or a removal: one asked of a file while another of it runs waits
+/// until that one is answered, so a file's changes land in the order they were asked, whichever of its threads a host
+/// would finish first (ADR-0032, ADR-0039).
 #[derive(Bound)]
 #[kind(name = "aether.files")]
 pub struct Files {
     /// The reads it holds, each by the number of the job it ran for it.
     waiting: BTreeMap<u64, Held<FileRead>>,
-    /// The writes it holds, by the path of each file of [`Namespace::Save`] it runs a write of: that write and those
-    /// asked of the file after it. `Save` is the one namespace written.
-    saves: BTreeMap<FilePath, Saves>,
+    /// The files of [`Namespace::Save`] a change runs for, each with the changes asked of it after that one, in the
+    /// order asked. `Save` is the one namespace written.
+    changing: BTreeMap<FilePath, VecDeque<Change>>,
+    /// The writes it holds, each by the number of the job it runs or will run for it.
+    writes: BTreeMap<u64, Held<FileWritten>>,
+    /// The removals it holds, each by the number of the job it runs or will run for it.
+    removals: BTreeMap<u64, Held<FileRemoved>>,
     /// The listings it holds, each by the number of the job it ran for it.
     listing: BTreeMap<u64, Held<FilesListed>>,
     /// The number of the next job it runs.
@@ -52,62 +58,31 @@ pub struct Reading {
 }
 
 /// What the file capability keeps for a write it runs: the path of the file of [`Namespace::Save`] it writes, which
-/// runs no other write until it is answered.
+/// runs no other change until it is answered, and which request it was run for.
 #[derive(Debug, PartialEq, Eq, Plain)]
 #[kind(name = "aether.files.saving")]
 pub struct Saving {
     path: FilePath,
+    number: u64,
 }
 
-impl Saving {
-    /// The job that writes `bytes` to this file, as `how` says.
-    fn save(&self, bytes: Bytes, how: Writes) -> Save {
-        Save::new(Namespace::Save, self.path.clone(), bytes, how)
-    }
+/// What the file capability keeps for a removal it runs: the path of the file of [`Namespace::Save`] it removes,
+/// which runs no other change until it is answered, and which request it was run for.
+#[derive(Debug, PartialEq, Eq, Plain)]
+#[kind(name = "aether.files.erasing")]
+pub struct Erasing {
+    path: FilePath,
+    number: u64,
 }
 
-/// The writes of one file the file capability holds: the one running, and those asked after it, in the order asked.
+/// A change of a file of [`Namespace::Save`] asked while another of it runs, waiting its turn: what it does, and the
+/// number its asker is held by.
 #[derive(Bound)]
-struct Saves {
-    /// Whoever asked the write running.
-    running: Held<FileWritten>,
-    /// The writes asked after it, each run once the one before it is answered.
-    queued: VecDeque<Queued>,
-}
-
-/// A write asked of a file while another of it runs: whoever asked it, and what it writes, as it asks.
-#[derive(Bound)]
-struct Queued {
-    held: Held<FileWritten>,
-    bytes: Bytes,
-    how: Writes,
-}
-
-impl Saves {
-    /// The writes of a file, whose one write runs for `running`.
-    const fn new(running: Held<FileWritten>) -> Self {
-        Self { running, queued: VecDeque::new() }
-    }
-
-    /// Queues `queued` behind the writes asked before it.
-    fn queue(&mut self, queued: Queued) {
-        self.queued.push_back(queued);
-    }
-
-    /// The write queued first, taken from the queue: none when no write waits.
-    fn next(&mut self) -> Option<Queued> {
-        self.queued.pop_front()
-    }
-
-    /// Makes the write for `held` the one running, and answers with whoever asked the one that ran.
-    fn runs(&mut self, held: Held<FileWritten>) -> Held<FileWritten> {
-        mem::replace(&mut self.running, held)
-    }
-
-    /// Whoever asked the write running, once no other write of the file waits.
-    fn last(self) -> Held<FileWritten> {
-        self.running
-    }
+enum Change {
+    /// Write `bytes` to the file, as `how` says.
+    Write { number: u64, bytes: Bytes, how: Writes },
+    /// Remove the file.
+    Remove { number: u64 },
 }
 
 /// What the file capability keeps for a listing it runs: which request it was run for.
@@ -120,7 +95,14 @@ pub struct Scanning {
 #[actor]
 impl Files {
     fn begin(_: FilesConfig) -> Result<Self, Fault> {
-        Ok(Self { waiting: BTreeMap::new(), saves: BTreeMap::new(), listing: BTreeMap::new(), next: 0 })
+        Ok(Self {
+            waiting: BTreeMap::new(),
+            changing: BTreeMap::new(),
+            writes: BTreeMap::new(),
+            removals: BTreeMap::new(),
+            listing: BTreeMap::new(),
+            next: 0,
+        })
     }
 
     #[request]
@@ -154,20 +136,16 @@ impl Files {
     #[request]
     fn write(&mut self, write: WriteFile, turn: &mut Turn<'_, Self>) -> Result<Reply<FileWritten>, Fault> {
         let WriteFile { namespace, path, bytes, how } = write;
-        // `Save` is the one namespace written, so it alone has a map of the writes it holds. Making another namespace
-        // written stops this compiling until that namespace is given a map of its own.
-        let saves = match namespace {
-            Namespace::Save => &mut self.saves,
+        // `Save` is the one namespace written, so it alone has the map of changes its jobs run in. Making another
+        // namespace written stops this compiling until that namespace is given changes of its own.
+        match namespace {
+            Namespace::Save => {}
             Namespace::Assets | Namespace::Code => return Ok(Reply::Now(FileWritten::ReadOnly)),
-        };
-        let (held, later) = turn.hold();
-        if let Some(running) = saves.get_mut(&path) {
-            running.queue(Queued { held, bytes, how });
-            return Ok(Reply::Later(later));
         }
-        let saving = Saving { path };
-        turn.run(&saving.save(bytes, how), &saving)?;
-        saves.insert(saving.path, Saves::new(held));
+        let (held, later) = turn.hold();
+        let number = self.number();
+        self.writes.insert(number, held);
+        self.change(path, Change::Write { number, bytes, how }, turn)?;
 
         Ok(Reply::Later(later))
     }
@@ -175,27 +153,51 @@ impl Files {
     #[answer]
     fn saved(
         &mut self,
-        (answered, saving): (Answered<FileWritten>, Saving),
+        (answered, Saving { path, number }): (Answered<FileWritten>, Saving),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(saves) = self.saves.get_mut(&saving.path) else {
-            return Ok(());
-        };
         let written = match answered {
             Answered::Yes(written) => written,
             Answered::No(_) => FileWritten::Failed,
         };
-
-        // The file's next write runs only now the one before it is answered, so the two never land out of order; with
-        // none waiting, the file leaves the map.
-        if let Some(Queued { held, bytes, how }) = saves.next() {
-            turn.run(&saving.save(bytes, how), &saving)?;
-            turn.answer(saves.runs(held), &written)?;
-        } else if let Some(finished) = self.saves.remove(&saving.path) {
-            turn.answer(finished.last(), &written)?;
+        if let Some(held) = self.writes.remove(&number) {
+            turn.answer(held, &written)?;
         }
 
-        Ok(())
+        self.changed(path, turn)
+    }
+
+    #[request]
+    fn remove(&mut self, remove: RemoveFile, turn: &mut Turn<'_, Self>) -> Result<Reply<FileRemoved>, Fault> {
+        let RemoveFile { namespace, path } = remove;
+        // As for a write: `Save` is the one namespace written.
+        match namespace {
+            Namespace::Save => {}
+            Namespace::Assets | Namespace::Code => return Ok(Reply::Now(FileRemoved::ReadOnly)),
+        }
+        let (held, later) = turn.hold();
+        let number = self.number();
+        self.removals.insert(number, held);
+        self.change(path, Change::Remove { number }, turn)?;
+
+        Ok(Reply::Later(later))
+    }
+
+    #[answer]
+    fn erased(
+        &mut self,
+        (answered, Erasing { path, number }): (Answered<FileRemoved>, Erasing),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let removed = match answered {
+            Answered::Yes(removed) => removed,
+            Answered::No(_) => FileRemoved::Failed,
+        };
+        if let Some(held) = self.removals.remove(&number) {
+            turn.answer(held, &removed)?;
+        }
+
+        self.changed(path, turn)
     }
 
     #[request]
@@ -226,6 +228,47 @@ impl Files {
             Answered::No(_) => FilesListed::Failed,
         };
         turn.answer(held, &listed)?;
+
+        Ok(())
+    }
+
+    /// Runs `change` of the file of [`Namespace::Save`] at `path`, or queues it behind the change of it that runs.
+    fn change(&mut self, path: FilePath, change: Change, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Some(queued) = self.changing.get_mut(&path) {
+            queued.push_back(change);
+            return Ok(());
+        }
+        Self::run(path.clone(), change, turn)?;
+        self.changing.insert(path, VecDeque::new());
+
+        Ok(())
+    }
+
+    /// The change of the file at `path` that ran is answered: the one asked after it runs only now, so the two never
+    /// land out of order; with none waiting, the file leaves the map.
+    fn changed(&mut self, path: FilePath, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(queued) = self.changing.get_mut(&path) else {
+            return Ok(());
+        };
+        let Some(next) = queued.pop_front() else {
+            self.changing.remove(&path);
+            return Ok(());
+        };
+
+        Self::run(path, next, turn)
+    }
+
+    /// Runs the job that makes `change` of the file of [`Namespace::Save`] at `path`.
+    fn run(path: FilePath, change: Change, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match change {
+            Change::Write { number, bytes, how } => {
+                let save = Save::new(Namespace::Save, path.clone(), bytes, how);
+                turn.run(&save, &Saving { path, number })?;
+            }
+            Change::Remove { number } => {
+                turn.run(&Erase::new(Namespace::Save, path.clone()), &Erasing { path, number })?;
+            }
+        }
 
         Ok(())
     }

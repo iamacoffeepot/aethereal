@@ -3,7 +3,9 @@
 
 use aethereal_actor::Spares;
 use aethereal_data::{FilePath, Plain};
-use aethereal_files::{Listing, Manifest, Namespace, Read, Reading, Storage, Unlisted, Unread, Unwritten, Writing};
+use aethereal_files::{
+    Listing, Manifest, Namespace, Read, Reading, Removing, Storage, Unlisted, Unread, Unremoved, Unwritten, Writing,
+};
 use js_sys::{Promise, Reflect, Uint8Array};
 use std::future;
 use std::iter;
@@ -41,8 +43,9 @@ impl Default for FileUrls {
 }
 
 /// The browser's storage (ADR-0032, ADR-0039, ADR-0054): each asset and module fetched from beneath its URL, the
-/// modules listed from the [`Manifest`] beneath theirs, and each save read and written in the origin private file
-/// system, whose writable stream replaces a file whole as it is closed, or, keeping its data, appends to it. Each is a promise the page's event loop drives.
+/// modules listed from the [`Manifest`] beneath theirs, and each save read, written, and removed in the origin private
+/// file system, whose writable stream replaces a file whole as it is closed, or, keeping its data, appends to it, and
+/// whose directory removes an entry by its name. Each is a promise the page's event loop drives.
 /// A page served beside its assets and its code, an artifact among them, reads them with no setting.
 pub struct Fetching {
     /// The URL of the program's assets, with no `/` at its end.
@@ -86,6 +89,13 @@ impl Storage for Fetching {
         match namespace {
             Namespace::Assets | Namespace::Code => Box::pin(future::ready(Err(Unwritten::ReadOnly))),
             Namespace::Save => Box::pin(append_saved(path, bytes)),
+        }
+    }
+
+    fn remove<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Removing<'a> {
+        match namespace {
+            Namespace::Assets | Namespace::Code => Box::pin(future::ready(Err(Unremoved::ReadOnly))),
+            Namespace::Save => Box::pin(remove_saved(path)),
         }
     }
 
@@ -195,6 +205,17 @@ impl From<Refused> for Unwritten {
         match refused {
             Refused::Unavailable => Self::Unavailable,
             Refused::Missing | Refused::Failed => Self::Failed,
+        }
+    }
+}
+
+/// A removal that found nothing at its path, or a directory where its file was, had nothing to remove.
+impl From<Refused> for Unremoved {
+    fn from(refused: Refused) -> Self {
+        match refused {
+            Refused::Missing => Self::Missing,
+            Refused::Unavailable => Self::Unavailable,
+            Refused::Failed => Self::Failed,
         }
     }
 }
@@ -310,6 +331,16 @@ async fn append_saved(path: &FilePath, bytes: Vec<u8>) -> Result<(), Unwritten> 
     let writing = stream.write_with_u8_array(&bytes).map_err(|error| refused(&error))?;
     landed(&stream, writing).await?;
     JsFuture::from(stream.close()).await.map_err(|error| Unwritten::from(refused(&error)))?;
+
+    Ok(())
+}
+
+/// Removes the save at `path`. Its file's handle is found first, so a directory of that name is missing, as a read of
+/// it is, and never removed; the directories its path names are left as they are.
+async fn remove_saved(path: &FilePath) -> Result<(), Unremoved> {
+    let (directory, name) = directory_of(path, false).await?;
+    let _: FileSystemFileHandle = resolved(directory.get_file_handle(name)).await?;
+    JsFuture::from(directory.remove_entry(name)).await.map_err(|error| Unremoved::from(refused(&error)))?;
 
     Ok(())
 }

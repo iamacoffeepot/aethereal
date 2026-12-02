@@ -1,10 +1,10 @@
 //! Hub visual tickets capability: persists paint-annotated screenshots, vector markup, reproducibility context, labels,
-//! written tickets, and discussion comments from trusted engines under `[tickets]`, syncs live updates to linked engines,
-//! and serves a pull/update MCP API (`list_tickets`, `read_ticket`, `update_ticket`, `delete_ticket`) on both the owner's and
-//! sessions' ports.
+//! written tickets, and discussion comments from trusted engines, keeping every file through `Files` in its `Save`
+//! namespace, syncs live updates to linked engines, and serves a pull/update MCP API (`list_tickets`, `read_ticket`,
+//! `update_ticket`, `delete_ticket`) on both the owner's and sessions' ports.
 
 mod bridge;
-mod jobs;
+mod saves;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -15,14 +15,15 @@ pub use settings::TicketsSettings;
 pub use tools::TicketsTools;
 
 use aethereal_actor::{
-    Answered, Beginning, Bytes, Ended, Fault, Guard, Held, Level, ProtocolRef, Reply, Speaks, Subscribers, Turn, actor,
+    Answered, Beginning, Bytes, Ended, Fault, Guard, Held, Later, Level, ProtocolRef, Speaks, Subscribers, Turn, actor,
+    path,
 };
 use aethereal_data::{Bound, Plain};
+use aethereal_files::{FileRead, FileRemoved, FileWritten, Files, Namespace, ReadFile, RemoveFile, WriteFile, Writes};
 use aethereal_link::{TicketAction, TicketComment, TicketEvent, TicketJoined, TicketRow, TicketStatus, Ticketed};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
-use jobs::{
-    ImageRead, IndexLoaded, LoadIndex, Persisted, ReadImage, RemoveTicket, TicketIndex, WriteIndex, WriteTicket,
-};
+use core::mem;
+use saves::TicketIndex;
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -146,37 +147,80 @@ pub enum TicketDeleted {
     Missing,
 }
 
-/// Context for the startup [`LoadIndex`] job.
+/// What the store keeps for a read of one of its files through `Files`: which file it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.hub.tickets_loading")]
-pub struct LoadingIndex;
+#[kind(name = "aether.hub.tickets_reading")]
+pub enum Reading {
+    /// The index, read as the store starts.
+    Index,
+    /// A ticket's screenshot, for the request numbered `request`.
+    Image { request: u64 },
+}
 
-/// Context for a disk persistence write job.
+/// What the store keeps for a write of one of its files through `Files`: which file it is, named should it not land.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.hub.tickets_persisting")]
-pub struct Persisting {
+pub enum Persisting {
+    /// The index.
+    Index,
+    /// The screenshot of the ticket numbered `id`.
+    Image { id: u64 },
+}
+
+/// What the store keeps for a removal of a deleted ticket's screenshot through `Files`: whose it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.hub.tickets_removing")]
+pub struct Removing {
     id: u64,
 }
 
-/// Who requested an image read from disk.
+/// Why the store did not start: its index was not taken in, so it cannot tell which tickets it holds, and starting
+/// empty would write over every one on disk with its first save.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.hub.tickets_reading_image")]
-pub struct ReadingImage {
-    request: u64,
+#[kind(name = "aether.hub.tickets_unloaded")]
+pub enum Unloaded {
+    /// `Files` could not read the index, had nowhere to read it from, or answered nothing.
+    Unread,
+    /// The index was read, and is not the store's JSON.
+    Undecodable,
 }
 
-/// In-flight image read waiting on `ReadImage`.
+/// In-flight image read waiting on `Files`.
 #[derive(Bound)]
 enum WaitingImage {
     Tool { ticket: Box<TicketRow>, held: Held<TicketGot> },
     Engine { id: u64, engine: ProtocolRef<(TicketEvent,)> },
 }
 
-/// Root actor owning the hub's persistent visual tickets store and live engine subscriptions.
+/// Where the store stands: reading its index, or holding it.
+#[derive(Bound)]
+enum Phase {
+    /// Its index is read through `Files`, and `waiting` is what it was asked meanwhile, taken in the order asked once
+    /// it holds the index, so nothing it writes can write over the tickets on disk before it knows them.
+    Loading { waiting: Vec<Waiting> },
+    /// It holds its index, and keeps it written through `Files`.
+    Ready,
+}
+
+/// What the store was asked while it read its index.
+#[derive(Bound)]
+enum Waiting {
+    Ticketed { engine: ProtocolRef<(TicketEvent,)>, name: String, action: TicketAction },
+    List { held: Held<TicketsListed>, query: ListTickets },
+    Read { held: Held<TicketGot>, id: u64 },
+    Update { held: Held<TicketUpdated>, update: ApplyUpdateTicket },
+    Delete { held: Held<TicketDeleted>, id: u64 },
+}
+
+/// Root actor owning the hub's persistent visual tickets store and live engine subscriptions. It keeps its files in
+/// `Files`' `Save` namespace ([`saves`]), reads its index as it begins, and answers nothing until it has: an index that
+/// is not there starts it empty, and one that cannot be taken in fails it, as a root that fails while the program boots
+/// stops the program (ADR-0029), before it writes anything.
 #[derive(Bound)]
 #[kind(name = "aether.hub.tickets")]
 pub struct Tickets {
     settings: TicketsSettings,
+    phase: Phase,
     next_id: u64,
     rows: BTreeMap<u64, TicketRow>,
     engines: Subscribers<(TicketEvent,)>,
@@ -197,13 +241,16 @@ impl<H: Host> Bootstrap<H> for Tickets {
     }
 }
 
-#[actor]
+#[actor(depends(Files))]
 impl Tickets {
+    /// Reads its index through `Files`.
     fn begin(settings: TicketsSettings, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        turn.run(&LoadIndex { dir: settings.dir.clone() }, &LoadingIndex)?;
+        let index = ReadFile { namespace: Namespace::Save, path: saves::INDEX };
+        turn.to(path::<Files>(())).ask(&index, &Reading::Index)?;
 
         Ok(Self {
             settings,
+            phase: Phase::Loading { waiting: Vec::new() },
             next_id: 1,
             rows: BTreeMap::new(),
             engines: Subscribers::new(),
@@ -213,21 +260,45 @@ impl Tickets {
     }
 
     #[answer]
-    fn index_loaded(
+    fn file_read(
         &mut self,
-        (answered, LoadingIndex): (Answered<IndexLoaded>, LoadingIndex),
+        (answered, reading): (Answered<FileRead>, Reading),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Answered::Yes(IndexLoaded { index }) = answered else {
-            return Ok(());
-        };
-        let mut highest = index.next_id.saturating_sub(1);
-        for row in index.tickets {
-            highest = highest.max(row.id);
-            self.rows.entry(row.id).or_insert(row);
+        match reading {
+            Reading::Index => self.index_read(answered, turn),
+            Reading::Image { request } => self.image_read(request, answered, turn),
         }
-        self.next_id = self.next_id.max(highest + 1);
-        self.broadcast_list(turn)
+    }
+
+    #[answer]
+    #[allow(clippy::unnecessary_wraps, reason = "actor answer handler returns Result")]
+    fn file_written(
+        &mut self,
+        (answered, persisting): (Answered<FileWritten>, Persisting),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if answered != Answered::Yes(FileWritten::Written) {
+            turn.log(Level::Warn, format_args!("a ticket file was not written, {persisting:?}: {answered:?}"));
+        }
+
+        Ok(())
+    }
+
+    #[answer]
+    #[allow(clippy::unnecessary_wraps, reason = "actor answer handler returns Result")]
+    fn file_removed(
+        &mut self,
+        (answered, Removing { id }): (Answered<FileRemoved>, Removing),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        // A screenshot already gone leaves nothing to remove: the ticket is deleted all the same.
+        if let Answered::Yes(FileRemoved::Removed | FileRemoved::Missing) = answered {
+            return Ok(());
+        }
+        turn.log(Level::Warn, format_args!("ticket #{id}'s screenshot was not removed: {answered:?}"));
+
+        Ok(())
     }
 
     #[tell]
@@ -238,7 +309,9 @@ impl Tickets {
     ) -> Result<(), Fault> {
         let engine = *turn.from();
         let added = self.engines.subscribe(turn, engine);
-        if added {
+        // While the index is read, the list sent to every engine as the store starts is the engine's first.
+        let is_ready = matches!(self.phase, Phase::Ready);
+        if added && is_ready {
             turn.to(engine).send(&TicketEvent::Listed { tickets: self.sorted_rows() })?;
         }
 
@@ -249,6 +322,167 @@ impl Tickets {
     fn ticketed(&mut self, ticketed: Ticketed, turn: &mut Turn<'_, Self, Speaks<(TicketEvent,)>>) -> Result<(), Fault> {
         let engine = *turn.from();
         let Ticketed { name, action, .. } = ticketed;
+
+        self.take(turn, Waiting::Ticketed { engine, name, action })
+    }
+
+    #[request]
+    fn list_tickets(&mut self, query: ListTickets, turn: &mut Turn<'_, Self>) -> Result<Later<TicketsListed>, Fault> {
+        let (held, later) = turn.hold();
+        self.take(turn, Waiting::List { held, query })?;
+
+        Ok(later)
+    }
+
+    #[request]
+    fn read_ticket(
+        &mut self,
+        ReadTicket { id }: ReadTicket,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Later<TicketGot>, Fault> {
+        let (held, later) = turn.hold();
+        self.take(turn, Waiting::Read { held, id })?;
+
+        Ok(later)
+    }
+
+    #[request]
+    fn update_ticket(
+        &mut self,
+        update: ApplyUpdateTicket,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Later<TicketUpdated>, Fault> {
+        let (held, later) = turn.hold();
+        self.take(turn, Waiting::Update { held, update })?;
+
+        Ok(later)
+    }
+
+    #[request]
+    fn delete_ticket(
+        &mut self,
+        DeleteTicket { id }: DeleteTicket,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Later<TicketDeleted>, Fault> {
+        let (held, later) = turn.hold();
+        self.take(turn, Waiting::Delete { held, id })?;
+
+        Ok(later)
+    }
+
+    #[ended]
+    #[allow(clippy::unnecessary_wraps, reason = "actor ended handler returns Result")]
+    fn engine_ended(&mut self, ended: Ended) -> Result<(), Fault> {
+        self.engines.ended(&ended);
+
+        Ok(())
+    }
+}
+
+enum StatusFilter {
+    Active,
+    Exact(TicketStatus),
+    All,
+}
+
+impl Tickets {
+    /// The index read as `answered`: none there starts the store empty, as on its first run, and what it was asked
+    /// meanwhile is taken. One that could not be read, or that does not decode, fails the store before it writes
+    /// anything, so the tickets on disk are never written over.
+    fn index_read(&mut self, answered: Answered<FileRead>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let index = match answered {
+            Answered::Yes(FileRead::Read { bytes }) => {
+                let Some(index) = saves::decode_index(turn.read(&bytes)) else {
+                    return unloaded(turn, Unloaded::Undecodable, "it is not the store's JSON");
+                };
+                index
+            }
+            Answered::Yes(FileRead::Missing) => TicketIndex { next_id: 1, tickets: Vec::new() },
+            Answered::Yes(FileRead::Unavailable) => {
+                return unloaded(turn, Unloaded::Unread, "Files has nowhere to read it from");
+            }
+            Answered::Yes(FileRead::Failed) => return unloaded(turn, Unloaded::Unread, "Files could not read it"),
+            Answered::No(why) => {
+                return unloaded(turn, Unloaded::Unread, &format!("Files answered nothing: {why:?}"));
+            }
+        };
+        let highest = index.tickets.iter().map(|row| row.id).max().unwrap_or(0).max(index.next_id.saturating_sub(1));
+        self.next_id = highest + 1;
+        self.rows = index.tickets.into_iter().map(|row| (row.id, row)).collect();
+        let waiting = match mem::replace(&mut self.phase, Phase::Ready) {
+            Phase::Loading { waiting } => waiting,
+            Phase::Ready => Vec::new(),
+        };
+        self.broadcast_list(turn)?;
+
+        for asked in waiting {
+            self.take(turn, asked)?;
+        }
+
+        Ok(())
+    }
+
+    /// The screenshot read for the request numbered `request` as `answered`, given to whoever waits on it.
+    fn image_read(
+        &mut self,
+        request: u64,
+        answered: Answered<FileRead>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(waiting) = self.reads.remove(&request) else {
+            return Ok(());
+        };
+        match waiting {
+            WaitingImage::Tool { ticket, held } => {
+                let ticket = *ticket;
+                let got = match answered {
+                    Answered::Yes(FileRead::Read { bytes }) => TicketGot::WithImage { ticket, png: bytes },
+                    Answered::Yes(FileRead::Missing) => TicketGot::TextOnly { ticket },
+                    Answered::Yes(FileRead::Unavailable | FileRead::Failed) | Answered::No(_) => TicketGot::Failed,
+                };
+                turn.answer(held, &got)?;
+            }
+            WaitingImage::Engine { id, engine } => {
+                if let Answered::Yes(FileRead::Read { bytes }) = answered {
+                    turn.to(engine).send(&TicketEvent::Image { id, png: bytes })?;
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Takes `asked`: held while the store reads its index, and done now once it holds it.
+    fn take<F: Guard<Self>>(&mut self, turn: &mut Turn<'_, Self, F>, asked: Waiting) -> Result<(), Fault> {
+        if let Phase::Loading { waiting } = &mut self.phase {
+            waiting.push(asked);
+            return Ok(());
+        }
+        match asked {
+            Waiting::Ticketed { engine, name, action } => self.act(engine, name, action, turn)?,
+            Waiting::List { held, query } => turn.answer(held, &self.listed(&query))?,
+            Waiting::Read { held, id } => self.read(held, id, turn)?,
+            Waiting::Update { held, update } => {
+                let updated = self.update(update, turn)?;
+                turn.answer(held, &updated)?;
+            }
+            Waiting::Delete { held, id } => {
+                let deleted = self.delete(id, turn)?;
+                turn.answer(held, &deleted)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// What the trusted engine `engine`, named `name`, did at its tickets, as `action` says.
+    fn act<F: Guard<Self>>(
+        &mut self,
+        engine: ProtocolRef<(TicketEvent,)>,
+        name: String,
+        action: TicketAction,
+        turn: &mut Turn<'_, Self, F>,
+    ) -> Result<(), Fault> {
         match action {
             TicketAction::Save { labels, ticket, png, width, height, context } => {
                 let image_bytes = png.as_ref().map_or(0, |blob| u64::try_from(turn.read(blob).len()).unwrap_or(0));
@@ -278,7 +512,10 @@ impl Tickets {
                     comments: Vec::new(),
                 };
                 self.rows.insert(id, row.clone());
-                self.persist_ticket(id, png, turn)?;
+                if let Some(png) = png {
+                    write_image(id, png, turn)?;
+                }
+                self.write_index(turn)?;
                 turn.to(engine).send(&TicketEvent::Saved { ticket: Box::new(row) })?;
                 self.broadcast_list(turn)?;
             }
@@ -290,7 +527,7 @@ impl Tickets {
                 entry.labels = normalize_labels(labels);
                 ticket.trim().clone_into(&mut entry.ticket);
                 entry.status = status;
-                self.persist_index(id, turn)?;
+                self.write_index(turn)?;
                 self.broadcast_list(turn)?;
             }
             TicketAction::Comment { id, body } => {
@@ -307,16 +544,14 @@ impl Tickets {
                     created_unix_secs: unix_secs_now(),
                     body: trimmed.to_owned(),
                 });
-                self.persist_index(id, turn)?;
+                self.write_index(turn)?;
                 self.broadcast_list(turn)?;
             }
             TicketAction::Delete { id } => {
-                if self.rows.remove(&id).is_none() {
+                let deleted = self.delete(id, turn)?;
+                if deleted == TicketDeleted::Missing {
                     turn.to(engine).send(&TicketEvent::Declined { reason: format!("ticket #{id} was not found") })?;
-                    return Ok(());
                 }
-                self.persist_remove(id, turn)?;
-                self.broadcast_list(turn)?;
             }
             TicketAction::ReadImage { id } => {
                 let Some(entry) = self.rows.get(&id) else {
@@ -326,19 +561,15 @@ impl Tickets {
                 if entry.image_bytes == 0 {
                     return Ok(());
                 }
-                let request = self.next_read;
-                self.next_read += 1;
-                self.reads.insert(request, WaitingImage::Engine { id, engine });
-                turn.run(&ReadImage { dir: self.settings.dir.clone(), id }, &ReadingImage { request })?;
+                self.read_image(id, WaitingImage::Engine { id, engine }, turn)?;
             }
         }
 
         Ok(())
     }
 
-    #[request]
-    #[allow(clippy::unnecessary_wraps, reason = "actor request handler returns Result")]
-    fn list_tickets(&mut self, query: ListTickets) -> Result<Reply<TicketsListed>, Fault> {
+    /// The tickets `query` lists.
+    fn listed(&self, query: &ListTickets) -> TicketsListed {
         let filter = match query.status.as_deref().map(str::trim) {
             Some("in_progress" | "InProgress") => StatusFilter::Exact(TicketStatus::InProgress),
             Some("resolved" | "Resolved") => StatusFilter::Exact(TicketStatus::Resolved),
@@ -363,49 +594,63 @@ impl Tickets {
         let omitted = u32::try_from(matching.len().saturating_sub(limit)).unwrap_or(u32::MAX);
         let tickets: Vec<TicketSummary> = matching.into_iter().take(limit).map(|row| TicketSummary::of(&row)).collect();
 
-        Ok(Reply::Now(TicketsListed { tickets, omitted }))
+        TicketsListed { tickets, omitted }
     }
 
-    #[request]
-    fn read_ticket(
+    /// Answers `held` with the ticket numbered `id`, reading its screenshot through `Files` first when it has one.
+    fn read<F: Guard<Self>>(
         &mut self,
-        ReadTicket { id }: ReadTicket,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Reply<TicketGot>, Fault> {
+        held: Held<TicketGot>,
+        id: u64,
+        turn: &mut Turn<'_, Self, F>,
+    ) -> Result<(), Fault> {
         let Some(ticket) = self.rows.get(&id).cloned() else {
-            return Ok(Reply::Now(TicketGot::Missing));
+            turn.answer(held, &TicketGot::Missing)?;
+            return Ok(());
         };
         if ticket.image_bytes == 0 {
-            return Ok(Reply::Now(TicketGot::TextOnly { ticket }));
+            turn.answer(held, &TicketGot::TextOnly { ticket })?;
+            return Ok(());
         }
-        let (held, later) = turn.hold();
-        let request = self.next_read;
-        self.next_read += 1;
-        self.reads.insert(request, WaitingImage::Tool { ticket: Box::new(ticket), held });
-        turn.run(&ReadImage { dir: self.settings.dir.clone(), id }, &ReadingImage { request })?;
 
-        Ok(Reply::Later(later))
+        self.read_image(id, WaitingImage::Tool { ticket: Box::new(ticket), held }, turn)
     }
 
-    #[request]
-    fn update_ticket(
+    /// Reads the screenshot of the ticket numbered `id` through `Files`, for `waiting`.
+    fn read_image<F: Guard<Self>>(
+        &mut self,
+        id: u64,
+        waiting: WaitingImage,
+        turn: &mut Turn<'_, Self, F>,
+    ) -> Result<(), Fault> {
+        let request = self.next_read;
+        self.next_read += 1;
+        self.reads.insert(request, waiting);
+        let read = ReadFile { namespace: Namespace::Save, path: saves::image(id)? };
+        turn.to(path::<Files>(())).ask(&read, &Reading::Image { request })?;
+
+        Ok(())
+    }
+
+    /// Edits, re-tags, claims, resolves, reopens, or comments on a ticket as `update` says, for its author.
+    fn update<F: Guard<Self>>(
         &mut self,
         ApplyUpdateTicket { author, update }: ApplyUpdateTicket,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Reply<TicketUpdated>, Fault> {
+        turn: &mut Turn<'_, Self, F>,
+    ) -> Result<TicketUpdated, Fault> {
         let parsed_status = match update.status.as_deref().map(str::trim) {
             None => None,
             Some("open" | "Open") => Some(TicketStatus::Open),
             Some("in_progress" | "InProgress") => Some(TicketStatus::InProgress),
             Some("resolved" | "Resolved") => Some(TicketStatus::Resolved),
             Some(other) => {
-                return Ok(Reply::Now(TicketUpdated::Invalid(format!(
+                return Ok(TicketUpdated::Invalid(format!(
                     "unknown status `{other}` (expected `open`, `in_progress`, or `resolved`)"
-                ))));
+                )));
             }
         };
         let Some(entry) = self.rows.get_mut(&update.id) else {
-            return Ok(Reply::Now(TicketUpdated::Missing));
+            return Ok(TicketUpdated::Missing);
         };
         if let Some(ticket) = update.ticket {
             ticket.trim().clone_into(&mut entry.ticket);
@@ -438,125 +683,45 @@ impl Tickets {
             }
         }
         let updated = entry.clone();
-        self.persist_index(update.id, turn)?;
+        self.write_index(turn)?;
         self.broadcast_list(turn)?;
 
-        Ok(Reply::Now(TicketUpdated::Updated(Box::new(updated))))
+        Ok(TicketUpdated::Updated(Box::new(updated)))
     }
 
-    #[request]
-    fn delete_ticket(
-        &mut self,
-        DeleteTicket { id }: DeleteTicket,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Reply<TicketDeleted>, Fault> {
-        if self.rows.remove(&id).is_none() {
-            return Ok(Reply::Now(TicketDeleted::Missing));
-        }
-        self.persist_remove(id, turn)?;
-        self.broadcast_list(turn)?;
-
-        Ok(Reply::Now(TicketDeleted::Deleted))
-    }
-
-    #[answer]
-    fn image_read(
-        &mut self,
-        (answered, ReadingImage { request }): (Answered<ImageRead>, ReadingImage),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Some(waiting) = self.reads.remove(&request) else {
-            return Ok(());
+    /// Deletes the ticket numbered `id`: its screenshot removed through `Files`, and the index written without it.
+    fn delete<F: Guard<Self>>(&mut self, id: u64, turn: &mut Turn<'_, Self, F>) -> Result<TicketDeleted, Fault> {
+        let Some(row) = self.rows.remove(&id) else {
+            return Ok(TicketDeleted::Missing);
         };
-        match waiting {
-            WaitingImage::Tool { ticket, held } => {
-                let ticket = *ticket;
-                let got = match answered {
-                    Answered::Yes(ImageRead::Bytes(png)) => TicketGot::WithImage { ticket, png },
-                    Answered::Yes(ImageRead::Missing) => TicketGot::TextOnly { ticket },
-                    Answered::Yes(ImageRead::Failed) | Answered::No(_) => TicketGot::Failed,
-                };
-                turn.answer(held, &got)?;
-            }
-            WaitingImage::Engine { id, engine } => {
-                if let Answered::Yes(ImageRead::Bytes(png)) = answered {
-                    turn.to(engine).send(&TicketEvent::Image { id, png })?;
-                }
-            }
+        if row.image_bytes > 0 {
+            let remove = RemoveFile { namespace: Namespace::Save, path: saves::image(id)? };
+            turn.to(path::<Files>(())).ask(&remove, &Removing { id })?;
         }
+        self.write_index(turn)?;
+        self.broadcast_list(turn)?;
 
-        Ok(())
+        Ok(TicketDeleted::Deleted)
     }
 
-    #[answer]
-    #[allow(clippy::unnecessary_wraps, reason = "actor answer handler returns Result")]
-    fn persisted(
-        &mut self,
-        (answered, Persisting { id }): (Answered<Persisted>, Persisting),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        if answered != Answered::Yes(Persisted::Ok) {
-            turn.log(Level::Warn, format_args!("failed to persist ticket #{id}: {answered:?}"));
-        }
-
-        Ok(())
-    }
-
-    #[ended]
-    #[allow(clippy::unnecessary_wraps, reason = "actor ended handler returns Result")]
-    fn engine_ended(&mut self, ended: Ended) -> Result<(), Fault> {
-        self.engines.ended(&ended);
-
-        Ok(())
-    }
-}
-
-enum StatusFilter {
-    Active,
-    Exact(TicketStatus),
-    All,
-}
-
-impl Tickets {
     fn sorted_rows(&self) -> Vec<TicketRow> {
         self.rows.values().rev().cloned().collect()
     }
 
-    fn current_index_blob<F: Guard<Self>>(&self, turn: &mut Turn<'_, Self, F>) -> Option<Bytes> {
+    /// Writes the index of every ticket it holds, whole, through `Files`, which lands each write of it after the one
+    /// asked before. One that cannot be made is logged, and the next change writes every ticket again.
+    fn write_index<F: Guard<Self>>(&self, turn: &mut Turn<'_, Self, F>) -> Result<(), Fault> {
         let index = TicketIndex { next_id: self.next_id, tickets: self.rows.values().cloned().collect() };
-        let json = jobs::encode_index(&index)?;
-
-        turn.put(json).ok()
-    }
-
-    fn persist_ticket<F: Guard<Self>>(
-        &self,
-        id: u64,
-        png: Option<Bytes>,
-        turn: &mut Turn<'_, Self, F>,
-    ) -> Result<(), Fault> {
-        let Some(index_json) = self.current_index_blob(turn) else {
+        let Some(json) = saves::encode_index(&index) else {
+            turn.log(Level::Error, "the tickets' index is past its budget, so it is not written");
             return Ok(());
         };
-        turn.run(&WriteTicket { dir: self.settings.dir.clone(), id, png, index_json }, &Persisting { id })?;
-
-        Ok(())
-    }
-
-    fn persist_index<F: Guard<Self>>(&self, id: u64, turn: &mut Turn<'_, Self, F>) -> Result<(), Fault> {
-        let Some(index_json) = self.current_index_blob(turn) else {
+        let Ok(bytes) = turn.put(json) else {
+            turn.log(Level::Error, "the engine has no room for the tickets' index, so it is not written");
             return Ok(());
         };
-        turn.run(&WriteIndex { dir: self.settings.dir.clone(), index_json }, &Persisting { id })?;
-
-        Ok(())
-    }
-
-    fn persist_remove<F: Guard<Self>>(&self, id: u64, turn: &mut Turn<'_, Self, F>) -> Result<(), Fault> {
-        let Some(index_json) = self.current_index_blob(turn) else {
-            return Ok(());
-        };
-        turn.run(&RemoveTicket { dir: self.settings.dir.clone(), id, index_json }, &Persisting { id })?;
+        let write = WriteFile { namespace: Namespace::Save, path: saves::INDEX, bytes, how: Writes::Whole };
+        turn.to(path::<Files>(())).ask(&write, &Persisting::Index)?;
 
         Ok(())
     }
@@ -572,6 +737,22 @@ impl Tickets {
 
         Ok(())
     }
+}
+
+/// Writes `png`, the screenshot of the ticket numbered `id`, through `Files`.
+fn write_image<F: Guard<Tickets>>(id: u64, png: Bytes, turn: &mut Turn<'_, Tickets, F>) -> Result<(), Fault> {
+    let write = WriteFile { namespace: Namespace::Save, path: saves::image(id)?, bytes: png, how: Writes::Whole };
+    turn.to(path::<Files>(())).ask(&write, &Persisting::Image { id })?;
+
+    Ok(())
+}
+
+/// The store's failure to start, its index not taken in as `unloaded` says, for `why`: it starts neither empty nor at
+/// all, so nothing it would write can write over the tickets on disk.
+fn unloaded(turn: &mut Turn<'_, Tickets>, unloaded: Unloaded, why: &str) -> Result<(), Fault> {
+    turn.log(Level::Error, format_args!("the tickets' index `{}` was not taken in: {why}", saves::INDEX));
+
+    Err(Fault::new(&unloaded)?)
 }
 
 /// Trims, deduplicates (case-insensitively), and drops empty labels while preserving first-seen order.

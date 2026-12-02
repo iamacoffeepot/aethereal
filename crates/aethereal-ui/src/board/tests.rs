@@ -8,7 +8,9 @@ use aethereal_actor::{
     Services, Spares, Tick, Unfit,
 };
 use aethereal_data::{Budget, FilePath, Schema, SchemaNodes, from_bytes, from_json, to_bytes, to_json};
-use aethereal_files::{Files, FilesConfig, Listing, Namespace, Read, Reading, Storage, Unread, Writing};
+use aethereal_files::{
+    Files, FilesConfig, Listing, Namespace, Read, Reading, Removing, Storage, Unread, Unremoved, Writing,
+};
 use aethereal_library::Library;
 use aethereal_render::shape::ColourFormat;
 use aethereal_render::stats::FrameBudget;
@@ -291,6 +293,12 @@ impl Storage for MemoryCode {
         self.files.lock().unwrap_or_else(PoisonError::into_inner).entry(path.clone()).or_default().extend(bytes);
 
         Box::pin(future::ready(Ok(())))
+    }
+
+    fn remove<'a>(&'a self, _: Namespace, path: &'a FilePath) -> Removing<'a> {
+        let removed = self.files.lock().unwrap_or_else(PoisonError::into_inner).remove(path);
+
+        Box::pin(future::ready(removed.map(drop).ok_or(Unremoved::Missing)))
     }
 
     fn list(&self, _: Namespace) -> Listing<'_> {

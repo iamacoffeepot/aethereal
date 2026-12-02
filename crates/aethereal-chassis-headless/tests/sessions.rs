@@ -8,7 +8,7 @@ use aethereal_actor::{Service, Spares, actor};
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_chassis_headless::{Directories, FileRoots, Headless};
 use aethereal_data::{Bound, Budget, FilePath, Plain, Schema, SchemaNodes, from_bytes, to_bytes};
-use aethereal_files::{Files, Listing, Namespace, Reading, Storage, Unwritten, Writing};
+use aethereal_files::{Files, Listing, Namespace, Reading, Removing, Storage, Unwritten, Writing};
 use aethereal_git::{Git, GitSettings, Readiness};
 use aethereal_http::stack::{LayerForm, StackSettings};
 use aethereal_http::{Http, HttpSettings, Method, Route, Router, Routes, Unroutable};
@@ -2608,6 +2608,10 @@ impl Storage for Recording {
         })
     }
 
+    fn remove<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Removing<'a> {
+        self.directories.remove(namespace, path)
+    }
+
     fn list(&self, namespace: Namespace) -> Listing<'_> {
         self.directories.list(namespace)
     }
@@ -2824,6 +2828,10 @@ impl Storage for Withholding {
 
     fn append<'a>(&'a self, namespace: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
         self.withhold.appended(&bytes).writing(|| self.directories.append(namespace, path, bytes))
+    }
+
+    fn remove<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Removing<'a> {
+        self.directories.remove(namespace, path)
     }
 
     fn list(&self, namespace: Namespace) -> Listing<'_> {

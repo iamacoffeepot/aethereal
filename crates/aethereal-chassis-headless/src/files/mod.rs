@@ -1,5 +1,5 @@
-//! The native host's storage: a directory for each namespace, read, written, and listed on threads of its own
-//! (ADR-0032, ADR-0039, ADR-0054).
+//! The native host's storage: a directory for each namespace, read, written, removed from, and listed on threads of its
+//! own (ADR-0032, ADR-0039, ADR-0054).
 
 #[cfg(test)]
 mod tests;
@@ -9,7 +9,8 @@ use crate::blocking::{BlockingPool, Deliver, Oneshot};
 use aethereal_actor::{Service, Spares};
 use aethereal_data::{FilePath, Plain};
 use aethereal_files::{
-    Files, FilesConfig, Listing, Namespace, Read, Reading, Storage, Unlisted, Unread, Unwritten, Writing,
+    Files, FilesConfig, Listing, Namespace, Read, Reading, Removing, Storage, Unlisted, Unread, Unremoved, Unwritten,
+    Writing,
 };
 use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
 use std::fs::{self, File};
@@ -49,10 +50,11 @@ impl Default for FileRoots {
     }
 }
 
-/// The native host's storage (ADR-0032, ADR-0039, ADR-0054): each namespace a directory, each read, write, and listing
-/// done on one of threads of its own, so none blocks the thread that polls it, and woken once it is done. A write goes to a
-/// sibling of its file, synced, and renamed over the file, so a reader sees the file as it was or as it is written,
-/// never half of it. An append is written after the file's end where it is, and synced before it is answered.
+/// The native host's storage (ADR-0032, ADR-0039, ADR-0054): each namespace a directory, each read, write, removal, and
+/// listing done on one of threads of its own, so none blocks the thread that polls it, and woken once it is done. A
+/// write goes to a sibling of its file, synced, and renamed over the file, so a reader sees the file as it was or as it
+/// is written, never half of it. An append is written after the file's end where it is, and synced before it is
+/// answered. A removal unlinks the file and syncs its directory before it is answered.
 /// Dropping the last reference to it stops its threads once each has finished what it was doing.
 pub struct Directories {
     /// The directory of the program's assets.
@@ -75,6 +77,8 @@ enum Asked {
     Write { file: PathBuf, sibling: PathBuf, bytes: Vec<u8>, delivery: Deliver<Result<(), Unwritten>> },
     /// Append `bytes` to `file`, making it when it is missing.
     Append { file: PathBuf, bytes: Vec<u8>, delivery: Deliver<Result<(), Unwritten>> },
+    /// Remove `file`.
+    Remove { file: PathBuf, delivery: Deliver<Result<(), Unremoved>> },
     /// List the files directly in `directory` that `namespace`'s listing holds.
     List { directory: PathBuf, namespace: Namespace, delivery: Deliver<Result<Vec<FilePath>, Unlisted>> },
 }
@@ -149,6 +153,16 @@ impl Storage for Directories {
         Box::pin(async move { appending.await.unwrap_or(Err(Unwritten::Failed)) })
     }
 
+    fn remove<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Removing<'a> {
+        if !namespace.is_written() {
+            return Box::pin(future::ready(Err(Unremoved::ReadOnly)));
+        }
+        let file = self.root(namespace).join(path.as_str());
+        let removing = self.ask(|delivery| Asked::Remove { file, delivery });
+
+        Box::pin(async move { removing.await.unwrap_or(Err(Unremoved::Failed)) })
+    }
+
     fn list(&self, namespace: Namespace) -> Listing<'_> {
         if !namespace.is_listed() {
             return Box::pin(future::ready(Err(Unlisted::NotListed)));
@@ -176,7 +190,7 @@ impl Bootstrap<Headless> for Files {
     }
 }
 
-/// Runs one queued read, write, append, or listing on a blocking worker thread.
+/// Runs one queued read, write, append, removal, or listing on a blocking worker thread.
 fn run_asked(asked: Asked, most_bytes: usize) {
     match asked {
         Asked::Read { file, mut lent, delivery } => {
@@ -188,6 +202,9 @@ fn run_asked(asked: Asked, most_bytes: usize) {
         }
         Asked::Append { file, bytes, delivery } => {
             delivery.deliver(append_synced(&file, &bytes).map_err(|_| Unwritten::Failed));
+        }
+        Asked::Remove { file, delivery } => {
+            delivery.deliver(remove_synced(&file));
         }
         Asked::List { directory, namespace, delivery } => {
             delivery.deliver(list_whole(&directory, namespace).map_err(|error| unlisted(error.kind())));
@@ -304,6 +321,25 @@ fn append_synced(file: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Removes `file`, and syncs the directory it was in, so the removal outlasts a crash. Nothing at `file`, or a
+/// directory there, is missing, as a read of it is: a directory is never removed.
+fn remove_synced(file: &Path) -> Result<(), Unremoved> {
+    // Asked of the path itself, not what a link there points at, so a link is removed and never followed.
+    let found = fs::symlink_metadata(file).map_err(|error| unremoved(error.kind()))?;
+    if found.is_dir() {
+        return Err(Unremoved::Missing);
+    }
+    fs::remove_file(file).map_err(|error| unremoved(error.kind()))?;
+    // The directory is synced too, so the removal outlasts a crash; a host that is not Unix keeps it with the file.
+    #[cfg(unix)]
+    {
+        let directory = file.parent().ok_or(Unremoved::Failed)?;
+        File::open(directory).and_then(|opened| opened.sync_all()).map_err(|_| Unremoved::Failed)?;
+    }
+
+    Ok(())
+}
+
 /// The files directly in `directory` that `namespace`'s listing holds. Each is a file, or a link to one; a name no path
 /// spells is not listed, as no path could read it.
 fn list_whole(directory: &Path, namespace: Namespace) -> io::Result<Vec<FilePath>> {
@@ -329,6 +365,14 @@ fn unlisted(kind: ErrorKind) -> Unlisted {
     match kind {
         ErrorKind::NotFound | ErrorKind::NotADirectory => Unlisted::Missing,
         _ => Unlisted::Failed,
+    }
+}
+
+/// Why a file was not removed, as the disk said.
+fn unremoved(kind: ErrorKind) -> Unremoved {
+    match kind {
+        ErrorKind::NotFound | ErrorKind::NotADirectory => Unremoved::Missing,
+        _ => Unremoved::Failed,
     }
 }
 

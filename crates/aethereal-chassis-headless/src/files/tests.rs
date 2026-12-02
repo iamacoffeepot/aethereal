@@ -2,7 +2,9 @@
 
 use super::*;
 use aethereal_actor::{Answered, Tick};
-use aethereal_files::{FileRead, FileWritten, FilesListed, ListFiles, ReadFile, WriteFile, Writes};
+use aethereal_files::{
+    FileRead, FileRemoved, FileWritten, FilesListed, ListFiles, ReadFile, RemoveFile, WriteFile, Writes,
+};
 use aethereal_substrate::Host;
 use aethereal_substrate::harness::{Harness, Unheard};
 use std::env;
@@ -270,6 +272,31 @@ fn the_storage_writes_no_asset() {
     assert!(!dir.file(Namespace::Assets, "new.txt").exists(), "no asset is made");
 }
 
+/// What became of `storage` removing the file at `path` in `namespace`.
+fn remove(storage: &Directories, namespace: Namespace, path: &str) -> Result<(), Unremoved> {
+    pollster::block_on(storage.remove(namespace, &checked(path)))
+}
+
+#[test]
+fn the_storage_removes_a_save_and_never_a_directory_or_an_asset() {
+    // Catches a removal of the wrong directory's file, one of a file not there answered as done or as a broken disk, a
+    // directory a path names removed or answered as a failure where a read of it is missing, and a storage that removes
+    // the files the program ships with when asked directly, past the capability's check.
+    let dir = Dir::new("remove", &[("a.txt", b"a")]);
+    dir.make(Namespace::Save, &[("slots/one.sav", b"one"), ("a.txt", b"a save")]);
+    let storage = Directories::new(&dir.roots(1), BUDGET_BYTES);
+
+    assert_eq!(remove(&storage, Namespace::Save, "slots/one.sav"), Ok(()));
+    assert_eq!(remove(&storage, Namespace::Save, "slots/one.sav"), Err(Unremoved::Missing));
+    assert_eq!(remove(&storage, Namespace::Save, "slots"), Err(Unremoved::Missing));
+    assert_eq!(remove(&storage, Namespace::Assets, "a.txt"), Err(Unremoved::ReadOnly));
+
+    assert_eq!(read_in(&storage, Namespace::Save, "slots/one.sav"), Err(Unread::Missing));
+    assert!(dir.file(Namespace::Save, "slots").is_dir(), "the directory is left");
+    assert_eq!(read(&storage, "a.txt"), Ok(b"a".to_vec()));
+    assert_eq!(read_in(&storage, Namespace::Save, "a.txt"), Ok(b"a save".to_vec()));
+}
+
 /// What `storage` listed of `namespace`.
 fn list(storage: &Directories, namespace: Namespace) -> Result<Vec<FilePath>, Unlisted> {
     pollster::block_on(storage.list(namespace))
@@ -420,6 +447,38 @@ fn a_write_or_an_append_to_assets_is_read_only_in_the_turn_that_asks() -> Result
         harness.host().engine_mut().take_turned().iter().filter(|turn| turn.actor == files.seated()).count();
     assert_eq!(turns_of_files, 2, "the asking turns alone");
     assert_eq!(fs::read(dir.file(Namespace::Assets, "a.txt")).ok(), Some(b"a".to_vec()));
+
+    Ok(())
+}
+
+#[test]
+fn an_actor_removes_a_save_through_the_file_capability_and_an_asset_is_read_only_in_the_turn_that_asks()
+-> Result<(), Unheard> {
+    // Catches a host that serves its runners not the capability's removal job (every removal failed), a removal
+    // answered to no one or to the wrong request, a file not there answered as anything but missing, and a removal of
+    // `Assets` handed to a job, which `Files` would take a second turn to answer and which leaves the storage's own
+    // refusal the only guard.
+    let dir = Dir::new("capability-remove", &[("game.sav", b"an asset")]);
+    dir.make(Namespace::Save, &[("game.sav", b"a save")]);
+    let mut harness = Harness::of(Headless::program().with_cycle::<(Tick,)>().root_with::<Files>(dir.roots(2)))?;
+    let files = harness.root::<Files>();
+    let save = RemoveFile { namespace: Namespace::Save, path: checked("game.sav") };
+
+    let removed = harness.ask(files, &save)?;
+    assert_eq!(harness.answer(removed)?, Answered::Yes(FileRemoved::Removed));
+    let again = harness.ask(files, &save)?;
+    assert_eq!(harness.answer(again)?, Answered::Yes(FileRemoved::Missing));
+    assert!(!dir.file(Namespace::Save, "game.sav").exists(), "the save is removed");
+
+    harness.host().engine_mut().record_turns();
+    // What the removals of the save ran is let go, so only what the removal of the asset runs is counted.
+    let _ = harness.host().engine_mut().take_turned();
+    let asset = harness.ask(files, &RemoveFile { namespace: Namespace::Assets, path: checked("game.sav") })?;
+    assert_eq!(harness.answer(asset)?, Answered::Yes(FileRemoved::ReadOnly));
+    let turns_of_files =
+        harness.host().engine_mut().take_turned().iter().filter(|turn| turn.actor == files.seated()).count();
+    assert_eq!(turns_of_files, 1, "the asking turn alone");
+    assert_eq!(fs::read(dir.file(Namespace::Assets, "game.sav")).ok(), Some(b"an asset".to_vec()));
 
     Ok(())
 }

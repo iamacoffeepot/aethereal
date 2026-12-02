@@ -1,49 +1,122 @@
-//! Tests for hub [`Tickets`] persistence, filtering, image readback, context, comments, updates, and deletion.
+//! Tests for hub [`Tickets`]: its files kept through `Files` in `Save`, reloaded, filtered, read back with their
+//! images, updated, commented on, and deleted; and an index it cannot take in failing it rather than starting empty.
 
+use super::saves::{self, TicketIndex};
 use super::{
     ApplyUpdateTicket, DeleteTicket, ListTickets, ReadTicket, TicketDeleted, TicketGot, TicketUpdated, Tickets,
-    TicketsListed, TicketsSettings, TicketsTools, UpdateTicket,
+    TicketsListed, TicketsSettings, TicketsTools, Unloaded, UpdateTicket,
 };
-use aethereal_actor::Answered;
-use aethereal_chassis_headless::Headless;
+use aethereal_actor::{ActorRef, Answered};
 use aethereal_chassis_headless::waiting::{self, BUDGET};
+use aethereal_chassis_headless::{FileRoots, Headless};
+use aethereal_data::{Budget, KindId};
+use aethereal_files::{FileRemoved, FileWritten, Files};
 use aethereal_link::{TicketContext, TicketMarkup, TicketRow, TicketStatus};
-use aethereal_substrate::Host;
-use aethereal_substrate::harness::{Harness, Unheard};
+use aethereal_substrate::harness::{Handed, Harness, Turned, Unheard};
+use aethereal_substrate::{EngineSettings, Halted, Host, Lifecycle, Unbooted};
 use aethereal_tools::{CommandLine, FlagsFault, Tool};
 use std::path::PathBuf;
 use std::{env, fs, process};
 
-struct TempTicketsDir(PathBuf);
+/// The directories `Files` keeps for a test named `test`, removed when dropped: the tickets are in its saves.
+struct Saves(PathBuf);
 
-impl TempTicketsDir {
-    fn new(name: &str) -> Self {
-        let dir = env::temp_dir().join(format!("aethereal-hub-tickets-{}-{name}", process::id()));
+impl Saves {
+    fn new(test: &str) -> Self {
+        let dir = env::temp_dir().join(format!("aethereal-hub-tickets-{}-{test}", process::id()));
         let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("temp tickets dir created");
 
         Self(dir)
     }
+
+    /// `Files`' settings, its saves beneath this directory.
+    fn roots(&self) -> FileRoots {
+        let beneath = |name: &str| self.0.join(name).display().to_string();
+
+        FileRoots { assets: beneath("assets"), save: beneath("save"), code: beneath("code"), readers: 2 }
+    }
+
+    /// Where the save at `path` is on the disk.
+    fn file(&self, path: &str) -> PathBuf {
+        self.0.join("save").join(path)
+    }
+
+    /// Writes `bytes` as the save at `path`, as a hub before this one left it.
+    fn put(&self, path: &str, bytes: &[u8]) {
+        let file = self.file(path);
+        let made = file.parent().map(fs::create_dir_all).transpose().and_then(|_| fs::write(&file, bytes));
+        assert!(made.is_ok(), "the test's save `{path}` is written");
+    }
+
+    /// The index on the disk.
+    fn index(&self) -> TicketIndex {
+        let read = fs::read(self.file("tickets/index.json")).ok();
+        let Some(index) = read.as_deref().and_then(saves::decode_index) else {
+            panic!("the index on the disk decodes");
+        };
+
+        index
+    }
 }
 
-impl Drop for TempTicketsDir {
+impl Drop for Saves {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
 
-#[test]
-#[allow(clippy::too_many_lines, reason = "end-to-end persistence and reload scenario")]
-fn saves_lists_reads_updates_comments_reloads_and_deletes_visual_tickets() -> Result<(), Unheard> {
-    // Catches broken PNG persistence, index reload loss across restarts, label/status filtering bugs, missing markup or
-    // comment persistence, or stale files left behind on delete.
-    let dir = TempTicketsDir::new("roundtrip");
-    let settings = TicketsSettings { dir: dir.0.to_string_lossy().into_owned(), most_image_bytes: 1 << 20 };
+/// The hub's store over `saves`, `Files` listed before it as the hub lists it, on an engine set as `engine` says.
+fn store(saves: &Saves, engine: EngineSettings) -> Result<Harness<Headless>, Unheard> {
+    let settings = TicketsSettings { most_image_bytes: 1 << 20 };
 
-    let sample_png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4];
+    Harness::of(
+        Headless::program().with_engine(engine).root_with::<Files>(saves.roots()).root_with::<Tickets>(settings),
+    )
+}
 
-    let seeded = TicketRow {
-        id: 1,
+/// What `Files` has answered `tickets` of the changes of its files it asked: how many writes, and how many removals.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Landed {
+    writes: usize,
+    removals: usize,
+}
+
+/// Steps until `Files` has answered `tickets` `count` changes of its files, writes and removals, counted from the turns
+/// recorded since turns were first recorded, and answers with what it counted.
+fn landed(harness: &mut Harness<Headless>, tickets: ActorRef<Tickets>, count: usize) -> Landed {
+    let mut landed = Landed::default();
+    waiting::until(BUDGET, || {
+        harness.step();
+        for turn in harness.host().engine_mut().take_turned() {
+            match answered(&turn, tickets) {
+                Some(kind) if kind == KindId::of::<FileWritten>() => landed.writes += 1,
+                Some(kind) if kind == KindId::of::<FileRemoved>() => landed.removals += 1,
+                Some(_) | None => {}
+            }
+        }
+
+        landed.writes + landed.removals >= count
+    });
+
+    landed
+}
+
+/// The kind of what `turn` handed `tickets`: none when it is another actor's turn, or not one of mail.
+fn answered(turn: &Turned, tickets: ActorRef<Tickets>) -> Option<KindId> {
+    let Handed::Mail(arrival) = &turn.handed else {
+        return None;
+    };
+    if turn.actor != tickets.seated() {
+        return None;
+    }
+
+    Some(arrival.kind())
+}
+
+/// A ticket with an image of `image_bytes` bytes, as an engine saved it.
+fn seeded(id: u64, image_bytes: u64) -> TicketRow {
+    TicketRow {
+        id,
         created_unix_secs: 1_700_000_000,
         engine: String::from("corkboard"),
         labels: vec![String::from("overlay"), String::from("tabs")],
@@ -52,7 +125,7 @@ fn saves_lists_reads_updates_comments_reloads_and_deletes_visual_tickets() -> Re
         resolution: String::new(),
         width: 1280,
         height: 720,
-        image_bytes: u64::try_from(sample_png.len()).expect("len"),
+        image_bytes,
         context: TicketContext {
             logical_width: 1280.0,
             logical_height: 720.0,
@@ -72,116 +145,196 @@ fn saves_lists_reads_updates_comments_reloads_and_deletes_visual_tickets() -> Re
             scene_json: String::new(),
         },
         comments: Vec::new(),
+    }
+}
+
+/// An update setting the text of the ticket numbered `id` to `text`, for a session.
+fn retext(id: u64, text: &str) -> ApplyUpdateTicket {
+    let update = UpdateTicket {
+        id,
+        ticket: Some(String::from(text)),
+        add_labels: None,
+        remove_labels: None,
+        status: None,
+        resolution: None,
+        comment: None,
+        author: None,
     };
-    let index = super::jobs::TicketIndex { next_id: 2, tickets: vec![seeded] };
-    let json = super::jobs::encode_index(&index).expect("encode index");
-    fs::write(dir.0.join("index.json"), &json).expect("write index.json");
-    fs::write(dir.0.join("1.png"), &sample_png).expect("write 1.png");
+
+    ApplyUpdateTicket { author: String::from("session:3"), update }
+}
+
+/// The index as a hub before this one left it, holding `tickets`.
+fn indexed(saves: &Saves, next_id: u64, tickets: Vec<TicketRow>) {
+    let Some(json) = saves::encode_index(&TicketIndex { next_id, tickets }) else {
+        panic!("the test's index encodes");
+    };
+    saves.put("tickets/index.json", &json);
+}
+
+#[test]
+#[allow(clippy::too_many_lines, reason = "one store's tickets across a restart, end to end")]
+fn the_store_reloads_its_tickets_from_save_and_keeps_every_change_there() -> Result<(), Unheard> {
+    // Catches tickets kept anywhere but `Files`' `Save`, an index or an image lost across a restart, label and status
+    // filtering bugs, an update or a comment not written, and a deleted ticket's image left behind or its id reused.
+    let saves = Saves::new("reload");
+    let sample_png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4];
+    let image_bytes = u64::try_from(sample_png.len()).unwrap_or(u64::MAX);
+    indexed(&saves, 2, vec![seeded(1, image_bytes)]);
+    saves.put("tickets/1.png", &sample_png);
 
     {
-        let program = Headless::program().root_with::<Tickets>(settings.clone());
-        let mut harness = Harness::of(program)?;
+        let mut harness = store(&saves, EngineSettings::default())?;
         let tickets = harness.root::<Tickets>();
+        harness.host().engine_mut().record_turns();
 
-        // Wait until LoadIndex finishes and ListTickets sees ticket #1.
-        let mut listed = Vec::new();
-        waiting::until(BUDGET, || {
-            harness.step();
-            if let Ok(asked) =
-                harness.ask(tickets, &ListTickets { label: Some(String::from("TABS")), status: None, limit: None })
-                && let Ok(Answered::Yes(TicketsListed { tickets: found, omitted: 0 })) = harness.answer(asked)
-                && !found.is_empty()
-            {
-                listed = found;
-                return true;
-            }
-            false
-        });
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].id, 1);
-        assert_eq!(listed[0].markup_count, 1);
-        assert_eq!(listed[0].comment_count, 0);
-
-        // `limit: Some(0)` reports the matching ticket in `omitted` (ADR-0037).
-        let ask_bounded = harness.ask(tickets, &ListTickets { label: None, status: None, limit: Some(0) })?;
-        assert_eq!(harness.answer(ask_bounded)?, Answered::Yes(TicketsListed { tickets: Vec::new(), omitted: 1 }));
-
-        // ReadTicket returns exact PNG bytes + full context.
-        let ask_read = harness.ask(tickets, &ReadTicket { id: 1 })?;
-        let Answered::Yes(TicketGot::WithImage { ticket, png }) = harness.answer(ask_read)? else {
-            panic!("expected TicketGot::WithImage");
+        let tabs =
+            harness.ask(tickets, &ListTickets { label: Some(String::from("TABS")), status: None, limit: None })?;
+        let Answered::Yes(TicketsListed { tickets: listed, omitted: 0 }) = harness.answer(tabs)? else {
+            panic!("the tickets are listed");
         };
-        assert_eq!(ticket.id, 1);
-        assert_eq!(ticket.context.markup.len(), 1);
-        assert_eq!(ticket.context.recent_logs, vec!["sample warning"]);
-        assert_eq!(harness.read(&png).expect("png bytes"), sample_png.as_slice());
+        let found: Vec<(u64, u32, u32)> =
+            listed.iter().map(|row| (row.id, row.markup_count, row.comment_count)).collect();
+        assert_eq!(found, vec![(1, 1, 0)]);
+        let bounded = harness.ask(tickets, &ListTickets { label: None, status: None, limit: Some(0) })?;
+        assert_eq!(harness.answer(bounded)?, Answered::Yes(TicketsListed { tickets: Vec::new(), omitted: 1 }));
 
-        // UpdateTicket edits text, adds/removes labels, appends a comment, marks resolved.
-        let ask_update = harness.ask(
-            tickets,
-            &ApplyUpdateTicket {
-                author: String::from("session:3"),
-                update: UpdateTicket {
-                    id: 1,
-                    ticket: Some(String::from("Updated ticket text")),
-                    add_labels: Some(vec![String::from("done")]),
-                    remove_labels: Some(vec![String::from("tabs")]),
-                    status: Some(String::from("resolved")),
-                    resolution: Some(String::from("Fixed in PR")),
-                    author: None,
-                    comment: Some(String::from("Implemented close button")),
-                },
+        let read = harness.ask(tickets, &ReadTicket { id: 1 })?;
+        let Answered::Yes(TicketGot::WithImage { ticket, png }) = harness.answer(read)? else {
+            panic!("the ticket is read with its image");
+        };
+        assert_eq!((ticket.id, ticket.context.recent_logs.as_slice()), (1, &[String::from("sample warning")][..]));
+        assert_eq!(harness.read(&png), Some(sample_png.as_slice()));
+
+        let resolve = ApplyUpdateTicket {
+            author: String::from("session:3"),
+            update: UpdateTicket {
+                id: 1,
+                ticket: Some(String::from("Updated ticket text")),
+                add_labels: Some(vec![String::from("done")]),
+                remove_labels: Some(vec![String::from("tabs")]),
+                status: Some(String::from("resolved")),
+                resolution: Some(String::from("Fixed in PR")),
+                author: None,
+                comment: Some(String::from("Implemented close button")),
             },
-        )?;
-        let Answered::Yes(TicketUpdated::Updated(updated)) = harness.answer(ask_update)? else {
-            panic!("expected TicketUpdated::Updated");
         };
-        assert_eq!(updated.ticket, "Updated ticket text");
-        assert_eq!(updated.labels, vec!["overlay", "done"]);
-        assert_eq!(updated.status, TicketStatus::Resolved);
-        assert_eq!(updated.resolution, "Fixed in PR");
-        assert_eq!(updated.comments.len(), 1);
-        assert_eq!(updated.comments[0].author, "session:3");
-        assert_eq!(updated.comments[0].body, "Implemented close button");
-
-        waiting::until(BUDGET, || {
-            harness.step();
-            fs::read_to_string(dir.0.join("index.json"))
-                .ok()
-                .is_some_and(|text| text.contains("Implemented close button"))
-        });
+        let resolving = harness.ask(tickets, &resolve)?;
+        let Answered::Yes(TicketUpdated::Updated(updated)) = harness.answer(resolving)? else {
+            panic!("the ticket is updated");
+        };
+        assert_eq!(
+            (updated.labels.as_slice(), updated.status),
+            (&[String::from("overlay"), String::from("done")][..], TicketStatus::Resolved)
+        );
+        assert_eq!((updated.comments.len(), updated.comments[0].author.as_str()), (1, "session:3"));
+        assert_eq!(landed(&mut harness, tickets, 1), Landed { writes: 1, removals: 0 }, "the index is written once");
     }
 
-    // Reload a fresh Tickets actor from disk, confirm updated ticket + comment persisted, then delete it.
-    {
-        let program = Headless::program().root_with::<Tickets>(settings);
-        let mut harness = Harness::of(program)?;
-        let tickets = harness.root::<Tickets>();
+    let mut harness = store(&saves, EngineSettings::default())?;
+    let tickets = harness.root::<Tickets>();
+    harness.host().engine_mut().record_turns();
 
-        let mut loaded = Vec::new();
-        waiting::until(BUDGET, || {
-            harness.step();
-            if let Ok(asked) =
-                harness.ask(tickets, &ListTickets { label: None, status: Some(String::from("resolved")), limit: None })
-                && let Ok(Answered::Yes(TicketsListed { tickets: found, omitted: 0 })) = harness.answer(asked)
-                && !found.is_empty()
-            {
-                loaded = found;
-                return true;
-            }
-            false
-        });
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].comment_count, 1);
+    let resolved =
+        harness.ask(tickets, &ListTickets { label: None, status: Some(String::from("resolved")), limit: None })?;
+    let Answered::Yes(TicketsListed { tickets: listed, omitted: 0 }) = harness.answer(resolved)? else {
+        panic!("the resolved tickets are listed");
+    };
+    let found: Vec<(u64, u32)> = listed.iter().map(|row| (row.id, row.comment_count)).collect();
+    assert_eq!(found, vec![(1, 1)], "the update and its comment outlast the restart");
 
-        let ask_del = harness.ask(tickets, &DeleteTicket { id: 1 })?;
-        assert_eq!(harness.answer(ask_del)?, Answered::Yes(TicketDeleted::Deleted));
+    let deleting = harness.ask(tickets, &DeleteTicket { id: 1 })?;
+    assert_eq!(harness.answer(deleting)?, Answered::Yes(TicketDeleted::Deleted));
+    let deleted = landed(&mut harness, tickets, 2);
+    assert_eq!(deleted, Landed { writes: 1, removals: 1 }, "the image is removed, and the index written");
+    assert!(!saves.file("tickets/1.png").exists(), "the deleted ticket's image is removed");
+    let index = saves.index();
+    assert_eq!((index.next_id, index.tickets.len()), (2, 0), "no ticket is left, and no id is taken again");
 
-        waiting::until(BUDGET, || {
-            harness.step();
-            !dir.0.join("1.png").exists()
-        });
+    Ok(())
+}
+
+#[test]
+fn two_changes_asked_together_land_in_the_order_asked() -> Result<(), Unheard> {
+    // Catches the index's writes sent around `Files`' queue of its file, or a stale index sent after a newer one, so
+    // the older lands last and the newer change is lost though both were answered; and changes asked while the index
+    // is read answered missing rather than waiting for it. Both are asked before the index is read, so the store takes
+    // them in the one turn it holds the index in, and writes the index twice in it.
+    let saves = Saves::new("order");
+    indexed(&saves, 2, vec![seeded(1, 0)]);
+    let mut harness = store(&saves, EngineSettings::default())?;
+    let tickets = harness.root::<Tickets>();
+    harness.host().engine_mut().record_turns();
+
+    let first = harness.ask(tickets, &retext(1, "first"))?;
+    let second = harness.ask(tickets, &retext(1, "second"))?;
+
+    let texts: Vec<Option<String>> = harness
+        .answers(vec![first, second])?
+        .into_iter()
+        .map(|answered| match answered {
+            Answered::Yes(TicketUpdated::Updated(row)) => Some(row.ticket),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, vec![Some(String::from("first")), Some(String::from("second"))]);
+    assert_eq!(landed(&mut harness, tickets, 2), Landed { writes: 2, removals: 0 }, "the index is written twice");
+    let index = saves.index();
+    let kept: Vec<&str> = index.tickets.iter().map(|row| row.ticket.as_str()).collect();
+    assert_eq!(kept, vec!["second"], "the change asked last lands last");
+
+    Ok(())
+}
+
+/// What the store failed with over `saves`, on an engine set as `engine` says, a change asked as it began left unmade.
+fn refused(saves: &Saves, engine: EngineSettings) -> Result<Unloaded, Unheard> {
+    let mut harness = store(saves, engine)?;
+    let tickets = harness.root::<Tickets>();
+    let _ = harness.ask(tickets, &retext(1, "written over"))?;
+
+    let mut lifecycle = harness.host().engine().lifecycle();
+    waiting::until(BUDGET, || {
+        harness.step();
+        lifecycle = harness.host().engine().lifecycle();
+
+        matches!(lifecycle, Lifecycle::Unbooted(_) | Lifecycle::Stopped(_))
+    });
+    // The index is answered on the chain the store's `begin` set off, which the program's boot may or may not wait on.
+    let (Lifecycle::Unbooted(Unbooted::Failed(_, fault)) | Lifecycle::Stopped(Halted::Failed(_, fault))) = lifecycle
+    else {
+        panic!("the program stops as its store failed: {lifecycle:?}");
+    };
+    let Ok(Some(unloaded)) = fault.read::<Unloaded>(&mut Budget::new(64)) else {
+        panic!("the store failed as its index was not taken in");
+    };
+
+    Ok(unloaded)
+}
+
+#[test]
+fn an_index_that_cannot_be_read_or_decoded_fails_the_store_and_is_never_written_over() -> Result<(), Unheard> {
+    // Catches an index `Files` failed to read, or one that does not decode, taken for no index: the store starting
+    // empty, so its next save writes over every ticket on the disk and its next id names an image already there.
+    let saves = Saves::new("unread");
+    let mut padded = vec![seeded(1, 0); 16];
+    for (at, row) in padded.iter_mut().enumerate() {
+        row.id = u64::try_from(at).unwrap_or(u64::MAX) + 1;
     }
+    indexed(&saves, 17, padded);
+    let before = fs::read(saves.file("tickets/index.json")).ok();
+    let index_bytes = before.as_ref().map_or(0, Vec::len);
+    // `Files` refuses a file past the engine's budget for blobs, so the index fails to read on an engine whose budget
+    // it is past.
+    let small = EngineSettings { blob_bytes: u64::try_from(index_bytes / 2).unwrap_or(0), ..EngineSettings::default() };
+
+    assert_eq!(refused(&saves, small)?, Unloaded::Unread);
+    assert_eq!(fs::read(saves.file("tickets/index.json")).ok(), before, "the index is as it was");
+
+    let garbled = Saves::new("garbled");
+    garbled.put("tickets/index.json", b"{\"next_id\": 4, \"tickets\": [");
+    assert_eq!(refused(&garbled, EngineSettings::default())?, Unloaded::Undecodable);
+    let kept = fs::read(garbled.file("tickets/index.json")).ok();
+    assert_eq!(kept.as_deref(), Some(&b"{\"next_id\": 4, \"tickets\": ["[..]), "the index is as it was");
 
     Ok(())
 }
