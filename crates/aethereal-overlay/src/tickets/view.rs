@@ -3,16 +3,15 @@
 use super::events::__TicketBarEventArgs;
 use super::styles::{
     collapsed_pill, color_dot, color_notes_col, comments_box, dock_anchor, empty_list_box, gap, label_col,
-    lightbox_bar, lightbox_frame, lightbox_overlay, list_row_card, list_scroll, log_text_col, mono, mono_accent,
-    mono_small, mono_wrap, mono_wrap_small, paint_strip, preview_card, preview_image_btn, preview_img_col,
-    preview_picture, preview_shell, preview_side, row_bar, row_between, row_body_col, row_wrap, swatch, tray_body,
-    tray_shell, whole,
+    list_row_card, list_scroll, log_text_col, mono, mono_accent, mono_small, mono_wrap, mono_wrap_small, paint_strip,
+    preview_card, preview_image_btn, preview_img_col, preview_picture, preview_shell, preview_side, row_bar,
+    row_between, row_body_col, row_wrap, swatch, tray_body, tray_shell, whole,
 };
 use super::{BarTab, DrawTool, PaintCanvas, TicketBar, TicketsFilter};
 use crate::colour::{Ink, Surface};
 use crate::widgets::{
-    ChipButton, ChromeButton, ChromeTab, GripBar, InlineTagInput, InputBox, PrimaryButton, RuleH, RuleV, TagBadge,
-    TagChip, Tone, chrome_full_width, chrome_rule_h_spaced,
+    ChipButton, ChromeButton, ChromeTab, ConfirmButton, ConfirmButtonProps, GripBar, InputBox, Lightbox, LightboxProps,
+    PrimaryButton, RuleH, RuleV, TagBadge, TagEditor, TagEditorProps, Tone, chrome_full_width, chrome_rule_h_spaced,
 };
 use aethereal_ui::prelude::*;
 use aethereal_ui::widgets::Rich;
@@ -89,27 +88,9 @@ aethereal_ui::view! { TicketBar, ui,
                         }
 
                         // Removable Tag Pills + inline (+) chip on Ticket Detail
-                        Row { style: row_wrap { width: Length::Share(1.0) },
+                        Row { style: row_bar { width: Length::Share(1.0) },
                             Text { style: mono_small { colour: self.ink(Ink::Dim) }, "Tags:" }
-                            Row { style: row_wrap, items: self.edit_tag_pills() as pill key pill.key,
-                                ChipButton { palette: self.palette, tone: Tone::Active, click => self.remove_edit_tag(pill.idx), "{pill.label} ×" }
-                            }
-                            ChipButton {
-                                show: !self.edit_tag_input_open,
-                                palette: self.palette,
-                                tone: Tone::ChipAccent,
-                                click => self.toggle_edit_tag_input(),
-                                "+"
-                            }
-                            InlineTagInput {
-                                show: self.edit_tag_input_open,
-                                palette: self.palette,
-                                value: self.edit_tag_draft,
-                                change => |text| self.edit_tag_draft = text,
-                                submit => self.add_edit_tag(),
-                                add => self.add_edit_tag(),
-                                cancel => self.toggle_edit_tag_input(),
-                            }
+                            self.edit_tags: TagEditor { palette: self.palette, out => self.tags_edited() }
                         }
 
                         InputBox {
@@ -131,7 +112,12 @@ aethereal_ui::view! { TicketBar, ui,
                                 ChromeButton { palette: self.palette, tone: Tone::Active, click => self.apply_update(), "Save Changes" }
                                 ChromeButton { palette: self.palette, tone: Tone::Neutral, click => self.toggle_selected_resolved(), "{self.selected_resolve_label()}" }
                             }
-                            ChromeButton { palette: self.palette, tone: Tone::Danger, click => self.delete_selected(), "Delete" }
+                            self.confirm_delete: ConfirmButton {
+                                palette: self.palette,
+                                label: "Delete",
+                                confirm_label: "Confirm Delete",
+                                out => self.delete_selected(),
+                            }
                         }
                         Scroll { ..,
                             style: comments_box {
@@ -270,39 +256,12 @@ aethereal_ui::view! { TicketBar, ui,
                             }
                         }
 
-                        // Tags row (active removable pills + unified reusable chips + inline (+) chip at end)
-                        Row { style: row_wrap { width: Length::Share(1.0) },
+                        // Tags row (active removable pills + reusable suggestion chips + inline (+) chip at end)
+                        Row { style: row_bar { width: Length::Share(1.0) },
                             Row { style: label_col,
                                 Text { style: mono_small { colour: self.ink(Ink::Dim) }, "Tags:" }
                             }
-                            Row { style: row_wrap, items: self.active_tag_pills() as pill key pill.key,
-                                ChipButton { palette: self.palette, tone: Tone::Active, click => self.remove_draft_tag(pill.idx), "{pill.label} ×" }
-                            }
-                            Row { style: row_wrap, items: self.unselected_label_chips() as chip key chip.key,
-                                TagChip {
-                                    palette: self.palette,
-                                    label: chip.label,
-                                    removable: chip.custom,
-                                    select => self.add_chip_tag(chip.idx),
-                                    remove => self.forget_custom_tag(chip.idx),
-                                }
-                            }
-                            ChipButton {
-                                show: !self.tag_input_open,
-                                palette: self.palette,
-                                tone: Tone::ChipAccent,
-                                click => self.toggle_tag_input(),
-                                "+"
-                            }
-                            InlineTagInput {
-                                show: self.tag_input_open,
-                                palette: self.palette,
-                                value: self.tag_draft,
-                                change => |text| self.tag_draft = text,
-                                submit => self.add_draft_tag(),
-                                add => self.add_draft_tag(),
-                                cancel => self.toggle_tag_input(),
-                            }
+                            self.draft_tags: TagEditor { palette: self.palette, out => self.tags_edited() }
                         }
 
                         // Attached logs summary strip
@@ -461,32 +420,12 @@ aethereal_ui::view! { TicketBar, ui,
         }
 
         // Full-screen Magnified Preview Lightbox
-        Column {
-            show: self.shows_lightbox(),
-            style: lightbox_overlay { background: self.lightbox_bg() },
-            Row { style: lightbox_bar { width: self.lightbox_width() },
-                Text {
-                    style: mono_accent { font_size: 13.0, colour: self.ink(Ink::Lichen) },
-                    "{self.selected_header()}"
-                }
-                ChromeTab { palette: self.palette, tone: Tone::Sheet, click => || self.lightbox_open = false, "Close (Esc)" }
-            }
-            Column {
-                style: lightbox_frame {
-                    width: self.lightbox_width(),
-                    height: self.lightbox_height(),
-                    background: self.surface(Surface::Deepest),
-                    border: self.active_border(),
-                },
-                Picture {
-                    style: preview_picture {
-                        width: self.lightbox_img_width(),
-                        height: self.lightbox_img_height(),
-                    },
-                    pixels: self.selected_picture(),
-                    fit: PictureFit::Contain,
-                }
-            }
+        self.lightbox: Lightbox {
+            show: self.lightbox.is_open(),
+            palette: self.palette,
+            title: self.selected_header(),
+            picture: self.selected_picture(),
+            viewport: self.ui.logical_size(),
         }
     }
 }

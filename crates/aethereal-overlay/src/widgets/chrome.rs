@@ -12,7 +12,7 @@ use aethereal_ui::prelude::*;
 /// How opaque a [`GripBar`]'s handle is drawn, matching `Overlay`'s console grip.
 const HANDLE_OPACITY: f32 = 0.35;
 
-fn pad(left: f32, right: f32, top: f32, bottom: f32) -> Edges<Space> {
+pub(super) fn pad(left: f32, right: f32, top: f32, bottom: f32) -> Edges<Space> {
     Edges {
         left: Space::Pixels(left),
         right: Space::Pixels(right),
@@ -30,11 +30,11 @@ fn margin(left: f32, right: f32, top: f32, bottom: f32) -> Edges<Length> {
     }
 }
 
-fn gap(columns: f32, rows: f32) -> Gap {
+pub(super) fn gap(columns: f32, rows: f32) -> Gap {
     Gap { rows: Space::Pixels(rows), columns: Space::Pixels(columns) }
 }
 
-fn border_of(palette: &Palette, ink: Ink) -> Border {
+pub(super) fn border_of(palette: &Palette, ink: Ink) -> Border {
     Border { width: 1.0, colour: palette.ink(ink) }
 }
 

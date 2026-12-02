@@ -1,11 +1,11 @@
 //! UI event handlers for [`TicketBar`].
 
-use super::present::parse_csv_tags;
 use super::{BarTab, DrawTool, SIZES, SWATCHES, Stroke, TicketBar};
+use crate::widgets::{Confirmed, TagEditorOut};
 use aethereal_actor::{Fault, Turn};
 use aethereal_link::{TicketAction, TicketContext, TicketStatus};
 use aethereal_math::Vec2;
-use core::mem;
+use core::{iter, mem};
 
 #[aethereal_ui::events]
 impl TicketBar {
@@ -16,20 +16,20 @@ impl TicketBar {
 
     pub(super) fn collapse(&mut self) {
         self.expanded = false;
-        self.lightbox_open = false;
+        self.lightbox.close();
     }
 
     pub(super) fn show_tab(&mut self, tab: BarTab) {
         self.tab = tab;
         if tab != BarTab::Tickets {
-            self.lightbox_open = false;
+            self.lightbox.close();
         }
         self.toast.clear();
     }
 
     pub(super) fn show_logs(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.tab = BarTab::Logs;
-        self.lightbox_open = false;
+        self.lightbox.close();
         self.toast.clear();
         self.request_recent_logs(turn)
     }
@@ -74,7 +74,7 @@ impl TicketBar {
 
     pub(super) fn open_lightbox(&mut self) {
         if self.has_selected_picture() {
-            self.lightbox_open = true;
+            self.lightbox.open();
         }
     }
 
@@ -123,10 +123,9 @@ impl TicketBar {
         if !self.attached_logs.contains(&line) {
             self.attached_logs.push(line);
         }
-        let mut current = parse_csv_tags(&self.labels);
-        if !current.iter().any(|existing| existing.eq_ignore_ascii_case("bug")) {
-            current.insert(0, String::from("Bug"));
-            self.labels = current.join(", ");
+        if !self.draft_tags.contains("Bug") {
+            let tags: Vec<String> = iter::once(String::from("Bug")).chain(self.draft_tags.tags().to_vec()).collect();
+            self.draft_tags.set_tags(tags);
         }
         if self.body.trim().is_empty() {
             self.body = format!("Console error in {}: {}", entry.actor, entry.text);
@@ -164,91 +163,14 @@ impl TicketBar {
         self.preview = None;
     }
 
-    pub(super) fn remember_tag(&mut self, tag: &str) {
-        if !self.saved_tags.iter().any(|existing| existing.eq_ignore_ascii_case(tag)) {
-            self.saved_tags.insert(0, tag.to_owned());
-        }
-    }
-
-    pub(super) fn toggle_tag_input(&mut self) {
-        self.tag_input_open = !self.tag_input_open;
-        if !self.tag_input_open {
-            self.tag_draft.clear();
-        }
-    }
-
-    pub(super) fn toggle_edit_tag_input(&mut self) {
-        self.edit_tag_input_open = !self.edit_tag_input_open;
-        if !self.edit_tag_input_open {
-            self.edit_tag_draft.clear();
-        }
-    }
-
-    pub(super) fn forget_custom_tag(&mut self, idx: u8) {
-        let Some(label) = self.unselected_label_chips().into_iter().nth(usize::from(idx)).map(|c| c.label) else {
-            return;
-        };
-        self.saved_tags.retain(|existing| !existing.eq_ignore_ascii_case(&label));
-    }
-
-    pub(super) fn add_draft_tag(&mut self) {
-        let raw = mem::take(&mut self.tag_draft);
-        let added = parse_csv_tags(&raw);
-        self.tag_input_open = false;
-        if added.is_empty() {
-            return;
-        }
-        let mut current = parse_csv_tags(&self.labels);
-        for tag in added {
-            self.remember_tag(&tag);
-            if !current.iter().any(|existing| existing.eq_ignore_ascii_case(&tag)) {
-                current.push(tag);
+    /// Remembers the tags the owner typed into either tag editor, and forgets one the owner forgot.
+    pub(super) fn tags_edited(&mut self, out: TagEditorOut) {
+        match out {
+            TagEditorOut::Added(tags) => self.remember_tags(&tags),
+            TagEditorOut::Forgot(tag) => {
+                self.saved_tags.retain(|saved| !saved.eq_ignore_ascii_case(&tag));
+                self.refresh_tag_suggestions();
             }
-        }
-        self.labels = current.join(", ");
-    }
-
-    pub(super) fn remove_draft_tag(&mut self, idx: u8) {
-        let mut current = parse_csv_tags(&self.labels);
-        if usize::from(idx) < current.len() {
-            current.remove(usize::from(idx));
-            self.labels = current.join(", ");
-        }
-    }
-
-    pub(super) fn add_chip_tag(&mut self, idx: u8) {
-        let Some(label) = self.unselected_label_chips().into_iter().nth(usize::from(idx)).map(|c| c.label) else {
-            return;
-        };
-        let mut current = parse_csv_tags(&self.labels);
-        if !current.iter().any(|existing| existing.eq_ignore_ascii_case(&label)) {
-            current.push(label);
-            self.labels = current.join(", ");
-        }
-    }
-
-    pub(super) fn add_edit_tag(&mut self) {
-        let raw = mem::take(&mut self.edit_tag_draft);
-        let added = parse_csv_tags(&raw);
-        self.edit_tag_input_open = false;
-        if added.is_empty() {
-            return;
-        }
-        let mut current = parse_csv_tags(&self.edit_labels);
-        for tag in added {
-            self.remember_tag(&tag);
-            if !current.iter().any(|existing| existing.eq_ignore_ascii_case(&tag)) {
-                current.push(tag);
-            }
-        }
-        self.edit_labels = current.join(", ");
-    }
-
-    pub(super) fn remove_edit_tag(&mut self, idx: u8) {
-        let mut current = parse_csv_tags(&self.edit_labels);
-        if usize::from(idx) < current.len() {
-            current.remove(usize::from(idx));
-            self.edit_labels = current.join(", ");
         }
     }
 
@@ -267,7 +189,7 @@ impl TicketBar {
             return Ok(());
         }
         // Flush any unsubmitted inline tag before saving.
-        self.add_draft_tag();
+        self.flush_draft_tags();
         let vp = self.ui.viewport();
         let scale = vp.scale.max(0.001);
         let logical_width = vp.size.x / scale;
@@ -285,7 +207,7 @@ impl TicketBar {
             recent_logs: self.attached_logs.clone(),
             scene_json: String::new(),
         };
-        let labels = parse_csv_tags(&self.labels);
+        let labels = self.draft_tags.tags().to_vec();
         let body = self.composed_ticket_body();
         let include_screenshot = self.include_screenshot || !self.strokes.is_empty() || self.has_frozen_frame();
 
@@ -297,11 +219,11 @@ impl TicketBar {
             return Ok(());
         };
         self.selected_id = Some(id);
-        self.lightbox_open = false;
-        self.edit_tag_input_open = false;
+        self.lightbox.close();
+        self.confirm_delete.reset();
         self.toast.clear();
-        self.edit_labels = row.labels.join(", ");
-        self.edit_tag_draft.clear();
+        self.edit_tags.set_tags(row.labels);
+        self.edit_tags.close_input();
         self.edit_body = row.ticket;
         self.reply_draft.clear();
         if row.image_bytes > 0 && !self.has_cached_preview(id) {
@@ -313,15 +235,16 @@ impl TicketBar {
 
     pub(super) fn close_preview(&mut self) {
         self.selected_id = None;
-        self.lightbox_open = false;
+        self.lightbox.close();
+        self.confirm_delete.reset();
     }
 
     pub(super) fn apply_update(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(row) = self.selected_ticket().cloned() else {
             return Ok(());
         };
-        self.add_edit_tag();
-        let labels = parse_csv_tags(&self.edit_labels);
+        self.flush_edit_tags();
+        let labels = self.edit_tags.tags().to_vec();
         self.send_action(
             turn,
             &TicketAction::Update { id: row.id, labels, ticket: self.edit_body.clone(), status: row.status },
@@ -335,22 +258,22 @@ impl TicketBar {
         let Some(row) = self.selected_ticket().cloned() else {
             return Ok(());
         };
-        self.add_edit_tag();
+        self.flush_edit_tags();
         let status = match row.status {
             TicketStatus::Resolved => TicketStatus::Open,
             TicketStatus::Open | TicketStatus::InProgress => TicketStatus::Resolved,
         };
-        let labels = parse_csv_tags(&self.edit_labels);
+        let labels = self.edit_tags.tags().to_vec();
         self.send_action(turn, &TicketAction::Update { id: row.id, labels, ticket: self.edit_body.clone(), status })?;
 
         Ok(())
     }
 
-    pub(super) fn delete_selected(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(super) fn delete_selected(&mut self, turn: &mut Turn<'_, Self>, _: Confirmed) -> Result<(), Fault> {
         let Some(id) = self.selected_id.take() else {
             return Ok(());
         };
-        self.lightbox_open = false;
+        self.lightbox.close();
         self.remove_cached_preview(id);
         self.send_action(turn, &TicketAction::Delete { id })?;
 

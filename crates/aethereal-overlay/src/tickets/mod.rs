@@ -14,6 +14,7 @@ pub use canvas::{DrawTool, PaintCanvas, SIZES, SWATCH_NAMES, SWATCHES, Stroke};
 
 use crate::colour::{Ink, Palette, Surface, Theme};
 use crate::relay::{SubscribeTickets, TicketsRelay, TicketsRelaying, TicketsRelays};
+use crate::widgets::{ConfirmButton, Lightbox, TagEditor, TagSuggestion};
 use aethereal_actor::{
     Answered, Anywhere, Beginning, Fault, Level, Portability, Portable, ProtocolRef, Speaks, TakeOverError, Tick, Turn,
     Upgrade, Upgrades, actor, path,
@@ -49,9 +50,6 @@ const MAX_RECENT_LOGS: usize = 25;
 
 /// Default label suggestion chips merged after labels already present on existing tickets.
 const DEFAULT_LABELS: [&str; 7] = ["Bug", "Overlay", "UI", "Layout", "Tickets", "Feature", "Perf"];
-
-/// Maximum number of label suggestion chips displayed in the composer.
-const MAX_LABEL_CHIPS: usize = 8;
 
 /// Which tab is active inside the expanded Ticket Bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -158,11 +156,9 @@ pub struct TicketBar {
     pub(super) filter: TicketsFilter,
     pub(super) filter_tag: String,
     pub(super) paint_open: bool,
-    pub(super) tag_input_open: bool,
-    pub(super) edit_tag_input_open: bool,
     pub(super) paused: bool,
     pub(super) include_screenshot: bool,
-    pub(super) lightbox_open: bool,
+    pub(super) lightbox: Lightbox,
     pub(super) wide: bool,
     pub(super) dock_top: bool,
     pub(super) tray_list_height: f32,
@@ -173,8 +169,7 @@ pub struct TicketBar {
     pub(super) strokes: Vec<Stroke>,
     pub(super) redo_stack: Vec<Stroke>,
     pub(super) preview: Option<Stroke>,
-    pub(super) labels: String,
-    pub(super) tag_draft: String,
+    pub(super) draft_tags: TagEditor,
     pub(super) saved_tags: Vec<String>,
     pub(super) body: String,
     pub(super) color_notes: Vec<String>,
@@ -182,8 +177,8 @@ pub struct TicketBar {
     pub(super) recent_logs: Vec<LogEntry>,
     pub(super) tickets: Vec<TicketRow>,
     pub(super) selected_id: Option<u64>,
-    pub(super) edit_labels: String,
-    pub(super) edit_tag_draft: String,
+    pub(super) edit_tags: TagEditor,
+    pub(super) confirm_delete: ConfirmButton,
     pub(super) edit_body: String,
     pub(super) reply_draft: String,
     capture: CaptureStage,
@@ -214,7 +209,7 @@ impl TicketBar {
             turn.to(relay).send(&SubscribeTickets)?;
         }
 
-        Ok(Self {
+        let mut bar = Self {
             ui,
             relay: RelayLink::Unlinked,
             sheets: None,
@@ -224,11 +219,9 @@ impl TicketBar {
             filter: TicketsFilter::Open,
             filter_tag: String::new(),
             paint_open: false,
-            tag_input_open: false,
-            edit_tag_input_open: false,
             paused: false,
             include_screenshot: true,
-            lightbox_open: false,
+            lightbox: Lightbox::default(),
             wide: false,
             dock_top: false,
             tray_list_height: 240.0,
@@ -239,8 +232,7 @@ impl TicketBar {
             strokes: Vec::new(),
             redo_stack: Vec::new(),
             preview: None,
-            labels: String::new(),
-            tag_draft: String::new(),
+            draft_tags: TagEditor::default(),
             saved_tags: Vec::new(),
             body: String::new(),
             color_notes: vec![String::new(); SWATCHES.len()],
@@ -248,8 +240,8 @@ impl TicketBar {
             recent_logs: Vec::new(),
             tickets: Vec::new(),
             selected_id: None,
-            edit_labels: String::new(),
-            edit_tag_draft: String::new(),
+            edit_tags: TagEditor::default(),
+            confirm_delete: ConfirmButton::default(),
             edit_body: String::new(),
             reply_draft: String::new(),
             capture: CaptureStage::Idle,
@@ -257,7 +249,10 @@ impl TicketBar {
             toast: String::from("File a ticket, attach console logs, or open Paint / F10 Snap UI to annotate"),
             previews: Ephemeral::default(),
             frozen_frame: Ephemeral::default(),
-        })
+        };
+        bar.refresh_tag_suggestions();
+
+        Ok(bar)
     }
 
     #[tell]
@@ -295,8 +290,10 @@ impl TicketBar {
                     && !self.tickets.iter().any(|t| t.id == sel)
                 {
                     self.selected_id = None;
-                    self.lightbox_open = false;
+                    self.lightbox.close();
+                    self.confirm_delete.reset();
                 }
+                self.refresh_tag_suggestions();
             }
             TicketEvent::Saved { ticket } => {
                 let tag = if ticket.labels.is_empty() {
@@ -394,7 +391,7 @@ impl TicketBar {
                         self.expanded = true;
                         self.tab = BarTab::New;
                         self.paint_open = true;
-                        self.lightbox_open = false;
+                        self.lightbox.close();
                         if self.tool == DrawTool::Navigate {
                             self.tool = DrawTool::Brush;
                         }
@@ -487,7 +484,7 @@ impl Upgrades for TicketBar {
         let mut color_notes = old.form.color_notes?.unwrap_or_default();
         color_notes.resize(SWATCHES.len(), String::new());
 
-        Ok(Self {
+        let mut bar = Self {
             ui,
             relay: old.form.relay?.unwrap_or(RelayLink::Unlinked),
             sheets: old.form.sheets?.unwrap_or(None),
@@ -497,11 +494,9 @@ impl Upgrades for TicketBar {
             filter: old.form.filter.ok().flatten().unwrap_or(TicketsFilter::Open),
             filter_tag: old.form.filter_tag?.unwrap_or_default(),
             paint_open: old.form.paint_open?.unwrap_or(false),
-            tag_input_open: old.form.tag_input_open?.unwrap_or(false),
-            edit_tag_input_open: old.form.edit_tag_input_open?.unwrap_or(false),
             paused: false,
             include_screenshot: old.form.include_screenshot?.unwrap_or(true),
-            lightbox_open: false,
+            lightbox: Lightbox::default(),
             wide: old.form.wide?.unwrap_or(false),
             dock_top: old.form.dock_top?.unwrap_or(false),
             tray_list_height: old.form.tray_list_height?.unwrap_or(240.0).clamp(120.0, 720.0),
@@ -512,8 +507,7 @@ impl Upgrades for TicketBar {
             strokes: old.form.strokes?.unwrap_or_default(),
             redo_stack: old.form.redo_stack?.unwrap_or_default(),
             preview: old.form.preview?.unwrap_or(None),
-            labels: old.form.labels?.unwrap_or_default(),
-            tag_draft: old.form.tag_draft?.unwrap_or_default(),
+            draft_tags: old.form.draft_tags?.unwrap_or_default(),
             saved_tags: old.form.saved_tags?.unwrap_or_default(),
             body: old.form.body?.unwrap_or_default(),
             color_notes,
@@ -521,8 +515,8 @@ impl Upgrades for TicketBar {
             recent_logs: old.form.recent_logs?.unwrap_or_default(),
             tickets: old.form.tickets?.unwrap_or_default(),
             selected_id: old.form.selected_id?.unwrap_or(None),
-            edit_labels: old.form.edit_labels?.unwrap_or_default(),
-            edit_tag_draft: old.form.edit_tag_draft?.unwrap_or_default(),
+            edit_tags: old.form.edit_tags?.unwrap_or_default(),
+            confirm_delete: ConfirmButton::default(),
             edit_body: old.form.edit_body?.unwrap_or_default(),
             reply_draft: old.form.reply_draft?.unwrap_or_default(),
             capture: CaptureStage::Idle,
@@ -530,7 +524,10 @@ impl Upgrades for TicketBar {
             toast: old.form.toast?.unwrap_or_default(),
             previews: Ephemeral::default(),
             frozen_frame: Ephemeral::default(),
-        })
+        };
+        bar.refresh_tag_suggestions();
+
+        Ok(bar)
     }
 }
 
@@ -538,7 +535,7 @@ impl Controls for TicketBar {
     const HOTKEYS: &'static [&'static str] = &[TOGGLE_KEY, SNAP_UI_KEY];
 
     fn takes_every_key(&self) -> bool {
-        self.lightbox_open || self.can_draw()
+        self.lightbox.is_open() || self.can_draw()
     }
 
     fn key(&mut self, turn: &mut Turn<'_, Self>, key: Key) -> Result<(), Fault> {
@@ -551,7 +548,7 @@ impl Controls for TicketBar {
                 if self.expanded {
                     self.request_recent_logs(turn)?;
                 } else {
-                    self.lightbox_open = false;
+                    self.lightbox.close();
                 }
             }
             SNAP_UI_KEY => {
@@ -568,8 +565,8 @@ impl Controls for TicketBar {
                 self.redo_stroke();
             }
             "Escape" => {
-                if self.lightbox_open {
-                    self.lightbox_open = false;
+                if self.lightbox.is_open() {
+                    self.lightbox.close();
                 } else if self.paused || self.frozen_frame.is_some() {
                     *self.frozen_frame = None;
                     self.paused = false;
@@ -588,6 +585,43 @@ impl Controls for TicketBar {
 }
 
 impl TicketBar {
+    /// Offers the composer's tag editor the tags the owner saved, then those on tickets, then the defaults, each once.
+    pub(super) fn refresh_tag_suggestions(&mut self) {
+        let saved = self.saved_tags.iter().map(|tag| {
+            let custom = !DEFAULT_LABELS.iter().any(|default| default.eq_ignore_ascii_case(tag));
+            TagSuggestion { label: tag.clone(), custom }
+        });
+        let ticketed = self
+            .tickets
+            .iter()
+            .flat_map(|row| &row.labels)
+            .map(|tag| TagSuggestion { label: tag.clone(), custom: false });
+        let defaults = DEFAULT_LABELS.iter().map(|&tag| TagSuggestion { label: String::from(tag), custom: false });
+        self.draft_tags.set_suggestions(saved.chain(ticketed).chain(defaults));
+    }
+
+    /// Remembers each of `tags` among the saved tags, newest first, and offers it.
+    pub(super) fn remember_tags(&mut self, tags: &[String]) {
+        for tag in tags {
+            if !self.saved_tags.iter().any(|existing| existing.eq_ignore_ascii_case(tag)) {
+                self.saved_tags.insert(0, tag.clone());
+            }
+        }
+        self.refresh_tag_suggestions();
+    }
+
+    /// Adds the tags typed into the composer's unsubmitted inline input, remembering them.
+    pub(super) fn flush_draft_tags(&mut self) {
+        let typed = self.draft_tags.commit_draft();
+        self.remember_tags(&typed);
+    }
+
+    /// Adds the tags typed into Ticket Detail's unsubmitted inline input, remembering them.
+    pub(super) fn flush_edit_tags(&mut self) {
+        let typed = self.edit_tags.commit_draft();
+        self.remember_tags(&typed);
+    }
+
     pub(super) fn reset_compose_neutral(&mut self, toast: &str) {
         self.body.clear();
         for entry in &mut self.color_notes {
