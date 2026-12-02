@@ -21,7 +21,8 @@
 //!   event's method; and what is written by hand beside those methods, its sends and its hotkeys.
 //! - [`Element`] and [`Method`]: what markup's elements and events are built and called through: an element a
 //!   primitive's own node or the tree a composite builds, and an event's method called with the arguments its view
-//!   copied and, when it takes one, what its widget handed, by the method's own signature. An event a widget must
+//!   copied and, when it takes one, what its widget handed, by the method's own signature; or an inline closure run
+//!   in the screen's place through [`plain`], or [`handed`] with what its widget handed. An event a widget must
 //!   raise is its event type, `E`, and one it may is a [`Raises<E>`](Raises); markup sets both through `Into`, the
 //!   widget naming its event type through [`Raising`].
 //! - [`Screen`]: what the library keeps in the screen's actor, and what it does in the screen's turns, as
@@ -113,6 +114,8 @@ extern crate self as aethereal_ui;
 #[cfg(feature = "board")]
 mod board;
 mod child;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod desk;
 mod drag;
 mod draw;
 mod fonts;
@@ -156,7 +159,7 @@ pub use table::{Dragging, Focus, Made, Mark, Selection, Table};
 pub use tree::{Composite, Element, ItemKey, KeyPath, MOST_DEPTH, Node, Segment, Tree, TreeRefused, whole, windows};
 #[doc(hidden)]
 pub use tree::{Look, same};
-pub use view::{Controls, Handed, Method, Took, View, take_in, unmatched};
+pub use view::{Controls, Handed, Method, Took, View, ended, handed, plain, take_in, unmatched};
 pub use widget::{
     Anchor, Arrange, Axis, Draws, Inside, Jump, Keeps, Laid, Layer, Lines, Offer, Offered, Opens, Quad, Reads, Sample,
     Selected, Selects, Side, Slices, Span, Stand, Stateless, TextDraw, Tip, Widget,

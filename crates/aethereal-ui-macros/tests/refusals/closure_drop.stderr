@@ -1,0 +1,5 @@
+error: a drop calls a method, which names the payload's kind it takes: a closure takes what a widget hands
+ --> tests/refusals/closure_drop.rs:3:22
+  |
+3 |     Column { drop => |ware| self.ware = ware }
+  |                      ^

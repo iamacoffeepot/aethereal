@@ -57,14 +57,21 @@ use super::{
 use crate::spans;
 use crate::style;
 use core::cell::RefCell;
+use core::ptr;
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote, quote_spanned};
-use syn::{Ident, Path};
+use syn::spanned::Spanned;
+use syn::{ExprClosure, Ident, Path};
 
 /// Whose markup is written: what its events compile into, and whom its lists ask which rows they show.
 pub enum Owner<'markup> {
     /// A screen's view: its event enum, each event a variant of it, and the field that holds its `Screen`.
-    Screen { events: &'markup Ident, field: &'markup Ident },
+    /// Each inline closure's variant, by the closure the markup holds.
+    Screen {
+        events: &'markup Ident,
+        field: &'markup Ident,
+        closures: &'markup [(&'markup ExprClosure, &'markup Ident)],
+    },
     /// A composite's tree, built from its params: each event one of its `raises`, passed on.
     Composite,
 }
@@ -411,6 +418,9 @@ impl<'markup> Emitter<'markup> {
             Call::Raise(name) => quote_spanned!(spans::at(name.span())=>
                 ::core::compile_error!("a composite takes no drops: a drop calls a screen's method")
             ),
+            Call::Closure(closure) => quote_spanned!(spans::at(closure.span())=>
+                ::core::compile_error!("a drop calls a screen's method, which names the payload's kind")
+            ),
         };
 
         quote_spanned!(spans::at(call.span())=> .with_drop(::aethereal_ui::DropTarget::new(#event, #method)))
@@ -592,12 +602,22 @@ impl<'markup> Emitter<'markup> {
                     quote_spanned!(span=> #events::#variant(#(#args),*))
                 }
             }
+            (Owner::Screen { events, closures, .. }, Call::Closure(closure)) => {
+                let span = spans::at(closure.span());
+                closures.iter().find(|(known, _)| ptr::eq(*known, closure)).map_or_else(
+                    || quote_spanned!(span=> ::core::compile_error!("an event's closure has no variant")),
+                    |(_, variant)| quote_spanned!(span=> #events::#variant),
+                )
+            }
             (Owner::Composite, Call::Raise(name)) => quote!(#name),
             (Owner::Screen { .. }, Call::Raise(name)) => quote_spanned!(spans::at(name.span())=>
                 ::core::compile_error!("an event of a screen calls one of its methods")
             ),
             (Owner::Composite, Call::Method { method, .. }) => quote_spanned!(spans::at(method.span())=>
                 ::core::compile_error!("a composite has no methods: it passes on one of its `raises`")
+            ),
+            (Owner::Composite, Call::Closure(closure)) => quote_spanned!(spans::at(closure.span())=>
+                ::core::compile_error!("a composite has no `self` a closure runs in: it passes on one of its `raises`")
             ),
         }
     }

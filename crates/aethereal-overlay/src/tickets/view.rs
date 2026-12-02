@@ -105,8 +105,8 @@ aethereal_ui::view! { TicketBar, ui,
                                 show: self.edit_tag_input_open,
                                 palette: self.palette,
                                 value: self.edit_tag_draft,
-                                change => self.on_edit_tag_draft(),
-                                submit => self.submit_edit_tag(),
+                                change => |text| self.edit_tag_draft = text,
+                                submit => self.add_edit_tag(),
                                 add => self.add_edit_tag(),
                                 cancel => self.toggle_edit_tag_input(),
                             }
@@ -118,8 +118,8 @@ aethereal_ui::view! { TicketBar, ui,
                             text: self.edit_body,
                             most_lines: 8,
                             enter: Enter::Submits,
-                            change => self.on_edit_body(),
-                            submit => self.submit_update_text(),
+                            change => |text| self.edit_body = text,
+                            submit => self.apply_update(),
                         }
                         Text {
                             show: self.selected_has_logs(),
@@ -153,8 +153,8 @@ aethereal_ui::view! { TicketBar, ui,
                                 text: self.reply_draft,
                                 most_lines: 1,
                                 enter: Enter::Submits,
-                                change => self.on_edit_reply(),
-                                submit => self.send_reply_text(),
+                                change => |text| self.reply_draft = text,
+                                submit => self.send_reply(),
                             }
                             ChromeButton { palette: self.palette, tone: Tone::Neutral, click => self.send_reply(), "Reply" }
                         }
@@ -193,21 +193,21 @@ aethereal_ui::view! { TicketBar, ui,
                                 show: self.tab == BarTab::Tickets,
                                 palette: self.palette,
                                 tone: self.filter_tone(TicketsFilter::Open),
-                                click => self.set_filter(TicketsFilter::Open),
+                                click => || self.filter = TicketsFilter::Open,
                                 "Open"
                             }
                             ChromeButton {
                                 show: self.tab == BarTab::Tickets,
                                 palette: self.palette,
                                 tone: self.filter_tone(TicketsFilter::Replied),
-                                click => self.set_filter(TicketsFilter::Replied),
+                                click => || self.filter = TicketsFilter::Replied,
                                 "{self.filter_replied_label()}"
                             }
                             ChromeButton {
                                 show: self.tab == BarTab::Tickets,
                                 palette: self.palette,
                                 tone: self.filter_tone(TicketsFilter::All),
-                                click => self.set_filter(TicketsFilter::All),
+                                click => || self.filter = TicketsFilter::All,
                                 "All"
                             }
                             RuleV { show: self.tab == BarTab::Logs, palette: self.palette }
@@ -223,8 +223,8 @@ aethereal_ui::view! { TicketBar, ui,
                             ChromeButton { palette: self.palette, tone: Tone::Muted, click => self.step_scale(-0.25), "A-" }
                             Text { style: mono_small { colour: self.ink(Ink::Dim) }, "{self.scale_label()}" }
                             ChromeButton { palette: self.palette, tone: Tone::Muted, click => self.step_scale(0.25), "A+" }
-                            ChromeButton { palette: self.palette, tone: self.wide_tone(), click => self.toggle_wide(), "Wide" }
-                            ChromeButton { palette: self.palette, tone: self.dock_tone(), click => self.toggle_dock_top(), "{self.dock_label()}" }
+                            ChromeButton { palette: self.palette, tone: self.wide_tone(), click => || self.wide = !self.wide, "Wide" }
+                            ChromeButton { palette: self.palette, tone: self.dock_tone(), click => || self.dock_top = !self.dock_top, "{self.dock_label()}" }
                             RuleV { palette: self.palette }
                             ChromeButton { palette: self.palette, tone: Tone::Neutral, click => self.snap_ui(), "Snap UI" }
                             ChromeButton { palette: self.palette, tone: self.pause_tone(), click => self.toggle_pause(), "{self.pause_label()}" }
@@ -247,8 +247,8 @@ aethereal_ui::view! { TicketBar, ui,
                                 text: self.body,
                                 most_lines: 8,
                                 enter: Enter::Submits,
-                                change => self.edit_body(),
-                                submit => self.create_ticket_text(),
+                                change => |text| { self.body = text; self.toast.clear(); },
+                                submit => self.create_ticket(),
                             }
                         }
 
@@ -265,7 +265,7 @@ aethereal_ui::view! { TicketBar, ui,
                                     most_lines: 1,
                                     enter: Enter::Submits,
                                     change => self.edit_color_note(cn.idx),
-                                    submit => self.create_ticket_text(),
+                                    submit => self.create_ticket(),
                                 }
                             }
                         }
@@ -298,8 +298,8 @@ aethereal_ui::view! { TicketBar, ui,
                                 show: self.tag_input_open,
                                 palette: self.palette,
                                 value: self.tag_draft,
-                                change => self.edit_tag_draft(),
-                                submit => self.submit_draft_tag(),
+                                change => |text| self.tag_draft = text,
+                                submit => self.add_draft_tag(),
                                 add => self.add_draft_tag(),
                                 cancel => self.toggle_tag_input(),
                             }
@@ -311,7 +311,7 @@ aethereal_ui::view! { TicketBar, ui,
                                 style: mono_small { colour: self.ink(Ink::Mark) },
                                 "{self.attached_logs_summary()}"
                             }
-                            ChromeButton { palette: self.palette, tone: Tone::Muted, click => self.clear_attached_logs(), "Clear Logs" }
+                            ChromeButton { palette: self.palette, tone: Tone::Muted, click => || self.attached_logs.clear(), "Clear Logs" }
                         }
 
                         RuleH { style: chrome_rule_h_spaced, palette: self.palette }
@@ -324,7 +324,7 @@ aethereal_ui::view! { TicketBar, ui,
                                     show: self.can_toggle_screenshot(),
                                     palette: self.palette,
                                     tone: self.shot_toggle_tone(),
-                                    click => self.toggle_include_screenshot(),
+                                    click => || self.include_screenshot = !self.include_screenshot,
                                     "{self.shot_toggle_label()}"
                                 }
                                 Text { show: self.forces_screenshot(), style: mono_small { colour: self.ink(Ink::Lichen) }, "Shot + Paint" }
@@ -356,9 +356,9 @@ aethereal_ui::view! { TicketBar, ui,
                                     }
                                 }
                                 RuleV { palette: self.palette }
-                                ChromeButton { palette: self.palette, tone: self.size_s_tone(), click => self.pick_size(0), "S" }
-                                ChromeButton { palette: self.palette, tone: self.size_m_tone(), click => self.pick_size(1), "M" }
-                                ChromeButton { palette: self.palette, tone: self.size_l_tone(), click => self.pick_size(2), "L" }
+                                ChromeButton { palette: self.palette, tone: self.size_s_tone(), click => || self.size_idx = 0, "S" }
+                                ChromeButton { palette: self.palette, tone: self.size_m_tone(), click => || self.size_idx = 1, "M" }
+                                ChromeButton { palette: self.palette, tone: self.size_l_tone(), click => || self.size_idx = 2, "L" }
                             }
                             Row { style: row_bar,
                                 ChromeButton { palette: self.palette, tone: Tone::Neutral, click => self.undo(), "Undo" }
@@ -378,7 +378,7 @@ aethereal_ui::view! { TicketBar, ui,
                     Column { show: self.tab == BarTab::Tickets, style: row_between { gap: gap(0.0, 6.0) },
                         Row { show: self.has_filter_tags(), style: row_wrap { width: Length::Share(1.0) },
                             Text { style: mono_small { colour: self.ink(Ink::Dim) }, "Filter:" }
-                            ChipButton { palette: self.palette, tone: self.all_tags_tone(), click => self.clear_filter_tag(), "All Tags" }
+                            ChipButton { palette: self.palette, tone: self.all_tags_tone(), click => || self.filter_tag.clear(), "All Tags" }
                             Row { style: row_wrap, items: self.filter_tag_chips() as ft key ft.key,
                                 ChipButton { palette: self.palette, tone: self.chip_tone(ft.active), click => self.select_filter_tag(ft.idx), "{ft.label}" }
                             }
@@ -469,7 +469,7 @@ aethereal_ui::view! { TicketBar, ui,
                     style: mono_accent { font_size: 13.0, colour: self.ink(Ink::Lichen) },
                     "{self.selected_header()}"
                 }
-                ChromeTab { palette: self.palette, tone: Tone::Sheet, click => self.close_lightbox(), "Close (Esc)" }
+                ChromeTab { palette: self.palette, tone: Tone::Sheet, click => || self.lightbox_open = false, "Close (Esc)" }
             }
             Column {
                 style: lightbox_frame {

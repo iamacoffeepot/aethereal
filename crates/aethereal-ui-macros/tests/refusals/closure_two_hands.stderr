@@ -1,0 +1,5 @@
+error: an event's closure takes no parameter, `|| self.wide = !self.wide`, or the one its widget hands, `|v| self.body = v`
+ --> tests/refusals/closure_two_hands.rs:3:39
+  |
+3 |     Column { Slider { change => |low, high| self.span = (low, high) } }
+  |                                       ^^^^

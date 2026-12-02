@@ -1,7 +1,7 @@
 //! UI event handlers for [`TicketBar`].
 
 use super::present::parse_csv_tags;
-use super::{BarTab, DrawTool, SIZES, SWATCHES, Stroke, TicketBar, TicketsFilter};
+use super::{BarTab, DrawTool, SIZES, SWATCHES, Stroke, TicketBar};
 use aethereal_actor::{Fault, Turn};
 use aethereal_link::{TicketAction, TicketContext, TicketStatus};
 use aethereal_math::Vec2;
@@ -38,14 +38,6 @@ impl TicketBar {
         self.request_recent_logs(turn)
     }
 
-    pub(super) fn set_filter(&mut self, filter: TicketsFilter) {
-        self.filter = filter;
-    }
-
-    pub(super) fn clear_filter_tag(&mut self) {
-        self.filter_tag.clear();
-    }
-
     pub(super) fn select_filter_tag(&mut self, idx: u8) {
         let Some(tag) = self.filter_tag_chips().into_iter().nth(usize::from(idx)).map(|c| c.label) else {
             return;
@@ -60,14 +52,6 @@ impl TicketBar {
     pub(super) fn step_scale(&mut self, delta: f32) {
         let next = (((self.ui.ui_scale() + delta) * 4.0).round() / 4.0).clamp(1.0, 2.0);
         self.ui.set_ui_scale(next);
-    }
-
-    pub(super) fn toggle_wide(&mut self) {
-        self.wide = !self.wide;
-    }
-
-    pub(super) fn toggle_dock_top(&mut self) {
-        self.dock_top = !self.dock_top;
     }
 
     pub(super) fn resize_tray(&mut self, by: f32) {
@@ -94,10 +78,6 @@ impl TicketBar {
         }
     }
 
-    pub(super) fn close_lightbox(&mut self) {
-        self.lightbox_open = false;
-    }
-
     pub(super) fn snap_ui(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.start_freeze(turn, true);
         Ok(())
@@ -121,14 +101,6 @@ impl TicketBar {
         } else if !self.paint_open && self.strokes.is_empty() && !self.paused {
             self.tool = DrawTool::Navigate;
         }
-    }
-
-    pub(super) fn toggle_include_screenshot(&mut self) {
-        self.include_screenshot = !self.include_screenshot;
-    }
-
-    pub(super) fn clear_attached_logs(&mut self) {
-        self.attached_logs.clear();
     }
 
     pub(super) fn attach_log(&mut self, idx: u16) {
@@ -169,10 +141,6 @@ impl TicketBar {
         if self.tool == DrawTool::Navigate {
             self.tool = DrawTool::Brush;
         }
-    }
-
-    pub(super) fn pick_size(&mut self, idx: u8) {
-        self.size_idx = idx;
     }
 
     pub(super) fn pick_tool(&mut self, tool: DrawTool) {
@@ -223,14 +191,6 @@ impl TicketBar {
         self.saved_tags.retain(|existing| !existing.eq_ignore_ascii_case(&label));
     }
 
-    pub(super) fn edit_tag_draft(&mut self, text: String) {
-        self.tag_draft = text;
-    }
-
-    pub(super) fn submit_draft_tag(&mut self, _: String) {
-        self.add_draft_tag();
-    }
-
     pub(super) fn add_draft_tag(&mut self) {
         let raw = mem::take(&mut self.tag_draft);
         let added = parse_csv_tags(&raw);
@@ -267,14 +227,6 @@ impl TicketBar {
         }
     }
 
-    pub(super) fn on_edit_tag_draft(&mut self, text: String) {
-        self.edit_tag_draft = text;
-    }
-
-    pub(super) fn submit_edit_tag(&mut self, _: String) {
-        self.add_edit_tag();
-    }
-
     pub(super) fn add_edit_tag(&mut self) {
         let raw = mem::take(&mut self.edit_tag_draft);
         let added = parse_csv_tags(&raw);
@@ -300,11 +252,6 @@ impl TicketBar {
         }
     }
 
-    pub(super) fn edit_body(&mut self, text: String) {
-        self.body = text;
-        self.toast.clear();
-    }
-
     pub(super) fn edit_color_note(&mut self, idx: u8, text: String) {
         let i = usize::from(idx);
         if i >= self.color_notes.len() {
@@ -313,10 +260,6 @@ impl TicketBar {
         if let Some(slot) = self.color_notes.get_mut(i) {
             *slot = text;
         }
-    }
-
-    pub(super) fn create_ticket_text(&mut self, turn: &mut Turn<'_, Self>, _: String) -> Result<(), Fault> {
-        self.create_ticket(turn)
     }
 
     pub(super) fn create_ticket(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -373,18 +316,6 @@ impl TicketBar {
         self.lightbox_open = false;
     }
 
-    pub(super) fn on_edit_body(&mut self, text: String) {
-        self.edit_body = text;
-    }
-
-    pub(super) fn on_edit_reply(&mut self, text: String) {
-        self.reply_draft = text;
-    }
-
-    pub(super) fn submit_update_text(&mut self, turn: &mut Turn<'_, Self>, _: String) -> Result<(), Fault> {
-        self.apply_update(turn)
-    }
-
     pub(super) fn apply_update(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(row) = self.selected_ticket().cloned() else {
             return Ok(());
@@ -424,10 +355,6 @@ impl TicketBar {
         self.send_action(turn, &TicketAction::Delete { id })?;
 
         Ok(())
-    }
-
-    pub(super) fn send_reply_text(&mut self, turn: &mut Turn<'_, Self>, _: String) -> Result<(), Fault> {
-        self.send_reply(turn)
     }
 
     pub(super) fn send_reply(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {

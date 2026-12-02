@@ -1,0 +1,5 @@
+error: a drag's end hands its payload, which a method takes: its closure takes no parameter, `drop_outside => || self.dragging = false`
+ --> tests/refusals/closure_drag_end.rs:3:45
+  |
+3 |     Column { drag: self.id, drop_outside => |ware| self.gone = ware }
+  |                                             ^

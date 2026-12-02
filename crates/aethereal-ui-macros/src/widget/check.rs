@@ -79,6 +79,11 @@ impl Names for Declared<'_> {
                     "a composite has no methods: it passes an event on as one of its `raises`, `click => click`";
                 Err(syn::Error::new(this.span, message))
             }
+            Call::Closure(_) => {
+                let message = "a composite has no `self` a closure runs in: it passes an event on as one of its \
+                               `raises`, `click => click`, and the screen that places it runs its own closures";
+                Err(syn::Error::new(call.span(), message))
+            }
         }
     }
 

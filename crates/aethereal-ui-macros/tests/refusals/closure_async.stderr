@@ -1,0 +1,5 @@
+error: an event's closure runs in the screen's turn, which awaits nothing: it is not `async`
+ --> tests/refusals/closure_async.rs:3:32
+  |
+3 |     Column { Button { click => async || self.wide = true } }
+  |                                ^^^^^

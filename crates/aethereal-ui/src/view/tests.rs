@@ -3,14 +3,22 @@
 //! wrong, a hidden element counted out of its siblings' places, an optional event left unset, or a list's rows asked
 //! wrong, in a `Scroll` or in a program's own primitive that windows its items, fails it. A node the markup names is
 //! found in that tree at the path its name gives.
+//!
+//! A screen's inline closures and the methods its events call are run as an engine runs them: the screen a root of an
+//! engine the test steps, told typed orders each of which raises one event in its turn, its fields read from its state.
 
+use crate::desk::Desk;
 use crate::prelude::*;
 use crate::widget::{Arrange, Axis, Draws, Laid, Lines, Stateless, Widget};
 use crate::widgets::{Keeps, Text};
-use aethereal_actor::{Beginning, Fault, Turn, actor};
+use aethereal_actor::{ActorRef, Beginning, Fault, Prepare, Render, Tick, Turn, actor};
 use aethereal_data::{Bound, Budget, Plain, from_bytes};
+use aethereal_render::Renderer;
 use aethereal_render::frame::Frame;
 use aethereal_render::pass::Interface;
+use aethereal_substrate::harness::{Harness, Unheard};
+use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
+use aethereal_window::Windows;
 
 /// What a ware is told apart by, and what a drag of one carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -374,4 +382,228 @@ fn show_conditions_and_infallible_event_handlers_build_and_dispatch() {
 
     assert_eq!(ErgoScreenEvent::SetMode(ErgoMode::Edit), ErgoScreenEvent::SetMode(ErgoMode::Edit));
     assert_eq!(ErgoScreenEvent::SetSize(2), ErgoScreenEvent::SetSize(2));
+}
+
+/// Which tickets a form lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.test.listed")]
+pub enum Listed {
+    All,
+    Open,
+}
+
+/// A form whose widgets run inline closures in its place, and whose submit calls a method that takes no text.
+#[derive(Bound)]
+#[kind(name = "aether.test.form")]
+pub struct Form {
+    body: String,
+    sent: Vec<String>,
+    muted: bool,
+    volume: f32,
+    wide: bool,
+    listed: Listed,
+    size: u8,
+    edits: u32,
+    ui: Screen,
+}
+
+aethereal_ui::view! { Form, ui,
+    Column {
+        TextInput { text: self.body, most_lines: 1, enter: Enter::Submits, change => |v| self.body = v, submit => self.send() }
+        Toggle { on: self.muted, change => |on: bool| { self.muted = on; self.edits += 1; } }
+        Slider { value: self.volume, min: 0.0, max: 1.0, step: 0.25, change => |v| self.volume = v }
+        Button { click => || self.wide = !self.wide, Text { "Wide" } }
+        Button { click => || self.listed = Listed::Open, Text { "Open" } }
+        Button { click => || self.size = 2, Text { "Large" } }
+        Button { click => self.action0(), Text { "Forget" } }
+    }
+}
+
+impl Controls for Form {}
+
+#[aethereal_ui::events]
+impl Form {
+    fn send(&mut self) {
+        self.sent.push(self.body.clone());
+        self.body.clear();
+    }
+
+    /// A method whose variant takes the name the first closure's would.
+    fn action0(&mut self) {
+        self.sent.clear();
+    }
+}
+
+/// A form's empty config.
+#[derive(Plain)]
+#[kind(name = "aether.test.blank")]
+pub struct Blank;
+
+/// What a test has a form's widgets raise, each the event one of its widgets raises, with what it hands.
+#[derive(Debug, Clone, PartialEq, Plain)]
+#[kind(name = "aether.test.press")]
+pub enum Press {
+    Type(String),
+    Submit(String),
+    Mute(bool),
+    Slide(f32),
+    /// A toggle's flag raised to the text input's change: a hand its closure does not take.
+    Misfit(bool),
+    Widen,
+    ListOpen,
+    Large,
+    Forget,
+}
+
+impl Press {
+    /// The event it raises, as the widget whose event it is raises it.
+    fn raised(self) -> Raised<FormEvent> {
+        match self {
+            Self::Type(text) => Raised::Text(FormEvent::Action1, text),
+            Self::Submit(text) => Raised::Text(FormEvent::Send, text),
+            Self::Mute(on) => Raised::Flag(FormEvent::Action2, on),
+            Self::Slide(value) => Raised::Number(FormEvent::Action3, value),
+            Self::Misfit(on) => Raised::Flag(FormEvent::Action1, on),
+            Self::Widen => Raised::Event(FormEvent::Action4),
+            Self::ListOpen => Raised::Event(FormEvent::Action5),
+            Self::Large => Raised::Event(FormEvent::Action6),
+            Self::Forget => Raised::Event(FormEvent::Action0),
+        }
+    }
+}
+
+#[actor(with(crate::screen))]
+impl Form {
+    fn begin(_: Blank, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        Ok(Self {
+            body: String::new(),
+            sent: Vec::new(),
+            muted: true,
+            volume: 0.5,
+            wide: false,
+            listed: Listed::All,
+            size: 1,
+            edits: 0,
+            ui: unlaid(),
+        })
+    }
+
+    #[tell]
+    fn press(&mut self, press: Press, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        View::on(self, turn, press.raised())
+    }
+}
+
+/// Begins the form, never laid out, after the roots it depends on.
+impl Bootstrap<Desk> for Form {
+    const SECTION: &'static str = "form";
+    type Settings = ();
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Desk, Self>) -> Result<(), Unbuilt> {
+        cx.begin(&(), Blank)?;
+
+        Ok(())
+    }
+}
+
+/// A program the test steps, holding a form as its last root, and the form.
+fn form() -> Result<(Harness<Desk>, ActorRef<Form>), Unheard> {
+    let program =
+        Desk::program().with_cycle::<(Tick, Prepare, Render)>().root::<Windows>().root::<Renderer>().root::<Form>();
+    let mut harness = Harness::of(program)?;
+    let form = harness.root::<Form>();
+
+    Ok((harness, form))
+}
+
+/// Tells `form` each of `presses`, in order, and settles what they set going.
+fn pressed(harness: &mut Harness<Desk>, form: ActorRef<Form>, presses: Vec<Press>) -> Result<(), Unheard> {
+    for press in presses {
+        harness.tell(form, &press)?;
+    }
+    harness.settle();
+
+    Ok(())
+}
+
+#[test]
+fn inline_closures_build_their_own_variants_into_the_tree() {
+    // Catches a closure's event looked up as another's variant, two closures made one, or a closure's variant named as
+    // a method's is, so a press would run the wrong closure or the markup would not compile.
+    let form = Form {
+        body: String::from("hi"),
+        sent: Vec::new(),
+        muted: false,
+        volume: 0.25,
+        wide: false,
+        listed: Listed::All,
+        size: 1,
+        edits: 0,
+        ui: unlaid(),
+    };
+    let button = |at: u32, event: FormEvent, label: &str| {
+        node(Segment::Place(at), Button::new(event), vec![text(Segment::Place(0), label)])
+    };
+    let children = vec![
+        node(Segment::Place(0), TextInput::new("hi", FormEvent::Action1).submit(FormEvent::Send), vec![]),
+        node(Segment::Place(1), Toggle::new(false, FormEvent::Action2), vec![]),
+        node(Segment::Place(2), Slider::new(0.25, 0.0, 1.0, 0.25, FormEvent::Action3), vec![]),
+        button(3, FormEvent::Action4, "Wide"),
+        button(4, FormEvent::Action5, "Open"),
+        button(5, FormEvent::Action6, "Large"),
+        button(6, FormEvent::Action0, "Forget"),
+    ];
+
+    assert_eq!(View::view(&form), Tree::new(node(Segment::Place(0), Column, children)));
+}
+
+#[test]
+fn inline_closures_run_in_the_screen_s_place_as_their_widgets_raise_them() -> Result<(), Unheard> {
+    // Catches a closure that takes a parameter run with anything but the hand its widget raised (a text, a flag, a
+    // number), one that takes none not run for an event that hands nothing, a block's statements not all run, or a
+    // hand of another type run into a closure that does not take it.
+    let (mut harness, form) = form()?;
+    let presses = vec![
+        Press::Type(String::from("draft")),
+        Press::Misfit(true),
+        Press::Mute(false),
+        Press::Mute(true),
+        Press::Mute(false),
+        Press::Slide(0.75),
+        Press::Widen,
+        Press::Widen,
+        Press::Widen,
+        Press::ListOpen,
+        Press::Large,
+    ];
+    pressed(&mut harness, form, presses)?;
+    let state = harness.state(form)?;
+
+    assert_eq!(state.body, "draft", "a flag raised to a text's closure leaves the text it holds");
+    assert_eq!((state.muted, state.edits), (false, 3), "a block runs each of its statements");
+    assert!((state.volume - 0.75).abs() < f32::EPSILON);
+    assert!(state.wide, "three flips of a flag that was off leave it on");
+    assert_eq!(state.listed, Listed::Open);
+    assert_eq!(state.size, 2);
+
+    Ok(())
+}
+
+#[test]
+fn an_event_s_method_that_takes_no_hand_is_called_with_its_hand_dropped() -> Result<(), Unheard> {
+    // Catches a submit whose text-raising widget reaches a method that takes no text as unmatched, so the method is
+    // never called and a screen needs a wrapper that takes the text only to drop it.
+    let (mut harness, form) = form()?;
+    pressed(&mut harness, form, vec![Press::Type(String::from("first")), Press::Submit(String::from("first"))])?;
+    let state = harness.state(form)?;
+
+    assert_eq!(state.sent, vec![String::from("first")]);
+    assert_eq!(state.body, "");
+
+    pressed(&mut harness, form, vec![Press::Forget])?;
+    assert!(harness.state(form)?.sent.is_empty(), "a method named as a closure's variant would be is its own");
+
+    Ok(())
 }

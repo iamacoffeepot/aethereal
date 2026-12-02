@@ -255,6 +255,12 @@ impl Parse for Value {
 
 impl Parse for Call {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        // A closure opens with its parameters' bars, or with a word that comes before them: `move`, `async`, `static`.
+        let barred = input.peek(Token![|]) || input.peek(Token![||]);
+        let worded = input.peek(Token![move]) || input.peek(Token![async]) || input.peek(Token![static]);
+        if barred || worded {
+            return input.parse().map(Self::Closure);
+        }
         let this = input.peek(Token![self]);
         if this {
             let this = input.parse()?;
@@ -267,8 +273,9 @@ impl Parse for Call {
         }
         let raise = input.peek(Ident);
         if !raise {
-            let message = "an event calls a method of the screen, `click => self.select(item.id)`, or in a composite \
-                           passes on one of its `raises`, `click => click`";
+            let message = "an event calls a method of the screen, `click => self.select(item.id)`, runs a closure in its \
+                           place, `change => |v| self.body = v`, or in a composite passes on one of its `raises`, \
+                           `click => click`";
             return Err(input.error(message));
         }
 

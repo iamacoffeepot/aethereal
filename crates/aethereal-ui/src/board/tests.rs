@@ -3,6 +3,7 @@
 //! [`Library`] (`Defaults` + `Code` override precedence).
 
 use super::*;
+use crate::desk::Desk;
 use aethereal_actor::{
     ActorRef, Anywhere, Birth, BlobId, BlobType, Bytes, Declared, Guests, Links, Prepare, Render, Runs, Service,
     Services, Spares, Tick, Unfit,
@@ -10,20 +11,14 @@ use aethereal_actor::{
 use aethereal_data::{Budget, FilePath, Schema, SchemaNodes, from_bytes, from_json, to_bytes, to_json};
 use aethereal_files::{Files, FilesConfig, Listing, Namespace, Read, Reading, Storage, Unread, Writing};
 use aethereal_library::Library;
-use aethereal_render::shape::ColourFormat;
-use aethereal_render::stats::FrameBudget;
-use aethereal_render::surface::{Front, WindowFormat};
-use aethereal_render::{Gpu, Renderer, RendererConfig};
-use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
-use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, Jobs, Unbuilt};
+use aethereal_render::Renderer;
+use aethereal_substrate::harness::{Harness, Steps, Unheard};
+use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Inline, Jobs, Unbuilt};
 use aethereal_tools::{CallTool, Called, Caller, CommandLine, Done, FlagsFault, ListTools, ToolSheet, Tools};
-use aethereal_window::{InitialWindows, Mode, Opening, Surface, WindowFeed, Windows};
-use core::any::Any;
+use aethereal_window::{Surface, Windows};
 use core::future;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
-
-const SURFACE: Surface = Surface { width: 1280, height: 720, scale: 1.0 };
 
 const BACK_WASM: &[u8] = b"back-wasm";
 const TOP_WASM: &[u8] = b"top-wasm";
@@ -300,16 +295,6 @@ impl Storage for MemoryCode {
     }
 }
 
-desk!(
-    struct Desk(Kept);
-);
-
-#[derive(Default)]
-struct Kept {
-    windows: Vec<WindowFeed>,
-    ends: Vec<Box<dyn Any>>,
-}
-
 impl Bootstrap<Desk> for Files {
     const SECTION: &'static str = "files";
     type Settings = ();
@@ -318,63 +303,6 @@ impl Bootstrap<Desk> for Files {
 
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Desk, Self>) -> Result<(), Unbuilt> {
         cx.begin(&(), FilesConfig)?;
-
-        Ok(())
-    }
-}
-
-impl Bootstrap<Desk> for Windows {
-    const SECTION: &'static str = "windows";
-    type Settings = ();
-    type Needs = ();
-    type Provides = (InitialWindows,);
-
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Desk, Self>) -> Result<(InitialWindows,), Unbuilt> {
-        let mut opening = Opening::new(cx.source(), cx.controller());
-        let window = opening.open("board", SURFACE, Mode::Windowed, true);
-        let (config, hosting) = opening.config();
-        cx.begin(&(), config)?;
-
-        let windows = InitialWindows::found(cx, window.window(), &[])?;
-        cx.host().windows.push(window);
-        cx.host().ends.push(Box::new(hosting));
-
-        Ok((windows,))
-    }
-}
-
-impl Bootstrap<Desk> for Renderer {
-    const SECTION: &'static str = "renderer";
-    type Settings = ();
-    type Needs = (InitialWindows,);
-    type Provides = ();
-
-    async fn bootstrap(
-        (): (),
-        (windows,): (InitialWindows,),
-        cx: &mut Bootstrapping<'_, Desk, Self>,
-    ) -> Result<(), Unbuilt> {
-        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-        let gpu = cx.hand(Gpu::new(device, queue));
-        let (front, fronting) = Front::new(FrameBudget::UNTOLD);
-        let front = cx.hand(front);
-        let (presenting, presents) = cx.controller();
-        let (mapping, mapping_requests) = cx.controller();
-        let (mapped, mapped_feed) = cx.source();
-        let (surfaced, surfaced_feed) = cx.source();
-        let drawn = vec![WindowFormat { window: windows.first().id(), format: ColourFormat::Bgra8 }];
-        let renderer =
-            RendererConfig { gpu, front, presenting, windows: drawn, mapping, mapped, surfaced, roots: Vec::new() };
-        cx.begin(&(), renderer)?;
-
-        let ends: [Box<dyn Any>; 5] = [
-            Box::new(fronting),
-            Box::new(presents),
-            Box::new(mapping_requests),
-            Box::new(mapped_feed),
-            Box::new(surfaced_feed),
-        ];
-        cx.host().ends.extend(ends);
 
         Ok(())
     }
