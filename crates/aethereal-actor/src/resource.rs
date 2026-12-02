@@ -833,6 +833,21 @@ impl Reach<'_> {
         }
     }
 
+    /// Removes the resource `handle` names from what the actor owns and answers with its value: refused in a guest's
+    /// code, which opens nothing.
+    #[cfg(feature = "std")]
+    pub(crate) fn remove<R: Resource>(&mut self, handle: Handle<R>) -> Result<R, Fault> {
+        let ticket = handle.into_ticket();
+        match self {
+            Self::Here(keeping) => {
+                let kept = keeping.give_up(ticket, Kept::is::<R>).ok_or_else(Fault::bare::<NotHeld>)?;
+
+                kept.into_value::<R>().map_err(|_| Fault::bare::<NotHeld>())
+            }
+            Self::Claimed => Err(Fault::bare::<KeepsNothing>()),
+        }
+    }
+
     /// Lets go of the resource `handle` names, for the actor `me` to give it, into `gifts`, or claims it as given into
     /// `claims` in a guest's code: answers with the given resource that names it.
     pub(crate) fn give<R: Resource>(

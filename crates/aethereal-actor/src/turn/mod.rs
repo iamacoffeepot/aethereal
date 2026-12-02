@@ -36,7 +36,7 @@ use crate::{
 };
 use crate::{Answer, Job, JobId, Unrun};
 #[cfg(feature = "std")]
-use crate::{BlobHash, Bytes, Publisher, Unfit};
+use crate::{BlobHash, Bytes, CompiledCode, Publisher, Unfit};
 #[cfg(feature = "std")]
 use crate::{Buffer, Pool};
 use aethereal_data::{ActorId, ActorPath, Decode, Encode, EncodeError, Kind, KindId, KindName, PathSegment};
@@ -761,6 +761,41 @@ impl<Me, F: Guard<Me>> Doing<'_, Me, F> {
         guests.load(code.id(), self.seat.read(code))?;
 
         Ok(guests.kinds(code.id()))
+    }
+
+    /// Takes `compiled`, a module compiled off the step thread for `code` by [`CompileCode`](crate::CompileCode), out
+    /// of this actor's keeping, commits it into the guests' host under `code`'s id without compiling again, and
+    /// answers with the kinds of the actor types it makes, each once, sorted (ADR-0015, ADR-0018, ADR-0054).
+    ///
+    /// # Errors
+    ///
+    /// [`Fault`] when `compiled` does not name a [`CompiledCode`] this actor owns; `Ok(Err(Unfit))` when the guests'
+    /// host refuses the module.
+    #[cfg(feature = "std")]
+    pub fn commit_code(
+        &mut self,
+        code: &Bytes,
+        compiled: Handle<CompiledCode>,
+    ) -> Result<Result<Vec<KindName>, Unfit>, Fault> {
+        let compiled = self.seat.remove(compiled)?;
+        let guests = self.instances.guests();
+        let committed = guests.commit(code.id(), self.seat.read(code), compiled);
+        let kinds = committed.map(|()| guests.kinds(code.id()));
+
+        Ok(kinds)
+    }
+
+    /// Drops `compiled`, a [`CompiledCode`] this actor owns, removing it from its keeping without committing it into
+    /// the guests' host (ADR-0015, ADR-0018).
+    ///
+    /// # Errors
+    ///
+    /// [`Fault`] when `compiled` does not name a [`CompiledCode`] this actor owns.
+    #[cfg(feature = "std")]
+    pub fn discard_code(&mut self, compiled: Handle<CompiledCode>) -> Result<(), Fault> {
+        let _ = self.seat.remove(compiled)?;
+
+        Ok(())
     }
 
     /// The source of the item being handled: the sender of mail, or the actor that ended.

@@ -730,6 +730,12 @@ impl Seat<'_> {
         self.keeps.resource(handle)
     }
 
+    /// Removes the resource `handle` names from this actor's own keeping and answers with its value.
+    #[cfg(feature = "std")]
+    pub(super) fn remove<R: Resource>(&mut self, handle: Handle<R>) -> Result<R, Fault> {
+        self.keeps.remove(handle)
+    }
+
     /// Gives up the resource `handle` names, and answers with what names it on its way: dropped at the end of the
     /// turn unless mail carries it, or a child this turn stands up takes it from its config.
     pub(super) fn give<R: Resource>(&mut self, handle: Handle<R>) -> Result<Given<R>, Fault> {

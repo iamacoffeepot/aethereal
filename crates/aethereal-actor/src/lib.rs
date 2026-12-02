@@ -22,6 +22,8 @@ mod blob;
 mod boundary;
 mod buffer;
 #[cfg(feature = "std")]
+mod compile;
+#[cfg(feature = "std")]
 mod controller;
 mod declared;
 mod decoded;
@@ -84,6 +86,8 @@ pub use boundary::{
 };
 pub use buffer::{Buffer, BufferGroup, Pool};
 #[cfg(feature = "std")]
+pub use compile::{CodeCompiled, CompileCode};
+#[cfg(feature = "std")]
 pub use controller::{Controller, Requests};
 pub use declared::{
     AnsweredAlike, At, ByName, CarriedBy, Carries, Conforms, Covers, Declared, Depends, DependsOn, Down, Each, Handled,
@@ -98,7 +102,7 @@ pub use fault::{Fault, Unreadable, Unwritable};
 #[cfg(feature = "std")]
 pub use group::unkept;
 pub use guard::{Admits, Anyone, Checks, Guard, Itself, Sender, SenderType, SenderTypes, Sent, SentBy, Speaks};
-pub use guests::{Birth, Defers, Guests, Link, Links, NoDefers, NoGuests, Unfit};
+pub use guests::{Birth, CompiledCode, Defers, Guests, Link, Links, NoDefers, NoGuests, Unfit};
 pub use guests::{Config, config_bytes};
 #[cfg(feature = "std")]
 pub use held::holders;

@@ -5,7 +5,10 @@
 //! What the library published is read in the engine's heads, and what it answered in the typed mail it answered.
 #![cfg(not(target_arch = "wasm32"))]
 
-use aethereal_actor::{Actor, ActorRef, Answered, Bytes, Entry, Level, ProtocolRef, Root, Table};
+use aethereal_actor::{
+    Actor, ActorRef, Answered, Birth, BlobId, BlobType, Bytes, CompileCode, CompiledCode, Declared, Entry, Guests,
+    Level, ProtocolRef, Refused, Root, Runs, Table, Unfit,
+};
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_chassis_headless::{FileRoots, Headless};
@@ -14,13 +17,14 @@ use aethereal_files::Files;
 use aethereal_guest_echo as echo;
 use aethereal_library::{
     Defaulted, Defaults, GuestStanding, GuestWaits, HeadRecord, HolderRecord, Library, LibraryTool, LibraryToolConfig,
-    Publish, PublishRecord, ReadUpgrades, Upgrading,
+    ModulesPublished, Publish, PublishModules, PublishRecord, ReadUpgrades, Unloaded, Upgrading,
 };
-use aethereal_substrate::harness::{Harness, Unheard};
+use aethereal_substrate::harness::{Harness, Jobbed, Unheard};
 use aethereal_substrate::{Halted, Head, Host, Lifecycle, Program};
 use aethereal_tools::{Call, Called, Caller, Tool, Tooling};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread::{self, ThreadId};
 use std::{env, fs, process};
 
 /// The echo guest the build script built.
@@ -512,5 +516,313 @@ fn publish_names_each_holder_outside_the_group_and_the_kinds_it_relies_on_that_t
     let holder = HolderRecord { actor: peer_path.to_string(), kinds: vec![KindId::of::<echo::Ping>()] };
     assert_eq!(record, PublishRecord::Refused { holders: vec![holder] });
     assert_eq!(head(&mut harness, &echo::Dropper::NAME).as_deref(), Some(ECHO), "the refused group moves no head");
+    Ok(())
+}
+
+/// A `Send + Sync` [`Guests`] seam wrapper over [`Runtime`] that can pause `compile` for a chosen module's bytes and
+/// reports seam-level calls (`compile` threads, `commit` count, `load` count) because the `Guests` compile/commit seam
+/// itself is the subject under test.
+struct GatedGuests {
+    inner: Runtime,
+    gate: Mutex<GateState>,
+    changed: Condvar,
+}
+
+/// Synchronization and seam-call observations for [`GatedGuests`].
+struct GateState {
+    gated_bytes: Option<Vec<u8>>,
+    entered: bool,
+    released: bool,
+    compile_threads: Vec<ThreadId>,
+    compiles_finished: usize,
+    commits: usize,
+    loads: usize,
+}
+
+impl GatedGuests {
+    /// Wraps a fresh [`Runtime`] with a compile gate paused on `gated_bytes`, or unpaused when `None`.
+    fn new(gated_bytes: Option<&[u8]>) -> Self {
+        let state = GateState {
+            gated_bytes: gated_bytes.map(<[u8]>::to_vec),
+            entered: false,
+            released: gated_bytes.is_none(),
+            compile_threads: Vec::new(),
+            compiles_finished: 0,
+            commits: 0,
+            loads: 0,
+        };
+
+        Self { inner: Runtime::default(), gate: Mutex::new(state), changed: Condvar::new() }
+    }
+
+    /// Whether a `compile` call for the gated module has entered and is waiting on the gate.
+    fn has_entered(&self) -> bool {
+        self.gate.lock().unwrap_or_else(PoisonError::into_inner).entered
+    }
+
+    /// How many `compile` calls have finished so far.
+    fn compiles_finished(&self) -> usize {
+        self.gate.lock().unwrap_or_else(PoisonError::into_inner).compiles_finished
+    }
+
+    /// Releases the compile gate so the waiting job thread proceeds.
+    fn release(&self) {
+        let mut state = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
+        state.released = true;
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    /// A guard that releases the gate on drop, so a panicking assertion never leaves a job thread blocked while the
+    /// harness joins its runner pool.
+    fn guard(self: &Arc<Self>) -> ReleaseGate {
+        ReleaseGate(Arc::clone(self))
+    }
+
+    /// How many `commit` calls have occurred so far.
+    fn commits(&self) -> usize {
+        self.gate.lock().unwrap_or_else(PoisonError::into_inner).commits
+    }
+
+    /// How many synchronous `load` calls have occurred so far.
+    fn loads(&self) -> usize {
+        self.gate.lock().unwrap_or_else(PoisonError::into_inner).loads
+    }
+
+    /// The thread ids that ran `compile`.
+    fn compile_threads(&self) -> Vec<ThreadId> {
+        self.gate.lock().unwrap_or_else(PoisonError::into_inner).compile_threads.clone()
+    }
+}
+
+impl Guests for GatedGuests {
+    fn compile(&self, bytes: &[u8]) -> Result<CompiledCode, Unfit> {
+        let mut state = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
+        state.compile_threads.push(thread::current().id());
+        let matches = state.gated_bytes.as_deref() == Some(bytes);
+        if matches {
+            state.entered = true;
+            self.changed.notify_all();
+            while !state.released {
+                state = self.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
+            }
+        }
+        drop(state);
+
+        let compiled = self.inner.compile(bytes);
+        self.gate.lock().unwrap_or_else(PoisonError::into_inner).compiles_finished += 1;
+
+        compiled
+    }
+
+    fn commit(&self, code: BlobId, bytes: &[u8], compiled: CompiledCode) -> Result<(), Unfit> {
+        self.gate.lock().unwrap_or_else(PoisonError::into_inner).commits += 1;
+
+        self.inner.commit(code, bytes, compiled)
+    }
+
+    fn load(&self, code: BlobId, bytes: &[u8]) -> Result<(), Unfit> {
+        self.gate.lock().unwrap_or_else(PoisonError::into_inner).loads += 1;
+
+        self.inner.load(code, bytes)
+    }
+
+    fn unload(&self, code: BlobId) {
+        self.inner.unload(code);
+    }
+
+    fn made(&self, code: BlobId, declared: &'static Declared) -> Option<&'static BlobType> {
+        self.inner.made(code, declared)
+    }
+
+    fn named(&self, code: BlobId, kind: &KindName) -> Option<&'static BlobType> {
+        self.inner.named(code, kind)
+    }
+
+    fn kinds(&self, code: BlobId) -> Vec<KindName> {
+        self.inner.kinds(code)
+    }
+
+    fn types(&self, code: BlobId) -> Option<Arc<[&'static Declared]>> {
+        self.inner.types(code)
+    }
+
+    fn begin(
+        &self,
+        code: &Bytes,
+        made: &'static BlobType,
+        config: &[u8],
+        birth: Birth<'_>,
+    ) -> Result<Box<dyn Runs>, Refused> {
+        self.inner.begin(code, made, config, birth)
+    }
+
+    fn begin_linked(
+        &self,
+        declared: &'static Declared,
+        config: &[u8],
+        birth: Birth<'_>,
+    ) -> Result<Box<dyn Runs>, Refused> {
+        self.inner.begin_linked(declared, config, birth)
+    }
+}
+
+/// Releases a [`GatedGuests`] compile gate when dropped so unwinding never deadlocks `Runners::drop`.
+struct ReleaseGate(Arc<GatedGuests>);
+
+impl Drop for ReleaseGate {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+/// A program over `dir` using `guests`, started and settled past `Code` open.
+fn program_with_guests(dir: &Dir, guests: Arc<dyn Guests>) -> Result<Harness<Headless>, Unheard> {
+    let program: Program<Headless, _> =
+        Headless::program().with_guests(guests).root_with::<Files>(dir.roots()).root::<Library>();
+
+    Harness::of(program)
+}
+
+#[test]
+fn publish_compiles_modules_on_a_compute_job_while_steps_keep_running() -> Result<(), Unheard> {
+    // Catches `Library::publish_modules` compiling synchronously on the step thread (stalling frames and Wayland ping
+    // handling), or failing to commit and publish once the background `CompileCode` job finishes.
+    let dir = Dir::new("off-thread-publish", &[("echo.wasm", ECHO)]);
+    let guests = Arc::new(GatedGuests::new(Some(ECHO_V2)));
+    let mut harness = program_with_guests(&dir, Arc::clone(&guests) as Arc<dyn Guests>)?;
+    let _release = guests.guard();
+    harness.host().engine_mut().record_jobs();
+    let opened = defaults(&mut harness, &[])?;
+    assert_eq!(opened, Answered::Yes(Defaulted::Taken { published: 0, kept: 0 }));
+
+    let first = head_blob(&mut harness, &echo::Mover::NAME);
+    let mover = guest::<echo::Mover>(&mut harness, &first, false)?;
+    harness.settle();
+    dir.put("echo2.wasm", ECHO_V2);
+
+    let step_thread = thread::current().id();
+    let library = harness.root::<Library>();
+    let asked = harness.ask(library, &PublishModules { paths: vec![FilePath::new("echo2.wasm")] })?;
+
+    let mut saw_compile_job = false;
+    waiting::until(BUDGET, || {
+        harness.step();
+        let started = harness
+            .host()
+            .engine_mut()
+            .take_jobbed()
+            .into_iter()
+            .any(|jobbed| matches!(jobbed, Jobbed::Started { kind, .. } if kind == KindId::of::<CompileCode>()));
+        saw_compile_job |= started;
+        guests.has_entered()
+    });
+    assert!(saw_compile_job, "publish runs a `CompileCode` job");
+    assert_eq!(guests.commits(), 1, "only startup `echo.wasm` has committed while `echo2.wasm` is still compiling");
+
+    // While `echo2.wasm` is blocked inside `Guests::compile` on a compute worker, steps keep running and actors answer.
+    let probed = harness.ask(mover, &echo::Probe)?;
+    let Answered::Yes(report) = harness.answer(probed)? else {
+        panic!("the mover answers while a publish is compiling off-thread");
+    };
+    assert_eq!(report.version, 1, "mover stays on v1 while v2 is compiling");
+
+    guests.release();
+    let Answered::Yes(ModulesPublished::Published { .. }) = harness.answer(asked)? else {
+        panic!("publish completes once compilation finishes");
+    };
+    assert_eq!(head(&mut harness, &echo::Mover::NAME).as_deref(), Some(ECHO_V2));
+    assert_eq!(guests.loads(), 0, "neither startup nor publish uses synchronous `Guests::load`");
+    assert!(
+        guests.compile_threads().iter().all(|&thread_id| thread_id != step_thread),
+        "all compiles ran off the step thread"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_unfit_module_in_a_group_commits_none_of_its_siblings_and_leaves_heads_untouched() -> Result<(), Unheard> {
+    // Catches `Library` committing modules one by one as compile jobs finish rather than waiting until every module in
+    // the group has compiled, which would commit valid siblings of an unfit module with nothing published.
+    let broken = b"\0asm, but no module";
+    let dir = Dir::new("atomic-commit", &[("echo.wasm", ECHO)]);
+    let guests = Arc::new(GatedGuests::new(Some(broken)));
+    let mut harness = program_with_guests(&dir, Arc::clone(&guests) as Arc<dyn Guests>)?;
+    let _release = guests.guard();
+    let opened = defaults(&mut harness, &[])?;
+    assert_eq!(opened, Answered::Yes(Defaulted::Taken { published: 0, kept: 0 }));
+    let commits_before = guests.commits();
+    assert_eq!(commits_before, 1, "startup committed `echo.wasm`");
+
+    dir.put("good.wasm", ECHO_V2);
+    dir.put("broken.wasm", broken);
+    let library = harness.root::<Library>();
+    let asked = harness
+        .ask(library, &PublishModules { paths: vec![FilePath::new("good.wasm"), FilePath::new("broken.wasm")] })?;
+
+    // Wait until `good.wasm` has finished compiling and `broken.wasm` is paused at the gate, then step so `Library`
+    // takes in `good.wasm`'s `CompiledCode` before `broken.wasm` fails.
+    waiting::until(BUDGET, || {
+        harness.step();
+        guests.compiles_finished() >= 2 && guests.has_entered()
+    });
+    harness.settle();
+    assert_eq!(guests.commits(), commits_before, "`good.wasm` is held, not committed, while `broken.wasm` compiles");
+
+    guests.release();
+    let answered = harness.answer(asked)?;
+
+    let Answered::Yes(ModulesPublished::Unloaded { path, why }) = answered else {
+        panic!("the group with an unfit sibling is refused: {answered:?}");
+    };
+    assert_eq!((path, why), (FilePath::new("broken.wasm"), Unloaded::Unfit));
+    assert_eq!(guests.commits(), commits_before, "no sibling of an unfit module is committed");
+    assert_eq!(head(&mut harness, &echo::Mover::NAME).as_deref(), Some(ECHO), "existing head is untouched");
+
+    // Defaults with an unfit sibling commits none of its modules either.
+    let bad_defaults = defaults(&mut harness, &[ECHO_V2, broken])?;
+    assert_eq!(bad_defaults, Answered::Yes(Defaulted::Unfit { module: 1 }));
+    assert_eq!(guests.commits(), commits_before, "no sibling of an unfit default is committed");
+
+    // A subsequent valid publish still works cleanly after cancelling and discarding the failed group.
+    let asked_ok = harness.ask(library, &PublishModules { paths: vec![FilePath::new("good.wasm")] })?;
+    let Answered::Yes(ModulesPublished::Published { .. }) = harness.answer(asked_ok)? else {
+        panic!("subsequent valid publish succeeds");
+    };
+    assert_eq!(guests.commits(), commits_before + 1);
+    assert_eq!(head(&mut harness, &echo::Mover::NAME).as_deref(), Some(ECHO_V2));
+    Ok(())
+}
+
+#[test]
+fn defaults_compile_off_thread_and_preserve_arrival_order_when_queued() -> Result<(), Unheard> {
+    // Catches `Defaults` compiling synchronously on the step thread, or concurrent `Defaults` requests racing so a
+    // faster second request takes heads ahead of an earlier one.
+    let dir = Dir::new("defaults-order", &[]);
+    let guests = Arc::new(GatedGuests::new(Some(ECHO)));
+    let mut harness = program_with_guests(&dir, Arc::clone(&guests) as Arc<dyn Guests>)?;
+    let _release = guests.guard();
+    let opened = defaults(&mut harness, &[])?;
+    assert_eq!(opened, Answered::Yes(Defaulted::Taken { published: 0, kept: 0 }));
+
+    let library = harness.root::<Library>();
+    let first_blob = harness.put(ECHO.to_vec())?;
+    let second_blob = harness.put(ECHO_V2.to_vec())?;
+    let first = harness.ask(library, &Defaults { modules: vec![first_blob] })?;
+    let second = harness.ask(library, &Defaults { modules: vec![second_blob] })?;
+
+    waiting::until(BUDGET, || {
+        harness.step();
+        guests.has_entered()
+    });
+    assert_eq!(guests.commits(), 0, "neither defaults batch has committed while the first is compiling");
+
+    guests.release();
+    let Answered::Yes(Defaulted::Taken { published, kept: 0 }) = harness.answer(first)? else {
+        panic!("first defaults batch takes all heads");
+    };
+    assert!(published > 0);
+    assert_eq!(harness.answer(second)?, Answered::Yes(Defaulted::Taken { published: 0, kept: published }));
+    assert_eq!(head(&mut harness, &echo::Mover::NAME).as_deref(), Some(ECHO), "first defaults wins in arrival order");
     Ok(())
 }
