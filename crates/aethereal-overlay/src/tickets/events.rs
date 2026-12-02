@@ -14,26 +14,17 @@ impl TicketBar {
         self.request_recent_logs(turn)
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn collapse(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(super) fn collapse(&mut self) {
         self.expanded = false;
         self.lightbox_open = false;
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn show_new(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.tab = BarTab::New;
-        self.lightbox_open = false;
+    pub(super) fn show_tab(&mut self, tab: BarTab) {
+        self.tab = tab;
+        if tab != BarTab::Tickets {
+            self.lightbox_open = false;
+        }
         self.toast.clear();
-        Ok(())
-    }
-
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn show_tickets(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.tab = BarTab::Tickets;
-        self.toast.clear();
-        Ok(())
     }
 
     pub(super) fn show_logs(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -47,110 +38,70 @@ impl TicketBar {
         self.request_recent_logs(turn)
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn set_filter_open(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.filter = TicketsFilter::Open;
-        Ok(())
+    pub(super) fn set_filter(&mut self, filter: TicketsFilter) {
+        self.filter = filter;
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn set_filter_replied(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.filter = TicketsFilter::Replied;
-        Ok(())
-    }
-
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn set_filter_all(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.filter = TicketsFilter::All;
-        Ok(())
-    }
-
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn clear_filter_tag(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(super) fn clear_filter_tag(&mut self) {
         self.filter_tag.clear();
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn select_filter_tag(&mut self, _: &mut Turn<'_, Self>, idx: u8) -> Result<(), Fault> {
+    pub(super) fn select_filter_tag(&mut self, idx: u8) {
         let Some(tag) = self.filter_tag_chips().into_iter().nth(usize::from(idx)).map(|c| c.label) else {
-            return Ok(());
+            return;
         };
         if self.filter_tag.eq_ignore_ascii_case(&tag) {
             self.filter_tag.clear();
         } else {
             self.filter_tag = tag;
         }
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn scale_down(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.ui_scale = (((self.ui_scale - 0.25) * 4.0).round() / 4.0).clamp(1.0, 2.0);
-        Ok(())
+    pub(super) fn step_scale(&mut self, delta: f32) {
+        self.ui_scale = (((self.ui_scale + delta) * 4.0).round() / 4.0).clamp(1.0, 2.0);
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn scale_up(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.ui_scale = (((self.ui_scale + 0.25) * 4.0).round() / 4.0).clamp(1.0, 2.0);
-        Ok(())
-    }
-
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn toggle_wide(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(super) fn toggle_wide(&mut self) {
         self.wide = !self.wide;
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn toggle_dock_top(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(super) fn toggle_dock_top(&mut self) {
         self.dock_top = !self.dock_top;
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn resize_tray(&mut self, _: &mut Turn<'_, Self>, by: f32) -> Result<(), Fault> {
+    pub(super) fn resize_tray(&mut self, by: f32) {
         let delta = if self.dock_top {
             by
         } else {
             -by
         };
         self.tray_list_height = (self.tray_list_height + delta).clamp(120.0, 720.0);
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn resize_preview(&mut self, _: &mut Turn<'_, Self>, by: f32) -> Result<(), Fault> {
+    pub(super) fn resize_preview(&mut self, by: f32) {
         let delta = if self.dock_top {
             by
         } else {
             -by
         };
         self.preview_height = (self.preview_height + delta).clamp(220.0, 820.0);
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn open_lightbox(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(super) fn open_lightbox(&mut self) {
         if self.has_selected_picture() {
             self.lightbox_open = true;
         }
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn close_lightbox(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(super) fn close_lightbox(&mut self) {
         self.lightbox_open = false;
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
     pub(super) fn snap_ui(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.start_freeze(turn, true);
         Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
     pub(super) fn toggle_pause(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.paused || self.has_frozen_frame() {
             self.clear_frozen_frame();
@@ -162,33 +113,26 @@ impl TicketBar {
         Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn toggle_paint_strip(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(super) fn toggle_paint_strip(&mut self) {
         self.paint_open = !self.paint_open;
         if self.paint_open && self.tool == DrawTool::Navigate {
             self.tool = DrawTool::Brush;
         } else if !self.paint_open && self.strokes.is_empty() && !self.paused {
             self.tool = DrawTool::Navigate;
         }
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn toggle_include_screenshot(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(super) fn toggle_include_screenshot(&mut self) {
         self.include_screenshot = !self.include_screenshot;
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn clear_attached_logs(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(super) fn clear_attached_logs(&mut self) {
         self.attached_logs.clear();
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn attach_log(&mut self, _: &mut Turn<'_, Self>, idx: u16) -> Result<(), Fault> {
+    pub(super) fn attach_log(&mut self, idx: u16) {
         let Some(entry) = self.recent_logs.get(usize::from(idx)) else {
-            return Ok(());
+            return;
         };
         let line = entry.formatted();
         if let Some(pos) = self.attached_logs.iter().position(|existing| existing == &line) {
@@ -196,13 +140,11 @@ impl TicketBar {
         } else {
             self.attached_logs.push(line);
         }
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn ticket_from_log(&mut self, _: &mut Turn<'_, Self>, idx: u16) -> Result<(), Fault> {
+    pub(super) fn ticket_from_log(&mut self, idx: u16) {
         let Some(entry) = self.recent_logs.get(usize::from(idx)).cloned() else {
-            return Ok(());
+            return;
         };
         let line = entry.formatted();
         if !self.attached_logs.contains(&line) {
@@ -219,73 +161,38 @@ impl TicketBar {
         self.include_screenshot = false;
         self.tab = BarTab::New;
         self.toast = format!("Drafted [Bug] ticket from {} — edit or click Create Ticket", entry.actor);
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn pick_colour(&mut self, _: &mut Turn<'_, Self>, idx: u8) -> Result<(), Fault> {
+    pub(super) fn pick_colour(&mut self, idx: u8) {
         self.colour = idx;
         if self.tool == DrawTool::Navigate {
             self.tool = DrawTool::Brush;
         }
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn pick_size_s(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.size_idx = 0;
-        Ok(())
-    }
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn pick_size_m(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.size_idx = 1;
-        Ok(())
-    }
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn pick_size_l(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.size_idx = 2;
-        Ok(())
-    }
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn pick_navigate(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.tool = DrawTool::Navigate;
-        self.toast = String::from("Nav mode · clicks pass through to overlay & scene");
-        Ok(())
-    }
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn pick_brush(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.tool = DrawTool::Brush;
-        Ok(())
-    }
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn pick_box(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.tool = DrawTool::Box;
-        Ok(())
-    }
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn pick_arrow(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.tool = DrawTool::Arrow;
-        Ok(())
+    pub(super) fn pick_size(&mut self, idx: u8) {
+        self.size_idx = idx;
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn undo(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(super) fn pick_tool(&mut self, tool: DrawTool) {
+        self.tool = tool;
+        if tool == DrawTool::Navigate {
+            self.toast = String::from("Nav mode · clicks pass through to overlay & scene");
+        }
+    }
+
+    pub(super) fn undo(&mut self) {
         self.undo_stroke();
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn redo(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(super) fn redo(&mut self) {
         self.redo_stroke();
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn clear(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(super) fn clear(&mut self) {
         self.strokes.clear();
         self.redo_stack.clear();
         self.preview = None;
-        Ok(())
     }
 
     pub(super) fn remember_tag(&mut self, tag: &str) {
@@ -294,51 +201,41 @@ impl TicketBar {
         }
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn toggle_tag_input(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(super) fn toggle_tag_input(&mut self) {
         self.tag_input_open = !self.tag_input_open;
         if !self.tag_input_open {
             self.tag_draft.clear();
         }
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn toggle_edit_tag_input(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(super) fn toggle_edit_tag_input(&mut self) {
         self.edit_tag_input_open = !self.edit_tag_input_open;
         if !self.edit_tag_input_open {
             self.edit_tag_draft.clear();
         }
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn forget_custom_tag(&mut self, _: &mut Turn<'_, Self>, idx: u8) -> Result<(), Fault> {
+    pub(super) fn forget_custom_tag(&mut self, idx: u8) {
         let Some(label) = self.unselected_label_chips().into_iter().nth(usize::from(idx)).map(|c| c.label) else {
-            return Ok(());
+            return;
         };
         self.saved_tags.retain(|existing| !existing.eq_ignore_ascii_case(&label));
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn edit_tag_draft(&mut self, _: &mut Turn<'_, Self>, text: String) -> Result<(), Fault> {
+    pub(super) fn edit_tag_draft(&mut self, text: String) {
         self.tag_draft = text;
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn submit_draft_tag(&mut self, turn: &mut Turn<'_, Self>, _: String) -> Result<(), Fault> {
-        self.add_draft_tag(turn)
+    pub(super) fn submit_draft_tag(&mut self, _: String) {
+        self.add_draft_tag();
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn add_draft_tag(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(super) fn add_draft_tag(&mut self) {
         let raw = mem::take(&mut self.tag_draft);
         let added = parse_csv_tags(&raw);
         self.tag_input_open = false;
         if added.is_empty() {
-            return Ok(());
+            return;
         }
         let mut current = parse_csv_tags(&self.labels);
         for tag in added {
@@ -348,50 +245,41 @@ impl TicketBar {
             }
         }
         self.labels = current.join(", ");
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn remove_draft_tag(&mut self, _: &mut Turn<'_, Self>, idx: u8) -> Result<(), Fault> {
+    pub(super) fn remove_draft_tag(&mut self, idx: u8) {
         let mut current = parse_csv_tags(&self.labels);
         if usize::from(idx) < current.len() {
             current.remove(usize::from(idx));
             self.labels = current.join(", ");
         }
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn add_chip_tag(&mut self, _: &mut Turn<'_, Self>, idx: u8) -> Result<(), Fault> {
+    pub(super) fn add_chip_tag(&mut self, idx: u8) {
         let Some(label) = self.unselected_label_chips().into_iter().nth(usize::from(idx)).map(|c| c.label) else {
-            return Ok(());
+            return;
         };
         let mut current = parse_csv_tags(&self.labels);
         if !current.iter().any(|existing| existing.eq_ignore_ascii_case(&label)) {
             current.push(label);
             self.labels = current.join(", ");
         }
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn on_edit_tag_draft(&mut self, _: &mut Turn<'_, Self>, text: String) -> Result<(), Fault> {
+    pub(super) fn on_edit_tag_draft(&mut self, text: String) {
         self.edit_tag_draft = text;
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn submit_edit_tag(&mut self, turn: &mut Turn<'_, Self>, _: String) -> Result<(), Fault> {
-        self.add_edit_tag(turn)
+    pub(super) fn submit_edit_tag(&mut self, _: String) {
+        self.add_edit_tag();
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn add_edit_tag(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(super) fn add_edit_tag(&mut self) {
         let raw = mem::take(&mut self.edit_tag_draft);
         let added = parse_csv_tags(&raw);
         self.edit_tag_input_open = false;
         if added.is_empty() {
-            return Ok(());
+            return;
         }
         let mut current = parse_csv_tags(&self.edit_labels);
         for tag in added {
@@ -401,28 +289,22 @@ impl TicketBar {
             }
         }
         self.edit_labels = current.join(", ");
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn remove_edit_tag(&mut self, _: &mut Turn<'_, Self>, idx: u8) -> Result<(), Fault> {
+    pub(super) fn remove_edit_tag(&mut self, idx: u8) {
         let mut current = parse_csv_tags(&self.edit_labels);
         if usize::from(idx) < current.len() {
             current.remove(usize::from(idx));
             self.edit_labels = current.join(", ");
         }
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn edit_body(&mut self, _: &mut Turn<'_, Self>, text: String) -> Result<(), Fault> {
+    pub(super) fn edit_body(&mut self, text: String) {
         self.body = text;
         self.toast.clear();
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn edit_color_note(&mut self, _: &mut Turn<'_, Self>, idx: u8, text: String) -> Result<(), Fault> {
+    pub(super) fn edit_color_note(&mut self, idx: u8, text: String) {
         let i = usize::from(idx);
         if i >= self.color_notes.len() {
             self.color_notes.resize(SWATCHES.len(), String::new());
@@ -430,7 +312,6 @@ impl TicketBar {
         if let Some(slot) = self.color_notes.get_mut(i) {
             *slot = text;
         }
-        Ok(())
     }
 
     pub(super) fn create_ticket_text(&mut self, turn: &mut Turn<'_, Self>, _: String) -> Result<(), Fault> {
@@ -442,7 +323,7 @@ impl TicketBar {
             return Ok(());
         }
         // Flush any unsubmitted inline tag before saving.
-        let _ = self.add_draft_tag(turn);
+        self.add_draft_tag();
         let vp = self.ui.viewport();
         let scale = vp.scale.max(0.001);
         let logical_width = vp.size.x / scale;
@@ -486,23 +367,17 @@ impl TicketBar {
         Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn close_preview(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(super) fn close_preview(&mut self) {
         self.selected_id = None;
         self.lightbox_open = false;
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn on_edit_body(&mut self, _: &mut Turn<'_, Self>, text: String) -> Result<(), Fault> {
+    pub(super) fn on_edit_body(&mut self, text: String) {
         self.edit_body = text;
-        Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
-    pub(super) fn on_edit_reply(&mut self, _: &mut Turn<'_, Self>, text: String) -> Result<(), Fault> {
+    pub(super) fn on_edit_reply(&mut self, text: String) {
         self.reply_draft = text;
-        Ok(())
     }
 
     pub(super) fn submit_update_text(&mut self, turn: &mut Turn<'_, Self>, _: String) -> Result<(), Fault> {
@@ -513,7 +388,7 @@ impl TicketBar {
         let Some(row) = self.selected_ticket().cloned() else {
             return Ok(());
         };
-        let _ = self.add_edit_tag(turn);
+        self.add_edit_tag();
         let labels = parse_csv_tags(&self.edit_labels);
         self.send_action(
             turn,
@@ -528,7 +403,7 @@ impl TicketBar {
         let Some(row) = self.selected_ticket().cloned() else {
             return Ok(());
         };
-        let _ = self.add_edit_tag(turn);
+        self.add_edit_tag();
         let status = match row.status {
             TicketStatus::Resolved => TicketStatus::Open,
             TicketStatus::Open | TicketStatus::InProgress => TicketStatus::Resolved,
@@ -567,17 +442,16 @@ impl TicketBar {
         Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "view event handler returns Result")]
     #[allow(clippy::needless_pass_by_value, reason = "view! Text event handler passes String by value")]
-    pub(super) fn on_draw(&mut self, _: &mut Turn<'_, Self>, cmd: String) -> Result<(), Fault> {
+    pub(super) fn on_draw(&mut self, cmd: String) {
         let Some((kind, coords)) = cmd.split_once(':') else {
-            return Ok(());
+            return;
         };
         let Some((xs, ys)) = coords.split_once(',') else {
-            return Ok(());
+            return;
         };
         let (Ok(x), Ok(y)) = (xs.parse::<f32>(), ys.parse::<f32>()) else {
-            return Ok(());
+            return;
         };
         let pt = Vec2::new(x, y);
         let width = SIZES[usize::from(self.size_idx).min(SIZES.len() - 1)];
@@ -611,7 +485,5 @@ impl TicketBar {
             }
             _ => {}
         }
-
-        Ok(())
     }
 }

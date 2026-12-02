@@ -5,7 +5,7 @@
 //! Each refusal is an error at the token that caused it; every one found is reported, not only the first.
 
 use super::reference::{Head, Reference};
-use super::{Call, Dropping, Element, Kind, Look, Memo, Naming, Raising, Repeat, Rest, Shown};
+use super::{Call, CallArg, Condition, Dropping, Element, Kind, Look, Memo, Naming, Raising, Repeat, Rest, Shown};
 use crate::style;
 use proc_macro2::Span;
 use syn::Ident;
@@ -106,7 +106,13 @@ fn element(element: &Element, names: &impl Names, scope: &Scope, found: &mut Fou
     let own = match &element.shown {
         Shown::Always => scope.clone(),
         Shown::While(condition) => {
-            reference(condition, names, scope, found);
+            match condition {
+                Condition::True(read) | Condition::Not(_, read) => reference(read, names, scope, found),
+                Condition::Equal(lhs, rhs) | Condition::NotEqual(lhs, rhs) => {
+                    reference(lhs, names, scope, found);
+                    value(rhs, names, scope, found);
+                }
+            }
             scope.clone()
         }
         Shown::Bound(option, local) => {
@@ -296,7 +302,9 @@ fn call(called: &Call, names: &impl Names, scope: &Scope, found: &mut Found) {
 fn arguments(called: &Call, names: &impl Names, scope: &Scope, found: &mut Found) {
     if let Call::Method { arguments, .. } = called {
         for argument in arguments {
-            reference(argument, names, scope, found);
+            if let CallArg::Reference(read) = argument {
+                reference(read, names, scope, found);
+            }
         }
     }
 }

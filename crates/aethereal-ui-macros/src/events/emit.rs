@@ -15,7 +15,8 @@ pub fn events(methods: &Methods) -> proc_macro2::TokenStream {
             continue;
         };
         let called = declared.iter().any(|declared| declared.method == function.sig.ident);
-        if called {
+        let returns = !matches!(function.sig.output, syn::ReturnType::Default);
+        if called && returns {
             function.attrs.push(parse_quote!(
                 #[allow(clippy::unnecessary_wraps, reason = "an event's method returns what its call takes, failing or not")]
             ));

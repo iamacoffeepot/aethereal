@@ -56,7 +56,26 @@ pub fn methods(attribute: TokenStream, item: TokenStream) -> syn::Result<Methods
     Ok(Methods { block, screen, declared })
 }
 
-/// `item`'s declaration, if it is a method an event can call.
+/// Whether `input` is a `&mut ...Turn<...>` parameter, which event handlers may accept or omit.
+fn is_turn(input: &FnArg) -> bool {
+    let FnArg::Typed(typed) = input else {
+        return false;
+    };
+    let Type::Reference(reference) = &*typed.ty else {
+        return false;
+    };
+    if reference.mutability.is_none() {
+        return false;
+    }
+    let Type::Path(path) = &*reference.elem else {
+        return false;
+    };
+
+    path.path.segments.last().is_some_and(|last| last.ident == "Turn")
+}
+
+/// `item`'s declaration, if it is a method an event can call: `&mut self`, optionally `&mut Turn<'_, Self>`, and owned
+/// parameter types after.
 fn declared(item: &ImplItem) -> Option<Declared> {
     let ImplItem::Fn(function) = item else {
         return None;
@@ -65,17 +84,23 @@ fn declared(item: &ImplItem) -> Option<Declared> {
     let mutable =
         signature.receiver().is_some_and(|receiver| receiver.reference.is_some() && receiver.mutability.is_some());
     let plain = signature.generics.params.is_empty();
+    let takes_turn = signature.inputs.iter().nth(1).is_some_and(is_turn);
+    let skip = if takes_turn {
+        2
+    } else {
+        1
+    };
     let types: Vec<Type> = signature
         .inputs
         .iter()
-        .skip(2)
+        .skip(skip)
         .filter_map(|input| match input {
             FnArg::Typed(typed) => Some((*typed.ty).clone()),
             FnArg::Receiver(_) => None,
         })
         .collect();
     let owned = types.iter().all(owned);
-    let callable = mutable && plain && owned && signature.inputs.len() >= 2;
+    let callable = mutable && plain && owned;
 
     callable.then(|| Declared { method: signature.ident.clone(), types })
 }

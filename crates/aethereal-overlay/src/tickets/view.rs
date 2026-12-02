@@ -9,7 +9,7 @@ use super::styles::{
     preview_img_col, preview_picture, preview_shell, preview_side, row_bar, row_between, row_body_col, row_tag_pill,
     row_wrap, save_btn, sep_h, sep_h_spaced, sep_v, swatch, tray_body, tray_shell, whole,
 };
-use super::{PaintCanvas, TicketBar};
+use super::{BarTab, DrawTool, PaintCanvas, TicketBar, TicketsFilter};
 use crate::colour::{Ink, Surface};
 use crate::widgets::Grip;
 use aethereal_render::text::Colour;
@@ -25,8 +25,8 @@ aethereal_ui::view! { TicketBar, ui,
         PaintCanvas {
             style: whole,
             active: self.can_draw(),
-            strokes: self.strokes_clone(),
-            preview: self.preview_clone(),
+            strokes: self.strokes,
+            preview: self.preview,
             draw => self.on_draw(),
         }
 
@@ -68,7 +68,7 @@ aethereal_ui::view! { TicketBar, ui,
                                 fit: PictureFit::ScaleDown,
                             }
                             Text {
-                                show: self.missing_selected_picture(),
+                                show: !self.has_selected_picture(),
                                 style: mono_dim { font_size: self.font_small(), colour: self.ink(Ink::Dim) },
                                 "{self.preview_placeholder()}"
                             }
@@ -111,7 +111,7 @@ aethereal_ui::view! { TicketBar, ui,
                                 }
                             }
                             Button {
-                                show: self.edit_tag_input_closed(),
+                                show: !self.edit_tag_input_open,
                                 style: chip_add_btn { background: self.surface(Surface::Deepest), border: self.divider_border() },
                                 click => self.toggle_edit_tag_input(),
                                 Text { style: mono { font_size: self.font_small(), colour: self.ink(Ink::Lichen) }, "+" }
@@ -122,7 +122,7 @@ aethereal_ui::view! { TicketBar, ui,
                                 Row { style: chip_input_field,
                                     TextInput {
                                         style: mono_input { font_size: self.font_small(), colour: self.ink(Ink::Input) },
-                                        text: self.edit_tag_draft_clone(),
+                                        text: self.edit_tag_draft,
                                         most_lines: 1,
                                         enter: Enter::Submits,
                                         change => self.on_edit_tag_draft(),
@@ -145,7 +145,7 @@ aethereal_ui::view! { TicketBar, ui,
                         Row { style: input_full { background: self.surface(Surface::Inset), border: self.divider_border() },
                             TextInput {
                                 style: mono_input { font_size: self.font_body(), colour: self.ink(Ink::Input) },
-                                text: self.edit_body_clone(),
+                                text: self.edit_body,
                                 most_lines: 8,
                                 enter: Enter::Submits,
                                 change => self.on_edit_body(),
@@ -194,7 +194,7 @@ aethereal_ui::view! { TicketBar, ui,
                             Row { style: input_note_box { background: self.surface(Surface::Inset), border: self.divider_border() },
                                 TextInput {
                                     style: mono_input { font_size: self.font_body(), colour: self.ink(Ink::Input) },
-                                    text: self.reply_draft_clone(),
+                                    text: self.reply_draft,
                                     most_lines: 1,
                                     enter: Enter::Submits,
                                     change => self.on_edit_reply(),
@@ -213,7 +213,7 @@ aethereal_ui::view! { TicketBar, ui,
 
             // Collapsed pill
             Button {
-                show: self.is_collapsed(),
+                show: !self.expanded,
                 style: collapsed_pill {
                     background: self.surface(Surface::Sheet),
                     border: self.divider_border(),
@@ -231,7 +231,7 @@ aethereal_ui::view! { TicketBar, ui,
                     border: self.divider_border(),
                 },
                 Grip {
-                    show: self.shows_tray_grip(),
+                    show: self.tab != BarTab::New,
                     style: grip_bar {
                         background: self.surface(Surface::Inset),
                         colour: self.faded(Ink::Dim, HANDLE_OPACITY),
@@ -243,12 +243,12 @@ aethereal_ui::view! { TicketBar, ui,
                         Row { style: row_bar,
                             Button {
                                 style: btn { background: self.new_tab_bg(), border: self.new_tab_border() },
-                                click => self.show_new(),
+                                click => self.show_tab(BarTab::New),
                                 Text { style: mono { font_size: self.font_body(), colour: self.new_tab_ink() }, "+ New" }
                             }
                             Button {
                                 style: btn { background: self.tickets_tab_bg(), border: self.tickets_tab_border() },
-                                click => self.show_tickets(),
+                                click => self.show_tab(BarTab::Tickets),
                                 Text { style: mono { font_size: self.font_body(), colour: self.tickets_tab_ink() }, "{self.tickets_tab_label()}" }
                             }
                             Button {
@@ -256,28 +256,28 @@ aethereal_ui::view! { TicketBar, ui,
                                 click => self.show_logs(),
                                 Text { style: mono { font_size: self.font_body(), colour: self.logs_tab_ink() }, "{self.logs_tab_label()}" }
                             }
-                            Row { show: self.in_tickets(), style: sep_v { background: self.ink(Ink::Divider) } }
+                            Row { show: self.tab == BarTab::Tickets, style: sep_v { background: self.ink(Ink::Divider) } }
                             Button {
-                                show: self.in_tickets(),
+                                show: self.tab == BarTab::Tickets,
                                 style: btn { background: self.filter_open_bg(), border: self.divider_border() },
-                                click => self.set_filter_open(),
+                                click => self.set_filter(TicketsFilter::Open),
                                 Text { style: mono { font_size: self.font_small(), colour: self.ink(Ink::Text) }, "Open" }
                             }
                             Button {
-                                show: self.in_tickets(),
+                                show: self.tab == BarTab::Tickets,
                                 style: btn { background: self.filter_replied_bg(), border: self.filter_replied_border() },
-                                click => self.set_filter_replied(),
+                                click => self.set_filter(TicketsFilter::Replied),
                                 Text { style: mono { font_size: self.font_small(), colour: self.filter_replied_ink() }, "{self.filter_replied_label()}" }
                             }
                             Button {
-                                show: self.in_tickets(),
+                                show: self.tab == BarTab::Tickets,
                                 style: btn { background: self.filter_all_bg(), border: self.divider_border() },
-                                click => self.set_filter_all(),
+                                click => self.set_filter(TicketsFilter::All),
                                 Text { style: mono { font_size: self.font_small(), colour: self.ink(Ink::Text) }, "All" }
                             }
-                            Row { show: self.in_logs(), style: sep_v { background: self.ink(Ink::Divider) } }
+                            Row { show: self.tab == BarTab::Logs, style: sep_v { background: self.ink(Ink::Divider) } }
                             Button {
-                                show: self.in_logs(),
+                                show: self.tab == BarTab::Logs,
                                 style: btn { background: self.idle_bg(), border: self.divider_border() },
                                 click => self.refresh_logs(),
                                 Text { style: mono { font_size: self.font_small(), colour: self.ink(Ink::Text) }, "Refresh" }
@@ -286,7 +286,7 @@ aethereal_ui::view! { TicketBar, ui,
                         Row { style: row_bar,
                             Button {
                                 style: btn { background: self.idle_bg(), border: self.divider_border() },
-                                click => self.scale_down(),
+                                click => self.step_scale(-0.25),
                                 Text { style: mono { font_size: self.font_small(), colour: self.ink(Ink::Dim) }, "A-" }
                             }
                             Text {
@@ -295,7 +295,7 @@ aethereal_ui::view! { TicketBar, ui,
                             }
                             Button {
                                 style: btn { background: self.idle_bg(), border: self.divider_border() },
-                                click => self.scale_up(),
+                                click => self.step_scale(0.25),
                                 Text { style: mono { font_size: self.font_small(), colour: self.ink(Ink::Dim) }, "A+" }
                             }
                             Button {
@@ -331,7 +331,7 @@ aethereal_ui::view! { TicketBar, ui,
                     Row { style: sep_h { background: self.ink(Ink::Divider) } }
 
                     // Tab 1: + New Ticket (Ticket input at top, aligned color rows, Tags below, Attachments + Create, collapsible Paint strip below Paint button)
-                    Column { show: self.in_new(), style: row_between { gap: gap(0.0, 8.0) },
+                    Column { show: self.tab == BarTab::New, style: row_between { gap: gap(0.0, 8.0) },
                         // Primary Ticket Input (aligned left & right with color-keyed rows below; expands up to 8 lines)
                         Row { style: row_bar { width: Length::Share(1.0) },
                             Row { style: label_col { width: self.label_col_width() },
@@ -340,7 +340,7 @@ aethereal_ui::view! { TicketBar, ui,
                             Row { style: input_note_box { background: self.surface(Surface::Inset), border: self.divider_border() },
                                 TextInput {
                                     style: mono_input { font_size: self.font_body(), colour: self.ink(Ink::Input) },
-                                    text: self.body_clone(),
+                                    text: self.body,
                                     most_lines: 8,
                                     enter: Enter::Submits,
                                     change => self.edit_body(),
@@ -416,7 +416,7 @@ aethereal_ui::view! { TicketBar, ui,
                                 }
                             }
                             Button {
-                                show: self.tag_input_closed(),
+                                show: !self.tag_input_open,
                                 style: chip_add_btn { background: self.surface(Surface::Deepest), border: self.divider_border() },
                                 click => self.toggle_tag_input(),
                                 Text { style: mono { font_size: self.font_small(), colour: self.ink(Ink::Lichen) }, "+" }
@@ -427,7 +427,7 @@ aethereal_ui::view! { TicketBar, ui,
                                 Row { style: chip_input_field,
                                     TextInput {
                                         style: mono_input { font_size: self.font_small(), colour: self.ink(Ink::Input) },
-                                        text: self.tag_draft_clone(),
+                                        text: self.tag_draft,
                                         most_lines: 1,
                                         enter: Enter::Submits,
                                         change => self.edit_tag_draft(),
@@ -503,22 +503,22 @@ aethereal_ui::view! { TicketBar, ui,
                             Row { style: row_bar,
                                 Button {
                                     style: btn { background: self.nav_bg(), border: self.nav_border() },
-                                    click => self.pick_navigate(),
+                                    click => self.pick_tool(DrawTool::Navigate),
                                     Text { style: mono { font_size: self.font_small(), colour: self.ink(Ink::Text) }, "Nav" }
                                 }
                                 Button {
                                     style: btn { background: self.brush_bg(), border: self.brush_border() },
-                                    click => self.pick_brush(),
+                                    click => self.pick_tool(DrawTool::Brush),
                                     Text { style: mono { font_size: self.font_small(), colour: self.ink(Ink::Text) }, "Pen" }
                                 }
                                 Button {
                                     style: btn { background: self.box_bg(), border: self.box_border() },
-                                    click => self.pick_box(),
+                                    click => self.pick_tool(DrawTool::Box),
                                     Text { style: mono { font_size: self.font_small(), colour: self.ink(Ink::Text) }, "Box" }
                                 }
                                 Button {
                                     style: btn { background: self.arrow_bg(), border: self.arrow_border() },
-                                    click => self.pick_arrow(),
+                                    click => self.pick_tool(DrawTool::Arrow),
                                     Text { style: mono { font_size: self.font_small(), colour: self.ink(Ink::Text) }, "Arrow" }
                                 }
                                 Row { style: sep_v { background: self.ink(Ink::Divider) } }
@@ -536,17 +536,17 @@ aethereal_ui::view! { TicketBar, ui,
                                 Row { style: sep_v { background: self.ink(Ink::Divider) } }
                                 Button {
                                     style: btn { background: self.size_s_bg(), border: self.divider_border() },
-                                    click => self.pick_size_s(),
+                                    click => self.pick_size(0),
                                     Text { style: mono { font_size: self.font_small(), colour: self.ink(Ink::Text) }, "S" }
                                 }
                                 Button {
                                     style: btn { background: self.size_m_bg(), border: self.divider_border() },
-                                    click => self.pick_size_m(),
+                                    click => self.pick_size(1),
                                     Text { style: mono { font_size: self.font_small(), colour: self.ink(Ink::Text) }, "M" }
                                 }
                                 Button {
                                     style: btn { background: self.size_l_bg(), border: self.divider_border() },
-                                    click => self.pick_size_l(),
+                                    click => self.pick_size(2),
                                     Text { style: mono { font_size: self.font_small(), colour: self.ink(Ink::Text) }, "L" }
                                 }
                             }
@@ -577,7 +577,7 @@ aethereal_ui::view! { TicketBar, ui,
                     }
 
                     // Tab 2: Tickets List (with tag filter chips + steady height when empty)
-                    Column { show: self.in_tickets(), style: row_between { gap: gap(0.0, 6.0) },
+                    Column { show: self.tab == BarTab::Tickets, style: row_between { gap: gap(0.0, 6.0) },
                         Row { show: self.has_filter_tags(), style: row_wrap { width: Length::Share(1.0) },
                             Text { style: mono_dim { font_size: self.font_small(), colour: self.ink(Ink::Dim) }, "Filter:" }
                             Button {
@@ -600,7 +600,7 @@ aethereal_ui::view! { TicketBar, ui,
                             }
                         }
                         Column {
-                            show: self.visible_tickets_empty(),
+                            show: !self.has_visible_tickets(),
                             style: empty_list_box { height: self.list_max_height() },
                             Text {
                                 style: mono_wrap { font_size: self.font_body(), colour: self.ink(Ink::Dim) },
@@ -658,9 +658,9 @@ aethereal_ui::view! { TicketBar, ui,
                     }
 
                     // Tab 3: Live Console Logs (steady height even when empty)
-                    Column { show: self.in_logs(), style: row_between { gap: gap(0.0, 6.0) },
+                    Column { show: self.tab == BarTab::Logs, style: row_between { gap: gap(0.0, 6.0) },
                         Column {
-                            show: self.recent_logs_empty(),
+                            show: !self.has_recent_logs(),
                             style: empty_list_box { height: self.list_max_height() },
                             Text {
                                 style: mono_wrap { font_size: self.font_body(), colour: self.ink(Ink::Dim) },

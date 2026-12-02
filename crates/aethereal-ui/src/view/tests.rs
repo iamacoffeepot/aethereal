@@ -292,3 +292,86 @@ fn a_name_finds_the_node_its_markup_names_wherever_it_stands() {
     assert_eq!(found(ShopNode::Row(ItemKey::from(apple))), Some(&text(Segment::Item(ItemKey::from(apple)), "Apple")));
     assert_eq!(found(ShopNode::Row(ItemKey::from(pear))), None, "a row the scroll did not build is not in the tree");
 }
+
+/// Mode enum for testing `show:` equality/negation, literal/enum event args, and infallible `#[events]` handlers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.test.ergo_mode")]
+pub enum ErgoMode {
+    View,
+    Edit,
+}
+
+#[derive(Bound)]
+#[kind(name = "aether.test.ergo_screen")]
+pub struct ErgoScreen {
+    open: bool,
+    mode: ErgoMode,
+    size: u8,
+    note: String,
+    ui: Screen,
+}
+
+aethereal_ui::view! { ErgoScreen, ui,
+    Column {
+        Text { name: closed, show: !self.open, "Closed" }
+        Text { name: editing, show: self.mode == ErgoMode::Edit, "Editing" }
+        Text { name: viewing, show: self.mode != ErgoMode::Edit, "Viewing" }
+        Button { click => self.toggle(), Text { "Toggle" } }
+        Button { click => self.set_mode(ErgoMode::Edit), Text { "Edit" } }
+        Button { click => self.set_size(2), Text { "L" } }
+        TextInput { text: self.note, most_lines: 1, enter: Enter::Submits, change => self.edit_note(), submit => self.edit_note() }
+    }
+}
+
+impl Controls for ErgoScreen {}
+
+#[aethereal_ui::events]
+impl ErgoScreen {
+    fn toggle(&mut self) {
+        self.open = !self.open;
+    }
+
+    fn set_mode(&mut self, mode: ErgoMode) {
+        self.mode = mode;
+    }
+
+    fn set_size(&mut self, size: u8) {
+        self.size = size;
+    }
+
+    fn edit_note(&mut self, text: String) {
+        self.note = text;
+    }
+}
+
+#[actor(with(crate::screen))]
+impl ErgoScreen {
+    fn begin(frame: Frame, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let target = Target::of::<Interface>(frame);
+        let ui = Screen::begin(target, Viewport::window(1, 1, 1.0), turn)?;
+
+        Ok(Self { open: false, mode: ErgoMode::View, size: 0, note: String::new(), ui })
+    }
+}
+
+#[test]
+fn show_conditions_and_infallible_event_handlers_build_and_dispatch() {
+    // Catches `!`, `==`, and `!=` in `show:` building the wrong children, literal/enum event args failing to encode
+    // into the generated event enum, or infallible turn-less handlers failing to compile under `#[events]`.
+    let mut screen = ErgoScreen { open: false, mode: ErgoMode::View, size: 0, note: String::from("hi"), ui: unlaid() };
+
+    let closed_tree = View::view(&screen);
+    assert!(closed_tree.find(&ErgoScreenNode::Closed.path()).is_some());
+    assert!(closed_tree.find(&ErgoScreenNode::Viewing.path()).is_some());
+    assert!(closed_tree.find(&ErgoScreenNode::Editing.path()).is_none());
+
+    screen.open = true;
+    screen.mode = ErgoMode::Edit;
+    let edit_tree = View::view(&screen);
+    assert!(edit_tree.find(&ErgoScreenNode::Closed.path()).is_none());
+    assert!(edit_tree.find(&ErgoScreenNode::Viewing.path()).is_none());
+    assert!(edit_tree.find(&ErgoScreenNode::Editing.path()).is_some());
+
+    assert_eq!(ErgoScreenEvent::SetMode(ErgoMode::Edit), ErgoScreenEvent::SetMode(ErgoMode::Edit));
+    assert_eq!(ErgoScreenEvent::SetSize(2), ErgoScreenEvent::SetSize(2));
+}

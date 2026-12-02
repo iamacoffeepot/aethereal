@@ -1,9 +1,7 @@
 //! View-model items and read-only presentation helpers for [`TicketBar`].
 
 use super::styles::gap;
-use super::{
-    BarTab, DEFAULT_LABELS, DrawTool, MAX_LABEL_CHIPS, SWATCH_NAMES, SWATCHES, Stroke, TicketBar, TicketsFilter,
-};
+use super::{BarTab, DEFAULT_LABELS, DrawTool, MAX_LABEL_CHIPS, SWATCH_NAMES, SWATCHES, TicketBar, TicketsFilter};
 use crate::colour::{Ink, Surface};
 use aethereal_link::{TicketRow, TicketStatus};
 use aethereal_render::text::{Colour, Run};
@@ -213,18 +211,6 @@ impl TicketBar {
         Colour { alpha: LIGHTBOX_BACKDROP_ALPHA, ..base }
     }
 
-    pub(super) fn is_collapsed(&self) -> bool {
-        !self.expanded
-    }
-    pub(super) fn in_new(&self) -> bool {
-        self.tab == BarTab::New
-    }
-    pub(super) fn in_tickets(&self) -> bool {
-        self.tab == BarTab::Tickets
-    }
-    pub(super) fn in_logs(&self) -> bool {
-        self.tab == BarTab::Logs
-    }
     pub(super) fn shows_paint_strip(&self) -> bool {
         self.paint_open || !self.strokes.is_empty() || self.paused
     }
@@ -245,9 +231,6 @@ impl TicketBar {
     }
     pub(super) fn has_selected_picture(&self) -> bool {
         self.selected_id.is_some_and(|id| self.has_cached_preview(id))
-    }
-    pub(super) fn missing_selected_picture(&self) -> bool {
-        !self.has_selected_picture()
     }
     pub(super) fn selected_picture(&self) -> Pixels {
         self.selected_id
@@ -309,12 +292,6 @@ impl TicketBar {
 
     pub(super) fn has_toast(&self) -> bool {
         !self.toast.is_empty()
-    }
-    pub(super) fn tag_input_closed(&self) -> bool {
-        !self.tag_input_open
-    }
-    pub(super) fn edit_tag_input_closed(&self) -> bool {
-        !self.edit_tag_input_open
     }
     pub(super) fn visible_tickets(&self) -> Vec<TicketListItem> {
         let tag_filter = self.filter_tag.trim().to_ascii_lowercase();
@@ -409,16 +386,10 @@ impl TicketBar {
     pub(super) fn has_filter_tags(&self) -> bool {
         !self.filter_tag_chips().is_empty()
     }
-    pub(super) fn visible_tickets_empty(&self) -> bool {
-        self.visible_tickets().is_empty()
-    }
     pub(super) fn has_visible_tickets(&self) -> bool {
-        !self.visible_tickets_empty()
+        !self.visible_tickets().is_empty()
     }
 
-    pub(super) fn recent_logs_empty(&self) -> bool {
-        self.recent_logs.is_empty()
-    }
     pub(super) fn has_recent_logs(&self) -> bool {
         !self.recent_logs.is_empty()
     }
@@ -529,28 +500,6 @@ impl TicketBar {
         }
     }
 
-    pub(super) fn strokes_clone(&self) -> Vec<Stroke> {
-        self.strokes.clone()
-    }
-    pub(super) fn preview_clone(&self) -> Option<Stroke> {
-        self.preview.clone()
-    }
-    pub(super) fn tag_draft_clone(&self) -> String {
-        self.tag_draft.clone()
-    }
-    pub(super) fn edit_tag_draft_clone(&self) -> String {
-        self.edit_tag_draft.clone()
-    }
-    pub(super) fn body_clone(&self) -> String {
-        self.body.clone()
-    }
-    pub(super) fn edit_body_clone(&self) -> String {
-        self.edit_body.clone()
-    }
-    pub(super) fn reply_draft_clone(&self) -> String {
-        self.reply_draft.clone()
-    }
-
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub(super) fn scale_label(&self) -> String {
         format!("{}%", (self.ui_scale * 100.0).round() as u32)
@@ -603,9 +552,6 @@ impl TicketBar {
         } else {
             self.ink(Ink::Dim)
         }
-    }
-    pub(super) fn shows_tray_grip(&self) -> bool {
-        self.tab != BarTab::New
     }
     pub(super) fn all_tags_ink(&self) -> Colour {
         if self.filter_tag.is_empty() {
