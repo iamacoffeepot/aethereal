@@ -83,7 +83,7 @@ pub fn theme_sheet() -> ToolSheet {
 /// answers.
 pub fn chosen(palette: &Palette, choice: Choice) -> (Palette, ThemesShown) {
     let palette = match choice {
-        Choice::Switch(theme) => Palette::new(theme),
+        Choice::Switch(theme) => palette.with_theme(theme),
         Choice::List => *palette,
     };
 

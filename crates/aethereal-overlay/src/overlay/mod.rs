@@ -43,7 +43,7 @@ use crate::marks::Marks;
 use crate::meters::{EngineMemory, MeterHistories};
 use crate::relay::{ChatRelay, Relaying, Relays, SubscribeChat};
 use crate::stop::Stop;
-use crate::tools::{ChatWord, Choice, Marked, OverlayTools, ThemesShown, Worded};
+use crate::tools::{ChatWord, Choice, Marked, OpacitiesShown, OpacityChoice, OverlayTools, ThemesShown, Worded};
 use aethereal_actor::{
     ActorRef, Answered, Anywhere, Beginning, Fault, Portability, Portable, Speaks, TakeOverError, Tick, Turn, Upgrade,
     Upgrades, actor, path,
@@ -247,6 +247,11 @@ impl Overlay {
     }
 
     #[request]
+    fn opacity_choice(&mut self, choice: OpacityChoice) -> Result<OpacitiesShown, Fault> {
+        self.handle_opacity_choice(choice)
+    }
+
+    #[request]
     fn chat_word(&mut self, word: ChatWord, turn: &mut Turn<'_, Self>) -> Result<Worded, Fault> {
         self.handle_chat_word(word, turn)
     }
@@ -287,7 +292,10 @@ impl Upgrades for Overlay {
             linking: old.form.linking?.unwrap_or(Linking::Unlinked),
             console_share: old.form.console_share?.unwrap_or(CONSOLE_SHARE),
             now_nanos: old.form.now_nanos?.unwrap_or(0),
-            palette: old.form.palette?.unwrap_or_default(),
+            palette: old
+                .form
+                .palette?
+                .map_or_else(Palette::default, |saved| Palette::of(saved.theme(), saved.opacity())),
             tools,
         })
     }

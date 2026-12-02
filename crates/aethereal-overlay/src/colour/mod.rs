@@ -72,6 +72,49 @@ impl Theme {
     }
 }
 
+/// How opaque the overlay's panels are drawn: translucent by default, lighter over bright scenes, or solid over dark
+/// scenes so semi-transparent surfaces never blend dark-on-dark. Each is named by its word, as `set_opacity` takes it.
+#[derive(Plain, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[kind(name = "aether.overlay.opacity")]
+pub enum Opacity {
+    /// Default translucency: the band at 85% and the console at 96%.
+    #[default]
+    Translucent,
+    /// Lighter translucency over bright scenes: the band at 70% and the console at 85%.
+    Clear,
+    /// Fully opaque panels (100%) for maximum contrast over dark content.
+    Solid,
+}
+
+impl Opacity {
+    /// Every opacity preset, in the order `set_opacity` lists them.
+    pub const ALL: [Self; 3] = [Self::Translucent, Self::Clear, Self::Solid];
+
+    /// The word the `set_opacity` tool names it by.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Translucent => "translucent",
+            Self::Clear => "clear",
+            Self::Solid => "solid",
+        }
+    }
+
+    /// The alpha `surface` is drawn at under this preset.
+    #[must_use]
+    pub const fn of_surface(self, surface: Surface) -> f32 {
+        let (band, console) = match self {
+            Self::Translucent => (0.85, 0.96),
+            Self::Clear => (0.70, 0.85),
+            Self::Solid => (1.0, 1.0),
+        };
+        match surface {
+            Surface::Band => band,
+            Surface::Deepest | Surface::Hover | Surface::Inset | Surface::Sheet | Surface::Raised => console,
+        }
+    }
+}
+
 /// What a panel is drawn on: the ladder's surfaces, darkest first, each a fixed step of lightness from the next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Surface {
@@ -102,16 +145,6 @@ impl Surface {
             Self::Band => 0.207,
             Self::Sheet => 0.255,
             Self::Raised => 0.300,
-        }
-    }
-
-    /// How opaque it is drawn: the band's panel at 85%, so the program shows behind it; the console's panels at 96%,
-    /// nearly solid, so the console reads as a sheet laid over the scene and the band's see-through graphs above it
-    /// never read as part of its text.
-    const fn opacity(self) -> f32 {
-        match self {
-            Self::Band => 0.85,
-            Self::Deepest | Self::Hover | Self::Inset | Self::Sheet | Self::Raised => 0.96,
         }
     }
 }
@@ -205,10 +238,11 @@ impl Ink {
     }
 }
 
-/// Every colour of one theme, in linear light, worked out once.
+/// Every colour of one `(Theme, Opacity)` pair, in linear light, worked out once.
 #[derive(Plain, Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
     theme: Theme,
+    opacity: Opacity,
     surfaces: [Colour; 6],
     inks: [Colour; 17],
 }
@@ -220,21 +254,50 @@ impl Default for Palette {
 }
 
 impl Palette {
-    /// The palette of `theme`.
+    /// The palette of `theme` at the default surface opacity.
     #[must_use]
     pub fn new(theme: Theme) -> Self {
+        Self::of(theme, Opacity::default())
+    }
+
+    /// The palette of `theme` and `opacity`.
+    #[must_use]
+    pub fn of(theme: Theme, opacity: Opacity) -> Self {
         let surface = |surface: Surface| {
             Oklch { lightness: surface.lightness(), chroma: theme.surface_chroma(), hue: theme.hue() }
-                .colour(surface.opacity())
+                .colour(opacity.of_surface(surface))
         };
 
-        Self { theme, surfaces: Surface::ALL.map(surface), inks: Ink::ALL.map(|ink| ink.oklch(theme).colour(1.0)) }
+        Self {
+            theme,
+            opacity,
+            surfaces: Surface::ALL.map(surface),
+            inks: Ink::ALL.map(|ink| ink.oklch(theme).colour(1.0)),
+        }
     }
 
     /// The theme it is of.
     #[must_use]
     pub const fn theme(&self) -> Theme {
         self.theme
+    }
+
+    /// The surface opacity preset it is of.
+    #[must_use]
+    pub const fn opacity(&self) -> Opacity {
+        self.opacity
+    }
+
+    /// Rebuilds the palette with `theme`, preserving its current surface opacity.
+    #[must_use]
+    pub fn with_theme(&self, theme: Theme) -> Self {
+        Self::of(theme, self.opacity)
+    }
+
+    /// Rebuilds the palette with `opacity`, preserving its current theme.
+    #[must_use]
+    pub fn with_opacity(&self, opacity: Opacity) -> Self {
+        Self::of(self.theme, opacity)
     }
 
     /// `surface`, at its opacity.
