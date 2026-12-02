@@ -4,7 +4,9 @@
 //! An actor asks it with a [`ReadFile`] and is answered a [`FileRead`] once
 //! the read is done, with a [`ReadRange`] and is answered a [`RangeRead`], with a [`WriteFile`] and is answered a
 //! [`FileWritten`], with a [`RemoveFile`] and is answered a [`FileRemoved`], or with a [`ListFiles`] and is answered a
-//! [`FilesListed`]. Each read, write, removal, and listing is a job only this crate can make,
+//! [`FilesListed`]. A file written in parts is opened with an [`OpenStaged`], answered a [`Staged`] beneath the root,
+//! which is asked each [`WritePart`] and a [`CommitStaged`], or sent a [`DiscardStaged`]. Each read, write, removal,
+//! step of a staged write, and listing is a job only this crate can make,
 //! done through the host's [`Storage`]: a directory for each namespace
 //! natively, and fetches relative to the page and the origin private file
 //! system in a browser. Each host's crate
@@ -21,6 +23,9 @@ mod read;
 mod remove;
 mod save;
 mod scan;
+mod stage;
+mod staged;
+mod staging;
 mod storage;
 #[cfg(feature = "tools")]
 mod tool;
@@ -31,6 +36,8 @@ pub use list::{FilesListed, ListFiles};
 pub use manifest::Manifest;
 pub use read::{FileRead, RangeRead, ReadFile, ReadRange};
 pub use remove::{FileRemoved, RemoveFile};
+pub use staged::Staged;
+pub use staging::{CommitStaged, DiscardStaged, OpenStaged, StagedOpened, WritePart};
 pub use storage::{
     ByteRange, Listing, Namespace, Part, Read, ReadPart, Reading, ReadingPart, Removing, Storage, Unlisted, Unread,
     Unremoved, Unwritten, Writing,

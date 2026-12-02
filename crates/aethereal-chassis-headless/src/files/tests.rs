@@ -3,8 +3,8 @@
 use super::*;
 use aethereal_actor::{Answered, Tick};
 use aethereal_files::{
-    FileRead, FileRemoved, FileWritten, FilesListed, ListFiles, RangeRead, ReadFile, ReadRange, RemoveFile, WriteFile,
-    Writes,
+    CommitStaged, FileRead, FileRemoved, FileWritten, FilesListed, ListFiles, OpenStaged, RangeRead, ReadFile,
+    ReadRange, RemoveFile, StagedOpened, WriteFile, WritePart, Writes,
 };
 use aethereal_substrate::Host;
 use aethereal_substrate::harness::{Harness, Unheard};
@@ -670,6 +670,124 @@ fn an_actor_reads_a_file_in_parts_through_the_file_capability() -> Result<(), Un
     let Answered::Yes(RangeRead::Missing) = harness.answer(missing)? else {
         panic!("the file not there is missing");
     };
+
+    Ok(())
+}
+
+/// What became of `writing`, a step of a staged write `storage` was asked.
+fn staged(writing: Writing<'_>) -> Result<(), Unwritten> {
+    pollster::block_on(writing)
+}
+
+#[test]
+fn staged_parts_land_beside_the_file_and_replace_it_whole_once_committed() {
+    // Catches a part written over the file where a reader sees it, a sibling not renamed over the file or left behind
+    // once committed, and parts landing out of the order written.
+    let dir = Dir::new("staged-commit", &[]);
+    let storage = Directories::new(&dir.roots(2), BUDGET_BYTES);
+    assert_eq!(write(&storage, Namespace::Save, "slots/game.sav", b"old"), Ok(()));
+    let path = checked("slots/game.sav");
+
+    assert_eq!(staged(storage.open_staged(7, Namespace::Save, &path)), Ok(()));
+    assert_eq!(staged(storage.write_staged(7, b"first-".to_vec())), Ok(()));
+    assert_eq!(staged(storage.write_staged(7, b"second".to_vec())), Ok(()));
+    assert_eq!(read_in(&storage, Namespace::Save, "slots/game.sav"), Ok(b"old".to_vec()));
+    assert_eq!(dir.beside("slots/game.sav").len(), 2, "the parts are in a sibling of the file");
+    assert_eq!(staged(storage.commit_staged(7)), Ok(()));
+
+    assert_eq!(read_in(&storage, Namespace::Save, "slots/game.sav"), Ok(b"first-second".to_vec()));
+    assert_eq!(dir.beside("slots/game.sav"), vec![String::from("game.sav")]);
+    assert_eq!(staged(storage.write_staged(7, b"late".to_vec())), Err(Unwritten::Failed));
+    assert_eq!(staged(storage.commit_staged(7)), Err(Unwritten::Failed));
+}
+
+#[test]
+fn a_staged_write_of_no_parts_commits_an_empty_file_beneath_directories_it_makes() {
+    // Catches a sibling made only by a first part, so a commit of none renames nothing, and an open that does not make
+    // the directories its path names.
+    let dir = Dir::new("staged-empty", &[]);
+    let storage = Directories::new(&dir.roots(2), BUDGET_BYTES);
+    let path = checked("deep/er/empty");
+
+    assert_eq!(staged(storage.open_staged(0, Namespace::Save, &path)), Ok(()));
+    assert_eq!(staged(storage.commit_staged(0)), Ok(()));
+
+    assert_eq!(read_in(&storage, Namespace::Save, "deep/er/empty"), Ok(Vec::new()));
+}
+
+#[test]
+fn a_discarded_staged_write_leaves_the_file_as_it_was_and_no_sibling() {
+    // Catches a discard that lands its parts, or leaves its sibling on the disk, and one asked twice that fails.
+    let dir = Dir::new("staged-discard", &[]);
+    let storage = Directories::new(&dir.roots(2), BUDGET_BYTES);
+    assert_eq!(write(&storage, Namespace::Save, "kept", b"old"), Ok(()));
+    let (kept, fresh) = (checked("kept"), checked("fresh"));
+    assert_eq!(staged(storage.open_staged(1, Namespace::Save, &kept)), Ok(()));
+    assert_eq!(staged(storage.open_staged(2, Namespace::Save, &fresh)), Ok(()));
+    assert_eq!(staged(storage.write_staged(1, b"discarded".to_vec())), Ok(()));
+    assert_eq!(staged(storage.write_staged(2, b"discarded".to_vec())), Ok(()));
+
+    assert_eq!(staged(storage.discard_staged(1)), Ok(()));
+    assert_eq!(staged(storage.discard_staged(2)), Ok(()));
+
+    assert_eq!(read_in(&storage, Namespace::Save, "kept"), Ok(b"old".to_vec()));
+    assert_eq!(read_in(&storage, Namespace::Save, "fresh"), Err(Unread::Missing));
+    assert_eq!(dir.beside("kept"), vec![String::from("kept")]);
+    assert_eq!(staged(storage.discard_staged(1)), Ok(()));
+}
+
+#[test]
+fn a_staged_write_still_open_as_the_storage_is_dropped_leaves_no_sibling() {
+    // Catches a sibling of a staged write that no commit or discard came for, left on the disk for good.
+    let dir = Dir::new("staged-dropped", &[]);
+    let storage = Directories::new(&dir.roots(2), BUDGET_BYTES);
+    let path = checked("slot");
+    assert_eq!(staged(storage.open_staged(3, Namespace::Save, &path)), Ok(()));
+    assert_eq!(staged(storage.write_staged(3, b"abandoned".to_vec())), Ok(()));
+
+    drop(storage);
+
+    assert_eq!(dir.beside("slot"), Vec::<String>::new());
+}
+
+#[test]
+fn the_storage_stages_no_asset() {
+    // Catches a staged write of a namespace that is not written, whose commit would replace an asset.
+    let dir = Dir::new("staged-assets", &[("a.txt", b"a")]);
+    let storage = Directories::new(&dir.roots(2), BUDGET_BYTES);
+
+    assert_eq!(staged(storage.open_staged(0, Namespace::Assets, &checked("a.txt"))), Err(Unwritten::ReadOnly));
+    assert_eq!(staged(storage.open_staged(1, Namespace::Code, &checked("a.wasm"))), Err(Unwritten::ReadOnly));
+    assert_eq!(staged(storage.commit_staged(0)), Err(Unwritten::Failed));
+    assert_eq!(read(&storage, "a.txt"), Ok(b"a".to_vec()));
+}
+
+#[test]
+fn an_actor_writes_a_save_in_parts_through_the_file_capability() -> Result<(), Unheard> {
+    // Catches a host whose runners do not run the staged write's job, a staged write not watched or ended so the
+    // file's next write never runs, and parts that do not reach the disk in order.
+    let dir = Dir::new("capability-staged", &[]);
+    let mut harness = Harness::of(Headless::program().with_cycle::<(Tick,)>().root_with::<Files>(dir.roots(2)))?;
+    let files = harness.root::<Files>();
+    let open = harness.ask(files, &OpenStaged { namespace: Namespace::Save, path: checked("big/file") })?;
+    let Answered::Yes(StagedOpened::Opened { staged }) = harness.answer(open)? else {
+        panic!("the staged write opens");
+    };
+
+    let mut parts = Vec::new();
+    for part in [&b"one,"[..], b"two,", b"three"] {
+        let bytes = harness.put(part.to_vec())?;
+        parts.push(harness.ask(staged, &WritePart { bytes })?);
+    }
+    let commit = harness.ask(staged, &CommitStaged)?;
+    let after = write_file(&mut harness, Namespace::Save, "big/file", b"after", Writes::Append);
+    let after = harness.ask(files, &after)?;
+
+    assert_eq!(harness.answers(parts)?, vec![Answered::Yes(FileWritten::Written); 3]);
+    assert_eq!(harness.answer(commit)?, Answered::Yes(FileWritten::Written));
+    assert_eq!(harness.answer(after)?, Answered::Yes(FileWritten::Written));
+    assert_eq!(fs::read(dir.file(Namespace::Save, "big/file")).ok(), Some(b"one,two,threeafter".to_vec()));
+    assert_eq!(dir.beside("big/file"), vec![String::from("file")]);
 
     Ok(())
 }

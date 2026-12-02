@@ -19,7 +19,7 @@ The earlier engine's hub kept such a store. Its lessons kept here: binaries are 
 
 ## Decision
 
-**`Files` gains a namespace that is written, `Save`, and a `WriteTool`. A new capability, `Store`, in `aethereal-store`, keeps binaries checked in from a path, each named by the BLAKE3 hash of its bytes, under names that move to the latest build, pruned to a byte budget.**
+**`Files` gains a namespace that is written, `Save`, staged writes of it in parts, and a `WriteTool`. A new capability, `Store`, in `aethereal-store`, keeps binaries checked in from a path, each named by the BLAKE3 hash of its bytes, under names that move to the latest build, pruned to a byte budget.**
 
 ### Saving
 
@@ -51,6 +51,44 @@ pub enum FileWritten {
 - **The bytes are inline,** as a TCP write's are (ADR-0033): a save is written once, and a blob would cost a put and a hash for bytes not read again.
 - **Each host's settings gain the root of `Save`:** `save`, beside the program, natively, and nothing to set in a browser, whose OPFS is the origin's.
 - **`WriteTool`** (`aethereal-files`, behind `tools`) writes text: `write_file { namespace, path, text } -> {}`, refused for `Assets`. With `ReadTool`, an agent reads and writes a program's saves.
+
+### Staged writes
+
+A file larger than the engine's budget for blobs cannot be written in one `WriteFile`, and one an actor makes over many turns, as a recording is, should not be seen by a reader until it is whole. So a file may be written in parts, staged where no reader sees them, and landed whole or let go of:
+
+```
+Files
+ └─ Staged:n   a staged write of one file, keyed by the root's count; asked `WritePart` and `CommitStaged`, sent `DiscardStaged`
+```
+
+```rust
+impl ChildOf for Staged { type Parent = Files; }
+
+impl Carries<OpenStaged>   for Files  { type Answers = (StagedOpened,); }
+impl Carries<WritePart>    for Staged { type Answers = (FileWritten,); }
+impl Carries<CommitStaged> for Staged { type Answers = (FileWritten,); }
+// DiscardStaged is told: it asks for nothing.
+
+pub struct OpenStaged { pub namespace: Namespace, pub path: FilePath }
+pub enum StagedOpened {
+    Opened { staged: ActorRef<Staged> },   // holding it is what lets an actor write, commit, or discard it
+    ReadOnly,                              // the namespace is not written: answered in the turn that asks
+    Unavailable,
+    Failed,
+}
+pub struct WritePart { pub bytes: Bytes }   // each part a blob within the budget
+pub struct CommitStaged;
+pub struct DiscardStaged;
+```
+
+- **A staged write is a child of `Files`, as a dialed connection is of `Tcp`** (ADR-0033: `Dialed`). Holding its reference is the authority: there is no table of staged writes to check a number against, and the number that keys it, taken from the root's one count, is what names it to the storage, which no actor but `Files` and `Staged` reaches.
+- **A staged write is one of its file's changes,** beside its writes and its removals (ADR-0032: `RemoveFile`). `Files` queues an `OpenStaged` behind the changes of its file asked before it, as it queues a `WriteFile` or a `RemoveFile`, and runs none of the file's changes asked after it until the staged write has ended: committed, discarded, or faulted. So a file's changes, a write whole or appended, a removal, or a staged write, land in the order they were asked: a removal asked while a staged write is open removes what it commits, and a staged write asked while a removal runs makes the file again. A staged write's open is a job; once it is answered, `Files` stands `Staged` up beneath it, watches it, and answers the opener. When it ends, `Files` runs the file's next change; one that faulted is discarded first, as it may have left what it held.
+- **Its steps are jobs only `Files` and `Staged` make** (`Stage`, on `Io`, beside `Save`), and the host's `Storage` gains `open_staged`, `write_staged`, `commit_staged`, and `discard_staged`, each keyed by the staged write's number. `Staged` runs one step at a time: parts are written in the order asked, a commit waits for the parts asked before it, and a part or a commit asked once a commit or a discard has begun is answered `Failed`. A part's blob is let go of once its job is done.
+- **A part that fails discards the staged write.** It may have left some of its bytes behind, so it is answered with its failure, every part and commit waiting behind it is answered `Failed`, and nothing of it is ever committed: a commit lands every part asked before it, or nothing.
+- **A discard is told, not asked,** so an actor may discard from the turn it closes in, which asks nothing. A part in flight is written first, then the staged write is let go of; once a commit has begun, a discard changes nothing.
+- **A staged write whose opener ends is discarded.** `Staged` watches the actor that asked to open it, and is shown at once one that ended before it opened, so a write left open by an actor that faulted or closed never holds its file's other changes for good.
+- **Natively, the parts are written to a sibling of the file,** named as a whole write's sibling is and beside the file, so the rename stays on one file system and is atomic. Parts are appended unsynced; the commit syncs the sibling once, renames it over the file, and syncs the directory, as a whole write does. A discard removes the sibling, and the storage, dropped, removes the sibling of each staged write still open.
+- **In a browser, a staged write is one writable stream** on the file in OPFS, each part written to it, closed as it is committed, which lands the file whole, and aborted as it is discarded. OPFS makes a missing file to open a stream on it, so until a staged write of a new file is committed a reader finds it empty, and a discard removes it again. A stream is a value of the page's thread, so the storage keeps each on that thread, the one every job of the page's runner is polled on.
 
 ### The store
 
@@ -131,6 +169,7 @@ unpin { hash }                            -> {}
 - **Check-in executes nothing.** What a binary is, beyond its bytes, is known once it runs and links.
 - **The store's bytes are never read back through it.** An ask that answered them would make check-in a way to read any file the hub's user can, and would need this ADR revisited.
 - `Files` writes one namespace, `Save`. `Config`, and listing a directory, are still to come (ADR-0032).
+- A file larger than the budget for blobs is written as a staged write, in parts that each fit it, and read back with ranged reads, a part at a time (ADR-0032).
 - A browser host has no store, as it has no processes to spawn.
 
 ## Alternatives considered

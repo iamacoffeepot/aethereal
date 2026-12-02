@@ -11,7 +11,7 @@ use aethereal_chassis_headless::guest::Runtime;
 use aethereal_data::{Budget, FilePath, Kind, Plain, from_bytes, to_bytes};
 use aethereal_files::{
     ByteRange, Files, FilesConfig, Listing, Namespace, Read, ReadPart, Reading, ReadingPart, Removing, Storage, Unread,
-    Unremoved, Writing,
+    Unremoved, Unwritten, Writing,
 };
 use aethereal_library::{Library, LibraryTool, Publish, PublishRecord, ReadUpgrades, Upgrading};
 use aethereal_render::shape::ColourFormat;
@@ -77,6 +77,22 @@ impl Storage for MemoryCode {
         let removed = self.files.lock().unwrap_or_else(PoisonError::into_inner).remove(path);
 
         Box::pin(future::ready(removed.map(drop).ok_or(Unremoved::Missing)))
+    }
+
+    fn open_staged<'a>(&'a self, _: u64, _: Namespace, _: &'a FilePath) -> Writing<'a> {
+        Box::pin(future::ready(Err(Unwritten::Unavailable)))
+    }
+
+    fn write_staged(&self, _: u64, _: Vec<u8>) -> Writing<'_> {
+        Box::pin(future::ready(Err(Unwritten::Unavailable)))
+    }
+
+    fn commit_staged(&self, _: u64) -> Writing<'_> {
+        Box::pin(future::ready(Err(Unwritten::Unavailable)))
+    }
+
+    fn discard_staged(&self, _: u64) -> Writing<'_> {
+        Box::pin(future::ready(Err(Unwritten::Unavailable)))
     }
 
     fn list(&self, _: Namespace) -> Listing<'_> {

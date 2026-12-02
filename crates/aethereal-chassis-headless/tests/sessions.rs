@@ -2624,6 +2624,22 @@ impl Storage for Recording {
         self.directories.remove(namespace, path)
     }
 
+    fn open_staged<'a>(&'a self, number: u64, namespace: Namespace, path: &'a FilePath) -> Writing<'a> {
+        self.directories.open_staged(number, namespace, path)
+    }
+
+    fn write_staged(&self, number: u64, bytes: Vec<u8>) -> Writing<'_> {
+        self.directories.write_staged(number, bytes)
+    }
+
+    fn commit_staged(&self, number: u64) -> Writing<'_> {
+        self.directories.commit_staged(number)
+    }
+
+    fn discard_staged(&self, number: u64) -> Writing<'_> {
+        self.directories.discard_staged(number)
+    }
+
     fn list(&self, namespace: Namespace) -> Listing<'_> {
         self.directories.list(namespace)
     }
@@ -2854,6 +2870,22 @@ impl Storage for Withholding {
 
     fn remove<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Removing<'a> {
         self.directories.remove(namespace, path)
+    }
+
+    fn open_staged<'a>(&'a self, number: u64, namespace: Namespace, path: &'a FilePath) -> Writing<'a> {
+        self.directories.open_staged(number, namespace, path)
+    }
+
+    fn write_staged(&self, number: u64, bytes: Vec<u8>) -> Writing<'_> {
+        self.directories.write_staged(number, bytes)
+    }
+
+    fn commit_staged(&self, number: u64) -> Writing<'_> {
+        self.directories.commit_staged(number)
+    }
+
+    fn discard_staged(&self, number: u64) -> Writing<'_> {
+        self.directories.discard_staged(number)
     }
 
     fn list(&self, namespace: Namespace) -> Listing<'_> {

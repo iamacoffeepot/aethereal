@@ -8,27 +8,31 @@ use crate::load::Load;
 use crate::load_range::LoadRange;
 use crate::save::Save;
 use crate::scan::Scan;
+use crate::stage::Stage;
+use crate::staged::StagedConfig;
 use crate::{
-    FileRead, FileRemoved, FileWritten, FilesListed, ListFiles, Namespace, RangeRead, ReadFile, ReadRange, RemoveFile,
-    WriteFile, Writes,
+    FileRead, FileRemoved, FileWritten, FilesListed, ListFiles, Namespace, OpenStaged, RangeRead, ReadFile, ReadRange,
+    RemoveFile, Staged, StagedOpened, WriteFile, Writes,
 };
-use aethereal_actor::{Answered, Bytes, Fault, Held, Later, Reply, Turn, actor};
+use aethereal_actor::{ActorRef, Answered, Bytes, Ended, ErasedActorRef, Fault, Held, How, Later, Reply, Turn, actor};
 use aethereal_data::{Bound, FilePath, Plain};
 use std::collections::{BTreeMap, VecDeque};
 
 /// The file capability: reads, writes, removes, and lists files for every other actor, in named namespaces, by path
 /// (ADR-0032, ADR-0039, ADR-0054). An actor asks it a [`ReadFile`], a [`ReadRange`], a [`WriteFile`], a
-/// [`RemoveFile`], or a [`ListFiles`] at its typed path, `path::<Files>(())`, and is answered a [`FileRead`], a
-/// [`RangeRead`], a [`FileWritten`], a [`FileRemoved`], or a [`FilesListed`] once the work is done.
+/// [`RemoveFile`], an [`OpenStaged`], or a [`ListFiles`] at its typed path, `path::<Files>(())`, and is answered a
+/// [`FileRead`], a [`RangeRead`], a [`FileWritten`], a [`FileRemoved`], a [`StagedOpened`], or a [`FilesListed`] once
+/// the work is done.
 ///
-/// It holds each request, runs a read, a write, a removal, or a listing for it, and answers it with what that came to;
-/// one the host could not run is answered `Failed`. A write or a removal in a namespace that is not written is answered
-/// [`FileWritten::ReadOnly`] or [`FileRemoved::ReadOnly`], and a listing of one that is not listed
+/// It holds each request, runs a read, a write, a removal, the opening of a staged write, or a listing for it, and
+/// answers it with what that came to; one the host could not run is answered `Failed`. A write, a removal, or a staged
+/// write in a namespace that is not written is answered `ReadOnly`, and a listing of one that is not listed
 /// [`FilesListed::NotListed`], in the turn that asks, with no job run.
 ///
-/// It runs one change of a file at a time, a write or a removal: one asked of a file while another of it runs waits
-/// until that one is answered, so a file's changes land in the order they were asked, whichever of its threads a host
-/// would finish first (ADR-0032, ADR-0039).
+/// It runs one change of a file at a time, a write, a removal, or a staged write, which counts as one from its opening
+/// until it ends: one asked of a file while another of it runs waits until that one is answered, or the staged write
+/// has ended, so a file's changes land in the order they were asked, whichever of its threads a host would finish first
+/// (ADR-0032, ADR-0039). A staged write open stands beneath it as a [`Staged`], which it watches.
 #[derive(Bound)]
 #[kind(name = "aether.files")]
 pub struct Files {
@@ -43,9 +47,11 @@ pub struct Files {
     writes: BTreeMap<u64, Held<FileWritten>>,
     /// The removals it holds, each by the number of the job it runs or will run for it.
     removals: BTreeMap<u64, Held<FileRemoved>>,
+    /// The staged writes it has numbered and not seen end, each by its number.
+    staging: BTreeMap<u64, Stand>,
     /// The listings it holds, each by the number of the job it ran for it.
     listing: BTreeMap<u64, Held<FilesListed>>,
-    /// The number of the next job it runs.
+    /// The number of the next job it runs, which also numbers each staged write asked of it.
     next: u64,
 }
 
@@ -68,8 +74,9 @@ pub struct ReadingRange {
     number: u64,
 }
 
-/// What the file capability keeps for a write it runs: the path of the file of [`Namespace::Save`] it writes, which
-/// runs no other change until it is answered, and which request it was run for.
+/// What the file capability keeps for a write it runs, or the opening or discarding of a staged write: the path of the
+/// file of [`Namespace::Save`] it writes, which runs no other change until it is answered, and the number of the request
+/// or the staged write it was run for.
 #[derive(Debug, PartialEq, Eq, Plain)]
 #[kind(name = "aether.files.saving")]
 pub struct Saving {
@@ -94,6 +101,19 @@ enum Change {
     Write { number: u64, bytes: Bytes, how: Writes },
     /// Remove the file.
     Remove { number: u64 },
+    /// Open the staged write `number` of the file.
+    Open { number: u64 },
+}
+
+/// Where a staged write the file capability has numbered stands.
+#[derive(Bound)]
+enum Stand {
+    /// Asked by `opener`, held: waiting its turn, or opening.
+    Asked { held: Held<StagedOpened>, opener: ErasedActorRef },
+    /// Open beneath the root as `staged`, the file at `path` running no other change until it ends.
+    Open { staged: ActorRef<Staged>, path: FilePath },
+    /// Ended with no one to discard it, and being discarded by the root.
+    Discarding,
 }
 
 /// What the file capability keeps for a listing it runs: which request it was run for.
@@ -103,7 +123,7 @@ pub struct Scanning {
     number: u64,
 }
 
-#[actor]
+#[actor(spawns(Staged))]
 impl Files {
     fn begin(_: FilesConfig) -> Result<Self, Fault> {
         Ok(Self {
@@ -112,6 +132,7 @@ impl Files {
             changing: BTreeMap::new(),
             writes: BTreeMap::new(),
             removals: BTreeMap::new(),
+            staging: BTreeMap::new(),
             listing: BTreeMap::new(),
             next: 0,
         })
@@ -205,9 +226,51 @@ impl Files {
         };
         if let Some(held) = self.writes.remove(&number) {
             turn.answer(held, &written)?;
+            return self.changed(path, turn);
         }
 
-        self.changed(path, turn)
+        // Not a write's: the opening of a staged write, or its discarding.
+        match self.staging.remove(&number) {
+            Some(Stand::Asked { held, opener }) => self.opened(path, number, Asker { held, opener }, written, turn),
+            // No job of a staged write open is the root's, so none answers here; it stands as it was.
+            Some(open @ Stand::Open { .. }) => {
+                self.staging.insert(number, open);
+                Ok(())
+            }
+            Some(Stand::Discarding) | None => self.changed(path, turn),
+        }
+    }
+
+    #[request]
+    fn open_staged(&mut self, open: OpenStaged, turn: &mut Turn<'_, Self>) -> Result<Reply<StagedOpened>, Fault> {
+        let OpenStaged { namespace, path } = open;
+        // As for a write: `Save` is the one namespace written.
+        match namespace {
+            Namespace::Save => {}
+            Namespace::Assets | Namespace::Code => return Ok(Reply::Now(StagedOpened::ReadOnly)),
+        }
+        let (held, later) = turn.hold();
+        let number = self.number();
+        self.staging.insert(number, Stand::Asked { held, opener: turn.sender() });
+        self.change(path, Change::Open { number }, turn)?;
+
+        Ok(Reply::Later(later))
+    }
+
+    #[ended]
+    fn ended(&mut self, ended: Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some((number, path)) = self.open_as(ended.actor()) else {
+            return Ok(());
+        };
+
+        // A staged write that closed was committed or discarded; one that failed, or ended before it was watched, may
+        // have left what it held, so it is discarded before the file's next change runs.
+        if matches!(ended.how(), How::Closed) {
+            self.staging.remove(&number);
+            return self.changed(path, turn);
+        }
+
+        self.discard(path, number, turn)
     }
 
     #[request]
@@ -311,7 +374,61 @@ impl Files {
             Change::Remove { number } => {
                 turn.run(&Erase::new(Namespace::Save, path.clone()), &Erasing { path, number })?;
             }
+            Change::Open { number } => {
+                turn.run(&Stage::open(number, Namespace::Save, path.clone()), &Saving { path, number })?;
+            }
         }
+
+        Ok(())
+    }
+
+    /// The number of the staged write open that `actor` is, and the path of its file: none when it is no staged write
+    /// open.
+    fn open_as(&self, actor: ErasedActorRef) -> Option<(u64, FilePath)> {
+        self.staging.iter().find_map(|(number, stand)| stand.open_as(actor).map(|path| (*number, path.clone())))
+    }
+
+    /// Answers `asker` of the staged write `number` of the file at `path`, now its opening is answered `written`: with
+    /// the staged write, stood up beneath the root, or with why it did not open, when the file's next change runs.
+    fn opened(
+        &mut self,
+        path: FilePath,
+        number: u64,
+        asker: Asker,
+        written: FileWritten,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let refused = match written {
+            FileWritten::Written => return self.stand(path, number, asker, turn),
+            FileWritten::ReadOnly => StagedOpened::ReadOnly,
+            FileWritten::Unavailable => StagedOpened::Unavailable,
+            FileWritten::Failed => StagedOpened::Failed,
+        };
+        turn.answer(asker.held, &refused)?;
+
+        self.changed(path, turn)
+    }
+
+    /// Stands the staged write `number` of the file at `path` up beneath the root, watched, and answers `asker` with it.
+    fn stand(&mut self, path: FilePath, number: u64, asker: Asker, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Asker { held, opener } = asker;
+        let Ok(staged) = turn.spawn::<Staged>(&number, StagedConfig::new(number, opener)) else {
+            // Nothing stands to write or discard it, so it is discarded here before the file's next change runs.
+            turn.answer(held, &StagedOpened::Failed)?;
+            return self.discard(path, number, turn);
+        };
+        turn.watch(staged);
+        self.staging.insert(number, Stand::Open { staged, path });
+        turn.answer(held, &StagedOpened::Opened { staged })?;
+
+        Ok(())
+    }
+
+    /// Discards the staged write `number` of the file at `path`, which nothing else will, and runs the file's next
+    /// change once it is answered.
+    fn discard(&mut self, path: FilePath, number: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.run(&Stage::discard(number), &Saving { path, number })?;
+        self.staging.insert(number, Stand::Discarding);
 
         Ok(())
     }
@@ -322,5 +439,21 @@ impl Files {
         self.next += 1;
 
         number
+    }
+}
+
+/// Who asked a staged write the root opened: held until it is answered, and the actor that opened it.
+struct Asker {
+    held: Held<StagedOpened>,
+    opener: ErasedActorRef,
+}
+
+impl Stand {
+    /// The path of the file whose staged write stands open as `actor`: none when it is not that one, or not open.
+    fn open_as(&self, actor: ErasedActorRef) -> Option<&FilePath> {
+        match self {
+            Self::Open { staged, path } if ErasedActorRef::from(*staged) == actor => Some(path),
+            Self::Asked { .. } | Self::Open { .. } | Self::Discarding => None,
+        }
     }
 }

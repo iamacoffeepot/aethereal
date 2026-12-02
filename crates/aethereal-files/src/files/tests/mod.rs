@@ -1,10 +1,12 @@
 //! The file capability's root, on a desk whose writes and removals a runner of the test's own finishes last asked first,
 //! as a host's threads may: the changes of one file land in the order they were asked (ADR-0032, ADR-0039).
 
+mod staged;
+
 use super::*;
 use crate::{
-    ByteRange, Listing, Namespace, Read, ReadPart, ReadingPart, Removing, Storage, Unlisted, Unread, Unremoved, Writes,
-    Writing,
+    ByteRange, Listing, Namespace, Read, ReadPart, ReadingPart, Removing, Storage, Unlisted, Unread, Unremoved,
+    Unwritten, Writes, Writing,
 };
 use aethereal_actor::{JobId, JobType, Service, Services, Spares};
 use aethereal_data::{FilePath, KindId};
@@ -32,17 +34,34 @@ impl Bootstrap<Desk> for Files {
     }
 }
 
-/// A storage that keeps each file in memory, by its path, whatever its namespace. Its lock is its own, as a storage is
-/// reached through `&self` from the threads that run jobs; what it holds is read back through the root.
-#[derive(Default)]
+/// A storage that keeps each file in memory, by its path, whatever its namespace, and each staged write open, by its
+/// number, beside them, holding at most `most_staged_bytes` in any one: a disk that fills. Its locks are its own, as a
+/// storage is reached through `&self` from the threads that run jobs; what it holds is read back through the root.
 struct Memory {
     files: Mutex<BTreeMap<FilePath, Vec<u8>>>,
+    staged: Mutex<BTreeMap<u64, (FilePath, Vec<u8>)>>,
+    most_staged_bytes: usize,
 }
 
 impl Memory {
+    /// A storage holding nothing, whose staged writes each hold at most `most_staged_bytes`.
+    fn new(most_staged_bytes: usize) -> Self {
+        Self { files: Mutex::default(), staged: Mutex::default(), most_staged_bytes }
+    }
+
     /// The files it holds, whatever a thread that panicked holding them left.
     fn files(&self) -> MutexGuard<'_, BTreeMap<FilePath, Vec<u8>>> {
         self.files.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The staged writes it holds open, whatever a thread that panicked holding them left.
+    fn staged(&self) -> MutexGuard<'_, BTreeMap<u64, (FilePath, Vec<u8>)>> {
+        self.staged.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Does `done`, and answers with what it came to.
+    fn done<'a>(done: Result<(), Unwritten>) -> Writing<'a> {
+        Box::pin(future::ready(done))
     }
 }
 
@@ -64,13 +83,53 @@ impl Storage for Memory {
     fn write<'a>(&'a self, _: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
         self.files().insert(path.clone(), bytes);
 
-        Box::pin(future::ready(Ok(())))
+        Self::done(Ok(()))
     }
 
     fn append<'a>(&'a self, _: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
         self.files().entry(path.clone()).or_default().extend(bytes);
 
-        Box::pin(future::ready(Ok(())))
+        Self::done(Ok(()))
+    }
+
+    fn open_staged<'a>(&'a self, number: u64, _: Namespace, path: &'a FilePath) -> Writing<'a> {
+        self.staged().insert(number, (path.clone(), Vec::new()));
+
+        Self::done(Ok(()))
+    }
+
+    fn write_staged(&self, number: u64, bytes: Vec<u8>) -> Writing<'_> {
+        let written = match self.staged().get_mut(&number) {
+            // A disk that fills takes what fits of a part, and refuses the rest.
+            Some((_, held)) => {
+                let room = self.most_staged_bytes.saturating_sub(held.len());
+                held.extend(bytes.iter().take(room));
+                let fits = bytes.len() <= room;
+                if fits {
+                    Ok(())
+                } else {
+                    Err(Unwritten::Failed)
+                }
+            }
+            None => Err(Unwritten::Failed),
+        };
+
+        Self::done(written)
+    }
+
+    fn commit_staged(&self, number: u64) -> Writing<'_> {
+        let Some((path, bytes)) = self.staged().remove(&number) else {
+            return Self::done(Err(Unwritten::Failed));
+        };
+        self.files().insert(path, bytes);
+
+        Self::done(Ok(()))
+    }
+
+    fn discard_staged(&self, number: u64) -> Writing<'_> {
+        self.staged().remove(&number);
+
+        Self::done(Ok(()))
     }
 
     fn remove<'a>(&'a self, _: Namespace, path: &'a FilePath) -> Removing<'a> {
@@ -98,7 +157,7 @@ impl Memory {
     fn holding(files: &[(&str, &[u8])]) -> Self {
         let files = files.iter().map(|(path, bytes)| (checked(path), bytes.to_vec())).collect();
 
-        Self { files: Mutex::new(files) }
+        Self { files: Mutex::new(files), staged: Mutex::default(), most_staged_bytes: 0 }
     }
 
     /// A runner that runs every job inline as it is handed out, over this storage.
@@ -110,9 +169,9 @@ impl Memory {
 }
 
 impl LastFirst {
-    /// Runs jobs over a new, empty [`Memory`].
-    fn new() -> Self {
-        Self { inline: Memory::default().inline(), held: Mutex::default() }
+    /// Runs jobs over a new, empty [`Memory`] whose staged writes each hold at most `most_staged_bytes`.
+    fn new(most_staged_bytes: usize) -> Self {
+        Self { inline: Memory::new(most_staged_bytes).inline(), held: Mutex::default() }
     }
 
     /// Runs the change it holds that was handed it last.
@@ -164,7 +223,7 @@ fn two_writes_to_one_file_land_in_the_order_asked_whatever_order_the_host_finish
     // Catches a second write to a file run while the first is in flight, which a host's threads may finish first, so
     // the first lands over it and the file holds the older save though both are answered written; and a write held
     // behind another that is never run, or is answered to the other's asker.
-    let runner = Arc::new(LastFirst::new());
+    let runner = Arc::new(LastFirst::new(0));
     let mut harness = Harness::of(Desk::program().with_cycle::<()>().root::<Files>())?;
     Steps::engine(harness.host()).set_jobs(Arc::clone(&runner) as Arc<dyn Jobs>);
     let files = harness.root::<Files>();
@@ -193,7 +252,7 @@ fn a_removal_asked_after_a_write_lands_after_it_whatever_order_the_host_finishes
     // Catches a removal run while a write of its file is in flight, which a host's threads may finish first, so the
     // write lands after it and the file is there again though the removal was answered removed; and a removal held
     // behind a write that is never run, or answered to the write's asker.
-    let runner = Arc::new(LastFirst::new());
+    let runner = Arc::new(LastFirst::new(0));
     let mut harness = Harness::of(Desk::program().with_cycle::<()>().root::<Files>())?;
     Steps::engine(harness.host()).set_jobs(Arc::clone(&runner) as Arc<dyn Jobs>);
     let files = harness.root::<Files>();

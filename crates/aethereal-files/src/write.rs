@@ -1,6 +1,6 @@
 //! What an actor asks the file capability to write, and what it is answered (ADR-0039).
 
-use crate::Namespace;
+use crate::{Namespace, Unwritten};
 use aethereal_actor::Bytes;
 use aethereal_data::{Bound, FilePath, Plain};
 
@@ -44,4 +44,16 @@ pub enum FileWritten {
     Unavailable,
     /// The host could not write it.
     Failed,
+}
+
+impl FileWritten {
+    /// What a write its storage did comes to.
+    pub(crate) const fn of(written: Result<(), Unwritten>) -> Self {
+        match written {
+            Ok(()) => Self::Written,
+            Err(Unwritten::ReadOnly) => Self::ReadOnly,
+            Err(Unwritten::Unavailable) => Self::Unavailable,
+            Err(Unwritten::Failed) => Self::Failed,
+        }
+    }
 }

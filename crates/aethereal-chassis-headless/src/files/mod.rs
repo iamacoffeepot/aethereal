@@ -13,14 +13,16 @@ use aethereal_files::{
     Unlisted, Unread, Unremoved, Unwritten, Writing,
 };
 use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
+use std::collections::HashMap;
+use std::fmt::Display;
 use std::fs::{self, File};
 use std::future;
 use std::io::{self, ErrorKind, Read as _, Seek as _, SeekFrom, Write as _};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// Where the native host reads and writes each namespace, and how many threads do it: the file capability's section,
 /// `files` (ADR-0028, ADR-0032, ADR-0039, ADR-0054).
@@ -51,11 +53,13 @@ impl Default for FileRoots {
 }
 
 /// The native host's storage (ADR-0032, ADR-0039, ADR-0054): each namespace a directory, each read, ranged read, write,
-/// removal, and listing done on one of threads of its own, so none blocks the thread that polls it, and woken once it
-/// is done. A write goes to a sibling of its file, synced, and renamed over the file, so a reader sees the file as it was
-/// or as it is written, never half of it. An append is written after the file's end where it is, and synced before it is
-/// answered. A removal unlinks the file and syncs its directory before it is answered.
-/// Dropping the last reference to it stops its threads once each has finished what it was doing.
+/// removal, step of a staged write, and listing done on one of threads of its own, so none blocks the thread that polls
+/// it, and woken once it is done. A write goes to a sibling of its file, synced, and renamed over the file, so a reader
+/// sees the file as it was or as it is written, never half of it. An append is written after the file's end where it
+/// is, and synced before it is answered. A removal unlinks the file and syncs its directory before it is answered. A
+/// staged write is written to a sibling of its file part by part, and synced and renamed over the file as it is
+/// committed. Dropping the last reference to it stops its threads once each has finished what it was doing, and removes
+/// the sibling of each staged write still open.
 pub struct Directories {
     /// The directory of the program's assets.
     assets: PathBuf,
@@ -67,6 +71,15 @@ pub struct Directories {
     /// The number of the next write asked, which names a write's sibling file. An atomic, as jobs ask from whichever
     /// thread polls them.
     next_sibling: AtomicUsize,
+    /// Each staged write open, by the number `Files` gave it. A lock, as jobs ask from whichever thread polls them, and
+    /// it is read as it is dropped, which no mail orders.
+    staged: Mutex<HashMap<u64, StagedTarget>>,
+}
+
+/// A staged write open: the file it lands as once committed, and the sibling of it its parts are written to.
+struct StagedTarget {
+    file: PathBuf,
+    staging: PathBuf,
 }
 
 /// One piece of work asked of the threads, and where what it comes to goes.
@@ -81,6 +94,14 @@ enum Asked {
     Append { file: PathBuf, bytes: Vec<u8>, delivery: Deliver<Result<(), Unwritten>> },
     /// Remove `file`.
     Remove { file: PathBuf, delivery: Deliver<Result<(), Unremoved>> },
+    /// Make `staging`, a new file, and the directories it is in.
+    OpenStaged { staging: PathBuf, delivery: Deliver<Result<(), Unwritten>> },
+    /// Append `bytes` to `staging`.
+    WriteStaged { staging: PathBuf, bytes: Vec<u8>, delivery: Deliver<Result<(), Unwritten>> },
+    /// Sync `target`'s sibling and rename it over its file.
+    CommitStaged { target: StagedTarget, delivery: Deliver<Result<(), Unwritten>> },
+    /// Remove `staging`.
+    DiscardStaged { staging: PathBuf, delivery: Deliver<Result<(), Unwritten>> },
     /// List the files directly in `directory` that `namespace`'s listing holds.
     List { directory: PathBuf, namespace: Namespace, delivery: Deliver<Result<Vec<FilePath>, Unlisted>> },
 }
@@ -103,6 +124,7 @@ impl Directories {
             code: PathBuf::from(&roots.code),
             pool,
             next_sibling: AtomicUsize::new(0),
+            staged: Mutex::default(),
         }
     }
 
@@ -113,6 +135,11 @@ impl Directories {
             Namespace::Save => &self.save,
             Namespace::Code => &self.code,
         }
+    }
+
+    /// Each staged write open, whatever a thread that panicked holding them left.
+    fn staged(&self) -> MutexGuard<'_, HashMap<u64, StagedTarget>> {
+        self.staged.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Hands the work `asked` makes to an idle thread, and answers with its one-shot delivery.
@@ -155,7 +182,8 @@ impl Storage for Directories {
         }
         let file = self.root(namespace).join(path.as_str());
         let number = self.next_sibling.fetch_add(1, Ordering::Relaxed);
-        let writing = self.ask(|delivery| Asked::Write { sibling: sibling(&file, number), file, bytes, delivery });
+        let writing =
+            self.ask(|delivery| Asked::Write { sibling: sibling(&file, number, "saving"), file, bytes, delivery });
 
         Box::pin(async move { writing.await.unwrap_or(Err(Unwritten::Failed)) })
     }
@@ -180,6 +208,54 @@ impl Storage for Directories {
         Box::pin(async move { removing.await.unwrap_or(Err(Unremoved::Failed)) })
     }
 
+    fn open_staged<'a>(&'a self, number: u64, namespace: Namespace, path: &'a FilePath) -> Writing<'a> {
+        if !namespace.is_written() {
+            return Box::pin(future::ready(Err(Unwritten::ReadOnly)));
+        }
+        let file = self.root(namespace).join(path.as_str());
+        let staging = sibling(&file, number, "staging");
+        // Kept before the sibling is made, so a sibling made for a job stopped before it is answered is still removed.
+        self.staged().insert(number, StagedTarget { file, staging: staging.clone() });
+        let opening = self.ask(|delivery| Asked::OpenStaged { staging, delivery });
+
+        Box::pin(async move {
+            let opened = opening.await.unwrap_or(Err(Unwritten::Failed));
+            // A sibling that could not be made may be another's, so it is let go of and not removed.
+            if opened.is_err() {
+                self.staged().remove(&number);
+            }
+
+            opened
+        })
+    }
+
+    fn write_staged(&self, number: u64, bytes: Vec<u8>) -> Writing<'_> {
+        let Some(staging) = self.staged().get(&number).map(|target| target.staging.clone()) else {
+            return Box::pin(future::ready(Err(Unwritten::Failed)));
+        };
+        let writing = self.ask(|delivery| Asked::WriteStaged { staging, bytes, delivery });
+
+        Box::pin(async move { writing.await.unwrap_or(Err(Unwritten::Failed)) })
+    }
+
+    fn commit_staged(&self, number: u64) -> Writing<'_> {
+        let Some(target) = self.staged().remove(&number) else {
+            return Box::pin(future::ready(Err(Unwritten::Failed)));
+        };
+        let committing = self.ask(|delivery| Asked::CommitStaged { target, delivery });
+
+        Box::pin(async move { committing.await.unwrap_or(Err(Unwritten::Failed)) })
+    }
+
+    fn discard_staged(&self, number: u64) -> Writing<'_> {
+        let Some(StagedTarget { staging, .. }) = self.staged().remove(&number) else {
+            return Box::pin(future::ready(Ok(())));
+        };
+        let discarding = self.ask(|delivery| Asked::DiscardStaged { staging, delivery });
+
+        Box::pin(async move { discarding.await.unwrap_or(Err(Unwritten::Failed)) })
+    }
+
     fn list(&self, namespace: Namespace) -> Listing<'_> {
         if !namespace.is_listed() {
             return Box::pin(future::ready(Err(Unlisted::NotListed)));
@@ -188,6 +264,16 @@ impl Storage for Directories {
         let listing = self.ask(|delivery| Asked::List { directory, namespace, delivery });
 
         Box::pin(async move { listing.await.unwrap_or(Err(Unlisted::Failed)) })
+    }
+}
+
+/// Removes the sibling of each staged write still open, which no commit or discard will now come for.
+impl Drop for Directories {
+    fn drop(&mut self) {
+        for StagedTarget { staging, .. } in self.staged().drain().map(|(_, target)| target) {
+            // One already gone leaves nothing to remove.
+            let _ = fs::remove_file(staging);
+        }
     }
 }
 
@@ -207,7 +293,8 @@ impl Bootstrap<Headless> for Files {
     }
 }
 
-/// Runs one queued read, ranged read, write, append, removal, or listing on a blocking worker thread.
+/// Runs one queued read, ranged read, write, append, removal, step of a staged write, or listing on a blocking worker
+/// thread.
 fn run_asked(asked: Asked, most_bytes: usize) {
     match asked {
         Asked::Read { file, mut lent, delivery } => {
@@ -227,17 +314,30 @@ fn run_asked(asked: Asked, most_bytes: usize) {
         Asked::Remove { file, delivery } => {
             delivery.deliver(remove_synced(&file));
         }
+        Asked::OpenStaged { staging, delivery } => {
+            delivery.deliver(open_staging(&staging).map_err(|_| Unwritten::Failed));
+        }
+        Asked::WriteStaged { staging, bytes, delivery } => {
+            delivery.deliver(append_staging(&staging, &bytes).map_err(|_| Unwritten::Failed));
+        }
+        Asked::CommitStaged { target, delivery } => {
+            delivery.deliver(commit_staging(&target).map_err(|_| Unwritten::Failed));
+        }
+        Asked::DiscardStaged { staging, delivery } => {
+            delivery.deliver(remove_staging(&staging).map_err(|_| Unwritten::Failed));
+        }
         Asked::List { directory, namespace, delivery } => {
             delivery.deliver(list_whole(&directory, namespace).map_err(|error| unlisted(error.kind())));
         }
     }
 }
 
-/// The path of the temporary file a write to `file` writes and syncs before renaming over `file`.
-fn sibling(file: &Path, number: usize) -> PathBuf {
+/// The path of the temporary file, numbered `number` and ending `ending`, a write to `file` writes and syncs before
+/// renaming over `file`. It is beside `file`, so the rename stays on one file system, where it is atomic.
+fn sibling(file: &Path, number: impl Display, ending: &str) -> PathBuf {
     let name = file.file_name().map_or_else(Default::default, |name| name.to_string_lossy().into_owned());
 
-    file.with_file_name(format!(".{name}.{}-{number}.saving", process::id()))
+    file.with_file_name(format!(".{name}.{}-{number}.{ending}", process::id()))
 }
 
 /// Reads the whole of `file`, when it is a regular file of at most `most_bytes`, into a buffer taken from `lent` for
@@ -360,6 +460,47 @@ fn write_synced(file: &Path, bytes: &[u8]) -> io::Result<()> {
     made.write_all(bytes)?;
 
     made.sync_all()
+}
+
+/// Makes `staging`, a new and empty file, and the directories it is in.
+fn open_staging(staging: &Path) -> io::Result<()> {
+    let directory = staging.parent().ok_or_else(|| io::Error::from(ErrorKind::InvalidInput))?;
+    fs::create_dir_all(directory)?;
+    File::options().write(true).create_new(true).open(staging)?;
+
+    Ok(())
+}
+
+/// Appends `bytes` to `staging`, which a staged write's open made. It is not synced: its commit syncs it once.
+fn append_staging(staging: &Path, bytes: &[u8]) -> io::Result<()> {
+    File::options().append(true).open(staging)?.write_all(bytes)
+}
+
+/// Syncs `target`'s sibling and renames it over its file, and syncs the directory, as a write whole does. A sibling
+/// that was not renamed is removed.
+fn commit_staging(target: &StagedTarget) -> io::Result<()> {
+    let StagedTarget { file, staging } = target;
+    let committed = File::open(staging).and_then(|opened| opened.sync_all()).and_then(|()| fs::rename(staging, file));
+    if committed.is_err() {
+        // The sibling may be gone already; either way, nothing of it is left.
+        let _ = fs::remove_file(staging);
+    }
+    committed?;
+    // The directory is synced too, so the rename outlasts a crash; a host that is not Unix keeps it with the file.
+    #[cfg(unix)]
+    if let Some(directory) = file.parent() {
+        File::open(directory)?.sync_all()?;
+    }
+
+    Ok(())
+}
+
+/// Removes `staging`: one already gone is removed already.
+fn remove_staging(staging: &Path) -> io::Result<()> {
+    match fs::remove_file(staging) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        removed => removed,
+    }
 }
 
 /// Appends `bytes` to `file`, making the directories it is in and the file itself when they are missing, and syncs
