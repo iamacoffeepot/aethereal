@@ -1,0 +1,5 @@
+error: a part places no child actor: a screen actor holds its children; place the `child` in the screen's view
+ --> tests/refusals/part_child.rs:3:14
+  |
+3 |     Column { child { actor: self.map, area: CallArea::Inherit } }
+  |              ^^^^^

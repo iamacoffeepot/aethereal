@@ -1,0 +1,5 @@
+error: a composite holds no part: it has no `self` to keep one in; place the part in the screen's view
+ --> tests/refusals/part_in_composite.rs:5:14
+  |
+5 |     Column { self.paint: Paint { palette: title } }
+  |              ^^^^

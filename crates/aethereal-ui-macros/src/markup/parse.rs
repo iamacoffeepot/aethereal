@@ -12,7 +12,7 @@ use super::text::{Text, Wording};
 use super::{
     Call, Drag, Dropping, Element, Event, Field, Kind, Look, Memo, Naming, Raising, Repeat, Rest, Shown, Value,
 };
-use super::{CallArg, Choice, Condition, Helper};
+use super::{CallArg, Choice, Condition, Embed, Helper};
 use crate::style::Property;
 use proc_macro2::Span;
 use syn::parse::{Parse, ParseStream};
@@ -31,8 +31,11 @@ impl Parse for Element {
     }
 }
 
-/// What an element is: the keyword `child`, or a widget's type, capitalized.
+/// What an element is: the keyword `child`, a part its holder keeps in a field, or a widget's type, capitalized.
 fn kind(input: ParseStream<'_>) -> syn::Result<Kind> {
+    if input.peek(Token![self]) {
+        return embed(input).map(Kind::Part);
+    }
     let fork = input.fork();
     let keyword = fork.parse::<Ident>().is_ok_and(|name| name == "child") && fork.peek(token::Brace);
     if keyword {
@@ -57,6 +60,31 @@ fn kind(input: ParseStream<'_>) -> syn::Result<Kind> {
     }
 
     Ok(Kind::Widget(path))
+}
+
+/// What a part's element names: the field that holds it, `self.paint` or, for an `Option`, `self.detail?`, then its
+/// type, `: Paint`, before its braces.
+fn embed(input: ParseStream<'_>) -> syn::Result<Embed> {
+    const PLACED: &str = "a part is placed by the field that holds it and its type: `self.paint: Paint { … }`, or \
+                          `self.detail?: Detail { … }` for an `Option`";
+    let this = input.parse()?;
+    let mut fields = Vec::new();
+    while input.peek(Token![.]) {
+        input.parse::<Token![.]>()?;
+        fields.push(input.parse::<Ident>().map_err(|error| syn::Error::new(error.span(), PLACED))?);
+    }
+    if fields.is_empty() {
+        return Err(input.error(PLACED));
+    }
+    let optional = input.parse()?;
+    input.parse::<Token![:]>().map_err(|error| syn::Error::new(error.span(), PLACED))?;
+    let part = Path::parse_mod_style(input).map_err(|error| syn::Error::new(error.span(), PLACED))?;
+    let braced = input.peek(token::Brace);
+    if !braced {
+        return Err(input.error(PLACED));
+    }
+
+    Ok(Embed { this, fields, optional, part })
 }
 
 /// Where in an element's braces the next item stands: its settings come first, then its children and text.

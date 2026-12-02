@@ -12,7 +12,7 @@ mod method;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
-pub use method::{Handed, Method, ended, handed, plain};
+pub use method::{Handed, Method, ended, handed, output, plain};
 
 use crate::drag::{Dropped, Drops};
 use crate::input::{Event, First, Key, Raised};

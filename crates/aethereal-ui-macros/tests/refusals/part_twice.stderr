@@ -1,0 +1,5 @@
+error: `self.paint` is placed here and its variant, `Paint`, stands before: a part is placed once, and its variant is its own
+ --> tests/refusals/part_twice.rs:5:9
+  |
+5 |         self.paint: Paint {}
+  |         ^^^^

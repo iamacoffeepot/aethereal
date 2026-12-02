@@ -29,6 +29,10 @@
 //!   [`screen!`] writes the screen's handlers: among them, the content of each open widget that arranges its children
 //!   as a popup, a [`Popup`](widgets::Popup) or a program's own, drawn in the screen's top layer, and the wait of each
 //!   opened by the pointer resting, a [`Tooltip`](widgets::Tooltip), a `Sleep` job.
+//! - [`Part`]: a part of a screen with state of its own, written in [`part!`], which the screen holds as a field and
+//!   places in its markup, `self.paint: Paint { palette: self.palette }`: its events wrapped in one variant of the
+//!   screen's, taken by its methods through [`PartMethod`] with no turn, and what it hands up, read by [`PartResult`],
+//!   handed to the screen's method its `out` names.
 //! - [`Called`] and [`Node::call`]: a child actor the screen spawns and holds, placed in a slot of its tree, called
 //!   there in the area [`CallArea`] names, and mailed its size, a [`Resize`], whenever it changes; a child that is a
 //!   screen lays out to it.
@@ -122,6 +126,7 @@ mod fonts;
 mod input;
 mod layout;
 pub mod markdown;
+mod part;
 mod pin;
 pub mod pixels;
 pub mod screen;
@@ -132,7 +137,7 @@ mod view;
 mod widget;
 pub mod widgets;
 
-pub use aethereal_ui_macros::{events, style, view, widget};
+pub use aethereal_ui_macros::{events, part, style, view, widget};
 #[cfg(feature = "board")]
 pub use board::{
     Answering, BoardControl, BoardReply, CorkBoard, CorkBoardConfig, CorkBoardTools, CorkBoardToolsConfig, DefaultPins,
@@ -147,6 +152,9 @@ pub use fonts::{Measuring, Unmeasured};
 pub use input::{
     Clip, Erased, Event, First, Hears, Held, Input, Key, Pointing, Raised, Raises, Raising, Selecting, Used, raising,
 };
+#[doc(hidden)]
+pub use part::{Given, Maybe, Nothing};
+pub use part::{Part, PartMethod, PartResult, part_handed, part_plain};
 pub use pin::{DefaultPin, PinConfig, PinLayer, PinName, Pinned, Unpin};
 pub use screen::{
     Clipping, Copying, DrawKey, Heard, ImeAsked, Instancing, Landing, Meshing, MetricsAsked, Ordering, Orders, Outcome,
@@ -158,7 +166,7 @@ pub use table::{Dragging, Focus, Made, Mark, Selection, Table};
 pub use tree::{Composite, Element, ItemKey, KeyPath, MOST_DEPTH, Node, Segment, Tree, TreeRefused, whole, windows};
 #[doc(hidden)]
 pub use tree::{Look, same};
-pub use view::{Controls, Handed, Method, Took, View, ended, handed, plain, take_in, unmatched};
+pub use view::{Controls, Handed, Method, Took, View, ended, handed, output, plain, take_in, unmatched};
 pub use widget::{
     Anchor, Arrange, Axis, Draws, Inside, Jump, Keeps, Laid, Layer, Lines, Offer, Offered, Opens, Quad, Reads, Sample,
     Selected, Selects, Side, Slices, Span, Stand, Stateless, TextDraw, Tip, Widget,
@@ -173,9 +181,9 @@ pub mod prelude {
     };
     pub use crate::{
         Alignment, Border, CallArea, Called, Controls, Distribute, DragSource, DropTarget, Edges, Gap, Inside, ItemKey,
-        Key, KeyPath, Length, Node, Payload, PinConfig, PinName, Pinned, Placed, Raised, Raises, Resize, Rows, Screen,
-        Segment, Selects, SelfAlign, Shaping, Side, Space, Style, Target, Track, Tree, Unpin, View, Viewport, rgb,
-        rgba,
+        Key, KeyPath, Length, Node, Part, Payload, PinConfig, PinName, Pinned, Placed, Raised, Raises, Resize, Rows,
+        Screen, Segment, Selects, SelfAlign, Shaping, Side, Space, Style, Target, Track, Tree, Unpin, View, Viewport,
+        rgb, rgba,
     };
 }
 

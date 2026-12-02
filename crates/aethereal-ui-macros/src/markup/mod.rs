@@ -10,6 +10,10 @@
 //! place, `click => || self.wide = !self.wide`, or with what the widget hands, `change => |v| self.body = v`, which no
 //! method `#[events]` declares.
 //!
+//! An element that starts with `self` places a part its holder keeps in that field, `self.paint: Paint { palette:
+//! self.palette, out => self.painted() }`: its settings are the part's props, and its one event, `out`, takes what the
+//! part hands up.
+//!
 //! A lowercase name is a keyword: the element `child`, and the settings `style`, `show`, `items`, `drag`, and `name`,
 //! and the events `drop`, `drop_accepted`, and `drop_outside`, which belong to the node rather than the widget; and
 //! `memo`, written alone among the settings, which keeps a composite while what the markup writes into it stands. Every
@@ -23,11 +27,10 @@ mod text;
 
 pub use check::{Names, Scope, check};
 pub use emit::{Emitter, Named, Owner, variant};
-pub use reference::Head;
+pub use reference::{Head, Reference};
 
 use crate::style::Property;
 use proc_macro2::{Span, TokenStream};
-use reference::Reference;
 use syn::spanned::Spanned;
 use syn::{ExprClosure, Ident, LitStr, Path, Token};
 use text::Wording;
@@ -63,6 +66,56 @@ pub enum Kind {
     Widget(Path),
     /// The keyword `child`: the slot of a child actor the screen holds.
     Child(Ident),
+    /// A part the screen, or a part, holds in a field: `self.paint: Paint { … }`.
+    Part(Embed),
+}
+
+/// A part placed in markup: the field of its holder that holds it, `self.paint`, or holds it while it is `Some`,
+/// `self.detail?`; and its type, which names its event type and its props, as the macro cannot see the field's.
+pub struct Embed {
+    pub this: Token![self],
+    /// The fields from `self` to the part, outermost first.
+    pub fields: Vec<Ident>,
+    /// Whether the field is an `Option` of the part, built and taking events only while it is `Some`: `?`.
+    pub optional: Option<Token![?]>,
+    /// The part's type, by its path.
+    pub part: Path,
+}
+
+impl Embed {
+    /// The field that holds it: `self.paint`, `self.browser.detail`.
+    pub fn place(&self) -> TokenStream {
+        let this = &self.this;
+        let fields = &self.fields;
+
+        quote::quote!(#this #(.#fields)*)
+    }
+
+    /// The field that holds it, as the markup writes it: `self.browser.detail`.
+    pub fn written(&self) -> String {
+        let fields: Vec<String> = self.fields.iter().map(Ident::to_string).collect();
+
+        format!("self.{}", fields.join("."))
+    }
+
+    /// Its variant in its holder's event enum, from the fields that hold it: `self.paint` is `Paint`, and
+    /// `self.browser.detail` is `BrowserDetail`.
+    pub fn variant(&self) -> Ident {
+        let joined = self.fields.iter().map(Ident::to_string).collect::<Vec<_>>().join("_");
+        let span = self.fields.last().map_or_else(|| self.this.span, Ident::span);
+
+        variant(&Ident::new(&joined, span))
+    }
+
+    /// The path of its props' type, `{Part}Props` beside the part's: `paint::Paint` is `paint::PaintProps`.
+    pub fn props(&self) -> Path {
+        let mut props = self.part.clone();
+        if let Some(last) = props.segments.last_mut() {
+            last.ident = quote::format_ident!("{}Props", last.ident, span = last.ident.span());
+        }
+
+        props
+    }
 }
 
 /// A setting that is a field of the widget: `name: value`.
@@ -270,7 +323,7 @@ impl Element {
     pub fn is(&self, name: &str) -> bool {
         match &self.kind {
             Kind::Widget(path) => path.segments.last().is_some_and(|last| last.ident == name),
-            Kind::Child(_) => false,
+            Kind::Child(_) | Kind::Part(_) => false,
         }
     }
 

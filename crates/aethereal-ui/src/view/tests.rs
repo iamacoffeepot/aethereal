@@ -9,7 +9,7 @@
 
 use crate::desk::Desk;
 use crate::prelude::*;
-use crate::widget::{Arrange, Axis, Draws, Laid, Lines, Stateless, Widget};
+use crate::widget::{Arrange, Axis, Draws, Jump, Laid, Lines, Stateless, Widget};
 use crate::widgets::{Keeps, Text};
 use aethereal_actor::{ActorRef, Beginning, Fault, Prepare, Render, Tick, Turn, actor};
 use aethereal_data::{Bound, Budget, Plain, from_bytes};
@@ -728,4 +728,407 @@ fn helpers_choices_and_predicates_in_markup_build_what_they_compute() {
     ));
 
     assert_eq!(View::view(&lamps), dark);
+}
+
+/// A tally: a count its button bumps by its step, a note, a level, and wares it lists, the one picked among them. A
+/// screen holds two of it, and one while it is open, and a pair holds one more.
+#[derive(Debug, Clone, PartialEq, Plain)]
+#[kind(name = "aether.test.tally")]
+pub struct Tally {
+    count: u32,
+    step: u32,
+    note: String,
+    level: f32,
+    wares: Vec<Ware>,
+    picked: WareId,
+}
+
+aethereal_ui::part! { Tally, (title: String),
+    Column {
+        Text { "{title}: {self.count}" }
+        Button { click => self.bump(), Text { "Bump" } }
+        Button { click => || self.count = 0, Text { "Reset" } }
+        TextInput { text: self.note, most_lines: 1, enter: Enter::Submits, change => |v| self.note = v, submit => self.bump() }
+        Slider { value: self.level, min: 0.0, max: 1.0, step: 0.25, change => self.set_level() }
+        Scroll { .., items: self.wares as ware key ware.id,
+            WareSlot { memo, ware: ware, click => self.pick(ware.id) }
+        }
+    }
+}
+
+#[aethereal_ui::events]
+impl Tally {
+    fn bump(&mut self) {
+        self.count += self.step;
+    }
+
+    fn set_level(&mut self, level: f32) {
+        self.level = level;
+    }
+
+    fn pick(&mut self, ware: WareId) {
+        self.picked = ware;
+    }
+}
+
+/// A tally stepping by `step` over wares named `names`, keyed from 1, the first picked.
+fn tally(step: u32, names: &[&str]) -> Tally {
+    let wares: Vec<Ware> =
+        (1..).zip(names).map(|(id, name)| Ware { id: WareId(id), name: String::from(*name), slot: id }).collect();
+
+    Tally { count: 0, step, note: String::new(), level: 0.0, wares, picked: WareId(1) }
+}
+
+/// What a confirmation hands up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.test.choice")]
+pub enum Choice {
+    Yes,
+    No,
+}
+
+/// A confirmation, which hands up its choice: from a method, a closure, or a typed word, which hands one up only when
+/// it is a choice; and a flag it keeps, handing up nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.test.confirm")]
+pub struct Confirm {
+    sure: bool,
+}
+
+aethereal_ui::part! { Confirm -> Choice,
+    Row {
+        Button { click => self.yes(), Text { "Yes" } }
+        Button { click => || Choice::No, Text { "No" } }
+        Toggle { on: self.sure, change => |on| self.sure = on }
+        TextInput { text: "", most_lines: 1, enter: Enter::Submits, change => self.typed(), submit => self.typed() }
+    }
+}
+
+#[aethereal_ui::events]
+impl Confirm {
+    #[allow(clippy::unused_self, reason = "a method a part's event calls takes the part")]
+    fn yes(&mut self) -> Choice {
+        Choice::Yes
+    }
+
+    #[allow(clippy::unused_self, clippy::needless_pass_by_value, reason = "a text input hands its text by value")]
+    fn typed(&mut self, word: String) -> Option<Choice> {
+        match word.as_str() {
+            "yes" => Some(Choice::Yes),
+            "no" => Some(Choice::No),
+            _ => None,
+        }
+    }
+}
+
+/// A pair: a tally and a confirmation within one part, which hands up the tally's count when the confirmation says
+/// yes.
+#[derive(Debug, Clone, PartialEq, Plain)]
+#[kind(name = "aether.test.pair")]
+pub struct Pair {
+    inner: Tally,
+    confirm: Confirm,
+}
+
+aethereal_ui::part! { Pair, (title: String) -> u32,
+    Column {
+        self.inner: Tally { title: title }
+        self.confirm: Confirm { out => self.confirmed() }
+    }
+}
+
+#[aethereal_ui::events]
+impl Pair {
+    const fn confirmed(&mut self, choice: Choice) -> Option<u32> {
+        match choice {
+            Choice::Yes => Some(self.inner.count),
+            Choice::No => None,
+        }
+    }
+}
+
+/// A board of parts: two tallies of one type, one more while it is open, two confirmations whose choices it keeps,
+/// one with the round it was asked in, and a pair, whose count it keeps as its total.
+#[derive(Bound)]
+#[kind(name = "aether.test.board")]
+pub struct Board {
+    left: Tally,
+    right: Tally,
+    detail: Option<Tally>,
+    confirm: Confirm,
+    check: Confirm,
+    pair: Pair,
+    round: u32,
+    choices: Vec<Choice>,
+    checks: Vec<(u32, Choice)>,
+    total: u32,
+    ui: Screen,
+}
+
+aethereal_ui::view! { Board, ui,
+    Column {
+        self.left: Tally { title: "Left" }
+        self.right: Tally { title: "Right" }
+        self.detail?: Tally { title: "Detail" }
+        self.confirm: Confirm { out => self.chose() }
+        self.check: Confirm { out => self.checked(self.round) }
+        self.pair: Pair { title: "Pair", out => |total| self.total = total }
+        Button { click => || self.detail = Some(tally(5, &[])), Text { "Open" } }
+    }
+}
+
+impl Controls for Board {}
+
+#[aethereal_ui::events]
+impl Board {
+    fn chose(&mut self, choice: Choice) {
+        self.choices.push(choice);
+    }
+
+    fn checked(&mut self, _: &mut Turn<'_, Self>, round: u32, choice: Choice) -> Result<(), Fault> {
+        self.checks.push((round, choice));
+        Ok(())
+    }
+}
+
+/// A board of a left tally stepping by 1 over an apple and a pear, a right one stepping by 10 over a fig, a pair's
+/// tally stepping by 100, nothing open, in round 7, over `ui`.
+fn board(ui: Screen) -> Board {
+    Board {
+        left: tally(1, &["Apple", "Pear"]),
+        right: tally(10, &["Fig"]),
+        detail: None,
+        confirm: Confirm { sure: false },
+        check: Confirm { sure: false },
+        pair: Pair { inner: tally(100, &[]), confirm: Confirm { sure: false } },
+        round: 7,
+        choices: Vec::new(),
+        checks: Vec::new(),
+        total: 0,
+        ui,
+    }
+}
+
+/// What a test has a board's widgets raise, each the event one of the widgets of its parts raises, with what it hands.
+#[derive(Debug, Clone, PartialEq, Plain)]
+#[kind(name = "aether.test.poke")]
+pub enum Poke {
+    BumpLeft,
+    ResetLeft,
+    NoteLeft(String),
+    LevelRight(f32),
+    PickRight(WareId),
+    BumpDetail,
+    Open,
+    Yes,
+    No,
+    Sure(bool),
+    Typed(String),
+    CheckNo,
+    BumpPair,
+    PairYes,
+    PairNo,
+}
+
+impl Poke {
+    /// The event it raises, as the widget whose event it is raises it.
+    fn raised(self) -> Raised<BoardEvent> {
+        match self {
+            Self::BumpLeft => Raised::Event(BoardEvent::Left(TallyEvent::Bump)),
+            Self::ResetLeft => Raised::Event(BoardEvent::Left(TallyEvent::Action0)),
+            Self::NoteLeft(text) => Raised::Text(BoardEvent::Left(TallyEvent::Action1), text),
+            Self::LevelRight(level) => Raised::Number(BoardEvent::Right(TallyEvent::SetLevel), level),
+            Self::PickRight(ware) => Raised::Event(BoardEvent::Right(TallyEvent::Pick(ware))),
+            Self::BumpDetail => Raised::Event(BoardEvent::Detail(TallyEvent::Bump)),
+            Self::Open => Raised::Event(BoardEvent::Action0),
+            Self::Yes => Raised::Event(BoardEvent::Confirm(ConfirmEvent::Yes)),
+            Self::No => Raised::Event(BoardEvent::Confirm(ConfirmEvent::Action0)),
+            Self::Sure(on) => Raised::Flag(BoardEvent::Confirm(ConfirmEvent::Action1), on),
+            Self::Typed(word) => Raised::Text(BoardEvent::Confirm(ConfirmEvent::Typed), word),
+            Self::CheckNo => Raised::Event(BoardEvent::Check(ConfirmEvent::Action0, 7)),
+            Self::BumpPair => Raised::Event(BoardEvent::Pair(PairEvent::Inner(TallyEvent::Bump))),
+            Self::PairYes => Raised::Event(BoardEvent::Pair(PairEvent::Confirm(ConfirmEvent::Yes))),
+            Self::PairNo => Raised::Event(BoardEvent::Pair(PairEvent::Confirm(ConfirmEvent::Action0))),
+        }
+    }
+}
+
+#[actor(with(crate::screen))]
+impl Board {
+    fn begin(_: Blank, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        Ok(board(unlaid()))
+    }
+
+    #[tell]
+    fn poke(&mut self, poke: Poke, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        View::on(self, turn, poke.raised())
+    }
+}
+
+/// Begins the board, never laid out, after the roots it depends on.
+impl Bootstrap<Desk> for Board {
+    const SECTION: &'static str = "board";
+    type Settings = ();
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Desk, Self>) -> Result<(), Unbuilt> {
+        cx.begin(&(), Blank)?;
+
+        Ok(())
+    }
+}
+
+/// Tells a board, begun in a program the test steps, each of `pokes`, in order, settles what they set going, and hands
+/// the program and the board back.
+fn poked(pokes: Vec<Poke>) -> Result<(Harness<Desk>, ActorRef<Board>), Unheard> {
+    let program =
+        Desk::program().with_cycle::<(Tick, Prepare, Render)>().root::<Windows>().root::<Renderer>().root::<Board>();
+    let mut harness = Harness::of(program)?;
+    let board = harness.root::<Board>();
+    for poke in pokes {
+        harness.tell(board, &poke)?;
+    }
+    harness.settle();
+
+    Ok((harness, board))
+}
+
+/// The node of `tally`, titled `title`, at `segment`, its first ware the one row its scroll builds, each of its events
+/// wrapped as `wrap` wraps it.
+fn tally_node(segment: Segment, title: &str, tally: &Tally, wrap: fn(TallyEvent) -> BoardEvent) -> Node {
+    let count = u32::try_from(tally.wares.len()).unwrap_or(u32::MAX);
+    let first = &tally.wares[0];
+    let button = |at: u32, event: TallyEvent, label: &str| {
+        node(Segment::Place(at), Button::new(wrap(event)), vec![text(Segment::Place(0), label)])
+    };
+    let input = TextInput::new("", wrap(TallyEvent::Action1)).submit(wrap(TallyEvent::Bump));
+    let scroll = Scroll {
+        axis: Axis::Column,
+        lines: Lines::Window { count, at: vec![0] },
+        keeps: Keeps::Offset,
+        selects: Selects::Selectables,
+    };
+    let key = Segment::Item(ItemKey::from(first.id));
+    let row = node(key, Button::new(wrap(TallyEvent::Pick(first.id))), vec![text(Segment::Place(0), &first.name)]);
+    let children = vec![
+        text(Segment::Place(0), &format!("{title}: {}", tally.count)),
+        button(1, TallyEvent::Bump, "Bump"),
+        button(2, TallyEvent::Action0, "Reset"),
+        node(Segment::Place(3), input, vec![]),
+        node(Segment::Place(4), Slider::new(0.0, 0.0, 1.0, 0.25, wrap(TallyEvent::SetLevel)), vec![]),
+        node(Segment::Place(5), scroll, vec![row]),
+    ];
+
+    node(segment, Column, children)
+}
+
+#[test]
+fn a_part_builds_its_tree_where_its_holder_places_it_its_events_wrapped_in_the_holder_s() {
+    // Catches a part's root built at another place than its element's, its props not handed in, an event of its tree
+    // left as the part's own or wrapped into another part's variant, a closure's variant numbered apart from its `on`,
+    // a part held in `None` built, or a part within a part wrapped once rather than twice.
+    let mut board = board(unlaid());
+    board.right.wares = vec![Ware { id: WareId(4), name: String::from("Fig"), slot: 1 }];
+    let tree = View::view(&board);
+    let at = |segments: &[Segment]| tree.find(&KeyPath::of(segments));
+    let (root, left, right) = (Segment::Place(0), Segment::Place(0), Segment::Place(1));
+
+    assert_eq!(at(&[root, left]), Some(&tally_node(left, "Left", &board.left, BoardEvent::Left)));
+    assert_eq!(at(&[root, right]), Some(&tally_node(right, "Right", &board.right, BoardEvent::Right)));
+    assert_eq!(at(&[root, Segment::Place(2)]), None, "a part held in `None` is not built");
+
+    let paired = at(&[root, Segment::Place(5), Segment::Place(0), Segment::Place(1)]);
+    let bump = Button::new(BoardEvent::Pair(PairEvent::Inner(TallyEvent::Bump)));
+    assert_eq!(paired, Some(&node(Segment::Place(1), bump, vec![text(Segment::Place(0), "Bump")])));
+
+    board.detail = Some(tally(5, &["Kiwi"]));
+    let opened = View::view(&board);
+    let detail = tally_node(Segment::Place(2), "Detail", &tally(5, &["Kiwi"]), BoardEvent::Detail);
+    assert_eq!(opened.find(&KeyPath::of(&[root, Segment::Place(2)])), Some(&detail));
+}
+
+#[test]
+fn two_parts_of_one_type_keep_their_lists_and_kept_composites_at_paths_of_their_own() {
+    // Catches a part's paths counted from its own root rather than from where its holder places it, so two parts of
+    // one type ask the screen for one list's rows and keep their composites at one path: a jump of one's scroll would
+    // move the other's, and each part's memo would be compared with the other's inputs and never kept.
+    let mut board = board(unlaid());
+    let built = View::view(&board);
+    board.ui.rebuilt(built);
+    let scroll = |tally: u32| KeyPath::of(&[Segment::Place(0), Segment::Place(tally), Segment::Place(5)]);
+    let row = |tally: u32, ware: u32| scroll(tally).child(Segment::Item(ItemKey::from(WareId(ware))));
+
+    let again = View::view(&board);
+    let kept = |tally: u32, ware: u32| again.find(&row(tally, ware)).is_some_and(Node::is_kept);
+    assert!(kept(0, 1) && kept(1, 1), "each tally's row is kept from its own last build");
+
+    board.ui.jump(&scroll(0), Jump::End);
+    let jumped = View::view(&board);
+    assert!(jumped.find(&row(0, 2)).is_some(), "the left tally's scroll builds its last row once sent to its end");
+    assert!(jumped.find(&row(0, 1)).is_none());
+    assert!(jumped.find(&row(1, 1)).is_some(), "the right tally's scroll stands where it stood");
+}
+
+#[test]
+fn a_part_s_methods_and_closures_take_its_events_and_hand_up_what_they_return() {
+    // Catches a part's method or closure run with another hand than its widget raised, a hand it does not take run into
+    // it, or what it returns read wrong as its output: `()` as nothing, the output as itself, an `Option` as either.
+    let mut left = tally(3, &["Apple"]);
+    assert_eq!(Part::on(&mut left, Raised::Event(TallyEvent::Bump)), None);
+    assert_eq!(Part::on(&mut left, Raised::Text(TallyEvent::Bump, String::from("dropped"))), None);
+    assert_eq!(left.count, 6, "a method that takes no hand is called with its hand dropped");
+    assert_eq!(Part::on(&mut left, Raised::Flag(TallyEvent::Action1, true)), None);
+    assert_eq!(left.note, "", "a flag raised to a text's closure runs nothing");
+    let _ = Part::on(&mut left, Raised::Number(TallyEvent::SetLevel, 0.75));
+    assert!((left.level - 0.75).abs() < f32::EPSILON);
+
+    let mut confirm = Confirm { sure: false };
+    assert_eq!(Part::on(&mut confirm, Raised::Event(ConfirmEvent::Yes)), Some(Choice::Yes));
+    assert_eq!(Part::on(&mut confirm, Raised::Event(ConfirmEvent::Action0)), Some(Choice::No));
+    assert_eq!(Part::on(&mut confirm, Raised::Flag(ConfirmEvent::Action1, true)), None);
+    assert!(confirm.sure, "a closure that returns nothing hands up nothing, and runs");
+    assert_eq!(Part::on(&mut confirm, Raised::Text(ConfirmEvent::Typed, String::from("no"))), Some(Choice::No));
+    assert_eq!(Part::on(&mut confirm, Raised::Text(ConfirmEvent::Typed, String::from("maybe"))), None);
+}
+
+#[test]
+fn a_screen_hands_each_part_its_own_events_and_takes_what_it_hands_up() -> Result<(), Unheard> {
+    // Catches a part's event handed to another part of its type, or to none; a part held in `None` handed one, or one
+    // opened not; what a part hands up dropped, handed to another method, or without the arguments its `out` copied;
+    // and a part within a part not reached through both, or what it hands up not handed up again.
+    let pokes = vec![
+        Poke::BumpLeft,
+        Poke::BumpLeft,
+        Poke::NoteLeft(String::from("draft")),
+        Poke::LevelRight(0.5),
+        Poke::PickRight(WareId(3)),
+        Poke::BumpDetail,
+        Poke::Yes,
+        Poke::Sure(true),
+        Poke::Typed(String::from("maybe")),
+        Poke::No,
+        Poke::CheckNo,
+        Poke::BumpPair,
+        Poke::PairNo,
+        Poke::PairYes,
+    ];
+    let (mut harness, board) = poked(pokes)?;
+    let state = harness.state(board)?;
+
+    assert_eq!((state.left.count, state.left.note.as_str()), (2, "draft"));
+    assert_eq!((state.right.count, state.right.picked), (0, WareId(3)));
+    assert!((state.right.level - 0.5).abs() < f32::EPSILON);
+    assert_eq!(state.detail, None, "an event of a part held in `None` is dropped");
+    assert!(state.confirm.sure);
+    assert_eq!(state.choices, vec![Choice::Yes, Choice::No]);
+    assert_eq!(state.checks, vec![(7, Choice::No)], "the round its `out` copied is handed before the choice");
+    assert_eq!(state.pair.inner.count, 100);
+    assert_eq!(state.total, 100, "a pair hands up its tally's count when its confirmation says yes");
+
+    let (mut harness, board) = poked(vec![Poke::Open, Poke::BumpDetail, Poke::ResetLeft])?;
+    let state = harness.state(board)?;
+    assert_eq!(state.detail.as_ref().map(|detail| detail.count), Some(5), "a part opened takes its events");
+
+    Ok(())
 }

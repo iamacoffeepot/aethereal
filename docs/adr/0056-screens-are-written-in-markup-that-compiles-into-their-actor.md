@@ -296,6 +296,42 @@ impl<E: Event> Widget for Button<E> {
 - **A screen's `view!` cannot read a `widget!`'s contents,** as one macro cannot read another's, so it writes a composite's element as it writes a primitive's, its settings as the fields of its type and its events with an arrow, and the composite's own expansion builds its tree.
 - **Composites are shared as Rust code,** as styles are: a screen brings one in with `use`.
 
+### Parts: state of their own, placed by a screen
+
+A panel that keeps state of its own but needs no actor, a tag editor, a tab's contents, a confirmation, is a part: a plain struct its screen holds as a field, its markup written in `aethereal_ui::part!` beside it.
+
+```rust
+// tag_editor.rs
+pub struct TagEditor { tags: Vec<Tag>, draft: String }
+
+aethereal_ui::part! { TagEditor, (palette: Palette) -> TagOut,
+    Column {
+        Scroll { .., items: self.tags as tag key tag.id, Chip { memo, tag: tag, palette: palette, click => self.remove(tag.id) } }
+        TextInput { text: self.draft, most_lines: 1, enter: Enter::Submits, change => |v| self.draft = v, submit => self.add() }
+    }
+}
+
+#[aethereal_ui::events]
+impl TagEditor {
+    fn remove(&mut self, tag: TagId) -> TagOut { … }     // hands up its output
+    fn add(&mut self) -> Option<TagOut> { … }            // or not
+}
+
+// ticket_bar.rs
+aethereal_ui::view! { TicketBar, ui,
+    Row {
+        self.tags: TagEditor { palette: self.palette, out => self.tagged(self.ticket) }
+        self.detail?: Detail { show: self.tab == BarTab::Detail }
+    }
+}
+```
+
+- **A part is its holder's field, placed by it: `self.tags: TagEditor { … }`.** The element names the field, then the part's type, as one macro cannot see the holder's struct to read the field's type, and the variant of the holder's event enum that wraps the part's events must name it: `Tags(<TagEditor as Part>::Event)`. An event is `Copy` and compared by value, so it cannot be held erased. `self.detail?: Detail { … }` places a part held in an `Option`, built while it is `Some`, its events dropped while it is `None`.
+- **Its element's settings are its props, `{Part}Props`, which `part!` declares from `(palette: Palette, …)`,** and `show` and `..`; its one event is `out`, which takes what the part hands up, a method of the holder after the arguments it copies, or a closure. It holds no children, style, items, drag, drop, `memo`, or name: the part builds its own tree.
+- **Its markup is a screen's,** `self` the part and its props names in scope: methods, inline closures, helpers, choices, `show`, `items`, `memo`, and other parts, to any depth. A child actor, a drag and a drop, which are a screen actor's mail, and a name, which a screen's code finds one node by while a part stands wherever its holder places it, are refused; so is a part in a composite, which has no `self`.
+- **It compiles to `impl Part`:** `build`, which builds its tree at the segment its holder gives it, every path it asks the screen by, a windowed list's rows or a `memo`, after the path of the node it stands in, so two parts of one type in one screen never share a list or a kept composite, and every event wrapped by the function its holder hands, `|event| TicketBarEvent::Tags(event, ticket)`, so its widgets raise the screen's event as any widget does; and `on`, which takes its own events.
+- **A part's methods take no turn, so a part sends no mail:** what its holder should hear, it hands up. A method or closure of a part declared `-> Out` returns `()`, which hands up nothing, `Out`, or `Option<Out>` (`PartResult`); one of a part that hands up nothing returns `()`. The holder's `on` hands the part its event, `raised.with_event(inner)`, then calls `out` with what it handed up.
+
 ### Widget state is kept by key
 
 - **Game state belongs to the screen.** It is what the game means: the selected item, the open tab, the list of items. Widgets read it through params and change it through events.
@@ -595,7 +631,7 @@ markdown ──> Document (read again only from its last blocks as it grows) ─
 - **The library adds nothing to the actor framework.** It names its kinds and roots through the `with(…)` every library has (ADR-0059), draws through its actor's list, receives input that already exists, and uses the window, the renderer, and jobs as any actor does.
 - **Two crates are added.**
   - `aethereal-ui` is the runtime: widgets, the widget table, layout, input routing, and diffing. It compiles into guests, so it cannot live in `aethereal-render` (native, wgpu) or `aethereal-actor` (the framework, which this library must not touch), and it is not the overlay, which is one of its users.
-  - `aethereal-ui-macros` is the proc-macro crate of `view!`, `style!`, and `widget!`, and of the attribute `#[events]`, over `syn`, `quote`, and `proc-macro2`, with no XML parser. `aethereal-ui` re-exports it, so a screen writes `aethereal_ui::view!`. A proc-macro crate runs on the build machine only, so `syn` still never enters a guest.
+  - `aethereal-ui-macros` is the proc-macro crate of `view!`, `part!`, `style!`, and `widget!`, and of the attribute `#[events]`, over `syn`, `quote`, and `proc-macro2`, with no XML parser. `aethereal-ui` re-exports it, so a screen writes `aethereal_ui::view!`. A proc-macro crate runs on the build machine only, so `syn` still never enters a guest.
 - **Taffy becomes a dependency of `aethereal-ui`,** pinned exactly, without default features, and checked in CI for supply-chain changes.
 - **So do `png` and `zune-jpeg`,** which decode pictures: `png` at the version the renderer already pins (MIT OR Apache-2.0), and `zune-jpeg` (MIT OR Apache-2.0 OR Zlib), pinned exactly without its SIMD paths, so it is plain Rust on every host.
 - **So does `pulldown-cmark`,** which reads markdown (MIT, maintained, forbidding unsafe code without its SIMD feature), pinned exactly and without default features, so neither its HTML writer nor its command line is built; it adds `bitflags`, `memchr`, and `unicase`, and builds for the browser's host.
@@ -637,6 +673,8 @@ markdown ──> Document (read again only from its last blocks as it grows) ─
 - **Sheets layered in order, the later winning:** one macro cannot read another macro's contents, so a screen's `view!` cannot see the sheets it lists, and layering them would move into generated code that merges them at runtime. A style that starts from one other style, named by path, is plainer, and go-to-definition finds every source of a look.
 - **Class lists, properties set on an element beside its style, a CSS cascade, or a theme actor:** each gives a widget's look a second source, or does work at runtime that the build can do. An element's own extension of a style, `style: grid { columns: 6 }`, is one style that starts from another, so the look still has one source.
 - **Composites with their own state:** changing it would need logic in markup.
+- **A part placed by its field alone, `self.paint { … }`:** the holder's event enum holds the part's event, which must be named, and no macro sees the field's type; an erased event, as a tree holds one, is not `Copy`, and reading the struct's fields would need a derive on every screen. Naming the type once where it is placed is the cost.
+- **Every panel with state a child actor:** a mailbox, a turn, and a copy of its data for a tag editor that only its screen uses, and its events cross by mail. A part is plain code in its screen's actor, as a widget is.
 - **Keeping a subtree by inputs its author names,** `keep: (message.id, message.edited)`: a forgotten input leaves the subtree silently stale, as marking changes by hand does. `memo` compares everything the markup writes into the composite, so what decides a subtree is unchanged is its inputs being equal.
 - **Keeping every composite without markup:** a composite would need its params to be `PartialEq` to be placed at all, so existing screens and composites would stop building, and a screen would pay the comparison for composites that change at every view.
 - **Nodes named by strings and looked up at runtime,** `name: "prompt"` and `Screen::find("prompt")`: a misspelled name is a missing widget in a running game rather than a build error, two nodes given one name are found only as the tree is built, and each lookup walks an index the screen keeps beside its tree and rebuilds as it changes. The macro already knows each node's path as it writes it, so the name is a variant and its path is written out, with no index at all.

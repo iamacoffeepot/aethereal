@@ -52,8 +52,8 @@
 use super::check::Scope;
 use super::reference::{Head, Reference};
 use super::{
-    Call, CallArg, Condition, Drag, Dropping, Element, Helper, Kind, Look, Memo, Naming, Raising, Repeat, Rest, Shown,
-    Value,
+    Call, CallArg, Condition, Drag, Dropping, Element, Embed, Helper, Kind, Look, Memo, Naming, Raising, Repeat, Rest,
+    Shown, Value,
 };
 use crate::spans;
 use crate::style;
@@ -75,6 +75,55 @@ pub enum Owner<'markup> {
     },
     /// A composite's tree, built from its params: each event one of its `raises`, passed on.
     Composite,
+    /// A part's tree, built from the part and its props: its event enum, each event a variant of it wrapped by the
+    /// function in `wrap` into its holder's event type; each inline closure's variant; the `&Screen` in `screen`, which
+    /// its lists ask which rows they show and which keeps its composites marked `memo`; and the segments in `prefix`
+    /// of the path of the node its root stands within, which every path it asks by starts with.
+    Part {
+        events: &'markup Ident,
+        closures: &'markup [(&'markup ExprClosure, &'markup Ident)],
+        wrap: &'markup Ident,
+        screen: &'markup Ident,
+        prefix: &'markup Ident,
+    },
+}
+
+impl Owner<'_> {
+    /// Its event enum, which a screen and a part have and a composite has not.
+    const fn events(&self) -> Option<&Ident> {
+        match self {
+            Self::Screen { events, .. } | Self::Part { events, .. } => Some(events),
+            Self::Composite => None,
+        }
+    }
+
+    /// The `Screen` its lists ask which rows they show and which keeps its composites marked `memo`, as a place: a
+    /// screen's own field, or the one a part is handed; none for a composite, which has none to ask.
+    fn screen(&self) -> Option<TokenStream> {
+        match self {
+            Self::Screen { field, .. } => Some(quote!(self.#field)),
+            Self::Part { screen, .. } => Some(quote!((*#screen))),
+            Self::Composite => None,
+        }
+    }
+
+    /// The key path of a node whose segments from this markup's root are `segments`, as a `&[Segment]`: a part's
+    /// after the path of the node it stands within.
+    fn segments(&self, segments: &[TokenStream]) -> TokenStream {
+        match self {
+            Self::Part { prefix, .. } if segments.is_empty() => quote!(#prefix),
+            Self::Part { prefix, .. } => quote!(&[#prefix, &[#(#segments),*]].concat()),
+            Self::Screen { .. } | Self::Composite => quote!(&[#(#segments),*]),
+        }
+    }
+
+    /// `event`, a value of its event enum, as the type its widgets raise: a part's wrapped into its holder's.
+    fn wrapped(&self, event: TokenStream) -> TokenStream {
+        match self {
+            Self::Part { wrap, .. } => quote!(#wrap(#event)),
+            Self::Screen { .. } | Self::Composite => event,
+        }
+    }
 }
 
 /// Writes out markup as `owner`'s, keeping each node it names as it writes it.
@@ -168,6 +217,13 @@ impl<'markup> Emitter<'markup> {
         self.node(root, &place, scope, &Styling::Given(quote!(#style)), &Appended::After(quote!(#appended)))
     }
 
+    /// The node of a part's root: at `segment`, its references read in `scope`, its props.
+    pub fn part(&self, root: &Element, scope: &Scope, segment: &Ident) -> TokenStream {
+        let place = Place { segment: quote!(#segment), path: vec![quote!(#segment)], keys: Vec::new() };
+
+        self.node(root, &place, scope, &Styling::Own, &Appended::Nothing)
+    }
+
     /// The style `look` names, as an expression of the runtime's `Style`.
     pub fn look(look: &Look) -> TokenStream {
         match look {
@@ -194,6 +250,7 @@ impl<'markup> Emitter<'markup> {
         }
         match &element.kind {
             Kind::Child(keyword) => Self::slot(element, keyword, place, scope),
+            Kind::Part(embed) => self.embed(element, embed, place, scope),
             Kind::Widget(path) => self.widget(element, path, place, scope, styling, appended),
         }
     }
@@ -215,6 +272,72 @@ impl<'markup> Emitter<'markup> {
         let style = Self::look(&element.look);
 
         quote_spanned!(spans::at(keyword.span())=> ::aethereal_ui::Node::call(#segment, #actor, #area, #style))
+    }
+
+    /// The node of the part `embed` places, at `place`, read in `scope`: built by the part from its props, its element's
+    /// settings, at its segment within the path of the node it stands in, each of its events wrapped into its variant
+    /// of this markup's event enum with the arguments its `out`'s method copies now. A part held in an `Option` is
+    /// named by the local [`shown`](Self::shown) binds while it is `Some`.
+    ///
+    /// ```text
+    /// self.paint: Paint { palette: self.palette, out => self.painted(item.id) }
+    ///     ──> { let a0 = item.id;
+    ///           <Paint as Part>::build(&self.paint, PaintProps { palette: self.palette.clone() }, Segment::Place(1),
+    ///               &[Segment::Place(0)], &self.ui, move |event| BarEvent::Paint(event, a0)) }
+    /// ```
+    fn embed(&self, element: &Element, embed: &Embed, place: &Place, scope: &Scope) -> TokenStream {
+        let part = &embed.part;
+        let span = spans::at(span_of(part));
+        let (Some(events), Some(screen)) = (self.owner.events(), self.owner.screen()) else {
+            return quote_spanned!(span=> ::core::compile_error!("a part is placed by a screen or a part"));
+        };
+        let props = embed.props();
+        let entries = element.fields.iter().map(|field| {
+            let name = &field.name;
+            let value = value(&field.value, scope);
+            quote!(#name: #value)
+        });
+        let rest = match element.rest {
+            Rest::Written => quote!(),
+            Rest::Defaulted(span) => quote_spanned!(spans::at(span)=> ..::core::default::Default::default()),
+        };
+        let held = if embed.optional.is_some() {
+            let held = held();
+            quote!(#held)
+        } else {
+            let place = embed.place();
+            quote!(&#place)
+        };
+        let parent = &place.path[..place.path.len().saturating_sub(1)];
+        let prefix = self.owner.segments(parent);
+        let arguments: Vec<TokenStream> = match element.events.first().map(|event| &event.call) {
+            Some(Call::Method { arguments, .. }) => arguments
+                .iter()
+                .map(|argument| match argument {
+                    CallArg::Literal(literal) => literal.clone(),
+                    CallArg::Reference(read) => quote!(#read),
+                })
+                .collect(),
+            Some(Call::Raise(_) | Call::Closure(_)) | None => Vec::new(),
+        };
+        let copied: Vec<Ident> =
+            (0..arguments.len()).map(|at| format_ident!("a{at}", span = spans::hidden())).collect();
+        let event = format_ident!("event", span = spans::hidden());
+        let variant = embed.variant();
+        let wrapped = self.owner.wrapped(quote!(#events::#variant(#event, #(#copied),*)));
+        let segment = &place.segment;
+
+        quote_spanned!(span=> {
+            #(let #copied = #arguments;)*
+            <#part as ::aethereal_ui::Part>::build(
+                #held,
+                #props { #(#entries,)* #rest },
+                #segment,
+                #prefix,
+                &#screen,
+                move |#event| #wrapped,
+            )
+        })
     }
 
     /// The node of a widget's element: its widget built from its fields and events, its children, and its drag and
@@ -282,8 +405,8 @@ impl<'markup> Emitter<'markup> {
             let raised = self.raised();
             quote_spanned!(span=> ::aethereal_ui::raising::<#raised, _>(#literal))
         };
-        if let (Memo::Kept(_), Owner::Screen { field, .. }) = (&element.memo, &self.owner) {
-            return self.memo(element, path, place, scope, field, &widget);
+        if let (Memo::Kept(_), Some(screen)) = (&element.memo, self.owner.screen()) {
+            return self.memo(element, path, place, scope, &screen, &widget);
         }
         let Listing { widget, children, built } = listing(widget, children, listed, span);
         let segment = &place.segment;
@@ -306,7 +429,7 @@ impl<'markup> Emitter<'markup> {
     }
 
     /// The node of `element`, a composite of the type at `path` marked `memo` in a screen's view, at `place`, read in
-    /// `scope`, its screen's library in `field`, built as `widget`: the screen keeps it while each input its markup
+    /// `scope`, its screen's library `screen`, built as `widget`: the screen keeps it while each input its markup
     /// writes, a field read from the screen or a local, an event, and its text, is the same as the one it was last built
     /// from at its key path, and its style is too. A literal, and a field left at its default, is the same at each build
     /// of one place in the markup, which the key path names, so it is not compared.
@@ -322,11 +445,11 @@ impl<'markup> Emitter<'markup> {
         path: &Path,
         place: &Place,
         scope: &Scope,
-        field: &Ident,
+        screen: &TokenStream,
         widget: &TokenStream,
     ) -> TokenStream {
         let span = spans::at(span_of(path));
-        let segments = &place.path;
+        let segments = self.owner.segments(&place.path);
         let look = match &element.look {
             Look::Unstyled => quote!(::aethereal_ui::Look::Own),
             look => {
@@ -371,7 +494,7 @@ impl<'markup> Emitter<'markup> {
         };
 
         quote_spanned!(span=>
-            self.#field.memo(&[#(#segments),*], #look, || #widget, |&#path { #(#bound,)* .. }| #same)
+            #screen.memo(#segments, #look, || #widget, |&#path { #(#bound,)* .. }| #same)
         )
     }
 
@@ -379,7 +502,7 @@ impl<'markup> Emitter<'markup> {
     fn raised(&self) -> TokenStream {
         match &self.owner {
             Owner::Screen { events, .. } => quote!(#events),
-            Owner::Composite => quote!(E),
+            Owner::Composite | Owner::Part { .. } => quote!(E),
         }
     }
 
@@ -464,12 +587,9 @@ impl<'markup> Emitter<'markup> {
             }
             #children
         });
-        let listed = match &self.owner {
-            Owner::Screen { field, .. } => {
-                Listed::Windowed(self.rows(element, place, scope, field, (list, local, key)))
-            }
-            Owner::Composite => Listed::Whole,
-        };
+        let listed = self.owner.screen().map_or(Listed::Whole, |screen| {
+            Listed::Windowed(self.rows(element, place, scope, &screen, (list, local, key)))
+        });
 
         Built { before: TokenStream::new(), extra: Vec::new(), children: every, listed }
     }
@@ -481,7 +601,7 @@ impl<'markup> Emitter<'markup> {
         element: &Element,
         place: &Place,
         scope: &Scope,
-        field: &Ident,
+        screen: &TokenStream,
         (list, local, key): Items<'_>,
     ) -> TokenStream {
         let [path, source, rows, at, windowed] =
@@ -490,12 +610,12 @@ impl<'markup> Emitter<'markup> {
         let within = scope.with(local);
         let template = place.item(&keyed);
         let push = self.template(element, &template, &within, |node| quote!(#rows.push(#at, #node);));
-        let segments = &place.path;
+        let segments = self.owner.segments(&place.path);
 
         quote!({
-            let #path = ::aethereal_ui::KeyPath::of(&[#(#segments),*]);
+            let #path = ::aethereal_ui::KeyPath::of(#segments);
             let #source = &#list;
-            let mut #rows = self.#field.rows(&#path, &#windowed, #source.len(), |#at: usize| {
+            let mut #rows = #screen.rows(&#path, &#windowed, #source.len(), |#at: usize| {
                 let #local = &#source[#at];
                 ::aethereal_ui::ItemKey::from(#key)
             });
@@ -555,6 +675,18 @@ impl<'markup> Emitter<'markup> {
         scope: &Scope,
         push: impl Fn(TokenStream) -> TokenStream,
     ) -> TokenStream {
+        // A part held in an `Option` is built while it is `Some`, as its own condition within its `show`.
+        let push = |node: TokenStream| match &child.kind {
+            Kind::Part(embed @ Embed { optional: Some(_), .. }) => {
+                let held = held();
+                let place = embed.place();
+                let pushed = push(node);
+                quote_spanned!(spans::at(embed.this.span)=>
+                    if let ::core::option::Option::Some(#held) = &#place { #pushed }
+                )
+            }
+            Kind::Part(_) | Kind::Widget(_) | Kind::Child(_) => push(node),
+        };
         match &child.shown {
             Shown::Always => push(self.node(child, place, scope, &Styling::Own, &Appended::Nothing)),
             Shown::While(condition) => {
@@ -581,10 +713,10 @@ impl<'markup> Emitter<'markup> {
     /// arguments copied now; in a composite, the event it passes on.
     fn event(&self, call: &Call) -> TokenStream {
         match (&self.owner, call) {
-            (Owner::Screen { events, .. }, Call::Method { method, arguments, .. }) => {
+            (Owner::Screen { events, .. } | Owner::Part { events, .. }, Call::Method { method, arguments, .. }) => {
                 let variant = variant(method);
                 let span = spans::at(method.span());
-                if arguments.is_empty() {
+                let event = if arguments.is_empty() {
                     quote_spanned!(span=> #events::#variant)
                 } else {
                     let args = arguments.iter().map(|arg| match arg {
@@ -592,17 +724,18 @@ impl<'markup> Emitter<'markup> {
                         CallArg::Reference(read) => quote!(#read),
                     });
                     quote_spanned!(span=> #events::#variant(#(#args),*))
-                }
+                };
+                self.owner.wrapped(event)
             }
-            (Owner::Screen { events, closures, .. }, Call::Closure(closure)) => {
+            (Owner::Screen { events, closures, .. } | Owner::Part { events, closures, .. }, Call::Closure(closure)) => {
                 let span = spans::at(closure.span());
                 closures.iter().find(|(known, _)| ptr::eq(*known, closure)).map_or_else(
                     || quote_spanned!(span=> ::core::compile_error!("an event's closure has no variant")),
-                    |(_, variant)| quote_spanned!(span=> #events::#variant),
+                    |(_, variant)| self.owner.wrapped(quote_spanned!(span=> #events::#variant)),
                 )
             }
             (Owner::Composite, Call::Raise(name)) => quote!(#name),
-            (Owner::Screen { .. }, Call::Raise(name)) => quote_spanned!(spans::at(name.span())=>
+            (Owner::Screen { .. } | Owner::Part { .. }, Call::Raise(name)) => quote_spanned!(spans::at(name.span())=>
                 ::core::compile_error!("an event of a screen calls one of its methods")
             ),
             (Owner::Composite, Call::Method { method, .. }) => quote_spanned!(spans::at(method.span())=>
@@ -731,6 +864,11 @@ fn listing(widget: TokenStream, children: TokenStream, listed: Listed, span: pro
             Listing { widget: quote!(#windowed), children: quote!(#items), built }
         }
     }
+}
+
+/// The local a part held in an `Option` is named by while it is `Some`.
+fn held() -> Ident {
+    format_ident!("part", span = spans::hidden())
 }
 
 /// The local of the key of an item built within the node at `place`, numbered by how deep it stands, so a list within
