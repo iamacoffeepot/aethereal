@@ -98,9 +98,9 @@ if [ -d "$tree/.git" ]; then
     ' sh {} +
 fi
 
-# Every commit says which session made it, at an address that resolves nowhere.
-step "git config of user.name" git config --global user.name "session $AETHEREAL_SESSION"
-step "git config of user.email" git config --global user.email "session-$AETHEREAL_SESSION@aethereal.invalid"
+# Every commit is attributed to Anthropic's Claude identity with the session number as metadata.
+step "git config of user.name" git config --global user.name "Claude [session:$AETHEREAL_SESSION]"
+step "git config of user.email" git config --global user.email "noreply@anthropic.com"
 
 # The credential helper the image's system config names answers for the hub's repository; what it answers is dropped.
 step "the credential helper" git credential fill >/dev/null <<CREDENTIAL

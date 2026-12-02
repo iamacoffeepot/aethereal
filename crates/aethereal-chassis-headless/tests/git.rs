@@ -499,7 +499,9 @@ fn the_start_script_clones_an_empty_home_then_fetches_and_leaves_the_tree_as_it_
     assert_eq!(claude_ran(&scratch, "home"), None, "nothing runs after the bootstrap");
     let config = scratch.path("home").join(".gitconfig").display().to_string();
     let author = ran(git(&work, &["config", "--file", &config, "user.name"]));
-    assert_eq!(String::from_utf8_lossy(&author.stdout).trim(), format!("session {SESSION}"));
+    assert_eq!(String::from_utf8_lossy(&author.stdout).trim(), format!("Claude [session:{SESSION}]"));
+    let email = ran(git(&work, &["config", "--file", &config, "user.email"]));
+    assert_eq!(String::from_utf8_lossy(&email.stdout).trim(), "noreply@anthropic.com");
 
     let checked_out = named(&work, "HEAD");
     assert!(fs::write(work.join("first"), b"edited").is_ok(), "the session edits its tree");
