@@ -566,7 +566,8 @@ impl Tool for EngineTools {
             ToolSheet::json::<ListEngines>(
                 LIST_ENGINES,
                 "Lists the engines linked to this hub and those that last ended. Each linked engine is listed with \
-                 its id, name, count of tools, and origin, the binary and hash it was spawned from or `External` for \
+                 its id, name, count of tools, link revision, optional build, and origin, the binary and hash it was \
+                 spawned from or `External` for \
                  one started by hand. Also lists the last engines the hub spawned that have ended (at most \
                  `most_exited`, 8 unless set), each with its binary, exit status, and its stderr: its first 1 KiB \
                  and its last 512 bytes, cut at lines, with a line saying how many lines and bytes were left out \

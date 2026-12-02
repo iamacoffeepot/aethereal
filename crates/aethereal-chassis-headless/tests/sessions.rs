@@ -3570,7 +3570,7 @@ fn linked_as(
         panic!("the engine's side connects");
     };
     assert!(stream.set_read_timeout(Some(Duration::from_secs(10))).is_ok(), "the read timeout sets");
-    send_frame(&mut stream, &Up::Hello { revision: REVISION, name: String::from(name), token });
+    send_frame(&mut stream, &Up::Hello { revision: REVISION, name: String::from(name), token, build: None });
     send_frame(&mut stream, &Up::Sheets { revision: 0, tools: Vec::new() });
     let mut listed = 0;
     waiting::until(BUDGET, || {

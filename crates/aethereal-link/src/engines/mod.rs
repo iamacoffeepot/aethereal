@@ -75,8 +75,8 @@ enum Waiting {
 enum Shows {
     /// Nothing: it has not told what it shows.
     Nothing,
-    /// The name it gave, and how many tools it holds.
-    Named { name: String, tools: u32 },
+    /// The name it gave, how many tools it holds, the link revision it spoke, and its build if reported.
+    Named { name: String, tools: u32, link_revision: u32, build: Option<String> },
 }
 
 /// Where an engine whose token was taken came from, and who asked for it.
@@ -310,7 +310,12 @@ impl Engines {
         let sender = turn.sender();
         let linked = self.linked.values_mut().find(|linked| linked.engine.id() == sender.id());
         if let Some(Linked { standing: Standing::Linked { shows, .. }, .. }) = linked {
-            *shows = Shows::Named { name: shown.name, tools: shown.tools };
+            *shows = Shows::Named {
+                name: shown.name,
+                tools: shown.tools,
+                link_revision: shown.link_revision,
+                build: shown.build,
+            };
         }
 
         Ok(())
@@ -551,7 +556,9 @@ impl Engines {
 impl Linked {
     /// What the agent is shown of it, as engine `engine`: nothing until it is linked and has told what it shows.
     fn listing(&self, engine: u32) -> Option<EngineListing> {
-        let Standing::Linked { came, shows: Shows::Named { name, tools }, granted } = &self.standing else {
+        let Standing::Linked { came, shows: Shows::Named { name, tools, link_revision, build }, granted } =
+            &self.standing
+        else {
             return None;
         };
 
@@ -559,6 +566,8 @@ impl Linked {
             engine,
             name: name.clone(),
             tools: *tools,
+            link_revision: *link_revision,
+            build: build.clone(),
             origin: came.origin(),
             trust: came.trust(),
             granted: granted.iter().copied().collect(),

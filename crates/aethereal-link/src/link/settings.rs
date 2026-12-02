@@ -29,6 +29,9 @@ pub struct LinkSettings {
     /// The most bytes of a frame, each way: past it, a set is not written and an answer is written as a refusal.
     #[flag]
     pub most_bytes: u32,
+    /// Optional build identifier (such as a git commit) reported in `Hello` and shown in the hub's `list_engines`.
+    /// Empty when the program does not report a build.
+    pub build: String,
 }
 
 impl Default for LinkSettings {
@@ -39,6 +42,7 @@ impl Default for LinkSettings {
             name: String::from("engine"),
             token: Vec::new(),
             most_bytes: 1 << 20,
+            build: String::new(),
         }
     }
 }
@@ -48,12 +52,15 @@ impl LinkSettings {
     pub fn config(&self) -> Result<LinkConfig, NoToken> {
         let bytes = <[u8; 16]>::try_from(self.token.as_slice()).map_err(|_| NoToken { bytes: self.token.len() })?;
 
+        let build = (!self.build.is_empty()).then(|| self.build.clone());
+
         Ok(LinkConfig {
             hub: self.hub.clone(),
             port: self.port,
             name: self.name.clone(),
             token: Token(bytes),
             most_bytes: self.most_bytes,
+            build,
         })
     }
 }
@@ -67,6 +74,7 @@ pub struct LinkConfig {
     pub name: String,
     pub token: Token,
     pub most_bytes: u32,
+    pub build: Option<String>,
 }
 
 /// Why `Link` did not start: its setting `token`, `--hub-token`, is not a token's 16 bytes. An engine links only with
