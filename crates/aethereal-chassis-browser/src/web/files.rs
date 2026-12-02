@@ -9,9 +9,12 @@ use aethereal_files::{
     Unread, Unremoved, Unwritten, Writing,
 };
 use js_sys::{Promise, Reflect, Uint8Array};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::future;
 use std::iter;
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
@@ -45,12 +48,54 @@ impl Default for FileUrls {
     }
 }
 
+/// The number of the next storage made, which keys its staged writes apart from another's. An atomic, as it is a
+/// static, which a page with threads could reach from any of them; it only numbers.
+static NEXT_STORAGE: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    /// Each staged write open, by the number of the storage that opened it and the number `Files` gave it. A writable
+    /// stream is a value of the page's thread and cannot cross to another, so it is kept on the thread that opened
+    /// it, which polls every job of the page's runner, rather than in the storage, which a host may share between
+    /// threads.
+    static STAGED: RefCell<HashMap<(u64, u64), StagedStream>> = RefCell::default();
+}
+
+/// A staged write open: the writable stream its parts are written to, the directory its file is in, and the file's
+/// name in it.
+struct StagedStream {
+    stream: FileSystemWritableFileStream,
+    directory: FileSystemDirectoryHandle,
+    name: String,
+    /// Whether the file was made as the staged write was opened, so is removed again when it is discarded: the
+    /// origin private file system makes a file to open a writable stream on it.
+    made: bool,
+}
+
+impl StagedStream {
+    /// Aborts the stream, which leaves its file as it was, and removes the file when the staged write made it.
+    async fn discard(self) -> Result<(), Unwritten> {
+        // What the abort answers changes nothing of the file.
+        let _ = JsFuture::from(self.stream.abort()).await;
+        self.unmake().await
+    }
+
+    /// Removes the file when the staged write made it, as it was missing before.
+    async fn unmake(&self) -> Result<(), Unwritten> {
+        if self.made {
+            JsFuture::from(self.directory.remove_entry(&self.name)).await.map_err(|error| refused(&error))?;
+        }
+
+        Ok(())
+    }
+}
+
 /// The browser's storage (ADR-0032, ADR-0039, ADR-0054): each asset and module fetched from beneath its URL, the
 /// modules listed from the [`Manifest`] beneath theirs, and each save read, written, and removed in the origin private
 /// file system, whose writable stream replaces a file whole as it is closed, or, keeping its data, appends to it, and
-/// whose directory removes an entry by its name. Each is a promise the page's event loop drives. A range of an asset or
-/// a module is fetched with a `Range` header, and one of a save is a slice of its file. A page served beside its assets
-/// and its code, an artifact among them, reads them with no setting.
+/// whose directory removes an entry by its name. A staged write is one writable stream, written part by part and closed
+/// as it is committed. Each is a promise the page's event loop drives. A range of an asset or a module is fetched with a
+/// `Range` header, and one of a save is a slice of its file. A page served beside its assets and its code, an artifact
+/// among them, reads them with no setting. Dropping it aborts each staged write it holds open.
 pub struct Fetching {
     /// The URL of the program's assets, with no `/` at its end.
     assets: String,
@@ -58,6 +103,8 @@ pub struct Fetching {
     code: String,
     /// The engine's budget for blobs, which a range asking more is refused past before it is fetched.
     most_bytes: usize,
+    /// The number its staged writes are kept under.
+    staging: u64,
 }
 
 impl Fetching {
@@ -68,6 +115,32 @@ impl Fetching {
             assets: String::from(urls.assets.trim_end_matches('/')),
             code: String::from(urls.code.trim_end_matches('/')),
             most_bytes,
+            staging: NEXT_STORAGE.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+
+    /// The staged write `number` it holds open, taken out: none when it holds none.
+    fn take_staged(&self, number: u64) -> Option<StagedStream> {
+        STAGED.with_borrow_mut(|staged| staged.remove(&(self.staging, number)))
+    }
+
+    /// The stream of the staged write `number` it holds open: none when it holds none.
+    fn stream(&self, number: u64) -> Option<FileSystemWritableFileStream> {
+        STAGED.with_borrow(|staged| staged.get(&(self.staging, number)).map(|open| open.stream.clone()))
+    }
+}
+
+/// Aborts each staged write it holds open, which no commit or discard will now come for.
+impl Drop for Fetching {
+    fn drop(&mut self) {
+        let open: Vec<StagedStream> = STAGED.with_borrow_mut(|staged| {
+            staged.extract_if(|(storage, _), _| *storage == self.staging).map(|(_, open)| open).collect()
+        });
+        for staged in open {
+            // The page's event loop drives each abort on, though no one waits on it.
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ = staged.discard().await;
+            });
         }
     }
 }
@@ -126,6 +199,61 @@ impl Storage for Fetching {
             Namespace::Assets | Namespace::Code => Box::pin(future::ready(Err(Unremoved::ReadOnly))),
             Namespace::Save => Box::pin(remove_saved(path)),
         }
+    }
+
+    fn open_staged<'a>(&'a self, number: u64, namespace: Namespace, path: &'a FilePath) -> Writing<'a> {
+        match namespace {
+            Namespace::Assets | Namespace::Code => Box::pin(future::ready(Err(Unwritten::ReadOnly))),
+            Namespace::Save => Box::pin(async move {
+                let opened = open_staged(path).await?;
+                STAGED.with_borrow_mut(|staged| staged.insert((self.staging, number), opened));
+
+                Ok(())
+            }),
+        }
+    }
+
+    fn write_staged(&self, number: u64, bytes: Vec<u8>) -> Writing<'_> {
+        Box::pin(async move {
+            let stream = self.stream(number).ok_or(Unwritten::Failed)?;
+            let written = match stream.write_with_u8_array(&bytes) {
+                Ok(writing) => JsFuture::from(writing).await.map(drop),
+                Err(error) => Err(error),
+            };
+            // A part that failed may have left some of its bytes in the stream, so the staged write is aborted.
+            if written.is_err() {
+                if let Some(open) = self.take_staged(number) {
+                    let _ = open.discard().await;
+                }
+                return Err(Unwritten::Failed);
+            }
+
+            Ok(())
+        })
+    }
+
+    fn commit_staged(&self, number: u64) -> Writing<'_> {
+        Box::pin(async move {
+            let open = self.take_staged(number).ok_or(Unwritten::Failed)?;
+            let closed = JsFuture::from(open.stream.close()).await;
+            if let Err(error) = closed {
+                // A stream that did not close left its file as it was.
+                let _ = open.unmake().await;
+                return Err(Unwritten::from(refused(&error)));
+            }
+
+            Ok(())
+        })
+    }
+
+    fn discard_staged(&self, number: u64) -> Writing<'_> {
+        Box::pin(async move {
+            let Some(open) = self.take_staged(number) else {
+                return Ok(());
+            };
+
+            open.discard().await
+        })
     }
 
     fn list(&self, namespace: Namespace) -> Listing<'_> {
@@ -471,6 +599,38 @@ async fn write_saved(path: &FilePath, bytes: Vec<u8>) -> Result<(), Unwritten> {
     JsFuture::from(stream.close()).await.map_err(|error| Unwritten::from(refused(&error)))?;
 
     Ok(())
+}
+
+/// Opens a writable stream on the save at `path`, making the directories it names, and the file when it is missing.
+async fn open_staged(path: &FilePath) -> Result<StagedStream, Unwritten> {
+    let (directory, name) = directory_of(path, true).await?;
+    let found: Result<FileSystemFileHandle, Refused> = resolved(directory.get_file_handle(name)).await;
+    let (handle, made) = match found {
+        Ok(handle) => (handle, false),
+        Err(Refused::Missing) => {
+            let options = FileSystemGetFileOptions::new();
+            options.set_create(true);
+            (resolved(directory.get_file_handle_with_options(name, &options)).await?, true)
+        }
+        Err(refused) => return Err(Unwritten::from(refused)),
+    };
+    let name = String::from(name);
+    let writable = match check_writable(&handle) {
+        Ok(()) => resolved::<FileSystemWritableFileStream>(handle.create_writable()).await,
+        Err(refused) => Err(refused),
+    };
+    let stream = match writable {
+        Ok(stream) => stream,
+        Err(refused) => {
+            // A file made for a stream that never opened is removed again; what the removal answers changes nothing.
+            if made {
+                let _ = JsFuture::from(directory.remove_entry(&name)).await;
+            }
+            return Err(Unwritten::from(refused));
+        }
+    };
+
+    Ok(StagedStream { stream, directory, name, made })
 }
 
 /// Appends `bytes` after what the save at `path` holds, making it and the directories it names when they are missing.

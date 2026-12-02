@@ -208,8 +208,9 @@ pub type Removing<'a> = Pin<Box<dyn Future<Output = Result<(), Unremoved>> + 'a>
 /// A read, a write, a removal, or a listing never blocks the thread that polls it: a host whose work blocks does it on
 /// threads of its own, and wakes each once it is done.
 ///
-/// It need promise no order between two writes or removals of one file: [`Files`](crate::Files) asks it one of a file
-/// at a time, the next once the one before is answered (ADR-0032, ADR-0039).
+/// It need promise no order between two changes of one file, writes, removals, or staged writes: [`Files`](crate::Files)
+/// asks it one change of a file at a time, the next once the one before is answered, and holds a file's other changes
+/// while a staged write of it is open (ADR-0032, ADR-0039).
 pub trait Storage: Send + Sync {
     /// Reads the whole file at `path` in `namespace` into a buffer taken from `lent`, the buffers its job was lent,
     /// with [`Spares::take`] once it knows the file's size, so the file lands in one of them when it fits by the rule
@@ -245,6 +246,27 @@ pub trait Storage: Send + Sync {
     /// file at it, or a directory, is [`Unremoved::Missing`], and a namespace that is not written is refused
     /// [`Unremoved::ReadOnly`]. The directories its path names are left as they are.
     fn remove<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Removing<'a>;
+
+    /// Opens a staged write of the file at `path` in `namespace`, as `number`, a number [`Files`](crate::Files)
+    /// gives no other staged write while this one is open, making the directories its path names (ADR-0039). What its
+    /// parts write lands nowhere a reader sees until it is committed: natively, in a sibling of the file; in a
+    /// browser, in an origin private file system's writable stream, which keeps what it is written beside the file. A
+    /// namespace that is not written is refused [`Unwritten::ReadOnly`].
+    fn open_staged<'a>(&'a self, number: u64, namespace: Namespace, path: &'a FilePath) -> Writing<'a>;
+
+    /// Writes `bytes` after what the staged write `number` holds. One that fails leaves the staged write as it stands,
+    /// to be discarded. [`Files`](crate::Files) asks it one part of a staged write at a time, the next once the one
+    /// before is answered. A staged write that is not open fails.
+    fn write_staged(&self, number: u64, bytes: Vec<u8>) -> Writing<'_>;
+
+    /// Lands what the staged write `number` holds as the whole file it was opened for, which a reader sees as it was
+    /// or as all of it, and ends the staged write. One that fails ends it too, and leaves the file as it was. A staged
+    /// write that is not open fails.
+    fn commit_staged(&self, number: u64) -> Writing<'_>;
+
+    /// Ends the staged write `number` and lets go of what it holds, the file it was opened for left as it was. A
+    /// staged write that is not open, as one already ended, is discarded already.
+    fn discard_staged(&self, number: u64) -> Writing<'_>;
 
     /// Lists the files of `namespace` its listing holds ([`Namespace::listing`]): natively, of the files directly in
     /// its directory; in a browser, of the paths its [`Manifest`](crate::Manifest) names. A namespace that is not

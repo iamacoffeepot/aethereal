@@ -11,7 +11,7 @@ use aethereal_actor::{
 use aethereal_data::{Budget, FilePath, Schema, SchemaNodes, from_bytes, from_json, to_bytes, to_json};
 use aethereal_files::{
     ByteRange, Files, FilesConfig, Listing, Namespace, Read, ReadPart, Reading, ReadingPart, Removing, Storage, Unread,
-    Unremoved, Writing,
+    Unremoved, Unwritten, Writing,
 };
 use aethereal_library::Library;
 use aethereal_render::Renderer;
@@ -302,6 +302,22 @@ impl Storage for MemoryCode {
         let removed = self.files.lock().unwrap_or_else(PoisonError::into_inner).remove(path);
 
         Box::pin(future::ready(removed.map(drop).ok_or(Unremoved::Missing)))
+    }
+
+    fn open_staged<'a>(&'a self, _: u64, _: Namespace, _: &'a FilePath) -> Writing<'a> {
+        Box::pin(future::ready(Err(Unwritten::Unavailable)))
+    }
+
+    fn write_staged(&self, _: u64, _: Vec<u8>) -> Writing<'_> {
+        Box::pin(future::ready(Err(Unwritten::Unavailable)))
+    }
+
+    fn commit_staged(&self, _: u64) -> Writing<'_> {
+        Box::pin(future::ready(Err(Unwritten::Unavailable)))
+    }
+
+    fn discard_staged(&self, _: u64) -> Writing<'_> {
+        Box::pin(future::ready(Err(Unwritten::Unavailable)))
     }
 
     fn list(&self, _: Namespace) -> Listing<'_> {

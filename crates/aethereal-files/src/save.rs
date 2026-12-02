@@ -1,6 +1,6 @@
 //! The job that writes a file: made by the file capability alone (ADR-0039).
 
-use crate::{FileWritten, Namespace, Storage, Unwritten, Writes};
+use crate::{FileWritten, Namespace, Storage, Writes};
 use aethereal_actor::{Bytes, Fault, Job, Runner, Running};
 use aethereal_data::{Bound, FilePath};
 
@@ -40,13 +40,7 @@ impl Job for Save {
             Writes::Whole => storage.write(namespace, &path, bytes).await,
             Writes::Append => storage.append(namespace, &path, bytes).await,
         };
-        let done = match written {
-            Ok(()) => FileWritten::Written,
-            Err(Unwritten::ReadOnly) => FileWritten::ReadOnly,
-            Err(Unwritten::Unavailable) => FileWritten::Unavailable,
-            Err(Unwritten::Failed) => FileWritten::Failed,
-        };
 
-        Ok(done)
+        Ok(FileWritten::of(written))
     }
 }
