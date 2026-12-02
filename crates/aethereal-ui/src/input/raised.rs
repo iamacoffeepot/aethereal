@@ -44,6 +44,22 @@ impl<E: Copy> Raised<E> {
     }
 }
 
+impl<E> Raised<E> {
+    /// It, raising `event` in place of its own, with the same hand: what a screen hands a part it holds, its own
+    /// event's variant for the part unwrapped to the part's event inside it.
+    #[must_use]
+    pub fn with_event<F>(self, event: F) -> Raised<F> {
+        match self {
+            Self::Event(_) => Raised::Event(event),
+            Self::Text(_, text) => Raised::Text(event, text),
+            Self::Flag(_, on) => Raised::Flag(event, on),
+            Self::Number(_, value) => Raised::Number(event, value),
+            Self::Index(_, index) => Raised::Index(event, index),
+            Self::Dropped(_, payload) => Raised::Dropped(event, payload),
+        }
+    }
+}
+
 /// A screen's event, held without its type.
 #[derive(Debug)]
 pub struct Erased(Box<dyn Any + Send>);

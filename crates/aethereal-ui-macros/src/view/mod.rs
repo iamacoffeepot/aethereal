@@ -10,8 +10,8 @@
 //!     ──> aethereal_ui::screen!(Inventory, ui);
 //! ```
 
-mod check;
-mod emit;
+pub mod check;
+pub mod emit;
 mod parse;
 
 use crate::markup::{self, Element, Scope};

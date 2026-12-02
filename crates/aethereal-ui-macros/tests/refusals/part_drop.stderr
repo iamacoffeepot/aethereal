@@ -1,0 +1,5 @@
+error: a part takes no drops: a drop is a screen actor's, which other actors mail; give `drop` to an element of the screen around the part
+ --> tests/refusals/part_drop.rs:3:34
+  |
+3 |     Column { Text { drop => self.place(), "Shelf" } }
+  |                                  ^^^^^

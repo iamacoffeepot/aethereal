@@ -1,0 +1,5 @@
+error: a part drags nothing: a drag ends in a drop, which is a screen actor's; give `drag` to an element of the screen around the part
+ --> tests/refusals/part_drag.rs:3:27
+  |
+3 |     Column { Text { drag: self.item, "Item" } }
+  |                           ^^^^

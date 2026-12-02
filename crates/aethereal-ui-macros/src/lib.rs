@@ -5,10 +5,11 @@
 //! view!   { Screen, field, Root { … } } ──> the screen's event enum, one `impl View`, and `screen!(Screen, field)`
 //! style!  { pub name: base { prop: value, … } … } ──> one `pub fn name() -> Style` for each style
 //! widget! { struct Name { param: Type } raises ev; Root { … } } ──> the composite's type, and how it builds its tree
+//! part!   { Name, (prop: Type) -> Out, Root { … } } ──> the part's event enum, its props, and one `impl Part`
 //! #[events] impl Screen { fn method(…) } ──> the types of each method's arguments, which the event enum holds
 //! ```
 //!
-//! The markup `view!` and `widget!` share is in its `markup` module: each is parsed into elements, checked, and written out as
+//! The markup `view!`, `part!`, and `widget!` share is in its `markup` module: each is parsed into elements, checked, and written out as
 //! the runtime's own calls, each carrying the span of the markup that wrote it, so a rustc error on generated code
 //! points at the markup. What a macro checks itself, it refuses with a `compile_error!` at the offending token.
 //!
@@ -17,6 +18,7 @@
 
 mod events;
 mod markup;
+mod part;
 mod spans;
 mod style;
 mod view;
@@ -49,6 +51,16 @@ pub fn style(input: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn widget(input: TokenStream) -> TokenStream {
     widget::expand(input.into()).into()
+}
+
+/// A part of a screen, written as markup beside the plain struct that holds its state: its type, optionally its props,
+/// `(name: Type, …)`, and what it hands up, `-> Type`, then the root of its tree. It expands to the part's event enum,
+/// `{Part}Event`, its props, `{Part}Props`, and one `impl Part`, whose `build` builds its tree, each event wrapped
+/// into its holder's, and whose `on` calls the method each event names. A screen or another part holds it in a field
+/// and places it in its own markup, `self.paint: Paint { palette: self.palette, out => self.painted() }`.
+#[proc_macro]
+pub fn part(input: TokenStream) -> TokenStream {
+    part::expand(input.into()).into()
 }
 
 /// Declares the types of the arguments of the methods in this impl, after the turn, so a screen's `view!` names them

@@ -1,0 +1,5 @@
+error: a node is named in a screen's view: a part is placed wherever its holder places it, so one of its own nodes has no one path; name an element of the screen
+ --> tests/refusals/part_name.rs:3:27
+  |
+3 |     Column { Text { name: swatch, "Swatch" } }
+  |                           ^^^^^^

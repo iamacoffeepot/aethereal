@@ -1,4 +1,6 @@
-//! A screen's markup written out: its event enum, its `impl View`, and the call of `screen!`.
+//! A screen's markup written out: its event enum, its `impl View`, and the call of `screen!`. The enum's variants and
+//! the arms of `on` are written here for a part's `part!` too, a part's arms taking no turn and answering what the part
+//! hands up.
 //!
 //! ```text
 //! pub enum InventoryEvent { Select(<Inventory as __InventoryEventArgs>::select_0), Place(…), Discard }
@@ -29,35 +31,21 @@
 //! ```
 
 use super::View;
-use super::check::{self, Handler, Taking, Variant};
+use super::check::{self, Handler, Out, Taking, Variant};
 use crate::events;
-use crate::markup::{Emitter, Named, Owner, variant};
+use crate::markup::{Embed, Emitter, Named, Owner, variant};
 use crate::spans;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote, quote_spanned};
-use syn::ExprClosure;
 use syn::spanned::Spanned;
+use syn::{ExprClosure, Ident, parse_quote};
 
 /// The expansion of `view`, whose events call `variants`.
-pub fn view(view: &View, variants: &[Variant]) -> TokenStream {
+pub(super) fn view(view: &View, variants: &[Variant]) -> TokenStream {
     let View { screen, field, root } = view;
     let events = format_ident!("{screen}Event", span = screen.span());
-    let arguments = events::arguments(screen);
-    let definitions = variants.iter().map(|Variant { name, handler }| match handler {
-        Handler::Method { method, arguments: 0, .. } => quote_spanned!(spans::at(method.span())=> #name),
-        Handler::Method { method, arguments: count, .. } => {
-            let types = (0..*count).map(|at| {
-                let alias = events::alias(method, at);
-                quote_spanned!(spans::at(method.span())=> <#screen as #arguments>::#alias)
-            });
-            quote!(#name(#(#types),*))
-        }
-        Handler::Closure { closure, .. } => {
-            let documented = format!("`{}`", quote!(#closure));
-            quote!(#[doc = #documented] #name)
-        }
-    });
-    let arms = variants.iter().map(|variant| arm(&events, variant));
+    let definitions = definitions(screen, variants);
+    let arms = variants.iter().map(|variant| arm(&events, variant, Taker::Screen));
     let empty = variants.is_empty();
     let quiet = if empty {
         quote!(let _ = turn;)
@@ -68,8 +56,10 @@ pub fn view(view: &View, variants: &[Variant]) -> TokenStream {
     let emitter = Emitter::new(Owner::Screen { events: &events, field, closures: &closures });
     let tree = emitter.root(root);
     let nodes = nodes(screen, &emitter.into_named());
-    let documented =
-        format!("The events of `{screen}`'s markup, one for each method they call and each closure they run.");
+    let documented = format!(
+        "The events of `{screen}`'s markup, one for each method they call, each part it places, and each closure they \
+         run."
+    );
 
     quote! {
         #[doc = #documented]
@@ -105,9 +95,51 @@ pub fn view(view: &View, variants: &[Variant]) -> TokenStream {
     }
 }
 
+/// The variants of the event enum of `owner`, a screen or a part, whose events call `variants`: a method's holds the
+/// arguments its view copies, each typed as `#[events]` declares it on `owner`; a part's holds the part's event, then
+/// the arguments its `out`'s method copies; and a closure's holds nothing.
+pub fn definitions(owner: &Ident, variants: &[Variant]) -> Vec<TokenStream> {
+    let arguments = events::arguments(owner);
+    let copied = |method: &Ident, count: usize| {
+        (0..count)
+            .map(|at| {
+                let alias = events::alias(method, at);
+                quote_spanned!(spans::at(method.span())=> <#owner as #arguments>::#alias)
+            })
+            .collect::<Vec<_>>()
+    };
+
+    variants
+        .iter()
+        .map(|Variant { name, handler }| match handler {
+            Handler::Method { method, arguments: 0, .. } => quote_spanned!(spans::at(method.span())=> #name),
+            Handler::Method { method, arguments: count, .. } => {
+                let types = copied(method, *count);
+                quote!(#name(#(#types),*))
+            }
+            Handler::Closure { closure, .. } => {
+                let documented = format!("`{}`", quote!(#closure));
+                quote!(#[doc = #documented] #name)
+            }
+            Handler::Part { embed, out } => {
+                let part = &embed.part;
+                let types = match out {
+                    Out::Method { method, arguments } => copied(method, *arguments),
+                    Out::Dropped | Out::Closure(_) => Vec::new(),
+                };
+                let documented = format!("An event of the part `{}`.", embed.written());
+                quote_spanned!(spans::at(embed.this.span)=>
+                    #[doc = #documented]
+                    #name(<#part as ::aethereal_ui::Part>::Event, #(#types),*)
+                )
+            }
+        })
+        .collect()
+}
+
 /// The node enum of `screen`, whose markup names `named`: a variant for each, holding the key of each item it stands
 /// within, outermost first, and the key path the view builds it at; nothing when the markup names no node.
-fn nodes(screen: &syn::Ident, named: &[Named]) -> TokenStream {
+fn nodes(screen: &Ident, named: &[Named]) -> TokenStream {
     if named.is_empty() {
         return TokenStream::new();
     }
@@ -156,25 +188,41 @@ fn nodes(screen: &syn::Ident, named: &[Named]) -> TokenStream {
     }
 }
 
-/// The arm of `on` that calls `variant`'s method, or runs its closure.
-fn arm(events: &syn::Ident, variant: &Variant<'_>) -> TokenStream {
+/// Whose `on` an arm is written in: a screen's, which takes its turn and answers a `Result`, or a part's, which takes
+/// no turn and answers what it hands up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Taker {
+    Screen,
+    Part(Output),
+}
+
+/// Whether a part hands anything up to its holder: what its methods return is read as its output, or must be `()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Output {
+    Nothing,
+    Handed,
+}
+
+/// The arm of `on`, `taker`'s, that calls `variant`'s method, runs its closure, or hands its part its event.
+pub fn arm(events: &Ident, variant: &Variant<'_>, taker: Taker) -> TokenStream {
     let name = &variant.name;
     let (method, arguments, taking) = match &variant.handler {
         Handler::Method { method, arguments, taking } => (method, *arguments, *taking),
-        Handler::Closure { closure, taking } => return run(events, name, closure, *taking),
+        Handler::Closure { closure, taking } => return run(events, name, closure, *taking, taker),
+        Handler::Part { embed, out } => return part(events, name, embed, out, taker),
     };
     let span = spans::at(method.span());
-    let copied: Vec<_> = (0..arguments).map(|at| format_ident!("a{at}", span = spans::hidden())).collect();
+    let copied = copied(arguments);
     let pattern = if copied.is_empty() {
         quote!(#events::#name)
     } else {
         quote!(#events::#name(#(#copied),*))
     };
-    match taking {
-        Taking::Handed => quote_spanned!(span=>
+    match (taker, taking) {
+        (Taker::Screen, Taking::Handed) => quote_spanned!(span=>
             #pattern => ::aethereal_ui::Method::call(Self::#method, self, turn, (#(#copied,)*), raised),
         ),
-        Taking::Payload => quote_spanned!(span=>
+        (Taker::Screen, Taking::Payload) => quote_spanned!(span=>
             #pattern => match raised {
                 ::aethereal_ui::Raised::Dropped(_, payload) => {
                     ::aethereal_ui::dropped(turn, &payload, |turn, payload| self.#method(turn, #(#copied,)* payload))
@@ -182,19 +230,155 @@ fn arm(events: &syn::Ident, variant: &Variant<'_>) -> TokenStream {
                 unmatched => ::aethereal_ui::unmatched(turn, &unmatched),
             },
         ),
+        (Taker::Part(output), Taking::Handed) => {
+            let ran = quote_spanned!(span=>
+                ::aethereal_ui::PartMethod::call(Self::#method, self, (#(#copied,)*), raised)
+            );
+            let finished = finished(&ran, output);
+            quote_spanned!(span=> #pattern => #finished,)
+        }
+        (Taker::Part(_), Taking::Payload) => quote_spanned!(span=>
+            #pattern => ::core::compile_error!("a part takes no drops"),
+        ),
     }
 }
 
-/// The arm of `on` that runs `closure`, its variant `name`: with no parameter whatever its widget hands, or at a drag's
-/// end for its payload; with one, what its widget hands, by the parameter's type.
-fn run(events: &syn::Ident, name: &syn::Ident, closure: &ExprClosure, taking: Taking) -> TokenStream {
-    let span = spans::at(closure.span());
-    // `handed` takes the event to read its hand out of it; the others only look at which event it is.
-    let (runner, raised) = match (taking, closure.inputs.is_empty()) {
-        (Taking::Payload, _) => (quote_spanned!(span=> ended), quote!(&raised)),
-        (Taking::Handed, true) => (quote_spanned!(span=> plain), quote!(&raised)),
-        (Taking::Handed, false) => (quote_spanned!(span=> handed), quote!(raised)),
+/// The locals of `count` arguments a variant copied.
+fn copied(count: usize) -> Vec<Ident> {
+    (0..count).map(|at| format_ident!("a{at}", span = spans::hidden())).collect()
+}
+
+/// What a part's `on` answers for `ran`, the `Option` of what its method or closure returned when it ran: read as its
+/// output by `PartResult`, or, for a part that hands up nothing, nothing, its methods returning `()`.
+fn finished(ran: &TokenStream, output: Output) -> TokenStream {
+    match output {
+        Output::Handed => quote!(::core::option::Option::and_then(#ran, ::aethereal_ui::PartResult::into_output)),
+        Output::Nothing => quote!(::core::option::Option::and_then(#ran, |()| ::core::option::Option::None)),
+    }
+}
+
+/// The arm of `on`, `taker`'s, that hands the event of the part `embed` places, its variant `name`, to the part, then
+/// what it hands up to `out`: the holder's method, after the arguments its variant copied, or its closure.
+///
+/// ```text
+/// event @ BarEvent::Paint(inner, a0) => {
+///     let out = <Paint as Part>::on(&mut self.paint, raised.with_event(inner));   // or, held in an `Option`, if `Some`
+///     match out { Some(out) => Method::call(Self::painted, self, turn, (a0, out), Raised::Event(event)), None => Ok(()) }
+/// }
+/// ```
+fn part(events: &Ident, name: &Ident, embed: &Embed, out: &Out<'_>, taker: Taker) -> TokenStream {
+    let span = spans::at(embed.this.span);
+    let ty = &embed.part;
+    let place = embed.place();
+    let [inner, handed, event, held] =
+        ["inner", "out", "event", "part"].map(|name| format_ident!("{name}", span = spans::hidden()));
+    let given = quote!(::aethereal_ui::Raised::with_event(raised, #inner));
+    let on = if embed.optional.is_some() {
+        quote_spanned!(span=> match &mut #place {
+            ::core::option::Option::Some(#held) => <#ty as ::aethereal_ui::Part>::on(#held, #given),
+            ::core::option::Option::None => ::core::option::Option::None,
+        })
+    } else {
+        quote_spanned!(span=> <#ty as ::aethereal_ui::Part>::on(&mut #place, #given))
+    };
+    let copied = match out {
+        Out::Method { arguments, .. } => copied(*arguments),
+        Out::Dropped | Out::Closure(_) => Vec::new(),
+    };
+    let bound = match out {
+        Out::Method { .. } => quote!(#event @),
+        Out::Dropped | Out::Closure(_) => quote!(),
+    };
+    let pattern = quote!(#bound #events::#name(#inner, #(#copied),*));
+    let none = match taker {
+        Taker::Screen => quote!(::core::result::Result::Ok(())),
+        Taker::Part(_) => quote!(::core::option::Option::None),
+    };
+    let answered = match (out, taker) {
+        (Out::Dropped, _) => quote!({
+            let _ = #handed;
+            #none
+        }),
+        (Out::Method { method, .. }, Taker::Screen) => quote_spanned!(spans::at(method.span())=>
+            match #handed {
+                ::core::option::Option::Some(#handed) => ::aethereal_ui::Method::call(
+                    Self::#method,
+                    self,
+                    turn,
+                    (#(#copied,)* #handed,),
+                    ::aethereal_ui::Raised::Event(#event),
+                ),
+                ::core::option::Option::None => #none,
+            }
+        ),
+        (Out::Method { method, .. }, Taker::Part(output)) => {
+            let ran = quote_spanned!(spans::at(method.span())=> ::aethereal_ui::PartMethod::call(
+                Self::#method,
+                self,
+                (#(#copied,)* #handed,),
+                ::aethereal_ui::Raised::Event(#event),
+            ));
+            let finished = finished(&ran, output);
+            quote!(match #handed {
+                ::core::option::Option::Some(#handed) => #finished,
+                ::core::option::Option::None => #none,
+            })
+        }
+        (Out::Closure(closure), Taker::Screen) => {
+            let closure = taking_one(closure);
+            quote_spanned!(spans::at(closure.span())=> ::aethereal_ui::output(#handed, #closure))
+        }
+        (Out::Closure(closure), Taker::Part(output)) => {
+            let closure = taking_one(closure);
+            let ran = quote_spanned!(spans::at(closure.span())=> ::core::option::Option::map(#handed, #closure));
+            finished(&ran, output)
+        }
     };
 
-    quote_spanned!(span=> #events::#name => ::aethereal_ui::#runner(turn, #raised, #closure),)
+    quote_spanned!(span=> #pattern => {
+        let #handed = #on;
+        #answered
+    })
+}
+
+/// `closure`, an `out`'s, taking what its part hands up: as written when it takes a parameter, and given one it
+/// ignores, `_`, when it takes none.
+fn taking_one(closure: &ExprClosure) -> ExprClosure {
+    let mut taking = closure.clone();
+    if taking.inputs.is_empty() {
+        taking.inputs.push(parse_quote!(_));
+    }
+
+    taking
+}
+
+/// The arm of `on`, `taker`'s, that runs `closure`, its variant `name`: with no parameter whatever its widget handed,
+/// or at a drag's end for its payload; with one, what its widget hands, by the parameter's type.
+fn run(events: &Ident, name: &Ident, closure: &ExprClosure, taking: Taking, taker: Taker) -> TokenStream {
+    let span = spans::at(closure.span());
+    let with_hand = !closure.inputs.is_empty();
+    // `handed` takes the event to read its hand out of it; the others only look at which event it is.
+    match (taker, taking) {
+        (Taker::Screen, Taking::Payload) => {
+            quote_spanned!(span=> #events::#name => ::aethereal_ui::ended(turn, &raised, #closure),)
+        }
+        (Taker::Screen, Taking::Handed) if with_hand => {
+            quote_spanned!(span=> #events::#name => ::aethereal_ui::handed(turn, raised, #closure),)
+        }
+        (Taker::Screen, Taking::Handed) => {
+            quote_spanned!(span=> #events::#name => ::aethereal_ui::plain(turn, &raised, #closure),)
+        }
+        (Taker::Part(output), Taking::Handed) => {
+            let ran = if with_hand {
+                quote_spanned!(span=> ::aethereal_ui::part_handed(raised, #closure))
+            } else {
+                quote_spanned!(span=> ::aethereal_ui::part_plain(&raised, #closure))
+            };
+            let finished = finished(&ran, output);
+            quote_spanned!(span=> #events::#name => #finished,)
+        }
+        (Taker::Part(_), Taking::Payload) => {
+            quote_spanned!(span=> #events::#name => ::core::compile_error!("a part takes no drops"),)
+        }
+    }
 }

@@ -4,10 +4,14 @@
 //! An inline closure, `|| self.wide = !self.wide` or `|v| self.body = v`, is a variant of its own that holds nothing,
 //! `Action0`, `Action1`, … in the order the closures are written.
 //!
+//! A part the markup places, `self.paint: Paint { … }`, is a variant of its own, named by the fields that hold it,
+//! `Paint`, holding the part's event and the arguments its `out`'s method copies; `part!` writes a part's enum the same
+//! way.
+//!
 //! A method called by two events is one variant, so every call of it copies as many arguments, and is a widget's event
 //! or a drop alike: a drop's method takes the payload after them, and a widget's event's the value its widget hands.
 
-use crate::markup::{Call, Dropping, Element, Head, Names, Naming, Scope, variant};
+use crate::markup::{Call, Dropping, Element, Embed, Head, Kind, Names, Naming, Scope, variant};
 use quote::format_ident;
 use syn::{ExprClosure, Ident};
 
@@ -61,6 +65,18 @@ pub enum Handler<'markup> {
     Method { method: Ident, arguments: usize, taking: Taking },
     /// Runs an inline closure, with what comes with it when it takes a parameter.
     Closure { closure: &'markup ExprClosure, taking: Taking },
+    /// Hands the event of a part `embed` places to the part, then what it hands up to `out`.
+    Part { embed: &'markup Embed, out: Out<'markup> },
+}
+
+/// What takes what a part hands up: its element's `out`.
+pub enum Out<'markup> {
+    /// Nothing: no `out` is written, and what the part hands up is dropped.
+    Dropped,
+    /// A method of the holder, with as many arguments as the view copies for it, then what the part hands up.
+    Method { method: Ident, arguments: usize },
+    /// An inline closure, run in the holder's place, with what the part hands up when it takes a parameter.
+    Closure(&'markup ExprClosure),
 }
 
 /// What a variant's method takes after the arguments the view copied.
@@ -73,18 +89,35 @@ pub enum Taking {
 }
 
 /// The variants of the events in the markup whose root is `root`: one for each method, in the order the methods are
-/// first called, then one for each inline closure, in the order written, `Action0`, `Action1`, …, each numbered past
+/// first called, and one for each part it places, by the fields that hold it, in markup order; then one for each
+/// inline closure, in the order written, `Action0`, `Action1`, …, each numbered past
 /// any name a method's variant takes.
 ///
 /// # Errors
 ///
-/// A method called with two counts of arguments, or by a widget's event and a drop; or a closure that takes a
-/// parameter at a drag's end, which hands a payload rather than a value a closure takes.
+/// A method called with two counts of arguments, or by a widget's event and a drop; a closure that takes a
+/// parameter at a drag's end, which hands a payload rather than a value a closure takes; or a part placed twice, or
+/// whose variant is a method's.
 pub fn variants(root: &Element) -> syn::Result<Vec<Variant<'_>>> {
     let mut variants: Vec<Variant<'_>> = Vec::new();
     let mut closures: Vec<(&ExprClosure, Taking)> = Vec::new();
     let mut stack = vec![root];
     while let Some(element) = stack.pop() {
+        if let Kind::Part(embed) = &element.kind {
+            let out = match element.events.first().map(|event| &event.call) {
+                Some(Call::Method { method, arguments, .. }) => {
+                    Out::Method { method: method.clone(), arguments: arguments.len() }
+                }
+                Some(Call::Closure(closure)) => Out::Closure(closure),
+                Some(Call::Raise(_)) | None => Out::Dropped,
+            };
+            let variant = Variant { name: embed.variant(), handler: Handler::Part { embed, out } };
+            if let Some(known) = variants.iter().find(|known| known.name == variant.name) {
+                known.agrees(&variant)?;
+            }
+            variants.push(variant);
+            continue;
+        }
         let handed = element.events.iter().map(|event| (&event.call, Taking::Handed));
         let dropped = match &element.drop {
             Dropping::Refuses => None,
@@ -138,7 +171,7 @@ pub fn closures<'variants, 'markup>(
         .iter()
         .filter_map(|variant| match variant.handler {
             Handler::Closure { closure, .. } => Some((closure, &variant.name)),
-            Handler::Method { .. } => None,
+            Handler::Method { .. } | Handler::Part { .. } => None,
         })
         .collect()
 }
@@ -170,6 +203,23 @@ pub fn names(root: &Element) -> syn::Result<()> {
 impl Variant<'_> {
     /// Refuses `other`, a later call of the same method, if it disagrees with this one.
     fn agrees(&self, other: &Self) -> syn::Result<()> {
+        if let Handler::Part { embed, .. } = &other.handler {
+            let message = format!(
+                "`{}` is placed here and its variant, `{}`, stands before: a part is placed once, and its variant is \
+                 its own",
+                embed.written(),
+                other.name
+            );
+            return Err(syn::Error::new(embed.this.span, message));
+        }
+        if let Handler::Part { embed, .. } = &self.handler {
+            let message = format!(
+                "`{}` names the variant of the part `{}` placed: a method's variant is its own",
+                other.name,
+                embed.written()
+            );
+            return Err(syn::Error::new(other.name.span(), message));
+        }
         let (
             Handler::Method { arguments, taking, .. },
             Handler::Method { method, arguments: other_arguments, taking: other_taking },

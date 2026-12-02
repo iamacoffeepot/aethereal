@@ -161,6 +161,16 @@ pub fn ended<A: View, R: EventResult>(
     }
 }
 
+/// Runs `action`, an inline closure of a screen's markup a part it places hands its output to, `out => |tag| self.tag =
+/// tag`, with that output, when the part hands one up: what a generated [`View::on`] calls for it.
+///
+/// # Errors
+///
+/// The closure's fault, when it returns a `Result`.
+pub fn output<O, R: EventResult>(out: Option<O>, action: impl FnOnce(O) -> R) -> Result<(), Fault> {
+    out.map_or(Ok(()), |out| action(out).into_result())
+}
+
 /// A screen's method an event calls: a function of the screen, optionally its turn, the arguments `Args` the view copied,
 /// and what the widget hands when it takes it. `Marker` is the method's signature, which the compiler infers.
 pub trait Method<A: View, Args, Marker> {

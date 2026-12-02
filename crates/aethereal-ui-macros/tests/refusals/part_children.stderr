@@ -1,0 +1,5 @@
+error: a part builds its own tree from its props: its element takes its props, `show`, `..`, and `out`
+ --> tests/refusals/part_children.rs:3:32
+  |
+3 |     Column { self.paint: Paint { Text { "Inside" } } }
+  |                                ^^^^^^^^^^^^^^^^^^^^^

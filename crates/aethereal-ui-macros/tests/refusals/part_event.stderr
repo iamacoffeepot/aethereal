@@ -1,0 +1,5 @@
+error: a part raises one event to its holder, `out => …`, which takes what it hands up
+ --> tests/refusals/part_event.rs:3:34
+  |
+3 |     Column { self.paint: Paint { click => self.painted() } }
+  |                                  ^^^^^

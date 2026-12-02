@@ -7,7 +7,7 @@
 use super::reference::{Head, Reference};
 use super::text::Wording;
 use super::{
-    Call, CallArg, Condition, Dropping, Element, Kind, Look, Memo, Naming, Raising, Repeat, Rest, Shown, Value,
+    Call, CallArg, Condition, Dropping, Element, Embed, Kind, Look, Memo, Naming, Raising, Repeat, Rest, Shown, Value,
 };
 use crate::style;
 use proc_macro2::{Span, TokenStream, TokenTree};
@@ -30,6 +30,27 @@ pub trait Names {
 
     /// Refuses `name`, a node's name, where this macro cannot name a node.
     fn name(&self, name: &Ident) -> syn::Result<()>;
+
+    /// Refuses a `child` slot, its keyword `keyword`, where this macro cannot place a child actor.
+    fn child(&self, keyword: &Ident) -> syn::Result<()> {
+        let _ = keyword;
+
+        Ok(())
+    }
+
+    /// Refuses `drag`, its payload `payload`, where this macro cannot carry a drag to its end.
+    fn drag(&self, payload: &Reference) -> syn::Result<()> {
+        let _ = payload;
+
+        Ok(())
+    }
+
+    /// Refuses a part placed by `embed`, where this macro has no `self` to hold one.
+    fn part(&self, embed: &Embed) -> syn::Result<()> {
+        let _ = embed;
+
+        Ok(())
+    }
 }
 
 /// The names in scope where a reference is read: the locals each `as` around it made, and a composite's params.
@@ -97,8 +118,14 @@ pub fn check(root: &Element, names: &impl Names, scope: &Scope) -> syn::Result<(
     if hidden {
         found.keep(Err(syn::Error::new(root.span, "the root is always shown: `show` belongs to an element within it")));
     }
-    if let Kind::Child(keyword) = &root.kind {
-        found.keep(Err(syn::Error::new(keyword.span(), "the root is a widget: a `child` slot stands within one")));
+    match &root.kind {
+        Kind::Child(keyword) => {
+            found.keep(Err(syn::Error::new(keyword.span(), "the root is a widget: a `child` slot stands within one")));
+        }
+        Kind::Part(embed) => {
+            found.keep(Err(syn::Error::new(embed.this.span, "the root is a widget: a part stands within one")));
+        }
+        Kind::Widget(_) => {}
     }
     element(root, names, scope, &mut found);
 
@@ -122,8 +149,51 @@ fn element(element: &Element, names: &impl Names, scope: &Scope, found: &mut Fou
         found.keep(names.name(name));
     }
     match &element.kind {
-        Kind::Child(_) => slot(element, names, &own, found),
+        Kind::Child(keyword) => {
+            found.keep(names.child(keyword));
+            slot(element, names, &own, found);
+        }
+        Kind::Part(embed) => {
+            found.keep(names.part(embed));
+            part(element, names, &own, found);
+        }
         Kind::Widget(_) => widget(element, names, &own, found),
+    }
+}
+
+/// Checks a part's element: its settings are its props, and `show`; its one event is `out`, which takes what the part
+/// hands up; and it holds nothing, as the part builds its own tree.
+fn part(element: &Element, names: &impl Names, scope: &Scope, found: &mut Found) {
+    for field in &element.fields {
+        value(&field.value, names, scope, found);
+    }
+    for (at, event) in element.events.iter().enumerate() {
+        if event.name != "out" {
+            let message = "a part raises one event to its holder, `out => …`, which takes what it hands up";
+            found.keep(Err(syn::Error::new(event.name.span(), message)));
+        }
+        if at > 0 {
+            found.keep(Err(syn::Error::new(event.name.span(), "`out` is given twice")));
+        }
+        call(&event.call, names, scope, found);
+    }
+    let message = "a part builds its own tree from its props: its element takes its props, `show`, `..`, and `out`";
+    let refuse = |span: Span, found: &mut Found| found.keep(Err(syn::Error::new(span, message)));
+    if let Memo::Kept(span) = element.memo {
+        refuse(span, found);
+    }
+    if let Naming::Named(name) = &element.naming {
+        refuse(name.span(), found);
+    }
+    let styled = !matches!(element.look, Look::Unstyled);
+    let repeated = matches!(element.repeat, Repeat::Items { .. });
+    let dragged = matches!(element.drag, super::Drag::Carries(_));
+    let dropped = matches!(element.drop, Dropping::Takes(_));
+    let still = matches!(element.accepted, Raising::Nothing) && matches!(element.outside, Raising::Nothing);
+    let holds = !element.children.is_empty() || element.text.is_some();
+    let more = styled || repeated || dragged || dropped || !still || holds;
+    if more {
+        refuse(element.span, found);
     }
 }
 
@@ -167,6 +237,7 @@ fn widget(element: &Element, names: &impl Names, scope: &Scope, found: &mut Foun
         call(&event.call, names, scope, found);
     }
     if let super::Drag::Carries(payload) = &element.drag {
+        found.keep(names.drag(payload));
         reference(payload, names, scope, found);
     }
     if let Dropping::Takes(taken) = &element.drop {
