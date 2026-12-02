@@ -900,11 +900,6 @@ impl TicketBar {
     pub(super) fn ink(&self, ink: Ink) -> Colour {
         self.palette.ink(ink)
     }
-
-    pub(super) fn faded(&self, ink: Ink, alpha: f32) -> Colour {
-        let c = self.palette.ink(ink);
-        Colour { alpha: c.alpha * alpha, ..c }
-    }
 }
 
 fn decode_tool_json(answered: &Answered<Called>, output: &Output, turn: &Turn<'_, TicketBar>) -> Option<String> {

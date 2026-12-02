@@ -1,14 +1,12 @@
-//! Layout and visual styles for [`TicketBar`](super::TicketBar).
+//! Layout and visual styles specific to [`TicketBar`](super::TicketBar).
+//!
+//! Shared buttons, chips, text inputs, grips, and rules live in [`crate::widgets`].
 
 use aethereal_render::text::Font;
 use aethereal_ui::prelude::*;
 
 fn pad(l: f32, r: f32, t: f32, b: f32) -> Edges<Space> {
     Edges { left: Space::Pixels(l), right: Space::Pixels(r), top: Space::Pixels(t), bottom: Space::Pixels(b) }
-}
-
-fn mrg(l: f32, r: f32, t: f32, b: f32) -> Edges<Length> {
-    Edges { left: Length::Pixels(l), right: Length::Pixels(r), top: Length::Pixels(t), bottom: Length::Pixels(b) }
 }
 
 pub(super) fn gap(c: f32, r: f32) -> Gap {
@@ -19,8 +17,6 @@ aethereal_ui::style! {
     pub whole { width: Length::Share(1.0), height: Length::Share(1.0) }
     pub mono { font: Font::Mono, font_size: 13.0, shrink: 0.0, text_flow: Flow::Unbroken }
     pub mono_small { font: Font::Mono, font_size: 12.0, shrink: 0.0, text_flow: Flow::Unbroken }
-    pub mono_input { font: Font::Mono, font_size: 13.0, width: Length::Share(1.0), grow: 1.0 }
-    pub mono_input_small { font: Font::Mono, font_size: 12.0, width: Length::Share(1.0), grow: 1.0 }
     pub mono_wrap { font: Font::Mono, font_size: 13.0 }
     pub mono_wrap_small { font: Font::Mono, font_size: 12.0 }
     pub mono_accent { font: Font::Mono, font_size: 12.0, text_flow: Flow::Unbroken }
@@ -59,12 +55,6 @@ aethereal_ui::style! {
         radius: 14.0,
         padding: pad(14.0, 14.0, 5.0, 5.0),
         align_items: Alignment::Center,
-    }
-
-    pub grip_bar {
-        width: Length::Share(1.0),
-        height: Length::Pixels(10.0),
-        shrink: 0.0,
     }
 
     pub preview_shell {
@@ -128,40 +118,7 @@ aethereal_ui::style! {
         align_items: Alignment::Center,
         shrink: 0.0,
     }
-    pub sep_v {
-        width: Length::Pixels(1.0),
-        height: Length::Pixels(18.0),
-        margin: mrg(3.0, 3.0, 0.0, 0.0),
-        shrink: 0.0,
-    }
-    pub sep_h {
-        width: Length::Share(1.0),
-        height: Length::Pixels(1.0),
-    }
-    pub sep_h_spaced {
-        width: Length::Share(1.0),
-        height: Length::Pixels(1.0),
-        margin: mrg(0.0, 0.0, 3.0, 3.0),
-    }
 
-    pub btn {
-        radius: 4.0,
-        padding: pad(9.0, 9.0, 4.0, 4.0),
-        align_items: Alignment::Center,
-        shrink: 0.0,
-    }
-    pub chip_btn {
-        radius: 10.0,
-        padding: pad(8.0, 8.0, 2.0, 2.0),
-        align_items: Alignment::Center,
-        shrink: 0.0,
-    }
-    pub pill_btn {
-        radius: 10.0,
-        padding: pad(8.0, 8.0, 2.0, 2.0),
-        align_items: Alignment::Center,
-        shrink: 0.0,
-    }
     pub swatch {
         width: Length::Pixels(20.0),
         height: Length::Pixels(20.0),
@@ -174,24 +131,6 @@ aethereal_ui::style! {
         radius: 5.0,
         shrink: 0.0,
     }
-    pub input_note_box {
-        grow: 1.0,
-        radius: 4.0,
-        padding: pad(8.0, 8.0, 5.0, 5.0),
-        align_items: Alignment::Stretch,
-    }
-    pub input_full {
-        width: Length::Share(1.0),
-        radius: 4.0,
-        padding: pad(8.0, 8.0, 5.0, 5.0),
-        align_items: Alignment::Stretch,
-    }
-    pub save_btn {
-        radius: 4.0,
-        padding: pad(14.0, 14.0, 5.0, 5.0),
-        align_items: Alignment::Center,
-        shrink: 0.0,
-    }
     pub list_scroll {
         width: Length::Share(1.0),
         gap: gap(0.0, 5.0),
@@ -200,49 +139,6 @@ aethereal_ui::style! {
         width: Length::Share(1.0),
         justify_content: Distribute::Center,
         align_items: Alignment::Center,
-    }
-    pub chip_group {
-        radius: 10.0,
-        padding: pad(4.0, 4.0, 1.0, 1.0),
-        gap: gap(1.0, 0.0),
-        align_items: Alignment::Center,
-        shrink: 0.0,
-    }
-    pub chip_inner_btn {
-        radius: 8.0,
-        padding: pad(4.0, 4.0, 1.0, 1.0),
-        align_items: Alignment::Center,
-        shrink: 0.0,
-    }
-    pub chip_add_btn {
-        radius: 10.0,
-        padding: pad(9.0, 9.0, 2.0, 2.0),
-        align_items: Alignment::Center,
-        shrink: 0.0,
-    }
-    pub chip_input_pill {
-        radius: 10.0,
-        padding: pad(8.0, 4.0, 1.0, 1.0),
-        gap: gap(3.0, 0.0),
-        align_items: Alignment::Center,
-        shrink: 0.0,
-    }
-    pub chip_input_field {
-        width: Length::Pixels(96.0),
-        align_items: Alignment::Stretch,
-        shrink: 0.0,
-    }
-    pub row_tag_pill {
-        radius: 9.0,
-        padding: pad(7.0, 7.0, 1.0, 1.0),
-        align_items: Alignment::Center,
-        shrink: 0.0,
-    }
-    pub min_btn {
-        radius: 4.0,
-        padding: pad(11.0, 11.0, 4.0, 4.0),
-        align_items: Alignment::Center,
-        shrink: 0.0,
     }
     pub list_row_card {
         width: Length::Share(1.0),
