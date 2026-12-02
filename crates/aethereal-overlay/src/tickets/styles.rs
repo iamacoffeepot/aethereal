@@ -18,9 +18,11 @@ pub(super) fn gap(c: f32, r: f32) -> Gap {
 aethereal_ui::style! {
     pub whole { width: Length::Share(1.0), height: Length::Share(1.0) }
     pub mono { font: Font::Mono, font_size: 13.0, shrink: 0.0, text_flow: Flow::Unbroken }
+    pub mono_small { font: Font::Mono, font_size: 12.0, shrink: 0.0, text_flow: Flow::Unbroken }
     pub mono_input { font: Font::Mono, font_size: 13.0, width: Length::Share(1.0), grow: 1.0 }
+    pub mono_input_small { font: Font::Mono, font_size: 12.0, width: Length::Share(1.0), grow: 1.0 }
     pub mono_wrap { font: Font::Mono, font_size: 13.0 }
-    pub mono_dim { font: Font::Mono, font_size: 12.0, shrink: 0.0, text_flow: Flow::Unbroken }
+    pub mono_wrap_small { font: Font::Mono, font_size: 12.0 }
     pub mono_accent { font: Font::Mono, font_size: 12.0, text_flow: Flow::Unbroken }
 
     pub dock_anchor {
@@ -28,6 +30,7 @@ aethereal_ui::style! {
         height: Length::Share(1.0),
         align_items: Alignment::Center,
         padding: pad(16.0, 16.0, 12.0, 12.0),
+        gap: gap(0.0, 22.0),
     }
 
     pub lightbox_overlay {
@@ -120,6 +123,7 @@ aethereal_ui::style! {
         gap: gap(10.0, 0.0),
     }
     pub label_col {
+        width: Length::Pixels(86.0),
         gap: gap(5.0, 0.0),
         align_items: Alignment::Center,
         shrink: 0.0,
@@ -159,10 +163,14 @@ aethereal_ui::style! {
         shrink: 0.0,
     }
     pub swatch {
+        width: Length::Pixels(20.0),
+        height: Length::Pixels(20.0),
         radius: 10.0,
         shrink: 0.0,
     }
     pub color_dot {
+        width: Length::Pixels(10.0),
+        height: Length::Pixels(10.0),
         radius: 5.0,
         shrink: 0.0,
     }

@@ -58,7 +58,8 @@ impl TicketBar {
     }
 
     pub(super) fn step_scale(&mut self, delta: f32) {
-        self.ui_scale = (((self.ui_scale + delta) * 4.0).round() / 4.0).clamp(1.0, 2.0);
+        let next = (((self.ui.ui_scale() + delta) * 4.0).round() / 4.0).clamp(1.0, 2.0);
+        self.ui.set_ui_scale(next);
     }
 
     pub(super) fn toggle_wide(&mut self) {
