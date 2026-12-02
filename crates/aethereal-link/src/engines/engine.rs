@@ -5,7 +5,10 @@ use super::{
     TokenFor,
 };
 use crate::frames::{self, Written};
-use crate::{Down, REVISION, Refusal, SessionGrant, Token, Trust, Up, Within};
+use crate::{
+    Down, REVISION, Refusal, SessionGrant, TicketActionWire, TicketEvent, TicketEventWire, TicketJoined, TicketTo,
+    Ticketed, Ticketing, Token, Trust, Up, Within,
+};
 use aethereal_actor::{
     ActorRef, Answered, Beginning, Due, Ended, Fault, Held, JobId, Later, Level, Number, Part, ProtocolRef, Sleep,
     Slept, Streams, Subscribers, Taken, Time, Turn, actor, path,
@@ -151,6 +154,8 @@ pub struct Engine {
     next: u64,
     /// Where its chat goes, as each actor that told it [`ChatTo`] named: told only once the hub trusts it.
     chat_to: Subscribers<Chatting>,
+    /// Where its visual tickets go, as each actor that told it [`TicketTo`] named: told only once the hub trusts it.
+    ticket_to: Subscribers<Ticketing>,
 }
 
 impl Engine {
@@ -187,6 +192,7 @@ impl Engine {
             calls: BTreeMap::new(),
             next: 0,
             chat_to: Subscribers::new(),
+            ticket_to: Subscribers::new(),
         })
     }
 
@@ -211,6 +217,7 @@ impl Engine {
             Ok(chat) => return self.chatted(turn, chat),
             Err(Up::Grant { session }) => return self.session_grant(turn, SessionGrant::Grant { session }),
             Err(Up::Revoke { session }) => return self.session_grant(turn, SessionGrant::Revoke { session }),
+            Err(Up::Ticket(action)) => return self.ticketed(turn, *action),
             Err(up) => up,
         };
         match (up, &mut self.said) {
@@ -308,6 +315,11 @@ impl Engine {
         turn.to(turn.parent()).send(&shown)?;
         if trust.is_trusted() {
             turn.to(&self.chat_to).send(&Joined { engine: self.id })?;
+            let engine_name = match &self.said {
+                Said::Linked { name, .. } => name.clone(),
+                _ => String::new(),
+            };
+            turn.to(&self.ticket_to).send(&TicketJoined { engine: self.id, name: engine_name })?;
         }
 
         Ok(())
@@ -479,10 +491,35 @@ impl Engine {
         Ok(())
     }
 
-    /// A place its chat went to has ended, and is let go.
+    /// A visual note update from the hub, written down as `Down::Ticket`, to a trusted engine alone.
+    #[tell]
+    fn ticket_event(&mut self, event: TicketEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if !self.is_trusted() {
+            turn.log(Level::Warn, format_args!("a note event was not shown to engine {}, not trusted", self.id));
+            return Ok(());
+        }
+        let wire = TicketEventWire::of(event, turn);
+
+        self.write_down(turn, &Down::Ticket(Box::new(wire)))
+    }
+
+    /// Keeps where its visual tickets go, and joins there at once when the hub trusts the engine already.
+    #[tell]
+    fn ticket_to(&mut self, ticket_to: TicketTo, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let TicketTo { to } = ticket_to;
+        let added = self.ticket_to.subscribe(turn, to);
+        if added && let Said::Linked { name, trust: Trust::Trusted, .. } = &self.said {
+            turn.to(to).send(&TicketJoined { engine: self.id, name: name.clone() })?;
+        }
+
+        Ok(())
+    }
+
+    /// A place its chat or tickets went to has ended, and is let go.
     #[ended]
     fn ended(&mut self, ended: Ended) -> Result<(), Fault> {
         self.chat_to.ended(&ended);
+        self.ticket_to.ended(&ended);
 
         Ok(())
     }
@@ -539,7 +576,7 @@ impl Engine {
         Ok(())
     }
 
-    /// Writes the frame `bytes`, put as a blob, noting whether it closes once they are sent. A frame the engine has no
+    /// Writes the frame `bytes`, put as a blob, ticketing whether it closes once they are sent. A frame the engine has no
     /// room to hold ends the connection, as a write not sent does: the engine closes, and its connection with it.
     ///
     /// A write is the connection's, not the call it may carry: one that is not sent ends the connection, so it states
@@ -613,6 +650,48 @@ impl Engine {
             Said::Refused => {}
             Said::Nothing => {
                 turn.log(Level::Warn, format_args!("an engine sent a grant frame before its `Hello`: {grant:?}"));
+                return self.shut(turn);
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Forwards a ticket action from a trusted engine to subscribed hub ticket actors.
+    fn ticketed(&self, turn: &mut Turn<'_, Self>, wire: TicketActionWire) -> Result<(), Fault> {
+        let id = self.id;
+        match &self.said {
+            Said::Linked { name, trust: Trust::Trusted, .. } => {
+                if self.ticket_to.references().is_empty() {
+                    turn.log(
+                        Level::Info,
+                        format_args!("a ticket action from engine {id} was dropped: nothing takes it"),
+                    );
+                    return Ok(());
+                }
+                let name = name.clone();
+                let Some(action) = wire.into_actor(turn) else {
+                    return self.write_down(
+                        turn,
+                        &Down::Ticket(Box::new(TicketEventWire::Declined {
+                            reason: String::from("the hub had no blob room for the ticket screenshot"),
+                        })),
+                    );
+                };
+                turn.to(&self.ticket_to).send(&Ticketed { engine: id, name, action })?;
+            }
+            Said::Linked { trust: Trust::Untrusted { session }, .. } => {
+                turn.log(
+                    Level::Warn,
+                    format_args!("a ticket action from engine {id}, session {session}'s, was dropped"),
+                );
+            }
+            Said::Vouching { .. } => {
+                turn.log(Level::Warn, format_args!("a ticket action from engine {id}, not yet trusted, was dropped"));
+            }
+            Said::Refused => {}
+            Said::Nothing => {
+                turn.log(Level::Warn, "an engine sent a ticket action before its `Hello`");
                 return self.shut(turn);
             }
         }

@@ -13,7 +13,7 @@ path = "src/main.rs"
 [dependencies]
 aethereal-actor = { path = "../aethereal-actor" }
 aethereal-chassis-headless = { path = "../aethereal-chassis-headless" }
-aethereal-data = { path = "../aethereal-data" }
+aethereal-data = { path = "../aethereal-data", features = ["json"] }
 aethereal-files = { path = "../aethereal-files" }
 aethereal-git = { path = "../aethereal-git" }
 aethereal-http = { path = "../aethereal-http" }

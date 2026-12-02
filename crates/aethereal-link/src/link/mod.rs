@@ -12,7 +12,7 @@ use chat::Shown;
 
 use crate::frames::{self, Written};
 use crate::limits;
-use crate::{Down, Outcome, REVISION, Refusal, Up};
+use crate::{Down, ListenTickets, Outcome, REVISION, Refusal, TicketAction, TicketRow, TicketsListening, Up};
 use aethereal_actor::{
     ActorRef, Answered, Beginning, Bytes, Due, Ended, Fault, Level, Number, Part, Speaks, Streams, Subscribers, Taken,
     Turn, Unanswered, actor, path,
@@ -120,6 +120,10 @@ pub struct Link {
     shown: Shown,
     /// The actors shown the chat.
     listeners: Subscribers<Listening>,
+    /// Latest hub tickets list cached for late note listeners.
+    shown_tickets: Option<Vec<TicketRow>>,
+    /// The actors listening for visual note updates.
+    ticket_listeners: Subscribers<TicketsListening>,
 }
 
 /// It stands up on every host, and refuses to where a frame it would read could not be read, or where its settings
@@ -159,6 +163,8 @@ impl Link {
             next_write: 0,
             shown: Shown::Nothing,
             listeners: Subscribers::new(),
+            shown_tickets: None,
+            ticket_listeners: Subscribers::new(),
         })
     }
 
@@ -234,6 +240,7 @@ impl Link {
             Down::Show { session, events } => self.events(turn, &ShowEvents { session, events }),
             Down::Ask { ask, session, what } => self.ask(turn, ShowAsk { ask, session, what }),
             Down::Declined { chat, why } => self.declined(turn, &ShowDeclined { chat, why }),
+            Down::Ticket(event) => self.handle_ticket_event(turn, *event),
         }
     }
 
@@ -335,10 +342,27 @@ impl Link {
         self.handle_session_grant(grant, turn)
     }
 
+    /// Subscribes an engine actor to visual note updates, replaying the latest cached list if heard.
+    #[tell]
+    fn listen_tickets(
+        &mut self,
+        listen: ListenTickets,
+        turn: &mut Turn<'_, Self, Speaks<TicketsListening>>,
+    ) -> Result<(), Fault> {
+        self.handle_listen_tickets(listen, turn)
+    }
+
+    /// Writes a visual note action from an engine actor up to the hub.
+    #[tell]
+    fn ticket_action(&mut self, action: TicketAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_ticket_action(action, turn)
+    }
+
     /// A listener has ended, and is let go.
     #[ended]
     fn ended(&mut self, ended: Ended) -> Result<(), Fault> {
-        self.handle_ended(ended)
+        self.handle_ended(&ended);
+        Ok(())
     }
 }
 
