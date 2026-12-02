@@ -212,9 +212,18 @@ dependencies = [
 name = "aethereal-lattice"
 version = "0.1.0"
 dependencies = [
+ "aethereal-actor",
+ "aethereal-chassis-desktop",
+ "aethereal-chassis-headless",
  "aethereal-data",
+ "aethereal-files",
+ "aethereal-link",
  "aethereal-math",
+ "aethereal-pace",
  "aethereal-render",
+ "aethereal-substrate",
+ "aethereal-tcp",
+ "aethereal-tools",
  "aethereal-ui",
  "aethereal-window",
 ]

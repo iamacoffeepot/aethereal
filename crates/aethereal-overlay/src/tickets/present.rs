@@ -2,8 +2,8 @@
 
 use super::detail::{self, DetailLayout, DetailTicket};
 use super::{BarTab, TicketBar, TicketsFilter};
-use crate::widgets::tag_key;
 use aethereal_lattice::controls::Tone;
+use aethereal_lattice::controls::tag_key;
 use aethereal_lattice::palette::{Ink, Surface};
 use aethereal_link::{TicketRow, TicketStatus};
 use aethereal_render::text::Run;

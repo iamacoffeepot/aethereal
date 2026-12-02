@@ -2,22 +2,43 @@
 //! given (ADR-0056: Your own widgets):
 //!
 //! - primitives no stock widget draws: [`Tint`], a box filled with its style's colour that the pointer passes through,
-//!   where a style's background would block the pointer from what is beneath; [`Grip`], a seam a drag moves; and
-//!   [`StatusIcon`], a small [`Shape`] marking a status; and [`paint`], which draws the [`Fill`]s a primitive works out;
-//! - themed chrome, written in markup: buttons, chips, tags, inputs, a grip bar, and rules, each taking the
-//!   [`Palette`](crate::palette::Palette) and, where it is pressed, a [`Tone`].
+//!   where a style's background would block the pointer from what is beneath; [`Grip`], a seam a drag moves along
+//!   either axis; [`StatusIcon`], a small [`Shape`] marking a status; [`TabButton`], a tab lit while it is open;
+//!   [`MeterBar`], a fraction filled against a [`Budget`]; and [`paint`], which draws the [`Fill`]s a primitive works
+//!   out;
+//! - themed chrome, written in markup: buttons, chips, tags, inputs, a grip bar, a tooltip, and rules, each taking the
+//!   [`Palette`](crate::palette::Palette) and, where it is pressed, a [`Tone`];
+//! - the rows a panel is built from, written in markup: a section's header, a labelled toggle and slider, a name and its
+//!   value, and a disclosure;
+//! - parts (ADR-0056: Parts), with state of their own: [`ConfirmButton`], a danger button that asks before it acts;
+//!   [`Dropdown`], a menu of options; [`TagEditor`], a list of tags with its suggestions and an inline input; and
+//!   [`Lightbox`], a picture magnified over the whole screen.
 
 mod chrome;
+mod confirm;
+mod dropdown;
 mod grip;
 mod icon;
+mod lightbox;
+mod meter;
+mod rows;
+mod tab;
+mod tag_editor;
 mod tone;
 
 pub use chrome::{
     ChipButton, ChromeButton, ChromeTab, GripBar, InlineTagInput, InputBox, PrimaryButton, RuleH, RuleV, TagBadge,
-    TagChip,
+    TagChip, TooltipBox,
 };
+pub use confirm::{ConfirmButton, ConfirmButtonProps, Confirmed};
+pub use dropdown::{Choice, Chosen, Dropdown, DropdownProps, Options};
 pub use grip::{Grip, Gripping};
 pub use icon::{Shape, StatusIcon};
+pub use lightbox::{Lightbox, LightboxProps};
+pub use meter::{Budget, MeterBar};
+pub use rows::{Disclosure, KeyValueRow, LabeledSlider, LabeledToggle, SectionHeader};
+pub use tab::TabButton;
+pub use tag_editor::{TagEditor, TagEditorOut, TagEditorProps, TagSuggestion, tag_key};
 pub use tone::Tone;
 
 use aethereal_math::Rect2;

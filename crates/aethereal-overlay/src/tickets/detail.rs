@@ -6,12 +6,15 @@ use super::styles::{
     comments_box, mono_accent, preview_card, preview_image_btn, preview_img_col, preview_picture, preview_shell,
     preview_side,
 };
-use crate::widgets::{ConfirmButton, ConfirmButtonProps, Confirmed, TagEditor, TagEditorOut, TagEditorProps};
 use aethereal_data::Plain;
 use aethereal_lattice::controls::{ChromeButton, GripBar, InputBox, Tone};
+use aethereal_lattice::controls::{
+    ConfirmButton, ConfirmButtonProps, Confirmed, TagEditor, TagEditorOut, TagEditorProps,
+};
 use aethereal_lattice::palette::{Ink, Palette};
 use aethereal_lattice::styles::{full_width, mono_small, mono_wrap_small, row_bar, row_between};
 use aethereal_link::{TicketRow, TicketStatus};
+use aethereal_ui::Axis;
 use aethereal_ui::pixels::Pixels;
 use aethereal_ui::prelude::*;
 use core::mem;
@@ -153,7 +156,7 @@ pub struct DetailCard {
 aethereal_ui::part! { DetailCard, (palette: Palette, ticket: DetailTicket, layout: DetailLayout) -> DetailOut,
     Column {
         style: preview_shell(&palette) { width: layout.width },
-        GripBar { palette: palette, change => self.resize() }
+        GripBar { palette: palette, axis: Axis::Column, change => self.resize() }
         Row { style: preview_card,
             Column { style: preview_img_col,
                 Button {
@@ -186,6 +189,7 @@ aethereal_ui::part! { DetailCard, (palette: Palette, ticket: DetailTicket, layou
                     enter: Enter::Submits,
                     change => |text| self.body = text,
                     submit => self.save(),
+                    blur: Raises::Nothing,
                 }
                 Text { show: ticket.has_logs, style: mono_small(&palette, Ink::Mark), "{ticket.logs_summary}" }
                 Row { style: row_between,
@@ -217,6 +221,7 @@ aethereal_ui::part! { DetailCard, (palette: Palette, ticket: DetailTicket, layou
                         enter: Enter::Submits,
                         change => |text| self.reply_draft = text,
                         submit => self.reply(),
+                        blur: Raises::Nothing,
                     }
                     ChromeButton { palette: palette, tone: Tone::Neutral, click => self.reply(), "Reply" }
                 }

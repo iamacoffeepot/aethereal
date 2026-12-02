@@ -5,8 +5,8 @@ use super::detail::{DetailCard, DetailOut};
 use super::logs::LogsOut;
 use super::paint::PaintOut;
 use super::{BarTab, TicketBar};
-use crate::widgets::TagEditorOut;
 use aethereal_actor::{Fault, Turn};
+use aethereal_lattice::controls::TagEditorOut;
 use aethereal_link::{TicketAction, TicketContext, TicketStatus};
 
 #[aethereal_ui::events]
