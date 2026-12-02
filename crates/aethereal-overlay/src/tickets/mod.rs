@@ -18,14 +18,11 @@ use aethereal_actor::{
     Answered, Anywhere, Beginning, Fault, Level, Portability, Portable, ProtocolRef, Speaks, TakeOverError, Tick, Turn,
     Upgrade, Upgrades, actor, path,
 };
-use aethereal_data::{
-    ActorPath, Bound, Boundary, Budget, Decode, DecodeError, Encode, EncodeError, Kind, PathSegment, Plain, Reader,
-    Schema, Shape, Writer, from_json, to_json,
-};
+use aethereal_data::{ActorPath, Bound, Budget, Ephemeral, Kind, PathSegment, Plain, from_bytes, from_json, to_json};
 use aethereal_link::{TicketAction, TicketContext, TicketEvent, TicketRow};
 use aethereal_render::pass::Interface;
 use aethereal_render::text::Colour;
-use aethereal_tools::{CallTool, Called, Caller, Output, Sheets, ToolSheet, Tools};
+use aethereal_tools::{CallTool, Called, Caller, LogLevel, Output, RecentLog, Sheets, ToolSheet, Tools};
 use aethereal_ui::pixels::Pixels;
 use aethereal_ui::{Controls, Key, PinConfig, Screen, Target, Unpin};
 use core::mem;
@@ -41,8 +38,8 @@ const SNAP_UI_KEY: &str = "F10";
 /// Deadline for local engine tool calls (`capture_frame`, `read_recent`, `list_screens`, `upgrades`, `describe_scene`).
 const TOOL_DEADLINE: Duration = Duration::from_secs(15);
 
-/// Maximum memory budget for encoding/decoding JSON tool inputs and outputs.
-const JSON_BUDGET: usize = 512 * 1024;
+/// Maximum memory budget for reading a tool's input from JSON and its answer back, as JSON or decoded.
+const TOOL_BYTES: usize = 512 * 1024;
 
 /// Maximum decoded PNG previews kept in guest memory at once.
 const MAX_CACHED_PREVIEWS: usize = 12;
@@ -90,8 +87,8 @@ pub enum TicketCall {
     ContextScreens { capture_id: u64, output: Output },
     ContextUpgrades { capture_id: u64, output: Output },
     ContextScene { capture_id: u64, output: Output },
-    ContextLogs { capture_id: u64, output: Output },
-    RefreshLogs { output: Output },
+    ContextLogs { capture_id: u64 },
+    RefreshLogs,
 }
 
 /// In-flight capture sequence for saving a ticket or freezing a frame.
@@ -146,46 +143,6 @@ impl LogEntry {
     }
 }
 
-/// Ephemeral decoded screenshot cache dropped on upgrade/serialization and refetched lazily from the hub.
-#[derive(Default)]
-struct PreviewCache(BTreeMap<u64, Pixels>);
-
-impl Schema for PreviewCache {
-    const SHAPE: Shape = Shape::Tuple { elements: &[] };
-}
-
-impl<B: Boundary> Encode<B> for PreviewCache {
-    fn encode(&self, _: &mut Writer<'_, B>) -> Result<(), EncodeError> {
-        Ok(())
-    }
-}
-
-impl<B: Boundary> Decode<B> for PreviewCache {
-    fn decode(_: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
-        Ok(Self::default())
-    }
-}
-
-/// Ephemeral frozen frame snapshot rendered behind [`PaintCanvas`], dropped on upgrade/serialization.
-#[derive(Default)]
-struct FrozenFrame(Option<Pixels>);
-
-impl Schema for FrozenFrame {
-    const SHAPE: Shape = Shape::Tuple { elements: &[] };
-}
-
-impl<B: Boundary> Encode<B> for FrozenFrame {
-    fn encode(&self, _: &mut Writer<'_, B>) -> Result<(), EncodeError> {
-        Ok(())
-    }
-}
-
-impl<B: Boundary> Decode<B> for FrozenFrame {
-    fn decode(_: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
-        Ok(Self::default())
-    }
-}
-
 /// Standalone collapsible bottom **Ticket Bar** for work intake, console-error capture, visual annotation, and
 /// hub-synced ticket tracking.
 #[derive(Bound, Portability)]
@@ -232,8 +189,10 @@ pub struct TicketBar {
     capture: CaptureStage,
     next_capture_id: u64,
     pub(super) toast: String,
-    previews: PreviewCache,
-    frozen_frame: FrozenFrame,
+    /// Decoded screenshots, dropped on a move and fetched again from the hub when next shown.
+    previews: Ephemeral<BTreeMap<u64, Pixels>>,
+    /// The frozen frame drawn behind [`PaintCanvas`], dropped on a move.
+    frozen_frame: Ephemeral<Option<Pixels>>,
 }
 
 #[cfg(all(feature = "bundled", not(target_arch = "wasm32")))]
@@ -296,8 +255,8 @@ impl TicketBar {
             capture: CaptureStage::Idle,
             next_capture_id: 1,
             toast: String::from("File a ticket, attach console logs, or open Paint / F10 Snap UI to annotate"),
-            previews: PreviewCache::default(),
-            frozen_frame: FrozenFrame::default(),
+            previews: Ephemeral::default(),
+            frozen_frame: Ephemeral::default(),
         })
     }
 
@@ -346,7 +305,7 @@ impl TicketBar {
                     ticket.labels.join(", ")
                 };
                 self.toast = format!("Created ticket #{} [{tag}]", ticket.id);
-                if let Some(pending) = self.previews.0.remove(&0) {
+                if let Some(pending) = self.previews.remove(&0) {
                     self.cache_preview(ticket.id, pending);
                 }
             }
@@ -430,7 +389,7 @@ impl TicketBar {
                     if let Answered::Yes(Called::Image { png, .. }) = answered
                         && let Ok(pixels) = Pixels::decode(turn.read(&png))
                     {
-                        self.frozen_frame.0 = Some(pixels);
+                        *self.frozen_frame = Some(pixels);
                         self.paused = true;
                         self.expanded = true;
                         self.tab = BarTab::New;
@@ -461,9 +420,8 @@ impl TicketBar {
                     self.set_capture_context(capture_id, |ctx| ctx.scene_json = json);
                 }
             }
-            TicketCall::ContextLogs { capture_id, output } => {
-                if let Some(json) = decode_tool_json(&answered, &output, turn) {
-                    let parsed = parse_recent_logs(&json);
+            TicketCall::ContextLogs { capture_id } => {
+                if let Some(parsed) = decode_recent_logs(&answered, turn) {
                     self.recent_logs.clone_from(&parsed);
                     self.set_capture_context(capture_id, |ctx| {
                         for entry in &parsed {
@@ -475,9 +433,9 @@ impl TicketBar {
                     });
                 }
             }
-            TicketCall::RefreshLogs { output } => {
-                if let Some(json) = decode_tool_json(&answered, &output, turn) {
-                    self.recent_logs = parse_recent_logs(&json);
+            TicketCall::RefreshLogs => {
+                if let Some(parsed) = decode_recent_logs(&answered, turn) {
+                    self.recent_logs = parsed;
                 }
             }
             TicketCall::CaptureFrame { capture_id } => {
@@ -570,8 +528,8 @@ impl Upgrades for TicketBar {
             capture: CaptureStage::Idle,
             next_capture_id: old.form.next_capture_id?.unwrap_or(1),
             toast: old.form.toast?.unwrap_or_default(),
-            previews: PreviewCache::default(),
-            frozen_frame: FrozenFrame::default(),
+            previews: Ephemeral::default(),
+            frozen_frame: Ephemeral::default(),
         })
     }
 }
@@ -612,8 +570,8 @@ impl Controls for TicketBar {
             "Escape" => {
                 if self.lightbox_open {
                     self.lightbox_open = false;
-                } else if self.paused || self.frozen_frame.0.is_some() {
-                    self.frozen_frame.0 = None;
+                } else if self.paused || self.frozen_frame.is_some() {
+                    *self.frozen_frame = None;
                     self.paused = false;
                     self.tool = DrawTool::Navigate;
                     self.toast = String::from("Unfroze view · back to Nav mode");
@@ -639,7 +597,7 @@ impl TicketBar {
         self.strokes.clear();
         self.redo_stack.clear();
         self.preview = None;
-        self.frozen_frame.0 = None;
+        *self.frozen_frame = None;
         self.paused = false;
         self.paint_open = false;
         self.tool = DrawTool::Navigate;
@@ -674,7 +632,7 @@ impl TicketBar {
     }
 
     pub(super) fn request_recent_logs(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.fire_context_tool(turn, "read_recent", |output| TicketCall::RefreshLogs { output })
+        self.fire_context_tool(turn, "read_recent", |_| TicketCall::RefreshLogs)
     }
 
     pub(super) fn send_action(&mut self, turn: &mut Turn<'_, Self>, action: &TicketAction) -> Result<(), Fault> {
@@ -704,7 +662,7 @@ impl TicketBar {
         let Some((revision, sheet)) = self.find_sheet(tool) else {
             return Ok(false);
         };
-        let Ok(encoded) = from_json(&sheet.input, json, &mut Budget::new(JSON_BUDGET)) else {
+        let Ok(encoded) = from_json(&sheet.input, json, &mut Budget::new(TOOL_BYTES)) else {
             return Ok(false);
         };
         let Ok(input) = turn.put(encoded) else {
@@ -728,7 +686,7 @@ impl TicketBar {
             return Ok(());
         };
         let output = sheet.output.clone();
-        let Ok(encoded) = from_json(&sheet.input, "{}", &mut Budget::new(JSON_BUDGET)) else {
+        let Ok(encoded) = from_json(&sheet.input, "{}", &mut Budget::new(TOOL_BYTES)) else {
             return Ok(());
         };
         let Ok(input) = turn.put(encoded) else {
@@ -770,12 +728,12 @@ impl TicketBar {
     }
 
     fn cache_preview(&mut self, id: u64, pixels: Pixels) {
-        if self.previews.0.len() >= MAX_CACHED_PREVIEWS
-            && let Some(&oldest) = self.previews.0.keys().next()
+        if self.previews.len() >= MAX_CACHED_PREVIEWS
+            && let Some(&oldest) = self.previews.keys().next()
         {
-            self.previews.0.remove(&oldest);
+            self.previews.remove(&oldest);
         }
-        self.previews.0.insert(id, pixels);
+        self.previews.insert(id, pixels);
     }
 
     pub(super) fn selected_ticket(&self) -> Option<&TicketRow> {
@@ -848,7 +806,7 @@ impl TicketBar {
         self.fire_context_tool(turn, "list_screens", |output| TicketCall::ContextScreens { capture_id, output })?;
         self.fire_context_tool(turn, "upgrades", |output| TicketCall::ContextUpgrades { capture_id, output })?;
         self.fire_context_tool(turn, "describe_scene", |output| TicketCall::ContextScene { capture_id, output })?;
-        self.fire_context_tool(turn, "read_recent", |output| TicketCall::ContextLogs { capture_id, output })?;
+        self.fire_context_tool(turn, "read_recent", |_| TicketCall::ContextLogs { capture_id })?;
 
         Ok(())
     }
@@ -869,28 +827,28 @@ impl TicketBar {
     }
 
     pub(super) fn has_frozen_frame(&self) -> bool {
-        self.frozen_frame.0.is_some()
+        self.frozen_frame.is_some()
     }
 
     pub(super) fn frozen_picture(&self) -> Pixels {
-        self.frozen_frame.0.clone().unwrap_or_else(|| Pixels::new(1, 1, vec![0, 0, 0, 0]).expect("1x1 fallback pixel"))
+        self.frozen_frame.clone().unwrap_or_else(|| Pixels::new(1, 1, vec![0, 0, 0, 0]).expect("1x1 fallback pixel"))
     }
 
     pub(super) fn clear_frozen_frame(&mut self) {
-        self.frozen_frame.0 = None;
+        *self.frozen_frame = None;
         self.paused = false;
     }
 
     pub(super) fn has_cached_preview(&self, id: u64) -> bool {
-        self.previews.0.contains_key(&id)
+        self.previews.contains_key(&id)
     }
 
     pub(super) fn cached_preview(&self, id: u64) -> Option<Pixels> {
-        self.previews.0.get(&id).cloned()
+        self.previews.get(&id).cloned()
     }
 
     pub(super) fn remove_cached_preview(&mut self, id: u64) {
-        self.previews.0.remove(&id);
+        self.previews.remove(&id);
     }
 
     pub(super) fn surface(&self, surface: Surface) -> Colour {
@@ -910,84 +868,64 @@ fn decode_tool_json(answered: &Answered<Called>, output: &Output, turn: &Turn<'_
         return None;
     };
 
-    to_json(schema, turn.read(bytes), &mut Budget::new(JSON_BUDGET)).ok()
+    to_json(schema, turn.read(bytes), &mut Budget::new(TOOL_BYTES)).ok()
 }
 
-/// Extracts `Warn` and `Error` entries from `read_recent`'s JSON output, newest first, bounded to [`MAX_RECENT_LOGS`].
-fn parse_recent_logs(json: &str) -> Vec<LogEntry> {
-    let mut entries = Vec::new();
-    let mut cursor = 0usize;
-    while let Some(rel) = json[cursor..].find("\"actor\":\"") {
-        let start = cursor + rel;
-        let Some((actor, after_actor)) = parse_json_str(json, start + "\"actor\":".len()) else {
-            break;
-        };
-        let next_entry = json[after_actor..].find("\"actor\":\"").map_or(json.len(), |n| after_actor + n);
-        let chunk = &json[after_actor..next_entry];
-        let is_error = chunk.contains("\"level\":\"Error\"");
-        let is_warn = chunk.contains("\"level\":\"Warn\"");
-        if (is_error || is_warn)
-            && let Some(text_rel) = chunk.find("\"text\":\"")
-            && let Some((text, _)) = parse_json_str(chunk, text_rel + "\"text\":".len())
-        {
-            let short_actor = actor.rsplit('/').next().unwrap_or(&actor).to_owned();
-            entries.push(LogEntry { is_error, actor: short_actor, text });
-        }
-        cursor = next_entry;
-    }
-    entries.reverse();
-    entries.truncate(MAX_RECENT_LOGS);
-
-    entries
-}
-
-/// Decodes a JSON string starting at the opening `"` at `json[at..]`.
-fn parse_json_str(json: &str, at: usize) -> Option<(String, usize)> {
-    let bytes = json.as_bytes();
-    if *bytes.get(at)? != b'"' {
+/// Decodes `read_recent`'s answer into its `Warn` and `Error` entries, or nothing when the call did not answer one.
+fn decode_recent_logs(answered: &Answered<Called>, turn: &Turn<'_, TicketBar>) -> Option<Vec<LogEntry>> {
+    let Answered::Yes(Called::Output(bytes)) = answered else {
         return None;
-    }
-    let mut out = String::new();
-    let mut i = at + 1;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'"' {
-            return Some((out, i + 1));
-        }
-        if b == b'\\' {
-            i += 1;
-            let esc = *bytes.get(i)?;
-            match esc {
-                b'"' => out.push('"'),
-                b'\\' => out.push('\\'),
-                b'n' => out.push('\n'),
-                b'r' => out.push('\r'),
-                b't' => out.push('\t'),
-                other => out.push(char::from(other)),
-            }
-            i += 1;
-        } else {
-            let ch = json[i..].chars().next()?;
-            out.push(ch);
-            i += ch.len_utf8();
-        }
-    }
+    };
+    let recent = from_bytes::<RecentLog>(turn.read(bytes), &mut Budget::new(TOOL_BYTES)).ok()?;
 
-    None
+    Some(warnings_and_errors(&recent))
+}
+
+/// The `Warn` and `Error` entries of `recent`, newest first, bounded to [`MAX_RECENT_LOGS`].
+fn warnings_and_errors(recent: &RecentLog) -> Vec<LogEntry> {
+    recent
+        .entries
+        .iter()
+        .rev()
+        .filter_map(|recent| {
+            let is_error = match recent.level {
+                LogLevel::Error => true,
+                LogLevel::Warn => false,
+                LogLevel::Debug | LogLevel::Info => return None,
+            };
+            let actor = recent.actor.rsplit('/').next().unwrap_or(&recent.actor).to_owned();
+
+            Some(LogEntry { is_error, actor, text: recent.entry.text().to_owned() })
+        })
+        .take(MAX_RECENT_LOGS)
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_recent_logs;
+    use super::warnings_and_errors;
+    use aethereal_tools::{LogLevel, LoggedEntry, RecentEntry, RecentLog};
+
+    fn line(actor: &str, level: LogLevel, text: &str) -> RecentEntry {
+        let entry = LoggedEntry::Line { level, text: String::from(text) };
+
+        RecentEntry { actor: String::from(actor), level, step: 0, entry }
+    }
 
     #[test]
-    fn parses_error_and_warn_entries_newest_first() {
-        let sample = r#"{"entries":[{"actor":"a/b/info:0","level":"Info","entry":{"Line":{"level":"Info","text":"ignored"}}},{"actor":"a/b/cork:1","level":"Warn","entry":{"Line":{"level":"Warn","text":"warn one"}}},{"actor":"a/b/overlay:0","level":"Error","entry":{"Line":{"level":"Error","text":"err \"two\""}}}]}"#;
-        let parsed = parse_recent_logs(sample);
+    fn keeps_error_and_warn_entries_newest_first() {
+        // Catches a conversion that keeps info lines, keeps the log's oldest-first order, or keeps the whole path.
+        let entries = vec![
+            line("a/b/info:0", LogLevel::Info, "ignored"),
+            line("a/b/cork:1", LogLevel::Warn, "warn one"),
+            line("a/b/overlay:0", LogLevel::Error, "err two"),
+        ];
+        let parsed = warnings_and_errors(&RecentLog { entries, next: 3, left: 0, cut: 0 });
+
         assert_eq!(parsed.len(), 2);
         assert!(parsed[0].is_error);
         assert_eq!(parsed[0].actor, "overlay:0");
-        assert_eq!(parsed[0].text, "err \"two\"");
+        assert_eq!(parsed[0].text, "err two");
         assert!(!parsed[1].is_error);
         assert_eq!(parsed[1].actor, "cork:1");
         assert_eq!(parsed[1].text, "warn one");
