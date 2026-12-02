@@ -14,6 +14,7 @@ mod tests;
 
 pub use method::{Handed, Method, ended, handed, output, plain};
 
+use crate::child::Unfocus;
 use crate::drag::{Dropped, Drops};
 use crate::input::{Event, First, Key, Raised};
 use crate::screen::{Clipping, Copying, Heard, ImeAsked, Pasting};
@@ -118,7 +119,8 @@ pub enum Took {
 
 /// Takes in `heard`, what a turn of input left, in `screen`'s handler: asks the window's input method what it said,
 /// logs its lines, runs a job that writes each copy and cut to the clipboard, its text put as a blob, and one that
-/// reads it for each paste, and mails each drag dropped on another actor that takes drops, its payload put as a blob; then calls
+/// reads it for each paste, mails each drag dropped on another actor that takes drops, its payload put as a blob, and
+/// mails an `Unfocus` to each child a press left; then calls
 /// the method each raised event names, in the order raised, a drag's `drop_outside` last when the actor it was dropped
 /// on takes no drops or its payload was not put, and then the screen's `key` with each key left for it. An event of
 /// another screen's type, which no markup raises, is logged.
@@ -136,12 +138,15 @@ where
         + Receives<Answer<ImeAllowed, ImeAsked>>,
 {
     // A copy of the selection is taken in before, where the view is built again to copy it (`screen!`).
-    let Heard { mut raised, keys, imes, away, clips, lines, copies: _ } = heard;
+    let Heard { mut raised, keys, imes, away, unfocused, clips, lines, copies: _ } = heard;
     for (level, line) in lines {
         turn.log(level, line);
     }
     for allow in imes {
         turn.to(path::<Windows>(())).ask(&allow, &ImeAsked)?;
+    }
+    for child in unfocused {
+        turn.to(child).send(&Unfocus)?;
     }
     for clip in clips {
         match clip {

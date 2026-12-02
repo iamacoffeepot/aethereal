@@ -37,6 +37,7 @@ pub(in crate::screen) enum Ev {
     Placed(u32),
     LetGo,
     Discarded,
+    Blurred,
 }
 
 /// The screen's actor, as the window names it.
@@ -735,4 +736,129 @@ fn a_selectable_text_takes_the_focus_on_a_press_and_tab_passes_it() {
 
     assert_eq!(tabbed, Focus::On(child(1)));
     assert_eq!(screen.table().focus(), &Focus::On(child(0)));
+}
+
+/// A text input of `text` at `place`, raising `Changed`, and `Blurred` as it loses focus, 100 by 20 logical pixels.
+fn blurring(place: u32, text: &str) -> Node {
+    Node::new(Segment::Place(place), TextInput::new(text, Ev::Changed).blur(Ev::Blurred), sized(100.0, 20.0), vec![])
+}
+
+#[test]
+fn focus_on_a_widget_the_tree_does_not_hold_yet_is_given_when_the_view_builds_it() {
+    // Catches focus asked for a text input its screen just revealed dropped because the last tree does not hold it, so
+    // a console opens with its line unfocused; focus given only at a `Prepare`, so input that comes between a rebuild
+    // and the `Prepare` misses the line; and the input method left stopped for the line given focus there.
+    let mut rebuilt = screen_with_fonts();
+    laid(&mut rebuilt, column(vec![]), &[]);
+    let mut prepared = screen_with_fonts();
+    laid(&mut prepared, column(vec![]), &[]);
+
+    rebuilt.focus(&child(0));
+    let waiting = rebuilt.table().focus().clone();
+    rebuilt.rebuilt(column(vec![text_input("")]));
+    prepared.focus(&child(0));
+    let (_, orders) = laid(&mut prepared, column(vec![text_input("")]), &[]);
+
+    assert_eq!(waiting, Focus::Nowhere, "the tree it last built holds no widget there to focus yet");
+    assert_eq!(rebuilt.table().focus(), &Focus::On(child(0)));
+    assert_eq!(prepared.table().focus(), &Focus::On(child(0)));
+    let allowed = orders.contains(&Order::AllowIme(AllowIme { window: window(), allowed: true }));
+    assert!(allowed, "the input method is allowed in the `Prepare` that gives the line focus: {orders:?}");
+}
+
+#[test]
+fn focus_waited_for_is_dropped_when_the_next_tree_does_not_hold_its_widget() {
+    // Catches focus waited for kept past the build it waited on, so a line the screen meant to focus once, and did not
+    // build then, takes the focus from whatever has it whenever it appears later.
+    let mut screen = screen_with_fonts();
+    laid(&mut screen, column(vec![]), &[]);
+
+    screen.focus(&child(0));
+    laid(&mut screen, column(vec![]), &[]);
+    laid(&mut screen, column(vec![text_input("")]), &[]);
+
+    assert_eq!(screen.table().focus(), &Focus::Nowhere);
+}
+
+#[test]
+fn clearing_the_focus_blurs_its_input_stops_the_input_method_and_drops_focus_waited_for() {
+    // Catches a screen told to clear its focus that leaves its caret and its input method on, raises no `blur` for the
+    // input that lost it, or still gives a focus it waited to give once the view builds the widget.
+    let mut screen = screen_with_fonts();
+    let tree = || column(vec![blurring(0, "gold")]);
+    laid(&mut screen, tree(), &[]);
+    let field = hit(&screen, &child(0));
+    press(&mut screen, field, 5.0, 5.0);
+    laid(&mut screen, tree(), &[]);
+
+    let cleared = screen.clear_focus();
+    let unfocused = screen.table().focus().clone();
+    screen.focus(&child(1));
+    let again = screen.clear_focus();
+    screen.rebuilt(column(vec![blurring(0, "gold"), blurring(1, "silver")]));
+
+    assert_eq!(unfocused, Focus::Nowhere);
+    assert_eq!(cleared.imes, vec![AllowIme { window: window(), allowed: false }]);
+    assert_eq!(raised(cleared), vec![Raised::Event(Ev::Blurred)]);
+    assert_eq!(raised(again), vec![], "nothing had the focus to lose");
+    assert_eq!(screen.table().focus(), &Focus::Nowhere, "the focus waited for was dropped");
+}
+
+#[test]
+fn a_focused_input_raises_its_blur_as_a_press_elsewhere_tab_or_escape_takes_its_focus() {
+    // Catches a `blur` never raised, so a screen that saves its field as it is left never saves it; one raised for
+    // a press on the input that already has the focus; and one raised for only one of the ways focus leaves it.
+    let mut screen = screen_with_fonts();
+    let button = || Node::new(Segment::Place(1), Button::new(Ev::Click(1)), sized(40.0, 20.0), vec![]);
+    let tree = || column(vec![blurring(0, "gold"), button()]);
+    laid(&mut screen, tree(), &[]);
+    // The focused input declares every key, so the list's entries are numbered anew after each layout.
+    let focus_field = |screen: &mut Screen| {
+        let field = hit(screen, &child(0));
+        press(screen, field, 5.0, 5.0);
+        laid(screen, tree(), &[]);
+        keys(screen, Role::Screen)
+    };
+
+    focus_field(&mut screen);
+    let field = hit(&screen, &child(0));
+    let again = raised(press(&mut screen, field, 6.0, 5.0));
+    let elsewhere = hit(&screen, &child(1));
+    let pressed = raised(press(&mut screen, elsewhere, 5.0, 25.0));
+    let declared = focus_field(&mut screen);
+    let tabbed = raised(key_down(&mut screen, declared, "Tab", "Tab"));
+    let declared = focus_field(&mut screen);
+    let escaped = raised(key_down(&mut screen, declared, "Escape", "Escape"));
+
+    assert_eq!(again, vec![]);
+    assert_eq!(pressed, vec![Raised::Event(Ev::Blurred)]);
+    assert_eq!(tabbed, vec![Raised::Event(Ev::Blurred)]);
+    assert_eq!(escaped, vec![Raised::Event(Ev::Blurred)]);
+}
+
+#[test]
+fn a_press_on_what_cannot_hold_focus_focuses_the_button_around_it_but_not_a_scroll() {
+    // Catches a press on a button's own icon, a widget the pointer reaches that holds no focus, that clears focus
+    // rather than focusing its button; and a press on such a widget among a scroll's rows that focuses the scroll,
+    // which takes Tab and Escape from the game, rather than clearing the focus from the input that had it.
+    let mut screen = screen_with_fonts();
+    let icon = || Node::new(Segment::Place(0), Heeds { id: 0 }, sized(20.0, 20.0), vec![]);
+    let button = Node::new(Segment::Place(1), Button::new(Ev::Click(1)), sized(40.0, 20.0), vec![icon()]);
+    let scroll = Node::new(Segment::Place(2), Scroll::across(), sized(120.0, 20.0), vec![icon()]);
+    let tree = column(vec![blurring(0, "gold"), button, scroll]);
+    laid(&mut screen, tree, &[]);
+    let field = hit(&screen, &child(0));
+    let in_button = hit(&screen, &child(1).child(Segment::Place(0)));
+    let in_scroll = hit(&screen, &child(2).child(Segment::Place(0)));
+
+    press(&mut screen, field, 5.0, 5.0);
+    let on_button = raised(press(&mut screen, in_button, 5.0, 25.0));
+    let button_focus = screen.table().focus().clone();
+    press(&mut screen, field, 5.0, 5.0);
+    let on_scroll = raised(press(&mut screen, in_scroll, 5.0, 45.0));
+
+    assert_eq!(button_focus, Focus::On(child(1)));
+    assert_eq!(on_button, vec![Raised::Event(Ev::Blurred)]);
+    assert_eq!(screen.table().focus(), &Focus::Nowhere);
+    assert_eq!(on_scroll, vec![Raised::Event(Ev::Blurred)]);
 }

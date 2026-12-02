@@ -123,7 +123,7 @@ aethereal_ui::view! { Shop, ui,
             Text { "{ware.name}" }
         }
         Text { show: self.open, "{{open}}" }
-        TextInput { name: query, text: self.query, most_lines: 1, enter: Enter::Submits, change => self.search(), submit => self.buy() }
+        TextInput { name: query, text: self.query, most_lines: 1, enter: Enter::Submits, change => self.search(), submit => self.buy(), blur: Raises::Nothing }
         Toggle { on: self.muted, change => self.mute() }
         Slider { value: self.volume, min: 0.0, max: 1.0, step: 0.25, change => self.set_volume() }
         Tabs { selected: self.tab, change => self.open_tab(),
@@ -328,7 +328,7 @@ aethereal_ui::view! { ErgoScreen, ui,
         Button { click => self.toggle(), Text { "Toggle" } }
         Button { click => self.set_mode(ErgoMode::Edit), Text { "Edit" } }
         Button { click => self.set_size(2), Text { "L" } }
-        TextInput { text: self.note, most_lines: 1, enter: Enter::Submits, change => self.edit_note(), submit => self.edit_note() }
+        TextInput { text: self.note, most_lines: 1, enter: Enter::Submits, change => self.edit_note(), submit => self.edit_note(), blur: Raises::Nothing }
     }
 }
 
@@ -410,7 +410,7 @@ pub struct Form {
 
 aethereal_ui::view! { Form, ui,
     Column {
-        TextInput { text: self.body, most_lines: 1, enter: Enter::Submits, change => |v| self.body = v, submit => self.send() }
+        TextInput { text: self.body, most_lines: 1, enter: Enter::Submits, change => |v| self.body = v, submit => self.send(), blur: Raises::Nothing }
         Toggle { on: self.muted, change => |on: bool| { self.muted = on; self.edits += 1; } }
         Slider { value: self.volume, min: 0.0, max: 1.0, step: 0.25, change => |v| self.volume = v }
         Button { click => || self.wide = !self.wide, Text { "Wide" } }
@@ -822,7 +822,7 @@ aethereal_ui::part! { Tally, (title: String),
         Text { "{title}: {self.count}" }
         Button { click => self.bump(), Text { "Bump" } }
         Button { click => || self.count = 0, Text { "Reset" } }
-        TextInput { text: self.note, most_lines: 1, enter: Enter::Submits, change => |v| self.note = v, submit => self.bump() }
+        TextInput { text: self.note, most_lines: 1, enter: Enter::Submits, change => |v| self.note = v, submit => self.bump(), blur: Raises::Nothing }
         Slider { value: self.level, min: 0.0, max: 1.0, step: 0.25, change => self.set_level() }
         Scroll { .., items: self.wares as ware key ware.id,
             WareSlot { memo, ware: ware, click => self.pick(ware.id) }
@@ -874,7 +874,7 @@ aethereal_ui::part! { Confirm -> Choice,
         Button { click => self.yes(), Text { "Yes" } }
         Button { click => || Choice::No, Text { "No" } }
         Toggle { on: self.sure, change => |on| self.sure = on }
-        TextInput { text: "", most_lines: 1, enter: Enter::Submits, change => self.typed(), submit => self.typed() }
+        TextInput { text: "", most_lines: 1, enter: Enter::Submits, change => self.typed(), submit => self.typed(), blur: Raises::Nothing }
     }
 }
 

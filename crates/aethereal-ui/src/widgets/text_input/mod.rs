@@ -1,7 +1,8 @@
 //! `TextInput`: text typed into, on one line or several (ADR-0056: Stock widgets; ADR-0051). Its text is the screen's:
-//! each edit raises its `change` with the text as edited, which the screen's method keeps and the view shows, and Enter
-//! raises its `submit` with the text. Its caret, its selection, the first line it shows, and what the input method is
-//! composing are its own state, kept by its key.
+//! each edit raises its `change` with the text as edited, which the screen's method keeps and the view shows, Enter
+//! raises its `submit` with the text, and losing its screen's focus while it stands in the tree raises its `blur`. Its
+//! caret, its selection, the first line it shows, and what the input method is composing are its own state, kept by its
+//! key.
 //!
 //! It wraps its text at its width and grows from one line to `most_lines`, past which it shows the lines around its
 //! caret and slides through the rest as the caret moves, so no line is out of the caret's and the pointer's reach.
@@ -54,14 +55,15 @@ const CARET_WIDTH: f32 = 1.0;
 /// How strong its selection is, of its style's colour's alpha.
 const SELECTION_STRENGTH: f32 = 0.3;
 
-/// Text typed into, raising `change` with each edit and, when it raises one, `submit` as `enter` says: markup's
-/// `submit => …` sets it, and markup that leaves it out with `..` raises nothing. It grows to `most_lines` lines, at
-/// least one.
+/// Text typed into, raising `change` with each edit and, when it raises one, `submit` as `enter` says, and `blur` as it
+/// loses its screen's focus: markup's `submit => …` and `blur => …` set them, and markup that leaves them out with `..`
+/// raises nothing. It grows to `most_lines` lines, at least one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextInput<E> {
     pub text: String,
     pub change: E,
     pub submit: Raises<E>,
+    pub blur: Raises<E>,
     pub most_lines: u32,
     pub enter: Enter,
 }
@@ -147,16 +149,29 @@ enum Vertical {
 }
 
 impl<E> TextInput<E> {
-    /// A text input of one line showing `text`, raising `change`, and no submit.
+    /// A text input of one line showing `text`, raising `change`, and no submit or blur.
     #[must_use]
     pub fn new(text: &str, change: E) -> Self {
-        Self { text: String::from(text), change, submit: Raises::Nothing, most_lines: 1, enter: Enter::Submits }
+        Self {
+            text: String::from(text),
+            change,
+            submit: Raises::Nothing,
+            blur: Raises::Nothing,
+            most_lines: 1,
+            enter: Enter::Submits,
+        }
     }
 
     /// It, raising `submit` as its `enter` says.
     #[must_use]
     pub fn submit(self, submit: E) -> Self {
         Self { submit: Raises::Event(submit), ..self }
+    }
+
+    /// It, raising `blur` as it loses its screen's focus.
+    #[must_use]
+    pub fn blur(self, blur: E) -> Self {
+        Self { blur: Raises::Event(blur), ..self }
     }
 
     /// It, growing to `most_lines` lines.
@@ -392,6 +407,12 @@ impl<E: Event> Widget for TextInput<E> {
 
     fn hears(&self) -> Hears {
         Hears::Typing
+    }
+
+    fn blurred(&self, _: &mut Editing, input: &mut Input<'_, '_>) {
+        if let Raises::Event(blur) = self.blur {
+            input.raise(Raised::Event(blur));
+        }
     }
 
     fn pointed(&self, editing: &mut Editing, pointing: Pointing, input: &mut Input<'_, '_>) {

@@ -188,6 +188,13 @@ pub trait Widget: Debug + PartialEq + Send + 'static {
         Hears::Keys(&[])
     }
 
+    /// Whether a press on a widget within it that cannot hold focus focuses it: its children are its own face, as a
+    /// button's label and the panel behind it are, rather than content of their own, as a scroll's rows and a tab's
+    /// panel are, which a press reaches past them. By default, they are content.
+    fn presses_within(&self) -> bool {
+        false
+    }
+
     /// Takes in what the pointer did at it.
     fn pointed(&self, state: &mut Self::State, pointing: Pointing, input: &mut Input<'_, '_>) {
         let _ = (state, pointing, input);
@@ -210,6 +217,12 @@ pub trait Widget: Debug + PartialEq + Send + 'static {
     /// the byte `caret`, not yet committed: an empty text when the composition closed (ADR-0051).
     fn composing(&self, state: &mut Self::State, text: &str, caret: u32, input: &mut Input<'_, '_>) {
         let _ = (state, text, caret, input);
+    }
+
+    /// Takes in that it lost its screen's focus while it stands in the tree: to a press elsewhere, Tab, Escape, or its
+    /// screen clearing its focus.
+    fn blurred(&self, state: &mut Self::State, input: &mut Input<'_, '_>) {
+        let _ = (state, input);
     }
 
     /// How its text is read (ADR-0056: Copy and paste): whether its screen's selection takes it in, and where. By
@@ -401,6 +414,8 @@ pub trait Built: Debug + Send {
     fn tabbable(&self) -> bool;
     /// What it hears while it has its screen's focus.
     fn hears(&self) -> Hears;
+    /// Whether a press on a widget within it that cannot hold focus focuses it.
+    fn presses_within(&self) -> bool;
     /// Takes in what the pointer did at it, its state read from and written back to `state`.
     fn pointed(&self, state: &mut Vec<u8>, pointing: Pointing, input: &mut Input<'_, '_>);
     /// Takes in a key, its state read from and written back to `state`, and says whether it used it.
@@ -410,6 +425,8 @@ pub trait Built: Debug + Send {
 
     /// Takes in what the input method is composing, its state read from and written back to `state`.
     fn composing(&self, state: &mut Vec<u8>, text: &str, caret: u32, input: &mut Input<'_, '_>);
+    /// Takes in that it lost its screen's focus, `state` its state's bytes.
+    fn blurred(&self, state: &mut Vec<u8>, input: &mut Input<'_, '_>);
     /// How its text is read.
     fn reads(&self) -> Reads;
     /// Its text as read.
@@ -529,6 +546,10 @@ impl<W: Widget> Built for W {
         Widget::hears(self)
     }
 
+    fn presses_within(&self) -> bool {
+        Widget::presses_within(self)
+    }
+
     fn pointed(&self, state: &mut Vec<u8>, pointing: Pointing, input: &mut Input<'_, '_>) {
         changed::<W, ()>(state, |state| Widget::pointed(self, state, pointing, input));
     }
@@ -543,6 +564,10 @@ impl<W: Widget> Built for W {
 
     fn composing(&self, state: &mut Vec<u8>, text: &str, caret: u32, input: &mut Input<'_, '_>) {
         changed::<W, ()>(state, |state| Widget::composing(self, state, text, caret, input));
+    }
+
+    fn blurred(&self, state: &mut Vec<u8>, input: &mut Input<'_, '_>) {
+        changed::<W, ()>(state, |state| Widget::blurred(self, state, input));
     }
 
     fn reads(&self) -> Reads {
