@@ -24,17 +24,17 @@ pub fn definitions(definitions: &[Definition]) -> TokenStream {
 
 /// `definition`, a function that builds its style.
 fn definition(definition: &Definition) -> TokenStream {
-    let Definition { attributes, visibility, name, base, properties } = definition;
+    let Definition { attributes, visibility, name, parameters, base, properties } = definition;
     let base = match base {
         Base::Default => quote!(<::aethereal_ui::Style as ::core::default::Default>::default()),
-        Base::Style(path) => quote_spanned!(spans::at(path.span())=> #path()),
+        Base::Style(path, arguments) => quote_spanned!(spans::at(path.span())=> #path(#arguments)),
     };
     let body = extended(&base, properties);
 
     quote_spanned!(spans::at(name.span())=>
         #(#attributes)*
         #[must_use]
-        #visibility fn #name() -> ::aethereal_ui::Style {
+        #visibility fn #name(#parameters) -> ::aethereal_ui::Style {
             #body
         }
     )

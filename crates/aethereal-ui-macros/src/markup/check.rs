@@ -7,7 +7,8 @@
 use super::reference::{Head, Reference};
 use super::text::Wording;
 use super::{
-    Call, CallArg, Condition, Dropping, Element, Embed, Kind, Look, Memo, Naming, Raising, Repeat, Rest, Shown, Value,
+    Call, CallArg, Condition, Dropping, Element, Embed, Kind, Look, Memo, Naming, Raising, Repeat, Rest, Shown,
+    StyleArg, Value,
 };
 use crate::style;
 use proc_macro2::{Span, TokenStream, TokenTree};
@@ -229,7 +230,7 @@ fn widget(element: &Element, names: &impl Names, scope: &Scope, found: &mut Foun
     if let Memo::Kept(span) = element.memo {
         memo(element, span, names, found);
     }
-    look(&element.look, found);
+    look(&element.look, names, scope, found);
     for field in &element.fields {
         value(&field.value, names, scope, found);
     }
@@ -320,7 +321,7 @@ fn slot(element: &Element, names: &impl Names, scope: &Scope, found: &mut Found)
     if let Memo::Kept(span) = element.memo {
         found.keep(Err(syn::Error::new(span, "`memo` keeps a composite, and a `child` slot places an actor")));
     }
-    look(&element.look, found);
+    look(&element.look, names, scope, found);
     for field in &element.fields {
         let known = field.name == "actor" || field.name == "area";
         if !known {
@@ -352,11 +353,17 @@ fn slot(element: &Element, names: &impl Names, scope: &Scope, found: &mut Found)
     }
 }
 
-/// Checks the properties of a style an element extends for itself.
-fn look(look: &Look, found: &mut Found) {
-    if let Look::Extended(_, properties) = look {
-        found.keep(style::properties(properties));
+/// Checks the references a style is called with, and the properties of a style an element extends for itself.
+fn look(look: &Look, names: &impl Names, scope: &Scope, found: &mut Found) {
+    let (styled, properties) = match look {
+        Look::Unstyled => return,
+        Look::Named(styled) => (styled, [].as_slice()),
+        Look::Extended(styled, properties) => (styled, properties.as_slice()),
+    };
+    for read in styled.arguments.iter().filter_map(StyleArg::reference) {
+        reference(read, names, scope, found);
     }
+    found.keep(style::properties(properties));
 }
 
 /// Checks a setting's value: its references, a helper's arguments, and both branches of a choice.

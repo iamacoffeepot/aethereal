@@ -1,0 +1,11 @@
+error: the composite has no param `tnit`: its references are its params and its locals
+ --> tests/refusals/style_argument.rs:5:29
+  |
+5 |     Column { style: framed(&tnit, colour) { padding: 4 } }
+  |                             ^^^^
+
+error: the composite has no param `colour`: its references are its params and its locals
+ --> tests/refusals/style_argument.rs:5:35
+  |
+5 |     Column { style: framed(&tnit, colour) { padding: 4 } }
+  |                                   ^^^^^^

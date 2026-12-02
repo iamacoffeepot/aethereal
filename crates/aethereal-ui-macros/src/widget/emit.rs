@@ -7,7 +7,11 @@
 //! impl<E: Event> Raising for ItemSlot<E> { type Event = E; }
 //!
 //! impl<E: Event> Element for ItemSlot<E> {
-//!     fn node(self, segment, children) -> Node { Element::styled(self, segment, <its root's style>, children) }
+//!     fn node(self, segment, children) -> Node {
+//!         let Self { item, click } = self;
+//!         let own = <its root's style>;
+//!         Element::styled(Self { item, click }, segment, own, children)
+//!     }
 //!     fn styled(self, segment, style, appended) -> Node {
 //!         let Self { item, click } = self;
 //!         <its root, at `segment`, styled `style`, its own children and then `appended`>
@@ -18,7 +22,8 @@
 //! A composite's event type is the screen's, `E`, as a stock widget's is (`Button<E>`): the screen's view sets each of
 //! its `raises` to a variant of the screen's event enum, and the composite passes it on unchanged, so what its widget
 //! raises is the screen's own event. It builds every item of a list it holds, as it has no screen to ask which rows
-//! one shows, so `Element::WINDOWS` is left `false`.
+//! one shows, so `Element::WINDOWS` is left `false`. Its params are unpacked as its root's own style is called, as they
+//! are as its tree is built, so a style its root calls with a param reads it as any other element's does.
 
 use super::Composite;
 use crate::markup::{Emitter, Owner, Scope};
@@ -61,8 +66,8 @@ pub fn composite(composite: &Composite, params: &[Ident]) -> TokenStream {
         };
         (quote!(<E>), quote!(<E: ::aethereal_ui::Event>), quote!(<E>), raising)
     };
-    let [segment, style, appended, children] =
-        ["segment", "style", "appended", "children"].map(|name| format_ident!("{name}", span = spans::hidden()));
+    let [segment, style, appended, children, own_style] =
+        ["segment", "style", "appended", "children", "own"].map(|name| format_ident!("{name}", span = spans::hidden()));
     let own = Emitter::look(&root.look);
     let tree = Emitter::new(Owner::Composite).composite(root, &Scope::of(params), &segment, &style, &appended);
 
@@ -83,7 +88,9 @@ pub fn composite(composite: &Composite, params: &[Ident]) -> TokenStream {
                 #segment: ::aethereal_ui::Segment,
                 #children: ::std::vec::Vec<::aethereal_ui::Node>,
             ) -> ::aethereal_ui::Node {
-                ::aethereal_ui::Element::styled(self, #segment, #own, #children)
+                let Self { #(#params,)* #(#raises,)* } = self;
+                let #own_style = #own;
+                ::aethereal_ui::Element::styled(Self { #(#params,)* #(#raises,)* }, #segment, #own_style, #children)
             }
 
             #[allow(clippy::clone_on_copy, clippy::redundant_clone, clippy::vec_init_then_push)]

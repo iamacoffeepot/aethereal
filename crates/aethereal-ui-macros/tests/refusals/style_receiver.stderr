@@ -1,0 +1,5 @@
+error: a style is a free function and takes no `self`: name what it reads, `p: &Palette`
+ --> tests/refusals/style_receiver.rs:3:15
+  |
+3 |     pub label(&self) { font_size: 24 }
+  |               ^^^^^

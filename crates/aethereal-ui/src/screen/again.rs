@@ -4,7 +4,8 @@
 //! of a screen that kept nothing, holding the same model, the same widget table, at the same size and scale.
 //!
 //! The board is written in markup, and keeps its lines with `memo`, so a change the screen keeps a composite through
-//! wrongly shows as a line drawn as it was.
+//! wrongly shows as a line drawn as it was. The pinned line is placed in a style that reads the board's tint, so a
+//! style called with a value the screen no longer holds shows the same way.
 
 use super::input::tests::{hit, laid, over, press, release};
 use super::tests::{mono, screen};
@@ -20,7 +21,7 @@ use aethereal_data::{Bound, Plain};
 use aethereal_render::draw_list::Entry;
 use aethereal_render::frame::Frame;
 use aethereal_render::pass::Interface;
-use aethereal_render::text::Font;
+use aethereal_render::text::{Colour, Font};
 
 /// One note of a board.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -49,6 +50,7 @@ pub struct Board {
     groups: Vec<Group>,
     shown: bool,
     pinned: Note,
+    tint: Colour,
     chosen: u32,
     query: String,
     ui: Screen,
@@ -57,6 +59,7 @@ pub struct Board {
 aethereal_ui::style! {
     pub whole { width: Length::Share(1.0), height: Length::Share(1.0) }
     pub lettered { font: Font::Mono }
+    pub tinted(tint: &Colour) { background: *tint }
 }
 
 aethereal_ui::widget! {
@@ -83,7 +86,7 @@ aethereal_ui::view! { Board, ui,
                 Line { memo, entry: entry, click => self.pick(entry.id) }
             }
         }
-        Line { memo, show: self.shown, entry: self.pinned, click => self.pick(self.chosen) }
+        Line { memo, show: self.shown, style: tinted(&self.tint), entry: self.pinned, click => self.pick(self.chosen) }
         TextInput { style: lettered, text: self.query(), most_lines: 1, enter: Enter::Submits, change => self.search(), submit => self.search() }
     }
 }
@@ -132,6 +135,7 @@ impl Board {
             groups: vec![group(1), group(2)],
             shown: true,
             pinned: entry(100, 1),
+            tint: rgb(200, 0, 0),
             chosen: 3,
             query: String::new(),
             ui,
@@ -146,6 +150,7 @@ impl Board {
             groups: self.groups.clone(),
             shown: self.shown,
             pinned: self.pinned.clone(),
+            tint: self.tint,
             chosen: self.chosen,
             query: self.query.clone(),
             ui,
@@ -464,6 +469,18 @@ fn a_kept_line_placed_in_another_style_is_built_again() {
     let _ = laid(&mut fresh, built, &[]);
 
     assert_eq!(seen(&screen), seen(&fresh));
+}
+
+#[test]
+fn a_kept_line_whose_style_reads_another_tint_is_built_again() {
+    // Catches `memo` comparing a style called with the screen's values without those values: the pinned line, its
+    // style's argument changed, would keep the last tint.
+    let mut board = laid_board();
+
+    board.tint = rgb(0, 0, 200);
+    let (kept, fresh) = again(&mut board);
+
+    assert_eq!(kept, fresh);
 }
 
 #[test]
