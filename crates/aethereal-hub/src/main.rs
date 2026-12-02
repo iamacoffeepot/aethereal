@@ -47,6 +47,7 @@ mod git_to_sessions;
 mod stacks;
 #[cfg(test)]
 mod tests;
+mod tickets;
 
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::native::{Launched, NativeLayers};
@@ -66,12 +67,13 @@ use describe::DescribeHubTool;
 use git_to_sessions::GitToSessions;
 use stacks::{ContainerStack, LocalStack};
 use std::process::ExitCode;
+use tickets::{Tickets, TicketsToHub, TicketsTools};
 
 /// The program's name, which prefixes its environment's variables.
 const NAME: &str = "aethereal_hub";
 
 /// The hub's tools, offered through `Mcp`.
-type HubTools = Toolbox<(EngineTools, StoreTools, LogsTool, SessionsTools, DescribeHubTool), Mcp>;
+type HubTools = Toolbox<(EngineTools, StoreTools, LogsTool, SessionsTools, TicketsTools, DescribeHubTool), Mcp>;
 
 /// The hub's roots, the last listed first.
 type Roots = (
@@ -81,14 +83,23 @@ type Roots = (
         (
             HubTools,
             (
-                GitToSessions,
+                TicketsToHub,
                 (
-                    ChatToSessions,
+                    GitToSessions,
                     (
-                        Sessions,
+                        ChatToSessions,
                         (
-                            Docker,
-                            (Files, (BuildCache, (Git, (Processes, (Store, (Engines, (Mcp, (Http, (Tcp, ()))))))))),
+                            Sessions,
+                            (
+                                Docker,
+                                (
+                                    Files,
+                                    (
+                                        Tickets,
+                                        (BuildCache, (Git, (Processes, (Store, (Engines, (Mcp, (Http, (Tcp, ())))))))),
+                                    ),
+                                ),
+                            ),
                         ),
                     ),
                 ),
@@ -116,11 +127,13 @@ fn hub() -> Program<Headless, Roots> {
         .root::<Processes>()
         .root::<Git>()
         .root::<BuildCache>()
+        .root::<Tickets>()
         .root::<Files>()
         .root::<Docker>()
         .root::<Sessions>()
         .root::<ChatToSessions>()
         .root::<GitToSessions>()
+        .root::<TicketsToHub>()
         .root::<HubTools>()
         .root_with::<LocalStack>(local)
         .root_with::<ContainerStack>(container)

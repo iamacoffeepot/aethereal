@@ -1,6 +1,6 @@
 //! What crosses the link: each frame one plain kind's bytes, in a `LengthPrefixed` frame (ADR-0038).
 
-use crate::Token;
+use crate::{TicketActionWire, TicketEventWire, Token};
 use aethereal_actor::{Due, Time, Turn};
 use aethereal_data::{Budget, DecodeError, EncodeError, Plain, from_bytes, to_bytes};
 use aethereal_sessions::{Chat, Numbered, SessionRow};
@@ -17,15 +17,15 @@ use core::time::Duration;
 /// saying why and how many lines it holds, the refusals of a start the hub's repository cannot serve and of a bootstrap
 /// container that did not exit 0, and a transcript's note of a run's bootstrap container starting (ADR-0057), which a
 /// side of `6` misreads. `8` brought [`Down::Call`]'s `caller`, and [`Up::Grant`] and [`Up::Revoke`] (ADR-0057), which
-/// a side of `7` misreads.
-/// `9` brought [`Up::Hello`]'s optional `build`, which a side of `8` misreads.
-pub const REVISION: u32 = 9;
+/// a side of `7` misreads. `9` brought [`Up::Hello`]'s optional `build`, which a side of `8` misreads. `10` brought
+/// [`Up::Ticket`] and [`Down::Ticket`] for visual tickets, which a side of `9` misreads.
+pub const REVISION: u32 = 10;
 
 /// The port a hub listens for engines on, and an engine dials, unless set otherwise.
 pub const PORT: u16 = 8892;
 
 /// A frame from an engine to its hub.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "aether.link.up")]
 pub enum Up {
     /// The first frame of a connection: the revision the engine speaks, the name the hub shows the agent beside it,
@@ -62,6 +62,8 @@ pub enum Up {
     Grant { session: u32 },
     /// Revokes `session`'s grant to this trusted engine (ADR-0057).
     Revoke { session: u32 },
+    /// Visual note action from a trusted engine's Paint & Tickets screen.
+    Ticket(Box<TicketActionWire>),
 }
 
 impl Up {
@@ -86,7 +88,8 @@ impl Up {
             | Self::Sheets { .. }
             | Self::Called { .. }
             | Self::Grant { .. }
-            | Self::Revoke { .. }) => Err(other),
+            | Self::Revoke { .. }
+            | Self::Ticket(_)) => Err(other),
         }
     }
 }
@@ -144,7 +147,7 @@ impl Outcome {
 }
 
 /// A frame from a hub to an engine.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "aether.link.down")]
 pub enum Down {
     /// The hub refused the engine's `Hello`, saying why. The hub then hangs up.
@@ -162,6 +165,8 @@ pub enum Down {
     Ask { ask: u64, session: u32, what: String },
     /// A chat frame of this engine's that the hub could not do, and why: the refusal its tools would answer.
     Declined { chat: Chat, why: aethereal_sessions::Refusal },
+    /// Visual note update from the hub to a trusted engine.
+    Ticket(Box<TicketEventWire>),
 }
 
 /// The time a call has left when the hub writes it (ADR-0041). Two engines' clocks are their own, so a deadline

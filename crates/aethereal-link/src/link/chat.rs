@@ -13,8 +13,8 @@
 //! the hub has shown it the sessions.
 
 use super::Link;
-use crate::Up;
 use crate::frames::{self, Written};
+use crate::{ListenTickets, TicketAction, TicketActionWire, TicketEvent, TicketEventWire, TicketsListening, Up};
 use aethereal_actor::{Ended, Fault, Level, Speaks, Time, Turn};
 use aethereal_data::Plain;
 use aethereal_sessions::{Chat, SessionRow, ShowAsk, ShowDeclined, ShowEvents, ShowSessions};
@@ -174,9 +174,66 @@ impl Link {
         clippy::unnecessary_wraps,
         reason = "a handler's body, it takes and answers what its handler does"
     )]
-    pub(super) fn handle_ended(&mut self, ended: Ended) -> Result<(), Fault> {
-        self.listeners.ended(&ended);
+    /// Forwards a hub [`TicketEventWire`] to all subscribed note listeners, caching the latest listing.
+    pub(super) fn handle_ticket_event(
+        &mut self,
+        turn: &mut Turn<'_, Self>,
+        wire: TicketEventWire,
+    ) -> Result<(), Fault> {
+        if let TicketEventWire::Listed { tickets } = &wire {
+            self.shown_tickets = Some(tickets.clone());
+        }
+        let Some(event) = wire.into_actor(turn) else {
+            turn.log(Level::Warn, "engine had no blob room for an incoming note image");
+            return Ok(());
+        };
+        for listener in self.ticket_listeners.references() {
+            turn.to(*listener).send(&event)?;
+        }
 
         Ok(())
+    }
+
+    /// Subscribes an engine actor to visual note updates, replaying the latest cached list if heard.
+    pub(super) fn handle_listen_tickets(
+        &mut self,
+        _: ListenTickets,
+        turn: &mut Turn<'_, Self, Speaks<TicketsListening>>,
+    ) -> Result<(), Fault> {
+        let listener = *turn.from();
+        let added = self.ticket_listeners.subscribe(turn, listener);
+        if added && let Some(tickets) = &self.shown_tickets {
+            turn.to(listener).send(&TicketEvent::Listed { tickets: tickets.clone() })?;
+        }
+
+        Ok(())
+    }
+
+    /// Writes a visual note action from an engine actor up to the hub.
+    pub(super) fn handle_ticket_action(
+        &mut self,
+        action: TicketAction,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let wire = TicketActionWire::of(action, turn);
+        let up = Up::Ticket(Box::new(wire));
+        match frames::written(&up, self.config.most_bytes)? {
+            Written::Fits(bytes) => self.write(turn, bytes),
+            Written::TooLarge => {
+                turn.log(Level::Warn, "a note frame past the link's size limit was not written");
+                let declined = TicketEvent::Declined {
+                    reason: String::from("the note screenshot is larger than the link frame limit"),
+                };
+                for listener in self.ticket_listeners.references() {
+                    turn.to(*listener).send(&declined)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub(super) fn handle_ended(&mut self, ended: &Ended) {
+        self.listeners.ended(ended);
+        self.ticket_listeners.ended(ended);
     }
 }
