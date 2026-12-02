@@ -1,7 +1,7 @@
 //! `Picture`: its box keeps its image's proportions within the width it is offered, never shorter than its least, and
 //! it draws the whole image within its box.
 
-use super::Picture;
+use super::{Picture, PictureFit};
 use crate::fonts::{Fonts, Texts};
 use crate::pixels::Pixels;
 use crate::style::Style;
@@ -15,7 +15,7 @@ fn picture(width: u32, height: u32) -> Picture {
         panic!("the pixels are four bytes a pixel");
     };
 
-    Picture { pixels }
+    Picture::new(pixels)
 }
 
 /// The size `picture` measures at, offered `width` across, at a UI scale of 1.
@@ -71,4 +71,37 @@ fn a_picture_draws_its_whole_image_within_its_box_its_proportions_kept_centred()
         panic!("a picture draws one quad: {pieces:?}");
     };
     assert_eq!(quad.rect, Rect2 { min: Vec2::new(50.0, 0.0), max: Vec2::new(250.0, 100.0) });
+}
+
+#[test]
+fn a_contained_picture_enlarges_proportionally_to_fill_its_box() {
+    // Catches a `PictureFit::Contain` viewer clamping scale at 1.0 instead of enlarging to fill a larger lightbox.
+    let fonts = Fonts::default();
+    let mut texts = Texts::default();
+    let mut measuring = fonts.measuring(&mut texts, 1.0);
+    let rect = Rect2::from_origin_size(Vec2::ZERO, Vec2::new(600.0, 300.0));
+    let laid = Laid { rect, content: rect, clip: rect, extent: Vec2::ZERO, bar: Span::WHOLE, scale: 1.0 };
+    let mut pieces = Vec::new();
+    let mut pic = picture(200, 100);
+    pic.fit = PictureFit::Contain;
+
+    let size = Widget::measure(
+        &pic,
+        &Style::default(),
+        &mut measuring,
+        Offer { width: Offered::Exactly(600.0), height: Offered::Exactly(300.0) },
+    );
+    assert_eq!(size, Vec2::new(600.0, 300.0));
+
+    Widget::draw(
+        &pic,
+        &Stateless,
+        &Style::default(),
+        &laid,
+        &mut Draws::new(&mut pieces, &mut measuring, Focused::No, Lit::No),
+    );
+    let [Piece::Quad(quad)] = pieces.as_slice() else {
+        panic!("a picture draws one quad: {pieces:?}");
+    };
+    assert_eq!(quad.rect, Rect2 { min: Vec2::ZERO, max: Vec2::new(600.0, 300.0) });
 }

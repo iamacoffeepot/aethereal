@@ -6,11 +6,7 @@ use aethereal_link::TicketMarkup;
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::draw_list::Pointer;
 use aethereal_render::text::Colour;
-use aethereal_ui::pixels::Pixels;
-use aethereal_ui::{
-    Arrange, Draws, Event, Input, Laid, Measuring, Offer, Offered, Pointing, Quad, Raised, Raising, Sample, Slices,
-    Stateless, Style, Widget,
-};
+use aethereal_ui::{Arrange, Draws, Event, Input, Laid, Pointing, Quad, Raised, Raising, Sample, Style, Widget};
 use aethereal_window::{Button as MouseButton, Cursor};
 
 /// Five high-contrast annotation swatch colors.
@@ -113,68 +109,6 @@ impl Stroke {
 
 fn swatch_slug(idx: u8) -> String {
     String::from(SWATCH_SLUGS[usize::from(idx).min(SWATCH_SLUGS.len() - 1)])
-}
-
-/// Scales an already-uploaded [`Pixels`] texture up or down to fill its content box while keeping aspect ratio.
-/// Must be paired with a mounted [`aethereal_ui::widgets::Picture`] for the same [`Pixels`] so the screen uploads its
-/// texture.
-#[derive(Debug, Clone, PartialEq)]
-pub struct FitPicture {
-    pub pixels: Pixels,
-}
-
-impl Widget for FitPicture {
-    type State = Stateless;
-
-    fn arrange(&self) -> Arrange {
-        Arrange::Leaf
-    }
-
-    fn measure(&self, _: &Style, measuring: &mut Measuring<'_>, offer: Offer) -> Vec2 {
-        let scale = measuring.scale();
-        let (pw, ph) = self.pixels.size();
-        #[allow(clippy::cast_precision_loss)]
-        let nat = Vec2::new((pw.max(1)) as f32 * scale, (ph.max(1)) as f32 * scale);
-        let w = match offer.width {
-            Offered::Exactly(v) | Offered::AtMost(v) => v.max(0.0),
-            Offered::MinContent => nat.x.min(16.0 * scale),
-            Offered::MaxContent => nat.x,
-        };
-        let h = match offer.height {
-            Offered::Exactly(v) | Offered::AtMost(v) => v.max(0.0),
-            Offered::MinContent => nat.y.min(16.0 * scale),
-            Offered::MaxContent => nat.y,
-        };
-
-        Vec2::new(w, h)
-    }
-
-    fn draw(&self, _: &Stateless, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
-        let content = laid.content;
-        let room = content.size();
-        if room.x <= 1.0 || room.y <= 1.0 {
-            return;
-        }
-        let (pw, ph) = self.pixels.size();
-        #[allow(clippy::cast_precision_loss)]
-        let nat = Vec2::new((pw.max(1)) as f32, (ph.max(1)) as f32);
-        let factor = (room.x / nat.x).min(room.y / nat.y).max(0.0);
-        let shown = nat * factor;
-        let at = content.min + (room - shown) * 0.5;
-        draws.quad(Quad {
-            rect: Rect2 { min: at, max: at + shown },
-            clip: laid.clip,
-            colour: style.colour,
-            border_width: 0.0,
-            border_colour: style.colour,
-            radius: style.radius * laid.scale,
-            sample: Sample::Picture {
-                picture: self.pixels.id(),
-                uv: Rect2 { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0) },
-                slices: Slices::NONE,
-            },
-        });
-    }
 }
 
 /// Pointer drag tracking state kept per [`PaintCanvas`] widget instance.

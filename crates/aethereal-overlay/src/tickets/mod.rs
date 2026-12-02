@@ -10,7 +10,7 @@ mod present;
 mod styles;
 mod view;
 
-pub use canvas::{DrawTool, FitPicture, PaintCanvas, SIZES, SWATCH_NAMES, SWATCHES, Stroke};
+pub use canvas::{DrawTool, PaintCanvas, SIZES, SWATCH_NAMES, SWATCHES, Stroke};
 
 use crate::colour::{Ink, Palette, Surface, Theme};
 use crate::relay::{SubscribeTickets, TicketsRelay, TicketsRelaying, TicketsRelays};

@@ -45,6 +45,11 @@ impl Text {
         measuring: &mut Measuring<'_>,
         width: Width,
     ) -> Result<(Measured, Wrap), Unmeasured> {
+        let width = match style.text_flow {
+            Flow::Wraps => width,
+            Flow::Unbroken => Width::Unbounded,
+        };
+
         fitted(&self.runs(style), style, measuring, width)
     }
 }
@@ -137,7 +142,7 @@ impl Widget for Text {
 
     /// The part of it its screen's selection holds, beneath it, then it.
     fn draw(&self, _: &Stateless, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
-        read::highlight(&self.runs(style), Flow::Wraps, (style, laid), draws);
+        read::highlight(&self.runs(style), style.text_flow, (style, laid), draws);
         let pad = rim(style, laid.scale);
         let width = pad.mul_add(-2.0, laid.content.width());
         let Ok((measured, wrap)) = self.fitted(style, draws.measuring(), Width::Within(width)) else {
@@ -173,7 +178,7 @@ impl Widget for Text {
     }
 
     fn boundary(&self, at: Vec2, style: &Style, laid: &Laid, measuring: &mut Measuring<'_>) -> u32 {
-        read::boundary(&self.runs(style), Flow::Wraps, at, (style, laid), measuring)
+        read::boundary(&self.runs(style), style.text_flow, at, (style, laid), measuring)
     }
 }
 

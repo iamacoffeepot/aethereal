@@ -17,11 +17,11 @@ pub(super) fn gap(c: f32, r: f32) -> Gap {
 
 aethereal_ui::style! {
     pub whole { width: Length::Share(1.0), height: Length::Share(1.0) }
-    pub mono { font: Font::Mono, font_size: 13.0, shrink: 0.0 }
+    pub mono { font: Font::Mono, font_size: 13.0, shrink: 0.0, text_flow: Flow::Unbroken }
     pub mono_input { font: Font::Mono, font_size: 13.0, width: Length::Share(1.0), grow: 1.0 }
     pub mono_wrap { font: Font::Mono, font_size: 13.0 }
-    pub mono_dim { font: Font::Mono, font_size: 12.0, shrink: 0.0 }
-    pub mono_accent { font: Font::Mono, font_size: 12.0 }
+    pub mono_dim { font: Font::Mono, font_size: 12.0, shrink: 0.0, text_flow: Flow::Unbroken }
+    pub mono_accent { font: Font::Mono, font_size: 12.0, text_flow: Flow::Unbroken }
 
     pub dock_anchor {
         width: Length::Share(1.0),

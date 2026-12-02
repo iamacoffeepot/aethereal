@@ -24,7 +24,7 @@ pub use bar::{Bar, Fill};
 pub use button::Button;
 pub use containers::{Column, Grid, Row, Stack};
 pub use image::{Image, Region, Texture};
-pub use picture::Picture;
+pub use picture::{Picture, PictureFit};
 pub use popup::{Opened, Popped, Popup};
 pub use press::Press;
 pub use rich::{AtLink, Flow, Link, Reading, Rich};

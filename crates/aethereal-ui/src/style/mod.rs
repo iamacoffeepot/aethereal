@@ -14,6 +14,7 @@ mod tests;
 pub use colour::{rgb, rgba};
 pub use convert::{Parent, flow};
 
+use crate::widgets::Flow;
 use aethereal_render::text::{Align, Colour, Font, Outline};
 
 /// Every property a widget is styled by: its box, how it lays its children out, where it stands in its parent's grid,
@@ -73,6 +74,8 @@ pub struct Style {
     pub colour: Colour,
     /// Where each line of its text is set within its box.
     pub text_align: Align,
+    /// Whether its text wraps at spaces to fit its box or stays unbroken on one line.
+    pub text_flow: Flow,
     /// A rim around each glyph of its text, or none: it draws outside the glyphs, so the text's box grows by its width.
     pub outline: Outline,
 }
@@ -113,6 +116,7 @@ impl Default for Style {
             font_size: 16.0,
             colour: Colour::WHITE,
             text_align: Align::Left,
+            text_flow: Flow::Wraps,
             outline: Outline::None,
         }
     }
