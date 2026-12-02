@@ -16,6 +16,7 @@ mod tests;
 
 use aethereal_data::Plain;
 use aethereal_render::text::{Colour, Run};
+use aethereal_ui::Border;
 
 /// How the greys are tinted: their hue, and the chroma of the surfaces and of the inks. The accents are the same in
 /// every theme. Each is named by its word, as the `set_theme` tool takes it.
@@ -324,6 +325,12 @@ impl Palette {
     #[must_use]
     pub const fn selection(&self) -> Colour {
         self.ink(Ink::Dim)
+    }
+
+    /// A 1px border of `ink`, opaque.
+    #[must_use]
+    pub const fn border(&self, ink: Ink) -> Border {
+        Border { width: 1.0, colour: self.ink(ink) }
     }
 
     /// A run of `text` in `ink`.
