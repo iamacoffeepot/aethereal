@@ -13,7 +13,7 @@ use crate::{Clock, Engine};
 use aethereal_actor::{
     Actor, ActorRef, Actors, Admits, Answered, Bytes, Carries, Declared, ErasedActorRef, Fits, Handled, Handles,
     Ordered, Owed, Protocol, ProtocolRef, Proven, Reaches, Refused, Relied, Relying, Root, Seated, Table, Tie, Time,
-    Unanswered,
+    Unanswered, WallTime,
 };
 use aethereal_data::{ActorId, ActorPath, Decode, DecodeError, Encode, EncodeError, Kind, KindId, PathSegment};
 use core::any;
@@ -55,10 +55,18 @@ impl Clock for Stopped {
     }
 }
 
-/// A bare engine, stepped on the test's thread at a time the test moves.
+/// A bare engine, stepped on the test's thread at a time and a wall time the test moves: the harness reads no clock.
 pub struct Bench {
     engine: Engine,
     now: Time,
+    wall_time: WallTime,
+}
+
+impl Bench {
+    /// A bench over `engine`, at time nought and the Unix epoch.
+    pub(crate) const fn new(engine: Engine) -> Self {
+        Self { engine, now: Time::ZERO, wall_time: WallTime::ZERO }
+    }
 }
 
 impl Steps for Bench {
@@ -70,7 +78,7 @@ impl Steps for Bench {
 
     fn run_step(&mut self) {
         self.engine.bring();
-        self.engine.step(self.now, &Stopped);
+        self.engine.step(self.now, self.wall_time, &Stopped);
     }
 }
 
@@ -253,13 +261,13 @@ pub struct Harness<H> {
 }
 
 impl Harness<Bench> {
-    /// A harness over the bare engine `engine`, at time nought.
+    /// A harness over the bare engine `engine`, at time nought and the Unix epoch.
     ///
     /// # Errors
     ///
     /// Why the engine refused to seat the outside.
     pub fn bare(engine: Engine) -> Result<Self, Unheard> {
-        Self::over(Bench { engine, now: Time::ZERO })
+        Self::over(Bench::new(engine))
     }
 }
 
@@ -271,6 +279,12 @@ impl<H: Benched> Harness<H> {
         bench.now = Time::from_nanos(bench.now.nanos().saturating_add(nanos));
         let now = bench.now;
         bench.engine.cycle(now);
+    }
+
+    /// Sets the wall time every later step carries to `wall_time`, until it is set again: the Unix epoch until it is
+    /// first set (ADR-0001).
+    pub fn set_wall_time(&mut self, wall_time: WallTime) {
+        self.host.bench().wall_time = wall_time;
     }
 
     /// Steps until the engine has nothing to run, and answers with every turn that ran, but those of the outside, step

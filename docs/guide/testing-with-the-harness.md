@@ -11,6 +11,9 @@ recorded turns — all without shared locks, atomics, or sleeps.
   - Zero chassis threads are spawned.
   - `harness.advance(Duration)` moves the engine's clock (`turn.now()`) forward explicitly, so time-based logic and
     request deadlines (`Due::Before`) are 100% deterministic and never flaky.
+  - `harness.set_wall_time(WallTime)` sets the wall time every later step carries (`turn.wall_time()`), the Unix epoch
+    until it is set, so what an actor dates is deterministic too. A `Harness::of` test fixes it on its host with
+    `harness.host().set_wall_clock(WallClock::Fixed(..))`.
   - Waiting verbs (`answer`, `heard`, `asked`) step the engine up to a fixed step budget (`Budget::Steps`) and fail
     with `Unheard::Spent` naming what they waited for if nothing arrives.
 - **`Harness::of(program)`** bootstraps a full `Program<Headless, Roots>` on native workers (`Budget::Real`), so tests

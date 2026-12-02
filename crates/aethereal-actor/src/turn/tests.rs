@@ -80,6 +80,10 @@ impl Table for Listed {
         Time::ZERO
     }
 
+    fn wall_time(&self) -> crate::WallTime {
+        crate::WallTime::ZERO
+    }
+
     fn runs_stage(&self, _: KindId) -> bool {
         true
     }

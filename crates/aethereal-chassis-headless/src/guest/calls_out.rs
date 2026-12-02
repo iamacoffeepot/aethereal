@@ -286,6 +286,9 @@ pub(super) fn spawns_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
     linker.func_wrap("aethereal", "aethereal_now", |mut caller: Caller<'_, Lending>| {
         answer(&mut caller, |answering| answering.table.now().nanos())
     })?;
+    linker.func_wrap("aethereal", "aethereal_wall_time", |mut caller: Caller<'_, Lending>| {
+        answer(&mut caller, |answering| answering.table.wall_time().millis())
+    })?;
     linker.func_wrap(
         "aethereal",
         "aethereal_sent_is",

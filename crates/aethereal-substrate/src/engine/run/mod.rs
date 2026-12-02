@@ -34,6 +34,7 @@ impl Reading<'_> {
             sees,
             blobs: self.blobs,
             now: self.now,
+            wall_time: self.wall_time,
             cycle: self.cycle,
             log: self.log,
             stats: self.stats,

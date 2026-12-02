@@ -4,7 +4,6 @@
 use super::{Bench, Budget, Steps};
 use crate::Engine;
 use crate::program::{EngineSettings, Host, ProgramError, Settled};
-use aethereal_actor::Time;
 use aethereal_data::Plain;
 use aethereal_data::config::Settings;
 
@@ -55,7 +54,7 @@ impl<K: Default, R: Settings + Clone> Desk<K, R> {
         let mut kept = K::default();
         let (engine, _) = pollster::block_on(settled.bootstrap(&mut kept))?;
 
-        Ok(Self { bench: Bench { engine, now: Time::ZERO }, kept, running, settings })
+        Ok(Self { bench: Bench::new(engine), kept, running, settings })
     }
 }
 

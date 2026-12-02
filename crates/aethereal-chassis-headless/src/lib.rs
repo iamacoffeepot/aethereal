@@ -33,7 +33,7 @@ mod tests;
 #[cfg(any(test, feature = "harness"))]
 pub mod waiting;
 
-pub use clock::Monotonic;
+pub use clock::{Monotonic, WallClock};
 pub use files::{Directories, FileRoots};
 pub use jobs::{Poller, Runners};
 pub use link::{NoRandomness, SystemRandomness};
@@ -63,6 +63,8 @@ pub struct Headless {
     engine: Engine,
     pool: Pool,
     clock: Monotonic,
+    /// Where each step's wall time is read from: the system's wall clock unless a test fixed it (ADR-0001).
+    wall_clock: WallClock,
     /// What splitting a step among the workers costs, as rehearsed when the host was made: among two first, then
     /// three, and so on, as [`SplitCost::new`] reads it.
     split: Vec<u64>,
@@ -84,7 +86,7 @@ impl Headless {
         let mut pool = Pool::new(workers, &clock);
         let split = rehearsal::split_cost(&engine, &mut pool, clock);
 
-        Self { engine, pool, clock, split, clockwork: Clockwork::unlisted() }
+        Self { engine, pool, clock, wall_clock: WallClock::System, split, clockwork: Clockwork::unlisted() }
     }
 
     /// The host, its clock held and advanced as the pacer that asks through `clockwork` says (ADR-0045).
@@ -93,6 +95,11 @@ impl Headless {
         self.clockwork = clockwork;
 
         self
+    }
+
+    /// Reads each later step's wall time from `wall_clock`: a test fixes it to state the wall time it reasons about.
+    pub const fn set_wall_clock(&mut self, wall_clock: WallClock) {
+        self.wall_clock = wall_clock;
     }
 
     /// The engine, as of the last step.
@@ -121,7 +128,7 @@ impl Headless {
     /// Panics with a turn's panic, and when a turn makes an actor under an id the table already holds (ADR-0008).
     pub fn step(&mut self) {
         let workers = self.pool.workers(SplitCost::new(&self.split));
-        step(&mut self.engine, &mut self.pool, self.clock, workers);
+        step(&mut self.engine, &mut self.pool, self.clock, self.wall_clock, workers);
     }
 
     /// Runs steps until no actor has anything to run, then parks every worker.
@@ -168,10 +175,11 @@ struct Stepped {
     sharing: usize,
 }
 
-/// Runs one step of `engine` on `pool`, planned for `workers`, and how long it took, as [`Headless::step`] does.
-fn step(engine: &mut Engine, pool: &mut Pool, clock: Monotonic, workers: Workers) -> Stepped {
+/// Runs one step of `engine` on `pool`, planned for `workers`, and how long it took, as [`Headless::step`] does: its
+/// time read from `clock` and its wall time from `wall_clock`, each once as it begins.
+fn step(engine: &mut Engine, pool: &mut Pool, clock: Monotonic, wall_clock: WallClock, workers: Workers) -> Stepped {
     let start = clock.nanos();
-    let plan = engine.plan(workers, Time::from_nanos(start));
+    let plan = engine.plan(workers, Time::from_nanos(start), wall_clock.read());
     let (delta, expected_nanos) = (plan.delta(), plan.expected_nanos());
     let split = plan.into_split();
     let planned = clock.nanos();

@@ -2,7 +2,7 @@
 
 use super::*;
 use aethereal_actor::{
-    Answered, Beginning, Entry, Job, Running, Seated, Services, Sleep, Slept, Time, Turn, Unanswered, actor,
+    Answered, Beginning, Entry, Job, Running, Seated, Services, Sleep, Slept, Time, Turn, Unanswered, WallTime, actor,
 };
 use aethereal_data::{Bound, Plain};
 use aethereal_substrate::harness::Turned;
@@ -247,7 +247,7 @@ fn seen(engine: &mut Engine) -> Vec<Seen> {
 fn frame(engine: &mut Engine) {
     engine.bring();
     while !engine.is_idle() {
-        engine.step(Time::ZERO, &Still);
+        engine.step(Time::ZERO, WallTime::ZERO, &Still);
         engine.bring();
     }
 }

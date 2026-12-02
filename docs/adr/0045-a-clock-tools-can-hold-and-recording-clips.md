@@ -15,7 +15,7 @@ What a program animates by is the time `Tick` carries, `delta_nanos` and `elapse
 
 No actor can change any of these.
 
-A step's time is a second clock, also the host's: `Engine::step(now, ..)`, read by `turn.now()`. A request's deadline is a time on it (ADR-0041: `Due::Before`). The host's timer, which `Sleep` and every job wait on, runs on it too (ADR-0018: `Timer`, `Running::until`).
+A step's time is a second clock, also the host's: `Engine::step(now, ..)`, read by `turn.now()`. A step also carries the host's wall time, read by `turn.wall_time()`, which dates what an actor records (ADR-0001). A request's deadline is a time on it (ADR-0041: `Due::Before`). The host's timer, which `Sleep` and every job wait on, runs on it too (ADR-0018: `Timer`, `Running::until`).
 
 An actor reaches its host through a controller and hears back through a source (ADR-0019: `Controller::push`, `Feed::push`). The window root opens and closes windows that way (ADR-0027: `Windowing`, `Heard`).
 
@@ -58,7 +58,7 @@ pub enum Unadvanced { Running, NoCycles, NoTime, PastLimit { limit_nanos: u64 },
   A tool that wants to step holds the clock first, so a clock that runs is never frozen as a side effect.
 - **Several `Advance`s are run in the order they were asked**, each once the one before has been answered. Advancing one cycle at a time is how a tool sees each cycle's frame.
 - **Setting the clock running again counts from that moment.** The first `Tick` after `Real` is set has as its delta the host's time since then, so a clock held for a minute adds no minute to the program's time. `elapsed_nanos` goes on from where the last held cycle left it.
-- **Only the program's time is held: the step's time runs.** `turn.now()`, request deadlines, `Sleep` and every job's timer stay on the host's own clock. A held program keeps answering its tools before their deadlines, its jobs still time out, and a request from the hub into a held engine still expires (ADR-0041). The program's time is what an actor animates by, and an actor that animates from `turn.now()` is not held. The guide says to animate from `Tick`.
+- **Only the program's time is held: the step's time runs.** `turn.now()`, request deadlines, `Sleep` and every job's timer stay on the host's own clock. A held program keeps answering its tools before their deadlines, its jobs still time out, and a request from the hub into a held engine still expires (ADR-0041). The program's time is what an actor animates by, and an actor that animates from `turn.now()` is not held. The guide says to animate from `Tick`. The wall time, `turn.wall_time()`, is not held either: a ticket written while the program is held is dated when it was written.
 
 **The clock is a root of its own, `Pacer`, in a new crate `aethereal-pace`, which reaches its host through a controller and hears back through a source.**
 

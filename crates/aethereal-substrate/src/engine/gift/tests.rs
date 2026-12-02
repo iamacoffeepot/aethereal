@@ -2,10 +2,10 @@
 
 use super::super::*;
 use crate::Clock;
-use aethereal_actor::Time;
 use aethereal_actor::{Beginning, Given, Resource};
 use aethereal_actor::{Ending, Fault, Handle, Recursive, Spawn, Turn, child};
 use aethereal_actor::{Entry, actor};
+use aethereal_actor::{Time, WallTime};
 use aethereal_data::PathSegment;
 use aethereal_data::{Bound, Kind, Plain};
 use std::any;
@@ -335,7 +335,7 @@ fn add(engine: &mut Engine, witness: &Arc<()>, number: u64, lamps: Vec<Given<Lam
 /// Steps the engine until it is idle.
 fn settle(engine: &mut Engine) {
     for _ in 0..16 {
-        engine.step(Time::ZERO, &Stopped);
+        engine.step(Time::ZERO, WallTime::ZERO, &Stopped);
     }
 }
 

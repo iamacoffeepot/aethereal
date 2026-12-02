@@ -11,7 +11,7 @@ use super::super::route::{Lists, Routes};
 use super::super::{ASIDE, Engine, Parcel, ROOTS, Reading, Room, SLICE_SPLITS, Seating, parity};
 use crate::watch::Notice;
 use crate::{BySeat, Clock, Part};
-use aethereal_actor::{Arena, Asked, Puts, Seats, Time, pins};
+use aethereal_actor::{Arena, Asked, Puts, Seats, Time, WallTime, pins};
 use std::mem;
 use std::num::NonZeroUsize;
 
@@ -22,8 +22,8 @@ impl Engine {
     /// # Panics
     ///
     /// Panics when a turn makes an actor under an id the table already holds (ADR-0008).
-    pub fn step(&mut self, now: Time, clock: &impl Clock) {
-        match self.plan(Workers::ONE, now).into_split() {
+    pub fn step(&mut self, now: Time, wall_time: WallTime, clock: &impl Clock) {
+        match self.plan(Workers::ONE, now, wall_time).into_split() {
             Split::Whole(whole) => {
                 let left = self.run_whole(whole, clock);
                 self.apply_whole(left);
@@ -56,6 +56,7 @@ impl Engine {
             hops: self.hops,
             slice: self.slice,
             now: self.now,
+            wall_time: self.wall_time,
             cycle: self.staging.cycle(),
             log: &self.log,
             stats: &self.stats,
@@ -85,14 +86,15 @@ impl Engine {
     /// the part and what they react to, and shares the parts among the workers that are to run, by what their turns are
     /// expected to cost (ADR-0011). A step for one worker takes nothing out: it is run whole, where its parts lie, by
     /// [`Engine::run_whole`]. Every request whose deadline has come by `now` is answered `Expired` first, so its asker
-    /// handles that in the step (ADR-0041).
-    pub fn plan(&mut self, workers: Workers, now: Time) -> Plan {
+    /// handles that in the step (ADR-0041). Its turns read `now` and `wall_time` as the step's (ADR-0001, ADR-0018).
+    pub fn plan(&mut self, workers: Workers, now: Time, wall_time: WallTime) -> Plan {
         self.expire(now);
         self.step += 1;
         let step = self.step;
         // What is folded from here until the next plan goes with this step (ADR-0053).
         self.log.shards_mut().for_each(|logs| logs.stamp(step));
         self.now = now;
+        self.wall_time = wall_time;
         self.rest();
         // An actor kept to a slice runs long enough for what splitting the step costs to be a small part of it, and
         // leaves what it carries for another worker, so on one worker none is kept to one.
@@ -235,6 +237,7 @@ impl Engine {
             hops: self.hops,
             slice: self.slice,
             now: self.now,
+            wall_time: self.wall_time,
             cycle: self.staging.cycle(),
             log: &self.log,
             stats: &self.stats,

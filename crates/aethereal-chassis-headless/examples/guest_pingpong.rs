@@ -95,7 +95,7 @@ fn main() {
         let started = clock.nanos();
         let mut steps = 0;
         while !engine.is_idle() {
-            engine.step(Time::from_nanos(clock.nanos()), &clock);
+            engine.step(Time::from_nanos(clock.nanos()), aethereal_chassis_headless::WallClock::System.read(), &clock);
             steps += 1;
         }
         let pieces = 2 * (pings + 1) * pingers;

@@ -1,8 +1,9 @@
-//! The native clock, handed to the engine (ADR-0001).
+//! The native clocks, handed to the engine: the monotonic one and the wall clock (ADR-0001).
 
+use aethereal_actor::WallTime;
 use aethereal_substrate::Clock;
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 /// The moment every native clock of the process counts from: when the first was made.
 static FIRST: OnceLock<Instant> = OnceLock::new();
@@ -35,4 +36,33 @@ impl Clock for Monotonic {
     fn nanos(&self) -> u64 {
         u64::try_from(self.start.elapsed().as_nanos()).unwrap_or(u64::MAX)
     }
+}
+
+/// Where the native host reads each step's wall time from, once as it begins the step (ADR-0001).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WallClock {
+    /// The system's wall clock, `SystemTime`: a wall clock set before the Unix epoch reads as the epoch.
+    #[default]
+    System,
+    /// One wall time, the same for every step: a test's, which states the wall time it reasons about.
+    Fixed(WallTime),
+}
+
+impl WallClock {
+    /// The wall clock as it reads now.
+    #[must_use]
+    pub fn read(self) -> WallTime {
+        match self {
+            Self::System => system_wall_time(),
+            Self::Fixed(wall_time) => wall_time,
+        }
+    }
+}
+
+/// The system's wall clock as it reads now, in whole milliseconds since the Unix epoch.
+fn system_wall_time() -> WallTime {
+    #[allow(clippy::disallowed_methods, reason = "the native host owns the real wall clock (ADR-0001)")]
+    let since_epoch = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+
+    WallTime::from_millis(u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX))
 }

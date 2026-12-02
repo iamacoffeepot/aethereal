@@ -9,7 +9,7 @@ use crate::held::Debt;
 use crate::holders;
 use crate::{
     BlobHash, BlobId, Declared, Effect, EngineStats, Logged, Moves, Proof, Proving, Recent, Relying, SeatNumber,
-    Seated, Time,
+    Seated, Time, WallTime,
 };
 #[cfg(feature = "std")]
 use aethereal_data::KindName;
@@ -110,6 +110,9 @@ pub trait Table {
 
     /// The time the turn's step carries: the host's, as it began the step (ADR-0011, ADR-0018).
     fn now(&self) -> Time;
+
+    /// The wall time the turn's step carries: the host's wall clock, as it began the step (ADR-0001).
+    fn wall_time(&self) -> WallTime;
 
     /// Whether the engine's lifecycle runs the stage of kind `stage`: `Start`, `Stop`, or a stage of its chassis's
     /// cycle (ADR-0020).

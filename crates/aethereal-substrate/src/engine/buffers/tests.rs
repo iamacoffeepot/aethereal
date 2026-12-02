@@ -303,7 +303,7 @@ fn build(engine: &mut Engine, key: u64, turns: &[&[Order]]) -> Seated {
 fn settle(engine: &mut Engine) {
     engine.bring();
     while !engine.is_idle() {
-        engine.step(Time::ZERO, &Still);
+        engine.step(Time::ZERO, WallTime::ZERO, &Still);
         engine.bring();
     }
 }

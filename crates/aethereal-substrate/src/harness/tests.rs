@@ -2,7 +2,7 @@
 
 use super::{Harness, Ran, Unheard};
 use crate::Engine;
-use aethereal_actor::{Answered, Fault, Later, ProtocolRef, Turn, Unanswered, actor, protocol};
+use aethereal_actor::{Answered, Fault, Later, ProtocolRef, Turn, Unanswered, WallTime, actor, protocol};
 use aethereal_data::{Bound, Plain};
 use std::num::NonZeroUsize;
 
@@ -22,11 +22,22 @@ struct Note(u32);
 #[kind(name = "aether.test.outside.silence")]
 struct Silence;
 
+/// A request for the wall time the answering turn reads.
+#[derive(Debug, PartialEq, Eq, Plain)]
+#[kind(name = "aether.test.outside.ask_wall_time")]
+struct AskWallTime;
+
+/// The wall time a turn read, in milliseconds since the Unix epoch.
+#[derive(Debug, PartialEq, Eq, Plain)]
+#[kind(name = "aether.test.outside.wall_millis")]
+struct WallMillis(u64);
+
 /// What the relay asks and tells: the outside, as it takes every kind.
 #[protocol(Ping(answers = Pong), Note)]
 struct Listening;
 
-/// A root that doubles what it is asked, and holds a silence and lets go of it unanswered.
+/// A root that doubles what it is asked, holds a silence and lets go of it unanswered, and answers the wall time its
+/// turn reads.
 #[derive(Plain)]
 #[kind(name = "aether.test.outside.doubler")]
 struct Doubler;
@@ -48,6 +59,11 @@ impl Doubler {
         drop(held);
 
         Ok(later)
+    }
+
+    #[request]
+    fn ask_wall_time(&mut self, _: AskWallTime, turn: &mut Turn<'_, Self>) -> Result<WallMillis, Fault> {
+        Ok(WallMillis(turn.wall_time().millis()))
     }
 }
 
@@ -120,6 +136,23 @@ fn an_answer_comes_back_typed() -> Result<(), Unheard> {
 
     assert_eq!(harness.answer(asked), Ok(Answered::Yes(Pong(42))));
     assert_eq!(harness.rest(), Vec::new());
+
+    Ok(())
+}
+
+#[test]
+fn each_step_carries_the_wall_time_last_set() -> Result<(), Unheard> {
+    // Catches a bench that steps at a wall time other than the one the test set: the epoch, its first, or one read
+    // from the machine's own wall clock.
+    let mut harness = harness();
+    let doubler = harness.root::<Doubler>();
+
+    harness.set_wall_time(WallTime::from_millis(1_700_000_000_123));
+    let first = harness.ask(doubler, &AskWallTime)?;
+    assert_eq!(harness.answer(first), Ok(Answered::Yes(WallMillis(1_700_000_000_123))));
+    harness.set_wall_time(WallTime::from_millis(1_800_000_000_456));
+    let second = harness.ask(doubler, &AskWallTime)?;
+    assert_eq!(harness.answer(second), Ok(Answered::Yes(WallMillis(1_800_000_000_456))));
 
     Ok(())
 }

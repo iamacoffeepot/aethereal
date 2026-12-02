@@ -8,7 +8,7 @@ use crate::harness::Jobbed;
 use aethereal_actor::Beginning;
 use aethereal_actor::{
     Answered, Bytes, Given, Held, Job, JobType, Later, NotHeld, Resource, Runner, Running, Services, Time, Turn,
-    Unanswered, path,
+    Unanswered, WallTime, path,
 };
 use aethereal_actor::{Entry, actor};
 use aethereal_data::PathSegment;
@@ -702,7 +702,7 @@ impl Clock for Stopped {
 /// Steps `engine` until nothing is left to run.
 fn settle(engine: &mut Engine) {
     while !engine.is_idle() {
-        engine.step(Time::ZERO, &Stopped);
+        engine.step(Time::ZERO, WallTime::ZERO, &Stopped);
     }
 }
 
@@ -1148,7 +1148,7 @@ fn a_job_answers_with_the_blobs_it_put_once_the_engine_has_put_them() {
     assert_eq!(worker(&engine, seated).ran, [(0, 1), (1, 2)]);
     // The answer's mail keeps all three until the step after it was handled, when its arena is emptied.
     let handled = engine.blobs.held().0;
-    engine.step(Time::ZERO, &Stopped);
+    engine.step(Time::ZERO, WallTime::ZERO, &Stopped);
     assert_eq!((handled, engine.blobs.held().0), (3, 0), "every blob is freed once its answer has gone");
 }
 

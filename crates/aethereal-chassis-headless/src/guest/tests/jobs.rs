@@ -300,7 +300,7 @@ fn a_guest_answers_from_its_instance_after_another_in_it_has_ended() {
     let echo = Seated { id: echo, seat };
     let clock = Monotonic::new();
     while !engine.is_idle() {
-        engine.step(Time::ZERO, &clock);
+        engine.step(Time::ZERO, WallTime::ZERO, &clock);
     }
 
     let failed = engine.log(echo).any(|entry| matches!(entry, aethereal_actor::Entry::Failed(_)));
@@ -359,7 +359,7 @@ fn a_trap_ends_every_actor_in_its_instance() {
     let mirror = Seated { id: mirror, seat: mirror_seat };
     let clock = Monotonic::new();
     while !engine.is_idle() {
-        engine.step(Time::ZERO, &clock);
+        engine.step(Time::ZERO, WallTime::ZERO, &clock);
     }
 
     let trapped = |actor| {
@@ -393,7 +393,7 @@ fn a_trap_in_a_begin_ends_every_actor_in_its_instance() {
     let doomed = engine.add_root_from::<echo::Doomed>(&code, &(), &echo::EchoConfig);
     let clock = Monotonic::new();
     while !engine.is_idle() {
-        engine.step(Time::ZERO, &clock);
+        engine.step(Time::ZERO, WallTime::ZERO, &clock);
     }
 
     let is_trap = |entry: &aethereal_actor::Entry| match entry {

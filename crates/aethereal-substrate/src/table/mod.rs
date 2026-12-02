@@ -10,7 +10,7 @@ use crate::{Column, Context, Folded, Routed};
 pub use actors::Actors;
 use actors::Entry;
 use aethereal_actor::{
-    BlobHash, BlobId, Bytes, Declared, Effect, LiveGuest, Relied, Relying, SeatNumber, Seated, Table, Time,
+    BlobHash, BlobId, Bytes, Declared, Effect, LiveGuest, Relied, Relying, SeatNumber, Seated, Table, Time, WallTime,
 };
 use aethereal_data::{ActorId, ActorPath, KindId, KindName, PathSegment};
 use std::collections::HashSet;
@@ -104,6 +104,11 @@ impl Table for ActorTable {
     /// The table holds no time: a turn reads its step's through what the engine opens it with, beside the table.
     fn now(&self) -> Time {
         Time::ZERO
+    }
+
+    /// The table holds no wall time: a turn reads its step's through what the engine opens it with, beside the table.
+    fn wall_time(&self) -> WallTime {
+        WallTime::ZERO
     }
 
     /// The table holds no cycle: a turn reads its engine's through what the engine opens it with, beside the table.

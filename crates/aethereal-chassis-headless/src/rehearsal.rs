@@ -1,7 +1,8 @@
 //! What splitting a step among the workers costs, rehearsed on an engine of the host's own (ADR-0011).
 
 use crate::pool::Pool;
-use crate::{Monotonic, Stepped, step};
+use crate::{Monotonic, Stepped, WallClock, step};
+use aethereal_actor::WallTime;
 use aethereal_substrate::{Engine, SplitCost, Workers};
 
 /// Steps a rehearsal runs whole before anything is timed, for what its actors' turns take to be measured.
@@ -21,7 +22,7 @@ pub fn split_cost(engine: &Engine, pool: &mut Pool, clock: Monotonic) -> Vec<u64
     let mut rehearsal = engine.rehearsal();
     let on = |count| Workers { active: count, max: count, wake_nanos: 0, split: SplitCost::NONE };
     for _ in 0..WARMING {
-        step(&mut rehearsal, pool, clock, on(1));
+        step(&mut rehearsal, pool, clock, WallClock::Fixed(WallTime::ZERO), on(1));
     }
     let whole = timed(&mut rehearsal, pool, clock, on(1));
     let nanos = (2..=max)
@@ -38,9 +39,10 @@ pub fn split_cost(engine: &Engine, pool: &mut Pool, clock: Monotonic) -> Vec<u64
 /// The median of [`TIMED`] steps of `rehearsal` on `pool`, planned for `workers`, after [`SETTLING`] untimed.
 fn timed(rehearsal: &mut Engine, pool: &mut Pool, clock: Monotonic, workers: Workers<'_>) -> Stepped {
     for _ in 0..SETTLING {
-        step(rehearsal, pool, clock, workers);
+        step(rehearsal, pool, clock, WallClock::Fixed(WallTime::ZERO), workers);
     }
-    let mut steps: Vec<Stepped> = (0..TIMED).map(|_| step(rehearsal, pool, clock, workers)).collect();
+    let mut steps: Vec<Stepped> =
+        (0..TIMED).map(|_| step(rehearsal, pool, clock, WallClock::Fixed(WallTime::ZERO), workers)).collect();
     steps.sort_unstable_by_key(|stepped| stepped.nanos);
 
     steps.swap_remove(TIMED / 2)

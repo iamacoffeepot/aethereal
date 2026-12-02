@@ -4,8 +4,8 @@
 
 use super::read::value_of;
 use super::*;
-use crate::{Browser, Hosted, Serving};
-use aethereal_actor::{Actors, Refused, Seated, Tie};
+use crate::{Browser, Hosted, Serving, WallClock};
+use aethereal_actor::{Actors, Refused, Seated, Tie, WallTime};
 use aethereal_data::{Encode, Kind};
 use aethereal_substrate::{Clock, Engine, Feed};
 use std::num::NonZeroUsize;
@@ -30,6 +30,12 @@ struct Still;
 impl Clock for Still {
     fn nanos(&self) -> u64 {
         0
+    }
+}
+
+impl WallClock for Still {
+    fn wall_time(&self) -> WallTime {
+        WallTime::ZERO
     }
 }
 

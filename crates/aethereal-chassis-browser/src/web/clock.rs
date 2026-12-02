@@ -1,5 +1,7 @@
-//! The page's clock, handed to the engine (ADR-0001).
+//! The page's clocks, handed to the engine: its monotonic one and the wall clock (ADR-0001).
 
+use crate::WallClock;
+use aethereal_actor::WallTime;
 use aethereal_substrate::Clock;
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -22,5 +24,16 @@ impl Clock for Performance {
         let nanos = (performance_now() * 1_000_000.0) as u64;
 
         nanos
+    }
+}
+
+impl WallClock for Performance {
+    /// `Date.now()`: milliseconds since the Unix epoch, whole. A wall clock set before the epoch reads as the epoch.
+    fn wall_time(&self) -> WallTime {
+        // The wall clock reads whole milliseconds, and a u64 of them holds far more than any date it reads.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let millis = js_sys::Date::now().max(0.0) as u64;
+
+        WallTime::from_millis(millis)
     }
 }

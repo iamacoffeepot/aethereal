@@ -1,4 +1,5 @@
-//! The time a step carries: the host's, as it began the step (ADR-0011, ADR-0018).
+//! The times a step carries: the host's clock and the wall clock, each as the host read it when it began the step
+//! (ADR-0001, ADR-0011, ADR-0018).
 
 use aethereal_data::Plain;
 use core::ops::Add;
@@ -55,4 +56,44 @@ impl Add<Duration> for Time {
 /// The nanoseconds of `span`, or the most a moment holds when it is longer.
 fn span_nanos(span: Duration) -> u64 {
     u64::try_from(span.as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// A moment on the wall clock: milliseconds since the Unix epoch, `1970-01-01T00:00:00Z` (ADR-0001).
+///
+/// The host reads the wall clock once as it begins a step, as it reads its own clock for [`Time`], and every turn of
+/// the step reads that one time: `SystemTime` natively, `Date.now()` in a browser. Unlike [`Time`], it says what
+/// moment of the calendar it is, and it may go back when the host's wall clock is set back, so it dates what an actor
+/// records and never measures how long something took. A test hands the engine the wall time it reasons about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Plain)]
+pub struct WallTime {
+    millis: u64,
+}
+
+impl WallTime {
+    /// The Unix epoch: the wall time before the host has passed one in.
+    pub const ZERO: Self = Self { millis: 0 };
+
+    /// The moment `millis` milliseconds after the Unix epoch.
+    #[must_use]
+    pub const fn from_millis(millis: u64) -> Self {
+        Self { millis }
+    }
+
+    /// The moment `secs` seconds after the Unix epoch, or the last the wall clock can say when that is past it.
+    #[must_use]
+    pub const fn from_secs(secs: u64) -> Self {
+        Self { millis: secs.saturating_mul(1000) }
+    }
+
+    /// How many milliseconds after the Unix epoch it is.
+    #[must_use]
+    pub const fn millis(self) -> u64 {
+        self.millis
+    }
+
+    /// How many whole seconds after the Unix epoch it is.
+    #[must_use]
+    pub const fn secs(self) -> u64 {
+        self.millis / 1000
+    }
 }

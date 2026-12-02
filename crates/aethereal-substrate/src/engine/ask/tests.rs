@@ -10,7 +10,7 @@ use aethereal_actor::{
     child, protocol,
 };
 use aethereal_actor::{Asked, Beginning};
-use aethereal_actor::{Time, actor};
+use aethereal_actor::{Time, WallTime, actor};
 use aethereal_data::{ActorId, PathSegment};
 use aethereal_data::{Bound, Kind, Plain};
 use std::iter;
@@ -571,7 +571,7 @@ fn run((parts, hops): (usize, usize), orders: &[Orders], seeking: &[u64]) -> Run
     };
 
     for _ in 0..16 {
-        engine.step(Time::ZERO, &Stopped);
+        engine.step(Time::ZERO, WallTime::ZERO, &Stopped);
     }
 
     let sought = |x: &u64| {
@@ -904,7 +904,7 @@ fn a_blob_a_context_refers_to_is_kept_until_its_answer_is_handled() {
             panic!("the keeper begins");
         };
         for _ in 0..16 {
-            engine.step(Time::ZERO, &Stopped);
+            engine.step(Time::ZERO, WallTime::ZERO, &Stopped);
         }
 
         let Some(keeper) = live::<Keeper>(&engine, keeper) else {
@@ -1028,7 +1028,7 @@ fn an_ask_whose_mail_fails_after_its_context_holds_a_held_still_answers_the_firs
             panic!("first asker begins");
         };
         for _ in 0..16 {
-            engine.step(Time::ZERO, &Stopped);
+            engine.step(Time::ZERO, WallTime::ZERO, &Stopped);
         }
 
         let Some(asker) = live::<FirstAsker>(&engine, asker) else {
