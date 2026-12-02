@@ -1,4 +1,5 @@
 use super::{EngineList, EngineListing, ExitedEngine, Origin};
+use crate::REVISION;
 use crate::Trust;
 use aethereal_process::ExitStatus;
 use aethereal_store::{Binary, StoreHash};
@@ -6,7 +7,16 @@ use aethereal_tools::Caller;
 
 /// Engine `engine`, linked with `trust` and `granted` sessions.
 fn linked(engine: u32, trust: Trust, granted: Vec<u32>) -> EngineListing {
-    EngineListing { engine, name: String::from("engine"), tools: 0, origin: Origin::External, trust, granted }
+    EngineListing {
+        engine,
+        name: String::from("engine"),
+        tools: 0,
+        link_revision: REVISION,
+        build: None,
+        origin: Origin::External,
+        trust,
+        granted,
+    }
 }
 
 /// An engine spawned with `trust` that ended, its stderr saying `said`.

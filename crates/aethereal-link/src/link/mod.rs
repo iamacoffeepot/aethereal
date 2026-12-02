@@ -185,7 +185,12 @@ impl Link {
         };
         let reader = self.reading.open(turn, connection.protocol(), Read, ())?;
         self.line = Line::Open { connection, reader };
-        let hello = Up::Hello { revision: REVISION, name: self.config.name.clone(), token: self.config.token };
+        let hello = Up::Hello {
+            revision: REVISION,
+            name: self.config.name.clone(),
+            token: self.config.token,
+            build: self.config.build.clone(),
+        };
         self.write(turn, to_bytes(&hello)?)?;
 
         self.write_sheets(turn)

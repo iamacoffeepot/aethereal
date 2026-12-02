@@ -135,7 +135,7 @@ describe_hub {}                                          -> { source: { Commit: 
 
 - **`describe_hub` answers the commit the hub was built from and the link revision it speaks,** so an agent talking to a hub can tell which tools and fixes it has, and which engines can link to it. The program's build script reads the commit from git as it builds (`git rev-parse HEAD`), and builds again only when `HEAD` moves; where git reads none, as in a build from a source tarball or with no git installed, it is `Unknown`. Changes not committed are not said.
 - **It is a tool, not a field of `server/discover`** (ADR-0037). `server/discover` answers what the protocol asks of it, the versions spoken and the capabilities, and the `serverInfo` on every result is `aethereal-mcp`'s, which serves any program and knows no build of one. The build is known only to the program's own crate, and a tool is how a program answers the agent anything of its own.
-- **An engine's revision is the hub's,** as one of another is refused. An engine's build would cross the link in its `Hello`, a change to `Up` that takes the next revision; until it does, `list_engines` names the binary and hash a spawned engine came from (ADR-0040).
+- **An engine's revision is the hub's,** as one of another is refused. Since revision `9`, an engine's optional `build` crosses the link in `Up::Hello` (set via `LinkSettings::build`), and `list_engines` reports each engine's `link_revision` and optional `build` alongside the binary and hash a spawned engine came from (ADR-0040).
 
 ### Who dialed
 

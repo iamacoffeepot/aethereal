@@ -100,10 +100,10 @@ enum Said {
     Nothing,
     /// `Hello`, naming itself, whose token `Engines` is asked to take, and the set it has sent since, kept until it
     /// answers.
-    Vouching { name: String, tools: Described },
+    Vouching { revision: u32, name: String, build: Option<String>, tools: Described },
     /// `Hello`, its token taken, the set it has sent last, and whether the hub trusts it, as `Engines` answered the
     /// take of its token (ADR-0057).
-    Linked { name: String, tools: Described, trust: Trust },
+    Linked { revision: u32, name: String, build: Option<String>, tools: Described, trust: Trust },
     /// It was refused: the refusal is being written, and what it sends is passed over.
     Refused,
 }
@@ -214,14 +214,19 @@ impl Engine {
             Err(up) => up,
         };
         match (up, &mut self.said) {
-            (Up::Hello { revision, name, token }, Said::Nothing) => self.greeted(turn, revision, name, token),
+            (Up::Hello { revision, name, token, build }, Said::Nothing) => {
+                self.greeted(turn, revision, name, token, build)
+            }
             (Up::Sheets { revision, tools }, Said::Vouching { tools: kept, .. }) => {
                 *kept = Described::Tools { revision, tools };
                 Ok(())
             }
-            (Up::Sheets { revision, tools }, Said::Linked { name, tools: kept, .. }) => {
+            (
+                Up::Sheets { revision, tools },
+                Said::Linked { revision: link_revision, name, build, tools: kept, .. },
+            ) => {
                 *kept = Described::Tools { revision, tools };
-                let shown = shown(name, kept);
+                let shown = shown(*link_revision, name, build.as_deref(), kept);
                 turn.to(turn.parent()).send(&shown)?;
                 Ok(())
             }
@@ -290,7 +295,7 @@ impl Engine {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let said = mem::replace(&mut self.said, Said::Refused);
-        let Said::Vouching { name, tools } = said else {
+        let Said::Vouching { revision, name, build, tools } = said else {
             self.said = said;
             return Ok(());
         };
@@ -298,8 +303,8 @@ impl Engine {
             turn.log(Level::Info, format_args!("an engine's token was refused: {answered:?}"));
             return self.write(turn, to_bytes(&Down::Refused(Refusal::Token))?, SendingKind::Closing);
         };
-        let shown = shown(&name, &tools);
-        self.said = Said::Linked { name, tools, trust };
+        let shown = shown(revision, &name, build.as_deref(), &tools);
+        self.said = Said::Linked { revision, name, build, tools, trust };
         turn.to(turn.parent()).send(&shown)?;
         if trust.is_trusted() {
             turn.to(&self.chat_to).send(&Joined { engine: self.id })?;
@@ -513,15 +518,23 @@ impl Engine {
 
     /// Takes the engine's `Hello`: one of another revision is refused, and the connection shut once the refusal is
     /// sent; otherwise `Engines` is asked to take its token.
-    fn greeted(&mut self, turn: &mut Turn<'_, Self>, revision: u32, name: String, token: Token) -> Result<(), Fault> {
+    fn greeted(
+        &mut self,
+        turn: &mut Turn<'_, Self>,
+        revision: u32,
+        name: String,
+        token: Token,
+        build: Option<String>,
+    ) -> Result<(), Fault> {
         if revision != REVISION {
             turn.log(Level::Info, format_args!("an engine of revision {revision} was refused"));
             self.said = Said::Refused;
             let refused = Down::Refused(Refusal::Revision { revision: REVISION });
             return self.write(turn, to_bytes(&refused)?, SendingKind::Closing);
         }
+        let build = build.filter(|text| !text.is_empty());
         turn.to(path::<Engines>(())).ask(&TakeToken { token }, &Vouching)?;
-        self.said = Said::Vouching { name, tools: Described::NotYet };
+        self.said = Said::Vouching { revision, name, build, tools: Described::NotYet };
 
         Ok(())
     }
@@ -641,11 +654,11 @@ fn halves(mut events: Vec<Numbered>, engine: u32, turn: &mut Turn<'_, Engine>) -
 }
 
 /// What an engine named `name`, holding `tools`, shows the agent.
-fn shown(name: &str, tools: &Described) -> Shown {
+fn shown(link_revision: u32, name: &str, build: Option<&str>, tools: &Described) -> Shown {
     let count = match tools {
         Described::Tools { tools, .. } => u32::try_from(tools.len()).unwrap_or(u32::MAX),
         Described::NotYet => 0,
     };
 
-    Shown { name: String::from(name), tools: count }
+    Shown { name: String::from(name), tools: count, link_revision, build: build.map(String::from) }
 }

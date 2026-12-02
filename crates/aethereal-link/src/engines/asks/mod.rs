@@ -50,14 +50,16 @@ impl EngineList {
 }
 
 /// One engine linked: its id, which is its `Engine`'s key, the name it gave, which two engines may share, how many
-/// tools it holds, where it came from, whether the hub trusts it, and which sessions the owner has granted access to
-/// it (ADR-0057).
+/// tools it holds, the link revision it spoke, the build identifier it reported if any, where it came from, whether
+/// the hub trusts it, and which sessions the owner has granted access to it (ADR-0057).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.link.engine_listing")]
 pub struct EngineListing {
     pub engine: u32,
     pub name: String,
     pub tools: u32,
+    pub link_revision: u32,
+    pub build: Option<String>,
     pub origin: Origin,
     pub trust: Trust,
     pub granted: Vec<u32>,
@@ -180,4 +182,6 @@ pub struct CallEngine {
 pub struct Shown {
     pub name: String,
     pub tools: u32,
+    pub link_revision: u32,
+    pub build: Option<String>,
 }

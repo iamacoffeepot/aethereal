@@ -228,7 +228,7 @@ fn minted(harness: &mut Harness<Headless>) -> Result<Token, Unheard> {
 
 /// The `Hello` of an engine named `name`, of this crate's revision, bringing `token`.
 fn hello(name: &str, token: Token) -> Up {
-    Up::Hello { revision: REVISION, name: String::from(name), token }
+    Up::Hello { revision: REVISION, name: String::from(name), token, build: None }
 }
 
 /// The frame the hub answers on `stream`, and whether it then hangs up, the harness stepping the host until it has.
@@ -306,6 +306,8 @@ fn an_engines_hello_with_a_minted_token_and_latest_set_are_listed_and_described(
             engine: 0,
             name: String::from("scene"),
             tools: 2,
+            link_revision: REVISION,
+            build: None,
             origin: Origin::External,
             trust: Trust::Trusted,
             granted: Vec::new(),
@@ -379,7 +381,7 @@ fn an_engine_of_another_revision_is_refused_and_hung_up_on() -> Result<(), Unhea
     let (mut harness, port) = hub(&dir)?;
     let token = minted(&mut harness)?;
     let mut stream = dialed(port);
-    send(&mut stream, &Up::Hello { revision: REVISION + 1, name: String::from("future"), token });
+    send(&mut stream, &Up::Hello { revision: REVISION + 1, name: String::from("future"), token, build: None });
 
     let (down, closed) = refusal(&mut harness, stream);
 
@@ -398,7 +400,7 @@ fn an_engine_of_the_revision_before_calls_carried_their_time_is_refused() -> Res
     let (mut harness, port) = hub(&dir)?;
     let token = minted(&mut harness)?;
     let mut stream = dialed(port);
-    send(&mut stream, &Up::Hello { revision: 1, name: String::from("stored"), token });
+    send(&mut stream, &Up::Hello { revision: 1, name: String::from("stored"), token, build: None });
 
     let (down, closed) = refusal(&mut harness, stream);
 
@@ -451,6 +453,8 @@ fn a_token_is_good_for_one_hello_and_refused_the_second_time() -> Result<(), Unh
             engine: 0,
             name: String::from("scene"),
             tools: 1,
+            link_revision: REVISION,
+            build: None,
             origin: Origin::External,
             trust: Trust::Trusted,
             granted: Vec::new(),
@@ -1356,6 +1360,80 @@ fn a_trusted_engine_grants_and_revokes_sessions_over_the_link_and_an_untrusted_e
     engine_harness.tell(link, &SessionGrant::Revoke { session: 5 })?;
     let (sent, _stream) = frames::<Up>(&mut engine_harness, stream, 2);
     assert_eq!(sent, vec![Up::Grant { session: 5 }, Up::Revoke { session: 5 }]);
+
+    Ok(())
+}
+
+#[test]
+fn list_engines_reports_each_engine_s_link_revision_and_optional_build() -> Result<(), Unheard> {
+    // Catches `Up::Hello`'s optional `build` or `link_revision` being dropped before `list_engines` answers, an empty
+    // build string not normalizing to `None`, or `LinkSettings::build` not reaching `Up::Hello`.
+    let dir = Dir::new("build_info");
+    let (mut harness, port) = hub(&dir)?;
+    let with_build_token = minted(&mut harness)?;
+    let without_build_token = minted(&mut harness)?;
+    let empty_build_token = minted(&mut harness)?;
+
+    let mut with_build = dialed(port);
+    send(
+        &mut with_build,
+        &Up::Hello {
+            revision: REVISION,
+            name: String::from("tagged"),
+            token: with_build_token,
+            build: Some(String::from("deadbeef")),
+        },
+    );
+    let mut without_build = dialed(port);
+    send(
+        &mut without_build,
+        &Up::Hello { revision: REVISION, name: String::from("plain"), token: without_build_token, build: None },
+    );
+    let mut empty_build = dialed(port);
+    send(
+        &mut empty_build,
+        &Up::Hello {
+            revision: REVISION,
+            name: String::from("empty"),
+            token: empty_build_token,
+            build: Some(String::new()),
+        },
+    );
+
+    let list = listed_once(&mut harness, |list| list.engines.len() == 3)?;
+    let Some(tagged) = list.engines.iter().find(|entry| entry.name == "tagged") else {
+        panic!("tagged engine is listed");
+    };
+    assert_eq!(tagged.link_revision, REVISION);
+    assert_eq!(tagged.build.as_deref(), Some("deadbeef"));
+    let Some(plain) = list.engines.iter().find(|entry| entry.name == "plain") else {
+        panic!("plain engine is listed");
+    };
+    assert_eq!(plain.link_revision, REVISION);
+    assert_eq!(plain.build, None);
+    let Some(empty) = list.engines.iter().find(|entry| entry.name == "empty") else {
+        panic!("empty-build engine is listed");
+    };
+    assert_eq!(empty.link_revision, REVISION);
+    assert_eq!(empty.build, None);
+
+    // `LinkSettings::build` is carried in `Up::Hello` when non-empty.
+    let (listener, link_port) = hub_socket();
+    let mut link_harness = linking(
+        link_port,
+        LinkSettings { name: String::from("built"), build: String::from("abc1234"), ..LinkSettings::default() },
+    )?;
+    let stream = accepted(&mut link_harness, &listener);
+    let (sent, _stream) = frames::<Up>(&mut link_harness, stream, 2);
+    assert_eq!(
+        sent[0],
+        Up::Hello {
+            revision: REVISION,
+            name: String::from("built"),
+            token: TOKEN,
+            build: Some(String::from("abc1234")),
+        }
+    );
 
     Ok(())
 }

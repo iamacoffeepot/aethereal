@@ -18,7 +18,8 @@ use core::time::Duration;
 /// container that did not exit 0, and a transcript's note of a run's bootstrap container starting (ADR-0057), which a
 /// side of `6` misreads. `8` brought [`Down::Call`]'s `caller`, and [`Up::Grant`] and [`Up::Revoke`] (ADR-0057), which
 /// a side of `7` misreads.
-pub const REVISION: u32 = 8;
+/// `9` brought [`Up::Hello`]'s optional `build`, which a side of `8` misreads.
+pub const REVISION: u32 = 9;
 
 /// The port a hub listens for engines on, and an engine dials, unless set otherwise.
 pub const PORT: u16 = 8892;
@@ -28,8 +29,9 @@ pub const PORT: u16 = 8892;
 #[kind(name = "aether.link.up")]
 pub enum Up {
     /// The first frame of a connection: the revision the engine speaks, the name the hub shows the agent beside it,
-    /// which is not an identity, and the token the hub minted for it, which is (ADR-0040).
-    Hello { revision: u32, name: String, token: Token },
+    /// which is not an identity, the token the hub minted for it, which is (ADR-0040), and the build identifier the
+    /// program gave if any (such as a git commit).
+    Hello { revision: u32, name: String, token: Token, build: Option<String> },
     /// Every tool the engine holds, and the revision of the set: a count the engine raises with each change.
     Sheets { revision: u64, tools: Vec<ToolSheet> },
     /// What the hub's call `call` came to.
