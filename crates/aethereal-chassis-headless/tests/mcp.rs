@@ -1,5 +1,6 @@
 //! The MCP capability served on the native host over real HTTP through stacks of the test's own (ADR-0035), the test
 //! its tools' worker (ADR-0037, ADR-0036).
+#![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
 use aethereal_actor::{ActorName, ActorRef, Answered, Anywhere, Fault, ProtocolRef, Turn, Unanswered, actor};
 use aethereal_chassis_headless::waiting::{self, BUDGET};

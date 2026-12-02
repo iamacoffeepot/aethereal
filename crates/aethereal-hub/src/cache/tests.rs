@@ -4,6 +4,7 @@
 //! oversized `413` rejection, the startup listing across restarts and shard by shard, and the cache disabled.
 //!
 //! Each client is a non-blocking socket the test's own thread pumps between the hub's steps, so no thread is spawned.
+#![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
 use super::{BuildCache, BuildCacheSettings, CacheKey};
 use aethereal_actor::{Answer, Answered, Fault, Receives, Turn, WallTime, path};

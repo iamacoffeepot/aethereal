@@ -1,5 +1,6 @@
 //! The native layers read into a program on a host of the tests' own: their order, the environment's names, and
 //! the refusals each names its layer in.
+#![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
 use super::*;
 use aethereal_data::Plain;

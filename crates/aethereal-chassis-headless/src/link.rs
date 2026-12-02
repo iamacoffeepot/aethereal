@@ -29,6 +29,7 @@ pub struct NoRandomness {
 impl SystemRandomness {
     /// The system's randomness, opened.
     pub fn open() -> Result<Self, NoRandomness> {
+        #[allow(clippy::disallowed_methods, reason = "the native host owns the system's randomness device")]
         let file = File::open(SYSTEM_RANDOMNESS).map_err(|error| NoRandomness { error })?;
 
         Ok(Self { file })

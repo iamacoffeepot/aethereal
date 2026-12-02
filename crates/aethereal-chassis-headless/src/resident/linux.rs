@@ -5,6 +5,7 @@ use std::fs;
 
 /// The bytes of the program resident in memory: none when the file cannot be read, or holds no such line.
 pub fn resident_bytes() -> Option<u64> {
+    #[allow(clippy::disallowed_methods, reason = "the native host reads its own resident memory from the kernel")]
     let status = fs::read_to_string("/proc/self/status").ok()?;
 
     resident_of(&status)

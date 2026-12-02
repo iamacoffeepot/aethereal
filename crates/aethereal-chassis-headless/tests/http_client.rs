@@ -1,6 +1,7 @@
 //! The HTTP capability's client on the native host (ADR-0035): asking a stack over loopback TCP, and peers on Unix
 //! sockets that write canned bytes, as Docker's Engine API is reached (ADR-0057).
 #![cfg(unix)]
+#![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
 use aethereal_actor::{
     ActorRef, Answered, Fault, Held, Later, Number, Part, ProtocolRef, Streams, Turn, Unanswered, actor,

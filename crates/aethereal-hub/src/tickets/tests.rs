@@ -1,5 +1,6 @@
 //! Tests for hub [`Tickets`]: its files kept through `Files` in `Save`, reloaded, filtered, read back with their
 //! images, updated, commented on, and deleted; and an index it cannot take in failing it rather than starting empty.
+#![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
 use super::saves::{self, TicketIndex};
 use super::{

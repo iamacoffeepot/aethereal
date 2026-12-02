@@ -237,7 +237,9 @@ impl Reply {
         for pixel in turn.read(&pixels).chunks_exact(4) {
             ppm.extend_from_slice(&pixel[..3]);
         }
-        match fs::write(&file, ppm) {
+        #[allow(clippy::disallowed_methods, reason = "a native example writes its screenshot where it was told")]
+        let written = fs::write(&file, ppm);
+        match written {
             Ok(()) => turn.log(Level::Info, format_args!("the frame was written to {file}")),
             Err(failed) => turn.log(Level::Error, format_args!("the frame was not written: {failed}")),
         }

@@ -1,6 +1,7 @@
 //! The native host's storage: a directory for each namespace, read whole or in ranges, stated, written, removed from,
 //! and listed, the modules of `Code` and the files written in `Save` and `Cache`, on threads of its own (ADR-0032,
 //! ADR-0039, ADR-0054).
+#![allow(clippy::disallowed_methods, reason = "the native host's storage, which `Files` runs on (ADR-0032)")]
 
 #[cfg(test)]
 mod tests;

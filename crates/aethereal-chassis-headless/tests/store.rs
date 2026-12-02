@@ -1,5 +1,6 @@
 //! The store on the native host (ADR-0039, ADR-0040, ADR-0036): a real program, the store's root asked through the
 //! harness, and its stockroom a real directory, worked on its own thread.
+#![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
 use aethereal_actor::Held as Debt;
 use aethereal_actor::{Answered, Fault, Later, Turn, actor, path};

@@ -4,6 +4,7 @@
 //! is still behind.
 //! What the library published is read in the engine's heads, and what it answered in the typed mail it answered.
 #![cfg(not(target_arch = "wasm32"))]
+#![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
 use aethereal_actor::{
     Actor, ActorRef, Answered, Birth, BlobId, BlobType, Bytes, CompileCode, CompiledCode, Declared, Entry, Guests,

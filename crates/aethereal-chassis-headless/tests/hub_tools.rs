@@ -1,6 +1,7 @@
 //! The hub's tools on the native host (ADR-0038, ADR-0040, ADR-0036): `EngineTools` listed in a toolbox, the test
 //! asking it each call as a holder would, and an engine played by a real socket speaking the link's own typed frames,
 //! on a thread of its own where it waits on the hub, or by a real `Link` started with what `mint_token` answers.
+#![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
 use aethereal_actor::{Answered, Fault, ProtocolRef, actor};
 use aethereal_chassis_headless::Headless;
