@@ -29,28 +29,6 @@ aethereal_ui::style! {
         gap: gap(0.0, 22.0),
     }
 
-    pub lightbox_overlay {
-        width: Length::Share(1.0),
-        height: Length::Share(1.0),
-        justify_content: Distribute::Center,
-        align_items: Alignment::Center,
-        padding: pad(28.0, 28.0, 20.0, 20.0),
-        gap: gap(0.0, 10.0),
-    }
-    pub lightbox_frame {
-        radius: 6.0,
-        padding: pad(8.0, 8.0, 8.0, 8.0),
-        justify_content: Distribute::Center,
-        align_items: Alignment::Center,
-        shrink: 0.0,
-    }
-    pub lightbox_bar {
-        justify_content: Distribute::SpaceBetween,
-        align_items: Alignment::Center,
-        gap: gap(12.0, 0.0),
-        shrink: 0.0,
-    }
-
     pub collapsed_pill {
         radius: 14.0,
         padding: pad(14.0, 14.0, 5.0, 5.0),

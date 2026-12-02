@@ -1,15 +1,12 @@
 //! View-model items and read-only presentation helpers for [`TicketBar`].
 
-use super::{BarTab, DEFAULT_LABELS, MAX_LABEL_CHIPS, SWATCH_NAMES, SWATCHES, TicketBar, TicketsFilter};
+use super::{BarTab, SWATCH_NAMES, SWATCHES, TicketBar, TicketsFilter};
 use crate::colour::{Ink, Surface};
-use crate::widgets::Tone;
+use crate::widgets::{Tone, tag_key};
 use aethereal_link::{TicketRow, TicketStatus};
 use aethereal_render::text::{Colour, Run};
 use aethereal_ui::pixels::Pixels;
 use aethereal_ui::prelude::*;
-
-/// Backdrop opacity behind the full-screen preview lightbox.
-const LIGHTBOX_BACKDROP_ALPHA: f32 = 0.92;
 
 /// One swatch item passed to `view!`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -19,38 +16,16 @@ pub struct SwatchItem {
     pub border: Border,
 }
 
-/// Stable widget key for a tag label (case-insensitive FNV-1a), so removing a chip never shifts neighboring keys and
-/// never carries hover highlight onto the next chip.
-fn tag_key(label: &str) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in label.trim().bytes() {
-        hash ^= u64::from(byte.to_ascii_lowercase());
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-
-    hash
-}
-
 /// Whether `row` has an agent/session reply that the owner has not replied to yet.
 fn needs_owner_reply(row: &TicketRow) -> bool {
     row.comments.last().is_some_and(|comment| comment.author != "owner")
 }
 
-/// One removable tag pill attached to the active draft or selected ticket (`[Tag ×]`).
+/// One read-only tag badge on a ticket's row, under its stable key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagPill {
     pub key: u64,
-    pub idx: u8,
     pub label: String,
-}
-
-/// One clickable reusable tag suggestion chip passed to `view!`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LabelChip {
-    pub key: u64,
-    pub idx: u8,
-    pub label: String,
-    pub custom: bool,
 }
 
 /// One clickable tag filter chip shown in the `Tickets` tab.
@@ -101,10 +76,6 @@ pub struct LogListItem {
     pub actor: String,
     pub text: String,
     pub attached: bool,
-}
-
-pub(super) fn parse_csv_tags(raw: &str) -> Vec<String> {
-    raw.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect()
 }
 
 impl TicketBar {
@@ -172,29 +143,6 @@ impl TicketBar {
     pub(super) fn comments_height(&self) -> Length {
         Length::Pixels((self.preview_height - 175.0).max(96.0).round())
     }
-    pub(super) fn lightbox_dims(&self) -> (f32, f32) {
-        let size = self.ui.logical_size();
-        let vw = size.x.max(480.0);
-        let vh = size.y.max(320.0);
-        ((vw * 0.90).round(), (vh * 0.80).round())
-    }
-    pub(super) fn lightbox_width(&self) -> Length {
-        Length::Pixels(self.lightbox_dims().0)
-    }
-    pub(super) fn lightbox_height(&self) -> Length {
-        Length::Pixels(self.lightbox_dims().1)
-    }
-    pub(super) fn lightbox_img_width(&self) -> Length {
-        Length::Pixels((self.lightbox_dims().0 - 18.0).max(100.0))
-    }
-    pub(super) fn lightbox_img_height(&self) -> Length {
-        Length::Pixels((self.lightbox_dims().1 - 18.0).max(100.0))
-    }
-    pub(super) fn lightbox_bg(&self) -> Colour {
-        let base = self.surface(Surface::Deepest);
-        Colour { alpha: LIGHTBOX_BACKDROP_ALPHA, ..base }
-    }
-
     pub(super) fn shows_paint_strip(&self) -> bool {
         self.paint_open || !self.strokes.is_empty() || self.paused
     }
@@ -205,13 +153,14 @@ impl TicketBar {
         !self.forces_screenshot()
     }
     pub(super) fn can_draw(&self) -> bool {
-        self.expanded && self.tab == BarTab::New && self.tool.paints() && !self.lightbox_open && self.is_capture_idle()
+        self.expanded
+            && self.tab == BarTab::New
+            && self.tool.paints()
+            && !self.lightbox.is_open()
+            && self.is_capture_idle()
     }
     pub(super) fn shows_preview(&self) -> bool {
         self.expanded && self.tab == BarTab::Tickets && self.selected_ticket().is_some()
-    }
-    pub(super) fn shows_lightbox(&self) -> bool {
-        self.lightbox_open && self.shows_preview() && self.has_selected_picture()
     }
     pub(super) fn has_selected_picture(&self) -> bool {
         self.selected_id.is_some_and(|id| self.has_cached_preview(id))
@@ -295,16 +244,8 @@ impl TicketBar {
         }
         rows.into_iter()
             .map(|row| {
-                let tags = row
-                    .labels
-                    .iter()
-                    .enumerate()
-                    .map(|(i, label)| TagPill {
-                        key: tag_key(label),
-                        idx: u8::try_from(i).unwrap_or(u8::MAX),
-                        label: label.clone(),
-                    })
-                    .collect();
+                let tags =
+                    row.labels.iter().map(|label| TagPill { key: tag_key(label), label: label.clone() }).collect();
                 let body = if row.ticket.is_empty() {
                     String::from("(visual markup only)")
                 } else {
@@ -391,56 +332,6 @@ impl TicketBar {
                 }
             })
             .collect()
-    }
-
-    pub(super) fn active_tag_pills(&self) -> Vec<TagPill> {
-        parse_csv_tags(&self.labels)
-            .into_iter()
-            .enumerate()
-            .map(|(i, label)| TagPill { key: tag_key(&label), idx: u8::try_from(i).unwrap_or(u8::MAX), label })
-            .collect()
-    }
-
-    pub(super) fn edit_tag_pills(&self) -> Vec<TagPill> {
-        parse_csv_tags(&self.edit_labels)
-            .into_iter()
-            .enumerate()
-            .map(|(i, label)| TagPill { key: tag_key(&label), idx: u8::try_from(i).unwrap_or(u8::MAX), label })
-            .collect()
-    }
-
-    pub(super) fn unselected_label_chips(&self) -> Vec<LabelChip> {
-        let active_set: Vec<String> =
-            parse_csv_tags(&self.labels).into_iter().map(|s| s.to_ascii_lowercase()).collect();
-        let mut seen: Vec<String> = Vec::new();
-        let mut chips: Vec<LabelChip> = Vec::new();
-        let mut push_chip = |raw: &str, custom: bool| {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() || chips.len() >= MAX_LABEL_CHIPS {
-                return;
-            }
-            let lower = trimmed.to_ascii_lowercase();
-            if active_set.contains(&lower) || seen.contains(&lower) {
-                return;
-            }
-            let idx = u8::try_from(chips.len()).unwrap_or(u8::MAX);
-            seen.push(lower);
-            chips.push(LabelChip { key: tag_key(trimmed), idx, label: trimmed.to_owned(), custom });
-        };
-        for tag in &self.saved_tags {
-            let is_default = DEFAULT_LABELS.iter().any(|d| d.eq_ignore_ascii_case(tag));
-            push_chip(tag, !is_default);
-        }
-        for row in &self.tickets {
-            for lbl in &row.labels {
-                push_chip(lbl, false);
-            }
-        }
-        for default_lbl in DEFAULT_LABELS {
-            push_chip(default_lbl, false);
-        }
-
-        chips
     }
 
     pub(super) fn has_multi_color_strokes(&self) -> bool {

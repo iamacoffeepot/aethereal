@@ -3,26 +3,34 @@
 //! colour that the pointer passes through, as the band's panel and the lines that part its sections are, where a
 //! style's background would block the pointer from the program beneath; [`Grip`], the line between the band and the
 //! console, which a drag moves; and [`TabButton`], a session tab, and [`StatusIcon`], the shape before its title that
-//! marks the session's status. Each is laid out by the library and draws into the box it was given; the charts'
+//! marks the session's status. Three are parts, with state of their own: [`TagEditor`], a list of tags with its
+//! suggestions and an inline input; [`Lightbox`], a picture magnified over the whole screen; and [`ConfirmButton`], a
+//! danger button that asks before it acts. Each is laid out by the library and draws into the box it was given; the charts'
 //! primitives stand beside their own drawing (`chart`, `gpu`, `lines`, `meters`), and paint what it fills
 //! ([`paint`]). Text in pieces of their own colours is the library's: `Rich`, unbroken for the gutters, the figures,
 //! and the tags, and `Selectable` for the rows the owner reads and copies; [`runs_of`] paints a piece's ink of the
 //! palette as its run.
 
 mod chrome;
+mod confirm;
 mod grip;
 mod hint;
 mod icon;
+mod lightbox;
 mod tab;
+mod tag_editor;
 
 pub use chrome::{
     ChipButton, ChromeButton, ChromeTab, GripBar, InlineTagInput, InputBox, PrimaryButton, RuleH, RuleV, TagBadge,
     TagChip, Tone, chrome_full_width, chrome_rule_h_spaced,
 };
+pub use confirm::{ConfirmButton, ConfirmButtonProps, Confirmed};
 pub use grip::Grip;
 pub use hint::Hint;
 pub use icon::{Shape, StatusIcon};
+pub use lightbox::{Lightbox, LightboxProps};
 pub use tab::TabButton;
+pub use tag_editor::{TagEditor, TagEditorOut, TagEditorProps, TagSuggestion, tag_key};
 
 use crate::chart::Fill;
 use crate::colour::{Ink, Palette};
