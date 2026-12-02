@@ -30,7 +30,7 @@ use proc_macro2::{Span, TokenStream};
 use reference::Reference;
 use syn::spanned::Spanned;
 use syn::{ExprClosure, Ident, LitStr, Path, Token};
-use text::Text;
+use text::Wording;
 
 /// One element of markup: a widget, or the slot of a child actor, with what its markup gives it.
 pub struct Element {
@@ -52,8 +52,9 @@ pub struct Element {
     pub rest: Rest,
     pub memo: Memo,
     pub children: Vec<Self>,
-    /// Its text, the string literal among its children: none for an element whose markup writes none.
-    pub text: Option<Text>,
+    /// Its text, the string literal among its children or a choice of two: none for an element whose markup writes
+    /// none.
+    pub text: Option<Wording>,
 }
 
 /// What an element is.
@@ -70,13 +71,33 @@ pub struct Field {
     pub value: Value,
 }
 
-/// A setting's value: a literal, parsed by the field's type, or a reference.
+/// A setting's value: a literal, parsed by the field's type, a reference, a pure helper, or a choice of two.
 pub enum Value {
     /// A string literal, turned into the field's type as it is set.
     Text(LitStr),
     /// Any other literal, a number or a flag, written as it is.
     Literal(TokenStream),
     Reference(Reference),
+    /// An associated function of a Rust type, called with conditions: `Tone::raised_if(self.wide)`. It computes from
+    /// what it is handed alone, so the view's logic stays in Rust and the markup names it.
+    Helper(Helper),
+    /// One of two values, as a condition holds: `if self.wide { Tone::Raised } else { Tone::Neutral }`.
+    Choice(Box<Choice<Self>>),
+}
+
+/// An associated function of a Rust type and the conditions it is called with: `Tone::when(self.paused, Tone::Mark,
+/// Tone::Neutral)`. Each argument is copied, as an event's are.
+pub struct Helper {
+    /// Its path, of more than one segment: the type, then the function.
+    pub path: Path,
+    pub arguments: Vec<Condition>,
+}
+
+/// One of two things, as a condition holds: `if condition { then } else { otherwise }`.
+pub struct Choice<T> {
+    pub condition: Condition,
+    pub then: T,
+    pub otherwise: T,
 }
 
 /// An event that is a field of the widget: `name => call`.
@@ -119,7 +140,8 @@ pub enum Naming {
     Named(Ident),
 }
 
-/// A boolean condition in `show:`: a reference, its negation, or equality/inequality against a value.
+/// A boolean condition in `show:`, an inline `if`, or a helper's argument: a reference, its negation, or
+/// equality/inequality against a value.
 pub enum Condition {
     /// `show: self.unlocked()`
     True(Reference),
@@ -137,6 +159,22 @@ impl Condition {
         match self {
             Self::True(reference) | Self::Equal(reference, ..) | Self::NotEqual(reference, ..) => reference.span(),
             Self::Not(bang, _) => bang.span,
+        }
+    }
+
+    /// The `bool` it computes, its references written as they are.
+    pub fn expression(&self) -> TokenStream {
+        match self {
+            Self::True(read) => quote::quote!(#read),
+            Self::Not(_, read) => quote::quote!(!(#read)),
+            Self::Equal(lhs, rhs) => {
+                let rhs = emit::compared(rhs);
+                quote::quote!(#lhs == #rhs)
+            }
+            Self::NotEqual(lhs, rhs) => {
+                let rhs = emit::compared(rhs);
+                quote::quote!(#lhs != #rhs)
+            }
         }
     }
 }

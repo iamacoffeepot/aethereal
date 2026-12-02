@@ -4,14 +4,17 @@
 //! ```text
 //! "Gold: {self.gold}" ──> format!("Gold: {}", self.gold)
 //! "Equip"             ──> String::from("Equip")
+//! if self.paused { "Unfreeze" } else { "Freeze" }
+//!                     ──> if self.paused { String::from("Unfreeze") } else { String::from("Freeze") }
 //! ```
 //!
 //! Stable Rust cannot point inside a literal, so an error in a hole marks the whole string.
 
+use super::Choice;
 use super::reference::Reference;
 use crate::spans;
-use core::mem;
-use proc_macro2::{Group, TokenStream, TokenTree};
+use core::{iter, mem};
+use proc_macro2::{Group, Span, TokenStream, TokenTree};
 use quote::quote_spanned;
 use syn::LitStr;
 use syn::parse::{ParseStream, Parser};
@@ -20,6 +23,55 @@ use syn::parse::{ParseStream, Parser};
 pub struct Text {
     pub literal: LitStr,
     pieces: Vec<Piece>,
+}
+
+/// What an element's text says: one text, or one of two as a condition holds.
+pub enum Wording {
+    Fixed(Text),
+    /// `if self.paused { "Unfreeze" } else { "Freeze" }`
+    Chosen(Box<Choice<Text>>),
+}
+
+impl Wording {
+    /// Where it is written, for an error about it and the spans of what it writes.
+    pub fn span(&self) -> Span {
+        match self {
+            Self::Fixed(text) => text.literal.span(),
+            Self::Chosen(choice) => choice.condition.span(),
+        }
+    }
+
+    /// The texts it may say.
+    fn texts(&self) -> impl Iterator<Item = &Text> {
+        let (first, second) = match self {
+            Self::Fixed(text) => (text, None),
+            Self::Chosen(choice) => (&choice.then, Some(&choice.otherwise)),
+        };
+        iter::once(first).chain(second)
+    }
+
+    /// The references its holes read; a choice's condition is checked as a condition is.
+    pub fn holes(&self) -> impl Iterator<Item = &Reference> {
+        self.texts().flat_map(Text::holes)
+    }
+
+    /// Whether the `String` it makes reads anything as the view builds: a hole, or a condition.
+    pub fn reads(&self) -> bool {
+        matches!(self, Self::Chosen(_)) || self.holes().next().is_some()
+    }
+
+    /// The `String` it makes as the view builds.
+    pub fn string(&self) -> TokenStream {
+        match self {
+            Self::Fixed(text) => text.string(),
+            Self::Chosen(choice) => {
+                let condition = choice.condition.expression();
+                let then = choice.then.string();
+                let otherwise = choice.otherwise.string();
+                quote_spanned!(spans::at(self.span())=> if #condition { #then } else { #otherwise })
+            }
+        }
+    }
 }
 
 /// One piece of a text.

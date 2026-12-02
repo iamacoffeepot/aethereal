@@ -5,6 +5,7 @@
 //! Each refusal is an error at the token that caused it; every one found is reported, not only the first.
 
 use super::reference::{Head, Reference};
+use super::text::Wording;
 use super::{
     Call, CallArg, Condition, Dropping, Element, Kind, Look, Memo, Naming, Raising, Repeat, Rest, Shown, Value,
 };
@@ -108,14 +109,8 @@ pub fn check(root: &Element, names: &impl Names, scope: &Scope) -> syn::Result<(
 fn element(element: &Element, names: &impl Names, scope: &Scope, found: &mut Found) {
     let own = match &element.shown {
         Shown::Always => scope.clone(),
-        Shown::While(condition) => {
-            match condition {
-                Condition::True(read) | Condition::Not(_, read) => reference(read, names, scope, found),
-                Condition::Equal(lhs, rhs) | Condition::NotEqual(lhs, rhs) => {
-                    reference(lhs, names, scope, found);
-                    value(rhs, names, scope, found);
-                }
-            }
+        Shown::While(holds) => {
+            condition(holds, names, scope, found);
             scope.clone()
         }
         Shown::Bound(option, local) => {
@@ -190,8 +185,13 @@ fn widget(element: &Element, names: &impl Names, scope: &Scope, found: &mut Foun
         }
         call(raised, names, scope, found);
     }
-    for hole in element.text.iter().flat_map(super::text::Text::holes) {
-        reference(hole, names, scope, found);
+    if let Some(wording) = &element.text {
+        if let Wording::Chosen(choice) = wording {
+            condition(&choice.condition, names, scope, found);
+        }
+        for hole in wording.holes() {
+            reference(hole, names, scope, found);
+        }
     }
     let within = match &element.repeat {
         Repeat::Once => scope.clone(),
@@ -288,10 +288,32 @@ fn look(look: &Look, found: &mut Found) {
     }
 }
 
-/// Checks a setting's value.
+/// Checks a setting's value: its references, a helper's arguments, and both branches of a choice.
 fn value(value: &Value, names: &impl Names, scope: &Scope, found: &mut Found) {
-    if let Value::Reference(read) = value {
-        reference(read, names, scope, found);
+    match value {
+        Value::Text(_) | Value::Literal(_) => {}
+        Value::Reference(read) => reference(read, names, scope, found),
+        Value::Helper(helper) => {
+            for argument in &helper.arguments {
+                condition(argument, names, scope, found);
+            }
+        }
+        Value::Choice(choice) => {
+            condition(&choice.condition, names, scope, found);
+            self::value(&choice.then, names, scope, found);
+            self::value(&choice.otherwise, names, scope, found);
+        }
+    }
+}
+
+/// Checks a condition's references, and the value it compares with.
+fn condition(condition: &Condition, names: &impl Names, scope: &Scope, found: &mut Found) {
+    match condition {
+        Condition::True(read) | Condition::Not(_, read) => reference(read, names, scope, found),
+        Condition::Equal(lhs, rhs) | Condition::NotEqual(lhs, rhs) => {
+            reference(lhs, names, scope, found);
+            value(rhs, names, scope, found);
+        }
     }
 }
 

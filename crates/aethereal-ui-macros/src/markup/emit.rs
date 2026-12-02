@@ -52,7 +52,8 @@
 use super::check::Scope;
 use super::reference::{Head, Reference};
 use super::{
-    Call, CallArg, Condition, Drag, Dropping, Element, Kind, Look, Memo, Naming, Raising, Repeat, Rest, Shown, Value,
+    Call, CallArg, Condition, Drag, Dropping, Element, Helper, Kind, Look, Memo, Naming, Raising, Repeat, Rest, Shown,
+    Value,
 };
 use crate::spans;
 use crate::style;
@@ -266,7 +267,7 @@ impl<'markup> Emitter<'markup> {
         }));
         entries.extend(element.text.iter().map(|text| {
             let string = text.string();
-            quote_spanned!(spans::at(text.literal.span())=> text: #string)
+            quote_spanned!(spans::at(text.span())=> text: #string)
         }));
         entries.extend(extra);
         let rest = match element.rest {
@@ -341,25 +342,27 @@ impl<'markup> Emitter<'markup> {
             compared.push(quote_spanned!(spans::at(name.span())=> ::aethereal_ui::same(#local, #now)));
         };
         for field in &element.fields {
-            if let Value::Reference(read) = &field.value {
-                let now = if item(read, scope) {
-                    quote!(&#read)
-                } else {
-                    quote_spanned!(spans::at(read.span())=> ::core::borrow::Borrow::borrow(&#read))
-                };
-                bind(&field.name, now);
+            match &field.value {
+                Value::Text(_) | Value::Literal(_) => {}
+                Value::Reference(read) if item(read, scope) => bind(&field.name, quote!(&#read)),
+                Value::Reference(read) => {
+                    bind(&field.name, quote_spanned!(spans::at(read.span())=> ::core::borrow::Borrow::borrow(&#read)));
+                }
+                computed @ (Value::Helper(_) | Value::Choice(_)) => {
+                    let now = value(computed, scope);
+                    bind(&field.name, quote!(&#now));
+                }
             }
         }
         for event in &element.events {
             let value = self.event(&event.call);
             bind(&event.name, quote_spanned!(spans::at(event.call.span())=> &::core::convert::Into::into(#value)));
         }
-        if let Some(text) = &element.text {
-            let holes = text.holes().next().is_some();
-            if holes {
-                let string = text.string();
-                bind(&format_ident!("text", span = text.literal.span()), quote!(&#string));
-            }
+        if let Some(text) = &element.text
+            && text.reads()
+        {
+            let string = text.string();
+            bind(&format_ident!("text", span = text.span()), quote!(&#string));
         }
         let same = if compared.is_empty() {
             quote!(true)
@@ -556,18 +559,7 @@ impl<'markup> Emitter<'markup> {
             Shown::Always => push(self.node(child, place, scope, &Styling::Own, &Appended::Nothing)),
             Shown::While(condition) => {
                 let pushed = push(self.node(child, place, scope, &Styling::Own, &Appended::Nothing));
-                let expr = match condition {
-                    Condition::True(read) => quote!(#read),
-                    Condition::Not(_, read) => quote!(!(#read)),
-                    Condition::Equal(lhs, rhs) => {
-                        let rhs = compare_value(rhs);
-                        quote!(#lhs == #rhs)
-                    }
-                    Condition::NotEqual(lhs, rhs) => {
-                        let rhs = compare_value(rhs);
-                        quote!(#lhs != #rhs)
-                    }
-                };
+                let expr = condition.expression();
                 quote_spanned!(spans::at(condition.span())=> if #expr { #pushed })
             }
             Shown::Bound(option, local) => {
@@ -631,24 +623,47 @@ fn field(element: &Element, name: &str, scope: &Scope) -> TokenStream {
     )
 }
 
-/// A setting's value as its field takes it: a string literal turned into the field's type, another literal as it is,
-/// a Rust item as it is, and a reference into the screen or a local cloned, so the widget holds its own.
-/// A comparison right-hand side in `show: lhs == rhs` or `lhs != rhs`: written directly without cloning.
-fn compare_value(value: &Value) -> TokenStream {
+/// A comparison's right-hand side, `show: lhs == rhs` or `lhs != rhs`: written as it is, without cloning.
+pub(super) fn compared(value: &Value) -> TokenStream {
     match value {
         Value::Text(literal) => quote!(#literal),
         Value::Literal(literal) => literal.clone(),
         Value::Reference(read) => quote!(#read),
+        Value::Helper(helper) => helper_call(helper),
+        Value::Choice(choice) => {
+            let condition = choice.condition.expression();
+            let then = compared(&choice.then);
+            let otherwise = compared(&choice.otherwise);
+            quote_spanned!(spans::at(choice.condition.span())=> (if #condition { #then } else { #otherwise }))
+        }
     }
 }
 
+/// A setting's value as its field takes it: a string literal turned into the field's type, another literal as it is,
+/// a Rust item as it is, a reference into the screen or a local cloned, so the widget holds its own, a helper called
+/// with its arguments copied, and a choice of two such values.
 fn value(value: &Value, scope: &Scope) -> TokenStream {
     match value {
         Value::Text(literal) => quote_spanned!(spans::at(literal.span())=> ::core::convert::Into::into(#literal)),
         Value::Literal(literal) => literal.clone(),
         Value::Reference(read) if item(read, scope) => quote!(#read),
         Value::Reference(read) => quote_spanned!(spans::at(read.span())=> #read.clone()),
+        Value::Helper(helper) => helper_call(helper),
+        Value::Choice(choice) => {
+            let condition = choice.condition.expression();
+            let then = self::value(&choice.then, scope);
+            let otherwise = self::value(&choice.otherwise, scope);
+            quote_spanned!(spans::at(choice.condition.span())=> if #condition { #then } else { #otherwise })
+        }
     }
+}
+
+/// A helper's call, each argument the value its condition computes.
+fn helper_call(helper: &Helper) -> TokenStream {
+    let path = &helper.path;
+    let arguments = helper.arguments.iter().map(Condition::expression);
+
+    quote_spanned!(spans::at(span_of(path))=> #path(#(#arguments),*))
 }
 
 /// An element's list, its local, and its key, as its `items` names them.

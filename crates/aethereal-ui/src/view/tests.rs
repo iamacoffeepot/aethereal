@@ -607,3 +607,125 @@ fn an_event_s_method_that_takes_no_hand_is_called_with_its_hand_dropped() -> Res
 
     Ok(())
 }
+
+/// What a lamp shows: a `Tone`-style type, whose pure helpers pick one from a flag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shade {
+    Lit,
+    Dim,
+    Marked,
+}
+
+impl Shade {
+    /// `on` when the flag holds, `off` otherwise.
+    const fn either(on: bool, then: Self, otherwise: Self) -> Self {
+        if on {
+            then
+        } else {
+            otherwise
+        }
+    }
+
+    /// Lit when the flag holds, dim otherwise.
+    const fn lit_if(on: bool) -> Self {
+        Self::either(on, Self::Lit, Self::Dim)
+    }
+}
+
+/// A leaf that shows a shade.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lamp {
+    shade: Shade,
+}
+
+impl Widget for Lamp {
+    type State = Stateless;
+
+    fn arrange(&self) -> Arrange {
+        Arrange::Leaf
+    }
+
+    fn draw(&self, _: &Stateless, _: &Style, _: &Laid, _: &mut Draws<'_, '_>) {}
+}
+
+/// A row of lamps, each shade computed in its markup from the screen's flags, and a toast shown while it says
+/// anything.
+#[derive(Bound)]
+#[kind(name = "aether.test.lamps")]
+pub struct Lamps {
+    lit: bool,
+    mode: ErgoMode,
+    size: u8,
+    toast: String,
+    ui: Screen,
+}
+
+aethereal_ui::view! { Lamps, ui,
+    Column {
+        Lamp { shade: Shade::lit_if(self.lit) }
+        Lamp { shade: Shade::either(self.mode == ErgoMode::Edit, Shade::Marked, Shade::Dim) }
+        Lamp { shade: Shade::lit_if(self.size == 2) }
+        Lamp { shade: if !self.lit { Shade::Marked } else { Shade::Dim } }
+        Text { if self.lit { "On" } else { "Off at {self.size}" } }
+        Text { show: !self.toast.is_empty(), "{self.toast}" }
+        Text { if self.toast.is_empty() { "Quiet" } else { "Toasted" } }
+    }
+}
+
+impl Controls for Lamps {}
+
+#[actor(with(crate::screen))]
+impl Lamps {
+    fn begin(frame: Frame, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let ui = Screen::begin(Target::of::<Interface>(frame), Viewport::window(1, 1, 1.0), turn)?;
+
+        Ok(Self { lit: false, mode: ErgoMode::View, size: 0, toast: String::new(), ui })
+    }
+}
+
+/// A lamp of `shade` at the place `at`.
+fn lamp(at: u32, shade: Shade) -> Node {
+    node(Segment::Place(at), Lamp { shade }, vec![])
+}
+
+#[test]
+fn helpers_choices_and_predicates_in_markup_build_what_they_compute() {
+    // Catches a helper's arguments or an inline `if`'s branches swapped or dropped, a comparison inside a helper's
+    // argument written as another, a text's `if` not interpolating its branch or not converting it to the field's
+    // `String`, and a negated predicate called on a field showing its element the wrong way round.
+    let mut lamps = Lamps { lit: true, mode: ErgoMode::Edit, size: 2, toast: String::new(), ui: unlaid() };
+    let lit = Tree::new(node(
+        Segment::Place(0),
+        Column,
+        vec![
+            lamp(0, Shade::Lit),
+            lamp(1, Shade::Marked),
+            lamp(2, Shade::Lit),
+            lamp(3, Shade::Dim),
+            text(Segment::Place(4), "On"),
+            text(Segment::Place(6), "Quiet"),
+        ],
+    ));
+
+    assert_eq!(View::view(&lamps), lit);
+
+    lamps.lit = false;
+    lamps.mode = ErgoMode::View;
+    lamps.size = 1;
+    lamps.toast = String::from("Saved");
+    let dark = Tree::new(node(
+        Segment::Place(0),
+        Column,
+        vec![
+            lamp(0, Shade::Dim),
+            lamp(1, Shade::Dim),
+            lamp(2, Shade::Dim),
+            lamp(3, Shade::Marked),
+            text(Segment::Place(4), "Off at 1"),
+            text(Segment::Place(5), "Saved"),
+            text(Segment::Place(6), "Toasted"),
+        ],
+    ));
+
+    assert_eq!(View::view(&lamps), dark);
+}
