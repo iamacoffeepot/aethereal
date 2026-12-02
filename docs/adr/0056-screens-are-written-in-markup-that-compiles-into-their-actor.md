@@ -111,6 +111,8 @@ impl Inventory {
 - **`self` is the screen.** A field reads as `self.gold`, and a method call as `self.selected_item()`: the parentheses show it is a call. A name without `self` is a local made by `as`: `item.name`.
 - **Any other path names a Rust item, such as an enum variant or a constant, and rustc checks it:** `side: Side::Below`, `inside: Inside::Closes`, `area: CallArea::Inherit`. So a fixed choice is a path, never a string, and a misspelled one is a build error.
 - **Only paths, field access, and method calls whose arguments are paths are allowed.** No operators, literals inside calls, closures, or blocks. A view that needs a computed value calls a `&self` method that computes it, so a negation is a method such as `unlocked()`. Logic lives in Rust, never in the view.
+- **A condition is a reference, its negation, or one comparison:** `self.open`, `!self.toast.is_empty()`, `self.tab == Tab::New`, `self.tab != Tab::New`. A field's zero-argument predicate reads as it does in Rust, so a negation needs no method of its own. `show` takes one, and so do an inline choice and a helper's arguments.
+- **A value may be a pure helper or a choice of two, so a trivial getter need not be written to name one:** `tone: Tone::raised_if(self.wide)` calls an associated function of a Rust type, its path more than one segment, with conditions as its arguments, each copied as an event's are; `tone: if self.wide { Tone::Raised } else { Tone::Neutral }` picks one of two values, and an element's text may be `if self.paused { "Unfreeze" } else { "Freeze" }`, each branch a text as any other. The helper holds the logic, in Rust; the markup names it, and still holds no further operator, no literal inside a method call, no closure, and no block but a branch.
 - **A text interpolates as a `format!` string does:** `Text { "Gold: {self.gold}" }`, each part in braces held to the same subset. `{{` and `}}` write a brace.
 - **`style` is the one setting whose bare name names a Rust item rather than reading the screen:** `style: title` names a style, and `style: grid { columns: 6 }` extends one in place (see Styles are Rust items).
 - **The macro parses each value as a Rust expression and refuses anything outside the subset,** with a `compile_error!` at the offending token.
@@ -118,7 +120,7 @@ impl Inventory {
 
 ### Lists and conditions are settings, not elements
 
-Every element is a widget; there is no `for` or `if` inside the tree.
+Every element is a widget; there is no `for` or `if` inside the tree. An `if` in a value or a text chooses what one element holds, never whether it is built.
 
 - **`items` repeats a widget's one child, once per item.** `items: self.items as item key item.id` names the list, the local for each item, and the key that tells items apart. A widget with `items` has exactly one child, its template; a header above a list is a sibling in an outer widget.
 - **The widget that lays the items out owns them.** A `Scroll` with `items` builds only the items that can be on screen, so a frame costs what is visible, not what the list holds.

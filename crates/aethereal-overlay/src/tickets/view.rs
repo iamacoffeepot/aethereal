@@ -223,11 +223,11 @@ aethereal_ui::view! { TicketBar, ui,
                             ChromeButton { palette: self.palette, tone: Tone::Muted, click => self.step_scale(-0.25), "A-" }
                             Text { style: mono_small { colour: self.ink(Ink::Dim) }, "{self.scale_label()}" }
                             ChromeButton { palette: self.palette, tone: Tone::Muted, click => self.step_scale(0.25), "A+" }
-                            ChromeButton { palette: self.palette, tone: self.wide_tone(), click => || self.wide = !self.wide, "Wide" }
-                            ChromeButton { palette: self.palette, tone: self.dock_tone(), click => || self.dock_top = !self.dock_top, "{self.dock_label()}" }
+                            ChromeButton { palette: self.palette, tone: Tone::raised_if(self.wide), click => || self.wide = !self.wide, "Wide" }
+                            ChromeButton { palette: self.palette, tone: Tone::raised_if(self.dock_top), click => || self.dock_top = !self.dock_top, if self.dock_top { "Bottom" } else { "Top" } }
                             RuleV { palette: self.palette }
                             ChromeButton { palette: self.palette, tone: Tone::Neutral, click => self.snap_ui(), "Snap UI" }
-                            ChromeButton { palette: self.palette, tone: self.pause_tone(), click => self.toggle_pause(), "{self.pause_label()}" }
+                            ChromeButton { palette: self.palette, tone: Tone::when(self.paused, Tone::Mark, Tone::Neutral), click => self.toggle_pause(), if self.paused { "Unfreeze" } else { "Freeze" } }
                             RuleV { palette: self.palette }
                             ChromeTab { palette: self.palette, tone: Tone::Raised, click => self.collapse(), "_" }
                         }
@@ -306,7 +306,7 @@ aethereal_ui::view! { TicketBar, ui,
                         }
 
                         // Attached logs summary strip
-                        Row { show: self.has_attached_logs(), style: row_between,
+                        Row { show: !self.attached_logs.is_empty(), style: row_between,
                             Text {
                                 style: mono_small { colour: self.ink(Ink::Mark) },
                                 "{self.attached_logs_summary()}"
@@ -319,13 +319,13 @@ aethereal_ui::view! { TicketBar, ui,
                         // Attachments + Create action footer
                         Row { style: row_between,
                             Row { style: row_bar,
-                                ChromeButton { palette: self.palette, tone: self.paint_toggle_tone(), click => self.toggle_paint_strip(), "{self.paint_toggle_label()}" }
+                                ChromeButton { palette: self.palette, tone: Tone::active_if(self.shows_paint_strip()), click => self.toggle_paint_strip(), "{self.paint_toggle_label()}" }
                                 ChromeButton {
                                     show: self.can_toggle_screenshot(),
                                     palette: self.palette,
-                                    tone: self.shot_toggle_tone(),
+                                    tone: Tone::when(self.include_screenshot, Tone::Active, Tone::Muted),
                                     click => || self.include_screenshot = !self.include_screenshot,
-                                    "{self.shot_toggle_label()}"
+                                    if self.include_screenshot { "+ Screen" } else { "Text Only" }
                                 }
                                 Text { show: self.forces_screenshot(), style: mono_small { colour: self.ink(Ink::Lichen) }, "Shot + Paint" }
                                 ChromeButton { palette: self.palette, tone: self.logs_attach_tone(), click => self.show_logs(), "{self.logs_attach_label()}" }
@@ -344,10 +344,10 @@ aethereal_ui::view! { TicketBar, ui,
                                 border: self.divider_border(),
                             },
                             Row { style: row_bar,
-                                ChromeButton { palette: self.palette, tone: self.tool_tone(DrawTool::Navigate), click => self.pick_tool(DrawTool::Navigate), "Nav" }
-                                ChromeButton { palette: self.palette, tone: self.tool_tone(DrawTool::Brush), click => self.pick_tool(DrawTool::Brush), "Pen" }
-                                ChromeButton { palette: self.palette, tone: self.tool_tone(DrawTool::Box), click => self.pick_tool(DrawTool::Box), "Box" }
-                                ChromeButton { palette: self.palette, tone: self.tool_tone(DrawTool::Arrow), click => self.pick_tool(DrawTool::Arrow), "Arrow" }
+                                ChromeButton { palette: self.palette, tone: Tone::selected_if(self.tool == DrawTool::Navigate), click => self.pick_tool(DrawTool::Navigate), "Nav" }
+                                ChromeButton { palette: self.palette, tone: Tone::selected_if(self.tool == DrawTool::Brush), click => self.pick_tool(DrawTool::Brush), "Pen" }
+                                ChromeButton { palette: self.palette, tone: Tone::selected_if(self.tool == DrawTool::Box), click => self.pick_tool(DrawTool::Box), "Box" }
+                                ChromeButton { palette: self.palette, tone: Tone::selected_if(self.tool == DrawTool::Arrow), click => self.pick_tool(DrawTool::Arrow), "Arrow" }
                                 RuleV { palette: self.palette }
                                 Row { style: row_bar, items: self.swatches() as sw key sw.idx,
                                     Button {
@@ -356,9 +356,9 @@ aethereal_ui::view! { TicketBar, ui,
                                     }
                                 }
                                 RuleV { palette: self.palette }
-                                ChromeButton { palette: self.palette, tone: self.size_s_tone(), click => || self.size_idx = 0, "S" }
-                                ChromeButton { palette: self.palette, tone: self.size_m_tone(), click => || self.size_idx = 1, "M" }
-                                ChromeButton { palette: self.palette, tone: self.size_l_tone(), click => || self.size_idx = 2, "L" }
+                                ChromeButton { palette: self.palette, tone: Tone::raised_if(self.size_idx == 0), click => || self.size_idx = 0, "S" }
+                                ChromeButton { palette: self.palette, tone: Tone::raised_if(self.size_idx == 1), click => || self.size_idx = 1, "M" }
+                                ChromeButton { palette: self.palette, tone: Tone::raised_if(self.size_idx == 2), click => || self.size_idx = 2, "L" }
                             }
                             Row { style: row_bar,
                                 ChromeButton { palette: self.palette, tone: Tone::Neutral, click => self.undo(), "Undo" }
@@ -368,7 +368,7 @@ aethereal_ui::view! { TicketBar, ui,
                         }
 
                         Text {
-                            show: self.has_toast(),
+                            show: !self.toast.is_empty(),
                             style: mono_accent { colour: self.ink(Ink::Dim) },
                             "{self.toast}"
                         }
@@ -378,9 +378,9 @@ aethereal_ui::view! { TicketBar, ui,
                     Column { show: self.tab == BarTab::Tickets, style: row_between { gap: gap(0.0, 6.0) },
                         Row { show: self.has_filter_tags(), style: row_wrap { width: Length::Share(1.0) },
                             Text { style: mono_small { colour: self.ink(Ink::Dim) }, "Filter:" }
-                            ChipButton { palette: self.palette, tone: self.all_tags_tone(), click => || self.filter_tag.clear(), "All Tags" }
+                            ChipButton { palette: self.palette, tone: Tone::chip_if(self.filter_tag.is_empty()), click => || self.filter_tag.clear(), "All Tags" }
                             Row { style: row_wrap, items: self.filter_tag_chips() as ft key ft.key,
-                                ChipButton { palette: self.palette, tone: self.chip_tone(ft.active), click => self.select_filter_tag(ft.idx), "{ft.label}" }
+                                ChipButton { palette: self.palette, tone: Tone::chip_if(ft.active), click => self.select_filter_tag(ft.idx), "{ft.label}" }
                             }
                         }
                         Column {
@@ -426,7 +426,7 @@ aethereal_ui::view! { TicketBar, ui,
                     // Tab 3: Live Console Logs
                     Column { show: self.tab == BarTab::Logs, style: row_between { gap: gap(0.0, 6.0) },
                         Column {
-                            show: !self.has_recent_logs(),
+                            show: self.recent_logs.is_empty(),
                             style: empty_list_box { height: self.list_max_height() },
                             Text {
                                 style: mono_wrap { colour: self.ink(Ink::Dim) },
@@ -434,7 +434,7 @@ aethereal_ui::view! { TicketBar, ui,
                             }
                         }
                         Scroll { ..,
-                            show: self.has_recent_logs(),
+                            show: !self.recent_logs.is_empty(),
                             style: list_scroll { height: self.list_max_height() },
                             items: self.log_items() as entry key entry.idx,
                             Row {
@@ -450,7 +450,7 @@ aethereal_ui::view! { TicketBar, ui,
                                     Text { style: mono_wrap_small { colour: self.ink(Ink::Text) }, "{entry.text}" }
                                 }
                                 Row { style: row_bar,
-                                    ChromeButton { palette: self.palette, tone: self.attach_tone(entry.attached), click => self.attach_log(entry.idx), "Attach" }
+                                    ChromeButton { palette: self.palette, tone: Tone::raised_if(entry.attached), click => self.attach_log(entry.idx), "Attach" }
                                     ChromeButton { palette: self.palette, tone: Tone::Active, click => self.ticket_from_log(entry.idx), "+ Ticket" }
                                 }
                             }

@@ -1,6 +1,6 @@
 //! View-model items and read-only presentation helpers for [`TicketBar`].
 
-use super::{BarTab, DEFAULT_LABELS, DrawTool, MAX_LABEL_CHIPS, SWATCH_NAMES, SWATCHES, TicketBar, TicketsFilter};
+use super::{BarTab, DEFAULT_LABELS, MAX_LABEL_CHIPS, SWATCH_NAMES, SWATCHES, TicketBar, TicketsFilter};
 use crate::colour::{Ink, Surface};
 use crate::widgets::Tone;
 use aethereal_link::{TicketRow, TicketStatus};
@@ -274,9 +274,6 @@ impl TicketBar {
             .collect()
     }
 
-    pub(super) fn has_toast(&self) -> bool {
-        !self.toast.is_empty()
-    }
     pub(super) fn visible_tickets(&self) -> Vec<TicketListItem> {
         let tag_filter = self.filter_tag.trim().to_ascii_lowercase();
         let mut rows: Vec<&TicketRow> = self
@@ -374,9 +371,6 @@ impl TicketBar {
         !self.visible_tickets().is_empty()
     }
 
-    pub(super) fn has_recent_logs(&self) -> bool {
-        !self.recent_logs.is_empty()
-    }
     pub(super) fn log_items(&self) -> Vec<LogListItem> {
         self.recent_logs
             .iter()
@@ -471,9 +465,6 @@ impl TicketBar {
             .collect()
     }
 
-    pub(super) fn has_attached_logs(&self) -> bool {
-        !self.attached_logs.is_empty()
-    }
     pub(super) fn attached_logs_summary(&self) -> String {
         let count = self.attached_logs.len();
         let first = self.attached_logs.first().map_or("", String::as_str);
@@ -548,26 +539,6 @@ impl TicketBar {
             String::from("Replied")
         }
     }
-    pub(super) fn all_tags_tone(&self) -> Tone {
-        Tone::chip_if(self.filter_tag.is_empty())
-    }
-    #[allow(clippy::unused_self, reason = "called as self.chip_tone(...) from view!")]
-    pub(super) fn chip_tone(&self, active: bool) -> Tone {
-        Tone::chip_if(active)
-    }
-    pub(super) fn dock_label(&self) -> &'static str {
-        if self.dock_top {
-            "Bottom"
-        } else {
-            "Top"
-        }
-    }
-    pub(super) fn dock_tone(&self) -> Tone {
-        Tone::raised_if(self.dock_top)
-    }
-    pub(super) fn wide_tone(&self) -> Tone {
-        Tone::raised_if(self.wide)
-    }
     pub(super) fn paint_toggle_label(&self) -> String {
         let count = self.strokes.len();
         if count == 0 {
@@ -575,9 +546,6 @@ impl TicketBar {
         } else {
             format!("Paint ({count})")
         }
-    }
-    pub(super) fn paint_toggle_tone(&self) -> Tone {
-        Tone::active_if(self.shows_paint_strip())
     }
     pub(super) fn logs_attach_label(&self) -> String {
         let attached = self.attached_logs.len();
@@ -598,26 +566,6 @@ impl TicketBar {
         } else {
             Tone::Muted
         }
-    }
-    pub(super) fn pause_label(&self) -> &'static str {
-        if self.paused {
-            "Unfreeze"
-        } else {
-            "Freeze"
-        }
-    }
-    pub(super) fn pause_tone(&self) -> Tone {
-        Tone::when(self.paused, Tone::Mark, Tone::Neutral)
-    }
-    pub(super) fn shot_toggle_label(&self) -> &'static str {
-        if self.include_screenshot {
-            "+ Screen"
-        } else {
-            "Text Only"
-        }
-    }
-    pub(super) fn shot_toggle_tone(&self) -> Tone {
-        Tone::when(self.include_screenshot, Tone::Active, Tone::Muted)
     }
     pub(super) fn selected_resolve_label(&self) -> &'static str {
         if self.selected_ticket().is_some_and(|t| t.status == TicketStatus::Resolved) {
@@ -654,10 +602,6 @@ impl TicketBar {
             self.ink(Ink::Mark)
         }
     }
-    #[allow(clippy::unused_self, reason = "called as self.attach_tone(...) from view!")]
-    pub(super) fn attach_tone(&self, attached: bool) -> Tone {
-        Tone::raised_if(attached)
-    }
     pub(super) fn swatches(&self) -> Vec<SwatchItem> {
         SWATCHES
             .iter()
@@ -672,17 +616,5 @@ impl TicketBar {
                 SwatchItem { idx, colour, border }
             })
             .collect()
-    }
-    pub(super) fn size_s_tone(&self) -> Tone {
-        Tone::raised_if(self.size_idx == 0)
-    }
-    pub(super) fn size_m_tone(&self) -> Tone {
-        Tone::raised_if(self.size_idx == 1)
-    }
-    pub(super) fn size_l_tone(&self) -> Tone {
-        Tone::raised_if(self.size_idx == 2)
-    }
-    pub(super) fn tool_tone(&self, tool: DrawTool) -> Tone {
-        Tone::selected_if(self.tool == tool)
     }
 }

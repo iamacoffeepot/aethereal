@@ -8,11 +8,11 @@
 //! ```
 
 use super::reference::{Reference, SUBSET};
-use super::text::Text;
+use super::text::{Text, Wording};
 use super::{
     Call, Drag, Dropping, Element, Event, Field, Kind, Look, Memo, Naming, Raising, Repeat, Rest, Shown, Value,
 };
-use super::{CallArg, Condition};
+use super::{CallArg, Choice, Condition, Helper};
 use crate::style::Property;
 use proc_macro2::Span;
 use syn::parse::{Parse, ParseStream};
@@ -74,7 +74,7 @@ fn contents(input: ParseStream<'_>, element: &mut Element) -> syn::Result<()> {
         let named = input.peek(Ident) && !input.peek2(Token![::]);
         let setting = named && input.peek2(Token![:]);
         let event = named && input.peek2(Token![=>]);
-        let text = input.peek(LitStr);
+        let text = input.peek(LitStr) || input.peek(Token![if]);
         let kept = memo_alone(input);
         if kept {
             settled(stage, input.span())?;
@@ -104,9 +104,9 @@ fn contents(input: ParseStream<'_>, element: &mut Element) -> syn::Result<()> {
             separated(input)?;
         } else if text {
             stage = Stage::Content;
-            let literal: LitStr = input.parse()?;
-            let span = literal.span();
-            let twice = element.text.replace(Text::parse(literal)?).is_some();
+            let wording: Wording = input.parse()?;
+            let span = wording.span();
+            let twice = element.text.replace(wording).is_some();
             if twice {
                 return Err(syn::Error::new(span, "an element has one text"));
             }
@@ -235,8 +235,101 @@ fn raise(input: ParseStream<'_>, name: Ident, element: &mut Element) -> syn::Res
     Ok(())
 }
 
+impl Parse for Wording {
+    /// A text, or `if condition { "…" } else { "…" }`.
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let chosen = input.peek(Token![if]);
+        if !chosen {
+            return Text::parse(input.parse()?).map(Self::Fixed);
+        }
+        let choice = choice(input, |branch| {
+            let literal = branch
+                .parse::<LitStr>()
+                .map_err(|error| syn::Error::new(error.span(), "each branch of a text's `if` is a string literal"))?;
+            Text::parse(literal)
+        })?;
+
+        Ok(Self::Chosen(Box::new(choice)))
+    }
+}
+
+/// `if condition { then } else { otherwise }`, each branch read by `branch` and alone in its braces.
+fn choice<T>(input: ParseStream<'_>, branch: impl Fn(ParseStream<'_>) -> syn::Result<T>) -> syn::Result<Choice<T>> {
+    input.parse::<Token![if]>()?;
+    let condition = input.parse()?;
+    let braced = |input: ParseStream<'_>| {
+        let content;
+        braced!(content in input);
+        let read = branch(&content)?;
+        if !content.is_empty() {
+            return Err(content.error("a branch of an `if` holds one value"));
+        }
+        Ok(read)
+    };
+    let then = braced(input)?;
+    input
+        .parse::<Token![else]>()
+        .map_err(|error| syn::Error::new(error.span(), "an `if` in markup has its `else { … }`: it is a value"))?;
+    let otherwise = braced(input)?;
+
+    Ok(Choice { condition, then, otherwise })
+}
+
+impl Parse for Condition {
+    /// `reference`, `!reference`, `reference == value`, or `reference != value`.
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        if input.peek(Token![!]) {
+            let bang = input.parse()?;
+            return Ok(Self::Not(bang, input.parse()?));
+        }
+        let reference = input.parse()?;
+
+        compared(input, reference)
+    }
+}
+
+/// The condition `reference` starts: compared with a value after `==` or `!=`, or the reference alone.
+fn compared(input: ParseStream<'_>, reference: Reference) -> syn::Result<Condition> {
+    if input.peek(Token![==]) {
+        input.parse::<Token![==]>()?;
+        return Ok(Condition::Equal(reference, input.parse()?));
+    }
+    if input.peek(Token![!=]) {
+        input.parse::<Token![!=]>()?;
+        return Ok(Condition::NotEqual(reference, input.parse()?));
+    }
+
+    Ok(Condition::True(reference))
+}
+
+/// Whether a helper follows: a path of more than one segment, then its parenthesized arguments.
+fn helper_ahead(input: ParseStream<'_>) -> bool {
+    let ahead = input.fork();
+    let path = Path::parse_mod_style(&ahead);
+
+    path.is_ok_and(|path| path.segments.len() > 1 && ahead.peek(token::Paren))
+}
+
+impl Parse for Helper {
+    /// `Type::function(condition, …)`.
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let path = Path::parse_mod_style(input)?;
+        let content;
+        parenthesized!(content in input);
+        let arguments = Punctuated::<Condition, Token![,]>::parse_terminated(&content)?;
+
+        Ok(Self { path, arguments: arguments.into_iter().collect() })
+    }
+}
+
 impl Parse for Value {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        if input.peek(Token![if]) {
+            return choice(input, Self::parse).map(|choice| Self::Choice(Box::new(choice)));
+        }
+        if helper_ahead(input) {
+            return input.parse().map(Self::Helper);
+        }
         let text = input.peek(LitStr);
         let negative = input.peek(Token![-]) && input.peek2(Lit);
         let literal = input.peek(Lit) || negative;
@@ -314,27 +407,15 @@ fn call_argument(input: ParseStream<'_>) -> syn::Result<CallArg> {
 /// `Option` and the local `as` names its value.
 fn shown(input: ParseStream<'_>) -> syn::Result<Shown> {
     if input.peek(Token![!]) {
-        let bang = input.parse()?;
-        let reference = input.parse()?;
-        return Ok(Shown::While(Condition::Not(bang, reference)));
+        return input.parse().map(Shown::While);
     }
     let reference = input.parse()?;
     if input.peek(Token![as]) {
         input.parse::<Token![as]>()?;
         return Ok(Shown::Bound(reference, input.parse()?));
     }
-    if input.peek(Token![==]) {
-        let _ = input.parse::<Token![==]>()?;
-        let rhs = input.parse()?;
-        return Ok(Shown::While(Condition::Equal(reference, rhs)));
-    }
-    if input.peek(Token![!=]) {
-        let _ = input.parse::<Token![!=]>()?;
-        let rhs = input.parse()?;
-        return Ok(Shown::While(Condition::NotEqual(reference, rhs)));
-    }
 
-    Ok(Shown::While(Condition::True(reference)))
+    compared(input, reference).map(Shown::While)
 }
 
 /// What a `name` setting names.
