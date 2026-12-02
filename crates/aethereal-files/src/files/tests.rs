@@ -2,11 +2,14 @@
 //! as a host's threads may: the changes of one file land in the order they were asked (ADR-0032, ADR-0039).
 
 use super::*;
-use crate::{Listing, Namespace, Read, Removing, Storage, Unlisted, Unread, Unremoved, Writes, Writing};
+use crate::{
+    ByteRange, Listing, Namespace, Read, ReadPart, ReadingPart, Removing, Storage, Unlisted, Unread, Unremoved, Writes,
+    Writing,
+};
 use aethereal_actor::{JobId, JobType, Service, Services, Spares};
 use aethereal_data::{FilePath, KindId};
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
-use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, Jobs, Taken, Unbuilt};
+use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, Jobs, Taken, Unbuilt};
 use std::future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -50,6 +53,14 @@ impl Storage for Memory {
         Box::pin(future::ready(Read { bytes, lent }))
     }
 
+    /// It does not refuse a range over the engine's budget for blobs, which it does not know: the part it reads is
+    /// put, and the engine refuses it.
+    fn read_range<'a>(&'a self, _: Namespace, path: &'a FilePath, range: ByteRange, lent: Spares) -> ReadingPart<'a> {
+        let part = self.files().get(path).map(|file| range.part_of(file)).ok_or(Unread::Missing);
+
+        Box::pin(future::ready(ReadPart { part, lent }))
+    }
+
     fn write<'a>(&'a self, _: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
         self.files().insert(path.clone(), bytes);
 
@@ -82,12 +93,26 @@ struct LastFirst {
     held: Mutex<Vec<(JobId, JobType, Taken)>>,
 }
 
+impl Memory {
+    /// A storage holding `files`, each a path and its bytes.
+    fn holding(files: &[(&str, &[u8])]) -> Self {
+        let files = files.iter().map(|(path, bytes)| (checked(path), bytes.to_vec())).collect();
+
+        Self { files: Mutex::new(files) }
+    }
+
+    /// A runner that runs every job inline as it is handed out, over this storage.
+    fn inline(self) -> Inline {
+        let services = Service::<dyn Storage>::of(Arc::new(self)).added_to(Services::none());
+
+        Inline::new(Arc::new(services))
+    }
+}
+
 impl LastFirst {
     /// Runs jobs over a new, empty [`Memory`].
     fn new() -> Self {
-        let services = Service::<dyn Storage>::of(Arc::new(Memory::default())).added_to(Services::none());
-
-        Self { inline: Inline::new(Arc::new(services)), held: Mutex::default() }
+        Self { inline: Memory::default().inline(), held: Mutex::default() }
     }
 
     /// Runs the change it holds that was handed it last.
@@ -187,6 +212,105 @@ fn a_removal_asked_after_a_write_lands_after_it_whatever_order_the_host_finishes
     let Answered::Yes(FileRead::Missing) = harness.answer(read)? else {
         panic!("the removed save is missing");
     };
+
+    Ok(())
+}
+
+/// The bytes of the test's file: 0, 1, 2, and on, each a byte, so a part read from the wrong place reads other bytes.
+fn counting(count: u8) -> Vec<u8> {
+    (0..count).collect()
+}
+
+/// A harness running `Files` over `memory`, whose engine's budget for blobs is `blob_bytes`.
+fn over(memory: Memory, blob_bytes: u64) -> Result<Harness<Desk>, Unheard> {
+    let program = Desk::program()
+        .with_engine(EngineSettings { blob_bytes, ..Default::default() })
+        .with_cycle::<()>()
+        .root::<Files>();
+    let mut harness = Harness::of(program)?;
+    Steps::engine(harness.host()).set_jobs(Arc::new(memory.inline()));
+
+    Ok(harness)
+}
+
+/// A request for `bytes` of the save at `path` from `offset` on.
+fn range(path: &str, offset: u64, bytes: u64) -> ReadRange {
+    ReadRange { namespace: Namespace::Save, path: checked(path), offset, bytes }
+}
+
+/// Why a ranged read the test asked was not read, as `Files` answered it: a [`RangeRead`] holds a blob, so it has no
+/// form to compare.
+#[derive(Debug, PartialEq, Eq)]
+enum NotRead {
+    Missing,
+    Unavailable,
+    Failed,
+}
+
+/// What `harness`'s `Files` answered `read`: the bytes read and the file's total, or why it was not read.
+fn part(harness: &mut Harness<Desk>, read: &ReadRange) -> Result<Result<(Vec<u8>, u64), NotRead>, Unheard> {
+    let files = harness.root::<Files>();
+    let asked = harness.ask(files, read)?;
+    let answered = match harness.answer(asked)? {
+        Answered::Yes(RangeRead::Read { bytes, total_bytes }) => {
+            Ok((harness.read(&bytes).map(<[u8]>::to_vec).unwrap_or_default(), total_bytes))
+        }
+        Answered::Yes(RangeRead::Missing) => Err(NotRead::Missing),
+        Answered::Yes(RangeRead::Unavailable) => Err(NotRead::Unavailable),
+        Answered::Yes(RangeRead::Failed) => Err(NotRead::Failed),
+        Answered::No(_) => panic!("`Files` answers every ranged read"),
+    };
+
+    Ok(answered)
+}
+
+#[test]
+fn a_file_read_in_parts_one_after_another_is_the_whole_file() -> Result<(), Unheard> {
+    // Catches a part read from the wrong offset or cut short of its range, so the parts put together are not the
+    // file; a total that is the part's length rather than the file's, which leaves an asker no way to know it is done;
+    // and a last part that runs past the file's end failed rather than cut back to it.
+    let file = counting(100);
+    let mut harness = over(Memory::holding(&[("big.bin", &file)]), 1 << 20)?;
+
+    let mut read = Vec::new();
+    let mut totals = Vec::new();
+    for offset in (0..100).step_by(32) {
+        let Ok((bytes, total_bytes)) = part(&mut harness, &range("big.bin", offset, 32))? else {
+            panic!("the part at {offset} is read");
+        };
+        read.extend(bytes);
+        totals.push(total_bytes);
+    }
+
+    assert_eq!(read, file);
+    assert_eq!(totals, vec![100; 4]);
+
+    Ok(())
+}
+
+#[test]
+fn a_range_at_or_past_the_end_reads_nothing_and_the_file_s_total() -> Result<(), Unheard> {
+    // Catches a range beginning at the end, or past it, answered failed, or one whose end overflows as its offset is
+    // added to its length, so it panics or wraps round to read from the file's start.
+    let mut harness = over(Memory::holding(&[("small.bin", &counting(10))]), 1 << 20)?;
+
+    for offset in [10, 11, u64::MAX] {
+        assert_eq!(part(&mut harness, &range("small.bin", offset, 8))?, Ok((Vec::new(), 10)), "at {offset}");
+    }
+    assert_eq!(part(&mut harness, &range("small.bin", 4, 0))?, Ok((Vec::new(), 10)));
+
+    Ok(())
+}
+
+#[test]
+fn a_range_of_a_missing_file_is_missing_and_one_over_the_budget_for_blobs_fails() -> Result<(), Unheard> {
+    // Catches a ranged read of no file answered as anything but missing, and a part over the engine's budget for
+    // blobs, whose job the engine refuses, answered to no one, so its asker waits for good.
+    let mut harness = over(Memory::holding(&[("big.bin", &counting(100))]), 32)?;
+
+    assert_eq!(part(&mut harness, &range("none.bin", 0, 8))?, Err(NotRead::Missing));
+    assert_eq!(part(&mut harness, &range("big.bin", 0, 33))?, Err(NotRead::Failed));
+    assert_eq!(part(&mut harness, &range("big.bin", 68, 32))?, Ok((counting(100)[68..].to_vec(), 100)));
 
     Ok(())
 }

@@ -5,19 +5,21 @@ mod tests;
 
 use crate::erase::Erase;
 use crate::load::Load;
+use crate::load_range::LoadRange;
 use crate::save::Save;
 use crate::scan::Scan;
 use crate::{
-    FileRead, FileRemoved, FileWritten, FilesListed, ListFiles, Namespace, ReadFile, RemoveFile, WriteFile, Writes,
+    FileRead, FileRemoved, FileWritten, FilesListed, ListFiles, Namespace, RangeRead, ReadFile, ReadRange, RemoveFile,
+    WriteFile, Writes,
 };
 use aethereal_actor::{Answered, Bytes, Fault, Held, Later, Reply, Turn, actor};
 use aethereal_data::{Bound, FilePath, Plain};
 use std::collections::{BTreeMap, VecDeque};
 
 /// The file capability: reads, writes, removes, and lists files for every other actor, in named namespaces, by path
-/// (ADR-0032, ADR-0039, ADR-0054). An actor asks it a [`ReadFile`], a [`WriteFile`], a [`RemoveFile`], or a
-/// [`ListFiles`] at its typed path, `path::<Files>(())`, and is answered a [`FileRead`], a [`FileWritten`], a
-/// [`FileRemoved`], or a [`FilesListed`] once the work is done.
+/// (ADR-0032, ADR-0039, ADR-0054). An actor asks it a [`ReadFile`], a [`ReadRange`], a [`WriteFile`], a
+/// [`RemoveFile`], or a [`ListFiles`] at its typed path, `path::<Files>(())`, and is answered a [`FileRead`], a
+/// [`RangeRead`], a [`FileWritten`], a [`FileRemoved`], or a [`FilesListed`] once the work is done.
 ///
 /// It holds each request, runs a read, a write, a removal, or a listing for it, and answers it with what that came to;
 /// one the host could not run is answered `Failed`. A write or a removal in a namespace that is not written is answered
@@ -32,6 +34,8 @@ use std::collections::{BTreeMap, VecDeque};
 pub struct Files {
     /// The reads it holds, each by the number of the job it ran for it.
     waiting: BTreeMap<u64, Held<FileRead>>,
+    /// The ranged reads it holds, each by the number of the job it ran for it.
+    parts: BTreeMap<u64, Held<RangeRead>>,
     /// The files of [`Namespace::Save`] a change runs for, each with the changes asked of it after that one, in the
     /// order asked. `Save` is the one namespace written.
     changing: BTreeMap<FilePath, VecDeque<Change>>,
@@ -54,6 +58,13 @@ pub struct FilesConfig;
 #[derive(Debug, PartialEq, Eq, Plain)]
 #[kind(name = "aether.files.reading")]
 pub struct Reading {
+    number: u64,
+}
+
+/// What the file capability keeps for a ranged read it runs: which request it was run for.
+#[derive(Debug, PartialEq, Eq, Plain)]
+#[kind(name = "aether.files.reading_range")]
+pub struct ReadingRange {
     number: u64,
 }
 
@@ -97,6 +108,7 @@ impl Files {
     fn begin(_: FilesConfig) -> Result<Self, Fault> {
         Ok(Self {
             waiting: BTreeMap::new(),
+            parts: BTreeMap::new(),
             changing: BTreeMap::new(),
             writes: BTreeMap::new(),
             removals: BTreeMap::new(),
@@ -127,6 +139,37 @@ impl Files {
         let read = match answered {
             Answered::Yes(read) => read,
             Answered::No(_) => FileRead::Failed,
+        };
+        turn.answer(held, &read)?;
+
+        Ok(())
+    }
+
+    #[request]
+    fn read_range(&mut self, read: ReadRange, turn: &mut Turn<'_, Self>) -> Result<Later<RangeRead>, Fault> {
+        let (held, later) = turn.hold();
+        let number = self.number();
+        let range = read.range();
+        turn.run(&LoadRange::new(read.namespace, read.path, range), &ReadingRange { number })?;
+        self.parts.insert(number, held);
+
+        Ok(later)
+    }
+
+    #[answer]
+    fn loaded_range(
+        &mut self,
+        (answered, reading): (Answered<RangeRead>, ReadingRange),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(held) = self.parts.remove(&reading.number) else {
+            return Ok(());
+        };
+        // A part its job put that did not fit the engine's budget for blobs reaches here unanswered, as a whole file's
+        // does, and is answered as one that failed.
+        let read = match answered {
+            Answered::Yes(read) => read,
+            Answered::No(_) => RangeRead::Failed,
         };
         turn.answer(held, &read)?;
 

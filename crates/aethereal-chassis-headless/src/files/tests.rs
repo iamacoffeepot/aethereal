@@ -3,7 +3,8 @@
 use super::*;
 use aethereal_actor::{Answered, Tick};
 use aethereal_files::{
-    FileRead, FileRemoved, FileWritten, FilesListed, ListFiles, ReadFile, RemoveFile, WriteFile, Writes,
+    FileRead, FileRemoved, FileWritten, FilesListed, ListFiles, RangeRead, ReadFile, ReadRange, RemoveFile, WriteFile,
+    Writes,
 };
 use aethereal_substrate::Host;
 use aethereal_substrate::harness::{Harness, Unheard};
@@ -552,4 +553,123 @@ fn a_fifo_is_refused_without_blocking_its_reader_thread() {
 
     assert_eq!(read(&storage, "pipe"), Err(Unread::Failed));
     assert_eq!(read(&storage, "after.txt"), Ok(b"after".to_vec()));
+}
+
+/// What `storage` read of `bytes` of the asset at `path` from `offset` on, lent no buffer: the bytes and the file's
+/// total.
+fn read_range(storage: &Directories, path: &str, offset: u64, bytes: u64) -> Result<(Vec<u8>, u64), Unread> {
+    let range = ByteRange { offset, bytes };
+    let part = pollster::block_on(storage.read_range(Namespace::Assets, &checked(path), range, Spares::new())).part;
+
+    part.map(|Part { bytes, total_bytes }| (bytes, total_bytes))
+}
+
+/// The bytes of a test's file: 0, 1, 2, and on, round again past 255, so a part read from the wrong place reads other
+/// bytes.
+fn counting(count: usize) -> Vec<u8> {
+    (0..=u8::MAX).cycle().take(count).collect()
+}
+
+#[test]
+fn a_file_larger_than_the_budget_is_read_whole_in_parts_that_fit() {
+    // Catches a seek to the wrong place or none, a part cut short of its range or run past it, a total that is the
+    // part's length rather than the file's, and a last part past the file's end refused rather than cut back to it.
+    let file = counting(1000);
+    let dir = Dir::new("range-parts", &[("big.bin", &file)]);
+    let storage = Directories::new(&dir.roots(2), 64);
+    assert_eq!(read(&storage, "big.bin"), Err(Unread::Failed), "the whole file is over the budget");
+
+    let mut read = Vec::new();
+    for offset in (0..1000).step_by(64) {
+        let Ok((bytes, total_bytes)) = read_range(&storage, "big.bin", offset, 64) else {
+            panic!("the part at {offset} is read");
+        };
+        assert_eq!(total_bytes, 1000);
+        read.extend(bytes);
+    }
+
+    assert_eq!(read, file);
+}
+
+#[test]
+fn a_range_at_or_past_the_end_reads_nothing_and_the_file_s_total() {
+    // Catches a range beginning at the end or past it refused or failed, a seek past the end read as an error, and an
+    // offset whose end overflows as the range's length is added to it.
+    let dir = Dir::new("range-end", &[("small.bin", &counting(10))]);
+    let storage = Directories::new(&dir.roots(1), BUDGET_BYTES);
+
+    for offset in [10, 11, u64::MAX] {
+        assert_eq!(read_range(&storage, "small.bin", offset, 8), Ok((Vec::new(), 10)), "at {offset}");
+    }
+    assert_eq!(read_range(&storage, "small.bin", 6, 8), Ok((counting(10)[6..].to_vec(), 10)));
+}
+
+#[test]
+fn a_range_of_a_missing_file_or_a_directory_is_missing_and_one_over_the_budget_fails_unread() {
+    // Catches a missing file or a directory answered as a failure the asker cannot tell from a broken disk, a range
+    // asking more than the budget read (and its buffer made) before it is refused, though the file holds less, and a
+    // lent buffer dropped on refusal.
+    let dir = Dir::new("range-refused", &[("tiles/grass.png", b"grass")]);
+    let storage = Directories::new(&dir.roots(1), 8);
+    let (spare, spare_at) = lent(64);
+
+    assert_eq!(read_range(&storage, "tiles/stone.png", 0, 8), Err(Unread::Missing));
+    assert_eq!(read_range(&storage, "tiles", 0, 8), Err(Unread::Missing));
+    assert_eq!(read_range(&storage, "tiles/grass.png", 0, 8), Ok((b"grass".to_vec(), 5)));
+    let over = ByteRange { offset: 0, bytes: 9 };
+    let refused = pollster::block_on(storage.read_range(Namespace::Assets, &checked("tiles/grass.png"), over, spare));
+
+    assert_eq!(refused.part, Err(Unread::Failed));
+    let mut given_back = refused.lent;
+    assert!(!given_back.is_empty(), "the lent buffer is given back when a range is refused");
+    let unused = given_back.take(64);
+    assert_eq!(unused.as_ptr(), spare_at);
+}
+
+#[test]
+fn a_part_lands_in_a_lent_buffer_that_fits_it() {
+    // Catches a ranged read into a new buffer though one it was lent fits the part, as the whole file's read uses it.
+    let dir = Dir::new("range-lent", &[("big.bin", &counting(3000))]);
+    let storage = Directories::new(&dir.roots(1), BUDGET_BYTES);
+    let (fits, fits_at) = lent(2048);
+
+    let range = ByteRange { offset: 1000, bytes: 2000 };
+    let read = pollster::block_on(storage.read_range(Namespace::Assets, &checked("big.bin"), range, fits));
+
+    let Ok(Part { bytes, total_bytes }) = &read.part else {
+        panic!("the part is read");
+    };
+    assert_eq!((bytes.as_ptr(), &bytes[..], *total_bytes), (fits_at, &counting(3000)[1000..], 3000));
+}
+
+#[test]
+fn an_actor_reads_a_file_in_parts_through_the_file_capability() -> Result<(), Unheard> {
+    // Catches a host that serves its runners not the capability's ranged job (every part failed), a part answered to
+    // the wrong request, a range's offset or length dropped on the way to the job, and a missing file answered as
+    // anything but missing.
+    let file = counting(300);
+    let dir = Dir::new("capability-range", &[("big.bin", &file)]);
+    let mut harness = Harness::of(Headless::program().with_cycle::<(Tick,)>().root_with::<Files>(dir.roots(2)))?;
+    let files = harness.root::<Files>();
+    let part = |offset| ReadRange { namespace: Namespace::Assets, path: checked("big.bin"), offset, bytes: 128 };
+
+    let asked: Vec<_> =
+        [0, 128, 256].into_iter().map(|offset| harness.ask(files, &part(offset))).collect::<Result<_, _>>()?;
+    let missing = harness
+        .ask(files, &ReadRange { namespace: Namespace::Assets, path: checked("none.bin"), offset: 0, bytes: 8 })?;
+    let answers = harness.answers(asked)?;
+
+    let mut read = Vec::new();
+    for answer in answers {
+        let Answered::Yes(RangeRead::Read { bytes, total_bytes: 300 }) = answer else {
+            panic!("each part is read, with the file's total");
+        };
+        read.extend_from_slice(harness.read(&bytes).unwrap_or_default());
+    }
+    assert_eq!(read, file);
+    let Answered::Yes(RangeRead::Missing) = harness.answer(missing)? else {
+        panic!("the file not there is missing");
+    };
+
+    Ok(())
 }

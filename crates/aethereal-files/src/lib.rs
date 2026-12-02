@@ -2,10 +2,9 @@
 //! files for every other actor, in named namespaces, by path.
 //!
 //! An actor asks it with a [`ReadFile`] and is answered a [`FileRead`] once
-//! the read is done, with a [`WriteFile`] and is answered a
-//! [`FileWritten`], with a [`RemoveFile`] and is answered a [`FileRemoved`],
-//! or with a [`ListFiles`] and is answered a [`FilesListed`].
-//! Each read, write, removal, and listing is a job only this crate can make,
+//! the read is done, with a [`ReadRange`] and is answered a [`RangeRead`], with a [`WriteFile`] and is answered a
+//! [`FileWritten`], with a [`RemoveFile`] and is answered a [`FileRemoved`], or with a [`ListFiles`] and is answered a
+//! [`FilesListed`]. Each read, write, removal, and listing is a job only this crate can make,
 //! done through the host's [`Storage`]: a directory for each namespace
 //! natively, and fetches relative to the page and the origin private file
 //! system in a browser. Each host's crate
@@ -16,6 +15,7 @@ mod erase;
 mod files;
 mod list;
 mod load;
+mod load_range;
 mod manifest;
 mod read;
 mod remove;
@@ -29,10 +29,11 @@ mod write;
 pub use files::{Files, FilesConfig};
 pub use list::{FilesListed, ListFiles};
 pub use manifest::Manifest;
-pub use read::{FileRead, ReadFile};
+pub use read::{FileRead, RangeRead, ReadFile, ReadRange};
 pub use remove::{FileRemoved, RemoveFile};
 pub use storage::{
-    Listing, Namespace, Read, Reading, Removing, Storage, Unlisted, Unread, Unremoved, Unwritten, Writing,
+    ByteRange, Listing, Namespace, Part, Read, ReadPart, Reading, ReadingPart, Removing, Storage, Unlisted, Unread,
+    Unremoved, Unwritten, Writing,
 };
 #[cfg(feature = "tools")]
 pub use tool::{Calling, FileContents, ReadTool, ReadToolConfig, TextFile, WriteTool, WriteToolConfig};
