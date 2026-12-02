@@ -1,25 +1,14 @@
 version: 2
 updates:
   # Workflows pin each action to a commit; this keeps the pins current, in one pull request a month.
+  # Cargo version updates are intentionally excluded: RustSec advisories are enforced by `cargo-deny`
+  # and GitHub Dependabot security updates, while routine crate upgrades are performed deliberately.
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: monthly
     groups:
       actions:
-        patterns:
-          - "*"
-    commit-message:
-      prefix: chore
-      include: scope
-
-  # Keeps Cargo dependencies current in one grouped pull request a month.
-  - package-ecosystem: cargo
-    directory: /
-    schedule:
-      interval: monthly
-    groups:
-      cargo:
         patterns:
           - "*"
     commit-message:
