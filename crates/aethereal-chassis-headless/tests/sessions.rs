@@ -9,7 +9,8 @@ use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_chassis_headless::{Directories, FileRoots, Headless};
 use aethereal_data::{Bound, Budget, FilePath, Plain, Schema, SchemaNodes, from_bytes, to_bytes};
 use aethereal_files::{
-    ByteRange, Files, Listing, Namespace, Reading, ReadingPart, Removing, Stating, Storage, Unwritten, Writing,
+    ByteRange, Files, Listing, ListingEntries, Namespace, Reading, ReadingPart, Removing, Stating, Storage, Unwritten,
+    Writing,
 };
 use aethereal_git::{Git, GitSettings, Readiness};
 use aethereal_http::stack::{LayerForm, StackSettings};
@@ -2647,6 +2648,10 @@ impl Storage for Recording {
     fn list(&self, namespace: Namespace) -> Listing<'_> {
         self.directories.list(namespace)
     }
+
+    fn list_entries<'a>(&'a self, namespace: Namespace, prefix: Option<&'a FilePath>) -> ListingEntries<'a> {
+        self.directories.list_entries(namespace, prefix)
+    }
 }
 
 /// A wait of some time, on a thread of its own that wakes whoever polls it.
@@ -2898,6 +2903,10 @@ impl Storage for Withholding {
 
     fn list(&self, namespace: Namespace) -> Listing<'_> {
         self.directories.list(namespace)
+    }
+
+    fn list_entries<'a>(&'a self, namespace: Namespace, prefix: Option<&'a FilePath>) -> ListingEntries<'a> {
+        self.directories.list_entries(namespace, prefix)
     }
 }
 

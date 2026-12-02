@@ -9,11 +9,12 @@ use crate::load::Load;
 use crate::load_range::LoadRange;
 use crate::save::Save;
 use crate::scan::Scan;
+use crate::scan_entries::ScanEntries;
 use crate::stage::Stage;
 use crate::staged::StagedConfig;
 use crate::{
-    FileRead, FileRemoved, FileStat, FileWritten, FilesListed, ListFiles, Namespace, OpenStaged, RangeRead, ReadFile,
-    ReadRange, RemoveFile, Staged, StagedOpened, StatFile, WriteFile, Writes,
+    EntriesListed, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, ListEntries, ListFiles, Namespace,
+    OpenStaged, RangeRead, ReadFile, ReadRange, RemoveFile, Staged, StagedOpened, StatFile, WriteFile, Writes,
 };
 use aethereal_actor::{ActorRef, Answered, Bytes, Ended, ErasedActorRef, Fault, Held, How, Later, Reply, Turn, actor};
 use aethereal_data::{Bound, FilePath, Plain};
@@ -21,14 +22,15 @@ use std::collections::{BTreeMap, VecDeque};
 
 /// The file capability: reads, states, writes, removes, and lists files for every other actor, in named namespaces, by
 /// path (ADR-0032, ADR-0039, ADR-0054). An actor asks it a [`ReadFile`], a [`ReadRange`], a [`StatFile`], a
-/// [`WriteFile`], a [`RemoveFile`], an [`OpenStaged`], or a [`ListFiles`] at its typed path, `path::<Files>(())`, and is
-/// answered a [`FileRead`], a [`RangeRead`], a [`FileStat`], a [`FileWritten`], a [`FileRemoved`], a [`StagedOpened`],
-/// or a [`FilesListed`] once the work is done.
+/// [`WriteFile`], a [`RemoveFile`], an [`OpenStaged`], a [`ListFiles`], or a [`ListEntries`] at its typed path,
+/// `path::<Files>(())`, and is answered a [`FileRead`], a [`RangeRead`], a [`FileStat`], a [`FileWritten`], a
+/// [`FileRemoved`], a [`StagedOpened`], a [`FilesListed`], or an [`EntriesListed`] once the work is done.
 ///
 /// It holds each request, runs a read, a stat, a write, a removal, the opening of a staged write, or a listing for it,
 /// and answers it with what that came to; one the host could not run is answered `Failed`. A write, a removal, or a
-/// staged write in a namespace that is not written is answered `ReadOnly`, and a listing of one that is not listed
-/// [`FilesListed::NotListed`], in the turn that asks, with no job run.
+/// staged write in a namespace that is not written is answered `ReadOnly`, a listing of one that is not listed
+/// [`FilesListed::NotListed`], and a listing of the entries of one that is not written [`EntriesListed::NotListed`], in
+/// the turn that asks, with no job run.
 ///
 /// It runs one change of a file at a time, a write, a removal, or a staged write, which counts as one from its opening
 /// until it ends: one asked of a file while another of it runs waits until that one is answered, or the staged write
@@ -54,6 +56,8 @@ pub struct Files {
     staging: BTreeMap<u64, Stand>,
     /// The listings it holds, each by the number of the job it ran for it.
     listing: BTreeMap<u64, Held<FilesListed>>,
+    /// The listings of entries it holds, each by the number of the job it ran for it.
+    entries: BTreeMap<u64, Held<EntriesListed>>,
     /// The number of the next job it runs, which also numbers each staged write asked of it.
     next: u64,
 }
@@ -133,6 +137,13 @@ pub struct Scanning {
     number: u64,
 }
 
+/// What the file capability keeps for a listing of entries it runs: which request it was run for.
+#[derive(Debug, PartialEq, Eq, Plain)]
+#[kind(name = "aether.files.scanning_entries")]
+pub struct ScanningEntries {
+    number: u64,
+}
+
 #[actor(spawns(Staged))]
 impl Files {
     fn begin(_: FilesConfig) -> Result<Self, Fault> {
@@ -145,6 +156,7 @@ impl Files {
             removals: BTreeMap::new(),
             staging: BTreeMap::new(),
             listing: BTreeMap::new(),
+            entries: BTreeMap::new(),
             next: 0,
         })
     }
@@ -374,6 +386,40 @@ impl Files {
         let listed = match answered {
             Answered::Yes(listed) => listed,
             Answered::No(_) => FilesListed::Failed,
+        };
+        turn.answer(held, &listed)?;
+
+        Ok(())
+    }
+
+    #[request]
+    fn list_entries(&mut self, list: ListEntries, turn: &mut Turn<'_, Self>) -> Result<Reply<EntriesListed>, Fault> {
+        let ListEntries { namespace, prefix } = list;
+        if !namespace.is_written() {
+            return Ok(Reply::Now(EntriesListed::NotListed));
+        }
+        let (held, later) = turn.hold();
+        let number = self.number();
+        turn.run(&ScanEntries::new(namespace, prefix), &ScanningEntries { number })?;
+        self.entries.insert(number, held);
+
+        Ok(Reply::Later(later))
+    }
+
+    #[answer]
+    fn scanned_entries(
+        &mut self,
+        (answered, scanning): (Answered<EntriesListed>, ScanningEntries),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(held) = self.entries.remove(&scanning.number) else {
+            return Ok(());
+        };
+        // A listing larger than the engine's `read_limit` reaches here unreadable, as a listing of modules does, and is
+        // answered as one that failed.
+        let listed = match answered {
+            Answered::Yes(listed) => listed,
+            Answered::No(_) => EntriesListed::Failed,
         };
         turn.answer(held, &listed)?;
 

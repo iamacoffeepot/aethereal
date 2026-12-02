@@ -10,8 +10,8 @@ use aethereal_actor::{Answered, Prepare, Render, Service, Services, Spares, Tick
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_data::{Budget, FilePath, Kind, Plain, from_bytes, to_bytes};
 use aethereal_files::{
-    ByteRange, Files, FilesConfig, Listing, Namespace, Read, ReadPart, Reading, ReadingPart, Removing, Stat, Stating,
-    Storage, Unread, Unremoved, Unwritten, Writing,
+    ByteRange, Files, FilesConfig, Listing, ListingEntries, Namespace, Read, ReadPart, Reading, ReadingPart, Removing,
+    Stat, Stating, Storage, Unlisted, Unread, Unremoved, Unwritten, Writing,
 };
 use aethereal_library::{Library, LibraryTool, Publish, PublishRecord, ReadUpgrades, Upgrading};
 use aethereal_render::shape::ColourFormat;
@@ -107,6 +107,11 @@ impl Storage for MemoryCode {
         let paths: Vec<FilePath> = self.files.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect();
 
         Box::pin(future::ready(Ok(paths)))
+    }
+
+    /// It lists no entries, which nothing here asks for.
+    fn list_entries<'a>(&'a self, _: Namespace, _: Option<&'a FilePath>) -> ListingEntries<'a> {
+        Box::pin(future::ready(Err(Unlisted::Unavailable)))
     }
 }
 

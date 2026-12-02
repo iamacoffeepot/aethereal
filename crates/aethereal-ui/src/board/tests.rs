@@ -10,8 +10,8 @@ use aethereal_actor::{
 };
 use aethereal_data::{Budget, FilePath, Schema, SchemaNodes, from_bytes, from_json, to_bytes, to_json};
 use aethereal_files::{
-    ByteRange, Files, FilesConfig, Listing, Namespace, Read, ReadPart, Reading, ReadingPart, Removing, Stat, Stating,
-    Storage, Unread, Unremoved, Unwritten, Writing,
+    ByteRange, Files, FilesConfig, Listing, ListingEntries, Namespace, Read, ReadPart, Reading, ReadingPart, Removing,
+    Stat, Stating, Storage, Unlisted, Unread, Unremoved, Unwritten, Writing,
 };
 use aethereal_library::Library;
 use aethereal_render::Renderer;
@@ -332,6 +332,11 @@ impl Storage for MemoryCode {
         let paths: Vec<FilePath> = self.files.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect();
 
         Box::pin(future::ready(Ok(paths)))
+    }
+
+    /// It lists no entries, which nothing here asks for.
+    fn list_entries<'a>(&'a self, _: Namespace, _: Option<&'a FilePath>) -> ListingEntries<'a> {
+        Box::pin(future::ready(Err(Unlisted::Unavailable)))
     }
 }
 

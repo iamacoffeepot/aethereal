@@ -3,14 +3,16 @@
 use super::*;
 use aethereal_actor::{Answered, Tick, WallTime};
 use aethereal_files::{
-    CommitStaged, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, ListFiles, OpenStaged, RangeRead,
-    ReadFile, ReadRange, RemoveFile, StagedOpened, StatFile, WriteFile, WritePart, Writes,
+    CommitStaged, EntriesListed, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, ListEntries, ListFiles,
+    OpenStaged, RangeRead, ReadFile, ReadRange, RemoveFile, StagedOpened, StatFile, WriteFile, WritePart, Writes,
 };
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Host};
 use std::env;
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
 use std::process;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// A read budget roomy enough for the small test files that do not test the limit.
 const BUDGET_BYTES: usize = 1 << 20;
@@ -847,6 +849,68 @@ fn a_stat_of_no_file_or_of_a_directory_is_missing_as_a_read_of_it_is() {
     assert_eq!(stat(&storage, Namespace::Code, "guest.wasm"), Err(Unread::Missing));
 }
 
+/// What `storage` listed of the files written in `namespace` beneath `prefix`, or in all of it with none.
+fn entries(storage: &Directories, namespace: Namespace, prefix: Option<&str>) -> Result<Vec<FileEntry>, Unlisted> {
+    let prefix = prefix.map(checked);
+
+    pollster::block_on(storage.list_entries(namespace, prefix.as_ref()))
+}
+
+/// The wall time `secs` seconds and `millis` milliseconds after the Unix epoch, as a test sets a file's.
+fn at(secs: u64, millis: u64) -> WallTime {
+    WallTime::from_millis(secs * 1000 + millis)
+}
+
+impl Dir {
+    /// Sets when the save at `path` was last written to `modified`.
+    fn touch(&self, path: &str, modified: WallTime) {
+        let file = self.file(Namespace::Save, path);
+        let moment = UNIX_EPOCH + Duration::from_millis(modified.millis());
+        let set = File::options().write(true).open(&file).and_then(|opened| opened.set_modified(moment));
+        assert!(set.is_ok(), "the save `{path}` has its time set");
+    }
+}
+
+/// The entry of the save at `path` of `bytes` bytes, last written at `modified`.
+fn entry(path: &str, bytes: u64, modified: WallTime) -> FileEntry {
+    FileEntry { path: checked(path), bytes, modified }
+}
+
+#[test]
+fn saves_are_listed_however_deep_with_their_sizes_and_times_sorted_by_path() {
+    // Catches a walk that stops at the namespace's first level, a path relative to the directory it was found in
+    // rather than the namespace, a size or a time not the file's (a directory's, or the time it was read), entries in
+    // the order the disk gave, and one that fails on a name no path spells, rather than leaving it out; and one that
+    // lists or walks a hidden name, a write's sibling among them.
+    let dir = Dir::new("entries", &[("assets-only", b"an asset")]);
+    dir.make(
+        Namespace::Save,
+        &[
+            ("slot", b"one"),
+            ("cache/ab/deadbeef", b"twelve bytes"),
+            ("cache/a", b""),
+            ("cache/ab/.deadbeef.1-0.saving", b"half"),
+            (".hidden/inside", b"hidden"),
+            ("Upper/inside", b"upper"),
+            ("Upper.sav", b"upper"),
+        ],
+    );
+    let times = [("slot", at(1_700_000_000, 250)), ("cache/ab/deadbeef", at(1_600_000_000, 0)), ("cache/a", at(5, 7))];
+    for (path, modified) in times {
+        dir.touch(path, modified);
+    }
+    let storage = Directories::new(&dir.roots(2), BUDGET_BYTES);
+
+    let listed = entries(&storage, Namespace::Save, None);
+
+    let expected = vec![
+        entry("cache/a", 0, at(5, 7)),
+        entry("cache/ab/deadbeef", 12, at(1_600_000_000, 0)),
+        entry("slot", 3, at(1_700_000_000, 250)),
+    ];
+    assert_eq!(listed, Ok(expected));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_stat_of_a_fifo_fails_without_opening_it() {
@@ -906,6 +970,119 @@ fn an_actor_states_files_through_the_file_capability_as_its_writes_and_removals_
     assert_eq!(harness.answer(removed)?, Answered::Yes(FileRemoved::Removed));
     let stated = harness.ask(files, &save)?;
     assert_eq!(harness.answer(stated)?, Answered::Yes(FileStat::Missing));
+
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_saves_is_neither_listed_nor_followed() {
+    // Catches a walk that follows a link out of the namespace, or round a loop back into it, and lists a link as the
+    // file it points at.
+    let dir = Dir::new("entries-links", &[("outside", b"an asset")]);
+    dir.make(Namespace::Save, &[("kept", b"kept")]);
+    let save = dir.file(Namespace::Save, "");
+    let linked = symlink(&dir.0, save.join("out"))
+        .and_then(|()| symlink(&save, save.join("loop")))
+        .and_then(|()| symlink(save.join("kept"), save.join("again")));
+    assert!(linked.is_ok(), "the test's links are made");
+    let storage = Directories::new(&dir.roots(1), BUDGET_BYTES);
+
+    let Ok(listed) = entries(&storage, Namespace::Save, None) else {
+        panic!("the saves are listed");
+    };
+
+    let paths: Vec<&str> = listed.iter().map(|entry| entry.path.as_str()).collect();
+    assert_eq!(paths, vec!["kept"]);
+}
+
+#[test]
+fn a_prefix_lists_beneath_it_with_whole_paths_and_one_naming_no_directory_is_missing() {
+    // Catches a prefix compared as text, so a sibling that begins with its name is listed; paths cut back to the
+    // prefix, which no read could then find; a prefix naming a file listed as that file, or as an empty directory; and
+    // a namespace with no directory yet answered as empty, or failed.
+    let dir = Dir::new("entries-prefix", &[]);
+    let storage = Directories::new(&dir.roots(1), BUDGET_BYTES);
+    assert_eq!(entries(&storage, Namespace::Save, None), Err(Unlisted::Missing));
+    dir.make(Namespace::Save, &[("cache/ab/deadbeef", b"beef"), ("cached", b"not beneath"), ("empty/.kept", b"")]);
+
+    let Ok(listed) = entries(&storage, Namespace::Save, Some("cache")) else {
+        panic!("the cache is listed");
+    };
+    let paths: Vec<&str> = listed.iter().map(|entry| entry.path.as_str()).collect();
+    assert_eq!(paths, vec!["cache/ab/deadbeef"]);
+    assert_eq!(read_in(&storage, Namespace::Save, listed[0].path.as_str()), Ok(b"beef".to_vec()));
+
+    assert_eq!(entries(&storage, Namespace::Save, Some("empty")), Ok(Vec::new()));
+    assert_eq!(entries(&storage, Namespace::Save, Some("nothing")), Err(Unlisted::Missing));
+    assert_eq!(entries(&storage, Namespace::Save, Some("cached")), Err(Unlisted::Missing));
+    assert_eq!(entries(&storage, Namespace::Save, Some("cached/below")), Err(Unlisted::Missing));
+}
+
+#[test]
+fn a_staged_write_open_is_not_listed_until_it_is_committed() {
+    // Catches a staged write's sibling listed as a file of its own, whose path no read could find, and the file it
+    // replaces listed with the parts written so far rather than as it was.
+    let dir = Dir::new("entries-staged", &[]);
+    let storage = Directories::new(&dir.roots(2), BUDGET_BYTES);
+    assert_eq!(write(&storage, Namespace::Save, "slots/game.sav", b"old"), Ok(()));
+    let path = checked("slots/game.sav");
+    assert_eq!(staged(storage.open_staged(4, Namespace::Save, &path)), Ok(()));
+    assert_eq!(staged(storage.write_staged(4, b"newer bytes".to_vec())), Ok(()));
+    assert_eq!(dir.beside("slots/game.sav").len(), 2, "the parts are in a sibling of the file");
+
+    let sizes = |storage: &Directories| -> Vec<(String, u64)> {
+        let Ok(listed) = entries(storage, Namespace::Save, None) else {
+            panic!("the saves are listed");
+        };
+        listed.into_iter().map(|entry| (entry.path.as_str().to_owned(), entry.bytes)).collect()
+    };
+    assert_eq!(sizes(&storage), vec![(String::from("slots/game.sav"), 3)]);
+    assert_eq!(staged(storage.commit_staged(4)), Ok(()));
+    assert_eq!(sizes(&storage), vec![(String::from("slots/game.sav"), 11)]);
+}
+
+#[test]
+fn the_storage_lists_the_entries_of_no_namespace_not_written() {
+    // Catches a storage that walks the assets or the modules when asked directly, past the capability's check.
+    let dir = Dir::new("entries-assets", &[("a.txt", b"a")]);
+    dir.make(Namespace::Code, &[("a.wasm", b"a")]);
+    let storage = Directories::new(&dir.roots(1), BUDGET_BYTES);
+
+    assert_eq!(entries(&storage, Namespace::Assets, None), Err(Unlisted::NotListed));
+    assert_eq!(entries(&storage, Namespace::Code, None), Err(Unlisted::NotListed));
+}
+
+#[test]
+fn an_actor_lists_saves_through_the_file_capability_and_assets_is_refused_in_the_turn_that_asks() -> Result<(), Unheard>
+{
+    // Catches a host that serves its runners not the capability's listing job (every listing failed), a prefix lost
+    // on the way to the storage, a staged write open through the capability listed, and a listing of `Assets` handed
+    // to a job, which `Files` would take a second turn to answer.
+    let dir = Dir::new("capability-entries", &[("a.txt", b"an asset")]);
+    dir.make(Namespace::Save, &[("cache/ab/deadbeef", b"beef"), ("slot", b"slot")]);
+    dir.touch("cache/ab/deadbeef", at(1_650_000_000, 125));
+    let mut harness = Harness::of(Headless::program().with_cycle::<(Tick,)>().root_with::<Files>(dir.roots(2)))?;
+    let files = harness.root::<Files>();
+    harness.host().engine_mut().record_turns();
+    let assets = harness.ask(files, &ListEntries { namespace: Namespace::Assets, prefix: None })?;
+    assert_eq!(harness.answer(assets)?, Answered::Yes(EntriesListed::NotListed));
+    let turns_of_files =
+        harness.host().engine_mut().take_turned().iter().filter(|turn| turn.actor == files.seated()).count();
+    assert_eq!(turns_of_files, 1, "the asking turn alone");
+
+    let open = harness.ask(files, &OpenStaged { namespace: Namespace::Save, path: checked("cache/ab/staged") })?;
+    let Answered::Yes(StagedOpened::Opened { staged }) = harness.answer(open)? else {
+        panic!("the staged write opens");
+    };
+    let bytes = harness.put(b"in flight".to_vec())?;
+    let part = harness.ask(staged, &WritePart { bytes })?;
+    assert_eq!(harness.answer(part)?, Answered::Yes(FileWritten::Written));
+
+    let cache = ListEntries { namespace: Namespace::Save, prefix: Some(checked("cache")) };
+    let listed = harness.ask(files, &cache)?;
+    let entries = vec![entry("cache/ab/deadbeef", 4, at(1_650_000_000, 125))];
+    assert_eq!(harness.answer(listed)?, Answered::Yes(EntriesListed::Listed { entries }));
 
     Ok(())
 }

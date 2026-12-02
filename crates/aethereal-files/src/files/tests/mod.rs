@@ -1,12 +1,13 @@
 //! The file capability's root, on a desk whose writes and removals a runner of the test's own finishes last asked first,
 //! as a host's threads may: the changes of one file land in the order they were asked (ADR-0032, ADR-0039).
 
+mod entries;
 mod staged;
 
 use super::*;
 use crate::{
-    ByteRange, Listing, Namespace, Read, ReadPart, ReadingPart, Removing, Stat, Stating, Storage, Unlisted, Unread,
-    Unremoved, Unwritten, Writes, Writing,
+    ByteRange, FileEntry, Listing, ListingEntries, Namespace, Read, ReadPart, ReadingPart, Removing, Stat, Stating,
+    Storage, Unlisted, Unread, Unremoved, Unwritten, Writes, Writing,
 };
 use aethereal_actor::{JobId, JobType, Service, Services, Spares, WallTime};
 use aethereal_data::{FilePath, KindId};
@@ -158,6 +159,32 @@ impl Storage for Memory {
 
     fn list(&self, _: Namespace) -> Listing<'_> {
         Box::pin(future::ready(Err(Unlisted::NotListed)))
+    }
+
+    /// Each file it holds beneath `prefix`, written at [`MODIFIED`]: missing when none is, or `prefix` is a file. It
+    /// refuses a namespace not written, as a host's storage does, so only `Files`' own check keeps a job from running.
+    fn list_entries<'a>(&'a self, namespace: Namespace, prefix: Option<&'a FilePath>) -> ListingEntries<'a> {
+        if !namespace.is_written() {
+            return Box::pin(future::ready(Err(Unlisted::NotListed)));
+        }
+        let beneath = prefix.map(|prefix| format!("{prefix}/"));
+        let found: Vec<FileEntry> = self
+            .files()
+            .iter()
+            .filter(|(path, _)| beneath.as_deref().is_none_or(|beneath| path.as_str().starts_with(beneath)))
+            .map(|(path, stored)| FileEntry {
+                path: path.clone(),
+                bytes: u64::try_from(stored.bytes.len()).unwrap_or(u64::MAX),
+                modified: stored.modified,
+            })
+            .collect();
+        let listed = if prefix.is_some() && found.is_empty() {
+            Err(Unlisted::Missing)
+        } else {
+            Ok(FileEntry::in_order(found))
+        };
+
+        Box::pin(future::ready(listed))
     }
 }
 
