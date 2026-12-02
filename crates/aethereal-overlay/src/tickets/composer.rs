@@ -5,9 +5,9 @@
 use super::logs::LogEntry;
 use super::styles::{color_dot, color_notes_col, label_col};
 use super::{SWATCH_NAMES, SWATCHES};
-use crate::widgets::{TagEditor, TagEditorOut, TagEditorProps, TagSuggestion};
 use aethereal_data::Plain;
 use aethereal_lattice::controls::{ChromeButton, InputBox, PrimaryButton, RuleH, Tone};
+use aethereal_lattice::controls::{TagEditor, TagEditorOut, TagEditorProps, TagSuggestion};
 use aethereal_lattice::palette::{Ink, Palette};
 use aethereal_lattice::styles::{gap, mono_small, row_bar, row_between, rule_spaced};
 use aethereal_render::text::Colour;
@@ -80,6 +80,7 @@ aethereal_ui::part! {
                 enter: Enter::Submits,
                 change => self.type_body(),
                 submit => self.create(),
+                blur: Raises::Nothing,
             }
         }
 
@@ -96,6 +97,7 @@ aethereal_ui::part! {
                     enter: Enter::Submits,
                     change => self.edit_color_note(cn.idx),
                     submit => self.create(),
+                    blur: Raises::Nothing,
                 }
             }
         }

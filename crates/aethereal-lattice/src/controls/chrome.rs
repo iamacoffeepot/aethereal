@@ -1,4 +1,4 @@
-//! Themed chrome: buttons, chips, tags, inputs, a grip bar, and rules, written in markup (ADR-0056: Your own widgets).
+//! Themed chrome: buttons, chips, tags, inputs, a grip bar along either axis, and rules, written in markup (ADR-0056: Your own widgets).
 //!
 //! Each takes a [`Palette`] and, where it is pressed, a [`Tone`], and is coloured by the shared styles that take them
 //! (`crate::styles`), so a screen places a control by its role and never repeats its colours.
@@ -6,13 +6,34 @@
 use super::{Grip, Tone};
 use crate::palette::{Ink, Palette, Surface};
 use crate::styles::{
-    button, chip, cta_button, full_width, gap, mono, mono_small, pad, rule_across, rule_down, surfaced,
+    button, chip, cta_button, full_width, gap, mono, mono_small, mono_wrap_small, pad, rule_across, rule_down, surfaced,
 };
 use aethereal_render::text::{Colour, Font};
+use aethereal_ui::Axis;
 use aethereal_ui::prelude::*;
+use aethereal_ui::widgets::DELAY;
 
 /// How opaque a [`GripBar`]'s handle is drawn.
 const HANDLE_OPACITY: f32 = 0.35;
+
+/// How thick a [`GripBar`] is, along its axis, in logical pixels.
+const GRIP_BAR_PIXELS: f32 = 10.0;
+
+/// How wide a [`GripBar`] along `axis` is: its parent's whole width in a column, its thickness in a row.
+const fn grip_width(axis: Axis) -> Length {
+    match axis {
+        Axis::Column => Length::Share(1.0),
+        Axis::Row => Length::Pixels(GRIP_BAR_PIXELS),
+    }
+}
+
+/// How tall a [`GripBar`] along `axis` is: its thickness in a column, its parent's whole height in a row.
+const fn grip_height(axis: Axis) -> Length {
+    match axis {
+        Axis::Column => Length::Pixels(GRIP_BAR_PIXELS),
+        Axis::Row => Length::Share(1.0),
+    }
+}
 
 aethereal_ui::style! {
     wrapped { shrink: 0.0 }
@@ -60,10 +81,16 @@ aethereal_ui::style! {
         padding: pad(8.0, 8.0, 5.0, 5.0),
         align_items: Alignment::Stretch,
     }
-    grip_wrap { width: Length::Share(1.0), shrink: 0.0 }
-    grip_bar(p: &Palette) {
-        width: Length::Share(1.0),
-        height: Length::Pixels(10.0),
+    tip_anchor { shrink: 0.0, align_items: Alignment::Center }
+    tip_box(p: &Palette): surfaced(p, Surface::Raised, Ink::Divider) {
+        radius: 4.0,
+        padding: pad(8.0, 8.0, 5.0, 5.0),
+        max_width: Length::Pixels(280.0),
+    }
+    grip_wrap(axis: Axis) { width: grip_width(axis), height: grip_height(axis), shrink: 0.0 }
+    grip_bar(p: &Palette, axis: Axis) {
+        width: grip_width(axis),
+        height: grip_height(axis),
         shrink: 0.0,
         background: p.surface(Surface::Inset),
         colour: p.faded(Ink::Dim, HANDLE_OPACITY),
@@ -201,7 +228,8 @@ aethereal_ui::widget! {
 }
 
 aethereal_ui::widget! {
-    /// An inset, bordered [`TextInput`] box themed by [`Palette`].
+    /// An inset, bordered [`TextInput`] box themed by [`Palette`], raising `blur`, when it is an event, as it loses
+    /// focus, as a [`TextInput`] does: `blur => self.left()`, or `blur: Raises::Nothing`.
     ///
     /// Defaults to `grow: 1.0` for placement inside a `Row`; pass `style: full_width` when placing inside a `Column`.
     pub struct InputBox {
@@ -209,6 +237,7 @@ aethereal_ui::widget! {
         text: String,
         most_lines: u32,
         enter: Enter,
+        blur: Raises<E>,
     }
     raises change, submit;
 
@@ -221,21 +250,44 @@ aethereal_ui::widget! {
                 enter: enter,
                 change => change,
                 submit => submit,
-                blur: Raises::Nothing,
+                blur: blur,
             }
         }
     }
 }
 
 aethereal_ui::widget! {
-    /// A full-width 10px resize [`Grip`] on the inset surface, its handle a faded dim ink.
+    /// A 10px resize [`Grip`] along `axis` on the inset surface, its handle a faded dim ink: across its parent's
+    /// whole width between panels stacked down (`Axis::Column`), and down its whole height between panels side by
+    /// side (`Axis::Row`).
     pub struct GripBar {
         palette: Palette,
+        axis: Axis,
     }
     raises change;
 
-    Row { style: grip_wrap,
-        Grip { style: grip_bar(&palette), change => change }
+    Row { style: grip_wrap(axis),
+        Grip { style: grip_bar(&palette, axis), axis: axis, change => change }
+    }
+}
+
+aethereal_ui::widget! {
+    /// A label that explains itself: once the pointer has rested on `label` for the library's [`DELAY`], `tip` shows
+    /// on `side` of it in a raised box, over the rest of its screen, as a [`Tooltip`] does.
+    pub struct TooltipBox {
+        palette: Palette,
+        label: String,
+        tip: String,
+        side: Side,
+    }
+
+    Tooltip { side: side, delay: DELAY,
+        Row { style: tip_anchor,
+            Text { style: mono_small(&palette, Ink::Dim), "{label}" }
+        }
+        Column { style: tip_box(&palette),
+            Text { style: mono_wrap_small(&palette, Ink::Text), "{tip}" }
+        }
     }
 }
 

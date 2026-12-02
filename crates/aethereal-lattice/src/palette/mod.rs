@@ -137,7 +137,7 @@ pub enum Surface {
 
 impl Surface {
     /// Every surface, in the order the palette holds them.
-    const ALL: [Self; 6] = [Self::Deepest, Self::Hover, Self::Inset, Self::Band, Self::Sheet, Self::Raised];
+    pub const ALL: [Self; 6] = [Self::Deepest, Self::Hover, Self::Inset, Self::Band, Self::Sheet, Self::Raised];
 
     /// Its lightness.
     const fn lightness(self) -> f64 {
@@ -198,7 +198,7 @@ pub const PASSES: [Ink; 3] = [Ink::Pass1, Ink::Pass2, Ink::Pass3];
 
 impl Ink {
     /// Every ink, in the order the palette holds them.
-    const ALL: [Self; 17] = [
+    pub const ALL: [Self; 17] = [
         Self::Divider,
         Self::Faint,
         Self::Dim,

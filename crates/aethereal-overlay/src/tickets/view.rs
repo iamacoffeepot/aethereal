@@ -12,10 +12,11 @@ use super::styles::{
     tray_shell, whole,
 };
 use super::{BarTab, PaintCanvas, TicketBar, TicketsFilter};
-use crate::widgets::{Lightbox, LightboxProps};
 use aethereal_lattice::controls::{ChipButton, ChromeButton, ChromeTab, GripBar, RuleH, RuleV, TagBadge, Tone};
+use aethereal_lattice::controls::{Lightbox, LightboxProps};
 use aethereal_lattice::palette::Ink;
 use aethereal_lattice::styles::{gap, mono, mono_small, mono_wrap, mono_wrap_small, row_bar, row_between, row_wrap};
+use aethereal_ui::Axis;
 use aethereal_ui::prelude::*;
 use aethereal_ui::widgets::Rich;
 
@@ -56,7 +57,7 @@ aethereal_ui::view! { TicketBar, ui,
             Column {
                 show: self.prefs.expanded,
                 style: tray_shell(&self.palette) { width: self.tray_width() },
-                GripBar { show: self.prefs.tab != BarTab::New, palette: self.palette, change => self.resize_tray() }
+                GripBar { show: self.prefs.tab != BarTab::New, palette: self.palette, axis: Axis::Column, change => self.resize_tray() }
                 Column { style: tray_body,
                     Row { style: row_between,
                         Row { style: row_bar,

@@ -39,13 +39,15 @@ use crate::layout::{
 };
 use crate::lines::{LineRows, LinesShown};
 use crate::meters::{self, Meter, MeterDrawn, MeterGraph};
-use crate::widgets::{Hint, TabButton, runs_of};
+use crate::widgets::{Hint, runs_of};
 use aethereal_actor::{Fault, Level, Turn};
-use aethereal_lattice::controls::{Grip, Shape, StatusIcon, Tint};
+use aethereal_lattice::controls::{Grip, Shape, StatusIcon, TabButton, Tint};
 use aethereal_lattice::palette::{Ink, Palette, Surface};
+use aethereal_lattice::styles::prose;
 use aethereal_render::text::{Colour, Font, Run};
 use aethereal_sessions::engine_words;
-use aethereal_ui::markdown::{Images, Inks, MarkdownBlock, Prose};
+use aethereal_ui::Axis;
+use aethereal_ui::markdown::{Images, MarkdownBlock, Prose};
 use aethereal_ui::prelude::*;
 use aethereal_ui::widgets::{DELAY, Flow, Rich};
 use core::f64::consts::TAU;
@@ -357,6 +359,7 @@ aethereal_ui::view! { Overlay, ui,
         Column { style: console { height: Length::Share(self.console_share) }, show: self.shows_console(),
             Grip {
                 style: grip { background: self.surface(Surface::Inset), colour: self.faded(Ink::Dim, HANDLE_OPACITY) },
+                axis: Axis::Column,
                 change => self.resize(),
             }
             Scroll { ..,
@@ -672,32 +675,9 @@ impl Overlay {
         !self.chats.asks().is_empty()
     }
 
-    /// The style set Claude's markdown is built with: the library's, with every text in the console's own face,
-    /// IBM Plex Mono, and its body at the console's size, so a reply reads as every other line of the console does;
-    /// its text in the palette's text ink, its code in the median's, its links in the link's, and its rules and quote
-    /// bars in the divider ink.
+    /// The style set Claude's markdown is built with: the design system's, in the overlay's palette.
     pub(super) fn prose(&self) -> Prose {
-        let inks = Inks::default();
-        let text = self.ink(Ink::Text);
-        let body = |style: Style| Style { font: Font::Mono, font_size: TEXT_PIXELS, colour: text, ..style };
-        let heading = |style: Style| Style { font: Font::Mono, colour: text, ..style };
-        let [first, second, third] = inks.headings;
-        let code = self.ink(Ink::Median);
-        let divider = self.ink(Ink::Divider);
-
-        Prose::new(Inks {
-            paragraph: body(inks.paragraph),
-            headings: [heading(first), heading(second), heading(third)],
-            code: Style { colour: code, ..body(inks.code) },
-            marker: body(inks.marker),
-            head_cell: body(inks.head_cell),
-            cell: body(inks.cell),
-            rule: Style { background: divider, ..inks.rule },
-            quote_bar: Style { background: divider, ..inks.quote_bar },
-            inline_code: code,
-            link: self.ink(Ink::Link),
-            ..inks
-        })
+        prose(&self.palette)
     }
 
     /// The pictures of Claude's markdown's images: none, as the overlay fetches no image a reply names.

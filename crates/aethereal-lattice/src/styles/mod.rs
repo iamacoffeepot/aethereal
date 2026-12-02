@@ -4,18 +4,26 @@
 //!
 //! ```text
 //! text      mono, mono_small (unbroken)     mono_wrap, mono_wrap_small     in (palette, ink)
+//!           title, heading, caption (unbroken, sans)     body, body_small (wrapped, sans)
+//!           figure (unbroken, monospace, for numbers that line up)     in (palette, ink)
 //! surfaces  surfaced (palette, surface, edge ink)     toned (palette, tone)
+//!           panel, inset_panel (palette): a column of content on the sheet, or in a well
 //! controls  button, cta_button, chip                  in (palette, tone)
 //! rules     rule_across, rule_down                    in (palette)
-//! layout    full_width, rule_spaced, row_bar, row_wrap, row_between
+//! layout    full_width, rule_spaced, row_bar, row_wrap, row_between, disclosed
+//! markdown  prose (palette): the style set markdown is built with
 //! ```
 //!
 //! A screen's own style starts from one of these and adds its layout: `pub tray(p: &Palette): surfaced(p,
 //! Surface::Sheet, Ink::Divider) { radius: 6.0 }`.
 
+mod prose;
+
+pub use prose::{PROSE_PIXELS, prose};
+
 use crate::controls::Tone;
 use crate::palette::{Ink, Palette, Surface};
-use aethereal_render::text::Font;
+use aethereal_render::text::{Align, Font};
 use aethereal_ui::prelude::*;
 
 /// How thick a divider is, a rule or a grip's shadow, in logical pixels.
@@ -65,8 +73,40 @@ aethereal_ui::style! {
     /// A label in the monospace font, wrapped at its width, in `ink`.
     pub mono_wrap_small(p: &Palette, ink: Ink): mono_wrap(p, ink) { font_size: 12.0 }
 
+    /// A screen's or a panel's title, in the proportional font, on one line, in `ink`.
+    pub title(p: &Palette, ink: Ink) {
+        font: Font::Sans,
+        font_size: 20.0,
+        shrink: 0.0,
+        text_flow: Flow::Unbroken,
+        colour: p.ink(ink),
+    }
+    /// A section's heading: a title a step smaller.
+    pub heading(p: &Palette, ink: Ink): title(p, ink) { font_size: 15.0 }
+    /// A small label under or beside what it names: a title three steps smaller.
+    pub caption(p: &Palette, ink: Ink): title(p, ink) { font_size: 11.0 }
+    /// Body text in the proportional font, wrapped at its width, in `ink`.
+    pub body(p: &Palette, ink: Ink) { font: Font::Sans, font_size: 13.0, colour: p.ink(ink) }
+    /// Body text a step smaller, wrapped at its width.
+    pub body_small(p: &Palette, ink: Ink): body(p, ink) { font_size: 12.0 }
+    /// A figure, a number read against others: in the monospace font, set against the right of its box, so the
+    /// digits of figures in a column line up, on one line, in `ink`.
+    pub figure(p: &Palette, ink: Ink): mono(p, ink) { text_align: Align::Right }
+
     /// A panel on `surface`, edged in `edge`.
     pub surfaced(p: &Palette, surface: Surface, edge: Ink) { background: p.surface(surface), border: p.border(edge) }
+    /// A column of content on the sheet, edged in the divider ink, rounded and padded.
+    pub panel(p: &Palette): surfaced(p, Surface::Sheet, Ink::Divider) {
+        radius: 6.0,
+        padding: pad(12.0, 12.0, 10.0, 10.0),
+        gap: gap(0.0, 8.0),
+    }
+    /// A column of content in a well, set into the panel around it: the inset surface, less rounded and padded.
+    pub inset_panel(p: &Palette): surfaced(p, Surface::Inset, Ink::Divider) {
+        radius: 4.0,
+        padding: pad(8.0, 8.0, 6.0, 6.0),
+        gap: gap(0.0, 6.0),
+    }
     /// A control's face and edge, as `tone` colours them.
     pub toned(p: &Palette, tone: Tone) { background: tone.background(p), border: tone.border(p) }
 
@@ -110,6 +150,8 @@ aethereal_ui::style! {
     pub row_bar { gap: gap(6.0, 0.0), align_items: Alignment::Center }
     /// A row of controls that wraps onto more lines.
     pub row_wrap { gap: gap(6.0, 4.0), align_items: Alignment::Center, wrap: true }
+    /// What a disclosure shows while it is open: indented under its label.
+    pub disclosed { width: Length::Share(1.0), padding: pad(16.0, 0.0, 0.0, 2.0), gap: gap(0.0, 2.0) }
     /// A row across its parent, its children spread to its ends.
     pub row_between {
         width: Length::Share(1.0),

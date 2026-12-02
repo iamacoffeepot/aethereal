@@ -24,12 +24,12 @@ use logs::{LogEntry, LogsTab, MAX_RECENT_LOGS, warnings_and_errors};
 use paint::Paint;
 
 use crate::relay::{SubscribeTickets, TicketsRelay, TicketsRelaying, TicketsRelays};
-use crate::widgets::{Lightbox, TagSuggestion};
 use aethereal_actor::{
     Answered, Anywhere, Beginning, Fault, Level, Portability, Portable, ProtocolRef, Speaks, TakeOverError, Tick, Turn,
     Upgrade, Upgrades, actor, path,
 };
 use aethereal_data::{ActorPath, Bound, Budget, Ephemeral, Kind, PathSegment, Plain, from_bytes, from_json, to_json};
+use aethereal_lattice::controls::{Lightbox, TagSuggestion};
 use aethereal_lattice::palette::{Ink, Palette, Theme};
 use aethereal_link::{TicketAction, TicketContext, TicketEvent, TicketRow};
 use aethereal_render::pass::Interface;
