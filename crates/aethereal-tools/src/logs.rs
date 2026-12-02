@@ -276,7 +276,8 @@ impl LoggedEntry {
     }
 
     /// The text the entry holds, which `contains` is looked for in.
-    fn text(&self) -> &str {
+    #[must_use]
+    pub fn text(&self) -> &str {
         match self {
             Self::Line { text, .. }
             | Self::Failed(text)

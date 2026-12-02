@@ -79,10 +79,9 @@ use crate::table::{Focus, Table};
 use crate::tree::{
     Composite, Difference, Flat, Flattened, KeyPath, Look, Memos, Node, Segment, Shape, Tree, TreeRefused,
 };
-use crate::unkept::Unkept;
 use crate::widget::{Arrange, Draws, Focused, Laid, Lit, Piece, Quad, Sample, Selected, anchor};
 use aethereal_actor::{Answer, Beginning, DependsOn, Fault, Level, On, Prepare, Receives, path};
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Ephemeral, Plain};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::Renderer;
 use aethereal_render::draw_list::{Area, Callee, Clip, Entry, Pointer};
@@ -213,7 +212,7 @@ pub struct Screen {
     building: Building,
     /// Whether the list last sent may no longer be the one to send: its order, its keys, or a draw in it changed since.
     sent: Sent,
-    unkept: Unkept<Worked>,
+    unkept: Ephemeral<Worked>,
 }
 
 /// Whether the list a screen last sent still stands.
@@ -438,7 +437,7 @@ impl Screen {
             presses: Presses::Unpressed,
             building: Building::Shown,
             sent: Sent::Stale,
-            unkept: Unkept::default(),
+            unkept: Ephemeral::default(),
         }
     }
 

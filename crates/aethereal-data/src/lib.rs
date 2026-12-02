@@ -15,6 +15,7 @@ extern crate std;
 mod boundary;
 mod budget;
 pub mod config;
+mod ephemeral;
 mod error;
 mod file_path;
 mod fnv;
@@ -28,6 +29,7 @@ mod schema;
 
 pub use boundary::{Bare, Boundary, Decode, Element, Encode, Reader, Writer};
 pub use budget::Budget;
+pub use ephemeral::Ephemeral;
 pub use error::{DecodeError, EncodeError};
 pub use file_path::FilePath;
 pub use fnv::Fnv;
