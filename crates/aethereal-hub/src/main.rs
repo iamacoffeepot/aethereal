@@ -15,8 +15,8 @@
 //! `--docker-window` for Docker's streams. Any field is also set by its section and name, `--set
 //! engines.most_engines=8`, and by the environment, `AETHEREAL_HUB_LINK_PORT=8892`. The sessions are set in the
 //! section `sessions`, such as `--set sessions.credential=/srv/claude.env`, and Docker's socket in `docker`. The
-//! sessions keep their records and transcripts through `Files`, in the directory `--save` names, and each session's
-//! home is a volume Docker keeps.
+//! sessions keep their records and transcripts, and `Tickets` its tickets, through `Files`, in the directory `--save`
+//! names, and each session's home is a volume Docker keeps.
 //!
 //! MCP is served by two stacks of the hub's own (ADR-0035), each its own section, which suggests no flags. The owner's,
 //! `LocalStack`, is on the loopback, `local_stack.port`, 8890 unless set otherwise, and every request on it is the
@@ -93,9 +93,9 @@ type Roots = (
                             (
                                 Docker,
                                 (
-                                    Files,
+                                    Tickets,
                                     (
-                                        Tickets,
+                                        Files,
                                         (BuildCache, (Git, (Processes, (Store, (Engines, (Mcp, (Http, (Tcp, ())))))))),
                                     ),
                                 ),
@@ -127,8 +127,8 @@ fn hub() -> Program<Headless, Roots> {
         .root::<Processes>()
         .root::<Git>()
         .root::<BuildCache>()
-        .root::<Tickets>()
         .root::<Files>()
+        .root::<Tickets>()
         .root::<Docker>()
         .root::<Sessions>()
         .root::<ChatToSessions>()

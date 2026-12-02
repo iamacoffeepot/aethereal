@@ -92,7 +92,33 @@ impl Bootstrap<Headless> for Files {
 
 **`Code` is listed, and no other namespace yet** (ADR-0054). `ListFiles { namespace }` is answered `FilesListed`: `Listed { paths }`, the files directly in the namespace whose names end in `.wasm`, sorted, its modules, and not the whole tree, since a build directory holds a second copy of each module beneath it; `NotListed` in the turn that asks, for a namespace that is not listed; `Missing`, for one with no directory natively or no manifest in a browser; or `Unavailable` or `Failed`, as a read is. Natively the storage reads the directory. A fetch cannot list, so in a browser it fetches `manifest` beneath the namespace's URL, one path a line, which the page's build writes from the page's `code/` by the same rule (`Manifest`). A listing is one piece of mail, so one past the engine's `read_limit` is answered `Failed`.
 
-**This record builds reading the files a program ships with, and listing its modules.** What comes after, each its own piece:
+**A file of a namespace that is written is removed as it is written: by an ask of `Files`, through a job only it makes, in its place among the file's writes.** An actor that keeps a file it no longer needs, such as a screenshot of a ticket it deletes, must be able to remove it without reaching the host's disk itself, and a removal that overtook a write of the same file would leave the file there though the removal was answered:
+
+```rust
+impl Carries<RemoveFile> for Files { type Answers = (FileRemoved,); }
+
+pub struct RemoveFile { pub namespace: Namespace, pub path: FilePath }
+pub enum FileRemoved {
+    Removed,       // a read of it is `Missing` from then on
+    Missing,       // no file is at that path, or a directory is
+    ReadOnly,      // the namespace is not written, as `Assets` is not: answered in the turn that asks, with no job run
+    Unavailable,   // the host has nowhere to remove it from
+    Failed,        // the host could not remove it
+}
+
+pub trait Storage: Send + Sync {
+    // ..
+    fn remove<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Removing<'a>;   // done, or `Unremoved`
+}
+pub enum Unremoved { Missing, ReadOnly, Unavailable, Failed }
+```
+
+- **The job is `Erase`, private to `aethereal-files`** beside `Load` and `Save`, on `Io`, as a write's is. With no storage served it answers `Unavailable`.
+- **A removal is a change of its file, as a write is,** and `Files` runs one change of a file at a time (ADR-0039): one asked while a write or a removal of that file runs waits behind it, in the order asked, and runs once the one before it is answered. So a write asked after a removal makes the file again, and a removal asked after a write removes what it wrote, whichever of a host's threads would finish first.
+- **A directory is never removed.** A path naming one is answered `Missing`, as a read of it is, and the directories a removed file's path named are left as they are.
+- **Natively,** `Directories` removes the file on its own threads, the path itself and never what a link there points at, and syncs the directory it was in before it answers, so the removal outlasts a crash, as a write's rename does. **In a browser,** `Fetching` finds the file's handle in OPFS, so a directory of that name is `Missing`, and removes it from its directory with `removeEntry`; a browser that refuses its storage answers `Unavailable`, as it does a write. Both hosts remove, so neither answers `Unavailable` for want of a way to.
+
+**This record builds reading the files a program ships with, listing its modules, and removing a file that is written.** What comes after, each its own piece:
 
 - **Saving**, in the namespaces `Save` (built by ADR-0039) and `Config`, which are written: a directory natively, written whole by writing a sibling and renaming it over the file, and OPFS in a browser, whose writable stream replaces a file whole as it is closed. A browser that refuses its storage, as a private window or a sandboxed frame may, answers `Unavailable`.
 - **Listing the other namespaces**, `Assets` among them: a browser lists one from a manifest of the files the program ships, written when the page is built.
@@ -107,6 +133,7 @@ impl Bootstrap<Headless> for Files {
 - The native storage holds a few threads of its own beside the runners' (its setting `readers`, four by default), which park when there is nothing to read.
 - A host makes its runners once its roots have bootstrapped (ADR-0029), so they are made with the storage the roots served, and no runner changes after it is made.
 - Two engines on one host share nothing through `Files`: each reads its namespaces' roots, and two that write one file write it as two programs would.
+- An actor keeps its files whole through `Files`, writing, reading, and removing them, and needs no job of its own that reaches the disk: one that did would lose the order `Files` keeps among a file's changes, and put host file code in an actor's crate.
 - A browser's assets are fetched relative to the page, so a page served beside its assets, an artifact among them, reads them with no setting.
 
 ## Alternatives considered

@@ -9,7 +9,9 @@ use crate::tools::{ChooseOpacity, ChooseTheme, Mark, Memory, MemoryShown, Opacit
 use aethereal_actor::{Answered, Prepare, Render, Service, Services, Spares, Tick};
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_data::{Budget, FilePath, Kind, Plain, from_bytes, to_bytes};
-use aethereal_files::{Files, FilesConfig, Listing, Namespace, Read, Reading, Storage, Unread, Writing};
+use aethereal_files::{
+    Files, FilesConfig, Listing, Namespace, Read, Reading, Removing, Storage, Unread, Unremoved, Writing,
+};
 use aethereal_library::{Library, LibraryTool, Publish, PublishRecord, ReadUpgrades, Upgrading};
 use aethereal_render::shape::ColourFormat;
 use aethereal_render::stats::FrameBudget;
@@ -61,6 +63,12 @@ impl Storage for MemoryCode {
         self.files.lock().unwrap_or_else(PoisonError::into_inner).entry(path.clone()).or_default().extend(bytes);
 
         Box::pin(future::ready(Ok(())))
+    }
+
+    fn remove<'a>(&'a self, _: Namespace, path: &'a FilePath) -> Removing<'a> {
+        let removed = self.files.lock().unwrap_or_else(PoisonError::into_inner).remove(path);
+
+        Box::pin(future::ready(removed.map(drop).ok_or(Unremoved::Missing)))
     }
 
     fn list(&self, _: Namespace) -> Listing<'_> {
