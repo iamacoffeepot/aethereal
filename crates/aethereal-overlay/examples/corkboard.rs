@@ -18,7 +18,7 @@ use aethereal_chassis_headless::native::{Launched, NativeLayers};
 use aethereal_files::Files;
 use aethereal_library::{Library, LibraryTool};
 use aethereal_link::{Link, LinkSettings};
-use aethereal_overlay::{ChatRelay, Overlay};
+use aethereal_overlay::{ChatRelay, Overlay, TicketBar, TicketsRelay};
 use aethereal_pace::{PaceTool, Pacer};
 use aethereal_render::{CaptureTool, RecordTool, Renderer, StatsTool, TargetTool};
 use aethereal_substrate::{EngineSettings, Host};
@@ -86,7 +86,8 @@ fn run() -> Result<Launched<Exit>, Box<dyn Error>> {
         .root::<Tcp>()
         .root_with::<Link>(link)
         .root::<ChatRelay>()
-        .root::<CorkBoard<(Overlay,)>>()
+        .root::<TicketsRelay>()
+        .root::<CorkBoard<(Overlay, TicketBar)>>()
         .root::<Toolbox<
             (
                 (LibraryTool, LogsTool, InputTool, WindowTool, PaceTool),
@@ -94,7 +95,7 @@ fn run() -> Result<Launched<Exit>, Box<dyn Error>> {
             ),
             Tools,
         >>()
-        .draws::<(CorkBoard<(Overlay,)>,)>()
+        .draws::<(CorkBoard<(Overlay, TicketBar)>,)>()
         .flags(|flags| {
             flags.flag("size", 's', WindowsSettings::FIRST_SIZE).flag("mode", 'm', WindowsSettings::FIRST_MODE).flag(
                 "title",

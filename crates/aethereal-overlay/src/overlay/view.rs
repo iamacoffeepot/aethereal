@@ -468,7 +468,7 @@ aethereal_ui::view! { Overlay, ui,
                                 shape: self.tab_shape(tab),
                                 colour: self.tab_icon_colour(tab),
                             }
-                            Text { style: tab_text { colour: self.tab_colour(tab) }, "{tab.name}" }
+                            Rich { .., style: tab_text, runs: self.tab_runs(tab), flow: Flow::Unbroken }
                         }
                     }
                 }
@@ -583,9 +583,9 @@ impl Overlay {
         tab.background(&self.palette)
     }
 
-    /// The colour of the tab `tab`'s title.
-    pub(super) const fn tab_colour(&self, tab: &Title) -> Colour {
-        self.palette.ink(tab.ink())
+    /// The unbroken runs of the tab `tab`'s title, so multi-word session names never wrap or clip.
+    pub(super) fn tab_runs(&self, tab: &Title) -> Vec<Run> {
+        vec![self.palette.run(&tab.name, tab.ink())]
     }
 
     /// Whether this engine has learned its own id, so its name shows at the tabs' start.
