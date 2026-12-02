@@ -26,7 +26,7 @@ fn gray() -> Pixels {
 /// A column of `count` pictures of `pixels`.
 fn shown(pixels: &Pixels, count: u32) -> Tree {
     let pictures = (0..count)
-        .map(|at| Node::new(Segment::Place(at), Picture { pixels: pixels.clone() }, Style::default(), Vec::new()))
+        .map(|at| Node::new(Segment::Place(at), Picture::new(pixels.clone()), Style::default(), Vec::new()))
         .collect();
 
     Tree::new(Node::new(Segment::Place(0), Column, Style::default(), pictures))

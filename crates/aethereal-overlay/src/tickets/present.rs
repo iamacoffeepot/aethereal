@@ -572,25 +572,29 @@ impl TicketBar {
         }
         runs
     }
-    pub(super) fn new_tab_runs(&self) -> Vec<Run> {
-        let colour = if self.tab == BarTab::New {
+    pub(super) fn new_tab_ink(&self) -> Colour {
+        if self.tab == BarTab::New {
             self.ink(Ink::Lichen)
         } else {
             self.ink(Ink::Text)
-        };
-        vec![Run { text: String::from("+ New"), colour }]
+        }
     }
-    pub(super) fn tickets_tab_runs(&self) -> Vec<Run> {
-        let colour = if self.tab == BarTab::Tickets {
+    pub(super) fn tickets_tab_label(&self) -> String {
+        format!("Tickets ({})", self.tickets.len())
+    }
+    pub(super) fn tickets_tab_ink(&self) -> Colour {
+        if self.tab == BarTab::Tickets {
             self.ink(Ink::Lichen)
         } else {
             self.ink(Ink::Text)
-        };
-        vec![Run { text: format!("Tickets ({})", self.tickets.len()), colour }]
+        }
     }
-    pub(super) fn logs_tab_runs(&self) -> Vec<Run> {
+    pub(super) fn logs_tab_label(&self) -> String {
+        format!("Logs ({})", self.recent_logs.len())
+    }
+    pub(super) fn logs_tab_ink(&self) -> Colour {
         let has_err = self.recent_logs.iter().any(|l| l.is_error);
-        let colour = if self.tab == BarTab::Logs {
+        if self.tab == BarTab::Logs {
             self.ink(Ink::Lichen)
         } else if has_err {
             self.ink(Ink::Error)
@@ -598,43 +602,17 @@ impl TicketBar {
             self.ink(Ink::Mark)
         } else {
             self.ink(Ink::Dim)
-        };
-        vec![Run { text: format!("Logs ({})", self.recent_logs.len()), colour }]
+        }
     }
     pub(super) fn shows_tray_grip(&self) -> bool {
         self.tab != BarTab::New
     }
-    pub(super) fn active_pill_runs(&self, pill: &TagPill) -> Vec<Run> {
-        vec![Run { text: format!("{} ×", pill.label), colour: self.ink(Ink::Lichen) }]
-    }
-    pub(super) fn quick_chip_runs(&self, chip: &LabelChip) -> Vec<Run> {
-        vec![Run { text: format!("+ {}", chip.label), colour: self.ink(Ink::Dim) }]
-    }
-    pub(super) fn add_tag_chip_runs(&self) -> Vec<Run> {
-        vec![Run { text: String::from("+"), colour: self.ink(Ink::Lichen) }]
-    }
-    pub(super) fn confirm_tag_runs(&self) -> Vec<Run> {
-        vec![Run { text: String::from("Add"), colour: self.ink(Ink::Lichen) }]
-    }
-    pub(super) fn row_tag_runs(&self, tag: &TagPill) -> Vec<Run> {
-        vec![Run { text: tag.label.clone(), colour: self.ink(Ink::Lichen) }]
-    }
-    pub(super) fn shot_paint_runs(&self) -> Vec<Run> {
-        vec![Run { text: String::from("Shot + Paint"), colour: self.ink(Ink::Lichen) }]
-    }
-    pub(super) fn frozen_runs(&self) -> Vec<Run> {
-        vec![Run { text: String::from("Frozen 1:1"), colour: self.ink(Ink::Mark) }]
-    }
-    pub(super) fn create_ticket_runs(&self) -> Vec<Run> {
-        vec![Run { text: String::from("Create Ticket"), colour: self.ink(Ink::Lichen) }]
-    }
-    pub(super) fn all_tags_runs(&self) -> Vec<Run> {
-        let colour = if self.filter_tag.is_empty() {
+    pub(super) fn all_tags_ink(&self) -> Colour {
+        if self.filter_tag.is_empty() {
             self.ink(Ink::Lichen)
         } else {
             self.ink(Ink::Dim)
-        };
-        vec![Run { text: String::from("All Tags"), colour }]
+        }
     }
     pub(super) fn filter_all_tags_bg(&self) -> Colour {
         if self.filter_tag.is_empty() {
@@ -664,90 +642,89 @@ impl TicketBar {
             self.divider_border()
         }
     }
-    pub(super) fn filter_chip_runs(&self, chip: &FilterTagChip) -> Vec<Run> {
-        let colour = if chip.active {
+    pub(super) fn filter_chip_ink(&self, active: bool) -> Colour {
+        if active {
             self.ink(Ink::Lichen)
         } else {
             self.ink(Ink::Dim)
-        };
-        vec![Run { text: chip.label.clone(), colour }]
+        }
     }
-    pub(super) fn dock_runs(&self) -> Vec<Run> {
-        let text = if self.dock_top {
+    pub(super) fn dock_label(&self) -> &'static str {
+        if self.dock_top {
             "Bottom"
         } else {
             "Top"
-        };
-        vec![Run { text: String::from(text), colour: self.ink(Ink::Text) }]
+        }
     }
-    pub(super) fn paint_toggle_runs(&self) -> Vec<Run> {
+    pub(super) fn paint_toggle_label(&self) -> String {
         let count = self.strokes.len();
-        let text = if count == 0 {
+        if count == 0 {
             String::from("Paint")
         } else {
             format!("Paint ({count})")
-        };
-        let colour = if self.shows_paint_strip() {
+        }
+    }
+    pub(super) fn paint_toggle_ink(&self) -> Colour {
+        if self.shows_paint_strip() {
             self.ink(Ink::Lichen)
         } else {
             self.ink(Ink::Text)
-        };
-        vec![Run { text, colour }]
+        }
     }
-    pub(super) fn logs_attach_runs(&self) -> Vec<Run> {
+    pub(super) fn logs_attach_label(&self) -> String {
         let attached = self.attached_logs.len();
         let total = self.recent_logs.len();
-        let (text, colour) = if attached > 0 {
-            (format!("Logs ({attached} pinned)"), self.ink(Ink::Mark))
+        if attached > 0 {
+            format!("Logs ({attached} pinned)")
         } else if total > 0 {
-            (format!("+ Logs ({total})"), self.ink(Ink::Text))
+            format!("+ Logs ({total})")
         } else {
-            (String::from("+ Logs"), self.ink(Ink::Dim))
-        };
-        vec![Run { text, colour }]
+            String::from("+ Logs")
+        }
     }
-    pub(super) fn snap_ui_runs(&self) -> Vec<Run> {
-        vec![Run { text: String::from("Snap UI"), colour: self.ink(Ink::Text) }]
-    }
-    pub(super) fn pause_runs(&self) -> Vec<Run> {
-        let (text, colour) = if self.paused {
-            ("Unfreeze", self.ink(Ink::Mark))
+    pub(super) fn logs_attach_ink(&self) -> Colour {
+        if !self.attached_logs.is_empty() {
+            self.ink(Ink::Mark)
+        } else if !self.recent_logs.is_empty() {
+            self.ink(Ink::Text)
         } else {
-            ("Freeze", self.ink(Ink::Text))
-        };
-        vec![Run { text: String::from(text), colour }]
+            self.ink(Ink::Dim)
+        }
     }
-    pub(super) fn shot_toggle_runs(&self) -> Vec<Run> {
-        let (text, colour) = if self.include_screenshot {
-            ("+ Screen", self.ink(Ink::Lichen))
+    pub(super) fn pause_label(&self) -> &'static str {
+        if self.paused {
+            "Unfreeze"
         } else {
-            ("Text Only", self.ink(Ink::Dim))
-        };
-        vec![Run { text: String::from(text), colour }]
+            "Freeze"
+        }
     }
-    pub(super) fn clear_logs_runs(&self) -> Vec<Run> {
-        vec![Run { text: String::from("Clear Logs"), colour: self.ink(Ink::Dim) }]
+    pub(super) fn pause_ink(&self) -> Colour {
+        if self.paused {
+            self.ink(Ink::Mark)
+        } else {
+            self.ink(Ink::Text)
+        }
     }
-    pub(super) fn plus_ticket_runs(&self) -> Vec<Run> {
-        vec![Run { text: String::from("+ Ticket"), colour: self.ink(Ink::Lichen) }]
+    pub(super) fn shot_toggle_label(&self) -> &'static str {
+        if self.include_screenshot {
+            "+ Screen"
+        } else {
+            "Text Only"
+        }
     }
-    pub(super) fn update_runs(&self) -> Vec<Run> {
-        vec![Run { text: String::from("Save Changes"), colour: self.ink(Ink::Lichen) }]
+    pub(super) fn shot_toggle_ink(&self) -> Colour {
+        if self.include_screenshot {
+            self.ink(Ink::Lichen)
+        } else {
+            self.ink(Ink::Dim)
+        }
     }
-    pub(super) fn magnify_runs(&self) -> Vec<Run> {
-        vec![Run { text: String::from("Magnify"), colour: self.ink(Ink::Text) }]
-    }
-    pub(super) fn close_lightbox_runs(&self) -> Vec<Run> {
-        vec![Run { text: String::from("Close (Esc)"), colour: self.ink(Ink::Text) }]
-    }
-    pub(super) fn selected_resolve_runs(&self) -> Vec<Run> {
-        let resolved = self.selected_ticket().is_some_and(|t| t.status == TicketStatus::Resolved);
-        let text = if resolved {
+    pub(super) fn selected_resolve_label(&self) -> &'static str {
+        if self.selected_ticket().is_some_and(|t| t.status == TicketStatus::Resolved) {
             "Reopen"
         } else {
             "Resolve"
-        };
-        vec![Run { text: String::from(text), colour: self.ink(Ink::Text) }]
+        }
     }
 
     pub(super) fn new_tab_bg(&self) -> Colour {
@@ -842,19 +819,21 @@ impl TicketBar {
             self.divider_border()
         }
     }
-    pub(super) fn filter_replied_runs(&self) -> Vec<Run> {
+    pub(super) fn filter_replied_label(&self) -> String {
         let count = self.tickets.iter().filter(|row| needs_owner_reply(row)).count();
-        let text = if count > 0 {
+        if count > 0 {
             format!("Replied ({count})")
         } else {
             String::from("Replied")
-        };
-        let colour = if self.filter == TicketsFilter::Replied || count > 0 {
+        }
+    }
+    pub(super) fn filter_replied_ink(&self) -> Colour {
+        let pending = self.tickets.iter().any(needs_owner_reply);
+        if self.filter == TicketsFilter::Replied || pending {
             self.ink(Ink::Lichen)
         } else {
             self.ink(Ink::Dim)
-        };
-        vec![Run { text, colour }]
+        }
     }
     pub(super) fn filter_all_bg(&self) -> Colour {
         if self.filter == TicketsFilter::All {

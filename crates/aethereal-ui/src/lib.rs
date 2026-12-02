@@ -166,8 +166,8 @@ pub use widget::{
 /// controls are written as.
 pub mod prelude {
     pub use crate::widgets::{
-        Bar, Button, Column, Enter, Fill, Grid, Image, Keeps, Picture, Popup, Region, Row, Scroll, Selectable, Slider,
-        Stack, Tab, Tabs, Text, TextInput, Texture, Toggle, Tooltip,
+        Bar, Button, Column, Enter, Fill, Flow, Grid, Image, Keeps, Picture, PictureFit, Popup, Region, Row, Scroll,
+        Selectable, Slider, Stack, Tab, Tabs, Text, TextInput, Texture, Toggle, Tooltip,
     };
     pub use crate::{
         Alignment, Border, CallArea, Called, Controls, Distribute, DragSource, DropTarget, Edges, Gap, Inside, ItemKey,

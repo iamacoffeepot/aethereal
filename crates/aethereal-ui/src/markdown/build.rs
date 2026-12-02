@@ -140,7 +140,7 @@ fn made<'body, E: Event>(body: &'body Body, segment: Segment, kit: Kit<'body, E>
         Body::Rule => Node::new(segment, Column, inks.rule.clone(), Vec::new()),
         Body::Image { alt, source } => images.get(source).map_or_else(
             || placeholder(alt, segment, inks, link),
-            |pixels| Node::new(segment, Picture { pixels: pixels.clone() }, inks.picture.clone(), Vec::new()),
+            |pixels| Node::new(segment, Picture::new(pixels.clone()), inks.picture.clone(), Vec::new()),
         ),
         Body::List { numbering, items } => {
             let first = match numbering {

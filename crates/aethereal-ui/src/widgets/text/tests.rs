@@ -6,7 +6,7 @@ use crate::layout::Layouts;
 use crate::style::{Alignment, Length, Style};
 use crate::tree::{Node, Segment, Shape, Tree};
 use crate::widget::{Draws, Focused, Laid, Lit, Piece, Span, Stateless, TextDraw, Widget};
-use crate::widgets::Column;
+use crate::widgets::{Column, Flow};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::font::{Font as FontFile, Metrics};
 use aethereal_render::text::{Colour, Font, Measured, Outline, Wrap, measure};
@@ -115,4 +115,18 @@ fn a_text_with_a_rim_is_padded_by_the_rim_on_every_side() {
     let laid = laid_out(&drawn);
     assert_eq!((rect.width(), rect.height()), (laid.width + 4.0, laid.height + 4.0));
     assert_eq!(drawn.at, rect.min + Vec2::new(2.0, 2.0));
+}
+
+#[test]
+fn an_unbroken_text_does_not_wrap_even_when_offered_less_than_its_width() {
+    // Catches a single-line label or chip styled with `Flow::Unbroken` breaking at whitespace when subpixel rounding
+    // or a narrow container offers slightly less than its natural width.
+    let style = Style { text_flow: Flow::Unbroken, ..Style::default() };
+
+    let (rect, drawn) = drawn(column(120.0), SENTENCE, &style);
+
+    let laid = laid_out(&drawn);
+    assert_eq!(laid.lines, 1, "unbroken text stays on one line: {laid:?}");
+    assert_eq!(drawn.wrap, Wrap::None);
+    assert!(rect.width() > 120.0, "unbroken text measures its full single-line width: {rect:?}");
 }

@@ -1,8 +1,8 @@
 //! `Picture`: an image from pixels the caller decoded, drawn from a texture its screen makes of them (ADR-0056:
-//! Pictures). Its content is the image's size in logical pixels, a pixel to each, shrunk to the width it is offered
-//! with its height in proportion; a box its style sizes otherwise shows the whole image within it, its proportions
-//! kept, centred. It is never shorter than [`Picture::LEAST`], or its image's own height when that is less, so a transcript
-//! of pictures alone still bounds how many fill its view.
+//! Pictures). By default (`PictureFit::ScaleDown`), its content is the image's size in logical pixels, shrunk to the
+//! width it is offered with its height in proportion and never enlarged; with `PictureFit::Contain`, it scales up or
+//! down proportionally to fill its content box, centred. It is never shorter than [`Picture::LEAST`], or its image's
+//! own height when that is less, so a transcript of pictures alone still bounds how many fill its view.
 //!
 //! The screen makes the texture the first time a layout meets the picture, waiting a frame for it as it waits for a
 //! font's metrics, and releases it once no widget shows it.
@@ -16,15 +16,32 @@ use crate::style::Style;
 use crate::widget::{Arrange, Draws, Laid, Offer, Offered, Quad, Sample, Slices, Stateless, Widget};
 use aethereal_math::{Rect2, Vec2};
 
-/// The image `pixels`, tinted by its style's colour.
+/// How a [`Picture`] scales inside its content box while preserving its aspect ratio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PictureFit {
+    /// Scales down to fit within its box, never enlarging past its natural pixel size.
+    #[default]
+    ScaleDown,
+    /// Scales up or down to fill as much of its box as possible while keeping its proportions.
+    Contain,
+}
+
+/// The image `pixels`, tinted by its style's colour and fitted as `fit` says.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Picture {
     pub pixels: Pixels,
+    pub fit: PictureFit,
 }
 
 impl Picture {
     /// The least height a picture takes, in logical pixels, unless its image is shorter.
     pub const LEAST: f32 = 16.0;
+
+    /// A picture of `pixels` that shrinks to fit without enlarging ([`PictureFit::ScaleDown`]).
+    #[must_use]
+    pub const fn new(pixels: Pixels) -> Self {
+        Self { pixels, fit: PictureFit::ScaleDown }
+    }
 
     /// Its image's size, in pixels at `scale`.
     fn natural(&self, scale: f32) -> Vec2 {
@@ -42,13 +59,16 @@ impl Picture {
     }
 }
 
-/// `natural`, scaled to fit within `room`, its proportions kept: never enlarged.
-fn fitted(natural: Vec2, room: Vec2) -> Vec2 {
+/// `natural`, scaled to fit within `room`, its proportions kept according to `fit`.
+fn fitted(natural: Vec2, room: Vec2, fit: PictureFit) -> Vec2 {
     let across = room.x / natural.x.max(f32::MIN_POSITIVE);
     let down = room.y / natural.y.max(f32::MIN_POSITIVE);
-    let shrink = across.min(down).clamp(0.0, 1.0);
+    let ratio = match fit {
+        PictureFit::ScaleDown => across.min(down).clamp(0.0, 1.0),
+        PictureFit::Contain => across.min(down).max(0.0),
+    };
 
-    natural * shrink
+    natural * ratio
 }
 
 impl Widget for Picture {
@@ -58,18 +78,34 @@ impl Widget for Picture {
         Arrange::Leaf
     }
 
-    /// Its image's size, shrunk to the width offered with its height in proportion, never shorter than its least.
+    /// Its image's size, shrunk to the width offered with its height in proportion, never shorter than its least;
+    /// when [`PictureFit::Contain`] is offered an exact box, it claims that box so draw can fill it proportionally.
     fn measure(&self, _: &Style, measuring: &mut Measuring<'_>, offer: Offer) -> Vec2 {
         let scale = measuring.scale();
         let natural = self.natural(scale);
+        if self.fit == PictureFit::Contain
+            && let (Offered::Exactly(width), Offered::Exactly(height)) = (offer.width, offer.height)
+        {
+            return Vec2::new(width.max(0.0), height.max(0.0));
+        }
         let width = match offer.width {
-            Offered::Exactly(width) | Offered::AtMost(width) => width.min(natural.x),
+            Offered::Exactly(width) | Offered::AtMost(width) => match self.fit {
+                PictureFit::ScaleDown => width.min(natural.x),
+                PictureFit::Contain => width,
+            },
             Offered::MinContent => natural.x.min(Self::LEAST * scale),
             Offered::MaxContent => natural.x,
         };
-        let fitted = fitted(natural, Vec2::new(width.max(0.0), natural.y));
+        let room_y = match offer.height {
+            Offered::Exactly(height) | Offered::AtMost(height) => height.max(0.0),
+            Offered::MinContent | Offered::MaxContent => match self.fit {
+                PictureFit::ScaleDown => natural.y,
+                PictureFit::Contain => f32::MAX,
+            },
+        };
+        let sized = fitted(natural, Vec2::new(width.max(0.0), room_y), self.fit);
 
-        Vec2::new(fitted.x, fitted.y.max(self.least_height(scale)))
+        Vec2::new(sized.x, sized.y.max(self.least_height(scale)))
     }
 
     fn least(&self, _: &Style, measuring: &mut Measuring<'_>) -> Vec2 {
@@ -79,7 +115,7 @@ impl Widget for Picture {
     /// The whole image, within its content box, its proportions kept, centred.
     fn draw(&self, _: &Stateless, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
         let content = laid.content;
-        let shown = fitted(self.natural(laid.scale), content.size());
+        let shown = fitted(self.natural(laid.scale), content.size(), self.fit);
         let at = content.min + (content.size() - shown) * 0.5;
         draws.quad(Quad {
             rect: Rect2 { min: at, max: at + shown },

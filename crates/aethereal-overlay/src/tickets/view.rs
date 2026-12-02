@@ -9,19 +9,19 @@ use super::styles::{
     preview_img_col, preview_picture, preview_shell, preview_side, row_bar, row_between, row_body_col, row_tag_pill,
     row_wrap, save_btn, sep_h, sep_h_spaced, sep_v, swatch, tray_body, tray_shell, whole,
 };
-use super::{FitPicture, PaintCanvas, TicketBar};
+use super::{PaintCanvas, TicketBar};
 use crate::colour::{Ink, Surface};
 use crate::widgets::Grip;
 use aethereal_render::text::Colour;
 use aethereal_ui::prelude::*;
-use aethereal_ui::widgets::{Flow, Picture, Rich};
+use aethereal_ui::widgets::Rich;
 
 /// How opaque the grip's handle bar is drawn, matching `Overlay`'s console grip.
 const HANDLE_OPACITY: f32 = 0.35;
 
 aethereal_ui::view! { TicketBar, ui,
     Stack { style: whole,
-        Picture { show: self.has_frozen_frame(), style: whole, pixels: self.frozen_picture() }
+        Picture { show: self.has_frozen_frame(), style: whole, pixels: self.frozen_picture(), fit: PictureFit::ScaleDown }
         PaintCanvas {
             style: whole,
             active: self.can_draw(),
@@ -65,6 +65,7 @@ aethereal_ui::view! { TicketBar, ui,
                                 show: self.has_selected_picture(),
                                 style: preview_picture,
                                 pixels: self.selected_picture(),
+                                fit: PictureFit::ScaleDown,
                             }
                             Text {
                                 show: self.missing_selected_picture(),
@@ -89,7 +90,7 @@ aethereal_ui::view! { TicketBar, ui,
                                     show: self.has_selected_picture(),
                                     style: btn { background: self.idle_bg(), border: self.divider_border() },
                                     click => self.open_lightbox(),
-                                    Rich { .., style: mono { font_size: self.font_small() }, runs: self.magnify_runs(), flow: Flow::Unbroken }
+                                    Text { style: mono { font_size: self.font_small(), colour: self.ink(Ink::Text) }, "Magnify" }
                                 }
                                 Button {
                                     style: btn { background: self.idle_bg(), border: self.divider_border() },
@@ -106,19 +107,14 @@ aethereal_ui::view! { TicketBar, ui,
                                 Button {
                                     style: pill_btn { background: self.active_bg(), border: self.active_border() },
                                     click => self.remove_edit_tag(pill.idx),
-                                    Rich {
-                                        ..,
-                                        style: mono_dim { font_size: self.font_small() },
-                                        runs: self.active_pill_runs(pill),
-                                        flow: Flow::Unbroken,
-                                    }
+                                    Text { style: mono_dim { font_size: self.font_small(), colour: self.ink(Ink::Lichen) }, "{pill.label} ×" }
                                 }
                             }
                             Button {
                                 show: self.edit_tag_input_closed(),
                                 style: chip_add_btn { background: self.surface(Surface::Deepest), border: self.divider_border() },
                                 click => self.toggle_edit_tag_input(),
-                                Rich { .., style: mono { font_size: self.font_small() }, runs: self.add_tag_chip_runs(), flow: Flow::Unbroken }
+                                Text { style: mono { font_size: self.font_small(), colour: self.ink(Ink::Lichen) }, "+" }
                             }
                             Row {
                                 show: self.edit_tag_input_open,
@@ -136,7 +132,7 @@ aethereal_ui::view! { TicketBar, ui,
                                 Button {
                                     style: chip_inner_btn { background: Colour::CLEAR },
                                     click => self.add_edit_tag(),
-                                    Rich { .., style: mono { font_size: self.font_small() }, runs: self.confirm_tag_runs(), flow: Flow::Unbroken }
+                                    Text { style: mono { font_size: self.font_small(), colour: self.ink(Ink::Lichen) }, "Add" }
                                 }
                                 Button {
                                     style: chip_inner_btn { background: Colour::CLEAR },
@@ -166,12 +162,12 @@ aethereal_ui::view! { TicketBar, ui,
                                 Button {
                                     style: save_btn { background: self.active_bg(), border: self.active_border() },
                                     click => self.apply_update(),
-                                    Rich { .., style: mono { font_size: self.font_small() }, runs: self.update_runs(), flow: Flow::Unbroken }
+                                    Text { style: mono { font_size: self.font_small(), colour: self.ink(Ink::Lichen) }, "Save Changes" }
                                 }
                                 Button {
                                     style: btn { background: self.idle_bg(), border: self.divider_border() },
                                     click => self.toggle_selected_resolved(),
-                                    Rich { .., style: mono { font_size: self.font_small() }, runs: self.selected_resolve_runs(), flow: Flow::Unbroken }
+                                    Text { style: mono { font_size: self.font_small(), colour: self.ink(Ink::Text) }, "{self.selected_resolve_label()}" }
                                 }
                             }
                             Button {
@@ -248,17 +244,17 @@ aethereal_ui::view! { TicketBar, ui,
                             Button {
                                 style: btn { background: self.new_tab_bg(), border: self.new_tab_border() },
                                 click => self.show_new(),
-                                Rich { .., style: mono { font_size: self.font_body() }, runs: self.new_tab_runs(), flow: Flow::Unbroken }
+                                Text { style: mono { font_size: self.font_body(), colour: self.new_tab_ink() }, "+ New" }
                             }
                             Button {
                                 style: btn { background: self.tickets_tab_bg(), border: self.tickets_tab_border() },
                                 click => self.show_tickets(),
-                                Rich { .., style: mono { font_size: self.font_body() }, runs: self.tickets_tab_runs(), flow: Flow::Unbroken }
+                                Text { style: mono { font_size: self.font_body(), colour: self.tickets_tab_ink() }, "{self.tickets_tab_label()}" }
                             }
                             Button {
                                 style: btn { background: self.logs_tab_bg(), border: self.logs_tab_border() },
                                 click => self.show_logs(),
-                                Rich { .., style: mono { font_size: self.font_body() }, runs: self.logs_tab_runs(), flow: Flow::Unbroken }
+                                Text { style: mono { font_size: self.font_body(), colour: self.logs_tab_ink() }, "{self.logs_tab_label()}" }
                             }
                             Row { show: self.in_tickets(), style: sep_v { background: self.ink(Ink::Divider) } }
                             Button {
@@ -271,7 +267,7 @@ aethereal_ui::view! { TicketBar, ui,
                                 show: self.in_tickets(),
                                 style: btn { background: self.filter_replied_bg(), border: self.filter_replied_border() },
                                 click => self.set_filter_replied(),
-                                Rich { .., style: mono { font_size: self.font_small() }, runs: self.filter_replied_runs(), flow: Flow::Unbroken }
+                                Text { style: mono { font_size: self.font_small(), colour: self.filter_replied_ink() }, "{self.filter_replied_label()}" }
                             }
                             Button {
                                 show: self.in_tickets(),
@@ -310,18 +306,18 @@ aethereal_ui::view! { TicketBar, ui,
                             Button {
                                 style: btn { background: self.dock_bg(), border: self.divider_border() },
                                 click => self.toggle_dock_top(),
-                                Rich { .., style: mono { font_size: self.font_small() }, runs: self.dock_runs(), flow: Flow::Unbroken }
+                                Text { style: mono { font_size: self.font_small(), colour: self.ink(Ink::Text) }, "{self.dock_label()}" }
                             }
                             Row { style: sep_v { background: self.ink(Ink::Divider) } }
                             Button {
                                 style: btn { background: self.idle_bg(), border: self.divider_border() },
                                 click => self.snap_ui(),
-                                Rich { .., style: mono { font_size: self.font_small() }, runs: self.snap_ui_runs(), flow: Flow::Unbroken }
+                                Text { style: mono { font_size: self.font_small(), colour: self.ink(Ink::Text) }, "Snap UI" }
                             }
                             Button {
                                 style: btn { background: self.pause_bg(), border: self.pause_border() },
                                 click => self.toggle_pause(),
-                                Rich { .., style: mono { font_size: self.font_small() }, runs: self.pause_runs(), flow: Flow::Unbroken }
+                                Text { style: mono { font_size: self.font_small(), colour: self.pause_ink() }, "{self.pause_label()}" }
                             }
                             Row { style: sep_v { background: self.ink(Ink::Divider) } }
                             Button {
@@ -391,12 +387,7 @@ aethereal_ui::view! { TicketBar, ui,
                                 Button {
                                     style: pill_btn { background: self.active_bg(), border: self.active_border() },
                                     click => self.remove_draft_tag(pill.idx),
-                                    Rich {
-                                        ..,
-                                        style: mono_dim { font_size: self.font_small() },
-                                        runs: self.active_pill_runs(pill),
-                                        flow: Flow::Unbroken,
-                                    }
+                                    Text { style: mono_dim { font_size: self.font_small(), colour: self.ink(Ink::Lichen) }, "{pill.label} ×" }
                                 }
                             }
                             Row { style: row_wrap, items: self.unselected_label_chips() as chip key chip.key,
@@ -408,12 +399,7 @@ aethereal_ui::view! { TicketBar, ui,
                                     Button {
                                         style: chip_inner_btn { background: Colour::CLEAR },
                                         click => self.add_chip_tag(chip.idx),
-                                        Rich {
-                                            ..,
-                                            style: mono_dim { font_size: self.font_small() },
-                                            runs: self.quick_chip_runs(chip),
-                                            flow: Flow::Unbroken,
-                                        }
+                                        Text { style: mono_dim { font_size: self.font_small(), colour: self.ink(Ink::Dim) }, "+ {chip.label}" }
                                     }
                                     Button {
                                         show: chip.custom,
@@ -433,7 +419,7 @@ aethereal_ui::view! { TicketBar, ui,
                                 show: self.tag_input_closed(),
                                 style: chip_add_btn { background: self.surface(Surface::Deepest), border: self.divider_border() },
                                 click => self.toggle_tag_input(),
-                                Rich { .., style: mono { font_size: self.font_small() }, runs: self.add_tag_chip_runs(), flow: Flow::Unbroken }
+                                Text { style: mono { font_size: self.font_small(), colour: self.ink(Ink::Lichen) }, "+" }
                             }
                             Row {
                                 show: self.tag_input_open,
@@ -451,7 +437,7 @@ aethereal_ui::view! { TicketBar, ui,
                                 Button {
                                     style: chip_inner_btn { background: Colour::CLEAR },
                                     click => self.add_draft_tag(),
-                                    Rich { .., style: mono { font_size: self.font_small() }, runs: self.confirm_tag_runs(), flow: Flow::Unbroken }
+                                    Text { style: mono { font_size: self.font_small(), colour: self.ink(Ink::Lichen) }, "Add" }
                                 }
                                 Button {
                                     style: chip_inner_btn { background: Colour::CLEAR },
@@ -470,7 +456,7 @@ aethereal_ui::view! { TicketBar, ui,
                             Button {
                                 style: btn { background: self.idle_bg(), border: self.divider_border() },
                                 click => self.clear_attached_logs(),
-                                Rich { .., style: mono { font_size: self.font_small() }, runs: self.clear_logs_runs(), flow: Flow::Unbroken }
+                                Text { style: mono { font_size: self.font_small(), colour: self.ink(Ink::Dim) }, "Clear Logs" }
                             }
                         }
 
@@ -482,39 +468,27 @@ aethereal_ui::view! { TicketBar, ui,
                                 Button {
                                     style: btn { background: self.paint_toggle_bg(), border: self.paint_toggle_border() },
                                     click => self.toggle_paint_strip(),
-                                    Rich { .., style: mono { font_size: self.font_small() }, runs: self.paint_toggle_runs(), flow: Flow::Unbroken }
+                                    Text { style: mono { font_size: self.font_small(), colour: self.paint_toggle_ink() }, "{self.paint_toggle_label()}" }
                                 }
                                 Button {
                                     show: self.can_toggle_screenshot(),
                                     style: btn { background: self.shot_toggle_bg(), border: self.divider_border() },
                                     click => self.toggle_include_screenshot(),
-                                    Rich { .., style: mono { font_size: self.font_small() }, runs: self.shot_toggle_runs(), flow: Flow::Unbroken }
+                                    Text { style: mono { font_size: self.font_small(), colour: self.shot_toggle_ink() }, "{self.shot_toggle_label()}" }
                                 }
-                                Rich {
-                                    ..,
-                                    show: self.forces_screenshot(),
-                                    style: mono_dim { font_size: self.font_small() },
-                                    runs: self.shot_paint_runs(),
-                                    flow: Flow::Unbroken,
-                                }
+                                Text { show: self.forces_screenshot(), style: mono_dim { font_size: self.font_small(), colour: self.ink(Ink::Lichen) }, "Shot + Paint" }
                                 Button {
                                     style: btn { background: self.logs_attach_bg(), border: self.logs_attach_border() },
                                     click => self.show_logs(),
-                                    Rich { .., style: mono { font_size: self.font_small() }, runs: self.logs_attach_runs(), flow: Flow::Unbroken }
+                                    Text { style: mono { font_size: self.font_small(), colour: self.logs_attach_ink() }, "{self.logs_attach_label()}" }
                                 }
                             }
                             Row { style: row_bar,
-                                Rich {
-                                    ..,
-                                    show: self.paused,
-                                    style: mono_dim { font_size: self.font_small() },
-                                    runs: self.frozen_runs(),
-                                    flow: Flow::Unbroken,
-                                }
+                                Text { show: self.paused, style: mono_dim { font_size: self.font_small(), colour: self.ink(Ink::Mark) }, "Frozen 1:1" }
                                 Button {
                                     style: save_btn { background: self.active_bg(), border: self.active_border() },
                                     click => self.create_ticket(),
-                                    Rich { .., style: mono { font_size: self.font_body() }, runs: self.create_ticket_runs(), flow: Flow::Unbroken }
+                                    Text { style: mono { font_size: self.font_body(), colour: self.ink(Ink::Lichen) }, "Create Ticket" }
                                 }
                             }
                         }
@@ -612,7 +586,7 @@ aethereal_ui::view! { TicketBar, ui,
                                     border: self.filter_all_tags_border(),
                                 },
                                 click => self.clear_filter_tag(),
-                                Rich { .., style: mono_dim { font_size: self.font_small() }, runs: self.all_tags_runs(), flow: Flow::Unbroken }
+                                Text { style: mono_dim { font_size: self.font_small(), colour: self.all_tags_ink() }, "All Tags" }
                             }
                             Row { style: row_wrap, items: self.filter_tag_chips() as ft key ft.key,
                                 Button {
@@ -621,12 +595,7 @@ aethereal_ui::view! { TicketBar, ui,
                                         border: self.filter_chip_border(ft.active),
                                     },
                                     click => self.select_filter_tag(ft.idx),
-                                    Rich {
-                                        ..,
-                                        style: mono_dim { font_size: self.font_small() },
-                                        runs: self.filter_chip_runs(ft),
-                                        flow: Flow::Unbroken,
-                                    }
+                                    Text { style: mono_dim { font_size: self.font_small(), colour: self.filter_chip_ink(ft.active) }, "{ft.label}" }
                                 }
                             }
                         }
@@ -661,12 +630,7 @@ aethereal_ui::view! { TicketBar, ui,
                                                         background: self.surface(Surface::Deepest),
                                                         border: self.active_border(),
                                                     },
-                                                    Rich {
-                                                        ..,
-                                                        style: mono_dim { font_size: self.font_small() },
-                                                        runs: self.row_tag_runs(tag),
-                                                        flow: Flow::Unbroken,
-                                                    }
+                                                    Text { style: mono_dim { font_size: self.font_small(), colour: self.ink(Ink::Lichen) }, "{tag.label}" }
                                                 }
                                             }
                                             Text {
@@ -734,7 +698,7 @@ aethereal_ui::view! { TicketBar, ui,
                                     Button {
                                         style: btn { background: self.active_bg(), border: self.active_border() },
                                         click => self.ticket_from_log(entry.idx),
-                                        Rich { .., style: mono { font_size: self.font_small() }, runs: self.plus_ticket_runs(), flow: Flow::Unbroken }
+                                        Text { style: mono { font_size: self.font_small(), colour: self.ink(Ink::Lichen) }, "+ Ticket" }
                                     }
                                 }
                             }
@@ -744,7 +708,7 @@ aethereal_ui::view! { TicketBar, ui,
             }
         }
 
-        // Full-screen Magnified Preview Lightbox (explicit pixel dims from viewport so FitPicture never collapses)
+        // Full-screen Magnified Preview Lightbox
         Column {
             show: self.shows_lightbox(),
             style: lightbox_overlay { background: self.lightbox_bg() },
@@ -756,7 +720,7 @@ aethereal_ui::view! { TicketBar, ui,
                 Button {
                     style: btn { background: self.surface(Surface::Sheet), border: self.active_border() },
                     click => self.close_lightbox(),
-                    Rich { .., style: mono { font_size: self.font_body() }, runs: self.close_lightbox_runs(), flow: Flow::Unbroken }
+                    Text { style: mono { font_size: self.font_body(), colour: self.ink(Ink::Text) }, "Close (Esc)" }
                 }
             }
             Column {
@@ -766,12 +730,13 @@ aethereal_ui::view! { TicketBar, ui,
                     background: self.surface(Surface::Deepest),
                     border: self.active_border(),
                 },
-                FitPicture {
+                Picture {
                     style: preview_picture {
                         width: self.lightbox_img_width(),
                         height: self.lightbox_img_height(),
                     },
                     pixels: self.selected_picture(),
+                    fit: PictureFit::Contain,
                 }
             }
         }

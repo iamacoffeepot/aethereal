@@ -298,7 +298,7 @@ aethereal_ui::style! {
     /// A session's status icon: a fixed slot, so its title never moves as the icon changes.
     pub tab_icon { width: Length::Pixels(TAB_ICON_PIXELS), height: Length::Pixels(TAB_ICON_PIXELS), shrink: 0.0 }
     /// A tab's title.
-    pub tab_text: mono {}
+    pub tab_text: mono { text_flow: Flow::Unbroken }
     /// The line between the scrollback and the prompt's strip.
     pub prompt_rule { height: Length::Pixels(DIVIDER_PIXELS) }
     /// The prompt's strip: a line of text tall inside its padding, an inset well a step darker than the band.
@@ -468,7 +468,7 @@ aethereal_ui::view! { Overlay, ui,
                                 shape: self.tab_shape(tab),
                                 colour: self.tab_icon_colour(tab),
                             }
-                            Rich { .., style: tab_text, runs: self.tab_runs(tab), flow: Flow::Unbroken }
+                            Text { style: tab_text { colour: self.tab_colour(tab) }, "{tab.name}" }
                         }
                     }
                 }
@@ -583,9 +583,9 @@ impl Overlay {
         tab.background(&self.palette)
     }
 
-    /// The unbroken runs of the tab `tab`'s title, so multi-word session names never wrap or clip.
-    pub(super) fn tab_runs(&self, tab: &Title) -> Vec<Run> {
-        vec![self.palette.run(&tab.name, tab.ink())]
+    /// The colour of the tab `tab`'s title.
+    pub(super) const fn tab_colour(&self, tab: &Title) -> Colour {
+        self.palette.ink(tab.ink())
     }
 
     /// Whether this engine has learned its own id, so its name shows at the tabs' start.

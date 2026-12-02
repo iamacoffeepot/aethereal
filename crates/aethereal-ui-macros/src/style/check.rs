@@ -39,7 +39,7 @@ pub fn shape(name: &str) -> Option<Shape> {
         "column" | "row" => Shape::Placed,
         "background" | "colour" => Shape::Colour,
         "wrap" | "justify_content" | "align_content" | "align_items" | "justify_items" | "align_self"
-        | "justify_self" | "border" | "font" | "text_align" | "outline" => Shape::Own,
+        | "justify_self" | "border" | "font" | "text_align" | "text_flow" | "outline" => Shape::Own,
         _ => return None,
     };
 
