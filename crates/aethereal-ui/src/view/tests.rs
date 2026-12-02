@@ -16,6 +16,7 @@ use aethereal_data::{Bound, Budget, Plain, from_bytes};
 use aethereal_render::Renderer;
 use aethereal_render::frame::Frame;
 use aethereal_render::pass::Interface;
+use aethereal_render::text::Colour;
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_window::Windows;
@@ -728,6 +729,79 @@ fn helpers_choices_and_predicates_in_markup_build_what_they_compute() {
     ));
 
     assert_eq!(View::view(&lamps), dark);
+}
+
+/// The colours a screen hands the styles it calls.
+#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[kind(name = "aether.test.palette")]
+pub struct Palette {
+    paper: Colour,
+    ink: Colour,
+}
+
+aethereal_ui::style! {
+    pub sheet(p: &Palette) { padding: 8, background: p.paper }
+    pub inked(p: &Palette) { colour: p.ink }
+    pub tinted(tint: Colour) { background: tint }
+}
+
+aethereal_ui::widget! {
+    /// A swatch: a column in its tint, holding a label inked in its palette.
+    pub struct Swatch { tint: Colour, palette: Palette }
+
+    Column { style: tinted(tint),
+        Text { style: inked(&palette) { font_size: 12 }, "Swatch" }
+    }
+}
+
+/// A sheet of swatches, styled by its palette.
+#[derive(Bound)]
+#[kind(name = "aether.test.swatches")]
+pub struct Swatches {
+    palette: Palette,
+    ui: Screen,
+}
+
+aethereal_ui::view! { Swatches, ui,
+    Column { style: sheet(&self.palette) { width: 120 },
+        Text { style: inked(self.palette()), "Plain" }
+        Swatch { tint: self.palette.ink, palette: self.palette }
+    }
+}
+
+impl Controls for Swatches {}
+
+impl Swatches {
+    /// Its palette, lent.
+    const fn palette(&self) -> &Palette {
+        &self.palette
+    }
+}
+
+#[actor(with(crate::screen))]
+impl Swatches {
+    fn begin(frame: Frame, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let ui = Screen::begin(Target::of::<Interface>(frame), Viewport::window(1, 1, 1.0), turn)?;
+        let palette = Palette { paper: rgb(240, 232, 210), ink: rgb(30, 30, 30) };
+
+        Ok(Self { palette, ui })
+    }
+}
+
+#[test]
+fn styles_called_with_a_screen_s_values_and_a_composite_s_params_build_what_they_compute() {
+    // Catches a style's arguments dropped or borrowed wrong, an extension set over a style built without its
+    // arguments, and a composite's root style called where its params are not unpacked.
+    let palette = Palette { paper: rgb(240, 232, 210), ink: rgb(30, 30, 30) };
+    let swatches = Swatches { palette, ui: unlaid() };
+    let label = Node::new(Segment::Place(0), Text::new("Swatch"), Style { font_size: 12.0, ..inked(&palette) }, vec![]);
+    let children = vec![
+        Node::new(Segment::Place(0), Text::new("Plain"), inked(&palette), vec![]),
+        Node::new(Segment::Place(1), Column, tinted(palette.ink), vec![label]),
+    ];
+    let sheet = Style { width: Length::Pixels(120.0), ..sheet(&palette) };
+
+    assert_eq!(View::view(&swatches), Tree::new(Node::new(Segment::Place(0), Column, sheet, children)));
 }
 
 /// A tally: a count its button bumps by its step, a note, a level, and wares it lists, the one picked among them. A

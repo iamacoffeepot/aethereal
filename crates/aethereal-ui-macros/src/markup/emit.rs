@@ -53,7 +53,7 @@ use super::check::Scope;
 use super::reference::{Head, Reference};
 use super::{
     Call, CallArg, Condition, Drag, Dropping, Element, Embed, Helper, Kind, Look, Memo, Naming, Raising, Repeat, Rest,
-    Shown, Value,
+    Shown, StyleArg, Styled, Value,
 };
 use crate::spans;
 use crate::style;
@@ -228,11 +228,8 @@ impl<'markup> Emitter<'markup> {
     pub fn look(look: &Look) -> TokenStream {
         match look {
             Look::Unstyled => quote!(<::aethereal_ui::Style as ::core::default::Default>::default()),
-            Look::Named(path) => quote_spanned!(spans::at(span_of(path))=> #path()),
-            Look::Extended(path, properties) => {
-                let base = quote_spanned!(spans::at(span_of(path))=> #path());
-                style::extended(&base, properties)
-            }
+            Look::Named(styled) => called(styled),
+            Look::Extended(styled, properties) => style::extended(&called(styled), properties),
         }
     }
 
@@ -789,6 +786,18 @@ fn value(value: &Value, scope: &Scope) -> TokenStream {
             quote_spanned!(spans::at(choice.condition.span())=> if #condition { #then } else { #otherwise })
         }
     }
+}
+
+/// The call of a style function, each argument written as it is, or borrowed as the markup borrows it.
+fn called(styled: &Styled) -> TokenStream {
+    let path = &styled.path;
+    let arguments = styled.arguments.iter().map(|argument| match argument {
+        StyleArg::Literal(literal) => literal.clone(),
+        StyleArg::Reference(read) => quote!(#read),
+        StyleArg::Borrowed(and, read) => quote!(#and #read),
+    });
+
+    quote_spanned!(spans::at(span_of(path))=> #path(#(#arguments),*))
 }
 
 /// A helper's call, each argument the value its condition computes.

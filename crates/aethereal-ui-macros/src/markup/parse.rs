@@ -12,7 +12,7 @@ use super::text::{Text, Wording};
 use super::{
     Call, Drag, Dropping, Element, Event, Field, Kind, Look, Memo, Naming, Raising, Repeat, Rest, Shown, Value,
 };
-use super::{CallArg, Choice, Condition, Embed, Helper};
+use super::{CallArg, Choice, Condition, Embed, Helper, StyleArg, Styled};
 use crate::style::Property;
 use proc_macro2::Span;
 use syn::parse::{Parse, ParseStream};
@@ -358,16 +358,11 @@ impl Parse for Value {
         if helper_ahead(input) {
             return input.parse().map(Self::Helper);
         }
-        let text = input.peek(LitStr);
-        let negative = input.peek(Token![-]) && input.peek2(Lit);
-        let literal = input.peek(Lit) || negative;
-        if text {
+        if input.peek(LitStr) {
             return input.parse().map(Self::Text);
         }
-        if literal {
-            let sign = input.parse::<Option<Token![-]>>()?;
-            let literal: Lit = input.parse()?;
-            return Ok(Self::Literal(quote::quote!(#sign #literal)));
+        if literal_ahead(input) {
+            return signed(input).map(Self::Literal);
         }
 
         input.parse().map(Self::Reference)
@@ -404,31 +399,66 @@ impl Parse for Call {
     }
 }
 
-/// A `style` setting: a style's path, extended in braces for this element alone.
+/// A `style` setting: a style's path, called with arguments in parentheses when it takes them, extended in braces for
+/// this element alone.
 fn look(input: ParseStream<'_>) -> syn::Result<Look> {
     let path = Path::parse_mod_style(input)?;
+    let arguments = if input.peek(token::Paren) {
+        let content;
+        parenthesized!(content in input);
+        Punctuated::<StyleArg, Token![,]>::parse_terminated_with(&content, style_argument)?.into_iter().collect()
+    } else {
+        Vec::new()
+    };
+    let styled = Styled { path, arguments };
     let extended = input.peek(token::Brace);
     if !extended {
-        return Ok(Look::Named(path));
+        return Ok(Look::Named(styled));
     }
     let content;
     braced!(content in input);
     let properties = Punctuated::<Property, Token![,]>::parse_terminated(&content)?;
 
-    Ok(Look::Extended(path, properties.into_iter().collect()))
+    Ok(Look::Extended(styled, properties.into_iter().collect()))
+}
+
+/// One argument of a style's call: a literal (`0`, `true`), a reference (`self.palette()`, `tint`), or a reference
+/// borrowed (`&self.palette`).
+fn style_argument(input: ParseStream<'_>) -> syn::Result<StyleArg> {
+    if literal_ahead(input) {
+        return signed(input).map(StyleArg::Literal);
+    }
+    if input.peek(Token![&]) {
+        let and = input.parse()?;
+        return Ok(StyleArg::Borrowed(and, input.parse()?));
+    }
+
+    input.parse().map(StyleArg::Reference)
 }
 
 /// One argument of an event call: a literal (`0`, `-1`, `true`) or a path/field reference (`item.id`, `Tool::Pen`).
 fn call_argument(input: ParseStream<'_>) -> syn::Result<CallArg> {
-    let negative = input.peek(Token![-]) && input.peek2(Lit);
-    let is_lit = (input.peek(Lit) && !input.peek(LitStr)) || negative;
+    let is_lit = literal_ahead(input) && !input.peek(LitStr);
     if is_lit {
-        let sign = input.parse::<Option<Token![-]>>()?;
-        let literal: Lit = input.parse()?;
-        return Ok(CallArg::Literal(quote::quote!(#sign #literal)));
+        return signed(input).map(CallArg::Literal);
     }
 
     Reference::argument(input).map(CallArg::Reference)
+}
+
+/// Whether a literal follows, signed or not.
+fn literal_ahead(input: ParseStream<'_>) -> bool {
+    let negative = input.peek(Token![-]) && input.peek2(Lit);
+
+    input.peek(Lit) || negative
+}
+
+/// A literal, signed or not: `0`, `-1`, `true`.
+fn signed(input: ParseStream<'_>) -> syn::Result<proc_macro2::TokenStream> {
+    let sign = input.parse::<Option<Token![-]>>()?;
+    let literal: Lit = input.parse()?;
+
+    Ok(quote::quote!(#sign #literal))
 }
 
 /// A `show` setting: a condition (`self.flag`, `!self.flag`, `self.tab == Tab::New`, `self.tab != Tab::New`), or an

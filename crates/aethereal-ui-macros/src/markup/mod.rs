@@ -180,10 +180,37 @@ pub enum Call {
 pub enum Look {
     /// None: the default style.
     Unstyled,
-    /// A style function, by its path: `style: title`.
-    Named(Path),
-    /// A style function, extended for this element alone: `style: grid { columns: 6 }`.
-    Extended(Path, Vec<Property>),
+    /// A style function, called: `style: title`, `style: kit::btn(&self.palette)`.
+    Named(Styled),
+    /// A style function, called and extended for this element alone: `style: grid { columns: 6 }`,
+    /// `style: kit::sheet(&self.palette) { width: self.preview_width() }`.
+    Extended(Styled, Vec<Property>),
+}
+
+/// A style function, by its path, and the arguments it is called with, none for a style that takes nothing.
+pub struct Styled {
+    pub path: Path,
+    pub arguments: Vec<StyleArg>,
+}
+
+/// One argument a style is called with, written as it is: the style takes what its function declares.
+pub enum StyleArg {
+    /// `0`, `true`.
+    Literal(TokenStream),
+    /// `self.palette()`, or a composite's param, `tint`.
+    Reference(Reference),
+    /// `&self.palette`, `&palette`.
+    Borrowed(Token![&], Reference),
+}
+
+impl StyleArg {
+    /// The reference it reads, if it reads one.
+    pub const fn reference(&self) -> Option<&Reference> {
+        match self {
+            Self::Literal(_) => None,
+            Self::Reference(read) | Self::Borrowed(_, read) => Some(read),
+        }
+    }
 }
 
 /// Whether a screen's code finds an element by a name.

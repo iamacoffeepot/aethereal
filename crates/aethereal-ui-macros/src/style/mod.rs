@@ -1,9 +1,12 @@
-//! `style!` (ADR-0056: Styles are Rust items): each style a function, `pub fn name() -> Style`, that starts from one
-//! other style, or from the default, and sets properties over it. An element's own extension of a style,
+//! `style!` (ADR-0056: Styles are Rust items): each style a function, `pub fn name() -> Style`, or one that takes
+//! parameters, `pub fn name(p: &Palette) -> Style`, that starts from one other style, called with arguments when it
+//! takes them, or from the default, and sets properties over it. An element's own extension of a style,
 //! `style: grid { columns: 6 }`, is written with the same properties.
 //!
 //! ```text
 //! pub detail: panel { padding: 16 } ──> pub fn detail() -> Style { Style { padding: Edges::all(Space::Pixels(16.0)), ..panel() } }
+//! pub lit(p: &Palette): btn(p) { background: p.accent }
+//!     ──> pub fn lit(p: &Palette) -> Style { Style { background: Into::into(p.accent), ..btn(p) } }
 //! ```
 
 mod check;
@@ -15,13 +18,16 @@ pub use emit::extended;
 
 use proc_macro2::TokenStream;
 use syn::parse::Parser;
-use syn::{Attribute, Expr, Ident, Path, Visibility};
+use syn::punctuated::Punctuated;
+use syn::{Attribute, Expr, Ident, PatType, Path, Token, Visibility};
 
 /// One style a `style!` defines.
 struct Definition {
     attributes: Vec<Attribute>,
     visibility: Visibility,
     name: Ident,
+    /// What it takes, none for a style that takes nothing: `(p: &Palette)`.
+    parameters: Punctuated<PatType, Token![,]>,
     base: Base,
     properties: Vec<Property>,
 }
@@ -30,8 +36,8 @@ struct Definition {
 enum Base {
     /// The default style.
     Default,
-    /// Another style, by its path.
-    Style(Path),
+    /// Another style, by its path, and what it is called with, none for a style that takes nothing: `btn(p)`.
+    Style(Path, Punctuated<Expr, Token![,]>),
 }
 
 /// One property a style sets: a field of the runtime's `Style`, and its value.

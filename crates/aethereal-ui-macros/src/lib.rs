@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! view!   { Screen, field, Root { … } } ──> the screen's event enum, one `impl View`, and `screen!(Screen, field)`
-//! style!  { pub name: base { prop: value, … } … } ──> one `pub fn name() -> Style` for each style
+//! style!  { pub name(param: Type): base(arg) { prop: value, … } … } ──> one `pub fn name(param: Type) -> Style` each
 //! widget! { struct Name { param: Type } raises ev; Root { … } } ──> the composite's type, and how it builds its tree
 //! part!   { Name, (prop: Type) -> Out, Root { … } } ──> the part's event enum, its props, and one `impl Part`
 //! #[events] impl Screen { fn method(…) } ──> the types of each method's arguments, which the event enum holds
@@ -37,8 +37,11 @@ pub fn view(input: TokenStream) -> TokenStream {
 }
 
 /// Styles, each a `pub fn name() -> Style`: `pub name: base { prop: value, … }` starts from `base()`, and
-/// `pub name { … }` from the default style. A property is a field of `Style`; a number is its pixels, or for
-/// `columns` and `rows` a count of equal tracks, and a colour is `rgb(…)`, `rgba(…)`, or `"#rrggbb"`.
+/// `pub name { … }` from the default style. A style that takes parameters lists them after its name,
+/// `pub name(p: &Palette) { … }`, a `pub fn name(p: &Palette) -> Style` whose properties read them, and a style that
+/// starts from one that takes them calls it, `pub name(p: &Palette): base(p) { … }`. A property is a field of `Style`;
+/// a number is its pixels, or for `columns` and `rows` a count of equal tracks, and a colour is `rgb(…)`, `rgba(…)`,
+/// or `"#rrggbb"`.
 #[proc_macro]
 pub fn style(input: TokenStream) -> TokenStream {
     style::expand(input.into()).into()
