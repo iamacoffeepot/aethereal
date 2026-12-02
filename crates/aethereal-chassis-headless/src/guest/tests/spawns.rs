@@ -93,7 +93,7 @@ fn brood(parts: usize, children: u64) -> Engine {
 pub(super) fn settle(engine: &mut Engine) {
     let clock = Monotonic::new();
     while !engine.is_idle() {
-        engine.step(Time::ZERO, &clock);
+        engine.step(Time::ZERO, WallTime::ZERO, &clock);
     }
 }
 

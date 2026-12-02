@@ -70,9 +70,17 @@ pub use web::{
     WindowsSettings, wasm_bindgen_futures,
 };
 
-use aethereal_actor::Time;
+use aethereal_actor::{Time, WallTime};
 use aethereal_pace::Clockwork;
 use aethereal_substrate::{Clock, Engine, Lifecycle, Unbooted};
+
+/// The page's clock, which also reads the wall clock: the browser hands each step the time on the one and the wall
+/// time on the other, each read once as it begins the step (ADR-0001). The page's own is `Performance`, whose wall
+/// clock is `Date.now()`.
+pub trait WallClock: Clock {
+    /// The wall clock as it reads now.
+    fn wall_time(&self) -> WallTime;
+}
 
 /// An engine run on the page's thread, timed by the clock `C`: the page's own, `Performance`, in a browser, with
 /// what it serves the renderer and what it answers the window root with.
@@ -86,7 +94,7 @@ pub struct Browser<C> {
     clockwork: Clockwork,
 }
 
-impl<C: Clock> Browser<C> {
+impl<C: WallClock> Browser<C> {
     /// `engine`, with its roots made, started on `clock`, serving its renderer as `serving` says, and answering its
     /// window root through `hosted`: it boots, and its `Start` runs in the frame that finishes `Boot` (ADR-0020).
     #[must_use]
@@ -170,7 +178,7 @@ impl<C: Clock> Browser<C> {
         self.between();
         while !self.engine.is_idle() {
             let now = Time::from_nanos(self.clock.nanos());
-            self.engine.step(now, &self.clock);
+            self.engine.step(now, self.clock.wall_time(), &self.clock);
             self.between();
         }
     }

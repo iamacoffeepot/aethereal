@@ -4,7 +4,8 @@ use super::*;
 use crate::Monotonic;
 use crate::waiting::{self, BUDGET};
 use aethereal_actor::{
-    Answered, Beginning, Fault, Job, Runner, Running, Seated, Services, Sleep, Slept, Time, Turn, Unanswered, actor,
+    Answered, Beginning, Fault, Job, Runner, Running, Seated, Services, Sleep, Slept, Time, Turn, Unanswered, WallTime,
+    actor,
 };
 use aethereal_data::{ActorId, Bound, Plain};
 use aethereal_substrate::harness::{Turned, Unheard};
@@ -82,7 +83,7 @@ fn each_job_runs_on_a_thread_of_its_own_and_those_past_its_threads_wait_their_tu
     waiting::until(BUDGET, || {
         engine.bring();
         while !engine.is_idle() {
-            engine.step(Time::ZERO, &clock);
+            engine.step(Time::ZERO, WallTime::ZERO, &clock);
         }
         turned.extend(engine.take_turned());
         turned.len() == 3
@@ -198,7 +199,7 @@ fn a_sleep_wakes_once_its_time_has_come_and_a_job_given_up_on_is_dropped() {
     let clock = Monotonic::new();
     let now = || Time::from_nanos(clock.nanos());
     // The root begins at the time of the last step.
-    engine.step(now(), &clock);
+    engine.step(now(), WallTime::ZERO, &clock);
     let Ok(sleeper) = engine.add_root::<Sleeper>(&(), Nothing) else {
         panic!("the sleeper begins");
     };
@@ -209,7 +210,7 @@ fn a_sleep_wakes_once_its_time_has_come_and_a_job_given_up_on_is_dropped() {
     waiting::until(BUDGET, || {
         engine.bring();
         while !engine.is_idle() {
-            engine.step(now(), &clock);
+            engine.step(now(), WallTime::ZERO, &clock);
         }
         did = engine.state::<Sleeper>(sleeper).map(|state| state.did.clone()).unwrap_or_default();
         in_flight = engine.jobs_in_flight();
@@ -292,7 +293,7 @@ fn a_job_stopped_right_after_it_is_handed_out_is_dropped_and_never_answers() {
     waiting::until(BUDGET, || {
         engine.bring();
         while !engine.is_idle() {
-            engine.step(Time::ZERO, &clock);
+            engine.step(Time::ZERO, WallTime::ZERO, &clock);
         }
         if let Some(state) = engine.state::<Stopper>(stopper) {
             left = state.left;

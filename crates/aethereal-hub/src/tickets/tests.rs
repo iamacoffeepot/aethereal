@@ -6,9 +6,9 @@ use super::{
     ApplyUpdateTicket, DeleteTicket, ListTickets, ReadTicket, TicketDeleted, TicketGot, TicketUpdated, Tickets,
     TicketsListed, TicketsSettings, TicketsTools, Unloaded, UpdateTicket,
 };
-use aethereal_actor::{ActorRef, Answered};
+use aethereal_actor::{ActorRef, Answered, WallTime};
 use aethereal_chassis_headless::waiting::{self, BUDGET};
-use aethereal_chassis_headless::{FileRoots, Headless};
+use aethereal_chassis_headless::{FileRoots, Headless, WallClock};
 use aethereal_data::{Budget, KindId};
 use aethereal_files::{FileRemoved, FileWritten, Files};
 use aethereal_link::{TicketContext, TicketMarkup, TicketRow, TicketStatus};
@@ -17,6 +17,9 @@ use aethereal_substrate::{EngineSettings, Halted, Host, Lifecycle, Unbooted};
 use aethereal_tools::{CommandLine, FlagsFault, Tool};
 use std::path::PathBuf;
 use std::{env, fs, process};
+
+/// The wall time the hub's steps carry while a ticket is commented on: apart from the seeded ticket's own date.
+const COMMENTED_UNIX_SECS: u64 = 1_800_000_000;
 
 /// The directories `Files` keeps for a test named `test`, removed when dropped: the tickets are in its saves.
 struct Saves(PathBuf);
@@ -185,6 +188,7 @@ fn the_store_reloads_its_tickets_from_save_and_keeps_every_change_there() -> Res
 
     {
         let mut harness = store(&saves, EngineSettings::default())?;
+        harness.host().set_wall_clock(WallClock::Fixed(WallTime::from_secs(COMMENTED_UNIX_SECS)));
         let tickets = harness.root::<Tickets>();
         harness.host().engine_mut().record_turns();
 
@@ -227,7 +231,10 @@ fn the_store_reloads_its_tickets_from_save_and_keeps_every_change_there() -> Res
             (updated.labels.as_slice(), updated.status),
             (&[String::from("overlay"), String::from("done")][..], TicketStatus::Resolved)
         );
-        assert_eq!((updated.comments.len(), updated.comments[0].author.as_str()), (1, "session:3"));
+        assert_eq!(
+            (updated.comments.len(), updated.comments[0].author.as_str(), updated.comments[0].created_unix_secs),
+            (1, "session:3", COMMENTED_UNIX_SECS)
+        );
         assert_eq!(landed(&mut harness, tickets, 1), Landed { writes: 1, removals: 0 }, "the index is written once");
     }
 

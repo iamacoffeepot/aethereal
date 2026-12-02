@@ -25,7 +25,6 @@ use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use core::mem;
 use saves::TicketIndex;
 use std::collections::BTreeMap;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Default maximum tickets returned by `list_tickets` when `limit` is omitted.
 const DEFAULT_LIST_LIMIT: u32 = 50;
@@ -499,7 +498,7 @@ impl Tickets {
                 self.next_id += 1;
                 let row = TicketRow {
                     id,
-                    created_unix_secs: unix_secs_now(),
+                    created_unix_secs: turn.wall_time().secs(),
                     engine: name,
                     labels: normalize_labels(labels),
                     ticket: ticket.trim().to_owned(),
@@ -541,7 +540,7 @@ impl Tickets {
                 };
                 entry.comments.push(TicketComment {
                     author: String::from("owner"),
-                    created_unix_secs: unix_secs_now(),
+                    created_unix_secs: turn.wall_time().secs(),
                     body: trimmed.to_owned(),
                 });
                 self.write_index(turn)?;
@@ -677,7 +676,7 @@ impl Tickets {
             if !trimmed.is_empty() {
                 entry.comments.push(TicketComment {
                     author: comment_author,
-                    created_unix_secs: unix_secs_now(),
+                    created_unix_secs: turn.wall_time().secs(),
                     body: trimmed.to_owned(),
                 });
             }
@@ -771,9 +770,4 @@ fn normalize_labels(labels: Vec<String>) -> Vec<String> {
     }
 
     out
-}
-
-#[allow(clippy::disallowed_methods, reason = "native hub records wall-clock creation timestamps")]
-fn unix_secs_now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }

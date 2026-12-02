@@ -4,7 +4,7 @@
 use Name::{A, B, L};
 use aethereal_actor::{
     ActorRef, Answered, Anywhere, Beginning, Due, Ended, Enough, Fault, Held, Later, More, Number, Open, Part, Seated,
-    Serving, Speaks, Stream, StreamKey, Streams, Taken, Time, Turn, Unanswered, Unsent, actor,
+    Serving, Speaks, Stream, StreamKey, Streams, Taken, Time, Turn, Unanswered, Unsent, WallTime, actor,
 };
 use aethereal_data::{Bound, Plain};
 use aethereal_substrate::{Clock, Engine};
@@ -679,7 +679,7 @@ fn run((parts, hops): (usize, usize), window: u32, orders: &[Order]) -> Run {
     // Either may close, so what each kept is read after each step it was live for.
     let mut run = Run { reader: Vec::new(), library: Vec::new() };
     for _ in 0..64 {
-        engine.step(Time::ZERO, &Stopped);
+        engine.step(Time::ZERO, WallTime::ZERO, &Stopped);
         if let Some(state) = engine.state::<Reader>(reader) {
             run.reader.clone_from(&state.took);
         }
@@ -816,7 +816,7 @@ fn a_receiver_outlives_an_asker_that_ended_before_its_request_was_handled() {
         };
 
         for _ in 0..8 {
-            engine.step(Time::ZERO, &Stopped);
+            engine.step(Time::ZERO, WallTime::ZERO, &Stopped);
         }
 
         let served = engine.state::<Library>(library).map(|library| library.served.last().copied());
@@ -1047,14 +1047,14 @@ fn a_stream_opened_from_a_request_handler_does_not_inherit_its_deadline() {
 
         // Step at t = 0 until the first chunk arrives and the stream pauses on zero credit.
         for _ in 0..8 {
-            engine.step(Time::ZERO, &Stopped);
+            engine.step(Time::ZERO, WallTime::ZERO, &Stopped);
         }
         assert_eq!(engine.state::<BoundedReader>(reader).map(|state| state.took.clone()), Some(vec![part(A, 0)]));
 
         // Advance past the incoming request's deadline: the request expires at its caller, which then sends Resume.
         // Because the stream did not inherit the request's deadline, it stays open and finishes all chunks cleanly.
         for _ in 0..16 {
-            engine.step(Time::from_nanos(20), &Stopped);
+            engine.step(Time::from_nanos(20), WallTime::ZERO, &Stopped);
         }
         assert_eq!(engine.state::<DeadlineCaller>(caller).map(|state| state.expired), Some(true));
         assert_eq!(
@@ -1101,7 +1101,7 @@ fn an_expired_stream_sends_enough_so_its_receiver_frees_it() {
 
         // Step at t = 0 so chunk 0 arrives and Library is holding the stream waiting for more credit.
         for _ in 0..8 {
-            engine.step(Time::ZERO, &Stopped);
+            engine.step(Time::ZERO, WallTime::ZERO, &Stopped);
         }
         assert_eq!(engine.state::<BoundedReader>(reader).map(|state| state.took.clone()), Some(vec![part(A, 0)]));
         assert_eq!(engine.state::<Library>(library).map(|state| state.files_left.len()), Some(1));
@@ -1109,7 +1109,7 @@ fn an_expired_stream_sends_enough_so_its_receiver_frees_it() {
         // Advance to the stream's deadline: the asker receives `Expired` and `Streams::answered` sends `Enough`,
         // so Library frees the stream even though BoundedReader stays alive.
         for _ in 0..8 {
-            engine.step(Time::from_nanos(10), &Stopped);
+            engine.step(Time::from_nanos(10), WallTime::ZERO, &Stopped);
         }
         assert_eq!(
             engine.state::<BoundedReader>(reader).map(|state| state.took.clone()),

@@ -236,6 +236,7 @@ impl Engine {
             sees: Sees::Step,
             blobs: &self.blobs,
             now: self.now,
+            wall_time: self.wall_time,
             cycle: self.staging.cycle(),
             log: &self.log,
             stats: &self.stats,

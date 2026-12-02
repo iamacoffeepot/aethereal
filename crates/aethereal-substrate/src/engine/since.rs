@@ -11,7 +11,7 @@ use crate::table::reach;
 use crate::{ActorTable, Blobs, ByActor, Folded, Log};
 use aethereal_actor::{
     ActorName, BlobHash, BlobId, Bytes, Cycling, Declared, EngineStats, LiveGuest, Logged, Moves, Recent, Relying,
-    SeatNumber, Seated, Table, Time,
+    SeatNumber, Seated, Table, Time, WallTime,
 };
 use aethereal_data::{ActorId, ActorPath, KindId, KindName, PathSegment};
 
@@ -34,6 +34,8 @@ pub(super) struct Since<'a> {
     pub(super) blobs: &'a Blobs,
     /// The time the step carries (ADR-0018).
     pub(super) now: Time,
+    /// The wall time the step carries (ADR-0001).
+    pub(super) wall_time: WallTime,
     /// The stages of the chassis's cycle (ADR-0020).
     pub(super) cycle: &'a [Cycling],
     /// The log as the step began (ADR-0044).
@@ -161,6 +163,10 @@ impl Table for Since<'_> {
 
     fn now(&self) -> Time {
         self.now
+    }
+
+    fn wall_time(&self) -> WallTime {
+        self.wall_time
     }
 
     fn runs_stage(&self, stage: KindId) -> bool {

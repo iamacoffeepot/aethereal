@@ -176,7 +176,7 @@ fn a_guests_put_is_copied_into_a_buffer_its_actor_kept() {
     // The mail that carried the first book keeps it until that mail's arena is written again.
     let clock = Monotonic::new();
     for _ in 0..3 {
-        engine.step(Time::ZERO, &clock);
+        engine.step(Time::ZERO, WallTime::ZERO, &clock);
     }
     let (blobs, bytes) = engine.blobs_held();
 
@@ -448,10 +448,10 @@ fn compiled_code_is_let_go_of_with_the_last_blob_of_its_bytes() {
     let clock = Monotonic::new();
 
     drop(first);
-    engine.step(Time::ZERO, &clock);
+    engine.step(Time::ZERO, WallTime::ZERO, &clock);
     let with_one = compiled();
     drop(second);
-    engine.step(Time::ZERO, &clock);
+    engine.step(Time::ZERO, WallTime::ZERO, &clock);
 
     assert_eq!((with_one, compiled()), (1, 0));
 }
@@ -472,7 +472,7 @@ fn code_whose_blob_is_freed_makes_nothing() {
     let echo = Declared::of::<echo::Echo>();
     let was_made = runtime.made(id, echo).is_some();
     drop(code);
-    engine.step(Time::ZERO, &Monotonic::new());
+    engine.step(Time::ZERO, WallTime::ZERO, &Monotonic::new());
 
     assert_eq!((was_made, runtime.made(id, echo).is_some()), (true, false));
 }
@@ -663,13 +663,13 @@ fn a_guests_ask_for_a_request_it_holds_inherits_the_requests_deadline() {
     };
     let clock = Monotonic::new();
     while !engine.is_idle() {
-        engine.step(Time::ZERO, &clock);
+        engine.step(Time::ZERO, WallTime::ZERO, &clock);
     }
     let waiting = probed(&engine, prober);
 
-    engine.step(PROBE_DUE, &clock);
+    engine.step(PROBE_DUE, WallTime::ZERO, &clock);
     while !engine.is_idle() {
-        engine.step(PROBE_DUE, &clock);
+        engine.step(PROBE_DUE, WallTime::ZERO, &clock);
     }
 
     assert_eq!(waiting, (Vec::new(), Vec::new()), "nothing comes before the deadline");

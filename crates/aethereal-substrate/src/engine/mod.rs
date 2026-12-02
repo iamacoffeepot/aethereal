@@ -49,7 +49,7 @@ use aethereal_actor::pins::{self, Change};
 use aethereal_actor::{
     Above, ActorName, Arena, BlobHash, Bytes, Cycling, Entry, Figures, Gift, Guests, Instances, JobType, Keeping,
     KeptLog, Links, MailId, Maker, NoGuests, Process, Puts, Refused, Runs, SeatNumber, Seated, Seats, Sleep, Submitted,
-    Time, Unfit,
+    Time, Unfit, WallTime,
 };
 use aethereal_data::{ActorPath, KindId};
 use ask::Waiting;
@@ -152,6 +152,9 @@ pub struct Engine {
     /// The time the host passed in with the last step planned, which its turns read: [`Time::ZERO`] before the first
     /// (ADR-0011, ADR-0018).
     now: Time,
+    /// The wall time the host passed in with the last step planned, which its turns read: [`WallTime::ZERO`] before
+    /// the first (ADR-0001).
+    wall_time: WallTime,
     /// The most bytes one read of a piece of mail may allocate.
     /// Whether its turns are recorded: from when a harness seats the outside (ADR-0036).
     #[cfg(any(test, feature = "harness"))]
@@ -332,6 +335,8 @@ pub struct Reading<'a> {
     slice: u64,
     /// The time the step carries (ADR-0018).
     now: Time,
+    /// The wall time the step carries (ADR-0001).
+    wall_time: WallTime,
     /// The stages of the chassis's cycle (ADR-0020).
     cycle: &'a [Cycling],
     /// The log as the step began, which turns read (ADR-0044).
@@ -453,6 +458,7 @@ impl Engine {
             recent: 0,
             step: 0,
             now: Time::ZERO,
+            wall_time: WallTime::ZERO,
             #[cfg(any(test, feature = "harness"))]
             recording: false,
             #[cfg(any(test, feature = "harness"))]

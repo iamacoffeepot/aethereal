@@ -35,6 +35,12 @@ pub struct Pong {
     pub n: u64,
 }
 
+/// A ping that asks the timekeeper for its turn's wall time, which it answers as a pong of milliseconds since the Unix
+/// epoch.
+#[derive(Plain)]
+#[kind(name = "aether.guest.wall_ping")]
+pub struct WallPing;
+
 /// Some text, which an echo answers with a pong of how many bytes it holds: past the engine's read limit, mail its
 /// receiver cannot read (ADR-0017). It is text, not bytes, as bytes cross between actors only as a blob, which keeps
 /// mail small (ADR-0042).
@@ -427,7 +433,8 @@ impl Apprentice {
     }
 }
 
-/// An actor that tells each actor that pings it the time its turn reads, in nanoseconds, as a pong (ADR-0018).
+/// An actor that tells each actor that pings it the time its turn reads, in nanoseconds, as a pong (ADR-0018), and
+/// each that wall-pings it the wall time its turn reads, in milliseconds since the Unix epoch (ADR-0001).
 #[derive(Bound, Portability)]
 #[kind(name = "aether.guest.timekeeper")]
 pub struct Timekeeper;
@@ -441,6 +448,14 @@ impl Timekeeper {
     #[tell]
     fn ping(&mut self, _: Ping, turn: &mut Turn<'_, Self, Speaks<(Pong,)>>) -> Result<(), Fault> {
         let n = turn.now().nanos();
+        turn.to(*turn.from()).send(&Pong { n })?;
+
+        Ok(())
+    }
+
+    #[tell]
+    fn wall_ping(&mut self, _: WallPing, turn: &mut Turn<'_, Self, Speaks<(Pong,)>>) -> Result<(), Fault> {
+        let n = turn.wall_time().millis();
         turn.to(*turn.from()).send(&Pong { n })?;
 
         Ok(())

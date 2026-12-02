@@ -152,7 +152,7 @@ pub use stream::{
     Enough, More, Number, Open, Part, Serving, Stream, StreamKey, Streamed, Streaming, Streams, Taken, Unsent,
 };
 pub use subscribers::Subscribers;
-pub use time::Time;
+pub use time::{Time, WallTime};
 #[cfg(feature = "std")]
 pub use tuning::{ReadTuning, Tunable, Tune, Tuned, Tunes, Tuning};
 #[cfg(feature = "std")]

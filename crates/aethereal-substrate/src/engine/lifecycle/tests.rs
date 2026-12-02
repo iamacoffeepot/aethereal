@@ -9,7 +9,7 @@ use crate::stages::key;
 use aethereal_actor::Beginning;
 use aethereal_actor::{
     Answered, Anywhere, Cycle, Drained, Fault, Held, Later, Own, Present, Render, Stage, Start, Stop, Tick, Time, Turn,
-    actor, path,
+    WallTime, actor, path,
 };
 use aethereal_data::PathSegment;
 use aethereal_data::{Bound, Kind, KindId, KindName, Plain};
@@ -211,7 +211,7 @@ fn engine(roots: &[(u64, OnStart, &[Note])]) -> Engine {
 
 /// Runs one step and answers with what its turns show, sorted: turns of one step run in no order these tests read.
 fn step(engine: &mut Engine) -> Vec<Seen> {
-    engine.step(Time::ZERO, &Stopped);
+    engine.step(Time::ZERO, WallTime::ZERO, &Stopped);
     let mut shown = seen(engine);
     shown.sort();
 
@@ -397,7 +397,7 @@ fn cycling<C: Cycle>(limit: Duration) -> Engine {
 
 /// Runs one step at `nanos` and answers with what its turns show.
 fn step_at(engine: &mut Engine, nanos: u64) -> Vec<Seen> {
-    engine.step(Time::from_nanos(nanos), &Stopped);
+    engine.step(Time::from_nanos(nanos), WallTime::ZERO, &Stopped);
 
     seen(engine)
 }
@@ -567,7 +567,7 @@ fn an_actor_that_subscribes_to_a_stage_its_engine_does_not_run_is_refused_where_
         let Ok(id) = engine.add_root::<Nest>(&(), Note::Nothing) else {
             panic!("the nest begins");
         };
-        engine.step(Time::ZERO, &Stopped);
+        engine.step(Time::ZERO, WallTime::ZERO, &Stopped);
         let Some(nest) = engine.table().seat(id).and_then(|seat| engine.state::<Nest>(Seated { id, seat })) else {
             panic!("the nest is live");
         };

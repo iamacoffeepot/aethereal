@@ -37,6 +37,13 @@ Reasons live in ADR text in this repository. A reference to an issue or decision
 3. **Pumped, single-threaded, non-blocking.** The scheduler has a mode in which one thread runs it by calling a pump, and that mode is complete: nothing in the engine blocks a thread, sleeps, or waits on another thread to make progress. Threads are an optimisation a native host adds on top of the same scheduler.
 4. **Time and devices are handed in.** The engine does not read a clock or drive a future to completion. The host passes time in, and passes in devices it has already set up (a GPU device, an audio output), however it had to wait for them.
 
+   A step carries two times, both the host's, each read once as the host begins the step, and every turn of the step reads the same two (`Engine::step(now, wall_time, clock)`):
+
+   - **The step's time**, `turn.now()`, a `Time`: nanoseconds on the host's monotonic clock, from a moment of its choosing. It never goes back, and it is what deadlines, timers, and how long something took are measured on.
+   - **The wall time**, `turn.wall_time()`, a `WallTime`: milliseconds since the Unix epoch, `1970-01-01T00:00:00Z`. It says what moment of the calendar it is, so it is what an actor dates what it records by. It goes back when the host's wall clock is set back, so nothing is measured on it.
+
+   The native host reads the wall time from `SystemTime` and a browser host from `Date.now()`, each in the chassis that owns its clock. A guest reads both through its host, as it reads everything else of its step. A test hands the engine both times it reasons about: the harness's bench steps at the Unix epoch until the test sets another wall time, and a native host a test runs can be given a fixed one (`WallClock::Fixed`). No actor reads `SystemTime` itself.
+
 Rules 3 and 4 cover calls that compile for wasm32 and fail only when run there (`Instant::now`, `thread::spawn`, `thread::sleep`), so the build alone does not catch them. `clippy.toml` lists them as `disallowed-methods`; a host crate that owns the real clock or real threads allows the call with a stated reason.
 
 ## Consequences

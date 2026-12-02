@@ -1194,6 +1194,14 @@ macro_rules! delegate_seat_common {
             self.seat.table.now()
         }
 
+        /// The wall time this turn's step carries, the host's wall clock as it began the step: the same for every turn
+        /// of the step, and what dates what the actor records. Never a measure of how long something took: that is
+        /// [`Self::now`]'s (ADR-0001).
+        #[must_use]
+        pub fn wall_time(&self) -> $crate::WallTime {
+            self.seat.table.wall_time()
+        }
+
         /// A reference to this actor, typed by its type: what it hands others to send to it, or looks beneath for a
         /// child of its own (ADR-0022).
         #[must_use]

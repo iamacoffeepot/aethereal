@@ -1,7 +1,7 @@
 //! The chassis's tests: workers leave what one thread leaves.
 
 use super::*;
-use aethereal_actor::{Beginning, Fault, Level, Recursive, Seated, Time, Turn, actor};
+use aethereal_actor::{Beginning, Fault, Level, Recursive, Seated, Time, Turn, WallTime, actor};
 use aethereal_data::{ActorId, Kind, PathSegment, Plain};
 use aethereal_substrate::child_id;
 use std::iter;
@@ -113,7 +113,7 @@ fn workers_leave_what_one_thread_leaves() {
         assert_eq!(alone_fans.len(), 1 + usize::try_from(CHILDREN).unwrap_or(usize::MAX));
         let clock = Monotonic::new();
         while !alone.is_idle() {
-            alone.step(Time::ZERO, &clock);
+            alone.step(Time::ZERO, WallTime::ZERO, &clock);
         }
 
         let Some(four) = NonZeroUsize::new(4) else {
@@ -143,12 +143,12 @@ fn a_worker_the_plan_keeps_awake_is_not_parked_by_a_step_split_among_fewer() {
     let mut pool = Pool::new(four, &clock);
     let all = Workers { active: 4, max: 4, wake_nanos: 0, split: SplitCost::NONE };
     let two = Workers { active: 2, max: 2, ..all };
-    step(&mut engine, &mut pool, clock, all);
-    let spread = step(&mut engine, &mut pool, clock, all);
+    step(&mut engine, &mut pool, clock, WallClock::Fixed(WallTime::ZERO), all);
+    let spread = step(&mut engine, &mut pool, clock, WallClock::Fixed(WallTime::ZERO), all);
     assert_eq!(spread.sharing, 4);
 
     let parks = pool.measured().parks;
-    let fewer = step(&mut engine, &mut pool, clock, two);
+    let fewer = step(&mut engine, &mut pool, clock, WallClock::Fixed(WallTime::ZERO), two);
     assert_eq!(fewer.sharing, 2);
     assert_eq!(pool.measured().parks, parks);
 }

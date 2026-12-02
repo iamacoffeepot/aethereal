@@ -41,7 +41,7 @@ use crate::{
 };
 use crate::{
     Effect, OldState, Owed, Owes, Proof, Proving, Relying, Runs, SeatNumber, Seated, Seats, SenderType, Table, Time,
-    Turning, Unfit, What,
+    Turning, Unfit, WallTime, What,
 };
 use crate::{HandledList, HeldAt, TakeOverError, Upgrade, Upgrades};
 use crate::{holders, pins};
@@ -319,6 +319,8 @@ pub struct Calls {
     pub put: fn(Vec<u8>) -> Result<BlobId, Refused>,
     /// The time the step carries, in nanoseconds on the host's clock (ADR-0018).
     pub now: extern "C" fn() -> u64,
+    /// The wall time the step carries, in milliseconds since the Unix epoch (ADR-0001).
+    pub wall_time: extern "C" fn() -> u64,
     /// Whether the engine's lifecycle runs the stage of the kind of these bits, its plain bytes read as little-endian:
     /// one when it does (ADR-0020).
     pub runs_stage: extern "C" fn(u64) -> u32,
@@ -1867,6 +1869,11 @@ impl Table for Host {
         Time::from_nanos((self.calls.now)())
     }
 
+    /// The step's wall time, asked of the host, which was handed it with the step.
+    fn wall_time(&self) -> WallTime {
+        WallTime::from_millis((self.calls.wall_time)())
+    }
+
     /// Whether the stage is run, asked of the host, which holds the engine's cycle.
     fn runs_stage(&self, stage: KindId) -> bool {
         (self.calls.runs_stage)(u64::from_le_bytes(stage.plain_bytes())) == 1
@@ -1988,6 +1995,7 @@ macro_rules! guest {
                 safe fn aethereal_blob_hash(engine: u32, bits: u64, at: u32) -> u32;
                 safe fn aethereal_put(at: u32, len: u32, id: u32) -> u64;
                 safe fn aethereal_now() -> u64;
+                safe fn aethereal_wall_time() -> u64;
                 safe fn aethereal_runs_stage(stage: u64) -> u32;
                 safe fn aethereal_head(kind: u32, len: u32, blob: u32) -> u32;
                 safe fn aethereal_recent_len(since: u64) -> u32;
@@ -2032,6 +2040,7 @@ macro_rules! guest {
                 blob_hash: aethereal_blob_hash,
                 put,
                 now: aethereal_now,
+                wall_time: aethereal_wall_time,
                 runs_stage: aethereal_runs_stage,
                 head: aethereal_head,
                 recent_len: aethereal_recent_len,

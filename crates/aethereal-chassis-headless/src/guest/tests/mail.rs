@@ -16,7 +16,7 @@ fn a_native_actor_and_a_guest_answer_each_other() {
     };
     let clock = Monotonic::new();
     while !engine.is_idle() {
-        engine.step(Time::ZERO, &clock);
+        engine.step(Time::ZERO, WallTime::ZERO, &clock);
     }
 
     assert_eq!(state::<Pinger>(&engine, pinger).pongs, 10);
@@ -86,7 +86,7 @@ fn a_guest_answers_a_native_actors_request() {
     };
     let clock = Monotonic::new();
     while !engine.is_idle() {
-        engine.step(Time::ZERO, &clock);
+        engine.step(Time::ZERO, WallTime::ZERO, &clock);
     }
 
     assert_eq!(state::<Questioner>(&engine, questioner).questioned, [(0, 0), (10, 1)]);
@@ -187,7 +187,7 @@ fn a_guest_holds_a_request_and_its_asker_hears_what_became_of_it() {
         }
         let clock = Monotonic::new();
         while !engine.is_idle() {
-            engine.step(Time::ZERO, &clock);
+            engine.step(Time::ZERO, WallTime::ZERO, &clock);
         }
 
         let mut petitioned = Vec::new();
@@ -264,7 +264,7 @@ fn a_guest_s_run_of_mail_after_other_mail_holds_its_own_references() {
     };
     let clock = Monotonic::new();
     while !engine.is_idle() {
-        engine.step(Time::ZERO, &clock);
+        engine.step(Time::ZERO, WallTime::ZERO, &clock);
     }
 
     assert_eq!(state::<Shelving>(&engine, shelving).shelved, [3, 103, 104]);
@@ -334,7 +334,7 @@ fn a_guest_asks_and_is_handed_what_became_of_each_request_with_what_it_kept() {
         };
         let clock = Monotonic::new();
         while !engine.is_idle() {
-            engine.step(Time::ZERO, &clock);
+            engine.step(Time::ZERO, WallTime::ZERO, &clock);
         }
 
         let mut heard = state::<Inquirer>(&engine, inquirer).heard.clone();
@@ -393,7 +393,7 @@ fn a_guest_asks_in_its_begin_and_so_does_a_child_its_begin_stands_up() {
         };
         let clock = Monotonic::new();
         while !engine.is_idle() {
-            engine.step(Time::ZERO, &clock);
+            engine.step(Time::ZERO, WallTime::ZERO, &clock);
         }
 
         let mut opened = state::<Opening>(&engine, opening).opened.clone();
@@ -449,7 +449,7 @@ fn a_blob_a_guest_s_context_refers_to_is_kept_and_offered_back_with_its_answer()
         };
         let clock = Monotonic::new();
         while !engine.is_idle() {
-            engine.step(Time::ZERO, &clock);
+            engine.step(Time::ZERO, WallTime::ZERO, &clock);
         }
 
         assert_eq!(state::<Stashing>(&engine, stashing).stashed, [(3, Ok(0))], "{parts} parts, {hops} hops");
@@ -515,7 +515,7 @@ fn a_blob_mailed_to_a_guest_and_handed_on_in_a_native_child_s_config_is_kept_and
         };
         let clock = Monotonic::new();
         while !engine.is_idle() {
-            engine.step(Time::ZERO, &clock);
+            engine.step(Time::ZERO, WallTime::ZERO, &clock);
         }
 
         assert_eq!(state::<Lender>(&engine, lender).lent, [203], "{parts} parts, {hops} hops");
@@ -582,7 +582,7 @@ fn a_guest_that_closes_answers_nothing_after() {
     let echo = Seated { id: echo, seat };
     let clock = Monotonic::new();
     while !engine.is_idle() {
-        engine.step(Time::ZERO, &clock);
+        engine.step(Time::ZERO, WallTime::ZERO, &clock);
     }
 
     let failed = engine.log(echo).any(|entry| matches!(entry, aethereal_actor::Entry::Failed(_)));
@@ -662,7 +662,7 @@ fn each_of_a_batch_of_callers_is_answered_once() {
     }
     let clock = Monotonic::new();
     while !engine.is_idle() {
-        engine.step(Time::ZERO, &clock);
+        engine.step(Time::ZERO, WallTime::ZERO, &clock);
     }
 
     let answered: Vec<(u64, Vec<u64>)> = callers
@@ -754,10 +754,58 @@ fn a_guest_s_turn_reads_the_time_its_step_was_given() {
         panic!("the asker begins");
     };
     let clock = Monotonic::new();
-    engine.step(Time::from_nanos(5), &clock);
-    engine.step(Time::from_nanos(9), &clock);
+    engine.step(Time::from_nanos(5), WallTime::ZERO, &clock);
+    engine.step(Time::from_nanos(9), WallTime::ZERO, &clock);
 
     assert_eq!(state::<TimeAsker>(&engine, asker).told, 5);
+}
+
+/// A native actor that asks the timekeeper guest its wall time as it begins, and keeps the wall time it was last told,
+/// in milliseconds since the Unix epoch.
+#[derive(aethereal_data::Bound)]
+#[kind(name = "aether.test.wall_time_asker")]
+struct WallTimeAsker {
+    told: u64,
+}
+
+#[actor]
+impl WallTimeAsker {
+    fn begin(_: Volley, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let keeper = ActorPath::from_root(&PathSegment::new(KindName::new("aether.guest.timekeeper"), &()));
+        if let Some(keeper) = turn.resolve(&keeper).and_then(|found| turn.cast::<(echo::WallPing,)>(found)) {
+            turn.to(keeper).send(&echo::WallPing)?;
+        }
+
+        Ok(Self { told: 0 })
+    }
+
+    #[tell]
+    fn pong(&mut self, pong: Pong) -> Result<(), Fault> {
+        self.told = pong.n;
+
+        Ok(())
+    }
+}
+
+#[test]
+fn a_guest_s_turn_reads_the_wall_time_its_step_was_given() {
+    // Catches a guest's host answering its call out for the wall time with anything but the step's: the step's time,
+    // the epoch, or its own wall clock.
+    let Some(parts) = NonZeroUsize::new(1) else {
+        panic!("one is not zero");
+    };
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, 0));
+    let Ok(_) = engine.add_root_from::<echo::Timekeeper>(&code, &(), &echo::EchoConfig) else {
+        panic!("the timekeeper begins");
+    };
+    let Ok(asker) = engine.add_root::<WallTimeAsker>(&(), Volley { pings: 0 }) else {
+        panic!("the asker begins");
+    };
+    let clock = Monotonic::new();
+    engine.step(Time::from_nanos(5), WallTime::from_millis(1_700_000_000_123), &clock);
+    engine.step(Time::from_nanos(9), WallTime::from_millis(1_700_000_000_456), &clock);
+
+    assert_eq!(state::<WallTimeAsker>(&engine, asker).told, 1_700_000_000_123);
 }
 
 #[test]
@@ -778,7 +826,7 @@ fn a_guest_subscribes_to_the_lifecycle_and_asks_the_program_to_stop() {
     engine.start();
     let clock = Monotonic::new();
     for _ in 0..8 {
-        engine.step(Time::ZERO, &clock);
+        engine.step(Time::ZERO, WallTime::ZERO, &clock);
     }
 
     assert_eq!(engine.lifecycle(), aethereal_substrate::Lifecycle::Stopped(aethereal_substrate::Halted::Quit));

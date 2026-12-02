@@ -25,6 +25,12 @@ impl Clock for Still {
     }
 }
 
+impl WallClock for Still {
+    fn wall_time(&self) -> WallTime {
+        WallTime::ZERO
+    }
+}
+
 /// An actor's empty config.
 #[derive(Plain)]
 #[kind(name = "aether.test.nothing")]

@@ -7,13 +7,13 @@ use super::*;
 use crate::watch::Notice;
 use crate::{ByActor, child_id, path_id};
 use crate::{Clock, Context};
-use aethereal_actor::Time;
 use aethereal_actor::{
     ActorRef, Answered, Anywhere, Ended, Ending, Fault, How, Level, Recursive, Spawn, Table, Turn, Unanswered, Why,
     child, path,
 };
 use aethereal_actor::{Beginning, Declared, Root, Tie};
 use aethereal_actor::{Entry, actor};
+use aethereal_actor::{Time, WallTime};
 use aethereal_data::{ActorId, PathSegment};
 use aethereal_data::{Bound, Kind, KindName, Plain};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -785,7 +785,7 @@ fn fusing(hops: usize, to_self: &[Note]) -> (Engine, ActorId) {
 
 /// Runs one step and answers with what its turns show.
 fn step(engine: &mut Engine) -> Vec<Seen> {
-    engine.step(Time::ZERO, &Stopped);
+    engine.step(Time::ZERO, WallTime::ZERO, &Stopped);
 
     seen(engine)
 }
@@ -1169,11 +1169,11 @@ fn children_spawned_on_two_workers_each_take_a_seat_of_their_own() {
     let (mut engine, root) =
         engine(&[spawn(2, spawn(4, up(mark(1)))), spawn(3, spawn(5, up(mark(2)))), tell(3, spawn(6, up(mark(3))))]);
     let clock = Ticking::default();
-    engine.step(Time::ZERO, &clock);
+    engine.step(Time::ZERO, WallTime::ZERO, &clock);
     let _ = engine.take_turned();
 
     let workers = Workers { active: 2, max: 2, wake_nanos: 0, split: SplitCost::NONE };
-    let Split::Shares(shares) = engine.plan(workers, Time::ZERO).into_split() else {
+    let Split::Shares(shares) = engine.plan(workers, Time::ZERO, WallTime::ZERO).into_split() else {
         panic!("two workers share the step");
     };
     assert_eq!(shares.len(), 2);
@@ -1206,11 +1206,11 @@ fn keys_used_on_two_workers_stay_taken_after_their_children_have_ended() {
         later(later(later(tell(3, spawn(30, up(again())))))),
     ]);
     let clock = Ticking::default();
-    engine.step(Time::ZERO, &clock);
+    engine.step(Time::ZERO, WallTime::ZERO, &clock);
     let _ = engine.take_turned();
 
     let workers = Workers { active: 2, max: 2, wake_nanos: 0, split: SplitCost::NONE };
-    let Split::Shares(shares) = engine.plan(workers, Time::ZERO).into_split() else {
+    let Split::Shares(shares) = engine.plan(workers, Time::ZERO, WallTime::ZERO).into_split() else {
         panic!("two workers share the step");
     };
     let reading = engine.reading();
@@ -1244,11 +1244,11 @@ fn children_seated_in_a_part_another_worker_ran_are_kept() {
         spawn(3, spawn(30, hi())),
     ]);
     let clock = Ticking::default();
-    engine.step(Time::ZERO, &clock);
+    engine.step(Time::ZERO, WallTime::ZERO, &clock);
     let _ = engine.take_turned();
 
     let workers = Workers { active: 2, max: 2, wake_nanos: 0, split: SplitCost::NONE };
-    let Split::Shares(shares) = engine.plan(workers, Time::ZERO).into_split() else {
+    let Split::Shares(shares) = engine.plan(workers, Time::ZERO, WallTime::ZERO).into_split() else {
         panic!("two workers share the step");
     };
     let reading = engine.reading();
@@ -1400,6 +1400,7 @@ fn run_sees_its_own_spawns_and_endings_and_no_other_turn_does() {
         sees: Sees::Run(&run),
         blobs: &engine.blobs,
         now: Time::ZERO,
+        wall_time: WallTime::ZERO,
         cycle: &[],
         log: &engine.log,
         stats: &engine.stats,
@@ -1421,6 +1422,7 @@ fn run_sees_its_own_spawns_and_endings_and_no_other_turn_does() {
         sees: Sees::Step,
         blobs: &engine.blobs,
         now: Time::ZERO,
+        wall_time: WallTime::ZERO,
         cycle: &[],
         log: &engine.log,
         stats: &engine.stats,
@@ -1452,6 +1454,7 @@ fn a_child_that_ended_in_a_run_is_not_found_by_its_later_turns() {
         sees,
         blobs: &engine.blobs,
         now: Time::ZERO,
+        wall_time: WallTime::ZERO,
         cycle: &[],
         log: &engine.log,
         stats: &engine.stats,
@@ -1492,7 +1495,7 @@ fn run_fuses_its_first_piece_and_mails_the_rest() {
 /// and answers with what its turns show.
 fn step_on(engine: &mut Engine, workers: usize, clock: &Ticking) -> Vec<Seen> {
     let workers = Workers { active: workers, max: workers, wake_nanos: 0, split: SplitCost::NONE };
-    match engine.plan(workers, Time::ZERO).into_split() {
+    match engine.plan(workers, Time::ZERO, WallTime::ZERO).into_split() {
         Split::Whole(whole) => {
             let left = engine.run_whole(whole, clock);
             engine.apply_whole(left);
@@ -1841,7 +1844,7 @@ fn references_held_or_dropped_between_steps_are_counted() {
         panic!("five bytes fit");
     };
     drop(dropped);
-    engine.step(Time::ZERO, &Stopped);
+    engine.step(Time::ZERO, WallTime::ZERO, &Stopped);
 
     assert_eq!(engine.blobs_held(), (1, 3));
     assert_eq!(engine.blob(&kept), Some(&[1, 2, 3][..]));
@@ -1864,8 +1867,8 @@ fn one_engine_sums_only_the_changes_to_its_own_blobs() {
     };
     assert_eq!(blob.id().bits(), other.id().bits(), "the two engines number their first blobs alike");
     drop(other);
-    kept.step(Time::ZERO, &Stopped);
-    dropping.step(Time::ZERO, &Stopped);
+    kept.step(Time::ZERO, WallTime::ZERO, &Stopped);
+    dropping.step(Time::ZERO, WallTime::ZERO, &Stopped);
 
     assert_eq!(kept.blobs_held(), (1, 3));
     assert_eq!(dropping.blobs_held(), (0, 0));
@@ -1959,36 +1962,62 @@ struct ClockedConfig {
     to_self: Note,
 }
 
+/// The times a turn read: its step's, and its step's wall time (ADR-0001, ADR-0018).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.test.read_times")]
+struct ReadTimes {
+    nanos: u64,
+    wall_millis: u64,
+}
+
+impl ReadTimes {
+    /// The times a turn of a step given `nanos` by [`step_at`] reads.
+    const fn at(nanos: u64) -> Self {
+        Self { nanos, wall_millis: wall_at(nanos).millis() }
+    }
+}
+
+/// The wall time the tests hand the step whose time is `nanos`: a moment in 2023, moving as the step's time does, so
+/// a turn that read either time of another step reads a pair no step was given.
+const fn wall_at(nanos: u64) -> WallTime {
+    WallTime::from_millis(1_700_000_000_000 + nanos)
+}
+
+/// Steps `engine` at the time `nanos`, and the wall time [`wall_at`] says.
+fn step_at(engine: &mut Engine, nanos: u64) {
+    engine.step(Time::from_nanos(nanos), wall_at(nanos), &Stopped);
+}
+
 /// What a clocked actor's closing turn tells its parent, since its state ends with it: the times it read, and how many
 /// bytes the blob it put as it began holds.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.test.finished")]
 struct Finished {
     number: u64,
-    began: u64,
-    turns: Vec<u64>,
-    ended: u64,
+    began: ReadTimes,
+    turns: Vec<ReadTimes>,
+    ended: ReadTimes,
     bytes: u64,
 }
 
-/// An actor that keeps the time each of its turns reads, and puts a blob of three bytes as it begins, which its closing
-/// turn reads (ADR-0014, ADR-0018): it acts on `Order::Twins` and `Order::Close`.
+/// An actor that keeps the times each of its turns reads, and puts a blob of three bytes as it begins, which its
+/// closing turn reads (ADR-0014, ADR-0018): it acts on `Order::Twins` and `Order::Close`.
 #[derive(Bound)]
 #[kind(name = "aether.test.clocked")]
 struct Clocked {
     number: u64,
     blob: Bytes,
-    /// The time its `begin` read, in nanoseconds.
-    began: u64,
-    /// The time each turn over a note read, in nanoseconds, in order.
-    turns: Vec<u64>,
+    /// The times its `begin` read.
+    began: ReadTimes,
+    /// The times each turn over a note read, in order.
+    turns: Vec<ReadTimes>,
 }
 
 #[actor(key = u64, parent = Recursive, spawns(Self))]
 impl Clocked {
     fn begin(config: ClockedConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let ClockedConfig { number, to_self } = config;
-        let began = turn.now().nanos();
+        let began = ReadTimes { nanos: turn.now().nanos(), wall_millis: turn.wall_time().millis() };
         let Ok(blob) = turn.put(vec![7; 3]) else {
             return Err(Fault::new(&said(Word::NoRoom))?);
         };
@@ -1999,7 +2028,7 @@ impl Clocked {
 
     #[tell]
     fn note(&mut self, note: Note, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.turns.push(turn.now().nanos());
+        self.turns.push(ReadTimes { nanos: turn.now().nanos(), wall_millis: turn.wall_time().millis() });
         match note.first() {
             Some(Order::Twins) => {
                 for number in [2, 3] {
@@ -2021,7 +2050,8 @@ impl Clocked {
     fn end(self, turn: &mut Ending<'_, Self>) -> Result<(), Fault> {
         let bytes = length(turn.read(&self.blob));
         let Self { number, began, turns, .. } = self;
-        let finished = Finished { number, began, turns, ended: turn.now().nanos(), bytes };
+        let ended = ReadTimes { nanos: turn.now().nanos(), wall_millis: turn.wall_time().millis() };
+        let finished = Finished { number, began, turns, ended, bytes };
         if let Some(parent) = turn.parent() {
             turn.to(parent).send(&finished)?;
         }
@@ -2032,14 +2062,20 @@ impl Clocked {
 
 /// What the clocked actor `number` tells its parent, having begun at 5, turned at 9, and closed at 12.
 fn finished(number: u64) -> Seen {
-    Seen::Finished(Finished { number, began: 5, turns: vec![9], ended: 12, bytes: 3 })
+    Seen::Finished(Finished {
+        number,
+        began: ReadTimes::at(5),
+        turns: vec![ReadTimes::at(9)],
+        ended: ReadTimes::at(12),
+        bytes: 3,
+    })
 }
 
 #[test]
-fn every_turn_reads_the_time_its_step_was_given_and_a_closing_turn_reads_blobs() {
-    // Catches a turn, a `begin` run inside one, or a closing turn reading a time other than its step's: one kept from
-    // an earlier step, or none, as the bare table a closing turn was handed holds, which also held no blob for it to
-    // read. A root made before any step reads the host's first moment.
+fn every_turn_reads_the_times_its_step_was_given_and_a_closing_turn_reads_blobs() {
+    // Catches a turn, a `begin` run inside one, or a closing turn reading a time or a wall time other than its step's:
+    // one kept from an earlier step, or none, as the bare table a closing turn was handed holds, which also held no
+    // blob for it to read. A root made before any step reads the host's first moment and the Unix epoch.
     let Some(parts) = NonZeroUsize::new(4) else {
         panic!("four is not zero");
     };
@@ -2049,22 +2085,23 @@ fn every_turn_reads_the_time_its_step_was_given_and_a_closing_turn_reads_blobs()
     let Ok(root) = engine.add_root::<Clocked>(&1, config) else {
         panic!("the root begins");
     };
-    assert_eq!(state::<Clocked>(&engine, root).began, 0);
+    assert_eq!(state::<Clocked>(&engine, root).began, ReadTimes { nanos: 0, wall_millis: 0 });
 
-    engine.step(Time::from_nanos(5), &Stopped);
+    step_at(&mut engine, 5);
     assert_eq!(seen(&mut engine), [got(1, twins())]);
-    assert_eq!(state::<Clocked>(&engine, root).turns, [5]);
-    engine.step(Time::from_nanos(9), &Stopped);
+    assert_eq!(state::<Clocked>(&engine, root).turns, [ReadTimes::at(5)]);
+    step_at(&mut engine, 9);
     assert_eq!(sorted(seen(&mut engine)), [got(2, close()), got(3, close())]);
-    engine.step(Time::from_nanos(12), &Stopped);
+    step_at(&mut engine, 12);
     assert_eq!(sorted(seen(&mut engine)), [closed(2), closed(3)]);
-    engine.step(Time::from_nanos(15), &Stopped);
+    step_at(&mut engine, 15);
     assert_eq!(sorted(seen(&mut engine)), [finished(2), finished(3)]);
 }
 
 #[test]
-fn the_workers_of_a_shared_step_read_the_time_it_was_planned_with() {
-    // Catches the workers of a step shared among them reading another time than the one the host planned it with.
+fn the_workers_of_a_shared_step_read_the_times_it_was_planned_with() {
+    // Catches the workers of a step shared among them reading another time or wall time than the ones the host
+    // planned it with.
     let Some(parts) = NonZeroUsize::new(4) else {
         panic!("four is not zero");
     };
@@ -2080,14 +2117,14 @@ fn the_workers_of_a_shared_step_read_the_time_it_was_planned_with() {
     });
 
     let workers = Workers { active: 2, max: 2, wake_nanos: 0, split: SplitCost::NONE };
-    let Split::Shares(shares) = engine.plan(workers, Time::from_nanos(7)).into_split() else {
+    let Split::Shares(shares) = engine.plan(workers, Time::from_nanos(7), wall_at(7)).into_split() else {
         panic!("two workers share the step");
     };
     let reading = engine.reading();
     let done = shares.into_iter().map(|share| reading.run(share, &Stopped)).collect();
     engine.apply(done);
     for root in roots {
-        assert_eq!(state::<Clocked>(&engine, root).turns, [7]);
+        assert_eq!(state::<Clocked>(&engine, root).turns, [ReadTimes::at(7)]);
     }
 }
 
@@ -2358,7 +2395,7 @@ fn seeing(oracle: impl FnOnce(&mut Engine)) -> Vec<Seen> {
         panic!("the seer begins");
     };
     for _ in 0..3 {
-        engine.step(Time::ZERO, &Stopped);
+        engine.step(Time::ZERO, WallTime::ZERO, &Stopped);
     }
 
     // The record notes an item before it is decoded, so a turn that heard it is one that did not fail.
@@ -2444,7 +2481,7 @@ fn an_actor_asked_through_a_reference_to_it_answers_as_its_type_says() {
         panic!("the pilgrim begins");
     };
     for _ in 0..3 {
-        engine.step(Time::ZERO, &Stopped);
+        engine.step(Time::ZERO, WallTime::ZERO, &Stopped);
     }
 
     // The record notes an item before it is decoded, so a turn that heard it is one that did not fail.
@@ -2734,7 +2771,7 @@ fn a_turn_is_handed_its_parent_typed_by_where_its_type_stands() {
     let mut engine = setup.ready();
     engine.record_turns();
     for _ in 0..2 {
-        engine.step(Time::ZERO, &Stopped);
+        engine.step(Time::ZERO, WallTime::ZERO, &Stopped);
     }
 
     // Every actor here has no key, so only the path says a note reached the barracks and not the squad itself.

@@ -3,10 +3,10 @@
 use super::super::*;
 use crate::Clock;
 use crate::{Closed, Feed};
-use aethereal_actor::Time;
 use aethereal_actor::{Beginning, Given, Resource};
 use aethereal_actor::{Controller, Fault, Handle, Recursive, Source, Turn};
 use aethereal_actor::{Entry, actor};
+use aethereal_actor::{Time, WallTime};
 use aethereal_data::PathSegment;
 use aethereal_data::{Bound, Kind, Plain};
 use std::mem;
@@ -165,7 +165,7 @@ fn add(
 /// Steps the engine until it is idle.
 fn settle(engine: &mut Engine) {
     for _ in 0..16 {
-        engine.step(Time::ZERO, &Stopped);
+        engine.step(Time::ZERO, WallTime::ZERO, &Stopped);
     }
 }
 

@@ -1,5 +1,5 @@
 use crate::{Clock, Engine};
-use aethereal_actor::{Against, Time};
+use aethereal_actor::{Against, Time, WallTime};
 use std::num::NonZeroUsize;
 
 /// A clock that never moves.
@@ -26,7 +26,7 @@ fn the_blob_figure_tracks_puts_and_frees_against_the_budget() {
     let both = engine.engine_stats().blobs;
 
     drop(dropped);
-    engine.step(Time::ZERO, &Stopped);
+    engine.step(Time::ZERO, WallTime::ZERO, &Stopped);
     let one = engine.engine_stats().blobs;
 
     assert_eq!((both, one), (Against { bytes: 8, most: 1 << 20 }, Against { bytes: 3, most: 1 << 20 }));

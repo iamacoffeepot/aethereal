@@ -9,7 +9,7 @@ use crate::event::{Button, Event, Mode, Subscribe, Surface};
 use crate::host::{Hosting, InitialWindow, InitialWindows, Opening, WindowFeed};
 use crate::window::{Window, WindowId};
 use crate::windows::*;
-use aethereal_actor::{ActorRef, Actors, Answered, Beginning, Fault, Table, Time, actor, path};
+use aethereal_actor::{ActorRef, Actors, Answered, Beginning, Fault, Table, Time, WallTime, actor, path};
 use aethereal_data::{ActorPath, Bound, DecodeError, Encode, Kind, KindId, PathSegment};
 use aethereal_substrate::harness::{Arrival, Askable, Bench, Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Clock, Engine, Host, Setup, Unbuilt};
@@ -28,7 +28,7 @@ impl Clock for Still {
 fn run(engine: &mut Engine) {
     engine.bring();
     while !engine.is_idle() {
-        engine.step(Time::from_nanos(0), &Still);
+        engine.step(Time::from_nanos(0), WallTime::ZERO, &Still);
         engine.bring();
     }
 }
