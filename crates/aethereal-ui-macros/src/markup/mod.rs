@@ -80,10 +80,16 @@ pub struct Event {
     pub call: Call,
 }
 
+/// One copied argument passed in an event binding: a literal (`0`, `true`) or a reference (`item.id`, `Tool::Pen`).
+pub enum CallArg {
+    Literal(TokenStream),
+    Reference(Reference),
+}
+
 /// What an event names.
 pub enum Call {
-    /// A method of the screen, and the arguments the view copies: `self.select(item.id)`.
-    Method { this: Token![self], method: Ident, arguments: Vec<Reference> },
+    /// A method of the screen, and the arguments the view copies: `self.select(item.id)` or `self.pick_size(0)`.
+    Method { this: Token![self], method: Ident, arguments: Vec<CallArg> },
     /// One of a composite's `raises`, passed on: `click`.
     Raise(Ident),
 }
@@ -105,11 +111,33 @@ pub enum Naming {
     Named(Ident),
 }
 
+/// A boolean condition in `show:`: a reference, its negation, or equality/inequality against a value.
+pub enum Condition {
+    /// `show: self.unlocked()`
+    True(Reference),
+    /// `show: !self.expanded`
+    Not(Token![!], Reference),
+    /// `show: self.tab == BarTab::New`
+    Equal(Reference, Value),
+    /// `show: self.tab != BarTab::New`
+    NotEqual(Reference, Value),
+}
+
+impl Condition {
+    /// Where this condition starts, for spans on generated `if` statements.
+    pub fn span(&self) -> Span {
+        match self {
+            Self::True(reference) | Self::Equal(reference, ..) | Self::NotEqual(reference, ..) => reference.span(),
+            Self::Not(bang, _) => bang.span,
+        }
+    }
+}
+
 /// When an element is in the tree.
 pub enum Shown {
     Always,
-    /// While a `bool` is true: `show: self.unlocked()`.
-    While(Reference),
+    /// While a condition holds: `show: self.unlocked()`, `show: !self.expanded`, or `show: self.tab == Tab::New`.
+    While(Condition),
     /// While an `Option` is `Some`, its value named by a local: `show: self.selected_item() as item`.
     Bound(Reference, Ident),
 }

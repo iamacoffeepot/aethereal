@@ -12,6 +12,7 @@ use super::text::Text;
 use super::{
     Call, Drag, Dropping, Element, Event, Field, Kind, Look, Memo, Naming, Raising, Repeat, Rest, Shown, Value,
 };
+use super::{CallArg, Condition};
 use crate::style::Property;
 use proc_macro2::Span;
 use syn::parse::{Parse, ParseStream};
@@ -261,7 +262,7 @@ impl Parse for Call {
             let method = input.parse()?;
             let content;
             parenthesized!(content in input);
-            let arguments = Punctuated::<Reference, Token![,]>::parse_terminated_with(&content, Reference::argument)?;
+            let arguments = Punctuated::<CallArg, Token![,]>::parse_terminated_with(&content, call_argument)?;
             return Ok(Self::Method { this, method, arguments: arguments.into_iter().collect() });
         }
         let raise = input.peek(Ident);
@@ -289,16 +290,44 @@ fn look(input: ParseStream<'_>) -> syn::Result<Look> {
     Ok(Look::Extended(path, properties.into_iter().collect()))
 }
 
-/// A `show` setting: a `bool`, or an `Option` and the local `as` names its value.
-fn shown(input: ParseStream<'_>) -> syn::Result<Shown> {
-    let reference = input.parse()?;
-    let bound = input.peek(Token![as]);
-    if !bound {
-        return Ok(Shown::While(reference));
+/// One argument of an event call: a literal (`0`, `-1`, `true`) or a path/field reference (`item.id`, `Tool::Pen`).
+fn call_argument(input: ParseStream<'_>) -> syn::Result<CallArg> {
+    let negative = input.peek(Token![-]) && input.peek2(Lit);
+    let is_lit = (input.peek(Lit) && !input.peek(LitStr)) || negative;
+    if is_lit {
+        let sign = input.parse::<Option<Token![-]>>()?;
+        let literal: Lit = input.parse()?;
+        return Ok(CallArg::Literal(quote::quote!(#sign #literal)));
     }
-    input.parse::<Token![as]>()?;
 
-    Ok(Shown::Bound(reference, input.parse()?))
+    Reference::argument(input).map(CallArg::Reference)
+}
+
+/// A `show` setting: a condition (`self.flag`, `!self.flag`, `self.tab == Tab::New`, `self.tab != Tab::New`), or an
+/// `Option` and the local `as` names its value.
+fn shown(input: ParseStream<'_>) -> syn::Result<Shown> {
+    if input.peek(Token![!]) {
+        let bang = input.parse()?;
+        let reference = input.parse()?;
+        return Ok(Shown::While(Condition::Not(bang, reference)));
+    }
+    let reference = input.parse()?;
+    if input.peek(Token![as]) {
+        input.parse::<Token![as]>()?;
+        return Ok(Shown::Bound(reference, input.parse()?));
+    }
+    if input.peek(Token![==]) {
+        let _ = input.parse::<Token![==]>()?;
+        let rhs = input.parse()?;
+        return Ok(Shown::While(Condition::Equal(reference, rhs)));
+    }
+    if input.peek(Token![!=]) {
+        let _ = input.parse::<Token![!=]>()?;
+        let rhs = input.parse()?;
+        return Ok(Shown::While(Condition::NotEqual(reference, rhs)));
+    }
+
+    Ok(Shown::While(Condition::True(reference)))
 }
 
 /// What a `name` setting names.

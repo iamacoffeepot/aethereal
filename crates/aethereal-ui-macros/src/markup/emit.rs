@@ -51,7 +51,9 @@
 
 use super::check::Scope;
 use super::reference::{Head, Reference};
-use super::{Call, Drag, Dropping, Element, Kind, Look, Memo, Naming, Raising, Repeat, Rest, Shown, Value};
+use super::{
+    Call, CallArg, Condition, Drag, Dropping, Element, Kind, Look, Memo, Naming, Raising, Repeat, Rest, Shown, Value,
+};
 use crate::spans;
 use crate::style;
 use core::cell::RefCell;
@@ -544,7 +546,19 @@ impl<'markup> Emitter<'markup> {
             Shown::Always => push(self.node(child, place, scope, &Styling::Own, &Appended::Nothing)),
             Shown::While(condition) => {
                 let pushed = push(self.node(child, place, scope, &Styling::Own, &Appended::Nothing));
-                quote_spanned!(spans::at(condition.span())=> if #condition { #pushed })
+                let expr = match condition {
+                    Condition::True(read) => quote!(#read),
+                    Condition::Not(_, read) => quote!(!(#read)),
+                    Condition::Equal(lhs, rhs) => {
+                        let rhs = compare_value(rhs);
+                        quote!(#lhs == #rhs)
+                    }
+                    Condition::NotEqual(lhs, rhs) => {
+                        let rhs = compare_value(rhs);
+                        quote!(#lhs != #rhs)
+                    }
+                };
+                quote_spanned!(spans::at(condition.span())=> if #expr { #pushed })
             }
             Shown::Bound(option, local) => {
                 let within = scope.with(local);
@@ -571,7 +585,11 @@ impl<'markup> Emitter<'markup> {
                 if arguments.is_empty() {
                     quote_spanned!(span=> #events::#variant)
                 } else {
-                    quote_spanned!(span=> #events::#variant(#(#arguments),*))
+                    let args = arguments.iter().map(|arg| match arg {
+                        CallArg::Literal(lit) => lit.clone(),
+                        CallArg::Reference(read) => quote!(#read),
+                    });
+                    quote_spanned!(span=> #events::#variant(#(#args),*))
                 }
             }
             (Owner::Composite, Call::Raise(name)) => quote!(#name),
@@ -595,6 +613,15 @@ fn field(element: &Element, name: &str, scope: &Scope) -> TokenStream {
 
 /// A setting's value as its field takes it: a string literal turned into the field's type, another literal as it is,
 /// a Rust item as it is, and a reference into the screen or a local cloned, so the widget holds its own.
+/// A comparison right-hand side in `show: lhs == rhs` or `lhs != rhs`: written directly without cloning.
+fn compare_value(value: &Value) -> TokenStream {
+    match value {
+        Value::Text(literal) => quote!(#literal),
+        Value::Literal(literal) => literal.clone(),
+        Value::Reference(read) => quote!(#read),
+    }
+}
+
 fn value(value: &Value, scope: &Scope) -> TokenStream {
     match value {
         Value::Text(literal) => quote_spanned!(spans::at(literal.span())=> ::core::convert::Into::into(#literal)),
