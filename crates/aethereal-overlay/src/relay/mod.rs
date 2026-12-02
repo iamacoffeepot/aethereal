@@ -12,6 +12,10 @@
 //! Overlay's Chat / SessionGrant ──> ChatRelay ──> Link ──> hub
 //! ```
 
+mod tickets;
+
+pub use tickets::{SubscribeTickets, TicketsRelay, TicketsRelayConfig, TicketsRelaying, TicketsRelays, TicketsSink};
+
 use aethereal_actor::{ActorRef, Beginning, Ended, Fault, ProtocolRef, Speaks, Turn, actor, path, protocol};
 use aethereal_data::{Bound, Plain};
 use aethereal_link::{Link, Listen, SessionGrant};

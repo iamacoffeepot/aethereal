@@ -72,12 +72,14 @@ impl<E: Event> Widget for Grip<E> {
     }
 
     fn pointed(&self, gripping: &mut Gripping, pointing: Pointing, input: &mut Input<'_, '_>) {
+        let origin_y = input.laid().rect.min.y;
         match (pointing, *gripping) {
-            (Pointing::Down { at, button: Button::Main, .. }, _) => *gripping = Gripping::Held { at: at.y },
+            (Pointing::Down { at, button: Button::Main, .. }, _) => *gripping = Gripping::Held { at: origin_y + at.y },
             (Pointing::Moved { at }, Gripping::Held { at: was }) => {
                 let scale = input.laid().scale;
-                input.raise(Raised::Number(self.change, (at.y - was) / scale));
-                *gripping = Gripping::Held { at: at.y };
+                let now = origin_y + at.y;
+                input.raise(Raised::Number(self.change, (now - was) / scale));
+                *gripping = Gripping::Held { at: now };
             }
             (Pointing::Up { button: Button::Main, .. }, _) => *gripping = Gripping::Loose,
             _ => {}

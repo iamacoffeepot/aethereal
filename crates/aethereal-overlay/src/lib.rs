@@ -57,13 +57,18 @@ mod meters;
 mod overlay;
 mod relay;
 mod stop;
+mod tickets;
 mod tools;
 mod widgets;
 
 pub use overlay::{Overlay, OverlayHost, OverlayHostConfig};
-pub use relay::{ChatRelay, ChatRelayConfig, ChatSink, Relaying, Relays, SubscribeChat};
+pub use relay::{
+    ChatRelay, ChatRelayConfig, ChatSink, Relaying, Relays, SubscribeChat, SubscribeTickets, TicketsRelay,
+    TicketsRelayConfig, TicketsRelaying, TicketsRelays, TicketsSink,
+};
 pub use stop::Stop;
+pub use tickets::TicketBar;
 pub use tools::{OverlayControl, OverlayTools, OverlayToolsConfig};
 
 #[cfg(aethereal_guest)]
-aethereal_actor::guest!(Overlay, OverlayTools);
+aethereal_actor::guest!(Overlay, OverlayTools, TicketBar);
