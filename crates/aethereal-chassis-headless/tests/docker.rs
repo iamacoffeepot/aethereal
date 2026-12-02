@@ -1,6 +1,7 @@
 //! The Docker client on the native host (ADR-0057): a daemon faked by a Unix socket that writes Docker's canned
 //! replies, and, run by hand, the build host's own daemon.
 #![cfg(unix)]
+#![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
 use aethereal_actor::{ActorRef, Answered, Fault, Number, Part, ProtocolRef, Streams, Turn, actor};
 use aethereal_chassis_headless::Headless;

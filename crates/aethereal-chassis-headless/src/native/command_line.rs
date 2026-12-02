@@ -81,6 +81,7 @@ pub(super) fn read(
 
     let mut file = Overlay::new(FILE);
     if let Some(path) = matches.get_one::<PathBuf>(CONFIG) {
+        #[allow(clippy::disallowed_methods, reason = "the native host reads `--config` as it boots, before any actor")]
         let text = fs::read_to_string(path).map_err(|error| NativeError::File { path: path.clone(), error })?;
         file.document(&text)?;
     }

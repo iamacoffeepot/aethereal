@@ -1,4 +1,5 @@
 //! What the native stockroom does to the disk, each blocking on its thread (ADR-0039, ADR-0040, ADR-0054).
+#![allow(clippy::disallowed_methods, reason = "the native host's store owns its directory on disk (ADR-0039)")]
 
 use aethereal_store::{Copied, NamesFile, RecordFile, Shelf, StoreHash, Uncopied, Unkept, module_file};
 use std::collections::BTreeSet;

@@ -1,12 +1,40 @@
-# ADR-0001: the engine runs single-threaded and pumped inside a browser, and
-# its clock is handed in. These compile for wasm32 and then panic at run time
-# there, so the browser-host build cannot catch them; this list does. A host
-# crate that owns the real clock or the real threads carries
-# `#[allow(clippy::disallowed_methods)]` with a one-line reason.
+# Calls an actor or capability must not make, each with the rule it breaks and the route it takes instead.
+#
+# ADR-0001: the engine runs single-threaded and pumped inside a browser, and its time is handed in. The clock, thread,
+# and sleep calls below compile for wasm32 and then panic at run time there, so the browser-host build cannot catch
+# them; this list does.
+#
+# ADR-0032: an actor reads and writes files only through `Files`, which checks what it is asked and runs the work as a
+# job on the host. The `std::fs` calls below compile for every target, and a wasm32 host has no file system for them.
+#
+# A host crate that owns the real clock, the real threads, or the real disk, and a tool, build script, example, or test
+# that runs outside the engine, carries a scoped `#[allow(clippy::disallowed_methods, reason = "...")]`.
 disallowed-methods = [
-    { path = "std::time::Instant::now", reason = "time is handed in by the host (ADR-0001); Instant::now panics on a wasm32 host" },
-    { path = "std::time::SystemTime::now", reason = "time is handed in by the host (ADR-0001); SystemTime::now panics on a wasm32 host" },
-    { path = "std::thread::spawn", reason = "threads are an optimisation the native host adds (ADR-0001); a wasm32 host has none" },
-    { path = "std::thread::Builder::spawn", reason = "threads are an optimisation the native host adds (ADR-0001); a wasm32 host has none" },
-    { path = "std::thread::sleep", reason = "nothing blocks (ADR-0001); a wasm32 host cannot sleep its only thread" },
+    { path = "std::time::Instant::now", reason = "monotonic time is handed in by the host (`turn.now()`, ADR-0001); only a host crate's clock reads `Instant::now` (which also panics on wasm32)" },
+    { path = "std::time::SystemTime::now", reason = "wall-clock time is handed in by the host (`turn.wall_time()`, ADR-0001); only a host crate's wall clock reads `SystemTime::now` (which also panics on wasm32)" },
+    { path = "std::thread::spawn", reason = "threads belong to the native host (ADR-0001); offload blocking or CPU work via a `Job` (`Runner::Io` / `Runner::Compute`)" },
+    { path = "std::thread::Builder::spawn", reason = "threads belong to the native host (ADR-0001); offload blocking or CPU work via a `Job` (`Runner::Io` / `Runner::Compute`)" },
+    { path = "std::thread::sleep", reason = "turns never block (ADR-0001); wait via `Sleep` (ADR-0018)" },
+    { path = "std::fs::read", reason = "file I/O goes through Files (ADR-0032); if Files cannot do it, add the verb there" },
+    { path = "std::fs::read_to_string", reason = "file I/O goes through Files (ADR-0032); if Files cannot do it, add the verb there" },
+    { path = "std::fs::write", reason = "file I/O goes through Files (ADR-0032); if Files cannot do it, add the verb there" },
+    { path = "std::fs::rename", reason = "file I/O goes through Files (ADR-0032); if Files cannot do it, add the verb there" },
+    { path = "std::fs::remove_file", reason = "file I/O goes through Files (ADR-0032); if Files cannot do it, add the verb there" },
+    { path = "std::fs::remove_dir", reason = "file I/O goes through Files (ADR-0032); if Files cannot do it, add the verb there" },
+    { path = "std::fs::remove_dir_all", reason = "file I/O goes through Files (ADR-0032); if Files cannot do it, add the verb there" },
+    { path = "std::fs::create_dir", reason = "file I/O goes through Files (ADR-0032); if Files cannot do it, add the verb there" },
+    { path = "std::fs::create_dir_all", reason = "file I/O goes through Files (ADR-0032); if Files cannot do it, add the verb there" },
+    { path = "std::fs::read_dir", reason = "file I/O goes through Files (ADR-0032); if Files cannot do it, add the verb there" },
+    { path = "std::fs::metadata", reason = "file I/O goes through Files (ADR-0032); if Files cannot do it, add the verb there" },
+    { path = "std::fs::symlink_metadata", reason = "file I/O goes through Files (ADR-0032); if Files cannot do it, add the verb there" },
+    { path = "std::fs::copy", reason = "file I/O goes through Files (ADR-0032); if Files cannot do it, add the verb there" },
+    { path = "std::fs::hard_link", reason = "file I/O goes through Files (ADR-0032); if Files cannot do it, add the verb there" },
+    { path = "std::fs::set_permissions", reason = "file I/O goes through Files (ADR-0032); if Files cannot do it, add the verb there" },
+    { path = "std::fs::canonicalize", reason = "file I/O goes through Files (ADR-0032); if Files cannot do it, add the verb there" },
+    { path = "std::fs::read_link", reason = "file I/O goes through Files (ADR-0032); if Files cannot do it, add the verb there" },
+    { path = "std::fs::File::open", reason = "file I/O goes through Files (ADR-0032); if Files cannot do it, add the verb there" },
+    { path = "std::fs::File::create", reason = "file I/O goes through Files (ADR-0032); if Files cannot do it, add the verb there" },
+    { path = "std::fs::File::create_new", reason = "file I/O goes through Files (ADR-0032); if Files cannot do it, add the verb there" },
+    { path = "std::fs::File::options", reason = "file I/O goes through Files (ADR-0032); if Files cannot do it, add the verb there" },
+    { path = "std::fs::OpenOptions::new", reason = "file I/O goes through Files (ADR-0032); if Files cannot do it, add the verb there" },
 ]

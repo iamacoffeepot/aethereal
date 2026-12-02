@@ -19,6 +19,7 @@ pub struct CredentialFile {
 }
 
 impl Credential for CredentialFile {
+    #[allow(clippy::disallowed_methods, reason = "a secret the host reads itself, never through `Files` (ADR-0057)")]
     fn read(&self) -> Result<Vec<u8>, NoCredential> {
         fs::read(&self.path).map_err(|_| NoCredential)
     }

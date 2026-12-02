@@ -5,7 +5,7 @@
 //! `cargo run --release -p aethereal-render --features tools --example font_msdf -- <directory>`
 
 #![allow(clippy::print_stdout)] // A measure prints its timings.
-#![allow(clippy::disallowed_methods)] // A native measure owns the real clock (ADR-0001).
+#![allow(clippy::disallowed_methods, reason = "a native measure owns the real clock and writes its images")]
 #![allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,

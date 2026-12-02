@@ -42,6 +42,7 @@ impl Cores {
         let mut core_of = BTreeMap::new();
         for id in ids.iter().map(|core| core.id) {
             let cpu = format!("/sys/devices/system/cpu/cpu{id}");
+            #[allow(clippy::disallowed_methods, reason = "the native host reads its cores' layout from the kernel")]
             let (Ok(cache), Ok(siblings)) = (
                 fs::read_to_string(format!("{cpu}/cache/index3/shared_cpu_list")),
                 fs::read_to_string(format!("{cpu}/topology/thread_siblings_list")),

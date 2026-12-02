@@ -44,7 +44,7 @@ Reasons live in ADR text in this repository. A reference to an issue or decision
 
    The native host reads the wall time from `SystemTime` and a browser host from `Date.now()`, each in the chassis that owns its clock. A guest reads both through its host, as it reads everything else of its step. A test hands the engine both times it reasons about: the harness's bench steps at the Unix epoch until the test sets another wall time, and a native host a test runs can be given a fixed one (`WallClock::Fixed`). No actor reads `SystemTime` itself.
 
-Rules 3 and 4 cover calls that compile for wasm32 and fail only when run there (`Instant::now`, `thread::spawn`, `thread::sleep`), so the build alone does not catch them. `clippy.toml` lists them as `disallowed-methods`; a host crate that owns the real clock or real threads allows the call with a stated reason.
+Rules 3 and 4 cover calls that compile for wasm32 and fail only when run there (`Instant::now`, `thread::spawn`, `thread::sleep`), so the build alone does not catch them. `clippy.toml` lists them as `disallowed-methods`, each with the rule it breaks and the route to take instead; a host crate that owns the real clock or real threads allows the call with a stated reason. It lists direct `std::fs` file I/O the same way, which an actor reaches only through `Files` (ADR-0032), so only a host crate's storage, a tool, or a test outside the engine touches the disk.
 
 ## Consequences
 

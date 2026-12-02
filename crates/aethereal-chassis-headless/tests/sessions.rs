@@ -2,6 +2,7 @@
 //! a Claude the test speaks for, the sessions' files kept through `Files` in the test's directory, and, run by hand,
 //! the build host's own daemon and Claude Code.
 #![cfg(unix)]
+#![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
 use aethereal_actor::{ActorRef, Answered, Entry as Logged, Fault, Level, Turn, path};
 use aethereal_actor::{Service, Spares, actor};

@@ -5,6 +5,7 @@
 //! that links runs a real `Link` and `Files` with the arguments the hub appended, and one that publishes runs the
 //! library and its tools beside them. An engine started by hand is a real `Link` in a harness of its own.
 #![cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))]
+#![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
 use aethereal_actor::{ActorRef, Answered, ProtocolRef};
 use aethereal_chassis_headless::Headless;

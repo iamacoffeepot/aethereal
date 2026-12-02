@@ -139,6 +139,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[allow(clippy::disallowed_methods, reason = "a test makes the directory its socket binds in")]
     fn the_longest_path_allowed_is_the_longest_the_host_binds() {
         // Catches a limit set for another system: a socket's address holds 108 bytes on Linux and 104 on macOS, so a
         // limit too high lets through a path the dial then fails on, and one too low refuses a socket that is there.

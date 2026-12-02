@@ -3,6 +3,7 @@
 //! one test, `program`, picked, and told what to do by a [`Behaviour`], which it reads back from its arguments. A
 //! program whose stdin or stdout is piped is a system one, `cat` or `sh`, read by a [`Reader`].
 #![cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))]
+#![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
 use aethereal_actor::{ActorRef, Answered, Fault, Number, Part, ProtocolRef, Streams, Turn, actor};
 use aethereal_chassis_headless::Headless;

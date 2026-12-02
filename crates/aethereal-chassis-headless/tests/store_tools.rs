@@ -1,5 +1,6 @@
 //! The store's tools on the native host (ADR-0039, ADR-0036): `StoreTools` beside a real store kept in a directory of
 //! the test's, the test asking the tools' worker each call as a holder would.
+#![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
 use aethereal_actor::{Answered, ProtocolRef};
 use aethereal_chassis_headless::Headless;

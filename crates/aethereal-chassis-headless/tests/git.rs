@@ -4,6 +4,7 @@
 //! run as a container runs it, readying a session's work tree from it. Each test says it is skipped, and passes, where
 //! this machine has no `git`.
 #![cfg(unix)]
+#![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
 use aethereal_actor::path;
 use aethereal_chassis_headless::Headless;

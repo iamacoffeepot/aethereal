@@ -1,6 +1,7 @@
 //! The link served on the native host (ADR-0038, ADR-0040, ADR-0036): each end driven by the harness, and the other
 //! played by a real socket speaking the link's own typed frames, on a thread of its own where it waits on the end it
 //! plays to.
+#![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
 use aethereal_actor::{ActorRef, Answered, Fault, Held, Later, Turn, Unanswered, actor, path};
 use aethereal_chassis_headless::Headless;

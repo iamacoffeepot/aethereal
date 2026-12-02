@@ -15,6 +15,7 @@
 //! compiles it empty. It is no default member of the workspace, so a plain `cargo build` or `cargo test` never compiles
 //! it.
 #![allow(clippy::print_stdout, clippy::print_stderr)] // A command prints what it did, for a person or a script to read.
+#![allow(clippy::disallowed_methods, reason = "a native-only tool that works on the workspace's files")]
 
 #[cfg(not(target_arch = "wasm32"))]
 mod affected;
