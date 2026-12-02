@@ -2,23 +2,20 @@
 
 use super::events::__TicketBarEventArgs;
 use super::styles::{
-    btn, chip_add_btn, chip_btn, chip_group, chip_inner_btn, chip_input_field, chip_input_pill, collapsed_pill,
-    color_dot, color_notes_col, comments_box, dock_anchor, empty_list_box, gap, grip_bar, input_full, input_note_box,
-    label_col, lightbox_bar, lightbox_frame, lightbox_overlay, list_row_card, list_scroll, log_text_col, min_btn, mono,
-    mono_accent, mono_input, mono_input_small, mono_small, mono_wrap, mono_wrap_small, paint_strip, pill_btn,
-    preview_card, preview_image_btn, preview_img_col, preview_picture, preview_shell, preview_side, row_bar,
-    row_between, row_body_col, row_tag_pill, row_wrap, save_btn, sep_h, sep_h_spaced, sep_v, swatch, tray_body,
+    collapsed_pill, color_dot, color_notes_col, comments_box, dock_anchor, empty_list_box, gap, label_col,
+    lightbox_bar, lightbox_frame, lightbox_overlay, list_row_card, list_scroll, log_text_col, mono, mono_accent,
+    mono_small, mono_wrap, mono_wrap_small, paint_strip, preview_card, preview_image_btn, preview_img_col,
+    preview_picture, preview_shell, preview_side, row_bar, row_between, row_body_col, row_wrap, swatch, tray_body,
     tray_shell, whole,
 };
 use super::{BarTab, DrawTool, PaintCanvas, TicketBar, TicketsFilter};
 use crate::colour::{Ink, Surface};
-use crate::widgets::Grip;
-use aethereal_render::text::Colour;
+use crate::widgets::{
+    ChipButton, ChromeButton, ChromeTab, GripBar, InlineTagInput, InputBox, PrimaryButton, RuleH, RuleV, TagBadge,
+    TagChip, Tone, chrome_full_width, chrome_rule_h_spaced,
+};
 use aethereal_ui::prelude::*;
 use aethereal_ui::widgets::Rich;
-
-/// How opaque the grip's handle bar is drawn, matching `Overlay`'s console grip.
-const HANDLE_OPACITY: f32 = 0.35;
 
 aethereal_ui::view! { TicketBar, ui,
     Stack { style: whole,
@@ -36,7 +33,7 @@ aethereal_ui::view! { TicketBar, ui,
             style: dock_anchor {
                 justify_content: self.dock_justify(),
             },
-            // Ticket Detail & Preview Popout Card (resizable via top Grip)
+            // Ticket Detail & Preview Popout Card (resizable via top GripBar)
             Column {
                 show: self.shows_preview(),
                 style: preview_shell {
@@ -44,13 +41,7 @@ aethereal_ui::view! { TicketBar, ui,
                     background: self.surface(Surface::Sheet),
                     border: self.active_border(),
                 },
-                Grip {
-                    style: grip_bar {
-                        background: self.surface(Surface::Inset),
-                        colour: self.faded(Ink::Dim, HANDLE_OPACITY),
-                    },
-                    change => self.resize_preview(),
-                }
+                GripBar { palette: self.palette, change => self.resize_preview() }
                 Row { style: preview_card,
                     Column { style: preview_img_col,
                         Button {
@@ -86,17 +77,14 @@ aethereal_ui::view! { TicketBar, ui,
                                 "{self.selected_header()}"
                             }
                             Row { style: row_bar,
-                                Button {
+                                ChromeButton {
                                     show: self.has_selected_picture(),
-                                    style: btn { background: self.idle_bg(), border: self.divider_border() },
+                                    palette: self.palette,
+                                    tone: Tone::Neutral,
                                     click => self.open_lightbox(),
-                                    Text { style: mono_small { colour: self.ink(Ink::Text) }, "Magnify" }
+                                    "Magnify"
                                 }
-                                Button {
-                                    style: btn { background: self.idle_bg(), border: self.divider_border() },
-                                    click => self.close_preview(),
-                                    Text { style: mono_small { colour: self.ink(Ink::Text) }, "Close" }
-                                }
+                                ChromeButton { palette: self.palette, tone: Tone::Neutral, click => self.close_preview(), "Close" }
                             }
                         }
 
@@ -104,53 +92,34 @@ aethereal_ui::view! { TicketBar, ui,
                         Row { style: row_wrap { width: Length::Share(1.0) },
                             Text { style: mono_small { colour: self.ink(Ink::Dim) }, "Tags:" }
                             Row { style: row_wrap, items: self.edit_tag_pills() as pill key pill.key,
-                                Button {
-                                    style: pill_btn { background: self.active_bg(), border: self.active_border() },
-                                    click => self.remove_edit_tag(pill.idx),
-                                    Text { style: mono_small { colour: self.ink(Ink::Lichen) }, "{pill.label} ×" }
-                                }
+                                ChipButton { palette: self.palette, tone: Tone::Active, click => self.remove_edit_tag(pill.idx), "{pill.label} ×" }
                             }
-                            Button {
+                            ChipButton {
                                 show: !self.edit_tag_input_open,
-                                style: chip_add_btn { background: self.surface(Surface::Deepest), border: self.divider_border() },
+                                palette: self.palette,
+                                tone: Tone::ChipAccent,
                                 click => self.toggle_edit_tag_input(),
-                                Text { style: mono_small { colour: self.ink(Ink::Lichen) }, "+" }
+                                "+"
                             }
-                            Row {
+                            InlineTagInput {
                                 show: self.edit_tag_input_open,
-                                style: chip_input_pill { background: self.surface(Surface::Inset), border: self.active_border() },
-                                Row { style: chip_input_field,
-                                    TextInput {
-                                        style: mono_input_small { colour: self.ink(Ink::Input) },
-                                        text: self.edit_tag_draft,
-                                        most_lines: 1,
-                                        enter: Enter::Submits,
-                                        change => self.on_edit_tag_draft(),
-                                        submit => self.submit_edit_tag(),
-                                    }
-                                }
-                                Button {
-                                    style: chip_inner_btn { background: Colour::CLEAR },
-                                    click => self.add_edit_tag(),
-                                    Text { style: mono_small { colour: self.ink(Ink::Lichen) }, "Add" }
-                                }
-                                Button {
-                                    style: chip_inner_btn { background: Colour::CLEAR },
-                                    click => self.toggle_edit_tag_input(),
-                                    Text { style: mono_small { colour: self.ink(Ink::Dim) }, "×" }
-                                }
+                                palette: self.palette,
+                                value: self.edit_tag_draft,
+                                change => self.on_edit_tag_draft(),
+                                submit => self.submit_edit_tag(),
+                                add => self.add_edit_tag(),
+                                cancel => self.toggle_edit_tag_input(),
                             }
                         }
 
-                        Row { style: input_full { background: self.surface(Surface::Inset), border: self.divider_border() },
-                            TextInput {
-                                style: mono_input { colour: self.ink(Ink::Input) },
-                                text: self.edit_body,
-                                most_lines: 8,
-                                enter: Enter::Submits,
-                                change => self.on_edit_body(),
-                                submit => self.submit_update_text(),
-                            }
+                        InputBox {
+                            style: chrome_full_width,
+                            palette: self.palette,
+                            text: self.edit_body,
+                            most_lines: 8,
+                            enter: Enter::Submits,
+                            change => self.on_edit_body(),
+                            submit => self.submit_update_text(),
                         }
                         Text {
                             show: self.selected_has_logs(),
@@ -159,22 +128,10 @@ aethereal_ui::view! { TicketBar, ui,
                         }
                         Row { style: row_between,
                             Row { style: row_bar,
-                                Button {
-                                    style: save_btn { background: self.active_bg(), border: self.active_border() },
-                                    click => self.apply_update(),
-                                    Text { style: mono_small { colour: self.ink(Ink::Lichen) }, "Save Changes" }
-                                }
-                                Button {
-                                    style: btn { background: self.idle_bg(), border: self.divider_border() },
-                                    click => self.toggle_selected_resolved(),
-                                    Text { style: mono_small { colour: self.ink(Ink::Text) }, "{self.selected_resolve_label()}" }
-                                }
+                                ChromeButton { palette: self.palette, tone: Tone::Active, click => self.apply_update(), "Save Changes" }
+                                ChromeButton { palette: self.palette, tone: Tone::Neutral, click => self.toggle_selected_resolved(), "{self.selected_resolve_label()}" }
                             }
-                            Button {
-                                style: btn { background: self.surface(Surface::Inset), border: self.danger_border() },
-                                click => self.delete_selected(),
-                                Text { style: mono_small { colour: self.ink(Ink::Error) }, "Delete" }
-                            }
+                            ChromeButton { palette: self.palette, tone: Tone::Danger, click => self.delete_selected(), "Delete" }
                         }
                         Scroll { ..,
                             style: comments_box {
@@ -191,21 +148,15 @@ aethereal_ui::view! { TicketBar, ui,
                             }
                         }
                         Row { style: row_bar { width: Length::Share(1.0) },
-                            Row { style: input_note_box { background: self.surface(Surface::Inset), border: self.divider_border() },
-                                TextInput {
-                                    style: mono_input { colour: self.ink(Ink::Input) },
-                                    text: self.reply_draft,
-                                    most_lines: 1,
-                                    enter: Enter::Submits,
-                                    change => self.on_edit_reply(),
-                                    submit => self.send_reply_text(),
-                                }
+                            InputBox {
+                                palette: self.palette,
+                                text: self.reply_draft,
+                                most_lines: 1,
+                                enter: Enter::Submits,
+                                change => self.on_edit_reply(),
+                                submit => self.send_reply_text(),
                             }
-                            Button {
-                                style: btn { background: self.idle_bg(), border: self.divider_border() },
-                                click => self.send_reply(),
-                                Text { style: mono_small { colour: self.ink(Ink::Text) }, "Reply" }
-                            }
+                            ChromeButton { palette: self.palette, tone: Tone::Neutral, click => self.send_reply(), "Reply" }
                         }
                     }
                 }
@@ -222,7 +173,7 @@ aethereal_ui::view! { TicketBar, ui,
                 Rich { .., style: mono, runs: self.collapsed_runs(), flow: Flow::Unbroken }
             }
 
-            // Expanded Ticket Bar (resizable via top Grip + scale/width/dock controls)
+            // Expanded Ticket Bar (resizable via top GripBar + scale/width/dock controls)
             Column {
                 show: self.expanded,
                 style: tray_shell {
@@ -230,148 +181,91 @@ aethereal_ui::view! { TicketBar, ui,
                     background: self.surface(Surface::Sheet),
                     border: self.divider_border(),
                 },
-                Grip {
-                    show: self.tab != BarTab::New,
-                    style: grip_bar {
-                        background: self.surface(Surface::Inset),
-                        colour: self.faded(Ink::Dim, HANDLE_OPACITY),
-                    },
-                    change => self.resize_tray(),
-                }
+                GripBar { show: self.tab != BarTab::New, palette: self.palette, change => self.resize_tray() }
                 Column { style: tray_body,
                     Row { style: row_between,
                         Row { style: row_bar,
-                            Button {
-                                style: btn { background: self.new_tab_bg(), border: self.new_tab_border() },
-                                click => self.show_tab(BarTab::New),
-                                Text { style: mono { colour: self.new_tab_ink() }, "+ New" }
-                            }
-                            Button {
-                                style: btn { background: self.tickets_tab_bg(), border: self.tickets_tab_border() },
-                                click => self.show_tab(BarTab::Tickets),
-                                Text { style: mono { colour: self.tickets_tab_ink() }, "{self.tickets_tab_label()}" }
-                            }
-                            Button {
-                                style: btn { background: self.logs_tab_bg(), border: self.logs_tab_border() },
-                                click => self.show_logs(),
-                                Text { style: mono { colour: self.logs_tab_ink() }, "{self.logs_tab_label()}" }
-                            }
-                            Row { show: self.tab == BarTab::Tickets, style: sep_v { background: self.ink(Ink::Divider) } }
-                            Button {
+                            ChromeTab { palette: self.palette, tone: self.tab_tone(BarTab::New), click => self.show_tab(BarTab::New), "+ New" }
+                            ChromeTab { palette: self.palette, tone: self.tab_tone(BarTab::Tickets), click => self.show_tab(BarTab::Tickets), "{self.tickets_tab_label()}" }
+                            ChromeTab { palette: self.palette, tone: self.tab_tone(BarTab::Logs), click => self.show_logs(), "{self.logs_tab_label()}" }
+                            RuleV { show: self.tab == BarTab::Tickets, palette: self.palette }
+                            ChromeButton {
                                 show: self.tab == BarTab::Tickets,
-                                style: btn { background: self.filter_open_bg(), border: self.divider_border() },
+                                palette: self.palette,
+                                tone: self.filter_tone(TicketsFilter::Open),
                                 click => self.set_filter(TicketsFilter::Open),
-                                Text { style: mono_small { colour: self.ink(Ink::Text) }, "Open" }
+                                "Open"
                             }
-                            Button {
+                            ChromeButton {
                                 show: self.tab == BarTab::Tickets,
-                                style: btn { background: self.filter_replied_bg(), border: self.filter_replied_border() },
+                                palette: self.palette,
+                                tone: self.filter_tone(TicketsFilter::Replied),
                                 click => self.set_filter(TicketsFilter::Replied),
-                                Text { style: mono_small { colour: self.filter_replied_ink() }, "{self.filter_replied_label()}" }
+                                "{self.filter_replied_label()}"
                             }
-                            Button {
+                            ChromeButton {
                                 show: self.tab == BarTab::Tickets,
-                                style: btn { background: self.filter_all_bg(), border: self.divider_border() },
+                                palette: self.palette,
+                                tone: self.filter_tone(TicketsFilter::All),
                                 click => self.set_filter(TicketsFilter::All),
-                                Text { style: mono_small { colour: self.ink(Ink::Text) }, "All" }
+                                "All"
                             }
-                            Row { show: self.tab == BarTab::Logs, style: sep_v { background: self.ink(Ink::Divider) } }
-                            Button {
+                            RuleV { show: self.tab == BarTab::Logs, palette: self.palette }
+                            ChromeButton {
                                 show: self.tab == BarTab::Logs,
-                                style: btn { background: self.idle_bg(), border: self.divider_border() },
+                                palette: self.palette,
+                                tone: Tone::Neutral,
                                 click => self.refresh_logs(),
-                                Text { style: mono_small { colour: self.ink(Ink::Text) }, "Refresh" }
+                                "Refresh"
                             }
                         }
                         Row { style: row_bar,
-                            Button {
-                                style: btn { background: self.idle_bg(), border: self.divider_border() },
-                                click => self.step_scale(-0.25),
-                                Text { style: mono_small { colour: self.ink(Ink::Dim) }, "A-" }
-                            }
-                            Text {
-                                style: mono_small { colour: self.ink(Ink::Dim) },
-                                "{self.scale_label()}"
-                            }
-                            Button {
-                                style: btn { background: self.idle_bg(), border: self.divider_border() },
-                                click => self.step_scale(0.25),
-                                Text { style: mono_small { colour: self.ink(Ink::Dim) }, "A+" }
-                            }
-                            Button {
-                                style: btn { background: self.wide_bg(), border: self.divider_border() },
-                                click => self.toggle_wide(),
-                                Text { style: mono_small { colour: self.ink(Ink::Text) }, "Wide" }
-                            }
-                            Button {
-                                style: btn { background: self.dock_bg(), border: self.divider_border() },
-                                click => self.toggle_dock_top(),
-                                Text { style: mono_small { colour: self.ink(Ink::Text) }, "{self.dock_label()}" }
-                            }
-                            Row { style: sep_v { background: self.ink(Ink::Divider) } }
-                            Button {
-                                style: btn { background: self.idle_bg(), border: self.divider_border() },
-                                click => self.snap_ui(),
-                                Text { style: mono_small { colour: self.ink(Ink::Text) }, "Snap UI" }
-                            }
-                            Button {
-                                style: btn { background: self.pause_bg(), border: self.pause_border() },
-                                click => self.toggle_pause(),
-                                Text { style: mono_small { colour: self.pause_ink() }, "{self.pause_label()}" }
-                            }
-                            Row { style: sep_v { background: self.ink(Ink::Divider) } }
-                            Button {
-                                style: min_btn { background: self.active_bg(), border: self.divider_border() },
-                                click => self.collapse(),
-                                Text { style: mono { colour: self.ink(Ink::Text) }, "_" }
-                            }
+                            ChromeButton { palette: self.palette, tone: Tone::Muted, click => self.step_scale(-0.25), "A-" }
+                            Text { style: mono_small { colour: self.ink(Ink::Dim) }, "{self.scale_label()}" }
+                            ChromeButton { palette: self.palette, tone: Tone::Muted, click => self.step_scale(0.25), "A+" }
+                            ChromeButton { palette: self.palette, tone: self.wide_tone(), click => self.toggle_wide(), "Wide" }
+                            ChromeButton { palette: self.palette, tone: self.dock_tone(), click => self.toggle_dock_top(), "{self.dock_label()}" }
+                            RuleV { palette: self.palette }
+                            ChromeButton { palette: self.palette, tone: Tone::Neutral, click => self.snap_ui(), "Snap UI" }
+                            ChromeButton { palette: self.palette, tone: self.pause_tone(), click => self.toggle_pause(), "{self.pause_label()}" }
+                            RuleV { palette: self.palette }
+                            ChromeTab { palette: self.palette, tone: Tone::Raised, click => self.collapse(), "_" }
                         }
                     }
 
-                    Row { style: sep_h { background: self.ink(Ink::Divider) } }
+                    RuleH { palette: self.palette }
 
-                    // Tab 1: + New Ticket (Ticket input at top, aligned color rows, Tags below, Attachments + Create, collapsible Paint strip below Paint button)
+                    // Tab 1: + New Ticket
                     Column { show: self.tab == BarTab::New, style: row_between { gap: gap(0.0, 8.0) },
-                        // Primary Ticket Input (aligned left & right with color-keyed rows below; expands up to 8 lines)
+                        // Primary Ticket Input
                         Row { style: row_bar { width: Length::Share(1.0) },
                             Row { style: label_col,
                                 Text { style: mono_small { colour: self.ink(Ink::Dim) }, "Ticket:" }
                             }
-                            Row { style: input_note_box { background: self.surface(Surface::Inset), border: self.divider_border() },
-                                TextInput {
-                                    style: mono_input { colour: self.ink(Ink::Input) },
-                                    text: self.body,
-                                    most_lines: 8,
-                                    enter: Enter::Submits,
-                                    change => self.edit_body(),
-                                    submit => self.create_ticket_text(),
-                                }
+                            InputBox {
+                                palette: self.palette,
+                                text: self.body,
+                                most_lines: 8,
+                                enter: Enter::Submits,
+                                change => self.edit_body(),
+                                submit => self.create_ticket_text(),
                             }
                         }
 
-                        // Color-keyed annotation inputs (exact same left/right alignment as Ticket:)
+                        // Color-keyed annotation inputs
                         Column { show: self.has_multi_color_strokes(), style: color_notes_col, items: self.active_color_notes() as cn key cn.idx,
                             Row { style: row_bar { width: Length::Share(1.0) },
                                 Row { style: label_col,
-                                    Row {
-                                        style: color_dot {
-                                            background: cn.colour,
-                                        }
-                                    }
-                                    Text {
-                                        style: mono_small { colour: self.ink(Ink::Text) },
-                                        "{cn.name}:"
-                                    }
+                                    Row { style: color_dot { background: cn.colour } }
+                                    Text { style: mono_small { colour: self.ink(Ink::Text) }, "{cn.name}:" }
                                 }
-                                Row { style: input_note_box { background: self.surface(Surface::Inset), border: self.divider_border() },
-                                    TextInput {
-                                        style: mono_input { colour: self.ink(Ink::Input) },
-                                        text: cn.text,
-                                        most_lines: 1,
-                                        enter: Enter::Submits,
-                                        change => self.edit_color_note(cn.idx),
-                                        submit => self.create_ticket_text(),
-                                    }
+                                InputBox {
+                                    palette: self.palette,
+                                    text: cn.text,
+                                    most_lines: 1,
+                                    enter: Enter::Submits,
+                                    change => self.edit_color_note(cn.idx),
+                                    submit => self.create_ticket_text(),
                                 }
                             }
                         }
@@ -382,65 +276,32 @@ aethereal_ui::view! { TicketBar, ui,
                                 Text { style: mono_small { colour: self.ink(Ink::Dim) }, "Tags:" }
                             }
                             Row { style: row_wrap, items: self.active_tag_pills() as pill key pill.key,
-                                Button {
-                                    style: pill_btn { background: self.active_bg(), border: self.active_border() },
-                                    click => self.remove_draft_tag(pill.idx),
-                                    Text { style: mono_small { colour: self.ink(Ink::Lichen) }, "{pill.label} ×" }
-                                }
+                                ChipButton { palette: self.palette, tone: Tone::Active, click => self.remove_draft_tag(pill.idx), "{pill.label} ×" }
                             }
                             Row { style: row_wrap, items: self.unselected_label_chips() as chip key chip.key,
-                                Row {
-                                    style: chip_group {
-                                        background: self.surface(Surface::Deepest),
-                                        border: self.divider_border(),
-                                    },
-                                    Button {
-                                        style: chip_inner_btn { background: Colour::CLEAR },
-                                        click => self.add_chip_tag(chip.idx),
-                                        Text { style: mono_small { colour: self.ink(Ink::Dim) }, "+ {chip.label}" }
-                                    }
-                                    Button {
-                                        show: chip.custom,
-                                        style: chip_inner_btn { background: Colour::CLEAR },
-                                        click => self.forget_custom_tag(chip.idx),
-                                        Text {
-                                            style: mono_small {
-                                                colour: self.ink(Ink::Error),
-                                            },
-                                            "×"
-                                        }
-                                    }
+                                TagChip {
+                                    palette: self.palette,
+                                    label: chip.label,
+                                    removable: chip.custom,
+                                    select => self.add_chip_tag(chip.idx),
+                                    remove => self.forget_custom_tag(chip.idx),
                                 }
                             }
-                            Button {
+                            ChipButton {
                                 show: !self.tag_input_open,
-                                style: chip_add_btn { background: self.surface(Surface::Deepest), border: self.divider_border() },
+                                palette: self.palette,
+                                tone: Tone::ChipAccent,
                                 click => self.toggle_tag_input(),
-                                Text { style: mono_small { colour: self.ink(Ink::Lichen) }, "+" }
+                                "+"
                             }
-                            Row {
+                            InlineTagInput {
                                 show: self.tag_input_open,
-                                style: chip_input_pill { background: self.surface(Surface::Inset), border: self.active_border() },
-                                Row { style: chip_input_field,
-                                    TextInput {
-                                        style: mono_input_small { colour: self.ink(Ink::Input) },
-                                        text: self.tag_draft,
-                                        most_lines: 1,
-                                        enter: Enter::Submits,
-                                        change => self.edit_tag_draft(),
-                                        submit => self.submit_draft_tag(),
-                                    }
-                                }
-                                Button {
-                                    style: chip_inner_btn { background: Colour::CLEAR },
-                                    click => self.add_draft_tag(),
-                                    Text { style: mono_small { colour: self.ink(Ink::Lichen) }, "Add" }
-                                }
-                                Button {
-                                    style: chip_inner_btn { background: Colour::CLEAR },
-                                    click => self.toggle_tag_input(),
-                                    Text { style: mono_small { colour: self.ink(Ink::Dim) }, "×" }
-                                }
+                                palette: self.palette,
+                                value: self.tag_draft,
+                                change => self.edit_tag_draft(),
+                                submit => self.submit_draft_tag(),
+                                add => self.add_draft_tag(),
+                                cancel => self.toggle_tag_input(),
                             }
                         }
 
@@ -450,47 +311,32 @@ aethereal_ui::view! { TicketBar, ui,
                                 style: mono_small { colour: self.ink(Ink::Mark) },
                                 "{self.attached_logs_summary()}"
                             }
-                            Button {
-                                style: btn { background: self.idle_bg(), border: self.divider_border() },
-                                click => self.clear_attached_logs(),
-                                Text { style: mono_small { colour: self.ink(Ink::Dim) }, "Clear Logs" }
-                            }
+                            ChromeButton { palette: self.palette, tone: Tone::Muted, click => self.clear_attached_logs(), "Clear Logs" }
                         }
 
-                        Row { style: sep_h_spaced { background: self.ink(Ink::Divider) } }
+                        RuleH { style: chrome_rule_h_spaced, palette: self.palette }
 
                         // Attachments + Create action footer
                         Row { style: row_between,
                             Row { style: row_bar,
-                                Button {
-                                    style: btn { background: self.paint_toggle_bg(), border: self.paint_toggle_border() },
-                                    click => self.toggle_paint_strip(),
-                                    Text { style: mono_small { colour: self.paint_toggle_ink() }, "{self.paint_toggle_label()}" }
-                                }
-                                Button {
+                                ChromeButton { palette: self.palette, tone: self.paint_toggle_tone(), click => self.toggle_paint_strip(), "{self.paint_toggle_label()}" }
+                                ChromeButton {
                                     show: self.can_toggle_screenshot(),
-                                    style: btn { background: self.shot_toggle_bg(), border: self.divider_border() },
+                                    palette: self.palette,
+                                    tone: self.shot_toggle_tone(),
                                     click => self.toggle_include_screenshot(),
-                                    Text { style: mono_small { colour: self.shot_toggle_ink() }, "{self.shot_toggle_label()}" }
+                                    "{self.shot_toggle_label()}"
                                 }
                                 Text { show: self.forces_screenshot(), style: mono_small { colour: self.ink(Ink::Lichen) }, "Shot + Paint" }
-                                Button {
-                                    style: btn { background: self.logs_attach_bg(), border: self.logs_attach_border() },
-                                    click => self.show_logs(),
-                                    Text { style: mono_small { colour: self.logs_attach_ink() }, "{self.logs_attach_label()}" }
-                                }
+                                ChromeButton { palette: self.palette, tone: self.logs_attach_tone(), click => self.show_logs(), "{self.logs_attach_label()}" }
                             }
                             Row { style: row_bar,
                                 Text { show: self.paused, style: mono_small { colour: self.ink(Ink::Mark) }, "Frozen 1:1" }
-                                Button {
-                                    style: save_btn { background: self.active_bg(), border: self.active_border() },
-                                    click => self.create_ticket(),
-                                    Text { style: mono { colour: self.ink(Ink::Lichen) }, "Create Ticket" }
-                                }
+                                PrimaryButton { palette: self.palette, tone: Tone::Active, click => self.create_ticket(), "Create Ticket" }
                             }
                         }
 
-                        // Collapsible Paint Strip (appears right beneath the Paint button)
+                        // Collapsible Paint Strip
                         Row {
                             show: self.shows_paint_strip(),
                             style: paint_strip {
@@ -498,69 +344,26 @@ aethereal_ui::view! { TicketBar, ui,
                                 border: self.divider_border(),
                             },
                             Row { style: row_bar,
-                                Button {
-                                    style: btn { background: self.nav_bg(), border: self.nav_border() },
-                                    click => self.pick_tool(DrawTool::Navigate),
-                                    Text { style: mono_small { colour: self.ink(Ink::Text) }, "Nav" }
-                                }
-                                Button {
-                                    style: btn { background: self.brush_bg(), border: self.brush_border() },
-                                    click => self.pick_tool(DrawTool::Brush),
-                                    Text { style: mono_small { colour: self.ink(Ink::Text) }, "Pen" }
-                                }
-                                Button {
-                                    style: btn { background: self.box_bg(), border: self.box_border() },
-                                    click => self.pick_tool(DrawTool::Box),
-                                    Text { style: mono_small { colour: self.ink(Ink::Text) }, "Box" }
-                                }
-                                Button {
-                                    style: btn { background: self.arrow_bg(), border: self.arrow_border() },
-                                    click => self.pick_tool(DrawTool::Arrow),
-                                    Text { style: mono_small { colour: self.ink(Ink::Text) }, "Arrow" }
-                                }
-                                Row { style: sep_v { background: self.ink(Ink::Divider) } }
+                                ChromeButton { palette: self.palette, tone: self.tool_tone(DrawTool::Navigate), click => self.pick_tool(DrawTool::Navigate), "Nav" }
+                                ChromeButton { palette: self.palette, tone: self.tool_tone(DrawTool::Brush), click => self.pick_tool(DrawTool::Brush), "Pen" }
+                                ChromeButton { palette: self.palette, tone: self.tool_tone(DrawTool::Box), click => self.pick_tool(DrawTool::Box), "Box" }
+                                ChromeButton { palette: self.palette, tone: self.tool_tone(DrawTool::Arrow), click => self.pick_tool(DrawTool::Arrow), "Arrow" }
+                                RuleV { palette: self.palette }
                                 Row { style: row_bar, items: self.swatches() as sw key sw.idx,
                                     Button {
-                                        style: swatch {
-                                            background: sw.colour,
-                                            border: sw.border,
-                                        },
+                                        style: swatch { background: sw.colour, border: sw.border },
                                         click => self.pick_colour(sw.idx)
                                     }
                                 }
-                                Row { style: sep_v { background: self.ink(Ink::Divider) } }
-                                Button {
-                                    style: btn { background: self.size_s_bg(), border: self.divider_border() },
-                                    click => self.pick_size(0),
-                                    Text { style: mono_small { colour: self.ink(Ink::Text) }, "S" }
-                                }
-                                Button {
-                                    style: btn { background: self.size_m_bg(), border: self.divider_border() },
-                                    click => self.pick_size(1),
-                                    Text { style: mono_small { colour: self.ink(Ink::Text) }, "M" }
-                                }
-                                Button {
-                                    style: btn { background: self.size_l_bg(), border: self.divider_border() },
-                                    click => self.pick_size(2),
-                                    Text { style: mono_small { colour: self.ink(Ink::Text) }, "L" }
-                                }
+                                RuleV { palette: self.palette }
+                                ChromeButton { palette: self.palette, tone: self.size_s_tone(), click => self.pick_size(0), "S" }
+                                ChromeButton { palette: self.palette, tone: self.size_m_tone(), click => self.pick_size(1), "M" }
+                                ChromeButton { palette: self.palette, tone: self.size_l_tone(), click => self.pick_size(2), "L" }
                             }
                             Row { style: row_bar,
-                                Button {
-                                    style: btn { background: self.idle_bg(), border: self.divider_border() },
-                                    click => self.undo(),
-                                    Text { style: mono_small { colour: self.ink(Ink::Text) }, "Undo" }
-                                }
-                                Button {
-                                    style: btn { background: self.idle_bg(), border: self.divider_border() },
-                                    click => self.redo(),
-                                    Text { style: mono_small { colour: self.ink(Ink::Text) }, "Redo" }
-                                }
-                                Button {
-                                    style: btn { background: self.idle_bg(), border: self.divider_border() },
-                                    click => self.clear(),
-                                    Text { style: mono_small { colour: self.ink(Ink::Dim) }, "Clear" }
-                                }
+                                ChromeButton { palette: self.palette, tone: Tone::Neutral, click => self.undo(), "Undo" }
+                                ChromeButton { palette: self.palette, tone: Tone::Neutral, click => self.redo(), "Redo" }
+                                ChromeButton { palette: self.palette, tone: Tone::Muted, click => self.clear(), "Clear" }
                             }
                         }
 
@@ -571,27 +374,13 @@ aethereal_ui::view! { TicketBar, ui,
                         }
                     }
 
-                    // Tab 2: Tickets List (with tag filter chips + steady height when empty)
+                    // Tab 2: Tickets List
                     Column { show: self.tab == BarTab::Tickets, style: row_between { gap: gap(0.0, 6.0) },
                         Row { show: self.has_filter_tags(), style: row_wrap { width: Length::Share(1.0) },
                             Text { style: mono_small { colour: self.ink(Ink::Dim) }, "Filter:" }
-                            Button {
-                                style: chip_btn {
-                                    background: self.filter_all_tags_bg(),
-                                    border: self.filter_all_tags_border(),
-                                },
-                                click => self.clear_filter_tag(),
-                                Text { style: mono_small { colour: self.all_tags_ink() }, "All Tags" }
-                            }
+                            ChipButton { palette: self.palette, tone: self.all_tags_tone(), click => self.clear_filter_tag(), "All Tags" }
                             Row { style: row_wrap, items: self.filter_tag_chips() as ft key ft.key,
-                                Button {
-                                    style: chip_btn {
-                                        background: self.filter_chip_bg(ft.active),
-                                        border: self.filter_chip_border(ft.active),
-                                    },
-                                    click => self.select_filter_tag(ft.idx),
-                                    Text { style: mono_small { colour: self.filter_chip_ink(ft.active) }, "{ft.label}" }
-                                }
+                                ChipButton { palette: self.palette, tone: self.chip_tone(ft.active), click => self.select_filter_tag(ft.idx), "{ft.label}" }
                             }
                         }
                         Column {
@@ -615,33 +404,15 @@ aethereal_ui::view! { TicketBar, ui,
                                 Column { style: row_body_col,
                                     Row { style: row_between,
                                         Row { style: row_bar,
-                                            Text {
-                                                style: mono_accent { colour: self.ink(Ink::Lichen) },
-                                                "#{row.id}"
-                                            }
+                                            Text { style: mono_accent { colour: self.ink(Ink::Lichen) }, "#{row.id}" }
                                             Row { style: row_bar, items: row.tags as tag key tag.key,
-                                                Row {
-                                                    style: row_tag_pill {
-                                                        background: self.surface(Surface::Deepest),
-                                                        border: self.active_border(),
-                                                    },
-                                                    Text { style: mono_small { colour: self.ink(Ink::Lichen) }, "{tag.label}" }
-                                                }
+                                                TagBadge { palette: self.palette, "{tag.label}" }
                                             }
-                                            Text {
-                                                style: mono_small { colour: self.ink(Ink::Dim) },
-                                                "({row.status_tag})"
-                                            }
+                                            Text { style: mono_small { colour: self.ink(Ink::Dim) }, "({row.status_tag})" }
                                         }
-                                        Text {
-                                            style: mono_small { colour: self.ink(Ink::Dim) },
-                                            "{row.meta}"
-                                        }
+                                        Text { style: mono_small { colour: self.ink(Ink::Dim) }, "{row.meta}" }
                                     }
-                                    Text {
-                                        style: mono_wrap { colour: self.ink(Ink::Text) },
-                                        "{row.body}"
-                                    }
+                                    Text { style: mono_wrap { colour: self.ink(Ink::Text) }, "{row.body}" }
                                     Text {
                                         show: row.has_reply_preview,
                                         style: mono_wrap_small { colour: self.ink(Ink::Lichen) },
@@ -652,7 +423,7 @@ aethereal_ui::view! { TicketBar, ui,
                         }
                     }
 
-                    // Tab 3: Live Console Logs (steady height even when empty)
+                    // Tab 3: Live Console Logs
                     Column { show: self.tab == BarTab::Logs, style: row_between { gap: gap(0.0, 6.0) },
                         Column {
                             show: !self.has_recent_logs(),
@@ -673,27 +444,14 @@ aethereal_ui::view! { TicketBar, ui,
                                 },
                                 Column { style: log_text_col,
                                     Text {
-                                        style: mono_small {
-                                            colour: self.log_badge_ink(entry.is_error),
-                                        },
+                                        style: mono_small { colour: self.log_badge_ink(entry.is_error) },
                                         "{entry.badge} · {entry.actor}"
                                     }
-                                    Text {
-                                        style: mono_wrap_small { colour: self.ink(Ink::Text) },
-                                        "{entry.text}"
-                                    }
+                                    Text { style: mono_wrap_small { colour: self.ink(Ink::Text) }, "{entry.text}" }
                                 }
                                 Row { style: row_bar,
-                                    Button {
-                                        style: btn { background: self.log_attach_btn_bg(entry.attached), border: self.divider_border() },
-                                        click => self.attach_log(entry.idx),
-                                        Text { style: mono_small { colour: self.ink(Ink::Text) }, "Attach" }
-                                    }
-                                    Button {
-                                        style: btn { background: self.active_bg(), border: self.active_border() },
-                                        click => self.ticket_from_log(entry.idx),
-                                        Text { style: mono_small { colour: self.ink(Ink::Lichen) }, "+ Ticket" }
-                                    }
+                                    ChromeButton { palette: self.palette, tone: self.attach_tone(entry.attached), click => self.attach_log(entry.idx), "Attach" }
+                                    ChromeButton { palette: self.palette, tone: Tone::Active, click => self.ticket_from_log(entry.idx), "+ Ticket" }
                                 }
                             }
                         }
@@ -711,11 +469,7 @@ aethereal_ui::view! { TicketBar, ui,
                     style: mono_accent { font_size: 13.0, colour: self.ink(Ink::Lichen) },
                     "{self.selected_header()}"
                 }
-                Button {
-                    style: btn { background: self.surface(Surface::Sheet), border: self.active_border() },
-                    click => self.close_lightbox(),
-                    Text { style: mono { colour: self.ink(Ink::Text) }, "Close (Esc)" }
-                }
+                ChromeTab { palette: self.palette, tone: Tone::Sheet, click => self.close_lightbox(), "Close (Esc)" }
             }
             Column {
                 style: lightbox_frame {

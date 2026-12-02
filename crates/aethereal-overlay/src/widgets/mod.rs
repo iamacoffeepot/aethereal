@@ -9,11 +9,16 @@
 //! and the tags, and `Selectable` for the rows the owner reads and copies; [`runs_of`] paints a piece's ink of the
 //! palette as its run.
 
+mod chrome;
 mod grip;
 mod hint;
 mod icon;
 mod tab;
 
+pub use chrome::{
+    ChipButton, ChromeButton, ChromeTab, GripBar, InlineTagInput, InputBox, PrimaryButton, RuleH, RuleV, TagBadge,
+    TagChip, Tone, chrome_full_width, chrome_rule_h_spaced,
+};
 pub use grip::Grip;
 pub use hint::Hint;
 pub use icon::{Shape, StatusIcon};
