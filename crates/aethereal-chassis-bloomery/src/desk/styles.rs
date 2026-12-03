@@ -29,6 +29,16 @@ const IRON_ACTIVE: Colour = Colour::opaque(0.052, 0.044, 0.040);
 /// Soft warm-stone surface for right-aligned User bubbles so turns separate cleanly from bright Partner bubbles.
 const USER_BUBBLE_BG: Colour = Colour::opaque(0.840, 0.790, 0.735);
 
+/// Warm hanko vermilion (`#c8432f`) for the seal's frame.
+pub const HANKO_VERMILION: Colour = Colour::opaque(0.578, 0.056, 0.028);
+/// Sakura rose (`#d65a8f`) for the seal's blossom.
+pub const SAKURA_ROSE: Colour = Colour::opaque(0.672, 0.102, 0.274);
+/// Plum iron (`#6e3f5a`) for the blossom's heart and stamens.
+pub const STAMP_PLUM: Colour = PLUM_ACTIVE;
+/// The hero stamp's side, centred over the line while the desk is inert.
+pub const HERO_STAMP: f32 = 58.0;
+/// The mini stamp's side, beside the partner's turns and in the folded pill.
+pub const MINI_STAMP: f32 = 26.0;
 /// Subtle warm-iron drop halo behind floating surfaces so they lift unmistakably off the soft stone ground.
 const HALO_OPACITY: f32 = 0.20;
 
@@ -451,17 +461,25 @@ aethereal_ui::style! {
     /// Hover tooltip text.
     pub tip_text(p: &Palette): mono(p, Ink::Dim) { font_size: 11.0 }
 
-    /// Fixed slot for 11×11 pixel button glyphs.
-    pub glyph_slot { width: Length::Pixels(11.0), height: Length::Pixels(11.0), shrink: 0.0 }
+    /// Fixed slot for an 11×11 toolbar glyph, tinted `ink`.
+    pub glyph_slot(ink: Colour) { width: Length::Pixels(11.0), height: Length::Pixels(11.0), colour: ink, shrink: 0.0 }
 
     /// Slim slot for the fold chevron inside the thin pull-tab.
     pub fold_glyph_slot { width: Length::Pixels(9.0), height: Length::Pixels(7.0), shrink: 0.0 }
 
     /// Hero cherry blossom emblem slot (`58×58`).
-    pub hero_blossom { width: Length::Pixels(58.0), height: Length::Pixels(58.0), shrink: 0.0 }
+    pub hero_blossom { width: Length::Pixels(HERO_STAMP), height: Length::Pixels(HERO_STAMP), shrink: 0.0 }
 
     /// Mini cherry blossom emblem slot (`26×26`) above the bar and inside the folded pill.
-    pub mini_blossom { width: Length::Pixels(26.0), height: Length::Pixels(26.0), shrink: 0.0 }
+    pub mini_blossom { width: Length::Pixels(MINI_STAMP), height: Length::Pixels(MINI_STAMP), shrink: 0.0 }
+
+    /// One silhouette of the hanko stamp, `side` across, tinted `ink`, laid over the others in its slot.
+    pub stamp_layer(side: f32, ink: Colour) {
+        width: Length::Pixels(side),
+        height: Length::Pixels(side),
+        colour: ink,
+        shrink: 0.0,
+    }
 }
 
 /// Selects the open stage layout style from `placement` and the active flex-grid `anchor`.

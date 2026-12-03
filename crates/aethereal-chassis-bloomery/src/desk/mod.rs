@@ -25,6 +25,7 @@ use aethereal_ui::pixels::Pixels;
 use aethereal_ui::prelude::*;
 use aethereal_ui::{First, ItemKey, Segment};
 use core::time::Duration;
+use marks::Glyph;
 pub use view::DeskNode;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -174,8 +175,8 @@ impl Desk {
         &self.state
     }
 
-    /// Swirl phase `[0.0, 1.0)` for the cherry blossom stamp: `0.0` at rest, unspooling and returning smoothly every
-    /// 2.8 seconds while Bloomery works on a request.
+    /// Swirl phase `[0.0, 1.0)` for the cherry blossom stamp: `0.0` at rest; while Bloomery works on a request, its
+    /// blossom turns one petal against its stamens and settles every 2.8 seconds ([`marks::bloom_turn`]).
     fn sakura_swirl(&self) -> f32 {
         const SWIRL_CYCLE_NANOS: u64 = 2_800_000_000;
         if !self.state.waits() {
@@ -406,6 +407,51 @@ impl Desk {
         styles::bloom_prose(&self.palette)
     }
 
+    /// The blossom's turn while Bloomery works on a request, at rest otherwise.
+    fn bloom_angle(&self) -> f32 {
+        marks::bloom_turn(self.sakura_swirl())
+    }
+
+    /// The stamens' turn: against the blossom's, so the two swirl apart and settle together.
+    fn heart_angle(&self) -> f32 {
+        -self.bloom_angle()
+    }
+
+    /// The blossom's turn in a partner's stamp, turning only beside the reply being waited for.
+    fn msg_bloom_angle(&self, swirling: bool) -> f32 {
+        marks::bloom_turn(self.msg_swirl(swirling))
+    }
+
+    /// The stamens' turn in a partner's stamp.
+    fn msg_heart_angle(&self, swirling: bool) -> f32 {
+        -self.msg_bloom_angle(swirling)
+    }
+
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    fn hero_seal(&self) -> SvgSource {
+        marks::seal(true)
+    }
+
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    fn mini_seal(&self) -> SvgSource {
+        marks::seal(false)
+    }
+
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    fn blossom(&self) -> SvgSource {
+        marks::blossom()
+    }
+
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    fn stamens(&self) -> SvgSource {
+        marks::stamens()
+    }
+
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    fn glyph(&self, glyph: Glyph) -> SvgSource {
+        glyph.source()
+    }
+
     #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
     fn empty_images(&self) -> Images {
         Images::default()
@@ -418,7 +464,7 @@ impl Desk {
             return Vec::new();
         }
         let entries: &[(DeskNode, &str, &str, &str)] = &[
-            (DeskNode::HeroStamp, "desk/hero_stamp", "SakuraMark", "Centered Hanko blossom seal"),
+            (DeskNode::HeroStamp, "desk/hero_stamp", "Stack", "Centered Hanko blossom seal"),
             (DeskNode::ChatCol, "desk/chat", "Scroll", "Scrollable conversation column"),
             (DeskNode::ChatColBelow, "desk/chat", "Scroll", "Scrollable conversation column"),
             (DeskNode::ChatMdAbove, "desk/chat_md", "Button", "Toggle chat Markdown render / raw"),
@@ -471,7 +517,7 @@ impl Desk {
                             out.push(InspectTarget {
                                 rect: visible,
                                 id: format!("desk/msg_{}/stamp", msg.id),
-                                kind: String::from("SakuraMark"),
+                                kind: String::from("Stack"),
                                 detail: format!("Partner emblem for message #{}", msg.id),
                             });
                         }
