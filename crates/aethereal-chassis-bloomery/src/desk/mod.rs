@@ -1,0 +1,989 @@
+//! [`Desk`]: the hotel desk, the one place a person asks Bloomery for anything. Pinned on `CorkBoard` at
+//! `PinLayer::Top`, its full-window box passes clicks straight through to the board beneath when no markup tool is
+//! active, and hosts an inline Paint (`Pen`, `Arrow`, `Box` + 4 ink swatches), Spatial Pin (`:pin_N:`), and X-Ray
+//! Element Inspector (`Alt` / toolbar button) strip directly inside the composer card.
+
+mod canvas;
+mod marks;
+mod state;
+mod styles;
+mod view;
+
+pub use canvas::{DockAnchor, InspectTarget, PickPin, Stroke, ToolMode, dock_gutters};
+pub use state::{Activity, DeskState, Placement, Submission, Visibility};
+
+use aethereal_actor::{
+    Anywhere, Beginning, Fault, Portability, Portable, TakeOverError, Tick, Turn, Upgrade, Upgrades, actor,
+};
+use aethereal_data::{Bound, Plain};
+use aethereal_lattice::palette::{Ink, Opacity, Palette, Surface, Theme};
+use aethereal_math::Vec2;
+use aethereal_render::pass::Interface;
+use aethereal_render::text::Colour;
+use aethereal_ui::markdown::{Blocks, Document, Images, Prose};
+use aethereal_ui::pixels::Pixels;
+use aethereal_ui::prelude::*;
+use aethereal_ui::{First, ItemKey, Segment};
+use core::time::Duration;
+pub use view::DeskNode;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
+
+/// Who authored one turn in the conversation column above the composer bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.bloomery.chat_role")]
+pub enum ChatRole {
+    User,
+    Partner,
+}
+
+/// One persisted turn in the scrollable conversation column above the bar.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.bloomery.chat_message")]
+pub struct ChatMessage {
+    pub id: u64,
+    pub role: ChatRole,
+    pub text: String,
+    pub attachments: String,
+    /// Unix timestamp in whole seconds when this turn was recorded (from `turn.wall_time()`).
+    pub sent_wall_secs: u64,
+}
+
+/// View projection for one rendered chat row inside `view!`.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools, reason = "view projection flags for ChatItem markup")]
+pub struct ChatItem {
+    pub id: u64,
+    pub is_user: bool,
+    pub is_partner: bool,
+    pub swirling: bool,
+    pub text: String,
+    pub blocks: Blocks,
+    pub attachments: String,
+    pub has_attachments: bool,
+    pub time_ago: String,
+    pub exact_time: String,
+}
+
+/// Formats a compact human-readable relative age (`just now`, `14s ago`, `3m ago`, `2h ago`, `1d ago`).
+fn format_time_ago(sent_secs: u64, now_secs: u64) -> String {
+    if sent_secs == 0 || now_secs == 0 {
+        return String::from("just now");
+    }
+    let diff = now_secs.saturating_sub(sent_secs);
+    if diff < 10 {
+        String::from("just now")
+    } else if diff < 60 {
+        format!("{diff}s ago")
+    } else if diff < 3600 {
+        format!("{}m ago", diff / 60)
+    } else if diff < 86_400 {
+        format!("{}h ago", diff / 3600)
+    } else {
+        format!("{}d ago", diff / 86_400)
+    }
+}
+
+/// Formats a Unix timestamp in seconds as `YYYY-MM-DD HH:MM:SS UTC` using Howard Hinnant's civil-from-days algorithm.
+#[allow(
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "civil calendar arithmetic over positive Unix timestamps"
+)]
+fn format_exact_utc(secs: u64) -> String {
+    if secs == 0 {
+        return String::from("Timestamp pending");
+    }
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = rem / 3600;
+    let min = (rem % 3600) / 60;
+    let sec = rem % 60;
+
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 {
+        mp + 3
+    } else {
+        mp - 9
+    };
+    let year = y + i64::from(m <= 2);
+
+    format!("{year:04}-{m:02}-{d:02} {hour:02}:{min:02}:{sec:02} UTC")
+}
+
+/// Fast, unobtrusive tooltip hover delay.
+const TIP_DELAY: Duration = Duration::from_millis(320);
+
+/// The desk: its screen, Bloom's palette, what it shows and holds, active paint/picker/inspect markup, and program time.
+#[derive(Bound, Portability)]
+#[kind(name = "aether.bloomery.desk")]
+pub struct Desk {
+    pub(crate) ui: Screen,
+    palette: Palette,
+    state: DeskState,
+    /// The program's time as the latest `Tick` told it, driving the swirling cherry blossom stamp while waiting.
+    now_nanos: u64,
+    /// Latest host wall-clock time in whole seconds since Unix epoch for live relative chat timestamps.
+    wall_now_secs: u64,
+    /// Active paint, pin, or inspect mode on the full-viewport `MarkupCanvas`.
+    tool: ToolMode,
+    /// Selected ink swatch index (`0..4`).
+    ink: u8,
+    /// Committed markup strokes over the viewport (attached to the next message when sent).
+    strokes: Vec<Stroke>,
+    /// Redo stack for strokes undone via Ctrl+Z / Cmd+Z.
+    undone_strokes: Vec<Stroke>,
+    /// Live stroke currently being dragged.
+    preview: Option<Stroke>,
+    /// Spatial pins & inspected references attached to the next message.
+    pins: Vec<PickPin>,
+    /// Next pin id (`1`, `2`, …).
+    next_pin: u32,
+    /// Summary of attachments sent with the active waiting request (e.g. `"2 strokes · 1 pin"`).
+    sent_attachments: String,
+    /// `true` = raw Markdown editing (`TextInput`); `false` = live rendered Markdown preview (`Markdown`).
+    markdown_raw: bool,
+    /// Conversation turns rendered in the scrollable column above the bar.
+    messages: Vec<ChatMessage>,
+    /// Next monotonic message id.
+    next_msg: u64,
+    /// Whether the scrollable chat column above the bar is currently expanded.
+    chat_open: bool,
+    /// `false` = rendered Markdown in chat bubbles (default); `true` = raw Markdown source.
+    chat_markdown_raw: bool,
+    /// Active flex-grid docking anchor for the composer bar, chat column, and collapsed stamp pill.
+    anchor: DockAnchor,
+    /// Live logical pointer position while dragging the top grip dimples.
+    drag_pos: Option<Vec2>,
+    /// Currently highlighted magnetic snap slot while dragging the top grip dimples.
+    drag_target: Option<DockAnchor>,
+}
+
+impl Desk {
+    /// What it shows and holds.
+    #[must_use]
+    pub const fn state(&self) -> &DeskState {
+        &self.state
+    }
+
+    /// Swirl phase `[0.0, 1.0)` for the cherry blossom stamp: `0.0` at rest, unspooling and returning smoothly every
+    /// 2.8 seconds while Bloomery works on a request.
+    fn sakura_swirl(&self) -> f32 {
+        const SWIRL_CYCLE_NANOS: u64 = 2_800_000_000;
+        if !self.state.waits() {
+            return 0.0;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let phase = (self.now_nanos % SWIRL_CYCLE_NANOS) as f32 / SWIRL_CYCLE_NANOS as f32;
+
+        phase
+    }
+
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    fn tip_delay(&self) -> Duration {
+        TIP_DELAY
+    }
+
+    fn submit_colour(&self) -> Colour {
+        if self.ready_to_send() {
+            self.palette.surface(Surface::Raised)
+        } else {
+            Colour::opaque(0.240, 0.115, 0.178)
+        }
+    }
+
+    fn tool_icon_colour(&self, active: bool) -> Colour {
+        if active {
+            self.palette.surface(Surface::Raised)
+        } else {
+            self.palette.ink(Ink::Dim)
+        }
+    }
+
+    fn pen_colour(&self) -> Colour {
+        self.tool_icon_colour(self.tool == ToolMode::Pen)
+    }
+
+    fn arrow_colour(&self) -> Colour {
+        self.tool_icon_colour(self.tool == ToolMode::Arrow)
+    }
+
+    fn box_colour(&self) -> Colour {
+        self.tool_icon_colour(self.tool == ToolMode::Box)
+    }
+
+    fn pick_colour(&self) -> Colour {
+        self.tool_icon_colour(self.tool == ToolMode::Pick)
+    }
+
+    fn inspect_colour(&self) -> Colour {
+        self.tool_icon_colour(self.is_inspect())
+    }
+
+    fn fold_colour(&self) -> Colour {
+        self.palette.ink(Ink::Dim)
+    }
+
+    fn grip_colour(&self) -> Colour {
+        self.palette.ink(Ink::Divider)
+    }
+
+    fn grip_hover_colour(&self) -> Colour {
+        self.palette.ink(Ink::Dim)
+    }
+
+    fn shows_chat_above(&self) -> bool {
+        self.shows_chat() && !self.anchor.chat_below()
+    }
+
+    fn shows_chat_below(&self) -> bool {
+        self.shows_chat() && self.anchor.chat_below()
+    }
+
+    fn card_width(&self) -> f32 {
+        let size = self.ui.logical_size();
+        if size.x > 100.0 {
+            let (gx, _, _) = dock_gutters(size.x, size.y);
+            gx.mul_add(-2.0, size.x).clamp(320.0, 580.0)
+        } else {
+            580.0
+        }
+    }
+
+    fn ready_to_send(&self) -> bool {
+        self.state.has_draft() || self.has_markup()
+    }
+
+    fn has_markup(&self) -> bool {
+        !self.strokes.is_empty() || !self.pins.is_empty()
+    }
+
+    fn paint_open(&self) -> bool {
+        self.tool.is_paint()
+    }
+
+    fn paint_closed(&self) -> bool {
+        !self.tool.is_paint()
+    }
+
+    fn is_pen(&self) -> bool {
+        self.tool == ToolMode::Pen
+    }
+
+    fn is_arrow(&self) -> bool {
+        self.tool == ToolMode::Arrow
+    }
+
+    fn is_box(&self) -> bool {
+        self.tool == ToolMode::Box
+    }
+
+    fn is_pick(&self) -> bool {
+        self.tool == ToolMode::Pick
+    }
+
+    /// Active tool taking momentary Hold-`Alt` inspection into account (button toggles `self.tool`, holding `Alt`
+    /// activates `ToolMode::Inspect` for as long as `Alt` is held down).
+    fn effective_tool(&self) -> ToolMode {
+        if self.ui.held().alt {
+            ToolMode::Inspect
+        } else {
+            self.tool
+        }
+    }
+
+    fn is_inspect(&self) -> bool {
+        self.effective_tool() == ToolMode::Inspect
+    }
+
+    fn ink_is_0(&self) -> bool {
+        self.ink == 0
+    }
+
+    fn ink_is_1(&self) -> bool {
+        self.ink == 1
+    }
+
+    fn ink_is_2(&self) -> bool {
+        self.ink == 2
+    }
+
+    fn ink_is_3(&self) -> bool {
+        self.ink == 3
+    }
+
+    fn shows_chat(&self) -> bool {
+        self.state.placement() == Placement::Docked && !self.messages.is_empty()
+    }
+
+    fn shows_chat_scroll(&self) -> bool {
+        self.shows_chat() && self.chat_open
+    }
+
+    fn chat_max_height(&self) -> f32 {
+        let vh = self.ui.logical_size().y;
+        if vh > 100.0 {
+            (vh * 0.44).clamp(220.0, 520.0)
+        } else {
+            360.0
+        }
+    }
+
+    fn chat_toggle_label(&self) -> String {
+        if self.chat_open {
+            String::from("Hide chat")
+        } else {
+            let n = self.messages.len();
+            if n == 1 {
+                String::from("Show chat (1)")
+            } else {
+                format!("Show chat ({n})")
+            }
+        }
+    }
+
+    fn msg_swirl(&self, active: bool) -> f32 {
+        if active {
+            self.sakura_swirl()
+        } else {
+            0.0
+        }
+    }
+
+    fn chat_items(&self) -> Vec<ChatItem> {
+        let last_partner_id = self.messages.iter().rev().find(|msg| msg.role == ChatRole::Partner).map(|msg| msg.id);
+        self.messages
+            .iter()
+            .map(|msg| {
+                let is_user = msg.role == ChatRole::User;
+                let is_partner = !is_user;
+                let swirling = is_partner && self.state.waits() && Some(msg.id) == last_partner_id;
+                ChatItem {
+                    id: msg.id,
+                    is_user,
+                    is_partner,
+                    swirling,
+                    blocks: Document::new(&msg.text).blocks(),
+                    text: msg.text.clone(),
+                    attachments: msg.attachments.clone(),
+                    has_attachments: !msg.attachments.is_empty(),
+                    time_ago: format_time_ago(msg.sent_wall_secs, self.wall_now_secs),
+                    exact_time: format_exact_utc(msg.sent_wall_secs),
+                }
+            })
+            .collect()
+    }
+
+    fn is_markdown_raw(&self) -> bool {
+        self.markdown_raw
+    }
+
+    fn is_markdown_rendered(&self) -> bool {
+        !self.markdown_raw
+    }
+
+    fn draft_blocks(&self) -> Blocks {
+        Document::new(self.state.draft()).blocks()
+    }
+
+    fn chat_is_rendered(&self) -> bool {
+        !self.chat_markdown_raw
+    }
+
+    fn chat_is_raw(&self) -> bool {
+        self.chat_markdown_raw
+    }
+
+    fn prose_style(&self) -> Prose {
+        styles::bloom_prose(&self.palette)
+    }
+
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    fn empty_images(&self) -> Images {
+        Images::default()
+    }
+
+    /// Live laid-out bounding boxes of every visible Desk control so Hold-`Alt` / `<>` Inspect can highlight and
+    /// reference the bar itself (including the MD toggle, Send button, Hanko stamp, bubble, and Inspect button!).
+    fn inspect_targets(&self) -> Vec<InspectTarget> {
+        if !self.is_inspect() {
+            return Vec::new();
+        }
+        let entries: &[(DeskNode, &str, &str, &str)] = &[
+            (DeskNode::HeroStamp, "desk/hero_stamp", "SakuraMark", "Centered Hanko blossom seal"),
+            (DeskNode::ChatCol, "desk/chat", "Scroll", "Scrollable conversation column"),
+            (DeskNode::ChatColBelow, "desk/chat", "Scroll", "Scrollable conversation column"),
+            (DeskNode::ChatMdAbove, "desk/chat_md", "Button", "Toggle chat Markdown render / raw"),
+            (DeskNode::ChatMdBelow, "desk/chat_md", "Button", "Toggle chat Markdown render / raw"),
+            (DeskNode::ChatHideAbove, "desk/chat_hide", "Button", "Hide / show chat column"),
+            (DeskNode::ChatHideBelow, "desk/chat_hide", "Button", "Hide / show chat column"),
+            (DeskNode::Card, "desk/card", "Column", "Composer card"),
+            (DeskNode::Grip, "desk/grip", "GripHandle", "Drag to snap bar on flex grid (double-click resets)"),
+            (DeskNode::InputWell, "desk/input_well", "Row", "Text input well"),
+            (DeskNode::Prompt, "desk/prompt", "TextInput", "Prompt input field"),
+            (DeskNode::MdBtn, "desk/md_toggle", "Button", "Markdown edit / render toggle"),
+            (DeskNode::PenTrigger, "desk/pen_btn", "Button", "Open paint drawer"),
+            (DeskNode::PenBtn, "desk/pen_btn", "Button", "Freehand pen tool"),
+            (DeskNode::ArrowBtn, "desk/arrow_btn", "Button", "Annotation arrow tool"),
+            (DeskNode::BoxBtn, "desk/box_btn", "Button", "Outline box tool"),
+            (DeskNode::PinBtn, "desk/pin_btn", "Button", "Spatial pin dropper"),
+            (DeskNode::InspectBtn, "desk/inspect_btn", "Button", "X-ray UI / actor inspector"),
+            (DeskNode::ClearBtn, "desk/clear_btn", "Button", "Clear paint & pins"),
+            (DeskNode::SendBtn, "desk/send_btn", "Button", "Send prompt + attached markup"),
+            (DeskNode::PillBtn, "desk/pill_btn", "Button", "Collapsed Hanko stamp pill"),
+        ];
+        let mut out = Vec::with_capacity(entries.len());
+        for (node, id, kind, detail) in entries {
+            if let Some(laid) = self.ui.laid(&node.path()) {
+                let visible = laid.rect.intersection(laid.clip);
+                if !visible.is_empty() {
+                    out.push(InspectTarget {
+                        rect: visible,
+                        id: String::from(*id),
+                        kind: String::from(*kind),
+                        detail: String::from(*detail),
+                    });
+                }
+            }
+        }
+        // Expose every visible chat bubble and partner Hanko emblem inside the active chat list!
+        if self.shows_chat_scroll() {
+            let list_path = if self.anchor.chat_below() {
+                DeskNode::ChatListBelow.path()
+            } else {
+                DeskNode::ChatListAbove.path()
+            };
+            for msg in &self.messages {
+                let row_path = list_path.child(Segment::Item(ItemKey::new(msg.id)));
+                if msg.role == ChatRole::Partner {
+                    let stamp_path = row_path.child(Segment::Place(0));
+                    if let Some(laid) = self.ui.laid(&stamp_path) {
+                        let visible = laid.rect.intersection(laid.clip);
+                        if !visible.is_empty() {
+                            out.push(InspectTarget {
+                                rect: visible,
+                                id: format!("desk/msg_{}/stamp", msg.id),
+                                kind: String::from("SakuraMark"),
+                                detail: format!("Partner emblem for message #{}", msg.id),
+                            });
+                        }
+                    }
+                }
+                let bubble_path = row_path.child(Segment::Place(1));
+                if let Some(laid) = self.ui.laid(&bubble_path) {
+                    let visible = laid.rect.intersection(laid.clip);
+                    if !visible.is_empty() {
+                        let (kind, role_label) = match msg.role {
+                            ChatRole::User => ("UserBubble", "User"),
+                            ChatRole::Partner => ("PartnerBubble", "Partner"),
+                        };
+                        let preview: String = msg.text.chars().take(28).collect();
+                        let preview = preview.replace('\n', " ");
+                        out.push(InspectTarget {
+                            rect: visible,
+                            id: format!("desk/msg_{}", msg.id),
+                            kind: String::from(kind),
+                            detail: format!("{role_label} #{}: {preview}", msg.id),
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    fn brush_pixels(&self) -> Pixels {
+        canvas::brush_disc()
+    }
+
+    fn undo_stroke(&mut self) {
+        if self.preview.take().is_some() {
+            return;
+        }
+        if let Some(last) = self.strokes.pop() {
+            self.undone_strokes.push(last);
+        }
+    }
+
+    fn redo_stroke(&mut self) {
+        if let Some(stroke) = self.undone_strokes.pop() {
+            self.strokes.push(stroke);
+        }
+    }
+
+    fn focus_line(&mut self) {
+        self.ui.focus(&DeskNode::Prompt.path());
+    }
+
+    /// Formats a concise attachment summary for strokes and pins traveling with a submitted request.
+    fn format_attachments(&self) -> String {
+        let mut parts = Vec::new();
+        let sc = self.strokes.len();
+        if sc == 1 {
+            parts.push(String::from("1 stroke"));
+        } else if sc > 1 {
+            parts.push(format!("{sc} strokes"));
+        }
+        let pc = self.pins.len();
+        if pc == 1 {
+            parts.push(String::from("1 ref"));
+        } else if pc > 1 {
+            parts.push(format!("{pc} refs"));
+        }
+        parts.join(" · ")
+    }
+}
+
+#[cfg(all(feature = "bundled", not(target_arch = "wasm32")))]
+impl aethereal_ui::DefaultPin for Desk {
+    const PIN: PinName = PinName::new("desk");
+    const LAYER: aethereal_ui::PinLayer = aethereal_ui::PinLayer::Top;
+    const WASM: &'static [u8] = include_bytes!(env!("AETHEREAL_BLOOMERY_WASM"));
+}
+
+impl Controls for Desk {
+    const HOTKEYS: &'static [&'static str] = &["Escape", "AltLeft", "AltRight"];
+    const FIRST: &'static [First] = &[First::Key("Escape"), First::Key("AltLeft"), First::Key("AltRight")];
+
+    fn takes_every_key(&self) -> bool {
+        self.tool.captures()
+    }
+
+    fn key(&mut self, _: &mut Turn<'_, Self>, key: Key) -> Result<(), Fault> {
+        if key.code == "Escape" {
+            self.preview = None;
+            if self.tool.captures() {
+                self.tool = ToolMode::None;
+                self.focus_line();
+            } else if self.state.visibility() == Visibility::Open {
+                self.minimize();
+            } else {
+                self.restore();
+            }
+            return Ok(());
+        }
+        if key.held.command() {
+            match key.code.as_str() {
+                "KeyZ" if key.held.shift => self.redo_stroke(),
+                "KeyZ" => self.undo_stroke(),
+                "KeyY" => self.redo_stroke(),
+                _ => {}
+            }
+        }
+
+        Ok(())
+    }
+}
+
+#[aethereal_ui::events]
+impl Desk {
+    fn typed(&mut self, text: String) {
+        self.state.type_line(text);
+    }
+
+    /// Submits the line along with any attached paint strokes and pins, clearing the canvas cleanly and showing the
+    /// sent message + attachment summary beside the swirling Hanko stamp.
+    fn submitted(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let attachments = self.format_attachments();
+        // Allow sending pure visual markup even if the text box is blank!
+        if !self.state.has_draft() && self.has_markup() {
+            self.state.type_line(String::from("(attached markup)"));
+        }
+        let sent_text = String::from(self.state.draft().trim());
+        if self.state.submit() == Submission::Asked {
+            let now_secs = turn.wall_time().secs();
+            self.wall_now_secs = now_secs;
+            let user_id = self.next_msg.max(1);
+            let partner_id = user_id.saturating_add(1);
+            self.next_msg = partner_id.saturating_add(1);
+            self.messages.push(ChatMessage {
+                id: user_id,
+                role: ChatRole::User,
+                text: sent_text.clone(),
+                attachments: attachments.clone(),
+                sent_wall_secs: now_secs,
+            });
+            let reply = if attachments.is_empty() {
+                format!(
+                    "**Received** (`{} chars`). Try **bold**, *italic*, ***bold italic***, or `inline_code` — hover the timestamp below for exact UTC!",
+                    sent_text.chars().count()
+                )
+            } else {
+                format!("**Received** with `{attachments}`. Attached strokes & refs travel with your turn.")
+            };
+            self.messages.push(ChatMessage {
+                id: partner_id,
+                role: ChatRole::Partner,
+                text: reply,
+                attachments: String::new(),
+                sent_wall_secs: now_secs,
+            });
+            self.chat_open = true;
+            self.sent_attachments = attachments;
+            self.tool = ToolMode::None;
+            self.strokes.clear();
+            self.undone_strokes.clear();
+            self.preview = None;
+            self.pins.clear();
+            turn.subscribe::<Tick>();
+        }
+
+        Ok(())
+    }
+
+    fn settle_focus(&mut self) {
+        if self.tool.captures() || !self.markdown_raw {
+            let _ = self.ui.clear_focus();
+        } else {
+            self.focus_line();
+        }
+    }
+
+    fn open_paint(&mut self) {
+        self.preview = None;
+        self.tool = ToolMode::Pen;
+        self.settle_focus();
+    }
+
+    fn select_pen(&mut self) {
+        self.preview = None;
+        self.tool = if self.tool == ToolMode::Pen {
+            ToolMode::None
+        } else {
+            ToolMode::Pen
+        };
+        self.settle_focus();
+    }
+
+    fn select_arrow(&mut self) {
+        self.preview = None;
+        self.tool = if self.tool == ToolMode::Arrow {
+            ToolMode::None
+        } else {
+            ToolMode::Arrow
+        };
+        self.settle_focus();
+    }
+
+    fn select_box(&mut self) {
+        self.preview = None;
+        self.tool = if self.tool == ToolMode::Box {
+            ToolMode::None
+        } else {
+            ToolMode::Box
+        };
+        self.settle_focus();
+    }
+
+    fn toggle_pick(&mut self) {
+        self.preview = None;
+        self.tool = if self.tool == ToolMode::Pick {
+            ToolMode::None
+        } else {
+            ToolMode::Pick
+        };
+        self.settle_focus();
+    }
+
+    fn toggle_inspect(&mut self) {
+        self.preview = None;
+        self.tool = if self.tool == ToolMode::Inspect {
+            ToolMode::None
+        } else {
+            ToolMode::Inspect
+        };
+        self.settle_focus();
+    }
+
+    fn toggle_markdown(&mut self) {
+        self.markdown_raw = !self.markdown_raw;
+        self.settle_focus();
+    }
+
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    fn link_clicked(&mut self, _: String) {}
+
+    fn edit_markdown(&mut self) {
+        self.markdown_raw = true;
+        self.focus_line();
+    }
+
+    fn pick_ink_0(&mut self) {
+        self.ink = 0;
+        self.settle_focus();
+    }
+
+    fn pick_ink_1(&mut self) {
+        self.ink = 1;
+        self.settle_focus();
+    }
+
+    fn pick_ink_2(&mut self) {
+        self.ink = 2;
+        self.settle_focus();
+    }
+
+    fn pick_ink_3(&mut self) {
+        self.ink = 3;
+        self.settle_focus();
+    }
+
+    fn clear_markup(&mut self) {
+        self.strokes.clear();
+        self.undone_strokes.clear();
+        self.preview = None;
+        self.pins.clear();
+        self.settle_focus();
+    }
+
+    fn toggle_chat_markdown(&mut self) {
+        self.chat_markdown_raw = !self.chat_markdown_raw;
+        self.settle_focus();
+    }
+
+    fn toggle_chat(&mut self) {
+        self.chat_open = !self.chat_open;
+        self.settle_focus();
+    }
+
+    /// Handles pointer events raised by `MarkupCanvas`: `"d/m/u:x,y"` for strokes, `"p:x,y"` for spatial pins, and
+    /// `"i:x,y:target"` for X-ray element references!
+    #[allow(
+        clippy::too_many_lines,
+        clippy::needless_pass_by_value,
+        reason = "aethereal_ui::events passes owned String payload"
+    )]
+    fn on_canvas(&mut self, payload: String) {
+        let Some((kind, rest)) = payload.split_once(':') else {
+            return;
+        };
+
+        if kind == "g" || kind == "gp" {
+            if rest == "reset" {
+                self.anchor = DockAnchor::BottomCenter;
+                self.drag_pos = None;
+                self.drag_target = None;
+                return;
+            }
+            if rest == "click" {
+                self.restore();
+                return;
+            }
+            let Some((phase, coords)) = rest.split_once(':') else {
+                return;
+            };
+            let Some((xs, ys)) = coords.split_once(',') else {
+                return;
+            };
+            let (Ok(x), Ok(y)) = (xs.parse::<f32>(), ys.parse::<f32>()) else {
+                return;
+            };
+            let pt = Vec2::new(x, y);
+            let size = self.ui.logical_size();
+            let nearest = DockAnchor::nearest(pt, size.x, size.y);
+            match phase {
+                "d" | "m" => {
+                    self.drag_pos = Some(pt);
+                    self.drag_target = Some(nearest);
+                }
+                "u" => {
+                    self.anchor = nearest;
+                    self.drag_pos = None;
+                    self.drag_target = None;
+                    if kind == "g" && self.state.placement() == Placement::Centered {
+                        self.state.restore();
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        if kind == "i" {
+            let Some((coords, target)) = rest.split_once(':') else {
+                return;
+            };
+            let Some((xs, ys)) = coords.split_once(',') else {
+                return;
+            };
+            let (Ok(x), Ok(y)) = (xs.parse::<f32>(), ys.parse::<f32>()) else {
+                return;
+            };
+            let id = self.next_pin.max(1);
+            self.next_pin = id.saturating_add(1);
+            let label = format!(":{target}:");
+            self.pins.push(PickPin { id, label: label.clone(), at: Vec2::new(x, y) });
+            let mut next = String::from(self.state.draft());
+            if !next.is_empty() && !next.ends_with(' ') && !next.ends_with('\n') {
+                next.push(' ');
+            }
+            next.push_str(&label);
+            next.push(' ');
+            self.state.type_line(next);
+            self.tool = ToolMode::None;
+            self.markdown_raw = true;
+            self.focus_line();
+            return;
+        }
+
+        let Some((xs, ys)) = rest.split_once(',') else {
+            return;
+        };
+        let (Ok(x), Ok(y)) = (xs.parse::<f32>(), ys.parse::<f32>()) else {
+            return;
+        };
+        let pt = Vec2::new(x, y);
+
+        match kind {
+            "p" => {
+                let id = self.next_pin.max(1);
+                self.next_pin = id.saturating_add(1);
+                let label = format!(":pin_{id}:");
+                self.pins.push(PickPin { id, label: label.clone(), at: pt });
+                let mut next = String::from(self.state.draft());
+                if !next.is_empty() && !next.ends_with(' ') && !next.ends_with('\n') {
+                    next.push(' ');
+                }
+                next.push_str(&label);
+                next.push(' ');
+                self.state.type_line(next);
+                self.tool = ToolMode::None;
+                self.markdown_raw = true;
+                self.focus_line();
+            }
+            "d" => {
+                self.preview = match self.tool {
+                    ToolMode::Pen => Some(Stroke::Pen { ink: self.ink, points: vec![pt] }),
+                    ToolMode::Arrow => Some(Stroke::Arrow { ink: self.ink, start: pt, end: pt }),
+                    ToolMode::Box => Some(Stroke::Box { ink: self.ink, start: pt, end: pt }),
+                    ToolMode::None | ToolMode::Pick | ToolMode::Inspect => None,
+                };
+            }
+            "m" => match &mut self.preview {
+                Some(Stroke::Pen { points, .. }) => points.push(pt),
+                Some(Stroke::Arrow { end, .. } | Stroke::Box { end, .. }) => *end = pt,
+                None => {}
+            },
+            "u" => {
+                if let Some(mut done) = self.preview.take() {
+                    match &mut done {
+                        Stroke::Pen { points, .. } => points.push(pt),
+                        Stroke::Arrow { end, .. } | Stroke::Box { end, .. } => *end = pt,
+                    }
+                    self.strokes.push(done);
+                    self.undone_strokes.clear();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn minimize(&mut self) {
+        self.tool = ToolMode::None;
+        self.preview = None;
+        self.state.minimize();
+    }
+
+    fn restore(&mut self) {
+        self.state.restore();
+        self.focus_line();
+    }
+}
+
+#[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen))]
+impl Desk {
+    fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let target = Target::of::<Interface>(config.frame);
+        let ui = Screen::begin(target, config.viewport, turn)?;
+        let mut desk = Self {
+            ui,
+            palette: Palette::of(Theme::Bloom, Opacity::Solid),
+            state: DeskState::default(),
+            now_nanos: 0,
+            wall_now_secs: turn.wall_time().secs(),
+            tool: ToolMode::None,
+            ink: 0,
+            strokes: Vec::new(),
+            undone_strokes: Vec::new(),
+            preview: None,
+            pins: Vec::new(),
+            next_pin: 1,
+            sent_attachments: String::new(),
+            markdown_raw: true,
+            messages: Vec::new(),
+            next_msg: 1,
+            chat_open: true,
+            chat_markdown_raw: false,
+            anchor: DockAnchor::BottomCenter,
+            drag_pos: None,
+            drag_target: None,
+        };
+        desk.focus_line();
+
+        Ok(desk)
+    }
+
+    #[on]
+    #[allow(clippy::unnecessary_wraps, reason = "handler returns Result")]
+    fn tick(&mut self, tick: Tick, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.now_nanos = tick.elapsed_nanos;
+        let secs = turn.wall_time().secs();
+        if secs != 0 {
+            self.wall_now_secs = secs;
+        }
+
+        Ok(())
+    }
+
+    #[tell]
+    fn unpin(&mut self, _: Unpin, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.close();
+
+        Ok(())
+    }
+}
+
+impl Upgrades for Desk {
+    fn upgrade(&self) -> Upgrade {
+        Upgrade::Now
+    }
+
+    fn take_over(old: Portable<Self>) -> Result<Self, TakeOverError> {
+        let Some(ui) = old.form.ui? else {
+            return Err(TakeOverError::missing("ui"));
+        };
+
+        Ok(Self {
+            ui,
+            palette: Palette::of(Theme::Bloom, Opacity::Solid),
+            state: old.form.state.ok().flatten().unwrap_or_default(),
+            now_nanos: old.form.now_nanos?.unwrap_or(0),
+            wall_now_secs: old.form.wall_now_secs.ok().flatten().unwrap_or(0),
+            tool: old.form.tool.ok().flatten().unwrap_or_default(),
+            ink: old.form.ink.ok().flatten().unwrap_or(0),
+            strokes: old.form.strokes.ok().flatten().unwrap_or_default(),
+            undone_strokes: old.form.undone_strokes.ok().flatten().unwrap_or_default(),
+            preview: None,
+            pins: old.form.pins.ok().flatten().unwrap_or_default(),
+            next_pin: old.form.next_pin.ok().flatten().unwrap_or(1),
+            sent_attachments: old.form.sent_attachments.ok().flatten().unwrap_or_default(),
+            markdown_raw: old.form.markdown_raw.ok().flatten().unwrap_or(true),
+            messages: old.form.messages.ok().flatten().unwrap_or_default(),
+            next_msg: old.form.next_msg.ok().flatten().unwrap_or(1),
+            chat_open: old.form.chat_open.ok().flatten().unwrap_or(true),
+            chat_markdown_raw: old.form.chat_markdown_raw.ok().flatten().unwrap_or(false),
+            anchor: old.form.anchor.ok().flatten().unwrap_or_default(),
+            drag_pos: None,
+            drag_target: None,
+        })
+    }
+}

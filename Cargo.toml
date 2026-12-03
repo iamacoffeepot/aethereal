@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/aethereal-actor",
     "crates/aethereal-actor-derive",
+    "crates/aethereal-chassis-bloomery",
     "crates/aethereal-chassis-browser",
     "crates/aethereal-chassis-desktop",
     "crates/aethereal-chassis-headless",
@@ -37,6 +38,7 @@ members = [
 default-members = [
     "crates/aethereal-actor",
     "crates/aethereal-actor-derive",
+    "crates/aethereal-chassis-bloomery",
     "crates/aethereal-chassis-browser",
     "crates/aethereal-chassis-desktop",
     "crates/aethereal-chassis-headless",

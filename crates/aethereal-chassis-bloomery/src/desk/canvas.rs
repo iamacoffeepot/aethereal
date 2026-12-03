@@ -1,0 +1,1063 @@
+#![allow(clippy::suboptimal_flops, reason = "procedural canvas rendering prioritizes readability over FMA")]
+
+//! Full-viewport transparent markup & introspection canvas for [`Desk`](super::Desk): supports freehand `Pen`, crisp
+//! `Arrow`, outline `Box`, spatial `Pick` pins (`:pin_N:`), and `Inspect` X-ray element/actor introspection (`Alt` or
+//! toolbar button) showing live metadata tags and inserting structured `:actor/element:` references into the prompt.
+
+use aethereal_data::Plain;
+use aethereal_math::{Rect2, Vec2};
+use aethereal_render::draw_list::Pointer;
+use aethereal_render::text::{Align, Colour, Font, Outline, Run, Wrap};
+use aethereal_ui::pixels::Pixels;
+use aethereal_ui::{
+    Arrange, Draws, Event, Input, Laid, Pointing, Quad, Raised, Raising, Sample, Slices, Style, TextDraw, Widget,
+};
+use aethereal_window::{Button as MouseButton, Cursor};
+use std::sync::OnceLock;
+
+/// Four tactile Bloomery annotation ink colours (linear light): Sakura Rose, Hanko Plum, Garden Lichen, Forge Amber.
+pub const INKS: [Colour; 4] = [
+    Colour::opaque(0.672, 0.102, 0.274), // Sakura Rose (#d65a8f)
+    Colour::opaque(0.155, 0.049, 0.102), // Hanko Plum (#6e3f5a)
+    Colour::opaque(0.019, 0.165, 0.098), // Garden Lichen (#257158)
+    Colour::opaque(0.478, 0.145, 0.010), // Forge Amber (#b86a19)
+];
+
+/// Side length of the cached soft anti-aliased brush disc texture in texels.
+const BRUSH_TEX_SIDE: u32 = 64;
+/// Radius of the solid-to-half-alpha disc in texels (leaving generous transparent padding for sub-pixel UV shifts).
+const BRUSH_TEX_RADIUS: f32 = 8.0;
+/// Half-width of the smoothstep anti-aliasing ramp in texels.
+const BRUSH_TEX_AA: f32 = 2.2;
+
+/// Cached 64x64 pure-white RGBA soft anti-aliased brush disc, uploaded once by `Screen` via a hidden `Picture` node
+/// and sampled with hardware bilinear filtering + sub-pixel UV offsets for silky non-pixelated strokes.
+#[must_use]
+pub fn brush_disc() -> Pixels {
+    static DISC: OnceLock<Pixels> = OnceLock::new();
+    DISC.get_or_init(|| {
+        let side = BRUSH_TEX_SIDE as usize;
+        #[allow(clippy::cast_precision_loss)]
+        let center = (BRUSH_TEX_SIDE as f32) * 0.5;
+        let mut rgba = vec![255_u8; side * side * 4];
+        for y in 0..side {
+            for x in 0..side {
+                #[allow(clippy::cast_precision_loss)]
+                let dx = (x as f32 + 0.5) - center;
+                #[allow(clippy::cast_precision_loss)]
+                let dy = (y as f32 + 0.5) - center;
+                let dist = dx.hypot(dy);
+                let t = ((BRUSH_TEX_RADIUS + BRUSH_TEX_AA - dist) / (2.0 * BRUSH_TEX_AA)).clamp(0.0, 1.0);
+                let alpha = t * t * (3.0 - 2.0 * t);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let a = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+                rgba[(y * side + x) * 4 + 3] = a;
+            }
+        }
+        Pixels::new(BRUSH_TEX_SIDE, BRUSH_TEX_SIDE, rgba).expect("64x64 brush disc is valid")
+    })
+    .clone()
+}
+
+/// Active interaction mode on the desk's markup & introspection canvas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
+#[kind(name = "aether.bloomery.tool_mode")]
+pub enum ToolMode {
+    /// Normal pointer pass-through to the workspace board.
+    #[default]
+    None,
+    /// Freehand ink pen.
+    Pen,
+    /// Directed annotation arrow.
+    Arrow,
+    /// Outline selection box.
+    Box,
+    /// Spatial pin: hover reticle + click drops a numbered `:pin_N:` marker and inserts its token into the prompt.
+    Pick,
+    /// X-ray introspection mode (`Alt` or toolbar button): highlights UI / actor layers with type & coordinate
+    /// metadata and inserts a structured `:ref:` identifier on click.
+    Inspect,
+}
+
+impl ToolMode {
+    /// Whether this mode captures pointer events on the viewport canvas.
+    #[must_use]
+    pub const fn captures(self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    /// Whether this mode is one of the three paint tools (`Pen`, `Arrow`, `Box`).
+    #[must_use]
+    pub const fn is_paint(self) -> bool {
+        matches!(self, Self::Pen | Self::Arrow | Self::Box)
+    }
+}
+
+/// One vector markup stroke drawn on the canvas in logical pixels.
+#[derive(Debug, Clone, PartialEq, Plain)]
+#[kind(name = "aether.bloomery.stroke")]
+pub enum Stroke {
+    Pen { ink: u8, points: Vec<Vec2> },
+    Arrow { ink: u8, start: Vec2, end: Vec2 },
+    Box { ink: u8, start: Vec2, end: Vec2 },
+}
+
+/// One spatial pin or inspected element reference attached to the current draft.
+#[derive(Debug, Clone, PartialEq, Plain)]
+#[kind(name = "aether.bloomery.pick_pin")]
+pub struct PickPin {
+    pub id: u32,
+    pub label: String,
+    pub at: Vec2,
+}
+
+/// Per-widget pointer tracking state for [`MarkupCanvas`].
+#[derive(Debug, Clone, Copy, PartialEq, Default, Plain)]
+#[kind(name = "aether.bloomery.canvas_state")]
+pub enum CanvasState {
+    #[default]
+    Idle,
+    Drawing {
+        last: Vec2,
+    },
+    Hovering {
+        at: Vec2,
+    },
+}
+
+/// Six flex-grid docking anchors where the composer bar & chat column can snap cleanly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
+#[kind(name = "aether.bloomery.dock_anchor")]
+pub enum DockAnchor {
+    #[default]
+    BottomCenter,
+    BottomLeft,
+    BottomRight,
+    TopCenter,
+    LeftCenter,
+    RightCenter,
+}
+
+impl DockAnchor {
+    /// All six flex-grid slots in display order.
+    pub const ALL: [Self; 6] =
+        [Self::TopCenter, Self::LeftCenter, Self::RightCenter, Self::BottomLeft, Self::BottomCenter, Self::BottomRight];
+
+    /// Human-readable slot name shown inside the magnetic snap target during drag.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::BottomCenter => "Bottom Center",
+            Self::BottomLeft => "Bottom Left",
+            Self::BottomRight => "Bottom Right",
+            Self::TopCenter => "Top Center (chat below)",
+            Self::LeftCenter => "Left Rail",
+            Self::RightCenter => "Right Rail",
+        }
+    }
+
+    /// Whether chat messages should flow BELOW the composer bar instead of rising above it.
+    #[must_use]
+    pub const fn chat_below(self) -> bool {
+        matches!(self, Self::TopCenter)
+    }
+
+    /// Computes the nearest flex-grid anchor for logical pointer coordinate `pt` within viewport `(vw, vh)`.
+    #[must_use]
+    pub fn nearest(pt: Vec2, vw: f32, vh: f32) -> Self {
+        let nx = (pt.x / vw.max(1.0)).clamp(0.0, 1.0);
+        let ny = (pt.y / vh.max(1.0)).clamp(0.0, 1.0);
+        if ny < 0.28 {
+            Self::TopCenter
+        } else if ny > 0.66 {
+            if nx < 0.34 {
+                Self::BottomLeft
+            } else if nx > 0.66 {
+                Self::BottomRight
+            } else {
+                Self::BottomCenter
+            }
+        } else if nx < 0.38 {
+            Self::LeftCenter
+        } else if nx > 0.62 {
+            Self::RightCenter
+        } else {
+            Self::BottomCenter
+        }
+    }
+
+    /// Target preview card rectangle in screen pixels for this anchor inside `viewport`.
+    pub fn preview_rect(self, viewport: Rect2, scale: f32) -> Rect2 {
+        let s = scale.max(0.001);
+        let (gx, gt, gb) = dock_gutters(viewport.width() / s, viewport.height() / s);
+        let pad_x = gx * scale;
+        let pad_top = gt * scale;
+        let pad_bottom = gb * scale;
+        let card_w = (580.0 * scale).min((viewport.width() - pad_x * 2.0).max(200.0));
+        let card_h = 96.0 * scale;
+        let cx = viewport.min.x + (viewport.width() - card_w) * 0.5;
+        let cy = viewport.min.y + (viewport.height() - card_h) * 0.5;
+        let x = match self {
+            Self::BottomLeft | Self::LeftCenter => viewport.min.x + pad_x,
+            Self::BottomRight | Self::RightCenter => viewport.max.x - pad_x - card_w,
+            Self::BottomCenter | Self::TopCenter => cx,
+        };
+        let y = match self {
+            Self::TopCenter => viewport.min.y + pad_top,
+            Self::LeftCenter | Self::RightCenter => cy,
+            Self::BottomLeft | Self::BottomCenter | Self::BottomRight => viewport.max.y - pad_bottom - card_h,
+        };
+        Rect2 { min: Vec2::new(x, y), max: Vec2::new(x + card_w, y + card_h) }
+    }
+}
+
+/// Generous outer breathing gutters `(horizontal, top, bottom)` in logical pixels so docked elements and magnetic
+/// snap slots never crowd or suffocate against the window edges.
+#[must_use]
+pub fn dock_gutters(vw: f32, vh: f32) -> (f32, f32, f32) {
+    let gx = if vw > 100.0 {
+        (vw * 0.055).clamp(48.0, 112.0)
+    } else {
+        64.0
+    };
+    let gt = if vh > 100.0 {
+        (vh * 0.04).clamp(32.0, 52.0)
+    } else {
+        36.0
+    };
+    let gb = if vh > 100.0 {
+        (vh * 0.03).clamp(26.0, 40.0)
+    } else {
+        32.0
+    };
+    (gx, gt, gb)
+}
+
+/// Interactive hover/drag state for [`GripHandle`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
+#[kind(name = "aether.bloomery.grip_state")]
+pub enum GripState {
+    #[default]
+    Idle,
+    Hovered,
+    Dragging,
+}
+
+/// Tactile 3-dot drag handle along the top rim of the composer card: drag to magnetically snap across the six
+/// flex-grid anchors, double-click to reset to Bottom Center.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GripHandle<E> {
+    pub colour: Colour,
+    pub hover_colour: Colour,
+    pub action: E,
+}
+
+impl<E: Event> Raising for GripHandle<E> {
+    type Event = E;
+}
+
+impl<E: Event> Widget for GripHandle<E> {
+    type State = GripState;
+
+    fn arrange(&self) -> Arrange {
+        Arrange::Leaf
+    }
+
+    fn draw(&self, state: &GripState, _: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
+        let scale = laid.scale.max(0.001);
+        let clip = laid.clip;
+        let col = match state {
+            GripState::Idle => self.colour,
+            GripState::Hovered | GripState::Dragging => self.hover_colour,
+        };
+        let cx = (laid.rect.min.x + laid.rect.max.x) * 0.5;
+        let cy = (laid.rect.min.y + laid.rect.max.y) * 0.5;
+        let dot = 1.25 * scale;
+        let step_x = 6.5 * scale;
+        // Clean 3-dot grip handle centered along the top rim of the card
+        for idx in [-1.0_f32, 0.0, 1.0] {
+            let x = cx + idx * step_x;
+            draws.quad(Quad {
+                rect: Rect2 { min: Vec2::new(x - dot, cy - dot), max: Vec2::new(x + dot, cy + dot) },
+                clip,
+                colour: col,
+                border_width: 0.0,
+                border_colour: col,
+                radius: dot,
+                sample: Sample::Solid,
+            });
+        }
+    }
+
+    fn pointer(&self, state: &GripState) -> Pointer {
+        match state {
+            GripState::Dragging => Pointer::Blocks(Cursor::Grabbing),
+            GripState::Idle | GripState::Hovered => Pointer::Blocks(Cursor::Grab),
+        }
+    }
+
+    fn pointed(&self, state: &mut GripState, pointing: Pointing, input: &mut Input<'_, '_>) {
+        match pointing {
+            Pointing::Entered => {
+                if *state != GripState::Dragging {
+                    *state = GripState::Hovered;
+                }
+            }
+            Pointing::Left => {
+                if *state != GripState::Dragging {
+                    *state = GripState::Idle;
+                }
+            }
+            Pointing::Down { at, button: MouseButton::Main, presses } => {
+                if presses >= 2 {
+                    *state = GripState::Hovered;
+                    input.raise(Raised::Text(self.action, String::from("g:reset")));
+                    return;
+                }
+                let pt = input.screen_logical(at);
+                *state = GripState::Dragging;
+                input.raise(Raised::Text(self.action, format!("g:d:{:.1},{:.1}", pt.x, pt.y)));
+            }
+            Pointing::Moved { at } => {
+                if *state == GripState::Dragging {
+                    let pt = input.screen_logical(at);
+                    input.raise(Raised::Text(self.action, format!("g:m:{:.1},{:.1}", pt.x, pt.y)));
+                }
+            }
+            Pointing::Up { at, button: MouseButton::Main, over } if *state == GripState::Dragging => {
+                let pt = input.screen_logical(at);
+                *state = if over {
+                    GripState::Hovered
+                } else {
+                    GripState::Idle
+                };
+                input.raise(Raised::Text(self.action, format!("g:u:{:.1},{:.1}", pt.x, pt.y)));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Pointer interaction state for [`PillDrag`] (click restores the full bar; dragging >= 6px moves the minimized stamp).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Plain)]
+#[kind(name = "aether.bloomery.pill_drag_state")]
+pub enum PillDragState {
+    #[default]
+    Idle,
+    Hovered,
+    Pressing {
+        start: Vec2,
+    },
+    Dragging,
+}
+
+/// Interactive wrapper around the collapsed 42x42 Hanko stamp pill: a click restores the full composer bar, while
+/// pressing and dragging moves the minimized stamp cleanly onto any of the six flex-grid anchors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PillDrag<E> {
+    pub action: E,
+}
+
+impl<E: Event> Raising for PillDrag<E> {
+    type Event = E;
+}
+
+impl<E: Event> Widget for PillDrag<E> {
+    type State = PillDragState;
+
+    fn arrange(&self) -> Arrange {
+        Arrange::Stack
+    }
+
+    fn draw(&self, state: &PillDragState, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
+        let tint = match state {
+            PillDragState::Hovered => Colour { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.055 },
+            PillDragState::Pressing { .. } | PillDragState::Dragging => {
+                Colour { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.12 }
+            }
+            PillDragState::Idle => Colour::CLEAR,
+        };
+        if tint.alpha > 0.0 {
+            draws.quad(Quad {
+                rect: laid.rect,
+                clip: laid.clip,
+                colour: tint,
+                border_width: 0.0,
+                border_colour: tint,
+                radius: style.radius * laid.scale,
+                sample: Sample::Solid,
+            });
+        }
+    }
+
+    fn pointer(&self, state: &PillDragState) -> Pointer {
+        match state {
+            PillDragState::Dragging => Pointer::Blocks(Cursor::Grabbing),
+            PillDragState::Idle | PillDragState::Hovered | PillDragState::Pressing { .. } => {
+                Pointer::Blocks(Cursor::Grab)
+            }
+        }
+    }
+
+    fn pointed(&self, state: &mut PillDragState, pointing: Pointing, input: &mut Input<'_, '_>) {
+        match (pointing, *state) {
+            (Pointing::Entered, PillDragState::Idle) => *state = PillDragState::Hovered,
+            (Pointing::Left, PillDragState::Hovered) => *state = PillDragState::Idle,
+            (Pointing::Down { at, button: MouseButton::Main, .. }, _) => {
+                *state = PillDragState::Pressing { start: input.screen_logical(at) };
+            }
+            (Pointing::Moved { at }, PillDragState::Pressing { start }) => {
+                let pt = input.screen_logical(at);
+                let d = pt - start;
+                if d.x.hypot(d.y) >= 6.0 {
+                    *state = PillDragState::Dragging;
+                    input.raise(Raised::Text(self.action, format!("gp:d:{:.1},{:.1}", start.x, start.y)));
+                    input.raise(Raised::Text(self.action, format!("gp:m:{:.1},{:.1}", pt.x, pt.y)));
+                }
+            }
+            (Pointing::Moved { at }, PillDragState::Dragging) => {
+                let pt = input.screen_logical(at);
+                input.raise(Raised::Text(self.action, format!("gp:m:{:.1},{:.1}", pt.x, pt.y)));
+            }
+            (Pointing::Up { button: MouseButton::Main, over, .. }, PillDragState::Pressing { .. }) => {
+                *state = if over {
+                    PillDragState::Hovered
+                } else {
+                    PillDragState::Idle
+                };
+                if over {
+                    input.raise(Raised::Text(self.action, String::from("gp:click")));
+                }
+            }
+            (Pointing::Up { at, button: MouseButton::Main, over }, PillDragState::Dragging) => {
+                let pt = input.screen_logical(at);
+                *state = if over {
+                    PillDragState::Hovered
+                } else {
+                    PillDragState::Idle
+                };
+                input.raise(Raised::Text(self.action, format!("gp:u:{:.1},{:.1}", pt.x, pt.y)));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// One live laid-out UI widget exposed to [`InspectOverlay`] for real pixel-exact X-ray highlighting & `:ref:` picking.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InspectTarget {
+    pub rect: Rect2,
+    pub id: String,
+    pub kind: String,
+    pub detail: String,
+}
+
+/// Topmost X-ray introspection overlay sitting ABOVE the composer chrome: completely transparent & click-through when
+/// inactive, and captures pointer over BOTH the Desk bar widgets (including the inspect button itself!) and the board
+/// behind it whenever `active` is true (Hold-`Alt` or toggled `<>`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct InspectOverlay<E> {
+    pub active: bool,
+    pub targets: Vec<InspectTarget>,
+    pub drag_pos: Option<Vec2>,
+    pub drag_target: Option<DockAnchor>,
+    pub action: E,
+}
+
+impl<E: Event> Raising for InspectOverlay<E> {
+    type Event = E;
+}
+
+impl<E: Event> InspectOverlay<E> {
+    /// Picks the most specific (smallest-area) live widget target under screen-pixel coordinate `at`.
+    fn hit_target(&self, at: Vec2) -> Option<&InspectTarget> {
+        self.targets
+            .iter()
+            .filter(|t| {
+                t.rect.width() > 0.5
+                    && t.rect.height() > 0.5
+                    && at.x >= t.rect.min.x
+                    && at.x <= t.rect.max.x
+                    && at.y >= t.rect.min.y
+                    && at.y <= t.rect.max.y
+            })
+            .min_by(|a, b| {
+                let area_a = a.rect.width() * a.rect.height();
+                let area_b = b.rect.width() * b.rect.height();
+                area_a.total_cmp(&area_b)
+            })
+    }
+}
+
+impl<E: Event> Widget for InspectOverlay<E> {
+    type State = CanvasState;
+
+    fn arrange(&self) -> Arrange {
+        Arrange::Leaf
+    }
+
+    #[allow(clippy::too_many_lines, reason = "inspect overlay draws snap slots, hover callout, and HUD in one pass")]
+    fn draw(&self, state: &CanvasState, _: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
+        let scale = laid.scale.max(0.001);
+        let clip = laid.clip;
+        let plum = INKS[1];
+        let rose = INKS[0];
+        let ivory = Colour::opaque(0.955, 0.900, 0.840);
+
+        // Weighted magnetic flex-grid snap preview while dragging the composer's grip dimples.
+        if let (Some(pt_log), Some(snapped)) = (self.drag_pos, self.drag_target) {
+            let p = pt_log * scale;
+            // Draw all 6 subtle snap-grid slots around the viewport edges
+            let (gx, _, _) =
+                dock_gutters(laid.content.width() / scale.max(0.001), laid.content.height() / scale.max(0.001));
+            let rail = Colour { alpha: 0.14, ..plum };
+            for rx in [laid.content.min.x + gx * scale, laid.content.max.x - gx * scale] {
+                draws.quad(Quad {
+                    rect: Rect2 {
+                        min: Vec2::new(rx, laid.content.min.y),
+                        max: Vec2::new(rx + scale, laid.content.max.y),
+                    },
+                    clip,
+                    colour: rail,
+                    border_width: 0.0,
+                    border_colour: Colour::CLEAR,
+                    radius: 0.0,
+                    sample: Sample::Solid,
+                });
+            }
+            for slot in DockAnchor::ALL {
+                let rect = slot.preview_rect(laid.content, scale);
+                let is_target = slot == snapped;
+                draws.quad(Quad {
+                    rect,
+                    clip,
+                    colour: if is_target {
+                        Colour { alpha: 0.14, ..rose }
+                    } else {
+                        Colour { alpha: 0.04, ..plum }
+                    },
+                    border_width: if is_target {
+                        2.0 * scale
+                    } else {
+                        1.0 * scale
+                    },
+                    border_colour: if is_target {
+                        plum
+                    } else {
+                        Colour { alpha: 0.30, ..plum }
+                    },
+                    radius: 17.0 * scale,
+                    sample: Sample::Solid,
+                });
+                let label = slot.label();
+                #[allow(clippy::cast_precision_loss)]
+                let lw = (label.len() as f32).mul_add(6.6, 14.0) * scale;
+                let lh = 20.0 * scale;
+                let lx = rect.min.x + (rect.width() - lw) * 0.5;
+                let ly = rect.min.y + (rect.height() - lh) * 0.5;
+                if is_target {
+                    draws.quad(Quad {
+                        rect: Rect2 { min: Vec2::new(lx, ly), max: Vec2::new(lx + lw, ly + lh) },
+                        clip,
+                        colour: Colour { alpha: 0.92, ..plum },
+                        border_width: 1.0 * scale,
+                        border_colour: rose,
+                        radius: 10.0 * scale,
+                        sample: Sample::Solid,
+                    });
+                    draws.text(TextDraw {
+                        at: Vec2::new(lx + 7.0 * scale, ly + 3.0 * scale),
+                        clip,
+                        font: Font::Mono,
+                        size: 11.0 * scale,
+                        wrap: Wrap::None,
+                        align: Align::Left,
+                        outline: Outline::None,
+                        runs: vec![Run::new(label, ivory)],
+                    });
+                }
+            }
+            // Grounded ghost card following the pointer 1:1 with gentle magnetic pull only near a slot's well
+            let slot_rect = snapped.preview_rect(laid.content, scale);
+            let card_w = slot_rect.width();
+            let card_h = slot_rect.height();
+            let raw_min = Vec2::new(p.x - card_w * 0.5, p.y - 12.0 * scale);
+            let dx = slot_rect.min.x - raw_min.x;
+            let dy = slot_rect.min.y - raw_min.y;
+            let dist = dx.hypot(dy);
+            let pull = (1.0 - (dist / (180.0 * scale)).clamp(0.0, 1.0)).powi(2) * 0.45;
+            let ghost_min = Vec2::new(raw_min.x + dx * pull, raw_min.y + dy * pull);
+            draws.quad(Quad {
+                rect: Rect2 { min: ghost_min, max: Vec2::new(ghost_min.x + card_w, ghost_min.y + card_h) },
+                clip,
+                colour: Colour { alpha: 0.45, ..ivory },
+                border_width: 1.5 * scale,
+                border_colour: rose,
+                radius: 17.0 * scale,
+                sample: Sample::Solid,
+            });
+            return;
+        }
+
+        if !self.active {
+            return;
+        }
+        let lichen = INKS[2];
+
+        let inset = 8.0 * scale;
+        let frame_rect = Rect2 {
+            min: Vec2::new(laid.content.min.x + inset, laid.content.min.y + inset),
+            max: Vec2::new(laid.content.max.x - inset, laid.content.max.y - inset),
+        };
+        draws.quad(Quad {
+            rect: frame_rect,
+            clip,
+            colour: Colour { alpha: 0.025, ..lichen },
+            border_width: 1.5 * scale,
+            border_colour: Colour { alpha: 0.55, ..lichen },
+            radius: 8.0 * scale,
+            sample: Sample::Solid,
+        });
+
+        let w_log = (laid.content.width() / scale).round();
+        let h_log = (laid.content.height() / scale).round();
+        let hud = format!(
+            "INSPECT (click any element or bar control to insert :ref:, release Alt or Esc to exit)  |  Back: void ({w_log:.0}x{h_log:.0})  |  Top: desk"
+        );
+        #[allow(clippy::cast_precision_loss)]
+        let hud_w = (hud.len() as f32).mul_add(6.7, 16.0) * scale;
+        let hud_h = 22.0 * scale;
+        let hx = frame_rect.min.x + 10.0 * scale;
+        let hy = frame_rect.min.y + 10.0 * scale;
+        draws.quad(Quad {
+            rect: Rect2 { min: Vec2::new(hx, hy), max: Vec2::new(hx + hud_w, hy + hud_h) },
+            clip,
+            colour: Colour { alpha: 0.92, ..plum },
+            border_width: 1.0 * scale,
+            border_colour: rose,
+            radius: 6.0 * scale,
+            sample: Sample::Solid,
+        });
+        draws.text(TextDraw {
+            at: Vec2::new(hx + 8.0 * scale, hy + 4.0 * scale),
+            clip,
+            font: Font::Mono,
+            size: 11.0 * scale,
+            wrap: Wrap::None,
+            align: Align::Left,
+            outline: Outline::None,
+            runs: vec![Run::new(&hud, ivory)],
+        });
+
+        if let CanvasState::Hovering { at } = *state {
+            let p = at * scale;
+            #[allow(clippy::option_if_let_else)]
+            let (hl_rect, tip, anchor_above) = if let Some(target) = self.hit_target(p) {
+                let target_w = (target.rect.width() / scale).round();
+                let target_h = (target.rect.height() / scale).round();
+                let pad = 2.0 * scale;
+                let expanded = Rect2 {
+                    min: Vec2::new(target.rect.min.x - pad, target.rect.min.y - pad),
+                    max: Vec2::new(target.rect.max.x + pad, target.rect.max.y + pad),
+                };
+                let label =
+                    format!(":{}:  {}  {:.0}x{:.0}  ({})", target.id, target.kind, target_w, target_h, target.detail);
+                (expanded, label, true)
+            } else {
+                let norm_y = (p.y / laid.content.height().max(1.0)).clamp(0.0, 1.0);
+                let region = if norm_y < 0.36 {
+                    "sky"
+                } else {
+                    "waves"
+                };
+                let r = 18.0 * scale;
+                let box_rect = Rect2 { min: Vec2::new(p.x - r, p.y - r), max: Vec2::new(p.x + r, p.y + r) };
+                let label = format!(
+                    ":void/{region}:  AsciiWaveField  actor=aether.bloomery.void_backdrop  pos=({:.0},{:.0})",
+                    at.x, at.y
+                );
+                (box_rect, label, false)
+            };
+
+            draws.quad(Quad {
+                rect: hl_rect,
+                clip,
+                colour: Colour { alpha: 0.16, ..lichen },
+                border_width: 2.0 * scale,
+                border_colour: lichen,
+                radius: 5.0 * scale,
+                sample: Sample::Solid,
+            });
+
+            #[allow(clippy::cast_precision_loss)]
+            let tw = (tip.len() as f32).mul_add(6.7, 14.0) * scale;
+            let th = 22.0 * scale;
+            let tx = if anchor_above {
+                (hl_rect.min.x).min(laid.content.max.x - tw - 12.0 * scale).max(12.0 * scale)
+            } else {
+                (p.x + 22.0 * scale).min(laid.content.max.x - tw - 12.0 * scale).max(12.0 * scale)
+            };
+            let ty = if anchor_above {
+                let above = hl_rect.min.y - th - 8.0 * scale;
+                if above > hy + hud_h + 6.0 * scale {
+                    above
+                } else {
+                    hl_rect.max.y + 8.0 * scale
+                }
+            } else {
+                (p.y - 12.0 * scale).max(hy + hud_h + 8.0 * scale)
+            };
+            draws.quad(Quad {
+                rect: Rect2 { min: Vec2::new(tx, ty), max: Vec2::new(tx + tw, ty + th) },
+                clip,
+                colour: Colour { alpha: 0.95, ..plum },
+                border_width: 1.0 * scale,
+                border_colour: lichen,
+                radius: 6.0 * scale,
+                sample: Sample::Solid,
+            });
+            draws.text(TextDraw {
+                at: Vec2::new(tx + 7.0 * scale, ty + 4.0 * scale),
+                clip,
+                font: Font::Mono,
+                size: 11.0 * scale,
+                wrap: Wrap::None,
+                align: Align::Left,
+                outline: Outline::None,
+                runs: vec![Run::new(&tip, ivory)],
+            });
+        }
+    }
+
+    fn pointer(&self, _: &CanvasState) -> Pointer {
+        if self.active {
+            Pointer::Blocks(Cursor::Default)
+        } else {
+            Pointer::Ignores
+        }
+    }
+
+    fn pointed(&self, state: &mut CanvasState, pointing: Pointing, input: &mut Input<'_, '_>) {
+        if !self.active {
+            *state = CanvasState::Idle;
+            return;
+        }
+        let laid = input.laid();
+        let scale = laid.scale.max(0.001);
+        match pointing {
+            Pointing::Moved { at } => {
+                *state = CanvasState::Hovering { at: Vec2::new(at.x / scale, at.y / scale) };
+            }
+            Pointing::Left => {
+                *state = CanvasState::Idle;
+            }
+            Pointing::Down { at, button: MouseButton::Main, .. } => {
+                let pt = Vec2::new(at.x / scale, at.y / scale);
+                *state = CanvasState::Idle;
+                #[allow(clippy::option_if_let_else)]
+                let target_id = if let Some(target) = self.hit_target(at) {
+                    target.id.clone()
+                } else {
+                    let norm_y = (at.y / laid.content.height().max(1.0)).clamp(0.0, 1.0);
+                    let region = if norm_y < 0.36 {
+                        "sky"
+                    } else {
+                        "waves"
+                    };
+                    format!("void/{region}")
+                };
+                input.raise(Raised::Text(self.action, format!("i:{:.1},{:.1}:{target_id}", pt.x, pt.y)));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Full-viewport overlay widget rendering strokes, pins, and spatial picker reticle.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MarkupCanvas<E> {
+    pub mode: ToolMode,
+    pub strokes: Vec<Stroke>,
+    pub preview: Option<Stroke>,
+    pub pins: Vec<PickPin>,
+    pub action: E,
+}
+
+impl<E: Event> Raising for MarkupCanvas<E> {
+    type Event = E;
+}
+
+impl<E: Event> Widget for MarkupCanvas<E> {
+    type State = CanvasState;
+
+    fn arrange(&self) -> Arrange {
+        Arrange::Leaf
+    }
+
+    fn draw(&self, state: &CanvasState, _: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
+        let scale = laid.scale.max(0.001);
+        let clip = laid.clip;
+        let stroke_half = 2.0 * scale;
+
+        for stroke in self.strokes.iter().chain(self.preview.iter()) {
+            draw_stroke(draws, stroke, scale, stroke_half, clip);
+        }
+
+        let plum = INKS[1];
+        let rose = INKS[0];
+        let ivory = Colour::opaque(0.955, 0.900, 0.840);
+
+        // Draw committed spatial pins & inspected element reference badges.
+        for pin in &self.pins {
+            if pin.label.starts_with(":desk/") {
+                continue;
+            }
+            let p = pin.at * scale;
+            let outer = 10.0 * scale;
+            draws.quad(Quad {
+                rect: Rect2 { min: Vec2::new(p.x - outer, p.y - outer), max: Vec2::new(p.x + outer, p.y + outer) },
+                clip,
+                colour: Colour { alpha: 0.20, ..rose },
+                border_width: 1.5 * scale,
+                border_colour: rose,
+                radius: outer,
+                sample: Sample::Solid,
+            });
+            let badge_x = p.x + 12.0 * scale;
+            let badge_y = p.y - 10.0 * scale;
+            #[allow(clippy::cast_precision_loss)]
+            let badge_w = (pin.label.len() as f32).mul_add(6.8, 12.0) * scale;
+            let badge_h = 19.0 * scale;
+            draws.quad(Quad {
+                rect: Rect2 { min: Vec2::new(badge_x, badge_y), max: Vec2::new(badge_x + badge_w, badge_y + badge_h) },
+                clip,
+                colour: plum,
+                border_width: 0.0,
+                border_colour: plum,
+                radius: 6.0 * scale,
+                sample: Sample::Solid,
+            });
+            draws.text(TextDraw {
+                at: Vec2::new(badge_x + 6.0 * scale, badge_y + 2.5 * scale),
+                clip,
+                font: Font::Mono,
+                size: 11.0 * scale,
+                wrap: Wrap::None,
+                align: Align::Left,
+                outline: Outline::None,
+                runs: vec![Run::new(&pin.label, ivory)],
+            });
+        }
+
+        if self.mode == ToolMode::Pick
+            && let CanvasState::Hovering { at } = *state
+        {
+            let p = at * scale;
+            let r = 14.0 * scale;
+            draws.quad(Quad {
+                rect: Rect2 { min: Vec2::new(p.x - r, p.y - r), max: Vec2::new(p.x + r, p.y + r) },
+                clip,
+                colour: Colour { alpha: 0.10, ..rose },
+                border_width: 1.5 * scale,
+                border_colour: plum,
+                radius: 5.0 * scale,
+                sample: Sample::Solid,
+            });
+            let dot = 2.5 * scale;
+            draws.quad(Quad {
+                rect: Rect2 { min: Vec2::new(p.x - dot, p.y - dot), max: Vec2::new(p.x + dot, p.y + dot) },
+                clip,
+                colour: rose,
+                border_width: 0.0,
+                border_colour: rose,
+                radius: dot,
+                sample: Sample::Solid,
+            });
+        }
+    }
+
+    fn pointer(&self, _: &CanvasState) -> Pointer {
+        if self.mode.captures() && self.mode != ToolMode::Inspect {
+            Pointer::Blocks(Cursor::Default)
+        } else {
+            Pointer::Ignores
+        }
+    }
+
+    fn pointed(&self, state: &mut CanvasState, pointing: Pointing, input: &mut Input<'_, '_>) {
+        if !self.mode.captures() {
+            *state = CanvasState::Idle;
+            return;
+        }
+        let laid = input.laid();
+        let scale = laid.scale.max(0.001);
+
+        if matches!(self.mode, ToolMode::Pick | ToolMode::Inspect) {
+            match pointing {
+                Pointing::Moved { at } => {
+                    *state = CanvasState::Hovering { at: Vec2::new(at.x / scale, at.y / scale) };
+                }
+                Pointing::Down { at, button: MouseButton::Main, .. } => {
+                    let pt = Vec2::new(at.x / scale, at.y / scale);
+                    *state = CanvasState::Idle;
+                    if self.mode == ToolMode::Inspect {
+                        let norm_y = (at.y / laid.content.height().max(1.0)).clamp(0.0, 1.0);
+                        let region = if norm_y < 0.36 {
+                            "sky"
+                        } else {
+                            "waves"
+                        };
+                        input.raise(Raised::Text(self.action, format!("i:{:.1},{:.1}:void/{region}", pt.x, pt.y)));
+                    } else {
+                        input.raise(Raised::Text(self.action, format!("p:{:.1},{:.1}", pt.x, pt.y)));
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        match (pointing, *state) {
+            (Pointing::Down { at, button: MouseButton::Main, .. }, _) => {
+                let pt = Vec2::new(at.x / scale, at.y / scale);
+                *state = CanvasState::Drawing { last: pt };
+                input.raise(Raised::Text(self.action, format!("d:{:.1},{:.1}", pt.x, pt.y)));
+            }
+            (Pointing::Moved { at }, CanvasState::Drawing { last }) => {
+                let pt = Vec2::new(at.x / scale, at.y / scale);
+                let dx = pt.x - last.x;
+                let dy = pt.y - last.y;
+                if dx.mul_add(dx, dy * dy) >= 9.0 {
+                    *state = CanvasState::Drawing { last: pt };
+                    input.raise(Raised::Text(self.action, format!("m:{:.1},{:.1}", pt.x, pt.y)));
+                }
+            }
+            (Pointing::Up { at, button: MouseButton::Main, .. }, CanvasState::Drawing { .. }) => {
+                let pt = Vec2::new(at.x / scale, at.y / scale);
+                *state = CanvasState::Idle;
+                input.raise(Raised::Text(self.action, format!("u:{:.1},{:.1}", pt.x, pt.y)));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn ink_colour(idx: u8) -> Colour {
+    INKS[usize::from(idx).min(INKS.len() - 1)]
+}
+
+fn draw_stroke(draws: &mut Draws<'_, '_>, stroke: &Stroke, scale: f32, half: f32, clip: Rect2) {
+    match stroke {
+        Stroke::Pen { ink, points } => {
+            let col = ink_colour(*ink);
+            match points.as_slice() {
+                [] => {}
+                [only] => dab(draws, *only * scale, half, col, clip),
+                [a, b] => line_dabs(draws, *a * scale, *b * scale, half, col, clip),
+                pts => {
+                    // Quadratic midpoint Bezier smoothing: silky calligraphy curves with zero polygonal kinks.
+                    let p0 = pts[0] * scale;
+                    let p1 = pts[1] * scale;
+                    line_dabs(draws, p0, (p0 + p1) * 0.5, half, col, clip);
+                    for i in 1..(pts.len() - 1) {
+                        let prev = pts[i - 1] * scale;
+                        let ctrl = pts[i] * scale;
+                        let next = pts[i + 1] * scale;
+                        quad_bezier_dabs(draws, (prev + ctrl) * 0.5, ctrl, (ctrl + next) * 0.5, half, col, clip);
+                    }
+                    let pn_2 = pts[pts.len() - 2] * scale;
+                    let pn_1 = pts[pts.len() - 1] * scale;
+                    line_dabs(draws, (pn_2 + pn_1) * 0.5, pn_1, half, col, clip);
+                }
+            }
+        }
+        Stroke::Box { ink, start, end } => {
+            let col = ink_colour(*ink);
+            let a = *start * scale;
+            let b = *end * scale;
+            let rect = Rect2 { min: Vec2::new(a.x.min(b.x), a.y.min(b.y)), max: Vec2::new(a.x.max(b.x), a.y.max(b.y)) };
+            draws.quad(Quad {
+                rect,
+                clip,
+                colour: Colour { alpha: 0.06, ..col },
+                border_width: (half * 1.6).max(2.0),
+                border_colour: col,
+                radius: 6.0 * scale,
+                sample: Sample::Solid,
+            });
+        }
+        Stroke::Arrow { ink, start, end } => {
+            let col = ink_colour(*ink);
+            let a = *start * scale;
+            let b = *end * scale;
+            line_dabs(draws, a, b, half, col, clip);
+            let delta = b - a;
+            let len = delta.x.hypot(delta.y);
+            if len > 4.0 * scale {
+                let ux = delta.x / len;
+                let uy = delta.y / len;
+                let head = (14.0 * scale).min(len * 0.45);
+                let wing = head * 0.55;
+                let base = Vec2::new(ux.mul_add(-head, b.x), uy.mul_add(-head, b.y));
+                let left = Vec2::new(uy.mul_add(-wing, base.x), ux.mul_add(wing, base.y));
+                let right = Vec2::new(uy.mul_add(wing, base.x), ux.mul_add(-wing, base.y));
+                line_dabs(draws, b, left, half, col, clip);
+                line_dabs(draws, b, right, half, col, clip);
+            }
+        }
+    }
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
+fn quad_bezier_dabs(draws: &mut Draws<'_, '_>, p0: Vec2, ctrl: Vec2, p2: Vec2, half: f32, colour: Colour, clip: Rect2) {
+    let chord = (ctrl - p0).x.hypot((ctrl - p0).y) + (p2 - ctrl).x.hypot((p2 - ctrl).y);
+    let step = (half * 0.38).max(0.8);
+    let count = (chord / step).ceil().clamp(1.0, 256.0) as u32;
+    for i in 0..=count {
+        let t = i as f32 / count as f32;
+        let inv = 1.0 - t;
+        let pt = p0 * (inv * inv) + ctrl * (2.0 * inv * t) + p2 * (t * t);
+        dab(draws, pt, half, colour, clip);
+    }
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
+fn line_dabs(draws: &mut Draws<'_, '_>, a: Vec2, b: Vec2, half: f32, colour: Colour, clip: Rect2) {
+    let step = (half * 0.38).max(0.8);
+    let delta = b - a;
+    let dist = delta.x.hypot(delta.y);
+    let count = (dist / step).ceil().clamp(1.0, 2000.0) as u32;
+    for i in 0..=count {
+        let t = i as f32 / count as f32;
+        dab(draws, Vec2::new(delta.x.mul_add(t, a.x), delta.y.mul_add(t, a.y)), half, colour, clip);
+    }
+}
+
+/// Draws one sub-pixel anti-aliased brush dab: integer-aligned quad box paired with an exact floating-point UV window
+/// into the bilinear-filtered `brush_disc()` texture, eliminating vertex-snapping stair-steps completely.
+fn dab(draws: &mut Draws<'_, '_>, center: Vec2, half: f32, colour: Colour, clip: Rect2) {
+    let ix = center.x.round();
+    let iy = center.y.round();
+    let fx = center.x - ix;
+    let fy = center.y - iy;
+    let pad = (half * 1.45 + 1.5).ceil();
+    #[allow(clippy::cast_precision_loss)]
+    let uv_per_px = (BRUSH_TEX_RADIUS / half.max(0.5)) / (BRUSH_TEX_SIDE as f32);
+    let u0 = 0.5 + (-pad - fx) * uv_per_px;
+    let v0 = 0.5 + (-pad - fy) * uv_per_px;
+    let u1 = 0.5 + (pad - fx) * uv_per_px;
+    let v1 = 0.5 + (pad - fy) * uv_per_px;
+    draws.quad(Quad {
+        rect: Rect2 { min: Vec2::new(ix - pad, iy - pad), max: Vec2::new(ix + pad, iy + pad) },
+        clip,
+        colour,
+        border_width: 0.0,
+        border_colour: colour,
+        radius: 0.0,
+        sample: Sample::Picture {
+            picture: brush_disc().id(),
+            uv: Rect2 { min: Vec2::new(u0, v0), max: Vec2::new(u1, v1) },
+            slices: Slices::NONE,
+        },
+    });
+}
