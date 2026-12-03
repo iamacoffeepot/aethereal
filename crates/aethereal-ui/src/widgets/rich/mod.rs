@@ -184,7 +184,7 @@ impl<E: Event> Widget for Rich<E> {
             return Vec2::ZERO;
         };
 
-        Vec2::new(measured.width + pad, measured.height + pad)
+        Vec2::new((measured.width + pad).ceil(), (measured.height + pad).ceil())
     }
 
     /// One line of it, as tall as its font's line at its size, within its rim: nothing before its font's metrics come.
@@ -195,7 +195,7 @@ impl<E: Event> Widget for Rich<E> {
             return Vec2::ZERO;
         };
 
-        Vec2::new(0.0, line + pad)
+        Vec2::new(0.0, (line + pad).ceil())
     }
 
     /// The part of it its screen's selection holds, beneath it, then its runs.

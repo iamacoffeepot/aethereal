@@ -12,17 +12,34 @@ use aethereal_window::Button;
 /// The keys that press a widget pressed like a button while it has focus.
 pub(super) const PRESSES: &[&str] = &["Enter", "NumpadEnter", "Space"];
 
-/// The tint over a widget the pointer is over: a little lighter.
+/// The tint over a dark widget the pointer is over: a little lighter.
 pub(super) const HOVERED: Colour = Colour { red: 1.0, green: 1.0, blue: 1.0, alpha: 0.12 };
 
-/// The tint over a widget pressed: a little darker.
+/// The tint over a light widget the pointer is over: a subtle warm darkening so hover reads crisply on light surfaces.
+const HOVERED_LIGHT: Colour = Colour { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.055 };
+
+/// The tint over a dark widget pressed: a little darker.
 const PRESSED: Colour = Colour { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.2 };
 
-/// The ring inside the edge of a widget with focus.
+/// The tint over a light widget pressed.
+const PRESSED_LIGHT: Colour = Colour { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.13 };
+
+/// The ring inside the edge of a dark widget with focus.
 pub(super) const RING: Colour = Colour { red: 1.0, green: 1.0, blue: 1.0, alpha: 0.7 };
 
-/// How wide the focus ring is, in logical pixels.
+/// The ring inside the edge of a light widget with focus: dark ink so it never erases a light button's border.
+const RING_LIGHT: Colour = Colour { red: 0.04, green: 0.025, blue: 0.035, alpha: 0.45 };
+
+/// How wide the focus ring is on a dark surface, in logical pixels.
 pub(super) const RING_WIDTH: f32 = 2.0;
+
+/// How wide the focus ring is on a light surface, in logical pixels.
+const RING_WIDTH_LIGHT: f32 = 1.5;
+
+/// Whether `bg` is an opaque light surface (linear luminance >= 0.25) where white overlays would erase borders.
+fn is_light_surface(bg: Colour) -> bool {
+    bg.alpha >= 0.5 && 0.0722_f32.mul_add(bg.blue, 0.2126_f32.mul_add(bg.red, 0.7152 * bg.green)) >= 0.25
+}
 
 /// Whether the pointer is over a widget pressed like a button, and whether a press of the main button on it is held,
 /// wherever the pointer has gone since.
@@ -52,13 +69,14 @@ impl Press {
         false
     }
 
-    /// The tint over the widget as it stands: darker while pressed, lighter while the pointer is over it, and none
-    /// otherwise.
-    const fn tint(self) -> Colour {
-        match (self.pressed, self.hovered) {
-            (true, _) => PRESSED,
-            (false, true) => HOVERED,
-            (false, false) => Colour::CLEAR,
+    /// The tint over the widget as it stands: darker while pressed, contrasted on hover, and none otherwise.
+    const fn tint(self, light: bool) -> Colour {
+        match (self.pressed, self.hovered, light) {
+            (true, _, true) => PRESSED_LIGHT,
+            (true, _, false) => PRESSED,
+            (false, true, true) => HOVERED_LIGHT,
+            (false, true, false) => HOVERED,
+            (false, false, _) => Colour::CLEAR,
         }
     }
 }
@@ -67,7 +85,7 @@ impl Press {
 /// a drag it takes over it shows as well.
 pub fn shade(press: Press, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
     let radius = style.radius * laid.scale;
-    let tint = press.tint();
+    let tint = press.tint(is_light_surface(style.background));
     let tinted = tint.alpha > 0.0;
     if tinted {
         draws.quad(Quad {
@@ -92,13 +110,48 @@ pub fn ring(style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
     if !shows {
         return;
     }
+    let light = is_light_surface(style.background);
+    let ring_width = if light {
+        RING_WIDTH_LIGHT
+    } else {
+        RING_WIDTH
+    };
+    let border_colour = if light {
+        RING_LIGHT
+    } else {
+        RING
+    };
     draws.quad(Quad {
         rect: laid.rect,
         clip: laid.clip,
         colour: Colour::CLEAR,
-        border_width: RING_WIDTH * laid.scale,
-        border_colour: RING,
+        border_width: ring_width * laid.scale,
+        border_colour,
         radius: style.radius * laid.scale,
         sample: Sample::Solid,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HOVERED, HOVERED_LIGHT, PRESSED, PRESSED_LIGHT, Press, is_light_surface};
+    use aethereal_render::text::Colour;
+
+    #[test]
+    fn light_surface_detection_distinguishes_opaque_light_from_dark_and_transparent() {
+        assert!(is_light_surface(Colour::opaque(0.95, 0.92, 0.88)));
+        assert!(!is_light_surface(Colour::opaque(0.05, 0.05, 0.06)));
+        assert!(!is_light_surface(Colour { red: 1.0, green: 1.0, blue: 1.0, alpha: 0.2 }));
+        assert!(!is_light_surface(Colour::CLEAR));
+    }
+
+    #[test]
+    fn press_tint_adapts_hover_and_press_overlays_to_surface_luminance() {
+        let hovered = Press { hovered: true, pressed: false };
+        let pressed = Press { hovered: true, pressed: true };
+        assert_eq!(hovered.tint(false), HOVERED);
+        assert_eq!(hovered.tint(true), HOVERED_LIGHT);
+        assert_eq!(pressed.tint(false), PRESSED);
+        assert_eq!(pressed.tint(true), PRESSED_LIGHT);
+    }
 }

@@ -91,7 +91,7 @@ fn a_wrapped_text_is_drawn_in_exactly_the_box_it_measured() {
 
     assert!(laid.lines > 1, "the sentence wraps at 120 pixels: {laid:?}");
     assert!(matches!(drawn.wrap, Wrap::At { width } if width <= 120.0), "{:?}", drawn.wrap);
-    assert_eq!((laid.width, laid.height), (rect.width(), rect.height()), "drawn as {laid:?} in {rect:?}");
+    assert_eq!((laid.width.ceil(), laid.height.ceil()), (rect.width(), rect.height()), "drawn as {laid:?} in {rect:?}");
     assert_eq!(drawn.at, rect.min);
 }
 
@@ -119,7 +119,7 @@ fn a_text_with_a_rim_is_padded_by_the_rim_on_every_side() {
     let (rect, drawn) = drawn(column(400.0), "Gold", &style);
 
     let laid = laid_out(&drawn);
-    assert_eq!((rect.width(), rect.height()), (laid.width + 4.0, laid.height + 4.0));
+    assert_eq!((rect.width(), rect.height()), ((laid.width + 4.0).ceil(), (laid.height + 4.0).ceil()));
     assert_eq!(drawn.at, rect.min + Vec2::new(2.0, 2.0));
 }
 

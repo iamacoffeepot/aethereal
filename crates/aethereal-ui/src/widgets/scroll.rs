@@ -237,7 +237,9 @@ impl Widget for Scroll {
             draws.quad(quad(bar.track, faint));
             draws.quad(quad(bar.thumb, strong));
         }
-        ring(style, laid, draws);
+        if style.background.alpha > 0.0 || style.border.width > 0.0 {
+            ring(style, laid, draws);
+        }
     }
 
     fn pointer(&self, scrolling: &Scrolling) -> Pointer {
