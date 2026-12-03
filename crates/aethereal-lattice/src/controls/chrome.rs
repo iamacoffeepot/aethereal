@@ -256,6 +256,14 @@ aethereal_ui::widget! {
     }
 }
 
+/// The key path of the text input inside an [`InputBox`] placed at `at`, which a screen gives its focus to, as a bar's
+/// line takes it as the bar opens: `ui.focus(&input_box_field(&MyNode::Prompt.path()))`. The box's markup stands its
+/// well at its own root's first place and the input at the well's.
+#[must_use]
+pub fn input_box_field(at: &KeyPath) -> KeyPath {
+    at.child(Segment::Place(0)).child(Segment::Place(0))
+}
+
 aethereal_ui::widget! {
     /// A 10px resize [`Grip`] along `axis` on the inset surface, its handle a faded dim ink: across its parent's
     /// whole width between panels stacked down (`Axis::Column`), and down its whole height between panels side by

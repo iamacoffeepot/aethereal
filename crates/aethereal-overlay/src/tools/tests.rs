@@ -55,7 +55,7 @@ fn set_theme_reads_its_word_and_switches_the_palette() {
     assert_eq!(kept, switched);
     assert_eq!(answered.current, "stone");
     assert_eq!(listing.current, "stone");
-    assert_eq!(listing.themes, ["lichen", "slate", "stone"]);
+    assert_eq!(listing.themes, ["lichen", "slate", "stone", "bloom"]);
 }
 
 #[test]

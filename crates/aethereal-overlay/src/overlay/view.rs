@@ -41,7 +41,7 @@ use crate::lines::{LineRows, LinesShown};
 use crate::meters::{self, Meter, MeterDrawn, MeterGraph};
 use crate::widgets::{Hint, runs_of};
 use aethereal_actor::{Fault, Level, Turn};
-use aethereal_lattice::controls::{Grip, Shape, StatusIcon, TabButton, Tint};
+use aethereal_lattice::controls::{Grip, Shape, StatusIcon, TabButton, Tint, pulse};
 use aethereal_lattice::palette::{Ink, Palette, Surface};
 use aethereal_lattice::styles::prose;
 use aethereal_render::text::{Colour, Font, Run};
@@ -50,7 +50,6 @@ use aethereal_ui::Axis;
 use aethereal_ui::markdown::{Images, MarkdownBlock, Prose};
 use aethereal_ui::prelude::*;
 use aethereal_ui::widgets::{DELAY, Flow, Rich};
-use core::f64::consts::TAU;
 
 /// `left`, `right`, `top`, and `bottom` logical pixels of padding.
 fn padded(left: f32, right: f32, top: f32, bottom: f32) -> Edges<Space> {
@@ -111,25 +110,6 @@ fn sides(row: &Shown<'_>) -> Edges<Space> {
         Shade::Raised => padded(GAP_PIXELS, GAP_PIXELS, 0.0, 0.0),
         Shade::Sheet => padded(0.0, 0.0, 0.0, 0.0),
     }
-}
-
-/// How long a status icon's pulse takes, from its brightest round to its brightest again, in nanoseconds.
-const PULSE_NANOS: u64 = 1_400_000_000;
-
-/// How opaque a pulsing status icon is at its faintest: still seen, so the tab never looks unmarked.
-const PULSE_FAINTEST: f32 = 0.3;
-
-/// How opaque a pulsing status icon is at `nanos` of the program's time: from opaque down to its faintest and back,
-/// smoothly, once each pulse.
-fn pulse(nanos: u64) -> f32 {
-    // Nanoseconds within one pulse, under two seconds, which an f64 holds exactly enough to draw by.
-    #[allow(clippy::cast_precision_loss)]
-    let phase = (nanos % PULSE_NANOS) as f64 / PULSE_NANOS as f64;
-    // A share from nothing to one, which an f32 holds.
-    #[allow(clippy::cast_possible_truncation)]
-    let lit = 0.5f64.mul_add((phase * TAU).cos(), 0.5) as f32;
-
-    (1.0 - PULSE_FAINTEST).mul_add(lit, PULSE_FAINTEST)
 }
 
 impl Status {

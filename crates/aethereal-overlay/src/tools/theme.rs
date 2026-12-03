@@ -15,7 +15,8 @@ pub const SET_THEME: &str = "set_theme";
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.overlay.choose_theme")]
 pub struct ChooseTheme {
-    /// The theme: `lichen`, lichen grey, the first; `slate`, blue-grey; or `stone`, warm stone. Left out, the themes
+    /// The theme: `lichen`, lichen grey, the first; `slate`, blue-grey; `stone`, warm stone; or `bloom`, a luminous
+    /// white on a light ground. Left out, the themes
     /// are listed and nothing changes. An `Option` only because the command line reads a flag that may be left out as
     /// one; it is read once, as a [`Choice`], by [`Self::choice`].
     #[flag(position)]
@@ -71,10 +72,11 @@ impl ThemesShown {
 
 /// The sheet of `set_theme`.
 pub fn theme_sheet() -> ToolSheet {
-    let theme = "Tints the dev overlay's greys by the theme named, `lichen` (lichen grey, the first), `slate`, or \
-                 `stone` (warm stone), and the overlay's next frame is drawn in it; the accents, healthy lichen and the \
-                 warm colours of trouble, are the same in every theme. Named nothing, it changes nothing. Either way \
-                 it answers the themes and the one in use. The choice is this engine's alone and lasts until it ends.";
+    let theme = "Tints the dev overlay's greys by the theme named, `lichen` (lichen grey, the first), `slate`, \
+                 `stone` (warm stone), or `bloom` (luminous white, on a light ground), and the overlay's next frame is \
+                 drawn in it; the accents, healthy lichen and the warm colours of trouble, keep their hues in every \
+                 theme, deepened on a light ground. Named nothing, it changes nothing. Either way it answers the \
+                 themes and the one in use. The choice is this engine's alone and lasts until it ends.";
 
     ToolSheet::of::<ChooseTheme>(SET_THEME, theme, Output::Value(SchemaNodes::of(&ThemesShown::SHAPE)))
 }
