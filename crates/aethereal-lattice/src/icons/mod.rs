@@ -14,7 +14,7 @@
 //! with `transform`, filled by the nonzero rule, every solid shape wound clockwise. A ring or a frame is one path whose
 //! inner contour runs against its outer one, never a stroke.
 //!
-//! Each document is digested once, the first time any icon is asked for: an [`Icon::source`] after that is a shared
+//! Each document is digested once, the first time its icon is asked for: an [`Icon::source`] after that is a shared
 //! copy, a count, however often a view is built.
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -26,38 +26,58 @@ use std::sync::LazyLock;
 /// How many icons there are.
 const COUNT: usize = 26;
 
-/// Every icon's document, in the order of [`Icon::ALL`].
-const DOCUMENTS: [&str; COUNT] = [
-    include_str!("send.svg"),
-    include_str!("pen.svg"),
-    include_str!("arrow.svg"),
-    include_str!("box.svg"),
-    include_str!("pick.svg"),
-    include_str!("clear.svg"),
-    include_str!("inspect.svg"),
-    include_str!("chevron_up.svg"),
-    include_str!("chevron_down.svg"),
-    include_str!("chevron_left.svg"),
-    include_str!("chevron_right.svg"),
-    include_str!("arrow_left.svg"),
-    include_str!("arrow_right.svg"),
-    include_str!("copy.svg"),
-    include_str!("check.svg"),
-    include_str!("plus.svg"),
-    include_str!("minus.svg"),
-    include_str!("search.svg"),
-    include_str!("refresh.svg"),
-    include_str!("settings.svg"),
-    include_str!("trash.svg"),
-    include_str!("pin.svg"),
-    include_str!("external_link.svg"),
-    include_str!("info.svg"),
-    include_str!("warning.svg"),
-    include_str!("error.svg"),
-];
-
-/// Every icon's document as a screen shares it, each digested once.
-static SOURCES: LazyLock<[SvgSource; COUNT]> = LazyLock::new(|| DOCUMENTS.map(SvgSource::new));
+/// The send icon's document as a screen shares it, digested once.
+static SEND: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::Send.text()));
+/// The pen icon's document as a screen shares it, digested once.
+static PEN: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::Pen.text()));
+/// The arrow icon's document as a screen shares it, digested once.
+static ARROW: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::Arrow.text()));
+/// The box icon's document as a screen shares it, digested once.
+static BOX: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::Box.text()));
+/// The pick icon's document as a screen shares it, digested once.
+static PICK: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::Pick.text()));
+/// The clear icon's document as a screen shares it, digested once.
+static CLEAR: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::Clear.text()));
+/// The inspect icon's document as a screen shares it, digested once.
+static INSPECT: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::Inspect.text()));
+/// The chevron up icon's document as a screen shares it, digested once.
+static CHEVRON_UP: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::ChevronUp.text()));
+/// The chevron down icon's document as a screen shares it, digested once.
+static CHEVRON_DOWN: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::ChevronDown.text()));
+/// The chevron left icon's document as a screen shares it, digested once.
+static CHEVRON_LEFT: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::ChevronLeft.text()));
+/// The chevron right icon's document as a screen shares it, digested once.
+static CHEVRON_RIGHT: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::ChevronRight.text()));
+/// The arrow left icon's document as a screen shares it, digested once.
+static ARROW_LEFT: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::ArrowLeft.text()));
+/// The arrow right icon's document as a screen shares it, digested once.
+static ARROW_RIGHT: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::ArrowRight.text()));
+/// The copy icon's document as a screen shares it, digested once.
+static COPY: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::Copy.text()));
+/// The check icon's document as a screen shares it, digested once.
+static CHECK: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::Check.text()));
+/// The plus icon's document as a screen shares it, digested once.
+static PLUS: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::Plus.text()));
+/// The minus icon's document as a screen shares it, digested once.
+static MINUS: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::Minus.text()));
+/// The search icon's document as a screen shares it, digested once.
+static SEARCH: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::Search.text()));
+/// The refresh icon's document as a screen shares it, digested once.
+static REFRESH: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::Refresh.text()));
+/// The settings icon's document as a screen shares it, digested once.
+static SETTINGS: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::Settings.text()));
+/// The trash icon's document as a screen shares it, digested once.
+static TRASH: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::Trash.text()));
+/// The pin icon's document as a screen shares it, digested once.
+static PIN: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::Pin.text()));
+/// The external link icon's document as a screen shares it, digested once.
+static EXTERNAL_LINK: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::ExternalLink.text()));
+/// The info icon's document as a screen shares it, digested once.
+static INFO: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::Info.text()));
+/// The warning icon's document as a screen shares it, digested once.
+static WARNING: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::Warning.text()));
+/// The error icon's document as a screen shares it, digested once.
+static ERROR: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::Error.text()));
 
 /// An icon of the design system's, drawn from its own SVG document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -183,13 +203,69 @@ impl Icon {
     /// Its document's text.
     #[must_use]
     pub const fn text(self) -> &'static str {
-        DOCUMENTS[self as usize]
+        match self {
+            Self::Send => include_str!("send.svg"),
+            Self::Pen => include_str!("pen.svg"),
+            Self::Arrow => include_str!("arrow.svg"),
+            Self::Box => include_str!("box.svg"),
+            Self::Pick => include_str!("pick.svg"),
+            Self::Clear => include_str!("clear.svg"),
+            Self::Inspect => include_str!("inspect.svg"),
+            Self::ChevronUp => include_str!("chevron_up.svg"),
+            Self::ChevronDown => include_str!("chevron_down.svg"),
+            Self::ChevronLeft => include_str!("chevron_left.svg"),
+            Self::ChevronRight => include_str!("chevron_right.svg"),
+            Self::ArrowLeft => include_str!("arrow_left.svg"),
+            Self::ArrowRight => include_str!("arrow_right.svg"),
+            Self::Copy => include_str!("copy.svg"),
+            Self::Check => include_str!("check.svg"),
+            Self::Plus => include_str!("plus.svg"),
+            Self::Minus => include_str!("minus.svg"),
+            Self::Search => include_str!("search.svg"),
+            Self::Refresh => include_str!("refresh.svg"),
+            Self::Settings => include_str!("settings.svg"),
+            Self::Trash => include_str!("trash.svg"),
+            Self::Pin => include_str!("pin.svg"),
+            Self::ExternalLink => include_str!("external_link.svg"),
+            Self::Info => include_str!("info.svg"),
+            Self::Warning => include_str!("warning.svg"),
+            Self::Error => include_str!("error.svg"),
+        }
     }
 
-    /// Its document, shared: a count, once the first icon asked for has digested them all.
+    /// Its document, shared: a count, once it has been digested the first time it was asked for.
     #[must_use]
     pub fn source(self) -> SvgSource {
-        SOURCES[self as usize].clone()
+        let source: &LazyLock<SvgSource> = match self {
+            Self::Send => &SEND,
+            Self::Pen => &PEN,
+            Self::Arrow => &ARROW,
+            Self::Box => &BOX,
+            Self::Pick => &PICK,
+            Self::Clear => &CLEAR,
+            Self::Inspect => &INSPECT,
+            Self::ChevronUp => &CHEVRON_UP,
+            Self::ChevronDown => &CHEVRON_DOWN,
+            Self::ChevronLeft => &CHEVRON_LEFT,
+            Self::ChevronRight => &CHEVRON_RIGHT,
+            Self::ArrowLeft => &ARROW_LEFT,
+            Self::ArrowRight => &ARROW_RIGHT,
+            Self::Copy => &COPY,
+            Self::Check => &CHECK,
+            Self::Plus => &PLUS,
+            Self::Minus => &MINUS,
+            Self::Search => &SEARCH,
+            Self::Refresh => &REFRESH,
+            Self::Settings => &SETTINGS,
+            Self::Trash => &TRASH,
+            Self::Pin => &PIN,
+            Self::ExternalLink => &EXTERNAL_LINK,
+            Self::Info => &INFO,
+            Self::Warning => &WARNING,
+            Self::Error => &ERROR,
+        };
+
+        SvgSource::clone(source)
     }
 
     /// An [`Svg`] of it, shrunk to fit without enlarging and not turned, as [`Svg::new`] makes one.
