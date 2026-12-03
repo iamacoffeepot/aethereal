@@ -25,7 +25,8 @@ impl Pair {
         let (tcp, streamer) = (harness.root::<Tcp>(), harness.root::<Streamer>());
         let (listener, port) = listening();
 
-        let connected = harness.ask(tcp, &Connect { host: String::from("127.0.0.1"), port, framing: CHUNKS })?;
+        let connected =
+            harness.ask(tcp, &Connect { host: HostName::from_static("127.0.0.1"), port, framing: CHUNKS })?;
         let Answered::Yes(Connected::Open { connection, .. }) = harness.answer(connected)? else {
             panic!("the dial connects");
         };

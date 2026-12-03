@@ -32,8 +32,8 @@ impl DockerSettings {
     ///
     /// Why the socket's path can name no socket.
     pub fn config(&self) -> Result<DockerConfig, SocketUnaddressable> {
-        let socket = SocketPath::new(self.socket.clone())
-            .map_err(|why| SocketUnaddressable { socket: self.socket.clone(), why })?;
+        let socket =
+            SocketPath::new(&self.socket).map_err(|why| SocketUnaddressable { socket: self.socket.clone(), why })?;
 
         Ok(DockerConfig { socket, window: self.window })
     }

@@ -11,8 +11,8 @@ use aethereal_data::{Bound, Plain};
 use aethereal_substrate::Host;
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_tcp::{
-    Accept, Accepted, Accepting, Connect, Connected, Dialed, Framing, HungUp, Interface, Listen, Listener, Listening,
-    Read, Reading, Shut, Unbound, Write, Writing, Wrote,
+    Accept, Accepted, Accepting, Connect, Connected, Dialed, Framing, HostName, HungUp, Interface, Listen, Listener,
+    Listening, Read, Reading, Shut, Unbound, Write, Writing, Wrote,
 };
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
@@ -293,7 +293,7 @@ fn a_frame_dialed_to_a_listener_is_accepted_read_and_echoed_back() -> Result<(),
         panic!("the port is bound");
     };
     harness.tell(streamer, &Follow::Accepting(listener))?;
-    let connect = Connect { host: String::from("127.0.0.1"), port, framing: FRAMING };
+    let connect = Connect { host: HostName::from_static("127.0.0.1"), port, framing: FRAMING };
     let connected = harness.ask(tcp, &connect)?;
     let Answered::Yes(Connected::Open { connection, .. }) = harness.answer(connected)? else {
         panic!("the dial connects");

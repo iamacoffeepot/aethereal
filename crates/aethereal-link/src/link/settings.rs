@@ -1,7 +1,8 @@
 //! The engine end's settings (ADR-0028, ADR-0038, ADR-0040).
 
 use crate::{PORT, Token};
-use aethereal_data::Plain;
+use aethereal_data::{Plain, TooLong};
+use aethereal_tcp::HostName;
 use core::error::Error;
 use core::fmt;
 
@@ -48,14 +49,21 @@ impl Default for LinkSettings {
 }
 
 impl LinkSettings {
-    /// What the root is made from, or that the settings hold no token.
-    pub fn config(&self) -> Result<LinkConfig, NoToken> {
-        let bytes = <[u8; 16]>::try_from(self.token.as_slice()).map_err(|_| NoToken { bytes: self.token.len() })?;
+    /// What the root is made from, or why the settings name no hub it can link to.
+    ///
+    /// # Errors
+    ///
+    /// [`Unlinkable::NoToken`] when the settings hold no token, and [`Unlinkable::Hub`] when the hub's host is longer
+    /// than any name `Tcp` dials.
+    pub fn config(&self) -> Result<LinkConfig, Unlinkable> {
+        let bytes = <[u8; 16]>::try_from(self.token.as_slice())
+            .map_err(|_| Unlinkable::NoToken(NoToken { bytes: self.token.len() }))?;
+        let hub = HostName::try_from_str(&self.hub).map_err(Unlinkable::Hub)?;
 
         let build = (!self.build.is_empty()).then(|| self.build.clone());
 
         Ok(LinkConfig {
-            hub: self.hub.clone(),
+            hub,
             port: self.port,
             name: self.name.clone(),
             token: Token(bytes),
@@ -69,7 +77,7 @@ impl LinkSettings {
 #[derive(Plain, Debug, Clone, PartialEq, Eq)]
 #[kind(name = "aether.link.config")]
 pub struct LinkConfig {
-    pub hub: String,
+    pub hub: HostName,
     pub port: u16,
     pub name: String,
     pub token: Token,
@@ -97,3 +105,23 @@ impl fmt::Display for NoToken {
 }
 
 impl Error for NoToken {}
+
+/// Why `Link` did not start: its settings name no hub it can link to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unlinkable {
+    /// The settings hold no token.
+    NoToken(NoToken),
+    /// The setting `hub` is longer than any name `Tcp` dials.
+    Hub(TooLong),
+}
+
+impl fmt::Display for Unlinkable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoToken(why) => why.fmt(f),
+            Self::Hub(why) => write!(f, "`link`'s `hub` is no host `Tcp` dials: {why}"),
+        }
+    }
+}
+
+impl Error for Unlinkable {}

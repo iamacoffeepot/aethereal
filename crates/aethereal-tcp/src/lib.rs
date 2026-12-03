@@ -29,7 +29,7 @@ mod settings;
 mod socket;
 mod tcp;
 
-pub use address::{SocketAddress, SocketPath, Unaddressable};
+pub use address::{HOST_NAME_BYTES, HostName, SocketAddress, SocketPath, Unaddressable};
 pub use connection::{
     Accepted, Connection, ConnectionConfig, Dialed, Finish, Frame, HungUp, Read, Reading, Shut, Write, Writing, Wrote,
 };
@@ -42,4 +42,7 @@ pub use readiness::{Interest, Readiness, Readying};
 pub use ready::Readied;
 pub use settings::TcpSettings;
 pub use socket::{BoundSocket, Socket};
-pub use tcp::{Connect, ConnectUnix, Connected, ConnectedUnix, Interface, Listen, Listening, Tcp, TcpConfig};
+pub use tcp::{
+    Connect, ConnectUnix, Connected, ConnectedUnix, INTERFACE_ADDRESS_BYTES, Interface, InterfaceAddress, Listen,
+    Listening, Tcp, TcpConfig,
+};
