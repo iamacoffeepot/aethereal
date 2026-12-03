@@ -9,7 +9,7 @@ use crate::widget::{Draws, Focused, Laid, Lit, Piece, Span, Stateless, TextDraw,
 use crate::widgets::{Column, Flow};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::font::{Font as FontFile, Metrics};
-use aethereal_render::text::{Colour, Font, Measured, Outline, Wrap, measure};
+use aethereal_render::text::{Colour, Face, Font, Measured, Outline, Wrap, measure};
 
 /// The renderer's own proportional font.
 const SANS: &[u8] = include_bytes!("../../../../aethereal-render/fonts/IBMPlexSans-Regular.ttf");
@@ -34,7 +34,7 @@ fn drawn(column: Style, text: &str, style: &Style) -> (Rect2, TextDraw) {
         panic!("the tree lays out");
     };
     let mut known = Fonts::default();
-    known.read(Font::Sans, sans(), Vec::new());
+    known.read(Face::regular(Font::Sans), sans(), Vec::new());
     let mut texts = Texts::default();
     let mut measuring = known.measuring(&mut texts, 1.0);
     let mut layouts = Layouts::default();
@@ -65,7 +65,13 @@ fn drawn(column: Style, text: &str, style: &Style) -> (Rect2, TextDraw) {
 
 /// The box the renderer lays `drawn` out in.
 fn laid_out(drawn: &TextDraw) -> Measured {
-    measure(&sans(), &[], drawn.size, &drawn.runs, drawn.wrap)
+    let mut known = Fonts::default();
+    known.read(Face::regular(Font::Sans), sans(), Vec::new());
+    let Ok(measured) = measure(&known, drawn.font, drawn.size, &drawn.runs, drawn.wrap) else {
+        panic!("Sans's metrics are held");
+    };
+
+    measured
 }
 
 /// A column `width` logical pixels wide that sets its children at its start, so each is as wide as it measures.

@@ -26,7 +26,7 @@ use aethereal_render::program::{
     Binding, BindingKind, Blend, Coverage, CreateProgram, Cull, Depth, Fixed, PerInstance,
 };
 use aethereal_render::shape::Shape;
-use aethereal_render::text::{CreateText, Font, MoveText, PlaceText, ReadMetrics, WriteText};
+use aethereal_render::text::{CreateText, Face, MoveText, PlaceText, ReadMetrics, WriteText};
 use aethereal_render::text::{FontMetrics, TextMade, TextPlaced};
 use aethereal_render::texture::Textured;
 use aethereal_render::texture::{CreateTexture, TextureFormat};
@@ -158,8 +158,8 @@ impl Orders {
         self.orders.push(Order::Picture(context, pixels));
     }
 
-    pub(super) fn ask_metrics(&mut self, font: Font) {
-        self.orders.push(Order::Metrics(MetricsAsked { font }));
+    pub(super) fn ask_metrics(&mut self, face: Face) {
+        self.orders.push(Order::Metrics(MetricsAsked { face }));
     }
 
     pub(super) fn ask_instances(&mut self, context: Instancing, layout: VertexLayout, capacity: u32, records: Vec<u8>) {
@@ -266,7 +266,7 @@ impl Orders {
                     turn.to(renderer).ask(&texture, &Texturing::Picture(context))?;
                 }
                 Order::Metrics(context) => {
-                    turn.to(renderer).ask(&ReadMetrics { font: context.font }, &context)?;
+                    turn.to(renderer).ask(&ReadMetrics { face: context.face }, &context)?;
                 }
                 Order::Instances { context, layout, capacity, records } => {
                     let Ok(records) = turn.put(records) else {

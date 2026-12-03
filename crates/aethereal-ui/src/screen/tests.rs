@@ -16,7 +16,7 @@ use aethereal_render::font::{Font as FontFile, Metrics};
 use aethereal_render::instances::Instanced;
 use aethereal_render::pass::Interface;
 use aethereal_render::placement::{Placed, PlacementId};
-use aethereal_render::text::{Colour, Run, TextMade, TextPlaced};
+use aethereal_render::text::{Colour, Face, Font, Run, TextMade, TextPlaced};
 
 /// The renderer's own monospace font, whose figures are all one width.
 pub(super) const MONO: &[u8] = include_bytes!("../../../aethereal-render/fonts/IBMPlexMono-Regular.ttf");
@@ -138,11 +138,11 @@ fn a_font_s_metrics_coming_lays_the_same_tree_out_once_more() {
 
     let met = screen.prepare(label("Gold: 10"), &[]);
     let waiting = screen.prepare(label("Gold: 10"), &[]);
-    screen.metrics_read(Font::Mono, mono(), Vec::new());
+    screen.metrics_read(Face::regular(Font::Mono), mono(), Vec::new());
     let read = screen.prepare(label("Gold: 10"), &[]);
 
     assert_eq!(met.outcome, Outcome::Waiting);
-    assert_eq!(sent(&met.orders), vec![Order::Metrics(MetricsAsked { font: Font::Mono })]);
+    assert_eq!(sent(&met.orders), vec![Order::Metrics(MetricsAsked { face: Face::regular(Font::Mono) })]);
     assert_eq!(waiting.outcome, Outcome::Unchanged);
     assert!(waiting.orders.is_empty(), "{:?}", waiting.orders);
     assert_eq!(read.outcome, Outcome::Laid);
@@ -173,7 +173,7 @@ fn a_changed_text_is_written_and_not_made_anew() {
     // Catches a screen that makes a new text, and releases the old, for every change of what a label says: a text
     // made anew is laid out and its glyphs found again, and is drawn a frame late.
     let mut screen = screen();
-    screen.metrics_read(Font::Mono, mono(), Vec::new());
+    screen.metrics_read(Face::regular(Font::Mono), mono(), Vec::new());
     let prepared = screen.prepare(label("Gold: 10"), &[]);
     answered(&mut screen, &prepared.orders, false);
 
@@ -235,7 +235,7 @@ fn a_draw_that_goes_is_released_only_once_a_list_without_it_is_sent() {
     // it until the draws that replace it are made: the rows of a scroll that slides a page, or a label shown in place of
     // another, draw nothing for a frame or more.
     let mut screen = screen();
-    screen.metrics_read(Font::Mono, mono(), Vec::new());
+    screen.metrics_read(Face::regular(Font::Mono), mono(), Vec::new());
     let at = |place: u32, text: &str| {
         let style = Style { font: Font::Mono, ..Style::default() };
         let label = Node::new(Segment::Place(place), Text::new(text), style, Vec::new());

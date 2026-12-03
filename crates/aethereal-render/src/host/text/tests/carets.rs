@@ -1,13 +1,13 @@
 //! Carets in a text laid out as the renderer lays it out: which bytes each drawn line holds, and where each boundary
 //! stands against the glyphs the renderer draws.
 
+use super::{carets, lay_out};
 use crate::font::Font;
 use crate::font::Metrics;
 use crate::host::text::faces::SANS;
 use crate::text::Wrap;
-use crate::text::carets::*;
-use crate::text::layout::lay_out;
 use crate::text::{Align, Colour, Run};
+use crate::text::{CaretLine, Ends, Stop};
 
 /// No fallbacks.
 const NO_FALLBACKS: &[Metrics] = &[];

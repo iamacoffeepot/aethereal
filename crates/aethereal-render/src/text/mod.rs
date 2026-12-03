@@ -6,6 +6,7 @@
 //! is the render root's.
 
 pub(crate) mod carets;
+pub(crate) mod faces;
 pub(crate) mod layout;
 pub(crate) mod measure;
 
@@ -18,6 +19,7 @@ use aethereal_actor::Bytes;
 use aethereal_data::{Bound, Plain};
 use aethereal_math::{Rect2, Vec2};
 pub use carets::{CaretLine, Carets, Ends, Stop, carets};
+pub use faces::{Face, Faces, Unheld};
 pub use layout::{Laid, LaidGlyph, Which, lay_out};
 pub use measure::{Measured, measure};
 
@@ -70,12 +72,13 @@ pub enum FontNotMade {
     Unstored,
 }
 
-/// Asks the renderer for the metrics of `font` and its fallbacks, to measure text in it as it is laid out (see
-/// [`measure`]). Answered with [`FontMetrics`].
+/// Asks the renderer for the metrics of the face `face` and its fallbacks, to measure text set in it as it is laid out
+/// (see [`measure`]). A face of a font an actor made is its one face, whatever weight and slant it names. Answered with
+/// [`FontMetrics`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.read_metrics")]
 pub struct ReadMetrics {
-    pub font: Font,
+    pub face: Face,
 }
 
 /// What the renderer answers [`ReadMetrics`] with: the metrics of the font's own face and of each of its fallbacks', in
@@ -97,8 +100,8 @@ pub enum MetricsRefused {
     Font,
 }
 
-/// The font a text is laid out in: one of the renderer's own two, which fall back to the renderer's own colour emoji
-/// font, or one an actor made.
+/// The font a text is laid out in: one of the renderer's own two, each a face for every weight and slant, which fall
+/// back to the renderer's own colour emoji font, or one an actor made, which is one face.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
 #[kind(name = "aether.render.font")]
 pub enum Font {
@@ -110,8 +113,8 @@ pub enum Font {
     Made(FontId),
 }
 
-/// Asks the renderer for a text: `runs` laid out in `font` at `size` pixels to the em, in the pixels of the frames it
-/// is drawn in, its lines broken as `wrap` says and set as `align` says, each glyph drawn with a rim as `outline` says.
+/// Asks the renderer for a text: `runs` laid out in `font` at `size` pixels to the em, each run in its own weight and
+/// slant and in `font` unless it names another, in the pixels of the frames it is drawn in, its lines broken as `wrap` says and set as `align` says, each glyph drawn with a rim as `outline` says.
 /// Answered with [`TextMade`].
 #[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "aether.render.create_text")]
@@ -124,19 +127,106 @@ pub struct CreateText {
     pub outline: Outline,
 }
 
-/// A part of a text drawn in one colour. `\n` breaks a line, and other control characters are not drawn.
+/// A part of a text drawn in one colour and set in one face: its text's font or one it names, in a weight and a slant.
+/// `\n` breaks a line, and other control characters are not drawn.
 #[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "aether.render.run")]
 pub struct Run {
     pub text: String,
     pub colour: Colour,
+    pub font: RunFont,
+    pub weight: Weight,
+    pub slant: Slant,
+}
+
+/// The font a run is set in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
+#[kind(name = "aether.render.run_font")]
+pub enum RunFont {
+    /// Its text's.
+    Inherit,
+    /// This one, as inline code is set in [`Font::Mono`] among prose.
+    Font(Font),
+}
+
+/// How heavy a run's strokes are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Plain)]
+#[kind(name = "aether.render.weight")]
+pub enum Weight {
+    Regular,
+    Bold,
+}
+
+/// Whether a run's glyphs stand upright or lean.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Plain)]
+#[kind(name = "aether.render.slant")]
+pub enum Slant {
+    Upright,
+    Italic,
 }
 
 impl Run {
-    /// `text`, drawn in `colour`.
+    /// `text`, drawn in `colour`, regular and upright in its text's font.
     #[must_use]
     pub fn new(text: &str, colour: Colour) -> Self {
-        Self { text: String::from(text), colour }
+        Self {
+            text: String::from(text),
+            colour,
+            font: RunFont::Inherit,
+            weight: Weight::Regular,
+            slant: Slant::Upright,
+        }
+    }
+
+    /// It, set bold.
+    #[must_use]
+    pub const fn bold(self) -> Self {
+        self.weighted(Weight::Bold)
+    }
+
+    /// It, set italic.
+    #[must_use]
+    pub const fn italic(self) -> Self {
+        self.slanted(Slant::Italic)
+    }
+
+    /// It, in the weight `weight`.
+    #[must_use]
+    pub const fn weighted(mut self, weight: Weight) -> Self {
+        self.weight = weight;
+        self
+    }
+
+    /// It, in the slant `slant`.
+    #[must_use]
+    pub const fn slanted(mut self, slant: Slant) -> Self {
+        self.slant = slant;
+        self
+    }
+
+    /// It, set in `font` whatever its text's font is.
+    #[must_use]
+    pub const fn font(mut self, font: Font) -> Self {
+        self.font = RunFont::Font(font);
+        self
+    }
+
+    /// It, drawn in `colour`.
+    #[must_use]
+    pub const fn coloured(mut self, colour: Colour) -> Self {
+        self.colour = colour;
+        self
+    }
+
+    /// The face it is set in, in a text whose font is `font` (see [`Face::resolved`]).
+    #[must_use]
+    pub const fn face(&self, font: Font) -> Face {
+        let font = match self.font {
+            RunFont::Inherit => font,
+            RunFont::Font(own) => own,
+        };
+
+        Face { font, weight: self.weight, slant: self.slant }.resolved()
     }
 }
 
@@ -230,7 +320,7 @@ pub enum TextRefused {
     Outline,
     /// Its wrap width is not a width above zero.
     Wrap,
-    /// No font is kept as the one named: never made, or released.
+    /// No font is kept as the one named, by the text or one of its runs: never made, or released.
     Font,
     /// Its runs hold `bytes` bytes of text, more than the 64 KiB a text may hold.
     Runs { bytes: u64 },

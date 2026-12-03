@@ -19,6 +19,7 @@ use crate::placement::JoinRefused;
 use crate::readback::Region;
 use crate::shape::{ColourFormat, Samples};
 use crate::text::{Clip, Colour, Font, Layer, Run, TextJoin, TextPlacementRefused, widest_outline};
+use crate::text::{Slant, Weight};
 use crate::texture::TextureFormat;
 use crate::{Gpu, frame};
 use aethereal_data::Plain;
@@ -71,7 +72,7 @@ fn generated(kept: &mut Kept, gpu: Opened<'_>) {
 fn shown(kept: &Kept, text: TextId) -> Option<Vec<GlyphKey>> {
     match &kept.text.made.get(text.id)?.shown {
         Shown::Ready { shown } | Shown::Rewriting { shown, .. } => {
-            Some(kept.text.made.get(text.id)?.typeface.keys(&shown.laid).collect())
+            Some(kept.text.made.get(text.id)?.faces.keys(&shown.laid).collect())
         }
         Shown::Waiting { .. } => None,
     }
@@ -79,13 +80,16 @@ fn shown(kept: &Kept, text: TextId) -> Option<Vec<GlyphKey>> {
 
 /// The glyphs the renderer's own proportional font draws `text` with, each once, in the order a layout keys them.
 fn keys_of(kept: &Kept, text: &str) -> Vec<GlyphKey> {
-    let Some(sans) = kept.text.faces.typeface(Font::Sans) else {
+    let Some(sans) = kept.text.faces.typeface(text::Face::regular(Font::Sans)) else {
         panic!("the renderer's own font is kept");
     };
     let mut keys: Vec<GlyphKey> = text
         .chars()
         .filter_map(|character| {
-            Some(GlyphKey { font: FontKey::Sans, glyph: sans.own.font.metrics().glyph(character)? })
+            Some(GlyphKey {
+                font: FontKey::Sans(Weight::Regular, Slant::Upright),
+                glyph: sans.own.font.metrics().glyph(character)?,
+            })
         })
         .collect();
     keys.sort_unstable();
@@ -164,7 +168,7 @@ fn quad_of(kept: &Kept, text: TextId, size: f32, at: Vec2) -> (GlyphKey, Rect2) 
     let Some(slot) = kept.text.atlas.slot(laid) else {
         panic!("the glyph is in the atlas");
     };
-    let Some(sans) = kept.text.faces.typeface(Font::Sans) else {
+    let Some(sans) = kept.text.faces.typeface(text::Face::regular(Font::Sans)) else {
         panic!("the renderer's own font is kept");
     };
     let sans = sans.own.font.metrics();
@@ -447,7 +451,7 @@ fn on_a_gpu_the_widest_outline_is_a_rim_around_the_glyph_and_its_quad_past_the_f
 
         let pixels = drawn_pixels(&mut kept, gpu, side);
         let (laid, quad) = quad_of(&kept, text, size, at);
-        let Some(field) = kept.text.faces.typeface(Font::Sans).and_then(|sans| {
+        let Some(field) = kept.text.faces.typeface(text::Face::regular(Font::Sans)).and_then(|sans| {
             sans.own.font.msdf(laid.glyph, font::msdf::BASE_PIXELS_PER_EM, font::msdf::DEFAULT_PADDING)
         }) else {
             panic!("the glyph has a field");

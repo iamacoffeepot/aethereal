@@ -1,12 +1,12 @@
 //! Measuring texts in the renderer's own fonts and the fixture font: the box each is laid out in, by its glyphs'
 //! advances and kerning, its fallbacks in order, its wrapping, and its own font's line height.
 
+use super::{lay_out, measure};
 use crate::font::Metrics;
 use crate::font::{Font, GlyphId};
 use crate::host::text::faces::{MONO, SANS};
 use crate::text::Colour;
-use crate::text::measure::*;
-use crate::text::{Align, Run, Wrap, lay_out};
+use crate::text::{Align, Measured, Run, Wrap};
 
 /// Noto Sans Regular (SIL OFL), the font module's fixture: its lines are spaced unlike the renderer's own fonts.
 const NOTO: &[u8] = include_bytes!("../../../../fixtures/fonts/NotoSans-Regular.ttf");

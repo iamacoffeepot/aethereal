@@ -9,7 +9,7 @@ use crate::style::Style;
 use crate::widget::{Draws, Focused, Laid, Lit, Offer, Offered, Piece, Span, Widget};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::font::{Font as FontFile, Metrics};
-use aethereal_render::text::Font;
+use aethereal_render::text::{Face, Font};
 use aethereal_window::Button;
 
 /// The renderer's own monospace font, so each character is as wide as the next.
@@ -37,7 +37,7 @@ fn mono() -> Metrics {
 /// The fonts the tests measure with: the monospace one alone.
 fn fonts() -> Fonts {
     let mut fonts = Fonts::default();
-    fonts.read(Font::Mono, mono(), Vec::new());
+    fonts.read(Face::regular(Font::Mono), mono(), Vec::new());
 
     fonts
 }

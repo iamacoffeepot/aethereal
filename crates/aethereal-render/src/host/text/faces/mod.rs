@@ -1,9 +1,9 @@
-//! The fonts the render root keeps (ADR-0052): its own two, compiled in, each falling back to its own colour emoji
-//! font, compiled in too, and each an actor made, each a face of its own and the faces of its fallbacks, fixed as it
-//! was made. A face is read once and shared, by every font made from it and
-//! every text laid out in it, so a text keeps drawing, and is written, after its font is released, and a font keeps its
-//! fallbacks after they are released. Each face's metrics are encoded once, as a blob kept for the face's life, and
-//! every ask for a font's metrics is answered with those blobs.
+//! The fonts the render root keeps (ADR-0052): its own two, compiled in, each a face for every weight and slant, each
+//! face falling back to its own colour emoji font, compiled in too, and each an actor made, each a face of its own and
+//! the faces of its fallbacks, fixed as it was made. A face is read once and shared, by every font made from it and
+//! every text laid out in it, so a text keeps drawing, and is written, after a font it is set in is released, and a
+//! font keeps its fallbacks after they are released. Each face's metrics are encoded once, as a blob kept for the
+//! face's life, and every ask for a face's metrics is answered with those blobs.
 
 #[cfg(test)]
 pub mod tests;
@@ -12,27 +12,45 @@ use crate::font::{self, Metrics};
 use crate::host::made::Made;
 use crate::host::text::atlas::GlyphKey;
 use crate::text::layout::{self, Laid, LaidGlyph, Which};
-use crate::text::{Align, Font, FontId, FontMetrics, FontNotMade, Run, Wrap};
+use crate::text::{self, Align, Font, FontId, FontMetrics, FontNotMade, Run, Slant, TextRefused, Unheld, Weight, Wrap};
 use aethereal_actor::{Bytes, Refused};
 use std::sync::Arc;
 
-/// The renderer's own proportional font: IBM Plex Sans Regular (SIL OFL), as the owner chose (ADR-0052).
+/// The renderer's own proportional font, regular: IBM Plex Sans Regular (SIL OFL), as the owner chose (ADR-0052).
 pub const SANS: &[u8] = include_bytes!("../../../../fonts/IBMPlexSans-Regular.ttf");
 
-/// The renderer's own monospace font: IBM Plex Mono Regular (SIL OFL), as the owner chose (ADR-0052).
+/// The renderer's own proportional font, bold: IBM Plex Sans Bold (SIL OFL).
+pub const SANS_BOLD: &[u8] = include_bytes!("../../../../fonts/IBMPlexSans-Bold.ttf");
+
+/// The renderer's own proportional font, italic: IBM Plex Sans Italic (SIL OFL).
+pub const SANS_ITALIC: &[u8] = include_bytes!("../../../../fonts/IBMPlexSans-Italic.ttf");
+
+/// The renderer's own proportional font, bold and italic: IBM Plex Sans Bold Italic (SIL OFL).
+pub const SANS_BOLD_ITALIC: &[u8] = include_bytes!("../../../../fonts/IBMPlexSans-BoldItalic.ttf");
+
+/// The renderer's own monospace font, regular: IBM Plex Mono Regular (SIL OFL), as the owner chose (ADR-0052).
 pub const MONO: &[u8] = include_bytes!("../../../../fonts/IBMPlexMono-Regular.ttf");
 
-/// The renderer's own colour emoji font, the fallback of its own two: Noto Color Emoji (SIL OFL), its glyphs PNG
-/// images in `CBDT` (ADR-0052).
+/// The renderer's own monospace font, bold: IBM Plex Mono Bold (SIL OFL).
+pub const MONO_BOLD: &[u8] = include_bytes!("../../../../fonts/IBMPlexMono-Bold.ttf");
+
+/// The renderer's own monospace font, italic: IBM Plex Mono Italic (SIL OFL).
+pub const MONO_ITALIC: &[u8] = include_bytes!("../../../../fonts/IBMPlexMono-Italic.ttf");
+
+/// The renderer's own monospace font, bold and italic: IBM Plex Mono Bold Italic (SIL OFL).
+pub const MONO_BOLD_ITALIC: &[u8] = include_bytes!("../../../../fonts/IBMPlexMono-BoldItalic.ttf");
+
+/// The renderer's own colour emoji font, the fallback of every face of its own two: Noto Color Emoji (SIL OFL), its
+/// glyphs PNG images in `CBDT` (ADR-0052).
 pub const EMOJI: &[u8] = include_bytes!("../../../../fonts/NotoColorEmoji.ttf");
 
-/// Which font a glyph is of, as the atlas keys it: one of the renderer's own, or one read from bytes, numbered as it
-/// was read, a number no other is given again. A font made from one of the renderer's own is keyed as that one, so its
-/// glyphs are the ones already in the atlas.
+/// Which font a glyph is of, as the atlas keys it: a face of one of the renderer's own, by its weight and slant, its
+/// emoji font, or one read from bytes, numbered as it was read, a number no other is given again. A font made from one
+/// of the renderer's own is keyed as that face, so its glyphs are the ones already in the atlas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FontKey {
-    Sans,
-    Mono,
+    Sans(Weight, Slant),
+    Mono(Weight, Slant),
     Emoji,
     Read(u64),
 }
@@ -53,21 +71,38 @@ pub struct Typeface {
     pub fallbacks: Vec<Face>,
 }
 
-/// What a font is made of: one of the renderer's own, shared, or a font read from bytes, with its metrics put.
+/// What a font is made of: one of the renderer's own, its regular face shared, or a font read from bytes, with its
+/// metrics put.
 pub enum Own {
     Sans,
     Mono,
     Read { font: Arc<font::Font>, metrics: Bytes },
 }
 
-/// The fonts kept: the renderer's own two, each falling back to its own emoji font, that font's face, those actors
-/// made, by id, and how many fonts have been read from bytes, which numbers the next.
+/// One of the renderer's own fonts: a typeface for each weight and slant.
+struct Styles {
+    regular: Typeface,
+    bold: Typeface,
+    italic: Typeface,
+    bold_italic: Typeface,
+}
+
+/// The fonts kept: the renderer's own two, each face falling back to its own emoji font, that font's face, those
+/// actors made, by id, and how many fonts have been read from bytes, which numbers the next.
 pub struct Faces {
-    sans: Typeface,
-    mono: Typeface,
+    sans: Styles,
+    mono: Styles,
     emoji: Face,
     pub made: Made<Typeface>,
     read: u64,
+}
+
+/// The typefaces a text is laid out in: its own font's, regular and upright, first, then each other face its runs are
+/// set in, each once, kept with the text so it draws, and is written, after a font it is set in is released.
+#[derive(Debug, Clone)]
+pub struct TextFaces {
+    font: Font,
+    faces: Vec<(text::Face, Typeface)>,
 }
 
 impl Face {
@@ -103,14 +138,78 @@ impl Typeface {
         }
     }
 
+    /// Its metrics, as the blobs kept for them: its own face's, then each fallback's, in order.
+    pub fn metrics(&self) -> FontMetrics {
+        let fallbacks = self.fallbacks.iter().map(|face| face.metrics.clone()).collect();
+
+        FontMetrics::Read { own: self.own.metrics.clone(), fallbacks }
+    }
+}
+
+impl Styles {
+    /// The typeface of `weight` and `slant`.
+    const fn get(&self, weight: Weight, slant: Slant) -> &Typeface {
+        match (weight, slant) {
+            (Weight::Regular, Slant::Upright) => &self.regular,
+            (Weight::Bold, Slant::Upright) => &self.bold,
+            (Weight::Regular, Slant::Italic) => &self.italic,
+            (Weight::Bold, Slant::Italic) => &self.bold_italic,
+        }
+    }
+}
+
+impl TextFaces {
+    /// The typefaces a text in `font` of `runs` is laid out in, each found by `find`.
+    ///
+    /// # Errors
+    ///
+    /// [`TextRefused::Font`] when `find` finds no typeface for the text's own font, or for a run's.
+    fn gather(font: Font, runs: &[Run], find: impl Fn(text::Face) -> Option<Typeface>) -> Result<Self, TextRefused> {
+        let wanted = text::Face::of_text(font, runs);
+        let mut faces: Vec<(text::Face, Typeface)> = Vec::new();
+        for face in wanted {
+            if faces.iter().any(|(held, _)| *held == face) {
+                continue;
+            }
+            let typeface = find(face).ok_or(TextRefused::Font)?;
+            faces.push((face, typeface));
+        }
+
+        Ok(Self { font, faces })
+    }
+
+    /// The typefaces the same text, written as `runs`, is laid out in: each it holds kept, and each other found in
+    /// `kept`, as a run may name a face the text was not set in before.
+    ///
+    /// # Errors
+    ///
+    /// [`TextRefused::Font`] when a run names a font neither it nor `kept` holds: never made, or released.
+    pub fn rewritten(&self, kept: &Faces, runs: &[Run]) -> Result<Self, TextRefused> {
+        Self::gather(self.font, runs, |face| self.typeface(face).or_else(|| kept.typeface(face)).cloned())
+    }
+
+    /// The typeface of `face`, if the text is set in it.
+    pub fn typeface(&self, face: text::Face) -> Option<&Typeface> {
+        self.faces.iter().find(|(held, _)| *held == face).map(|(_, typeface)| typeface)
+    }
+
+    /// The face that draws `glyph`, of a text laid out in it: none for a face it does not hold.
+    pub fn face(&self, glyph: &LaidGlyph) -> Option<&Face> {
+        self.typeface(glyph.face)?.face(glyph.font)
+    }
+
     /// `runs` laid out in it at `size` pixels to the em, wrapped and aligned as `shaping` says.
-    pub fn lay_out(&self, size: f32, runs: &[Run], shaping: (Wrap, Align)) -> Laid {
-        layout::lay_out(self.own.font.metrics(), &self.fallbacks, size, runs, shaping)
+    ///
+    /// # Errors
+    ///
+    /// [`Unheld`] for a run in a face it does not hold: the runs it was gathered for, or rewritten for, never are.
+    pub fn lay_out(&self, size: f32, runs: &[Run], shaping: (Wrap, Align)) -> Result<Laid, Unheld> {
+        layout::lay_out(self, self.font, size, runs, shaping)
     }
 
     /// The atlas's key for `glyph`, of a text laid out in it. None for a glyph of a font it has not.
     pub fn key(&self, glyph: &LaidGlyph) -> Option<GlyphKey> {
-        self.face(glyph.font).map(|face| GlyphKey { font: face.key, glyph: glyph.glyph })
+        self.face(glyph).map(|face| GlyphKey { font: face.key, glyph: glyph.glyph })
     }
 
     /// The atlas's keys for every glyph `laid`, a text laid out in it, draws, each once.
@@ -121,18 +220,20 @@ impl Typeface {
 
         keys.into_iter()
     }
+}
 
-    /// Its metrics, as the blobs kept for them: its own face's, then each fallback's, in order.
-    pub fn metrics(&self) -> FontMetrics {
-        let fallbacks = self.fallbacks.iter().map(|face| face.metrics.clone()).collect();
+/// A text is laid out by the faces it holds.
+impl text::Faces for TextFaces {
+    type Fallback = Face;
 
-        FontMetrics::Read { own: self.own.metrics.clone(), fallbacks }
+    fn metrics(&self, face: text::Face) -> Option<(&Metrics, &[Face])> {
+        self.typeface(face).map(|typeface| (typeface.own.font.metrics(), typeface.fallbacks.as_slice()))
     }
 }
 
 impl Faces {
-    /// The renderer's own three fonts, read, their metrics put as blobs by `put`, and no other: its own two, each
-    /// falling back to its emoji font.
+    /// The renderer's own fonts, read, their metrics put as blobs by `put`, and no other: the four faces of each of its
+    /// own two, each falling back to its emoji font, and that font.
     ///
     /// # Errors
     ///
@@ -143,19 +244,42 @@ impl Faces {
             Face::new(key, Arc::new(font), &mut put)
         };
         let emoji = face(FontKey::Emoji, EMOJI)?;
-        let sans = Typeface { own: face(FontKey::Sans, SANS)?, fallbacks: vec![emoji.clone()] };
-        let mono = Typeface { own: face(FontKey::Mono, MONO)?, fallbacks: vec![emoji.clone()] };
+        let mut styles = |key: fn(Weight, Slant) -> FontKey,
+                          [regular, bold, italic, bold_italic]: [&'static [u8]; 4]| {
+            let mut typeface = |weight, slant, bytes| {
+                Ok::<_, FontNotMade>(Typeface { own: face(key(weight, slant), bytes)?, fallbacks: vec![emoji.clone()] })
+            };
+            Ok::<_, FontNotMade>(Styles {
+                regular: typeface(Weight::Regular, Slant::Upright, regular)?,
+                bold: typeface(Weight::Bold, Slant::Upright, bold)?,
+                italic: typeface(Weight::Regular, Slant::Italic, italic)?,
+                bold_italic: typeface(Weight::Bold, Slant::Italic, bold_italic)?,
+            })
+        };
+        let sans = styles(FontKey::Sans, [SANS, SANS_BOLD, SANS_ITALIC, SANS_BOLD_ITALIC])?;
+        let mono = styles(FontKey::Mono, [MONO, MONO_BOLD, MONO_ITALIC, MONO_BOLD_ITALIC])?;
 
         Ok(Self { sans, mono, emoji, made: Made::default(), read: 0 })
     }
 
-    /// The font `font` names: none when it names one not made, or released.
-    pub fn typeface(&self, font: Font) -> Option<&Typeface> {
+    /// The typeface that draws `face`, [resolved](text::Face::resolved): none when it names a font not made, or
+    /// released.
+    pub fn typeface(&self, face: text::Face) -> Option<&Typeface> {
+        let text::Face { font, weight, slant } = face.resolved();
         match font {
-            Font::Sans => Some(&self.sans),
-            Font::Mono => Some(&self.mono),
+            Font::Sans => Some(self.sans.get(weight, slant)),
+            Font::Mono => Some(self.mono.get(weight, slant)),
             Font::Made(id) => self.made.get(id.id),
         }
+    }
+
+    /// The typefaces a text in `font` of `runs` is laid out in.
+    ///
+    /// # Errors
+    ///
+    /// [`TextRefused::Font`] when its font, or a run's, is not kept: never made, or released.
+    pub fn text(&self, font: Font, runs: &[Run]) -> Result<TextFaces, TextRefused> {
+        TextFaces::gather(font, runs, |face| self.typeface(face).cloned())
     }
 
     /// The font made of `own` with the fallbacks `fallbacks` name, to keep: the face of one of the renderer's own
@@ -169,14 +293,14 @@ impl Faces {
     pub fn make(&mut self, own: Own, fallbacks: &[FontId]) -> Result<Typeface, FontNotMade> {
         let mut fallbacks = self.fallbacks(fallbacks)?;
         let own = match own {
-            Own::Sans => self.sans.own.clone(),
-            Own::Mono => self.mono.own.clone(),
+            Own::Sans => self.sans.regular.own.clone(),
+            Own::Mono => self.mono.regular.own.clone(),
             Own::Read { font, metrics } => {
                 self.read += 1;
                 Face { key: FontKey::Read(self.read), font, metrics }
             }
         };
-        if matches!(own.key, FontKey::Sans | FontKey::Mono) {
+        if matches!(own.key, FontKey::Sans(..) | FontKey::Mono(..)) {
             fallbacks.push(self.emoji.clone());
         }
 

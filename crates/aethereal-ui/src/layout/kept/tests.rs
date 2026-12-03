@@ -11,7 +11,7 @@ use crate::widget::{Arrange, Draws, Laid, Lines, Offer, Stateless, Widget};
 use crate::widgets::{Column, Row, Scroll, Text};
 use aethereal_math::Vec2;
 use aethereal_render::font::{Font as FontFile, Metrics};
-use aethereal_render::text::{Font, Run, Wrap, measure};
+use aethereal_render::text::{Face, Font, Run, Wrap, measure};
 
 /// The renderer's own monospace font.
 const MONO: &[u8] = include_bytes!("../../../../aethereal-render/fonts/IBMPlexMono-Regular.ttf");
@@ -31,7 +31,7 @@ fn mono() -> Metrics {
 /// The fonts of a screen that knows the monospace font's metrics.
 fn known() -> Fonts {
     let mut fonts = Fonts::default();
-    fonts.read(Font::Mono, mono(), Vec::new());
+    fonts.read(Face::regular(Font::Mono), mono(), Vec::new());
 
     fonts
 }
@@ -340,6 +340,10 @@ fn each_text_a_widget_measures_is_measured_as_itself() {
 
     let laid = screen.laid(SCREEN, 1.0);
 
-    let wide = |text: &str| measure(&mono(), &[], style.font_size, &[Run::new(text, style.colour)], Wrap::None).width;
+    let fonts = known();
+    let wide = |text: &str| {
+        let runs = [Run::new(text, style.colour)];
+        measure(&fonts, Font::Mono, style.font_size, &runs, Wrap::None).map_or(0.0, |measured| measured.width)
+    };
     assert_eq!(laid.boxes[2].rect.width(), wide("ab") + wide("a much longer one"));
 }

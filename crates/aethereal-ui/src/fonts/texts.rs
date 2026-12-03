@@ -11,9 +11,9 @@
 //! its state holds, is kept while each pass asks it again. Every text kept is let go at another UI scale.
 
 use super::Asked;
+use super::Fonts;
 use crate::tree::{KeyPath, Relaid, Segment};
-use aethereal_render::font::Metrics;
-use aethereal_render::text::{Font, Measured, Run, Wrap, measure};
+use aethereal_render::text::{Font, Measured, Run, Unheld, Wrap, measure};
 use core::ops::Bound;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -122,15 +122,18 @@ impl Texts {
     }
 
     /// The box `asked` measures as, asked by `asker` for the widget at `path`: what was kept of it, or measured with
-    /// the metrics `own` and `fallbacks` and kept.
+    /// the metrics `fonts` holds and kept.
+    ///
+    /// # Errors
+    ///
+    /// [`Unheld`] for a face `fonts` holds no metrics of: nothing is kept.
     pub(super) fn measure(
         &mut self,
         path: &KeyPath,
         text: Asked<'_>,
         asker: Asker,
-        own: &Metrics,
-        fallbacks: &[Metrics],
-    ) -> Measured {
+        fonts: &Fonts,
+    ) -> Result<Measured, Unheld> {
         let Asked { font, size, runs, wrap } = text;
         let held = match asker {
             Asker::Layout => Held::Laid,
@@ -141,7 +144,7 @@ impl Texts {
             self.by.insert(path.clone(), Vec::new());
         }
         let Some(kept) = self.by.get_mut(path) else {
-            return measure(own, fallbacks, size, runs, wrap);
+            return measure(fonts, font, size, runs, wrap);
         };
         let found = kept.iter().position(|entry| entry.is(font, size, runs));
         let at = found.unwrap_or_else(|| {
@@ -158,12 +161,12 @@ impl Texts {
             self.drawn.insert(path.clone());
         }
         if let Some(measured) = entry.at(wrap) {
-            return measured;
+            return Ok(measured);
         }
-        let measured = measure(own, fallbacks, size, runs, wrap);
+        let measured = measure(fonts, font, size, runs, wrap)?;
         entry.keep(wrap, measured);
 
-        measured
+        Ok(measured)
     }
 
     /// Lets go of every text kept by the widget at `path` and those within it, in O(log n + k) over the sorted key

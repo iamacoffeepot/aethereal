@@ -27,12 +27,12 @@ A program that lays out around its text, as a widget library lays out a screen i
 
 ## Decision
 
-**The render root makes text, as it makes a mesh: an actor asks for a text, laid out from runs in a font, and places it in the passes of a frame at a point in that frame's pixels. The text is drawn with the renderer's own glyph program, from an atlas of multi-channel signed distance fields (MSDFs) that the renderer fills from TrueType fonts as glyphs are needed, beside the colour pictures of emoji. The renderer carries a default proportional font and a default monospace font, each falling back to a colour emoji font it carries too.**
+**The render root makes text, as it makes a mesh: an actor asks for a text, laid out from runs in a font, and places it in the passes of a frame at a point in that frame's pixels. The text is drawn with the renderer's own glyph program, from an atlas of multi-channel signed distance fields (MSDFs) that the renderer fills from TrueType fonts as glyphs are needed, beside the colour pictures of emoji. The renderer carries a default proportional font and a default monospace font, each in four faces (regular, bold, italic, and bold italic), every face falling back to a colour emoji font it carries too. Each run of a text is set in a face of its own: its text's font or one it names, in its weight and slant.**
 
 ```
 program ── CreateFont { source, fallbacks } ──────────────────────> render root ── Made<FontId>
-program ── ReadMetrics { font } ───────────────────────────────────> render root ── FontMetrics { own, fallbacks }: blobs
-program: text::measure(own, fallbacks, size, runs, wrap) ────────> Measured { width, height, lines }, in its own turn
+program ── ReadMetrics { face } ───────────────────────────────────> render root ── FontMetrics { own, fallbacks }: blobs
+program: text::measure(faces, font, size, runs, wrap) ───────────> Measured { width, height, lines }, in its own turn
 program ── CreateText { font, size, runs, wrap, align, outline } ──> render root ── Made<TextId>
 program ── PlaceText { text, at, layer, opacity, joins } ─────────> render root ── Made<PlacementId>
 program ── DrawList { frame, pass, [panel, line_1, line_2, cursor] } ─> drawn in that order
@@ -45,22 +45,31 @@ program ── WriteText { text, runs } ──> laid out again          program 
 CreateText {
     font: Font,          // Font::Sans or Font::Mono, the renderer's own, or Font::Made(FontId)
     size: f32,           // the em size, in the pixels of the frames it is drawn in
-    runs: Vec<Run>,      // the text, a colour for each part
+    runs: Vec<Run>,      // the text, a colour and a face for each part
     wrap: Wrap,          // Wrap::None, or Wrap::At { width }: lines broken at spaces to fit width pixels
     align: Align,        // Left, Centre, Right: each line within the widest line, or within the wrap width
     outline: Outline,    // Outline::None, or Outline::Of { width, colour }: a rim around each glyph, width in pixels
 } -> Made<TextId> | Refused
 
-struct Run { text: String, colour: Colour }   // linear RGBA, as the renderer's colours are
+struct Run {
+    text: String,
+    colour: Colour,      // linear RGBA, as the renderer's colours are
+    font: RunFont,       // RunFont::Inherit, the text's font, or RunFont::Font(Font), as inline code is Font::Mono
+    weight: Weight,      // Weight::Regular or Weight::Bold
+    slant: Slant,        // Slant::Upright or Slant::Italic
+}
+Run::new(text, colour)   // regular and upright in its text's font; .bold(), .italic(), .font(font) set the rest
+
+struct Face { font: Font, weight: Weight, slant: Slant }   // what a run is set in: Run::face(text_font)
 
 WriteText { text: TextId, runs: Vec<Run> }     // no answer, as a write is not (ADR-0023)
 ```
 
 - **A text is what is laid out, not where it is drawn.** It keeps its glyphs, their positions, and its lines, as a mesh keeps its vertices. Where it is drawn is its placement's. One text may be placed more than once.
-- **A run is a part of the text with one colour,** so a console line has a dim timestamp, a coloured level, and the message in one text. One font and one size for each text keep the layout simple; mixing them in one text is later work.
+- **A run is a part of the text with one colour and one face,** so a console line has a dim timestamp, a coloured level, and the message in one text, and a paragraph of markdown has its strong words bold, its emphasis italic, and its inline code monospace in one text. One size for each text keeps the layout simple; mixing sizes in one text is later work.
 - **`\n` breaks a line.** Other control characters are not drawn, nor are variation selectors (U+FE00 to U+FE0F, U+E0100 to U+E01EF), which ask for a form, as text or as emoji, that simple shaping does not choose: most emoji typed are followed by U+FE0F, and no font maps it to a glyph.
 - **A write lays the text out again.** Its placements draw the new text from the first `Render` at which all of the new text's glyphs are in the atlas. Until then they draw the text as it was, so a rewritten line never flickers or shows half its glyphs. A new text's placements draw nothing until all its glyphs are in the atlas, so a new text is answered once it can be drawn: at once when its glyphs are all in the atlas, and otherwise once the last it waits on is written in. An asker that lists a text beside what else it draws then shows them together. A glyph that fits nowhere in the atlas, or has no outline, is not waited on.
-- **Refused as it is made:** a size outside 1 to 1024 pixels, an outline wider than the size allows, a font not made or released, and runs over 64 KB. A refused write is logged, and the text keeps what it had.
+- **Refused as it is made:** a size outside 1 to 1024 pixels, an outline wider than the size allows, a font not made or released, the text's own or one a run names, and runs over 64 KB. A refused write is logged, and the text keeps what it had: a write is refused too when a run names a font the text was not set in before and that is not made, or released.
 - **A character no font has never refuses a text.** It draws the font's missing glyph, a box, and the renderer logs each such character once. People type anything, and one character no font has must not refuse a chat line.
 - **Released as anything made is, by its maker,** with its placements.
 
@@ -104,29 +113,34 @@ enum FontNotMade { Read(FontRefused), Fallback { fallback: u32 }, Unstored }
 - **A fallback that is not made, or is released, refuses the font,** naming its place in the list (`FontNotMade::Fallback { fallback }`). A fallback released later changes nothing about a font that named it, or about the texts laid out in that font: the font keeps what it needs of each fallback, its parsed face and its metrics' blob, as a text keeps its font after the font is released.
 - **A font whose metrics would take the render root past its share of the budget for blobs is refused** (`FontNotMade::Unstored`, ADR-0042).
 - **Shaping is simple:** each character is mapped to a glyph by the font's character map, advanced by its advance, with the pairs the font kerns kerned (`kern`, and pair adjustment in `GPOS`). That serves Latin, Greek, Cyrillic, and Han, kana, and Hangul text, which needs no joining. Scripts that join or reorder, such as Arabic and the Indic scripts, are drawn in their characters' plain forms until shaping is extended. So are emoji made of several characters, which a font joins by substitution (`GSUB`): a family joined by U+200D draws as its people side by side, a skin tone as a swatch after its hand, and a flag as its two letters.
-- **Weights and italics are fonts of their own,** each its own file.
+- **Weights and italics are faces of their own,** each its own file. The renderer's own two fonts are four faces each, IBM Plex Sans and IBM Plex Mono in Regular, Bold, Italic, and Bold Italic, read and their metrics put as the render root begins, each falling back to the emoji font; `Font::Sans` and `Font::Mono` name the family, and a run's `Weight` and `Slant` choose the face. Two weights and two slants are what text in a program asks for (a heading, a strong word, an emphasised one, code), so they are named cases, not a number on a scale no face carried here could follow.
+- **A font an actor made is one face,** from one file, so a run in it is set in that face whatever weight and slant it asks for: `Face::resolved` maps every face of a made font to its regular, upright one, so the render root, `ReadMetrics`, and an actor's measure all look up the same face, and a bold run in a made font draws, and measures, as it would regular. A program that wants a made font bold makes the bold file a font of its own and names it in the run. `FontSource::Sans` and `FontSource::Mono` share the regular face of the renderer's own.
+- **A text keeps every face it is set in,** its own font's regular face and each run's, from when it is made or written, as it kept its font before: a text set partly in a font released later still draws, and is written in it.
 
 ### Metrics and measuring
 
 ```rust
-ReadMetrics { font: Font } -> FontMetrics::Read { own: Bytes, fallbacks: Vec<Bytes> } | FontMetrics::Refused(MetricsRefused::Font)
+ReadMetrics { face: Face } -> FontMetrics::Read { own: Bytes, fallbacks: Vec<Bytes> } | FontMetrics::Refused(MetricsRefused::Font)
 
 font::Metrics::decode(bytes: &[u8]) -> Result<Metrics, MetricsMalformed>
-text::measure(own: &Metrics, fallbacks: &[Metrics], size: f32, runs: &[Run], wrap: Wrap) -> Measured
+trait Faces { type Fallback: AsRef<Metrics>; fn metrics(&self, face: Face) -> Option<(&Metrics, &[Self::Fallback])>; }
+text::lay_out(faces: &impl Faces, font: Font, size: f32, runs: &[Run], (wrap, align)) -> Result<Laid, Unheld>
+text::measure(faces: &impl Faces, font: Font, size: f32, runs: &[Run], wrap: Wrap) -> Result<Measured, Unheld>
 struct Measured { width: f32, height: f32, lines: u32 }
-text::carets(own: &Metrics, fallbacks: &[Metrics], size: f32, text: &str, wrap: Wrap) -> Carets
+text::carets(faces: &impl Faces, font: Font, size: f32, runs: &[Run], wrap: Wrap) -> Result<Carets, Unheld>
 struct Carets { lines: Vec<CaretLine>, line_height: f32 }
 struct CaretLine { start: usize, end: usize, ends: Ends, width: f32, stops: Vec<Stop> }   // Ends::{Hard, Soft}
 struct Stop { at: usize, x: f32 }
 ```
 
-- **A font's metrics are a value, and layout runs on it.** `font::Metrics` holds the units per em, the line metrics, each glyph's advance, the character map, and the pairs kerned: all that shaping, the missing glyph, and laying a text out read. A read font is its metrics and its outlines; the outlines, and the fields generated from them, stay with the renderer, which needs them only to draw. `lay_out` takes the metrics of a text's font and of its fallbacks, so the render root lays a text out to draw it, and an actor lays it out to measure it, with one function.
-- **A font's metrics are answered as a blob the render root keeps.** Mail is decoded within the engine's `read_limit`, 1024 bytes by default, and a font's metrics are tens of kilobytes (IBM Plex Sans) to well over a hundred (a Japanese, Chinese, or Korean font), so they cannot be a piece of mail. When a face is read, the renderer's own two as the render root begins and each other as its font is made, its metrics are encoded once (`Metrics::encode`) and put as a blob (ADR-0042: `turn.put`), kept for as long as any font holds the face. `ReadMetrics` is answered with the font's own blob and each fallback's, in the order they are tried, and every answer for a font hands over the same blobs: nothing is read or encoded again. A font not made, or released, is refused.
+- **A font's metrics are a value, and layout runs on it.** `font::Metrics` holds the units per em, the line metrics, each glyph's advance, the character map, and the pairs kerned: all that shaping, the missing glyph, and laying a text out read. A read font is its metrics and its outlines; the outlines, and the fields generated from them, stay with the renderer, which needs them only to draw. `lay_out` takes the metrics of each face a text is set in and of its fallbacks, through `Faces`, so the render root, which holds every face it keeps, lays a text out to draw it, and an actor, which holds the faces it asked for, lays it out to measure it, with one function. A face whose metrics are not held is named (`Unheld`), never laid out silently in another, as a measure in the wrong face would be a box the text does not fit.
+- **A font's metrics are answered as a blob the render root keeps.** Mail is decoded within the engine's `read_limit`, 1024 bytes by default, and a font's metrics are tens of kilobytes (IBM Plex Sans) to well over a hundred (a Japanese, Chinese, or Korean font), so they cannot be a piece of mail. When a face is read, the renderer's own two as the render root begins and each other as its font is made, its metrics are encoded once (`Metrics::encode`) and put as a blob (ADR-0042: `turn.put`), kept for as long as any font holds the face. `ReadMetrics` is answered with the face's own blob and each fallback's, in the order they are tried, and every answer for a face hands over the same blobs: nothing is read or encoded again. A font not made, or released, is refused.
 - **`Metrics::decode` is pure and bounded, and refuses what is malformed.** It reads exactly what `encode` wrote, every count checked against the bytes left before anything is taken for it, so it holds no more than its bytes describe. Bytes cut short or left over, a character map whose groups are out of order or name a glyph past the font's, and kerning whose pairs or classes are out of order or listed twice are refused, as each would break a lookup. Kerning is held as sorted lists searched by halves, the shape it is written in, so a decoded font kerns exactly as the renderer's does.
-- **Measuring a text is a pure function,** `text::measure`, which lays the text out with the same `lay_out` and answers its box, in the pixels of the frames it would be drawn in. Its width is its widest line's, trailing spaces left out, wrapped or not, so a box laid out around it shrinks to its text: a tooltip that wraps at 300 pixels and holds a phrase 120 pixels wide is 120 pixels wide. Its height is its lines times its own font's line height, ascender to descender and the gap after, which its fallbacks do not change. Alignment sets each line within the box and does not change it, and an outline does not change the box either, so `measure` takes neither: a rim draws up to the outline's width outside the measured box.
+- **Measuring a text is a pure function,** `text::measure`, which lays the text out with the same `lay_out` and answers its box, in the pixels of the frames it would be drawn in. Its width is its widest line's, trailing spaces left out, wrapped or not, so a box laid out around it shrinks to its text: a tooltip that wraps at 300 pixels and holds a phrase 120 pixels wide is 120 pixels wide. Its height is its lines times its own font's line height, regular and upright, ascender to descender and the gap after, which neither its runs' faces nor its fallbacks change, so a line holding a bold word stands where a line without one does. Alignment sets each line within the box and does not change it, and an outline does not change the box either, so `measure` takes neither: a rim draws up to the outline's width outside the measured box.
 - **A text is drawn in exactly its measured box** by measuring it with the wrap width it is offered, making it with `Wrap::At { width: measured.width }`, and aligning it within that width. Every line fits the measured width, so its lines break at the same places they were measured at. A word wider than the offered width is left whole and measured wider than the offer, and wrapping at that may set together lines the offer broke apart: such a text does not fit what it was offered.
-- **Where a caret stands is a pure function too,** `text::carets`, which lays the text out with the same pens and line breaks as `lay_out` and answers each line as it is drawn: the bytes of the text it holds, whether it ends at a `\n` or where it wraps, and how far along it each character's boundary stands. A line that wraps holds the space it broke after, so a caret at its end stands at the next line's start, and its last place for a caret is before that space. So a text field finds its caret, its selection, a press, and a move up or down among the lines exactly as they are drawn, and a selected text its highlight, in its own turn.
-- **An actor measures in its own turn, with no mail:** it asks a font's metrics once, decodes them, and measures every text it lays out from them.
+- **Each run is shaped in its own face.** A character its face lacks is looked for in that face's fallbacks, and two neighbours are kerned only when one face's own font set both: no font's table kerns another's glyph. So a bold word wraps at its own width, and a caret, a selection, and a press stand on its glyphs.
+- **Where a caret stands is a pure function too,** `text::carets`, which lays the runs out with the same pens and line breaks as `lay_out` and answers each line as it is drawn: the bytes of the text the runs make together that it holds, whether it ends at a `\n` or where it wraps, and how far along it each character's boundary stands. A line that wraps holds the space it broke after, so a caret at its end stands at the next line's start, and its last place for a caret is before that space. So a text field finds its caret, its selection, a press, and a move up or down among the lines exactly as they are drawn, and a selected text its highlight, in its own turn.
+- **An actor measures in its own turn, with no mail:** it asks each face's metrics once, the first time it meets a text set in it, decodes them, and measures every text it lays out from them. A text waits for every face it is set in, and its actor asks for all it lacks at once.
 
 ### Colour glyphs
 
@@ -137,7 +151,7 @@ struct Stop { at: usize, x: f32 }
 
 ### The atlas
 
-- **The render root keeps one atlas,** an `Rgba8` texture shared by every text, of MSDF glyphs, each opaque in its alpha, and colour glyphs, each sRGB times alpha, side by side; a glyph's ink, kept beside where it lies, says which it is. It grows as glyphs are added, up to the GPU's longest side. A glyph is keyed by its font and its glyph number, and is generated once at one size, 48 pixels to the em, from which every size is drawn.
+- **The render root keeps one atlas,** an `Rgba8` texture shared by every text, of MSDF glyphs, each opaque in its alpha, and colour glyphs, each sRGB times alpha, side by side; a glyph's ink, kept beside where it lies, says which it is. It grows as glyphs are added, up to the GPU's longest side. A glyph is keyed by its face and its glyph number, so a bold glyph is never drawn from the regular one's field, and is generated once at one size, 48 pixels to the em, from which every size is drawn.
 - **A glyph is generated in a job** (ADR-0043: a compute job), from its outline or its picture, off the render root's turn, and written into the atlas once its job finishes. So no `Render` waits on a glyph. A batch's pictures' PNGs go to the job as one blob, as bytes between actors are (ADR-0042).
 - **Every size, and every outline, comes from one glyph.** The glyph program reads the distance to the glyph's edge and draws the edge at the text's size, and the outline at a second distance.
 - **When the atlas is full, glyphs no text has drawn the longest are dropped,** and generated again when a text needs them.
@@ -155,11 +169,11 @@ struct Stop { at: usize, x: f32 }
 - **MSDF is slightly softer than a glyph rasterised at its exact size at the smallest sizes,** around 12 to 14 pixels. Whether a console line reads well enough is judged on samples before this lands.
 - **A text whose glyphs are new is answered a frame or so after it is asked for.** Text already on the screen never waits.
 - **World text is a program's work for now:** it projects, and moves, each label.
-- **A program lays out around its text in its own turn,** measuring each text as the renderer will lay it out, from metrics it asked for once per font.
+- **A program lays out around its text in its own turn,** measuring each text as the renderer will lay it out, from metrics it asked for once per face.
 - **A font's fallbacks are its maker's,** fixed and one level deep, so no actor changes another's text, and a measure is of the text the renderer draws.
 - **Follow-on work this leaves open:**
   - placing a text at a point in the world, through a matrix the program hands the renderer (a change to ADR-0048's rule);
-  - fonts and sizes mixed in one text;
+  - sizes mixed in one text, and weights other than regular and bold;
   - shaping for scripts that join and reorder, and for emoji joined by substitution;
   - CFF outlines, WOFF2, and variable fonts.
 
@@ -167,6 +181,8 @@ struct Stop { at: usize, x: f32 }
 
 - **A separate text actor.** Its placements would be ordered with the program's own only where the program's list calls it (ADR-0055), and every text field would be two actors exchanging mail.
 - **A library a program uses to make glyph meshes itself.** Every program would keep an atlas of its own, and text would not be shared.
+- **Bold and italic drawn from the regular face,** emboldened by widening each glyph's edge in the field and slanted by shearing its quad. No file is carried, but the strokes thicken unevenly, counters fill at small sizes, a slanted roman is not an italic, and a measure would have to model what the glyph program does to each advance. The faces are a few hundred kilobytes each, beside the emoji font's ten megabytes.
+- **A run's face as a font id, one font made by an actor for each face.** Every program would make the same six fonts before drawing a strong word, and a run in `Font::Sans` could not be bold.
 - **Fonts and shaping in a crate of their own.** No second user needs them. A module moves to a crate when one does. Measuring adds none: an actor that measures already depends on `aethereal-render` for the kinds it mails the renderer.
 - **A font's metrics as mail.** Past the engine's `read_limit` for any font, and many times past it for a Japanese, Chinese, or Korean one.
 - **The renderer measuring a text when asked.** A round of mail for each text, so an actor laying out a screen waits a turn for each size, where it needs them all in the turn it lays the screen out in.

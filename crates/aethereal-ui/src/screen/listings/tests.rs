@@ -16,7 +16,7 @@ use aethereal_actor::Answered;
 use aethereal_math::Vec2;
 use aethereal_render::font::{Font as FontFile, Metrics};
 use aethereal_render::instances::{Instanced, InstancesRefused};
-use aethereal_render::text::{Colour, Font};
+use aethereal_render::text::{Colour, Face, Font};
 
 /// A swatch of `colour` filling its box, which lays out as any other swatch does, so a change of colour is drawing
 /// alone.
@@ -128,7 +128,7 @@ fn scroll() -> KeyPath {
 /// A screen that knows the monospace font's metrics, whose program is made.
 fn ready() -> Screen {
     let mut screen = screen();
-    screen.metrics_read(Font::Mono, mono(), Vec::new());
+    screen.metrics_read(Face::regular(Font::Mono), mono(), Vec::new());
 
     screen
 }
@@ -325,10 +325,10 @@ fn a_change_drawn_in_a_layout_that_waited_for_a_font_is_drawn_once_it_comes() {
     laid(&mut kept, page(RED, false), &[]);
 
     let (waited, _) = laid(&mut kept, page(BLUE, true), &[]);
-    kept.metrics_read(Font::Sans, sans(), Vec::new());
+    kept.metrics_read(Face::regular(Font::Sans), sans(), Vec::new());
     laid(&mut kept, page(BLUE, true), &[]);
     let mut fresh = ready();
-    fresh.metrics_read(Font::Sans, sans(), Vec::new());
+    fresh.metrics_read(Face::regular(Font::Sans), sans(), Vec::new());
     laid(&mut fresh, page(BLUE, true), &[]);
 
     assert_eq!(waited, Outcome::Waiting);

@@ -3,10 +3,11 @@
 
 use super::shelf::Shelves;
 use super::*;
+use crate::text::{Slant, Weight};
 
 /// The glyph numbered `glyph` of the renderer's own proportional font.
 const fn key(glyph: u16) -> GlyphKey {
-    GlyphKey { font: FontKey::Sans, glyph: GlyphId(glyph) }
+    GlyphKey { font: FontKey::Sans(Weight::Regular, Slant::Upright), glyph: GlyphId(glyph) }
 }
 
 /// A field `width` by `height` texels.
