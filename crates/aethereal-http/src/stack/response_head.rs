@@ -1,7 +1,7 @@
 //! A response's head, written as the bytes a stack sends its connection before the body (ADR-0035, ADR-0042).
 
 use crate::http1::head::is_token;
-use crate::{Header, Status};
+use crate::{Header, HeaderName, Status};
 use aethereal_data::Plain;
 
 /// What a stack writes before it reads a body whose client waits to be told to send it.
@@ -31,7 +31,7 @@ pub enum Frame {
 /// What became of a response's head as it was written.
 pub struct Written {
     /// Each header dropped, by name: one the stack writes itself, or one whose name or value would not write.
-    pub dropped: Vec<String>,
+    pub dropped: Vec<HeaderName>,
 }
 
 /// The room a head with `headers` takes, to write it into a buffer that holds it.
@@ -54,7 +54,7 @@ pub fn head(status: Status, headers: &[Header], frame: Frame, closes: bool, head
     for header in headers {
         let writes = writes(&header.name, &header.value);
         if !writes {
-            dropped.push(header.name.clone());
+            dropped.push(header.name);
             continue;
         }
         head.extend_from_slice(format!("{}: {}\r\n", header.name, header.value).as_bytes());
@@ -86,13 +86,13 @@ fn writes(name: &str, value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{Frame, head, room};
-    use crate::{Header, Status};
+    use crate::{Header, HeaderName, Status};
 
     #[test]
     fn a_head_names_its_body_without_holding_it() {
         // Catches a `Content-Length` that is not the body's, a head written without its blank line, and a head that
         // outgrows the room it is given.
-        let headers = [Header::new("content-type", "text/plain")];
+        let headers = [Header::new(HeaderName::from_static("content-type"), "text/plain")];
         let mut written = Vec::with_capacity(room(&headers));
 
         head(Status::Ok, &headers, Frame::Length(5), true, &mut written);

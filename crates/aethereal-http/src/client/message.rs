@@ -2,9 +2,9 @@
 //! arrives, and a connection switched to another protocol.
 
 use crate::http1::body::Broken;
-use crate::{Header, Method};
+use crate::{Header, HeaderName, Method};
 use aethereal_actor::{Bytes, ProtocolRef, Stream};
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, FixedStr, Plain};
 use aethereal_tcp::{HungUp, Writing};
 
 /// A request a client writes: its method, its target, its headers, and its body. The client writes `Host`,
@@ -91,8 +91,15 @@ pub enum Switch {
     /// a `2xx` whose body runs until the connection closes, as a server that takes over the connection answers, hands
     /// the asker the connection: its bytes come as parts, those that arrived with the head first, and it is written
     /// through the reference in [`Received::Switched`]. Any other response is streamed as with [`Switch::Stay`].
-    To { protocol: String },
+    To { protocol: ProtocolName },
 }
+
+/// The most bytes of the name of a protocol a request asks to switch to: a token such as `websocket`, `h2c`, or `tcp`,
+/// the registered ones under 20 bytes (ADR-0062).
+pub const PROTOCOL_NAME_BYTES: usize = 64;
+
+/// The name of a protocol a request asks to switch to, held inline (ADR-0062).
+pub type ProtocolName = FixedStr<PROTOCOL_NAME_BYTES>;
 
 /// One part of a streamed response.
 #[derive(Debug, Bound)]
@@ -158,7 +165,7 @@ pub enum Unwritable {
     /// The path does not start with `/`, or the path or query holds a byte a target cannot.
     Target,
     /// The header `name` is one the client writes itself, its name is not a token, or its value holds a control byte.
-    Header { name: String },
+    Header { name: HeaderName },
     /// The protocol to switch to is not a token.
     Protocol,
 }

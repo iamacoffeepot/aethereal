@@ -223,6 +223,15 @@ impl<const N: usize> fmt::Display for FixedStr<N> {
     }
 }
 
+/// Formats into the string, as [`FixedStr::try_push_str`] appends: a piece that does not fit whole fails the write, so
+/// `write!` past the capacity is an error, never text cut short. The pieces written before the one refused stay, and a
+/// caller that is refused drops the string.
+impl<const N: usize> fmt::Write for FixedStr<N> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.try_push_str(text).map_err(|_| fmt::Error)
+    }
+}
+
 impl<const N: usize> fmt::Debug for FixedStr<N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(self.as_str(), f)
@@ -331,6 +340,17 @@ mod tests {
         assert_eq!(FixedStr::<4>::try_from_str("éé").map(|fixed| fixed.len()), Ok(4));
         assert!(FixedStr::<3>::try_from_str("éé").is_err());
         assert_eq!(FixedStr::<255>::try_from_str(&"a".repeat(255)).map(|fixed| fixed.len()), Ok(255));
+    }
+
+    #[test]
+    fn a_write_past_the_capacity_fails_and_one_within_it_formats() {
+        // Catches a formatted write that cuts its text short at the capacity instead of failing.
+        use core::fmt::Write as _;
+
+        let mut fixed = FixedStr::<8>::empty();
+        assert_eq!(write!(fixed, "{}:{}", "ab", 80), Ok(()));
+        assert_eq!(fixed, "ab:80");
+        assert!(write!(fixed, "{}", 1234).is_err());
     }
 
     #[test]

@@ -2,8 +2,9 @@
 //! (ADR-0035): where a head ends, its lines, its headers, and its body's length. A stack reads a request line before
 //! them, and a client a status line.
 
-use crate::Header;
+use crate::{Header, HeaderName};
 use core::ops::Range;
+use core::str;
 
 /// The line ending HTTP writes.
 pub const CRLF: &[u8] = b"\r\n";
@@ -68,7 +69,8 @@ pub fn lines(text: &[u8]) -> Result<impl Iterator<Item = &[u8]>, Malformed> {
     Ok(text.split(|&byte| byte == b'\n').map(|line| line.strip_suffix(b"\r").unwrap_or(line)))
 }
 
-/// One header line, its name lowercased and the whitespace around its value cut.
+/// One header line, its name lowercased and the whitespace around its value cut: refused when its name is past
+/// [`HEADER_NAME_BYTES`](super::HEADER_NAME_BYTES).
 pub fn header(line: &[u8]) -> Result<Header, Malformed> {
     let folded = line.first().is_some_and(|&byte| byte == b' ' || byte == b'\t');
     if folded {
@@ -85,7 +87,9 @@ pub fn header(line: &[u8]) -> Result<Header, Malformed> {
     if !is_visible {
         return Err(Malformed);
     }
-    let name = String::from_utf8(name.to_ascii_lowercase()).map_err(|_| Malformed)?;
+    // A token is ASCII, so it reads as text; a name past the most a header's name holds is refused, never cut.
+    let mut name = str::from_utf8(name).ok().and_then(|name| HeaderName::try_from_str(name).ok()).ok_or(Malformed)?;
+    name.make_ascii_lowercase();
     let value = String::from_utf8(value.to_vec()).map_err(|_| Malformed)?;
 
     Ok(Header { name, value })

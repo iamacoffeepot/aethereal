@@ -1,7 +1,7 @@
 //! A route's pattern: `/` and then segments, each a literal or a `{name}` capture covering the whole segment.
 
-use super::Unroutable;
 use super::walk::Step;
+use super::{RoutePattern, Unroutable};
 
 /// A pattern, read into its segments.
 #[derive(Debug)]
@@ -21,8 +21,8 @@ pub enum Segment<'a> {
 impl<'a> Pattern<'a> {
     /// The segments of `pattern`, refused `Malformed` when it does not start with `/`, a capture is not a whole
     /// segment, or a capture's name is empty or repeated.
-    pub fn read(pattern: &'a str) -> Result<Self, Unroutable> {
-        let malformed = || Unroutable::Malformed { pattern: pattern.to_owned() };
+    pub fn read(pattern: &'a RoutePattern) -> Result<Self, Unroutable> {
+        let malformed = || Unroutable::Malformed { pattern: *pattern };
         let segments: Vec<Segment<'a>> = pattern
             .strip_prefix('/')
             .ok_or_else(malformed)?

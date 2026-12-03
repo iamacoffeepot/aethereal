@@ -9,7 +9,7 @@ use super::{
 use aethereal_actor::{ActorRef, Answered, Bytes, Due, Fault, Held, Refused, Reply, Turn};
 use aethereal_data::Bound;
 use aethereal_http::Reply as HttpReply;
-use aethereal_http::{Client, Failure, Fetch, Fetched, Header, Outgoing};
+use aethereal_http::{Client, Failure, Fetch, Fetched, Header, HeaderName, Outgoing};
 use aethereal_tcp::Shut;
 
 /// A request answered whole: who waits on it, and where it is.
@@ -277,7 +277,10 @@ pub(super) fn outgoing(turn: &mut Turn<'_, Docker>, call: Call) -> Result<Outgoi
     let Call { method, path, query, body } = call;
     let (headers, bytes) = match body {
         Body::Empty => (Vec::new(), Vec::new()),
-        Body::Json(json) => (vec![Header::new("content-type", "application/json")], json.into_bytes()),
+        Body::Json(json) => (
+            vec![Header::new(const { HeaderName::from_static("content-type") }, "application/json")],
+            json.into_bytes(),
+        ),
     };
     let body = turn.put(bytes)?;
 

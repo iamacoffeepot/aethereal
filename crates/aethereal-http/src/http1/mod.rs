@@ -10,6 +10,6 @@ mod header;
 mod method;
 mod status;
 
-pub use header::Header;
+pub use header::{HEADER_NAME_BYTES, Header, HeaderName};
 pub use method::Method;
 pub use status::Status;

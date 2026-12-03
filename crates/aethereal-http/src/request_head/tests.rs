@@ -1,4 +1,5 @@
 use super::*;
+use crate::HeaderName;
 
 /// What the front of `bytes` parses as, a head of at most 128 bytes.
 fn front(bytes: &[u8]) -> Parsed {
@@ -18,7 +19,13 @@ fn a_head_parses_to_its_method_path_query_and_lowercased_headers_and_says_where_
 
     assert_eq!(head.method, Method::Post);
     assert_eq!((head.path.as_str(), head.query.as_str()), ("/mcp", "session=7"));
-    assert_eq!(head.headers, [Header::new("host", "here"), Header::new("content-length", "4")]);
+    assert_eq!(
+        head.headers,
+        [
+            Header::new(HeaderName::from_static("host"), "here"),
+            Header::new(HeaderName::from_static("content-length"), "4")
+        ]
+    );
     assert_eq!(head.framing, Framing::Length(4));
     assert_eq!(&bytes[consumed..], b"body");
     assert!(!head.closes, "HTTP/1.1 keeps the connection");
@@ -89,6 +96,20 @@ fn each_head_a_stack_must_not_take_is_refused_with_its_reason() {
     for (bytes, why) in refused {
         assert_eq!(front(bytes), Parsed::Refused(why), "{}", String::from_utf8_lossy(bytes));
     }
+}
+
+#[test]
+fn a_header_named_past_the_most_a_name_holds_is_malformed_and_one_at_it_is_taken() {
+    // Catches a name past `HEADER_NAME_BYTES` cut short to fit, so it reads as another header, or refused one byte early.
+    let at = "x".repeat(crate::HEADER_NAME_BYTES);
+    let past = "x".repeat(crate::HEADER_NAME_BYTES + 1);
+    let head = |name: &str| format!("GET / HTTP/1.1\r\n{name}: a\r\n\r\n");
+
+    let Parsed::Head { head: taken, .. } = front(head(&at).as_bytes()) else {
+        panic!("a name at the most a name holds is taken");
+    };
+    assert_eq!(taken.headers.first().map(|header| header.name.as_str()), Some(at.as_str()));
+    assert_eq!(front(head(&past).as_bytes()), Parsed::Refused(Refusal::Malformed));
 }
 
 #[test]

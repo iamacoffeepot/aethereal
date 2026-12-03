@@ -11,10 +11,10 @@ mod settings;
 mod write;
 
 pub use message::{
-    Failure, Fetch, Fetched, Finished, Follow, Limit, Outgoing, Received, Receiving, Reply, ReplyHead, Switch,
-    Unwritable,
+    Failure, Fetch, Fetched, Finished, Follow, Limit, Outgoing, PROTOCOL_NAME_BYTES, ProtocolName, Received, Receiving,
+    Reply, ReplyHead, Switch, Unwritable,
 };
-pub use root::{Connect, Connected, Http, Peer, Reaching, ReachingUnix, Unreached};
+pub use root::{Connect, Connected, HOST_NAME_BYTES, HostName, Http, Peer, Reaching, ReachingUnix, Unreached};
 pub use settings::{ClientLimits, HttpSettings};
 
 use crate::Method;
@@ -36,7 +36,8 @@ use write::Lines;
 #[kind(name = "aether.http.client_config")]
 pub struct ClientConfig {
     pub connection: ActorRef<Dialed>,
-    pub host: String,
+    /// Its host and port, as `Host` writes them.
+    pub host: HostName,
     pub limits: ClientLimits,
 }
 
@@ -123,7 +124,7 @@ enum Written {
 #[kind(name = "aether.http.client")]
 pub struct Client {
     connection: ActorRef<Dialed>,
-    host: String,
+    host: HostName,
     limits: ClientLimits,
     reading: Streams<Reading, ()>,
     /// The stream it reads its connection through, opened as it begins.

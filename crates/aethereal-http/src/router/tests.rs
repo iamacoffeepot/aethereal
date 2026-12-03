@@ -166,8 +166,17 @@ fn a_pattern_that_is_not_slash_and_then_whole_segments_is_malformed() {
     // brace in its name, a stray brace, and a name captured twice, any of them routed.
     for pattern in ["", "mcp", "/v{n}", "/{n}x", "/{}", "/{a{b}}", "/a}", "/{id}/{id}"] {
         let refused = build(&[route::<()>(Method::Get, pattern)]).err();
-        assert_eq!(refused, Some(Unroutable::Malformed { pattern: pattern.to_owned() }), "{pattern}");
+        assert_eq!(refused, Some(Unroutable::Malformed { pattern: RoutePattern::from_static(pattern) }), "{pattern}");
     }
+}
+
+#[test]
+fn a_pattern_past_the_most_a_pattern_holds_is_refused_by_its_length() {
+    // Catches a pattern past `ROUTE_PATTERN_BYTES` cut short to fit, so it routes a path its author did not write.
+    let past = format!("/{}", "a".repeat(ROUTE_PATTERN_BYTES));
+    let refused = Trie::default().route::<()>(Method::Get, &past, "past").err();
+
+    assert_eq!(refused, Some(Unroutable::TooLong { bytes: u32::try_from(past.len()).unwrap_or(u32::MAX) }));
 }
 
 #[test]
@@ -180,7 +189,7 @@ fn a_pattern_whose_names_are_not_its_captures_types_is_uncaptured() {
         route::<Repo>(Method::Get, "/git"),
         route::<Blob>(Method::Get, "/{id}/{repo}"),
     ] {
-        let pattern = refused.pattern.to_owned();
+        let pattern = RoutePattern::from_static(refused.pattern);
         assert_eq!(build(&[refused]).err(), Some(Unroutable::Uncaptured { pattern }));
     }
 }
@@ -197,8 +206,8 @@ fn routes_that_match_one_path_for_one_method_overlap_in_either_order() {
         (route::<Repo>(Method::Get, "/{repo}/refs"), route::<Item>(Method::Get, "/git/{id}")),
     ] {
         let overlaps = |pattern: Add, other: Add| Unroutable::Overlaps {
-            pattern: pattern.pattern.to_owned(),
-            other: other.pattern.to_owned(),
+            pattern: RoutePattern::from_static(pattern.pattern),
+            other: RoutePattern::from_static(other.pattern),
         };
 
         assert_eq!(build(&[first, second]).err(), Some(overlaps(second, first)), "{}", second.pattern);
