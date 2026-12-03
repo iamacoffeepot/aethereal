@@ -3,7 +3,7 @@
 use crate::{FileRead, FileWritten, Files, Namespace, ReadFile, WriteFile, Writes};
 use aethereal_actor::{ActorRef, Answered, Anywhere, Bytes, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
 use aethereal_data::{
-    Bare, Bound, Budget, Encode, EncodeError, FilePath, Plain, Schema, SchemaNodes, Writer, from_bytes, to_bytes,
+    Bare, Bound, Budget, Encode, EncodeError, FilePath, Plain, Schema, SchemaNodes, Str, Writer, from_bytes, to_bytes,
 };
 use aethereal_tools::{Call, Called, Done, Output, Tool, ToolSheet, Tooling};
 use std::collections::BTreeMap;
@@ -24,7 +24,7 @@ const COUNT_BYTES: usize = 4;
 #[derive(Debug, PartialEq, Eq, Plain)]
 #[kind(name = "aether.files.file_contents")]
 pub struct FileContents {
-    pub text: String,
+    pub text: Str,
 }
 
 /// A file of text at `path` in `namespace`, as the agent writes it: a `WriteFile`'s bytes have a hexadecimal JSON form,
@@ -40,7 +40,7 @@ pub struct TextFile {
     pub path: FilePath,
     /// The whole file.
     #[flag(position)]
-    pub text: String,
+    pub text: Str,
 }
 
 /// What a tool keeps for a request it asked: which it was.
@@ -185,7 +185,12 @@ impl WriteTool {
             // The schema says a string of any spelling, and a path is narrower: the fault says which rule it broke.
             Err(fault) => return Ok(Reply::Now(refused(&format!("the input of `write_file`: {fault}")))),
         };
-        let Ok(bytes) = turn.put(text.text.into_bytes()) else {
+        // The text is copied into a buffer the turn hands out, which comes back to the tool once the blob is freed
+        // (ADR-0042).
+        let (doing, pool) = turn.split();
+        let mut buffer = pool.buffer(text.text.len());
+        buffer.extend_from_slice(text.text.as_bytes());
+        let Ok(bytes) = doing.put(buffer) else {
             return Ok(Reply::Now(refused("the engine had no room to hold the text")));
         };
         let (held, later) = turn.hold();
@@ -240,7 +245,7 @@ impl Tool for WriteTool {
 #[cfg(test)]
 mod tests {
     use super::{FileContents, ReadTool, WriteTool, written};
-    use aethereal_data::to_bytes;
+    use aethereal_data::{Str, to_bytes};
     use aethereal_tools::{CommandLine, FlagsFault, Tool};
 
     #[test]
@@ -249,7 +254,7 @@ mod tests {
         // gains a field the tool's own writing of it leaves out.
         let text = "a file, with é in it";
 
-        assert_eq!(written(text, Vec::new()), to_bytes(&FileContents { text: String::from(text) }));
+        assert_eq!(written(text, Vec::new()), to_bytes(&FileContents { text: Str::copy_str(text) }));
     }
 
     #[test]

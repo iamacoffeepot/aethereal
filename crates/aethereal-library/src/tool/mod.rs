@@ -10,8 +10,8 @@ pub use record::{
 };
 
 use crate::{Holder, Library, Made, ModulesPublished, PublishModules, Unloaded};
-use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, Moves, ProtocolRef, Reply, Turn, actor, path};
-use aethereal_data::{Bound, Budget, FilePath, Plain, Schema, SchemaNodes, from_bytes, to_bytes};
+use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, Moves, Pool, ProtocolRef, Reply, Turn, actor, path};
+use aethereal_data::{Bound, Budget, FilePath, Plain, Schema, SchemaNodes, Str, from_bytes, to_bytes};
 use aethereal_tools::{Call, Called, Output, Tool, ToolSheet, Tooling};
 use core::fmt::Write as _;
 use std::collections::BTreeMap;
@@ -164,19 +164,24 @@ fn published(answered: Answered<ModulesPublished>, turn: &mut Turn<'_, LibraryTo
                 return Ok(refused("the library's list of what the modules make does not read"));
             };
             let modules = modules.iter().zip(made).map(|(module, Made { path, kinds })| {
-                let blob = hex(&turn.hash(module).bytes());
+                let hash = turn.hash(module);
+                let (_, pool) = turn.split();
 
-                ModuleRecord { path, blob, kinds }
+                ModuleRecord { path, blob: hex(&hash.bytes(), pool), kinds }
             });
+            let modules = modules.collect();
 
-            PublishRecord::Published { publish, modules: modules.collect() }
+            PublishRecord::Published { publish, modules }
         }
         Answered::Yes(ModulesPublished::Dependents { holders }) => {
             let Ok(holders) = from_bytes::<Vec<Holder>>(turn.read(&holders), &mut Budget::new(LIST_BYTES)) else {
                 return Ok(refused("the library's list of the holders that refused the group does not read"));
             };
 
-            PublishRecord::Refused { holders: holders.into_iter().map(HolderRecord::of).collect() }
+            let (_, pool) = turn.split();
+            let holders = holders.into_iter().map(|holder| HolderRecord::of(holder, pool));
+
+            PublishRecord::Refused { holders: holders.collect() }
         }
         Answered::Yes(ModulesPublished::Unloaded { path, why }) => {
             return Ok(refused(&format!("`{path}`: {}; nothing was published", unloaded_why(&why))));
@@ -208,14 +213,14 @@ fn unloaded_why(unloaded: &Unloaded) -> &'static str {
     }
 }
 
-/// `bytes` in lower-case hexadecimal.
-fn hex(bytes: &[u8]) -> String {
-    let mut text = String::with_capacity(bytes.len() * 2);
+/// `bytes` in lower-case hexadecimal, written in a buffer of `pool`'s and copied once into the `Str`.
+fn hex(bytes: &[u8], pool: &mut Pool<'_>) -> Str {
+    let mut text = pool.utf8(bytes.len() * 2);
     for byte in bytes {
         let _ = write!(text, "{byte:02x}");
     }
 
-    text
+    text.into_str()
 }
 
 /// A call refused, for the agent to read.

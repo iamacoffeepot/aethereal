@@ -2,9 +2,10 @@
 //! kind's head, read when an agent asks (ADR-0054).
 
 use crate::Holder;
-use aethereal_actor::{HeadMoves, Standing, Standings, WaitsOn};
-use aethereal_data::{FilePath, KindId, KindName, Plain};
+use aethereal_actor::{HeadMoves, Pool, Standing, Standings, WaitsOn};
+use aethereal_data::{FilePath, KindId, KindName, Plain, Str};
 use aethereal_tools::spoken_name;
+use core::fmt::Write as _;
 
 /// What `publish` answers: the group published, or the holders that kept it from being published.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -24,7 +25,7 @@ pub struct ModuleRecord {
     /// Where it is in `Code`.
     pub path: FilePath,
     /// Its content hash, in hexadecimal.
-    pub blob: String,
+    pub blob: Str,
     /// Each kind it makes, sorted, whose head it now is.
     pub kinds: Vec<KindName>,
 }
@@ -35,15 +36,19 @@ pub struct ModuleRecord {
 #[kind(name = "aether.library.holder_record")]
 pub struct HolderRecord {
     /// Its path.
-    pub actor: String,
+    pub actor: Str,
     /// Each kind, sorted, it relies on a guest the group moves for, which the group drops.
     pub kinds: Vec<KindId>,
 }
 
 impl HolderRecord {
-    /// `holder` as the agent reads it.
-    pub(super) fn of(Holder { path, kinds }: Holder) -> Self {
-        Self { actor: path.to_string(), kinds }
+    /// `holder` as the agent reads it, its path written in a buffer of `pool`'s.
+    pub(super) fn of(Holder { path, kinds }: Holder, pool: &mut Pool<'_>) -> Self {
+        let mut actor = pool.utf8(0);
+        // Writing into a buffer of the turn's copies the path once, into the `Str`, and gives the buffer back.
+        let _ = write!(actor, "{path}");
+
+        Self { actor: actor.into_str(), kinds }
     }
 }
 
@@ -68,7 +73,7 @@ pub struct HeadRecord {
     /// How many actors moved onto it.
     pub moved: u64,
     /// The fields the old states of those that moved lacked, which their new code worked out.
-    pub absent: Vec<String>,
+    pub absent: Vec<Str>,
 }
 
 /// A publish's group that has not moved, by the running guest of it that it waits on or that parked it.
@@ -76,7 +81,7 @@ pub struct HeadRecord {
 #[kind(name = "aether.library.behind_guest")]
 pub struct BehindGuest {
     /// Its path.
-    pub actor: String,
+    pub actor: Str,
     pub kind: KindName,
     /// The number of the group's publish.
     pub publish: u64,
@@ -91,7 +96,7 @@ pub enum GuestStanding {
     Waiting { on: GuestWaits, steps: u32 },
     /// The group did not move, as the guest did not, for this reason: every guest of it runs its old code until one of
     /// its heads moves again.
-    Parked { reason: String },
+    Parked { reason: Str },
 }
 
 /// What a group waits for of the guest it waits on.
@@ -115,7 +120,7 @@ impl Upgrading {
     pub fn of(standings: &Standings) -> Self {
         let heads = standings.heads.iter().map(HeadRecord::of);
         let guests = standings.behind.iter().map(|behind| BehindGuest {
-            actor: spoken_name(&behind.actor),
+            actor: Str::from_owned(spoken_name(&behind.actor)),
             kind: behind.kind.clone(),
             publish: behind.publish,
             standing: GuestStanding::of(&behind.standing),
@@ -130,7 +135,9 @@ impl HeadRecord {
     fn of(head: &HeadMoves) -> Self {
         let HeadMoves { kind, publish, moved, absent } = head;
 
-        Self { kind: kind.clone(), publish: *publish, moved: *moved, absent: absent.clone() }
+        let absent = absent.iter().map(|field| Str::copy_str(field));
+
+        Self { kind: kind.clone(), publish: *publish, moved: *moved, absent: absent.collect() }
     }
 }
 
@@ -139,7 +146,7 @@ impl GuestStanding {
     fn of(standing: &Standing) -> Self {
         match standing {
             Standing::Waiting { on, steps } => Self::Waiting { on: GuestWaits::of(*on), steps: *steps },
-            Standing::Parked { reason } => Self::Parked { reason: reason.clone() },
+            Standing::Parked { reason } => Self::Parked { reason: Str::copy_str(reason) },
         }
     }
 }
