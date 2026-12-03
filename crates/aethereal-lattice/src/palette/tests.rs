@@ -7,7 +7,7 @@ use aethereal_ui::widgets::SELECTION_STRENGTH;
 #[test]
 fn roles_come_out_as_the_palette_sheet_shows_them() {
     let sheet = |theme: Theme, surface: Surface| {
-        Oklch { lightness: surface.lightness(), chroma: theme.surface_chroma(), hue: theme.hue() }.srgb()
+        Oklch { lightness: surface.lightness(theme.ground()), chroma: theme.surface_chroma(), hue: theme.hue() }.srgb()
     };
 
     // Tripwire: the sheet's hex for lichen grey's text and sheet, slate's raised, and warm stone's dim, which carry the
@@ -19,6 +19,16 @@ fn roles_come_out_as_the_palette_sheet_shows_them() {
     assert_eq!(Ink::Input.oklch(Theme::Slate).srgb(), [0xb6, 0xe4, 0xd0]);
     assert_eq!(Ink::Mark.oklch(Theme::Slate).srgb(), [0xd9, 0xba, 0x70]);
     assert_eq!(Ink::Error.oklch(Theme::Slate).srgb(), [0xd0, 0x64, 0x56]);
+
+    // Tripwire: bloom's warm stone sheet and porcelain raised panel, forged-iron text and dim ink, and its
+    // lichen, mark, and error accents deepened for a soft light ground.
+    assert_eq!(sheet(Theme::Bloom, Surface::Sheet), [0xe4, 0xde, 0xd7]);
+    assert_eq!(sheet(Theme::Bloom, Surface::Raised), [0xfa, 0xf3, 0xec]);
+    assert_eq!(Ink::Text.oklch(Theme::Bloom).srgb(), [0x1e, 0x1a, 0x15]);
+    assert_eq!(Ink::Dim.oklch(Theme::Bloom).srgb(), [0x55, 0x50, 0x4b]);
+    assert_eq!(Ink::Lichen.oklch(Theme::Bloom).srgb(), [0x25, 0x71, 0x58]);
+    assert_eq!(Ink::Mark.oklch(Theme::Bloom).srgb(), [0xa4, 0x5f, 0x00]);
+    assert_eq!(Ink::Error.oklch(Theme::Bloom).srgb(), [0xac, 0x21, 0x20]);
 }
 
 /// A palette hands each role back in linear light at its own place and opacity, so a colour sent as its sRGB
@@ -39,13 +49,43 @@ fn a_palette_answers_each_role_in_linear_light() {
     assert_ne!(palette.ink(Ink::Dim), Palette::new(Theme::Stone).ink(Ink::Dim));
 }
 
-/// How far apart two colours stand at least for one to be seen on the other: the ratio of their luminances, each with
-/// the flare WCAG adds.
-const SEEN_CONTRAST: f32 = 1.5;
+/// How far apart in CIE lightness two colours stand at least for one to be seen on the other. Lightness, unlike a
+/// ratio of luminances, is read evenly by the eye from dark to light: a ratio shrinks near white, where a tint at the
+/// widget library's selection strength cannot reach the ratio it reaches on a dark ground, though it is plainly seen.
+const SEEN_LIGHTNESS: f32 = 8.0;
+
+/// How far apart text stands at least from the panel it lies on to be read at length: WCAG's enhanced ratio.
+const READ_CONTRAST: f32 = 7.0;
+
+/// How far apart a label in a secondary ink stands at least from its panel: WCAG's ratio for body text.
+const LABEL_CONTRAST: f32 = 4.5;
+
+/// How far apart an accent, a dot, an edge, or a short status word, stands at least from its panel: WCAG's ratio for
+/// what is not body text.
+const ACCENT_CONTRAST: f32 = 3.0;
 
 /// The luminance of `colour`'s red, green, and blue, in linear light, with WCAG's flare.
 fn luminance(colour: Colour) -> f32 {
     0.0722f32.mul_add(colour.blue, 0.2126f32.mul_add(colour.red, 0.7152 * colour.green)) + 0.05
+}
+
+/// How far apart `one` and `other` stand: the ratio of the lighter's luminance to the darker's, whichever is drawn on
+/// which, so a dark ink on a light ground reads as a light ink on a dark one does.
+fn contrast(one: Colour, other: Colour) -> f32 {
+    let (one, other) = (luminance(one), luminance(other));
+
+    one.max(other) / one.min(other)
+}
+
+/// The CIE lightness of `colour`, from 0 for black to 100 for white: the cube root of its luminance, a straight line
+/// near black.
+fn lightness(colour: Colour) -> f32 {
+    let luminance = luminance(colour) - 0.05;
+    if luminance <= 0.008_856 {
+        return 903.3 * luminance;
+    }
+
+    116.0f32.mul_add(luminance.cbrt(), -16.0)
 }
 
 /// `over` at `alpha` laid on `under`, in linear light, as the renderer blends.
@@ -56,7 +96,7 @@ fn laid_on(over: Colour, alpha: f32, under: Colour) -> Colour {
 }
 
 /// The selection, faded as the widget library fades it, stands apart from the sheet and from the raised band of the
-/// owner's lines in every theme, so a selection is seen wherever a selectable line lies.
+/// owner's lines in every theme, dark or light, so a selection is seen wherever a selectable line lies.
 #[test]
 fn a_selection_is_seen_on_every_surface_a_selectable_line_lies_on_in_every_theme() {
     // Catches a selection drawn in an ink, or faded so far, that it all but vanishes on one of the surfaces, as a dark
@@ -66,10 +106,52 @@ fn a_selection_is_seen_on_every_surface_a_selectable_line_lies_on_in_every_theme
         for surface in [Surface::Sheet, Surface::Raised] {
             let under = palette.surface(surface);
             let selected = laid_on(palette.selection(), SELECTION_STRENGTH, under);
-            let contrast = luminance(selected) / luminance(under);
+            let apart = (lightness(selected) - lightness(under)).abs();
 
-            assert!(contrast >= SEEN_CONTRAST, "{theme:?} on {surface:?}: {contrast}");
+            assert!(apart >= SEEN_LIGHTNESS, "{theme:?} on {surface:?}: {apart}");
         }
+    }
+}
+
+/// Each ink reads on every panel a control or a text lies on, in every theme, light or dark: the text and the line
+/// typed at length, the dim ink as a label, and the accents as a dot, an edge, or a status word, so a light theme
+/// left with a dark ground's pale inks, or an accent too faint on white, is caught.
+#[test]
+fn every_ink_reads_on_every_panel_in_every_theme() {
+    let least = [
+        (Ink::Text, READ_CONTRAST),
+        (Ink::Input, READ_CONTRAST),
+        (Ink::Dim, LABEL_CONTRAST),
+        (Ink::Lichen, ACCENT_CONTRAST),
+        (Ink::Mark, ACCENT_CONTRAST),
+        (Ink::Warn, ACCENT_CONTRAST),
+        (Ink::Error, ACCENT_CONTRAST),
+    ];
+    for theme in Theme::ALL {
+        let palette = Palette::of(theme, Opacity::Solid);
+        for surface in [Surface::Inset, Surface::Sheet, Surface::Raised] {
+            for (ink, least) in least {
+                let contrast = contrast(palette.ink(ink), palette.surface(surface));
+
+                assert!(contrast >= least, "{theme:?} {ink:?} on {surface:?}: {contrast}");
+            }
+        }
+    }
+}
+
+/// A light theme's ladder is laid toward the light: its raised panels lighter than its sheet, and its sheet than the
+/// inset controls set into it, as a dark theme's raised panels are lighter than its sheet too; and its text darker than
+/// every surface, so a light ground handed a dark ladder, or a ladder inverted, is caught.
+#[test]
+fn a_light_theme_floats_white_panels_over_its_ground_and_writes_in_dark_ink() {
+    let palette = Palette::of(Theme::Bloom, Opacity::Solid);
+    let lit = |surface| luminance(palette.surface(surface));
+
+    assert!(lit(Surface::Raised) > lit(Surface::Sheet));
+    assert!(lit(Surface::Sheet) > lit(Surface::Inset));
+    assert!(lit(Surface::Inset) > lit(Surface::Deepest));
+    for surface in Surface::ALL {
+        assert!(luminance(palette.ink(Ink::Text)) < lit(surface), "{surface:?}");
     }
 }
 

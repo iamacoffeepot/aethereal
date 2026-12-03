@@ -3,7 +3,8 @@
 //!
 //! - primitives no stock widget draws: [`Tint`], a box filled with its style's colour that the pointer passes through,
 //!   where a style's background would block the pointer from what is beneath; [`Grip`], a seam a drag moves along
-//!   either axis; [`StatusIcon`], a small [`Shape`] marking a status; [`TabButton`], a tab lit while it is open;
+//!   either axis; [`StatusIcon`], a small [`Shape`] marking a status, which [`pulse`]s while what it marks is under
+//!   way; [`TabButton`], a tab lit while it is open;
 //!   [`MeterBar`], a fraction filled against a [`Budget`]; and [`paint`], which draws the [`Fill`]s a primitive works
 //!   out;
 //! - themed chrome, written in markup: buttons, chips, tags, inputs, a grip bar, a tooltip, and rules, each taking the
@@ -28,12 +29,12 @@ mod tone;
 
 pub use chrome::{
     ChipButton, ChromeButton, ChromeTab, GripBar, InlineTagInput, InputBox, PrimaryButton, RuleH, RuleV, TagBadge,
-    TagChip, TooltipBox,
+    TagChip, TooltipBox, input_box_field,
 };
 pub use confirm::{ConfirmButton, ConfirmButtonProps, Confirmed};
 pub use dropdown::{Choice, Chosen, Dropdown, DropdownProps, Options};
 pub use grip::{Grip, Gripping};
-pub use icon::{Shape, StatusIcon};
+pub use icon::{Shape, StatusIcon, pulse};
 pub use lightbox::{Lightbox, LightboxProps};
 pub use meter::{Budget, MeterBar};
 pub use rows::{Disclosure, KeyValueRow, LabeledSlider, LabeledToggle, SectionHeader};
