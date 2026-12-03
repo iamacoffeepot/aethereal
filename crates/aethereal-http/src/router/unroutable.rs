@@ -1,8 +1,14 @@
 //! Why a route is refused as the router is built (ADR-0035).
 
-use aethereal_data::Plain;
+use aethereal_data::{FixedStr, Plain};
 use core::error::Error;
 use core::fmt;
+
+/// The most bytes of a route's pattern: a route longer is refused as the router is built (ADR-0062).
+pub const ROUTE_PATTERN_BYTES: usize = 128;
+
+/// A route's pattern, held inline (ADR-0062).
+pub type RoutePattern = FixedStr<ROUTE_PATTERN_BYTES>;
 
 /// Why a route is refused as the router is built, so the stack fails its `begin`, with this as its fault, and the
 /// program does not start.
@@ -10,12 +16,15 @@ use core::fmt;
 #[kind(name = "aether.http.unroutable")]
 pub enum Unroutable {
     /// `pattern` matches a path `other` does, for one method.
-    Overlaps { pattern: String, other: String },
+    Overlaps { pattern: RoutePattern, other: RoutePattern },
     /// `pattern` is not `/` and then segments, or a capture in it is not a whole segment, or its name is empty or
     /// named twice.
-    Malformed { pattern: String },
+    Malformed { pattern: RoutePattern },
     /// The `{names}` in `pattern` are not the names its captures type reads, in its order.
-    Uncaptured { pattern: String },
+    Uncaptured { pattern: RoutePattern },
+    /// A pattern of `bytes` bytes is past [`ROUTE_PATTERN_BYTES`]: it is named by its length, as it does not fit to be
+    /// named whole.
+    TooLong { bytes: u32 },
 }
 
 impl fmt::Display for Unroutable {
@@ -29,6 +38,9 @@ impl fmt::Display for Unroutable {
             }
             Self::Uncaptured { pattern } => {
                 write!(f, "the captures of the route `{pattern}` are not the names its captures type reads")
+            }
+            Self::TooLong { bytes } => {
+                write!(f, "a route's pattern of {bytes} bytes is past the {ROUTE_PATTERN_BYTES} a pattern holds")
             }
         }
     }

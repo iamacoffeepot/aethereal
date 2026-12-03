@@ -28,10 +28,10 @@ mod router;
 pub mod stack;
 
 pub use client::{
-    Client, ClientConfig, ClientLimits, Connect, Connected, Failure, Fetch, Fetched, Finished, Follow, Http,
-    HttpSettings, Limit, Outgoing, Peer, Reaching, ReachingUnix, Received, Receiving, Reply, ReplyHead, Requesting,
-    Switch, Unreached, Unwritable,
+    Client, ClientConfig, ClientLimits, Connect, Connected, Failure, Fetch, Fetched, Finished, Follow, HOST_NAME_BYTES,
+    HostName, Http, HttpSettings, Limit, Outgoing, PROTOCOL_NAME_BYTES, Peer, ProtocolName, Reaching, ReachingUnix,
+    Received, Receiving, Reply, ReplyHead, Requesting, Switch, Unreached, Unwritable,
 };
 pub use http1::fit::{BlobBytesTooLow, ReadLimitTooLow};
-pub use http1::{Header, Method, Status};
-pub use router::{Captures, Route, Router, Routes, Unroutable};
+pub use http1::{HEADER_NAME_BYTES, Header, HeaderName, Method, Status};
+pub use router::{Captures, ROUTE_PATTERN_BYTES, Route, RoutePattern, Router, Routes, Unroutable};

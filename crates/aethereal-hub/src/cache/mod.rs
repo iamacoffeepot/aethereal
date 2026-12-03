@@ -26,7 +26,7 @@ use aethereal_http::stack::{
     BodyHandle, BodyLength, BodyRead, FromStack, InboundBody, OutboundBody, Request, Response, ResponseBody,
     ResponseBytes, ResponseLength, SendBody, SourceEnd, StreamedBody,
 };
-use aethereal_http::{Header, Method, Status};
+use aethereal_http::{Header, HeaderName, Method, Status};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_tools::Caller;
 use core::mem;
@@ -600,7 +600,7 @@ impl BuildCache {
         );
         let response = Response {
             status: Status::Ok,
-            headers: vec![Header::new("content-type", "application/octet-stream")],
+            headers: vec![Header::new(const { HeaderName::from_static("content-type") }, "application/octet-stream")],
             body: ResponseBody::Streamed(StreamedBody {
                 source: turn.me().protocol(),
                 body: download,

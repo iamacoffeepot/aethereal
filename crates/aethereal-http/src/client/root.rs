@@ -4,9 +4,10 @@
 use crate::http1::fit::{BlobBytesTooLow, ReadLimitTooLow};
 use crate::{Client, ClientConfig, HttpSettings};
 use aethereal_actor::{ActorRef, Answered, Ended, Fault, Held, Spawn, Turn, actor, path};
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, FixedStr, Plain};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_tcp::{self as tcp, ConnectUnix, ConnectedUnix, Dialed, Framing, Shut, SocketPath, Tcp, Unaddressable};
+use core::fmt::Write as _;
 use std::collections::BTreeMap;
 
 /// What an actor asks the root to connect to: a server over TCP or on a Unix socket, which a [`Client`] beneath the
@@ -17,12 +18,23 @@ pub struct Connect {
     pub peer: Peer,
 }
 
+/// The most bytes of a host's name, a DNS name's 253 and room to spare, and of the `Host` a client writes for it, which
+/// adds its port (RFC 1035 §2.3.4, ADR-0062).
+pub const HOST_NAME_BYTES: usize = 255;
+
+/// A host's name, or an address written out, held inline (ADR-0062).
+pub type HostName = FixedStr<HOST_NAME_BYTES>;
+
 /// Where a server is.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.http.peer")]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a host's name is held inline so a connect carries no heap text (ADR-0062), and one is made a connection"
+)]
 pub enum Peer {
     /// On `host`, a name or an address written out, at `port`.
-    Tcp { host: String, port: u16 },
+    Tcp { host: HostName, port: u16 },
     /// On the Unix socket at `path`, on this machine.
     Unix { path: SocketPath },
 }
@@ -84,7 +96,7 @@ struct Opened {
 #[derive(Bound)]
 struct Connecting {
     held: Held<Connected>,
-    host: String,
+    host: HostName,
     asker: u64,
 }
 
@@ -155,7 +167,7 @@ impl Http {
         let host = match &connect.peer {
             Peer::Tcp { host, port } => host_of(host, *port),
             // A Unix socket names no host, and a server on one reads none: this machine's name stands for it.
-            Peer::Unix { .. } => Ok(String::from("localhost")),
+            Peer::Unix { .. } => Ok(HostName::from_static("localhost")),
         };
         let Ok(host) = host else {
             return Ok(aethereal_actor::Reply::Now(Connected::Unreached(Unreached::Unresolved)));
@@ -165,6 +177,8 @@ impl Http {
         self.next += 1;
         match connect.peer {
             Peer::Tcp { host, port } => {
+                // `Tcp`'s own connect still names its host as a `String`: it is migrated with `Tcp`'s mail.
+                let host = String::from(host.as_str());
                 turn.to(path::<Tcp>(())).ask(&tcp::Connect { host, port, framing }, &Reaching { number })?;
             }
             Peer::Unix { path: socket } => {
@@ -250,7 +264,7 @@ impl Http {
         turn: &mut Turn<'_, Self>,
         number: u64,
         connection: ActorRef<Dialed>,
-        host: String,
+        host: HostName,
         asker: u64,
     ) -> Result<Connected, Fault> {
         let is_asked = self.askers.contains(&asker);
@@ -285,18 +299,37 @@ impl Http {
 }
 
 /// What a client writes as `Host` for a server on `host` at `port` (RFC 9110 §7.2): an IPv6 address in brackets. A
-/// host that is not all visible bytes would write a header of its own, and is refused.
-fn host_of(host: &str, port: u16) -> Result<String, Unreached> {
+/// host that is not all visible bytes would write a header of its own, and is refused, as is one whose `Host` is past
+/// [`HOST_NAME_BYTES`].
+fn host_of(host: &str, port: u16) -> Result<HostName, Unreached> {
     let is_visible = !host.is_empty() && host.bytes().all(|byte| byte.is_ascii_graphic());
     if !is_visible {
         return Err(Unreached::Unresolved);
     }
     let is_bare_v6 = host.contains(':') && !host.starts_with('[');
-    let written = if is_bare_v6 {
-        format!("[{host}]:{port}")
+    let (open, close) = if is_bare_v6 {
+        ("[", "]")
     } else {
-        format!("{host}:{port}")
+        ("", "")
     };
+    let mut written = HostName::empty();
+    write!(written, "{open}{host}{close}:{port}").map_err(|_| Unreached::Unresolved)?;
 
     Ok(written)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HOST_NAME_BYTES, Unreached, host_of};
+
+    #[test]
+    fn a_host_is_written_with_its_port_and_one_whose_host_would_not_fit_is_unresolved() {
+        // Catches an IPv6 address written without its brackets, and a `Host` past the most it holds cut short, so a
+        // request names a host other than the one dialed.
+        assert_eq!(host_of("::1", 80).map(|host| host.to_string()), Ok(String::from("[::1]:80")));
+        assert_eq!(host_of("here", 8080).map(|host| host.to_string()), Ok(String::from("here:8080")));
+        let fits = "a".repeat(HOST_NAME_BYTES - ":80".len());
+        assert_eq!(host_of(&fits, 80).map(|host| host.len()), Ok(HOST_NAME_BYTES));
+        assert_eq!(host_of(&fits, 800), Err(Unreached::Unresolved));
+    }
 }

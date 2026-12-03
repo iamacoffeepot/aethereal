@@ -3,7 +3,7 @@
 
 use super::{Captures, Found, Routed, Trie, Unroutable};
 use crate::stack::{FoundBy, HandlerList, LastLayer, Picked, Reach, Request, Response, Slot};
-use crate::{Header, Method, Status};
+use crate::{Header, HeaderName, Method, Status};
 use aethereal_actor::{Actor, Beginning, Fault, Lists, Path};
 use aethereal_data::{Boundary, Decode, DecodeError, Encode, EncodeError, Plain, Reader, Schema, Shape, Writer};
 use core::marker::PhantomData;
@@ -275,7 +275,7 @@ impl<Me, R: Routes> FoundBy<Me, ()> for Router<R> {
 fn unallowed(methods: &[Method]) -> Response {
     let allow = methods.iter().map(|method| method.token()).collect::<Vec<_>>().join(", ");
     let mut response = Response::empty(Status::MethodNotAllowed);
-    response.headers.push(Header::new("allow", &allow));
+    response.headers.push(Header::new(const { HeaderName::from_static("allow") }, &allow));
 
     response
 }

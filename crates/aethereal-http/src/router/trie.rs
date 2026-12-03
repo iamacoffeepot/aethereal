@@ -1,5 +1,6 @@
 //! The routes, compiled to a trie of their patterns' segments, each route's value at the node its pattern ends on.
 
+use super::RoutePattern;
 use super::pattern::{Pattern, Segment};
 use super::walk::{Cursor, Next, Rest, Step};
 use super::{Captures, Unroutable};
@@ -41,7 +42,7 @@ enum Edge {
 struct Route<R> {
     method: Method,
     /// As it was given, to name the route it is in a refusal.
-    pattern: String,
+    pattern: RoutePattern,
     /// Where each of its captures is among its segments, in order.
     captures: Vec<usize>,
     value: R,
@@ -87,20 +88,22 @@ impl<R> Trie<R> {
     /// `Malformed` when the pattern is, `Uncaptured` when its `{names}` are not `C::NAMES`, and `Overlaps` when it
     /// matches a path another route for `method` does: the same pattern, or one with a literal or a capture where
     /// this one has a capture, or a capture where this one has a literal. Whether a set of routes is refused does not
-    /// depend on their order.
+    /// depend on their order; and `TooLong` when the pattern is past [`ROUTE_PATTERN_BYTES`](super::ROUTE_PATTERN_BYTES).
     pub fn route<C: Captures>(mut self, method: Method, pattern: &str, value: R) -> Result<Self, Unroutable> {
-        let read = Pattern::read(pattern)?;
+        let pattern = RoutePattern::try_from_str(pattern)
+            .map_err(|too_long| Unroutable::TooLong { bytes: u32::try_from(too_long.length()).unwrap_or(u32::MAX) })?;
+        let read = Pattern::read(&pattern)?;
         if !read.captures_are(C::NAMES) {
-            return Err(Unroutable::Uncaptured { pattern: pattern.to_owned() });
+            return Err(Unroutable::Uncaptured { pattern });
         }
 
         let overlapped = self.routes_along(read.segments()).find(|route| route.method == method);
         if let Some(other) = overlapped {
-            return Err(Unroutable::Overlaps { pattern: pattern.to_owned(), other: other.pattern.clone() });
+            return Err(Unroutable::Overlaps { pattern, other: other.pattern });
         }
 
         let end = read.segments().iter().fold(ROOT, |node, segment| self.child(node, segment));
-        let route = Route { method, pattern: pattern.to_owned(), captures: read.capture_positions(), value };
+        let route = Route { method, pattern, captures: read.capture_positions(), value };
         self.nodes[end].routes.push(route);
 
         Ok(self)
