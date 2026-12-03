@@ -18,7 +18,7 @@ use crate::tree::{ItemKey, KeyPath, Node, Segment, Shape, Tree};
 use crate::widget::{Selected, Selects};
 use crate::widgets::{Column, Flow, Link, Rich, Scroll, Selectable};
 use aethereal_math::Vec2;
-use aethereal_render::text::{Colour, Font, Run, Wrap};
+use aethereal_render::text::{Colour, Face, Font, Run, Wrap};
 use aethereal_window::PointerEvent;
 
 /// How tall each row is, in pixels.
@@ -79,10 +79,12 @@ fn numbered(count: usize) -> Vec<String> {
 /// How wide one character of the monospace font is at the default size.
 fn cell() -> f32 {
     let mut fonts = Fonts::default();
-    fonts.read(Font::Mono, mono(), Vec::new());
+    fonts.read(Face::regular(Font::Mono), mono(), Vec::new());
     let mut texts = Texts::default();
     let mut measuring = fonts.measuring(&mut texts, 1.0);
-    let Ok(carets) = measuring.carets(Font::Mono, Style::default().font_size, "m", Wrap::None) else {
+    let Ok(carets) =
+        measuring.carets(Font::Mono, Style::default().font_size, &[Run::new("m", Colour::WHITE)], Wrap::None)
+    else {
         panic!("the monospace font's metrics are read");
     };
 

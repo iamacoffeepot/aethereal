@@ -1,11 +1,12 @@
 //! Laying texts out in the renderer's own fonts: where wrapped and aligned lines are set, and which font draws a
 //! character the text's own lacks.
 
+use super::lay_out;
 use crate::font::Font;
 use crate::font::{GlyphId, Metrics};
 use crate::host::text::faces::{MONO, SANS};
-use crate::text::layout::*;
 use crate::text::{Align, Colour, Run, Wrap};
+use crate::text::{Laid, Which};
 use core::slice;
 
 /// A character the renderer's own monospace font draws and its proportional one lacks: a box-drawing line.

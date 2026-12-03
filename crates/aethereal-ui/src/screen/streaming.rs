@@ -12,7 +12,7 @@ use crate::markdown::{Document, Images, Inks, Markdown, MarkdownBlock, Prose};
 use crate::tree::{Element, ItemKey, Node, Segment, Tree};
 use crate::widgets::Column;
 use aethereal_render::font::Font as FontFile;
-use aethereal_render::text::Font;
+use aethereal_render::text::{Face, Font};
 use core::time::Duration;
 use std::time::Instant;
 
@@ -58,7 +58,7 @@ fn ready() -> Screen {
         let Ok(file) = FontFile::read(bytes) else {
             panic!("the renderer's font reads");
         };
-        screen.metrics_read(font, file.metrics().clone(), Vec::new());
+        screen.metrics_read(Face::regular(font), file.metrics().clone(), Vec::new());
     }
     let _ = screen.resize(Viewport::window(800, 600, 1.0));
 

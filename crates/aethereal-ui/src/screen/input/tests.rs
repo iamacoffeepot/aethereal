@@ -16,7 +16,7 @@ use aethereal_actor::{ProtocolRef, SeatNumber, Seated, Time};
 use aethereal_data::ActorId;
 use aethereal_math::Vec2;
 use aethereal_render::draw_list::{Entry, Pointer};
-use aethereal_render::text::{Colour, Font, Run};
+use aethereal_render::text::{Colour, Face, Font, Run};
 use aethereal_window::WindowId;
 use aethereal_window::{AllowIme, Button as Pressed, Cursor, KeyEvent, KeySet, Keyed, Over, Pointed, PointerEvent};
 
@@ -150,7 +150,7 @@ pub(in crate::screen) fn text_input(text: &str) -> Node {
 /// A screen whose monospace font's metrics have come, so its texts lay out.
 pub(in crate::screen) fn screen_with_fonts() -> Screen {
     let mut screen = screen();
-    screen.metrics_read(Font::Mono, mono(), Vec::new());
+    screen.metrics_read(Face::regular(Font::Mono), mono(), Vec::new());
 
     screen
 }

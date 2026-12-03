@@ -1,11 +1,11 @@
 //! Where a caret stands in a text laid out as the renderer lays it out (ADR-0052, ADR-0056: Stock widgets): each line
-//! as it is drawn, the bytes of the text it holds, and how far along it each character's boundary is. Pure, from the
-//! fonts' metrics and by the layout the renderer draws with, so an actor that edits or selects a text finds where its
+//! as it is drawn, the bytes of the text its runs make together that it holds, and how far along it each character's
+//! boundary is, each run set in its own face. Pure, from the faces' metrics and by the layout the renderer draws with, so an actor that edits or selects a text finds where its
 //! caret, its selection, and a press stand in its own turn, to the pixel the text is drawn at.
 
-use super::Wrap;
-use super::layout::{broken, pens, sets};
-use crate::font::Metrics;
+use super::faces::{Faces, Unheld};
+use super::layout::{Setting, broken, setting};
+use super::{Font, Run, Wrap};
 
 /// A text laid out for its carets: each line as it is drawn, top to bottom, of which there is always at least one, and
 /// how tall each is.
@@ -48,24 +48,23 @@ pub struct Stop {
     pub x: f32,
 }
 
-/// Lays `text` out for its carets, as [`measure`](super::measure) and the renderer lay it out: in the font of the
-/// metrics `own` at `size` pixels to the em, a character it lacks looked for in the fonts of `fallbacks` in order, its
-/// lines broken as `wrap` says.
-#[must_use]
-pub fn carets<M: AsRef<Metrics>>(own: &Metrics, fallbacks: &[M], size: f32, text: &str, wrap: Wrap) -> Carets {
-    let shaped = own.shape(text);
-    let set = sets(own, fallbacks, size, (text, &shaped), &mut Vec::new());
-    let starts = pens(&shaped, &set, own.pixels_per_unit(size));
-    // A line's height is some thousands of font units, which an f32 holds exactly.
-    #[allow(clippy::cast_precision_loss)]
-    let line_height = own.line_metrics().line_height() as f32 * own.pixels_per_unit(size);
+/// Lays `runs` out for their carets, as [`measure`](super::measure) and the renderer lay them out: at `size` pixels to
+/// the em, each in its face of the text's font `font`, by the metrics `faces` holds, its lines broken as `wrap` says.
+/// Every byte a caret stands at is in the text the runs make together.
+///
+/// # Errors
+///
+/// [`Unheld`], naming the first face, the text's own or a run's, whose metrics `faces` does not hold.
+pub fn carets<F: Faces>(faces: &F, font: Font, size: f32, runs: &[Run], wrap: Wrap) -> Result<Carets, Unheld> {
+    let Setting { sets, lines: hard_lines, starts, line_height, .. } = setting(faces, font, size, runs)?;
+    let text: String = runs.iter().map(|run| run.text.as_str()).collect();
 
     let mut lines = Vec::new();
     let mut hard_start = 0;
-    for (hard, line) in text.split('\n').zip(&shaped.lines) {
+    for (hard, line) in text.split('\n').zip(&hard_lines) {
         let hard_end = hard_start + hard.len();
-        let pieces = broken(&starts, &set, line.glyphs.clone(), wrap);
-        let first_of = |piece: usize| pieces.get(piece).map(|next| shaped.glyphs[next.glyphs.start].source);
+        let pieces = broken(&starts, &sets, line.clone(), wrap);
+        let first_of = |piece: usize| pieces.get(piece).map(|next| sets[next.glyphs.start].source);
         for (at, piece) in pieces.iter().enumerate() {
             let start = if at == 0 {
                 hard_start
@@ -76,17 +75,17 @@ pub fn carets<M: AsRef<Metrics>>(own: &Metrics, fallbacks: &[M], size: f32, text
             let mut stops: Vec<Stop> = piece
                 .glyphs
                 .clone()
-                .map(|glyph| Stop { at: shaped.glyphs[glyph].source, x: starts[glyph] - piece.offset })
+                .map(|glyph| Stop { at: sets[glyph].source, x: starts[glyph] - piece.offset })
                 .collect();
             let reach =
-                piece.glyphs.clone().last().map_or(0.0, |glyph| starts[glyph] + set[glyph].advance - piece.offset);
+                piece.glyphs.clone().last().map_or(0.0, |glyph| starts[glyph] + sets[glyph].advance - piece.offset);
             stops.push(Stop { at: end, x: reach });
             lines.push(CaretLine { start, end, ends, width: piece.width, stops });
         }
         hard_start = hard_end + 1;
     }
 
-    Carets { lines, line_height }
+    Ok(Carets { lines, line_height })
 }
 
 impl Carets {

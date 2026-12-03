@@ -14,7 +14,7 @@ use aethereal_render::frame::Shaped;
 use aethereal_render::mesh::{MeshId, Meshed};
 use aethereal_render::program::{ProgramId, Programmed};
 use aethereal_render::shape::Shape;
-use aethereal_render::text::{Font, FontMetrics};
+use aethereal_render::text::{Face, FontMetrics};
 use aethereal_render::texture::{TextureId, Textured};
 use aethereal_render::uniforms::{Uniformed, UniformsId};
 use core::fmt::Debug;
@@ -69,11 +69,11 @@ pub struct Whitening {
     pub(super) uniforms: UniformsId,
 }
 
-/// A font's metrics were asked for.
+/// A face's metrics were asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.ui.metrics_asked")]
 pub struct MetricsAsked {
-    pub(super) font: Font,
+    pub(super) face: Face,
 }
 
 /// What a screen has made of what it draws quads with.
@@ -211,12 +211,12 @@ impl Screen {
         orders
     }
 
-    /// A font's metrics came, as blobs `read` reads, or will not: read, they are kept for good; either way, the next
+    /// A face's metrics came, as blobs `read` reads, or will not: read, they are kept for good; either way, the next
     /// `Prepare` lays the screen out.
     pub fn metrics<'a>(
         &mut self,
         answered: Answered<FontMetrics>,
-        MetricsAsked { font }: MetricsAsked,
+        MetricsAsked { face }: MetricsAsked,
         read: impl Fn(&Bytes) -> &'a [u8],
     ) -> Orders {
         let mut orders = Orders::default();
@@ -230,13 +230,13 @@ impl Screen {
             refused => Err(format!("{refused:?}")),
         };
         match decoded {
-            Ok((own, fallbacks)) => self.metrics_read(font, own, fallbacks),
+            Ok((own, fallbacks)) => self.metrics_read(face, own, fallbacks),
             Err(why) => {
                 orders.log(
                     Level::Error,
-                    format!("the metrics of {font:?} did not come, so its text draws nothing: {why}"),
+                    format!("the metrics of {face:?} did not come, so text set in it draws nothing: {why}"),
                 );
-                self.metrics_refused(font);
+                self.metrics_refused(face);
             }
         }
 

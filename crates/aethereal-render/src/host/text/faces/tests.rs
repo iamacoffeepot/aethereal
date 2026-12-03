@@ -59,7 +59,7 @@ fn made(faces: &mut Faces, id: u64, own: Own, fallbacks: &[FontId]) -> FontId {
 
 /// The font kept as `font`.
 fn kept(faces: &Faces, font: FontId) -> &Typeface {
-    let Some(typeface) = faces.typeface(Font::Made(font)) else {
+    let Some(typeface) = faces.typeface(text::Face::regular(Font::Made(font))) else {
         panic!("the font is kept");
     };
 
@@ -68,8 +68,10 @@ fn kept(faces: &Faces, font: FontId) -> &Typeface {
 
 /// Which font draws `character`, laid out alone in `typeface`, and whether it is the missing glyph.
 fn drawn_by(typeface: &Typeface, character: char) -> Option<(FontKey, bool)> {
-    let laid = typeface.lay_out(16.0, &[Run::new(&character.to_string(), Colour::WHITE)], (Wrap::None, Align::Left));
-    let key = laid.glyphs.first().and_then(|glyph| typeface.key(glyph))?;
+    let alone = TextFaces { font: Font::Sans, faces: vec![(text::Face::regular(Font::Sans), typeface.clone())] };
+    let runs = [Run::new(&character.to_string(), Colour::WHITE)];
+    let laid = alone.lay_out(16.0, &runs, (Wrap::None, Align::Left)).ok()?;
+    let key = laid.glyphs.first().and_then(|glyph| alone.key(glyph))?;
 
     Some((key.font, key.glyph == font::GlyphId::MISSING))
 }
@@ -89,9 +91,10 @@ fn a_font_made_from_the_renderer_s_own_shares_its_face_its_glyphs_and_its_metric
     let mut faces = faces();
     let font = made(&mut faces, 1, Own::Sans, &[]);
 
-    let (made, sans) = (&kept(&faces, font).own, &faces.typeface(Font::Sans).expect("Sans is kept").own);
+    let sans = &faces.typeface(text::Face::regular(Font::Sans)).expect("Sans is kept").own;
+    let made = &kept(&faces, font).own;
 
-    assert_eq!(made.key, FontKey::Sans);
+    assert_eq!(made.key, FontKey::Sans(Weight::Regular, Slant::Upright));
     assert!(Arc::ptr_eq(&made.font, &sans.font), "the face is Sans's, not read again");
     assert_eq!(made.metrics, sans.metrics, "the blob is Sans's, not put again");
 }
@@ -109,10 +112,17 @@ fn a_font_s_fallbacks_are_their_own_faces_in_order_and_theirs_are_not_tried() {
     let noto_own = noto(&mut puts);
     let noto_then = made(&mut faces, 5, noto_own, &[sans, mono]);
 
-    assert_eq!(drawn_by(kept(&faces, sans_over_mono), ONLY_MONO), Some((FontKey::Mono, false)));
-    assert_eq!(drawn_by(kept(&faces, over_that), ONLY_MONO), Some((FontKey::Sans, true)), "Mono is two levels down");
+    assert_eq!(
+        drawn_by(kept(&faces, sans_over_mono), ONLY_MONO),
+        Some((FontKey::Mono(Weight::Regular, Slant::Upright), false))
+    );
+    assert_eq!(
+        drawn_by(kept(&faces, over_that), ONLY_MONO),
+        Some((FontKey::Sans(Weight::Regular, Slant::Upright), true)),
+        "Mono is two levels down"
+    );
     let order: Vec<FontKey> = kept(&faces, noto_then).fallbacks.iter().map(|face| face.key).collect();
-    assert_eq!(order, [FontKey::Sans, FontKey::Mono]);
+    assert_eq!(order, [FontKey::Sans(Weight::Regular, Slant::Upright), FontKey::Mono(Weight::Regular, Slant::Upright)]);
 }
 
 #[test]
@@ -126,7 +136,10 @@ fn releasing_a_fallback_changes_nothing_about_a_font_that_named_it_and_a_font_na
 
     assert!(matches!(faces.made.release(mono.id, MAKER), Owned::Mine(_)));
 
-    assert_eq!(drawn_by(kept(&faces, over_mono), ONLY_MONO), Some((FontKey::Mono, false)));
+    assert_eq!(
+        drawn_by(kept(&faces, over_mono), ONLY_MONO),
+        Some((FontKey::Mono(Weight::Regular, Slant::Upright), false))
+    );
     assert_eq!(blobs(&kept(&faces, over_mono).metrics()), before);
     let refused = [faces.make(Own::Sans, &[mono]).err(), faces.make(Own::Sans, &[over_mono, mono]).err()];
     assert_eq!(refused, [Some(FontNotMade::Fallback { fallback: 0 }), Some(FontNotMade::Fallback { fallback: 1 })]);
@@ -164,11 +177,48 @@ fn the_renderer_s_own_fonts_draw_an_emoji_from_its_emoji_font_after_the_fallback
     let noto_own = noto(&mut puts);
     let noto_font = made(&mut faces, 1, noto_own, &[]);
     let over_noto = made(&mut faces, 2, Own::Sans, &[noto_font]);
-    let own = |font| faces.typeface(font).expect("the renderer's own font is kept");
+    let own = |font| faces.typeface(text::Face::regular(font)).expect("the renderer's own font is kept");
 
     let drawn = [drawn_by(own(Font::Sans), '\u{1f600}'), drawn_by(own(Font::Mono), '\u{1f600}')];
 
     assert_eq!(drawn, [Some((FontKey::Emoji, false)); 2]);
     let order: Vec<FontKey> = kept(&faces, over_noto).fallbacks.iter().map(|face| face.key).collect();
     assert_eq!(order, [FontKey::Read(1), FontKey::Emoji]);
+}
+
+#[test]
+fn a_text_holds_each_face_its_runs_are_set_in_each_keyed_apart_and_keeps_them_past_their_font_s_release() {
+    // Catches a bold or italic glyph keyed as the regular face's, so the atlas draws the regular glyph in its place; a
+    // run's font looked up by id at each write, so a text set partly in a released font refuses every write after;
+    // and a write naming a font released before it laid out in another.
+    let mut faces = faces();
+    let mono = made(&mut faces, 1, Own::Mono, &[]);
+    let runs = [
+        Run::new("a", Colour::WHITE),
+        Run::new("a", Colour::WHITE).bold(),
+        Run::new("a", Colour::WHITE).italic().font(Font::Mono),
+        Run::new("a", Colour::WHITE).font(Font::Made(mono)),
+    ];
+    let Ok(held) = faces.text(Font::Sans, &runs) else {
+        panic!("every face is kept");
+    };
+    let Ok(laid) = held.lay_out(16.0, &runs, (Wrap::None, Align::Left)) else {
+        panic!("every face is held");
+    };
+
+    let keys: Vec<FontKey> = laid.glyphs.iter().filter_map(|glyph| held.key(glyph)).map(|key| key.font).collect();
+    let expected = [
+        FontKey::Sans(Weight::Regular, Slant::Upright),
+        FontKey::Sans(Weight::Bold, Slant::Upright),
+        FontKey::Mono(Weight::Regular, Slant::Italic),
+        FontKey::Mono(Weight::Regular, Slant::Upright),
+    ];
+    assert_eq!(keys, expected);
+    assert!(matches!(faces.made.release(mono.id, MAKER), Owned::Mine(_)));
+    assert!(held.rewritten(&faces, &runs).is_ok(), "the released font is the text's still");
+    let other = made(&mut faces, 2, Own::Sans, &[]);
+    assert!(matches!(faces.made.release(other.id, MAKER), Owned::Mine(_)));
+    let named = [Run::new("a", Colour::WHITE).font(Font::Made(other))];
+    assert_eq!(held.rewritten(&faces, &named).err(), Some(TextRefused::Font));
+    assert_eq!(faces.text(Font::Made(mono), &runs[..1]).err(), Some(TextRefused::Font));
 }

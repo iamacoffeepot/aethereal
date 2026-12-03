@@ -5,7 +5,7 @@
 use crate::fonts::{Measuring, Unmeasured};
 use crate::style::Style;
 use aethereal_math::{Rect2, Vec2};
-use aethereal_render::text::{CaretLine, Carets, Colour, Font, Wrap};
+use aethereal_render::text::{CaretLine, Carets, Colour, Font, Run, Wrap};
 
 /// How a text input's text is set, as its style and its screen's scale say.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -65,7 +65,9 @@ impl Shown {
         content: Rect2,
         (kept, caret): (u32, usize),
     ) -> Result<Self, Unmeasured> {
-        let carets = measuring.carets(set.font, set.size, text, Set::wrap(content.width()))?;
+        // A run's colour moves no caret: the text is one run, regular and upright, as it is drawn.
+        let runs = [Run::new(text, Colour::WHITE)];
+        let carets = measuring.carets(set.font, set.size, &runs, Set::wrap(content.width()))?;
         // A box is some thousands of pixels tall and a line some tens, so the rows it shows count far fewer than an
         // f32 holds exactly.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]

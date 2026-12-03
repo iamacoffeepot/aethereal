@@ -106,7 +106,7 @@ impl Metrics {
 
 /// Whether `character` is a variation selector: one that asks for the character before it in another form, as
 /// U+FE0F asks for a heart as an emoji. It has no glyph of its own in most fonts, so drawing it would draw a box.
-const fn selects_variation(character: char) -> bool {
+pub(crate) const fn selects_variation(character: char) -> bool {
     matches!(character, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
 }
 

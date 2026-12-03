@@ -229,16 +229,14 @@ impl TicketBar {
     pub(super) fn collapsed_runs(&self) -> Vec<Run> {
         let open = self.tickets.iter().filter(|t| t.status != TicketStatus::Resolved).count();
         let err_count = self.logs.errors();
-        let mut runs = vec![Run {
-            text: if open == 0 {
-                String::from("Tickets")
-            } else {
-                format!("Tickets ({open})")
-            },
-            colour: self.ink(Ink::Text),
-        }];
+        let label = if open == 0 {
+            String::from("Tickets")
+        } else {
+            format!("Tickets ({open})")
+        };
+        let mut runs = vec![Run::new(&label, self.ink(Ink::Text))];
         if err_count > 0 {
-            runs.push(Run { text: format!(" · {err_count} err"), colour: self.ink(Ink::Error) });
+            runs.push(Run::new(&format!(" · {err_count} err"), self.ink(Ink::Error)));
         }
         runs
     }

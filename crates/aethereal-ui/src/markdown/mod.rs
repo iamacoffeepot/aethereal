@@ -9,7 +9,8 @@
 //! ```
 //!
 //! - A paragraph, a heading, and a table's cell are each one [`Rich`](crate::widgets::Rich) text: its emphasis, strong, struck, code, and
-//!   linked spans are runs of it, each in its own colour, as the renderer draws a text's runs in colours alone.
+//!   linked spans are runs of it, each in its own colour and face: strong text bold, emphasised text italic, both
+//!   bold and italic, and inline code in the monospace font. A heading is bold throughout, as its style set says.
 //! - A code block is its code in a monospace `Rich`, unbroken, in a [`Scroll`](crate::widgets::Scroll) across, on a panel; its language is
 //!   kept in its [`Body`] for a highlighter to read later.
 //! - A list is a column of rows, each its marker and a column of its blocks; a quote a row of a bar and a column of its
@@ -41,7 +42,7 @@ use crate::style::{Alignment, Border, Edges, Gap, Length, SelfAlign, Space, Styl
 use crate::tree::{Composite, Element, ItemKey, Node, Segment};
 use crate::widgets::Column;
 use aethereal_data::{Bare, Boundary, Decode, DecodeError, Encode, EncodeError, Plain, Reader, Schema, Shape, Writer};
-use aethereal_render::text::{Colour, Font};
+use aethereal_render::text::{Colour, Font, Slant, Weight};
 use core::ops::Deref;
 use core::slice::Iter;
 use std::sync::Arc;
@@ -138,23 +139,35 @@ pub struct Inline {
     pub links: Vec<String>,
 }
 
-/// A run of a block's text in one look, leading to a link or not.
+/// A run of a block's text in one look, weight, and slant, leading to a link or not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Span {
     pub text: String,
     pub look: Look,
+    /// Bold within strong marks, as nested within others.
+    pub weight: Weight,
+    /// Italic within emphasis marks, as nested within others.
+    pub slant: Slant,
     pub link: Leads,
 }
 
 impl Span {
-    /// `text`, plain and leading nowhere.
+    /// `text`, plain, regular, upright, and leading nowhere.
     #[must_use]
     pub fn plain(text: &str) -> Self {
-        Self { text: String::from(text), look: Look::Plain, link: Leads::Nowhere }
+        Self {
+            text: String::from(text),
+            look: Look::Plain,
+            weight: Weight::Regular,
+            slant: Slant::Upright,
+            link: Leads::Nowhere,
+        }
     }
 }
 
-/// How a span of text is marked: when marks nest, inline code shows above all, then struck, strong, and emphasised.
+/// How a span of text is marked, which sets its colour: when marks nest, inline code shows above all, then struck,
+/// strong, and emphasised. Its weight and slant are its own, so text both strong and emphasised is bold and italic in
+/// strong's colour, and code within strong marks is bold monospace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Look {
     Plain,
@@ -250,8 +263,9 @@ impl PartialEq for Prose {
     }
 }
 
-/// Every style markdown is built with: a style for each kind of box, and a colour for each look of a span, as a
-/// text's runs differ by colour alone.
+/// Every style markdown is built with: a style for each kind of box, a colour for each look of a span, and the weight
+/// headings are set in. A span's face is its marks', and its colour is its look's, so a style set that recolours a
+/// look keeps its weight and slant.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Inks {
     /// The column a whole document is: the space between its blocks is its gap.
@@ -260,6 +274,8 @@ pub struct Inks {
     pub paragraph: Style,
     /// The headings of levels 1, 2, and 3; deeper ones are styled as 3.
     pub headings: [Style; 3],
+    /// The weight every heading is set in, whatever its spans' marks: bold by default.
+    pub heading_weight: Weight,
     /// A code block's panel, and its code's text.
     pub code_panel: Style,
     pub code: Style,
@@ -316,6 +332,7 @@ impl Default for Inks {
             document: Style { gap: gapped(10.0), padding: padded(4.0), ..Style::default() },
             paragraph: paragraph.clone(),
             headings: [heading(24.0), heading(20.0), heading(17.0)],
+            heading_weight: Weight::Bold,
             code_panel: Style {
                 padding: padded(8.0),
                 background: Colour { red: 0.02, green: 0.02, blue: 0.025, alpha: 0.9 },

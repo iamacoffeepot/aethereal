@@ -89,7 +89,7 @@ use aethereal_render::font::Metrics;
 use aethereal_render::frame::Shaped;
 use aethereal_render::frame::{Frame, ShapeOf};
 use aethereal_render::pass::{Pass, PassName};
-use aethereal_render::text::Font;
+use aethereal_render::text::Face;
 use aethereal_window::Cursor;
 use around::{Around, Holding, Slid, Stood};
 use children::Told;
@@ -655,9 +655,9 @@ impl Screen {
         // A layout that met a picture still being made draws nothing, as one that met a font's metrics still coming.
         let pictures_waited = making == Making::Under;
         let waited = measuring.waited() || pictures_waited;
-        for font in measuring.into_unmet() {
-            fonts.asked(font);
-            orders.ask_metrics(font);
+        for face in measuring.into_unmet() {
+            fonts.asked(face);
+            orders.ask_metrics(face);
         }
         texts.sweep();
         listings.end(waited);
@@ -677,17 +677,17 @@ impl Screen {
         Outcome::Laid
     }
 
-    /// Keeps `font`'s metrics, its own and its fallbacks', as the renderer answered them: the next `Prepare` lays the
+    /// Keeps `face`'s metrics, its own and its fallbacks', as the renderer answered them: the next `Prepare` lays the
     /// screen out with them, though its tree is the same.
-    pub(crate) fn metrics_read(&mut self, font: Font, own: Metrics, fallbacks: Vec<Metrics>) {
-        self.unkept.fonts.read(font, own, fallbacks);
+    pub(crate) fn metrics_read(&mut self, face: Face, own: Metrics, fallbacks: Vec<Metrics>) {
+        self.unkept.fonts.read(face, own, fallbacks);
         self.fresh = Fresh::Stale;
     }
 
-    /// Notes that `font`'s metrics will not come: its text measures nothing and draws nothing from the next
+    /// Notes that `face`'s metrics will not come: text set in it measures nothing and draws nothing from the next
     /// `Prepare`.
-    pub(crate) fn metrics_refused(&mut self, font: Font) {
-        self.unkept.fonts.refused(font);
+    pub(crate) fn metrics_refused(&mut self, face: Face) {
+        self.unkept.fonts.refused(face);
         self.fresh = Fresh::Stale;
     }
 

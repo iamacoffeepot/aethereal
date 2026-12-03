@@ -8,6 +8,7 @@
 //! ```
 
 use super::{Body, Inline, Leads, Look, Numbering, Span};
+use aethereal_render::text::{Slant, Weight};
 use core::mem;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
@@ -114,12 +115,31 @@ impl Text {
         Look::Plain
     }
 
+    /// The weight of text added now: bold within any strong marks.
+    const fn weight(&self) -> Weight {
+        if self.strong > 0 {
+            return Weight::Bold;
+        }
+
+        Weight::Regular
+    }
+
+    /// The slant of text added now: italic within any emphasis marks.
+    const fn slant(&self) -> Slant {
+        if self.emphasis > 0 {
+            return Slant::Italic;
+        }
+
+        Slant::Upright
+    }
+
     /// Adds `text`, as code when `code` says, to the link open innermost.
     fn push(&mut self, text: &str, code: bool) {
         if text.is_empty() {
             return;
         }
         let look = self.look(code);
+        let (weight, slant) = (self.weight(), self.slant());
         let link = self.leads();
         let first = match self.image {
             Imaging::Outside => 0,
@@ -127,17 +147,19 @@ impl Text {
         };
         let spans = &mut self.inline.spans;
 
-        // A run continues the span before it when it looks alike, so a text broken by soft breaks is one run; an
-        // image's alt text never continues the text before the image, as it is taken out whole when the image ends.
+        // A run continues the span before it when it looks alike, in the same face, so a text broken by soft breaks is
+        // one run; an image's alt text never continues the text before the image, as it is taken out whole when the
+        // image ends.
         if let Some(last) = spans.get_mut(first..).and_then(<[Span]>::last_mut) {
             let alike = last.look == look;
+            let faced = last.weight == weight && last.slant == slant;
             let led = last.link == link;
-            if alike && led {
+            if alike && faced && led {
                 last.text.push_str(text);
                 return;
             }
         }
-        spans.push(Span { text: String::from(text), look, link });
+        spans.push(Span { text: String::from(text), look, weight, slant, link });
     }
 
     /// Where text added now leads: to the link open innermost.
@@ -159,7 +181,8 @@ impl Text {
         let alt: String = self.inline.spans.drain(from..).map(|span| span.text).collect();
         self.images.push((self.inline.spans.len(), source));
         let link = self.leads();
-        self.inline.spans.push(Span { text: alt, look: Look::Image, link });
+        let (weight, slant) = (Weight::Regular, Slant::Upright);
+        self.inline.spans.push(Span { text: alt, look: Look::Image, weight, slant, link });
     }
 
     /// What it held: the image it is, when it holds one image and nothing else but space, or its spans.

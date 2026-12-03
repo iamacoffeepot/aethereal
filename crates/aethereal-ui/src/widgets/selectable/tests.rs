@@ -7,7 +7,7 @@ use crate::style::Style;
 use crate::widget::{Draws, Focused, Laid, Lit, Piece, Selected, Span, Stateless, Widget};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::font::Font as FontFile;
-use aethereal_render::text::{Align, Colour, Font, Run, Wrap};
+use aethereal_render::text::{Align, Colour, Face, Font, Run, Wrap};
 
 /// The renderer's own monospace font, so each character is as wide as the next.
 const MONO: &[u8] = include_bytes!("../../../../aethereal-render/fonts/IBMPlexMono-Regular.ttf");
@@ -19,7 +19,7 @@ const SIZE: f32 = 20.0;
 fn cell(fonts: &Fonts) -> (f32, f32) {
     let mut texts = Texts::default();
     let mut measuring = fonts.measuring(&mut texts, 1.0);
-    let Ok(carets) = measuring.carets(Font::Mono, SIZE, "m", Wrap::None) else {
+    let Ok(carets) = measuring.carets(Font::Mono, SIZE, &[Run::new("m", Colour::WHITE)], Wrap::None) else {
         panic!("the monospace font's metrics are read");
     };
 
@@ -88,7 +88,7 @@ fn fonts() -> Fonts {
     let Ok(mono) = FontFile::read(MONO) else {
         panic!("the renderer's monospace font reads");
     };
-    fonts.read(Font::Mono, mono.metrics().clone(), Vec::new());
+    fonts.read(Face::regular(Font::Mono), mono.metrics().clone(), Vec::new());
 
     fonts
 }

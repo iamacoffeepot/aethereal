@@ -12,7 +12,7 @@ use crate::style::{Style, Track};
 use crate::tree::{Node, Segment};
 use crate::widget::Axis;
 use crate::widgets::{Column, Flow, Grid, Link, Picture, Rich, Row, Scroll};
-use aethereal_render::text::{Colour, Run};
+use aethereal_render::text::{Colour, Font, Run, Weight};
 
 /// What blocks are built with: the style set, the pictures the caller decoded for images by their sources, and the
 /// event a link raises.
@@ -124,10 +124,10 @@ fn make<'body, E: Event>(unit: Unit<'body>, segment: Segment, kit: Kit<'body, E>
 fn made<'body, E: Event>(body: &'body Body, segment: Segment, kit: Kit<'body, E>) -> Made<'body> {
     let Kit { inks, images, link } = kit;
     let node = match body {
-        Body::Paragraph(inline) => rich(inline, segment, &inks.paragraph, inks, link),
+        Body::Paragraph(inline) => rich(inline, (segment, &inks.paragraph, Weight::Regular), inks, link),
         Body::Heading { level, text } => {
             let at = usize::from(*level).clamp(1, inks.headings.len()) - 1;
-            rich(text, segment, &inks.headings[at], inks, link)
+            rich(text, (segment, &inks.headings[at], inks.heading_weight), inks, link)
         }
         Body::Code { code, .. } => {
             let code = text(vec![Run::new(code, inks.code.colour)], Vec::new(), Flow::Unbroken, link);
@@ -202,15 +202,23 @@ fn table<E: Event>(head: &[Inline], rows: &[Vec<Inline>], segment: Segment, inks
     let style = Style { columns: vec![Track::Auto; columns], ..inks.table.clone() };
     let heads = head.iter().map(|cell| (cell, &inks.head_cell));
     let cells = rows.iter().flatten().map(|cell| (cell, &inks.cell));
-    let made =
-        heads.chain(cells).zip(0_u32..).map(|((cell, style), at)| rich(cell, Segment::Place(at), style, inks, link));
+    let made = heads
+        .chain(cells)
+        .zip(0_u32..)
+        .map(|((cell, style), at)| rich(cell, (Segment::Place(at), style, Weight::Regular), inks, link));
 
     Node::new(segment, Grid, style, made.collect())
 }
 
 /// The text of `inline` at `segment`, styled `style`, each span a run in its look's colour, a link's in the link colour,
-/// raising `link` with its target when pressed.
-fn rich<E: Event>(inline: &Inline, segment: Segment, style: &Style, inks: &Inks, link: Raises<E>) -> Node {
+/// raising `link` with its target when pressed, and in its own face: its marks' weight, or `least` where that is
+/// heavier, its marks' slant, and inline code in the monospace font.
+fn rich<E: Event>(
+    inline: &Inline,
+    (segment, style, least): (Segment, &Style, Weight),
+    inks: &Inks,
+    link: Raises<E>,
+) -> Node {
     let mut runs = Vec::with_capacity(inline.spans.len());
     let mut leading = Vec::new();
     for span in &inline.spans {
@@ -223,7 +231,12 @@ fn rich<E: Event>(inline: &Inline, segment: Segment, style: &Style, inks: &Inks,
             let run = u32::try_from(runs.len()).unwrap_or(u32::MAX);
             leading.push(Link { run, target });
         }
-        runs.push(Run::new(&span.text, colour));
+        let run = Run::new(&span.text, colour).weighted(span.weight.max(least)).slanted(span.slant);
+        let run = match span.look {
+            Look::Code => run.font(Font::Mono),
+            Look::Plain | Look::Emphasis | Look::Strong | Look::Strike | Look::Image => run,
+        };
+        runs.push(run);
     }
 
     Node::new(segment, text(runs, leading, Flow::Wraps, link), style.clone(), Vec::new())

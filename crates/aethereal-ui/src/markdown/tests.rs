@@ -9,7 +9,7 @@ use crate::style::{Style, Track};
 use crate::tree::{Element, ItemKey, KeyPath, Look as Styled, Memos, Node, Segment, Shape, Tree};
 use crate::widget::Axis;
 use crate::widgets::{Column, Flow, Grid, Link, Picture, Rich, Row, Scroll};
-use aethereal_render::text::Font;
+use aethereal_render::text::{Colour, Font, Run, RunFont, Slant, Weight};
 
 /// The tests' screen event: a link pressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -441,4 +441,66 @@ fn an_image_whose_picture_the_caller_decoded_shows_it_and_the_rest_keep_their_al
 
     assert_eq!(document.images(), vec!["one.png", "two.png", "three.png"]);
     assert_eq!(shape(&tree), "Column[Rich(one) Picture Row[Column Column[Rich(three)]]]");
+}
+
+/// Each run of the first text `source` builds with `inks`: its text, weight, slant, and font.
+fn faces(source: &str, inks: Inks) -> Vec<(String, Weight, Slant, RunFont)> {
+    let document = Document::new(source);
+    let markdown = Markdown {
+        blocks: document.blocks(),
+        prose: Prose::new(inks),
+        images: Images::default(),
+        link: Raises::Event(Ev::Open),
+    };
+    let (rich, _) = first::<Rich<Ev>>(&Tree::new(markdown.node(Segment::Place(0), Vec::new())));
+
+    rich.runs.into_iter().map(|Run { text, weight, slant, font, .. }| (text, weight, slant, font)).collect()
+}
+
+#[test]
+fn strong_emphasised_both_and_code_spans_are_runs_in_their_own_faces() {
+    // Catches marks told apart by colour alone, so strong text draws regular; text both strong and emphasised given
+    // only the mark that colours it; and inline code left in the paragraph's proportional font.
+    let (regular, bold) = (Weight::Regular, Weight::Bold);
+    let (upright, italic) = (Slant::Upright, Slant::Italic);
+    let inherit = RunFont::Inherit;
+
+    let runs = faces("a **b** *c* ***d*** `e` **`f`**", Inks::default());
+
+    let expected = [
+        ("a ", regular, upright, inherit),
+        ("b", bold, upright, inherit),
+        (" ", regular, upright, inherit),
+        ("c", regular, italic, inherit),
+        (" ", regular, upright, inherit),
+        ("d", bold, italic, inherit),
+        (" ", regular, upright, inherit),
+        ("e", regular, upright, RunFont::Font(Font::Mono)),
+        (" ", regular, upright, inherit),
+        ("f", bold, upright, RunFont::Font(Font::Mono)),
+    ];
+    let expected: Vec<_> =
+        expected.into_iter().map(|(text, weight, slant, font)| (String::from(text), weight, slant, font)).collect();
+    assert_eq!(runs, expected);
+}
+
+#[test]
+fn a_heading_is_bold_throughout_and_a_style_set_that_recolours_it_keeps_its_weight() {
+    // Catches a heading told apart by size and colour alone, its emphasis drawn upright, and a heading's weight held in
+    // its style where a style set that recolours headings, as a theme does, would drop it.
+    let default = Inks::default();
+    let recoloured = Inks {
+        headings: default.headings.clone().map(|style| Style { colour: Colour::opaque(1.0, 0.0, 0.0), ..style }),
+        emphasis: Colour::opaque(0.0, 1.0, 0.0),
+        ..Inks::default()
+    };
+    let expected = vec![
+        (String::from("Big "), Weight::Bold, Slant::Upright, RunFont::Inherit),
+        (String::from("idea"), Weight::Bold, Slant::Italic, RunFont::Inherit),
+    ];
+
+    assert_eq!(faces("# Big *idea*", default), expected);
+    assert_eq!(faces("## Big *idea*", recoloured), expected);
+    let light = Inks { heading_weight: Weight::Regular, ..Inks::default() };
+    assert_eq!(faces("# Big", light), vec![(String::from("Big"), Weight::Regular, Slant::Upright, RunFont::Inherit)]);
 }

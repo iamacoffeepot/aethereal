@@ -3,7 +3,7 @@
 use crate::text::{CreateText, MOST_RUN_BYTES, Outline, Run, SIZES, TextRefused, Wrap, widest_outline};
 
 /// Checks a text before it is made: its size, its runs, its wrap width, its outline against its size, and that its
-/// font is kept, as `has_font` says.
+/// font and every font its runs name are kept, as `has_font` says.
 ///
 /// # Errors
 ///

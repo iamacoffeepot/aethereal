@@ -8,11 +8,15 @@ use crate::style::Style;
 use crate::widget::{Laid, Offer, Offered, Span, Widget};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::font::{Font as FontFile, Metrics};
-use aethereal_render::text::{Colour, Font, Run, Wrap};
+use aethereal_render::text::{Colour, Face, Font, Run, Weight, Wrap};
 use aethereal_window::Button;
+use core::slice;
 
 /// The renderer's own proportional font.
 const SANS: &[u8] = include_bytes!("../../../../aethereal-render/fonts/IBMPlexSans-Regular.ttf");
+
+/// The renderer's own proportional font, bold.
+const SANS_BOLD: &[u8] = include_bytes!("../../../../aethereal-render/fonts/IBMPlexSans-Bold.ttf");
 
 /// The tests' screen event: a link pressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,13 +24,23 @@ enum Ev {
     Open,
 }
 
-/// The proportional font's metrics, as the renderer hands them.
-fn sans() -> Metrics {
-    let Ok(font) = FontFile::read(SANS) else {
+/// The metrics of the font of `bytes`, as the renderer hands them.
+fn metrics(bytes: &[u8]) -> Metrics {
+    let Ok(font) = FontFile::read(bytes) else {
         panic!("the renderer's proportional font reads");
     };
 
     font.metrics().clone()
+}
+
+/// The fonts of a screen that knows the proportional font's metrics, regular and bold.
+fn fonts() -> Fonts {
+    let mut fonts = Fonts::default();
+    fonts.read(Face::regular(Font::Sans), metrics(SANS), Vec::new());
+    let bold = Face { weight: Weight::Bold, ..Face::regular(Font::Sans) };
+    fonts.read(bold, metrics(SANS_BOLD), Vec::new());
+
+    fonts
 }
 
 /// "Read the " then a link to `https://example.com`, "docs", then " now".
@@ -42,8 +56,7 @@ fn linked() -> Rich<Ev> {
 
 /// What a press and a release at `at`, in the text's box 400 by 40 at the screen's top left, raise.
 fn clicked(rich: &Rich<Ev>, at: Vec2) -> Vec<Raised<Ev>> {
-    let mut fonts = Fonts::default();
-    fonts.read(Font::Sans, sans(), Vec::new());
+    let fonts = fonts();
     let mut texts = Texts::default();
     let mut measuring = fonts.measuring(&mut texts, 1.0);
     let style = Style::default();
@@ -63,11 +76,15 @@ fn clicked(rich: &Rich<Ev>, at: Vec2) -> Vec<Raised<Ev>> {
 
 /// How wide `text` is in the proportional font at the default size.
 fn width_of(text: &str) -> f32 {
-    let mut fonts = Fonts::default();
-    fonts.read(Font::Sans, sans(), Vec::new());
+    width_in(&Run::new(text, Colour::WHITE))
+}
+
+/// How wide `run` is in the proportional font at the default size, in its own weight.
+fn width_in(run: &Run) -> f32 {
+    let fonts = fonts();
     let mut texts = Texts::default();
     let mut measuring = fonts.measuring(&mut texts, 1.0);
-    let Ok(measured) = measuring.text(Font::Sans, 16.0, &[Run::new(text, Colour::WHITE)], Wrap::None) else {
+    let Ok(measured) = measuring.text(Font::Sans, 16.0, slice::from_ref(run), Wrap::None) else {
         panic!("the font's metrics are known");
     };
 
@@ -90,10 +107,25 @@ fn a_click_on_a_link_raises_its_target_and_one_beside_it_raises_nothing() {
 }
 
 #[test]
+fn a_link_after_a_bold_run_is_found_where_the_bold_run_ends() {
+    // Catches the runs laid out to find a link without their weights, so every link after a bold run is found where it
+    // would stand were the run regular, short of where it is drawn.
+    let colour = Colour::WHITE;
+    let bold = Run::new("WWWWWWWW ", colour).bold();
+    let rich = Rich { runs: vec![bold.clone(), Run::new("docs", colour)], ..linked() };
+    let ends = width_in(&bold) + width_of("docs");
+    assert!(width_in(&bold) - width_of("WWWWWWWW ") > 8.0, "the fixture's premise: bold is wider by more than a space");
+
+    assert_eq!(
+        clicked(&rich, Vec2::new(ends - 1.0, 10.0)),
+        vec![Raised::Text(Ev::Open, String::from("https://example.com"))]
+    );
+}
+
+#[test]
 fn an_unbroken_text_measures_one_line_however_narrow_it_is_offered() {
     // Catches code wrapped to the column it sits in, where it scrolls across instead.
-    let mut fonts = Fonts::default();
-    fonts.read(Font::Sans, sans(), Vec::new());
+    let fonts = fonts();
     let mut texts = Texts::default();
     let mut measuring = fonts.measuring(&mut texts, 1.0);
     let style = Style::default();

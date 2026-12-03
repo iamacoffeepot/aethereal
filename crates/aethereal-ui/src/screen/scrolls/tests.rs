@@ -19,7 +19,7 @@ use crate::widget::{Anchor, Jump, Keeps, Laid, Stand};
 use crate::widgets::{Button, Column, Picture, Scroll};
 use aethereal_actor::Level;
 use aethereal_math::{Rect2, Vec2};
-use aethereal_render::text::{Colour, Font};
+use aethereal_render::text::{Colour, Face, Font};
 use aethereal_window::{Over, PointerEvent};
 
 /// How tall each row of the tests' lists is, in pixels, where every row is as tall.
@@ -689,7 +689,7 @@ fn a_list_of_replies_each_only_a_rule_or_only_an_image_still_windows() {
     ];
     for (reply, images, least) in cases {
         let mut screen = screen();
-        screen.metrics_read(Font::Mono, mono.clone(), Vec::new());
+        screen.metrics_read(Face::regular(Font::Mono), mono.clone(), Vec::new());
         for _ in 0..2 {
             let tree = replies(&screen, 1000, reply, &images);
             shown(&mut screen, tree);

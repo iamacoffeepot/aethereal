@@ -21,7 +21,7 @@ use aethereal_data::{Bound, Plain};
 use aethereal_render::draw_list::Entry;
 use aethereal_render::frame::Frame;
 use aethereal_render::pass::Interface;
-use aethereal_render::text::{Colour, Font};
+use aethereal_render::text::{Colour, Face, Font};
 
 /// One note of a board.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -167,7 +167,7 @@ impl Board {
 /// A screen that knows the monospace font's metrics, whose program is made, the size of the test's screens.
 fn ready() -> Screen {
     let mut screen = screen();
-    screen.metrics_read(Font::Mono, mono(), Vec::new());
+    screen.metrics_read(Face::regular(Font::Mono), mono(), Vec::new());
     let _ = screen.resize(Viewport::window(320, 400, 1.0));
 
     screen
@@ -403,7 +403,7 @@ fn lines_laid_out_before_a_font_came_are_drawn_once_it_does() {
     let _ = board.ui.resize(Viewport::window(320, 400, 1.0));
     board.lay_out();
 
-    board.ui.metrics_read(Font::Mono, mono(), Vec::new());
+    board.ui.metrics_read(Face::regular(Font::Mono), mono(), Vec::new());
     let (kept, fresh) = again(&mut board);
 
     assert_eq!(kept, fresh);

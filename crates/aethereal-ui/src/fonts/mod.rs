@@ -1,60 +1,69 @@
-//! The fonts a screen measures text by (ADR-0056: Layout is Taffy; ADR-0052): each font's metrics and its fallbacks',
-//! asked of the renderer once, the first time a build meets the font, and kept for good, as a font's metrics never
-//! change. A text is measured with them by the renderer's own [`measure`], so its measured box is the box it is drawn
-//! in, once for each wrap it is asked at while it stands unchanged ([`Texts`]). A text whose font's metrics have not
-//! come is not measured, and the layout that met it is not drawn: the next `Prepare` after they come lays it out.
+//! The fonts a screen measures text by (ADR-0056: Layout is Taffy; ADR-0052): each face's metrics and its fallbacks',
+//! asked of the renderer once, the first time a build meets the face, and kept for good, as a face's metrics never
+//! change. A text needs its own font's regular face, which spaces its lines, and the face of each of its runs: a bold,
+//! an italic, or inline code's monospace. It is measured with them by the renderer's own [`measure`], so its measured
+//! box is the box it is drawn in, once for each wrap it is asked at while it stands unchanged ([`Texts`]). A text
+//! whose faces' metrics have not all come is not measured, and the layout that met it is not drawn: the next `Prepare`
+//! after they come lays it out.
 
+#[cfg(test)]
+mod tests;
 mod texts;
 
 pub use texts::{Asker, Texts};
 
 use crate::tree::KeyPath;
 use aethereal_render::font::Metrics;
-use aethereal_render::text::{Align, Carets, Font, Laid, Measured, Run, Wrap, carets, lay_out, measure};
+use aethereal_render::text::{
+    Align, Carets, Face, Faces, Font, Laid, Measured, Run, Unheld, Wrap, carets, lay_out, measure,
+};
 
-/// What a screen knows of each font it has met.
+/// What a screen knows of each face it has met, each [resolved](Face::resolved), so the faces that draw alike are one.
 #[derive(Debug, Default)]
 pub struct Fonts {
-    known: Vec<(Font, Known)>,
+    known: Vec<(Face, Known)>,
 }
 
-/// What a screen knows of one font.
+/// What a screen knows of one face.
 #[derive(Debug)]
 enum Known {
     /// Its metrics are asked for, and have not come.
     Asked,
     /// Its own metrics, and its fallbacks', in the order they are tried.
     Read { own: Metrics, fallbacks: Vec<Metrics> },
-    /// The renderer keeps no such font, or its metrics did not read: its text measures nothing and draws nothing.
+    /// The renderer keeps no such font, or its metrics did not read: text set in it measures nothing and draws
+    /// nothing.
     Refused,
 }
 
 impl Fonts {
-    /// What is known of `font`, if it has been met.
-    fn known(&self, font: Font) -> Option<&Known> {
-        self.known.iter().find(|(known, _)| *known == font).map(|(_, known)| known)
+    /// What is known of `face`, if it has been met.
+    fn known(&self, face: Face) -> Option<&Known> {
+        let face = face.resolved();
+        self.known.iter().find(|(known, _)| *known == face).map(|(_, known)| known)
     }
 
-    /// Notes that `font`'s metrics are asked for.
-    pub fn asked(&mut self, font: Font) {
-        self.set(font, Known::Asked);
+    /// Notes that `face`'s metrics are asked for.
+    pub fn asked(&mut self, face: Face) {
+        self.set(face, Known::Asked);
     }
 
-    /// Keeps `font`'s metrics, its own and its fallbacks'.
-    pub fn read(&mut self, font: Font, own: Metrics, fallbacks: Vec<Metrics>) {
-        self.set(font, Known::Read { own, fallbacks });
+    /// Keeps `face`'s metrics, its own and its fallbacks'.
+    pub fn read(&mut self, face: Face, own: Metrics, fallbacks: Vec<Metrics>) {
+        self.set(face, Known::Read { own, fallbacks });
     }
 
-    /// Notes that `font`'s metrics will not come.
-    pub fn refused(&mut self, font: Font) {
-        self.set(font, Known::Refused);
+    /// Notes that `face`'s metrics will not come.
+    pub fn refused(&mut self, face: Face) {
+        self.set(face, Known::Refused);
     }
 
-    /// Sets what is known of `font`.
-    fn set(&mut self, font: Font, known: Known) {
-        match self.known.iter_mut().find(|(met, _)| *met == font) {
+    /// Sets what is known of `face`.
+    fn set(&mut self, face: Face, known: Known) {
+        let face = face.resolved();
+        match self.known.iter_mut().find(|(met, _)| *met == face) {
             Some((_, was)) => *was = known,
-            None => self.known.push((font, known)),
+            None => self.known.push((face, known)),
         }
     }
 
@@ -65,15 +74,27 @@ impl Fonts {
     }
 }
 
+/// A text is laid out by the faces whose metrics have come.
+impl Faces for Fonts {
+    type Fallback = Metrics;
+
+    fn metrics(&self, face: Face) -> Option<(&Metrics, &[Metrics])> {
+        match self.known(face)? {
+            Known::Read { own, fallbacks } => Some((own, fallbacks.as_slice())),
+            Known::Asked | Known::Refused => None,
+        }
+    }
+}
+
 /// Text measured with the fonts a screen knows, at its UI scale, for the widget being laid out or drawn, noting each
-/// font met whose metrics have not come.
+/// face met whose metrics have not come.
 pub struct Measuring<'fonts> {
     fonts: &'fonts Fonts,
     texts: &'fonts mut Texts,
     whose: Whose<'fonts>,
-    /// Each font met that was never asked for, in the order first met.
-    unmet: Vec<Font>,
-    /// Whether a text went unmeasured for want of its font's metrics.
+    /// Each face met that was never asked for, in the order first met.
+    unmet: Vec<Face>,
+    /// Whether a text went unmeasured for want of a face's metrics.
     waited: bool,
     scale: f32,
 }
@@ -85,45 +106,49 @@ impl Measuring<'_> {
         self.scale
     }
 
-    /// The box `runs` are laid out in, in `font` at `size` pixels to the em, their lines broken as `wrap` says, as the
-    /// renderer lays them out (see [`measure`]).
+    /// The box `runs` are laid out in, in `font` at `size` pixels to the em, each run in its own face, their lines
+    /// broken as `wrap` says, as the renderer lays them out (see [`measure`]).
     ///
     /// # Errors
     ///
-    /// [`Unmeasured::Waiting`] while the font's metrics have not come, noting the font, so the screen asks for them and
-    /// draws nothing of this layout; [`Unmeasured::Refused`] for a font whose metrics will not come.
+    /// [`Unmeasured::Waiting`] while a face's metrics have not come, noting every such face, so the screen asks for them
+    /// all at once and draws nothing of this layout; [`Unmeasured::Refused`] for a face whose metrics will not come.
     pub fn text(&mut self, font: Font, size: f32, runs: &[Run], wrap: Wrap) -> Result<Measured, Unmeasured> {
-        let (own, fallbacks) = self.metrics(font)?;
+        self.ready(font, runs)?;
         let asked = Asked { font, size, runs, wrap };
         let measured = match self.whose {
-            Whose::Widget { path, asker } => self.texts.measure(path, asked, asker, own, fallbacks),
-            Whose::Unplaced => measure(own, fallbacks, size, runs, wrap),
+            Whose::Widget { path, asker } => self.texts.measure(path, asked, asker, self.fonts),
+            Whose::Unplaced => measure(self.fonts, font, size, runs, wrap),
         };
 
-        Ok(measured)
+        measured.map_err(Unmeasured::from)
     }
 
-    /// Where a caret stands in `text`, in `font` at `size` pixels to the em, its lines broken as `wrap` says, as the
-    /// renderer lays it out (see [`carets`]): for a widget that edits or selects its text. Laid out anew each time, as
-    /// only input and drawing ask it, and nothing is kept.
+    /// Where a caret stands in the text `runs` make together, in `font` at `size` pixels to the em, each run in its own
+    /// face, its lines broken as `wrap` says, as the renderer lays it out (see [`carets`]): for a widget that edits or
+    /// selects its text. Laid out anew each time, as only input and drawing ask it, and nothing is kept.
     ///
     /// # Errors
     ///
-    /// As [`Self::text`]'s, for want of the font's metrics.
-    pub fn carets(&mut self, font: Font, size: f32, text: &str, wrap: Wrap) -> Result<Carets, Unmeasured> {
-        let (own, fallbacks) = self.metrics(font)?;
+    /// As [`Self::text`]'s, for want of a face's metrics.
+    pub fn carets(&mut self, font: Font, size: f32, runs: &[Run], wrap: Wrap) -> Result<Carets, Unmeasured> {
+        self.ready(font, runs)?;
 
-        Ok(carets(own, fallbacks, size, text, wrap))
+        carets(self.fonts, font, size, runs, wrap).map_err(Unmeasured::from)
     }
 
     /// How tall one line of any text in `font` at `size` pixels to the em is, as [`Self::text`] measures each of its
-    /// lines: its own font's line height, which its fallbacks do not change. Nothing is measured or kept.
+    /// lines: its own font's line height, regular and upright, which neither its runs' faces nor its fallbacks change.
+    /// Nothing is measured or kept.
     ///
     /// # Errors
     ///
     /// As [`Self::text`]'s, for want of the font's metrics.
     pub fn line(&mut self, font: Font, size: f32) -> Result<f32, Unmeasured> {
-        let (own, _) = self.metrics(font)?;
+        self.ready(font, &[])?;
+        let Some((own, _)) = self.fonts.metrics(Face::regular(font)) else {
+            return Err(Unmeasured::Refused);
+        };
         // A line's height is some thousands of font units, which an f32 holds exactly.
         #[allow(clippy::cast_precision_loss)]
         let line = own.line_metrics().line_height() as f32 * own.pixels_per_unit(size);
@@ -131,49 +156,59 @@ impl Measuring<'_> {
         Ok(line)
     }
 
-    /// `runs` laid out glyph by glyph in `font` at `size` pixels to the em, their lines broken and set as `layout`
-    /// says, as the renderer lays them out to draw them: what a widget finds a place in its text by. Nothing is kept.
+    /// `runs` laid out glyph by glyph in `font` at `size` pixels to the em, each in its own face, their lines broken and
+    /// set as `layout` says, as the renderer lays them out to draw them: what a widget finds a place in its text by.
+    /// Nothing is kept.
     ///
     /// # Errors
     ///
-    /// As [`Self::text`]'s, for want of the font's metrics.
+    /// As [`Self::text`]'s, for want of a face's metrics.
     pub fn laid(&mut self, font: Font, size: f32, runs: &[Run], layout: (Wrap, Align)) -> Result<Laid, Unmeasured> {
-        let (own, fallbacks) = self.metrics(font)?;
+        self.ready(font, runs)?;
 
-        Ok(lay_out(own, fallbacks, size, runs, layout))
+        lay_out(self.fonts, font, size, runs, layout).map_err(Unmeasured::from)
     }
 
-    /// Whether a text went unmeasured for want of its font's metrics, so what was laid out is not drawn.
+    /// Whether a text went unmeasured for want of a face's metrics, so what was laid out is not drawn.
     pub(crate) const fn waited(&self) -> bool {
         self.waited
     }
 
-    /// Each font met that was never asked for, in the order first met.
-    pub(crate) fn into_unmet(self) -> Vec<Font> {
+    /// Each face met that was never asked for, in the order first met.
+    pub(crate) fn into_unmet(self) -> Vec<Face> {
         self.unmet
     }
 }
 
 impl<'fonts> Measuring<'fonts> {
-    /// The metrics of `font` and of its fallbacks, in the order they are tried: noting a font met whose metrics have
-    /// not come, or were never asked for.
-    fn metrics(&mut self, font: Font) -> Result<(&'fonts Metrics, &'fonts [Metrics]), Unmeasured> {
+    /// Whether every face a text in `font` of `runs` is set in has its metrics: its own font's regular face and each
+    /// run's. Every face met whose metrics have not come is noted, and one never asked for is listed to ask for.
+    fn ready(&mut self, font: Font, runs: &[Run]) -> Result<(), Unmeasured> {
         let fonts: &'fonts Fonts = self.fonts;
-        match fonts.known(font) {
-            Some(Known::Read { own, fallbacks }) => Ok((own, fallbacks)),
-            Some(Known::Refused) => Err(Unmeasured::Refused),
-            Some(Known::Asked) => {
-                self.waited = true;
-                Err(Unmeasured::Waiting)
-            }
-            None => {
-                self.waited = true;
-                if !self.unmet.contains(&font) {
-                    self.unmet.push(font);
+        let mut ready = Ok(());
+        for face in Face::of_text(font, runs) {
+            let unready = match fonts.known(face) {
+                Some(Known::Read { .. }) => continue,
+                Some(Known::Refused) => Unmeasured::Refused,
+                Some(Known::Asked) => Unmeasured::Waiting,
+                None => {
+                    if !self.unmet.contains(&face) {
+                        self.unmet.push(face);
+                    }
+                    Unmeasured::Waiting
                 }
-                Err(Unmeasured::Waiting)
-            }
+            };
+            // A face refused refuses the text, though others are still to come: it will never measure.
+            ready = match (ready, unready) {
+                (Err(Unmeasured::Refused), _) | (_, Unmeasured::Refused) => Err(Unmeasured::Refused),
+                (Ok(()) | Err(Unmeasured::Waiting), Unmeasured::Waiting) => Err(Unmeasured::Waiting),
+            };
         }
+        if ready == Err(Unmeasured::Waiting) {
+            self.waited = true;
+        }
+
+        ready
     }
 
     /// Measures for the widget at `path` from here on, as `asker` asks, keeping what it measures under its path.
@@ -203,8 +238,16 @@ struct Asked<'runs> {
 /// Why a text was not measured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unmeasured {
-    /// Its font's metrics have not come.
+    /// A face's metrics have not come.
     Waiting,
-    /// Its font's metrics will not come.
+    /// A face's metrics will not come.
     Refused,
+}
+
+/// A face the renderer's layout found unheld, which [`Measuring`] checks for before it lays a text out, is one whose
+/// metrics will not come.
+impl From<Unheld> for Unmeasured {
+    fn from(_: Unheld) -> Self {
+        Self::Refused
+    }
 }

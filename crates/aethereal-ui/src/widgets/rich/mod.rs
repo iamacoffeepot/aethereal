@@ -101,7 +101,8 @@ impl<E> Rich<E> {
     }
 
     /// The link of the run at `at`, in the coordinates of its box laid out at `laid`, styled `style`, measured with
-    /// `measuring`, laid out as it is drawn: its runs' colours numbering them, as each glyph keeps its run's colour.
+    /// `measuring`, laid out as it is drawn, each run in its own face: its runs' colours numbering them, as each glyph
+    /// keeps its run's colour.
     fn link_at(&self, at: Vec2, style: &Style, laid: &Laid, measuring: &mut Measuring<'_>) -> AtLink {
         if self.links.is_empty() {
             return AtLink::Nothing;
@@ -114,7 +115,7 @@ impl<E> Rich<E> {
         let origin = laid.content.min + Vec2::new(pad + shift(style, width, measured.width, wrap), pad);
         let size = style.font_size * laid.scale;
         let numbered: Vec<Run> =
-            self.runs.iter().zip(0_u16..).map(|(run, at)| Run::new(&run.text, number(at))).collect();
+            self.runs.iter().zip(0_u16..).map(|(run, at)| run.clone().coloured(number(at))).collect();
         let (Ok(text), Ok(line)) =
             (measuring.laid(style.font, size, &numbered, (wrap, style.text_align)), measuring.line(style.font, size))
         else {

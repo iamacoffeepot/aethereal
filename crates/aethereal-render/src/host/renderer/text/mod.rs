@@ -22,7 +22,7 @@ use crate::stats::AtlasFill;
 
 use crate::host::text::atlas::texture::AtlasTexture;
 use crate::host::text::atlas::{Atlas, Field, GlyphKey};
-use crate::host::text::faces::{Faces, Own, Typeface};
+use crate::host::text::faces::{Faces, Own, TextFaces, Typeface};
 use crate::host::text::generate::{
     GenerateGlyphs, Generating, GlyphBitmap, GlyphOutline, GlyphSource, GlyphsGenerated,
 };
@@ -114,10 +114,10 @@ struct Batch {
     keys: Vec<GlyphKey>,
 }
 
-/// A text: the font it is laid out in, with that font's fallbacks, its size, wrap, alignment, and outline, what it
+/// A text: the faces it is laid out in, its own font's and each its runs are set in, with their fallbacks, its size, wrap, alignment, and outline, what it
 /// shows, and the last `Render` that drew it, 0 before any.
 pub(super) struct Text {
-    typeface: Typeface,
+    faces: TextFaces,
     size: f32,
     wrap: Wrap,
     align: Align,
@@ -205,27 +205,31 @@ impl Texts {
     ///
     /// Why it would not be made as asked.
     pub fn text(&mut self, create: CreateText) -> Result<(Text, Vec<char>), text::TextRefused> {
-        let typeface = self.faces.typeface(create.font).cloned();
-        text_check::check(&create, typeface.is_some())?;
-        let typeface = typeface.ok_or(text::TextRefused::Font)?;
+        let faces = self.faces.text(create.font, &create.runs);
+        text_check::check(&create, faces.is_ok())?;
+        let faces = faces?;
         let CreateText { size, runs, wrap, align, outline, .. } = create;
-        let laid = typeface.lay_out(size, &runs, (wrap, align));
+        let laid = faces.lay_out(size, &runs, (wrap, align)).map_err(|_| text::TextRefused::Font)?;
         let unlogged = self.unlogged(&laid);
-        let made = Text { typeface, size, wrap, align, outline, shown: Shown::Waiting { next: laid }, drawn: 0 };
+        let made = Text { faces, size, wrap, align, outline, shown: Shown::Waiting { next: laid }, drawn: 0 };
 
         Ok((made, unlogged))
     }
 
-    /// Lays the text `write` names out again, when `by` made it, in its font and that font's fallbacks: it shows what
-    /// it showed until every glyph of its new layout is in the atlas. Answers each character no font had that is not
+    /// Lays the text `write` names out again, when `by` made it, in the faces it holds and any other its runs name, with
+    /// their fallbacks: it shows what it showed until every glyph of its new layout is in the atlas. Answers each character no font had that is not
     /// logged yet, to log, or why the write was refused, the text left as it was.
     pub fn write(&mut self, write: &WriteText, by: ActorId) -> Owned<Result<Vec<char>, text::TextRefused>> {
         let checked = text_check::check_runs(&write.runs);
         let logged = &mut self.logged;
+        let kept = &self.faces;
 
         self.made.owned(write.text.id, by).map(|text| {
             checked?;
-            let laid = text.typeface.lay_out(text.size, &write.runs, (text.wrap, text.align));
+            let faces = text.faces.rewritten(kept, &write.runs)?;
+            let laid =
+                faces.lay_out(text.size, &write.runs, (text.wrap, text.align)).map_err(|_| text::TextRefused::Font)?;
+            text.faces = faces;
             let unlogged = laid.missing.iter().copied().filter(|character| logged.insert(*character)).collect();
             let shown = mem::replace(&mut text.shown, Shown::Waiting { next: Laid::default() });
             text.shown = shown.rewritten(laid);
@@ -245,7 +249,7 @@ impl Texts {
         };
 
         next.glyphs.iter().any(|glyph| {
-            let Some(face) = text.typeface.face(glyph.font) else {
+            let Some(face) = text.faces.face(glyph) else {
                 return false;
             };
             let key = GlyphKey { font: face.key, glyph: glyph.glyph };
@@ -271,9 +275,9 @@ impl Texts {
         self.faces.make(own, fallbacks)
     }
 
-    /// The metrics of `font` and its fallbacks, as the blobs kept for them.
-    pub fn metrics(&self, font: text::Font) -> FontMetrics {
-        self.faces.typeface(font).map_or(FontMetrics::Refused(MetricsRefused::Font), Typeface::metrics)
+    /// The metrics of `face` and its fallbacks, as the blobs kept for them.
+    pub fn metrics(&self, face: text::Face) -> FontMetrics {
+        self.faces.typeface(face).map_or(FontMetrics::Refused(MetricsRefused::Font), Typeface::metrics)
     }
 
     /// The glyphs texts wait on that are not in the atlas, not being generated, and fitted somewhere, as what the job
@@ -290,7 +294,7 @@ impl Texts {
                 Shown::Ready { .. } => continue,
             };
             for glyph in &next.glyphs {
-                let Some(face) = text.typeface.face(glyph.font) else {
+                let Some(face) = text.faces.face(glyph) else {
                     continue;
                 };
                 let key = GlyphKey { font: face.key, glyph: glyph.glyph };
@@ -389,7 +393,7 @@ impl Texts {
                 Shown::Waiting { .. } => continue,
             };
             let when = self.effective_drawn(id, text);
-            for key in text.typeface.keys(&built.laid) {
+            for key in text.faces.keys(&built.laid) {
                 let last = drawn.entry(key).or_default();
                 *last = (*last).max(when);
             }
@@ -404,7 +408,7 @@ impl Texts {
     fn refresh(&mut self, gpu: Opened<'_>) {
         for text in self.made.values_mut() {
             let shown = mem::replace(&mut text.shown, Shown::Waiting { next: Laid::default() });
-            text.shown = shown.refreshed(&text.typeface, &self.atlas, gpu, text.size);
+            text.shown = shown.refreshed(&text.faces, &self.atlas, gpu, text.size);
         }
     }
 
@@ -522,7 +526,7 @@ impl Texts {
         let remaining = self.recency();
         let freed = iter::once(first).chain(released_shown).any(|(id, text, built)| {
             let text_drawn = self.effective_drawn(id, text);
-            text.typeface.keys(&built.laid).any(|key| {
+            text.faces.keys(&built.laid).any(|key| {
                 let in_atlas = self.atlas.slot(key).is_some();
                 let still_pinned = remaining.get(&key).is_some_and(|drawn| *drawn >= text_drawn);
                 in_atlas && !still_pinned
@@ -612,23 +616,23 @@ impl Texts {
 }
 
 impl Shown {
-    /// What a text that showed this shows now, laid out in `typeface` and laid into `atlas` on `gpu` at `size`, as
+    /// What a text that showed this shows now, laid out in `faces` and laid into `atlas` on `gpu` at `size`, as
     /// [`Texts::refresh`] says.
-    fn refreshed(self, typeface: &Typeface, atlas: &Atlas, gpu: Opened<'_>, size: f32) -> Self {
+    fn refreshed(self, faces: &TextFaces, atlas: &Atlas, gpu: Opened<'_>, size: f32) -> Self {
         let ready = match &self {
-            Self::Waiting { next } | Self::Rewriting { next, .. } => atlas.holds(typeface.keys(next)),
+            Self::Waiting { next } | Self::Rewriting { next, .. } => atlas.holds(faces.keys(next)),
             Self::Ready { .. } => false,
         };
         match self {
             Self::Waiting { next } | Self::Rewriting { next, .. } if ready => {
-                Self::Ready { shown: Built::new(next, typeface, atlas, gpu, size) }
+                Self::Ready { shown: Built::new(next, faces, atlas, gpu, size) }
             }
             Self::Waiting { next } => Self::Waiting { next },
-            Self::Rewriting { shown, next } => match shown.current(typeface, atlas, gpu, size) {
+            Self::Rewriting { shown, next } => match shown.current(faces, atlas, gpu, size) {
                 Current::Shown(shown) => Self::Rewriting { shown, next },
                 Current::Lost(_) => Self::Waiting { next },
             },
-            Self::Ready { shown } => match shown.current(typeface, atlas, gpu, size) {
+            Self::Ready { shown } => match shown.current(faces, atlas, gpu, size) {
                 Current::Shown(shown) => Self::Ready { shown },
                 Current::Lost(next) => Self::Waiting { next },
             },
@@ -654,12 +658,12 @@ enum Current {
 }
 
 impl Built {
-    /// `laid`, laid out in `typeface`, laid into `atlas`, its instances on `gpu`, at `size`.
-    fn new(laid: Laid, typeface: &Typeface, atlas: &Atlas, (device, queue): Opened<'_>, size: f32) -> Self {
+    /// `laid`, laid out in `faces`, laid into `atlas`, its instances on `gpu`, at `size`.
+    fn new(laid: Laid, faces: &TextFaces, atlas: &Atlas, (device, queue): Opened<'_>, size: f32) -> Self {
         let bytes: Vec<u8> = laid
             .glyphs
             .iter()
-            .filter_map(|glyph| glyph_program::instance(glyph, atlas.slot(typeface.key(glyph)?)?, size))
+            .filter_map(|glyph| glyph_program::instance(glyph, atlas.slot(faces.key(glyph)?)?, size))
             .flatten()
             .collect();
         let count = u32::try_from(bytes.len() / INSTANCE_BYTES).unwrap_or(u32::MAX);
@@ -674,18 +678,18 @@ impl Built {
         Self { laid, instances, count, packing: atlas.packings() }
     }
 
-    /// It, laid out in `typeface`, as the atlas is now: as it was when the atlas was not packed again since, laid in
+    /// It, laid out in `faces`, as the atlas is now: as it was when the atlas was not packed again since, laid in
     /// again when it holds every glyph, and lost when it does not.
-    fn current(self, typeface: &Typeface, atlas: &Atlas, gpu: Opened<'_>, size: f32) -> Current {
+    fn current(self, faces: &TextFaces, atlas: &Atlas, gpu: Opened<'_>, size: f32) -> Current {
         let packed = self.packing != atlas.packings();
         if !packed {
             return Current::Shown(self);
         }
-        if !atlas.holds(typeface.keys(&self.laid)) {
+        if !atlas.holds(faces.keys(&self.laid)) {
             return Current::Lost(self.laid);
         }
 
-        Current::Shown(Self::new(self.laid, typeface, atlas, gpu, size))
+        Current::Shown(Self::new(self.laid, faces, atlas, gpu, size))
     }
 }
 
@@ -805,7 +809,7 @@ impl Renderer {
         read: ReadMetrics,
         turn: &mut Turn<'_, Self>,
     ) -> Result<FontMetrics, Fault> {
-        Ok(turn.open(&mut self.state.kept)?.text.metrics(read.font))
+        Ok(turn.open(&mut self.state.kept)?.text.metrics(read.face))
     }
 
     /// Lays the text out, logging each character no font has the first time, keeps it, and asks for the glyphs it waits

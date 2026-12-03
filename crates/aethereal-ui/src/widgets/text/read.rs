@@ -50,7 +50,7 @@ impl Shown {
             Align::Centre => (width - within) / 2.0,
             Align::Right => width - within,
         };
-        let carets = measuring.carets(style.font, style.font_size * laid.scale, &joined(runs), wrap)?;
+        let carets = measuring.carets(style.font, style.font_size * laid.scale, runs, wrap)?;
 
         Ok(Self { carets, origin: laid.content.min + Vec2::new(pad + shift, pad), within, align: style.text_align })
     }
