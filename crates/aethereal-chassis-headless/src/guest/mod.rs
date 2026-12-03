@@ -32,9 +32,10 @@ use replay::count;
 use aethereal_actor::records::{Born, Parent, TurnEnds};
 use aethereal_actor::section::{self, Made};
 use aethereal_actor::{
-    Above, Birth, BlobHash, BlobId, BlobType, Bytes, CompiledCode, Declared, Guests, Holds, Hosted, Instances, Reads,
-    Refused, Runs, Unfit,
+    Above, Birth, BlobId, BlobType, Bytes, CompiledCode, Declared, Guests, Holds, Hosted, Instances, Reads, Refused,
+    Runs, Unfit,
 };
+use aethereal_data::Digest;
 use aethereal_data::{Budget, KindId, KindName, SchemaNode, SchemaNodes, to_bytes};
 use std::collections::HashMap;
 use std::mem;
@@ -55,7 +56,7 @@ pub struct Runtime {
 /// The code a runtime has compiled and still holds, by its bytes' hash, and how many codes it has compiled.
 #[derive(Default)]
 struct Compiles {
-    by_hash: HashMap<BlobHash, Compiled>,
+    by_hash: HashMap<Digest, Compiled>,
     /// How many codes the runtime has compiled: the key the next takes. A part's instances hold only code of the
     /// runtime that serves its engine, so a key no other code of the runtime took is one no other code in them takes.
     count: u64,
@@ -77,9 +78,9 @@ struct Compiled {
 /// A module compiled off-thread by [`Runtime::compile_bytes`], awaiting [`Runtime::commit_compiled`] under a blob id.
 enum PreCompiled {
     /// Already compiled and cached under this hash; reusing it leaks no new declarations.
-    Cached { hash: BlobHash, module: InstancePre<Lending>, made: Arc<[&'static Declared]> },
+    Cached { hash: Digest, module: InstancePre<Lending>, made: Arc<[&'static Declared]> },
     /// Freshly compiled; its declarations are leaked only if committed under a hash not yet cached.
-    Fresh { hash: BlobHash, module: InstancePre<Lending>, made: Vec<Made> },
+    Fresh { hash: Digest, module: InstancePre<Lending>, made: Vec<Made> },
 }
 
 /// A blob of guest code, compiled, and what each actor type it makes declares: what every part makes its instance
@@ -135,7 +136,7 @@ impl Runtime {
     /// Compiles `bytes` as guest code without taking it in under any blob id, reusing cached compiled code for the same
     /// bytes when held: refused when it is not fit to run. Holds no lock while compiling and leaks no declarations.
     fn compile_bytes(&self, bytes: &[u8]) -> Result<PreCompiled, Unfit> {
-        let hash = BlobHash::of(bytes);
+        let hash = Digest::of(bytes);
         let known = self.compiled.read().ok().and_then(|compiled| compiled.by_hash.get(&hash).cloned());
         if let Some(Compiled { module, made, .. }) = known {
             return Ok(PreCompiled::Cached { hash, module, made });
@@ -191,7 +192,7 @@ impl Runtime {
 impl Compiles {
     /// Keeps `module`, the code of the bytes whose hash is `hash`, which makes `made`, under a key no code compiled
     /// before took.
-    fn keep(&mut self, hash: BlobHash, module: InstancePre<Lending>, made: Arc<[&'static Declared]>) -> Compiled {
+    fn keep(&mut self, hash: Digest, module: InstancePre<Lending>, made: Arc<[&'static Declared]>) -> Compiled {
         let compiled = Compiled { key: self.count, module, made };
         self.count += 1;
         self.by_hash.insert(hash, compiled.clone());

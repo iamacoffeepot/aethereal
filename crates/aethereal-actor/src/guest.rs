@@ -32,8 +32,8 @@ use crate::records::{
 };
 use crate::section;
 use crate::{
-    Above, Actors, ActorsReader, Asked, Asking, BlobHash, BlobId, Bytes, ChildOf, Children, Declared, Due, Ended,
-    EngineStats, Fault, How, Item, Recent, RecentWire, Tie, Tied, Unanswered,
+    Above, Actors, ActorsReader, Asked, Asking, BlobId, Bytes, ChildOf, Children, Declared, Due, Ended, EngineStats,
+    Fault, How, Item, Recent, RecentWire, Tie, Tied, Unanswered,
 };
 use crate::{
     Arena, Beginning, Birth, BlobType, Closing, CompiledCode, Guests, HostPuts, Instances, Keeps, Mail, PinSource,
@@ -45,6 +45,7 @@ use crate::{
 };
 use crate::{HandledList, HeldAt, TakeOverError, Upgrade, Upgrades};
 use crate::{holders, pins};
+use aethereal_data::Digest;
 use aethereal_data::{
     ActorId, ActorPath, Budget, Decode, DecodeError, Encode, EncodeError, FieldBytes, KindId, KindName, NamedFields,
     NamedSchema, PathSegment, Reader, SchemaNodes, Shape, from_bytes, to_bytes,
@@ -1887,11 +1888,11 @@ impl Table for Host {
     }
 
     /// The blob's content hash, as its host keeps it or computes it.
-    fn blob_hash(&self, id: BlobId) -> Option<BlobHash> {
+    fn blob_hash(&self, id: BlobId) -> Option<Digest> {
         let mut hash = [0u8; 32];
         let is_hashed = (self.calls.blob_hash)(id.engine(), id.bits(), address(hash.as_mut_ptr())) == 1;
 
-        is_hashed.then_some(BlobHash::from_bytes(hash))
+        is_hashed.then_some(Digest::from_bytes(hash))
     }
 
     /// The step's time, asked of the host, which was handed it with the step.

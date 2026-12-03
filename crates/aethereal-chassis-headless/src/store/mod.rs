@@ -5,9 +5,9 @@ mod disk;
 use crate::Headless;
 use crate::blocking::{BlockingPool, Errand};
 use aethereal_actor::Service;
+use aethereal_data::Digest;
 use aethereal_store::{
-    Copying, DropName, Keeping, Launching, RecordFile, Recounting, Stockroom, Store, StoreHash, StoreSettings,
-    Uncopied, Unkept,
+    Copying, DropName, Keeping, Launching, RecordFile, Recounting, Stockroom, Store, StoreSettings, Uncopied, Unkept,
 };
 use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
 use std::num::NonZeroUsize;
@@ -93,14 +93,14 @@ impl Stockroom for StoreDirectory {
         Box::pin(async move { writing.await.unwrap_or(Err(Unkept)) })
     }
 
-    fn prune(&self, hashes: Vec<StoreHash>) -> Keeping<'_> {
+    fn prune(&self, hashes: Vec<Digest>) -> Keeping<'_> {
         let root = self.root.clone();
         let pruning = self.errands.ask(move || disk::prune(&root, &hashes));
 
         Box::pin(async move { pruning.await.unwrap_or(Err(Unkept)) })
     }
 
-    fn launch(&self, hash: StoreHash, copy: String) -> Launching<'_> {
+    fn launch(&self, hash: Digest, copy: String) -> Launching<'_> {
         let root = self.root.clone();
         let launching = self.errands.ask(move || disk::launch(&root, hash, &copy));
 
@@ -114,7 +114,7 @@ impl Stockroom for StoreDirectory {
         Box::pin(async move { opening.await.unwrap_or(Err(Unkept)) })
     }
 
-    fn place(&self, launch: u64, hashes: Vec<StoreHash>) -> Keeping<'_> {
+    fn place(&self, launch: u64, hashes: Vec<Digest>) -> Keeping<'_> {
         let root = self.root.clone();
         let placing = self.errands.ask(move || disk::place(&root, launch, &hashes));
 

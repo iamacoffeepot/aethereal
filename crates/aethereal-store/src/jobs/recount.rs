@@ -2,8 +2,9 @@
 
 use crate::record::{NAMES_BUDGET_BYTES, Names, RECORD_BUDGET_BYTES, Record, Recorded};
 use crate::stockroom::{NamesFile, RecordFile, Shelf};
-use crate::{Stockroom, StoreHash, StoreName};
+use crate::{Stockroom, StoreName};
 use aethereal_actor::{Fault, Job, Runner, Running};
+use aethereal_data::Digest;
 use aethereal_data::{Budget, Plain, from_bytes};
 use std::collections::BTreeMap;
 
@@ -27,7 +28,7 @@ pub enum Counted {
         /// The entries, in no order.
         entries: Vec<Recorded>,
         /// The names, which may point at an entry no longer kept.
-        names: BTreeMap<StoreName, StoreHash>,
+        names: BTreeMap<StoreName, Digest>,
     },
     /// The host serves no stockroom, could not read it, or its names file does not read.
     Failed,
@@ -60,7 +61,7 @@ impl Job for Recount {
 }
 
 /// Each entry whose record reads, with its record, and the hash of each whose record does not.
-fn read(records: Vec<RecordFile>) -> (Vec<Recorded>, Vec<StoreHash>) {
+fn read(records: Vec<RecordFile>) -> (Vec<Recorded>, Vec<Digest>) {
     let mut entries = Vec::with_capacity(records.len());
     let mut unread = Vec::new();
     for RecordFile { hash, bytes } in records {

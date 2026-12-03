@@ -20,13 +20,14 @@ use crate::{
     Logged, MailId, Mailed, Moves, NotOwed, Owed, Owes, Payload, ProtocolRef, Proving, Recent, Reliant, Resource, Runs,
     SeatNumber, Seated, Seen, SentAs, Spares, Table, Tie, Tied, Unrun, What, Within, Written,
 };
-#[cfg(feature = "std")]
 use crate::{
-    Birth, BlobHash, BlobId, Bytes, Config, Guests, JobCode, JobType, Kept, Maker, NoDefers, Pool, Publisher, Stored,
-    Utf8, Utf8Buffer, config_bytes,
+    Birth, BlobId, Bytes, Config, Guests, JobCode, JobType, Kept, Maker, NoDefers, Pool, Publisher, Stored, Utf8,
+    Utf8Buffer, config_bytes,
 };
 #[cfg(feature = "std")]
 use aethereal_data::ActorKey;
+#[cfg(feature = "std")]
+use aethereal_data::Digest;
 use aethereal_data::{
     ActorId, ActorPath, Encode, EncodeError, Kind, KindId, KindName, PathSegment, PathTooDeep, Writer,
 };
@@ -416,12 +417,12 @@ impl Seat<'_> {
     /// The content hash of the blob `blob` pins: the one the store kept, or one computed now and noted for the store
     /// to keep at the fold (ADR-0014).
     #[cfg(feature = "std")]
-    pub(super) fn hash(&mut self, blob: &Bytes) -> BlobHash {
+    pub(super) fn hash(&mut self, blob: &Bytes) -> Digest {
         let id = blob.id();
         if let Some(kept) = self.table.blob_hash(id) {
             return kept;
         }
-        let hash = BlobHash::of(self.read(blob));
+        let hash = Digest::of(self.read(blob));
         self.asked.puts.hashed(id, hash);
 
         hash
@@ -1241,7 +1242,7 @@ macro_rules! delegate_seat_common {
         /// The content hash of the blob `blob` refers to: BLAKE3 over its bytes, computed the first time it is asked
         /// for and kept with the blob from the step's fold on.
         #[cfg(feature = "std")]
-        pub fn hash(&mut self, blob: &Bytes) -> BlobHash {
+        pub fn hash(&mut self, blob: &Bytes) -> Digest {
             self.seat.hash(blob)
         }
 

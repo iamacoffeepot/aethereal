@@ -29,9 +29,10 @@ use aethereal_actor::{
     ActorRef, Answered, Beginning, Ended, Fault, Held, Later, Level, Number, Part, Reply, Speaks, Streams, Subscribers,
     Taken, Turn, actor, path,
 };
+use aethereal_data::Digest;
 use aethereal_data::{Bound, Plain};
 use aethereal_process::Exited;
-use aethereal_store::{Binary, Placed, StoreHash};
+use aethereal_store::{Binary, Placed};
 use aethereal_tcp::{Accept, Accepting, Framing, Interface, Listen, Listening, Shut, Tcp, Unbound};
 use aethereal_tools::Caller;
 use core::mem;
@@ -85,7 +86,7 @@ enum Came {
     /// It was started outside the hub, with a token minted for `by`.
     External { by: Caller },
     /// The hub spawned it for `by`: its spawn, the binary the spawn was asked for, and the hash of the build it runs.
-    Spawned { spawned: ActorRef<Spawned>, binary: Binary, hash: StoreHash, by: Caller },
+    Spawned { spawned: ActorRef<Spawned>, binary: Binary, hash: Digest, by: Caller },
 }
 
 impl Came {

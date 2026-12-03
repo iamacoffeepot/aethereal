@@ -10,9 +10,10 @@ use crate::stats::Stats;
 use crate::table::reach;
 use crate::{ActorTable, Blobs, ByActor, Folded, Log};
 use aethereal_actor::{
-    ActorName, BlobHash, BlobId, Bytes, Cycling, Declared, EngineStats, LiveGuest, Logged, Moves, Recent, Relying,
-    SeatNumber, Seated, Stored, Table, Time, WallTime,
+    ActorName, BlobId, Bytes, Cycling, Declared, EngineStats, LiveGuest, Logged, Moves, Recent, Relying, SeatNumber,
+    Seated, Stored, Table, Time, WallTime,
 };
+use aethereal_data::Digest;
 use aethereal_data::{ActorId, ActorPath, KindId, KindName, PathSegment};
 
 /// The table as one actor's turn reads it (ADR-0009, ADR-0013).
@@ -138,7 +139,7 @@ impl Table for Since<'_> {
         self.blobs.stored(id)
     }
 
-    fn blob_hash(&self, id: BlobId) -> Option<BlobHash> {
+    fn blob_hash(&self, id: BlobId) -> Option<Digest> {
         self.blobs.hash(id)
     }
 

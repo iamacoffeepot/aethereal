@@ -1,6 +1,6 @@
 //! Holding an entry while its holder lives (ADR-0039).
 
-use crate::StoreHash;
+use aethereal_data::Digest;
 use aethereal_data::Plain;
 
 /// Keep the entry `hash` from being pruned for as long as the asker lives: asked of [`Store`](crate::Store), and
@@ -10,7 +10,7 @@ use aethereal_data::Plain;
 #[kind(name = "aether.store.hold")]
 pub struct Hold {
     /// The entry.
-    pub hash: StoreHash,
+    pub hash: Digest,
 }
 
 /// What became of a [`Hold`].

@@ -36,9 +36,10 @@ use crate::{
 };
 use crate::{Answer, Job, JobId, Unrun};
 #[cfg(feature = "std")]
-use crate::{BlobHash, Bytes, CompiledCode, Publisher, Unfit};
-#[cfg(feature = "std")]
 use crate::{Buffer, Pool};
+use crate::{Bytes, CompiledCode, Publisher, Unfit};
+#[cfg(feature = "std")]
+use aethereal_data::Digest;
 use aethereal_data::{ActorId, ActorPath, Decode, Encode, EncodeError, Kind, KindId, KindName, PathSegment};
 use alloc::vec::Vec;
 use core::fmt;

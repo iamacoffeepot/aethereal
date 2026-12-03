@@ -5,10 +5,11 @@
 use aethereal_actor::Held as Debt;
 use aethereal_actor::{Answered, Fault, Later, Turn, actor, path};
 use aethereal_chassis_headless::Headless;
+use aethereal_data::Digest;
 use aethereal_data::{Bound, Budget, DecodeError, FilePath, Plain, Schema, SchemaNodes, from_bytes, from_json};
 use aethereal_store::{
     Binary, CheckIn, CheckedIn, Entry, Held, Hold, Launch, Launched, ListStored, Pin, Pinned, Place, Placed, Store,
-    StoreHash, StoreName, StoreSettings, StoredBinary, module_file,
+    StoreName, StoreSettings, StoredBinary, module_file,
 };
 use aethereal_substrate::Host;
 use aethereal_substrate::harness::{Harness, Unheard};
@@ -90,8 +91,8 @@ impl Drop for Dir {
 }
 
 /// The BLAKE3 hash of `bytes`, as the test computes it.
-fn hash_of(bytes: &[u8]) -> StoreHash {
-    StoreHash(*blake3::hash(bytes).as_bytes())
+fn hash_of(bytes: &[u8]) -> Digest {
+    Digest::from_bytes(*blake3::hash(bytes).as_bytes())
 }
 
 /// The name `text`.
@@ -120,7 +121,7 @@ fn check_in(harness: &mut Harness<Headless>, path: &str, under: &str) -> Result<
 }
 
 /// What checking `path` in under `under` comes to, which the test expects to be stored: its hash and freshness.
-fn stored(harness: &mut Harness<Headless>, path: &str, under: &str) -> Result<(StoreHash, bool), Unheard> {
+fn stored(harness: &mut Harness<Headless>, path: &str, under: &str) -> Result<(Digest, bool), Unheard> {
     let CheckedIn::Stored(StoredBinary { hash, fresh, .. }) = check_in(harness, path, under)? else {
         panic!("`{path}` is checked in");
     };
@@ -140,7 +141,7 @@ fn entries(harness: &mut Harness<Headless>) -> Result<Vec<Entry>, Unheard> {
 }
 
 /// The hashes the store lists, in its order.
-fn hashes(harness: &mut Harness<Headless>) -> Result<Vec<StoreHash>, Unheard> {
+fn hashes(harness: &mut Harness<Headless>) -> Result<Vec<Digest>, Unheard> {
     Ok(entries(harness)?.into_iter().map(|entry| entry.hash).collect())
 }
 
@@ -158,7 +159,7 @@ fn launch(harness: &mut Harness<Headless>, binary: Binary) -> Result<Launched, U
 
 /// The launch copy the harness's launch of `binary` is answered with, which the test expects to be made, and the hash
 /// of the entry it copies.
-fn launched(harness: &mut Harness<Headless>, binary: &Binary) -> Result<(PathBuf, StoreHash), Unheard> {
+fn launched(harness: &mut Harness<Headless>, binary: &Binary) -> Result<(PathBuf, Digest), Unheard> {
     let Launched::Ready { program, hash, .. } = launch(harness, binary.clone())? else {
         panic!("{binary:?} is launched");
     };
@@ -230,7 +231,7 @@ fn a_name_moves_to_the_newer_check_in_and_the_older_build_stays() -> Result<(), 
     let (newer, _) = stored(&mut harness, &dir.file("new", b"build two"), "game")?;
 
     let listed = entries(&mut harness)?;
-    let named: Vec<(StoreHash, Vec<StoreName>)> = listed.into_iter().map(|entry| (entry.hash, entry.names)).collect();
+    let named: Vec<(Digest, Vec<StoreName>)> = listed.into_iter().map(|entry| (entry.hash, entry.names)).collect();
     assert_eq!(named, vec![(newer, vec![name("game")]), (older, Vec::new())]);
 
     Ok(())
@@ -251,7 +252,7 @@ fn what_is_not_a_small_regular_file_is_refused() -> Result<(), Unheard> {
     assert_eq!(check_in(&mut harness, &dir.file("large", b"9 bytes!!"), "tool")?, CheckedIn::TooLarge);
 
     let listed = entries(&mut harness)?;
-    let named: Vec<(StoreHash, Vec<StoreName>)> = listed.into_iter().map(|entry| (entry.hash, entry.names)).collect();
+    let named: Vec<(Digest, Vec<StoreName>)> = listed.into_iter().map(|entry| (entry.hash, entry.names)).collect();
     assert_eq!(named, vec![(kept, vec![name("tool")])]);
 
     Ok(())
@@ -299,7 +300,7 @@ struct HolderConfig;
 #[derive(Debug, Plain)]
 #[kind(name = "aether.test.hold_for")]
 struct HoldFor {
-    hash: StoreHash,
+    hash: Digest,
 }
 
 /// End: told to the test's holder.

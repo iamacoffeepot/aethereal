@@ -10,8 +10,9 @@ use crate::{Column, Context, Folded, Routed};
 pub use actors::Actors;
 use actors::Entry;
 use aethereal_actor::{
-    BlobHash, BlobId, Bytes, Declared, Effect, LiveGuest, Relied, Relying, SeatNumber, Seated, Table, Time, WallTime,
+    BlobId, Bytes, Declared, Effect, LiveGuest, Relied, Relying, SeatNumber, Seated, Table, Time, WallTime,
 };
+use aethereal_data::Digest;
 use aethereal_data::{ActorId, ActorPath, KindId, KindName, PathSegment};
 use std::collections::HashSet;
 use std::hash::BuildHasherDefault;
@@ -77,7 +78,7 @@ impl Table for ActorTable {
         None
     }
 
-    fn blob_hash(&self, _: BlobId) -> Option<BlobHash> {
+    fn blob_hash(&self, _: BlobId) -> Option<Digest> {
         None
     }
 

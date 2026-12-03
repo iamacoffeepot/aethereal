@@ -1,7 +1,9 @@
 //! Launching a stored binary: a copy of it to run, and an empty `Code` for the engine it runs, its build held while
 //! the asker lives (ADR-0040).
 
-use crate::{StoreHash, StoreName};
+use aethereal_data::Digest;
+
+use crate::StoreName;
 use aethereal_data::{
     Boundary, Decode, DecodeError, Element, Encode, EncodeError, Plain, Reader, Schema, Shape, Writer,
 };
@@ -34,7 +36,7 @@ pub enum Binary {
     /// The entry the name points at.
     Named(StoreName),
     /// The entry of the hash.
-    Hash(StoreHash),
+    Hash(Digest),
 }
 
 impl Binary {
@@ -46,7 +48,7 @@ impl Binary {
     pub fn parse(text: impl Into<String>) -> Result<Self, DecodeError> {
         let text = text.into();
 
-        let Some(hash) = StoreHash::from_hex(&text) else {
+        let Some(hash) = Digest::from_hex(&text) else {
             return StoreName::parse(text).map(Self::Named).map_err(|_| REFUSED);
         };
 
@@ -96,7 +98,7 @@ pub enum Launched {
         /// count of launches since it began.
         program: String,
         /// The hash of the entry it copies.
-        hash: StoreHash,
+        hash: Digest,
         /// The absolute path of the launch's `Code`, `code/<n>` beneath the store's directory: empty, and the engine's
         /// `--code` (ADR-0054).
         code: String,
@@ -130,7 +132,7 @@ mod tests {
         // through, as a name with a `/` that climbs out of the store; and a binary that does not write back as the
         // string it was read from.
         let hex = "0123456789abcdef".repeat(4);
-        let Some(hash) = StoreHash::from_hex(&hex) else {
+        let Some(hash) = Digest::from_hex(&hex) else {
             panic!("the digits spell a hash");
         };
         assert_eq!(decoded(&hex), Ok(Binary::Hash(hash)));

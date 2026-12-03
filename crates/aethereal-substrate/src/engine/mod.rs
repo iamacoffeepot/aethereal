@@ -47,10 +47,11 @@ use crate::watch::{Notice, Watches};
 use crate::{ActorTable, Blobs, BySeat, Folded, Lives, Log, Part, lives, rounded};
 use aethereal_actor::pins::{self, Change};
 use aethereal_actor::{
-    Above, ActorName, Arena, BlobHash, Bytes, Cycling, Entry, Figures, Gift, Guests, Instances, JobType, Keeping,
-    KeptLog, Links, MailId, Maker, NoGuests, Process, Puts, Refused, Runs, SeatNumber, Seated, Seats, Sleep, Stored,
-    Submitted, Time, Unfit, Utf8, WallTime,
+    Above, ActorName, Arena, Bytes, Cycling, Entry, Figures, Gift, Guests, Instances, JobType, Keeping, KeptLog, Links,
+    MailId, Maker, NoGuests, Process, Puts, Refused, Runs, SeatNumber, Seated, Seats, Sleep, Stored, Submitted, Time,
+    Unfit, Utf8, WallTime,
 };
+use aethereal_data::Digest;
 use aethereal_data::{ActorPath, KindId};
 use ask::Waiting;
 use costs::{Costs, ItemKind};
@@ -674,7 +675,7 @@ impl Engine {
 
     /// The content hash of the blob `blob` refers to, as the store holds it between steps: the one kept, or one
     /// computed now and kept (ADR-0014). Nothing when this engine does not hold it.
-    pub fn hash(&mut self, blob: &Bytes) -> Option<BlobHash> {
+    pub fn hash(&mut self, blob: &Bytes) -> Option<Digest> {
         self.blobs.hash_now(blob.id())
     }
 

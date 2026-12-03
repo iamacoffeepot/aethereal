@@ -11,7 +11,7 @@ What is already decided:
 
 - **An engine dials its hub, and `Hello` opens the link** (ADR-0038: `Link`, `Engines`, `Engine`, `Up::Hello`, `REVISION`). A hand-started engine dials with no proof of who it is, the hub on loopback takes it, and its `Link` dials again whenever the hub goes.
 - **A token minted by the hub for an engine is good for one `Hello`** (ADR-0038, "Who dialed"), so one read from the process list after the engine has linked gains nothing.
-- **The store keeps a held build, and a hold lasts while its holder lives** (ADR-0039: `Store`, `Hold`, `StoreHash`, `StoreName`). The store never answers a binary's bytes.
+- **The store keeps a held build, and a hold lasts while its holder lives** (ADR-0039: `Store`, `Hold`, `Digest`, `StoreName`). The store never answers a binary's bytes.
 - **No actor ends another; one asks it to end, by mail** (ADR-0009), **and an actor may end its program** (ADR-0020: `turn.quit`).
 - **Work that waits is a job, and what a job needs of its host is a service its capability defines** (ADR-0018, ADR-0034). A blocking service waits on threads of its own (ADR-0032, ADR-0033).
 
@@ -102,9 +102,9 @@ pub struct Stop;                                                   // asks a pro
 impl Carries<Launch> for Store { type Answers = (Launched,); }
 
 pub struct Launch { pub binary: Binary }
-pub enum Binary { Named(StoreName), Hash(StoreHash) }
+pub enum Binary { Named(StoreName), Hash(Digest) }
 pub enum Launched {
-    Ready { program: String, hash: StoreHash, code: String, launch: u64 },   // `code`: code/<n>, absolute; `launch`: <n>
+    Ready { program: String, hash: Digest, code: String, launch: u64 },   // `code`: code/<n>, absolute; `launch`: <n>
     NotStored,
     Failed,                                                                  // the host could not copy it
 }

@@ -6,8 +6,9 @@ mod tests;
 use super::{Spawn, SpawnEngine, Spawned};
 use crate::{Token, Trust};
 use aethereal_actor::{ActorRef, Held, Time};
+use aethereal_data::Digest;
 use aethereal_data::{Bound, Plain};
-use aethereal_store::{Binary, StoreHash};
+use aethereal_store::Binary;
 use aethereal_tools::Caller;
 use core::time::Duration;
 use std::collections::BTreeMap;
@@ -75,7 +76,7 @@ pub(super) enum Purpose {
     External { expires_at: Time, by: Caller },
     /// The engine of the spawn `spawned`, asked for by `by` as `binary`, a copy of the build of `hash`, which may link
     /// with it until the spawn ends and [`forget`](Tokens::forget)s it.
-    Spawn { spawned: ActorRef<Spawned>, binary: Binary, hash: StoreHash, by: Caller },
+    Spawn { spawned: ActorRef<Spawned>, binary: Binary, hash: Digest, by: Caller },
 }
 
 impl Purpose {

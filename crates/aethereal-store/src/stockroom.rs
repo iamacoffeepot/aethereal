@@ -1,7 +1,9 @@
 //! The host's stockroom, where the store's bytes and records are kept: a service the host serves its jobs (ADR-0034,
 //! ADR-0039).
 
-use crate::{DropName, StoreHash};
+use aethereal_data::Digest;
+
+use crate::DropName;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -9,7 +11,7 @@ use std::pin::Pin;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Copied {
     /// The hash of its bytes, which names its entry.
-    pub hash: StoreHash,
+    pub hash: Digest,
     /// How many bytes it holds.
     pub bytes: u64,
 }
@@ -32,7 +34,7 @@ pub enum Uncopied {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordFile {
     /// The entry it records.
-    pub hash: StoreHash,
+    pub hash: Digest,
     /// What the store wrote.
     pub bytes: Vec<u8>,
 }
@@ -99,12 +101,12 @@ pub trait Stockroom: Send + Sync {
     fn write(&self, records: Vec<RecordFile>, names: Vec<u8>) -> Keeping<'_>;
 
     /// Removes the entries `hashes` name, their bytes and their records. One already gone is not missed.
-    fn prune(&self, hashes: Vec<StoreHash>) -> Keeping<'_>;
+    fn prune(&self, hashes: Vec<Digest>) -> Keeping<'_>;
 
     /// Copies the entry `hash` to the launch copy named `copy`, marked executable where the host marks files so, and
     /// answers its absolute path. `copy` is one plain file name, which the store makes unique among the launch copies
     /// it has not removed; a file already of that name, which a removal missed, is replaced.
-    fn launch(&self, hash: StoreHash, copy: String) -> Launching<'_>;
+    fn launch(&self, hash: Digest, copy: String) -> Launching<'_>;
 
     /// Makes the `Code` of the launch numbered `launch`, empty, replacing whatever a removal missed there, and answers
     /// its absolute path.
@@ -113,7 +115,7 @@ pub trait Stockroom: Send + Sync {
     /// Copies each of `hashes`' entries to `<hash>.wasm` in the `Code` of the launch numbered `launch`, checking that
     /// its bytes still hash to it. Each is written beside its target and renamed into place once whole; one already
     /// there is left as it is, since a file named for its hash never changes.
-    fn place(&self, launch: u64, hashes: Vec<StoreHash>) -> Keeping<'_>;
+    fn place(&self, launch: u64, hashes: Vec<Digest>) -> Keeping<'_>;
 
     /// Removes the launch copies `copies` name, and the `Code` of each launch `codes` numbers, with all it holds. One
     /// already gone, or never made, is not missed.

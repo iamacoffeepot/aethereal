@@ -1,6 +1,8 @@
 //! The job that copies entries into a launch's `Code` (ADR-0040).
 
-use crate::{Stockroom, StoreHash};
+use aethereal_data::Digest;
+
+use crate::Stockroom;
 use aethereal_actor::{Fault, Job, Runner, Running};
 use aethereal_data::Plain;
 
@@ -12,7 +14,7 @@ pub struct Deliver {
     /// The launch whose `Code` they go in.
     pub launch: u64,
     /// Each distinct entry to copy.
-    pub hashes: Vec<StoreHash>,
+    pub hashes: Vec<Digest>,
 }
 
 /// What the store keeps for a placing it runs: nothing, as it runs one job at a time and keeps the place it is for.

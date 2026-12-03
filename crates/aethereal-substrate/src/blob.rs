@@ -1,7 +1,8 @@
 //! The blobs the engine holds, and the pins that keep each one (ADR-0014).
 
 use aethereal_actor::pins::Change;
-use aethereal_actor::{BlobHash, BlobId, Maker, Puts, Stored};
+use aethereal_actor::{BlobId, Maker, Puts, Stored};
+use aethereal_data::Digest;
 use std::collections::HashMap;
 
 /// The blobs the engine holds, each with its pins, and the budget their bytes come out of (ADR-0014).
@@ -35,7 +36,7 @@ struct Held {
 #[derive(Clone, Copy)]
 enum Content {
     Unhashed,
-    Hashed(BlobHash),
+    Hashed(Digest),
 }
 
 impl Blobs {
@@ -59,7 +60,7 @@ impl Blobs {
 
     /// The hash kept for the blob `id` names, when it is held and something has asked for its hash.
     #[must_use]
-    pub fn hash(&self, id: BlobId) -> Option<BlobHash> {
+    pub fn hash(&self, id: BlobId) -> Option<Digest> {
         match self.held.get(&id.bits())?.content {
             Content::Hashed(hash) => Some(hash),
             Content::Unhashed => None,
@@ -67,11 +68,11 @@ impl Blobs {
     }
 
     /// The hash of the blob `id` names, when it is held: the one kept, or one computed now and kept.
-    pub fn hash_now(&mut self, id: BlobId) -> Option<BlobHash> {
+    pub fn hash_now(&mut self, id: BlobId) -> Option<Digest> {
         let held = self.held.get_mut(&id.bits())?;
         let hash = match held.content {
             Content::Hashed(hash) => hash,
-            Content::Unhashed => BlobHash::of(held.stored.bytes()),
+            Content::Unhashed => Digest::of(held.stored.bytes()),
         };
         held.content = Content::Hashed(hash);
 
@@ -80,7 +81,7 @@ impl Blobs {
 
     /// Every hash kept, in no order.
     #[cfg(test)]
-    pub(crate) fn kept_hashes(&self) -> Vec<BlobHash> {
+    pub(crate) fn kept_hashes(&self) -> Vec<Digest> {
         let kept = self.held.values().map(|held| held.content);
 
         kept.filter_map(|content| match content {

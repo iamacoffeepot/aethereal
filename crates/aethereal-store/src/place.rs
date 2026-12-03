@@ -1,11 +1,13 @@
 //! Placing stored guest modules in a launch's `Code`, where the engine it runs reads them (ADR-0040, ADR-0054).
 
-use crate::{Binary, StoreHash};
+use aethereal_data::Digest;
+
+use crate::Binary;
 use aethereal_data::{FilePath, Plain};
 
 /// The file name of `hash` placed in a launch's `Code`: its 64 lowercase hexadecimal digits followed by `.wasm`.
 #[must_use]
-pub fn module_file(hash: StoreHash) -> String {
+pub fn module_file(hash: Digest) -> String {
     format!("{hash}.wasm")
 }
 

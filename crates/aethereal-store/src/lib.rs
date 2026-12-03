@@ -17,7 +17,6 @@
 //! and `unpin`.
 
 mod check_in;
-mod hash;
 mod hold;
 mod jobs;
 mod launch;
@@ -33,7 +32,6 @@ mod store;
 mod tools;
 
 pub use check_in::{CheckIn, CheckInDropped, CheckedIn, DROP_BOX, DropName, StoredBinary};
-pub use hash::StoreHash;
 pub use hold::{Held, Hold};
 pub use launch::{Binary, Launch, Launched};
 pub use list::{DEFAULT_LIST_LIMIT, Entry, ListStored, Stored, StoredShown};

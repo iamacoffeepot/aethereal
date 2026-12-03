@@ -78,7 +78,7 @@ pub use arena::{ARENA_BYTES, Arena, CARRIED, Payload};
 #[cfg(feature = "std")]
 pub use arena::{PinSource, Pinned};
 pub use ask::{Answer, Answered, AnswersByType, Askable, AskedByType, Asking, Awaited, Unanswered};
-pub use blob::{BlobHash, BlobId, HostPuts, Maker, Puts, Stored};
+pub use blob::{BlobId, HostPuts, Maker, Puts, Stored};
 #[cfg(feature = "std")]
 pub use blob::{Bytes, Pinning, Utf8, pins, within};
 pub use boundary::{

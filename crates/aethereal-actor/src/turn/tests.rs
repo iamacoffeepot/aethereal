@@ -61,7 +61,7 @@ impl Table for Listed {
         None
     }
 
-    fn blob_hash(&self, _: crate::BlobId) -> Option<BlobHash> {
+    fn blob_hash(&self, _: crate::BlobId) -> Option<Digest> {
         None
     }
 
