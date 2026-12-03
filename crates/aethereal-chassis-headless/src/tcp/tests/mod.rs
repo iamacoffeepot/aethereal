@@ -7,7 +7,7 @@ mod unix;
 use super::*;
 use crate::waiting;
 use aethereal_actor::{ActorRef, Answered, Fault, Number, Part, Streams, Turn, actor};
-use aethereal_data::{Bound, Plain, fixed};
+use aethereal_data::{Bound, Plain, bounded};
 use aethereal_substrate::Host;
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_tcp::{
@@ -293,7 +293,7 @@ fn a_frame_dialed_to_a_listener_is_accepted_read_and_echoed_back() -> Result<(),
         panic!("the port is bound");
     };
     harness.tell(streamer, &Follow::Accepting(listener))?;
-    let connect = Connect { host: fixed!("127.0.0.1"), port, framing: FRAMING };
+    let connect = Connect { host: bounded!("127.0.0.1"), port, framing: FRAMING };
     let connected = harness.ask(tcp, &connect)?;
     let Answered::Yes(Connected::Open { connection, .. }) = harness.answer(connected)? else {
         panic!("the dial connects");

@@ -65,7 +65,7 @@ pub fn head(
     }
     let unwritten = headers.iter().find(|header| !writes(header));
     if let Some(header) = unwritten {
-        return Err(Unwritable::Header { name: header.name });
+        return Err(Unwritable::Header { name: header.name.clone() });
     }
     let is_protocol = match switch {
         Switch::Stay => true,
@@ -130,7 +130,7 @@ const fn expects_body(method: Method) -> bool {
 mod tests {
     use super::{Lines, head, room};
     use crate::{Header, Method, Switch, Unwritable};
-    use aethereal_data::fixed;
+    use aethereal_data::{bounded, text};
 
     /// A request of `method` to `path` and `query`, with `headers`.
     const fn request<'r>(method: Method, path: &'r str, query: &'r str, headers: &'r [Header]) -> Lines<'r> {
@@ -151,10 +151,10 @@ mod tests {
         // Catches a query written without its `?` or a `?` written with none, a request without `Host`, which an
         // HTTP/1.1 server refuses, a `POST` with no body written without `Content-Length`, which a server may refuse,
         // a `Content-Length` that is not the body's, and a switch asked without both the headers that ask it.
-        let headers = [Header::new(fixed!("Accept"), "application/json")];
+        let headers = [Header::new(bounded!("Accept"), text!("application/json"))];
         let get = request(Method::Get, "/containers/json", "all=1", &headers);
         let post = request(Method::Post, "/containers/7/attach", "", &[]);
-        let switch = Switch::To { protocol: fixed!("tcp") };
+        let switch = Switch::To { protocol: bounded!("tcp") };
 
         let expected = b"GET /containers/json?all=1 HTTP/1.1\r\nhost: here\r\nAccept: application/json\r\n\r\n";
         assert_eq!(written(get, 0, &Switch::Stay), Ok(expected.to_vec()));
@@ -169,19 +169,19 @@ mod tests {
         // Catches a header the client frames written twice, one in a case it does not check, so the server reads the
         // body or the connection otherwise than the client does; a value that writes a header of its own; a target
         // whose path holds its query or a space that would end the request line; and a protocol that is not a token.
-        let framing = [Header::new(fixed!("Content-Length"), "5")];
-        let spliced = [Header::new(fixed!("x"), "a\r\nhost: elsewhere")];
+        let framing = [Header::new(bounded!("Content-Length"), text!("5"))];
+        let spliced = [Header::new(bounded!("x"), text!("a\r\nhost: elsewhere"))];
         let refused = [
             (request(Method::Get, "/", "", &framing), Switch::Stay),
             (request(Method::Get, "/", "", &spliced), Switch::Stay),
             (request(Method::Get, "/a?b", "", &[]), Switch::Stay),
             (request(Method::Get, "/a b", "", &[]), Switch::Stay),
             (request(Method::Get, "a", "", &[]), Switch::Stay),
-            (request(Method::Get, "/", "", &[]), Switch::To { protocol: fixed!("tcp\r\nx: y") }),
+            (request(Method::Get, "/", "", &[]), Switch::To { protocol: bounded!("tcp\r\nx: y") }),
         ];
         let why = [
-            Unwritable::Header { name: fixed!("Content-Length") },
-            Unwritable::Header { name: fixed!("x") },
+            Unwritable::Header { name: bounded!("Content-Length") },
+            Unwritable::Header { name: bounded!("x") },
             Unwritable::Target,
             Unwritable::Target,
             Unwritable::Target,

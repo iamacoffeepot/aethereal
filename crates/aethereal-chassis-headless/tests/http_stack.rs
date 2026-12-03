@@ -7,7 +7,7 @@ use aethereal_actor::{
 };
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
-use aethereal_data::{Bound, KindId, Plain, fixed};
+use aethereal_data::{Bound, KindId, Plain, Str, bounded, text};
 use aethereal_http::stack::{
     BodyHandle, BodyPart, BodyRead, Credentials, FromStack, Gathered, Head, Inbound, InboundBody, InboundPart, Inward,
     Layer, LayerForm, Leaving, Outbound, OutboundBody, OutboundPart, Outward, PartStep, Refused, Request, Response,
@@ -60,7 +60,7 @@ impl Layer for Count {
     }
 
     fn outbound(&mut self, _: &Head, leaving: &mut Leaving<'_>) {
-        leaving.head().headers.push(Header::new(fixed!("x-request"), &self.requests.to_string()));
+        leaving.head().headers.push(Header::new(bounded!("x-request"), text!("{}", self.requests)));
     }
 }
 
@@ -137,8 +137,8 @@ impl Echo {
     ) -> Result<(), Fault> {
         let response = match gathered {
             Answered::Yes(Gathered::Whole(body)) => {
-                let mut echoed = Response::new(Status::Ok, "text/plain", body);
-                echoed.headers.push(Header::new(fixed!("x-attached"), &request.to_string()));
+                let mut echoed = Response::new(Status::Ok, text!("text/plain"), body);
+                echoed.headers.push(Header::new(bounded!("x-attached"), text!("{}", request)));
                 echoed
             }
             Answered::Yes(Gathered::TooLarge) => Response::empty(Status::ContentTooLarge),
@@ -242,7 +242,7 @@ impl Fickle {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 struct Caller {
     request: u32,
-    user: String,
+    user: Str,
 }
 
 /// [`Gate`]'s settings: none.
@@ -292,7 +292,7 @@ impl Gate {
     ) -> Result<Reply<Inward<Caller>>, Fault> {
         let inward = match &head.credentials {
             Credentials::Bearer { token } if token == "open" => {
-                Inward::Pass(Caller { request: seen.request, user: String::from("open") })
+                Inward::Pass(Caller { request: seen.request, user: text!("open") })
             }
             Credentials::Bearer { token } if token == "wait" => {
                 let (held, later) = turn.hold();
@@ -309,7 +309,7 @@ impl Gate {
     fn outbound(&mut self, outbound: Outbound, _: &mut Turn<'_, Self, FromStack>) -> Result<Outward, Fault> {
         let mut response = outbound.response;
         response.headers.retain(|header| header.name != "x-gate");
-        response.headers.push(Header::new(fixed!("x-gate"), "passed"));
+        response.headers.push(Header::new(bounded!("x-gate"), text!("passed")));
 
         Ok(Outward::Pass(response))
     }
@@ -319,7 +319,7 @@ impl Gate {
         match order {
             GateOrder::Release => {
                 for Waiting { held, seen } in self.held.drain(..) {
-                    let caller = Caller { request: seen.request, user: String::from("wait") };
+                    let caller = Caller { request: seen.request, user: text!("wait") };
                     turn.answer(held, &Inward::Pass(caller))?;
                 }
             }
@@ -344,7 +344,7 @@ impl Layer for Tag {
     type Out = Caller;
 
     fn inbound(&mut self, _: &Head, caller: Caller) -> Step<Caller> {
-        Step::Pass(Caller { user: format!("{}+tag", caller.user), ..caller })
+        Step::Pass(Caller { user: text!("{}+tag", caller.user), ..caller })
     }
 
     fn inbound_body(&mut self, part: &mut BodyPart<'_>) {
@@ -445,10 +445,10 @@ impl Mirror {
     ) -> Result<(), Fault> {
         let response = match gathered {
             Answered::Yes(Gathered::Whole(body)) => {
-                let mut mirrored = Response::new(Status::Ok, "text/plain", body);
-                mirrored.headers.push(Header::new(fixed!("x-user"), &caller.user));
-                mirrored.headers.push(Header::new(fixed!("x-attached"), &caller.request.to_string()));
-                mirrored.headers.push(Header::new(fixed!("x-gate"), "unseen"));
+                let mut mirrored = Response::new(Status::Ok, text!("text/plain"), body);
+                mirrored.headers.push(Header::new(bounded!("x-user"), caller.user.clone()));
+                mirrored.headers.push(Header::new(bounded!("x-attached"), text!("{}", caller.request)));
+                mirrored.headers.push(Header::new(bounded!("x-gate"), text!("unseen")));
                 mirrored
             }
             Answered::Yes(_) | Answered::No(_) => Response::empty(Status::BadRequest),
@@ -482,7 +482,7 @@ impl Shelf {
     fn request(&mut self, _: Request<Seen, ()>, _: &mut Turn<'_, Self, FromStack>) -> Result<Response, Fault> {
         self.asked += 1;
         let mut response = Response::empty(Status::Ok);
-        response.headers.push(Header::new(fixed!("x-handler"), "shelf"));
+        response.headers.push(Header::new(bounded!("x-handler"), text!("shelf")));
 
         Ok(response)
     }
@@ -559,8 +559,8 @@ impl Item {
         _: &mut Turn<'_, Self, FromStack>,
     ) -> Result<Response, Fault> {
         let mut response = Response::empty(Status::Ok);
-        response.headers.push(Header::new(fixed!("x-item"), &self.number.to_string()));
-        response.headers.push(Header::new(fixed!("x-captured"), &request.captures.number.to_string()));
+        response.headers.push(Header::new(bounded!("x-item"), text!("{}", self.number)));
+        response.headers.push(Header::new(bounded!("x-captured"), text!("{}", request.captures.number)));
 
         Ok(response)
     }
@@ -1546,7 +1546,7 @@ impl Drain {
         };
         let response = turn.put(self.bytes.clone()).map_or_else(
             |_| Response::empty(Status::InternalServerError),
-            |body| Response::new(Status::Ok, "text/plain", body),
+            |body| Response::new(Status::Ok, text!("text/plain"), body),
         );
 
         Ok(turn.answer(held, &response)?)
@@ -1615,7 +1615,7 @@ impl Serve {
     fn request(&mut self, _: Request<(), ()>, turn: &mut Turn<'_, Self, FromStack>) -> Result<Response, Fault> {
         let source = turn.me().protocol();
         let body = ResponseBody::Streamed(StreamedBody { source, body: 1, length: self.plan.length });
-        let headers = vec![Header::new(fixed!("content-type"), "text/plain")];
+        let headers = vec![Header::new(bounded!("content-type"), text!("text/plain"))];
 
         Ok(Response { status: Status::Ok, headers, body })
     }

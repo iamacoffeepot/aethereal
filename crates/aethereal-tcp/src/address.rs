@@ -1,6 +1,6 @@
 //! Where a connection reaches, as plain data: a peer's address, and a Unix socket's path (ADR-0033).
 
-use aethereal_data::{FixedStr, Plain};
+use aethereal_data::{BoundedStr, Plain};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 /// An IPv4 or IPv6 address and a port: the other end of a connection.
@@ -34,8 +34,9 @@ impl From<SocketAddress> for SocketAddr {
 /// The most bytes of a host's name, a DNS name's 253 and room to spare (RFC 1035 §2.3.4, ADR-0062).
 pub const HOST_NAME_BYTES: usize = 255;
 
-/// A host's name, or an address written out, held inline so a connect carries no heap text (ADR-0062).
-pub type HostName = FixedStr<HOST_NAME_BYTES>;
+/// A host's name, or an address written out: a `Str` of at most [`HOST_NAME_BYTES`], 32 bytes in a connect and inline
+/// up to 30, as nearly every name is (ADR-0062).
+pub type HostName = BoundedStr<HOST_NAME_BYTES>;
 
 /// The most bytes a Unix socket's address holds of its path, `sun_path`: 108 on Linux, and 104 on macOS and the BSDs,
 /// counting the zero that ends the path.
@@ -51,7 +52,7 @@ const SUN_PATH_BYTES: usize = 104;
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.tcp.socket_path")]
 pub struct SocketPath {
-    path: FixedStr<{ Self::MOST_BYTES }>,
+    path: BoundedStr<{ Self::MOST_BYTES }>,
 }
 
 /// Why no Unix socket can be reached at a path. A path is refused whole, never cut to fit.
@@ -79,7 +80,7 @@ impl SocketPath {
     pub fn new(path: &str) -> Result<Self, Unaddressable> {
         check(path)?;
         // `check` refused a path past `MOST_BYTES`, so this fits.
-        let path = FixedStr::try_from_str(path).map_err(|_| Unaddressable::too_long(path.len()))?;
+        let path = BoundedStr::try_from_str(path).map_err(|_| Unaddressable::too_long(path.len()))?;
 
         Ok(Self { path })
     }
@@ -93,7 +94,7 @@ impl SocketPath {
 
     /// The path's text.
     #[must_use]
-    pub const fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &str {
         self.path.as_str()
     }
 }
@@ -127,7 +128,7 @@ fn check(path: &str) -> Result<(), Unaddressable> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aethereal_data::fixed;
+    use aethereal_data::bounded;
 
     /// A path of `bytes` bytes: the root, then `s` to its end.
     fn path_of(bytes: usize) -> String {
@@ -154,7 +155,7 @@ mod tests {
     #[test]
     fn a_path_that_came_in_mail_is_checked_again() {
         // Catches a root that trusts a path because its type says it was checked: decoded mail never passed `new`.
-        let decoded = SocketPath { path: fixed!("docker.sock") };
+        let decoded = SocketPath { path: bounded!("docker.sock") };
 
         assert_eq!(decoded.checked(), Err(Unaddressable::Relative));
     }

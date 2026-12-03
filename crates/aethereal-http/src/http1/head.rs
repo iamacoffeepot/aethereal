@@ -3,6 +3,7 @@
 //! them, and a client a status line.
 
 use crate::{Header, HeaderName};
+use aethereal_data::Str;
 use core::ops::Range;
 use core::str;
 
@@ -88,11 +89,10 @@ pub fn header(line: &[u8]) -> Result<Header, Malformed> {
         return Err(Malformed);
     }
     // A token is ASCII, so it reads as text; a name past the most a header's name holds is refused, never cut.
-    let mut name = str::from_utf8(name).ok().and_then(|name| HeaderName::try_from_str(name).ok()).ok_or(Malformed)?;
-    name.make_ascii_lowercase();
-    let value = String::from_utf8(value.to_vec()).map_err(|_| Malformed)?;
+    let name = str::from_utf8(name).ok().and_then(|name| HeaderName::try_from_str(name).ok()).ok_or(Malformed)?;
+    let value = str::from_utf8(value).map_err(|_| Malformed)?;
 
-    Ok(Header { name, value })
+    Ok(Header { name: name.to_ascii_lowercase(), value: Str::copy_str(value) })
 }
 
 /// The body's length by its one `Content-Length`, the most a `u64` holds when it is longer: none when the head has no

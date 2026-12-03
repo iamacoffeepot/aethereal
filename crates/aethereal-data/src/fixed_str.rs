@@ -31,7 +31,7 @@ pub struct FixedStr<const N: usize> {
     bytes: [u8; N],
 }
 
-/// Text longer than the [`FixedStr`] made of it holds (ADR-0062).
+/// Text longer than the [`FixedStr`] or [`BoundedStr`](crate::BoundedStr) made of it holds (ADR-0062).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TooLong {
     length: usize,
@@ -39,6 +39,11 @@ pub struct TooLong {
 }
 
 impl TooLong {
+    /// Text of `length` bytes, refused by a string holding at most `capacity`.
+    pub(crate) const fn new(length: usize, capacity: usize) -> Self {
+        Self { length, capacity }
+    }
+
     /// The bytes of the text refused.
     #[must_use]
     pub const fn length(&self) -> usize {
@@ -54,7 +59,7 @@ impl TooLong {
 
 impl fmt::Display for TooLong {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "text of {} bytes is longer than the {} a fixed string holds", self.length, self.capacity)
+        write!(f, "text of {} bytes is longer than the {} the string holds", self.length, self.capacity)
     }
 }
 

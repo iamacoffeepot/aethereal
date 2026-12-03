@@ -7,7 +7,7 @@ use super::{
     Listed, ReadVariable, Remove, Start, Stop, Unwritable, VariableRead, VolumeCreated, reply,
 };
 use aethereal_actor::{ActorRef, Answered, Bytes, Due, Fault, Held, Refused, Reply, Turn};
-use aethereal_data::{Bound, fixed};
+use aethereal_data::{Bound, Str, bounded, text};
 use aethereal_http::Reply as HttpReply;
 use aethereal_http::{Client, Failure, Fetch, Fetched, Header, Outgoing};
 use aethereal_tcp::Shut;
@@ -277,9 +277,9 @@ pub(super) fn outgoing(turn: &mut Turn<'_, Docker>, call: Call) -> Result<Outgoi
     let Call { method, path, query, body } = call;
     let (headers, bytes) = match body {
         Body::Empty => (Vec::new(), Vec::new()),
-        Body::Json(json) => (vec![Header::new(fixed!("content-type"), "application/json")], json.into_bytes()),
+        Body::Json(json) => (vec![Header::new(bounded!("content-type"), text!("application/json"))], json.into_bytes()),
     };
     let body = turn.put(bytes)?;
 
-    Ok(Outgoing { method, path, query, headers, body })
+    Ok(Outgoing { method, path: Str::from_owned(path), query: Str::from_owned(query), headers, body })
 }

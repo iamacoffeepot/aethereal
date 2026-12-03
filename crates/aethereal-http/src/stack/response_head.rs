@@ -54,7 +54,7 @@ pub fn head(status: Status, headers: &[Header], frame: Frame, closes: bool, head
     for header in headers {
         let writes = writes(&header.name, &header.value);
         if !writes {
-            dropped.push(header.name);
+            dropped.push(header.name.clone());
             continue;
         }
         head.extend_from_slice(format!("{}: {}\r\n", header.name, header.value).as_bytes());
@@ -87,13 +87,13 @@ fn writes(name: &str, value: &str) -> bool {
 mod tests {
     use super::{Frame, head, room};
     use crate::{Header, Status};
-    use aethereal_data::fixed;
+    use aethereal_data::{bounded, text};
 
     #[test]
     fn a_head_names_its_body_without_holding_it() {
         // Catches a `Content-Length` that is not the body's, a head written without its blank line, and a head that
         // outgrows the room it is given.
-        let headers = [Header::new(fixed!("content-type"), "text/plain")];
+        let headers = [Header::new(bounded!("content-type"), text!("text/plain"))];
         let mut written = Vec::with_capacity(room(&headers));
 
         head(Status::Ok, &headers, Frame::Length(5), true, &mut written);

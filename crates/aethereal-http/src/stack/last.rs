@@ -9,7 +9,7 @@ use aethereal_actor::{
     Actor, ActorRef, Actors, Admits, Answer, AnswersByType, ChildOf, DependsOn, Due, Fault, Handled, Handles, PathTo,
     Receives, Turn, Within,
 };
-use aethereal_data::{Decode, Encode, Kind, Plain};
+use aethereal_data::{Decode, Encode, Kind, Plain, Str};
 use aethereal_tcp::SocketAddress;
 
 /// The last layer of a stack, as the stack holds it: the handler, `ActorRef<H>`, asked every request its layers pass,
@@ -50,8 +50,8 @@ pub struct Reach {
 #[derive(Debug)]
 pub struct Unrouted<A> {
     pub method: Method,
-    pub path: String,
-    pub query: String,
+    pub path: Str,
+    pub query: Str,
     pub headers: Vec<crate::Header>,
     pub attached: A,
     pub body: BodyHandle,
