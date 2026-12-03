@@ -1,6 +1,7 @@
 //! What the sessions capability is asked, and what it answers (ADR-0057). Each is plain, so the hub's tools take an
 //! ask as their input and answer what it answers.
 
+use super::effort::Effort;
 use super::row::SessionRow;
 use super::settings::{BOOTSTRAP_FAILED, BOOTSTRAP_OVERDUE};
 use super::transcript::{Ended, Numbered};
@@ -9,13 +10,17 @@ use aethereal_actor::Time;
 use aethereal_data::Plain;
 use core::fmt;
 
-/// Asked: open a new session, named `name`. Answered once its container runs, or why it does not.
+/// Asked: open a new session, named `name`, its Claude Code spending `effort` on each turn. Answered once its container
+/// runs, or why it does not.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.sessions.new_session")]
 pub struct NewSession {
     /// What the session is called where it is listed: only shown, and never part of its container.
     #[flag(position)]
     pub name: String,
+    /// The effort its Claude Code spends on each turn, kept for its every run: none for the setting `sessions.effort`.
+    #[flag]
+    pub effort: Option<Effort>,
 }
 
 /// Asked: write `text` to the session as a user's message. A hibernating session is woken; one with a turn running

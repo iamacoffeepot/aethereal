@@ -6,8 +6,9 @@
 #[cfg(test)]
 mod tests;
 
+use super::effort::Effort;
 use crate::ContainerId;
-use aethereal_data::Plain;
+use aethereal_data::{Budget, DecodeError, Plain, from_bytes};
 
 /// A session as the hub keeps it on disk.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -19,6 +20,43 @@ pub struct Record {
     /// How many containers it has run in, each a run.
     pub runs: u32,
     pub kept: Standing,
+    /// The effort its Claude Code spends on each turn, as it was opened: none for the setting `sessions.effort`. Last,
+    /// so a record written before there was one is read as one without it, [`Record::read`].
+    pub effort: Option<Effort>,
+}
+
+/// A record as a hub wrote it before a session kept its effort: a [`Record`] without its last field, read by the place
+/// of each field as a record is.
+#[derive(Plain)]
+struct Effortless {
+    name: String,
+    conversation: Conversation,
+    runs: u32,
+    kept: Standing,
+}
+
+impl Record {
+    /// The record `bytes` hold, each read allocating at most `most_bytes`: as this hub writes one, or as a hub wrote one before a session kept its
+    /// effort, which reads as one opened with none. A record is read by the place of each field, and the two differ
+    /// only in the effort after the last, so bytes of one never read as the other: an earlier record ends where the
+    /// effort would begin, and a record of now holds bytes after an earlier one's end.
+    ///
+    /// # Errors
+    ///
+    /// Why the bytes read as neither: the error of reading them as a record of now.
+    pub fn read(bytes: &[u8], most_bytes: usize) -> Result<Self, DecodeError> {
+        let now = from_bytes::<Self>(bytes, &mut Budget::new(most_bytes));
+        let Err(why) = now else {
+            return now;
+        };
+        let Ok(Effortless { name, conversation, runs, kept }) =
+            from_bytes::<Effortless>(bytes, &mut Budget::new(most_bytes))
+        else {
+            return Err(why);
+        };
+
+        Ok(Self { name, conversation, runs, kept, effort: None })
+    }
 }
 
 /// The conversation Claude Code keeps for a session, in the session's home.

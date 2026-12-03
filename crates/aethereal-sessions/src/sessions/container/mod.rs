@@ -7,6 +7,7 @@
 mod tests;
 
 use super::Bearer;
+use super::effort::Effort;
 use super::record::Conversation;
 use super::settings::{
     BOOTSTRAP_LABEL, CARGO, CLAUDE, HOME, SCCACHE, SESSION_LABEL, START, SessionsSettings, TARGET, Unlabelled,
@@ -32,11 +33,14 @@ pub const GIT_URL_VARIABLE: &str = "AETHEREAL_GIT_URL";
 pub const BOOTSTRAP_SECS_VARIABLE: &str = "AETHEREAL_BOOTSTRAP_SECS";
 
 /// What a session's Claude Code container is made for: the session, its run, the conversation it carries on, the
-/// credential's variables, the bearer of its route to the hub's tools, and the absolute path of its drop box.
+/// effort it was opened with, the credential's variables, the bearer of its route to the hub's tools, and the absolute
+/// path of its drop box.
 pub struct Made<'a> {
     pub session: u32,
     pub run: u32,
     pub conversation: &'a Conversation,
+    /// The effort the session was opened with: none for the settings'.
+    pub effort: Option<Effort>,
     pub env: Vec<Variable>,
     pub bearer: Bearer,
     pub drop_box: String,
@@ -164,7 +168,7 @@ pub fn bootstrap(settings: &SessionsSettings, session: u32, run: u32, bearer: Be
 ///
 /// As [`Unmade`] says.
 pub fn spec(settings: &SessionsSettings, made: Made<'_>) -> Result<ContainerSpec, Unmade> {
-    let Made { session, run, conversation, env, bearer, drop_box } = made;
+    let Made { session, run, conversation, effort, env, bearer, drop_box } = made;
     let places = [("HOME", HOME), ("CARGO_HOME", CARGO), ("CARGO_TARGET_DIR", TARGET)];
     let mut variables: Vec<Variable> =
         places.map(|(name, value)| Variable { name: String::from(name), value: String::from(value) }).to_vec();
@@ -189,7 +193,7 @@ pub fn spec(settings: &SessionsSettings, made: Made<'_>) -> Result<ContainerSpec
         image: settings.image.clone(),
         user: settings.user.clone(),
         working_dir: String::from(HOME),
-        command: command(settings, conversation),
+        command: command(settings, conversation, effort),
         env: variables,
         // Claude Code is in the image, so nothing of the machine is bound in but the session's drop box, which the
         // store reads only what the session puts in, never following a link.
@@ -227,9 +231,11 @@ fn variable(name: &str, value: String) -> Variable {
 }
 
 /// Claude Code in print mode, reading and writing stream-json, on the settings' model, its permissions skipped as the
-/// container is the sandbox, told where it is by the settings' prompt, resuming the conversation Claude named, and
-/// reaching the hub's tools when the settings name them. Its work tree was readied by the run's bootstrap container.
-fn command(settings: &SessionsSettings, conversation: &Conversation) -> Vec<String> {
+/// container is the sandbox, told where it is by the settings' prompt, spending the session's `effort`, or the
+/// settings' when the session was opened with none, and Claude Code's own default when neither names one, resuming
+/// the conversation Claude named, and reaching the hub's tools when the settings name them. Its work tree was readied
+/// by the run's bootstrap container.
+fn command(settings: &SessionsSettings, conversation: &Conversation, effort: Option<Effort>) -> Vec<String> {
     let words = [
         CLAUDE,
         "-p",
@@ -245,6 +251,9 @@ fn command(settings: &SessionsSettings, conversation: &Conversation) -> Vec<Stri
         &settings.prompt,
     ];
     let mut command: Vec<String> = words.iter().map(|word| String::from(*word)).collect();
+    if let Some(effort) = effort.or(settings.effort) {
+        command.extend([String::from("--effort"), String::from(effort.as_str())]);
+    }
     if let Conversation::Begun(id) = conversation {
         command.extend([String::from("--resume"), id.clone()]);
     }

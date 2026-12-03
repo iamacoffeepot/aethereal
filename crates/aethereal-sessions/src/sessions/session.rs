@@ -2,6 +2,7 @@
 
 use super::asked::Asker;
 use super::asks::{Archived, Opened};
+use super::effort::Effort;
 use super::output::Reading;
 use super::record::{Conversation, Record, Standing};
 use super::row::{Connection, SessionRow, State};
@@ -18,6 +19,8 @@ use std::collections::BTreeSet;
 pub(super) struct Session {
     pub name: String,
     pub conversation: Conversation,
+    /// The effort its Claude Code spends on each turn, fixed as it was opened: none for the settings'.
+    pub effort: Option<Effort>,
     /// How many containers it has run in.
     pub runs: u32,
     pub transcript: Transcript,
@@ -153,11 +156,13 @@ pub(super) enum Activity {
 }
 
 impl Session {
-    /// A new session named `name`, about to start its first container, `opener` answered once it runs.
-    pub fn new(name: String, opener: Asker<Opened>) -> Self {
+    /// A new session named `name`, its Claude Code spending `effort`, about to start its first container, `opener`
+    /// answered once it runs.
+    pub fn new(name: String, effort: Option<Effort>, opener: Asker<Opened>) -> Self {
         Self {
             name,
             conversation: Conversation::Unbegun,
+            effort,
             runs: 1,
             transcript: Transcript::new(),
             life: Life::Starting {
@@ -247,7 +252,13 @@ impl Session {
             Life::Archived => Standing::Archived,
         };
 
-        Record { name: self.name.clone(), conversation: self.conversation.clone(), runs: self.runs, kept }
+        Record {
+            name: self.name.clone(),
+            conversation: self.conversation.clone(),
+            runs: self.runs,
+            kept,
+            effort: self.effort,
+        }
     }
 
     /// What its record's write, as it stands, lets go ahead once it lands, as the session numbered `session`: the

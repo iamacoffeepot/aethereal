@@ -1,6 +1,7 @@
 //! The sessions capability's settings (ADR-0028, ADR-0057): everything a session's container is made from, its
 //! limits, and how an idle session is wound down.
 
+use super::effort::Effort;
 use crate::Label;
 use aethereal_data::Plain;
 use core::error::Error;
@@ -70,6 +71,11 @@ pub struct SessionsSettings {
     /// The model each session runs, stated as print mode otherwise picks its own.
     #[flag]
     pub model: String,
+    /// The effort each session's Claude Code spends on a turn, given to it as `--effort`, unless the session was opened
+    /// with its own: none for Claude Code's own default, when no `--effort` is given. A flag names it as Claude Code
+    /// does, `high`, and a level it does not take is refused as the settings are read.
+    #[flag]
+    pub effort: Option<Effort>,
     /// The user each container's process runs as, `uid:gid`: the one the image was built for, which owns the
     /// directories its volumes are mounted at.
     #[flag]
@@ -143,6 +149,7 @@ impl Default for SessionsSettings {
             credential: String::from("sessions/claude.env"),
             image: String::from("aethereal-session"),
             model: String::from("opus"),
+            effort: None,
             user: String::from("1000:1000"),
             hub_url: String::from("http://172.17.0.1:8893/mcp"),
             git_url: String::from("http://172.17.0.1:8893/git"),

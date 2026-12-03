@@ -318,9 +318,10 @@ impl Sessions {
         let made = match stage {
             Stage::Bootstrap => bootstrap(&self.settings, session, run, bearer),
             Stage::Claude => {
-                let conversation =
-                    self.held.get(&session).map_or(Conversation::Unbegun, |held| held.conversation.clone());
-                spec(&self.settings, Made { session, run, conversation: &conversation, env, bearer, drop_box })
+                let held = self.held.get(&session);
+                let conversation = held.map_or(Conversation::Unbegun, |held| held.conversation.clone());
+                let effort = held.and_then(|held| held.effort);
+                spec(&self.settings, Made { session, run, conversation: &conversation, effort, env, bearer, drop_box })
             }
         };
         let spec = match made {
