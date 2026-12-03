@@ -10,7 +10,7 @@ use aethereal_http::stack::{Binding, Listened, Serving, StackSettings};
 use aethereal_mcp::Mcp;
 use aethereal_sessions::Sessions;
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
-use aethereal_tcp::{Interface, Listening};
+use aethereal_tcp::{Interface, InterfaceAddress, Listening};
 use aethereal_tools::Caller;
 
 /// The layers of the sessions' stack: `Sessions` says which session's bearer a request bears, or refuses it, and it
@@ -63,7 +63,7 @@ impl Receives<Answer<Listening, Binding>> for ContainerStack {
 pub fn defaults() -> StackSettings {
     StackSettings {
         port: 8893,
-        interface: Interface::At(String::from("172.17.0.1")),
+        interface: Interface::At(InterfaceAddress::from_static("172.17.0.1")),
         chunk_bytes: 256 * 1024,
         window: 8,
         ..StackSettings::default()

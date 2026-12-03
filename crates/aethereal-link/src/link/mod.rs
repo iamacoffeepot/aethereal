@@ -6,7 +6,7 @@ mod chat;
 mod settings;
 
 pub use chat::{Listen, Listening, SessionGrant};
-pub use settings::{LinkConfig, LinkSettings, NoToken};
+pub use settings::{LinkConfig, LinkSettings, NoToken, Unlinkable};
 
 use chat::Shown;
 
@@ -474,9 +474,5 @@ impl Link {
 
 /// What dials the hub `config` names.
 fn connect(config: &LinkConfig) -> Connect {
-    Connect {
-        host: config.hub.clone(),
-        port: config.port,
-        framing: Framing::LengthPrefixed { most_bytes: config.most_bytes },
-    }
+    Connect { host: config.hub, port: config.port, framing: Framing::LengthPrefixed { most_bytes: config.most_bytes } }
 }

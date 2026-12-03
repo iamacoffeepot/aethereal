@@ -312,7 +312,7 @@ impl Sockets {
         let Ok(listener) = UnixListener::bind(&file) else {
             panic!("the test binds its socket");
         };
-        let Ok(path) = SocketPath::new(file.display().to_string()) else {
+        let Ok(path) = SocketPath::new(&file.display().to_string()) else {
             panic!("the test's socket path is absolute and fits a socket's address");
         };
 

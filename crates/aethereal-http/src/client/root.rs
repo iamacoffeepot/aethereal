@@ -4,9 +4,11 @@
 use crate::http1::fit::{BlobBytesTooLow, ReadLimitTooLow};
 use crate::{Client, ClientConfig, HttpSettings};
 use aethereal_actor::{ActorRef, Answered, Ended, Fault, Held, Spawn, Turn, actor, path};
-use aethereal_data::{Bound, FixedStr, Plain};
+use aethereal_data::{Bound, Plain};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_tcp::{self as tcp, ConnectUnix, ConnectedUnix, Dialed, Framing, Shut, SocketPath, Tcp, Unaddressable};
+/// A host's name, as `Tcp` dials it, and the `Host` a client writes for it, which adds its port to fit the same bytes.
+pub use aethereal_tcp::{HOST_NAME_BYTES, HostName};
 use core::fmt::Write as _;
 use std::collections::BTreeMap;
 
@@ -17,13 +19,6 @@ use std::collections::BTreeMap;
 pub struct Connect {
     pub peer: Peer,
 }
-
-/// The most bytes of a host's name, a DNS name's 253 and room to spare, and of the `Host` a client writes for it, which
-/// adds its port (RFC 1035 §2.3.4, ADR-0062).
-pub const HOST_NAME_BYTES: usize = 255;
-
-/// A host's name, or an address written out, held inline (ADR-0062).
-pub type HostName = FixedStr<HOST_NAME_BYTES>;
 
 /// Where a server is.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -177,8 +172,6 @@ impl Http {
         self.next += 1;
         match connect.peer {
             Peer::Tcp { host, port } => {
-                // `Tcp`'s own connect still names its host as a `String`: it is migrated with `Tcp`'s mail.
-                let host = String::from(host.as_str());
                 turn.to(path::<Tcp>(())).ask(&tcp::Connect { host, port, framing }, &Reaching { number })?;
             }
             Peer::Unix { path: socket } => {

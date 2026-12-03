@@ -1,6 +1,6 @@
 //! The jobs that dial out, over TCP or to a Unix socket: made by the TCP capability's root alone (ADR-0033).
 
-use crate::{Dialer, Socket, SocketAddress, Undialed};
+use crate::{Dialer, HostName, Socket, SocketAddress, SocketPath, Undialed};
 use aethereal_actor::{Fault, Given, Job, Runner, Running};
 use aethereal_data::{Bound, Plain};
 #[cfg(unix)]
@@ -12,12 +12,12 @@ use std::path::Path;
 #[derive(Plain)]
 #[kind(name = "aether.tcp.dial")]
 pub struct Dial {
-    host: String,
+    host: HostName,
     port: u16,
 }
 
 impl Dial {
-    pub const fn new(host: String, port: u16) -> Self {
+    pub const fn new(host: HostName, port: u16) -> Self {
         Self { host, port }
     }
 }
@@ -66,11 +66,11 @@ impl Job for Dial {
 #[derive(Plain)]
 #[kind(name = "aether.tcp.dial_unix")]
 pub struct DialUnix {
-    path: String,
+    path: SocketPath,
 }
 
 impl DialUnix {
-    pub const fn new(path: String) -> Self {
+    pub const fn new(path: SocketPath) -> Self {
         Self { path }
     }
 }
@@ -99,7 +99,7 @@ impl Job for DialUnix {
         let Some(dialer) = job.service::<dyn Dialer>() else {
             return Ok(ReachedUnix::Unavailable);
         };
-        let connected = dialer.dial_unix(Path::new(&self.path)).await;
+        let connected = dialer.dial_unix(Path::new(self.path.as_str())).await;
         let reached = match connected {
             Ok(stream) => ReachedUnix::Open { socket: job.hand(Socket::Unix(stream)) },
             Err(Undialed::Unresolved) => ReachedUnix::Missing,

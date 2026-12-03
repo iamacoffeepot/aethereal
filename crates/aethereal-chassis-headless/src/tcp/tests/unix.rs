@@ -30,7 +30,7 @@ impl Sockets {
 
     /// The socket `name` in the directory, as the root is asked to dial it.
     fn path(&self, name: &str) -> SocketPath {
-        let Ok(path) = SocketPath::new(self.file(name).display().to_string()) else {
+        let Ok(path) = SocketPath::new(&self.file(name).display().to_string()) else {
             panic!("the test's socket path is absolute and fits a socket's address");
         };
 

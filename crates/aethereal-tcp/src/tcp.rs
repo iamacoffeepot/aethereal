@@ -2,17 +2,24 @@
 
 use crate::dial::{Dial, DialUnix, Reached, ReachedUnix};
 use crate::{
-    BoundSocket, ConnectionConfig, Dialed, Framing, Listener, ListenerConfig, Shut, Socket, SocketAddress, SocketPath,
-    Unaddressable,
+    BoundSocket, ConnectionConfig, Dialed, Framing, HostName, Listener, ListenerConfig, Shut, Socket, SocketAddress,
+    SocketPath, Unaddressable,
 };
 use aethereal_actor::{ActorRef, Answered, Ended, Fault, Given, Held, Reply, Spawn, Turn, actor};
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, FixedStr, Plain};
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::net::{IpAddr, TcpListener};
 
 /// This machine's loopback, as [`Interface::Loopback`] binds it.
 const LOOPBACK: &str = "127.0.0.1";
+
+/// The most bytes of an interface's address written out: an IPv6 address with an IPv4 tail, as `INET6_ADDRSTRLEN`
+/// holds it less the zero that ends it.
+pub const INTERFACE_ADDRESS_BYTES: usize = 45;
+
+/// An interface's address written out, held inline (ADR-0062).
+pub type InterfaceAddress = FixedStr<INTERFACE_ADDRESS_BYTES>;
 
 /// What an actor asks the root to listen on: a port, 0 for any the host picks, the interface it is bound on, and how
 /// the connections it accepts frame what they read.
@@ -34,7 +41,7 @@ pub enum Interface {
     /// may reach.
     Loopback,
     /// The address written out, as one of the settings is.
-    At(String),
+    At(InterfaceAddress),
 }
 
 /// What a listen came to.
@@ -56,7 +63,7 @@ pub enum Listening {
 #[derive(Debug, Plain)]
 #[kind(name = "aether.tcp.connect")]
 pub struct Connect {
-    pub host: String,
+    pub host: HostName,
     pub port: u16,
     pub framing: Framing,
 }
@@ -108,7 +115,7 @@ pub enum ConnectedUnix {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.tcp.config")]
 pub struct TcpConfig {
-    pub interface: String,
+    pub interface: InterfaceAddress,
     pub most_listeners: u32,
     pub most_connections: u32,
     pub most_unsent_bytes: u32,
@@ -207,7 +214,7 @@ impl Tcp {
     #[request]
     fn connect_unix(&mut self, connect: ConnectUnix, turn: &mut Turn<'_, Self>) -> Result<Reply<ConnectedUnix>, Fault> {
         let path = match connect.path.checked() {
-            Ok(path) => String::from(path),
+            Ok(path) => path,
             Err(why) => return Ok(Reply::Now(ConnectedUnix::Unaddressable(why))),
         };
         if self.is_full() {

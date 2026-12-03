@@ -126,7 +126,9 @@ impl Bootstrap<Headless> for Tcp {
             let readiness = cx.host().readiness();
             cx.serve(readiness);
         }
-        cx.begin(&(), settings.config())?;
+        // An interface longer than any address written out could never be bound.
+        let config = settings.config().map_err(|why| Unbuilt::Failed(Box::new(why)))?;
+        cx.begin(&(), config)?;
 
         Ok(())
     }

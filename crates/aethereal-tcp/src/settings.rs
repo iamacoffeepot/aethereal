@@ -1,7 +1,7 @@
 //! The TCP capability's settings (ADR-0028, ADR-0033).
 
-use crate::TcpConfig;
-use aethereal_data::Plain;
+use crate::{InterfaceAddress, TcpConfig};
+use aethereal_data::{Plain, TooLong};
 
 /// The TCP capability's section, `tcp`: where listeners bind, its limits, and how its host dials (ADR-0033).
 #[derive(Plain, Debug, Clone, PartialEq, Eq)]
@@ -43,13 +43,16 @@ impl Default for TcpSettings {
 
 impl TcpSettings {
     /// What the root is made from: the settings that are its, and not its host's.
-    #[must_use]
-    pub fn config(&self) -> TcpConfig {
-        TcpConfig {
-            interface: self.interface.clone(),
+    ///
+    /// # Errors
+    ///
+    /// [`TooLong`] when `interface` is longer than any address written out, which the root could never bind.
+    pub fn config(&self) -> Result<TcpConfig, TooLong> {
+        Ok(TcpConfig {
+            interface: InterfaceAddress::try_from_str(&self.interface)?,
             most_listeners: self.most_listeners,
             most_connections: self.most_connections,
             most_unsent_bytes: self.most_unsent_bytes,
-        }
+        })
     }
 }
