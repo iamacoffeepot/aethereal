@@ -15,6 +15,7 @@ mod guest;
 #[cfg(feature = "host")]
 mod host;
 pub mod instances;
+pub mod mark;
 pub mod mesh;
 pub mod pass;
 pub mod placement;

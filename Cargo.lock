@@ -358,6 +358,7 @@ dependencies = [
  "openh264",
  "png",
  "pollster",
+ "quick-xml",
  "wesl",
  "wesl-core",
  "wgpu",

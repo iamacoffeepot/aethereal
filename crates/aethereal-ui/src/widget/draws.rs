@@ -1,10 +1,11 @@
-//! What a widget draws: quads, filled or sampled from a texture, and texts, in the order it draws them, a later one
-//! over an earlier. The screen keeps each by the widget's key and its place among the widget's draws, and sends only
+//! What a widget draws: quads, filled or sampled from a texture, marks, and texts, in the order it draws them, a later
+//! one over an earlier. The screen keeps each by the widget's key and its place among the widget's draws, and sends only
 //! what changed (ADR-0056: Draws are kept by widget key).
 
 use crate::fonts::Measuring;
 use crate::pixels::PictureId;
 use crate::style::Edges;
+use crate::svg::SvgId;
 use crate::widget::Selected;
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::text::{Align, Colour, Font, Outline, Run, Wrap};
@@ -81,6 +82,11 @@ impl<'draws, 'fonts> Draws<'draws, 'fonts> {
         self.pieces.push(Piece::Text(text));
     }
 
+    /// Draws `mark` over what was drawn before it.
+    pub fn mark(&mut self, mark: MarkDraw) {
+        self.pieces.push(Piece::Mark(mark));
+    }
+
     /// The fonts the screen measures text by, as layout measured it: a widget that draws text lays it out as it
     /// measured it.
     pub const fn measuring(&mut self) -> &mut Measuring<'fonts> {
@@ -92,6 +98,7 @@ impl<'draws, 'fonts> Draws<'draws, 'fonts> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Piece {
     Quad(Quad),
+    Mark(MarkDraw),
     Text(TextDraw),
 }
 
@@ -132,6 +139,22 @@ pub struct Slices {
 impl Slices {
     /// No bands: the whole is stretched.
     pub const NONE: Self = Self { inset: Edges::all(0.0), uv: Edges::all(0.0) };
+}
+
+/// A mark (ADR-0061), drawn from the field its screen has the renderer make of the document `svg`: the field's quad
+/// `rect`, in its screen's pixels, at whatever fraction of a pixel it lies, of which `view_box`, from 0 to 1 across and
+/// down, is the document's `viewBox` and the rest is cut away; turned by `angle` radians clockwise on the screen about
+/// `pivot`; its field reaching from 0 to 1 across `span` texels; filled with `colour`, and cut to `clip`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MarkDraw {
+    pub svg: SvgId,
+    pub rect: Rect2,
+    pub view_box: Rect2,
+    pub pivot: Vec2,
+    pub angle: f32,
+    pub span: f32,
+    pub clip: Rect2,
+    pub colour: Colour,
 }
 
 /// A text, laid out as the renderer lays out [`CreateText`](aethereal_render::text::CreateText): `runs` in `font` at

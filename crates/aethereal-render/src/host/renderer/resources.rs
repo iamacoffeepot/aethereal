@@ -3,6 +3,7 @@
 use super::pipelines::{STORAGE_USAGE, compute_pipeline, effect_pipeline, pipeline, upload, validated};
 use super::placing::{Drawing, Length};
 use super::render::log_held;
+use super::text::Opened;
 use super::{Kept, Release, Renderer};
 use crate::compute::{ComputeId, Computed, CreateCompute};
 use crate::effect::{CreateEffect, Effected, MadeEffect, Read};
@@ -101,6 +102,36 @@ pub(super) struct Storage {
     pub(super) size: u64,
 }
 
+/// A texture made on `device` and written through `queue` of `pixels`, `width` by `height` of `format`, checked before:
+/// sampled, written, and read back.
+pub(super) fn uploaded(
+    (device, queue): Opened<'_>,
+    (width, height): (u32, u32),
+    format: TextureFormat,
+    pixels: &[u8],
+) -> Texture {
+    let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+    let made = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: format.wgpu(),
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let layout = wgpu::TexelCopyBufferLayout {
+        offset: 0,
+        bytes_per_row: Some(width * format.bytes()),
+        rows_per_image: Some(height),
+    };
+    queue.write_texture(made.as_image_copy(), pixels, layout, size);
+    let view = made.create_view(&wgpu::TextureViewDescriptor::default());
+
+    Texture { made, view, format, origin: Origin::Pixels }
+}
+
 // The renderer is a root, made by the chassis that opened the GPU (ADR-0021, ADR-0022).
 
 impl Renderer {
@@ -144,26 +175,8 @@ impl Renderer {
         }
 
         let gpu = turn.open(&mut self.state.gpu)?;
-        let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
-        let made = gpu.device().create_texture(&wgpu::TextureDescriptor {
-            label: None,
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: format.wgpu(),
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let layout = wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(width * format.bytes()),
-            rows_per_image: Some(height),
-        };
-        gpu.queue().write_texture(made.as_image_copy(), &pixels, layout, size);
+        let texture = uploaded((gpu.device(), gpu.queue()), (width, height), format, &pixels);
         self.state.watch.uploaded(pixels.len());
-        let view = made.create_view(&wgpu::TextureViewDescriptor::default());
-        let texture = Texture { made, view, format, origin: Origin::Pixels };
         let id = self.made(turn, |kept, id, maker| kept.textures.keep(id, maker, texture))?;
 
         Ok(Textured::Made(TextureId { id }))

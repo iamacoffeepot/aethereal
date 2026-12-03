@@ -8,6 +8,7 @@ use crate::frame::{CreateFrame, FrameId, Framed, ShapeOf, Shaped};
 #[cfg(feature = "host")]
 use crate::host::renderer::State;
 use crate::instances::{CreateInstances, Instanced, InstancesId, WriteInstances};
+use crate::mark::{CreateMark, Marked};
 use crate::mesh::{CreateMesh, MeshId, Meshed};
 use crate::placement::{Place, Placed, PlacementId};
 use crate::program::{CreateProgram, ProgramId, Programmed};
@@ -38,13 +39,14 @@ pub struct Renderer {
 /// uniforms, storage, or a frame, to write instances, uniforms, or storage it made, to place what is drawn or dispatch
 /// what is computed, until released or once, to list what it draws in order, the shape of a pass it joins,
 /// to release what it made, to read back what it draws or storage, to time what it draws, to make a font or read its
-/// metrics, to make, write, place, or move a text (ADR-0052), or to be sent each frame's statistics or the
-/// GPU's time over its passes, or told the adapter it draws on (ADR-0053).
-#[protocol(CreateMesh(answers = Meshed), CreateTexture(answers = Textured), CreateProgram(answers = Programmed), CreateCompute(answers = Computed), CreateInstances(answers = Instanced), WriteInstances, CreateUniforms(answers = Uniformed), WriteUniforms, CreateStorage(answers = Stored), CreateZeroedStorage(answers = Stored), WriteStorage, Place(answers = Placed), CreateDispatch(answers = Dispatched), DrawList, ShapeOf(answers = Shaped), CreateEffect(answers = Effected), CreateFrame(answers = Framed), Release, ReadBack(answers = Pixels), ReadStorage(answers = StorageContents), TimeFrame(answers = Timed), CreateFont(answers = FontMade), ReadMetrics(answers = FontMetrics), CreateText(answers = TextMade), WriteText, PlaceText(answers = TextPlaced), MoveText, SubscribeFrameStats, UnsubscribeFrameStats, SubscribeGpuTimes, UnsubscribeGpuTimes, DescribeGpu(answers = GpuDescribed))]
+/// metrics, to make, write, place, or move a text (ADR-0052), to make a mark of an SVG (ADR-0061), or to be sent each
+/// frame's statistics or the GPU's time over its passes, or told the adapter it draws on (ADR-0053).
+#[protocol(CreateMesh(answers = Meshed), CreateTexture(answers = Textured), CreateProgram(answers = Programmed), CreateCompute(answers = Computed), CreateInstances(answers = Instanced), WriteInstances, CreateUniforms(answers = Uniformed), WriteUniforms, CreateStorage(answers = Stored), CreateZeroedStorage(answers = Stored), WriteStorage, Place(answers = Placed), CreateDispatch(answers = Dispatched), DrawList, ShapeOf(answers = Shaped), CreateEffect(answers = Effected), CreateFrame(answers = Framed), Release, ReadBack(answers = Pixels), ReadStorage(answers = StorageContents), TimeFrame(answers = Timed), CreateFont(answers = FontMade), ReadMetrics(answers = FontMetrics), CreateText(answers = TextMade), WriteText, PlaceText(answers = TextPlaced), MoveText, CreateMark(answers = Marked), SubscribeFrameStats, UnsubscribeFrameStats, SubscribeGpuTimes, UnsubscribeGpuTimes, DescribeGpu(answers = GpuDescribed))]
 pub struct Rendering;
 
 /// Releases what the renderer made before its maker ends. Only its maker may; what another asks is logged and left.
-/// A text released takes its placements with it, whoever made them (ADR-0052).
+/// A text released takes its placements with it, whoever made them (ADR-0052). A mark is released as the texture it is
+/// (ADR-0061).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.release")]
 pub enum Release {

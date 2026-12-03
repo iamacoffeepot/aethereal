@@ -12,8 +12,11 @@ mod texts;
 
 pub use texts::{Asker, Texts};
 
+use crate::screen::marks::{Marks, NO_MARKS};
+use crate::svg::SvgId;
 use crate::tree::KeyPath;
 use aethereal_render::font::Metrics;
+use aethereal_render::mark::MarkMade;
 use aethereal_render::text::{
     Align, Carets, Face, Faces, Font, Laid, Measured, Run, Unheld, Wrap, carets, lay_out, measure,
 };
@@ -68,9 +71,17 @@ impl Fonts {
     }
 
     /// A measuring of text with these fonts, at `scale` pixels to the logical pixel, keeping what it measures for a
-    /// widget in `texts`.
+    /// widget in `texts`, that knows no marks.
     pub const fn measuring<'fonts>(&'fonts self, texts: &'fonts mut Texts, scale: f32) -> Measuring<'fonts> {
-        Measuring { fonts: self, texts, whose: Whose::Unplaced, unmet: Vec::new(), waited: false, scale }
+        Measuring {
+            fonts: self,
+            texts,
+            marks: &NO_MARKS,
+            whose: Whose::Unplaced,
+            unmet: Vec::new(),
+            waited: false,
+            scale,
+        }
     }
 }
 
@@ -91,6 +102,8 @@ impl Faces for Fonts {
 pub struct Measuring<'fonts> {
     fonts: &'fonts Fonts,
     texts: &'fonts mut Texts,
+    /// The marks its screen has made, which an [`Svg`](crate::widgets::Svg) measures and draws by (ADR-0061).
+    marks: &'fonts Marks,
     whose: Whose<'fonts>,
     /// Each face met that was never asked for, in the order first met.
     unmet: Vec<Face>,
@@ -104,6 +117,13 @@ impl Measuring<'_> {
     #[must_use]
     pub const fn scale(&self) -> f32 {
         self.scale
+    }
+
+    /// The mark its screen made of the SVG document `svg`, if one is made: none while it is being made, which the
+    /// layout waits on, and none when the renderer refused it.
+    #[must_use]
+    pub fn mark(&self, svg: SvgId) -> Option<MarkMade> {
+        self.marks.made(svg)
     }
 
     /// The box `runs` are laid out in, in `font` at `size` pixels to the em, each run in its own face, their lines
@@ -209,6 +229,11 @@ impl<'fonts> Measuring<'fonts> {
         }
 
         ready
+    }
+
+    /// It, knowing the marks `marks` holds.
+    pub(crate) fn marking(self, marks: &'fonts Marks) -> Self {
+        Self { marks, ..self }
     }
 
     /// Measures for the widget at `path` from here on, as `asker` asks, keeping what it measures under its path.

@@ -17,11 +17,11 @@ use core::time::Duration;
 const SURFACE: Surface = Surface { width: 4, height: 4, scale: 1.0 };
 
 desk!(
-    struct ReadDesk(ReadKept);
+    pub(in crate::host::renderer) struct ReadDesk(ReadKept);
 );
 
 #[derive(Default)]
-struct ReadKept {
+pub(in crate::host::renderer) struct ReadKept {
     windows: Vec<WindowFeed>,
     device: Option<wgpu::Device>,
     hand_a: Option<Handing>,
@@ -112,7 +112,8 @@ fn frame_texture(device: &wgpu::Device) -> wgpu::Texture {
     })
 }
 
-fn two_windows() -> Result<(Harness<ReadDesk>, WindowId, WindowId), Unheard> {
+/// A harness running the renderer on a device that draws nothing, drawing into two windows, and the windows.
+pub(in crate::host::renderer) fn two_windows() -> Result<(Harness<ReadDesk>, WindowId, WindowId), Unheard> {
     let program = ReadDesk::program().with_cycle::<(Render,)>().root::<Windows>().root::<Renderer>();
     let mut harness = Harness::of(program)?;
     let window_a = harness.host().kept().windows[0].window();

@@ -1,5 +1,6 @@
 //! The host/GPU side of the renderer (ADR-0021): device ownership, resource tables, shader packaging, window surfaces,
-//! TrueType reading & MSDF generation, validation, and the host `Renderer` actor implementation.
+//! TrueType reading & MSDF generation, marks read from SVG (ADR-0061), validation, and the host `Renderer` actor
+//! implementation.
 
 #[cfg(test)]
 pub mod asked;
@@ -8,6 +9,7 @@ pub mod font;
 pub mod gpu;
 pub mod made;
 pub mod mapping;
+pub mod mark;
 pub mod picking;
 pub mod renderer;
 pub mod shaders;

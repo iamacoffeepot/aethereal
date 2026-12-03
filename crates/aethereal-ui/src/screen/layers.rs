@@ -4,6 +4,7 @@
 //! one changed past what a write can change is made anew. An answer for a layer that has since gone, or been made
 //! anew, is let go, and what it made released.
 
+use super::marks::Marks;
 use super::orders::Orders;
 use super::pictures::Pictures;
 use super::program::Made;
@@ -341,7 +342,7 @@ impl Screen {
         let place = Place {
             mesh: made.mesh,
             instances: Drawn::Records(instances),
-            joins: vec![joined(target, made, binding, &self.pictures)],
+            joins: vec![joined(target, made, binding, (&self.pictures, &self.marks))],
         };
         orders.ask_place(place, Placing { key, serial, instances });
 
@@ -445,24 +446,26 @@ impl Screen {
 
 /// The one pass a layer of quads joins: the screen's, drawn with the fill program, binding the frame's size; or with
 /// the library's program, binding the frame's size, the texture its quads sample, and a sampler that blends texels
-/// and reads the edge past it. A picture's quads sample the texture made of it, kept in `pictures`, or the white pixel
+/// and reads the edge past it; a mark's with the mark program, binding the same, the texture its mark is drawn from,
+/// kept in `marks`. A picture's quads sample the texture made of it, kept in `pictures`, or the white pixel
 /// when its texture was refused.
-fn joined(target: Target, made: Made, binding: Binding, pictures: &Pictures) -> Join {
+fn joined(target: Target, made: Made, binding: Binding, (pictures, marks): (&Pictures, &Marks)) -> Join {
     let frame = Bind { group: 0, binding: 0, to: Resource::Uniforms(made.uniforms) };
     let sampling = Sampling { filter: Filter::Linear, wrap: Wrap::Clamp };
-    let sampled = |texture| {
+    let sampled = |program, texture| {
         let bindings = vec![
             frame,
             Bind { group: 0, binding: 1, to: Resource::Texture(texture) },
             Bind { group: 0, binding: 2, to: Resource::Sampler(sampling) },
         ];
-        (made.program, bindings)
+        (program, bindings)
     };
     let (program, bindings) = match binding {
         Binding::Fill => (made.fills, vec![frame]),
-        Binding::White => sampled(made.white),
-        Binding::Texture(texture) => sampled(texture),
-        Binding::Picture(picture) => sampled(pictures.texture(picture).unwrap_or(made.white)),
+        Binding::White => sampled(made.program, made.white),
+        Binding::Texture(texture) => sampled(made.program, texture),
+        Binding::Picture(picture) => sampled(made.program, pictures.texture(picture).unwrap_or(made.white)),
+        Binding::Mark(svg) => sampled(made.marks, marks.texture(svg).unwrap_or(made.white)),
     };
 
     Join { frame: target.frame, pass: target.pass, program, bindings }

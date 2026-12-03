@@ -132,6 +132,7 @@ mod pin;
 pub mod pixels;
 pub mod screen;
 mod style;
+pub mod svg;
 mod table;
 mod tree;
 mod view;
@@ -158,19 +159,20 @@ pub use part::{Given, Maybe, Nothing};
 pub use part::{Part, PartMethod, PartResult, part_handed, part_plain};
 pub use pin::{DefaultPin, PinConfig, PinLayer, PinName, Pinned, Unpin};
 pub use screen::{
-    Clipping, Copying, DrawKey, Heard, ImeAsked, Instancing, Landing, Meshing, MetricsAsked, Ordering, Orders, Outcome,
-    Pasting, Picturing, Placing, Prepared, Programming, Rows, Screen, Shaping, Target, TextPlacing, Texting, Texturing,
-    Tipping, Uniforming, Viewport, Whitening,
+    Clipping, Copying, DrawKey, Heard, ImeAsked, Instancing, Landing, Marking, Meshing, MetricsAsked, Ordering, Orders,
+    Outcome, Pasting, Picturing, Placing, Prepared, Programming, Rows, Screen, Shaping, Target, TextPlacing, Texting,
+    Texturing, Tipping, Uniforming, Viewport, Whitening,
 };
 pub use style::{Alignment, Border, Distribute, Edges, Gap, Length, Placed, SelfAlign, Space, Style, Track, rgb, rgba};
+pub use svg::{SvgId, SvgSource};
 pub use table::{Dragging, Focus, Made, Mark, Selection, Table};
 pub use tree::{Composite, Element, ItemKey, KeyPath, MOST_DEPTH, Node, Segment, Tree, TreeRefused, whole, windows};
 #[doc(hidden)]
 pub use tree::{Look, same};
 pub use view::{Controls, Handed, Method, Took, View, ended, handed, output, plain, take_in, unmatched};
 pub use widget::{
-    Anchor, Arrange, Axis, Draws, Inside, Jump, Keeps, Laid, Layer, Lines, Offer, Offered, Opens, Quad, Reads, Sample,
-    Selected, Selects, Side, Slices, Span, Stand, Stateless, TextDraw, Tip, Widget,
+    Anchor, Arrange, Axis, Draws, Inside, Jump, Keeps, Laid, Layer, Lines, MarkDraw, Offer, Offered, Opens, Quad,
+    Reads, Sample, Selected, Selects, Side, Slices, Span, Stand, Stateless, TextDraw, Tip, Widget,
 };
 
 /// What a screen's code names: the tree, the stock widgets, the style, the screen, and what its markup and its
@@ -178,13 +180,13 @@ pub use widget::{
 pub mod prelude {
     pub use crate::widgets::{
         Bar, Button, Column, Enter, Fill, Flow, Grid, Image, Keeps, Picture, PictureFit, Popup, Region, Row, Scroll,
-        Selectable, Slider, Stack, Tab, Tabs, Text, TextInput, Texture, Toggle, Tooltip,
+        Selectable, Slider, Stack, Svg, Tab, Tabs, Text, TextInput, Texture, Toggle, Tooltip,
     };
     pub use crate::{
         Alignment, Border, CallArea, Called, Controls, Distribute, DragSource, DropTarget, Edges, Gap, Inside, ItemKey,
         Key, KeyPath, Length, Node, Part, Payload, PinConfig, PinName, Pinned, Placed, Raised, Raises, Resize, Rows,
-        Screen, Segment, Selects, SelfAlign, Shaping, Side, Space, Style, Target, Track, Tree, Unfocus, Unpin, View,
-        Viewport, rgb, rgba,
+        Screen, Segment, Selects, SelfAlign, Shaping, Side, Space, Style, SvgSource, Target, Track, Tree, Unfocus,
+        Unpin, View, Viewport, rgb, rgba,
     };
 }
 
@@ -198,6 +200,7 @@ pub mod __private {
     pub use aethereal_render::Renderer;
     pub use aethereal_render::frame::Shaped;
     pub use aethereal_render::instances::Instanced;
+    pub use aethereal_render::mark::Marked;
     pub use aethereal_render::mesh::Meshed;
     pub use aethereal_render::placement::Placed;
     pub use aethereal_render::program::Programmed;
@@ -226,6 +229,7 @@ macro_rules! handles {
             $crate::__private::Answer<$crate::__private::Programmed, $crate::Programming>,
             $crate::__private::Answer<$crate::__private::Uniformed, $crate::Uniforming>,
             $crate::__private::Answer<$crate::__private::Textured, $crate::Texturing>,
+            $crate::__private::Answer<$crate::__private::Marked, $crate::Marking>,
             $crate::__private::Answer<$crate::__private::FontMetrics, $crate::MetricsAsked>,
             $crate::__private::Answer<$crate::__private::Instanced, $crate::Instancing>,
             $crate::__private::Answer<$crate::__private::Placed, $crate::Placing>,
@@ -330,6 +334,7 @@ macro_rules! screen {
         $crate::screen!(@answer $screen, $field, Programmed, Programming, programmed);
         $crate::screen!(@answer $screen, $field, Uniformed, Uniforming, uniformed);
         $crate::screen!(@answer $screen, $field, Textured, Texturing, textured);
+        $crate::screen!(@answer $screen, $field, Marked, Marking, marked);
         $crate::screen!(@answer $screen, $field, Instanced, Instancing, instanced);
         $crate::screen!(@answer $screen, $field, Placed, Placing, placed);
         $crate::screen!(@answer $screen, $field, TextMade, Texting, text_made);

@@ -13,21 +13,24 @@ use crate::readback::{
 
 use crate::host::check::stats::{self, Ran};
 use crate::host::check::timing;
+use crate::mark::Marked;
 use crate::stats::GpuTimes;
 use crate::text::TextMade;
 use crate::texture::TextureFormat;
 use crate::timing::{TimeFrame, Timed, TimingRefused};
 use aethereal_actor::{Fault, Held, Level, ProtocolRef, Reply, Turn, path};
-use aethereal_data::Bound;
+use aethereal_data::{ActorId, Bound};
 use aethereal_window::{Window, WindowId};
 
-/// The reads, timings, texts, and dispatches the renderer owes: those of the next frame, each read under the window it
-/// reads, those copied and waiting on their buffer's map, each under the read the buffer is kept by: pixels, storage's
-/// bytes, and timings; each new text whose glyphs are still to come, under its id; and the maker to tell of each
-/// dispatch that runs once and has not, under its id.
+/// The reads, timings, texts, marks, and dispatches the renderer owes: those of the next frame, each read under the
+/// window it reads, those copied and waiting on their buffer's map, each under the read the buffer is kept by: pixels,
+/// storage's bytes, and timings; each new text whose glyphs are still to come, under its id; each mark whose field is
+/// being made; and the maker to tell of each dispatch that runs once and has not, under its id.
 #[derive(Bound)]
 pub(super) struct Owed {
     pub(super) texts: Vec<(u64, Held<TextMade>)>,
+    /// Each mark whose field is being made, by the number its ask was given, with the actor that asked for it.
+    pub(super) marks: Vec<(u64, ActorId, Held<Marked>)>,
     pub(super) frames: Vec<(WindowId, Held<Pixels>)>,
     pub(super) timings: Vec<Held<Timed>>,
     pub(super) reading: Vec<(u64, Held<Pixels>)>,

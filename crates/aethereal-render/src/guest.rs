@@ -8,6 +8,7 @@ use crate::draw_list::DrawList;
 use crate::effect::{CreateEffect, Effected};
 use crate::frame::{CreateFrame, Framed, ShapeOf, Shaped};
 use crate::instances::{CreateInstances, Instanced, WriteInstances};
+use crate::mark::{CreateMark, Marked};
 use crate::mesh::{CreateMesh, Meshed};
 use crate::placement::{Place, Placed};
 use crate::program::{CreateProgram, Programmed};
@@ -169,6 +170,11 @@ impl Renderer {
 
     #[tell]
     fn move_text(&mut self, _: MoveText, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        unreachable!("Renderer runs only with the `host` feature")
+    }
+
+    #[request]
+    fn create_mark(&mut self, _: CreateMark, _: &mut Turn<'_, Self>) -> Result<Reply<Marked>, Fault> {
         unreachable!("Renderer runs only with the `host` feature")
     }
 
