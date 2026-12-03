@@ -1,7 +1,7 @@
 //! The desk's marks: every document of the seal one the renderer makes rather than refuses, each layer handing out its
 //! own document and none the document of a toolbar's icon, and the blossom's turn resting where it began.
 
-use super::{DOCUMENTS, PETAL_TURN, bloom_turn, blossom, seal, stamens};
+use super::{Document, PETAL_TURN, bloom_turn, blossom, seal, stamens};
 use crate::tests::program;
 use aethereal_actor::Answered;
 use aethereal_lattice::icons::Icon;
@@ -13,15 +13,6 @@ use aethereal_ui::prelude::SvgSource;
 /// The icons the composer's toolbar draws: paint's pen, arrow, and box, the pin's reticle, inspect, clear, and send.
 const TOOLBAR: [Icon; 7] = [Icon::Pen, Icon::Arrow, Icon::Box, Icon::Pick, Icon::Inspect, Icon::Clear, Icon::Send];
 
-/// The document named `name`.
-fn named(name: &str) -> &'static str {
-    let Some((_, text)) = DOCUMENTS.iter().find(|(each, _)| *each == name) else {
-        panic!("no document named {name}");
-    };
-
-    text
-}
-
 #[test]
 fn every_document_the_desk_draws_is_made_by_the_renderer_never_refused() -> Result<(), Unheard> {
     // Catches a document reaching for what a mark does not draw (a stroke, `evenodd`, an opacity, a `<use>`), a
@@ -30,7 +21,9 @@ fn every_document_the_desk_draws_is_made_by_the_renderer_never_refused() -> Resu
     let renderer = harness.root::<Renderer>();
     let toolbar = TOOLBAR.map(|icon| (icon.name(), icon.text()));
 
-    for (name, text) in DOCUMENTS.into_iter().chain(toolbar) {
+    let documents = Document::ALL.map(|document| (document.name(), document.text()));
+
+    for (name, text) in documents.into_iter().chain(toolbar) {
         let svg = harness.put(text.as_bytes().to_vec())?;
         let asked = harness.ask(renderer, &CreateMark { svg })?;
         let answered = harness.answer(asked)?;
@@ -45,17 +38,22 @@ fn every_document_the_desk_draws_is_made_by_the_renderer_never_refused() -> Resu
 fn each_mark_hands_out_its_own_document_and_no_two_share_one() {
     // Catches a seal layer handing out another's document, the blossom drawn as the frame, and two documents of one
     // digest among the seal's and the toolbar's, which the screen would draw from one mark.
-    let handed = [("seal_hero", seal(true)), ("seal", seal(false)), ("blossom", blossom()), ("stamens", stamens())];
+    let handed = [
+        (Document::SealHero, seal(true)),
+        (Document::Seal, seal(false)),
+        (Document::Blossom, blossom()),
+        (Document::Stamens, stamens()),
+    ];
 
-    for (name, source) in &handed {
-        assert_eq!(source.text(), named(name), "{name}");
+    for (document, source) in &handed {
+        assert_eq!(source.text(), document.text(), "{}", document.name());
     }
     let toolbar = TOOLBAR.map(Icon::source);
     let mut ids: Vec<_> = handed.iter().map(|(_, source)| source).chain(&toolbar).map(SvgSource::id).collect();
     ids.sort_unstable();
     ids.dedup();
-    assert_eq!(ids.len(), DOCUMENTS.len() + TOOLBAR.len());
-    assert!(DOCUMENTS.iter().all(|(_, text)| !SvgSource::new(*text).is_empty()));
+    assert_eq!(ids.len(), Document::ALL.len() + TOOLBAR.len());
+    assert!(Document::ALL.iter().all(|document| !document.source().is_empty()));
 }
 
 #[test]
