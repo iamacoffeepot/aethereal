@@ -1,5 +1,5 @@
 use super::*;
-use crate::Spares;
+use crate::{Maker, Puts, Refused, Spares, pins};
 use core::fmt::Write;
 use std::println;
 use std::time::Instant;
@@ -62,6 +62,71 @@ fn every_buffer_of_text_handed_out_together_goes_back_together_emptied() {
     let again = pool.utf8s::<2>(4096).each_ref().map(|text| (text.capacity(), text.len()));
 
     assert_eq!(again, [(4096, 0), (8192, 0)]);
+}
+
+#[test]
+fn a_buffer_of_text_whose_put_is_refused_goes_back_as_it_drops() {
+    // Catches a refused put that drops the buffer it was handed, which the next turn would allocate again, and one
+    // that hands it back with its text still in it.
+    let mut spares = Spares::default();
+    let mut puts = Puts::new(12, 1, 1000);
+    let mut pool = Pool::kept(&mut spares, usize::MAX);
+    let mut text = pool.utf8(4096);
+    text.push_str("too much");
+    let at = text.as_ptr().addr();
+
+    let put = text.put_in(&mut puts, Maker::Chassis);
+    let again = pool.utf8(3000);
+
+    assert_eq!(put, Err(Refused::NoRoom));
+    assert_eq!((again.as_ptr().addr(), again.capacity(), again.as_str()), (at, 4096, ""));
+}
+
+#[test]
+fn a_buffer_of_text_taken_out_of_a_group_goes_back_as_it_drops_when_its_put_is_refused() {
+    // Catches a buffer taken out of a group that gives nothing back when its put is refused, and a group that gives
+    // the slot taken back again as it drops, so the same buffer would be kept twice.
+    let mut spares = Spares::default();
+    spares.keep(Vec::with_capacity(4096), usize::MAX);
+    spares.keep(Vec::with_capacity(8192), usize::MAX);
+    let mut puts = Puts::new(12, 1, 1000);
+    let mut pool = Pool::kept(&mut spares, usize::MAX);
+    {
+        let mut group = pool.utf8s::<2>(4096);
+        let mut taken = group.take(0);
+        taken.push_str("refused");
+
+        assert_eq!(taken.put_in(&mut puts, Maker::Chassis), Err(Refused::NoRoom));
+        assert_eq!(group[0].capacity(), 0, "the slot taken out holds nothing");
+    }
+
+    let again = pool.utf8s::<3>(4096).each_ref().map(|text| (text.capacity(), text.len()));
+
+    assert_eq!(again, [(4096, 0), (8192, 0), (0, 0)]);
+}
+
+#[test]
+fn a_buffer_of_text_put_is_moved_into_its_blob_and_gives_nothing_back() {
+    // Catches a put that copies the text out rather than moving its buffer, and one that gives the buffer moved back as
+    // it drops, so the pool would hand out a buffer the blob still holds.
+    pins::open(12, Vec::new());
+    let mut spares = Spares::default();
+    let mut puts = Puts::new(12, 1, usize::MAX);
+    let mut pool = Pool::kept(&mut spares, usize::MAX);
+    let mut text = pool.utf8(4096);
+    text.push_str("ink");
+    let at = text.as_ptr().addr();
+
+    let Ok(put) = text.put_in(&mut puts, Maker::Chassis) else {
+        panic!("the text fits");
+    };
+    let kept = puts.stored(put.id()).map(|stored| (stored.text().as_ptr().addr(), stored.text()));
+    let again = pool.utf8(3000).capacity();
+    drop(put);
+    drop(pins::close());
+
+    assert_eq!(kept, Some((at, "ink")));
+    assert_eq!(again, 3000, "the buffer moved into the blob is not handed out again");
 }
 
 /// How many turns the measurement of text worked in place runs.

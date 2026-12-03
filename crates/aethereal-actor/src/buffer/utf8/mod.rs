@@ -2,6 +2,8 @@
 //! together, which go back together: the same buffers as a [`Buffer`](super::Buffer)'s, written as UTF-8 (ADR-0062).
 
 use super::{Back, Pool};
+#[cfg(feature = "std")]
+use crate::{Maker, Puts, Refused, Utf8};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::array;
@@ -55,6 +57,46 @@ fn emptied(mut buffer: Vec<u8>) -> String {
 ///
 /// It borrows the pool, so it never outlives the turn and is never kept in the actor's state; text that is to be kept
 /// there is taken out of it with [`Self::into_string`], and is then the actor's own.
+///
+/// [`Doing::put_utf8`](crate::Doing::put_utf8) takes only one of these, so no text is put in a buffer made new for it
+/// unseen; a `String` made outside the pool, such as one the OS handed over, is put with
+/// [`Doing::put_utf8_owned`](crate::Doing::put_utf8_owned), which takes only a `String`:
+///
+/// ```
+/// use aethereal_actor::{Guard, Refused, Turn, Utf8};
+///
+/// fn put<Me, F: Guard<Me>>(turn: &mut Turn<'_, Me, F>, outside: String) -> Result<[Utf8; 2], Refused> {
+///     let (doing, pool) = turn.split();
+///     let mut text = pool.utf8(64);
+///     text.push_str("ink");
+///
+///     Ok([doing.put_utf8(text)?, doing.put_utf8_owned(outside)?])
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// use aethereal_actor::{Guard, Refused, Turn, Utf8};
+///
+/// fn put<Me, F: Guard<Me>>(turn: &mut Turn<'_, Me, F>) -> Result<Utf8, Refused> {
+///     turn.put_utf8("literal")
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// use aethereal_actor::{Guard, Refused, Turn, Utf8};
+///
+/// fn put<Me, F: Guard<Me>>(turn: &mut Turn<'_, Me, F>) -> Result<Utf8, Refused> {
+///     turn.put_utf8(String::new())
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// use aethereal_actor::{Guard, Refused, Turn, Utf8};
+///
+/// fn put<Me, F: Guard<Me>>(turn: &mut Turn<'_, Me, F>) -> Result<Utf8, Refused> {
+///     turn.put_utf8_owned("literal")
+/// }
+/// ```
 pub struct Utf8Buffer<'p> {
     text: String,
     back: Back<'p>,
@@ -140,6 +182,13 @@ impl Utf8Buffer<'_> {
     pub fn into_string(mut self) -> String {
         mem::take(&mut self.text)
     }
+
+    /// Puts its text in `puts` as a blob of text made by `maker`: its buffer is moved into the blob. Refused, the
+    /// buffer stays in it, so it goes back to the actor as it drops (ADR-0042, ADR-0062).
+    #[cfg(feature = "std")]
+    pub(crate) fn put_in(mut self, puts: &mut Puts, maker: Maker) -> Result<Utf8, Refused> {
+        puts.pinned_utf8(&mut self.text, maker)
+    }
 }
 
 impl Deref for Utf8Buffer<'_> {
@@ -153,13 +202,6 @@ impl Deref for Utf8Buffer<'_> {
 impl AsRef<str> for Utf8Buffer<'_> {
     fn as_ref(&self) -> &str {
         &self.text
-    }
-}
-
-impl From<Utf8Buffer<'_>> for String {
-    /// The text of `buffer`, as [`Utf8Buffer::into_string`] takes it out.
-    fn from(buffer: Utf8Buffer<'_>) -> Self {
-        buffer.into_string()
     }
 }
 
@@ -200,11 +242,25 @@ impl fmt::Display for Utf8Buffer<'_> {
 
 /// `N` buffers of text a turn's [`Pool`] handed out together, as one guard: it reads and is written as the
 /// `[String; N]` it holds, so work can read one while it writes another. As it drops, each goes back to the actor,
-/// emptied, as a dropped [`Utf8Buffer`] does; one taken out of it, with `mem::take`, to be put or kept, gives nothing
-/// back, and is then the actor's own: its buffer comes back only once it is put (ADR-0042, ADR-0062).
+/// emptied, as a dropped [`Utf8Buffer`] does; one taken out of it with [`Self::take`], to be put, is a [`Utf8Buffer`]
+/// of its own, which goes back as it drops unless it is put (ADR-0042, ADR-0062).
 pub struct Utf8BufferGroup<'p, const N: usize> {
     texts: [String; N],
     back: Back<'p>,
+}
+
+impl<const N: usize> Utf8BufferGroup<'_, N> {
+    /// The buffer at `index`, taken out to be put with [`Doing::put_utf8`](crate::Doing::put_utf8), as a
+    /// [`Utf8Buffer`] that goes back to the actor as it drops unless it is put, even when the put is refused; the
+    /// group then holds an empty one there, which gives nothing back.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `index` is not less than `N`.
+    #[must_use]
+    pub fn take(&mut self, index: usize) -> Utf8Buffer<'_> {
+        Utf8Buffer { text: mem::take(&mut self.texts[index]), back: self.back.reborrow() }
+    }
 }
 
 impl<const N: usize> Deref for Utf8BufferGroup<'_, N> {

@@ -23,7 +23,7 @@ use crate::{
 #[cfg(feature = "std")]
 use crate::{
     Birth, BlobHash, BlobId, Bytes, Config, Guests, JobCode, JobType, Kept, Maker, NoDefers, Pool, Publisher, Stored,
-    Utf8, config_bytes,
+    Utf8, Utf8Buffer, config_bytes,
 };
 #[cfg(feature = "std")]
 use aethereal_data::ActorKey;
@@ -373,11 +373,18 @@ impl Seat<'_> {
         self.asked.puts.pinned(bytes.into(), Maker::Actor(self.me))
     }
 
-    /// Puts `text` as a blob of text made by this actor, as [`Self::put`] puts bytes: its buffer is moved, and never
-    /// checked again (ADR-0062).
+    /// Puts the text of `buffer` as a blob of text made by this actor, as [`Self::put`] puts bytes: its buffer is
+    /// moved, and never checked again. Refused, the buffer goes back to the actor as it drops (ADR-0042, ADR-0062).
     #[cfg(feature = "std")]
-    pub(super) fn put_utf8(&mut self, text: impl Into<String>) -> Result<Utf8, Refused> {
-        self.asked.puts.pinned_utf8(text.into(), Maker::Actor(self.me))
+    pub(super) fn put_utf8(&mut self, buffer: Utf8Buffer<'_>) -> Result<Utf8, Refused> {
+        buffer.put_in(&mut self.asked.puts, Maker::Actor(self.me))
+    }
+
+    /// Puts `text`, made outside the turn's pool, as a blob of text made by this actor, as [`Self::put_utf8`] puts a
+    /// buffer the pool handed out: moved, and never checked again (ADR-0062).
+    #[cfg(feature = "std")]
+    pub(super) fn put_utf8_owned(&mut self, mut text: String) -> Result<Utf8, Refused> {
+        self.asked.puts.pinned_utf8(&mut text, Maker::Actor(self.me))
     }
 
     /// What the blob `id` names holds: put by this worker in this step, or in the store.
@@ -1196,13 +1203,23 @@ macro_rules! delegate_seat_common {
             self.seat.put(bytes)
         }
 
-        /// Puts `text` as a blob of text, which nobody changes from then on, and answers with the first reference to
-        /// it, as [`Self::put`] puts bytes: its buffer, a [`Utf8Buffer`](crate::Utf8Buffer) the turn's pool handed out,
-        /// is moved into the blob, never copied, and its text is never checked again, as it was UTF-8 as it was
-        /// written. The buffer comes back to this actor once the blob is freed (ADR-0042, ADR-0062).
+        /// Puts the text of `buffer`, a [`Utf8Buffer`](crate::Utf8Buffer) the turn's pool handed out, as a blob of
+        /// text, which nobody changes from then on, and answers with the first reference to it, as [`Self::put`] puts
+        /// bytes: the buffer is moved into the blob, never copied, and its text is never checked again, as it was
+        /// UTF-8 as it was written. The buffer comes back to this actor once the blob is freed; refused, as it drops
+        /// (ADR-0042, ADR-0062). Text made outside the pool is put with [`Self::put_utf8_owned`].
         #[cfg(feature = "std")]
-        pub fn put_utf8(&mut self, text: impl Into<alloc::string::String>) -> Result<$crate::Utf8, Refused> {
-            self.seat.put_utf8(text)
+        pub fn put_utf8(&mut self, buffer: $crate::Utf8Buffer<'_>) -> Result<$crate::Utf8, Refused> {
+            self.seat.put_utf8(buffer)
+        }
+
+        /// Puts `text`, a `String` made outside the turn's pool, such as one the OS or a library handed over, as a
+        /// blob of text, as [`Self::put_utf8`] puts a buffer the pool handed out: moved, never copied or checked
+        /// again. Its buffer comes back to this actor once the blob is freed, to be handed out by the pool; refused,
+        /// it is dropped (ADR-0042, ADR-0062).
+        #[cfg(feature = "std")]
+        pub fn put_utf8_owned(&mut self, text: alloc::string::String) -> Result<$crate::Utf8, Refused> {
+            self.seat.put_utf8_owned(text)
         }
 
         /// The bytes of the blob `blob` refers to.

@@ -313,27 +313,28 @@ impl Puts {
     }
 
     /// Holds `stored`, put by `maker`, as a new blob, in the buffer it came in, and answers with its id: refused when
-    /// the buffer's capacity would take the writer past its room. A guest's host copies it out instead, and the buffer
-    /// is kept for the guest to hand out again.
+    /// the buffer's capacity would take the writer past its room, with `stored` handed back whole, for its maker to
+    /// keep. A guest's host copies it out instead, and the buffer is kept for the guest to hand out again, whether the
+    /// host took it or refused it, so nothing is handed back.
     ///
     /// # Panics
     ///
     /// Panics past `2^48` puts by one writer, which no engine lives to make.
     #[cfg_attr(not(feature = "std"), expect(dead_code, reason = "blobs are put only where their pins can be noted"))]
-    fn put(&mut self, stored: Stored, maker: Maker) -> Result<BlobId, Refused> {
+    fn put(&mut self, stored: Stored, maker: Maker) -> Result<BlobId, (Refused, Option<Stored>)> {
         if let Putter::Host { host, most_kept_bytes } = self.putter {
             let put = match &stored {
                 Stored::Bytes(bytes) => (host.bytes)(bytes),
                 Stored::Text(text) => (host.text)(text),
             };
             self.copied.keep(stored.into_bytes(), most_kept_bytes);
-            return put;
+            return put.map_err(|refused| (refused, None));
         }
         // The buffer is kept whole, so the store holds its capacity, not only the bytes in it.
         let size = stored.capacity();
         let fits = size <= self.room;
         if !fits {
-            return Err(Refused::NoRoom);
+            return Err((Refused::NoRoom, Some(stored)));
         }
         assert!(self.made < 1 << PUT_BITS, "no writer puts 2^48 blobs");
         self.room -= size;
@@ -378,6 +379,7 @@ mod pinned {
     };
     use alloc::string::String;
     use alloc::vec::Vec;
+    use core::mem;
 
     /// A pin on one blob: while any reference to a blob is held, the blob is kept (ADR-0014).
     ///
@@ -567,17 +569,26 @@ mod pinned {
         ///
         /// [`Refused::NoRoom`] when the bytes would take the writer past its room.
         pub fn pinned(&mut self, bytes: Vec<u8>, maker: Maker) -> Result<Bytes, Refused> {
-            self.put(Stored::Bytes(bytes), maker).map(Bytes::pin)
+            self.put(Stored::Bytes(bytes), maker).map(Bytes::pin).map_err(|(refused, _)| refused)
         }
 
-        /// Puts `text`, put by `maker`, as a new blob that holds it as text, and answers with the first pin on it, as
-        /// [`Self::pinned`] puts bytes: its buffer is moved, never copied or checked again (ADR-0062).
+        /// Puts the text `text` holds, put by `maker`, as a new blob that holds it as text, and answers with the first
+        /// pin on it, as [`Self::pinned`] puts bytes: its buffer is taken out of `text`, never copied or checked again.
+        /// Refused, the buffer is put back in `text`, for whoever holds it to keep (ADR-0042, ADR-0062).
         ///
         /// # Errors
         ///
         /// [`Refused::NoRoom`] when the text would take the writer past its room.
-        pub fn pinned_utf8(&mut self, text: String, maker: Maker) -> Result<Utf8, Refused> {
-            self.put(Stored::Text(text), maker).map(|id| Utf8 { blob: Bytes::pin(id) })
+        pub fn pinned_utf8(&mut self, text: &mut String, maker: Maker) -> Result<Utf8, Refused> {
+            match self.put(Stored::Text(mem::take(text)), maker) {
+                Ok(id) => Ok(Utf8 { blob: Bytes::pin(id) }),
+                Err((refused, back)) => {
+                    if let Some(Stored::Text(back)) = back {
+                        *text = back;
+                    }
+                    Err(refused)
+                }
+            }
         }
     }
 
@@ -770,7 +781,7 @@ mod tests {
         // none, as a reference to bytes is held to.
         pins::open(11, Vec::new());
         let mut puts = Puts::new(11, 1, usize::MAX);
-        let Ok(text) = puts.pinned_utf8(String::from("grüße"), Maker::Chassis) else {
+        let Ok(text) = puts.pinned_utf8(&mut String::from("grüße"), Maker::Chassis) else {
             panic!("the text fits");
         };
         let Ok(written) = Written::of(&text) else {

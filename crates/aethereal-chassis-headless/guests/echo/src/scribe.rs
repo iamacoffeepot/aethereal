@@ -64,7 +64,7 @@ impl Scribe {
             let mut text = String::with_capacity(room);
             write(&mut text, len);
             let (at, capacity) = (count(text.as_ptr().addr()), count(text.capacity()));
-            turn.put_utf8(text).map(|text| Scribbled { at, capacity, text })
+            turn.put_utf8_owned(text).map(|text| Scribbled { at, capacity, text })
         };
         self.written += 1;
 
