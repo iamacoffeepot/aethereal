@@ -7,7 +7,6 @@
 
 use super::input::ImeAsked;
 use super::layers::{Instancing, Placing, TextPlacing, Texting};
-use super::marks::Marking;
 use super::pictures::{Picturing, Texturing};
 use super::popups::Tipping;
 use super::program::{Asked, Meshing, MetricsAsked, Programming, Uniforming, Whitening};
@@ -15,6 +14,7 @@ use crate::child::{Resize, Tells};
 use crate::draw::{
     FRAME_BYTES, PLACE, SHADE, corner_layout, corners, fill_layout, mark_layout, record_layout, triangles,
 };
+use crate::marks::Marking;
 use crate::pixels::Pixels;
 use crate::svg::SvgSource;
 use aethereal_actor::{Answer, DependsOn, Fault, Level, ProtocolRef, Receives, Sleep, Slept, Turn, path};

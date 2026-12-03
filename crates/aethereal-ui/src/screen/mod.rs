@@ -48,24 +48,24 @@ mod input;
 mod keys;
 mod layers;
 mod listings;
-pub(crate) mod marks;
 mod orders;
 mod pictures;
 mod popups;
 mod program;
 mod scrolls;
 mod selection;
+mod shown;
 #[cfg(test)]
 mod streaming;
 #[cfg(test)]
 mod tests;
 
+pub use crate::marks::Marking;
 pub use crate::{depends, handles};
 pub use clipboard::{Clipping, Copying, Pasting};
 pub use drags::Landing;
 pub use input::{Heard, ImeAsked};
 pub use layers::{DrawKey, Instancing, Placing, TextPlacing, Texting};
-pub use marks::Marking;
 pub use orders::{Ordering, Orders};
 pub use pictures::{Picturing, Texturing};
 pub use popups::Tipping;
@@ -76,6 +76,7 @@ use crate::child::{self, calling};
 use crate::draw::{Content, layered};
 use crate::fonts::{Asker, Fonts, Measuring, Texts};
 use crate::layout::{Boxed, Laidout, Layouts, Placement};
+use crate::marks::Marks;
 use crate::style::Style;
 use crate::table::{Focus, Table};
 use crate::tree::{
@@ -85,6 +86,7 @@ use crate::widget::{Arrange, Draws, Focused, Laid, Lit, Piece, Quad, Sample, Sel
 use aethereal_actor::{Answer, Beginning, DependsOn, Fault, Level, On, Prepare, Receives, path};
 use aethereal_data::{Bound, Ephemeral, Plain};
 use aethereal_math::{Rect2, Vec2};
+use aethereal_render::Release;
 use aethereal_render::Renderer;
 use aethereal_render::draw_list::{Area, Callee, Clip, Entry, Pointer};
 use aethereal_render::font::Metrics;
@@ -101,12 +103,12 @@ use input::{Hold, PendingFocus, Presses, Typed};
 use keys::{Declared, Ime, Modifiers, Role, Taking};
 use layers::Layer;
 use listings::{Listed as Listing, Listings, Reading};
-use marks::{Marks, Shown};
 use pictures::Pictures;
 use popups::{Hover, Layers, Pending, Popper, Stands, Touch, lift, past_anchor, popper, spans};
 use program::Program;
 use scrolls::{Window, Windowing};
 use selection::Building;
+use shown::Shown;
 use std::collections::HashMap;
 
 /// Where a screen draws: the pass of the frame each of its draws joins, a window's interface pass for a screen over
@@ -614,7 +616,7 @@ impl Screen {
         let tops = popups::tops(flat, &surfaces);
         let viewport = Viewport { scale, ..self.viewport };
         texts.begin(viewport.scale);
-        let mut measuring = fonts.measuring(texts, viewport.scale).marking(&self.marks);
+        let mut measuring = fonts.measuring_with_marks(texts, &self.marks, viewport.scale);
         let Laidout { boxes, placements } =
             layouts.lay_out(&flattened, &tops, &mut measuring, (viewport.size, viewport.scale), builds);
         let ends = spans(flat);
@@ -717,7 +719,9 @@ impl Screen {
             retired.release(orders);
         }
         self.pictures.release(orders);
-        self.marks.release(orders);
+        for texture in self.marks.drain_releasing() {
+            orders.release(Release::Texture(texture));
+        }
     }
 
     /// Sends the list the screen draws by when it is not the list last sent: the keys it declares, then each draw the

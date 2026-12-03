@@ -12,7 +12,7 @@ mod texts;
 
 pub use texts::{Asker, Texts};
 
-use crate::screen::marks::{Marks, NO_MARKS};
+use crate::marks::{Marks, NO_MARKS};
 use crate::svg::SvgId;
 use crate::tree::KeyPath;
 use aethereal_render::font::Metrics;
@@ -73,15 +73,18 @@ impl Fonts {
     /// A measuring of text with these fonts, at `scale` pixels to the logical pixel, keeping what it measures for a
     /// widget in `texts`, that knows no marks.
     pub const fn measuring<'fonts>(&'fonts self, texts: &'fonts mut Texts, scale: f32) -> Measuring<'fonts> {
-        Measuring {
-            fonts: self,
-            texts,
-            marks: &NO_MARKS,
-            whose: Whose::Unplaced,
-            unmet: Vec::new(),
-            waited: false,
-            scale,
-        }
+        self.measuring_with_marks(texts, &NO_MARKS, scale)
+    }
+
+    /// A measuring of text and marks with these fonts and `marks`, at `scale` pixels to the logical pixel, keeping
+    /// what it measures for a widget in `texts`.
+    pub const fn measuring_with_marks<'fonts>(
+        &'fonts self,
+        texts: &'fonts mut Texts,
+        marks: &'fonts Marks,
+        scale: f32,
+    ) -> Measuring<'fonts> {
+        Measuring { fonts: self, texts, marks, whose: Whose::Unplaced, unmet: Vec::new(), waited: false, scale }
     }
 }
 
@@ -229,11 +232,6 @@ impl<'fonts> Measuring<'fonts> {
         }
 
         ready
-    }
-
-    /// It, knowing the marks `marks` holds.
-    pub(crate) fn marking(self, marks: &'fonts Marks) -> Self {
-        Self { marks, ..self }
     }
 
     /// Measures for the widget at `path` from here on, as `asker` asks, keeping what it measures under its path.
