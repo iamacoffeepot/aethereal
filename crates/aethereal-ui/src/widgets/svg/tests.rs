@@ -3,7 +3,7 @@
 
 use super::Svg;
 use crate::fonts::{Fonts, Texts};
-use crate::screen::marks::Marks;
+use crate::marks::Marks;
 use crate::style::Style;
 use crate::svg::SvgSource;
 use crate::widget::{Draws, Focused, Laid, Lit, MarkDraw, Offer, Offered, Piece, Span, Stateless, Widget};
@@ -41,7 +41,7 @@ fn made() -> MarkMade {
 fn measured(svg: &Svg, marks: &Marks, width: Offered) -> Vec2 {
     let fonts = Fonts::default();
     let mut texts = Texts::default();
-    let mut measuring = fonts.measuring(&mut texts, 1.0).marking(marks);
+    let mut measuring = fonts.measuring_with_marks(&mut texts, marks, 1.0);
     let offer = Offer { width, height: Offered::MaxContent };
 
     Widget::measure(svg, &Style::default(), &mut measuring, offer)
@@ -52,7 +52,7 @@ fn drawn(svg: &Svg, rect: Rect2) -> Vec<Piece> {
     let fonts = Fonts::default();
     let mut texts = Texts::default();
     let marks = Marks::of(&[(document().id(), made())]);
-    let mut measuring = fonts.measuring(&mut texts, 1.0).marking(&marks);
+    let mut measuring = fonts.measuring_with_marks(&mut texts, &marks, 1.0);
     let laid = Laid { rect, content: rect, clip: rect, extent: Vec2::ZERO, bar: Span::WHOLE, scale: 1.0 };
     let mut pieces = Vec::new();
     svg.draw(&Stateless, &Style::default(), &laid, &mut Draws::new(&mut pieces, &mut measuring, Focused::No, Lit::No));

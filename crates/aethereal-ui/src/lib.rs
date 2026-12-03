@@ -127,6 +127,7 @@ mod fonts;
 mod input;
 mod layout;
 pub mod markdown;
+mod marks;
 mod part;
 mod pin;
 pub mod pixels;
