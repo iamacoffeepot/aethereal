@@ -13,7 +13,9 @@
 //!   bold and italic, and inline code in the monospace font. A heading is bold throughout, as its style set says.
 //! - A code block is its code in a monospace `Rich`, unbroken, in a [`Scroll`](crate::widgets::Scroll) across, on a panel. A language its
 //!   fence names that the highlighter knows sets each token in its role's [`Tint`] from the style set's [`Syntax`];
-//!   any other is its code whole in the code's colour.
+//!   any other is its code whole in the code's colour. A fence that names a language, known or not, shows it in lower
+//!   case as a quiet [`Text`](crate::widgets::Text) label above the code, apart from it; one that names none shows no
+//!   label.
 //! - A list is a column of rows, each its marker and a column of its blocks; a quote a row of a bar and a column of its
 //!   blocks; a table a [`Grid`](crate::widgets::Grid) of its cells, its columns as wide as their content up to the width there is; a rule an
 //!   empty box its style sizes.
@@ -281,6 +283,11 @@ pub struct Inks {
     /// A code block's panel, and its code's text.
     pub code_panel: Style,
     pub code: Style,
+    /// The label above a code block's code naming the language its fence names, in lower case, as written: a quiet
+    /// caption, apart from the code so a selection within the code never takes it. A block naming none has no label.
+    pub code_label: Style,
+    /// The horizontal divider directly beneath a code block's language label, extending across the whole panel.
+    pub code_divider: Style,
     /// A list's column, each item's row, its marker, and the column of its blocks.
     pub list: Style,
     pub item: Style,
@@ -409,6 +416,23 @@ impl Default for Inks {
                 ..Style::default()
             },
             code: code.clone(),
+            code_label: Style {
+                font: Font::Mono,
+                font_size: 11.0,
+                colour: Colour::opaque(0.50, 0.48, 0.45),
+                padding: Edges {
+                    top: Space::Pixels(5.0),
+                    bottom: Space::Pixels(5.0),
+                    left: Space::Pixels(8.0),
+                    right: Space::Pixels(8.0),
+                },
+                ..Style::default()
+            },
+            code_divider: Style {
+                height: Length::Pixels(1.0),
+                background: Colour::opaque(0.35, 0.33, 0.30),
+                ..Style::default()
+            },
             list: column.clone(),
             item: Style { gap: gapped(6.0), ..Style::default() },
             marker: Style { min_width: Length::Pixels(18.0), ..paragraph.clone() },

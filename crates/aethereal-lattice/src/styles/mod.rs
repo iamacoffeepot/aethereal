@@ -19,7 +19,7 @@
 
 mod prose;
 
-pub use prose::{PROSE_PIXELS, prose, syntax};
+pub use prose::{CODE_LABEL_PIXELS, PROSE_PIXELS, prose, syntax};
 
 use crate::controls::Tone;
 use crate::palette::{Ink, Palette, Surface};

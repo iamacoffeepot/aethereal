@@ -5,10 +5,10 @@ use super::{Block, Body, Document, Images, Inks, Look, MOST_NESTING, Markdown, M
 use crate::fonts::Texts;
 use crate::input::Raises;
 use crate::pixels::Pixels;
-use crate::style::{Length, Style, Track};
+use crate::style::{Edges, Length, Space, Style, Track};
 use crate::tree::{Element, ItemKey, KeyPath, Look as Styled, Memos, Node, Segment, Shape, Tree};
 use crate::widget::Axis;
-use crate::widgets::{Column, Flow, Grid, Link, Picture, Rich, Row, Scroll};
+use crate::widgets::{Column, Flow, Grid, Link, Picture, Rich, Row, Scroll, Text};
 use aethereal_render::text::{Colour, Font, Run, RunFont, Slant, Weight};
 
 /// The tests' screen event: a link pressed.
@@ -36,6 +36,9 @@ fn name(node: &Node) -> String {
     if let Some(rich) = widget.downcast_ref::<Rich<Ev>>() {
         let text: String = rich.runs.iter().map(|run| run.text.as_str()).collect();
         return format!("Rich({text})");
+    }
+    if let Some(text) = widget.downcast_ref::<Text>() {
+        return format!("Text({})", text.text);
     }
     let names = [
         widget.is::<Picture>().then_some("Picture"),
@@ -137,7 +140,7 @@ fn a_code_block_is_its_code_unbroken_in_monospace_scrolled_across_on_a_panel_its
     let source = "```rust title\nfn main() {}\n```\n";
     let tree = built(source);
 
-    assert_eq!(shape(&tree), "Column[Column[Scroll[Rich(fn main() {})]]]");
+    assert_eq!(shape(&tree), "Column[Column[Text(rust) Column Scroll[Rich(fn main() {})]]]");
     let (code, styled) = first::<Rich<Ev>>(&tree);
     assert_eq!(code.flow, Flow::Unbroken);
     assert_eq!(code.runs[0].text, "fn ");
@@ -193,6 +196,74 @@ fn headings_quotes_rules_and_images_build_their_own_boxes_and_deep_headings_are_
     assert_eq!(flattened.nodes[2].node.style().font_size, inks.headings[2].font_size);
     let document = Document::new("![a cat](cat.png)");
     assert_eq!(*document.blocks()[0].body, Body::Image { alt: String::from("a cat"), source: String::from("cat.png") });
+}
+
+#[test]
+fn a_code_block_naming_a_language_shows_it_as_a_quiet_label_of_its_own_above_its_code() {
+    // Catches the label set within the code's text, where a selection of the code would copy it; a label set below
+    // the code or outside its panel; and a label in the code's own style rather than the quiet one the set gives it.
+    let tree = built("```Rust\nlet x = 1;\n```\n");
+    let inks = Inks::default();
+
+    assert_eq!(shape(&tree), "Column[Column[Text(rust) Column Scroll[Rich(let x = 1;)]]]");
+    let (label, styled) = first::<Text>(&tree);
+    assert_eq!(label.text, "rust");
+    assert_eq!(styled, inks.code_label);
+    assert!(styled.font_size < inks.code.font_size);
+    let mut kept = Shape::default();
+    let flattened = tree.flat(&mut kept).expect("flattened");
+    assert_eq!(flattened.nodes[1].node.style().padding, Edges::all(Space::Pixels(0.0)));
+    assert_eq!(flattened.nodes[3].node.style(), &inks.code_divider);
+    let (code, _) = first::<Rich<Ev>>(&tree);
+    assert!(code.runs.iter().all(|run| !run.text.contains("rust")), "{:?}", code.runs);
+    assert_eq!(code.runs[0].weight, Weight::Bold, "the language still picks the highlighter");
+}
+
+#[test]
+fn a_code_block_naming_a_language_not_known_shows_it_as_written_its_code_whole() {
+    // Catches a label shown only for a language the highlighter knows, and an unknown language's code cut into tokens.
+    let tree = built("```zig\nconst x = 1;\n```\n");
+
+    assert_eq!(shape(&tree), "Column[Column[Text(zig) Column Scroll[Rich(const x = 1;)]]]");
+    let (code, _) = first::<Rich<Ev>>(&tree);
+    assert_eq!(code.runs.len(), 1);
+}
+
+#[test]
+fn a_code_block_naming_no_language_has_no_label_and_takes_no_room_for_one() {
+    // Catches an empty label built for a bare fence or an indented block, which takes a line of room above its code.
+    for source in ["```\nplain\n```\n", "    plain\n", "```   \nplain\n```\n"] {
+        let tree = built(source);
+        assert_eq!(shape(&tree), "Column[Column[Scroll[Rich(plain)]]]", "{source:?}");
+    }
+}
+
+#[test]
+fn a_fences_language_is_its_first_word_cut_before_any_comma_its_metadata_left_out() {
+    // Catches a fence's attributes or title kept in the language, which then names no language the highlighter knows
+    // and shows the label `rust,ignore`.
+    for (source, expected) in [
+        ("```rust,ignore\nx\n```\n", "rust"),
+        ("```rust title=foo.rs\nx\n```\n", "rust"),
+        ("```  wgsl  \nx\n```\n", "wgsl"),
+        ("```toml\nx\n```\n", "toml"),
+        ("```sh\nx\n```\n", "sh"),
+        ("```,ignore\nx\n```\n", ""),
+    ] {
+        let document = Document::new(source);
+        let blocks = document.blocks();
+        assert!(
+            matches!(&*blocks[0].body, Body::Code { language, .. } if language == expected),
+            "{source:?}: {blocks:?}"
+        );
+        let tree = built(source);
+        let labelled = if expected.is_empty() {
+            String::new()
+        } else {
+            format!("Text({expected}) Column ")
+        };
+        assert_eq!(shape(&tree), format!("Column[Column[{labelled}Scroll[Rich(x)]]]"), "{source:?}");
+    }
 }
 
 /// How many containers deep `body` nests, walked with a stack.
