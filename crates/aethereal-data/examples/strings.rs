@@ -1,6 +1,7 @@
 //! What retained text costs as `String` (`before`) beside `Str` and `FixedStr` (`after`), on the workloads of
 //! ADR-0062: a static label cloned for layout, measure, and draw; short formatted readouts; a trim, slice, and case
-//! chain; one token per run of a highlighted code block; and short identifiers copied.
+//! chain; one token per run of a highlighted code block; short identifiers copied; and a response head's eight headers,
+//! named as `String` beside `FixedStr<64>`, written, read back, and looked up by name.
 //!
 //! Run with `cargo run --release -p aethereal-data --example strings`. Each line is the best of five runs of
 //! `CALLS` calls: heap allocations a call, and nanoseconds a call.
@@ -8,7 +9,7 @@
 #![allow(clippy::print_stdout)] // A bench prints its table.
 #![allow(clippy::cast_precision_loss)] // A rate printed to two places loses nothing it shows.
 
-use aethereal_data::{FixedStr, Str};
+use aethereal_data::{Budget, FixedStr, Str, from_bytes, to_bytes};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::fmt::Write;
 use std::hint::black_box;
@@ -19,6 +20,24 @@ use std::time::Instant;
 
 /// Calls in a run.
 const CALLS: u32 = 20_000;
+
+/// Calls in a run of the header workload, as many as the round trips the header codec was measured over.
+const HEADER_CALLS: u32 = 100_000;
+
+/// The headers of a response head, in the header workload, and their values.
+const HEADERS: [(&str, &str); 8] = [
+    ("content-type", "text/html; charset=utf-8"),
+    ("content-length", "1024"),
+    ("cache-control", "no-cache"),
+    ("date", "Thu, 03 Dec 2026 12:00:00 GMT"),
+    ("etag", "\"33a64df551425fcc\""),
+    ("server", "aethereal"),
+    ("vary", "accept-encoding"),
+    ("connection", "keep-alive"),
+];
+
+/// The names the header workload looks up: the first, the last, and one no head holds.
+const LOOKUPS: [&str; 3] = ["content-type", "connection", "transfer-encoding"];
 
 /// Identifiers copied in a call of the identifier workload.
 const IDENTIFIERS: usize = 1000;
@@ -54,22 +73,27 @@ unsafe impl GlobalAlloc for Counting {
 static ALLOCATOR: Counting = Counting;
 
 /// The best of five runs of `call` made `CALLS` times: allocations a call, and nanoseconds a call.
-fn best(mut call: impl FnMut()) -> (f64, f64) {
+fn best(call: impl FnMut()) -> (f64, f64) {
+    best_of(CALLS, call)
+}
+
+/// The best of five runs of `call` made `calls` times: allocations a call, and nanoseconds a call.
+fn best_of(calls: u32, mut call: impl FnMut()) -> (f64, f64) {
     let mut fastest = f64::INFINITY;
     let mut allocations = 0;
     for _ in 0..5 {
         let counted = ALLOCATIONS.load(Ordering::Relaxed);
         #[allow(clippy::disallowed_methods)] // A bench times itself on the native host it runs on.
         let started = Instant::now();
-        for _ in 0..CALLS {
+        for _ in 0..calls {
             call();
         }
-        let nanos = started.elapsed().as_nanos() as f64 / f64::from(CALLS);
+        let nanos = started.elapsed().as_nanos() as f64 / f64::from(calls);
         allocations = ALLOCATIONS.load(Ordering::Relaxed) - counted;
         fastest = fastest.min(nanos);
     }
 
-    (allocations as f64 / f64::from(CALLS), fastest)
+    (allocations as f64 / f64::from(calls), fastest)
 }
 
 /// One row: the workload, then allocations and nanoseconds a call before and after.
@@ -222,6 +246,52 @@ fn identifiers() {
     row("5. 1000 short identifiers (FixedStr<16>)", before, after);
 }
 
+/// Workload 6: a response head's eight headers written and read back, and its headers looked up by name.
+fn headers() {
+    let strings: Vec<(String, String)> =
+        HEADERS.iter().map(|(name, value)| (String::from(*name), String::from(*value))).collect();
+    let fixed: Vec<(FixedStr<64>, String)> = HEADERS
+        .iter()
+        .filter_map(|(name, value)| Some((FixedStr::try_from_str(name).ok()?, String::from(*value))))
+        .collect();
+    let before = best_of(HEADER_CALLS, || {
+        let bytes = to_bytes(black_box(&strings)).unwrap_or_default();
+        black_box(from_bytes::<Vec<(String, String)>>(&bytes, &mut Budget::new(4096)).is_ok());
+    });
+    let after = best_of(HEADER_CALLS, || {
+        let bytes = to_bytes(black_box(&fixed)).unwrap_or_default();
+        black_box(from_bytes::<Vec<(FixedStr<64>, String)>>(&bytes, &mut Budget::new(4096)).is_ok());
+    });
+    row("6a. 8 headers to_bytes + from_bytes", before, after);
+    let bytes = to_bytes(&fixed).unwrap_or_default();
+    assert_eq!(to_bytes(&strings).unwrap_or_default(), bytes);
+    assert_eq!(from_bytes::<Vec<(FixedStr<64>, String)>>(&bytes, &mut Budget::new(4096)).ok(), Some(fixed.clone()));
+
+    let before = best_of(HEADER_CALLS, || {
+        for wanted in LOOKUPS {
+            black_box(black_box(&strings).iter().position(|(name, _)| name == black_box(wanted)));
+        }
+    });
+    let after = best_of(HEADER_CALLS, || {
+        for wanted in LOOKUPS {
+            black_box(black_box(&fixed).iter().position(|(name, _)| *name == black_box(wanted)));
+        }
+    });
+    row("6b. 3 lookups by == over 8 header names", before, after);
+
+    let before = best_of(HEADER_CALLS, || {
+        for wanted in LOOKUPS {
+            black_box(black_box(&strings).iter().position(|(name, _)| name.eq_ignore_ascii_case(black_box(wanted))));
+        }
+    });
+    let after = best_of(HEADER_CALLS, || {
+        for wanted in LOOKUPS {
+            black_box(black_box(&fixed).iter().position(|(name, _)| name.eq_ignore_ascii_case(black_box(wanted))));
+        }
+    });
+    row("6c. same, by eq_ignore_ascii_case", before, after);
+}
+
 fn main() {
     println!("| {:<44} | {:>8} | {:>8} | {:>10} | {:>10} |", "workload (per call)", "allocs", "allocs", "ns", "ns");
     println!("| {:<44} | {:>8} | {:>8} | {:>10} | {:>10} |", "", "before", "after", "before", "after");
@@ -231,6 +301,7 @@ fn main() {
     chains();
     let tokens = highlighted();
     identifiers();
+    headers();
 
     println!();
     println!(

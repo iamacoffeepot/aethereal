@@ -4,7 +4,7 @@ mod build;
 #[cfg(test)]
 mod tests;
 
-use crate::plain::{read_count, take_bytes, write_text};
+use crate::plain::{read_count, take_bytes, write_count};
 use crate::{
     Boundary, Decode, DecodeError, Element, Encode, EncodeError, FixedStr, Key, Plain, Reader, Schema, Shape, Writer,
 };
@@ -107,7 +107,11 @@ impl Str {
     /// The text of `fixed`: inline when it fits, else copied once into a shared buffer.
     #[must_use]
     pub fn from_fixed<const N: usize>(fixed: FixedStr<N>) -> Self {
-        Self::copy_str(fixed.as_str())
+        let Some(inline) = fixed.get(0..fixed.len()) else {
+            return Self(Repr::Shared(Arc::from(fixed.as_str())));
+        };
+
+        Self(Repr::Inline(inline))
     }
 
     /// The text of `text`: short text is copied inline and the `String` freed, longer text copied once into a shared
@@ -142,6 +146,16 @@ impl Str {
         }
     }
 
+    /// The text's UTF-8 bytes. Text held inline is read without checking it again, so comparing, ordering, and
+    /// writing a `Str` read these.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        match &self.0 {
+            Repr::Inline(inline) => inline.as_bytes(),
+            _ => self.as_str().as_bytes(),
+        }
+    }
+
     /// The bytes of the text `range` covers, sharing this string's storage.
     ///
     /// # Panics
@@ -160,14 +174,29 @@ impl Str {
     /// or not on character boundaries.
     #[must_use]
     pub fn try_slice(&self, range: Range<usize>) -> Option<Self> {
-        let text = self.as_str();
-        text.get(range.clone())?;
-        Some(self.within(text, range.start, range.end))
+        match &self.0 {
+            Repr::Static(text) => text.get(range).map(|text| Self(Repr::Static(text))),
+            // Inline bytes are UTF-8 already, so only the range's ends are checked.
+            Repr::Inline(inline) => inline.get(range).map(|inline| Self(Repr::Inline(inline))),
+            Repr::Shared(buf) => {
+                buf.get(range.clone())?;
+                Some(Self::window(Arc::clone(buf), range.start, range.end))
+            }
+            Repr::Sliced { buf, start: base, end: top } => {
+                let (base, top) = (*base as usize, *top as usize);
+                buf[base..top].get(range.clone())?;
+                Some(Self::window(Arc::clone(buf), base + range.start, base + range.end))
+            }
+        }
     }
 
     /// The text without leading and trailing whitespace, sharing this string's storage.
     #[must_use]
     pub fn trim(&self) -> Self {
+        if let Some(trimmed) = self.trim_inline(true, true) {
+            return trimmed;
+        }
+
         let text = self.as_str();
         let start = text.len() - text.trim_start().len();
         let end = start + text[start..].trim_end().len();
@@ -177,6 +206,10 @@ impl Str {
     /// The text without leading whitespace, sharing this string's storage.
     #[must_use]
     pub fn trim_start(&self) -> Self {
+        if let Some(trimmed) = self.trim_inline(true, false) {
+            return trimmed;
+        }
+
         let text = self.as_str();
         self.within(text, text.len() - text.trim_start().len(), text.len())
     }
@@ -184,8 +217,43 @@ impl Str {
     /// The text without trailing whitespace, sharing this string's storage.
     #[must_use]
     pub fn trim_end(&self) -> Self {
+        if let Some(trimmed) = self.trim_inline(false, true) {
+            return trimmed;
+        }
+
         let text = self.as_str();
         self.within(text, 0, text.trim_end().len())
+    }
+
+    /// Inline text without the ASCII whitespace at its `start` and its `end`, read as bytes, or `None` when the text
+    /// is not inline or a trimmed end stops at a byte of a multi-byte character, which may be whitespace that only
+    /// `str::trim` knows.
+    fn trim_inline(&self, start: bool, end: bool) -> Option<Self> {
+        let Repr::Inline(inline) = &self.0 else {
+            return None;
+        };
+
+        let bytes = inline.as_bytes();
+        let from = if start {
+            white_before(bytes)
+        } else {
+            0
+        };
+        let to = if end {
+            bytes.len() - white_after(&bytes[from..])
+        } else {
+            bytes.len()
+        };
+        // An end that stops at a byte of a multi-byte character may stop at whitespace only `str::trim` knows, such as
+        // U+00A0, so that text is trimmed as a `str`.
+        let start_stops_wide = start && bytes.get(from).is_some_and(|byte| !byte.is_ascii());
+        let end_stops_wide = end && bytes[from..to].last().is_some_and(|byte| !byte.is_ascii());
+
+        if start_stops_wide || end_stops_wide {
+            return None;
+        }
+
+        inline.get(from..to).map(|inline| Self(Repr::Inline(inline)))
     }
 
     /// The text before and after the first `delimiter`, each sharing this string's storage, or `None` when the text
@@ -203,7 +271,7 @@ impl Str {
     /// shares is changed in place: only longer text in a shared buffer is copied.
     #[must_use]
     pub fn to_ascii_lowercase(self) -> Self {
-        self.map_ascii(u8::is_ascii_uppercase, str::make_ascii_lowercase)
+        self.map_ascii(Case::Lower)
     }
 
     /// The text with each ASCII letter uppercase.
@@ -212,18 +280,22 @@ impl Str {
     /// shares is changed in place: only longer text in a shared buffer is copied.
     #[must_use]
     pub fn to_ascii_uppercase(self) -> Self {
-        self.map_ascii(u8::is_ascii_lowercase, str::make_ascii_uppercase)
+        self.map_ascii(Case::Upper)
     }
 
-    /// The text with `change` applied when any byte `changes`, in the cheapest storage that holds it.
-    fn map_ascii(self, changes: fn(&u8) -> bool, change: fn(&mut str)) -> Self {
-        let text = self.as_str();
-        if !text.as_bytes().iter().any(changes) {
+    /// The text in ASCII `case`, when any letter is not, in the cheapest storage that holds it.
+    fn map_ascii(self, case: Case) -> Self {
+        if !self.as_bytes().iter().any(|byte| case.changes(*byte)) {
             return self;
         }
 
-        if let Ok(mut inline) = FixedStr::try_from_str(text) {
-            change(inline.as_mut_str());
+        if let Repr::Inline(mut inline) = self.0 {
+            case.change_inline(&mut inline);
+            return Self(Repr::Inline(inline));
+        }
+
+        if let Ok(mut inline) = FixedStr::try_from_str(self.as_str()) {
+            case.change_inline(&mut inline);
             return Self(Repr::Inline(inline));
         }
 
@@ -239,13 +311,13 @@ impl Str {
         };
 
         if let Some(text) = Arc::get_mut(&mut buf) {
-            change(&mut text[start..end]);
+            case.change(&mut text[start..end]);
             return Self::window(buf, start, end);
         }
 
         let mut copied: Arc<str> = Arc::from(&buf[start..end]);
         if let Some(text) = Arc::get_mut(&mut copied) {
-            change(text);
+            case.change(text);
         }
         Self(Repr::Shared(copied))
     }
@@ -273,6 +345,55 @@ impl Str {
         match (u32::try_from(start), u32::try_from(end)) {
             (Ok(start), Ok(end)) => Self(Repr::Sliced { buf, start, end }),
             _ => Self::copy_str(&buf[start..end]),
+        }
+    }
+}
+
+/// Whether `byte` is whitespace on its own: an ASCII character `char::is_whitespace` holds to be. That is
+/// `u8::is_ascii_whitespace` and the line tabulation (`0x0B`), which `str::trim` trims and it does not.
+fn is_white(byte: u8) -> bool {
+    matches!(byte, b'\t' | b'\n' | 0x0B | 0x0C | b'\r' | b' ')
+}
+
+/// The ASCII whitespace bytes `bytes` begins with.
+fn white_before(bytes: &[u8]) -> usize {
+    bytes.iter().take_while(|byte| is_white(**byte)).count()
+}
+
+/// The ASCII whitespace bytes `bytes` ends with.
+fn white_after(bytes: &[u8]) -> usize {
+    bytes.iter().rev().take_while(|byte| is_white(**byte)).count()
+}
+
+/// The case of ASCII letters a [`Str`] is changed to.
+#[derive(Clone, Copy)]
+enum Case {
+    Lower,
+    Upper,
+}
+
+impl Case {
+    /// Whether `byte` is a letter this case changes.
+    fn changes(self, byte: u8) -> bool {
+        match self {
+            Self::Lower => byte.is_ascii_uppercase(),
+            Self::Upper => byte.is_ascii_lowercase(),
+        }
+    }
+
+    /// Changes the letters of `text` to this case.
+    fn change(self, text: &mut str) {
+        match self {
+            Self::Lower => text.make_ascii_lowercase(),
+            Self::Upper => text.make_ascii_uppercase(),
+        }
+    }
+
+    /// Changes the letters of inline `text` to this case, on its bytes.
+    fn change_inline(self, text: &mut FixedStr<INLINE>) {
+        match self {
+            Self::Lower => text.make_ascii_lowercase(),
+            Self::Upper => text.make_ascii_uppercase(),
         }
     }
 }
@@ -315,9 +436,10 @@ impl fmt::Debug for Str {
     }
 }
 
+// Equal UTF-8 bytes are equal text, so comparing reads the bytes, which inline text gives without checking again.
 impl PartialEq for Str {
     fn eq(&self, other: &Self) -> bool {
-        self.as_str() == other.as_str()
+        self.as_bytes() == other.as_bytes()
     }
 }
 
@@ -325,37 +447,37 @@ impl Eq for Str {}
 
 impl PartialEq<str> for Str {
     fn eq(&self, other: &str) -> bool {
-        self.as_str() == other
+        self.as_bytes() == other.as_bytes()
     }
 }
 
 impl PartialEq<&str> for Str {
     fn eq(&self, other: &&str) -> bool {
-        self.as_str() == *other
+        self.as_bytes() == other.as_bytes()
     }
 }
 
 impl PartialEq<String> for Str {
     fn eq(&self, other: &String) -> bool {
-        self.as_str() == other
+        self.as_bytes() == other.as_bytes()
     }
 }
 
 impl PartialEq<Str> for str {
     fn eq(&self, other: &Str) -> bool {
-        self == other.as_str()
+        self.as_bytes() == other.as_bytes()
     }
 }
 
 impl PartialEq<Str> for &str {
     fn eq(&self, other: &Str) -> bool {
-        *self == other.as_str()
+        self.as_bytes() == other.as_bytes()
     }
 }
 
 impl PartialEq<Str> for String {
     fn eq(&self, other: &Str) -> bool {
-        self == other.as_str()
+        self.as_bytes() == other.as_bytes()
     }
 }
 
@@ -365,12 +487,14 @@ impl PartialOrd for Str {
     }
 }
 
+// UTF-8 orders its bytes as the characters they encode, which is how `str` orders, so ordering reads the bytes.
 impl Ord for Str {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.as_str().cmp(other.as_str())
+        self.as_bytes().cmp(other.as_bytes())
     }
 }
 
+// Hashed through `str`, not its bytes, as `FixedStr` is: a hash that differs from `str`'s misses every lookup by `&str`.
 impl Hash for Str {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.as_str().hash(state);
@@ -383,7 +507,11 @@ impl Schema for Str {
 
 impl<B: Boundary> Encode<B> for Str {
     fn encode(&self, out: &mut Writer<'_, B>) -> Result<(), EncodeError> {
-        write_text(out.bytes(), self.as_str())
+        let text = self.as_bytes();
+        let out = out.bytes();
+        write_count(out, text.len())?;
+        out.extend_from_slice(text);
+        Ok(())
     }
 }
 
