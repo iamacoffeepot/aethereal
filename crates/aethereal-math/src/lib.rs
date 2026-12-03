@@ -10,10 +10,13 @@
 #![forbid(unsafe_code)]
 
 mod aabb;
+mod affine2;
 #[cfg(test)]
 mod approx;
+mod arc;
 #[cfg(any(test, feature = "cases"))]
 pub mod cases;
+mod cubic;
 mod curve;
 mod mat4;
 mod polygon;
@@ -27,6 +30,9 @@ mod segment;
 mod vector;
 
 pub use aabb::Aabb;
+pub use affine2::Affine2;
+pub use arc::{ArcCubics, EllipticalArc};
+pub use cubic::{CubicBezier, CubicQuadratics};
 pub use curve::{CatmullRom, CatmullRomSamples};
 pub use mat4::Mat4;
 pub use polygon::Polygon;
