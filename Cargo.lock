@@ -54,6 +54,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "aethereal-chassis-bloomery"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-chassis-desktop",
+ "aethereal-chassis-headless",
+ "aethereal-data",
+ "aethereal-files",
+ "aethereal-guest-build",
+ "aethereal-lattice",
+ "aethereal-library",
+ "aethereal-link",
+ "aethereal-math",
+ "aethereal-pace",
+ "aethereal-render",
+ "aethereal-substrate",
+ "aethereal-tcp",
+ "aethereal-tools",
+ "aethereal-ui",
+ "aethereal-window",
+ "wgpu",
+]
+
+[[package]]
 name = "aethereal-chassis-browser"
 version = "0.1.0"
 dependencies = [

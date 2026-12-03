@@ -1,0 +1,52 @@
+[package]
+name = "aethereal-chassis-bloomery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Bloomery: the desktop omni-application, a soft dithered ground with a hot-reloadable desk over live guest screens"
+
+[features]
+default = ["bundled"]
+# Compiles and embeds VoidBackdrop and Desk as a hot-reloadable WASM guest module (`DefaultPin`) so
+# `CorkBoard<(VoidBackdrop, Desk)>` boots with them and `publish` hot-reloads them in place (ADR-0054).
+bundled = []
+
+[[bin]]
+name = "bloomery"
+path = "src/main.rs"
+
+[build-dependencies]
+aethereal-guest-build = { path = "../aethereal-guest-build" }
+
+# Guest-compatible library dependencies for VoidBackdrop and Desk (compiled for both native and wasm32).
+[dependencies]
+aethereal-actor = { path = "../aethereal-actor", features = ["guest"] }
+aethereal-data = { path = "../aethereal-data" }
+aethereal-lattice = { path = "../aethereal-lattice" }
+aethereal-math = { path = "../aethereal-math" }
+aethereal-render = { path = "../aethereal-render" }
+aethereal-ui = { path = "../aethereal-ui" }
+aethereal-window = { path = "../aethereal-window" }
+
+# Native-only desktop application chassis dependencies (ADR-0001).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+aethereal-chassis-desktop = { path = "../aethereal-chassis-desktop" }
+aethereal-chassis-headless = { path = "../aethereal-chassis-headless" }
+aethereal-files = { path = "../aethereal-files" }
+aethereal-library = { path = "../aethereal-library", features = ["tools"] }
+aethereal-link = { path = "../aethereal-link" }
+aethereal-pace = { path = "../aethereal-pace", features = ["tools"] }
+aethereal-render = { path = "../aethereal-render", features = ["tools"] }
+aethereal-substrate = { path = "../aethereal-substrate" }
+aethereal-tcp = { path = "../aethereal-tcp" }
+aethereal-tools = { path = "../aethereal-tools" }
+aethereal-ui = { path = "../aethereal-ui", features = ["board"] }
+aethereal-window = { path = "../aethereal-window", features = ["tools"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl", "noop"] }
+
+[lints]
+workspace = true
