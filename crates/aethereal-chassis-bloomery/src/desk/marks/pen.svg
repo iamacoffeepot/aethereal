@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <title>Pen: an ink pen, nib to the lower left</title>
+  <g transform="rotate(45 12 12)">
+    <rect x="9.4" y="1" width="5.2" height="13.5" rx="1.2"/>
+    <polygon points="9.4,16 14.6,16 12,22.5"/>
+  </g>
+</svg>

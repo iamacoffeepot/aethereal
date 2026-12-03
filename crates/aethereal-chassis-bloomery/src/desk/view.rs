@@ -3,14 +3,14 @@
 //! slim centered pull-tab underneath, and icon-only bottom-center Hanko stamp when collapsed.
 
 use super::canvas::{GripHandle, InspectOverlay, MarkupCanvas, PillDrag};
-use super::marks::{Glyph, GlyphMark, SakuraMark};
+use super::marks::Glyph;
 use super::styles::{
-    attach_badge, attach_text, brush_preload, bubble_meta, bubble_text, card, card_rim, chat_chip, chat_chip_text,
-    chat_controls, chat_list, chat_md_style, chat_md_text_style, chat_row, chat_scroll, chat_stage, composer_bar,
-    docked_stack, drawer_sep, field, glyph_slot, grip_slot, halo, hero_blossom, input_well, md_body, md_bubble_body,
-    md_label, md_preview, md_style, mini_blossom, msg_bubble, paint_drawer, pill, pill_dock_for, pill_halo,
-    placeholder, prompt_input, spacer, stage_style, stamp_slot, submit_style, swatch_btn, time_label, tip_box,
-    tip_text, tool_style, well_body, whole,
+    HANKO_VERMILION, HERO_STAMP, MINI_STAMP, SAKURA_ROSE, STAMP_PLUM, attach_badge, attach_text, brush_preload,
+    bubble_meta, bubble_text, card, card_rim, chat_chip, chat_chip_text, chat_controls, chat_list, chat_md_style,
+    chat_md_text_style, chat_row, chat_scroll, chat_stage, composer_bar, docked_stack, drawer_sep, field, glyph_slot,
+    grip_slot, halo, hero_blossom, input_well, md_body, md_bubble_body, md_label, md_preview, md_style, mini_blossom,
+    msg_bubble, paint_drawer, pill, pill_dock_for, pill_halo, placeholder, prompt_input, spacer, stage_style,
+    stamp_layer, stamp_slot, submit_style, swatch_btn, time_label, tip_box, tip_text, tool_style, well_body, whole,
 };
 use super::{Desk, Placement, Visibility};
 use aethereal_ui::markdown::Markdown;
@@ -30,13 +30,10 @@ aethereal_ui::view! { Desk, ui,
         Column {
             show: self.state.visibility() == Visibility::Open,
             style: stage_style(self.state.placement(), self.anchor, self.ui.logical_size()),
-            SakuraMark {
-                name: hero_stamp,
-                show: self.state.placement() == Placement::Centered,
-                style: hero_blossom,
-                size: 58.0,
-                twin: true,
-                swirl: self.sakura_swirl(),
+            Stack { name: hero_stamp, show: self.state.placement() == Placement::Centered, style: hero_blossom,
+                Svg { .., style: stamp_layer(HERO_STAMP, HANKO_VERMILION), source: self.hero_seal(), fit: PictureFit::Contain }
+                Svg { style: stamp_layer(HERO_STAMP, SAKURA_ROSE), source: self.blossom(), fit: PictureFit::Contain, angle: self.bloom_angle() }
+                Svg { style: stamp_layer(HERO_STAMP, STAMP_PLUM), source: self.stamens(), fit: PictureFit::Contain, angle: self.heart_angle() }
             }
             Column { style: docked_stack,
                 Column { show: self.shows_chat_above(), style: chat_stage(self.card_width()),
@@ -58,7 +55,11 @@ aethereal_ui::view! { Desk, ui,
                         Column { name: chat_list_above, style: chat_list, items: self.chat_items() as msg key msg.id,
                             Row { style: chat_row(msg.is_user),
                                 Column { show: msg.is_partner, style: stamp_slot,
-                                    SakuraMark { style: mini_blossom, size: 24.0, twin: false, swirl: self.msg_swirl(msg.swirling) }
+                                    Stack { style: mini_blossom,
+                                        Svg { .., style: stamp_layer(MINI_STAMP, HANKO_VERMILION), source: self.mini_seal(), fit: PictureFit::Contain }
+                                        Svg { style: stamp_layer(MINI_STAMP, SAKURA_ROSE), source: self.blossom(), fit: PictureFit::Contain, angle: self.msg_bloom_angle(msg.swirling) }
+                                        Svg { style: stamp_layer(MINI_STAMP, STAMP_PLUM), source: self.stamens(), fit: PictureFit::Contain, angle: self.msg_heart_angle(msg.swirling) }
+                                    }
                                 }
                                 Column { style: msg_bubble(&self.palette, msg.is_user, self.card_width()),
                                     Column { show: self.chat_is_rendered(), style: md_bubble_body,
@@ -142,7 +143,7 @@ aethereal_ui::view! { Desk, ui,
                                     name: pen_trigger,
                                     style: tool_style(&self.palette, false),
                                     click => self.open_paint(),
-                                    GlyphMark { style: glyph_slot, glyph: Glyph::Pen, colour: self.pen_colour() }
+                                    Svg { .., style: glyph_slot(self.pen_colour()), source: self.glyph(Glyph::Pen), fit: PictureFit::Contain }
                                 }
                                 Column { style: tip_box(&self.palette),
                                     Text { style: tip_text(&self.palette), "Paint (Pen, Arrow, Box)" }
@@ -154,7 +155,7 @@ aethereal_ui::view! { Desk, ui,
                                         name: pen_btn,
                                         style: tool_style(&self.palette, self.is_pen()),
                                         click => self.select_pen(),
-                                        GlyphMark { style: glyph_slot, glyph: Glyph::Pen, colour: self.pen_colour() }
+                                        Svg { .., style: glyph_slot(self.pen_colour()), source: self.glyph(Glyph::Pen), fit: PictureFit::Contain }
                                     }
                                     Column { style: tip_box(&self.palette),
                                         Text { style: tip_text(&self.palette), "Pen (click again to close)" }
@@ -165,7 +166,7 @@ aethereal_ui::view! { Desk, ui,
                                         name: arrow_btn,
                                         style: tool_style(&self.palette, self.is_arrow()),
                                         click => self.select_arrow(),
-                                        GlyphMark { style: glyph_slot, glyph: Glyph::Arrow, colour: self.arrow_colour() }
+                                        Svg { .., style: glyph_slot(self.arrow_colour()), source: self.glyph(Glyph::Arrow), fit: PictureFit::Contain }
                                     }
                                     Column { style: tip_box(&self.palette),
                                         Text { style: tip_text(&self.palette), "Arrow" }
@@ -176,7 +177,7 @@ aethereal_ui::view! { Desk, ui,
                                         name: box_btn,
                                         style: tool_style(&self.palette, self.is_box()),
                                         click => self.select_box(),
-                                        GlyphMark { style: glyph_slot, glyph: Glyph::Box, colour: self.box_colour() }
+                                        Svg { .., style: glyph_slot(self.box_colour()), source: self.glyph(Glyph::Box), fit: PictureFit::Contain }
                                     }
                                     Column { style: tip_box(&self.palette),
                                         Text { style: tip_text(&self.palette), "Box" }
@@ -193,7 +194,7 @@ aethereal_ui::view! { Desk, ui,
                                     name: pin_btn,
                                     style: tool_style(&self.palette, self.is_pick()),
                                     click => self.toggle_pick(),
-                                    GlyphMark { style: glyph_slot, glyph: Glyph::Pick, colour: self.pick_colour() }
+                                    Svg { .., style: glyph_slot(self.pick_colour()), source: self.glyph(Glyph::Pick), fit: PictureFit::Contain }
                                 }
                                 Column { style: tip_box(&self.palette),
                                     Text { style: tip_text(&self.palette), "Drop spatial pin (:pin_N:)" }
@@ -204,7 +205,7 @@ aethereal_ui::view! { Desk, ui,
                                     name: inspect_btn,
                                     style: tool_style(&self.palette, self.is_inspect()),
                                     click => self.toggle_inspect(),
-                                    GlyphMark { style: glyph_slot, glyph: Glyph::Inspect, colour: self.inspect_colour() }
+                                    Svg { .., style: glyph_slot(self.inspect_colour()), source: self.glyph(Glyph::Inspect), fit: PictureFit::Contain }
                                 }
                                 Column { style: tip_box(&self.palette),
                                     Text { style: tip_text(&self.palette), "Inspect UI / actor (hold Alt or click to toggle)" }
@@ -215,7 +216,7 @@ aethereal_ui::view! { Desk, ui,
                                     name: clear_btn,
                                     style: tool_style(&self.palette, false),
                                     click => self.clear_markup(),
-                                    GlyphMark { style: glyph_slot, glyph: Glyph::Clear, colour: self.fold_colour() }
+                                    Svg { .., style: glyph_slot(self.fold_colour()), source: self.glyph(Glyph::Clear), fit: PictureFit::Contain }
                                 }
                                 Column { style: tip_box(&self.palette),
                                     Text { style: tip_text(&self.palette), "Clear paint & pins" }
@@ -227,7 +228,7 @@ aethereal_ui::view! { Desk, ui,
                                     name: send_btn,
                                     style: submit_style(&self.palette, self.ready_to_send()),
                                     click => self.submitted(),
-                                    GlyphMark { style: glyph_slot, glyph: Glyph::Submit, colour: self.submit_colour() }
+                                    Svg { .., style: glyph_slot(self.submit_colour()), source: self.glyph(Glyph::Submit), fit: PictureFit::Contain }
                                 }
                                 Column { style: tip_box(&self.palette),
                                     Text { style: tip_text(&self.palette), "Send with attached markup (Enter)" }
@@ -247,7 +248,11 @@ aethereal_ui::view! { Desk, ui,
                         Column { name: chat_list_below, style: chat_list, items: self.chat_items() as msg key msg.id,
                             Row { style: chat_row(msg.is_user),
                                 Column { show: msg.is_partner, style: stamp_slot,
-                                    SakuraMark { style: mini_blossom, size: 24.0, twin: false, swirl: self.msg_swirl(msg.swirling) }
+                                    Stack { style: mini_blossom,
+                                        Svg { .., style: stamp_layer(MINI_STAMP, HANKO_VERMILION), source: self.mini_seal(), fit: PictureFit::Contain }
+                                        Svg { style: stamp_layer(MINI_STAMP, SAKURA_ROSE), source: self.blossom(), fit: PictureFit::Contain, angle: self.msg_bloom_angle(msg.swirling) }
+                                        Svg { style: stamp_layer(MINI_STAMP, STAMP_PLUM), source: self.stamens(), fit: PictureFit::Contain, angle: self.msg_heart_angle(msg.swirling) }
+                                    }
                                 }
                                 Column { style: msg_bubble(&self.palette, msg.is_user, self.card_width()),
                                     Column { show: self.chat_is_rendered(), style: md_bubble_body,
@@ -289,7 +294,11 @@ aethereal_ui::view! { Desk, ui,
         Column { show: self.state.visibility() == Visibility::Minimized, style: pill_dock_for(self.anchor, self.ui.logical_size()),
             Column { style: pill_halo(&self.palette),
                 PillDrag { name: pill_btn, style: pill(&self.palette), action => self.on_canvas(),
-                    SakuraMark { style: mini_blossom, size: 28.0, twin: false, swirl: self.sakura_swirl() }
+                    Stack { style: mini_blossom,
+                        Svg { .., style: stamp_layer(MINI_STAMP, HANKO_VERMILION), source: self.mini_seal(), fit: PictureFit::Contain }
+                        Svg { style: stamp_layer(MINI_STAMP, SAKURA_ROSE), source: self.blossom(), fit: PictureFit::Contain, angle: self.bloom_angle() }
+                        Svg { style: stamp_layer(MINI_STAMP, STAMP_PLUM), source: self.stamens(), fit: PictureFit::Contain, angle: self.heart_angle() }
+                    }
                 }
             }
         }

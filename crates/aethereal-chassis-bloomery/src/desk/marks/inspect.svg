@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <title>Inspect: angle brackets about a point</title>
+  <polygon points="9,5 11,7 6,12 11,17 9,19 2,12"/>
+  <polygon points="15,5 22,12 15,19 13,17 18,12 13,7"/>
+  <circle cx="12" cy="12" r="1.8"/>
+</svg>

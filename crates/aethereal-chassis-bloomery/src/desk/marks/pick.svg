@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <title>Pick: a reticle, its ring one path wound twice</title>
+  <path d="M12 5A7 7 0 1 1 12 19A7 7 0 1 1 12 5Z M12 7.5A4.5 4.5 0 1 0 12 16.5A4.5 4.5 0 1 0 12 7.5Z"/>
+  <rect x="10.8" y="1" width="2.4" height="4.8" rx="0.6"/>
+  <rect x="10.8" y="18.2" width="2.4" height="4.8" rx="0.6"/>
+  <rect x="1" y="10.8" width="4.8" height="2.4" rx="0.6"/>
+  <rect x="18.2" y="10.8" width="4.8" height="2.4" rx="0.6"/>
+  <circle cx="12" cy="12" r="1.8"/>
+</svg>
