@@ -1,5 +1,5 @@
 use super::*;
-use crate::HeaderName;
+use aethereal_data::fixed;
 
 /// The most bytes of a head the tests parse.
 const MOST: u32 = 128;
@@ -31,8 +31,8 @@ fn a_head_parses_to_its_status_and_lowercased_headers_and_says_where_it_ended() 
 
     assert_eq!(head.status, 101);
     let headers = [
-        Header::new(HeaderName::from_static("content-type"), "application/vnd.docker.raw-stream"),
-        Header::new(HeaderName::from_static("upgrade"), "tcp"),
+        Header::new(fixed!("content-type"), "application/vnd.docker.raw-stream"),
+        Header::new(fixed!("upgrade"), "tcp"),
     ];
     assert_eq!(head.headers, headers);
     assert_eq!(&bytes[consumed..], b"raw");

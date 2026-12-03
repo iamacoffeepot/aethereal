@@ -1,0 +1,5 @@
+error: a reference is a path, a field, or a method call whose arguments are paths: no operators, literals inside calls, closures, or blocks; a computed value is a `&self` method that computes it
+ --> tests/refusals/field_hole.rs:4:22
+  |
+4 |         Tab { title: "Gold: {self.gold + 1}", Text { "gold" } }
+  |                      ^^^^^^^^^^^^^^^^^^^^^^^

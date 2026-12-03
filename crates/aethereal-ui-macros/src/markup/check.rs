@@ -370,6 +370,11 @@ fn look(look: &Look, names: &impl Names, scope: &Scope, found: &mut Found) {
 fn value(value: &Value, names: &impl Names, scope: &Scope, found: &mut Found) {
     match value {
         Value::Text(_) | Value::Literal(_) => {}
+        Value::Template(text) => {
+            for hole in text.holes() {
+                reference(hole, names, scope, found);
+            }
+        }
         Value::Reference(read) => reference(read, names, scope, found),
         Value::Helper(helper) => {
             for argument in &helper.arguments {
@@ -390,6 +395,10 @@ fn condition(condition: &Condition, names: &impl Names, scope: &Scope, found: &m
         Condition::True(read) | Condition::Not(_, read) => reference(read, names, scope, found),
         Condition::Equal(lhs, rhs) | Condition::NotEqual(lhs, rhs) => {
             reference(lhs, names, scope, found);
+            if let Value::Template(text) = rhs {
+                let message = "a comparison is with a literal or a reference: a string with holes is a field's value";
+                found.keep(Err(syn::Error::new(text.literal.span(), message)));
+            }
             value(rhs, names, scope, found);
         }
     }

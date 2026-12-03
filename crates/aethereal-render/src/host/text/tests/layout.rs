@@ -7,7 +7,7 @@ use crate::font::{GlyphId, Metrics};
 use crate::host::text::faces::{MONO, SANS};
 use crate::text::{Align, Colour, Run, Wrap};
 use crate::text::{Laid, Which};
-use aethereal_data::Str;
+use aethereal_data::{Str, text};
 use core::slice;
 
 /// A character the renderer's own monospace font draws and its proportional one lacks: a box-drawing line.
@@ -153,7 +153,7 @@ fn each_glyph_takes_its_runs_colour() {
     // holds a space or a newline that draws no glyph.
     let (sans, _) = faces();
     let red = Colour::opaque(1.0, 0.0, 0.0);
-    let runs = vec![Run::new(Str::from_static("a b\n"), Colour::WHITE), Run::new(Str::from_static("cd"), red)];
+    let runs = vec![Run::new(text!("a b\n"), Colour::WHITE), Run::new(text!("cd"), red)];
     let laid = lay_out(&sans, NO_FALLBACKS, 12.0, &runs, (Wrap::None, Align::Left));
 
     let colours: Vec<Colour> = laid.glyphs.iter().map(|glyph| glyph.colour).collect();

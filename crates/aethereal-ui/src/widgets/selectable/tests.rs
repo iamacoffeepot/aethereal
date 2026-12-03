@@ -5,7 +5,7 @@ use super::{SELECTION_STRENGTH, Selectable};
 use crate::fonts::{Fonts, Texts};
 use crate::style::Style;
 use crate::widget::{Draws, Focused, Laid, Lit, Piece, Selected, Span, Stateless, Widget};
-use aethereal_data::Str;
+use aethereal_data::text;
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::font::Font as FontFile;
 use aethereal_render::text::{Align, Colour, Face, Font, Run, Wrap};
@@ -20,8 +20,7 @@ const SIZE: f32 = 20.0;
 fn cell(fonts: &Fonts) -> (f32, f32) {
     let mut texts = Texts::default();
     let mut measuring = fonts.measuring(&mut texts, 1.0);
-    let Ok(carets) = measuring.carets(Font::Mono, SIZE, &[Run::new(Str::from_static("m"), Colour::WHITE)], Wrap::None)
-    else {
+    let Ok(carets) = measuring.carets(Font::Mono, SIZE, &[Run::new(text!("m"), Colour::WHITE)], Wrap::None) else {
         panic!("the monospace font's metrics are read");
     };
 
@@ -46,7 +45,7 @@ fn a_place_on_centred_text_lands_at_the_boundary_drawn_under_it() {
     // a press or a drag puts the caret characters away from the pointer.
     let fonts = fonts();
     let (width, height) = cell(&fonts);
-    let selectable = Selectable { runs: vec![Run::new(Str::from_static("ab cd"), Colour::WHITE)] };
+    let selectable = Selectable { runs: vec![Run::new(text!("ab cd"), Colour::WHITE)] };
     let left = width.mul_add(-5.0, 400.0) / 2.0;
     let after_c = Vec2::new(width.mul_add(3.9, left), height / 2.0);
     let mut texts = Texts::default();
@@ -65,11 +64,8 @@ fn the_part_selected_of_runs_of_several_colours_is_drawn_beneath_them_and_each_r
     let fonts = fonts();
     let (width, _) = cell(&fonts);
     let (red, green) = (Colour::opaque(1.0, 0.0, 0.0), Colour::opaque(0.0, 1.0, 0.0));
-    let runs = vec![
-        Run::new(Str::from_static("local"), red),
-        Run::new(Str::from_static(" > "), green),
-        Run::new(Str::from_static("memory"), Colour::WHITE),
-    ];
+    let runs =
+        vec![Run::new(text!("local"), red), Run::new(text!(" > "), green), Run::new(text!("memory"), Colour::WHITE)];
     let selectable = Selectable { runs: runs.clone() };
     let highlight = Colour::opaque(0.2, 0.4, 0.8);
     let mut texts = Texts::default();

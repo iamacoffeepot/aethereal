@@ -6,10 +6,9 @@ use super::scrollback::{MOST_ROWS, Scrollback};
 use super::*;
 use crate::tools::OverlayTools;
 use aethereal_actor::Level;
-use aethereal_data::from_bytes;
+use aethereal_data::{from_bytes, text};
 use aethereal_lattice::palette::Ink;
 use aethereal_tools::{LogLevel, LogsTool, ReadRecent, Tool};
-use aethereal_ui::Str;
 use core::error::Error;
 
 /// A console holding the engine's own log tools and the overlay's, as the tools root of revision 3 sends them.
@@ -177,7 +176,7 @@ fn warnings_and_errors_are_counted_until_cleared() {
     }
 
     let counted = alerts.pieces(Vec::new());
-    let waiting = alerts.pieces(vec![Piece::new(Str::from_static(" 3?"), Ink::Mark)]);
+    let waiting = alerts.pieces(vec![Piece::new(text!(" 3?"), Ink::Mark)]);
     alerts.clear();
     let cleared = alerts.pieces(Vec::new());
 
@@ -187,13 +186,9 @@ fn warnings_and_errors_are_counted_until_cleared() {
     assert_eq!(waiting, "alerts   ! 2  × 1 3?", "what follows the counts keeps the line the gutter's width");
     assert_eq!(
         counted[2..],
-        [
-            Piece::new(Str::from_static("! 2"), Ink::Warn),
-            Piece::new(Str::from_static("  "), Ink::Dim),
-            Piece::new(Str::from_static("× 1"), Ink::Error)
-        ]
+        [Piece::new(text!("! 2"), Ink::Warn), Piece::new(text!("  "), Ink::Dim), Piece::new(text!("× 1"), Ink::Error)]
     );
-    assert_eq!(cleared, vec![Piece::new(Str::from_static("no alerts"), Ink::Dim)]);
+    assert_eq!(cleared, vec![Piece::new(text!("no alerts"), Ink::Dim)]);
 }
 
 /// A call is shown running from when it is asked until it settles, one by its tool's name and several by their count,

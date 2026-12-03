@@ -13,8 +13,8 @@ use crate::tree::{ItemKey, KeyPath, Node, Segment, Tree};
 use crate::widget::{Arrange, Draws, Laid, Stateless, Widget};
 use crate::widgets::{Button, Column, Press, Scroll, Selectable, Slider, Sliding, Tab, Tabs, Text, TextInput, Toggle};
 use aethereal_actor::{ProtocolRef, SeatNumber, Seated, Time};
-use aethereal_data::ActorId;
 use aethereal_data::Str;
+use aethereal_data::{ActorId, text};
 use aethereal_math::Vec2;
 use aethereal_render::draw_list::{Entry, Pointer};
 use aethereal_render::text::{Colour, Face, Font, Run};
@@ -228,7 +228,7 @@ fn hover_and_press_survive_a_rebuild_of_a_different_tree() {
     point(&mut screen, entry, PointerEvent::PointerEntered);
     press(&mut screen, entry, 10.0, 10.0);
 
-    let label = Node::new(Segment::Place(1), Text::new(Str::from_static("Gold: 12")), sized(40.0, 20.0), vec![]);
+    let label = Node::new(Segment::Place(1), Text::new(text!("Gold: 12")), sized(40.0, 20.0), vec![]);
     laid(&mut screen, column(vec![button(2), label]), &[]);
 
     let kept = screen.table().state::<Button<Ev>>(&child(0));
@@ -646,8 +646,7 @@ fn an_item_s_state_and_focus_follow_its_key_as_the_list_reorders_and_go_when_it_
 /// Tabs titled "Items", "Skills", and "Quests", the one at `selected` open, over its panel, a column 30 pixels tall.
 fn tabs(selected: u32) -> Tree {
     let panel = Node::new(Segment::Place(0), Column, sized(40.0, 30.0), vec![]);
-    let tab =
-        Node::new(Segment::Place(selected), Tab { title: Str::from_static("Skills") }, Style::default(), vec![panel]);
+    let tab = Node::new(Segment::Place(selected), Tab { title: text!("Skills") }, Style::default(), vec![panel]);
     let style = Style { font: Font::Mono, ..Style::default() };
     let strip = Node::new(
         Segment::Place(0),
@@ -726,7 +725,7 @@ fn a_selectable_text_takes_the_focus_on_a_press_and_tab_passes_it() {
     let read = || {
         Node::new(
             Segment::Place(0),
-            Selectable { runs: vec![Run::new(Str::from_static("read me"), Colour::WHITE)] },
+            Selectable { runs: vec![Run::new(text!("read me"), Colour::WHITE)] },
             sized(100.0, 20.0),
             vec![],
         )

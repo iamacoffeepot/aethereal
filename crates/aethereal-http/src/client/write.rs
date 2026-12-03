@@ -129,7 +129,8 @@ const fn expects_body(method: Method) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{Lines, head, room};
-    use crate::{Header, HeaderName, Method, ProtocolName, Switch, Unwritable};
+    use crate::{Header, Method, Switch, Unwritable};
+    use aethereal_data::fixed;
 
     /// A request of `method` to `path` and `query`, with `headers`.
     const fn request<'r>(method: Method, path: &'r str, query: &'r str, headers: &'r [Header]) -> Lines<'r> {
@@ -150,10 +151,10 @@ mod tests {
         // Catches a query written without its `?` or a `?` written with none, a request without `Host`, which an
         // HTTP/1.1 server refuses, a `POST` with no body written without `Content-Length`, which a server may refuse,
         // a `Content-Length` that is not the body's, and a switch asked without both the headers that ask it.
-        let headers = [Header::new(HeaderName::from_static("Accept"), "application/json")];
+        let headers = [Header::new(fixed!("Accept"), "application/json")];
         let get = request(Method::Get, "/containers/json", "all=1", &headers);
         let post = request(Method::Post, "/containers/7/attach", "", &[]);
-        let switch = Switch::To { protocol: ProtocolName::from_static("tcp") };
+        let switch = Switch::To { protocol: fixed!("tcp") };
 
         let expected = b"GET /containers/json?all=1 HTTP/1.1\r\nhost: here\r\nAccept: application/json\r\n\r\n";
         assert_eq!(written(get, 0, &Switch::Stay), Ok(expected.to_vec()));
@@ -168,19 +169,19 @@ mod tests {
         // Catches a header the client frames written twice, one in a case it does not check, so the server reads the
         // body or the connection otherwise than the client does; a value that writes a header of its own; a target
         // whose path holds its query or a space that would end the request line; and a protocol that is not a token.
-        let framing = [Header::new(HeaderName::from_static("Content-Length"), "5")];
-        let spliced = [Header::new(HeaderName::from_static("x"), "a\r\nhost: elsewhere")];
+        let framing = [Header::new(fixed!("Content-Length"), "5")];
+        let spliced = [Header::new(fixed!("x"), "a\r\nhost: elsewhere")];
         let refused = [
             (request(Method::Get, "/", "", &framing), Switch::Stay),
             (request(Method::Get, "/", "", &spliced), Switch::Stay),
             (request(Method::Get, "/a?b", "", &[]), Switch::Stay),
             (request(Method::Get, "/a b", "", &[]), Switch::Stay),
             (request(Method::Get, "a", "", &[]), Switch::Stay),
-            (request(Method::Get, "/", "", &[]), Switch::To { protocol: ProtocolName::from_static("tcp\r\nx: y") }),
+            (request(Method::Get, "/", "", &[]), Switch::To { protocol: fixed!("tcp\r\nx: y") }),
         ];
         let why = [
-            Unwritable::Header { name: HeaderName::from_static("Content-Length") },
-            Unwritable::Header { name: HeaderName::from_static("x") },
+            Unwritable::Header { name: fixed!("Content-Length") },
+            Unwritable::Header { name: fixed!("x") },
             Unwritable::Target,
             Unwritable::Target,
             Unwritable::Target,

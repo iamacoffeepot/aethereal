@@ -41,6 +41,7 @@ use crate::lines::{LineRows, LinesShown};
 use crate::meters::{self, Meter, MeterDrawn, MeterGraph};
 use crate::widgets::{Hint, runs_of};
 use aethereal_actor::{Fault, Level, Turn};
+use aethereal_data::text;
 use aethereal_lattice::controls::{Grip, Shape, StatusIcon, TabButton, Tint, pulse};
 use aethereal_lattice::palette::{Ink, Palette, Surface};
 use aethereal_lattice::styles::prose;
@@ -698,7 +699,7 @@ impl Overlay {
     pub(super) fn alerts_runs(&self) -> Vec<Run> {
         let waiting = self.chats.waiting();
         let after = if waiting > 0 {
-            vec![Piece::new(Str::from_args(format_args!(" {waiting}?")), Ink::Mark)]
+            vec![Piece::new(text!(" {waiting}?"), Ink::Mark)]
         } else {
             Vec::new()
         };

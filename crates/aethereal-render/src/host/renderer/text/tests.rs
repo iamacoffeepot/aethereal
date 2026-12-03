@@ -22,8 +22,8 @@ use crate::text::{Clip, Colour, Font, Layer, Run, TextJoin, TextPlacementRefused
 use crate::text::{Slant, Weight};
 use crate::texture::TextureFormat;
 use crate::{Gpu, frame};
-use aethereal_data::Plain;
 use aethereal_data::Str;
+use aethereal_data::{Plain, text};
 use aethereal_math::{Rect2, Vec2};
 
 /// A pass that reads the target the pass before it drew.
@@ -199,7 +199,7 @@ fn a_new_text_shows_nothing_until_its_glyphs_are_in_and_a_written_one_shows_what
     kept.text.refresh(gpu);
     assert_eq!(shown(&kept, text), Some(keys_of(&kept, "ab")));
 
-    let write = WriteText { text, runs: vec![Run::new(Str::from_static("xy"), Colour::WHITE)] };
+    let write = WriteText { text, runs: vec![Run::new(text!("xy"), Colour::WHITE)] };
     assert!(matches!(kept.text.write(&write, MAKER), Owned::Mine(Ok(_))));
     kept.text.refresh(gpu);
     assert_eq!(shown(&kept, text), Some(keys_of(&kept, "ab")), "what it was, until x and y are in");
@@ -241,7 +241,7 @@ fn only_a_text_s_maker_writes_or_releases_it_and_releasing_it_takes_every_placem
     assert_eq!(kept.listed(main_list(&[theirs]), OTHER), Ok(()));
     assert_eq!(drawn_in_main(&kept), vec![mine.id, theirs.id]);
 
-    let write = WriteText { text, runs: vec![Run::new(Str::from_static("no"), Colour::WHITE)] };
+    let write = WriteText { text, runs: vec![Run::new(text!("no"), Colour::WHITE)] };
     assert!(matches!(kept.text.write(&write, OTHER), Owned::NotOwner));
     assert_eq!(kept.release_placement(mine.id, OTHER), Owned::NotOwner);
     assert_eq!(kept.text.release_text(text.id, OTHER, &mut kept.lists), Owned::NotOwner);

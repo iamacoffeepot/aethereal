@@ -10,8 +10,8 @@ use crate::tree::{KeyPath, Node, Segment};
 use crate::widget::{Arrange, Offer, Stateless, Widget};
 use crate::widgets::{Column, Stack, Text};
 use aethereal_actor::Answered;
-use aethereal_data::Str;
 use aethereal_data::{Budget, from_bytes};
+use aethereal_data::{Str, text};
 use aethereal_render::draw_list::Pointer;
 use aethereal_render::font::{Font as FontFile, Metrics};
 use aethereal_render::instances::Instanced;
@@ -188,7 +188,7 @@ fn a_changed_text_is_written_and_not_made_anew() {
         Order::WriteText(write) => Some(write.runs.clone()),
         _ => None,
     });
-    assert_eq!(written, Some(vec![Run::new(Str::from_static("Gold: 12"), Colour::WHITE)]));
+    assert_eq!(written, Some(vec![Run::new(text!("Gold: 12"), Colour::WHITE)]));
 }
 
 #[test]

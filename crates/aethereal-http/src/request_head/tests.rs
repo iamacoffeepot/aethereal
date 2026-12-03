@@ -1,5 +1,5 @@
 use super::*;
-use crate::HeaderName;
+use aethereal_data::fixed;
 
 /// What the front of `bytes` parses as, a head of at most 128 bytes.
 fn front(bytes: &[u8]) -> Parsed {
@@ -19,13 +19,7 @@ fn a_head_parses_to_its_method_path_query_and_lowercased_headers_and_says_where_
 
     assert_eq!(head.method, Method::Post);
     assert_eq!((head.path.as_str(), head.query.as_str()), ("/mcp", "session=7"));
-    assert_eq!(
-        head.headers,
-        [
-            Header::new(HeaderName::from_static("host"), "here"),
-            Header::new(HeaderName::from_static("content-length"), "4")
-        ]
-    );
+    assert_eq!(head.headers, [Header::new(fixed!("host"), "here"), Header::new(fixed!("content-length"), "4")]);
     assert_eq!(head.framing, Framing::Length(4));
     assert_eq!(&bytes[consumed..], b"body");
     assert!(!head.closes, "HTTP/1.1 keeps the connection");

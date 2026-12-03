@@ -127,6 +127,7 @@ fn check(path: &str) -> Result<(), Unaddressable> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aethereal_data::fixed;
 
     /// A path of `bytes` bytes: the root, then `s` to its end.
     fn path_of(bytes: usize) -> String {
@@ -153,7 +154,7 @@ mod tests {
     #[test]
     fn a_path_that_came_in_mail_is_checked_again() {
         // Catches a root that trusts a path because its type says it was checked: decoded mail never passed `new`.
-        let decoded = SocketPath { path: FixedStr::from_static("docker.sock") };
+        let decoded = SocketPath { path: fixed!("docker.sock") };
 
         assert_eq!(decoded.checked(), Err(Unaddressable::Relative));
     }

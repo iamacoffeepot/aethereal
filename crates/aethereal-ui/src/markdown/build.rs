@@ -13,7 +13,7 @@ use crate::style::{Edges, Space, Style, Track};
 use crate::tree::{Node, Segment};
 use crate::widget::Axis;
 use crate::widgets::{Column, Flow, Grid, Link, Picture, Rich, Row, Scroll, Text};
-use aethereal_data::Str;
+use aethereal_data::{Str, text};
 use aethereal_render::text::{Colour, Font, Run, Weight};
 
 /// What blocks are built with: the style set, the pictures the caller decoded for images by their sources, and the
@@ -103,8 +103,8 @@ fn make<'body, E: Event>(unit: Unit<'body>, segment: Segment, kit: Kit<'body, E>
         Unit::Block(body) => made(body, segment, kit),
         Unit::Item { marker, numbering, blocks } => {
             let marker = match numbering {
-                Numbering::Bullets => Str::from_static("\u{2022}"),
-                Numbering::From(_) => Str::from_args(format_args!("{marker}.")),
+                Numbering::Bullets => text!("\u{2022}"),
+                Numbering::From(_) => text!("{marker}."),
             };
             let marker = text(vec![Run::new(marker, inks.marker.colour)], Vec::new(), Flow::Wraps, link);
             let marker = Node::new(Segment::Place(0), marker, inks.marker.clone(), Vec::new());
@@ -200,7 +200,7 @@ fn code_panel<E: Event>(language: &Str, code: &Str, segment: Segment, inks: &Ink
 /// The alt text `alt` of an image at `segment` whose picture the caller has not decoded, in the image colour.
 fn placeholder<E: Event>(alt: &Str, segment: Segment, inks: &Inks, link: Raises<E>) -> Node {
     let alt = if alt.is_empty() {
-        Str::from_static("image")
+        text!("image")
     } else {
         alt.clone()
     };

@@ -15,7 +15,7 @@ pub use state::{Activity, DeskState, Placement, Submission, Visibility};
 use aethereal_actor::{
     Anywhere, Beginning, Fault, Portability, Portable, TakeOverError, Tick, Turn, Upgrade, Upgrades, actor,
 };
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, text};
 use aethereal_lattice::icons::Icon;
 use aethereal_lattice::palette::{Ink, Opacity, Palette, Surface, Theme};
 use aethereal_math::Vec2;
@@ -70,19 +70,19 @@ pub struct ChatItem {
 /// Formats a compact human-readable relative age (`just now`, `14s ago`, `3m ago`, `2h ago`, `1d ago`).
 fn format_time_ago(sent_secs: u64, now_secs: u64) -> Str {
     if sent_secs == 0 || now_secs == 0 {
-        return Str::from_static("just now");
+        return text!("just now");
     }
     let diff = now_secs.saturating_sub(sent_secs);
     if diff < 10 {
-        Str::from_static("just now")
+        text!("just now")
     } else if diff < 60 {
-        Str::from_args(format_args!("{diff}s ago"))
+        text!("{diff}s ago")
     } else if diff < 3600 {
-        Str::from_args(format_args!("{}m ago", diff / 60))
+        text!("{}m ago", diff / 60)
     } else if diff < 86_400 {
-        Str::from_args(format_args!("{}h ago", diff / 3600))
+        text!("{}h ago", diff / 3600)
     } else {
-        Str::from_args(format_args!("{}d ago", diff / 86_400))
+        text!("{}d ago", diff / 86_400)
     }
 }
 
@@ -94,7 +94,7 @@ fn format_time_ago(sent_secs: u64, now_secs: u64) -> Str {
 )]
 fn format_exact_utc(secs: u64) -> Str {
     if secs == 0 {
-        return Str::from_static("Timestamp pending");
+        return text!("Timestamp pending");
     }
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
@@ -117,7 +117,7 @@ fn format_exact_utc(secs: u64) -> Str {
     };
     let year = y + i64::from(m <= 2);
 
-    Str::from_args(format_args!("{year:04}-{m:02}-{d:02} {hour:02}:{min:02}:{sec:02} UTC"))
+    text!("{year:04}-{m:02}-{d:02} {hour:02}:{min:02}:{sec:02} UTC")
 }
 
 /// Fast, unobtrusive tooltip hover delay.
@@ -660,14 +660,12 @@ impl Desk {
                 sent_wall_secs: now_secs,
             });
             let reply = if attachments.is_empty() {
-                Str::from_args(format_args!(
+                text!(
                     "**Received** (`{} chars`). Try **bold**, *italic*, ***bold italic***, or `inline_code` — hover the timestamp below for exact UTC!",
                     sent_text.chars().count()
-                ))
+                )
             } else {
-                Str::from_args(format_args!(
-                    "**Received** with `{attachments}`. Attached strokes & refs travel with your turn."
-                ))
+                text!("**Received** with `{attachments}`. Attached strokes & refs travel with your turn.")
             };
             self.messages.push(ChatMessage {
                 id: partner_id,
@@ -869,7 +867,7 @@ impl Desk {
             };
             let id = self.next_pin.max(1);
             self.next_pin = id.saturating_add(1);
-            let label = Str::from_args(format_args!(":{target}:"));
+            let label = text!(":{target}:");
             self.pins.push(PickPin { id, label: label.clone(), at: Vec2::new(x, y) });
             let mut next = String::from(self.state.draft());
             if !next.is_empty() && !next.ends_with(' ') && !next.ends_with('\n') {
@@ -896,7 +894,7 @@ impl Desk {
             "p" => {
                 let id = self.next_pin.max(1);
                 self.next_pin = id.saturating_add(1);
-                let label = Str::from_args(format_args!(":pin_{id}:"));
+                let label = text!(":pin_{id}:");
                 self.pins.push(PickPin { id, label: label.clone(), at: pt });
                 let mut next = String::from(self.state.draft());
                 if !next.is_empty() && !next.ends_with(' ') && !next.ends_with('\n') {

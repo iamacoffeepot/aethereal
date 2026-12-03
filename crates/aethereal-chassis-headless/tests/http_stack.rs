@@ -7,14 +7,14 @@ use aethereal_actor::{
 };
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
-use aethereal_data::{Bound, KindId, Plain};
+use aethereal_data::{Bound, KindId, Plain, fixed};
 use aethereal_http::stack::{
     BodyHandle, BodyPart, BodyRead, Credentials, FromStack, Gathered, Head, Inbound, InboundBody, InboundPart, Inward,
     Layer, LayerForm, Leaving, Outbound, OutboundBody, OutboundPart, Outward, PartStep, Refused, Request, Response,
     ResponseBody, ResponseBytes, ResponseLength, SourceEnd, StackSettings, Step, StreamedBody,
 };
 use aethereal_http::{
-    BlobBytesTooLow, Captures, Header, HeaderName, Method, ReadLimitTooLow, Route, Router, Routes, Status, Unroutable,
+    BlobBytesTooLow, Captures, Header, Method, ReadLimitTooLow, Route, Router, Routes, Status, Unroutable,
 };
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{Bootstrap, EngineSettings, Host};
@@ -60,7 +60,7 @@ impl Layer for Count {
     }
 
     fn outbound(&mut self, _: &Head, leaving: &mut Leaving<'_>) {
-        leaving.head().headers.push(Header::new(HeaderName::from_static("x-request"), &self.requests.to_string()));
+        leaving.head().headers.push(Header::new(fixed!("x-request"), &self.requests.to_string()));
     }
 }
 
@@ -138,7 +138,7 @@ impl Echo {
         let response = match gathered {
             Answered::Yes(Gathered::Whole(body)) => {
                 let mut echoed = Response::new(Status::Ok, "text/plain", body);
-                echoed.headers.push(Header::new(HeaderName::from_static("x-attached"), &request.to_string()));
+                echoed.headers.push(Header::new(fixed!("x-attached"), &request.to_string()));
                 echoed
             }
             Answered::Yes(Gathered::TooLarge) => Response::empty(Status::ContentTooLarge),
@@ -309,7 +309,7 @@ impl Gate {
     fn outbound(&mut self, outbound: Outbound, _: &mut Turn<'_, Self, FromStack>) -> Result<Outward, Fault> {
         let mut response = outbound.response;
         response.headers.retain(|header| header.name != "x-gate");
-        response.headers.push(Header::new(HeaderName::from_static("x-gate"), "passed"));
+        response.headers.push(Header::new(fixed!("x-gate"), "passed"));
 
         Ok(Outward::Pass(response))
     }
@@ -446,9 +446,9 @@ impl Mirror {
         let response = match gathered {
             Answered::Yes(Gathered::Whole(body)) => {
                 let mut mirrored = Response::new(Status::Ok, "text/plain", body);
-                mirrored.headers.push(Header::new(HeaderName::from_static("x-user"), &caller.user));
-                mirrored.headers.push(Header::new(HeaderName::from_static("x-attached"), &caller.request.to_string()));
-                mirrored.headers.push(Header::new(HeaderName::from_static("x-gate"), "unseen"));
+                mirrored.headers.push(Header::new(fixed!("x-user"), &caller.user));
+                mirrored.headers.push(Header::new(fixed!("x-attached"), &caller.request.to_string()));
+                mirrored.headers.push(Header::new(fixed!("x-gate"), "unseen"));
                 mirrored
             }
             Answered::Yes(_) | Answered::No(_) => Response::empty(Status::BadRequest),
@@ -482,7 +482,7 @@ impl Shelf {
     fn request(&mut self, _: Request<Seen, ()>, _: &mut Turn<'_, Self, FromStack>) -> Result<Response, Fault> {
         self.asked += 1;
         let mut response = Response::empty(Status::Ok);
-        response.headers.push(Header::new(HeaderName::from_static("x-handler"), "shelf"));
+        response.headers.push(Header::new(fixed!("x-handler"), "shelf"));
 
         Ok(response)
     }
@@ -559,8 +559,8 @@ impl Item {
         _: &mut Turn<'_, Self, FromStack>,
     ) -> Result<Response, Fault> {
         let mut response = Response::empty(Status::Ok);
-        response.headers.push(Header::new(HeaderName::from_static("x-item"), &self.number.to_string()));
-        response.headers.push(Header::new(HeaderName::from_static("x-captured"), &request.captures.number.to_string()));
+        response.headers.push(Header::new(fixed!("x-item"), &self.number.to_string()));
+        response.headers.push(Header::new(fixed!("x-captured"), &request.captures.number.to_string()));
 
         Ok(response)
     }
@@ -1615,7 +1615,7 @@ impl Serve {
     fn request(&mut self, _: Request<(), ()>, turn: &mut Turn<'_, Self, FromStack>) -> Result<Response, Fault> {
         let source = turn.me().protocol();
         let body = ResponseBody::Streamed(StreamedBody { source, body: 1, length: self.plan.length });
-        let headers = vec![Header::new(HeaderName::from_static("content-type"), "text/plain")];
+        let headers = vec![Header::new(fixed!("content-type"), "text/plain")];
 
         Ok(Response { status: Status::Ok, headers, body })
     }

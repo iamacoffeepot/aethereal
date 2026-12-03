@@ -28,7 +28,7 @@ pub use logs::{Alerts, Logged};
 pub use mode::Mode;
 pub use scrollback::{Piece, Row, Shade};
 
-use aethereal_data::{Budget, Plain, SchemaNodes};
+use aethereal_data::{Budget, Plain, SchemaNodes, text};
 use aethereal_lattice::palette::Ink;
 use aethereal_tools::{Output, Sheets, print_image, print_value};
 use aethereal_ui::Str;
@@ -119,7 +119,7 @@ impl Console {
     fn echo(&mut self, entered: &str) {
         let mut lines = entered.split('\n');
         let first = lines.next().unwrap_or_default();
-        let marked = Str::from_args(format_args!("{} {first}", Mode::Bang.tag_mark()));
+        let marked = text!("{} {first}", Mode::Bang.tag_mark());
         let tagged = vec![Piece::new(Str::from_static(LOCAL), Ink::Label), Piece::new(marked, Ink::Lichen)];
         self.scrollback.push(tagged, Shade::Raised);
         for line in lines {

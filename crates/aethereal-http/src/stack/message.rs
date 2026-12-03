@@ -7,7 +7,7 @@ use crate::http1::head::is_token;
 use crate::stack::{BodyLength, InboundBody, ReadBody, ResponseLength, StreamedBody};
 use crate::{Header, HeaderName, Method, Status};
 use aethereal_actor::{Bytes, ProtocolRef, Streamed};
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, fixed};
 use aethereal_tcp::SocketAddress;
 
 /// A request a stack asks its handler, once every layer has passed it: typed by `A`, what the layers attached, and by
@@ -123,7 +123,7 @@ impl Response {
     pub fn new(status: Status, content_type: &str, body: Bytes) -> Self {
         Self {
             status,
-            headers: vec![Header::new(const { HeaderName::from_static("content-type") }, content_type)],
+            headers: vec![Header::new(fixed!("content-type"), content_type)],
             body: ResponseBody::Whole(body),
         }
     }
@@ -145,8 +145,7 @@ impl Response {
         if !writes {
             return Self::empty(Status::InternalServerError);
         }
-        let challenge =
-            Header::new(const { HeaderName::from_static("www-authenticate") }, &format!("{scheme} realm=\"{realm}\""));
+        let challenge = Header::new(fixed!("www-authenticate"), &format!("{scheme} realm=\"{realm}\""));
 
         Self { status: Status::Unauthorized, headers: vec![challenge], body: ResponseBody::Empty }
     }
@@ -174,7 +173,7 @@ impl Response {
 }
 
 /// The header a streamed body's length is named by in its response's head as the head passes the layers.
-const CONTENT_LENGTH: HeaderName = HeaderName::from_static("content-length");
+const CONTENT_LENGTH: HeaderName = fixed!("content-length");
 
 impl ResponseHead {
     /// The length its streamed body is framed by, its `content-length` taken out of its headers once every layer has
@@ -195,7 +194,8 @@ impl ResponseHead {
 #[cfg(test)]
 mod tests {
     use super::{Response, ResponseBody};
-    use crate::{Header, HeaderName, Status};
+    use crate::{Header, Status};
+    use aethereal_data::fixed;
 
     #[test]
     fn a_challenge_names_its_scheme_and_realm_and_one_that_would_not_parse_is_a_fault() {
@@ -204,10 +204,7 @@ mod tests {
         let challenge = Response::challenge("Basic", "the hub");
 
         assert_eq!(challenge.status, Status::Unauthorized);
-        assert_eq!(
-            challenge.headers,
-            [Header::new(HeaderName::from_static("www-authenticate"), "Basic realm=\"the hub\"")]
-        );
+        assert_eq!(challenge.headers, [Header::new(fixed!("www-authenticate"), "Basic realm=\"the hub\"")]);
         assert_eq!(challenge.body, ResponseBody::Empty);
         assert_eq!(Response::challenge("Basic", "a \"quoted\" realm").status, Status::InternalServerError);
         assert_eq!(Response::challenge("Basic", "two\r\nlines").status, Status::InternalServerError);

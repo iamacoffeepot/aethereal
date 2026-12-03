@@ -468,7 +468,7 @@ impl<'markup> Emitter<'markup> {
                 Value::Reference(read) => {
                     bind(&field.name, quote_spanned!(spans::at(read.span())=> ::core::borrow::Borrow::borrow(&#read)));
                 }
-                computed @ (Value::Helper(_) | Value::Choice(_)) => {
+                computed @ (Value::Template(_) | Value::Helper(_) | Value::Choice(_)) => {
                     let now = value(computed, scope);
                     bind(&field.name, quote!(&#now));
                 }
@@ -757,6 +757,8 @@ fn field(element: &Element, name: &str, scope: &Scope) -> TokenStream {
 pub(super) fn compared(value: &Value) -> TokenStream {
     match value {
         Value::Text(literal) => quote!(#literal),
+        // The check refuses a template compared with, so this only stands in its place.
+        Value::Template(text) => text.string(),
         Value::Literal(literal) => literal.clone(),
         Value::Reference(read) => quote!(#read),
         Value::Helper(helper) => helper_call(helper),
@@ -776,6 +778,12 @@ fn value(value: &Value, scope: &Scope) -> TokenStream {
     match value {
         Value::Text(literal) => {
             quote_spanned!(spans::at(literal.span())=> <_ as ::aethereal_ui::__private::Literal>::literal(#literal))
+        }
+        Value::Template(text) => {
+            let arguments = text.arguments();
+            quote_spanned!(spans::at(text.literal.span())=>
+                <_ as ::aethereal_ui::__private::Template>::template(#arguments)
+            )
         }
         Value::Literal(literal) => literal.clone(),
         Value::Reference(read) if item(read, scope) => quote!(#read),

@@ -5,7 +5,7 @@
 use super::scrollback::Piece;
 use crate::layout::GUTTER_CHARACTERS;
 use aethereal_actor::{ActorName, Entry, Level};
-use aethereal_data::Plain;
+use aethereal_data::{Plain, text};
 use aethereal_lattice::palette::Ink;
 use aethereal_ui::Str;
 
@@ -53,12 +53,12 @@ impl Logged {
     /// The row's pieces: the step and the actor dim, the level padded, and the level and the text in its ink.
     pub fn pieces(&self) -> Vec<Piece> {
         let ink = ink_of(self.level);
-        let level = Str::from_args(format_args!("{:<LEVEL_WIDTH$}", name_of(self.level)));
+        let level = text!("{:<LEVEL_WIDTH$}", name_of(self.level));
 
         vec![
-            Piece::new(Str::from_args(format_args!("{:>STEP_WIDTH$}  ", self.step)), Ink::Dim),
+            Piece::new(text!("{:>STEP_WIDTH$}  ", self.step), Ink::Dim),
             Piece::new(level, ink),
-            Piece::new(Str::from_args(format_args!("  {}  ", self.actor)), Ink::Dim),
+            Piece::new(text!("  {}  ", self.actor), Ink::Dim),
             Piece::new(Str::copy_str(&self.text), ink),
         ]
     }
@@ -114,24 +114,22 @@ impl Alerts {
         let trailing: usize = after.iter().map(|piece| piece.text.chars().count()).sum();
         let mut counts = Vec::new();
         if self.warnings > 0 {
-            counts.push(Piece::new(Str::from_args(format_args!("! {}", self.warnings)), Ink::Warn));
+            counts.push(Piece::new(text!("! {}", self.warnings), Ink::Warn));
         }
         let both = self.warnings > 0 && self.errors > 0;
         if both {
-            counts.push(Piece::new(Str::from_static("  "), Ink::Dim));
+            counts.push(Piece::new(text!("  "), Ink::Dim));
         }
         if self.errors > 0 {
-            counts.push(Piece::new(Str::from_args(format_args!("× {}", self.errors)), Ink::Error));
+            counts.push(Piece::new(text!("× {}", self.errors), Ink::Error));
         }
         if counts.is_empty() {
-            return [vec![Piece::new(Str::from_static("no alerts"), Ink::Dim)], after].concat();
+            return [vec![Piece::new(text!("no alerts"), Ink::Dim)], after].concat();
         }
         let written: usize = counts.iter().map(|piece| piece.text.chars().count()).sum();
         let pad = GUTTER_CHARACTERS.saturating_sub(ALERTS_LABEL.len() + written + trailing);
-        let pieces = vec![
-            Piece::new(Str::from_static(ALERTS_LABEL), Ink::Dim),
-            Piece::new(Str::from_args(format_args!("{:pad$}", "")), Ink::Dim),
-        ];
+        let pieces =
+            vec![Piece::new(Str::from_static(ALERTS_LABEL), Ink::Dim), Piece::new(text!("{:pad$}", ""), Ink::Dim)];
 
         [pieces, counts, after].concat()
     }

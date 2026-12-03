@@ -20,7 +20,7 @@ use crate::binned::History;
 use crate::console::Piece;
 use crate::layout::GUTTER_CHARACTERS;
 use aethereal_actor::Tick;
-use aethereal_data::Plain;
+use aethereal_data::{Plain, text};
 use aethereal_lattice::palette::Ink;
 use aethereal_render::stats::{FrameDrawing, FrameStats};
 use aethereal_ui::Str;
@@ -207,7 +207,7 @@ const fn shown(nanos: u64) -> u64 {
 fn millis(nanos: u64) -> Str {
     let tenths = nanos / SHOWN_NANOS;
 
-    Str::from_args(format_args!("{}.{}", tenths / 10, tenths % 10))
+    text!("{}.{}", tenths / 10, tenths % 10)
 }
 
 impl Figures {
@@ -241,9 +241,6 @@ impl Figures {
         let width = GUTTER_CHARACTERS - GUTTER_LABEL.len();
         let value = format!("{} ms", millis(self.median));
 
-        vec![
-            Piece::new(Str::from_static(GUTTER_LABEL), Ink::Dim),
-            Piece::new(Str::from_args(format_args!("{value:>width$}")), Ink::Text),
-        ]
+        vec![Piece::new(Str::from_static(GUTTER_LABEL), Ink::Dim), Piece::new(text!("{value:>width$}"), Ink::Text)]
     }
 }

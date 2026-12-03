@@ -33,7 +33,7 @@ use crate::style::Property;
 use proc_macro2::{Span, TokenStream};
 use syn::spanned::Spanned;
 use syn::{ExprClosure, Ident, LitStr, Path, Token};
-use text::Wording;
+use text::{Text, Wording};
 
 /// One element of markup: a widget, or the slot of a child actor, with what its markup gives it.
 pub struct Element {
@@ -128,6 +128,9 @@ pub struct Field {
 pub enum Value {
     /// A string literal, turned into the field's type as it is set.
     Text(LitStr),
+    /// A string literal with holes, `"Tab {index}"`, formatted into the field's type, a `Str` or a `String`, as it is
+    /// set.
+    Template(Text),
     /// Any other literal, a number or a flag, written as it is.
     Literal(TokenStream),
     Reference(Reference),

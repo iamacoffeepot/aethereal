@@ -4,7 +4,7 @@
 use crate::http1::fit::{BlobBytesTooLow, ReadLimitTooLow};
 use crate::{Client, ClientConfig, HttpSettings};
 use aethereal_actor::{ActorRef, Answered, Ended, Fault, Held, Spawn, Turn, actor, path};
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, fixed};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_tcp::{self as tcp, ConnectUnix, ConnectedUnix, Dialed, Framing, Shut, SocketPath, Tcp, Unaddressable};
 /// A host's name, as `Tcp` dials it, and the `Host` a client writes for it, which adds its port to fit the same bytes.
@@ -162,7 +162,7 @@ impl Http {
         let host = match &connect.peer {
             Peer::Tcp { host, port } => host_of(host, *port),
             // A Unix socket names no host, and a server on one reads none: this machine's name stands for it.
-            Peer::Unix { .. } => Ok(HostName::from_static("localhost")),
+            Peer::Unix { .. } => Ok(fixed!("localhost")),
         };
         let Ok(host) = host else {
             return Ok(aethereal_actor::Reply::Now(Connected::Unreached(Unreached::Unresolved)));

@@ -6,7 +6,7 @@ use super::styles::{
     comments_box, mono_accent, preview_card, preview_image_btn, preview_img_col, preview_picture, preview_shell,
     preview_side,
 };
-use aethereal_data::Plain;
+use aethereal_data::{Plain, text};
 use aethereal_lattice::controls::{ChromeButton, GripBar, InputBox, Tone};
 use aethereal_lattice::controls::{
     ConfirmButton, ConfirmButtonProps, Confirmed, TagEditor, TagEditorOut, TagEditorProps,
@@ -70,7 +70,7 @@ impl Default for DetailTicket {
             placeholder: Str::empty(),
             has_logs: false,
             logs_summary: Str::empty(),
-            resolve_label: Str::from_static("Resolve"),
+            resolve_label: text!("Resolve"),
             comments: Vec::new(),
         }
     }
@@ -83,8 +83,8 @@ impl DetailTicket {
         let logs = &row.context.recent_logs;
         let first = logs.first().map_or("", String::as_str);
         let logs_summary = match logs.len() {
-            0 | 1 => Str::from_args(format_args!("Log: {first}")),
-            count => Str::from_args(format_args!("Logs ({count}): {first}")),
+            0 | 1 => text!("Log: {first}"),
+            count => text!("Logs ({count}): {first}"),
         };
         let placeholder = match row.image_bytes {
             0 => "(text / log ticket)",
@@ -129,7 +129,7 @@ pub struct DetailLayout {
 /// The heading of `row`'s card and of its magnified screenshot: its number, status, size, markup, and logs.
 #[must_use]
 pub fn header(row: &TicketRow) -> Str {
-    Str::from_args(format_args!(
+    text!(
         "#{} · {} · {}x{} · {} markup · {} logs",
         row.id,
         row.status.as_str(),
@@ -137,7 +137,7 @@ pub fn header(row: &TicketRow) -> Str {
         row.height,
         row.context.markup.len(),
         row.context.recent_logs.len()
-    ))
+    )
 }
 
 /// A transparent pixel, drawn where no picture is in hand.

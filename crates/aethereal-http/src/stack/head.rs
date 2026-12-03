@@ -101,13 +101,14 @@ fn basic(encoded: &str) -> Result<Credentials, Malformed> {
 #[cfg(test)]
 mod tests {
     use super::Credentials;
+    use crate::Header;
     use crate::http1::head::Malformed;
-    use crate::{Header, HeaderName};
+    use aethereal_data::fixed;
 
     /// What `values`, each sent as an `Authorization` header beside a `Host`, read as, and the headers left.
     fn taken(values: &[&str]) -> (Result<Credentials, Malformed>, Vec<Header>) {
-        let mut headers = vec![Header::new(HeaderName::from_static("host"), "here")];
-        headers.extend(values.iter().map(|value| Header::new(HeaderName::from_static("authorization"), value)));
+        let mut headers = vec![Header::new(fixed!("host"), "here")];
+        headers.extend(values.iter().map(|value| Header::new(fixed!("authorization"), value)));
         let credentials = Credentials::taken(&mut headers);
 
         (credentials, headers)
@@ -120,7 +121,7 @@ mod tests {
         // misses it; and the header left among the ones a handler is handed, with its secret.
         let (bearer, left) = taken(&["bearer  abc.def"]);
         assert_eq!(bearer, Ok(Credentials::Bearer { token: String::from("abc.def") }));
-        assert_eq!(left, [Header::new(HeaderName::from_static("host"), "here")]);
+        assert_eq!(left, [Header::new(fixed!("host"), "here")]);
 
         // `YWxpY2U6czNjcjp0` is `alice:s3cr:t`.
         let (basic, _) = taken(&["BASIC YWxpY2U6czNjcjp0"]);

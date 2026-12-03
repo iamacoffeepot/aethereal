@@ -86,13 +86,14 @@ fn writes(name: &str, value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{Frame, head, room};
-    use crate::{Header, HeaderName, Status};
+    use crate::{Header, Status};
+    use aethereal_data::fixed;
 
     #[test]
     fn a_head_names_its_body_without_holding_it() {
         // Catches a `Content-Length` that is not the body's, a head written without its blank line, and a head that
         // outgrows the room it is given.
-        let headers = [Header::new(HeaderName::from_static("content-type"), "text/plain")];
+        let headers = [Header::new(fixed!("content-type"), "text/plain")];
         let mut written = Vec::with_capacity(room(&headers));
 
         head(Status::Ok, &headers, Frame::Length(5), true, &mut written);

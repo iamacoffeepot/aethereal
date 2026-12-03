@@ -1,6 +1,7 @@
 //! The derives of `aethereal-data`: `Plain`, `Bound`, and `Key` (ADR-0004), and a kind named on the first two (ADR-0006);
 //! `Bootstrap`, which the substrate re-exports, for an actor whose config is its settings (ADR-0029); and `Portability`,
-//! which the actor crate re-exports, for a state read by field name into its next version's form (ADR-0054).
+//! which the actor crate re-exports, for a state read by field name into its next version's form (ADR-0054). It also
+//! writes `text!` and `fixed!`, a `Str` and a `FixedStr` from a string literal alone (ADR-0062).
 
 use proc_macro::TokenStream;
 use syn::{DeriveInput, parse_macro_input};
@@ -8,6 +9,7 @@ use syn::{DeriveInput, parse_macro_input};
 mod bootstrap;
 mod key;
 mod lifetimes;
+mod literal;
 mod plain;
 mod portability;
 
@@ -87,4 +89,18 @@ pub fn derive_portability(input: TokenStream) -> TokenStream {
         Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
     }
+}
+
+/// Writes `aethereal_data::text!`: called as `__text!($crate; "literal", arguments…)`, never by name.
+#[doc(hidden)]
+#[proc_macro]
+pub fn __text(input: TokenStream) -> TokenStream {
+    literal::text(input.into()).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Writes `aethereal_data::fixed!`: called as `__fixed!($crate; "literal")`, never by name.
+#[doc(hidden)]
+#[proc_macro]
+pub fn __fixed(input: TokenStream) -> TokenStream {
+    literal::fixed(input.into()).unwrap_or_else(syn::Error::into_compile_error).into()
 }

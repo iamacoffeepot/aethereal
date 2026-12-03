@@ -101,7 +101,7 @@ impl Dropdown {
 mod tests {
     use super::{Choice, Options};
     use crate::controls::Tone;
-    use aethereal_ui::Str;
+    use aethereal_data::text;
 
     #[test]
     fn its_menu_marks_only_the_option_chosen_and_its_button_names_it() {
@@ -112,7 +112,7 @@ mod tests {
 
         let tones: Vec<Tone> = choices.iter().map(|choice| choice.tone).collect();
         assert_eq!(tones, [Tone::Neutral, Tone::Selected, Tone::Neutral]);
-        assert_eq!(choices[2], Choice { index: 2, label: Str::from_static("Stone"), tone: Tone::Neutral });
+        assert_eq!(choices[2], Choice { index: 2, label: text!("Stone"), tone: Tone::Neutral });
         assert_eq!(options.label(1), "Slate");
         assert_eq!(options.label(3), "");
     }

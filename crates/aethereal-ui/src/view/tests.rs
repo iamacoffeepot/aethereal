@@ -12,8 +12,8 @@ use crate::prelude::*;
 use crate::widget::{Arrange, Axis, Draws, Jump, Laid, Lines, Stateless, Widget};
 use crate::widgets::{Keeps, Text};
 use aethereal_actor::{ActorRef, Beginning, Fault, Prepare, Render, Tick, Turn, actor};
-use aethereal_data::Str;
 use aethereal_data::{Bound, Budget, Plain, from_bytes};
+use aethereal_data::{Str, text};
 use aethereal_render::Renderer;
 use aethereal_render::frame::Frame;
 use aethereal_render::pass::Interface;
@@ -129,7 +129,7 @@ aethereal_ui::view! { Shop, ui,
         Slider { value: self.volume, min: 0.0, max: 1.0, step: 0.25, change => self.set_volume() }
         Tabs { selected: self.tab, change => self.open_tab(),
             Tab { title: "Wares", Text { "wares" } }
-            Tab { title: "Sold", Text { name: sold, "sold" } }
+            Tab { title: "Sold ({self.wares.len()})", Text { name: sold, "sold" } }
         }
         Scroll { .., items: self.wares as ware key ware.id,
             Text { name: row, "{ware.name}" }
@@ -256,19 +256,15 @@ fn slot(ware: WareId, name: &str, slot: u32) -> Node {
 /// and of the reel, each windowed by its type.
 fn by_hand() -> Tree {
     let grid = Style { columns: vec![Track::Fraction(1.0); 3], ..cells() };
-    let tabs = Tabs {
-        titles: vec![Str::from_static("Wares"), Str::from_static("Sold")],
-        selected: 1,
-        change: ShopEvent::OpenTab,
-    };
-    let sold = node(Segment::Place(1), Tab { title: Str::from_static("Sold") }, vec![text(Segment::Place(0), "sold")]);
+    let tabs = Tabs { titles: vec![text!("Wares"), text!("Sold (2)")], selected: 1, change: ShopEvent::OpenTab };
+    let sold = node(Segment::Place(1), Tab { title: text!("Sold (2)") }, vec![text(Segment::Place(0), "sold")]);
     let window = Lines::Window { count: 2, at: vec![0] };
     let scroll =
         Scroll { axis: Axis::Column, lines: window.clone(), keeps: Keeps::Offset, selects: Selects::Selectables };
     let input = TextInput::new("pe", ShopEvent::Search).submit(ShopEvent::Buy);
     let first = || text(Segment::Item(ItemKey::from(WareId(1))), "Apple");
     let children = vec![
-        Node::new(Segment::Place(0), Text::new(Str::from_static("Wares: 2")), title(), vec![]),
+        Node::new(Segment::Place(0), Text::new(text!("Wares: 2")), title(), vec![]),
         Node::new(Segment::Place(1), Grid, grid, vec![slot(WareId(1), "Apple", 4), slot(WareId(2), "Pear", 5)]),
         node(Segment::Place(2), Column, vec![text(Segment::Place(0), "Pear")]),
         node(Segment::Place(4), input, vec![]),
@@ -284,6 +280,8 @@ fn by_hand() -> Tree {
 
 #[test]
 fn a_view_in_markup_builds_the_tree_written_by_hand() {
+    // Catches any lowering of markup that builds another tree than the one written by hand, a `Str` field set from a
+    // string with holes, the tab's title, among them.
     let shop = shop(unlaid());
 
     assert_eq!(View::view(&shop), by_hand());
@@ -798,14 +796,10 @@ fn styles_called_with_a_screen_s_values_and_a_composite_s_params_build_what_they
     // arguments, and a composite's root style called where its params are not unpacked.
     let palette = Palette { paper: rgb(240, 232, 210), ink: rgb(30, 30, 30) };
     let swatches = Swatches { palette, ui: unlaid() };
-    let label = Node::new(
-        Segment::Place(0),
-        Text::new(Str::from_static("Swatch")),
-        Style { font_size: 12.0, ..inked(&palette) },
-        vec![],
-    );
+    let label =
+        Node::new(Segment::Place(0), Text::new(text!("Swatch")), Style { font_size: 12.0, ..inked(&palette) }, vec![]);
     let children = vec![
-        Node::new(Segment::Place(0), Text::new(Str::from_static("Plain")), inked(&palette), vec![]),
+        Node::new(Segment::Place(0), Text::new(text!("Plain")), inked(&palette), vec![]),
         Node::new(Segment::Place(1), Column, tinted(palette.ink), vec![label]),
     ];
     let sheet = Style { width: Length::Pixels(120.0), ..sheet(&palette) };
@@ -951,7 +945,7 @@ pub struct Board {
 aethereal_ui::view! { Board, ui,
     Column {
         self.left: Tally { title: "Left" }
-        self.right: Tally { title: "Right" }
+        self.right: Tally { title: "Right {self.round}" }
         self.detail?: Tally { title: "Detail" }
         self.confirm: Confirm { out => self.chose() }
         self.check: Confirm { out => self.checked(self.round) }
@@ -1110,7 +1104,8 @@ fn tally_node(segment: Segment, title: &str, tally: &Tally, wrap: fn(TallyEvent)
 fn a_part_builds_its_tree_where_its_holder_places_it_its_events_wrapped_in_the_holder_s() {
     // Catches a part's root built at another place than its element's, its props not handed in, an event of its tree
     // left as the part's own or wrapped into another part's variant, a closure's variant numbered apart from its `on`,
-    // a part held in `None` built, or a part within a part wrapped once rather than twice.
+    // a part held in `None` built, a part within a part wrapped once rather than twice, or a `String` prop set from a
+    // string with holes written as its literal rather than formatted.
     let mut board = board(unlaid());
     board.right.wares = vec![Ware { id: WareId(4), name: String::from("Fig"), slot: 1 }];
     let tree = View::view(&board);
@@ -1118,7 +1113,7 @@ fn a_part_builds_its_tree_where_its_holder_places_it_its_events_wrapped_in_the_h
     let (root, left, right) = (Segment::Place(0), Segment::Place(0), Segment::Place(1));
 
     assert_eq!(at(&[root, left]), Some(&tally_node(left, "Left", &board.left, BoardEvent::Left)));
-    assert_eq!(at(&[root, right]), Some(&tally_node(right, "Right", &board.right, BoardEvent::Right)));
+    assert_eq!(at(&[root, right]), Some(&tally_node(right, "Right 7", &board.right, BoardEvent::Right)));
     assert_eq!(at(&[root, Segment::Place(2)]), None, "a part held in `None` is not built");
 
     let paired = at(&[root, Segment::Place(5), Segment::Place(0), Segment::Place(1)]);
