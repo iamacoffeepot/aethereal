@@ -325,7 +325,7 @@ fn drawn(typing: &Typing) -> String {
     Widget::draw(&typing.input, &typing.editing, &style(), &typing.laid, &mut draws);
     let texts = pieces.iter().filter_map(|piece| match piece {
         Piece::Text(text) => Some(text.runs.iter().map(|run| run.text.as_str()).collect::<String>()),
-        Piece::Quad(_) => None,
+        Piece::Quad(_) | Piece::Mark(_) => None,
     });
 
     texts.collect()

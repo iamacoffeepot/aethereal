@@ -7,24 +7,32 @@
 //! the library's second program, [`FILL_PROGRAM`], from records a quarter the size: each its box, already cut to its
 //! clip, and its colour. A widget that redraws hundreds of quads each frame then writes 32 bytes for each, not 128.
 //!
+//! A mark (ADR-0061) is drawn by the library's third program, [`MSDF_PROGRAM`], from the multi-channel signed distance
+//! field its screen had the renderer make of its SVG: the median of the field's three channels is the distance to the
+//! mark's edge, turned to coverage by how many of the screen's pixels a texel covers there, as the renderer's glyph
+//! program turns a glyph's (ADR-0052), so its edge is one pixel wide at every size. Its quad is placed where it lies,
+//! to a fraction of a pixel, and may be turned about a point, as an icon is turned to show a state.
+//!
 //! The program draws a unit square for each record: a box in the screen's pixels, turned into clip space by the size
 //! of the frame it draws in, filled with its colour or a texture it tints, rounded at its corners, with a border inside
 //! its edge, and cut to a clip of its own. The clip is compared with the position the program placed, in the screen's
 //! own pixels, never with the fragment's position in the frame: a call that places the screen in its caller's
 //! coordinates moves what the program placed after it is placed (ADR-0055), and the clip moves with it.
 //!
-//! Both programs draw a box with its edges moved to the nearest whole pixels of the screen, a half rounded up. They
+//! The library's program and the fill program draw a box with its edges moved to the nearest whole pixels of the screen, a half rounded up. They
 //! shade a pixel by how far its middle lies within the box, so a box whose edges fell within pixels would draw more or
 //! less of them as it moved: a chart's columns, sliding a fraction of a pixel each frame, would shimmer, and a box laid
 //! out at a share of the window would draw its edges faint at some widths. On whole pixels a box a whole number of
 //! pixels wide keeps its width, and moves a pixel at a time. The records keep the boxes as laid out: the snapping is
-//! the programs' alone.
+//! the programs' alone. A mark is not snapped: its edge is the field's, eased over a pixel wherever it falls, so it
+//! keeps its shape as it slides or turns.
 
 #[cfg(test)]
 mod tests;
 
 use crate::pixels::PictureId;
-use crate::widget::{Piece, Quad, Sample, TextDraw};
+use crate::svg::SvgId;
+use crate::widget::{MarkDraw, Piece, Quad, Sample, TextDraw};
 use aethereal_data::Plain;
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::mesh::{Attribute, VertexFormat, VertexLayout};
@@ -150,6 +158,67 @@ fn shade(between: Between) -> @location(0) vec4<f32> {
 }
 ";
 
+/// The program that draws marks (ADR-0061): the unit square's corner placed in its record's box, where it lies, turned
+/// about its record's pivot by its angle, clockwise on the screen, and turned into clip space by the frame's size in the
+/// uniform; then the field sampled there, the median of its channels made coverage over one pixel of the screen by the
+/// field's span and the texels a pixel covers, the part of the field outside the `viewBox` eased away as its edge is,
+/// tinted by the record's colour, and cut to its clip.
+pub const MSDF_PROGRAM: &str = "
+@group(0) @binding(0) var<uniform> frame: vec4<f32>;
+@group(0) @binding(1) var field: texture_2d<f32>;
+@group(0) @binding(2) var sampling: sampler;
+
+struct Between {
+    @builtin(position) at: vec4<f32>,
+    @location(0) pixel: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) @interpolate(flat) clip: vec4<f32>,
+    @location(3) @interpolate(flat) colour: vec4<f32>,
+    @location(4) @interpolate(flat) view_box: vec4<f32>,
+    @location(5) @interpolate(flat) span: f32,
+}
+
+@vertex
+fn place(
+    @location(0) corner: vec2<f32>,
+    @location(1) rect: vec4<f32>,
+    @location(2) clip: vec4<f32>,
+    @location(3) colour: vec4<f32>,
+    @location(4) view_box: vec4<f32>,
+    @location(5) turn: vec4<f32>,
+) -> Between {
+    let from_pivot = mix(rect.xy, rect.zw, corner) - turn.zw;
+    let cosine = cos(turn.x);
+    let sine = sin(turn.x);
+    let turned = vec2(from_pivot.x * cosine - from_pivot.y * sine, from_pivot.x * sine + from_pivot.y * cosine);
+    let pixel = turn.zw + turned;
+    let placed = vec2(pixel.x / frame.x * 2.0 - 1.0, 1.0 - pixel.y / frame.y * 2.0);
+    return Between(vec4(placed, 0.0, 1.0), pixel, corner, clip, colour, view_box, turn.y);
+}
+
+fn median(channels: vec3<f32>) -> f32 {
+    return max(min(channels.r, channels.g), min(max(channels.r, channels.g), channels.b));
+}
+
+@fragment
+fn shade(between: Between) -> @location(0) vec4<f32> {
+    let texels = vec2<f32>(textureDimensions(field));
+    let distance = median(textureSample(field, sampling, between.uv).rgb);
+    let footprint = max(fwidth(between.uv * texels), vec2(1e-6));
+    let per_texel = dot(vec2(0.5), 1.0 / footprint);
+    let edge = clamp((distance - 0.5) * between.span * per_texel + 0.5, 0.0, 1.0);
+    let within = min(between.uv - between.view_box.xy, between.view_box.zw - between.uv) * texels / footprint;
+    let boxed = clamp(min(within.x, within.y) + 0.5, 0.0, 1.0);
+
+    let clip = between.clip;
+    let cut = between.pixel.x < clip.x || between.pixel.y < clip.y || between.pixel.x >= clip.z || between.pixel.y >= clip.w;
+    if cut {
+        discard;
+    }
+    return vec4(between.colour.rgb, between.colour.a * min(edge, boxed));
+}
+";
+
 /// The programs' vertex stage's entry point.
 pub const PLACE: &str = "place";
 
@@ -161,6 +230,9 @@ pub const RECORD_BYTES: u32 = 128;
 
 /// How many bytes one fill's record takes: its box and its colour, four floats each.
 pub const FILL_BYTES: u32 = 32;
+
+/// How many bytes one mark's record takes: five vectors of four floats.
+pub const MARK_BYTES: u32 = 80;
 
 /// How many bytes the program's uniform takes: the frame's width and height in pixels, and two floats it does not
 /// read.
@@ -205,6 +277,18 @@ pub fn fill_layout() -> VertexLayout {
     VertexLayout { stride: FILL_BYTES, attributes: vec![rect, colour] }
 }
 
+/// How a mark's record is laid out: its field's box, its clip, its colour, the region of the field its `viewBox` is,
+/// and its angle, its field's span, and the point it turns about.
+#[must_use]
+pub fn mark_layout() -> VertexLayout {
+    let attributes = (1..=5_u32)
+        .zip((0..).step_by(16))
+        .map(|(location, offset)| Attribute { location, format: VertexFormat::Float32x4, offset })
+        .collect();
+
+    VertexLayout { stride: MARK_BYTES, attributes }
+}
+
 /// The program's uniform for a frame `width` by `height` pixels.
 #[must_use]
 pub fn frame_bytes(width: u32, height: u32) -> Vec<u8> {
@@ -241,6 +325,15 @@ pub fn record(quad: &Quad, records: &mut Vec<u8>) {
     write::<{ RECORD_BYTES as usize }>(records, vectors.as_flattened());
 }
 
+/// Writes the record of `mark`, as the mark program reads it, after what `records` holds.
+pub fn mark(mark: &MarkDraw, records: &mut Vec<u8>) {
+    let MarkDraw { rect, view_box, pivot, angle, span, clip, colour, .. } = *mark;
+    let corners = |rect: Rect2| [rect.min.x, rect.min.y, rect.max.x, rect.max.y];
+    let vectors = [corners(rect), corners(clip), colour.channels(), corners(view_box), [angle, span, pivot.x, pivot.y]];
+
+    write::<{ MARK_BYTES as usize }>(records, vectors.as_flattened());
+}
+
 /// Writes `floats` after what `records` holds, each in its four little-endian bytes, gathered first so they are
 /// written as one run.
 fn write<const BYTES: usize>(records: &mut Vec<u8>, floats: &[f32]) {
@@ -273,15 +366,16 @@ fn is_plain(quad: &Quad) -> bool {
     solid && square && borderless
 }
 
-/// What a quad layer's placement draws with: the fill program, binding the frame's size alone; or the library's
-/// program, binding as its texture the library's white pixel, which a solid quad samples, a texture an image names, or
-/// the texture the screen made of a picture.
+/// What a quad layer's placement draws with: the fill program, binding the frame's size alone; the library's program,
+/// binding as its texture the library's white pixel, which a solid quad samples, a texture an image names, or the
+/// texture the screen made of a picture; or the mark program, binding the field the screen had made of an SVG.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 pub enum Binding {
     Fill,
     White,
     Texture(TextureId),
     Picture(PictureId),
+    Mark(SvgId),
 }
 
 impl Binding {
@@ -291,6 +385,7 @@ impl Binding {
         match self {
             Self::Fill => FILL_BYTES,
             Self::White | Self::Texture(_) | Self::Picture(_) => RECORD_BYTES,
+            Self::Mark(_) => MARK_BYTES,
         }
     }
 
@@ -300,6 +395,7 @@ impl Binding {
         match self {
             Self::Fill => fill_layout(),
             Self::White | Self::Texture(_) | Self::Picture(_) => record_layout(),
+            Self::Mark(_) => mark_layout(),
         }
     }
 }
@@ -330,11 +426,13 @@ pub struct Placing {
 }
 
 /// A widget's draws, `pieces`, in its layers, taken out of `pieces`: each run of quads that sample one texture, a solid
-/// quad sampling the white pixel, in one layer, and each text in a layer of its own, in the order they were drawn. A
+/// quad sampling the white pixel, in one layer, each run of marks of one SVG in one layer, and each text in a layer of
+/// its own, in the order they were drawn. A
 /// run of solid quads that are all plain fills is drawn by the fill program. Each layer's records are written into one
 /// buffer of the size they take, so a widget that draws hundreds of quads makes no buffer for each.
 pub fn layered(pieces: &mut Vec<Piece>) -> Vec<Content> {
     let mut quads: Vec<Quad> = Vec::with_capacity(pieces.len());
+    let mut marks: Vec<MarkDraw> = Vec::new();
     let mut runs: Vec<Gathered> = Vec::new();
     for piece in pieces.drain(..) {
         match piece {
@@ -348,8 +446,18 @@ pub fn layered(pieces: &mut Vec<Piece>) -> Vec<Content> {
                 quads.push(quad);
                 match runs.last_mut() {
                     Some(Gathered::Quads { binding: last, span }) if *last == binding => span.end = at + 1,
-                    Some(Gathered::Quads { .. } | Gathered::Text(_)) | None => {
+                    Some(Gathered::Quads { .. } | Gathered::Marks { .. } | Gathered::Text(_)) | None => {
                         runs.push(Gathered::Quads { binding, span: at..at + 1 });
+                    }
+                }
+            }
+            Piece::Mark(mark) => {
+                let at = marks.len();
+                marks.push(mark);
+                match runs.last_mut() {
+                    Some(Gathered::Marks { svg, span }) if *svg == mark.svg => span.end = at + 1,
+                    Some(Gathered::Quads { .. } | Gathered::Marks { .. } | Gathered::Text(_)) | None => {
+                        runs.push(Gathered::Marks { svg: mark.svg, span: at..at + 1 });
                     }
                 }
             }
@@ -357,20 +465,21 @@ pub fn layered(pieces: &mut Vec<Piece>) -> Vec<Content> {
         }
     }
 
-    runs.into_iter().map(|run| run.content(&quads)).collect()
+    runs.into_iter().map(|run| run.content(&quads, &marks)).collect()
 }
 
-/// A run of a widget's draws that one layer draws: quads of one binding, the span of them among the widget's quads, or
-/// a text.
+/// A run of a widget's draws that one layer draws: quads of one binding, the span of them among the widget's quads;
+/// marks of one SVG, the span of them among its marks; or a text.
 enum Gathered {
     Quads { binding: Binding, span: Range<usize> },
+    Marks { svg: SvgId, span: Range<usize> },
     Text(TextDraw),
 }
 
 impl Gathered {
-    /// The layer that draws it, its quads among `quads`: their records, as fills when they are all plain fills; or its
-    /// text.
-    fn content(self, quads: &[Quad]) -> Content {
+    /// The layer that draws it, its quads among `quads` and its marks among `marks`: their records, quads' as fills
+    /// when they are all plain fills; or its text.
+    fn content(self, quads: &[Quad], marks: &[MarkDraw]) -> Content {
         match self {
             Self::Quads { binding, span } => {
                 let quads = &quads[span];
@@ -390,6 +499,15 @@ impl Gathered {
                 }
 
                 Content::Quads { binding, records }
+            }
+            Self::Marks { svg, span } => {
+                let marks = &marks[span];
+                let mut records = Vec::with_capacity(marks.len() * MARK_BYTES as usize);
+                for drawn in marks {
+                    mark(drawn, &mut records);
+                }
+
+                Content::Quads { binding: Binding::Mark(svg), records }
             }
             Self::Text(text) => {
                 let shape = Shape {

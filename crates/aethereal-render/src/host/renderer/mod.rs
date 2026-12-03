@@ -2,6 +2,7 @@
 
 mod frames;
 mod groups;
+mod marks;
 mod picking;
 mod pipelines;
 mod placing;
@@ -26,8 +27,10 @@ use crate::effect::{CreateEffect, Effected};
 use crate::frame::{CreateFrame, Framed, ShapeOf, Shaped};
 use crate::host::check::storage;
 use crate::host::made::{Ids, Made, Makers, Weighed, Weighs};
+use crate::host::mark::generate::{MarkGenerated, Marking};
 use crate::instances::{CreateInstances, Instanced, WriteInstances};
 use crate::mapping::{Mapped, Mapping};
+use crate::mark::{CreateMark, Marked};
 use crate::mesh::{CreateMesh, Meshed};
 use crate::placement::{Place, Placed, Sampling};
 use crate::program::{CreateProgram, Programmed};
@@ -186,6 +189,7 @@ impl Renderer {
 
         let owed = Owed {
             texts: Vec::new(),
+            marks: Vec::new(),
             frames: Vec::new(),
             timings: Vec::new(),
             reading: Vec::new(),
@@ -399,6 +403,20 @@ impl Renderer {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         self.handle_glyphs_generated(mail, turn)
+    }
+
+    #[request]
+    fn create_mark(&mut self, create: CreateMark, turn: &mut Turn<'_, Self>) -> Result<Reply<Marked>, Fault> {
+        self.handle_create_mark(create, turn)
+    }
+
+    #[answer]
+    fn mark_generated(
+        &mut self,
+        mail: (Answered<MarkGenerated>, Marking),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_mark_generated(mail, turn)
     }
 
     #[tell]

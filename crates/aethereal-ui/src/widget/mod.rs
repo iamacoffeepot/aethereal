@@ -17,7 +17,7 @@ mod layer;
 mod reads;
 mod stand;
 
-pub use draws::{Draws, Quad, Sample, Slices, TextDraw};
+pub use draws::{Draws, MarkDraw, Quad, Sample, Slices, TextDraw};
 pub use draws::{Focused, Lit, Piece};
 pub use layer::{Inside, Layer, Opens, Side, Tip, anchor, anchors, contains};
 pub use reads::{Reads, Selected, Selects};

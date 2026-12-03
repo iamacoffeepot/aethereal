@@ -264,6 +264,11 @@ impl Makers {
         self.watched.insert(maker)
     }
 
+    /// Whether `maker` is watched: it has made something, and has not ended since.
+    pub fn watches(&self, maker: ActorId) -> bool {
+        self.watched.contains(&maker)
+    }
+
     /// Notes that `maker` ended, and answers whether it was watched: what it made is released.
     pub fn ended(&mut self, maker: ActorId) -> bool {
         self.watched.remove(&maker)

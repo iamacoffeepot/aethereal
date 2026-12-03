@@ -1,12 +1,12 @@
-//! What a screen draws its quads with (ADR-0021, ADR-0023): the unit square, the library's program and its fill
-//! program made against the shape of the screen's pass, the uniform of its frame's size, and a white pixel a solid quad
-//! samples. Each is asked
+//! What a screen draws its quads with (ADR-0021, ADR-0023): the unit square, the library's program, its fill program,
+//! and its mark program (ADR-0061) made against the shape of the screen's pass, the uniform of its frame's size, and a
+//! white pixel a solid quad samples. Each is asked
 //! for once the one before is made, the answer carrying what was made so far, from the shape the screen asks for as it
 //! begins; and a font's metrics, asked for the first time a layout meets the font.
 
 use super::orders::Orders;
 use super::{Fresh, Screen, Viewport};
-use crate::draw::{FILL_PROGRAM, PROGRAM, frame_bytes};
+use crate::draw::{FILL_PROGRAM, MSDF_PROGRAM, PROGRAM, frame_bytes};
 use aethereal_actor::{Answered, Bytes, Level};
 use aethereal_data::Plain;
 use aethereal_render::font::Metrics;
@@ -31,8 +31,8 @@ pub struct Meshing {
     pub(super) shape: Shape,
 }
 
-/// One of the two programs was asked for, with the square and the shape they are made against: the library's, then
-/// its fill program.
+/// One of the three programs was asked for, with the square and the shape they are made against: the library's, then
+/// its fill program, then its mark program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.ui.programming")]
 pub struct Programming {
@@ -48,6 +48,9 @@ pub enum Asked {
     Quads,
     /// The fill program, which draws plain fills, after the library's, `quads`, was made.
     Fills { quads: ProgramId },
+    /// The mark program, which draws marks from their fields, after the library's, `quads`, and the fill program,
+    /// `fills`, were made.
+    Marks { quads: ProgramId, fills: ProgramId },
 }
 
 /// The uniform of the frame's size was asked for, with the square and the programs.
@@ -57,6 +60,7 @@ pub struct Uniforming {
     pub(super) mesh: MeshId,
     pub(super) program: ProgramId,
     pub(super) fills: ProgramId,
+    pub(super) marks: ProgramId,
 }
 
 /// The white pixel was asked for, with the rest.
@@ -66,6 +70,7 @@ pub struct Whitening {
     pub(super) mesh: MeshId,
     pub(super) program: ProgramId,
     pub(super) fills: ProgramId,
+    pub(super) marks: ProgramId,
     pub(super) uniforms: UniformsId,
 }
 
@@ -93,6 +98,7 @@ pub(super) struct Made {
     pub mesh: MeshId,
     pub program: ProgramId,
     pub fills: ProgramId,
+    pub marks: ProgramId,
     pub uniforms: UniformsId,
     pub white: TextureId,
 }
@@ -103,6 +109,7 @@ impl Asked {
         match self {
             Self::Quads => PROGRAM,
             Self::Fills { .. } => FILL_PROGRAM,
+            Self::Marks { .. } => MSDF_PROGRAM,
         }
     }
 }
@@ -157,7 +164,8 @@ impl Screen {
     }
 
     /// A program was made: after the library's, the fill program is asked for, against the shape the screen's pass
-    /// answered; after the fill program, the uniform, holding the frame's size as it is now.
+    /// answered; after the fill program, the mark program; after the mark program, the uniform, holding the frame's
+    /// size as it is now.
     pub fn programmed(&mut self, answered: Answered<Programmed>, programming: Programming) -> Orders {
         let mut orders = Orders::default();
         let Programming { mesh, shape, asked } = programming;
@@ -171,9 +179,12 @@ impl Screen {
         match asked {
             Asked::Quads => orders.ask_program(Programming { mesh, shape, asked: Asked::Fills { quads: made } }),
             Asked::Fills { quads } => {
+                orders.ask_program(Programming { mesh, shape, asked: Asked::Marks { quads, fills: made } });
+            }
+            Asked::Marks { quads, fills } => {
                 let viewport = self.viewport;
                 let bytes = frame_bytes(viewport.frame_width, viewport.frame_height);
-                orders.ask_uniforms(Uniforming { mesh, program: quads, fills: made }, bytes);
+                orders.ask_uniforms(Uniforming { mesh, program: quads, fills, marks: made }, bytes);
             }
         }
 
@@ -185,8 +196,8 @@ impl Screen {
         let mut orders = Orders::default();
         match answered {
             Answered::Yes(Uniformed::Made(uniforms)) => {
-                let Uniforming { mesh, program, fills } = uniforming;
-                orders.ask_white(Whitening { mesh, program, fills, uniforms });
+                let Uniforming { mesh, program, fills, marks } = uniforming;
+                orders.ask_white(Whitening { mesh, program, fills, marks, uniforms });
             }
             refused => self.unmade_program("uniform", &refused, &mut orders),
         }
@@ -200,8 +211,8 @@ impl Screen {
         let mut orders = Orders::default();
         match answered {
             Answered::Yes(Textured::Made(white)) => {
-                let Whitening { mesh, program, fills, uniforms } = whitening;
-                self.program = Program::Made(Made { mesh, program, fills, uniforms, white });
+                let Whitening { mesh, program, fills, marks, uniforms } = whitening;
+                self.program = Program::Made(Made { mesh, program, fills, marks, uniforms, white });
                 self.program.write_frame(self.viewport, &mut orders);
                 self.fresh = Fresh::Stale;
             }

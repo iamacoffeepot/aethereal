@@ -60,7 +60,7 @@ impl Picture {
 }
 
 /// `natural`, scaled to fit within `room`, its proportions kept according to `fit`.
-fn fitted(natural: Vec2, room: Vec2, fit: PictureFit) -> Vec2 {
+pub fn fitted(natural: Vec2, room: Vec2, fit: PictureFit) -> Vec2 {
     let across = room.x / natural.x.max(f32::MIN_POSITIVE);
     let down = room.y / natural.y.max(f32::MIN_POSITIVE);
     let ratio = match fit {
@@ -69,6 +69,36 @@ fn fitted(natural: Vec2, room: Vec2, fit: PictureFit) -> Vec2 {
     };
 
     natural * ratio
+}
+
+/// What an image `natural` across and down measures within `offer`, fitted as `fit` says: shrunk to the width offered
+/// with its height in proportion, never shorter than `least` or its own height when that is less, and, when
+/// [`PictureFit::Contain`] is offered an exact box, that box, so draw can fill it proportionally. A [`Picture`]
+/// measures so, and an [`Svg`](crate::widgets::Svg) as its document asks to be drawn.
+pub fn measured(natural: Vec2, least: f32, fit: PictureFit, offer: Offer) -> Vec2 {
+    if fit == PictureFit::Contain
+        && let (Offered::Exactly(width), Offered::Exactly(height)) = (offer.width, offer.height)
+    {
+        return Vec2::new(width.max(0.0), height.max(0.0));
+    }
+    let width = match offer.width {
+        Offered::Exactly(width) | Offered::AtMost(width) => match fit {
+            PictureFit::ScaleDown => width.min(natural.x),
+            PictureFit::Contain => width,
+        },
+        Offered::MinContent => natural.x.min(least),
+        Offered::MaxContent => natural.x,
+    };
+    let room_y = match offer.height {
+        Offered::Exactly(height) | Offered::AtMost(height) => height.max(0.0),
+        Offered::MinContent | Offered::MaxContent => match fit {
+            PictureFit::ScaleDown => natural.y,
+            PictureFit::Contain => f32::MAX,
+        },
+    };
+    let sized = fitted(natural, Vec2::new(width.max(0.0), room_y), fit);
+
+    Vec2::new(sized.x, sized.y.max(natural.y.min(least)))
 }
 
 impl Widget for Picture {
@@ -82,30 +112,8 @@ impl Widget for Picture {
     /// when [`PictureFit::Contain`] is offered an exact box, it claims that box so draw can fill it proportionally.
     fn measure(&self, _: &Style, measuring: &mut Measuring<'_>, offer: Offer) -> Vec2 {
         let scale = measuring.scale();
-        let natural = self.natural(scale);
-        if self.fit == PictureFit::Contain
-            && let (Offered::Exactly(width), Offered::Exactly(height)) = (offer.width, offer.height)
-        {
-            return Vec2::new(width.max(0.0), height.max(0.0));
-        }
-        let width = match offer.width {
-            Offered::Exactly(width) | Offered::AtMost(width) => match self.fit {
-                PictureFit::ScaleDown => width.min(natural.x),
-                PictureFit::Contain => width,
-            },
-            Offered::MinContent => natural.x.min(Self::LEAST * scale),
-            Offered::MaxContent => natural.x,
-        };
-        let room_y = match offer.height {
-            Offered::Exactly(height) | Offered::AtMost(height) => height.max(0.0),
-            Offered::MinContent | Offered::MaxContent => match self.fit {
-                PictureFit::ScaleDown => natural.y,
-                PictureFit::Contain => f32::MAX,
-            },
-        };
-        let sized = fitted(natural, Vec2::new(width.max(0.0), room_y), self.fit);
 
-        Vec2::new(sized.x, sized.y.max(self.least_height(scale)))
+        measured(self.natural(scale), Self::LEAST * scale, self.fit, offer)
     }
 
     fn least(&self, _: &Style, measuring: &mut Measuring<'_>) -> Vec2 {

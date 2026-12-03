@@ -8,7 +8,7 @@ mod once;
 mod picked;
 mod runs;
 mod told;
-mod unshown;
+pub(super) mod unshown;
 
 use super::frames::{Shown, end_texture};
 use super::groups::Binds;

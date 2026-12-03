@@ -48,6 +48,7 @@ mod input;
 mod keys;
 mod layers;
 mod listings;
+pub(crate) mod marks;
 mod orders;
 mod pictures;
 mod popups;
@@ -64,6 +65,7 @@ pub use clipboard::{Clipping, Copying, Pasting};
 pub use drags::Landing;
 pub use input::{Heard, ImeAsked};
 pub use layers::{DrawKey, Instancing, Placing, TextPlacing, Texting};
+pub use marks::Marking;
 pub use orders::{Ordering, Orders};
 pub use pictures::{Picturing, Texturing};
 pub use popups::Tipping;
@@ -99,7 +101,8 @@ use input::{Hold, PendingFocus, Presses, Typed};
 use keys::{Declared, Ime, Modifiers, Role, Taking};
 use layers::Layer;
 use listings::{Listed as Listing, Listings, Reading};
-use pictures::{Making, Pictures};
+use marks::{Marks, Shown};
+use pictures::Pictures;
 use popups::{Hover, Layers, Pending, Popper, Stands, Touch, lift, past_anchor, popper, spans};
 use program::Program;
 use scrolls::{Window, Windowing};
@@ -208,6 +211,7 @@ pub struct Screen {
     /// The size the last layout told each child it places, or found it was told before.
     told: Vec<Told>,
     pictures: Pictures,
+    marks: Marks,
     grip: Grip,
     /// The last press of the main button, which the next may follow in a row.
     presses: Presses,
@@ -436,6 +440,7 @@ impl Screen {
             hover: Hover::Settled,
             told: Vec::new(),
             pictures: Pictures::default(),
+            marks: Marks::default(),
             grip: Grip::Loose,
             presses: Presses::Unpressed,
             building: Building::Shown,
@@ -603,13 +608,13 @@ impl Screen {
             return Outcome::Refused;
         };
         let flat = flattened.nodes.as_slice();
-        let (making, showing) = self.pictures.ask(flat, &mut self.serial, orders);
+        let shown = Shown::ask((&mut self.pictures, &mut self.marks), flat, &mut self.serial, orders);
         let surfaces = popups::stood(flat, &mut self.table);
         let (focus, selected) = (self.table.focus().clone(), selection::parts(flat, self.table.selection()));
         let tops = popups::tops(flat, &surfaces);
         let viewport = Viewport { scale, ..self.viewport };
         texts.begin(viewport.scale);
-        let mut measuring = fonts.measuring(texts, viewport.scale);
+        let mut measuring = fonts.measuring(texts, viewport.scale).marking(&self.marks);
         let Laidout { boxes, placements } =
             layouts.lay_out(&flattened, &tops, &mut measuring, (viewport.size, viewport.scale), builds);
         let ends = spans(flat);
@@ -658,9 +663,7 @@ impl Screen {
         declare(&mut self.keys, &mut self.sent, keys::declared(flat, &focus, hotkeys, open, self.taking));
         let typing = keys::typing(flat, &focus);
 
-        // A layout that met a picture still being made draws nothing, as one that met a font's metrics still coming.
-        let pictures_waited = making == Making::Under;
-        let waited = measuring.waited() || pictures_waited;
+        let waited = measuring.waited() || shown.waits();
         for face in measuring.into_unmet() {
             fonts.asked(face);
             orders.ask_metrics(face);
@@ -676,7 +679,7 @@ impl Screen {
         if waited {
             return Outcome::Waiting;
         }
-        self.pictures.unshown(&showing);
+        shown.unshow(&mut self.pictures, &mut self.marks);
         self.draw(out.drawn, out.layers.order(), out.kept_draws, orders);
         self.tell(out.told, orders);
 
@@ -714,6 +717,7 @@ impl Screen {
             retired.release(orders);
         }
         self.pictures.release(orders);
+        self.marks.release(orders);
     }
 
     /// Sends the list the screen draws by when it is not the list last sent: the keys it declares, then each draw the

@@ -7,6 +7,8 @@
 // The GPU tests say which adapter drew, or that there was none and the run was skipped.
 #![allow(clippy::print_stderr)]
 
+mod marks;
+
 use super::{
     Binding, Content, FILL_BYTES, FILL_PROGRAM, FRAME_BYTES, PLACE, PROGRAM, RECORD_BYTES, SHADE, corner_layout,
     corners, fill, fill_layout, frame_bytes, layered, record, record_layout, triangles,

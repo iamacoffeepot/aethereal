@@ -7,16 +7,21 @@
 
 use super::input::ImeAsked;
 use super::layers::{Instancing, Placing, TextPlacing, Texting};
+use super::marks::Marking;
 use super::pictures::{Picturing, Texturing};
 use super::popups::Tipping;
 use super::program::{Asked, Meshing, MetricsAsked, Programming, Uniforming, Whitening};
 use crate::child::{Resize, Tells};
-use crate::draw::{FRAME_BYTES, PLACE, SHADE, corner_layout, corners, fill_layout, record_layout, triangles};
+use crate::draw::{
+    FRAME_BYTES, PLACE, SHADE, corner_layout, corners, fill_layout, mark_layout, record_layout, triangles,
+};
 use crate::pixels::Pixels;
+use crate::svg::SvgSource;
 use aethereal_actor::{Answer, DependsOn, Fault, Level, ProtocolRef, Receives, Sleep, Slept, Turn, path};
 use aethereal_render::draw_list::{DrawList, Entry};
 use aethereal_render::instances::Instanced;
 use aethereal_render::instances::{CreateInstances, InstancesId, WriteInstances};
+use aethereal_render::mark::{CreateMark, Marked};
 use aethereal_render::mesh::Meshed;
 use aethereal_render::mesh::{CreateMesh, VertexLayout};
 use aethereal_render::placement::Place;
@@ -46,6 +51,7 @@ pub trait Ordering<R, W>:
     + Receives<Answer<Programmed, Programming>>
     + Receives<Answer<Uniformed, Uniforming>>
     + Receives<Answer<Textured, Texturing>>
+    + Receives<Answer<Marked, Marking>>
     + Receives<Answer<FontMetrics, MetricsAsked>>
     + Receives<Answer<Instanced, Instancing>>
     + Receives<Answer<Placed, Placing>>
@@ -63,6 +69,7 @@ impl<A, R, W> Ordering<R, W> for A where
         + Receives<Answer<Programmed, Programming>>
         + Receives<Answer<Uniformed, Uniforming>>
         + Receives<Answer<Textured, Texturing>>
+        + Receives<Answer<Marked, Marking>>
         + Receives<Answer<FontMetrics, MetricsAsked>>
         + Receives<Answer<Instanced, Instancing>>
         + Receives<Answer<Placed, Placing>>
@@ -88,6 +95,8 @@ pub enum Order {
     White(Whitening),
     /// The texture of a picture, made of its pixels.
     Picture(Picturing, Pixels),
+    /// The mark of an SVG document, made of its text (ADR-0061).
+    Mark(Marking, SvgSource),
     Metrics(MetricsAsked),
     Instances {
         context: Instancing,
@@ -156,6 +165,10 @@ impl Orders {
 
     pub(super) fn ask_picture(&mut self, context: Picturing, pixels: Pixels) {
         self.orders.push(Order::Picture(context, pixels));
+    }
+
+    pub(super) fn ask_mark(&mut self, context: Marking, source: SvgSource) {
+        self.orders.push(Order::Mark(context, source));
     }
 
     pub(super) fn ask_metrics(&mut self, face: Face) {
@@ -265,6 +278,7 @@ impl Orders {
                     };
                     turn.to(renderer).ask(&texture, &Texturing::Picture(context))?;
                 }
+                Order::Mark(context, source) => ask_mark(turn, context, &source)?,
                 Order::Metrics(context) => {
                     turn.to(renderer).ask(&ReadMetrics { face: context.face }, &context)?;
                 }
@@ -328,6 +342,22 @@ impl Orders {
     }
 }
 
+/// Asks the renderer through `turn` for the mark of `source`, its text put as a blob: one whose blob was not put is not
+/// asked for, and is logged.
+fn ask_mark<A: Ordering<R, W>, R, W>(
+    turn: &mut Turn<'_, A>,
+    context: Marking,
+    source: &SvgSource,
+) -> Result<(), Fault> {
+    let Ok(svg) = turn.put(source.text().as_bytes().to_vec()) else {
+        turn.log(Level::Error, "a mark of the screen was not made: its SVG was not put");
+        return Ok(());
+    };
+    turn.to(path::<Renderer>(())).ask(&CreateMark { svg }, &context)?;
+
+    Ok(())
+}
+
 /// The texture of `pixels`, its bytes put as `bytes`: sRGB, as a decoded image's colours are.
 fn texture_of(pixels: &Pixels, bytes: aethereal_actor::Bytes) -> CreateTexture {
     let (width, height) = pixels.size();
@@ -336,17 +366,16 @@ fn texture_of(pixels: &Pixels, bytes: aethereal_actor::Bytes) -> CreateTexture {
 }
 
 /// The program `asked` names, from `wgsl`, made against `shape`: it reads the unit square and a record for each quad,
-/// binds the frame's size, and for the library's program a texture and a sampler too, and lays what it draws over
-/// what is drawn by its alpha, testing no depth.
+/// binds the frame's size, and for the library's program and the mark program a texture and a sampler too, and lays
+/// what it draws over what is drawn by its alpha, testing no depth.
 fn program(wgsl: aethereal_actor::Bytes, shape: Shape, asked: Asked) -> CreateProgram {
     let frame = Binding { group: 0, binding: 0, kind: BindingKind::Uniform { bytes: FRAME_BYTES } };
+    let texture = Binding { group: 0, binding: 1, kind: BindingKind::Texture };
+    let sampler = Binding { group: 0, binding: 2, kind: BindingKind::Sampler };
     let (records, bindings) = match asked {
-        Asked::Quads => {
-            let texture = Binding { group: 0, binding: 1, kind: BindingKind::Texture };
-            let sampler = Binding { group: 0, binding: 2, kind: BindingKind::Sampler };
-            (record_layout(), vec![frame, texture, sampler])
-        }
+        Asked::Quads => (record_layout(), vec![frame, texture, sampler]),
         Asked::Fills { .. } => (fill_layout(), vec![frame]),
+        Asked::Marks { .. } => (mark_layout(), vec![frame, texture, sampler]),
     };
 
     CreateProgram {
