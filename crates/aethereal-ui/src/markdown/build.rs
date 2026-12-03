@@ -6,6 +6,7 @@
 //!      └─> a box of blocks (a list, its item, a quote) ──> pushed, its children made in turn ──> popped into its node
 //! ```
 
+use super::highlight::highlighted;
 use super::{Body, Images, Inks, Inline, Leads, Look, Numbering};
 use crate::input::{Event, Raises};
 use crate::style::{Style, Track};
@@ -129,8 +130,8 @@ fn made<'body, E: Event>(body: &'body Body, segment: Segment, kit: Kit<'body, E>
             let at = usize::from(*level).clamp(1, inks.headings.len()) - 1;
             rich(text, (segment, &inks.headings[at], inks.heading_weight), inks, link)
         }
-        Body::Code { code, .. } => {
-            let code = text(vec![Run::new(code, inks.code.colour)], Vec::new(), Flow::Unbroken, link);
+        Body::Code { language, code } => {
+            let code = text(highlighted(language, code, inks), Vec::new(), Flow::Unbroken, link);
             let code = Node::new(Segment::Place(0), code, inks.code.clone(), Vec::new());
             let across = Scroll { axis: Axis::Row, ..Scroll::down() };
             let scroll = Node::new(Segment::Place(0), across, Style::default(), vec![code]);

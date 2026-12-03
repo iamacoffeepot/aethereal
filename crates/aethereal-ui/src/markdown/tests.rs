@@ -133,13 +133,15 @@ fn a_table_builds_a_grid_of_a_column_for_each_cell_across_its_header_first_its_s
 #[test]
 fn a_code_block_is_its_code_unbroken_in_monospace_scrolled_across_on_a_panel_its_language_kept() {
     // Catches code wrapped at the column's width, set in the proportional font, or left with no scroll across, and a
-    // fence's language lost.
+    // fence's language lost or not handed to the highlighter.
     let source = "```rust title\nfn main() {}\n```\n";
     let tree = built(source);
 
     assert_eq!(shape(&tree), "Column[Column[Scroll[Rich(fn main() {})]]]");
     let (code, styled) = first::<Rich<Ev>>(&tree);
     assert_eq!(code.flow, Flow::Unbroken);
+    assert_eq!(code.runs[0].text, "fn ");
+    assert_eq!(code.runs[0].weight, Weight::Bold);
     assert_eq!(styled.font, Font::Mono);
     let (scroll, _) = first::<Scroll>(&tree);
     assert_eq!(scroll.axis, Axis::Row);

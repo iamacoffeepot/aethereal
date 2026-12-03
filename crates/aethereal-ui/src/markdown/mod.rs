@@ -11,8 +11,9 @@
 //! - A paragraph, a heading, and a table's cell are each one [`Rich`](crate::widgets::Rich) text: its emphasis, strong, struck, code, and
 //!   linked spans are runs of it, each in its own colour and face: strong text bold, emphasised text italic, both
 //!   bold and italic, and inline code in the monospace font. A heading is bold throughout, as its style set says.
-//! - A code block is its code in a monospace `Rich`, unbroken, in a [`Scroll`](crate::widgets::Scroll) across, on a panel; its language is
-//!   kept in its [`Body`] for a highlighter to read later.
+//! - A code block is its code in a monospace `Rich`, unbroken, in a [`Scroll`](crate::widgets::Scroll) across, on a panel. A language its
+//!   fence names that the highlighter knows sets each token in its role's [`Tint`] from the style set's [`Syntax`];
+//!   any other is its code whole in the code's colour.
 //! - A list is a column of rows, each its marker and a column of its blocks; a quote a row of a bar and a column of its
 //!   blocks; a table a [`Grid`](crate::widgets::Grid) of its cells, its columns as wide as their content up to the width there is; a rule an
 //!   empty box its style sizes.
@@ -27,6 +28,7 @@
 
 mod build;
 mod document;
+mod highlight;
 mod parse;
 #[cfg(test)]
 mod tests;
@@ -263,8 +265,8 @@ impl PartialEq for Prose {
     }
 }
 
-/// Every style markdown is built with: a style for each kind of box, a colour for each look of a span, and the weight
-/// headings are set in. A span's face is its marks', and its colour is its look's, so a style set that recolours a
+/// Every style markdown is built with: a style for each kind of box, a colour for each look of a span, the weight
+/// headings are set in, and the tint of each role of a token in highlighted code. A span's face is its marks', and its colour is its look's, so a style set that recolours a
 /// look keeps its weight and slant.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Inks {
@@ -304,6 +306,73 @@ pub struct Inks {
     pub inline_code: Colour,
     pub link: Colour,
     pub image: Colour,
+    /// How each role of a token in a highlighted code block is set.
+    pub syntax: Syntax,
+}
+
+/// A colour, a weight, and a slant: how one role of a token in a highlighted code block is set.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tint {
+    pub colour: Colour,
+    pub weight: Weight,
+    pub slant: Slant,
+}
+
+impl Tint {
+    /// `colour`, regular and upright.
+    #[must_use]
+    pub const fn new(colour: Colour) -> Self {
+        Self { colour, weight: Weight::Regular, slant: Slant::Upright }
+    }
+
+    /// It, set bold.
+    #[must_use]
+    pub const fn bold(mut self) -> Self {
+        self.weight = Weight::Bold;
+        self
+    }
+
+    /// It, set italic.
+    #[must_use]
+    pub const fn italic(mut self) -> Self {
+        self.slant = Slant::Italic;
+        self
+    }
+}
+
+/// How each role of a token in a highlighted code block is set: a style set's syntax palette. Blanks take the tint of
+/// the token before them, as they draw nothing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Syntax {
+    /// Names, punctuation, and anything else no role claims.
+    pub plain: Tint,
+    /// A language's own words, `fn`, `if`, `SELECT`.
+    pub keyword: Tint,
+    /// Types: built in, declared, or capitalised by convention.
+    pub type_name: Tint,
+    /// A function declared, or called.
+    pub function: Tint,
+    /// A macro called (`format!`) or a preprocessor directive (`#include`).
+    pub macro_name: Tint,
+    /// An attribute, a decorator, or an annotation (`#[derive]`, `@property`), and a command line's flag.
+    pub attribute: Tint,
+    pub string: Tint,
+    pub number: Tint,
+    /// A literal named by a word, `true`, `null`, `None`, and a name written all in capitals.
+    pub constant: Tint,
+    pub comment: Tint,
+    pub operator: Tint,
+    /// A variable a sigil marks (`$HOME`), a lifetime (`'a`), and an alias.
+    pub variable: Tint,
+    /// A key in data (JSON, TOML, YAML), a style sheet's property, and a markup attribute's name.
+    pub property: Tint,
+    /// A markup element's name.
+    pub tag: Tint,
+    /// A heading in code: a TOML table, a YAML document's start, and a diff's file and hunk headers.
+    pub heading: Tint,
+    /// A diff's added and removed lines.
+    pub diff_add: Tint,
+    pub diff_del: Tint,
 }
 
 /// Logical pixels on every side.
@@ -381,6 +450,40 @@ impl Default for Inks {
             inline_code: code.colour,
             link: Colour::opaque(0.45, 0.70, 1.0),
             image: Colour::opaque(0.60, 0.58, 0.54),
+            syntax: Syntax::on_dark(code.colour),
+        }
+    }
+}
+
+impl Syntax {
+    /// Tokens on a dark panel, names and punctuation in `plain`: keywords bold, comments and attributes italic, and each
+    /// other role a hue of its own, light enough to read there.
+    #[must_use]
+    pub const fn on_dark(plain: Colour) -> Self {
+        let violet = Colour::opaque(0.62, 0.48, 0.95);
+        let blue = Colour::opaque(0.42, 0.66, 1.0);
+        let cyan = Colour::opaque(0.50, 0.78, 0.92);
+        let magenta = Colour::opaque(0.88, 0.48, 0.78);
+        let orange = Colour::opaque(1.0, 0.62, 0.36);
+
+        Self {
+            plain: Tint::new(plain),
+            keyword: Tint::new(violet).bold(),
+            type_name: Tint::new(Colour::opaque(0.95, 0.78, 0.42)),
+            function: Tint::new(blue),
+            macro_name: Tint::new(magenta),
+            attribute: Tint::new(magenta).italic(),
+            string: Tint::new(Colour::opaque(0.55, 0.84, 0.46)),
+            number: Tint::new(orange),
+            constant: Tint::new(orange),
+            comment: Tint::new(Colour::opaque(0.36, 0.37, 0.35)).italic(),
+            operator: Tint::new(Colour::opaque(0.58, 0.62, 0.62)),
+            variable: Tint::new(cyan).italic(),
+            property: Tint::new(cyan),
+            tag: Tint::new(violet),
+            heading: Tint::new(blue).bold(),
+            diff_add: Tint::new(Colour::opaque(0.46, 0.84, 0.46)),
+            diff_del: Tint::new(Colour::opaque(1.0, 0.42, 0.40)),
         }
     }
 }
