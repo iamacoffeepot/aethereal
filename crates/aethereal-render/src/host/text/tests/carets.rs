@@ -8,6 +8,7 @@ use crate::host::text::faces::SANS;
 use crate::text::Wrap;
 use crate::text::{Align, Colour, Run};
 use crate::text::{CaretLine, Ends, Stop};
+use aethereal_data::Str;
 
 /// No fallbacks.
 const NO_FALLBACKS: &[Metrics] = &[];
@@ -28,7 +29,14 @@ fn a_wrapped_line_holds_the_space_it_broke_after_and_a_hard_line_ends_before_its
     // would leave a caret at the break on neither line.
     let sans = sans();
     let text = "ab cd\n\nef";
-    let two = lay_out(&sans, NO_FALLBACKS, 20.0, &[Run::new("ab", Colour::WHITE)], (Wrap::None, Align::Left)).width;
+    let two = lay_out(
+        &sans,
+        NO_FALLBACKS,
+        20.0,
+        &[Run::new(Str::from_static("ab"), Colour::WHITE)],
+        (Wrap::None, Align::Left),
+    )
+    .width;
 
     let carets = carets(&sans, NO_FALLBACKS, 20.0, text, Wrap::At { width: two * 1.5 });
     let held: Vec<(usize, usize, Ends)> = carets.lines.iter().map(|line| (line.start, line.end, line.ends)).collect();
@@ -45,7 +53,8 @@ fn each_stop_stands_where_the_renderer_draws_its_glyph() {
     let sans = sans();
     let text = "AVA To AVA";
     let wrap = Wrap::At { width: 60.0 };
-    let drawn = lay_out(&sans, NO_FALLBACKS, 24.0, &[Run::new(text, Colour::WHITE)], (wrap, Align::Left));
+    let drawn =
+        lay_out(&sans, NO_FALLBACKS, 24.0, &[Run::new(Str::copy_str(text), Colour::WHITE)], (wrap, Align::Left));
 
     let carets = carets(&sans, NO_FALLBACKS, 24.0, text, wrap);
     let drawn_at = |stop: &&Stop| text[stop.at..].chars().next().is_some_and(|next| !next.is_whitespace());

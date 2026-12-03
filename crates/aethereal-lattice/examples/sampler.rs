@@ -595,7 +595,7 @@ aethereal_ui::view! { Sampler, ui,
                     RuleH { palette: self.palette }
                     Row { style: row_between,
                         Text { style: mono_small(&self.palette, Ink::Text), "Frames per second" }
-                        Text { style: figure(&self.palette, Ink::Lichen), "{self.rate_readout()}" }
+                        Text { style: figure(&self.palette, Ink::Lichen), text: self.rate_readout() }
                     }
                 }
 
@@ -854,8 +854,8 @@ impl Sampler {
         (first..).zip(&self.log).map(|(number, text)| Logged { number, text: text.clone() }).collect()
     }
 
-    fn volume_readout(&self) -> String {
-        format!("{:.0}%", self.volume * 100.0)
+    fn volume_readout(&self) -> Str {
+        Str::from_args(format_args!("{:.0}%", self.volume * 100.0))
     }
 
     #[allow(clippy::unused_self, reason = "markup reads a computed value through a `&self` method")]
@@ -890,8 +890,8 @@ impl Sampler {
         }
     }
 
-    fn millis_readout(&self, measured: Measured) -> String {
-        format!("{:.1} ms", self.millis(measured))
+    fn millis_readout(&self, measured: Measured) -> Str {
+        Str::from_args(format_args!("{:.1} ms", self.millis(measured)))
     }
 
     fn fraction(&self, measured: Measured) -> f32 {
@@ -906,18 +906,18 @@ impl Sampler {
         self.millis(measured) > self.budget_millis
     }
 
-    fn headroom_readout(&self) -> String {
-        format!("{:+.1} ms", self.budget_millis - self.cpu_millis.max(self.gpu_millis))
+    fn headroom_readout(&self) -> Str {
+        Str::from_args(format_args!("{:+.1} ms", self.budget_millis - self.cpu_millis.max(self.gpu_millis)))
     }
 
-    fn rate_readout(&self) -> String {
+    fn rate_readout(&self) -> Str {
         let slowest = self.cpu_millis.max(self.gpu_millis).max(1.0);
 
-        format!("{:.0}", 1000.0 / slowest)
+        Str::from_args(format_args!("{:.0}", 1000.0 / slowest))
     }
 
-    fn memory_readout(&self) -> String {
-        format!("{:.0}%", self.memory * 100.0)
+    fn memory_readout(&self) -> Str {
+        Str::from_args(format_args!("{:.0}%", self.memory * 100.0))
     }
 
     fn status_shape(&self, measured: Measured) -> Shape {

@@ -8,6 +8,7 @@
 //! ```
 
 use super::{Body, Inline, Leads, Look, Numbering, Span};
+use aethereal_data::Str;
 use aethereal_render::text::{Slant, Weight};
 use core::mem;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
@@ -60,25 +61,47 @@ enum Leaf {
         level: u8,
         text: Text,
     },
+    /// A code block: the language its fence names, and its code as it is read, made one [`Str`] once it closes.
     Code {
-        language: String,
+        language: Str,
         code: String,
     },
     Cell(Text),
 }
 
-/// A block's text being read: its spans, the links they lead to, the images among them, how many of each mark are open
-/// around what comes next, the links open, and the image whose alt text is being read.
+/// A block's text being read: its spans, still growing, the links they lead to, the images among them, how many of
+/// each mark are open around what comes next, the links open, and the image whose alt text is being read.
 #[derive(Debug, Default)]
 struct Text {
-    inline: Inline,
+    spans: Vec<Growing>,
+    links: Vec<Str>,
     /// Each image read, by the span that holds its alt text, and its source.
-    images: Vec<(usize, String)>,
+    images: Vec<(usize, Str)>,
     emphasis: u32,
     strong: u32,
     strike: u32,
     open_links: Vec<u32>,
     image: Imaging,
+}
+
+/// A span being read: its text grows as the events that continue it come, a run of text broken by soft breaks and
+/// entities into many, and is made one [`Str`] once its block is read.
+#[derive(Debug)]
+struct Growing {
+    text: String,
+    look: Look,
+    weight: Weight,
+    slant: Slant,
+    link: Leads,
+}
+
+impl Growing {
+    /// The span it is, read.
+    fn span(self) -> Span {
+        let Self { text, look, weight, slant, link } = self;
+
+        Span { text: Str::from_owned(text), look, weight, slant, link }
+    }
 }
 
 /// Whether a text is reading an image's alt text.
@@ -87,13 +110,13 @@ enum Imaging {
     #[default]
     Outside,
     /// Inside the image of `source`, whose alt text begins at the span `from`.
-    Alt { source: String, from: usize },
+    Alt { source: Str, from: usize },
 }
 
 /// What a text held once read: its spans and links, and the one image it is, when an image is all it holds.
 enum Finished {
     Inline(Inline),
-    Image { alt: String, source: String },
+    Image { alt: Str, source: Str },
 }
 
 impl Text {
@@ -145,12 +168,12 @@ impl Text {
             Imaging::Outside => 0,
             Imaging::Alt { from, .. } => from,
         };
-        let spans = &mut self.inline.spans;
+        let spans = &mut self.spans;
 
         // A run continues the span before it when it looks alike, in the same face, so a text broken by soft breaks is
         // one run; an image's alt text never continues the text before the image, as it is taken out whole when the
         // image ends.
-        if let Some(last) = spans.get_mut(first..).and_then(<[Span]>::last_mut) {
+        if let Some(last) = spans.get_mut(first..).and_then(<[Growing]>::last_mut) {
             let alike = last.look == look;
             let faced = last.weight == weight && last.slant == slant;
             let led = last.link == link;
@@ -159,7 +182,7 @@ impl Text {
                 return;
             }
         }
-        spans.push(Span { text: String::from(text), look, weight, slant, link });
+        spans.push(Growing { text: String::from(text), look, weight, slant, link });
     }
 
     /// Where text added now leads: to the link open innermost.
@@ -168,8 +191,8 @@ impl Text {
     }
 
     /// Opens an image of `source`: its alt text is read until it ends.
-    fn image(&mut self, source: String) {
-        self.image = Imaging::Alt { source, from: self.inline.spans.len() };
+    fn image(&mut self, source: Str) {
+        self.image = Imaging::Alt { source, from: self.spans.len() };
     }
 
     /// Closes the image open: its alt text becomes one placeholder span, kept with its source as the image.
@@ -177,19 +200,19 @@ impl Text {
         let Imaging::Alt { source, from } = mem::take(&mut self.image) else {
             return;
         };
-        let from = from.min(self.inline.spans.len());
-        let alt: String = self.inline.spans.drain(from..).map(|span| span.text).collect();
-        self.images.push((self.inline.spans.len(), source));
+        let from = from.min(self.spans.len());
+        let alt: String = self.spans.drain(from..).map(|span| span.text).collect();
+        self.images.push((self.spans.len(), source));
         let link = self.leads();
         let (weight, slant) = (Weight::Regular, Slant::Upright);
-        self.inline.spans.push(Span { text: alt, look: Look::Image, weight, slant, link });
+        self.spans.push(Growing { text: alt, look: Look::Image, weight, slant, link });
     }
 
     /// What it held: the image it is, when it holds one image and nothing else but space, or its spans.
     fn finish(mut self) -> Finished {
         self.imaged();
-        let inline = self.inline;
-        let shown = inline.spans.iter().filter(|span| !span.text.trim().is_empty() || span.look == Look::Image).count();
+        let spans = self.spans;
+        let shown = spans.iter().filter(|span| !span.text.trim().is_empty() || span.look == Look::Image).count();
         let one_shown = shown == 1;
         let one_image = self.images.len() == 1;
         let alone = one_shown && one_image;
@@ -197,11 +220,11 @@ impl Text {
         // An image on its own line, with nothing but space beside it, is a block of its own, which a caller may show
         // the picture of.
         if alone && let Some((at, source)) = self.images.pop() {
-            let alt = inline.spans.into_iter().nth(at).map(|span| span.text).unwrap_or_default();
+            let alt = spans.into_iter().nth(at).map(|span| Str::from_owned(span.text)).unwrap_or_default();
             return Finished::Image { alt, source };
         }
 
-        Finished::Inline(inline)
+        Finished::Inline(Inline { spans: spans.into_iter().map(Growing::span).collect(), links: self.links })
     }
 }
 
@@ -262,9 +285,11 @@ impl Reading {
                 self.open_leaf(Leaf::Heading { level, text: Text::default() });
             }
             Tag::CodeBlock(kind) => {
+                // A language's name is a short ASCII word, so it is held inline and lowered in place: nothing is
+                // allocated for it.
                 let language = match kind {
-                    CodeBlockKind::Fenced(info) => language(&info).to_lowercase(),
-                    CodeBlockKind::Indented => String::new(),
+                    CodeBlockKind::Fenced(info) => Str::copy_str(language(&info)).to_ascii_lowercase(),
+                    CodeBlockKind::Indented => Str::empty(),
                 };
                 self.open_leaf(Leaf::Code { language, code: String::new() });
             }
@@ -282,11 +307,11 @@ impl Reading {
             Tag::Strong => self.mark(|text| text.strong += 1),
             Tag::Strikethrough => self.mark(|text| text.strike += 1),
             Tag::Link { dest_url, .. } => self.mark(|text| {
-                let index = u32::try_from(text.inline.links.len()).unwrap_or(u32::MAX);
-                text.inline.links.push(dest_url.into_string());
+                let index = u32::try_from(text.links.len()).unwrap_or(u32::MAX);
+                text.links.push(Str::copy_str(&dest_url));
                 text.open_links.push(index);
             }),
-            Tag::Image { dest_url, .. } => self.mark(|text| text.image(dest_url.into_string())),
+            Tag::Image { dest_url, .. } => self.mark(|text| text.image(Str::copy_str(&dest_url))),
             Tag::TableHead
             | Tag::TableRow
             | Tag::FootnoteDefinition(_)
@@ -377,7 +402,7 @@ impl Reading {
     /// Starts a new line in the paragraph a container read as text is read into, unless it is empty.
     fn line(&mut self) {
         if let Leaf::Paragraph(text) = &mut self.leaf
-            && !text.inline.spans.is_empty()
+            && !text.spans.is_empty()
         {
             text.push("\n", false);
         }
@@ -443,7 +468,7 @@ impl Reading {
                 if code.ends_with('\n') {
                     code.pop();
                 }
-                Body::Code { language, code }
+                Body::Code { language, code: Str::from_owned(code) }
             }
         };
         if !matches!(&body, Body::Paragraph(inline) if inline.spans.is_empty()) {
@@ -506,7 +531,7 @@ impl Reading {
             Some(Open::List { items, .. }) => items.push(vec![body]),
             Some(Open::Table { row, .. }) => {
                 // Only a cell's text is read into a table: anything else read there goes into a cell of its own.
-                let span = Span::plain(&plain_text(&body));
+                let span = Span::plain(plain_text(&body));
                 row.push(Inline { spans: vec![span], ..Inline::default() });
             }
         }
@@ -530,21 +555,23 @@ fn inline_of(finished: Finished) -> Inline {
     match finished {
         Finished::Inline(inline) => inline,
         Finished::Image { alt, .. } => {
-            let span = Span { look: Look::Image, ..Span::plain(&alt) };
+            let span = Span { look: Look::Image, ..Span::plain(alt) };
             Inline { spans: vec![span], ..Inline::default() }
         }
     }
 }
 
-/// The text of a leaf block, for a table that holds one where a cell's text is read.
-fn plain_text(body: &Body) -> String {
+/// The text of a leaf block, for a table that holds one where a cell's text is read: its one span's shared, or its
+/// spans' joined.
+fn plain_text(body: &Body) -> Str {
     match body {
-        Body::Paragraph(inline) | Body::Heading { text: inline, .. } => {
-            inline.spans.iter().map(|span| span.text.as_str()).collect()
-        }
+        Body::Paragraph(inline) | Body::Heading { text: inline, .. } => match inline.spans.as_slice() {
+            [one] => one.text.clone(),
+            spans => Str::from_owned(spans.iter().map(|span| span.text.as_str()).collect()),
+        },
         Body::Code { code, .. } => code.clone(),
         Body::Image { alt, .. } => alt.clone(),
-        Body::Rule | Body::List { .. } | Body::Quote(_) | Body::Table { .. } => String::new(),
+        Body::Rule | Body::List { .. } | Body::Quote(_) | Body::Table { .. } => Str::empty(),
     }
 }
 

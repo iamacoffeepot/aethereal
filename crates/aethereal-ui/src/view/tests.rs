@@ -12,6 +12,7 @@ use crate::prelude::*;
 use crate::widget::{Arrange, Axis, Draws, Jump, Laid, Lines, Stateless, Widget};
 use crate::widgets::{Keeps, Text};
 use aethereal_actor::{ActorRef, Beginning, Fault, Prepare, Render, Tick, Turn, actor};
+use aethereal_data::Str;
 use aethereal_data::{Bound, Budget, Plain, from_bytes};
 use aethereal_render::Renderer;
 use aethereal_render::frame::Frame;
@@ -236,7 +237,7 @@ fn node<W: Widget>(segment: Segment, widget: W, children: Vec<Node>) -> Node {
 
 /// A text of `text` at `segment`, unstyled.
 fn text(segment: Segment, text: &str) -> Node {
-    node(segment, Text::new(text), vec![])
+    node(segment, Text::new(Str::copy_str(text)), vec![])
 }
 
 /// The slot of a ware, keyed by its id: the composite's button, dragged with its id, sold when a target takes it, and
@@ -255,16 +256,19 @@ fn slot(ware: WareId, name: &str, slot: u32) -> Node {
 /// and of the reel, each windowed by its type.
 fn by_hand() -> Tree {
     let grid = Style { columns: vec![Track::Fraction(1.0); 3], ..cells() };
-    let tabs =
-        Tabs { titles: vec![String::from("Wares"), String::from("Sold")], selected: 1, change: ShopEvent::OpenTab };
-    let sold = node(Segment::Place(1), Tab { title: String::from("Sold") }, vec![text(Segment::Place(0), "sold")]);
+    let tabs = Tabs {
+        titles: vec![Str::from_static("Wares"), Str::from_static("Sold")],
+        selected: 1,
+        change: ShopEvent::OpenTab,
+    };
+    let sold = node(Segment::Place(1), Tab { title: Str::from_static("Sold") }, vec![text(Segment::Place(0), "sold")]);
     let window = Lines::Window { count: 2, at: vec![0] };
     let scroll =
         Scroll { axis: Axis::Column, lines: window.clone(), keeps: Keeps::Offset, selects: Selects::Selectables };
     let input = TextInput::new("pe", ShopEvent::Search).submit(ShopEvent::Buy);
     let first = || text(Segment::Item(ItemKey::from(WareId(1))), "Apple");
     let children = vec![
-        Node::new(Segment::Place(0), Text::new("Wares: 2"), title(), vec![]),
+        Node::new(Segment::Place(0), Text::new(Str::from_static("Wares: 2")), title(), vec![]),
         Node::new(Segment::Place(1), Grid, grid, vec![slot(WareId(1), "Apple", 4), slot(WareId(2), "Pear", 5)]),
         node(Segment::Place(2), Column, vec![text(Segment::Place(0), "Pear")]),
         node(Segment::Place(4), input, vec![]),
@@ -794,9 +798,14 @@ fn styles_called_with_a_screen_s_values_and_a_composite_s_params_build_what_they
     // arguments, and a composite's root style called where its params are not unpacked.
     let palette = Palette { paper: rgb(240, 232, 210), ink: rgb(30, 30, 30) };
     let swatches = Swatches { palette, ui: unlaid() };
-    let label = Node::new(Segment::Place(0), Text::new("Swatch"), Style { font_size: 12.0, ..inked(&palette) }, vec![]);
+    let label = Node::new(
+        Segment::Place(0),
+        Text::new(Str::from_static("Swatch")),
+        Style { font_size: 12.0, ..inked(&palette) },
+        vec![],
+    );
     let children = vec![
-        Node::new(Segment::Place(0), Text::new("Plain"), inked(&palette), vec![]),
+        Node::new(Segment::Place(0), Text::new(Str::from_static("Plain")), inked(&palette), vec![]),
         Node::new(Segment::Place(1), Column, tinted(palette.ink), vec![label]),
     ];
     let sheet = Style { width: Length::Pixels(120.0), ..sheet(&palette) };

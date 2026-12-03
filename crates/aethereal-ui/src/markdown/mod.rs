@@ -13,8 +13,8 @@
 //!   bold and italic, and inline code in the monospace font. A heading is bold throughout, as its style set says.
 //! - A code block is its code in a monospace `Rich`, unbroken, in a [`Scroll`](crate::widgets::Scroll) across, on a panel. A language its
 //!   fence names that the highlighter knows sets each token in its role's [`Tint`] from the style set's [`Syntax`];
-//!   any other is its code whole in the code's colour. A fence that names a language, known or not, shows it in lower
-//!   case as a quiet [`Text`](crate::widgets::Text) label above the code, apart from it; one that names none shows no
+//!   any other is its code whole in the code's colour. A fence that names a language, known or not, shows it with its ASCII
+//!   letters in lower case as a quiet [`Text`](crate::widgets::Text) label above the code, apart from it; one that names none shows no
 //!   label.
 //! - A list is a column of rows, each its marker and a column of its blocks; a quote a row of a bar and a column of its
 //!   blocks; a table a [`Grid`](crate::widgets::Grid) of its cells, its columns as wide as their content up to the width there is; a rule an
@@ -45,7 +45,9 @@ use crate::pixels::Pixels;
 use crate::style::{Alignment, Border, Edges, Gap, Length, SelfAlign, Space, Style};
 use crate::tree::{Composite, Element, ItemKey, Node, Segment};
 use crate::widgets::Column;
-use aethereal_data::{Bare, Boundary, Decode, DecodeError, Encode, EncodeError, Plain, Reader, Schema, Shape, Writer};
+use aethereal_data::{
+    Bare, Boundary, Decode, DecodeError, Encode, EncodeError, Plain, Reader, Schema, Shape, Str, Writer,
+};
 use aethereal_render::text::{Colour, Font, Slant, Weight};
 use core::ops::Deref;
 use core::slice::Iter;
@@ -104,10 +106,11 @@ pub enum Body {
         level: u8,
         text: Inline,
     },
-    /// A code block: its code, its last line break left out, and the language its fence names, empty for none.
+    /// A code block: its code, its last line break left out, and the language its fence names, empty for none. Each
+    /// token its highlighting sets apart is a slice of the code's one buffer (ADR-0062).
     Code {
-        language: String,
-        code: String,
+        language: Str,
+        code: Str,
     },
     /// A list: each item's blocks.
     List {
@@ -123,8 +126,8 @@ pub enum Body {
     Rule,
     /// An image on a line of its own: its alt text, and its source, which the library never fetches.
     Image {
-        alt: String,
-        source: String,
+        alt: Str,
+        source: Str,
     },
 }
 
@@ -140,13 +143,13 @@ pub enum Numbering {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Inline {
     pub spans: Vec<Span>,
-    pub links: Vec<String>,
+    pub links: Vec<Str>,
 }
 
 /// A run of a block's text in one look, weight, and slant, leading to a link or not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Span {
-    pub text: String,
+    pub text: Str,
     pub look: Look,
     /// Bold within strong marks, as nested within others.
     pub weight: Weight,
@@ -158,14 +161,8 @@ pub struct Span {
 impl Span {
     /// `text`, plain, regular, upright, and leading nowhere.
     #[must_use]
-    pub fn plain(text: &str) -> Self {
-        Self {
-            text: String::from(text),
-            look: Look::Plain,
-            weight: Weight::Regular,
-            slant: Slant::Upright,
-            link: Leads::Nowhere,
-        }
+    pub const fn plain(text: Str) -> Self {
+        Self { text, look: Look::Plain, weight: Weight::Regular, slant: Slant::Upright, link: Leads::Nowhere }
     }
 }
 

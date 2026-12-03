@@ -7,6 +7,7 @@ use crate::style::{Alignment, Length, Style};
 use crate::tree::{Node, Segment, Shape, Tree};
 use crate::widget::{Draws, Focused, Laid, Lit, Piece, Span, Stateless, TextDraw, Widget};
 use crate::widgets::{Column, Flow};
+use aethereal_data::Str;
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::font::{Font as FontFile, Metrics};
 use aethereal_render::text::{Colour, Face, Font, Measured, Outline, Wrap, measure};
@@ -26,7 +27,7 @@ fn sans() -> Metrics {
 /// What a column `column` styled holds of one text of `text` styled `style`, the column the child of a screen 400 by
 /// 300 at a UI scale of 1: the text's border box, and what it draws.
 fn drawn(column: Style, text: &str, style: &Style) -> (Rect2, TextDraw) {
-    let text = Node::new(Segment::Place(0), Text::new(text), style.clone(), Vec::new());
+    let text = Node::new(Segment::Place(0), Text::new(Str::copy_str(text)), style.clone(), Vec::new());
     let column = Node::new(Segment::Place(0), Column, column, vec![text]);
     let tree = Tree::new(Node::new(Segment::Place(0), Column, Style::default(), vec![column]));
     let mut shape = Shape::default();

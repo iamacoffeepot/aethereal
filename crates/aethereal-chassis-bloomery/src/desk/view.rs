@@ -70,15 +70,15 @@ aethereal_ui::view! { Desk, ui,
                                             link => self.link_clicked(),
                                         }
                                     }
-                                    Text { show: self.chat_is_raw(), style: bubble_text(&self.palette), "{msg.text}" }
+                                    Text { show: self.chat_is_raw(), style: bubble_text(&self.palette), text: msg.text }
                                     Row { style: bubble_meta,
                                         Column { show: msg.has_attachments, style: attach_badge(&self.palette),
-                                            Text { style: attach_text(&self.palette), "{msg.attachments}" }
+                                            Text { style: attach_text(&self.palette), text: msg.attachments }
                                         }
                                         Tooltip { side: Side::Above, delay: self.tip_delay(),
-                                            Text { style: time_label(&self.palette), "{msg.time_ago}" }
+                                            Text { style: time_label(&self.palette), text: msg.time_ago }
                                             Column { style: tip_box(&self.palette),
-                                                Text { style: tip_text(&self.palette), "{msg.exact_time}" }
+                                                Text { style: tip_text(&self.palette), text: msg.exact_time }
                                             }
                                         }
                                     }
@@ -263,15 +263,15 @@ aethereal_ui::view! { Desk, ui,
                                             link => self.link_clicked(),
                                         }
                                     }
-                                    Text { show: self.chat_is_raw(), style: bubble_text(&self.palette), "{msg.text}" }
+                                    Text { show: self.chat_is_raw(), style: bubble_text(&self.palette), text: msg.text }
                                     Row { style: bubble_meta,
                                         Column { show: msg.has_attachments, style: attach_badge(&self.palette),
-                                            Text { style: attach_text(&self.palette), "{msg.attachments}" }
+                                            Text { style: attach_text(&self.palette), text: msg.attachments }
                                         }
                                         Tooltip { side: Side::Above, delay: self.tip_delay(),
-                                            Text { style: time_label(&self.palette), "{msg.time_ago}" }
+                                            Text { style: time_label(&self.palette), text: msg.time_ago }
                                             Column { style: tip_box(&self.palette),
-                                                Text { style: tip_text(&self.palette), "{msg.exact_time}" }
+                                                Text { style: tip_text(&self.palette), text: msg.exact_time }
                                             }
                                         }
                                     }

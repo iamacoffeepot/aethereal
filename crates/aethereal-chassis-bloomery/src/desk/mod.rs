@@ -45,8 +45,8 @@ pub enum ChatRole {
 pub struct ChatMessage {
     pub id: u64,
     pub role: ChatRole,
-    pub text: String,
-    pub attachments: String,
+    pub text: Str,
+    pub attachments: Str,
     /// Unix timestamp in whole seconds when this turn was recorded (from `turn.wall_time()`).
     pub sent_wall_secs: u64,
 }
@@ -59,30 +59,30 @@ pub struct ChatItem {
     pub is_user: bool,
     pub is_partner: bool,
     pub swirling: bool,
-    pub text: String,
+    pub text: Str,
     pub blocks: Blocks,
-    pub attachments: String,
+    pub attachments: Str,
     pub has_attachments: bool,
-    pub time_ago: String,
-    pub exact_time: String,
+    pub time_ago: Str,
+    pub exact_time: Str,
 }
 
 /// Formats a compact human-readable relative age (`just now`, `14s ago`, `3m ago`, `2h ago`, `1d ago`).
-fn format_time_ago(sent_secs: u64, now_secs: u64) -> String {
+fn format_time_ago(sent_secs: u64, now_secs: u64) -> Str {
     if sent_secs == 0 || now_secs == 0 {
-        return String::from("just now");
+        return Str::from_static("just now");
     }
     let diff = now_secs.saturating_sub(sent_secs);
     if diff < 10 {
-        String::from("just now")
+        Str::from_static("just now")
     } else if diff < 60 {
-        format!("{diff}s ago")
+        Str::from_args(format_args!("{diff}s ago"))
     } else if diff < 3600 {
-        format!("{}m ago", diff / 60)
+        Str::from_args(format_args!("{}m ago", diff / 60))
     } else if diff < 86_400 {
-        format!("{}h ago", diff / 3600)
+        Str::from_args(format_args!("{}h ago", diff / 3600))
     } else {
-        format!("{}d ago", diff / 86_400)
+        Str::from_args(format_args!("{}d ago", diff / 86_400))
     }
 }
 
@@ -92,9 +92,9 @@ fn format_time_ago(sent_secs: u64, now_secs: u64) -> String {
     clippy::cast_sign_loss,
     reason = "civil calendar arithmetic over positive Unix timestamps"
 )]
-fn format_exact_utc(secs: u64) -> String {
+fn format_exact_utc(secs: u64) -> Str {
     if secs == 0 {
-        return String::from("Timestamp pending");
+        return Str::from_static("Timestamp pending");
     }
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
@@ -117,7 +117,7 @@ fn format_exact_utc(secs: u64) -> String {
     };
     let year = y + i64::from(m <= 2);
 
-    format!("{year:04}-{m:02}-{d:02} {hour:02}:{min:02}:{sec:02} UTC")
+    Str::from_args(format_args!("{year:04}-{m:02}-{d:02} {hour:02}:{min:02}:{sec:02} UTC"))
 }
 
 /// Fast, unobtrusive tooltip hover delay.
@@ -149,7 +149,7 @@ pub struct Desk {
     /// Next pin id (`1`, `2`, …).
     next_pin: u32,
     /// Summary of attachments sent with the active waiting request (e.g. `"2 strokes · 1 pin"`).
-    sent_attachments: String,
+    sent_attachments: Str,
     /// `true` = raw Markdown editing (`TextInput`); `false` = live rendered Markdown preview (`Markdown`).
     markdown_raw: bool,
     /// Conversation turns rendered in the scrollable column above the bar.
@@ -571,7 +571,7 @@ impl Desk {
     }
 
     /// Formats a concise attachment summary for strokes and pins traveling with a submitted request.
-    fn format_attachments(&self) -> String {
+    fn format_attachments(&self) -> Str {
         let mut parts = Vec::new();
         let sc = self.strokes.len();
         if sc == 1 {
@@ -585,7 +585,7 @@ impl Desk {
         } else if pc > 1 {
             parts.push(format!("{pc} refs"));
         }
-        parts.join(" · ")
+        Str::from_owned(parts.join(" · "))
     }
 }
 
@@ -644,7 +644,8 @@ impl Desk {
         if !self.state.has_draft() && self.has_markup() {
             self.state.type_line(String::from("(attached markup)"));
         }
-        let sent_text = String::from(self.state.draft().trim());
+        // The draft is the prompt's editing buffer: what was sent is copied out of it once, and shared from there.
+        let sent_text = Str::copy_str(self.state.draft().trim());
         if self.state.submit() == Submission::Asked {
             let now_secs = turn.wall_time().secs();
             self.wall_now_secs = now_secs;
@@ -659,18 +660,20 @@ impl Desk {
                 sent_wall_secs: now_secs,
             });
             let reply = if attachments.is_empty() {
-                format!(
+                Str::from_args(format_args!(
                     "**Received** (`{} chars`). Try **bold**, *italic*, ***bold italic***, or `inline_code` — hover the timestamp below for exact UTC!",
                     sent_text.chars().count()
-                )
+                ))
             } else {
-                format!("**Received** with `{attachments}`. Attached strokes & refs travel with your turn.")
+                Str::from_args(format_args!(
+                    "**Received** with `{attachments}`. Attached strokes & refs travel with your turn."
+                ))
             };
             self.messages.push(ChatMessage {
                 id: partner_id,
                 role: ChatRole::Partner,
                 text: reply,
-                attachments: String::new(),
+                attachments: Str::empty(),
                 sent_wall_secs: now_secs,
             });
             self.chat_open = true;
@@ -866,7 +869,7 @@ impl Desk {
             };
             let id = self.next_pin.max(1);
             self.next_pin = id.saturating_add(1);
-            let label = format!(":{target}:");
+            let label = Str::from_args(format_args!(":{target}:"));
             self.pins.push(PickPin { id, label: label.clone(), at: Vec2::new(x, y) });
             let mut next = String::from(self.state.draft());
             if !next.is_empty() && !next.ends_with(' ') && !next.ends_with('\n') {
@@ -893,7 +896,7 @@ impl Desk {
             "p" => {
                 let id = self.next_pin.max(1);
                 self.next_pin = id.saturating_add(1);
-                let label = format!(":pin_{id}:");
+                let label = Str::from_args(format_args!(":pin_{id}:"));
                 self.pins.push(PickPin { id, label: label.clone(), at: pt });
                 let mut next = String::from(self.state.draft());
                 if !next.is_empty() && !next.ends_with(' ') && !next.ends_with('\n') {
@@ -963,7 +966,7 @@ impl Desk {
             preview: None,
             pins: Vec::new(),
             next_pin: 1,
-            sent_attachments: String::new(),
+            sent_attachments: Str::empty(),
             markdown_raw: true,
             messages: Vec::new(),
             next_msg: 1,

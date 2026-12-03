@@ -47,7 +47,7 @@ impl TicketBar {
         if self.filter_tag.eq_ignore_ascii_case(&tag) {
             self.filter_tag.clear();
         } else {
-            self.filter_tag = tag;
+            self.filter_tag = String::from(tag.as_str());
         }
     }
 

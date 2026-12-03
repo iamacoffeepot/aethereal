@@ -62,8 +62,8 @@ aethereal_ui::view! { TicketBar, ui,
                     Row { style: row_between,
                         Row { style: row_bar,
                             ChromeTab { palette: self.palette, tone: self.tab_tone(BarTab::New), click => self.show_tab(BarTab::New), "+ New" }
-                            ChromeTab { palette: self.palette, tone: self.tab_tone(BarTab::Tickets), click => self.show_tab(BarTab::Tickets), "{self.tickets_tab_label()}" }
-                            ChromeTab { palette: self.palette, tone: self.tab_tone(BarTab::Logs), click => self.show_logs(), "{self.logs_tab_label()}" }
+                            ChromeTab { palette: self.palette, tone: self.tab_tone(BarTab::Tickets), click => self.show_tab(BarTab::Tickets), text: self.tickets_tab_label() }
+                            ChromeTab { palette: self.palette, tone: self.tab_tone(BarTab::Logs), click => self.show_logs(), text: self.logs_tab_label() }
                             RuleV { show: self.prefs.tab == BarTab::Tickets, palette: self.palette }
                             ChromeButton {
                                 show: self.prefs.tab == BarTab::Tickets,
@@ -77,7 +77,7 @@ aethereal_ui::view! { TicketBar, ui,
                                 palette: self.palette,
                                 tone: self.filter_tone(TicketsFilter::Replied),
                                 click => || self.filter = TicketsFilter::Replied,
-                                "{self.filter_replied_label()}"
+                                text: self.filter_replied_label(),
                             }
                             ChromeButton {
                                 show: self.prefs.tab == BarTab::Tickets,
@@ -97,7 +97,7 @@ aethereal_ui::view! { TicketBar, ui,
                         }
                         Row { style: row_bar,
                             ChromeButton { palette: self.palette, tone: Tone::Muted, click => self.step_scale(-0.25), "A-" }
-                            Text { style: mono_small(&self.palette, Ink::Dim), "{self.scale_label()}" }
+                            Text { style: mono_small(&self.palette, Ink::Dim), text: self.scale_label() }
                             ChromeButton { palette: self.palette, tone: Tone::Muted, click => self.step_scale(0.25), "A+" }
                             ChromeButton { palette: self.palette, tone: Tone::raised_if(self.prefs.wide), click => || self.prefs.wide = !self.prefs.wide, "Wide" }
                             ChromeButton { palette: self.palette, tone: Tone::raised_if(self.prefs.dock_top), click => || self.prefs.dock_top = !self.prefs.dock_top, if self.prefs.dock_top { "Bottom" } else { "Top" } }
@@ -133,7 +133,7 @@ aethereal_ui::view! { TicketBar, ui,
                             Text { style: mono_small(&self.palette, Ink::Dim), "Filter:" }
                             ChipButton { palette: self.palette, tone: Tone::chip_if(self.filter_tag.is_empty()), click => || self.filter_tag.clear(), "All Tags" }
                             Row { style: row_wrap, items: self.filter_tag_chips() as ft key ft.key,
-                                ChipButton { palette: self.palette, tone: Tone::chip_if(ft.active), click => self.select_filter_tag(ft.idx), "{ft.label}" }
+                                ChipButton { palette: self.palette, tone: Tone::chip_if(ft.active), click => self.select_filter_tag(ft.idx), text: ft.label }
                             }
                         }
                         Column {
@@ -156,17 +156,17 @@ aethereal_ui::view! { TicketBar, ui,
                                         Row { style: row_bar,
                                             Text { style: mono_accent(&self.palette, Ink::Lichen), "#{row.id}" }
                                             Row { style: row_bar, items: row.tags as tag key tag.key,
-                                                TagBadge { palette: self.palette, "{tag.label}" }
+                                                TagBadge { palette: self.palette, text: tag.label }
                                             }
                                             Text { style: mono_small(&self.palette, Ink::Dim), "({row.status_tag})" }
                                         }
-                                        Text { style: mono_small(&self.palette, Ink::Dim), "{row.meta}" }
+                                        Text { style: mono_small(&self.palette, Ink::Dim), text: row.meta }
                                     }
-                                    Text { style: mono_wrap(&self.palette, Ink::Text), "{row.body}" }
+                                    Text { style: mono_wrap(&self.palette, Ink::Text), text: row.body }
                                     Text {
                                         show: row.has_reply_preview,
                                         style: mono_wrap_small(&self.palette, Ink::Lichen),
-                                        "{row.reply_preview}"
+                                        text: row.reply_preview,
                                     }
                                 }
                             }

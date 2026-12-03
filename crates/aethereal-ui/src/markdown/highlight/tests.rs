@@ -3,6 +3,7 @@
 
 use super::{Role, Tint, highlighted};
 use crate::markdown::{Inks, Syntax};
+use aethereal_data::Str;
 use aethereal_render::text::{Colour, Run, Slant, Weight};
 
 /// Every role, each told apart in [`telling`] by its place here.
@@ -67,14 +68,15 @@ fn telling() -> Inks {
 
 /// The runs of `code` in `language`, each with the role its tint names.
 fn read(language: &str, code: &str) -> Vec<(String, Role)> {
-    highlighted(language, code, &telling())
+    highlighted(language, &Str::copy_str(code), &telling())
         .into_iter()
         .map(|run| {
-            let role = ROLES.iter().copied().find(|role| tint(*role).sets(&run));
+            let set = Tint { colour: run.colour, weight: run.weight, slant: run.slant };
+            let role = ROLES.iter().copied().find(|role| tint(*role) == set);
             let Some(role) = role else {
                 panic!("the run {run:?} is set in no role's tint");
             };
-            (run.text, role)
+            (String::from(run.text.as_str()), role)
         })
         .collect()
 }
@@ -374,9 +376,13 @@ fn an_unknown_or_empty_language_or_empty_code_is_one_run_in_the_code_colour() {
     let inks = telling();
     let art = "  /\\_/\\  'quote\n ( o.o ) #1 fn \"x";
     for language in ["", "text", "brainfog"] {
-        assert_eq!(highlighted(language, art, &inks), vec![Run::new(art, inks.code.colour)], "{language:?}");
+        assert_eq!(
+            highlighted(language, &Str::from_static(art), &inks),
+            vec![Run::new(Str::from_static(art), inks.code.colour)],
+            "{language:?}"
+        );
     }
-    assert_eq!(highlighted("rust", "", &inks), vec![Run::new("", inks.code.colour)]);
+    assert_eq!(highlighted("rust", &Str::empty(), &inks), vec![Run::new(Str::from_static(""), inks.code.colour)]);
 }
 
 #[test]
@@ -396,7 +402,7 @@ fn tokens_set_alike_and_the_blanks_between_them_are_one_run() {
 #[test]
 fn the_default_syntax_sets_keywords_bold_and_comments_italic() {
     // Catches a run that keeps a token's colour but drops the weight or slant its role is set in.
-    let runs = highlighted("rust", "struct Point; // origin", &Inks::default());
+    let runs = highlighted("rust", &Str::from_static("struct Point; // origin"), &Inks::default());
     let faces: Vec<(&str, Weight, Slant)> = runs.iter().map(|run| (run.text.as_str(), run.weight, run.slant)).collect();
 
     assert_eq!(
@@ -474,7 +480,8 @@ fn arbitrary_and_partial_code_in_every_language_is_read_whole_without_panicking(
             let cuts = (0..=code.len()).filter(|end| code.is_char_boundary(*end));
             for end in cuts {
                 let partial = &code[..end];
-                let joined: String = highlighted(language, partial, &inks).into_iter().map(|run| run.text).collect();
+                let joined: String =
+                    highlighted(language, &Str::copy_str(partial), &inks).iter().map(|run| run.text.as_str()).collect();
                 assert_eq!(joined, partial, "{language}: {partial:?}");
             }
         }

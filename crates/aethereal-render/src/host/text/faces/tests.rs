@@ -5,6 +5,7 @@ use super::*;
 use crate::host::made::Owned;
 use crate::text::{Colour, FontId};
 use aethereal_actor::{Maker, Puts};
+use aethereal_data::Str;
 use core::iter;
 
 /// Noto Sans Regular (SIL OFL), the font module's fixture.
@@ -69,7 +70,7 @@ fn kept(faces: &Faces, font: FontId) -> &Typeface {
 /// Which font draws `character`, laid out alone in `typeface`, and whether it is the missing glyph.
 fn drawn_by(typeface: &Typeface, character: char) -> Option<(FontKey, bool)> {
     let alone = TextFaces { font: Font::Sans, faces: vec![(text::Face::regular(Font::Sans), typeface.clone())] };
-    let runs = [Run::new(&character.to_string(), Colour::WHITE)];
+    let runs = [Run::new(Str::from_args(format_args!("{character}")), Colour::WHITE)];
     let laid = alone.lay_out(16.0, &runs, (Wrap::None, Align::Left)).ok()?;
     let key = laid.glyphs.first().and_then(|glyph| alone.key(glyph))?;
 
@@ -194,10 +195,10 @@ fn a_text_holds_each_face_its_runs_are_set_in_each_keyed_apart_and_keeps_them_pa
     let mut faces = faces();
     let mono = made(&mut faces, 1, Own::Mono, &[]);
     let runs = [
-        Run::new("a", Colour::WHITE),
-        Run::new("a", Colour::WHITE).bold(),
-        Run::new("a", Colour::WHITE).italic().font(Font::Mono),
-        Run::new("a", Colour::WHITE).font(Font::Made(mono)),
+        Run::new(Str::from_static("a"), Colour::WHITE),
+        Run::new(Str::from_static("a"), Colour::WHITE).bold(),
+        Run::new(Str::from_static("a"), Colour::WHITE).italic().font(Font::Mono),
+        Run::new(Str::from_static("a"), Colour::WHITE).font(Font::Made(mono)),
     ];
     let Ok(held) = faces.text(Font::Sans, &runs) else {
         panic!("every face is kept");
@@ -218,7 +219,7 @@ fn a_text_holds_each_face_its_runs_are_set_in_each_keyed_apart_and_keeps_them_pa
     assert!(held.rewritten(&faces, &runs).is_ok(), "the released font is the text's still");
     let other = made(&mut faces, 2, Own::Sans, &[]);
     assert!(matches!(faces.made.release(other.id, MAKER), Owned::Mine(_)));
-    let named = [Run::new("a", Colour::WHITE).font(Font::Made(other))];
+    let named = [Run::new(Str::from_static("a"), Colour::WHITE).font(Font::Made(other))];
     assert_eq!(held.rewritten(&faces, &named).err(), Some(TextRefused::Font));
     assert_eq!(faces.text(Font::Made(mono), &runs[..1]).err(), Some(TextRefused::Font));
 }

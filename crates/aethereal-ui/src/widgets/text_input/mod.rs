@@ -40,6 +40,7 @@ use crate::input::{Event, Hears, Input, Key, Pointing, Raised, Raises, Raising, 
 use crate::style::Style;
 use crate::widget::{Arrange, Draws, Laid, Offer, Offered, Quad, Sample, TextDraw, Widget};
 use aethereal_data::Plain;
+use aethereal_data::Str;
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::draw_list::Pointer;
 use aethereal_render::text::{Align, Colour, Outline, Run};
@@ -330,7 +331,8 @@ impl<E: Event> Widget for TextInput<E> {
             Offered::Exactly(width) | Offered::AtMost(width) => width,
             Offered::MinContent | Offered::MaxContent => set.size * WIDTH_EMS,
         };
-        let runs = [Run::new(&self.text, set.colour)];
+        // The text it edits is a `String`, copied once to be measured, as it changes with each key (ADR-0062).
+        let runs = [Run::new(Str::copy_str(&self.text), set.colour)];
         let Ok(measured) = measuring.text(set.font, set.size, &runs, Set::wrap(width)) else {
             return Vec2::new(width, 0.0);
         };
@@ -387,7 +389,7 @@ impl<E: Event> Widget for TextInput<E> {
             wrap: Set::wrap(content.width()),
             align: Align::Left,
             outline: Outline::None,
-            runs: vec![Run::new(&written, set.colour)],
+            runs: vec![Run::new(Str::from_owned(written), set.colour)],
         });
         if focused {
             let (line, x) = shown.carets.place_of(caret);

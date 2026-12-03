@@ -19,7 +19,7 @@ fn needs_owner_reply(row: &TicketRow) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagPill {
     pub key: u64,
-    pub label: String,
+    pub label: Str,
 }
 
 /// One clickable tag filter chip shown in the `Tickets` tab.
@@ -27,7 +27,7 @@ pub struct TagPill {
 pub struct FilterTagChip {
     pub key: u64,
     pub idx: u8,
-    pub label: String,
+    pub label: Str,
     pub active: bool,
 }
 
@@ -36,12 +36,12 @@ pub struct FilterTagChip {
 pub struct TicketListItem {
     pub id: u64,
     pub selected: bool,
-    pub status_tag: String,
+    pub status_tag: Str,
     pub tags: Vec<TagPill>,
-    pub body: String,
+    pub body: Str,
     pub has_reply_preview: bool,
-    pub reply_preview: String,
-    pub meta: String,
+    pub reply_preview: Str,
+    pub meta: Str,
 }
 
 impl TicketListItem {
@@ -124,7 +124,7 @@ impl TicketBar {
     pub(super) fn selected_picture(&self) -> Pixels {
         self.selected_id().and_then(|id| self.cached_preview(id)).unwrap_or_else(detail::blank)
     }
-    pub(super) fn selected_header(&self) -> String {
+    pub(super) fn selected_header(&self) -> Str {
         self.selected_ticket().map(detail::header).unwrap_or_default()
     }
     /// What the selected ticket's card shows of it.
@@ -153,35 +153,40 @@ impl TicketBar {
         }
         rows.into_iter()
             .map(|row| {
-                let tags =
-                    row.labels.iter().map(|label| TagPill { key: tag_key(label), label: label.clone() }).collect();
+                let tags = row
+                    .labels
+                    .iter()
+                    .map(|label| TagPill { key: tag_key(label), label: Str::copy_str(label) })
+                    .collect();
                 let body = if row.ticket.is_empty() {
-                    String::from("(visual markup only)")
+                    Str::from_static("(visual markup only)")
                 } else {
-                    row.ticket.clone()
+                    Str::copy_str(&row.ticket)
                 };
                 let (has_reply_preview, reply_preview) = match row.comments.last() {
                     Some(last) if last.author != "owner" => {
-                        let snippet: String = last.body.chars().take(160).collect();
-                        let suffix = if last.body.chars().count() > 160 {
+                        // The first 160 characters, borrowed where they end, so the preview is written once.
+                        let cut = last.body.char_indices().nth(160).map(|(at, _)| at);
+                        let snippet = &last.body[..cut.unwrap_or(last.body.len())];
+                        let suffix = if cut.is_some() {
                             "…"
                         } else {
                             ""
                         };
-                        (true, format!("reply ({}): {snippet}{suffix}", last.author))
+                        (true, Str::from_args(format_args!("reply ({}): {snippet}{suffix}", last.author)))
                     }
-                    _ => (false, String::new()),
+                    _ => (false, Str::empty()),
                 };
-                let meta = format!(
+                let meta = Str::from_args(format_args!(
                     "{} markup · {} logs · {} replies",
                     row.context.markup.len(),
                     row.context.recent_logs.len(),
                     row.comments.len()
-                );
+                ));
                 TicketListItem {
                     id: row.id,
                     selected: self.selected_id() == Some(row.id),
-                    status_tag: String::from(row.status.as_str()),
+                    status_tag: Str::from_static(row.status.as_str()),
                     tags,
                     body,
                     has_reply_preview,
@@ -208,7 +213,7 @@ impl TicketBar {
                 let idx = u8::try_from(chips.len()).unwrap_or(u8::MAX);
                 let active = !current.is_empty() && lower == current;
                 seen.push(lower);
-                chips.push(FilterTagChip { key: tag_key(trimmed), idx, label: trimmed.to_owned(), active });
+                chips.push(FilterTagChip { key: tag_key(trimmed), idx, label: Str::copy_str(trimmed), active });
             }
         }
 
@@ -222,29 +227,29 @@ impl TicketBar {
     }
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    pub(super) fn scale_label(&self) -> String {
-        format!("{}%", (self.ui.ui_scale() * 100.0).round() as u32)
+    pub(super) fn scale_label(&self) -> Str {
+        Str::from_args(format_args!("{}%", (self.ui.ui_scale() * 100.0).round() as u32))
     }
 
     pub(super) fn collapsed_runs(&self) -> Vec<Run> {
         let open = self.tickets.iter().filter(|t| t.status != TicketStatus::Resolved).count();
         let err_count = self.logs.errors();
         let label = if open == 0 {
-            String::from("Tickets")
+            Str::from_static("Tickets")
         } else {
-            format!("Tickets ({open})")
+            Str::from_args(format_args!("Tickets ({open})"))
         };
-        let mut runs = vec![Run::new(&label, self.ink(Ink::Text))];
+        let mut runs = vec![Run::new(label, self.ink(Ink::Text))];
         if err_count > 0 {
-            runs.push(Run::new(&format!(" · {err_count} err"), self.ink(Ink::Error)));
+            runs.push(Run::new(Str::from_args(format_args!(" · {err_count} err")), self.ink(Ink::Error)));
         }
         runs
     }
-    pub(super) fn tickets_tab_label(&self) -> String {
-        format!("Tickets ({})", self.tickets.len())
+    pub(super) fn tickets_tab_label(&self) -> Str {
+        Str::from_args(format_args!("Tickets ({})", self.tickets.len()))
     }
-    pub(super) fn logs_tab_label(&self) -> String {
-        format!("Logs ({})", self.logs.len())
+    pub(super) fn logs_tab_label(&self) -> Str {
+        Str::from_args(format_args!("Logs ({})", self.logs.len()))
     }
     pub(super) fn tab_tone(&self, tab: BarTab) -> Tone {
         if self.prefs.tab == tab {
@@ -275,12 +280,12 @@ impl TicketBar {
             }
         }
     }
-    pub(super) fn filter_replied_label(&self) -> String {
+    pub(super) fn filter_replied_label(&self) -> Str {
         let count = self.tickets.iter().filter(|row| needs_owner_reply(row)).count();
         if count > 0 {
-            format!("Replied ({count})")
+            Str::from_args(format_args!("Replied ({count})"))
         } else {
-            String::from("Replied")
+            Str::from_static("Replied")
         }
     }
 }

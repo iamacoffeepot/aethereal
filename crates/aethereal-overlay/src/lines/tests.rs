@@ -58,7 +58,7 @@ fn a_row_s_columns_are_the_most_of_their_frames_against_the_most_shown() {
         drawn[3]
     );
     let runs = lines.pieces();
-    assert_eq!(runs.last().map(|run| run.text.trim()), Some("15 B"));
+    assert_eq!(runs.last().map(|run| run.text.as_str().trim()), Some("15 B"));
 }
 
 /// Counts are whole to ten thousand and then in thousands and millions, so a count rounded to a unit that hides its

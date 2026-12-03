@@ -7,6 +7,7 @@ use crate::font::{Font, GlyphId};
 use crate::host::text::faces::{MONO, SANS};
 use crate::text::Colour;
 use crate::text::{Align, Measured, Run, Wrap};
+use aethereal_data::Str;
 
 /// Noto Sans Regular (SIL OFL), the font module's fixture: its lines are spaced unlike the renderer's own fonts.
 const NOTO: &[u8] = include_bytes!("../../../../fixtures/fonts/NotoSans-Regular.ttf");
@@ -37,7 +38,7 @@ fn metrics(bytes: &[u8]) -> Metrics {
 
 /// One white run of `text`.
 fn white(text: &str) -> Vec<Run> {
-    vec![Run::new(text, Colour::WHITE)]
+    vec![Run::new(Str::copy_str(text), Colour::WHITE)]
 }
 
 /// How far `character`'s glyph, or the missing glyph when the font lacks it, moves the pen in the font of `metrics`

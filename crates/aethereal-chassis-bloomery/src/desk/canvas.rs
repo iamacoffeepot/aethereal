@@ -8,6 +8,7 @@ use aethereal_data::Plain;
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::draw_list::Pointer;
 use aethereal_render::text::{Align, Colour, Font, Outline, Run, Wrap};
+use aethereal_ui::Str;
 use aethereal_ui::pixels::Pixels;
 use aethereal_ui::{
     Arrange, Draws, Event, Input, Laid, Pointing, Quad, Raised, Raising, Sample, Slices, Style, TextDraw, Widget,
@@ -107,7 +108,7 @@ pub enum Stroke {
 #[kind(name = "aether.bloomery.pick_pin")]
 pub struct PickPin {
     pub id: u32,
-    pub label: String,
+    pub label: Str,
     pub at: Vec2,
 }
 
@@ -573,7 +574,7 @@ impl<E: Event> Widget for InspectOverlay<E> {
                         wrap: Wrap::None,
                         align: Align::Left,
                         outline: Outline::None,
-                        runs: vec![Run::new(label, ivory)],
+                        runs: vec![Run::new(Str::from_static(label), ivory)],
                     });
                 }
             }
@@ -621,9 +622,9 @@ impl<E: Event> Widget for InspectOverlay<E> {
 
         let w_log = (laid.content.width() / scale).round();
         let h_log = (laid.content.height() / scale).round();
-        let hud = format!(
+        let hud = Str::from_args(format_args!(
             "INSPECT (click any element or bar control to insert :ref:, release Alt or Esc to exit)  |  Back: void ({w_log:.0}x{h_log:.0})  |  Top: desk"
-        );
+        ));
         #[allow(clippy::cast_precision_loss)]
         let hud_w = (hud.len() as f32).mul_add(6.7, 16.0) * scale;
         let hud_h = 22.0 * scale;
@@ -646,7 +647,7 @@ impl<E: Event> Widget for InspectOverlay<E> {
             wrap: Wrap::None,
             align: Align::Left,
             outline: Outline::None,
-            runs: vec![Run::new(&hud, ivory)],
+            runs: vec![Run::new(hud, ivory)],
         });
 
         if let CanvasState::Hovering { at } = *state {
@@ -660,8 +661,10 @@ impl<E: Event> Widget for InspectOverlay<E> {
                     min: Vec2::new(target.rect.min.x - pad, target.rect.min.y - pad),
                     max: Vec2::new(target.rect.max.x + pad, target.rect.max.y + pad),
                 };
-                let label =
-                    format!(":{}:  {}  {:.0}x{:.0}  ({})", target.id, target.kind, target_w, target_h, target.detail);
+                let label = Str::from_args(format_args!(
+                    ":{}:  {}  {:.0}x{:.0}  ({})",
+                    target.id, target.kind, target_w, target_h, target.detail
+                ));
                 (expanded, label, true)
             } else {
                 let norm_y = (p.y / laid.content.height().max(1.0)).clamp(0.0, 1.0);
@@ -672,10 +675,10 @@ impl<E: Event> Widget for InspectOverlay<E> {
                 };
                 let r = 18.0 * scale;
                 let box_rect = Rect2 { min: Vec2::new(p.x - r, p.y - r), max: Vec2::new(p.x + r, p.y + r) };
-                let label = format!(
+                let label = Str::from_args(format_args!(
                     ":void/{region}:  AsciiWaveField  actor=aether.bloomery.void_backdrop  pos=({:.0},{:.0})",
                     at.x, at.y
-                );
+                ));
                 (box_rect, label, false)
             };
 
@@ -724,7 +727,7 @@ impl<E: Event> Widget for InspectOverlay<E> {
                 wrap: Wrap::None,
                 align: Align::Left,
                 outline: Outline::None,
-                runs: vec![Run::new(&tip, ivory)],
+                runs: vec![Run::new(tip, ivory)],
             });
         }
     }
@@ -845,7 +848,7 @@ impl<E: Event> Widget for MarkupCanvas<E> {
                 wrap: Wrap::None,
                 align: Align::Left,
                 outline: Outline::None,
-                runs: vec![Run::new(&pin.label, ivory)],
+                runs: vec![Run::new(pin.label.clone(), ivory)],
             });
         }
 

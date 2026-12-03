@@ -2,6 +2,7 @@
 //! the renderer lays it out once they come.
 
 use super::{Fonts, Texts, Unmeasured};
+use aethereal_data::Str;
 use aethereal_render::font::{Font as FontFile, Metrics};
 use aethereal_render::text::{Colour, Face, Font, Run, Slant, Weight, Wrap, measure};
 
@@ -29,9 +30,9 @@ fn a_text_asks_for_every_face_its_runs_are_set_in_at_once_and_measures_by_them_o
     // drawn wider than its box; and faces asked for one pass at a time, a screen left blank for a pass per face.
     let bold_italic = Face { font: Font::Sans, weight: Weight::Bold, slant: Slant::Italic };
     let runs = [
-        Run::new("plain ", Colour::WHITE),
-        Run::new("both ", Colour::WHITE).bold().italic(),
-        Run::new("code", Colour::WHITE).font(Font::Mono),
+        Run::new(Str::from_static("plain "), Colour::WHITE),
+        Run::new(Str::from_static("both "), Colour::WHITE).bold().italic(),
+        Run::new(Str::from_static("code"), Colour::WHITE).font(Font::Mono),
     ];
     let mut fonts = Fonts::default();
     fonts.read(Face::regular(Font::Sans), metrics(SANS), Vec::new());
@@ -49,7 +50,7 @@ fn a_text_asks_for_every_face_its_runs_are_set_in_at_once_and_measures_by_them_o
     let mut measuring = fonts.measuring(&mut texts, 1.0);
     let measured = measuring.text(Font::Sans, 16.0, &runs, Wrap::None);
     assert_eq!(measured, measure(&fonts, Font::Sans, 16.0, &runs, Wrap::None).map_err(Unmeasured::from));
-    let regular = [Run::new("plain both code", Colour::WHITE)];
+    let regular = [Run::new(Str::from_static("plain both code"), Colour::WHITE)];
     let flat = measure(&fonts, Font::Sans, 16.0, &regular, Wrap::None).map(|measured| measured.width);
     assert!(
         measured.is_ok_and(|measured| flat.is_ok_and(|flat| measured.width > flat + 1.0)),

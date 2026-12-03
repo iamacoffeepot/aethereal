@@ -6,6 +6,7 @@ use crate::fonts::{Fonts, Texts};
 use crate::input::{Input, Pointing, Raised, Raises};
 use crate::style::Style;
 use crate::widget::{Laid, Offer, Offered, Span, Widget};
+use aethereal_data::Str;
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::font::{Font as FontFile, Metrics};
 use aethereal_render::text::{Colour, Face, Font, Run, Weight, Wrap};
@@ -47,8 +48,12 @@ fn fonts() -> Fonts {
 fn linked() -> Rich<Ev> {
     let colour = Colour::WHITE;
     Rich {
-        runs: vec![Run::new("Read the ", colour), Run::new("docs", colour), Run::new(" now", colour)],
-        links: vec![Link { run: 1, target: String::from("https://example.com") }],
+        runs: vec![
+            Run::new(Str::from_static("Read the "), colour),
+            Run::new(Str::from_static("docs"), colour),
+            Run::new(Str::from_static(" now"), colour),
+        ],
+        links: vec![Link { run: 1, target: Str::from_static("https://example.com") }],
         flow: Flow::Wraps,
         link: Raises::Event(Ev::Open),
     }
@@ -76,7 +81,7 @@ fn clicked(rich: &Rich<Ev>, at: Vec2) -> Vec<Raised<Ev>> {
 
 /// How wide `text` is in the proportional font at the default size.
 fn width_of(text: &str) -> f32 {
-    width_in(&Run::new(text, Colour::WHITE))
+    width_in(&Run::new(Str::copy_str(text), Colour::WHITE))
 }
 
 /// How wide `run` is in the proportional font at the default size, in its own weight.
@@ -111,8 +116,8 @@ fn a_link_after_a_bold_run_is_found_where_the_bold_run_ends() {
     // Catches the runs laid out to find a link without their weights, so every link after a bold run is found where it
     // would stand were the run regular, short of where it is drawn.
     let colour = Colour::WHITE;
-    let bold = Run::new("WWWWWWWW ", colour).bold();
-    let rich = Rich { runs: vec![bold.clone(), Run::new("docs", colour)], ..linked() };
+    let bold = Run::new(Str::from_static("WWWWWWWW "), colour).bold();
+    let rich = Rich { runs: vec![bold.clone(), Run::new(Str::from_static("docs"), colour)], ..linked() };
     let ends = width_in(&bold) + width_of("docs");
     assert!(width_in(&bold) - width_of("WWWWWWWW ") > 8.0, "the fixture's premise: bold is wider by more than a space");
 

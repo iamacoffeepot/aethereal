@@ -7,6 +7,7 @@ use crate::console::Piece;
 use crate::layout::{GUTTER_CHARACTERS, GUTTER_LABEL_CHARACTERS};
 use crate::tools::bytes_shown;
 use aethereal_lattice::palette::Ink;
+use aethereal_ui::Str;
 
 /// How many characters a value is given, flush right: the gutter's after its label's.
 const VALUE_CHARACTERS: usize = GUTTER_CHARACTERS - GUTTER_LABEL_CHARACTERS;
@@ -45,8 +46,11 @@ impl FrameLines {
                 "\n"
             };
             let written = line.written(latest.of_line(line));
-            runs.push(Piece::new(&format!("{parted}{:<GUTTER_LABEL_CHARACTERS$}", line.label()), Ink::Dim));
-            runs.push(Piece::new(&format!("{written:>VALUE_CHARACTERS$}"), Ink::Text));
+            runs.push(Piece::new(
+                Str::from_args(format_args!("{parted}{:<GUTTER_LABEL_CHARACTERS$}", line.label())),
+                Ink::Dim,
+            ));
+            runs.push(Piece::new(Str::from_args(format_args!("{written:>VALUE_CHARACTERS$}")), Ink::Text));
         }
 
         runs

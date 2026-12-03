@@ -11,6 +11,7 @@
 
 use super::parse::{self, Read};
 use super::{Block, Blocks, Body};
+use aethereal_data::Str;
 use aethereal_data::{Bare, Boundary, Decode, DecodeError, Encode, EncodeError, Plain, Reader, Schema, Shape, Writer};
 use core::mem;
 use std::sync::Arc;
@@ -60,8 +61,8 @@ impl Document {
     /// The sources of its images on lines of their own, in order, each once: what a caller fetches and decodes, then
     /// hands back as [`Images`](super::Images). Walked with a stack.
     #[must_use]
-    pub fn images(&self) -> Vec<String> {
-        let mut sources: Vec<String> = Vec::new();
+    pub fn images(&self) -> Vec<Str> {
+        let mut sources: Vec<Str> = Vec::new();
         let mut stack: Vec<&Body> = self.blocks.iter().rev().map(|block| &*block.body).collect();
         while let Some(body) = stack.pop() {
             match body {

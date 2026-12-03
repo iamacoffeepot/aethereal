@@ -10,6 +10,7 @@ use crate::tree::{KeyPath, Node, Segment};
 use crate::widget::{Arrange, Offer, Stateless, Widget};
 use crate::widgets::{Column, Stack, Text};
 use aethereal_actor::Answered;
+use aethereal_data::Str;
 use aethereal_data::{Budget, from_bytes};
 use aethereal_render::draw_list::Pointer;
 use aethereal_render::font::{Font as FontFile, Metrics};
@@ -52,7 +53,7 @@ fn stack(children: Vec<Node>) -> Tree {
 /// A tree of a column holding one text of `text`, in the renderer's monospace font.
 fn label(text: &str) -> Tree {
     let style = Style { font: Font::Mono, ..Style::default() };
-    let text = Node::new(Segment::Place(0), Text::new(text), style, Vec::new());
+    let text = Node::new(Segment::Place(0), Text::new(Str::copy_str(text)), style, Vec::new());
 
     Tree::new(Node::new(Segment::Place(0), Column, Style::default(), vec![text]))
 }
@@ -187,7 +188,7 @@ fn a_changed_text_is_written_and_not_made_anew() {
         Order::WriteText(write) => Some(write.runs.clone()),
         _ => None,
     });
-    assert_eq!(written, Some(vec![Run::new("Gold: 12", Colour::WHITE)]));
+    assert_eq!(written, Some(vec![Run::new(Str::from_static("Gold: 12"), Colour::WHITE)]));
 }
 
 #[test]
@@ -239,7 +240,7 @@ fn a_draw_that_goes_is_released_only_once_a_list_without_it_is_sent() {
     screen.metrics_read(Face::regular(Font::Mono), mono(), Vec::new());
     let at = |place: u32, text: &str| {
         let style = Style { font: Font::Mono, ..Style::default() };
-        let label = Node::new(Segment::Place(place), Text::new(text), style, Vec::new());
+        let label = Node::new(Segment::Place(place), Text::new(Str::copy_str(text)), style, Vec::new());
         Tree::new(Node::new(Segment::Place(0), Column, Style::default(), vec![label]))
     };
     let first = screen.prepare(at(0, "Gold"), &[]);

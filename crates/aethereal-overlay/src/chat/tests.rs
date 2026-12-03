@@ -37,7 +37,7 @@ fn said(number: u64, engine: u32, text: &str) -> Numbered {
 fn texts(rows: &[&Row]) -> Vec<String> {
     rows.iter()
         .map(|row| match &row.look {
-            Look::Line { text, .. } | Look::Fold { text, .. } | Look::Divider { text } => text.clone(),
+            Look::Line { text, .. } | Look::Fold { text, .. } | Look::Divider { text } => String::from(text.as_str()),
             Look::Turn { tag, mode, text, .. } => format!("{tag} {} {text}", mode.mark()),
             Look::Reply { .. } => String::from("<reply>"),
         })

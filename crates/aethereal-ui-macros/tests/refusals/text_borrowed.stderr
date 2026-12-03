@@ -1,0 +1,7 @@
+error[E0308]: mismatched types
+ --> tests/refusals/text_borrowed.rs:8:18
+  |
+8 |     Text { text: name }
+  |                  ^^^^ expected `Str`, found `&str`
+  |
+  = note: this error originates in the macro `aethereal_ui::widget` (in Nightly builds, run with -Z macro-backtrace for more info)

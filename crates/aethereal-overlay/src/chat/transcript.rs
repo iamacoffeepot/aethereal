@@ -18,11 +18,12 @@
 
 use super::read::{Read, Told, Under, read};
 use crate::console::{LOCAL, Mode, Shade};
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str};
 use aethereal_lattice::palette::{Ink, Palette};
 use aethereal_render::text::Run;
 use aethereal_sessions::{Numbered, Speaker, engine_words};
 use aethereal_ui::markdown::{Blocks, Document};
+use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How opaque the tag of a line typed at another engine is drawn: dimmed, as the line beside it is.
@@ -63,17 +64,17 @@ pub struct Row {
 #[derive(Plain, Debug, Clone, PartialEq, Eq)]
 pub enum Look {
     /// A line of text, wrapped to the console, and whose it is.
-    Line { text: String, tone: Tone },
+    Line { text: Str, tone: Tone },
     /// A line the owner typed, at this engine or another, `text`, after `tag`, who typed it and the mark of the `mode`
     /// it was typed in, which is drawn as a label in an ink of its own; [`Tone::Own`] or [`Tone::Other`].
-    Turn { tag: String, mode: Mode, text: String, tone: Tone },
+    Turn { tag: Str, mode: Mode, text: Str, tone: Tone },
     /// A divider across the transcript, `text` centred on it: the session was compacted, or its conversation cleared.
-    Divider { text: String },
+    Divider { text: Str },
     /// Text Claude wrote, as markdown: the part `part` of the entry numbered `number`.
     Reply { number: u64, part: u32 },
     /// The fold of the subagent the tool call `tool` started, saying how many of its events it holds, and whether it
     /// is open.
-    Fold { tool: String, text: String },
+    Fold { tool: String, text: Str },
 }
 
 impl Row {
@@ -92,13 +93,13 @@ impl Row {
         matches!(self.look, Look::Fold { .. })
     }
 
-    /// Its text: none for a reply, whose blocks are its own.
-    pub fn text(&self) -> String {
+    /// Its text, shared: none for a reply, whose blocks are its own.
+    pub fn text(&self) -> Str {
         match &self.look {
             Look::Line { text, .. } | Look::Turn { text, .. } | Look::Fold { text, .. } | Look::Divider { text } => {
                 text.clone()
             }
-            Look::Reply { .. } => String::new(),
+            Look::Reply { .. } => Str::empty(),
         }
     }
 
@@ -138,12 +139,14 @@ impl Row {
     /// punctuation, not the label. None but for one of the owner's lines.
     pub fn tag_runs(&self, palette: &Palette) -> Vec<Run> {
         let (who, mode) = match &self.look {
-            Look::Turn { tag, mode, tone: Tone::Own, .. } => (palette.run(tag, Ink::Label), *mode),
-            Look::Turn { tag, mode, .. } => (Run::new(tag, palette.faded(Ink::Label, OTHER_TAG_OPACITY)), *mode),
+            Look::Turn { tag, mode, tone: Tone::Own, .. } => (palette.run(tag.clone(), Ink::Label), *mode),
+            Look::Turn { tag, mode, .. } => {
+                (Run::new(tag.clone(), palette.faded(Ink::Label, OTHER_TAG_OPACITY)), *mode)
+            }
             Look::Line { .. } | Look::Reply { .. } | Look::Fold { .. } | Look::Divider { .. } => return Vec::new(),
         };
 
-        vec![who, palette.run(mode.tag_mark(), self.ink())]
+        vec![who, palette.run(Str::from_static(mode.tag_mark()), self.ink())]
     }
 
     /// What it is drawn on: the owner's lines on the raised band, as a prompt's lines are in a terminal, and the rest
@@ -301,7 +304,7 @@ impl Transcript {
             } else {
                 ("+", "open")
             };
-            let text = format!("{indent}  {mark} subagent: {count} events ({verb})");
+            let text = Str::from_args(format_args!("{indent}  {mark} subagent: {count} events ({verb})"));
             rows.push(Row { key: key + PARTS_PER_ENTRY / 2, look: Look::Fold { tool: id.clone(), text } });
             if open {
                 stack.extend(under.iter().rev().map(|&(number, part)| (number, part, depth + 1)));
@@ -318,7 +321,7 @@ impl Aside {
     fn row(&self, place: u64) -> Row {
         let key = (self.after + 1) * PARTS_PER_ENTRY - 1 - place;
 
-        Row { key, look: Look::Line { text: format!("· {}", self.text), tone: Tone::Alert } }
+        Row { key, look: Look::Line { text: Str::from_args(format_args!("· {}", self.text)), tone: Tone::Alert } }
     }
 }
 
@@ -352,32 +355,36 @@ impl Turned {
 
 /// The rows `told` shows, keyed from `key`, indented by `indent`, the lines said at `mine` toned as its own.
 fn shown(told: &Told, mine: Mine, key: u64, indent: &str, number: u64, part: u32, said: Turned) -> Vec<Row> {
-    let line = |text: String, tone: Tone| Row { key, look: Look::Line { text: format!("{indent}{text}"), tone } };
-    let turn = |by: Speaker, mode: Mode, text: String| {
-        let tag = format!("{indent}{}", who(by, mine));
-        Row { key, look: Look::Turn { tag, mode, text, tone: toned(by, mine) } }
+    // Each row's text is written once, indent and all, straight into the `Str` it keeps.
+    let line = |text: fmt::Arguments<'_>, tone: Tone| Row {
+        key,
+        look: Look::Line { text: Str::from_args(format_args!("{indent}{text}")), tone },
+    };
+    let turn = |by: Speaker, mode: Mode, text: &str| {
+        let tag = Str::from_args(format_args!("{indent}{}", who(by, mine)));
+        Row { key, look: Look::Turn { tag, mode, text: Str::copy_str(text), tone: toned(by, mine) } }
     };
     match told {
-        Told::Said { by: by @ Speaker::Engine { .. }, text } => vec![turn(*by, Mode::Chat, text.clone())],
-        Told::Said { by, text } => vec![line(format!("{} {text}", who(*by, mine)), toned(*by, mine))],
+        Told::Said { by: by @ Speaker::Engine { .. }, text } => vec![turn(*by, Mode::Chat, text)],
+        Told::Said { by, text } => vec![line(format_args!("{} {text}", who(*by, mine)), toned(*by, mine))],
         Told::Ran { engine, line: typed, printed } => {
             let by = Speaker::Engine { engine: *engine };
-            let mut rows = vec![turn(by, Mode::Bang, typed.clone())];
+            let mut rows = vec![turn(by, Mode::Bang, typed)];
             let blank = printed.trim().is_empty();
             if !blank {
-                let text = format!("{indent}{printed}");
+                let text = Str::from_args(format_args!("{indent}{printed}"));
                 rows.push(Row { key: key + 1, look: Look::Line { text, tone: Tone::Faint } });
             }
             rows
         }
-        Told::Interrupted { by } => vec![line(format!("{} interrupted the turn", who(*by, mine)), Tone::Alert)],
+        Told::Interrupted { by } => vec![line(format_args!("{} interrupted the turn", who(*by, mine)), Tone::Alert)],
         Told::Answered { ask, allow, by } => {
             let verb = if *allow {
                 "allowed"
             } else {
                 "denied"
             };
-            vec![line(format!("{} {verb} ask {ask}", who(*by, mine)), Tone::Faint)]
+            vec![line(format_args!("{} {verb} ask {ask}", who(*by, mine)), Tone::Faint)]
         }
         Told::Note { text, alert, .. } => {
             let tone = if *alert {
@@ -385,30 +392,29 @@ fn shown(told: &Told, mine: Mine, key: u64, indent: &str, number: u64, part: u32
             } else {
                 Tone::Faint
             };
-            vec![line(format!("· {text}"), tone)]
+            vec![line(format_args!("· {text}"), tone)]
         }
-        Told::Began if said == Turned::ByItself => vec![line(String::from("· a turn began by itself"), Tone::Faint)],
+        Told::Began if said == Turned::ByItself => vec![line(format_args!("· a turn began by itself"), Tone::Faint)],
         Told::Began => Vec::new(),
         Told::Reply(_) => vec![Row { key, look: Look::Reply { number, part } }],
-        Told::Tool { name, summary, .. } => vec![line(format!("* {name}  {summary}"), Tone::Tool)],
+        Told::Tool { name, summary, .. } => vec![line(format_args!("* {name}  {summary}"), Tone::Tool)],
         Told::Result { summary, error } => {
             let tone = if *error {
                 Tone::Alert
             } else {
                 Tone::Faint
             };
-            vec![line(format!("  = {summary}"), tone)]
+            vec![line(format_args!("  = {summary}"), tone)]
         }
         Told::Ended { subtype, error } => {
             let failed = *error || subtype != "success";
-            let (text, tone) = if failed {
-                (format!("· the turn ended: {subtype}"), Tone::Alert)
-            } else {
-                (String::from("· done"), Tone::Faint)
-            };
-            vec![line(text, tone)]
+            if failed {
+                return vec![line(format_args!("· the turn ended: {subtype}"), Tone::Alert)];
+            }
+
+            vec![line(format_args!("· done"), Tone::Faint)]
         }
-        Told::Compacting => vec![line(String::from("· compacting"), Tone::Faint)],
+        Told::Compacting => vec![line(format_args!("· compacting"), Tone::Faint)],
         Told::Compacted { pre, post, .. } => {
             let tokens = match (pre, post) {
                 (Some(pre), Some(post)) => format!(" · {} → {} tokens", thousands(*pre), thousands(*post)),
@@ -416,9 +422,9 @@ fn shown(told: &Told, mine: Mine, key: u64, indent: &str, number: u64, part: u32
                 (None, Some(post)) => format!(" · {} tokens after", thousands(*post)),
                 (None, None) => String::new(),
             };
-            vec![Row { key, look: Look::Divider { text: format!("compacted{tokens}") } }]
+            vec![Row { key, look: Look::Divider { text: Str::from_args(format_args!("compacted{tokens}")) } }]
         }
-        Told::Cleared => vec![Row { key, look: Look::Divider { text: String::from("cleared") } }],
+        Told::Cleared => vec![Row { key, look: Look::Divider { text: Str::from_static("cleared") } }],
     }
 }
 

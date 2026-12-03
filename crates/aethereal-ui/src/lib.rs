@@ -127,6 +127,7 @@ mod edit;
 mod fonts;
 mod input;
 mod layout;
+mod literal;
 pub mod markdown;
 mod marks;
 mod part;
@@ -141,6 +142,9 @@ mod view;
 mod widget;
 pub mod widgets;
 
+/// Retained text (ADR-0062), which a text's string, its runs, and markdown hold, and `view!` makes its texts as: named
+/// here so a screen's crate and the markup's macros reach it through the library.
+pub use aethereal_data::Str;
 pub use aethereal_ui_macros::{events, part, style, view, widget};
 #[cfg(feature = "board")]
 pub use board::{
@@ -187,7 +191,7 @@ pub mod prelude {
     pub use crate::{
         Alignment, Border, CallArea, Called, Controls, Distribute, DragSource, DropTarget, Edges, Gap, Inside, ItemKey,
         Key, KeyPath, Length, Node, Part, Payload, PinConfig, PinName, Pinned, Placed, Raised, Raises, Resize, Rows,
-        Screen, Segment, Selects, SelfAlign, Shaping, Side, Space, Style, SvgSource, Target, Track, Tree, Unfocus,
+        Screen, Segment, Selects, SelfAlign, Shaping, Side, Space, Str, Style, SvgSource, Target, Track, Tree, Unfocus,
         Unpin, View, Viewport, rgb, rgba,
     };
 }
@@ -196,6 +200,7 @@ pub mod prelude {
 #[doc(hidden)]
 pub mod __private {
     pub use crate::drag::Lent;
+    pub use crate::literal::Literal;
     pub use aethereal_actor::{
         Answer, Answered, Anyone, Fault, Handles, On, Path, Prepare, Receives, Slept, Speaks, Turn,
     };

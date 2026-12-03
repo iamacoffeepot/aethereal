@@ -16,7 +16,7 @@ use crate::frame::Frame;
 use crate::pass::{Pass, PassName};
 use crate::placement::{JoinRefused, PlacementId};
 use aethereal_actor::Bytes;
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, Str};
 use aethereal_math::{Rect2, Vec2};
 pub use carets::{CaretLine, Carets, Ends, Stop, carets};
 pub use faces::{Face, Faces, Unheld};
@@ -128,11 +128,19 @@ pub struct CreateText {
 }
 
 /// A part of a text drawn in one colour and set in one face: its text's font or one it names, in a weight and a slant.
-/// `\n` breaks a line, and other control characters are not drawn.
+/// `\n` breaks a line, and other control characters are not drawn. Its text is a [`Str`] (ADR-0062), so a run clones
+/// into a layout, a measure, and mail without copying, and never takes a borrowed `&str` to copy behind it:
+///
+/// ```compile_fail
+/// use aethereal_render::text::{Colour, Run};
+///
+/// let text = String::from("copied twice");
+/// let _ = Run::new(&text, Colour::WHITE);
+/// ```
 #[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "aether.render.run")]
 pub struct Run {
-    pub text: String,
+    pub text: Str,
     pub colour: Colour,
     pub font: RunFont,
     pub weight: Weight,
@@ -166,16 +174,11 @@ pub enum Slant {
 }
 
 impl Run {
-    /// `text`, drawn in `colour`, regular and upright in its text's font.
+    /// `text`, drawn in `colour`, regular and upright in its text's font. A run is cloned into a text's layout, its
+    /// measures, and its mail, so its text is a [`Str`], which clones without copying.
     #[must_use]
-    pub fn new(text: &str, colour: Colour) -> Self {
-        Self {
-            text: String::from(text),
-            colour,
-            font: RunFont::Inherit,
-            weight: Weight::Regular,
-            slant: Slant::Upright,
-        }
+    pub const fn new(text: Str, colour: Colour) -> Self {
+        Self { text, colour, font: RunFont::Inherit, weight: Weight::Regular, slant: Slant::Upright }
     }
 
     /// It, set bold.

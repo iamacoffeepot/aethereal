@@ -60,11 +60,11 @@ aethereal_ui::style! {
     }
 }
 
-aethereal_ui::part! { Lightbox, (palette: Palette, title: String, picture: Pixels, viewport: Vec2),
+aethereal_ui::part! { Lightbox, (palette: Palette, title: Str, picture: Pixels, viewport: Vec2),
     Column {
         style: lightbox_overlay { background: Lightbox::backdrop(palette.surface(Surface::Deepest)) },
         Row { style: lightbox_bar { width: Lightbox::frame_width(viewport) },
-            Text { style: lightbox_title { colour: palette.ink(Ink::Lichen) }, "{title}" }
+            Text { style: lightbox_title { colour: palette.ink(Ink::Lichen) }, text: title }
             ChromeTab { palette: palette, tone: Tone::Sheet, click => || self.open = false, "Close (Esc)" }
         }
         Column {

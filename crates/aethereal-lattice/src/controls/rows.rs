@@ -46,11 +46,11 @@ aethereal_ui::widget! {
     /// A section's heading across its panel, a rule beneath it.
     pub struct SectionHeader {
         palette: Palette,
-        text: String,
+        text: Str,
     }
 
     Column { style: section,
-        Text { style: heading(&palette, Ink::Text), "{text}" }
+        Text { style: heading(&palette, Ink::Text), text: text }
         Row { style: rule_across(&palette) }
     }
 }
@@ -59,13 +59,13 @@ aethereal_ui::widget! {
     /// A setting named on its left and switched by a [`Toggle`] on its right, raising `change` with the other.
     pub struct LabeledToggle {
         palette: Palette,
-        label: String,
+        label: Str,
         on: bool,
     }
     raises change;
 
     Row { style: setting,
-        Text { style: mono_small(&palette, Ink::Text), "{label}" }
+        Text { style: mono_small(&palette, Ink::Text), text: label }
         Toggle { style: switch(&palette), on: on, change => change }
     }
 }
@@ -75,19 +75,19 @@ aethereal_ui::widget! {
     /// with each new value.
     pub struct LabeledSlider {
         palette: Palette,
-        label: String,
+        label: Str,
         value: f32,
         min: f32,
         max: f32,
         step: f32,
-        readout: String,
+        readout: Str,
     }
     raises change;
 
     Row { style: setting { gap: gap(10.0, 0.0) },
-        Text { style: slider_label(&palette), "{label}" }
+        Text { style: slider_label(&palette), text: label }
         Slider { style: slider_track(&palette), value: value, min: min, max: max, step: step, change => change }
-        Text { style: readout_text(&palette), "{readout}" }
+        Text { style: readout_text(&palette), text: readout }
     }
 }
 
@@ -95,13 +95,13 @@ aethereal_ui::widget! {
     /// A label on its left, dim, naming the value on its right, set as a figure.
     pub struct KeyValueRow {
         palette: Palette,
-        label: String,
-        value: String,
+        label: Str,
+        value: Str,
     }
 
     Row { style: setting { min_height: Length::Pixels(20.0) },
-        Text { style: mono_small(&palette, Ink::Dim), "{label}" }
-        Text { style: mono_small(&palette, Ink::Text) { text_align: Align::Right }, "{value}" }
+        Text { style: mono_small(&palette, Ink::Dim), text: label }
+        Text { style: mono_small(&palette, Ink::Text) { text_align: Align::Right }, text: value }
     }
 }
 
@@ -110,7 +110,7 @@ aethereal_ui::widget! {
     /// while it is shut, as the engine's fonts hold no triangles, raising `toggle` when pressed.
     pub struct Disclosure {
         palette: Palette,
-        label: String,
+        label: Str,
         open: bool,
     }
     raises toggle;
@@ -119,7 +119,7 @@ aethereal_ui::widget! {
         Button { style: disclosure_head, click => toggle,
             Text { show: open, style: mark(&palette), "−" }
             Text { show: !open, style: mark(&palette), "+" }
-            Text { style: mono_small(&palette, Ink::Text), "{label}" }
+            Text { style: mono_small(&palette, Ink::Text), text: label }
         }
     }
 }

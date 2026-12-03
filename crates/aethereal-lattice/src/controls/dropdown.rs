@@ -21,13 +21,20 @@ pub struct Chosen(pub u32);
 #[kind(name = "aether.lattice.dropdown")]
 pub struct Dropdown;
 
-/// The options a [`Dropdown`] chooses among, in order, each its label.
+/// The options a [`Dropdown`] chooses among, in order, each its label, which its menu shares (ADR-0062).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Options(Vec<String>);
+pub struct Options(Vec<Str>);
 
-impl<Label: Into<String>> FromIterator<Label> for Options {
-    fn from_iter<Labels: IntoIterator<Item = Label>>(labels: Labels) -> Self {
-        Self(labels.into_iter().map(Into::into).collect())
+impl FromIterator<Str> for Options {
+    fn from_iter<Labels: IntoIterator<Item = Str>>(labels: Labels) -> Self {
+        Self(labels.into_iter().collect())
+    }
+}
+
+/// Options written as literals, each borrowed.
+impl FromIterator<&'static str> for Options {
+    fn from_iter<Labels: IntoIterator<Item = &'static str>>(labels: Labels) -> Self {
+        Self(labels.into_iter().map(Str::from_static).collect())
     }
 }
 
@@ -35,7 +42,7 @@ impl Options {
     /// The label of the option at `chosen`, or none when it is past the options.
     #[must_use]
     pub fn label(&self, chosen: u32) -> &str {
-        usize::try_from(chosen).ok().and_then(|at| self.0.get(at)).map_or("", String::as_str)
+        usize::try_from(chosen).ok().and_then(|at| self.0.get(at)).map_or("", Str::as_str)
     }
 
     /// The options as a menu shows them, the one at `chosen` selected.
@@ -53,7 +60,7 @@ impl Options {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
     pub index: u32,
-    pub label: String,
+    pub label: Str,
     pub tone: Tone,
 }
 
@@ -75,7 +82,7 @@ aethereal_ui::part! { Dropdown, (palette: Palette, options: Options, chosen: u32
         }
         Column { style: menu(&palette), items: options.choices(chosen) as choice key choice.index,
             Button { style: item(&palette, choice.tone), click => self.choose(choice.index),
-                Text { style: mono_small(&palette, choice.tone.label()), "{choice.label}" }
+                Text { style: mono_small(&palette, choice.tone.label()), text: choice.label }
             }
         }
     }
@@ -94,6 +101,7 @@ impl Dropdown {
 mod tests {
     use super::{Choice, Options};
     use crate::controls::Tone;
+    use aethereal_ui::Str;
 
     #[test]
     fn its_menu_marks_only_the_option_chosen_and_its_button_names_it() {
@@ -104,7 +112,7 @@ mod tests {
 
         let tones: Vec<Tone> = choices.iter().map(|choice| choice.tone).collect();
         assert_eq!(tones, [Tone::Neutral, Tone::Selected, Tone::Neutral]);
-        assert_eq!(choices[2], Choice { index: 2, label: String::from("Stone"), tone: Tone::Neutral });
+        assert_eq!(choices[2], Choice { index: 2, label: Str::from_static("Stone"), tone: Tone::Neutral });
         assert_eq!(options.label(1), "Slate");
         assert_eq!(options.label(3), "");
     }

@@ -24,6 +24,7 @@ use crate::input::{Event, Input, Pointing, Raised, Raises, Raising};
 use crate::style::Style;
 use crate::widget::{Arrange, Draws, Laid, Offer, Offered, Reads, TextDraw, Widget};
 use aethereal_data::Plain;
+use aethereal_data::Str;
 use aethereal_math::Vec2;
 use aethereal_render::draw_list::Pointer;
 use aethereal_render::text::{Align, Colour, LaidGlyph, Measured, Run, Wrap};
@@ -43,7 +44,7 @@ pub struct Rich<E> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Link {
     pub run: u32,
-    pub target: String,
+    pub target: Str,
 }
 
 /// How a text's lines break.
@@ -256,7 +257,7 @@ impl<E: Event> Widget for Rich<E> {
                     return;
                 }
                 if let Some(link) = self.links.iter().find(|link| link.run == run) {
-                    input.raise(Raised::Text(event, link.target.clone()));
+                    input.raise(Raised::Text(event, String::from(link.target.as_str())));
                 }
             }
             Pointing::Left => *reading = Reading::default(),
