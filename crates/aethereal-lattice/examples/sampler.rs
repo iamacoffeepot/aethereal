@@ -24,7 +24,7 @@ use aethereal_actor::{Beginning, Fault, Level, Prepare, Render, Tick, Turn, acto
 use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
 use aethereal_chassis_headless::Exit;
 use aethereal_chassis_headless::native::{Launched, NativeLayers};
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, text};
 use aethereal_files::Files;
 use aethereal_lattice::controls::{
     Budget, ChipButton, Chosen, ChromeButton, ConfirmButton, ConfirmButtonProps, Confirmed, Disclosure, Dropdown,
@@ -855,7 +855,7 @@ impl Sampler {
     }
 
     fn volume_readout(&self) -> Str {
-        Str::from_args(format_args!("{:.0}%", self.volume * 100.0))
+        text!("{:.0}%", self.volume * 100.0)
     }
 
     #[allow(clippy::unused_self, reason = "markup reads a computed value through a `&self` method")]
@@ -891,7 +891,7 @@ impl Sampler {
     }
 
     fn millis_readout(&self, measured: Measured) -> Str {
-        Str::from_args(format_args!("{:.1} ms", self.millis(measured)))
+        text!("{:.1} ms", self.millis(measured))
     }
 
     fn fraction(&self, measured: Measured) -> f32 {
@@ -907,17 +907,17 @@ impl Sampler {
     }
 
     fn headroom_readout(&self) -> Str {
-        Str::from_args(format_args!("{:+.1} ms", self.budget_millis - self.cpu_millis.max(self.gpu_millis)))
+        text!("{:+.1} ms", self.budget_millis - self.cpu_millis.max(self.gpu_millis))
     }
 
     fn rate_readout(&self) -> Str {
         let slowest = self.cpu_millis.max(self.gpu_millis).max(1.0);
 
-        Str::from_args(format_args!("{:.0}", 1000.0 / slowest))
+        text!("{:.0}", 1000.0 / slowest)
     }
 
     fn memory_readout(&self) -> Str {
-        Str::from_args(format_args!("{:.0}%", self.memory * 100.0))
+        text!("{:.0}%", self.memory * 100.0)
     }
 
     fn status_shape(&self, measured: Measured) -> Shape {

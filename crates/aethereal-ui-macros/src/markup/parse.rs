@@ -359,7 +359,14 @@ impl Parse for Value {
             return input.parse().map(Self::Helper);
         }
         if input.peek(LitStr) {
-            return input.parse().map(Self::Text);
+            // A field's literal reads its braces as a widget's text does: holes, or a doubled brace for one.
+            let text = Text::parse(input.parse()?)?;
+            let value = if text.holes().next().is_none() {
+                Self::Text(text.unescaped())
+            } else {
+                Self::Template(text)
+            };
+            return Ok(value);
         }
         if literal_ahead(input) {
             return signed(input).map(Self::Literal);

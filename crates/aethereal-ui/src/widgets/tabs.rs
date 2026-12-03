@@ -20,8 +20,8 @@ use crate::fonts::{Measuring, Unmeasured};
 use crate::input::{Event, Hears, Input, Key, Pointing, Raised, Raising, Used};
 use crate::style::{Edges, Style};
 use crate::widget::{Arrange, Axis, Draws, Laid, Quad, Sample, Stateless, TextDraw, Widget};
-use aethereal_data::Plain;
 use aethereal_data::Str;
+use aethereal_data::{Plain, text};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::draw_list::Pointer;
 use aethereal_render::text::{Align, Colour, Outline, Run, Wrap};
@@ -81,7 +81,7 @@ impl<E> Tabs<E> {
     /// How tall its headers are, in pixels: a line of its style's font and the inset above and below it.
     fn height(style: &Style, measuring: &mut Measuring<'_>) -> Result<f32, Unmeasured> {
         let scale = measuring.scale();
-        let line = [Run::new(Str::from_static(" "), style.colour)];
+        let line = [Run::new(text!(" "), style.colour)];
         let measured = measuring.text(style.font, style.font_size * scale, &line, Wrap::None)?;
 
         Ok((INSET * scale).mul_add(2.0, measured.height))

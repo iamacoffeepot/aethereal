@@ -8,7 +8,7 @@
 #![allow(clippy::print_stdout)] // A bench prints its table.
 #![allow(clippy::cast_precision_loss)] // A rate printed to two places loses nothing it shows.
 
-use aethereal_data::Str;
+use aethereal_data::text;
 use aethereal_render::font::{Font as FontFile, Metrics};
 use aethereal_render::text::{Face, Faces, Font, Wrap, measure};
 use aethereal_ui::markdown::{Document, Images, MarkdownBlock, Prose};
@@ -107,12 +107,12 @@ impl Faces for Sans {
 /// The six texts the HUD's view builds, as `view!` lowers each: a literal, or a format of the readout.
 fn labels(gold: u32, minutes: u32, millis: f32) -> [Text; 6] {
     [
-        Text { text: Str::from_static("Hide chat") },
-        Text { text: Str::from_static("Inventory") },
-        Text { text: Str::from_static("Settings") },
-        Text { text: Str::from_args(format_args!("Gold: {gold}")) },
-        Text { text: Str::from_args(format_args!("{minutes}m ago")) },
-        Text { text: Str::from_args(format_args!("{millis:.1} ms")) },
+        Text { text: text!("Hide chat") },
+        Text { text: text!("Inventory") },
+        Text { text: text!("Settings") },
+        Text { text: text!("Gold: {gold}") },
+        Text { text: text!("{minutes}m ago") },
+        Text { text: text!("{millis:.1} ms") },
     ]
 }
 

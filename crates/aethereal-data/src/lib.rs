@@ -26,6 +26,7 @@ mod fnv;
 mod json;
 mod key;
 mod kind;
+mod literal;
 mod path;
 mod plain;
 mod schema;
@@ -268,4 +269,8 @@ pub mod __derive {
     pub use crate::plain::read_selector;
     /// Writes a selector the emitted encode code calls.
     pub use crate::plain::write_selector;
+    /// Writes `fixed!`, handed the crate's path first.
+    pub use aethereal_data_derive::__fixed as fixed;
+    /// Writes `text!`, handed the crate's path first.
+    pub use aethereal_data_derive::__text as text;
 }

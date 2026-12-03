@@ -3,7 +3,7 @@
 
 use super::{Role, Tint, highlighted};
 use crate::markdown::{Inks, Syntax};
-use aethereal_data::Str;
+use aethereal_data::{Str, text};
 use aethereal_render::text::{Colour, Run, Slant, Weight};
 
 /// Every role, each told apart in [`telling`] by its place here.
@@ -382,7 +382,7 @@ fn an_unknown_or_empty_language_or_empty_code_is_one_run_in_the_code_colour() {
             "{language:?}"
         );
     }
-    assert_eq!(highlighted("rust", &Str::empty(), &inks), vec![Run::new(Str::from_static(""), inks.code.colour)]);
+    assert_eq!(highlighted("rust", &Str::empty(), &inks), vec![Run::new(text!(""), inks.code.colour)]);
 }
 
 #[test]
@@ -402,7 +402,7 @@ fn tokens_set_alike_and_the_blanks_between_them_are_one_run() {
 #[test]
 fn the_default_syntax_sets_keywords_bold_and_comments_italic() {
     // Catches a run that keeps a token's colour but drops the weight or slant its role is set in.
-    let runs = highlighted("rust", &Str::from_static("struct Point; // origin"), &Inks::default());
+    let runs = highlighted("rust", &text!("struct Point; // origin"), &Inks::default());
     let faces: Vec<(&str, Weight, Slant)> = runs.iter().map(|run| (run.text.as_str(), run.weight, run.slant)).collect();
 
     assert_eq!(

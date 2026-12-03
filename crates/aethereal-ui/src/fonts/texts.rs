@@ -231,7 +231,8 @@ fn same_wrap(one: Wrap, other: Wrap) -> bool {
 mod tests {
     use super::*;
     use crate::tree::ItemKey;
-    use aethereal_data::Str;
+
+    use aethereal_data::text;
     use aethereal_render::text::Colour;
 
     fn path(segments: &[Segment]) -> KeyPath {
@@ -242,7 +243,7 @@ mod tests {
         texts.by.entry(key.clone()).or_default().push(Measures {
             font: Font::Sans,
             size: 14.0,
-            runs: vec![Run::new(Str::from_static("hi"), Colour::WHITE)],
+            runs: vec![Run::new(text!("hi"), Colour::WHITE)],
             wraps: Vec::new(),
             held,
         });

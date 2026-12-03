@@ -13,7 +13,7 @@ use crate::tree::{KeyPath, Node, Segment, Tree};
 use crate::widget::{Arrange, Draws, Laid, Lines, Quad, Sample, Stateless, Widget};
 use crate::widgets::{Button, Column, Row, Scroll, Text};
 use aethereal_actor::Answered;
-use aethereal_data::Str;
+use aethereal_data::{Str, text};
 use aethereal_math::Vec2;
 use aethereal_render::font::{Font as FontFile, Metrics};
 use aethereal_render::instances::{Instanced, InstancesRefused};
@@ -92,12 +92,7 @@ impl Page {
             .items
             .iter()
             .map(|item| {
-                let named = Node::new(
-                    Segment::Place(0),
-                    Text::new(Str::from_args(format_args!("item {item}"))),
-                    mono.clone(),
-                    Vec::new(),
-                );
+                let named = Node::new(Segment::Place(0), Text::new(text!("item {item}")), mono.clone(), Vec::new());
                 let swatch = Node::new(Segment::Place(1), Swatch { colour: RED }, square.clone(), Vec::new());
                 Node::new(Segment::Item((*item).into()), Row, row.clone(), vec![named, swatch])
             })
@@ -112,7 +107,7 @@ impl Page {
             whole,
             vec![
                 Node::new(Segment::Place(0), Row, row, head),
-                Node::new(Segment::Place(1), Text::new(Str::from_static("a line")), line, Vec::new()),
+                Node::new(Segment::Place(1), Text::new(text!("a line")), line, Vec::new()),
                 Node::new(Segment::Place(2), window, scrolled, items),
             ],
         ))
@@ -323,7 +318,7 @@ fn a_change_drawn_in_a_layout_that_waited_for_a_font_is_drawn_once_it_comes() {
         let mut children = vec![Node::new(Segment::Place(0), Swatch { colour }, style.clone(), Vec::new())];
         if labelled {
             let sans = Style { font: Font::Sans, ..Style::default() };
-            children.push(Node::new(Segment::Place(1), Text::new(Str::from_static("Gold")), sans, Vec::new()));
+            children.push(Node::new(Segment::Place(1), Text::new(text!("Gold")), sans, Vec::new()));
         }
         Tree::new(Node::new(Segment::Place(0), Column, Style::default(), children))
     };
@@ -389,12 +384,7 @@ fn off_screen_widgets_outside_clip_and_margin_list_no_draw_or_hit_while_layers_s
     let row_style = Style { height: Length::Pixels(20.0), ..Style::default() };
     let rows: Vec<Node> = (0..30u32)
         .map(|i| {
-            let label = Node::new(
-                Segment::Place(0),
-                Text::new(Str::from_args(format_args!("row {i}"))),
-                mono.clone(),
-                Vec::new(),
-            );
+            let label = Node::new(Segment::Place(0), Text::new(text!("row {i}")), mono.clone(), Vec::new());
             Node::new(Segment::Item(i.into()), Button::new(Ev::Click(i)), row_style.clone(), vec![label])
         })
         .collect();
@@ -438,12 +428,7 @@ fn scrolling_within_margin_relists_only_shift_and_scrolling_past_margin_relists_
         let row_style = Style { height: Length::Pixels(20.0), ..Style::default() };
         let rows: Vec<Node> = (0..30u32)
             .map(|i| {
-                let label = Node::new(
-                    Segment::Place(0),
-                    Text::new(Str::from_args(format_args!("row {i}"))),
-                    mono.clone(),
-                    Vec::new(),
-                );
+                let label = Node::new(Segment::Place(0), Text::new(text!("row {i}")), mono.clone(), Vec::new());
                 Node::new(Segment::Item(i.into()), Button::new(Ev::Click(i)), row_style.clone(), vec![label])
             })
             .collect();

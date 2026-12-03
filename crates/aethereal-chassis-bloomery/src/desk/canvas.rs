@@ -4,7 +4,7 @@
 //! `Arrow`, outline `Box`, spatial `Pick` pins (`:pin_N:`), and `Inspect` X-ray element/actor introspection (`Alt` or
 //! toolbar button) showing live metadata tags and inserting structured `:actor/element:` references into the prompt.
 
-use aethereal_data::Plain;
+use aethereal_data::{Plain, text};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::draw_list::Pointer;
 use aethereal_render::text::{Align, Colour, Font, Outline, Run, Wrap};
@@ -622,9 +622,9 @@ impl<E: Event> Widget for InspectOverlay<E> {
 
         let w_log = (laid.content.width() / scale).round();
         let h_log = (laid.content.height() / scale).round();
-        let hud = Str::from_args(format_args!(
+        let hud = text!(
             "INSPECT (click any element or bar control to insert :ref:, release Alt or Esc to exit)  |  Back: void ({w_log:.0}x{h_log:.0})  |  Top: desk"
-        ));
+        );
         #[allow(clippy::cast_precision_loss)]
         let hud_w = (hud.len() as f32).mul_add(6.7, 16.0) * scale;
         let hud_h = 22.0 * scale;
@@ -661,10 +661,8 @@ impl<E: Event> Widget for InspectOverlay<E> {
                     min: Vec2::new(target.rect.min.x - pad, target.rect.min.y - pad),
                     max: Vec2::new(target.rect.max.x + pad, target.rect.max.y + pad),
                 };
-                let label = Str::from_args(format_args!(
-                    ":{}:  {}  {:.0}x{:.0}  ({})",
-                    target.id, target.kind, target_w, target_h, target.detail
-                ));
+                let label =
+                    text!(":{}:  {}  {:.0}x{:.0}  ({})", target.id, target.kind, target_w, target_h, target.detail);
                 (expanded, label, true)
             } else {
                 let norm_y = (p.y / laid.content.height().max(1.0)).clamp(0.0, 1.0);
@@ -675,10 +673,11 @@ impl<E: Event> Widget for InspectOverlay<E> {
                 };
                 let r = 18.0 * scale;
                 let box_rect = Rect2 { min: Vec2::new(p.x - r, p.y - r), max: Vec2::new(p.x + r, p.y + r) };
-                let label = Str::from_args(format_args!(
+                let label = text!(
                     ":void/{region}:  AsciiWaveField  actor=aether.bloomery.void_backdrop  pos=({:.0},{:.0})",
-                    at.x, at.y
-                ));
+                    at.x,
+                    at.y
+                );
                 (box_rect, label, false)
             };
 

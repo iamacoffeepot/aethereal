@@ -1,0 +1,5 @@
+error: a comparison is with a literal or a reference: a string with holes is a field's value
+ --> tests/refusals/template_compared.rs:4:35
+  |
+4 |         Text { show: self.mode == "mode {self.index}", "shown" }
+  |                                   ^^^^^^^^^^^^^^^^^^^

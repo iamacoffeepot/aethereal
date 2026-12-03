@@ -17,7 +17,7 @@ use crate::table::{Mark, Selection};
 use crate::tree::{ItemKey, KeyPath, Node, Segment, Shape, Tree};
 use crate::widget::{Selected, Selects};
 use crate::widgets::{Column, Flow, Link, Rich, Scroll, Selectable};
-use aethereal_data::Str;
+use aethereal_data::{Str, text};
 use aethereal_math::Vec2;
 use aethereal_render::text::{Colour, Face, Font, Run, Wrap};
 use aethereal_window::PointerEvent;
@@ -83,12 +83,9 @@ fn cell() -> f32 {
     fonts.read(Face::regular(Font::Mono), mono(), Vec::new());
     let mut texts = Texts::default();
     let mut measuring = fonts.measuring(&mut texts, 1.0);
-    let Ok(carets) = measuring.carets(
-        Font::Mono,
-        Style::default().font_size,
-        &[Run::new(Str::from_static("m"), Colour::WHITE)],
-        Wrap::None,
-    ) else {
+    let Ok(carets) =
+        measuring.carets(Font::Mono, Style::default().font_size, &[Run::new(text!("m"), Colour::WHITE)], Wrap::None)
+    else {
         panic!("the monospace font's metrics are read");
     };
 
@@ -271,11 +268,11 @@ fn reply() -> KeyPath {
 /// A scroll that selects every text, holding a row of one reply: `see here now`, `here` a link to `there`.
 fn transcript() -> Tree {
     let runs = vec![
-        Run::new(Str::from_static("see "), Colour::WHITE),
-        Run::new(Str::from_static("here"), INK),
-        Run::new(Str::from_static(" now"), Colour::WHITE),
+        Run::new(text!("see "), Colour::WHITE),
+        Run::new(text!("here"), INK),
+        Run::new(text!(" now"), Colour::WHITE),
     ];
-    let link = Link { run: 1, target: Str::from_static("there") };
+    let link = Link { run: 1, target: text!("there") };
     let rich = Rich { runs, links: vec![link], flow: Flow::Wraps, link: Raises::Event(Ev::Click(9)) };
     let text = Node::new(Segment::Place(0), rich, mono_box(200.0, ROW), vec![]);
     let row = Node::new(Segment::Place(0), Column, Style::default(), vec![text]);

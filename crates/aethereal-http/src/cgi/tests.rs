@@ -1,6 +1,7 @@
 use super::{CgiHead, head};
 use crate::stack::ResponseHead;
-use crate::{Header, HeaderName, Status};
+use crate::{Header, Status};
+use aethereal_data::fixed;
 
 #[test]
 fn a_status_line_names_the_status_and_its_header_is_taken_out_and_the_body_starts_past_the_empty_line() {
@@ -11,10 +12,8 @@ fn a_status_line_names_the_status_and_its_header_is_taken_out_and_the_body_start
 
     let read = head(output, 1024);
 
-    let head = ResponseHead {
-        status: Status::Forbidden,
-        headers: vec![Header::new(HeaderName::from_static("content-type"), "text/plain")],
-    };
+    let head =
+        ResponseHead { status: Status::Forbidden, headers: vec![Header::new(fixed!("content-type"), "text/plain")] };
     assert_eq!(read, CgiHead::Whole { head, consumed: output.len() - "refused".len() });
 }
 
@@ -25,8 +24,7 @@ fn a_head_with_no_status_is_ok() {
 
     let read = head(output, 1024);
 
-    let headers =
-        vec![Header::new(HeaderName::from_static("content-type"), "application/x-git-upload-pack-advertisement")];
+    let headers = vec![Header::new(fixed!("content-type"), "application/x-git-upload-pack-advertisement")];
     assert_eq!(read, CgiHead::Whole { head: ResponseHead { status: Status::Ok, headers }, consumed: output.len() });
 }
 

@@ -239,3 +239,13 @@ fn inline_text_read_as_bytes_trims_slices_and_orders_as_str_does() {
     expected.sort_unstable();
     assert_eq!(sorted.iter().map(Str::as_str).collect::<Vec<_>>(), expected);
 }
+
+#[test]
+fn text_borrows_a_bare_literal_and_formats_the_rest_inline() {
+    // Catches `text!` formatting a literal it could borrow, or borrowing one whose braces it should have unescaped.
+    let millis = 16;
+    assert_eq!(storage(&crate::text!("Equip")), "static");
+    assert_eq!(storage(&crate::text!("{millis}ms")), "inline");
+    assert_eq!(storage(&crate::text!("{}ms", millis)), "inline");
+    assert_eq!(crate::text!("{{}}"), "{}");
+}

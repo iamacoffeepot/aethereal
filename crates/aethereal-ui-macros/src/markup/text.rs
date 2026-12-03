@@ -9,6 +9,9 @@
 //!                     ──> if self.paused { Str::from_static("Unfreeze") } else { Str::from_static("Freeze") }
 //! ```
 //!
+//! A field's literal is read the same way: one with holes, `Tab { title: "Tab {index}" }`, is formatted into the
+//! field's type through `Template`, a `Str` inline or a `String` for a widget that edits its text.
+//!
 //! Stable Rust cannot point inside a literal, so an error in a hole marks the whole string.
 
 use super::Choice;
@@ -128,6 +131,24 @@ impl Text {
     /// format, written inline when it is short.
     pub fn string(&self) -> TokenStream {
         let span = spans::at(self.literal.span());
+        if self.holes().next().is_none() {
+            let unescaped = self.unescaped();
+            return quote_spanned!(span=> ::aethereal_ui::Str::from_static(#unescaped));
+        }
+        let arguments = self.arguments();
+
+        quote_spanned!(span=> ::aethereal_ui::Str::from_args(#arguments))
+    }
+
+    /// The text it writes, its doubled braces made single: the whole of it, for a text with no holes.
+    pub fn unescaped(&self) -> LitStr {
+        let value = self.literal.value().replace("{{", "{").replace("}}", "}");
+        LitStr::new(&value, self.literal.span())
+    }
+
+    /// The `format_args!` of its format and its holes.
+    pub fn arguments(&self) -> TokenStream {
+        let span = spans::at(self.literal.span());
         let mut format = String::new();
         for piece in &self.pieces {
             match piece {
@@ -140,14 +161,10 @@ impl Text {
                 }
             }
         }
-        let holes: Vec<&Reference> = self.holes().collect();
-        if holes.is_empty() {
-            let unescaped = LitStr::new(&format.replace("{{", "{").replace("}}", "}"), span);
-            return quote_spanned!(span=> ::aethereal_ui::Str::from_static(#unescaped));
-        }
+        let holes = self.holes();
         let format = LitStr::new(&format, span);
 
-        quote_spanned!(span=> ::aethereal_ui::Str::from_args(::core::format_args!(#format, #(#holes),*)))
+        quote_spanned!(span=> ::core::format_args!(#format, #(#holes),*))
     }
 }
 

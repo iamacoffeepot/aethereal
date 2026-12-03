@@ -8,12 +8,11 @@ use aethereal_actor::{
 };
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, fixed};
 use aethereal_http::stack::{FromStack, Gathered, Request, Response, StackSettings};
 use aethereal_http::{
-    BlobBytesTooLow, Client, Connect, Connected, Failure, Fetch, Fetched, Finished, Follow, Header, HeaderName,
-    HostName, Http, HttpSettings, Limit, Method, Outgoing, Peer, ProtocolName, ReadLimitTooLow, Received, Receiving,
-    Reply, Status, Switch,
+    BlobBytesTooLow, Client, Connect, Connected, Failure, Fetch, Fetched, Finished, Follow, Header, Http, HttpSettings,
+    Limit, Method, Outgoing, Peer, ReadLimitTooLow, Received, Receiving, Reply, Status, Switch,
 };
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Unbuilt};
@@ -242,7 +241,7 @@ impl Echo {
         let response = match gathered {
             Answered::Yes(Gathered::Whole(body)) => {
                 let mut echoed = Response::new(Status::Ok, "text/plain", body);
-                echoed.headers.push(Header::new(HeaderName::from_static("x-echo"), "yes"));
+                echoed.headers.push(Header::new(fixed!("x-echo"), "yes"));
                 echoed
             }
             Answered::Yes(_) | Answered::No(_) => Response::empty(Status::BadRequest),
@@ -387,7 +386,7 @@ fn a_response_is_read_whole_by_its_length_and_the_connection_is_kept_for_the_nex
         .root_with::<EchoStack>(stack);
     let mut harness = Harness::of(program)?;
     let port = bound(&mut harness, |stack: &EchoStack| stack.serving.port());
-    let client = connect(&mut harness, Peer::Tcp { host: HostName::from_static("127.0.0.1"), port })?;
+    let client = connect(&mut harness, Peer::Tcp { host: fixed!("127.0.0.1"), port })?;
 
     for body in [b"hello".as_slice(), b"again, longer"] {
         let request = outgoing(&mut harness, Method::Post, "/echo", body)?;
@@ -398,7 +397,7 @@ fn a_response_is_read_whole_by_its_length_and_the_connection_is_kept_for_the_nex
         };
 
         assert_eq!(status, 200);
-        assert!(headers.contains(&Header::new(HeaderName::from_static("x-echo"), "yes")), "{headers:?}");
+        assert!(headers.contains(&Header::new(fixed!("x-echo"), "yes")), "{headers:?}");
         assert_eq!(harness.read(&echoed), Some(body));
     }
 
@@ -579,7 +578,7 @@ fn a_switched_connection_is_handed_over_raw_with_the_bytes_that_came_with_its_he
         let client = connect(&mut harness, at)?;
         let mut peer = peer(&listener);
         let request = outgoing(&mut harness, Method::Post, "/containers/7/attach", b"")?;
-        let switch = Switch::To { protocol: ProtocolName::from_static("tcp") };
+        let switch = Switch::To { protocol: fixed!("tcp") };
         let follower = harness.root::<Follower>();
         harness.tell(follower, &Order::Follow { client, follow: Follow { request, switch }, pace: Pace::Taking })?;
         let head = request_head(&mut harness, &mut peer);

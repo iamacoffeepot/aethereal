@@ -18,7 +18,7 @@
 
 use super::read::{Read, Told, Under, read};
 use crate::console::{LOCAL, Mode, Shade};
-use aethereal_data::{Plain, Str};
+use aethereal_data::{Plain, Str, text};
 use aethereal_lattice::palette::{Ink, Palette};
 use aethereal_render::text::Run;
 use aethereal_sessions::{Numbered, Speaker, engine_words};
@@ -304,7 +304,7 @@ impl Transcript {
             } else {
                 ("+", "open")
             };
-            let text = Str::from_args(format_args!("{indent}  {mark} subagent: {count} events ({verb})"));
+            let text = text!("{indent}  {mark} subagent: {count} events ({verb})");
             rows.push(Row { key: key + PARTS_PER_ENTRY / 2, look: Look::Fold { tool: id.clone(), text } });
             if open {
                 stack.extend(under.iter().rev().map(|&(number, part)| (number, part, depth + 1)));
@@ -321,7 +321,7 @@ impl Aside {
     fn row(&self, place: u64) -> Row {
         let key = (self.after + 1) * PARTS_PER_ENTRY - 1 - place;
 
-        Row { key, look: Look::Line { text: Str::from_args(format_args!("· {}", self.text)), tone: Tone::Alert } }
+        Row { key, look: Look::Line { text: text!("· {}", self.text), tone: Tone::Alert } }
     }
 }
 
@@ -356,12 +356,10 @@ impl Turned {
 /// The rows `told` shows, keyed from `key`, indented by `indent`, the lines said at `mine` toned as its own.
 fn shown(told: &Told, mine: Mine, key: u64, indent: &str, number: u64, part: u32, said: Turned) -> Vec<Row> {
     // Each row's text is written once, indent and all, straight into the `Str` it keeps.
-    let line = |text: fmt::Arguments<'_>, tone: Tone| Row {
-        key,
-        look: Look::Line { text: Str::from_args(format_args!("{indent}{text}")), tone },
-    };
+    let line =
+        |text: fmt::Arguments<'_>, tone: Tone| Row { key, look: Look::Line { text: text!("{indent}{text}"), tone } };
     let turn = |by: Speaker, mode: Mode, text: &str| {
-        let tag = Str::from_args(format_args!("{indent}{}", who(by, mine)));
+        let tag = text!("{indent}{}", who(by, mine));
         Row { key, look: Look::Turn { tag, mode, text: Str::copy_str(text), tone: toned(by, mine) } }
     };
     match told {
@@ -372,7 +370,7 @@ fn shown(told: &Told, mine: Mine, key: u64, indent: &str, number: u64, part: u32
             let mut rows = vec![turn(by, Mode::Bang, typed)];
             let blank = printed.trim().is_empty();
             if !blank {
-                let text = Str::from_args(format_args!("{indent}{printed}"));
+                let text = text!("{indent}{printed}");
                 rows.push(Row { key: key + 1, look: Look::Line { text, tone: Tone::Faint } });
             }
             rows
@@ -422,9 +420,9 @@ fn shown(told: &Told, mine: Mine, key: u64, indent: &str, number: u64, part: u32
                 (None, Some(post)) => format!(" · {} tokens after", thousands(*post)),
                 (None, None) => String::new(),
             };
-            vec![Row { key, look: Look::Divider { text: Str::from_args(format_args!("compacted{tokens}")) } }]
+            vec![Row { key, look: Look::Divider { text: text!("compacted{tokens}") } }]
         }
-        Told::Cleared => vec![Row { key, look: Look::Divider { text: Str::from_static("cleared") } }],
+        Told::Cleared => vec![Row { key, look: Look::Divider { text: text!("cleared") } }],
     }
 }
 

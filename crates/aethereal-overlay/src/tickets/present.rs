@@ -2,6 +2,7 @@
 
 use super::detail::{self, DetailLayout, DetailTicket};
 use super::{BarTab, TicketBar, TicketsFilter};
+use aethereal_data::text;
 use aethereal_lattice::controls::Tone;
 use aethereal_lattice::controls::tag_key;
 use aethereal_lattice::palette::{Ink, Surface};
@@ -159,7 +160,7 @@ impl TicketBar {
                     .map(|label| TagPill { key: tag_key(label), label: Str::copy_str(label) })
                     .collect();
                 let body = if row.ticket.is_empty() {
-                    Str::from_static("(visual markup only)")
+                    text!("(visual markup only)")
                 } else {
                     Str::copy_str(&row.ticket)
                 };
@@ -173,16 +174,16 @@ impl TicketBar {
                         } else {
                             ""
                         };
-                        (true, Str::from_args(format_args!("reply ({}): {snippet}{suffix}", last.author)))
+                        (true, text!("reply ({}): {snippet}{suffix}", last.author))
                     }
                     _ => (false, Str::empty()),
                 };
-                let meta = Str::from_args(format_args!(
+                let meta = text!(
                     "{} markup · {} logs · {} replies",
                     row.context.markup.len(),
                     row.context.recent_logs.len(),
                     row.comments.len()
-                ));
+                );
                 TicketListItem {
                     id: row.id,
                     selected: self.selected_id() == Some(row.id),
@@ -228,28 +229,28 @@ impl TicketBar {
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub(super) fn scale_label(&self) -> Str {
-        Str::from_args(format_args!("{}%", (self.ui.ui_scale() * 100.0).round() as u32))
+        text!("{}%", (self.ui.ui_scale() * 100.0).round() as u32)
     }
 
     pub(super) fn collapsed_runs(&self) -> Vec<Run> {
         let open = self.tickets.iter().filter(|t| t.status != TicketStatus::Resolved).count();
         let err_count = self.logs.errors();
         let label = if open == 0 {
-            Str::from_static("Tickets")
+            text!("Tickets")
         } else {
-            Str::from_args(format_args!("Tickets ({open})"))
+            text!("Tickets ({open})")
         };
         let mut runs = vec![Run::new(label, self.ink(Ink::Text))];
         if err_count > 0 {
-            runs.push(Run::new(Str::from_args(format_args!(" · {err_count} err")), self.ink(Ink::Error)));
+            runs.push(Run::new(text!(" · {err_count} err"), self.ink(Ink::Error)));
         }
         runs
     }
     pub(super) fn tickets_tab_label(&self) -> Str {
-        Str::from_args(format_args!("Tickets ({})", self.tickets.len()))
+        text!("Tickets ({})", self.tickets.len())
     }
     pub(super) fn logs_tab_label(&self) -> Str {
-        Str::from_args(format_args!("Logs ({})", self.logs.len()))
+        text!("Logs ({})", self.logs.len())
     }
     pub(super) fn tab_tone(&self, tab: BarTab) -> Tone {
         if self.prefs.tab == tab {
@@ -283,9 +284,9 @@ impl TicketBar {
     pub(super) fn filter_replied_label(&self) -> Str {
         let count = self.tickets.iter().filter(|row| needs_owner_reply(row)).count();
         if count > 0 {
-            Str::from_args(format_args!("Replied ({count})"))
+            text!("Replied ({count})")
         } else {
-            Str::from_static("Replied")
+            text!("Replied")
         }
     }
 }

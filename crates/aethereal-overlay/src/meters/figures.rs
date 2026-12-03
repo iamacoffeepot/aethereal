@@ -9,8 +9,8 @@ use super::{EngineMemory, Held, MemoryFigures, Meter, ProcessMemory};
 use crate::console::Piece;
 use crate::layout::{GUTTER_CHARACTERS, GUTTER_LABEL_CHARACTERS};
 use crate::tools::bytes_shown;
+use aethereal_data::text;
 use aethereal_lattice::palette::Ink;
-use aethereal_ui::Str;
 
 /// How many characters a value is given, flush right: the gutter's after its label's.
 const VALUE_CHARACTERS: usize = GUTTER_CHARACTERS - GUTTER_LABEL_CHARACTERS;
@@ -61,8 +61,8 @@ impl EngineMemory {
     /// its left and its value ending at its right.
     pub fn row_pieces(&self, meter: Meter, gpu_bytes: u64) -> Vec<Piece> {
         let value = self.value(meter, gpu_bytes);
-        let label = Str::from_args(format_args!("{:<GUTTER_LABEL_CHARACTERS$}", meter.label(self)));
-        let value_text = Str::from_args(format_args!("{:>VALUE_CHARACTERS$}", value.text));
+        let label = text!("{:<GUTTER_LABEL_CHARACTERS$}", meter.label(self));
+        let value_text = text!("{:>VALUE_CHARACTERS$}", value.text);
 
         vec![Piece::new(label, Ink::Dim), Piece::new(value_text, value.ink)]
     }

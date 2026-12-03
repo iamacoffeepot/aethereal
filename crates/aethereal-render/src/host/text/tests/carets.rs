@@ -8,7 +8,7 @@ use crate::host::text::faces::SANS;
 use crate::text::Wrap;
 use crate::text::{Align, Colour, Run};
 use crate::text::{CaretLine, Ends, Stop};
-use aethereal_data::Str;
+use aethereal_data::{Str, text};
 
 /// No fallbacks.
 const NO_FALLBACKS: &[Metrics] = &[];
@@ -29,14 +29,8 @@ fn a_wrapped_line_holds_the_space_it_broke_after_and_a_hard_line_ends_before_its
     // would leave a caret at the break on neither line.
     let sans = sans();
     let text = "ab cd\n\nef";
-    let two = lay_out(
-        &sans,
-        NO_FALLBACKS,
-        20.0,
-        &[Run::new(Str::from_static("ab"), Colour::WHITE)],
-        (Wrap::None, Align::Left),
-    )
-    .width;
+    let two =
+        lay_out(&sans, NO_FALLBACKS, 20.0, &[Run::new(text!("ab"), Colour::WHITE)], (Wrap::None, Align::Left)).width;
 
     let carets = carets(&sans, NO_FALLBACKS, 20.0, text, Wrap::At { width: two * 1.5 });
     let held: Vec<(usize, usize, Ends)> = carets.lines.iter().map(|line| (line.start, line.end, line.ends)).collect();
