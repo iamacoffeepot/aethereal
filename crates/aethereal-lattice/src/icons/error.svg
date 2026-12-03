@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <title>Error: a cross within a ring, the ring one path wound twice</title>
+  <path d="M12 2.5A9.5 9.5 0 1 1 12 21.5A9.5 9.5 0 1 1 12 2.5Z M12 4.8A7.2 7.2 0 1 0 12 19.2A7.2 7.2 0 1 0 12 4.8Z"/>
+  <g transform="rotate(45 12 12)">
+    <rect x="10.85" y="7.6" width="2.3" height="8.8" rx="1.15"/>
+    <rect x="7.6" y="10.85" width="8.8" height="2.3" rx="1.15"/>
+  </g>
+</svg>

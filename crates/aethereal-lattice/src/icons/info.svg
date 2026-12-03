@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <title>Info: a lower-case i within a ring, the ring one path wound twice</title>
+  <path d="M12 2.5A9.5 9.5 0 1 1 12 21.5A9.5 9.5 0 1 1 12 2.5Z M12 4.8A7.2 7.2 0 1 0 12 19.2A7.2 7.2 0 1 0 12 4.8Z"/>
+  <circle cx="12" cy="8" r="1.4"/>
+  <rect x="10.85" y="10.5" width="2.3" height="6.5" rx="1.15"/>
+</svg>

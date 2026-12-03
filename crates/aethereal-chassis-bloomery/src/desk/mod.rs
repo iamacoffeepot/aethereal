@@ -16,6 +16,7 @@ use aethereal_actor::{
     Anywhere, Beginning, Fault, Portability, Portable, TakeOverError, Tick, Turn, Upgrade, Upgrades, actor,
 };
 use aethereal_data::{Bound, Plain};
+use aethereal_lattice::icons::Icon;
 use aethereal_lattice::palette::{Ink, Opacity, Palette, Surface, Theme};
 use aethereal_math::Vec2;
 use aethereal_render::pass::Interface;
@@ -25,7 +26,6 @@ use aethereal_ui::pixels::Pixels;
 use aethereal_ui::prelude::*;
 use aethereal_ui::{First, ItemKey, Segment};
 use core::time::Duration;
-use marks::Glyph;
 pub use view::DeskNode;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -448,8 +448,8 @@ impl Desk {
     }
 
     #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
-    fn glyph(&self, glyph: Glyph) -> SvgSource {
-        glyph.source()
+    fn icon(&self, icon: Icon) -> SvgSource {
+        icon.source()
     }
 
     #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]

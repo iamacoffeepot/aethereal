@@ -3,7 +3,6 @@
 //! slim centered pull-tab underneath, and icon-only bottom-center Hanko stamp when collapsed.
 
 use super::canvas::{GripHandle, InspectOverlay, MarkupCanvas, PillDrag};
-use super::marks::Glyph;
 use super::styles::{
     HANKO_VERMILION, HERO_STAMP, MINI_STAMP, SAKURA_ROSE, STAMP_PLUM, attach_badge, attach_text, brush_preload,
     bubble_meta, bubble_text, card, card_rim, chat_chip, chat_chip_text, chat_controls, chat_list, chat_md_style,
@@ -13,6 +12,7 @@ use super::styles::{
     stamp_layer, stamp_slot, submit_style, swatch_btn, time_label, tip_box, tip_text, tool_style, well_body, whole,
 };
 use super::{Desk, Placement, Visibility};
+use aethereal_lattice::icons::Icon;
 use aethereal_ui::markdown::Markdown;
 use aethereal_ui::prelude::*;
 
@@ -143,7 +143,7 @@ aethereal_ui::view! { Desk, ui,
                                     name: pen_trigger,
                                     style: tool_style(&self.palette, false),
                                     click => self.open_paint(),
-                                    Svg { .., style: glyph_slot(self.pen_colour()), source: self.glyph(Glyph::Pen), fit: PictureFit::Contain }
+                                    Svg { .., style: glyph_slot(self.pen_colour()), source: self.icon(Icon::Pen), fit: PictureFit::Contain }
                                 }
                                 Column { style: tip_box(&self.palette),
                                     Text { style: tip_text(&self.palette), "Paint (Pen, Arrow, Box)" }
@@ -155,7 +155,7 @@ aethereal_ui::view! { Desk, ui,
                                         name: pen_btn,
                                         style: tool_style(&self.palette, self.is_pen()),
                                         click => self.select_pen(),
-                                        Svg { .., style: glyph_slot(self.pen_colour()), source: self.glyph(Glyph::Pen), fit: PictureFit::Contain }
+                                        Svg { .., style: glyph_slot(self.pen_colour()), source: self.icon(Icon::Pen), fit: PictureFit::Contain }
                                     }
                                     Column { style: tip_box(&self.palette),
                                         Text { style: tip_text(&self.palette), "Pen (click again to close)" }
@@ -166,7 +166,7 @@ aethereal_ui::view! { Desk, ui,
                                         name: arrow_btn,
                                         style: tool_style(&self.palette, self.is_arrow()),
                                         click => self.select_arrow(),
-                                        Svg { .., style: glyph_slot(self.arrow_colour()), source: self.glyph(Glyph::Arrow), fit: PictureFit::Contain }
+                                        Svg { .., style: glyph_slot(self.arrow_colour()), source: self.icon(Icon::Arrow), fit: PictureFit::Contain }
                                     }
                                     Column { style: tip_box(&self.palette),
                                         Text { style: tip_text(&self.palette), "Arrow" }
@@ -177,7 +177,7 @@ aethereal_ui::view! { Desk, ui,
                                         name: box_btn,
                                         style: tool_style(&self.palette, self.is_box()),
                                         click => self.select_box(),
-                                        Svg { .., style: glyph_slot(self.box_colour()), source: self.glyph(Glyph::Box), fit: PictureFit::Contain }
+                                        Svg { .., style: glyph_slot(self.box_colour()), source: self.icon(Icon::Box), fit: PictureFit::Contain }
                                     }
                                     Column { style: tip_box(&self.palette),
                                         Text { style: tip_text(&self.palette), "Box" }
@@ -194,7 +194,7 @@ aethereal_ui::view! { Desk, ui,
                                     name: pin_btn,
                                     style: tool_style(&self.palette, self.is_pick()),
                                     click => self.toggle_pick(),
-                                    Svg { .., style: glyph_slot(self.pick_colour()), source: self.glyph(Glyph::Pick), fit: PictureFit::Contain }
+                                    Svg { .., style: glyph_slot(self.pick_colour()), source: self.icon(Icon::Pick), fit: PictureFit::Contain }
                                 }
                                 Column { style: tip_box(&self.palette),
                                     Text { style: tip_text(&self.palette), "Drop spatial pin (:pin_N:)" }
@@ -205,7 +205,7 @@ aethereal_ui::view! { Desk, ui,
                                     name: inspect_btn,
                                     style: tool_style(&self.palette, self.is_inspect()),
                                     click => self.toggle_inspect(),
-                                    Svg { .., style: glyph_slot(self.inspect_colour()), source: self.glyph(Glyph::Inspect), fit: PictureFit::Contain }
+                                    Svg { .., style: glyph_slot(self.inspect_colour()), source: self.icon(Icon::Inspect), fit: PictureFit::Contain }
                                 }
                                 Column { style: tip_box(&self.palette),
                                     Text { style: tip_text(&self.palette), "Inspect UI / actor (hold Alt or click to toggle)" }
@@ -216,7 +216,7 @@ aethereal_ui::view! { Desk, ui,
                                     name: clear_btn,
                                     style: tool_style(&self.palette, false),
                                     click => self.clear_markup(),
-                                    Svg { .., style: glyph_slot(self.fold_colour()), source: self.glyph(Glyph::Clear), fit: PictureFit::Contain }
+                                    Svg { .., style: glyph_slot(self.fold_colour()), source: self.icon(Icon::Clear), fit: PictureFit::Contain }
                                 }
                                 Column { style: tip_box(&self.palette),
                                     Text { style: tip_text(&self.palette), "Clear paint & pins" }
@@ -228,7 +228,7 @@ aethereal_ui::view! { Desk, ui,
                                     name: send_btn,
                                     style: submit_style(&self.palette, self.ready_to_send()),
                                     click => self.submitted(),
-                                    Svg { .., style: glyph_slot(self.submit_colour()), source: self.glyph(Glyph::Submit), fit: PictureFit::Contain }
+                                    Svg { .., style: glyph_slot(self.submit_colour()), source: self.icon(Icon::Send), fit: PictureFit::Contain }
                                 }
                                 Column { style: tip_box(&self.palette),
                                     Text { style: tip_text(&self.palette), "Send with attached markup (Enter)" }
