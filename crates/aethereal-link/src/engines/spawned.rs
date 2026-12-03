@@ -3,9 +3,10 @@
 
 use super::{Engines, PlaceModules, Placing, Spawn};
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, JobId, Level, Reply, Sleep, Slept, Turn, actor, path};
+use aethereal_data::Digest;
 use aethereal_data::{Bound, Plain};
 use aethereal_process::{Environment, Exited, Process, Processes, Start, Started, Stdio, Stop};
-use aethereal_store::{Binary, Launch, Launched, Place, Placed, Store, StoreHash};
+use aethereal_store::{Binary, Launch, Launched, Place, Placed, Store};
 use core::mem;
 use core::time::Duration;
 
@@ -32,7 +33,7 @@ pub struct LinkedAs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.link.runs")]
 pub struct Runs {
-    pub hash: StoreHash,
+    pub hash: Digest,
 }
 
 /// What a spawn keeps for its launch: nothing, as it asks one.

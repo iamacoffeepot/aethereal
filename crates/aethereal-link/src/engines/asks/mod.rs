@@ -5,9 +5,10 @@ mod tests;
 
 use crate::Trust;
 use aethereal_actor::Bytes;
+use aethereal_data::Digest;
 use aethereal_data::{Bound, Plain};
 use aethereal_process::ExitStatus;
-use aethereal_store::{Binary, StoreHash};
+use aethereal_store::Binary;
 use aethereal_tools::{Caller, ToolSheet};
 
 /// Asks `Engines`, at `path::<Engines>(())`, for every engine linked that has said `Hello`, answered with an
@@ -70,7 +71,7 @@ pub struct EngineListing {
 #[kind(name = "aether.link.origin")]
 pub enum Origin {
     /// The hub spawned it from its store: the binary as the spawn named it, and the hash of the build it runs.
-    Spawned { binary: Binary, hash: StoreHash },
+    Spawned { binary: Binary, hash: Digest },
     /// It was started outside the hub, with a token from `MintFor`.
     External,
 }

@@ -40,7 +40,6 @@ dependencies = [
  "aethereal-actor-derive",
  "aethereal-data",
  "aethereal-data-derive",
- "blake3",
  "crossbeam-queue",
 ]
 
@@ -156,6 +155,7 @@ name = "aethereal-data"
 version = "0.1.0"
 dependencies = [
  "aethereal-data-derive",
+ "blake3",
 ]
 
 [[package]]

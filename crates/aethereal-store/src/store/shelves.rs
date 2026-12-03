@@ -1,9 +1,10 @@
 //! The store's index: its entries, names, and holds, and how a check-in is fitted into its budget (ADR-0039).
 
 use crate::record::{Record, Recorded};
-use crate::{Binary, DEFAULT_LIST_LIMIT, Entry, Held, ListStored, Pinned, StoreHash, StoreName, Stored, StoredShown};
+use crate::{Binary, DEFAULT_LIST_LIMIT, Entry, Held, ListStored, Pinned, StoreName, Stored, StoredShown};
 use aethereal_actor::ErasedActorRef;
 use aethereal_data::Bound;
+use aethereal_data::Digest;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Bound)]
 struct Holding {
     holder: ErasedActorRef,
-    hash: StoreHash,
+    hash: Digest,
 }
 
 /// What a check-in came to, once fitted into the budget.
@@ -21,7 +22,7 @@ pub enum Admitted {
         /// Whether its bytes were not already in the store.
         fresh: bool,
         /// The entries pruned, least recently used first.
-        pruned: Vec<StoreHash>,
+        pruned: Vec<Digest>,
     },
     /// It does not fit, even with every entry it may prune gone: nothing changed.
     Full,
@@ -35,7 +36,7 @@ pub enum Launchable {
     /// The entry is held for the asker.
     Held {
         /// The entry.
-        hash: StoreHash,
+        hash: Digest,
         /// The name its launch copy is given.
         name: String,
     },
@@ -47,8 +48,8 @@ pub enum Launchable {
 /// the holds, which are never written.
 #[derive(Bound)]
 pub struct Shelves {
-    entries: BTreeMap<StoreHash, Record>,
-    names: BTreeMap<StoreName, StoreHash>,
+    entries: BTreeMap<Digest, Record>,
+    names: BTreeMap<StoreName, Digest>,
     /// Each entry each live actor holds, once each.
     holds: Vec<Holding>,
     /// The count the next check-in or hold takes.
@@ -58,8 +59,8 @@ pub struct Shelves {
 impl Shelves {
     /// The index of `entries` and `names`, as a recount found them: a name pointing at no entry is dropped, and counts
     /// carry on from the highest a record holds.
-    pub fn rebuilt(entries: Vec<Recorded>, mut names: BTreeMap<StoreName, StoreHash>) -> Self {
-        let entries: BTreeMap<StoreHash, Record> =
+    pub fn rebuilt(entries: Vec<Recorded>, mut names: BTreeMap<StoreName, Digest>) -> Self {
+        let entries: BTreeMap<Digest, Record> =
             entries.into_iter().map(|Recorded { hash, record }| (hash, record)).collect();
         names.retain(|_, hash| entries.contains_key(hash));
         let next_count = entries.values().map(Record::last_count).max().map_or(0, |last| last + 1);
@@ -79,7 +80,7 @@ impl Shelves {
     pub fn stored(&self, list: ListStored) -> Stored {
         let show = list.show.unwrap_or_default();
         let limit = usize::try_from(list.limit.unwrap_or(DEFAULT_LIST_LIMIT)).unwrap_or(usize::MAX);
-        let mut listed: Vec<(&StoreHash, &Record)> = self
+        let mut listed: Vec<(&Digest, &Record)> = self
             .entries
             .iter()
             .filter(|(hash, record)| match show {
@@ -105,29 +106,29 @@ impl Shelves {
     }
 
     /// The names pointing at `hash`, in order.
-    fn names_of(&self, hash: StoreHash) -> Vec<StoreName> {
+    fn names_of(&self, hash: Digest) -> Vec<StoreName> {
         self.names.iter().filter(|(_, named)| **named == hash).map(|(name, _)| name.clone()).collect()
     }
 
     /// Whether a name points at `hash`.
-    fn is_named(&self, hash: StoreHash) -> bool {
+    fn is_named(&self, hash: Digest) -> bool {
         self.names.values().any(|named| *named == hash)
     }
 
     /// Whether an actor holds `hash`.
-    fn is_held(&self, hash: StoreHash) -> bool {
+    fn is_held(&self, hash: Digest) -> bool {
         self.holds.iter().any(|holding| holding.hash == hash)
     }
 
     /// Whether `hash` may be pruned: no name points at it, and it is neither pinned, held, nor in `protected`.
-    fn is_prunable(&self, hash: StoreHash, record: &Record, protected: &BTreeSet<StoreHash>) -> bool {
+    fn is_prunable(&self, hash: Digest, record: &Record, protected: &BTreeSet<Digest>) -> bool {
         let is_kept = record.pinned || self.is_named(hash) || self.is_held(hash) || protected.contains(&hash);
 
         !is_kept
     }
 
     /// Pins `hash`, or clears its pin, as `pinned` says.
-    pub fn set_pin(&mut self, hash: StoreHash, pinned: bool) -> Pinned {
+    pub fn set_pin(&mut self, hash: Digest, pinned: bool) -> Pinned {
         let Some(record) = self.entries.get_mut(&hash) else {
             return Pinned::NotStored;
         };
@@ -137,7 +138,7 @@ impl Shelves {
     }
 
     /// Holds `hash` for `holder` until it ends, counting it as a use.
-    pub fn hold(&mut self, hash: StoreHash, holder: ErasedActorRef) -> Held {
+    pub fn hold(&mut self, hash: Digest, holder: ErasedActorRef) -> Held {
         let count = self.next_count;
         let Some(record) = self.entries.get_mut(&hash) else {
             return Held::NotStored;
@@ -153,7 +154,7 @@ impl Shelves {
     }
 
     /// Counts `hash` as used without holding it, when the store holds it.
-    pub fn touch(&mut self, hash: StoreHash) {
+    pub fn touch(&mut self, hash: Digest) {
         let count = self.next_count;
         let Some(record) = self.entries.get_mut(&hash) else {
             return;
@@ -163,7 +164,7 @@ impl Shelves {
     }
 
     /// The entry `binary` names: none when the store holds no entry of that name or hash.
-    pub fn find(&self, binary: &Binary) -> Option<StoreHash> {
+    pub fn find(&self, binary: &Binary) -> Option<Digest> {
         match binary {
             Binary::Named(name) => self.names.get(name).copied(),
             Binary::Hash(hash) => self.entries.contains_key(hash).then_some(*hash),
@@ -189,7 +190,7 @@ impl Shelves {
 
     /// The name of a launch copy of `hash` asked by its hash: the first name pointing at it, or its first 12
     /// hexadecimal digits when none does.
-    fn launch_name(&self, hash: StoreHash) -> String {
+    fn launch_name(&self, hash: Digest) -> String {
         let named = self.names.iter().find(|(_, named)| **named == hash);
         match named {
             Some((name, _)) => name.to_string(),
@@ -208,11 +209,11 @@ impl Shelves {
     /// fit change nothing.
     pub fn admit(
         &mut self,
-        hash: StoreHash,
+        hash: Digest,
         bytes: u64,
         name: StoreName,
         most_bytes: u64,
-        protected: &BTreeSet<StoreHash>,
+        protected: &BTreeSet<Digest>,
     ) -> Admitted {
         let fresh = !self.entries.contains_key(&hash);
         let count = self.count();
@@ -241,8 +242,8 @@ impl Shelves {
 
     /// The prunable entries, least recently used first, with their sizes, that bring the store within `most_bytes`
     /// once gone: every prunable entry when even that does not.
-    fn least_used_beyond(&self, most_bytes: u64, protected: &BTreeSet<StoreHash>) -> Vec<(StoreHash, u64)> {
-        let mut prunable: Vec<(&StoreHash, &Record)> =
+    fn least_used_beyond(&self, most_bytes: u64, protected: &BTreeSet<Digest>) -> Vec<(Digest, u64)> {
+        let mut prunable: Vec<(&Digest, &Record)> =
             self.entries.iter().filter(|(hash, record)| self.is_prunable(**hash, record, protected)).collect();
         prunable.sort_by_key(|(_, record)| record.used);
         let mut total = self.total_bytes();
@@ -264,7 +265,7 @@ impl Shelves {
     }
 
     /// The records of `hashes` still in the store, to write.
-    pub fn records(&self, hashes: &BTreeSet<StoreHash>) -> Vec<Recorded> {
+    pub fn records(&self, hashes: &BTreeSet<Digest>) -> Vec<Recorded> {
         hashes
             .iter()
             .filter_map(|hash| self.entries.get(hash).map(|record| Recorded { hash: *hash, record: *record }))
@@ -272,7 +273,7 @@ impl Shelves {
     }
 
     /// Every name, and its hash, to write.
-    pub fn names(&self) -> BTreeMap<StoreName, StoreHash> {
+    pub fn names(&self) -> BTreeMap<StoreName, Digest> {
         self.names.clone()
     }
 }

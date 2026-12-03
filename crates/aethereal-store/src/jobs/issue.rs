@@ -1,6 +1,8 @@
 //! The job that copies an entry to a launch copy, a file to run, and makes the launch's empty `Code` (ADR-0040).
 
-use crate::{Stockroom, StoreHash};
+use aethereal_data::Digest;
+
+use crate::Stockroom;
 use aethereal_actor::{Fault, Job, Runner, Running};
 use aethereal_data::Plain;
 
@@ -10,7 +12,7 @@ use aethereal_data::Plain;
 #[kind(name = "aether.store.issue")]
 pub struct Issue {
     /// The entry.
-    pub hash: StoreHash,
+    pub hash: Digest,
     /// The launch copy's file name, unique among those the store has not removed.
     pub copy: String,
     /// The launch's number, which names its `Code`.

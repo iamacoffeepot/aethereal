@@ -12,6 +12,7 @@ use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_chassis_headless::native::{Invocation, Invoked, NativeLayers};
 use aethereal_chassis_headless::waiting::{self, BUDGET};
+use aethereal_data::Digest;
 use aethereal_data::{
     Budget, FilePath, Json, Kind, Plain, Schema, SchemaNodes, from_bytes, from_json, to_bytes, to_json,
 };
@@ -25,9 +26,7 @@ use aethereal_link::{
     Trust, Up,
 };
 use aethereal_process::{ExitStatus, Processes, ProcessesSettings};
-use aethereal_store::{
-    Binary, CheckIn, CheckedIn, Store, StoreHash, StoreName, StoreSettings, StoredBinary, module_file,
-};
+use aethereal_store::{Binary, CheckIn, CheckedIn, Store, StoreName, StoreSettings, StoredBinary, module_file};
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Halted, Host, Lifecycle, Program};
 use aethereal_tcp::Tcp;
@@ -269,7 +268,7 @@ fn args(behaviour: Behaviour, dir: &Dir) -> Vec<String> {
 /// A hub: `Tcp`, the store kept in `dir`, `Processes`, `Engines` on a port of its choosing giving each engine it
 /// spawns `link_within_millis` to link, and `EngineTools`; this binary checked in under [`SPAWNEE`]. Its port, and the
 /// hash this binary was stored by.
-fn hub(dir: &Dir, link_within_millis: u64) -> Result<(Harness<Headless>, u16, StoreHash), Unheard> {
+fn hub(dir: &Dir, link_within_millis: u64) -> Result<(Harness<Headless>, u16, Digest), Unheard> {
     let engines = EnginesSettings { port: 0, most_bytes: MOST_BYTES, link_within_millis, ..EnginesSettings::default() };
     let processes = ProcessesSettings { kill_after_millis: 60_000 };
     let program = Headless::program()
@@ -512,7 +511,7 @@ fn a_binary_the_store_does_not_hold_answers_not_stored() -> Result<(), Unheard> 
     };
 
     let by_name = spawn(&mut harness, Binary::Named(name), args(Behaviour::Links, &dir))?;
-    let by_hash = spawn(&mut harness, Binary::Hash(StoreHash([7; 32])), args(Behaviour::Links, &dir))?;
+    let by_hash = spawn(&mut harness, Binary::Hash(Digest::from_bytes([7; 32])), args(Behaviour::Links, &dir))?;
 
     assert_eq!(by_name, Spawn::NotStored);
     assert_eq!(by_hash, Spawn::NotStored);
@@ -691,7 +690,7 @@ fn spawn_engine_answers_the_linked_engine_and_terminate_engine_answers_done_or_r
 }
 
 /// Checks `bytes` into the hub's store under `name`, written first as a file in `dir`: the hash it was stored by.
-fn check_in(harness: &mut Harness<Headless>, dir: &Dir, name: &str, bytes: &[u8]) -> Result<StoreHash, Unheard> {
+fn check_in(harness: &mut Harness<Headless>, dir: &Dir, name: &str, bytes: &[u8]) -> Result<Digest, Unheard> {
     let file = dir.0.join(name);
     assert!(fs::write(&file, bytes).is_ok(), "the module is written");
     let Ok(name) = StoreName::parse(name) else {
@@ -707,7 +706,7 @@ fn check_in(harness: &mut Harness<Headless>, dir: &Dir, name: &str, bytes: &[u8]
 }
 
 /// The path in `Code` of a stored module with hash `hash`.
-fn hash_path(hash: StoreHash) -> FilePath {
+fn hash_path(hash: Digest) -> FilePath {
     let Ok(path) = FilePath::parse(module_file(hash)) else {
         panic!("a store hash followed by `.wasm` conforms as a `FilePath`");
     };

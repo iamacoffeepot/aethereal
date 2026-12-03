@@ -8,9 +8,10 @@ use crate::decoded::Refs;
 use crate::held::Debt;
 use crate::holders;
 use crate::{
-    BlobHash, BlobId, Declared, Effect, EngineStats, Logged, Moves, Proof, Proving, Recent, Relying, SeatNumber,
-    Seated, Time, WallTime,
+    BlobId, Declared, Effect, EngineStats, Logged, Moves, Proof, Proving, Recent, Relying, SeatNumber, Seated, Time,
+    WallTime,
 };
+use aethereal_data::Digest;
 #[cfg(feature = "std")]
 use aethereal_data::KindName;
 use aethereal_data::{ActorId, ActorPath, Boundary, DecodeError, Element, EncodeError, KindId, PathSegment};
@@ -83,7 +84,7 @@ pub trait Table {
     fn blob(&self, id: BlobId) -> Option<&crate::Stored>;
 
     /// The hash the store kept for the blob `id` names as the step began, when it held one.
-    fn blob_hash(&self, id: BlobId) -> Option<BlobHash>;
+    fn blob_hash(&self, id: BlobId) -> Option<Digest>;
 
     /// A pin on the head of the kind `kind`, as the heads view stood when the step began: the blob last published for
     /// it, which a spawn from the head is made from. Nothing when no code has been published for it (ADR-0054).

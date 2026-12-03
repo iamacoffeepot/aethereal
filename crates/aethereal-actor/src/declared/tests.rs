@@ -56,7 +56,7 @@ impl Table for Typed {
         None
     }
 
-    fn blob_hash(&self, _: crate::BlobId) -> Option<crate::BlobHash> {
+    fn blob_hash(&self, _: crate::BlobId) -> Option<aethereal_data::Digest> {
         None
     }
 

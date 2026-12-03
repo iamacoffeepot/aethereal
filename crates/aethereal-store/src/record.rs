@@ -1,6 +1,8 @@
 //! What the store writes beside its entries, so it is rebuilt as it begins (ADR-0039).
 
-use crate::{StoreHash, StoreName};
+use aethereal_data::Digest;
+
+use crate::StoreName;
 use aethereal_data::Plain;
 use std::collections::BTreeMap;
 
@@ -36,14 +38,14 @@ impl Record {
 #[kind(name = "aether.store.names")]
 pub struct Names {
     /// Each name, and its hash.
-    pub names: BTreeMap<StoreName, StoreHash>,
+    pub names: BTreeMap<StoreName, Digest>,
 }
 
 /// An entry and its record, as the store's jobs carry them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 pub struct Recorded {
     /// The entry.
-    pub hash: StoreHash,
+    pub hash: Digest,
     /// Its record.
     pub record: Record,
 }

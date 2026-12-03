@@ -1,6 +1,7 @@
 //! A blob: a buffer of bytes the engine holds and nobody changes, and the references that pin it (ADR-0014).
 
 use crate::{Refused, Seated, Spares};
+use aethereal_data::Digest;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -53,32 +54,6 @@ impl BlobId {
         } else {
             None
         }
-    }
-}
-
-/// A blob's content hash: BLAKE3 over its bytes, computed the first time something asks for it and kept with the
-/// blob (ADR-0014). Two blobs of the same bytes have the same hash, in any engine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct BlobHash([u8; 32]);
-
-impl BlobHash {
-    /// The hash of `bytes`.
-    #[cfg(feature = "std")]
-    #[must_use]
-    pub fn of(bytes: &[u8]) -> Self {
-        Self(*blake3::hash(bytes).as_bytes())
-    }
-
-    /// The hash whose 32 bytes are `bytes`: for a guest, whose host hashed the blob (ADR-0015).
-    #[must_use]
-    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self(bytes)
-    }
-
-    /// Its 32 bytes.
-    #[must_use]
-    pub const fn bytes(self) -> [u8; 32] {
-        self.0
     }
 }
 
@@ -220,7 +195,7 @@ pub struct Puts {
     copied: Spares,
     /// The hashes its turns computed in this step, of blobs it put or the store holds, for the store to keep. Two
     /// writers, or two turns, may hash one blob in a step, and the store keeps the one hash they all compute.
-    hashed: Vec<(BlobId, BlobHash)>,
+    hashed: Vec<(BlobId, Digest)>,
 }
 
 impl Puts {
@@ -294,12 +269,12 @@ impl Puts {
     }
 
     /// Notes that the blob `id` names has the hash `hash`, for the store to keep.
-    pub fn hashed(&mut self, id: BlobId, hash: BlobHash) {
+    pub fn hashed(&mut self, id: BlobId, hash: Digest) {
         self.hashed.push((id, hash));
     }
 
     /// Takes the hashes computed in this step, each with its blob's id, for the store to keep, leaving none.
-    pub fn take_hashed(&mut self) -> impl Iterator<Item = (BlobId, BlobHash)> + '_ {
+    pub fn take_hashed(&mut self) -> impl Iterator<Item = (BlobId, Digest)> + '_ {
         self.hashed.drain(..)
     }
 

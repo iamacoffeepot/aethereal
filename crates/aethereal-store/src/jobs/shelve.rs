@@ -2,8 +2,9 @@
 
 use crate::record::{Names, Recorded};
 use crate::stockroom::RecordFile;
-use crate::{Stockroom, StoreHash, StoreName};
+use crate::{Stockroom, StoreName};
 use aethereal_actor::{Fault, Job, Runner, Running};
+use aethereal_data::Digest;
 use aethereal_data::{Plain, to_bytes};
 use std::collections::BTreeMap;
 
@@ -12,11 +13,11 @@ use std::collections::BTreeMap;
 #[kind(name = "aether.store.shelve")]
 pub struct Shelve {
     /// The entries to remove, bytes and record.
-    pub prune: Vec<StoreHash>,
+    pub prune: Vec<Digest>,
     /// The records to write.
     pub records: Vec<Recorded>,
     /// Every name, and its hash.
-    pub names: BTreeMap<StoreName, StoreHash>,
+    pub names: BTreeMap<StoreName, Digest>,
 }
 
 /// What the store keeps for a write it runs: nothing, as it runs one at a time.

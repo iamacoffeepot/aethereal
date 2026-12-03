@@ -19,7 +19,7 @@ const fn at(secs: u64) -> Time {
 const WITHIN: Duration = Duration::from_secs(10);
 
 /// The hash of the build the tests' spawns run.
-const HASH: StoreHash = StoreHash([9; 32]);
+const HASH: Digest = Digest::from_bytes([9; 32]);
 
 /// A reference standing for the spawn numbered `number`: the table only keeps it, so no actor need be there.
 const fn spawned(number: u64) -> ActorRef<Spawned> {

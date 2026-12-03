@@ -10,8 +10,9 @@ use crate::{
     JobId, Keeps, Level, Listed, On, ParentOf, Parented, Path, PathTo, ProtocolRef, Reachable, Receives, Resource,
     Seated, Stage, Table, Time, Unrun, Watchable, What, Within,
 };
+use crate::{Buffer, Bytes, Pool, Publisher};
 #[cfg(feature = "std")]
-use crate::{BlobHash, Buffer, Bytes, Pool, Publisher};
+use aethereal_data::Digest;
 use aethereal_data::{ActorPath, Decode, Encode, Kind, KindId, PathSegment};
 use alloc::vec::Vec;
 use core::fmt;

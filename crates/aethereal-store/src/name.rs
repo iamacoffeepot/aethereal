@@ -1,6 +1,6 @@
 //! The name a binary is checked in under (ADR-0039, ADR-0040).
 
-use crate::StoreHash;
+use aethereal_data::Digest;
 use aethereal_data::{
     Boundary, Decode, DecodeError, Element, Encode, EncodeError, Key, Plain, Reader, Schema, Shape, Writer,
 };
@@ -51,7 +51,7 @@ fn spells(text: &str) -> bool {
     let has_text = !text.is_empty();
     let fits = text.len() <= MOST_BYTES;
     let is_plain = text.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'));
-    let spells_hash = StoreHash::from_hex(text).is_some();
+    let spells_hash = Digest::from_hex(text).is_some();
 
     has_text && fits && is_plain && !spells_hash
 }

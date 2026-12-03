@@ -2,7 +2,7 @@
 //! again (ADR-0055).
 
 use crate::cursor::CursorImage;
-use aethereal_actor::BlobHash;
+use aethereal_data::Digest;
 use aethereal_substrate::Engine;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -18,7 +18,7 @@ pub struct MadeCursors<C> {
 /// An image as a made cursor is kept under it: its pixels by their hash, its size, and its hotspot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Made {
-    pixels: BlobHash,
+    pixels: Digest,
     size: [u16; 2],
     hotspot: [u16; 2],
 }

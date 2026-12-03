@@ -9,10 +9,11 @@ use crate::jobs::{
 };
 use crate::{
     Binary, CheckIn, CheckInDropped, CheckedIn, Held, Hold, Launch, Launched, ListStored, Pin, Pinned, Place, Placed,
-    StoreConfig, StoreHash, StoreName, Stored, StoredBinary, Unpin, module_file,
+    StoreConfig, StoreName, Stored, StoredBinary, Unpin, module_file,
 };
 use aethereal_actor::Held as Debt;
 use aethereal_actor::{Answered, Beginning, Ended, ErasedActorRef, Fault, Later, Level, Turn, actor};
+use aethereal_data::Digest;
 use aethereal_data::{Bound, FilePath, Plain};
 use launches::Launches;
 use shelves::{Admitted, Launchable, Shelves};
@@ -55,9 +56,9 @@ enum Stage {
 enum Ask {
     CheckIn { debt: Debt<CheckedIn>, from: Source, name: StoreName },
     List { debt: Debt<Stored>, list: ListStored },
-    Pin { debt: Debt<Pinned>, hash: StoreHash },
-    Unpin { debt: Debt<Pinned>, hash: StoreHash },
-    Hold { debt: Debt<Held>, hash: StoreHash, holder: ErasedActorRef },
+    Pin { debt: Debt<Pinned>, hash: Digest },
+    Unpin { debt: Debt<Pinned>, hash: Digest },
+    Hold { debt: Debt<Held>, hash: Digest, holder: ErasedActorRef },
     Launch { debt: Debt<Launched>, binary: Binary, asker: ErasedActorRef },
     Place { debt: Debt<Placed>, launch: u64, modules: Vec<Binary>, asker: ErasedActorRef },
 }
@@ -69,9 +70,9 @@ enum Waiting {
     CheckIn { debt: Debt<CheckedIn>, from: Source, name: StoreName },
     /// The launch numbered `launch` of the entry `hash`, held already, waiting for its launch copy `copy` and its
     /// `Code`.
-    Launch { debt: Debt<Launched>, hash: StoreHash, copy: String, launch: u64 },
+    Launch { debt: Debt<Launched>, hash: Digest, copy: String, launch: u64 },
     /// Entries waiting to be placed in the `Code` of the launch numbered `launch`, kept from pruning until copied.
-    Place { debt: Debt<Placed>, launch: u64, hashes: Vec<StoreHash> },
+    Place { debt: Debt<Placed>, launch: u64, hashes: Vec<Digest> },
     /// The launch copies and `Code` of an asker that has ended, waiting to be removed.
     Recall { copies: Vec<String>, codes: Vec<u64> },
 }
@@ -86,9 +87,9 @@ enum Lane {
     /// A write.
     Shelving,
     /// The launch copy of `hash` and the `Code` of the launch numbered `launch`, which `debt` is answered with.
-    Issuing { debt: Debt<Launched>, hash: StoreHash, launch: u64 },
+    Issuing { debt: Debt<Launched>, hash: Digest, launch: u64 },
     /// The placing of `hashes`, which `debt` is answered with.
-    Placing { debt: Debt<Placed>, hashes: Vec<StoreHash> },
+    Placing { debt: Debt<Placed>, hashes: Vec<Digest> },
     /// A removal of launch copies.
     Recalling,
 }
@@ -99,12 +100,12 @@ enum Unwritten {
     /// Nothing.
     Clean,
     /// The records of `records`, the removal of `prune`, and the names file.
-    Due { records: BTreeSet<StoreHash>, prune: BTreeSet<StoreHash> },
+    Due { records: BTreeSet<Digest>, prune: BTreeSet<Digest> },
 }
 
 impl Unwritten {
     /// Notes that the record of `hash` changed.
-    fn record(&mut self, hash: StoreHash) {
+    fn record(&mut self, hash: Digest) {
         match self {
             Self::Clean => *self = Self::Due { records: BTreeSet::from([hash]), prune: BTreeSet::new() },
             Self::Due { records, .. } => {
@@ -114,7 +115,7 @@ impl Unwritten {
     }
 
     /// Notes that `hash` is to be removed: its record is not written.
-    fn prune(&mut self, hash: StoreHash) {
+    fn prune(&mut self, hash: Digest) {
         match self {
             Self::Clean => *self = Self::Due { records: BTreeSet::new(), prune: BTreeSet::from([hash]) },
             Self::Due { records, prune } => {
@@ -226,13 +227,7 @@ impl Open {
     }
 
     /// Pins `hash`, or clears its pin, and answers `debt`.
-    fn pin(
-        &mut self,
-        debt: Debt<Pinned>,
-        hash: StoreHash,
-        pinned: bool,
-        turn: &mut Turn<'_, Store>,
-    ) -> Result<(), Fault> {
+    fn pin(&mut self, debt: Debt<Pinned>, hash: Digest, pinned: bool, turn: &mut Turn<'_, Store>) -> Result<(), Fault> {
         let answer = self.shelves.set_pin(hash, pinned);
         if answer == Pinned::Done {
             self.unwritten.record(hash);
@@ -272,8 +267,7 @@ impl Open {
                 Lane::Issuing { debt, hash, launch }
             }
             Waiting::Place { debt, launch, hashes } => {
-                let unique: Vec<StoreHash> =
-                    hashes.iter().copied().collect::<BTreeSet<StoreHash>>().into_iter().collect();
+                let unique: Vec<Digest> = hashes.iter().copied().collect::<BTreeSet<Digest>>().into_iter().collect();
                 turn.run(&Deliver { launch, hashes: unique }, &Delivering)?;
                 Lane::Placing { debt, hashes }
             }
@@ -356,7 +350,7 @@ impl Open {
     }
 
     /// Every entry queued to be placed in a launch's `Code`, kept from pruning until its copy runs.
-    fn placing_hashes(&self) -> BTreeSet<StoreHash> {
+    fn placing_hashes(&self) -> BTreeSet<Digest> {
         let mut protected = BTreeSet::new();
         for waiting in &self.queue {
             if let Waiting::Place { hashes, .. } = waiting {
@@ -368,7 +362,7 @@ impl Open {
     }
 
     /// Fits the copy of `hash` into the index, noting what it changed to write.
-    fn admit(&mut self, hash: StoreHash, bytes: u64, name: StoreName, most_bytes: u64) -> CheckedIn {
+    fn admit(&mut self, hash: Digest, bytes: u64, name: StoreName, most_bytes: u64) -> CheckedIn {
         let protected = self.placing_hashes();
         match self.shelves.admit(hash, bytes, name, most_bytes, &protected) {
             Admitted::Stored { fresh, pruned } => {

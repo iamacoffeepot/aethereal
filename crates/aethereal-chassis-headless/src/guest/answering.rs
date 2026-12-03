@@ -6,10 +6,11 @@ use super::{Codes, Running};
 use aethereal_actor::records::{Other, Spawning, blob_at, refusal};
 use aethereal_actor::section::{self};
 use aethereal_actor::{
-    Above, Arena, Asked, Birth, BlobHash, BlobId, BlobType, Bytes, Children, Declared, Defers, Gift, Holds, Instances,
-    Keeping, Maker, Pinning, Proof, ProtocolId, Puts, Reads, Refused, Relying, Runs, SeatNumber, Seated, Seats,
-    SenderType, SentAs, StoodUp, Stored, Table, Was, take_loose_ticket,
+    Above, Arena, Asked, Birth, BlobId, BlobType, Bytes, Children, Declared, Defers, Gift, Holds, Instances, Keeping,
+    Maker, Pinning, Proof, ProtocolId, Puts, Reads, Refused, Relying, Runs, SeatNumber, Seated, Seats, SenderType,
+    SentAs, StoodUp, Stored, Table, Was, take_loose_ticket,
 };
+use aethereal_data::Digest;
 use aethereal_data::{ActorId, ActorPath, KindName};
 use std::collections::VecDeque;
 use std::mem;
@@ -294,12 +295,12 @@ impl<'a> Answering<'a> {
 
     /// The content hash of the blob `blob`, when the guest may read it: the one the store kept, or one computed now and
     /// noted for the store to keep, as a native turn's is.
-    pub(super) fn hash(&mut self, blob: BlobId) -> Option<BlobHash> {
+    pub(super) fn hash(&mut self, blob: BlobId) -> Option<Digest> {
         if let Some(kept) = self.table.blob_hash(blob) {
             self.knows(blob)?;
             return Some(kept);
         }
-        let hash = BlobHash::of(self.blob(blob)?);
+        let hash = Digest::of(self.blob(blob)?);
         self.puts.hashed(blob, hash);
 
         Some(hash)

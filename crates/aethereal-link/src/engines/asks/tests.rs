@@ -1,8 +1,9 @@
 use super::{EngineList, EngineListing, ExitedEngine, Origin};
 use crate::REVISION;
 use crate::Trust;
+use aethereal_data::Digest;
 use aethereal_process::ExitStatus;
-use aethereal_store::{Binary, StoreHash};
+use aethereal_store::Binary;
 use aethereal_tools::Caller;
 
 /// Engine `engine`, linked with `trust` and `granted` sessions.
@@ -21,7 +22,7 @@ fn linked(engine: u32, trust: Trust, granted: Vec<u32>) -> EngineListing {
 
 /// An engine spawned with `trust` that ended, its stderr saying `said`.
 fn ended(trust: Trust, said: &str) -> ExitedEngine {
-    let binary = Binary::Hash(StoreHash([7; 32]));
+    let binary = Binary::Hash(Digest::from_bytes([7; 32]));
 
     ExitedEngine { binary, status: ExitStatus::Code(1), stderr: String::from(said), trust }
 }

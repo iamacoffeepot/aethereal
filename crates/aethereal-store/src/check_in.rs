@@ -1,6 +1,8 @@
 //! Checking a binary in, and what became of it (ADR-0039).
 
-use crate::{StoreHash, StoreName};
+use aethereal_data::Digest;
+
+use crate::StoreName;
 use aethereal_data::Plain;
 
 /// Where a session's container sees its drop box: the one directory of the hub's machine it is given, which only it
@@ -102,7 +104,7 @@ pub enum CheckedIn {
 #[kind(name = "aether.store.stored_binary")]
 pub struct StoredBinary {
     /// The hash of its bytes.
-    pub hash: StoreHash,
+    pub hash: Digest,
     /// How many bytes it holds.
     pub bytes: u64,
     /// Whether these bytes were not already in the store.

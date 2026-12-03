@@ -1,6 +1,6 @@
 //! Pinning an entry, so it is never pruned (ADR-0039).
 
-use crate::StoreHash;
+use aethereal_data::Digest;
 use aethereal_data::Plain;
 
 /// Keep the entry `hash` from being pruned: asked of [`Store`](crate::Store), and answered [`Pinned`]. Pinning an entry
@@ -10,7 +10,7 @@ use aethereal_data::Plain;
 pub struct Pin {
     /// The entry.
     #[flag(position)]
-    pub hash: StoreHash,
+    pub hash: Digest,
 }
 
 /// Clear the pin of the entry `hash`: asked of [`Store`](crate::Store), and answered [`Pinned`]. Its names and holds
@@ -20,7 +20,7 @@ pub struct Pin {
 pub struct Unpin {
     /// The entry.
     #[flag(position)]
-    pub hash: StoreHash,
+    pub hash: Digest,
 }
 
 /// What became of a [`Pin`] or an [`Unpin`].

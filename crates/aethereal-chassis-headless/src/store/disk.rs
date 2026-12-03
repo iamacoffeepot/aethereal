@@ -1,7 +1,9 @@
 //! What the native stockroom does to the disk, each blocking on its thread (ADR-0039, ADR-0040, ADR-0054).
 #![allow(clippy::disallowed_methods, reason = "the native host's store owns its directory on disk (ADR-0039)")]
 
-use aethereal_store::{Copied, NamesFile, RecordFile, Shelf, StoreHash, Uncopied, Unkept, module_file};
+use aethereal_data::Digest;
+
+use aethereal_store::{Copied, NamesFile, RecordFile, Shelf, Uncopied, Unkept, module_file};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -31,9 +33,9 @@ const CHUNK_BYTES: usize = 1 << 16;
 /// What a file in `entries/` is, by its name.
 enum Found {
     /// An entry's bytes.
-    Bytes(StoreHash),
+    Bytes(Digest),
     /// An entry's record.
-    Record(StoreHash),
+    Record(Digest),
     /// Neither: a copy or a write a crash cut short.
     Stray,
 }
@@ -41,8 +43,8 @@ enum Found {
 impl Found {
     /// What the file named `name` is.
     fn of(name: &str) -> Self {
-        let record = name.strip_suffix(RECORD).and_then(StoreHash::from_hex);
-        let bytes = StoreHash::from_hex(name);
+        let record = name.strip_suffix(RECORD).and_then(Digest::from_hex);
+        let bytes = Digest::from_hex(name);
         match (record, bytes) {
             (Some(hash), _) => Self::Record(hash),
             (None, Some(hash)) => Self::Bytes(hash),
@@ -52,12 +54,12 @@ impl Found {
 }
 
 /// The file of the bytes of `hash`.
-fn bytes_file(entries: &Path, hash: StoreHash) -> PathBuf {
+fn bytes_file(entries: &Path, hash: Digest) -> PathBuf {
     entries.join(hash.to_string())
 }
 
 /// The file of the record of `hash`.
-fn record_file(entries: &Path, hash: StoreHash) -> PathBuf {
+fn record_file(entries: &Path, hash: Digest) -> PathBuf {
     entries.join(format!("{hash}{RECORD}"))
 }
 
@@ -164,7 +166,7 @@ fn uncopied(kind: ErrorKind) -> Uncopied {
 
 /// Streams `source` into a new file at `part`, hashing as it goes, then syncs it: its hash and how many bytes it held.
 /// A file that grows past `most_bytes` as it is read is too large.
-fn stream(source: &mut File, part: &Path, most_bytes: u64) -> Result<(StoreHash, u64), Uncopied> {
+fn stream(source: &mut File, part: &Path, most_bytes: u64) -> Result<(Digest, u64), Uncopied> {
     let mut copy = File::create(part).map_err(|_| Uncopied::Failed)?;
     let mut hasher = blake3::Hasher::new();
     let mut chunk = vec![0; CHUNK_BYTES];
@@ -185,7 +187,7 @@ fn stream(source: &mut File, part: &Path, most_bytes: u64) -> Result<(StoreHash,
     }
     copy.sync_all().map_err(|_| Uncopied::Failed)?;
 
-    Ok((StoreHash(*hasher.finalize().as_bytes()), bytes))
+    Ok((Digest::from_bytes(*hasher.finalize().as_bytes()), bytes))
 }
 
 /// Reads every record and the names file of the store at `root`, removing on the way an entry without its record, a
@@ -285,7 +287,7 @@ fn sync_dir(_: &Path) -> io::Result<()> {
 
 /// Removes the bytes and the record of each of `hashes` from the store at `root`. One already gone is not missed;
 /// any other that is not removed is told once all have been tried.
-pub fn prune(root: &Path, hashes: &[StoreHash]) -> Result<(), Unkept> {
+pub fn prune(root: &Path, hashes: &[Digest]) -> Result<(), Unkept> {
     let entries = root.join(ENTRIES);
     let mut kept = false;
     for hash in hashes {
@@ -305,7 +307,7 @@ pub fn prune(root: &Path, hashes: &[StoreHash]) -> Result<(), Unkept> {
 /// Copies the entry `hash` of the store at `root` to the launch copy `copy` in `running/`, checking that its bytes
 /// still hash to `hash`, marked executable, and answers its absolute path. It is written beside the launch copy and
 /// renamed into place once whole, verified, and marked, so a file of that name a removal missed is replaced.
-pub fn launch(root: &Path, hash: StoreHash, copy: &str) -> Result<String, Unkept> {
+pub fn launch(root: &Path, hash: Digest, copy: &str) -> Result<String, Unkept> {
     let running = root.join(RUNNING);
     fs::create_dir_all(&running).map_err(|_| Unkept)?;
     let program = running.join(copy);
@@ -323,7 +325,7 @@ pub fn launch(root: &Path, hash: StoreHash, copy: &str) -> Result<String, Unkept
 }
 
 /// Copies `source` to `part`, hashing as it goes, and fails when the copied bytes do not hash to `expected`.
-fn copy_checked(source: &Path, part: &Path, expected: StoreHash) -> io::Result<()> {
+fn copy_checked(source: &Path, part: &Path, expected: Digest) -> io::Result<()> {
     let mut from = File::open(source)?;
     let mut to = File::create(part)?;
     let mut hasher = blake3::Hasher::new();
@@ -338,7 +340,7 @@ fn copy_checked(source: &Path, part: &Path, expected: StoreHash) -> io::Result<(
         hasher.update(&chunk[..read]);
         to.write_all(&chunk[..read])?;
     }
-    let actual = StoreHash(*hasher.finalize().as_bytes());
+    let actual = Digest::from_bytes(*hasher.finalize().as_bytes());
     if actual != expected {
         return Err(io::Error::new(ErrorKind::InvalidData, "stored entry bytes do not match its hash"));
     }
@@ -384,7 +386,7 @@ pub fn open_code(root: &Path, launch: u64) -> Result<String, Unkept> {
 /// `launch`, checking its bytes still hash to it. Each is written beside its target and renamed into place once whole;
 /// one already there is left as it is, since a file named for its hash never changes. It stops at the first that is
 /// not placed; those before it stay placed.
-pub fn place(root: &Path, launch: u64, hashes: &[StoreHash]) -> Result<(), Unkept> {
+pub fn place(root: &Path, launch: u64, hashes: &[Digest]) -> Result<(), Unkept> {
     let code = code_of(root, launch);
     let entries = root.join(ENTRIES);
     for hash in hashes {
@@ -397,7 +399,7 @@ pub fn place(root: &Path, launch: u64, hashes: &[StoreHash]) -> Result<(), Unkep
 
 /// Copies `source`, checked against `hash`, to `file` inside `code`, through a file beside it renamed into place once
 /// whole, and syncs `code`. If `file` is already there, it holds the verified bytes of `hash` and is left untouched.
-fn place_one(source: &Path, code: &Path, file: &Path, hash: StoreHash) -> io::Result<()> {
+fn place_one(source: &Path, code: &Path, file: &Path, hash: Digest) -> io::Result<()> {
     if file.try_exists()? {
         return Ok(());
     }

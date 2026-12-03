@@ -1,6 +1,8 @@
 //! Listing what the store holds (ADR-0039, ADR-0037).
 
-use crate::{StoreHash, StoreName};
+use aethereal_data::Digest;
+
+use crate::StoreName;
 use aethereal_data::Plain;
 
 /// The most entries [`ListStored`] answers when no `limit` is given.
@@ -51,7 +53,7 @@ pub struct Stored {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 pub struct Entry {
     /// The hash of its bytes.
-    pub hash: StoreHash,
+    pub hash: Digest,
     /// The names that point at it, in order: none when every name has moved on.
     pub names: Vec<StoreName>,
     /// How many bytes it holds.

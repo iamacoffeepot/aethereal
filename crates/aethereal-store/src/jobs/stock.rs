@@ -1,8 +1,9 @@
 //! The job that copies a file into the store (ADR-0039).
 
 use crate::stockroom::{Copied, Uncopied};
-use crate::{DropName, Stockroom, StoreHash};
+use crate::{DropName, Stockroom};
 use aethereal_actor::{Fault, Job, Runner, Running};
+use aethereal_data::Digest;
 use aethereal_data::Plain;
 
 /// Copies the file `from` names into the stockroom, hashing it as it copies. The bytes never enter the engine. Private
@@ -37,7 +38,7 @@ pub enum Stocked {
     /// The file is in the stockroom.
     Copied {
         /// The hash of its bytes.
-        hash: StoreHash,
+        hash: Digest,
         /// How many bytes it holds.
         bytes: u64,
     },

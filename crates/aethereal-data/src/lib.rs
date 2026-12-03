@@ -16,6 +16,7 @@ extern crate std;
 mod boundary;
 mod budget;
 pub mod config;
+mod digest;
 mod ephemeral;
 mod error;
 mod field;
@@ -34,6 +35,7 @@ mod shared_str;
 
 pub use boundary::{Bare, Boundary, Decode, Element, Encode, Reader, Writer};
 pub use budget::Budget;
+pub use digest::Digest;
 pub use ephemeral::Ephemeral;
 pub use error::{DecodeError, EncodeError};
 pub use file_path::FilePath;

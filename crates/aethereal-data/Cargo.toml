@@ -7,13 +7,16 @@ publish.workspace = true
 description = "Plain data: the byte layout, the schema vocabulary, and the codec every other piece is expressed in"
 
 [features]
-# `HashMap` and `HashSet` as plain data (ADR-0004). The crate is `no_std` + `alloc` without it.
-std = []
+# `HashMap` and `HashSet` as plain data (ADR-0004), and BLAKE3's runtime choice of SIMD for `Digest::of`. The crate
+# is `no_std` + `alloc` without it.
+std = ["blake3/std"]
 # Plain data as JSON text, from a schema and bytes (ADR-0007).
 json = []
 
 [dependencies]
 aethereal-data-derive = { path = "../aethereal-data-derive" }
+# The hash a `Digest` is (ADR-0014): portable Rust, so it builds `no_std` and for wasm32 too.
+blake3 = { workspace = true }
 
 [lints]
 workspace = true

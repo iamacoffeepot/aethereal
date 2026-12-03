@@ -99,7 +99,7 @@ Store        root, singleton, asked at path::<Store>(()); a hub lists it
 ```
 
 ```rust
-pub struct StoreHash(pub [u8; 32]);   // BLAKE3 of the bytes
+pub use aethereal_data::Digest;     // BLAKE3 of the bytes: the type a blob's hash is (ADR-0014)
 
 impl Carries<CheckIn>  for Store { type Answers = (CheckedIn,); }
 impl Carries<ListStored> for Store { type Answers = (Stored,); }
@@ -109,7 +109,7 @@ impl Carries<Hold>     for Store { type Answers = (Held,); }
 
 pub struct CheckIn { pub path: String, pub name: StoreName }    // a path on the hub's machine
 pub enum CheckedIn {
-    Stored { hash: StoreHash, bytes: u64, fresh: bool },        // `fresh`: these bytes were not already held
+    Stored { hash: Digest, bytes: u64, fresh: bool },           // `fresh`: these bytes were not already held
     Missing,                                                    // nothing at the path
     NotAFile,                                                   // a directory, a device, or a pipe
     TooLarge,                                                   // past `most_file_bytes`
@@ -128,7 +128,7 @@ pub enum CheckedIn {
 pub struct StoreName(String);   // checked at decode: 1 to 128 of ASCII letters, digits, `_`, `-`, and `.`
 
 pub struct Stored { pub entries: Vec<Entry> }   // newest first
-pub struct Entry  { pub hash: StoreHash, pub names: Vec<StoreName>, pub bytes: u64, pub pinned: bool, pub held: bool }
+pub struct Entry  { pub hash: Digest, pub names: Vec<StoreName>, pub bytes: u64, pub pinned: bool, pub held: bool }
 ```
 
 - **A name never spells a hash:** 64 lowercase hexadecimal digits are refused, so text naming a binary is a hash when it spells one (ADR-0040).

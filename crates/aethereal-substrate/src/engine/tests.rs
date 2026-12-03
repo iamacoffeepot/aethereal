@@ -1711,7 +1711,7 @@ fn length(blob: &[u8]) -> u64 {
 }
 
 /// What a holder keeps of a blob with the hash `hash`.
-fn hashed(hash: BlobHash) -> [u8; 32] {
+fn hashed(hash: Digest) -> [u8; 32] {
     hash.bytes()
 }
 
@@ -1725,13 +1725,13 @@ fn a_hash_asked_for_in_a_turn_is_kept_at_the_fold() {
     // Catches a hash a turn computed never kept, one kept before the blobs put in its step are taken in, which loses
     // the hash of a blob put and hashed in one step, and blobs hashed as they are put, which a blob nothing asks the
     // hash of should never pay for.
-    let three = BlobHash::of(&[7; 3]);
+    let three = Digest::of(&[7; 3]);
     let mut engine = holding(1 << 20, &[put(3), hash(), put(4), later(hash())]);
     step(&mut engine);
     assert_eq!(holder(&engine).hashes, [hashed(three)]);
     assert_eq!(engine.blobs.kept_hashes(), [three], "only the blob asked for is hashed");
 
-    let four = BlobHash::of(&[7; 4]);
+    let four = Digest::of(&[7; 4]);
     step(&mut engine);
     assert_eq!(holder(&engine).hashes, [hashed(three), hashed(three), hashed(four)]);
     let mut kept = engine.blobs.kept_hashes();
@@ -1753,8 +1753,8 @@ fn the_engine_keeps_a_hash_it_is_asked_for_between_steps() {
     };
     assert_eq!(engine.blobs.kept_hashes(), []);
 
-    assert_eq!(engine.hash(&blob), Some(BlobHash::of(&[1, 2, 3])));
-    assert_eq!(engine.blobs.kept_hashes(), [BlobHash::of(&[1, 2, 3])]);
+    assert_eq!(engine.hash(&blob), Some(Digest::of(&[1, 2, 3])));
+    assert_eq!(engine.blobs.kept_hashes(), [Digest::of(&[1, 2, 3])]);
 }
 
 #[test]

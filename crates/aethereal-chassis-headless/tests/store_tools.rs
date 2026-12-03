@@ -4,12 +4,13 @@
 
 use aethereal_actor::{Answered, ProtocolRef};
 use aethereal_chassis_headless::Headless;
+use aethereal_data::Digest;
 use aethereal_data::{
     Budget, JsonValue, Plain, Schema, SchemaNodes, from_bytes, from_json, read_json, to_bytes, to_json,
 };
 use aethereal_store::{
-    CheckIn, DEFAULT_LIST_LIMIT, Entry, Held, Hold, ListStored, Pin, Store, StoreHash, StoreName, StoreSettings,
-    StoreTools, StoreToolsConfig, Stored, StoredBinary, StoredShown, Unpin,
+    CheckIn, DEFAULT_LIST_LIMIT, Entry, Held, Hold, ListStored, Pin, Store, StoreName, StoreSettings, StoreTools,
+    StoreToolsConfig, Stored, StoredBinary, StoredShown, Unpin,
 };
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Host};
@@ -154,8 +155,8 @@ fn listed(harness: &mut Harness<Headless>, worker: ProtocolRef<Tooling>) -> Resu
 }
 
 /// The BLAKE3 hash of `bytes`, as the test computes it.
-fn hash_of(bytes: &[u8]) -> StoreHash {
-    StoreHash(*blake3::hash(bytes).as_bytes())
+fn hash_of(bytes: &[u8]) -> Digest {
+    Digest::from_bytes(*blake3::hash(bytes).as_bytes())
 }
 
 /// The name `text`.
@@ -196,7 +197,7 @@ fn check_in_answers_the_hash_the_store_holds_as_lowercase_hex_of_its_blake3_in_j
     let length = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     assert_eq!(answer, StoredBinary { hash: hash_of(&bytes), bytes: length, fresh: true });
     let listed = listed(&mut harness, worker)?;
-    let hashes: Vec<StoreHash> = listed.iter().map(|entry| entry.hash).collect();
+    let hashes: Vec<Digest> = listed.iter().map(|entry| entry.hash).collect();
     assert_eq!(hashes, vec![answer.hash], "the store holds the hash the tool answered");
     let written = to_json(&SchemaNodes::of(&StoredBinary::SHAPE), &bytes_of(&answer), &mut Budget::new(WALK_BYTES));
     let Ok(json) = written else {
@@ -374,13 +375,13 @@ fn list_stored_hides_unkept_entries_by_default_and_shows_them_with_all() -> Resu
         .expect("empty JSON decodes as default ListStored");
     let kept_call = called_with(&mut harness, worker, "list_stored", default_json)?;
     let kept: Stored = output(&mut harness, kept_call);
-    let kept_hashes: Vec<StoreHash> = kept.entries.iter().map(|entry| entry.hash).collect();
+    let kept_hashes: Vec<Digest> = kept.entries.iter().map(|entry| entry.hash).collect();
     assert_eq!(kept_hashes, vec![named.hash, pinned_only.hash, held_only.hash]);
     assert_eq!(kept.omitted, 0);
 
     let all_call = called(&mut harness, worker, "list_stored", &ListStored::all())?;
     let all: Stored = output(&mut harness, all_call);
-    let all_hashes: Vec<StoreHash> = all.entries.iter().map(|entry| entry.hash).collect();
+    let all_hashes: Vec<Digest> = all.entries.iter().map(|entry| entry.hash).collect();
     assert_eq!(all_hashes, vec![named.hash, pinned_only.hash, held_only.hash, superseded.hash]);
     assert_eq!(all.omitted, 0);
 

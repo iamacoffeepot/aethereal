@@ -5,12 +5,13 @@ use super::asked::{Above, Asked};
 use super::refused::Refused;
 use super::seat::{Owing, Seat, delegate_seat_common};
 use super::to::{Leaves, Toward, Vantage};
+use crate::Bytes;
 use crate::{
     ActorRef, Actors, ChildOf, Declared, Due, ErasedActorRef, Fault, Given, Handle, Held, Instances, Keeps, Level,
     Listed, ParentOf, Parented, ProtocolRef, Reachable, Resource, Seated, Table, Time,
 };
 #[cfg(feature = "std")]
-use crate::{BlobHash, Bytes};
+use aethereal_data::Digest;
 use aethereal_data::{ActorPath, Encode, EncodeError, Kind, KindId, PathSegment};
 use alloc::vec::Vec;
 use core::fmt;
