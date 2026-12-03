@@ -6,10 +6,10 @@ pub use table::{Flag, FlagTable, Named};
 
 use table::FieldPath;
 
-use super::field::Within;
 use super::form::Form;
 use super::place::Place;
 use super::{Field, FlagError, FlagName, Parts, Settings, Suggested};
+use crate::field::Within;
 use crate::{JsonPath, KindName};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;

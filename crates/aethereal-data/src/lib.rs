@@ -17,6 +17,7 @@ mod budget;
 pub mod config;
 mod ephemeral;
 mod error;
+mod field;
 mod file_path;
 mod fnv;
 #[cfg(feature = "json")]
@@ -257,7 +258,7 @@ pub use aethereal_data_derive::Key;
 #[doc(hidden)]
 pub mod __derive {
     /// Makes the handle of a settings kind's field, for the emitted handle constants.
-    pub use crate::config::field::field;
+    pub use crate::field::field;
     /// Reads a selector the emitted decode code calls.
     pub use crate::plain::read_selector;
     /// Writes a selector the emitted encode code calls.

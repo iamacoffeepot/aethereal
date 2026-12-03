@@ -7,9 +7,9 @@ use super::connection::{Inflow, Out, Passing, Phase, Returning};
 use super::{Carries, Deadline, Owed, Sending, Serving};
 use crate::Status;
 use crate::http1::body::{Body, Decoded, Progress};
+use crate::request_head::Refusal;
 use crate::stack::actor::{ParkedPart, Standing, Way, held};
 use crate::stack::pooled::put;
-use crate::stack::request_head::Refusal;
 use crate::stack::response_head;
 use crate::stack::{
     BodyPart, Gather, Gathered, InboundPart, InboundParts, LayerList, PartStep, Passed, Refused, Response, Taker,

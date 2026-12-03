@@ -23,6 +23,7 @@ mod client;
 #[cfg(feature = "fuzz")]
 pub mod fuzz;
 mod http1;
+mod request_head;
 mod router;
 pub mod stack;
 

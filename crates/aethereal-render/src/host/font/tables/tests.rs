@@ -4,7 +4,7 @@
 use super::head::LocaOffsets;
 use super::*;
 use crate::font::Font;
-use crate::font::kerning::Kerning;
+use crate::kerning::Kerning;
 
 /// Each of `values`, as 16 bits big-endian.
 fn words(values: &[u16]) -> Vec<u8> {

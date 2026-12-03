@@ -5,10 +5,10 @@
 //! measures a text, laid out as the renderer lays it out, in its own turn. What is asked is checked here; what is kept
 //! is the render root's.
 
-pub(crate) mod carets;
-pub(crate) mod faces;
-pub(crate) mod layout;
-pub(crate) mod measure;
+mod carets;
+mod faces;
+mod layout;
+mod measure;
 
 use crate::font::FontRefused;
 use crate::font::{BASE_PIXELS_PER_EM, DEFAULT_PADDING};

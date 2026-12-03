@@ -1,13 +1,11 @@
 //! Fonts (ADR-0052): font metrics and error types shared with guests, plus host-side TrueType reading, outlines, and
 //! multi-channel signed distance fields.
 
-pub(crate) mod kerning;
-pub(crate) mod metrics;
 pub mod shape;
 
+pub use crate::metrics::{Metrics, MetricsMalformed};
 use aethereal_data::Plain;
 use core::ops::RangeInclusive;
-pub use metrics::{Metrics, MetricsMalformed};
 
 #[cfg(feature = "host")]
 pub use crate::host::font::{Drawing, Font, bitmap, msdf, outline};

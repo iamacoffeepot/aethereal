@@ -3,8 +3,8 @@
 //! sorted, each entry once, and searched by halves: a few comparisons a pair even in a font that kerns thousands, and a
 //! shape that is written as it is held.
 
-use super::MetricsMalformed;
-use super::metrics::codec::{Reader, Writer};
+use crate::font::MetricsMalformed;
+use crate::metrics::codec::{Reader, Writer};
 
 /// The pairs a font kerns: lookups, each applied in turn, their adjustments summed. Each lookup is subtables, of
 /// which the first that holds a pair adjusts it.

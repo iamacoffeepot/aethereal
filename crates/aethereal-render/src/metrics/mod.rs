@@ -6,8 +6,8 @@
 pub mod cmap;
 pub mod codec;
 
-use super::kerning::Kerning;
-use super::{GlyphId, LineMetrics, UNITS_PER_EM};
+use crate::font::{GlyphId, LineMetrics, UNITS_PER_EM};
+use crate::kerning::Kerning;
 use cmap::CharacterMap;
 use codec::{Reader, Writer};
 

@@ -15,8 +15,10 @@ mod guest;
 #[cfg(feature = "host")]
 mod host;
 pub mod instances;
+mod kerning;
 pub mod mark;
 pub mod mesh;
+mod metrics;
 pub mod pass;
 pub mod placement;
 pub mod program;

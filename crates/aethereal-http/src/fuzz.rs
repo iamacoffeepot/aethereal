@@ -3,7 +3,7 @@
 use crate::cgi;
 use crate::client::parse as response_head;
 use crate::http1::head::{self, Ends};
-use crate::stack::request_head;
+use crate::request_head;
 
 /// Exercises every HTTP/1.1 head parser on `buffer` within `most_head_bytes`, checking that none panics or hangs.
 pub fn parse_heads(buffer: &[u8], most_head_bytes: u32) {

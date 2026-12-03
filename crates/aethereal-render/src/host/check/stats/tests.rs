@@ -4,8 +4,7 @@
 use super::*;
 use crate::frame::FrameId;
 use crate::pass::{Compute, Main};
-use crate::stats::budget::refresh_nanos;
-use crate::stats::budget::{FALLBACK_REFRESH_MILLIHERTZ, FrameBudget};
+use crate::stats::{FALLBACK_REFRESH_MILLIHERTZ, FrameBudget, refresh_nanos};
 
 #[test]
 fn a_refresh_in_millihertz_is_a_second_over_it_and_none_is_the_fallback() {

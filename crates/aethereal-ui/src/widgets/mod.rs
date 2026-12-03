@@ -16,7 +16,7 @@ mod slider;
 mod svg;
 mod tabs;
 mod text;
-pub(crate) mod text_input;
+mod text_input;
 mod toggle;
 mod tooltip;
 

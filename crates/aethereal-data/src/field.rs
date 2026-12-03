@@ -1,7 +1,7 @@
 //! A handle naming one field of a settings kind, or one field of an element of a settings kind that is a sequence
 //! (ADR-0028).
 
-use super::settings::{Members, Sole};
+use crate::config::{Members, Sole};
 use alloc::vec::Vec;
 use core::fmt;
 use core::marker::PhantomData;

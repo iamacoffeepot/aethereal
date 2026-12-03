@@ -123,6 +123,7 @@ mod child;
 mod desk;
 mod drag;
 mod draw;
+mod edit;
 mod fonts;
 mod input;
 mod layout;

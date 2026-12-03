@@ -3,10 +3,10 @@
 
 use crate::font::Font;
 use crate::font::GlyphId;
-use crate::font::metrics::codec::Writer;
-use crate::font::metrics::*;
 use crate::host::font::tests::{NOTO, noto};
 use crate::host::text::faces::{MONO, SANS};
+use crate::metrics::codec::Writer;
+use crate::metrics::*;
 
 /// Metrics of 3 glyphs, mapping the characters of each of `groups` (first, last, first glyph) and kerning each of
 /// `pairs` (left, right, adjustment) in one listed subtable, as `encode` writes them.
