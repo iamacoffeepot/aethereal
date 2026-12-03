@@ -10,9 +10,13 @@ use aethereal_ui::{Border, Style};
 /// length rather than scanned.
 pub const PROSE_PIXELS: f32 = 14.0;
 
+/// How large a code block's language label is, in logical pixels: a caption three steps below the body, so it names
+/// the code without competing with it.
+pub const CODE_LABEL_PIXELS: f32 = 11.0;
+
 /// The style set markdown is built with in `palette`: the library's, with every text in the monospace face, its body
 /// at [`PROSE_PIXELS`]; its text and emphasis in the palette's text ink, its code in the median's over an inset
-/// surface, its tables on the palette's sheet and band surfaces, its links in the link's, its rules and quote bars
+/// surface under a caption of its language in the faint ink at [`CODE_LABEL_PIXELS`], its tables on the palette's sheet and band surfaces, its links in the link's, its rules and quote bars
 /// in the divider ink, and highlighted code in the palette's [`syntax`].
 #[must_use]
 pub fn prose(palette: &Palette) -> Prose {
@@ -32,6 +36,13 @@ pub fn prose(palette: &Palette) -> Prose {
         headings: [heading(first), heading(second), heading(third)],
         code_panel: Style { background: inset, border: Border { width: 1.0, colour: divider }, ..inks.code_panel },
         code: Style { colour: code, ..body(inks.code) },
+        code_label: Style {
+            font: Font::Mono,
+            font_size: CODE_LABEL_PIXELS,
+            colour: palette.ink(Ink::Faint),
+            ..inks.code_label
+        },
+        code_divider: Style { background: divider, ..inks.code_divider },
         marker: Style { shrink: 0.0, ..body(inks.marker) },
         table: Style { background: divider, border: Border { width: 1.0, colour: divider }, ..inks.table },
         head_cell: Style { background: band, ..body(inks.head_cell) },
@@ -79,9 +90,9 @@ pub fn syntax(palette: &Palette) -> Syntax {
 
 #[cfg(test)]
 mod tests {
-    use super::prose;
+    use super::{CODE_LABEL_PIXELS, PROSE_PIXELS, prose};
     use crate::palette::{Ink, Opacity, Palette, Surface, Theme};
-    use aethereal_render::text::{Slant, Weight};
+    use aethereal_render::text::{Font, Slant, Weight};
 
     #[test]
     fn prose_derives_emphasis_and_surfaces_from_light_and_dark_palettes() {
@@ -94,6 +105,23 @@ mod tests {
             assert_eq!(inks.code_panel.background, palette.surface(Surface::Inset));
             assert_eq!(inks.head_cell.background, palette.surface(Surface::Band));
             assert_eq!(inks.cell.background, palette.surface(Surface::Sheet));
+        }
+    }
+
+    #[test]
+    fn a_code_blocks_language_label_is_a_quiet_caption_in_each_palettes_faint_ink() {
+        // Catches the label left at the library's dark-panel grey, which is unread on Bloom's light ground and off-key
+        // on every theme; a label as loud as the code beneath it; and a label in the body's face rather than the code's.
+        for theme in [Theme::Lichen, Theme::Slate, Theme::Stone, Theme::Bloom] {
+            let palette = Palette::new(theme);
+            let built = prose(&palette);
+            let label = &built.inks().code_label;
+            assert_eq!(label.colour, palette.ink(Ink::Faint), "{theme:?}");
+            assert_ne!(label.colour, built.inks().code.colour, "{theme:?}");
+            assert_eq!(label.font, Font::Mono, "{theme:?}");
+            assert_eq!(label.font_size, CODE_LABEL_PIXELS, "{theme:?}");
+            assert!(label.font_size < PROSE_PIXELS, "{theme:?}");
+            assert_eq!(built.inks().code_divider.background, palette.ink(Ink::Divider), "{theme:?}");
         }
     }
 

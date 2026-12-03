@@ -263,7 +263,7 @@ impl Reading {
             }
             Tag::CodeBlock(kind) => {
                 let language = match kind {
-                    CodeBlockKind::Fenced(language) => language.split_whitespace().next().unwrap_or("").to_owned(),
+                    CodeBlockKind::Fenced(info) => language(&info).to_lowercase(),
                     CodeBlockKind::Indented => String::new(),
                 };
                 self.open_leaf(Leaf::Code { language, code: String::new() });
@@ -546,4 +546,12 @@ fn plain_text(body: &Body) -> String {
         Body::Image { alt, .. } => alt.clone(),
         Body::Rule | Body::List { .. } | Body::Quote(_) | Body::Table { .. } => String::new(),
     }
+}
+
+/// The language a fence's info string names: its first word, cut before any comma, so `rust,ignore` and
+/// `rust title=main.rs` both name `rust`; empty for none.
+fn language(info: &str) -> &str {
+    let word = info.split_whitespace().next().unwrap_or("");
+
+    word.split(',').next().unwrap_or("").trim()
 }

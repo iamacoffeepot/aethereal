@@ -9,10 +9,10 @@
 use super::highlight::highlighted;
 use super::{Body, Images, Inks, Inline, Leads, Look, Numbering};
 use crate::input::{Event, Raises};
-use crate::style::{Style, Track};
+use crate::style::{Edges, Space, Style, Track};
 use crate::tree::{Node, Segment};
 use crate::widget::Axis;
-use crate::widgets::{Column, Flow, Grid, Link, Picture, Rich, Row, Scroll};
+use crate::widgets::{Column, Flow, Grid, Link, Picture, Rich, Row, Scroll, Text};
 use aethereal_render::text::{Colour, Font, Run, Weight};
 
 /// What blocks are built with: the style set, the pictures the caller decoded for images by their sources, and the
@@ -130,13 +130,7 @@ fn made<'body, E: Event>(body: &'body Body, segment: Segment, kit: Kit<'body, E>
             let at = usize::from(*level).clamp(1, inks.headings.len()) - 1;
             rich(text, (segment, &inks.headings[at], inks.heading_weight), inks, link)
         }
-        Body::Code { language, code } => {
-            let code = text(highlighted(language, code, inks), Vec::new(), Flow::Unbroken, link);
-            let code = Node::new(Segment::Place(0), code, inks.code.clone(), Vec::new());
-            let across = Scroll { axis: Axis::Row, ..Scroll::down() };
-            let scroll = Node::new(Segment::Place(0), across, Style::default(), vec![code]);
-            Node::new(segment, Column, inks.code_panel.clone(), vec![scroll])
-        }
+        Body::Code { language, code } => code_panel(language, code, segment, inks, link),
         Body::Table { head, rows } => table(head, rows, segment, inks, link),
         Body::Rule => Node::new(segment, Column, inks.rule.clone(), Vec::new()),
         Body::Image { alt, source } => images.get(source).map_or_else(
@@ -173,6 +167,33 @@ fn made<'body, E: Event>(body: &'body Body, segment: Segment, kit: Kit<'body, E>
     };
 
     Made::Leaf(node)
+}
+
+/// A code block at `segment`: a column on its panel of the language its fence names as a label of its own, when it
+/// names one, and the code in a monospace `Rich`, unbroken, in a scroll across. The label is a `Text` apart from the
+/// code's, so a selection made within the code never takes it, and a block whose fence names no language has none,
+/// taking no room for it.
+fn code_panel<E: Event>(language: &str, code: &str, segment: Segment, inks: &Inks, link: Raises<E>) -> Node {
+    let code = text(highlighted(language, code, inks), Vec::new(), Flow::Unbroken, link);
+    let code = Node::new(Segment::Place(0), code, inks.code.clone(), Vec::new());
+    let across = Scroll { axis: Axis::Row, ..Scroll::down() };
+    if language.is_empty() {
+        let scroll = Node::new(Segment::Place(0), across, Style::default(), vec![code]);
+        return Node::new(segment, Column, inks.code_panel.clone(), vec![scroll]);
+    }
+
+    // Move the panel's padding onto the header and code body so the divider stretches edge-to-edge across the panel.
+    let pad = inks.code_panel.padding;
+    let panel = Style { padding: Edges::all(Space::Pixels(0.0)), ..inks.code_panel.clone() };
+    let label_style = Style {
+        padding: Edges { left: pad.left, right: pad.right, ..inks.code_label.padding },
+        ..inks.code_label.clone()
+    };
+    let label = Node::new(Segment::Place(0), Text::new(language), label_style, Vec::new());
+    let divider = Node::new(Segment::Place(1), Column, inks.code_divider.clone(), Vec::new());
+    let scroll = Node::new(Segment::Place(2), across, Style { padding: pad, ..Style::default() }, vec![code]);
+
+    Node::new(segment, Column, panel, vec![label, divider, scroll])
 }
 
 /// The alt text `alt` of an image at `segment` whose picture the caller has not decoded, in the image colour.
