@@ -6,10 +6,11 @@
 //! ADR-0028, in [`config`].
 
 #![no_std]
+#![forbid(unsafe_code)]
 
 extern crate alloc;
 extern crate self as aethereal_data;
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", test))]
 extern crate std;
 
 mod boundary;
@@ -19,6 +20,7 @@ mod ephemeral;
 mod error;
 mod field;
 mod file_path;
+mod fixed_str;
 mod fnv;
 #[cfg(feature = "json")]
 mod json;
@@ -27,12 +29,14 @@ mod kind;
 mod path;
 mod plain;
 mod schema;
+mod shared_str;
 
 pub use boundary::{Bare, Boundary, Decode, Element, Encode, Reader, Writer};
 pub use budget::Budget;
 pub use ephemeral::Ephemeral;
 pub use error::{DecodeError, EncodeError};
 pub use file_path::FilePath;
+pub use fixed_str::{FixedStr, TooLong};
 pub use fnv::Fnv;
 #[cfg(feature = "json")]
 pub use json::escape::write as write_json_string;
@@ -55,6 +59,7 @@ pub use schema::{
     AnswerKey, Answered, DEPTH_LIMIT, Field, FieldBytes, FieldNode, Fields, FieldsNode, Float, Integer, NamedFields,
     NamedSchema, NamedValue, ProtocolSet, Schema, SchemaFault, SchemaNode, SchemaNodes, Shape, Variant, VariantNode,
 };
+pub use shared_str::Str;
 
 /// Derives `Schema`, the codec over every boundary, and `Plain` from one field list (ADR-0004).
 ///
