@@ -1,5 +1,6 @@
-use super::{Made, bootstrap, spec, volumes};
+use super::{Made, bootstrap, command, spec, volumes};
 use crate::Bearer;
+use crate::sessions::effort::Effort;
 use crate::sessions::record::Conversation;
 use crate::sessions::settings::SessionsSettings;
 use crate::{Label, Variable};
@@ -34,7 +35,7 @@ fn a_session_s_container_is_written_from_the_settings_and_the_session_alone() {
     let env = vec![Variable { name: String::from("TOKEN"), value: String::from("t") }];
     let bearer = Bearer([0xab; 16]);
     let drop_box = String::from("/srv/store/drops/7");
-    let made = Made { session: 7, run: 2, conversation: &conversation, env, bearer, drop_box };
+    let made = Made { session: 7, run: 2, conversation: &conversation, effort: None, env, bearer, drop_box };
     let Ok(spec) = spec(&settings(), made) else {
         panic!("the settings' labels are labels");
     };
@@ -129,6 +130,7 @@ fn empty_sccache_url_omits_sccache_environment_variables() {
             session: 7,
             run: 2,
             conversation: &Conversation::Begun(String::from("0f4c2a9e-5b1d-4e3f-8a7b-6c5d4e3f2a1b")),
+            effort: None,
             env: Vec::new(),
             bearer: Bearer([0xab; 16]),
             drop_box: String::from("/srv/store/drops/7"),
@@ -139,4 +141,27 @@ fn empty_sccache_url_omits_sccache_environment_variables() {
     let body = container.body().expect("container body serializes");
     assert!(!body.contains("RUSTC_WRAPPER"), "RUSTC_WRAPPER must be omitted when sccache_url is empty: {body}");
     assert!(!body.contains("SCCACHE_WEBDAV_"), "SCCACHE_WEBDAV_* must be omitted when sccache_url is empty: {body}");
+}
+
+#[test]
+fn a_session_s_own_effort_wins_over_the_settings_and_neither_leaves_claude_code_its_default() {
+    // Catches the settings' effort given over the one a session was opened with, an effort given when neither names
+    // one, so Claude Code's own default is overridden by a guess, and one given apart from its flag or spelled
+    // otherwise than Claude Code takes it.
+    let with = |effort| SessionsSettings { effort, ..settings() };
+    let cases = [
+        (None, None, None),
+        (Some(Effort::High), None, Some("high")),
+        (None, Some(Effort::Xhigh), Some("xhigh")),
+        (Some(Effort::High), Some(Effort::Low), Some("low")),
+        (Some(Effort::Low), Some(Effort::Max), Some("max")),
+    ];
+    for (settings_effort, session_effort, expected) in cases {
+        let words = command(&with(settings_effort), &Conversation::Unbegun, session_effort);
+        let at = words.iter().position(|word| word == "--effort");
+        let given = at.and_then(|at| words.get(at + 1)).map(String::as_str);
+        assert_eq!(given, expected, "settings {settings_effort:?}, session {session_effort:?}: {words:?}");
+        let flags = words.iter().filter(|word| *word == "--effort").count();
+        assert_eq!(flags, usize::from(expected.is_some()), "{words:?}");
+    }
 }

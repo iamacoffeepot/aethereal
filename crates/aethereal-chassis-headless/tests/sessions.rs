@@ -23,10 +23,10 @@ use aethereal_link::{
 use aethereal_mcp::Mcp;
 use aethereal_sessions::{
     Archive, Archived, AwakeSession, BOOTSTRAP_FAILED, Bearer, Chat, Chatted, Connection as Housed, Conversation,
-    Docker, DockerSettings, Ended, Entry, Hibernate, Hibernated, Index, Interrupt, Interrupted, Joined, ListSessions,
-    NewSession, Note, Numbered, Opened, ReadTranscript, Record, Refusal, Repository, Said, Say, SessionRow, Sessions,
-    SessionsListed, SessionsSettings, SessionsTools, ShowAsk, ShowDeclined, ShowEvents, ShowSessions, Speaker,
-    Standing, State, Transcribed, Transcript, Unbootstrapped, Unfound, Wake,
+    Docker, DockerSettings, Effort, Ended, Entry, Hibernate, Hibernated, Index, Interrupt, Interrupted, Joined,
+    ListSessions, NewSession, Note, Numbered, Opened, ReadTranscript, Record, Refusal, Repository, Said, Say,
+    SessionRow, Sessions, SessionsListed, SessionsSettings, SessionsTools, ShowAsk, ShowDeclined, ShowEvents,
+    ShowSessions, Speaker, Standing, State, Transcribed, Transcript, Unbootstrapped, Unfound, Wake,
 };
 use aethereal_store::{Store, StoreSettings};
 use aethereal_substrate::harness::{Harness, Unheard};
@@ -888,7 +888,7 @@ fn caller(harness: &mut Harness<Headless>) -> Result<&Caller, Unheard> {
 /// Opens a session named `name`, and answers its number once it runs.
 fn open(harness: &mut Harness<Headless>, daemon: &mut Daemon, name: &str) -> Result<u32, Unheard> {
     let before = caller(harness)?.opened.len();
-    order(harness, &Order::New(NewSession { name: String::from(name) }))?;
+    order(harness, &Order::New(NewSession { name: String::from(name), effort: None }))?;
     until(harness, daemon, |caller, _| caller.opened.len() > before);
     let Some(Opened::Open(session)) = caller(harness)?.opened.last().cloned() else {
         panic!("the session opens: {:?}", caller(harness)?.opened);
@@ -1085,7 +1085,7 @@ fn a_session_or_a_wake_past_the_most_awake_is_refused_naming_the_awake_sessions_
     let mut daemon = Daemon::new("limit");
     let mut harness = hub(&daemon, daemon.sessions(1, 3600))?;
     let first = open(&mut harness, &mut daemon, "first")?;
-    order(&mut harness, &Order::New(NewSession { name: String::from("second") }))?;
+    order(&mut harness, &Order::New(NewSession { name: String::from("second"), effort: None }))?;
     until(&mut harness, &mut daemon, |caller, _| caller.opened.len() == 2);
     let refused = caller(&mut harness)?.opened.last().cloned();
     let awake = |session: u32, name: &str| vec![AwakeSession { session, name: String::from(name) }];
@@ -1565,7 +1565,7 @@ fn a_wake_runs_its_bootstrap_container_first_and_claude_code_s_only_once_that_on
     let mut daemon = Daemon::new("bootstrap");
     let mut harness = hub(&daemon, daemon.sessions(4, 3600))?;
     daemon.bootstraps = Bootstraps::Running;
-    order(&mut harness, &Order::New(NewSession { name: String::from("bootstrap") }))?;
+    order(&mut harness, &Order::New(NewSession { name: String::from("bootstrap"), effort: None }))?;
     until(&mut harness, &mut daemon, |_, daemon| daemon.bootstrap_runs(0));
     let bootstrap = daemon.bootstrap(0);
     let number = say(&mut harness, &mut daemon, 1, "early")?;
@@ -1612,7 +1612,7 @@ fn a_bootstrap_container_that_exits_with_any_other_code_is_a_failed_start_holdin
     let settings = SessionsSettings { lost: String::from(LOST), ..daemon.sessions(4, 3600) };
     let mut harness = hub(&daemon, settings)?;
     daemon.bootstraps = Bootstraps::Running;
-    order(&mut harness, &Order::New(NewSession { name: String::from("unbootstrapped") }))?;
+    order(&mut harness, &Order::New(NewSession { name: String::from("unbootstrapped"), effort: None }))?;
     until(&mut harness, &mut daemon, |_, daemon| daemon.bootstrap_runs(0));
     let first = daemon.bootstrap(0);
     say(&mut harness, &mut daemon, 1, "one")?;
@@ -1656,7 +1656,7 @@ fn a_bootstrap_container_docker_cannot_make_or_start_is_a_failed_start_and_makes
         let mut daemon = Daemon::new(test);
         daemon.refuses = refuse;
         let mut harness = hub(&daemon, daemon.sessions(4, 3600))?;
-        order(&mut harness, &Order::New(NewSession { name: String::from(test) }))?;
+        order(&mut harness, &Order::New(NewSession { name: String::from(test), effort: None }))?;
         until(&mut harness, &mut daemon, |caller, _| !caller.opened.is_empty());
         until_state(&mut harness, &mut daemon, 1, State::Hibernating)?;
 
@@ -1721,7 +1721,7 @@ fn a_failed_start_and_the_lines_it_held_are_kept_and_shown_while_the_hub_starts_
     let settings = daemon.sessions(4, 3600);
     let mut harness = hub(&daemon, settings.clone())?;
     daemon.bootstraps = Bootstraps::Running;
-    order(&mut harness, &Order::New(NewSession { name: String::from("unread") }))?;
+    order(&mut harness, &Order::New(NewSession { name: String::from("unread"), effort: None }))?;
     until(&mut harness, &mut daemon, |_, daemon| daemon.bootstrap_runs(0));
     let first = daemon.bootstrap(0);
     let number = say(&mut harness, &mut daemon, 1, "one")?;
@@ -1761,7 +1761,7 @@ fn a_session_holding_unread_lines_whose_next_start_fails_before_it_runs_holds_th
     let settings = daemon.sessions(4, 3600);
     let mut harness = hub(&daemon, settings)?;
     daemon.bootstraps = Bootstraps::Running;
-    order(&mut harness, &Order::New(NewSession { name: String::from("unstarted") }))?;
+    order(&mut harness, &Order::New(NewSession { name: String::from("unstarted"), effort: None }))?;
     until(&mut harness, &mut daemon, |_, daemon| daemon.bootstrap_runs(0));
     let first = daemon.bootstrap(0);
     let one = say(&mut harness, &mut daemon, 1, "one")?;
@@ -1840,6 +1840,40 @@ enum Away {
     Goes,
 }
 
+#[test]
+fn a_session_s_own_effort_reaches_each_of_its_containers_through_a_hub_that_starts_again() -> Result<(), Unheard> {
+    // Catches an effort `new_session` names that never reaches Claude Code's command, so the session spends the
+    // settings'; one not kept in the session's record, so a hub that starts again wakes it on the settings'; and a
+    // session opened with none that does not spend the settings'.
+    let mut daemon = Daemon::new("effort");
+    let settings = SessionsSettings { effort: Some(Effort::Low), ..daemon.sessions(4, 3600) };
+    let mut harness = hub(&daemon, settings.clone())?;
+    order(&mut harness, &Order::New(NewSession { name: String::from("own"), effort: Some(Effort::Max) }))?;
+    until(&mut harness, &mut daemon, |caller, _| !caller.opened.is_empty());
+    let first = daemon.claude(0);
+    let body = daemon.body(&first);
+    assert!(body.contains(r#""--effort","max""#), "its own effort: {body}");
+    let other = open(&mut harness, &mut daemon, "settings")?;
+    let body = daemon.body(&daemon.claude(1));
+    assert!(body.contains(r#""--effort","low""#), "the settings' effort: {body}");
+    until(&mut harness, &mut daemon, |_, daemon| matches!(kept(daemon, other), Some(Standing::Awake { run: 1, .. })));
+    drop(harness);
+    daemon.connections.clear();
+    daemon.containers.remove(&first);
+
+    let mut harness = hub(&daemon, settings)?;
+    let Opened::Open(woken) = wake(&mut harness, &mut daemon, 1)? else {
+        panic!("the session wakes");
+    };
+    assert_eq!((woken.session, woken.container), (1, Housed::Attached));
+    let body = daemon.body(&daemon.claude(2));
+    assert!(body.contains(r#""--effort","max""#), "its own effort, kept in its record: {body}");
+    assert!(!body.contains(r#""--effort","low""#), "{body}");
+    assert_eq!(other, 2);
+
+    Ok(())
+}
+
 /// Kills a hub while the bootstrap container of a new session's first run runs, once its record names it on disk, and
 /// does with that container what `away` says while no hub runs: answers a hub started again on what the killed one
 /// left, the fake daemon, and the bootstrap container's id.
@@ -1848,7 +1882,7 @@ fn killed_bootstrapping(test: &str, away: Away) -> Result<(Harness<Headless>, Da
     let settings = daemon.sessions(4, 3600);
     let mut harness = hub(&daemon, settings.clone())?;
     daemon.bootstraps = Bootstraps::Running;
-    order(&mut harness, &Order::New(NewSession { name: String::from("killed") }))?;
+    order(&mut harness, &Order::New(NewSession { name: String::from("killed"), effort: None }))?;
     until(&mut harness, &mut daemon, |_, daemon| daemon.bootstrap_runs(0));
     let bootstrap = daemon.bootstrap(0);
     let recorded = |daemon: &Daemon| matches!(kept(daemon, 1), Some(Standing::Bootstrapping { run: 1, .. }));
@@ -1953,7 +1987,7 @@ fn a_start_the_hub_s_repository_cannot_serve_is_refused_before_any_container_is_
     let settings = SessionsSettings { git_url: String::from("http://127.0.0.1:9/git"), ..daemon.sessions(4, 3600) };
     let mut harness = hub(&daemon, settings)?;
     order(&mut harness, &Order::Repository(Repository::Unmade))?;
-    order(&mut harness, &Order::New(NewSession { name: String::from("unserved") }))?;
+    order(&mut harness, &Order::New(NewSession { name: String::from("unserved"), effort: None }))?;
     until(&mut harness, &mut daemon, |caller, _| !caller.opened.is_empty());
     until_state(&mut harness, &mut daemon, 1, State::Hibernating)?;
 
@@ -2557,6 +2591,7 @@ fn with_no_index_there_are_no_sessions_whatever_else_save_holds() -> Result<(), 
         conversation: Conversation::Unbegun,
         runs: 1,
         kept: Standing::Hibernating,
+        effort: None,
     };
     let Ok(bytes) = to_bytes(&record) else {
         panic!("a record encodes");
@@ -3353,7 +3388,7 @@ fn a_session_runs_on_the_machines_own_daemon_and_claude() -> Result<(), Unheard>
         });
     };
 
-    harness.tell(caller_ref, &Order::New(NewSession { name: String::from("live") }))?;
+    harness.tell(caller_ref, &Order::New(NewSession { name: String::from("live"), effort: None }))?;
     wait(&mut harness, &mut |caller| !caller.opened.is_empty());
     let opened = caller(&mut harness)?.opened.clone();
     report("new_session", &format!("{opened:?}"));

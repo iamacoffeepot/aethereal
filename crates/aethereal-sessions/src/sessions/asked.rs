@@ -7,6 +7,7 @@ use super::asks::{
     Opened, ReadTranscript, Refusal, Refuses, Said, Say, Transcribed, Wake,
 };
 use super::chat::Chat;
+use super::effort::Effort;
 use super::row::State;
 use super::saves::Indexed;
 use super::session::{Activity, Life, Session, Then};
@@ -25,6 +26,7 @@ pub(super) enum Waiting {
     New {
         held: Held<Opened>,
         name: String,
+        effort: Option<Effort>,
     },
     Say {
         held: Held<Said>,
@@ -75,7 +77,7 @@ impl Sessions {
         turn: &mut Turn<'_, Self>,
     ) -> Result<Later<Opened>, Fault> {
         let (held, later) = turn.hold();
-        self.take(turn, Waiting::New { held, name: new.name })?;
+        self.take(turn, Waiting::New { held, name: new.name, effort: new.effort })?;
 
         Ok(later)
     }
@@ -175,7 +177,7 @@ impl Sessions {
             Phase::Ready { .. } => {}
         }
         match waiting {
-            Waiting::New { held, name } => self.open(turn, Asker::Caller(held), name)?,
+            Waiting::New { held, name, effort } => self.open(turn, Asker::Caller(held), name, effort)?,
             Waiting::Say { held, session, text } => {
                 let said = self.say(turn, session, Speaker::Caller, text)?;
                 turn.answer(held, &said)?;
@@ -197,14 +199,20 @@ impl Sessions {
         self.flush(turn)
     }
 
-    /// Opens a session named `name`, numbered after every other, its first container started: `opener` is answered
-    /// once it runs, or why not.
-    pub(super) fn open(&mut self, turn: &mut Turn<'_, Self>, opener: Asker<Opened>, name: String) -> Result<(), Fault> {
+    /// Opens a session named `name`, its Claude Code spending `effort` on each turn, none for the settings', numbered
+    /// after every other, its first container started: `opener` is answered once it runs, or why not.
+    pub(super) fn open(
+        &mut self,
+        turn: &mut Turn<'_, Self>,
+        opener: Asker<Opened>,
+        name: String,
+        effort: Option<Effort>,
+    ) -> Result<(), Fault> {
         if let Err(why) = self.may_start() {
             return self.reply(turn, opener, &Opened::Refused(why));
         }
         let session = self.held.keys().next_back().map_or(1, |last| last + 1);
-        self.held.insert(session, Session::new(name, opener));
+        self.held.insert(session, Session::new(name, effort, opener));
         self.indexed = Indexed::Changed;
         self.start(session);
 

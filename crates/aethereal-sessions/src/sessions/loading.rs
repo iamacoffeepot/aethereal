@@ -75,7 +75,7 @@ impl Sessions {
             (Phase::Reading { mut reading, waiting }, Loading::Record { session }) => {
                 if let Read::Bytes(bytes) = read {
                     // A record is written whole, so one that does not read is not this hub's: its session is left out.
-                    if let Ok(record) = from_bytes::<Record>(&bytes, &mut Budget::new(MOST_RECORD_BYTES)) {
+                    if let Ok(record) = Record::read(&bytes, MOST_RECORD_BYTES) {
                         reading.records.insert(session, record);
                     }
                 }
@@ -190,8 +190,8 @@ impl Sessions {
                 | Standing::Bootstrapping { .. } => Life::Hibernating { gone: Gone::Lost },
             };
             let transcript = transcripts.remove(&session).unwrap_or_default();
-            let Record { name, conversation, runs, .. } = record;
-            self.held.insert(session, Session { name, conversation, runs, transcript, life });
+            let Record { name, conversation, runs, effort, .. } = record;
+            self.held.insert(session, Session { name, conversation, effort, runs, transcript, life });
         }
 
         self.watching.open(turn, docker.protocol(), Events { label: self.settings.hub_label() }, ())?;

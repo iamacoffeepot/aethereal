@@ -290,7 +290,8 @@ impl Sessions {
                     watcher.tabs.remove(&session);
                 }
             }
-            Chat::New { name } => self.open(turn, Asker::Engine { engine, chat: asked }, name)?,
+            // A trusted engine's chat names no effort: its session spends the settings'.
+            Chat::New { name } => self.open(turn, Asker::Engine { engine, chat: asked }, name, None)?,
             Chat::Archive { session } => self.archive(turn, Asker::Engine { engine, chat: asked }, session)?,
             Chat::Hibernate { session } => {
                 let hibernated = self.hibernate(turn, session)?;

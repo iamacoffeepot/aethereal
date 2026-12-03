@@ -222,7 +222,9 @@ impl Tool for SessionsTools {
                  Code runs in it, its start script having readied its work tree: its number, which every other session \
                  tool names it by. The name is only shown. Refused when as many sessions are awake as may, naming the \
                  awake ones: hibernate one first; and when its start fails, saying why, the session then hibernating \
-                 and listed so, holding any line said to it meanwhile, until a line or `wake_session` starts it again.",
+                 and listed so, holding any line said to it meanwhile, until a line or `wake_session` starts it again. \
+                 `effort` is the effort its Claude Code spends on each turn, kept for its every run: left out for the \
+                 hub's setting `sessions.effort`, and Claude Code's own default when that names none.",
                 Output::Value(SchemaNodes::of(&SessionRow::SHAPE)),
             ),
             ToolSheet::of::<Say>(
