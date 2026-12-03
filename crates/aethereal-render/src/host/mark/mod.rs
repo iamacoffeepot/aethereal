@@ -52,14 +52,13 @@ pub struct Field {
 ///
 /// # Errors
 ///
-/// Why it was refused: bytes past [`MOST_MARK_BYTES`], not UTF-8, or what [`svg::read`] and [`field`] refuse.
-pub fn make(svg: &[u8]) -> Result<Field, MarkRefused> {
+/// Why it was refused: bytes past [`MOST_MARK_BYTES`], or what [`svg::read`] and [`field`] refuse.
+pub fn make(svg: &str) -> Result<Field, MarkRefused> {
     let bytes = svg.len() as u64;
     if bytes > MOST_MARK_BYTES {
         return Err(MarkRefused::TooLarge { bytes, most: MOST_MARK_BYTES });
     }
-    let text = str::from_utf8(svg).map_err(|why| MarkRefused::MalformedXml(format!("not UTF-8: {why}")))?;
-    let document = svg::read(text, MARK_FIELD_SIZE)?;
+    let document = svg::read(svg, MARK_FIELD_SIZE)?;
 
     field(&document, MARK_FIELD_SIZE, MARK_PADDING)
 }

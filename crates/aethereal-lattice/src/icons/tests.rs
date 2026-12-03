@@ -107,7 +107,7 @@ fn every_icon_is_made_by_the_renderer_never_refused() -> Result<(), Unheard> {
     let renderer = harness.root::<Renderer>();
 
     for icon in Icon::ALL {
-        let svg = harness.put(icon.text().as_bytes().to_vec())?;
+        let svg = harness.put_utf8(String::from(icon.text()))?;
         let asked = harness.ask(renderer, &CreateMark { svg })?;
         let answered = harness.answer(asked)?;
 

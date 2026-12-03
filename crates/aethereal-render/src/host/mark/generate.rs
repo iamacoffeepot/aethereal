@@ -4,15 +4,15 @@
 
 use super::Field;
 use crate::mark::MarkRefused;
-use aethereal_actor::{Bytes, Fault, Job, Runner, Running};
+use aethereal_actor::{Bytes, Fault, Job, Runner, Running, Utf8};
 use aethereal_data::{Bound, Plain};
 use aethereal_math::Vec2;
 
-/// Makes the field of the mark `svg` holds, the bytes of an SVG document.
+/// Makes the field of the mark `svg` holds, the text of an SVG document, read as text with no check (ADR-0062).
 #[derive(Debug, Bound)]
 #[kind(name = "aether.render.generate_mark")]
 pub struct GenerateMark {
-    pub svg: Bytes,
+    pub svg: Utf8,
 }
 
 /// What the job answers with: the field, `width` by `height` texels of RGBA in `rgba`, with the size of its document's
@@ -37,7 +37,7 @@ impl Job for GenerateMark {
     const RUNNER: Runner = Runner::Compute;
 
     async fn run(self, job: &mut Running) -> Result<MarkGenerated, Fault> {
-        let made = super::make(job.read(&self.svg));
+        let made = super::make(job.read_utf8(&self.svg));
         let generated = match made {
             Ok(Field { width, height, rgba, view_box, size }) => {
                 MarkGenerated::Field { width, height, rgba: job.put(rgba), view_box, size }

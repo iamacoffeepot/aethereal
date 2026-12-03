@@ -9,7 +9,7 @@
 
 use crate::font::DEFAULT_PADDING;
 use crate::texture::TextureId;
-use aethereal_actor::Bytes;
+use aethereal_actor::Utf8;
 use aethereal_data::{Bound, Plain};
 use aethereal_math::{Rect2, Vec2};
 
@@ -24,13 +24,13 @@ pub const MARK_FIELD_SIZE: u32 = 64;
 /// 1: a glyph's padding (ADR-0052).
 pub const MARK_PADDING: u32 = DEFAULT_PADDING;
 
-/// Asks the renderer for a mark of `svg`, the UTF-8 bytes of an SVG document of at most [`MOST_MARK_BYTES`]. It is a
-/// blob, as a font's bytes are, as a document may be longer than one piece of mail holds. Answered with [`Marked`]
-/// once its field is made, off the render root's turn.
+/// Asks the renderer for a mark of `svg`, the text of an SVG document of at most [`MOST_MARK_BYTES`]. It is a blob of
+/// text, as a document may be longer than one piece of mail holds, proven UTF-8 as it was written, so the renderer
+/// reads it with no check (ADR-0062). Answered with [`Marked`] once its field is made, off the render root's turn.
 #[derive(Debug, Bound)]
 #[kind(name = "aether.render.create_mark")]
 pub struct CreateMark {
-    pub svg: Bytes,
+    pub svg: Utf8,
 }
 
 /// What the renderer answers [`CreateMark`] with: the mark, or why it was not made.
@@ -88,7 +88,7 @@ pub enum MarkRefused {
     TooDeep { most: u32 },
     /// Its outline has more than `most` curves and lines, past what one field is made from in good time.
     TooComplex { most: u32 },
-    /// It is not well-formed XML, or not UTF-8: what the reader said.
+    /// It is not well-formed XML: what the reader said.
     MalformedXml(String),
     /// Its `svg` element has no `viewBox`, which says what part of its plane the mark is.
     MissingViewBox,

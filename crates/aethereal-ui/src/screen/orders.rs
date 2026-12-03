@@ -342,14 +342,19 @@ impl Orders {
     }
 }
 
-/// Asks the renderer through `turn` for the mark of `source`, its text put as a blob: one whose blob was not put is not
-/// asked for, and is logged.
+/// Asks the renderer through `turn` for the mark of `source`, its text written into a buffer of text the turn's pool
+/// hands out and put as a blob of text, so the buffer comes back to the screen once the renderer lets the blob go
+/// (ADR-0042, ADR-0062): one whose blob was not put is not asked for, and is logged.
 fn ask_mark<A: Ordering<R, W>, R, W>(
     turn: &mut Turn<'_, A>,
     context: Marking,
     source: &SvgSource,
 ) -> Result<(), Fault> {
-    let Ok(svg) = turn.put(source.text().as_bytes().to_vec()) else {
+    let (doing, pool) = turn.split();
+    let text = source.text();
+    let mut buffer = pool.utf8(text.len());
+    buffer.push_str(text);
+    let Ok(svg) = doing.put_utf8(buffer) else {
         turn.log(Level::Error, "a mark of the screen was not made: its SVG was not put");
         return Ok(());
     };

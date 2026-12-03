@@ -117,7 +117,7 @@ pub enum Maker {
 
 /// What a blob holds, in the buffer it was put in: bytes, or text, which was proven UTF-8 as it was built and is never
 /// checked again (ADR-0014, ADR-0062).
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stored {
     /// Bytes, put as a [`Bytes`](crate::Bytes) blob.
     Bytes(Vec<u8>),
@@ -176,7 +176,7 @@ impl Stored {
 
 /// The longest prefix of `bytes` that is UTF-8.
 #[cold]
-fn text_prefix(bytes: &[u8]) -> &str {
+pub fn text_prefix(bytes: &[u8]) -> &str {
     let valid = match str::from_utf8(bytes) {
         Ok(text) => return text,
         Err(error) => error.valid_up_to(),

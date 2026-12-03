@@ -62,8 +62,9 @@ fn a_mark_asked_for_is_answered_once_its_field_is_made_and_one_it_cannot_draw_is
     let (mut harness, _, _) = two_windows()?;
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(Services::none()))) as Arc<dyn Jobs>);
     let renderer = harness.root::<Renderer>();
-    let square = harness.put(br#"<svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/></svg>"#.to_vec())?;
-    let stroked = harness.put(br##"<svg viewBox="0 0 24 24"><path d="M4 4h16" stroke="#000"/></svg>"##.to_vec())?;
+    let square = harness.put_utf8(String::from(r#"<svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/></svg>"#))?;
+    let stroked =
+        harness.put_utf8(String::from(r##"<svg viewBox="0 0 24 24"><path d="M4 4h16" stroke="#000"/></svg>"##))?;
 
     let made = harness.ask(renderer, &CreateMark { svg: square })?;
     let refused = harness.ask(renderer, &CreateMark { svg: stroked })?;

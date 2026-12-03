@@ -632,6 +632,19 @@ impl Engine {
         put
     }
 
+    /// Puts `text` as a blob of text, for the chassis, between steps, and answers with the first reference to it, as
+    /// [`Self::put_blob`] puts bytes: moved, and never checked again (ADR-0014, ADR-0062). Refused when it would take
+    /// the blobs past the host's budget.
+    pub fn put_text(&mut self, mut text: String) -> Result<Utf8, Refused> {
+        let room = self.blobs.room();
+        let mut puts = self.puts(ROOTS, room);
+        let put = puts.pinned_utf8(&mut text, Maker::Chassis);
+        self.blobs.take_in(&mut puts);
+        self.puts[ROOTS] = puts;
+
+        put
+    }
+
     /// Puts `bytes` as a blob that is code, for the chassis, between steps, and answers with the first reference to it
     /// (ADR-0014, ADR-0015): refused when they would take the blobs past the host's budget, or are not code its guests
     /// can run, and then the blob goes at the next step's fold.

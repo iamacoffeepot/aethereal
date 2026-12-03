@@ -331,7 +331,7 @@ impl Engine {
 
         refers
             .into_iter()
-            .filter_map(|id| self.blobs.read(id).map(|bytes| Copied { id, bytes: bytes.to_vec() }))
+            .filter_map(|id| self.blobs.stored(id).map(|stored| Copied { id, stored: stored.clone() }))
             .collect()
     }
 

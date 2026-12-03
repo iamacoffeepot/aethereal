@@ -53,7 +53,7 @@ impl Renderer {
         create: CreateMark,
         turn: &mut Turn<'_, Self>,
     ) -> Result<Reply<Marked>, Fault> {
-        let bytes = turn.read(&create.svg).len() as u64;
+        let bytes = turn.read_utf8(&create.svg).len() as u64;
         if bytes > MOST_MARK_BYTES {
             return Ok(Reply::Now(Marked::Refused(MarkRefused::TooLarge { bytes, most: MOST_MARK_BYTES })));
         }
