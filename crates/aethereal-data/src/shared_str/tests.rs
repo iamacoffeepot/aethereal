@@ -214,3 +214,28 @@ fn json_text_is_that_of_a_string() {
         assert_eq!(from_bytes::<Str>(&back, &mut Budget::new(0)), Ok(text));
     }
 }
+
+#[test]
+fn inline_text_read_as_bytes_trims_slices_and_orders_as_str_does() {
+    // Catches a byte-level trim that misses the line tabulation `str::trim` trims or cuts into a multi-byte space, a
+    // slice that accepts a range inside a character or past the end, and a byte order that differs from `str`'s.
+    let texts = ["", "  ", " \u{0B}a\u{0C} ", "\u{A0}é\u{A0}", " \u{85}x\u{2003} ", "\té ", " Größe\r\n", "日本"];
+    for text in texts {
+        let inline = Str::copy_str(text);
+        assert_eq!(storage(&inline), "inline");
+        let trimmed = [inline.trim(), inline.trim_start(), inline.trim_end()];
+        assert_eq!(trimmed.each_ref().map(Str::as_str), [text.trim(), text.trim_start(), text.trim_end()], "{text:?}");
+        for start in 0..=text.len() + 1 {
+            for end in 0..=text.len() + 1 {
+                let sliced = inline.try_slice(start..end);
+                assert_eq!(sliced.as_ref().map(Str::as_str), text.get(start..end), "{text:?}[{start}..{end}]");
+            }
+        }
+    }
+
+    let mut sorted: Vec<Str> = texts.iter().map(|text| Str::copy_str(text)).collect();
+    sorted.sort();
+    let mut expected = texts.to_vec();
+    expected.sort_unstable();
+    assert_eq!(sorted.iter().map(Str::as_str).collect::<Vec<_>>(), expected);
+}

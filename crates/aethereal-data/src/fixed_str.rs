@@ -1,13 +1,14 @@
 //! `FixedStr`: text of at most a fixed number of bytes, held inline (ADR-0062).
 
-use crate::plain::{read_count, take_bytes, write_text};
+use crate::plain::{read_count, take_bytes, write_count};
 use crate::{Boundary, Decode, DecodeError, Element, Encode, EncodeError, Key, Plain, Reader, Schema, Shape, Writer};
+use alloc::string::String;
 use core::borrow::Borrow;
 use core::cmp::Ordering;
 use core::error::Error;
 use core::fmt;
 use core::hash::{Hash, Hasher};
-use core::ops::Deref;
+use core::ops::{Deref, Range};
 use core::str::{from_utf8, from_utf8_mut};
 
 /// UTF-8 text of at most `N` bytes, held inline in `N` bytes and a length: no heap, `Copy` (ADR-0062).
@@ -126,6 +127,19 @@ impl<const N: usize> FixedStr<N> {
         }
     }
 
+    /// The text's UTF-8 bytes, read without checking them again: comparing, ordering, and writing the string read
+    /// these, so only what needs a `str` pays to see one.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8] {
+        self.bytes.split_at(self.len as usize).0
+    }
+
+    /// Whether the text is `other` but for the case of ASCII letters, as [`str::eq_ignore_ascii_case`] answers.
+    #[must_use]
+    pub fn eq_ignore_ascii_case(&self, other: &str) -> bool {
+        self.as_bytes().eq_ignore_ascii_case(other.as_bytes())
+    }
+
     /// The bytes of the text.
     #[must_use]
     pub const fn len(&self) -> usize {
@@ -174,13 +188,41 @@ impl<const N: usize> FixedStr<N> {
 
     /// Changes each ASCII letter to lowercase in place, leaving other characters as they are.
     pub fn make_ascii_lowercase(&mut self) {
-        self.as_mut_str().make_ascii_lowercase();
+        // An ASCII byte is never part of a multi-byte character, so changing one keeps the bytes UTF-8.
+        self.bytes[..usize::from(self.len)].make_ascii_lowercase();
     }
 
     /// Changes each ASCII letter to uppercase in place, leaving other characters as they are.
     pub fn make_ascii_uppercase(&mut self) {
-        self.as_mut_str().make_ascii_uppercase();
+        // As in `make_ascii_lowercase`, the bytes stay UTF-8.
+        self.bytes[..usize::from(self.len)].make_ascii_uppercase();
     }
+
+    /// A copy of the bytes `range` covers, or `None` when `range` is out of bounds, not on character boundaries, or
+    /// longer than `M` bytes. The bytes are UTF-8 already, so only the two ends are checked, never the text between.
+    pub(crate) fn get<const M: usize>(&self, range: Range<usize>) -> Option<FixedStr<M>> {
+        let bytes = self.as_bytes();
+        let piece = bytes.get(range.clone())?;
+        let starts_on_boundary = is_char_boundary(bytes, range.start);
+        let ends_on_boundary = is_char_boundary(bytes, range.end);
+
+        if !(starts_on_boundary && ends_on_boundary) {
+            return None;
+        }
+
+        let len = u8::try_from(piece.len()).ok()?;
+
+        let mut fixed = FixedStr::<M>::empty();
+        fixed.bytes.get_mut(..piece.len())?.copy_from_slice(piece);
+        fixed.len = len;
+        Some(fixed)
+    }
+}
+
+/// Whether `at` is on a character boundary of the UTF-8 `bytes`: at either end, or before a byte that is not a
+/// continuation byte (`0b10xx_xxxx`), as `str::is_char_boundary` answers.
+fn is_char_boundary(bytes: &[u8], at: usize) -> bool {
+    bytes.get(at).is_none_or(|byte| !matches!(byte, 0x80..=0xBF))
 }
 
 impl<const N: usize> Default for FixedStr<N> {
@@ -238,9 +280,10 @@ impl<const N: usize> fmt::Debug for FixedStr<N> {
     }
 }
 
+// Equal UTF-8 bytes are equal text, so comparing reads the bytes and never checks them again.
 impl<const N: usize> PartialEq for FixedStr<N> {
     fn eq(&self, other: &Self) -> bool {
-        self.as_str() == other.as_str()
+        self.as_bytes() == other.as_bytes()
     }
 }
 
@@ -248,25 +291,37 @@ impl<const N: usize> Eq for FixedStr<N> {}
 
 impl<const N: usize> PartialEq<str> for FixedStr<N> {
     fn eq(&self, other: &str) -> bool {
-        self.as_str() == other
+        self.as_bytes() == other.as_bytes()
     }
 }
 
 impl<const N: usize> PartialEq<&str> for FixedStr<N> {
     fn eq(&self, other: &&str) -> bool {
-        self.as_str() == *other
+        self.as_bytes() == other.as_bytes()
+    }
+}
+
+impl<const N: usize> PartialEq<String> for FixedStr<N> {
+    fn eq(&self, other: &String) -> bool {
+        self.as_bytes() == other.as_bytes()
     }
 }
 
 impl<const N: usize> PartialEq<FixedStr<N>> for str {
     fn eq(&self, other: &FixedStr<N>) -> bool {
-        self == other.as_str()
+        self.as_bytes() == other.as_bytes()
     }
 }
 
 impl<const N: usize> PartialEq<FixedStr<N>> for &str {
     fn eq(&self, other: &FixedStr<N>) -> bool {
-        *self == other.as_str()
+        self.as_bytes() == other.as_bytes()
+    }
+}
+
+impl<const N: usize> PartialEq<FixedStr<N>> for String {
+    fn eq(&self, other: &FixedStr<N>) -> bool {
+        self.as_bytes() == other.as_bytes()
     }
 }
 
@@ -276,12 +331,15 @@ impl<const N: usize> PartialOrd for FixedStr<N> {
     }
 }
 
+// UTF-8 orders its bytes as the characters they encode, which is how `str` orders, so ordering reads the bytes.
 impl<const N: usize> Ord for FixedStr<N> {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.as_str().cmp(other.as_str())
+        self.as_bytes().cmp(other.as_bytes())
     }
 }
 
+// Hashed through `str`, not its bytes: what `str` feeds a hasher past its bytes is std's to choose, and a hash that
+// differs from it misses every lookup by `&str`.
 impl<const N: usize> Hash for FixedStr<N> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.as_str().hash(state);
@@ -294,7 +352,10 @@ impl<const N: usize> Schema for FixedStr<N> {
 
 impl<B: Boundary, const N: usize> Encode<B> for FixedStr<N> {
     fn encode(&self, out: &mut Writer<'_, B>) -> Result<(), EncodeError> {
-        write_text(out.bytes(), self.as_str())
+        let out = out.bytes();
+        write_count(out, self.len())?;
+        out.extend_from_slice(self.as_bytes());
+        Ok(())
     }
 }
 
