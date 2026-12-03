@@ -34,8 +34,8 @@ pub struct Drawing {
 
 /// A canvas's surface, and its window's size as last pushed, which the surface is configured to.
 pub struct Surfaced {
-    pub(crate) surface: WindowSurface,
-    pub(crate) size: Rc<Cell<(u32, u32)>>,
+    pub surface: WindowSurface,
+    pub size: Rc<Cell<(u32, u32)>>,
 }
 
 impl Serving {

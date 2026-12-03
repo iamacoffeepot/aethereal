@@ -227,7 +227,7 @@ impl Stamps {
     const UNMERGED: Self = Self { laid: u64::MAX, drawn: u64::MAX };
 
     /// A node that changed at `build`, or entered the tree then.
-    pub(crate) const fn at(build: u64) -> Self {
+    pub const fn at(build: u64) -> Self {
         Self { laid: build, drawn: build }
     }
 }

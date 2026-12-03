@@ -5,7 +5,6 @@ pub mod shape;
 
 pub use crate::metrics::{Metrics, MetricsMalformed};
 use aethereal_data::Plain;
-use core::ops::RangeInclusive;
 
 #[cfg(feature = "host")]
 pub use crate::host::font::{Drawing, Font, bitmap, msdf, outline};
@@ -14,9 +13,6 @@ pub use crate::host::font::{Drawing, Font, bitmap, msdf, outline};
 /// font lacks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct GlyphId(pub u16);
-
-/// How many font units an em may be: from 16 to 16384, as `head` allows.
-pub(crate) const UNITS_PER_EM: RangeInclusive<u16> = 16..=16384;
 
 /// The size the renderer generates every glyph at, in pixels to the em, from which every size is drawn (ADR-0052).
 pub const BASE_PIXELS_PER_EM: f32 = 48.0;

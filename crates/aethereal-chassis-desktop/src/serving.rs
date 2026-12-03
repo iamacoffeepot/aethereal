@@ -52,17 +52,17 @@ pub struct Drawing {
 /// compositor last asked; the modifiers held in it as winit last said, none until it says; and whether its input method
 /// has a composition open (ADR-0051).
 pub struct Kept {
-    pub(crate) native: Arc<Window>,
-    pub(crate) feed: WindowFeed,
-    pub(crate) surface: WindowSurface,
-    pub(crate) pointer: (f32, f32),
-    pub(crate) visible: Visible,
+    pub native: Arc<Window>,
+    pub feed: WindowFeed,
+    pub surface: WindowSurface,
+    pub pointer: (f32, f32),
+    pub visible: Visible,
     /// Whether the renderer was last told this window is shown (at a non-zero size) or hidden.
-    pub(crate) surfaced: Visible,
-    pub(crate) mode: Mode,
-    pub(crate) redraw: Redraw,
-    pub(crate) modifiers: ModifiersState,
-    pub(crate) composition: Composition,
+    pub surfaced: Visible,
+    pub mode: Mode,
+    pub redraw: Redraw,
+    pub modifiers: ModifiersState,
+    pub composition: Composition,
 }
 
 /// Whether a window is shown, as winit last said.
@@ -77,7 +77,7 @@ pub enum Visible {
 impl Kept {
     /// The window `native`, fed through `feed`, drawn to through `surface`, opened in `mode`: shown, the pointer at its
     /// top left, its first frame due, no modifier held, and no composition open, as its input method opens stopped.
-    pub(crate) const fn new(native: Arc<Window>, feed: WindowFeed, surface: WindowSurface, mode: Mode) -> Self {
+    pub const fn new(native: Arc<Window>, feed: WindowFeed, surface: WindowSurface, mode: Mode) -> Self {
         Self {
             native,
             feed,
@@ -95,7 +95,7 @@ impl Kept {
     /// Takes in that the window's inner size is now `width` by `height` of its pixels, as winit said with `Resized` or
     /// answered a size the program asked for with: configures its surface to it as the next frame is drawn, asks for
     /// that frame, and pushes the resize onto its feed, then the mode winit shows it in when that changed.
-    pub(crate) fn resized(&mut self, width: u32, height: u32) {
+    pub fn resized(&mut self, width: u32, height: u32) {
         self.surface.resized(width, height);
         self.native.request_redraw();
         let surface = Surface { width, height, scale: self.native.scale_factor() };
@@ -107,7 +107,7 @@ impl Kept {
     /// Reads the mode winit shows the window in, and pushes it onto its feed as `Moded` when it differs from the mode
     /// last pushed: as the window resizes, which it does whenever its mode changes, whether the program or the person at
     /// it changed it, and as the program sets it.
-    pub(crate) fn moded(&mut self) {
+    pub fn moded(&mut self) {
         let mode = moding::shown(&self.native);
         let changed = mem::replace(&mut self.mode, mode) != mode;
         if changed {

@@ -48,9 +48,9 @@ enum Served<E> {
 /// screen's, which the renderer's bootstrap shares to make the window's surface on the GPU it opens and to draw it.
 #[derive(Clone)]
 pub struct OnScreen {
-    pub(crate) native: Arc<Window>,
-    pub(crate) feed: WindowFeed,
-    pub(crate) mode: Mode,
+    pub native: Arc<Window>,
+    pub feed: WindowFeed,
+    pub mode: Mode,
 }
 
 /// Why a window or the GPU on it did not open.

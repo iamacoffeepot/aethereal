@@ -71,7 +71,7 @@ impl Memos {
     /// node at `path` whole, when the composite kept there is of its type, was styled alike, and is `same` as it;
     /// otherwise built, carrying what it was built from. `build` is called twice when it builds: once for the tree, and
     /// once for what is kept, so a composite need not be `Clone`.
-    pub(crate) fn node<T: Composite + Send + 'static>(
+    pub fn node<T: Composite + Send + 'static>(
         &self,
         path: &[Segment],
         look: Look,
@@ -93,7 +93,7 @@ impl Memos {
     }
 
     /// Keeps `inputs` as what the composite at `path` was built from.
-    pub(crate) fn keep(&mut self, path: &[Segment], inputs: Inputs) {
+    pub fn keep(&mut self, path: &[Segment], inputs: Inputs) {
         match self.by.get_mut(path) {
             Some(kept) => *kept = inputs,
             None => {
@@ -103,12 +103,12 @@ impl Memos {
     }
 
     /// Lets go of what the composite at `path` was built from.
-    pub(crate) fn forget(&mut self, path: &[Segment]) {
+    pub fn forget(&mut self, path: &[Segment]) {
         self.by.remove(path);
     }
 
     /// Lets go of everything kept, as the tree it was kept from is gone.
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.by.clear();
     }
 }

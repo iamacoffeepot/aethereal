@@ -34,7 +34,7 @@ impl Shown {
     }
 
     /// The window's size as last pushed, shared with the listeners that push it.
-    pub(crate) fn size(&self) -> Rc<Cell<(u32, u32)>> {
+    pub fn size(&self) -> Rc<Cell<(u32, u32)>> {
         Rc::clone(&self.size)
     }
 }
