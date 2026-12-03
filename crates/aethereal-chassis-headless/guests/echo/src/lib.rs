@@ -2,6 +2,7 @@
 
 mod moving;
 mod peer;
+mod scribe;
 
 pub use moving::{
     AskKeeper, Asker, Breaker, Dropper, Hold, Keep, Keeper, Lantern, Lanterns, LetGo, Lit, Look, Mark, Marker, Marks,
@@ -9,6 +10,7 @@ pub use moving::{
     Reframer, Report, Score, Scores, Scout, Scouting, Stubborn, Tallier, Tallies, Tally, Tocker, Unasker,
 };
 pub use peer::{Inquire, Inquiring, Peer, Rely};
+pub use scribe::{Recite, Scribble, Scribbled, Scribe, ScribeConfig};
 
 use aethereal_actor::{
     ActorRef, Answered, Anywhere, Beginning, BlobId, Bytes, Ended, Ending, EngineStats, Entry, ErasedActorRef, Fault,
@@ -2327,6 +2329,7 @@ moves_when_asked!(
     Courier,
     Dispatcher,
     Messenger,
+    Scribe,
 );
 
 // Every build but the peer's makes the echo's guests; the peer's makes the peer alone.
@@ -2396,7 +2399,8 @@ aethereal_actor::guest!(
     Impostor,
     Courier,
     Dispatcher,
-    Messenger
+    Messenger,
+    Scribe
 );
 
 #[cfg(echo_peer)]

@@ -8,7 +8,7 @@ use aethereal_actor::section::{self};
 use aethereal_actor::{
     Above, Arena, Asked, Birth, BlobHash, BlobId, BlobType, Bytes, Children, Declared, Defers, Gift, Holds, Instances,
     Keeping, Maker, Pinning, Proof, ProtocolId, Puts, Reads, Refused, Relying, Runs, SeatNumber, Seated, Seats,
-    SenderType, SentAs, StoodUp, Table, Was, take_loose_ticket,
+    SenderType, SentAs, StoodUp, Stored, Table, Was, take_loose_ticket,
 };
 use aethereal_data::{ActorId, ActorPath, KindName};
 use std::collections::VecDeque;
@@ -289,7 +289,7 @@ impl<'a> Answering<'a> {
     pub(super) fn blob(&self, blob: BlobId) -> Option<&[u8]> {
         self.knows(blob)?;
 
-        self.puts.read(blob).or_else(|| self.table.blob(blob))
+        self.puts.stored(blob).or_else(|| self.table.blob(blob)).map(Stored::bytes)
     }
 
     /// The content hash of the blob `blob`, when the guest may read it: the one the store kept, or one computed now and
@@ -327,6 +327,24 @@ impl<'a> Answering<'a> {
         let pin = self.puts.pinned(bytes, Maker::Actor(self.me))?;
         let id = pin.id();
         self.given.offered.push(pin);
+
+        Ok(id)
+    }
+
+    /// Puts `bytes` as a blob of text made by the actor whose call it is, as [`Self::put`] puts bytes: checked once
+    /// here, as they come from a guest, which the host does not trust to have written UTF-8, and kept as text, which no
+    /// read checks again (ADR-0062). Bytes that are no text are refused, and their buffer goes back to the actor.
+    pub(super) fn put_utf8(&mut self, bytes: Vec<u8>) -> Result<BlobId, Refused> {
+        let text = match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(unchecked) => {
+                self.holds.keeping.keep_buffer(unchecked.into_bytes(), self.most_kept_bytes);
+                return Err(Refused::NotMade);
+            }
+        };
+        let pin = self.puts.pinned_utf8(text, Maker::Actor(self.me))?;
+        let id = pin.id();
+        self.given.offered.push(pin.into());
 
         Ok(id)
     }

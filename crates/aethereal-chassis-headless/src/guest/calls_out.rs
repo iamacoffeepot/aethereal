@@ -430,17 +430,22 @@ pub(super) fn blobs_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
         let bytes = guest_bytes_kept(&mut caller, Span { at, len })?;
         let put =
             answer(&mut caller, |answering| bytes.ok_or(Refused::NotMade).and_then(|bytes| answering.put(bytes)))?;
-        let put = match put {
-            Ok(blob) => blob,
-            Err(refused) => return Ok(refusal(&refused)),
-        };
-        let mut written = [0u8; 12];
-        written[..4].copy_from_slice(&put.engine().to_le_bytes());
-        written[4..].copy_from_slice(&put.bits().to_le_bytes());
-        write_guest(&mut caller, id, &written)?;
 
-        Ok(0)
+        write_put(&mut caller, put, id)
     })?;
+    // Text is checked once, here, as the host copies it out of the guest, and kept as text (ADR-0062).
+    linker.func_wrap(
+        "aethereal",
+        "aethereal_put_utf8",
+        |mut caller: Caller<'_, Lending>, at: u32, len: u32, id: u32| {
+            let bytes = guest_bytes_kept(&mut caller, Span { at, len })?;
+            let put = answer(&mut caller, |answering| {
+                bytes.ok_or(Refused::NotMade).and_then(|bytes| answering.put_utf8(bytes))
+            })?;
+
+            write_put(&mut caller, put, id)
+        },
+    )?;
     linker.func_wrap("aethereal", "aethereal_refusal", |mut caller: Caller<'_, Lending>, at: u32| {
         let fault =
             answer(&mut caller, |answering| answering.given.births.back().and_then(|(_, birth)| birth.fault()))?;
@@ -454,6 +459,20 @@ pub(super) fn blobs_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
     })?;
 
     Ok(())
+}
+
+/// Writes the id of the blob a put made at `id` in the guest's memory and answers zero, or answers why it was refused.
+fn write_put(caller: &mut Caller<'_, Lending>, put: Result<BlobId, Refused>, id: u32) -> wasmtime::Result<u64> {
+    let put = match put {
+        Ok(blob) => blob,
+        Err(refused) => return Ok(refusal(&refused)),
+    };
+    let mut written = [0u8; 12];
+    written[..4].copy_from_slice(&put.engine().to_le_bytes());
+    written[4..].copy_from_slice(&put.bits().to_le_bytes());
+    write_guest(caller, id, &written)?;
+
+    Ok(0)
 }
 
 /// Answers a call out with `answer`, from what the call under way was lent. A call out made with nothing lent, which

@@ -15,7 +15,7 @@ use crate::{
     Within,
 };
 #[cfg(feature = "std")]
-use crate::{Buffer, Bytes, CompiledCode, Given, Guests, NotHeld, Pool, Resource, Services, Unfit, pins};
+use crate::{Buffer, Bytes, CompiledCode, Given, Guests, NotHeld, Pool, Resource, Services, Unfit, Utf8Buffer, pins};
 use aethereal_data::{
     ActorId, Boundary, Budget, Decode, DecodeError, Element, Encode, EncodeError, Field, Kind, KindId, Reader, Schema,
     Shape, Writer,
@@ -128,6 +128,14 @@ impl Running {
     #[must_use]
     pub fn buffer(&mut self, room: usize) -> Buffer<'_> {
         self.split().1.buffer_kept(room)
+    }
+
+    /// A buffer of text with room for at least `room` bytes, from the buffers this job was lent, as
+    /// [`Self::buffer`] hands out one of bytes (ADR-0062). It borrows the whole job: to put while it is held, take it
+    /// from the pool [`Self::split`] lends apart.
+    #[must_use]
+    pub fn utf8(&mut self, room: usize) -> Utf8Buffer<'_> {
+        self.split().1.utf8_kept(room)
     }
 
     /// Takes out the buffers this job was lent and has not taken, for code that learns the room it needs only as it

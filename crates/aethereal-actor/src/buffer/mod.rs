@@ -1,5 +1,10 @@
 //! The buffers a turn's actor keeps, as its turn's pool, and a buffer the pool hands out, which goes back to it as it
-//! drops unless it is put, or several handed out together, which go back together (ADR-0042).
+//! drops unless it is put, or several handed out together, which go back together (ADR-0042); and the same of text,
+//! proven UTF-8 as it is written (ADR-0062).
+
+mod utf8;
+
+pub use utf8::{Utf8Buffer, Utf8BufferGroup};
 
 #[cfg(feature = "std")]
 use crate::Fills;
@@ -11,39 +16,41 @@ use core::mem;
 use core::ops::{Deref, DerefMut};
 
 /// The buffers a turn's actor keeps, borrowed apart from the rest of the turn with
-/// [`Turn::split`](crate::Turn::split): it hands out a [`Buffer`] to fill and put, which borrows the pool and not the
-/// turn (ADR-0042).
+/// [`Turn::split`](crate::Turn::split): it hands out a [`Buffer`] to fill and put, or a [`Utf8Buffer`] to write text
+/// in, which borrows the pool and not the turn (ADR-0042, ADR-0062).
 pub struct Pool<'a> {
     back: Back<'a>,
 }
 
-/// Where the buffers a pool hands out come from and go back to.
-enum Back<'a> {
-    /// The buffers the engine keeps for the actor, which hold at most `most_bytes` between them.
-    To { spares: &'a mut Spares, most_bytes: usize },
-    /// None: a guest's code keeps none of the engine's buffers, so each is made new and freed as it drops.
-    Nowhere,
+/// Where the buffers a pool hands out come from and go back to: the buffers kept for the actor, by the engine, or by a
+/// guest's code in its own memory, which hold at most `most_bytes` between them.
+struct Back<'a> {
+    spares: &'a mut Spares,
+    most_bytes: usize,
+}
+
+impl Back<'_> {
+    /// Keeps `buffer`, emptied, as [`Spares::keep`] does, under the budget.
+    fn keep(&mut self, buffer: Vec<u8>) {
+        self.spares.keep(buffer, self.most_bytes);
+    }
+
+    /// The same buffers, lent for a shorter while.
+    fn reborrow(&mut self) -> Back<'_> {
+        Back { spares: self.spares, most_bytes: self.most_bytes }
+    }
 }
 
 impl<'a> Pool<'a> {
-    /// The pool of `spares`, the buffers the engine keeps for an actor, which keeps at most `most_bytes` of them.
+    /// The pool of `spares`, the buffers kept for an actor, which keeps at most `most_bytes` of them: by the engine,
+    /// or, for a guest's actors, by its code in its own memory (ADR-0062).
     pub(crate) const fn kept(spares: &'a mut Spares, most_bytes: usize) -> Self {
-        Self { back: Back::To { spares, most_bytes } }
-    }
-
-    /// The pool of a guest's code, which keeps none of the engine's buffers.
-    pub(crate) const fn unkept() -> Self {
-        Self { back: Back::Nowhere }
+        Self { back: Back { spares, most_bytes } }
     }
 
     /// The same pool, lent for a shorter while: what it hands out goes back to where this one's does.
     pub(crate) fn reborrow(&mut self) -> Pool<'_> {
-        let back = match &mut self.back {
-            Back::To { spares, most_bytes } => Back::To { spares, most_bytes: *most_bytes },
-            Back::Nowhere => Back::Nowhere,
-        };
-
-        Pool { back }
+        Pool { back: self.back.reborrow() }
     }
 
     /// A buffer with room for at least `room` bytes, to fill and put: the smallest the actor keeps that is big enough
@@ -53,15 +60,9 @@ impl<'a> Pool<'a> {
     /// (ADR-0042).
     #[must_use]
     pub fn buffer(&mut self, room: usize) -> Buffer<'_> {
-        match &mut self.back {
-            Back::To { spares, most_bytes } => {
-                let bytes = spares.take(room);
-                let back = Back::To { spares, most_bytes: *most_bytes };
+        let back = self.back.reborrow();
 
-                Buffer { bytes, back }
-            }
-            Back::Nowhere => Buffer { bytes: Vec::with_capacity(room), back: Back::Nowhere },
-        }
+        Buffer { bytes: back.spares.take(room), back }
     }
 
     /// `N` buffers held together, for work that reads one while it writes another: each the smallest the actor keeps
@@ -71,36 +72,26 @@ impl<'a> Pool<'a> {
     /// blob is freed (ADR-0042).
     #[must_use]
     pub fn buffers<const N: usize>(&mut self, room: usize) -> BufferGroup<'_, N> {
-        match &mut self.back {
-            Back::To { spares, most_bytes } => {
-                let bytes = array::from_fn(|_| spares.kept(room).unwrap_or_default());
-                let back = Back::To { spares, most_bytes: *most_bytes };
+        let back = self.back.reborrow();
+        let bytes = array::from_fn(|_| back.spares.kept(room).unwrap_or_default());
 
-                BufferGroup { bytes, back }
-            }
-            Back::Nowhere => BufferGroup { bytes: array::from_fn(|_| Vec::new()), back: Back::Nowhere },
-        }
+        BufferGroup { bytes, back }
     }
 
     /// A buffer as [`Self::buffer`] hands out, bound to the buffers the pool borrows rather than to the pool itself:
     /// for a job, whose pool is made for each borrow of its buffers.
     #[cfg(feature = "std")]
     pub(crate) fn buffer_kept(self, room: usize) -> Buffer<'a> {
-        match self.back {
-            Back::To { spares, most_bytes } => {
-                Buffer { bytes: spares.take(room), back: Back::To { spares, most_bytes } }
-            }
-            Back::Nowhere => Buffer { bytes: Vec::with_capacity(room), back: Back::Nowhere },
-        }
+        Buffer { bytes: self.back.spares.take(room), back: self.back }
     }
 
     /// What a job that `fills` is lent of the actor's buffers: its largest, for a job that fills buffers, and none
     /// otherwise, or when it keeps none (ADR-0042).
     #[cfg(feature = "std")]
     pub(crate) fn lend(&mut self, fills: Fills) -> Spares {
-        match (fills, &mut self.back) {
-            (Fills::Buffers, Back::To { spares, .. }) => spares.lend(),
-            (Fills::Buffers | Fills::Nothing, _) => Spares::new(),
+        match fills {
+            Fills::Buffers => self.back.spares.lend(),
+            Fills::Nothing => Spares::new(),
         }
     }
 }
@@ -149,9 +140,7 @@ impl Drop for Buffer<'_> {
     /// Gives the buffer back to the actor's, emptied: dropped instead when it holds nothing, as one put or taken out
     /// does, or when keeping it would take them past what the actor may keep.
     fn drop(&mut self) {
-        if let Back::To { spares, most_bytes } = &mut self.back {
-            spares.keep(mem::take(&mut self.bytes), *most_bytes);
-        }
+        self.back.keep(mem::take(&mut self.bytes));
     }
 }
 
@@ -187,10 +176,8 @@ impl<const N: usize> DerefMut for BufferGroup<'_, N> {
 impl<const N: usize> Drop for BufferGroup<'_, N> {
     /// Gives each buffer back to the actor's, emptied, by the rule [`Buffer`] gives its one back by.
     fn drop(&mut self) {
-        if let Back::To { spares, most_bytes } = &mut self.back {
-            for bytes in &mut self.bytes {
-                spares.keep(mem::take(bytes), *most_bytes);
-            }
+        for bytes in &mut self.bytes {
+            self.back.keep(mem::take(bytes));
         }
     }
 }

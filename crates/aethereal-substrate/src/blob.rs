@@ -1,7 +1,7 @@
 //! The blobs the engine holds, and the pins that keep each one (ADR-0014).
 
 use aethereal_actor::pins::Change;
-use aethereal_actor::{BlobHash, BlobId, Maker, Puts};
+use aethereal_actor::{BlobHash, BlobId, Maker, Puts, Stored};
 use std::collections::HashMap;
 
 /// The blobs the engine holds, each with its pins, and the budget their bytes come out of (ADR-0014).
@@ -23,8 +23,9 @@ pub struct Blobs {
 
 /// One blob, in the buffer it was put in, who put it, how many pins it has, and whether its hash is known.
 struct Held {
-    /// Its bytes, in the buffer they were put in, kept whole to go back to `maker` once the blob is freed (ADR-0042).
-    bytes: Vec<u8>,
+    /// What it holds, bytes or text proven UTF-8 as it was put, in the buffer it was put in, kept whole to go back to
+    /// `maker` once the blob is freed (ADR-0042, ADR-0062).
+    stored: Stored,
     maker: Maker,
     pins: i64,
     content: Content,
@@ -44,10 +45,16 @@ impl Blobs {
         Self { engine, held: HashMap::new(), budget, in_use: 0, touched: Vec::new() }
     }
 
-    /// The bytes of the blob `id` names, when it is held.
+    /// The bytes of the blob `id` names, when it is held: of text as of bytes.
     #[must_use]
     pub fn read(&self, id: BlobId) -> Option<&[u8]> {
-        self.held.get(&id.bits()).map(|held| &held.bytes[..])
+        self.stored(id).map(Stored::bytes)
+    }
+
+    /// What the blob `id` names holds, bytes or text, when it is held (ADR-0062).
+    #[must_use]
+    pub fn stored(&self, id: BlobId) -> Option<&Stored> {
+        self.held.get(&id.bits()).map(|held| &held.stored)
     }
 
     /// The hash kept for the blob `id` names, when it is held and something has asked for its hash.
@@ -64,7 +71,7 @@ impl Blobs {
         let held = self.held.get_mut(&id.bits())?;
         let hash = match held.content {
             Content::Hashed(hash) => hash,
-            Content::Unhashed => BlobHash::of(&held.bytes),
+            Content::Unhashed => BlobHash::of(held.stored.bytes()),
         };
         held.content = Content::Hashed(hash);
 
@@ -108,9 +115,9 @@ impl Blobs {
     ///
     /// Panics when a blob comes in under an id one held has, which the writers' counts rule out.
     pub fn take_in(&mut self, puts: &mut Puts) {
-        for (id, bytes, maker) in puts.take() {
-            self.in_use += bytes.capacity();
-            let held = Held { bytes, maker, pins: 0, content: Content::Unhashed };
+        for (id, stored, maker) in puts.take() {
+            self.in_use += stored.capacity();
+            let held = Held { stored, maker, pins: 0, content: Content::Unhashed };
             let was_held = self.held.insert(id.bits(), held).is_some();
             assert!(!was_held, "blob store: a blob was put under the id {id:?}, which is already held");
             self.touched.push(id.bits());
@@ -135,14 +142,15 @@ impl Blobs {
 
     /// Frees every blob taken in or changed since the last sweep that has no pin left, once every change to the
     /// pins of the step has been summed, and hands `freed` each one's id, its buffer, and who put it, for the buffer
-    /// to go back to its maker or be dropped (ADR-0042).
+    /// to go back to its maker or be dropped: a blob of text's as bytes, as a buffer is kept for either (ADR-0042,
+    /// ADR-0062).
     pub fn sweep(&mut self, mut freed: impl FnMut(BlobId, Vec<u8>, Maker)) {
         for bits in self.touched.drain(..) {
             let is_unpinned = self.held.get(&bits).is_some_and(|held| held.pins <= 0);
             if is_unpinned && let Some(held) = self.held.remove(&bits) {
                 debug_assert_eq!(held.pins, 0, "blob store: a blob lost more pins than it had");
-                self.in_use -= held.bytes.capacity();
-                freed(BlobId::new(self.engine, bits), held.bytes, held.maker);
+                self.in_use -= held.stored.capacity();
+                freed(BlobId::new(self.engine, bits), held.stored.into_bytes(), held.maker);
             }
         }
     }

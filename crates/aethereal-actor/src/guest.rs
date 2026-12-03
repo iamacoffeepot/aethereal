@@ -36,8 +36,8 @@ use crate::{
     EngineStats, Fault, How, Item, Recent, RecentWire, Tie, Tied, Unanswered,
 };
 use crate::{
-    Beginning, Birth, BlobType, Closing, CompiledCode, Guests, Instances, Keeps, Mail, PinSource, Preparing, Puts,
-    Refused,
+    Arena, Beginning, Birth, BlobType, Closing, CompiledCode, Guests, HostPuts, Instances, Keeps, Mail, PinSource,
+    Preparing, Puts, Refused, Spares, Stored,
 };
 use crate::{
     Effect, OldState, Owed, Owes, Proof, Proving, Relying, Runs, SeatNumber, Seated, Seats, SenderType, Table, Time,
@@ -63,7 +63,8 @@ use core::mem::MaybeUninit;
 use core::slice;
 
 /// Begins an actor of one type as it is seated, where it stands, from its config's bytes.
-type Begin = fn(&[u8], Seated, &Standing, &Host, &mut Asked, &mut Instances) -> Result<Box<dyn Lodged>, Fault>;
+type Begin =
+    fn(&[u8], Seated, &Standing, &Host, &mut Asked, &mut Instances, &mut Spares) -> Result<Box<dyn Lodged>, Fault>;
 
 /// Takes an actor of one type in from where it stands and its state, as [`Lodged::take_out`] wrote them.
 type TakeIn = fn(&[u8], usize) -> Option<(Box<dyn Lodged>, Standing)>;
@@ -315,8 +316,9 @@ pub struct Calls {
     /// Writes the content hash of the blob of the engine's number and bits at the address, as 32 bytes, as
     /// [`Self::blob_len`] allows: one when it did.
     pub blob_hash: extern "C" fn(u32, u64, u32) -> u32,
-    /// Puts the bytes as a blob, in a call out to its host, which [`put_with`] answers.
-    pub put: fn(Vec<u8>) -> Result<BlobId, Refused>,
+    /// Puts bytes, or text, as a blob, in a call out to its host, which [`put_with`] and [`put_utf8_with`] answer
+    /// (ADR-0062).
+    pub put: HostPuts,
     /// The time the step carries, in nanoseconds on the host's clock (ADR-0018).
     pub now: extern "C" fn() -> u64,
     /// The wall time the step carries, in milliseconds since the Unix epoch (ADR-0001).
@@ -364,6 +366,10 @@ struct Guest {
     /// opens, and kept for its room (ADR-0017).
     unread: Vec<UnreadRecord>,
     asked: Asked,
+    /// The buffers its actors' turns dropped unput, and those its host copied blobs out of, emptied and kept in its own
+    /// memory to hand out again, as the engine keeps a native actor's: one pool for every actor of the instance, as one
+    /// thread runs them all, kept under [`MOST_KEPT_BYTES`] (ADR-0042, ADR-0062).
+    spares: Spares,
     /// What its actors' turns are lent: a guest's actors are its own code, run in no instance, so it holds no
     /// instance, and it carries the calls out to its host that begin a child of any other code.
     instances: Instances,
@@ -391,6 +397,10 @@ std::thread_local! {
     static BLOB_TYPES: RefCell<Vec<&'static BlobType>> = const { RefCell::new(Vec::new()) };
 }
 
+/// The most bytes of buffers a guest keeps for its actors, the engine's default for each native actor (ADR-0042,
+/// ADR-0062).
+const MOST_KEPT_BYTES: usize = 16 << 20;
+
 /// The handle of an actor that did not begin or was not taken in, and of a child of a turn that failed, which the guest
 /// drops as the engine drops it: never one the guest keeps.
 const NO_HANDLE: u32 = u32::MAX;
@@ -406,6 +416,7 @@ fn begin<A: ChildOf + Upgrades>(
     host: &Host,
     asked: &mut Asked,
     instances: &mut Instances,
+    spares: &mut Spares,
 ) -> Result<Box<dyn Lodged>, Fault> {
     let mut budget = Budget::new(instances.read_limit());
     // Its host offered the call the pins the config holds (ADR-0014), and proves each protocol reference in it as the
@@ -414,8 +425,8 @@ fn begin<A: ChildOf + Upgrades>(
     let mut reader = Reader::<Actors>::new(config, &mut budget, offers);
     let config = A::Config::decode(&mut reader)?;
     let Standing { path, above } = standing;
-    // A guest's code keeps nothing (ADR-0010, ADR-0015).
-    let mut beginning = Beginning::beneath(me, path, *above, host, asked, instances, Keeps::Claimed);
+    // A guest's code keeps no resource, and keeps its buffers in its own memory (ADR-0010, ADR-0015, ADR-0062).
+    let mut beginning = Beginning::beneath(me, path, *above, host, asked, instances, Keeps::Claimed(spares));
     let actor = A::begin(config, &mut beginning)?;
 
     Ok(Box::new(actor))
@@ -513,8 +524,8 @@ pub fn begin_at(types: &[Type], calls: &'static Calls, of: u32, me: u64, seat: u
         let inbox = mem::take(&mut guest.inbox);
         let len = (len as usize).min(inbox.len());
         let began = standing(&inbox[..len], guest.read_limit).map_err(Fault::from).and_then(|(standing, config)| {
-            let Guest { asked, instances, .. } = &mut *guest;
-            let runs = (made.begin)(config, me, &standing, &Host::new(calls), asked, instances)?;
+            let Guest { asked, instances, spares, .. } = &mut *guest;
+            let runs = (made.begin)(config, me, &standing, &Host::new(calls), asked, instances, spares)?;
             Ok((runs, standing))
         });
         guest.inbox = inbox;
@@ -595,7 +606,7 @@ pub fn turns(types: &[Type], calls: &'static Calls, handle: u32, items: u32, len
         guest.open(calls);
         room_for_head(&mut guest.out);
         let host = Host::new(calls);
-        let Guest { actors, inbox, asked, out, instances, read_limit, unread, .. } = &mut *guest;
+        let Guest { actors, inbox, asked, out, instances, read_limit, unread, spares, .. } = &mut *guest;
         let read_limit = *read_limit;
         let Some(Slot::Live { runs, me, standing }) = actors.get_mut(handle as usize) else {
             return 0;
@@ -640,10 +651,12 @@ pub fn turns(types: &[Type], calls: &'static Calls, handle: u32, items: u32, len
             TURN.set(ran);
             stood_before = asked.stood_count();
             let Standing { path, above } = &*standing;
-            let keeps = Keeps::Claimed;
+            let keeps = Keeps::Claimed(spares);
             let turning =
                 Turning::new(*me, path, *above, &host, &host, asked, instances, keeps, sent, source, chain, tie, due);
             let result = runs.turn(item, turning);
+            // The buffers its host copied the turn's blobs out of are handed out again from the next turn on.
+            spares.keep_all(asked.lent().1.take_copied(), MOST_KEPT_BYTES);
             sent = asked.last_sent(*me).unwrap_or(sent);
             write_ends(out, asked, (ran, unread), &mut counted);
             ran += 1;
@@ -753,20 +766,23 @@ impl Guest {
         let (_, puts, _) = self.asked.lent();
         let puts_hosted = puts.is_of_host();
         if !puts_hosted {
-            *puts = Puts::of_host(calls.put);
+            *puts = Puts::of_host(calls.put, MOST_KEPT_BYTES);
         }
+        self.spares.keep_all(puts.take_copied(), MOST_KEPT_BYTES);
         self.held.clear();
         self.unread.clear();
         ELSEWHERE.with_borrow_mut(Vec::clear);
         TURN.set(0);
     }
 
-    /// A guest that holds nothing yet, whose pin changes go to a buffer of its own from then on.
+    /// A guest that holds nothing yet, whose pin changes go to a buffer of its own from then on, and whose actors keep
+    /// at most [`MOST_KEPT_BYTES`] of buffers between them.
     fn new() -> Self {
         pins::take_own(&mut Vec::new());
         holders::open(Vec::new());
+        let puts = Puts::new(u32::MAX, 0, usize::MAX);
 
-        Self::default()
+        Self { asked: Asked::writing(Arena::default(), Seats::one_part(), puts, MOST_KEPT_BYTES), ..Self::default() }
     }
 
     /// Keeps `runs`, the actor `me` names at `path`, under the handle of an empty slot, or a new one when none is.
@@ -1313,9 +1329,9 @@ pub fn end_at(types: &[Type], calls: &'static Calls, handle: u32, why: u32) -> u
         guest.open(calls);
         room_for_head(&mut guest.out);
         let host = Host::new(calls);
-        let Guest { asked, instances, out, unread, .. } = &mut *guest;
+        let Guest { asked, instances, out, unread, spares, .. } = &mut *guest;
         let Standing { path, above } = &standing;
-        let ended = runs.end(Closing::new(me, path, *above, &host, asked, instances, Keeps::Claimed, 0, why));
+        let ended = runs.end(Closing::new(me, path, *above, &host, asked, instances, Keeps::Claimed(spares), 0, why));
         write_ends(out, asked, (0, unread), &mut Counted::default());
         let last = match ended {
             Ok(()) => Last::Ran,
@@ -1446,6 +1462,17 @@ pub fn put_with(put: extern "C" fn(u32, u32, u32) -> u64, bytes: &[u8]) -> Resul
     records::refused(answer, |_| None)?;
 
     records::blob_at(&id).ok_or(Refused::NotMade)
+}
+
+/// Puts `text` as a blob of text in a call out to its host through `put_utf8`, the call out [`Calls::put`] wraps for
+/// text: answers with its id. The host checks it is UTF-8 once, as it copies it out of a guest it does not trust, and
+/// keeps it as text, which no read checks again (ADR-0062).
+///
+/// # Errors
+///
+/// Why the host refused it.
+pub fn put_utf8_with(put_utf8: extern "C" fn(u32, u32, u32) -> u64, text: &str) -> Result<BlobId, Refused> {
+    put_with(put_utf8, text.as_bytes())
 }
 
 /// How far a call's turns' ends have been counted in what they asked for, so each turn counts only what it added.
@@ -1676,10 +1703,10 @@ pub struct Host {
     read: OnceCell<Box<Read>>,
 }
 
-/// A blob a call has read: its bytes, copied from its host, and the next blob read.
+/// A blob a call has read: what it holds, copied from its host, and the next blob read.
 struct Read {
     blob: BlobId,
-    bytes: Box<[u8]>,
+    stored: Stored,
     next: OnceCell<Box<Self>>,
 }
 
@@ -1689,13 +1716,15 @@ impl Host {
         Self { calls, read: OnceCell::new() }
     }
 
-    /// The bytes of the blob `blob`, copied from its host the first time the call reads it: nothing when the host
-    /// refuses, as the instance holds no pin on it and none was offered to the call.
-    fn bytes(&self, blob: BlobId) -> Option<&[u8]> {
+    /// What the blob `blob` holds, copied from its host the first time the call reads it: nothing when the host
+    /// refuses, as the instance holds no pin on it and none was offered to the call. The copy is checked once, as it
+    /// is copied in, and kept as text when it is UTF-8, so the call's reads of it as text check nothing again: no safe
+    /// code takes bytes as text unchecked, and a copy does not say what it was put as (ADR-0062).
+    fn stored(&self, blob: BlobId) -> Option<&Stored> {
         let mut at = &self.read;
         while let Some(read) = at.get() {
             if read.blob == blob {
-                return Some(&read.bytes);
+                return Some(&read.stored);
             }
             at = &read.next;
         }
@@ -1704,11 +1733,12 @@ impl Host {
         if is_refused {
             return None;
         }
-        let mut bytes = alloc::vec![0; usize::try_from(len).ok()?].into_boxed_slice();
+        let mut bytes = alloc::vec![0; usize::try_from(len).ok()?];
         (self.calls.blob_read)(blob.engine(), blob.bits(), address(bytes.as_mut_ptr()));
-        let read = at.get_or_init(|| Box::new(Read { blob, bytes, next: OnceCell::new() }));
+        let stored = Stored::checked(bytes);
+        let read = at.get_or_init(|| Box::new(Read { blob, stored, next: OnceCell::new() }));
 
-        Some(&read.bytes)
+        Some(&read.stored)
     }
 }
 
@@ -1851,9 +1881,9 @@ impl Table for Host {
         }
     }
 
-    /// The blob's bytes, copied into the guest's memory from its host's store.
-    fn blob(&self, id: BlobId) -> Option<&[u8]> {
-        self.bytes(id)
+    /// What the blob holds, copied into the guest's memory from its host's store.
+    fn blob(&self, id: BlobId) -> Option<&Stored> {
+        self.stored(id)
     }
 
     /// The blob's content hash, as its host keeps it or computes it.
@@ -1994,6 +2024,7 @@ macro_rules! guest {
                 safe fn aethereal_blob_read(engine: u32, bits: u64, at: u32);
                 safe fn aethereal_blob_hash(engine: u32, bits: u64, at: u32) -> u32;
                 safe fn aethereal_put(at: u32, len: u32, id: u32) -> u64;
+                safe fn aethereal_put_utf8(at: u32, len: u32, id: u32) -> u64;
                 safe fn aethereal_now() -> u64;
                 safe fn aethereal_wall_time() -> u64;
                 safe fn aethereal_runs_stage(stage: u64) -> u32;
@@ -2003,8 +2034,12 @@ macro_rules! guest {
                 safe fn aethereal_reply_read(at: u32);
             }
 
-            fn put(bytes: Vec<u8>) -> Result<$crate::BlobId, $crate::Refused> {
-                $crate::guest::put_with(aethereal_put, &bytes)
+            fn put(bytes: &[u8]) -> Result<$crate::BlobId, $crate::Refused> {
+                $crate::guest::put_with(aethereal_put, bytes)
+            }
+
+            fn put_utf8(text: &str) -> Result<$crate::BlobId, $crate::Refused> {
+                $crate::guest::put_utf8_with(aethereal_put_utf8, text)
             }
 
             fn take() -> $crate::SeatNumber {
@@ -2038,7 +2073,7 @@ macro_rules! guest {
                 blob_len: aethereal_blob_len,
                 blob_read: aethereal_blob_read,
                 blob_hash: aethereal_blob_hash,
-                put,
+                put: $crate::HostPuts { bytes: put, text: put_utf8 },
                 now: aethereal_now,
                 wall_time: aethereal_wall_time,
                 runs_stage: aethereal_runs_stage,

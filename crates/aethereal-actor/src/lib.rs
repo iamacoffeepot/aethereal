@@ -78,13 +78,13 @@ pub use arena::{ARENA_BYTES, Arena, CARRIED, Payload};
 #[cfg(feature = "std")]
 pub use arena::{PinSource, Pinned};
 pub use ask::{Answer, Answered, AnswersByType, Askable, AskedByType, Asking, Awaited, Unanswered};
-pub use blob::{BlobHash, BlobId, Maker, Puts};
+pub use blob::{BlobHash, BlobId, HostPuts, Maker, Puts, Stored};
 #[cfg(feature = "std")]
-pub use blob::{Bytes, Pinning, pins, within};
+pub use blob::{Bytes, Pinning, Utf8, pins, within};
 pub use boundary::{
     Actors, ActorsReader, ActorsWriter, Children, Proves, Refers, Table, Within, WithinReader, WithinWriter,
 };
-pub use buffer::{Buffer, BufferGroup, Pool};
+pub use buffer::{Buffer, BufferGroup, Pool, Utf8Buffer, Utf8BufferGroup};
 #[cfg(feature = "std")]
 pub use compile::{CodeCompiled, CompileCode};
 #[cfg(feature = "std")]

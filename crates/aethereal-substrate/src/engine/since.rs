@@ -11,7 +11,7 @@ use crate::table::reach;
 use crate::{ActorTable, Blobs, ByActor, Folded, Log};
 use aethereal_actor::{
     ActorName, BlobHash, BlobId, Bytes, Cycling, Declared, EngineStats, LiveGuest, Logged, Moves, Recent, Relying,
-    SeatNumber, Seated, Table, Time, WallTime,
+    SeatNumber, Seated, Stored, Table, Time, WallTime,
 };
 use aethereal_data::{ActorId, ActorPath, KindId, KindName, PathSegment};
 
@@ -134,8 +134,8 @@ impl Table for Since<'_> {
         self.table.path(id)
     }
 
-    fn blob(&self, id: BlobId) -> Option<&[u8]> {
-        self.blobs.read(id)
+    fn blob(&self, id: BlobId) -> Option<&Stored> {
+        self.blobs.stored(id)
     }
 
     fn blob_hash(&self, id: BlobId) -> Option<BlobHash> {
