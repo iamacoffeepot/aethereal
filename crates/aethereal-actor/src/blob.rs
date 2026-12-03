@@ -1,9 +1,11 @@
 //! A blob: a buffer of bytes the engine holds and nobody changes, and the references that pin it (ADR-0014).
 
-use crate::{Refused, Seated};
+use crate::{Refused, Seated, Spares};
 use alloc::collections::BTreeMap;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem;
+use core::str;
 
 /// Which blob a reference pins: the engine that holds it, and a number that engine gave it when it was put and gives
 /// no other (ADR-0014).
@@ -113,10 +115,80 @@ pub enum Maker {
     Actor(Seated),
 }
 
-/// One blob a writer has put in a step: its bytes, in the buffer they were put in, and who put it.
+/// What a blob holds, in the buffer it was put in: bytes, or text, which was proven UTF-8 as it was built and is never
+/// checked again (ADR-0014, ADR-0062).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Stored {
+    /// Bytes, put as a [`Bytes`](crate::Bytes) blob.
+    Bytes(Vec<u8>),
+    /// Text, put as a [`Utf8`](crate::Utf8) blob.
+    Text(String),
+}
+
+impl Stored {
+    /// Its bytes, of either.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Bytes(bytes) => bytes,
+            Self::Text(text) => text.as_bytes(),
+        }
+    }
+
+    /// Its text. Bytes that were put as no text read as their longest prefix that is: only a reference a guest forged
+    /// over a blob of bytes reaches them as text, and a read of text is never refused (ADR-0062).
+    #[must_use]
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Text(text) => text,
+            Self::Bytes(bytes) => text_prefix(bytes),
+        }
+    }
+
+    /// The capacity of its buffer, which the budget for blobs counts, as the buffer is kept whole.
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        match self {
+            Self::Bytes(bytes) => bytes.capacity(),
+            Self::Text(text) => text.capacity(),
+        }
+    }
+
+    /// Its buffer, as bytes, to go back to its maker once the blob is freed (ADR-0042).
+    #[must_use]
+    pub fn into_bytes(self) -> Vec<u8> {
+        match self {
+            Self::Bytes(bytes) => bytes,
+            Self::Text(text) => text.into_bytes(),
+        }
+    }
+
+    /// `bytes` as stored: as text when they are UTF-8, checked once, and as bytes otherwise. For a copy a guest takes of
+    /// a blob, which does not say which it was put as.
+    #[must_use]
+    pub fn checked(bytes: Vec<u8>) -> Self {
+        match String::from_utf8(bytes) {
+            Ok(text) => Self::Text(text),
+            Err(bytes) => Self::Bytes(bytes.into_bytes()),
+        }
+    }
+}
+
+/// The longest prefix of `bytes` that is UTF-8.
+#[cold]
+fn text_prefix(bytes: &[u8]) -> &str {
+    let valid = match str::from_utf8(bytes) {
+        Ok(text) => return text,
+        Err(error) => error.valid_up_to(),
+    };
+
+    str::from_utf8(&bytes[..valid]).unwrap_or_default()
+}
+
+/// One blob a writer has put in a step: what it holds, in the buffer it was put in, and who put it.
 #[derive(Debug)]
 struct Put {
-    bytes: Vec<u8>,
+    stored: Stored,
     maker: Maker,
 }
 
@@ -143,6 +215,9 @@ pub struct Puts {
     held: BTreeMap<u64, Put>,
     /// Who takes in what it puts.
     putter: Putter,
+    /// The buffers a guest's host copied out of in this call, emptied, for the guest to take back into its own pool
+    /// (ADR-0042, ADR-0062): none for a writer the store takes from, which keeps each buffer with its blob.
+    copied: Spares,
     /// The hashes its turns computed in this step, of blobs it put or the store holds, for the store to keep. Two
     /// writers, or two turns, may hash one blob in a step, and the store keeps the one hash they all compute.
     hashed: Vec<(BlobId, BlobHash)>,
@@ -163,19 +238,29 @@ impl Puts {
 
         let held = BTreeMap::new();
 
-        Self { engine, writer, made: 0, kept: 0, room, held, hashed: Vec::new(), putter: Putter::Writer }
+        let (putter, copied) = (Putter::Writer, Spares::new());
+
+        Self { engine, writer, made: 0, kept: 0, room, held, hashed: Vec::new(), putter, copied }
     }
 
-    /// Puts a guest's host takes in, in a call out, for a guest whose turns cannot reach the engine's store (ADR-0015).
+    /// Puts a guest's host takes in, in a call out, for a guest whose turns cannot reach the engine's store (ADR-0015):
+    /// `bytes` copies bytes out, and `text` copies text out, which the host keeps as text (ADR-0062). The buffers they
+    /// copy out of are kept, up to `most_kept_bytes`, for the guest to take back with [`Self::take_copied`].
     #[must_use]
-    pub fn of_host(put: fn(Vec<u8>) -> Result<BlobId, Refused>) -> Self {
-        Self { putter: Putter::Host(put), ..Self::new(0, 0, 0) }
+    pub fn of_host(host: HostPuts, most_kept_bytes: usize) -> Self {
+        Self { putter: Putter::Host { host, most_kept_bytes }, ..Self::new(0, 0, 0) }
     }
 
     /// Whether a guest's host takes them in.
     #[must_use]
     pub const fn is_of_host(&self) -> bool {
-        matches!(self.putter, Putter::Host(_))
+        matches!(self.putter, Putter::Host { .. })
+    }
+
+    /// Takes the buffers a guest's host copied out of since this was last asked, emptied, for the guest's own pool to
+    /// hand out again (ADR-0042, ADR-0062).
+    pub fn take_copied(&mut self) -> Spares {
+        mem::take(&mut self.copied)
     }
 
     /// A ticket for a resource kept, which no other resource of the engine has had: the writer in its high bits, and
@@ -199,7 +284,13 @@ impl Puts {
     /// The bytes of the blob `id` names, when this writer put it in this step.
     #[must_use]
     pub fn read(&self, id: BlobId) -> Option<&[u8]> {
-        self.held.get(&id.bits()).map(|put| &put.bytes[..])
+        self.stored(id).map(Stored::bytes)
+    }
+
+    /// What the blob `id` names holds, when this writer put it in this step.
+    #[must_use]
+    pub fn stored(&self, id: BlobId) -> Option<&Stored> {
+        self.held.get(&id.bits()).map(|put| &put.stored)
     }
 
     /// Notes that the blob `id` names has the hash `hash`, for the store to keep.
@@ -213,36 +304,43 @@ impl Puts {
     }
 
     /// Takes the blobs put in this step, each with its id and who put it, for the store to take in, leaving none held.
-    pub fn take(&mut self) -> impl Iterator<Item = (BlobId, Vec<u8>, Maker)> + '_ {
+    pub fn take(&mut self) -> impl Iterator<Item = (BlobId, Stored, Maker)> + '_ {
         let held = mem::take(&mut self.held);
 
         let engine = self.engine;
 
-        held.into_iter().map(move |(bits, put)| (BlobId::new(engine, bits), put.bytes, put.maker))
+        held.into_iter().map(move |(bits, put)| (BlobId::new(engine, bits), put.stored, put.maker))
     }
 
-    /// Holds `bytes`, put by `maker`, as a new blob, in the buffer they came in, and answers with its id: refused when
-    /// the buffer's capacity would take the writer past its room.
+    /// Holds `stored`, put by `maker`, as a new blob, in the buffer it came in, and answers with its id: refused when
+    /// the buffer's capacity would take the writer past its room, with `stored` handed back whole, for its maker to
+    /// keep. A guest's host copies it out instead, and the buffer is kept for the guest to hand out again, whether the
+    /// host took it or refused it, so nothing is handed back.
     ///
     /// # Panics
     ///
     /// Panics past `2^48` puts by one writer, which no engine lives to make.
     #[cfg_attr(not(feature = "std"), expect(dead_code, reason = "blobs are put only where their pins can be noted"))]
-    fn put(&mut self, bytes: Vec<u8>, maker: Maker) -> Result<BlobId, Refused> {
-        if let Putter::Host(put) = self.putter {
-            return put(bytes);
+    fn put(&mut self, stored: Stored, maker: Maker) -> Result<BlobId, (Refused, Option<Stored>)> {
+        if let Putter::Host { host, most_kept_bytes } = self.putter {
+            let put = match &stored {
+                Stored::Bytes(bytes) => (host.bytes)(bytes),
+                Stored::Text(text) => (host.text)(text),
+            };
+            self.copied.keep(stored.into_bytes(), most_kept_bytes);
+            return put.map_err(|refused| (refused, None));
         }
         // The buffer is kept whole, so the store holds its capacity, not only the bytes in it.
-        let size = bytes.capacity();
+        let size = stored.capacity();
         let fits = size <= self.room;
         if !fits {
-            return Err(Refused::NoRoom);
+            return Err((Refused::NoRoom, Some(stored)));
         }
         assert!(self.made < 1 << PUT_BITS, "no writer puts 2^48 blobs");
         self.room -= size;
         let id = BlobId::new(self.engine, self.writer << PUT_BITS | self.made);
         self.made += 1;
-        self.held.insert(id.bits(), Put { bytes, maker });
+        self.held.insert(id.bits(), Put { stored, maker });
 
         Ok(id)
     }
@@ -253,22 +351,35 @@ impl Puts {
 enum Putter {
     /// The writer itself, for the store to take in as its step folds.
     Writer,
-    /// A guest's host, in a call out, which answers with the blob's id.
-    Host(fn(Vec<u8>) -> Result<BlobId, Refused>),
+    /// A guest's host, in a call out, which answers with the blob's id; the buffer copied out of is kept, up to
+    /// `most_kept_bytes`, for the guest.
+    Host { host: HostPuts, most_kept_bytes: usize },
+}
+
+/// The calls out a guest puts blobs through, which copy them into its host's store and answer with each one's id
+/// (ADR-0015, ADR-0062).
+#[derive(Debug, Clone, Copy)]
+pub struct HostPuts {
+    /// Copies bytes out, which the host keeps as bytes.
+    pub bytes: fn(&[u8]) -> Result<BlobId, Refused>,
+    /// Copies text out, which the host checks is UTF-8 once, as it comes from a guest, and keeps as text.
+    pub text: fn(&str) -> Result<BlobId, Refused>,
 }
 
 #[cfg(feature = "std")]
-pub use pinned::{Bytes, Pinning, pins, within};
+pub use pinned::{Bytes, Pinning, Utf8, pins, within};
 
 #[cfg(feature = "std")]
 mod pinned {
-    use super::{BlobId, Maker, Puts};
+    use super::{BlobId, Maker, Puts, Stored};
     use crate::Refused;
     use crate::{Actors, Within};
     use aethereal_data::{
         Boundary, Decode, DecodeError, Element, Encode, EncodeError, Field, Reader, Schema, Shape, Writer,
     };
+    use alloc::string::String;
     use alloc::vec::Vec;
+    use core::mem;
 
     /// A pin on one blob: while any reference to a blob is held, the blob is kept (ADR-0014).
     ///
@@ -384,6 +495,72 @@ mod pinned {
         }
     }
 
+    /// A pin on one blob that holds text: UTF-8 proven as it was built, read back as `&str` with no check, as a
+    /// [`Bytes`] is read back as bytes (ADR-0062). It pins, clones, and crosses as a [`Bytes`] does, and is one, seen
+    /// as its bytes, with [`Self::as_bytes`].
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Utf8 {
+        blob: Bytes,
+    }
+
+    impl Utf8 {
+        /// The blob it pins.
+        #[must_use]
+        pub const fn id(&self) -> BlobId {
+            self.blob.id
+        }
+
+        /// The same pin, on the same blob, seen as its bytes: to read them, hash them, or hand them on where bytes
+        /// are asked for, with no copy.
+        #[must_use]
+        pub const fn as_bytes(&self) -> &Bytes {
+            &self.blob
+        }
+    }
+
+    impl From<Utf8> for Bytes {
+        /// The pin of `text`, seen as its bytes from then on.
+        fn from(text: Utf8) -> Self {
+            text.blob
+        }
+    }
+
+    /// A reference to text is its blob's id in bytes, as a [`Bytes`] is, under a name of its own.
+    impl Schema for Utf8 {
+        const SHAPE: Shape = Shape::Struct {
+            name: "Utf8",
+            fields: &[Field { name: "engine", shape: u32::SHAPE }, Field { name: "id", shape: u64::SHAPE }],
+        };
+    }
+
+    /// Written, and read back, as its pin is: the bytes keep a pin on its blob beside them, as they do a [`Bytes`]'s.
+    impl Encode<Within> for Utf8 {
+        fn encode(&self, out: &mut Writer<'_, Within>) -> Result<(), EncodeError> {
+            self.blob.encode(out)
+        }
+    }
+
+    impl Decode<Within> for Utf8 {
+        fn decode(input: &mut Reader<'_, Within>) -> Result<Self, DecodeError> {
+            Bytes::decode(input).map(|blob| Self { blob })
+        }
+    }
+
+    /// Written in mail, and read out of it, as its pin is: the mail holds a pin of its own where it begins.
+    impl Encode<Actors> for Utf8 {
+        fn encode(&self, out: &mut Writer<'_, Actors>) -> Result<(), EncodeError> {
+            self.blob.encode(out)
+        }
+    }
+
+    impl Decode<Actors> for Utf8 {
+        fn decode(input: &mut Reader<'_, Actors>) -> Result<Self, DecodeError> {
+            Bytes::decode(input).map(|blob| Self { blob })
+        }
+    }
+
+    impl<B: Boundary> Element<B> for Utf8 {}
+
     impl Puts {
         /// Puts `bytes`, put by `maker`, as a new blob and answers with the first pin on it: refused when they would
         /// take the writer past its room. The blob's buffer goes back to `maker` once it is freed (ADR-0042).
@@ -392,7 +569,26 @@ mod pinned {
         ///
         /// [`Refused::NoRoom`] when the bytes would take the writer past its room.
         pub fn pinned(&mut self, bytes: Vec<u8>, maker: Maker) -> Result<Bytes, Refused> {
-            self.put(bytes, maker).map(Bytes::pin)
+            self.put(Stored::Bytes(bytes), maker).map(Bytes::pin).map_err(|(refused, _)| refused)
+        }
+
+        /// Puts the text `text` holds, put by `maker`, as a new blob that holds it as text, and answers with the first
+        /// pin on it, as [`Self::pinned`] puts bytes: its buffer is taken out of `text`, never copied or checked again.
+        /// Refused, the buffer is put back in `text`, for whoever holds it to keep (ADR-0042, ADR-0062).
+        ///
+        /// # Errors
+        ///
+        /// [`Refused::NoRoom`] when the text would take the writer past its room.
+        pub fn pinned_utf8(&mut self, text: &mut String, maker: Maker) -> Result<Utf8, Refused> {
+            match self.put(Stored::Text(mem::take(text)), maker) {
+                Ok(id) => Ok(Utf8 { blob: Bytes::pin(id) }),
+                Err((refused, back)) => {
+                    if let Some(Stored::Text(back)) = back {
+                        *text = back;
+                    }
+                    Err(refused)
+                }
+            }
         }
     }
 
@@ -555,6 +751,7 @@ mod tests {
         Unanswered, Written,
     };
     use aethereal_data::{ActorId, DecodeError, Encode, KindId, Writer};
+    use alloc::string::String;
 
     #[test]
     fn bytes_written_keep_their_blobs_and_each_reference_read_back_is_a_pin_of_its_own() {
@@ -576,6 +773,38 @@ mod tests {
         assert_eq!(while_kept, 1, "the bytes keep the blob");
         assert_eq!(read.as_ref().map(Bytes::id), Ok(id));
         assert_eq!(changes.iter().map(|(_, by)| by).sum::<i64>(), 0, "the reference read back keeps its pin");
+    }
+
+    #[test]
+    fn text_written_keeps_its_blob_and_reads_back_as_a_pin_of_its_own_on_the_same_blob() {
+        // Catches a reference to text whose bytes keep no pin on its blob, and one read back pinning another blob or
+        // none, as a reference to bytes is held to.
+        pins::open(11, Vec::new());
+        let mut puts = Puts::new(11, 1, usize::MAX);
+        let Ok(text) = puts.pinned_utf8(&mut String::from("grüße"), Maker::Chassis) else {
+            panic!("the text fits");
+        };
+        let Ok(written) = Written::of(&text) else {
+            panic!("a reference to text is written");
+        };
+        let read = written.read::<Utf8>(64).map(|read| read.id());
+        let id = text.id();
+        drop((text, written));
+        let changes = pins::close();
+
+        assert_eq!(read, Ok(id));
+        assert_eq!(puts.stored(id).map(Stored::text), Some("grüße"));
+        assert_eq!(changes.iter().map(|(_, by)| by).sum::<i64>(), 0, "every pin taken was let go");
+    }
+
+    #[test]
+    fn bytes_read_as_text_read_as_their_longest_prefix_that_is_text() {
+        // Catches a reference to text a guest forged over a blob of bytes that panics, or reads bytes that are no
+        // UTF-8, as a read of text is never refused.
+        let stored = Stored::Bytes(Vec::from(*b"ok\xffno"));
+
+        assert_eq!([stored.text(), Stored::checked(Vec::from(*b"fine")).text()], ["ok", "fine"]);
+        assert!(matches!(Stored::checked(Vec::from(*b"\xff")), Stored::Bytes(_)));
     }
 
     #[test]

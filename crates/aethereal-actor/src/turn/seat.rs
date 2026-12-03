@@ -18,11 +18,12 @@ use crate::{
     ActorRef, Actors, ActorsWriter, Asking, Awaited, ChildOf, Children, Claim, Claimed, Code, Declared, Due, Effect,
     EngineStats, ErasedActorRef, Fault, Given, Giver, Handle, Instances, Job, JobId, Keeping, Keeps, Listed, Listing,
     Logged, MailId, Mailed, Moves, NotOwed, Owed, Owes, Payload, ProtocolRef, Proving, Recent, Reliant, Resource, Runs,
-    SeatNumber, Seated, Seen, SentAs, Table, Tie, Tied, Unrun, What, Within, Written,
+    SeatNumber, Seated, Seen, SentAs, Spares, Table, Tie, Tied, Unrun, What, Within, Written,
 };
 #[cfg(feature = "std")]
 use crate::{
-    Birth, BlobHash, Bytes, Config, Guests, JobCode, JobType, Kept, Maker, NoDefers, Pool, Publisher, config_bytes,
+    Birth, BlobHash, BlobId, Bytes, Config, Guests, JobCode, JobType, Kept, Maker, NoDefers, Pool, Publisher, Stored,
+    Utf8, Utf8Buffer, config_bytes,
 };
 #[cfg(feature = "std")]
 use aethereal_data::ActorKey;
@@ -30,6 +31,8 @@ use aethereal_data::{
     ActorId, ActorPath, Encode, EncodeError, Kind, KindId, KindName, PathSegment, PathTooDeep, Writer,
 };
 use alloc::boxed::Box;
+#[cfg(feature = "std")]
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 use core::marker::PhantomData;
@@ -370,19 +373,44 @@ impl Seat<'_> {
         self.asked.puts.pinned(bytes.into(), Maker::Actor(self.me))
     }
 
-    /// The bytes of the blob `blob` pins: put by this worker in this step, or in the store.
+    /// Puts the text of `buffer` as a blob of text made by this actor, as [`Self::put`] puts bytes: its buffer is
+    /// moved, and never checked again. Refused, the buffer goes back to the actor as it drops (ADR-0042, ADR-0062).
+    #[cfg(feature = "std")]
+    pub(super) fn put_utf8(&mut self, buffer: Utf8Buffer<'_>) -> Result<Utf8, Refused> {
+        buffer.put_in(&mut self.asked.puts, Maker::Actor(self.me))
+    }
+
+    /// Puts `text`, made outside the turn's pool, as a blob of text made by this actor, as [`Self::put_utf8`] puts a
+    /// buffer the pool handed out: moved, and never checked again (ADR-0062).
+    #[cfg(feature = "std")]
+    pub(super) fn put_utf8_owned(&mut self, mut text: String) -> Result<Utf8, Refused> {
+        self.asked.puts.pinned_utf8(&mut text, Maker::Actor(self.me))
+    }
+
+    /// What the blob `id` names holds: put by this worker in this step, or in the store.
     ///
     /// # Panics
     ///
-    /// Panics when neither holds it, which a pin rules out.
+    /// Panics when neither holds it, which a pin on it rules out.
     #[cfg(feature = "std")]
-    pub(super) fn read(&self, blob: &Bytes) -> &[u8] {
-        let id = blob.id();
-        let Some(bytes) = self.asked.puts.read(id).or_else(|| self.table.blob(id)) else {
+    fn stored(&self, id: BlobId) -> &Stored {
+        let Some(stored) = self.asked.puts.stored(id).or_else(|| self.table.blob(id)) else {
             panic!("blob store: the blob {id:?} is pinned and not held");
         };
 
-        bytes
+        stored
+    }
+
+    /// The bytes of the blob `blob` pins.
+    #[cfg(feature = "std")]
+    pub(super) fn read(&self, blob: &Bytes) -> &[u8] {
+        self.stored(blob.id()).bytes()
+    }
+
+    /// The text of the blob `text` pins, as it was put: never checked again (ADR-0062).
+    #[cfg(feature = "std")]
+    pub(super) fn read_utf8(&self, text: &Utf8) -> &str {
+        self.stored(text.id()).text()
     }
 
     /// The content hash of the blob `blob` pins: the one the store kept, or one computed now and noted for the store
@@ -859,10 +887,12 @@ impl Seat<'_> {
         let table = self.table;
         let asked = &mut *self.asked;
         let mut keeping = Keeping::default();
-        // A child begun in a guest's code claims what it keeps, as its parent does (ADR-0015).
+        // A child begun in a guest's code claims what it keeps, as its parent does (ADR-0015), and keeps no buffer past
+        // its beginning, as a native child's own buffers are kept with it.
+        let mut spares = Spares::new();
         let keeps = match self.keeps {
             Reach::Here(..) => keeping.keeps(),
-            Reach::Claimed => Keeps::Claimed,
+            Reach::Claimed => Keeps::Claimed(&mut spares),
         };
         let (keeps, pool, held) = keeps.split(asked.most_kept_bytes);
         let child = Seat {
@@ -1173,11 +1203,39 @@ macro_rules! delegate_seat_common {
             self.seat.put(bytes)
         }
 
+        /// Puts the text of `buffer`, a [`Utf8Buffer`](crate::Utf8Buffer) the turn's pool handed out, as a blob of
+        /// text, which nobody changes from then on, and answers with the first reference to it, as [`Self::put`] puts
+        /// bytes: the buffer is moved into the blob, never copied, and its text is never checked again, as it was
+        /// UTF-8 as it was written. The buffer comes back to this actor once the blob is freed; refused, as it drops
+        /// (ADR-0042, ADR-0062). Text made outside the pool is put with [`Self::put_utf8_owned`].
+        #[cfg(feature = "std")]
+        pub fn put_utf8(&mut self, buffer: $crate::Utf8Buffer<'_>) -> Result<$crate::Utf8, Refused> {
+            self.seat.put_utf8(buffer)
+        }
+
+        /// Puts `text`, a `String` made outside the turn's pool, such as one the OS or a library handed over, as a
+        /// blob of text, as [`Self::put_utf8`] puts a buffer the pool handed out: moved, never copied or checked
+        /// again. Its buffer comes back to this actor once the blob is freed, to be handed out by the pool; refused,
+        /// it is dropped (ADR-0042, ADR-0062).
+        #[cfg(feature = "std")]
+        pub fn put_utf8_owned(&mut self, text: alloc::string::String) -> Result<$crate::Utf8, Refused> {
+            self.seat.put_utf8_owned(text)
+        }
+
         /// The bytes of the blob `blob` refers to.
         #[cfg(feature = "std")]
         #[must_use]
         pub fn read(&self, blob: &Bytes) -> &[u8] {
             self.seat.read(blob)
+        }
+
+        /// The text of the blob `text` refers to: as it was put, never checked again, so it reads in constant time and
+        /// is never refused (ADR-0062). Its bytes are read with [`Self::read`] of
+        /// [`Utf8::as_bytes`](crate::Utf8::as_bytes), and hashed with [`Self::hash`] of it.
+        #[cfg(feature = "std")]
+        #[must_use]
+        pub fn read_utf8(&self, text: &$crate::Utf8) -> &str {
+            self.seat.read_utf8(text)
         }
 
         /// The content hash of the blob `blob` refers to: BLAKE3 over its bytes, computed the first time it is asked

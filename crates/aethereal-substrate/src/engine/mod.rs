@@ -48,8 +48,8 @@ use crate::{ActorTable, Blobs, BySeat, Folded, Lives, Log, Part, lives, rounded}
 use aethereal_actor::pins::{self, Change};
 use aethereal_actor::{
     Above, ActorName, Arena, BlobHash, Bytes, Cycling, Entry, Figures, Gift, Guests, Instances, JobType, Keeping,
-    KeptLog, Links, MailId, Maker, NoGuests, Process, Puts, Refused, Runs, SeatNumber, Seated, Seats, Sleep, Submitted,
-    Time, Unfit, WallTime,
+    KeptLog, Links, MailId, Maker, NoGuests, Process, Puts, Refused, Runs, SeatNumber, Seated, Seats, Sleep, Stored,
+    Submitted, Time, Unfit, Utf8, WallTime,
 };
 use aethereal_data::{ActorPath, KindId};
 use ask::Waiting;
@@ -651,6 +651,12 @@ impl Engine {
     #[must_use]
     pub fn blob(&self, blob: &Bytes) -> Option<&[u8]> {
         self.blobs.read(blob.id())
+    }
+
+    /// The text of the blob `text` refers to, as the store holds it between steps, never checked again (ADR-0062).
+    #[must_use]
+    pub fn text(&self, text: &Utf8) -> Option<&str> {
+        self.blobs.stored(text.id()).map(Stored::text)
     }
 
     /// The content hash of the blob `blob` refers to, as the store holds it between steps: the one kept, or one

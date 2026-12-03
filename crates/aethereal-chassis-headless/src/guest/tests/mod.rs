@@ -4,6 +4,7 @@ mod claims;
 mod jobs;
 mod mail;
 mod spawns;
+mod text;
 
 use super::*;
 use crate::Monotonic;

@@ -57,7 +57,7 @@ impl Table for Listed {
         self.seat(id)
     }
 
-    fn blob(&self, _: crate::BlobId) -> Option<&[u8]> {
+    fn blob(&self, _: crate::BlobId) -> Option<&crate::Stored> {
         None
     }
 
@@ -270,8 +270,22 @@ fn opened<'a, Me: ChildOf>(
     // as the turn lives.
     let instances = Box::leak(Box::default());
 
-    Turning::new(me, path, above, table, &(), asked, instances, Keeps::Claimed, 0, source, CHAIN, Tie::TELL, Due::Never)
-        .declaring::<Me, Anyone>(Declared::of::<Me>(), ErasedActorRef::new(source))
+    Turning::new(
+        me,
+        path,
+        above,
+        table,
+        &(),
+        asked,
+        instances,
+        Keeps::Claimed(Box::leak(Box::default())),
+        0,
+        source,
+        CHAIN,
+        Tie::TELL,
+        Due::Never,
+    )
+    .declaring::<Me, Anyone>(Declared::of::<Me>(), ErasedActorRef::new(source))
 }
 
 /// The actor `bits` names, in the seat numbered `seat`.
@@ -417,8 +431,17 @@ fn begin_and_end_send_as_their_own_actor() {
         let mut asked = Asked::new();
         let above = Above::Actor(ME, Declared::of::<Leaf>());
         let mut instances = Instances::default();
-        let closing =
-            Closing::new(herald.seated(), &path, above, &table, &mut asked, &mut instances, Keeps::Claimed, 0, why);
+        let closing = Closing::new(
+            herald.seated(),
+            &path,
+            above,
+            &table,
+            &mut asked,
+            &mut instances,
+            Keeps::Claimed(Box::leak(Box::default())),
+            0,
+            why,
+        );
         let ended = Runs::end(Box::new(Herald), closing);
 
         (ended, asked.into_parts().0.mailed)
@@ -461,7 +484,7 @@ fn handler_asks_by_the_kind_of_its_mail() {
             &(),
             &mut asked,
             &mut instances,
-            Keeps::Claimed,
+            Keeps::Claimed(Box::leak(Box::default())),
             0,
             other,
             CHAIN,
@@ -801,7 +824,7 @@ fn leaf_turn<'a>(asked: &'a mut Asked, table: &'a Listed, source: Seated, tie: T
         &(),
         asked,
         instances,
-        Keeps::Claimed,
+        Keeps::Claimed(Box::leak(Box::default())),
         0,
         source,
         CHAIN,
@@ -872,7 +895,7 @@ fn a_turn_with_its_guard_set_aside_counts_its_mail_and_its_answer_as_the_turn_it
         &(),
         &mut asked,
         instances,
-        Keeps::Claimed,
+        Keeps::Claimed(Box::leak(Box::default())),
         0,
         source,
         CHAIN,

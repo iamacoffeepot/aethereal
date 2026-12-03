@@ -44,7 +44,7 @@ impl Table for Typed {
         None
     }
 
-    fn blob(&self, _: crate::BlobId) -> Option<&[u8]> {
+    fn blob(&self, _: crate::BlobId) -> Option<&crate::Stored> {
         None
     }
 
@@ -175,7 +175,7 @@ fn handed_to<A: ChildOf>(actor: A, kind: KindId, from: Seated) -> Handed {
         &(),
         &mut asked,
         &mut instances,
-        Keeps::Claimed,
+        Keeps::Claimed(Box::leak(Box::default())),
         0,
         from,
         chain,

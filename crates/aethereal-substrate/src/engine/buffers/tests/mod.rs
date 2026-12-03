@@ -2,9 +2,11 @@
 //! buffers a turn or a job drops unput, which go back as they drop, and the buffer a job that fills buffers is lent
 //! (ADR-0042).
 
+mod text;
+
 use super::super::*;
 use crate::Clock;
-use aethereal_actor::{Answered, Fills, Job, Runner, Running, Services, Turn, actor, path};
+use aethereal_actor::{Answered, Fills, Job, Runner, Running, Services, Turn, Utf8, actor, path};
 use aethereal_actor::{Beginning, Fault};
 use aethereal_data::{Bound, Plain};
 use std::collections::BTreeSet;
@@ -20,6 +22,9 @@ enum Order {
     Drop(u64),
     /// Takes a buffer with room for this many bytes, writes three bytes into it, puts it, and keeps the blob.
     Put(u64),
+    /// Takes a buffer of text with room for this many bytes, writes three characters into it, puts it as a blob of
+    /// text, and keeps the blob.
+    PutText(u64),
     /// Puts as `Put` does, and lends the blob to the builder keyed `to`, keeping none of it.
     Lend { room: u64, to: u64 },
     /// Runs a [`Fill`] of a buffer of this many bytes, keeps the blob it answers with, and goes on once it is answered.
@@ -151,6 +156,7 @@ impl Job for Scratch {
 #[kind(name = "aether.test.builder")]
 struct Builder {
     held: Vec<Bytes>,
+    texts: Vec<Utf8>,
     took: Vec<Took>,
 }
 
@@ -159,7 +165,7 @@ impl Builder {
     fn begin(plan: Plan, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(turn.me()).send(&plan)?;
 
-        Ok(Self { held: Vec::new(), took: Vec::new() })
+        Ok(Self { held: Vec::new(), texts: Vec::new(), took: Vec::new() })
     }
 
     #[tell]
@@ -182,6 +188,13 @@ impl Builder {
                 Order::Put(room) => {
                     let blob = put(turn, room)?;
                     self.held.push(blob);
+                }
+                Order::PutText(room) => {
+                    let (doing, pool) = turn.split();
+                    let mut text = pool.utf8(size(room));
+                    text.push_str("ink");
+                    let text = doing.put_utf8(text).map_err(|_| Fault::of_parts(KindId::of::<Lent>(), Vec::new()))?;
+                    self.texts.push(text);
                 }
                 Order::Lend { room, to } => {
                     let blob = put(turn, room)?;
@@ -207,7 +220,10 @@ impl Builder {
                     let job = turn.run(&Draw { room }, &plan)?;
                     turn.cancel(job);
                 }
-                Order::LetGo => self.held.clear(),
+                Order::LetGo => {
+                    self.held.clear();
+                    self.texts.clear();
+                }
             }
         }
         turn.to(turn.me()).send(&plan)?;
@@ -331,6 +347,18 @@ fn a_freed_blobs_buffer_comes_back_emptied_to_the_actor_that_put_it() {
     for builder in builders {
         assert_eq!(took(&engine, builder), [empty(3000), empty(4096)], "{builder:?}");
     }
+}
+
+#[test]
+fn a_freed_blob_of_texts_buffer_comes_back_emptied_to_the_actor_that_put_it() {
+    // Catches a blob of text's buffer dropped as it is freed rather than handed back as a blob of bytes' is, and one
+    // handed back with its text still in it.
+    let mut engine = engine(|setup| setup);
+    let turns: &[&[Order]] = &[&[Order::PutText(4096)], &[Order::LetGo], &[Order::Take(3000)]];
+    let builder = build(&mut engine, 1, turns);
+    settle(&mut engine);
+
+    assert_eq!(took(&engine, builder), [empty(4096)]);
 }
 
 #[test]

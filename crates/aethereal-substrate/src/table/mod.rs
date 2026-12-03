@@ -73,7 +73,7 @@ impl Table for ActorTable {
     }
 
     /// The table holds no blobs: a turn reads them through what the engine opens it with, beside the table.
-    fn blob(&self, _: BlobId) -> Option<&[u8]> {
+    fn blob(&self, _: BlobId) -> Option<&aethereal_actor::Stored> {
         None
     }
 

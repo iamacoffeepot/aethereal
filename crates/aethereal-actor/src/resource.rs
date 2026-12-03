@@ -749,26 +749,28 @@ impl Holds<'_> {
 }
 
 /// What a turn reaches of what its actor keeps: its resources and its buffers, which the engine keeps for it, or, in a
-/// guest's code, which holds tickets and no values, the claims it makes of its host (ADR-0010, ADR-0015, ADR-0042).
+/// guest's code, which holds tickets and no values, the claims it makes of its host and the buffers its code keeps
+/// (ADR-0010, ADR-0015, ADR-0042, ADR-0062).
 pub enum Keeps<'a> {
     /// What the engine keeps for the actor: its resources, its buffers, and what it holds of its proofs, borrowed
     /// apart.
     Here(&'a mut Resources, &'a mut Spares, &'a mut HolderSet),
-    /// A guest's claims, kept in what its turn asked for, which its host holds it to.
-    Claimed,
+    /// A guest's claims, kept in what its turn asked for, which its host holds it to, and the buffers the guest's code
+    /// keeps in its own memory for its actors, which hands them out as the engine's are (ADR-0062).
+    Claimed(&'a mut Spares),
 }
 
 impl<'a> Keeps<'a> {
     /// The actor's resources, as its turn's calls reach them, its buffers, kept under `most_bytes`, as its turn's pool,
     /// and what it holds of its proofs: borrowed apart, so a buffer the pool hands out leaves the turn free to use
-    /// (ADR-0042). In a guest's code, which keeps none of the engine's buffers, the pool makes each buffer new and frees
-    /// it as it drops, and the host holds its proofs.
+    /// (ADR-0042). In a guest's code, which keeps none of the engine's buffers, the pool hands out those the guest keeps
+    /// in its own memory, and the host holds its proofs (ADR-0062).
     pub(crate) fn split(self, most_bytes: usize) -> (Reach<'a>, Pool<'a>, Reliant<'a>) {
         match self {
             Self::Here(resources, spares, held) => {
                 (Reach::Here(resources), Pool::kept(spares, most_bytes), Reliant::Here(held))
             }
-            Self::Claimed => (Reach::Claimed, Pool::unkept(), Reliant::Hosted),
+            Self::Claimed(spares) => (Reach::Claimed, Pool::kept(spares, most_bytes), Reliant::Hosted),
         }
     }
 
@@ -777,7 +779,7 @@ impl<'a> Keeps<'a> {
     pub(crate) fn reach(self) -> (Reach<'a>, Reliant<'a>) {
         match self {
             Self::Here(resources, _, held) => (Reach::Here(resources), Reliant::Here(held)),
-            Self::Claimed => (Reach::Claimed, Reliant::Hosted),
+            Self::Claimed(_) => (Reach::Claimed, Reliant::Hosted),
         }
     }
 
@@ -786,7 +788,7 @@ impl<'a> Keeps<'a> {
     pub(crate) fn reliant(&mut self) -> Reliant<'_> {
         match self {
             Self::Here(_, _, held) => Reliant::Here(held),
-            Self::Claimed => Reliant::Hosted,
+            Self::Claimed(_) => Reliant::Hosted,
         }
     }
 }

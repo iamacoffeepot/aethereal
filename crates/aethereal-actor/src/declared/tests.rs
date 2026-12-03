@@ -52,7 +52,7 @@ impl Table for Typed {
         None
     }
 
-    fn blob(&self, _: crate::BlobId) -> Option<&[u8]> {
+    fn blob(&self, _: crate::BlobId) -> Option<&crate::Stored> {
         None
     }
 
@@ -217,7 +217,7 @@ fn handed<A: ChildOf>(actor: A, kind: KindId) -> Vec<String> {
         &(),
         &mut asked,
         &mut instances,
-        Keeps::Claimed,
+        Keeps::Claimed(Box::leak(Box::default())),
         0,
         OTHER,
         CHAIN,
@@ -245,7 +245,7 @@ fn keeping(table: &Typed, then: impl FnOnce(&mut Turn<'_, Keeper>)) -> Vec<Maile
         &(),
         &mut asked,
         &mut instances,
-        Keeps::Claimed,
+        Keeps::Claimed(Box::leak(Box::default())),
         0,
         OTHER,
         CHAIN,

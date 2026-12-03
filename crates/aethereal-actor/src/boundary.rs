@@ -79,8 +79,8 @@ pub trait Table {
     /// actor stood it up in an earlier turn of the step.
     fn child_seat(&self, id: ActorId) -> Option<SeatNumber>;
 
-    /// The bytes of the blob `id` names, when the store held it as the step began (ADR-0014).
-    fn blob(&self, id: BlobId) -> Option<&[u8]>;
+    /// What the blob `id` names holds, bytes or text, when the store held it as the step began (ADR-0014, ADR-0062).
+    fn blob(&self, id: BlobId) -> Option<&crate::Stored>;
 
     /// The hash the store kept for the blob `id` names as the step began, when it held one.
     fn blob_hash(&self, id: BlobId) -> Option<BlobHash>;
