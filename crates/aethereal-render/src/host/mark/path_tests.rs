@@ -3,9 +3,9 @@
 //! refused whole.
 
 use super::path::{Builder, MOST_SEGMENTS, Scanner, parse};
-use super::transform::Affine;
 use crate::font::outline::{Contour, Outline, Segment};
 use crate::mark::MarkRefused;
+use aethereal_math::Affine2;
 use aethereal_math::Vec2;
 
 /// How far a curve made quadratic may stray, in the units of these paths: fine enough that a shape's points are read
@@ -255,7 +255,7 @@ fn a_path_past_the_most_segments_is_refused_as_too_complex() {
 fn every_point_of_a_shape_passes_through_its_map_control_points_too() {
     // Catches a curve's control point left unmapped while its ends are mapped, which bends a scaled curve wrongly.
     let mut builder = Builder::new(FINE);
-    let mapped = builder.shape(Affine::translate(1.0, 0.0).after(Affine::scale(2.0, 3.0)));
+    let mapped = builder.shape(Affine2::translate(1.0, 0.0).after(Affine2::scale(2.0, 3.0)));
     let parsed = mapped.and_then(|()| parse("M0 0 Q1 1 2 0", &mut builder));
     let Ok(outline) = parsed.and_then(|()| builder.finish()) else {
         panic!("the curve is drawn");

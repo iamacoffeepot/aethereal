@@ -12,8 +12,9 @@
 use super::Document;
 use super::colour::{self, Paint};
 use super::path::{self, Builder, Scanner};
-use super::transform::{self, Affine};
+use super::transform;
 use crate::mark::MarkRefused;
+use aethereal_math::Affine2;
 use aethereal_math::Vec2;
 use core::fmt::Display;
 use core::str;
@@ -54,7 +55,7 @@ enum Shape {
 /// unless they say otherwise, and whether it is a shape, which holds nothing drawn.
 #[derive(Debug, Clone, Copy)]
 struct Frame {
-    map: Affine,
+    map: Affine2,
     filled: bool,
     shape: bool,
 }
@@ -63,7 +64,7 @@ struct Frame {
 /// attributes its kind of element reads itself, a shape's geometry or the root's `viewBox` and size.
 #[derive(Debug, Clone)]
 struct Read {
-    transform: Affine,
+    transform: Affine2,
     paint: Paint,
     hidden: bool,
     values: Vec<(String, String)>,
@@ -114,12 +115,12 @@ pub fn read(svg: &str, field_size: u32) -> Result<Document, MarkRefused> {
         length(&read.values, name, 0.0)?;
     }
 
-    let flip = Affine { a: 1.0, b: 0.0, c: 0.0, d: -1.0, e: -view_box.x, f: view_box.y };
+    let flip = Affine2 { a: 1.0, b: 0.0, c: 0.0, d: -1.0, e: -view_box.x, f: view_box.y };
     let pixels_per_unit = f64::from(field_size) / view_box.width.max(view_box.height);
     let mut builder = Builder::new(TOLERANCE_TEXELS / pixels_per_unit);
     let filled = resolve(true, read.paint);
     match (open, read.hidden) {
-        (true, false) => walk(&mut reader, &mut builder, flip, Frame { map: Affine::IDENTITY, filled, shape: false })?,
+        (true, false) => walk(&mut reader, &mut builder, flip, Frame { map: Affine2::IDENTITY, filled, shape: false })?,
         (true, true) => {
             reader.read_to_end(root.name()).map_err(|why| malformed(&reader, why))?;
         }
@@ -153,7 +154,7 @@ fn root<'a>(reader: &mut Reader<&'a [u8]>) -> Result<(BytesStart<'a>, bool), Mar
 
 /// Walks what the root holds, until it closes, drawing each shape that fills into `builder`, its points mapped from
 /// its units to the outline's by `flip` after its frame's map. The stack holds each open element's frame.
-fn walk(reader: &mut Reader<&[u8]>, builder: &mut Builder, flip: Affine, root: Frame) -> Result<(), MarkRefused> {
+fn walk(reader: &mut Reader<&[u8]>, builder: &mut Builder, flip: Affine2, root: Frame) -> Result<(), MarkRefused> {
     let mut stack = vec![root];
     loop {
         match reader.read_event().map_err(|why| malformed(reader, why))? {
@@ -212,7 +213,7 @@ fn after(reader: &mut Reader<&[u8]>) -> Result<(), MarkRefused> {
 
 /// Checks the element `start`, held by an element whose frame is `parent`, and draws it into `builder` when it is a
 /// shape that fills: what the walk does with it.
-fn visit(start: &BytesStart<'_>, parent: Frame, builder: &mut Builder, flip: Affine) -> Result<Visit, MarkRefused> {
+fn visit(start: &BytesStart<'_>, parent: Frame, builder: &mut Builder, flip: Affine2) -> Result<Visit, MarkRefused> {
     let name = name(start)?;
     let element = element(name)?;
     if element == Element::Passed {
@@ -267,7 +268,7 @@ fn element(name: &str) -> Result<Element, MarkRefused> {
 
 /// The attributes of `start`, an `element`, each checked.
 fn attributes(start: &BytesStart<'_>, element: Element) -> Result<Read, MarkRefused> {
-    let mut read = Read { transform: Affine::IDENTITY, paint: Paint::Inherit, hidden: false, values: Vec::new() };
+    let mut read = Read { transform: Affine2::IDENTITY, paint: Paint::Inherit, hidden: false, values: Vec::new() };
     for attribute in start.attributes() {
         let attribute = attribute.map_err(|why| MarkRefused::MalformedXml(why.to_string()))?;
         let key = str::from_utf8(attribute.key.as_ref())
@@ -385,7 +386,7 @@ const fn resolve(parent: bool, paint: Paint) -> bool {
 
 /// Draws `shape`, of the attributes `values`, with `builder`, its points mapped by `map`. A shape of no size draws
 /// nothing, as SVG draws it.
-fn draw(shape: Shape, values: &[(String, String)], builder: &mut Builder, map: Affine) -> Result<(), MarkRefused> {
+fn draw(shape: Shape, values: &[(String, String)], builder: &mut Builder, map: Affine2) -> Result<(), MarkRefused> {
     match shape {
         Shape::Path => {
             let d = lookup(values, "d").map(str::trim).unwrap_or_default();
@@ -433,7 +434,7 @@ fn draw(shape: Shape, values: &[(String, String)], builder: &mut Builder, map: A
 
 /// Draws a `rect` of the attributes `values`: square, or its corners rounded by `rx` and `ry`, one standing for both
 /// when the other is not given, each at most half its side.
-fn rect(values: &[(String, String)], builder: &mut Builder, map: Affine) -> Result<(), MarkRefused> {
+fn rect(values: &[(String, String)], builder: &mut Builder, map: Affine2) -> Result<(), MarkRefused> {
     let (x, y) = (length(values, "x", 0.0)?, length(values, "y", 0.0)?);
     let (width, height) = (positive(values, "width")?.unwrap_or(0.0), positive(values, "height")?.unwrap_or(0.0));
     let (rx, ry) = (positive(values, "rx")?, positive(values, "ry")?);
@@ -469,7 +470,7 @@ fn rect(values: &[(String, String)], builder: &mut Builder, map: Affine) -> Resu
 }
 
 /// Draws an ellipse about `centre` of `radii`, as four quarter arcs: nothing when either radius is zero.
-fn ellipse(centre: [f64; 2], [rx, ry]: [f64; 2], builder: &mut Builder, map: Affine) -> Result<(), MarkRefused> {
+fn ellipse(centre: [f64; 2], [rx, ry]: [f64; 2], builder: &mut Builder, map: Affine2) -> Result<(), MarkRefused> {
     if rx == 0.0 || ry == 0.0 {
         return Ok(());
     }

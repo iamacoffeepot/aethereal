@@ -10,11 +10,9 @@
 // the curves here are made for every element of every mark, as the field's distances are (ADR-0052).
 #![allow(clippy::suboptimal_flops)]
 
-use super::transform::Affine;
 use crate::font::outline::{Contour, Outline, Segment};
 use crate::mark::MarkRefused;
-use aethereal_math::Vec2;
-use core::f64::consts::{FRAC_PI_2, TAU};
+use aethereal_math::{Affine2, CubicBezier, EllipticalArc, Vec2};
 use core::{mem, str};
 
 /// The most lines and curves a mark's outline may have: thousands past any icon's, and bounding the time its field
@@ -32,7 +30,7 @@ pub type Point = [f64; 2];
 /// they are drawn; every contour closed so far, and the one being drawn.
 #[derive(Debug, Clone)]
 pub struct Builder {
-    map: Affine,
+    map: Affine2,
     tolerance: f64,
     contours: Vec<Contour>,
     current: Vec<Segment>,
@@ -47,7 +45,7 @@ impl Builder {
     #[must_use]
     pub const fn new(tolerance: f64) -> Self {
         Self {
-            map: Affine::IDENTITY,
+            map: Affine2::IDENTITY,
             tolerance,
             contours: Vec::new(),
             current: Vec::new(),
@@ -63,7 +61,7 @@ impl Builder {
     /// # Errors
     ///
     /// As [`Self::close`]'s.
-    pub fn shape(&mut self, map: Affine) -> Result<(), MarkRefused> {
+    pub fn shape(&mut self, map: Affine2) -> Result<(), MarkRefused> {
         self.end_subpath()?;
         self.map = map;
         self.start = [0.0; 2];
@@ -132,34 +130,17 @@ impl Builder {
     ///
     /// As [`Self::line_to`]'s.
     pub fn cubic_to(&mut self, first: Point, second: Point, to: Point) -> Result<(), MarkRefused> {
-        let points = [self.pen, first, second, to].map(|point| self.map.apply(point));
+        let curve = CubicBezier::new(
+            self.map.apply(self.pen),
+            self.map.apply(first),
+            self.map.apply(second),
+            self.map.apply(to),
+        );
         self.pen = to;
-        let [start, one, two, end] = points;
-        if start == one && one == two && two == end {
-            return Ok(());
-        }
-
-        // A cubic differs from the nearest quadratic by at most √3/36 of |P3 − 3P2 + 3P1 − P0|, and a piece of it
-        // 1/n of its length by 1/n³ of that.
-        let third = [0, 1].map(|axis| end[axis] - 3.0 * two[axis] + 3.0 * one[axis] - start[axis]);
-        let error = 3.0_f64.sqrt() / 36.0 * third[0].hypot(third[1]);
-        let pieces = pieces(error / self.tolerance);
-        let mut from = start;
-        for piece in 1..=pieces {
-            let (low, high) = (f64::from(piece - 1) / f64::from(pieces), f64::from(piece) / f64::from(pieces));
-            let next = if piece == pieces {
-                end
-            } else {
-                cubic(points, high)
-            };
-            let step = (high - low) / 3.0;
-            let (leaving, arriving) = (tangent(points, low), tangent(points, high));
-            let near = [0, 1].map(|axis| from[axis] + step * leaving[axis]);
-            let far = [0, 1].map(|axis| next[axis] - step * arriving[axis]);
-            let control = [0, 1].map(|axis| (3.0 * (near[axis] + far[axis]) - from[axis] - next[axis]) / 4.0);
-            let segment = Segment::Quadratic { from: vector(from)?, control: vector(control)?, to: vector(next)? };
+        for quad in curve.quadratics(self.tolerance, MOST_PIECES) {
+            let segment =
+                Segment::Quadratic { from: vector(quad.start)?, control: vector(quad.control)?, to: vector(quad.end)? };
             self.push(segment)?;
-            from = next;
         }
 
         Ok(())
@@ -184,64 +165,11 @@ impl Builder {
         if from == to {
             return Ok(());
         }
-        let (mut rx, mut ry) = (radii[0].abs(), radii[1].abs());
-        if rx == 0.0 || ry == 0.0 {
+        let Some(arc) = EllipticalArc::from_endpoints(from, to, radii, rotation.to_radians(), large, sweep) else {
             return self.line_to(to);
-        }
-
-        // The endpoints to the centre, as SVG's implementation notes, F.6.5 and F.6.6, find it.
-        let (sin, cos) = rotation.to_radians().sin_cos();
-        let (half_x, half_y) = ((from[0] - to[0]) / 2.0, (from[1] - to[1]) / 2.0);
-        let x1 = cos * half_x + sin * half_y;
-        let y1 = -sin * half_x + cos * half_y;
-        let reach = (x1 * x1) / (rx * rx) + (y1 * y1) / (ry * ry);
-        if reach > 1.0 {
-            let grow = reach.sqrt();
-            rx *= grow;
-            ry *= grow;
-        }
-        let over = (rx * rx).mul_add(ry * ry, -(rx * rx * y1 * y1) - ry * ry * x1 * x1);
-        let under = (rx * rx).mul_add(y1 * y1, ry * ry * x1 * x1);
-        let root = (over / under).max(0.0).sqrt();
-        let root = if large == sweep {
-            -root
-        } else {
-            root
         };
-        let turned = [root * rx * y1 / ry, -root * ry * x1 / rx];
-        let centre = [
-            cos * turned[0] - sin * turned[1] + f64::midpoint(from[0], to[0]),
-            sin * turned[0] + cos * turned[1] + f64::midpoint(from[1], to[1]),
-        ];
-        let start = [(x1 - turned[0]) / rx, (y1 - turned[1]) / ry];
-        let end = [(-x1 - turned[0]) / rx, (-y1 - turned[1]) / ry];
-        let first = start[1].atan2(start[0]);
-        let mut sweep_angle =
-            (start[0] * end[1] - start[1] * end[0]).atan2(start[0].mul_add(end[0], start[1] * end[1]));
-        if !sweep && sweep_angle > 0.0 {
-            sweep_angle -= TAU;
-        }
-        if sweep && sweep_angle < 0.0 {
-            sweep_angle += TAU;
-        }
-
-        let ellipse = Ellipse { centre, radii: [rx, ry], sin, cos };
-        let pieces = quarters(sweep_angle);
-        let step = sweep_angle / f64::from(pieces);
-        let handle = 4.0 / 3.0 * (step / 4.0).tan();
-        for piece in 0..pieces {
-            let low = first + step * f64::from(piece);
-            let high = low + step;
-            let next = if piece + 1 == pieces {
-                to
-            } else {
-                ellipse.point(high)
-            };
-            let here = self.pen;
-            let (leaving, arriving) = (ellipse.tangent(low), ellipse.tangent(high));
-            let near = [0, 1].map(|axis| here[axis] + handle * leaving[axis]);
-            let far = [0, 1].map(|axis| next[axis] - handle * arriving[axis]);
-            self.cubic_to(near, far, next)?;
+        for piece in arc.cubics() {
+            self.cubic_to(piece.first, piece.second, piece.end)?;
         }
 
         Ok(())
@@ -297,73 +225,6 @@ impl Builder {
 
         Ok(())
     }
-}
-
-/// An ellipse: its centre, its radii, and the sine and cosine of the turn of its axes.
-#[derive(Debug, Clone, Copy)]
-struct Ellipse {
-    centre: Point,
-    radii: Point,
-    sin: f64,
-    cos: f64,
-}
-
-impl Ellipse {
-    /// Its point at `angle`, from its turned `x` axis.
-    fn point(self, angle: f64) -> Point {
-        let (sin, cos) = angle.sin_cos();
-        let [rx, ry] = self.radii;
-        [
-            self.centre[0] + rx * cos * self.cos - ry * sin * self.sin,
-            self.centre[1] + rx * cos * self.sin + ry * sin * self.cos,
-        ]
-    }
-
-    /// How its point moves as `angle` grows, at `angle`.
-    fn tangent(self, angle: f64) -> Point {
-        let (sin, cos) = angle.sin_cos();
-        let [rx, ry] = self.radii;
-        [-rx * sin * self.cos - ry * cos * self.sin, -rx * sin * self.sin + ry * cos * self.cos]
-    }
-}
-
-/// How many quadratic pieces a cubic needs, its error from one quadratic `ratio` times the tolerance: the cube root,
-/// as a piece's error falls with the cube of its share, from one to [`MOST_PIECES`].
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped from one to a few pieces before")]
-fn pieces(ratio: f64) -> u32 {
-    if ratio.is_nan() {
-        return MOST_PIECES;
-    }
-
-    ratio.cbrt().ceil().clamp(1.0, f64::from(MOST_PIECES)) as u32
-}
-
-/// How many arcs of a quarter turn or less an arc of `angle` radians is made of: one to four.
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "an arc's sweep is at most a turn, clamped to four quarters"
-)]
-fn quarters(angle: f64) -> u32 {
-    (angle.abs() / FRAC_PI_2 - 1e-9).ceil().clamp(1.0, 4.0) as u32
-}
-
-/// The point at `along` the cubic curve through `points`.
-fn cubic(points: [Point; 4], along: f64) -> Point {
-    let rest = 1.0 - along;
-    let weights = [rest * rest * rest, 3.0 * rest * rest * along, 3.0 * rest * along * along, along * along * along];
-    [0, 1].map(|axis| points.iter().zip(weights).map(|(point, weight)| point[axis] * weight).sum())
-}
-
-/// How the cubic curve through `points` moves at `along`: its derivative.
-fn tangent(points: [Point; 4], along: f64) -> Point {
-    let rest = 1.0 - along;
-    let [p0, p1, p2, p3] = points;
-    [0, 1].map(|axis| {
-        3.0 * rest * rest * (p1[axis] - p0[axis])
-            + 6.0 * rest * along * (p2[axis] - p1[axis])
-            + 3.0 * along * along * (p3[axis] - p2[axis])
-    })
 }
 
 /// `point` as an outline's point.
