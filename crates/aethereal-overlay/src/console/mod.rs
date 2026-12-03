@@ -31,6 +31,7 @@ pub use scrollback::{Piece, Row, Shade};
 use aethereal_data::{Budget, Plain, SchemaNodes};
 use aethereal_lattice::palette::Ink;
 use aethereal_tools::{Output, Sheets, print_image, print_value};
+use aethereal_ui::Str;
 use completion::Completion;
 use history::History;
 use running::Running;
@@ -118,11 +119,11 @@ impl Console {
     fn echo(&mut self, entered: &str) {
         let mut lines = entered.split('\n');
         let first = lines.next().unwrap_or_default();
-        let marked = format!("{} {first}", Mode::Bang.tag_mark());
-        let tagged = vec![Piece::new(LOCAL, Ink::Label), Piece::new(&marked, Ink::Lichen)];
+        let marked = Str::from_args(format_args!("{} {first}", Mode::Bang.tag_mark()));
+        let tagged = vec![Piece::new(Str::from_static(LOCAL), Ink::Label), Piece::new(marked, Ink::Lichen)];
         self.scrollback.push(tagged, Shade::Raised);
         for line in lines {
-            self.scrollback.push(vec![Piece::new(line, Ink::Lichen)], Shade::Raised);
+            self.scrollback.push(vec![Piece::new(Str::copy_str(line), Ink::Lichen)], Shade::Raised);
         }
     }
 
@@ -257,7 +258,7 @@ impl Console {
 
     /// What is running, dim, shown at the prompt's right end: nothing while no call is under way.
     pub fn running(&self) -> Vec<Piece> {
-        vec![Piece::new(&self.running.shown(), Ink::Dim)]
+        vec![Piece::new(self.running.shown(), Ink::Dim)]
     }
 }
 

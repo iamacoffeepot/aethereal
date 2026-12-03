@@ -5,6 +5,7 @@
 //! (ADR-0055).
 
 use aethereal_actor::{Answered, Beginning, Fault, Level, Start, Turn, actor, path};
+use aethereal_data::Str;
 use aethereal_data::{Bound, Plain};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::Renderer;
@@ -144,24 +145,45 @@ fn line(font: Font, size: f32, runs: Vec<Run>, outline: Outline, (x, y): (f32, f
 
 /// The lines, top to bottom.
 fn lines() -> Vec<Line> {
-    let pale = |text| vec![Run::new(text, PALE)];
+    let pale = |text: Str| vec![Run::new(text, PALE)];
     let sphinx = "Sphinx of black quartz, judge my vow. 0123456789";
     let runs = vec![
-        Run::new("Two runs: ", Colour::opaque(0.35, 0.65, 1.0)),
-        Run::new("this part is another colour", Colour::opaque(1.0, 0.45, 0.1)),
+        Run::new(Str::from_static("Two runs: "), Colour::opaque(0.35, 0.65, 1.0)),
+        Run::new(Str::from_static("this part is another colour"), Colour::opaque(1.0, 0.45, 0.1)),
     ];
     // The widest rim the size allows, in a colour that shows over the ring's black.
     let outline = Outline::Of { width: widest_outline(32.0), colour: Colour::opaque(0.9, 0.45, 0.05) };
     let clip = Clip::To(Rect2 { min: Vec2::new(24.0, 300.0), max: Vec2::new(260.0, 330.0) });
 
     vec![
-        line(Font::Sans, 13.0, pale(&format!("Sans 13 px. {sphinx}")), Outline::None, (24.0, 24.0), Clip::None),
-        line(Font::Sans, 18.0, pale(&format!("Sans 18 px. {sphinx}")), Outline::None, (24.0, 48.0), Clip::None),
-        line(Font::Sans, 32.0, pale("Sans 32 px. The quick brown fox"), Outline::None, (24.0, 80.0), Clip::None),
+        line(
+            Font::Sans,
+            13.0,
+            pale(Str::from_args(format_args!("Sans 13 px. {sphinx}"))),
+            Outline::None,
+            (24.0, 24.0),
+            Clip::None,
+        ),
+        line(
+            Font::Sans,
+            18.0,
+            pale(Str::from_args(format_args!("Sans 18 px. {sphinx}"))),
+            Outline::None,
+            (24.0, 48.0),
+            Clip::None,
+        ),
+        line(
+            Font::Sans,
+            32.0,
+            pale(Str::from_static("Sans 32 px. The quick brown fox")),
+            Outline::None,
+            (24.0, 80.0),
+            Clip::None,
+        ),
         line(
             Font::Mono,
             13.0,
-            pale("Mono 13 px. fn main() { let x = 0x2A; } // 0O 1lI"),
+            pale(Str::from_static("Mono 13 px. fn main() { let x = 0x2A; } // 0O 1lI")),
             Outline::None,
             (24.0, 132.0),
             Clip::None,
@@ -170,7 +192,7 @@ fn lines() -> Vec<Line> {
         line(
             Font::Sans,
             32.0,
-            vec![Run::new("Outlined, over the ring", Colour::WHITE)],
+            vec![Run::new(Str::from_static("Outlined, over the ring"), Colour::WHITE)],
             outline,
             (380.0, 470.0),
             Clip::None,
@@ -178,7 +200,7 @@ fn lines() -> Vec<Line> {
         line(
             Font::Sans,
             18.0,
-            pale("Clipped by a box: this line runs on past the edge of its box"),
+            pale(Str::from_static("Clipped by a box: this line runs on past the edge of its box")),
             Outline::None,
             (24.0, 304.0),
             clip,

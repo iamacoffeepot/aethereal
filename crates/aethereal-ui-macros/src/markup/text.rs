@@ -1,11 +1,12 @@
 //! A widget's text (ADR-0056: References are a small subset of Rust): a string literal that interpolates as a
-//! `format!` string does, each hole in braces held to the reference subset, `{{` and `}}` writing a brace.
+//! `format!` string does, each hole in braces held to the reference subset, `{{` and `}}` writing a brace. It is made
+//! a `Str` (ADR-0062): a literal is borrowed, and a format is written inline up to 30 bytes, so neither allocates.
 //!
 //! ```text
-//! "Gold: {self.gold}" ──> format!("Gold: {}", self.gold)
-//! "Equip"             ──> String::from("Equip")
+//! "Gold: {self.gold}" ──> Str::from_args(format_args!("Gold: {}", self.gold))
+//! "Equip"             ──> Str::from_static("Equip")
 //! if self.paused { "Unfreeze" } else { "Freeze" }
-//!                     ──> if self.paused { String::from("Unfreeze") } else { String::from("Freeze") }
+//!                     ──> if self.paused { Str::from_static("Unfreeze") } else { Str::from_static("Freeze") }
 //! ```
 //!
 //! Stable Rust cannot point inside a literal, so an error in a hole marks the whole string.
@@ -55,12 +56,12 @@ impl Wording {
         self.texts().flat_map(Text::holes)
     }
 
-    /// Whether the `String` it makes reads anything as the view builds: a hole, or a condition.
+    /// Whether the `Str` it makes reads anything as the view builds: a hole, or a condition.
     pub fn reads(&self) -> bool {
         matches!(self, Self::Chosen(_)) || self.holes().next().is_some()
     }
 
-    /// The `String` it makes as the view builds.
+    /// The `Str` it makes as the view builds.
     pub fn string(&self) -> TokenStream {
         match self {
             Self::Fixed(text) => text.string(),
@@ -123,7 +124,8 @@ impl Text {
         })
     }
 
-    /// The `String` it makes as the view builds: the literal itself when it has no holes.
+    /// The `Str` it makes as the view builds: the literal itself, borrowed, when it has no holes; otherwise its
+    /// format, written inline when it is short.
     pub fn string(&self) -> TokenStream {
         let span = spans::at(self.literal.span());
         let mut format = String::new();
@@ -141,11 +143,11 @@ impl Text {
         let holes: Vec<&Reference> = self.holes().collect();
         if holes.is_empty() {
             let unescaped = LitStr::new(&format.replace("{{", "{").replace("}}", "}"), span);
-            return quote_spanned!(span=> ::std::string::String::from(#unescaped));
+            return quote_spanned!(span=> ::aethereal_ui::Str::from_static(#unescaped));
         }
         let format = LitStr::new(&format, span);
 
-        quote_spanned!(span=> ::std::format!(#format, #(#holes),*))
+        quote_spanned!(span=> ::aethereal_ui::Str::from_args(::core::format_args!(#format, #(#holes),*)))
     }
 }
 

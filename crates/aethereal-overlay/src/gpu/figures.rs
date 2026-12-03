@@ -5,6 +5,7 @@
 use crate::console::Piece;
 use aethereal_data::Plain;
 use aethereal_lattice::palette::{Ink, PASSES};
+use aethereal_ui::Str;
 
 /// What a pass's figure is shown to: a hundredth of a millisecond, as a pass takes a fraction of one.
 const SHOWN_NANOS: u64 = 10_000;
@@ -49,7 +50,7 @@ impl GpuFigures {
     /// in its pass's colour, and the rest dim and in the text's ink. Before any frame is timed, that none has been.
     pub fn pieces(&self) -> Vec<Piece> {
         if self.passes.is_empty() {
-            return vec![Piece::new("gpu  no frame timed yet", Ink::Dim)];
+            return vec![Piece::new(Str::from_static("gpu  no frame timed yet"), Ink::Dim)];
         }
         let mut runs: Vec<Piece> = self
             .passes
@@ -62,15 +63,15 @@ impl GpuFigures {
                     "  "
                 };
                 let ink = PASSES[index % PASSES.len()];
-                Piece::new(&format!("{gap}{} {}", pass.label, millis(pass.median_nanos)), ink)
+                Piece::new(Str::from_args(format_args!("{gap}{} {}", pass.label, millis(pass.median_nanos))), ink)
             })
             .collect();
         let busy = match self.busy {
-            Busy::Unknown => String::from("-"),
-            Busy::Share { percent } => format!("{percent}%"),
+            Busy::Unknown => Str::from_static("-"),
+            Busy::Share { percent } => Str::from_args(format_args!("{percent}%")),
         };
-        runs.push(Piece::new(" ms  gpu busy ", Ink::Dim));
-        runs.push(Piece::new(&busy, Ink::Text));
+        runs.push(Piece::new(Str::from_static(" ms  gpu busy "), Ink::Dim));
+        runs.push(Piece::new(busy, Ink::Text));
 
         runs
     }
@@ -85,5 +86,5 @@ fn millis(nanos: u64) -> String {
 
 /// The one line the graph's place shows on a device without timestamps.
 pub fn unsupported() -> Vec<Piece> {
-    vec![Piece::new("GPU timing not supported on this device", Ink::Dim)]
+    vec![Piece::new(Str::from_static("GPU timing not supported on this device"), Ink::Dim)]
 }

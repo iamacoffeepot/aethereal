@@ -23,6 +23,7 @@ use aethereal_actor::Tick;
 use aethereal_data::Plain;
 use aethereal_lattice::palette::Ink;
 use aethereal_render::stats::{FrameDrawing, FrameStats};
+use aethereal_ui::Str;
 use bins::Bins;
 use core::mem;
 
@@ -203,10 +204,10 @@ const fn shown(nanos: u64) -> u64 {
 }
 
 /// `nanos`, a whole number of tenths of a millisecond, written in milliseconds with one place: `16.7`.
-fn millis(nanos: u64) -> String {
+fn millis(nanos: u64) -> Str {
     let tenths = nanos / SHOWN_NANOS;
 
-    format!("{}.{}", tenths / 10, tenths % 10)
+    Str::from_args(format_args!("{}.{}", tenths / 10, tenths % 10))
 }
 
 impl Figures {
@@ -218,8 +219,8 @@ impl Figures {
     /// The runs of the text that shows them: `med 16.7  p90 16.9  p99 17.4  max 33.1 ms`, each label dim and
     /// each figure in the text's ink.
     pub fn pieces(self) -> Vec<Piece> {
-        let label = |text: &str| Piece::new(text, Ink::Dim);
-        let figure = |nanos: u64| Piece::new(&millis(nanos), Ink::Text);
+        let label = |text: &'static str| Piece::new(Str::from_static(text), Ink::Dim);
+        let figure = |nanos: u64| Piece::new(millis(nanos), Ink::Text);
 
         vec![
             label("med "),
@@ -240,6 +241,9 @@ impl Figures {
         let width = GUTTER_CHARACTERS - GUTTER_LABEL.len();
         let value = format!("{} ms", millis(self.median));
 
-        vec![Piece::new(GUTTER_LABEL, Ink::Dim), Piece::new(&format!("{value:>width$}"), Ink::Text)]
+        vec![
+            Piece::new(Str::from_static(GUTTER_LABEL), Ink::Dim),
+            Piece::new(Str::from_args(format_args!("{value:>width$}")), Ink::Text),
+        ]
     }
 }

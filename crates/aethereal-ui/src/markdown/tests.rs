@@ -9,6 +9,7 @@ use crate::style::{Edges, Length, Space, Style, Track};
 use crate::tree::{Element, ItemKey, KeyPath, Look as Styled, Memos, Node, Segment, Shape, Tree};
 use crate::widget::Axis;
 use crate::widgets::{Column, Flow, Grid, Link, Picture, Rich, Row, Scroll, Text};
+use aethereal_data::Str;
 use aethereal_render::text::{Colour, Font, Run, RunFont, Slant, Weight};
 
 /// The tests' screen event: a link pressed.
@@ -177,7 +178,7 @@ fn marks_and_links_in_a_paragraph_are_runs_of_one_text_each_in_its_colour() {
             ("link", inks.link),
         ]
     );
-    assert_eq!(rich.links, vec![Link { run: 9, target: String::from("https://example.com") }]);
+    assert_eq!(rich.links, vec![Link { run: 9, target: Str::from_static("https://example.com") }]);
 }
 
 #[test]
@@ -195,7 +196,10 @@ fn headings_quotes_rules_and_images_build_their_own_boxes_and_deep_headings_are_
     assert_eq!(flattened.nodes[1].node.style().font_size, inks.headings[0].font_size);
     assert_eq!(flattened.nodes[2].node.style().font_size, inks.headings[2].font_size);
     let document = Document::new("![a cat](cat.png)");
-    assert_eq!(*document.blocks()[0].body, Body::Image { alt: String::from("a cat"), source: String::from("cat.png") });
+    assert_eq!(
+        *document.blocks()[0].body,
+        Body::Image { alt: Str::from_static("a cat"), source: Str::from_static("cat.png") }
+    );
 }
 
 #[test]
@@ -527,7 +531,10 @@ fn faces(source: &str, inks: Inks) -> Vec<(String, Weight, Slant, RunFont)> {
     };
     let (rich, _) = first::<Rich<Ev>>(&Tree::new(markdown.node(Segment::Place(0), Vec::new())));
 
-    rich.runs.into_iter().map(|Run { text, weight, slant, font, .. }| (text, weight, slant, font)).collect()
+    rich.runs
+        .into_iter()
+        .map(|Run { text, weight, slant, font, .. }| (String::from(text.as_str()), weight, slant, font))
+        .collect()
 }
 
 #[test]

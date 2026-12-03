@@ -16,25 +16,47 @@ use super::rich::Flow;
 use crate::fonts::{Measuring, Unmeasured};
 use crate::style::Style;
 use crate::widget::{Arrange, Draws, Laid, Offer, Offered, Reads, Stateless, TextDraw, Widget};
+use aethereal_data::Str;
 use aethereal_math::Vec2;
 use aethereal_render::text::{Align, Measured, Outline, Run, Wrap};
 
 /// A string, drawn in its style's font, size, and colour.
+///
+/// Its string is a [`Str`] (ADR-0062), which its runs share as it is laid out, measured, and drawn: a literal or a
+/// short readout is never copied to the heap, and longer text is copied once, where it is made. A borrowed `&str` is
+/// not taken, so text made at runtime is made a `Str` where it is made, not copied again behind a borrow:
+///
+/// ```
+/// use aethereal_ui::Str;
+/// use aethereal_ui::widgets::Text;
+///
+/// let gold = 42;
+/// let _ = Text::new(Str::from_static("Hide chat"));
+/// let _ = Text::new(Str::from_args(format_args!("Gold: {gold}")));
+/// ```
+///
+/// ```compile_fail
+/// use aethereal_ui::widgets::Text;
+///
+/// let label = String::from("HIDE CHAT").to_lowercase();
+/// let _ = Text::new(&label);
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Text {
-    pub text: String,
+    pub text: Str,
 }
 
 impl Text {
     /// The string `text`.
     #[must_use]
-    pub fn new(text: &str) -> Self {
-        Self { text: String::from(text) }
+    pub const fn new(text: Str) -> Self {
+        Self { text }
     }
 
-    /// Its runs: the string in the style's colour.
-    fn runs(&self, style: &Style) -> Vec<Run> {
-        vec![Run::new(&self.text, style.colour)]
+    /// Its runs: the string in the style's colour, sharing its storage.
+    #[must_use]
+    pub fn runs(&self, style: &Style) -> [Run; 1] {
+        [Run::new(self.text.clone(), style.colour)]
     }
 
     /// Its box, as `measuring` lays it out at its style's size within `width` pixels, with the wrap it is made with
@@ -142,7 +164,8 @@ impl Widget for Text {
 
     /// The part of it its screen's selection holds, beneath it, then it.
     fn draw(&self, _: &Stateless, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
-        read::highlight(&self.runs(style), style.text_flow, (style, laid), draws);
+        let runs = self.runs(style);
+        read::highlight(&runs, style.text_flow, (style, laid), draws);
         let pad = rim(style, laid.scale);
         let width = pad.mul_add(-2.0, laid.content.width());
         let Ok((measured, wrap)) = self.fitted(style, draws.measuring(), Width::Within(width)) else {
@@ -165,7 +188,7 @@ impl Widget for Text {
             wrap,
             align: style.text_align,
             outline: scaled(style.outline, laid.scale),
-            runs: self.runs(style),
+            runs: Vec::from(runs),
         });
     }
 
@@ -174,7 +197,7 @@ impl Widget for Text {
     }
 
     fn read(&self) -> String {
-        self.text.clone()
+        String::from(self.text.as_str())
     }
 
     fn boundary(&self, at: Vec2, style: &Style, laid: &Laid, measuring: &mut Measuring<'_>) -> u32 {

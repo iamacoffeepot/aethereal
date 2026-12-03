@@ -2,6 +2,7 @@
 
 use crate::host::text::check::check;
 use crate::text::*;
+use aethereal_data::Str;
 
 /// A text of `size` pixels to the em in the renderer's own proportional font, of `runs`, wrapped and outlined so.
 fn asked(size: f32, runs: Vec<Run>, wrap: Wrap, outline: Outline) -> CreateText {
@@ -10,7 +11,7 @@ fn asked(size: f32, runs: Vec<Run>, wrap: Wrap, outline: Outline) -> CreateText 
 
 /// One white run of `text`.
 fn white(text: &str) -> Vec<Run> {
-    vec![Run::new(text, Colour::WHITE)]
+    vec![Run::new(Str::copy_str(text), Colour::WHITE)]
 }
 
 #[test]
@@ -26,9 +27,9 @@ fn a_text_is_refused_outside_its_sizes_and_runs_and_with_no_font_and_made_at_the
     assert_eq!(check(&plain(12.0), false), Err(TextRefused::Font));
 
     // Two bytes a character: half as many characters as bytes reach the limit.
-    let half = "\u{e9}".repeat(32 * 1024);
+    let half = Str::from_owned("\u{e9}".repeat(32 * 1024));
     assert_eq!(check(&asked(12.0, white(&half), Wrap::None, Outline::None), true), Ok(()));
-    let over = vec![Run::new(&half, Colour::WHITE), Run::new("a", Colour::WHITE)];
+    let over = vec![Run::new(half, Colour::WHITE), Run::new(Str::from_static("a"), Colour::WHITE)];
     let refused = Err(TextRefused::Runs { bytes: MOST_RUN_BYTES + 1 });
     assert_eq!(check(&asked(12.0, over, Wrap::None, Outline::None), true), refused);
 

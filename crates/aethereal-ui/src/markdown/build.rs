@@ -13,6 +13,7 @@ use crate::style::{Edges, Space, Style, Track};
 use crate::tree::{Node, Segment};
 use crate::widget::Axis;
 use crate::widgets::{Column, Flow, Grid, Link, Picture, Rich, Row, Scroll, Text};
+use aethereal_data::Str;
 use aethereal_render::text::{Colour, Font, Run, Weight};
 
 /// What blocks are built with: the style set, the pictures the caller decoded for images by their sources, and the
@@ -102,10 +103,10 @@ fn make<'body, E: Event>(unit: Unit<'body>, segment: Segment, kit: Kit<'body, E>
         Unit::Block(body) => made(body, segment, kit),
         Unit::Item { marker, numbering, blocks } => {
             let marker = match numbering {
-                Numbering::Bullets => String::from("\u{2022}"),
-                Numbering::From(_) => format!("{marker}."),
+                Numbering::Bullets => Str::from_static("\u{2022}"),
+                Numbering::From(_) => Str::from_args(format_args!("{marker}.")),
             };
-            let marker = text(vec![Run::new(&marker, inks.marker.colour)], Vec::new(), Flow::Wraps, link);
+            let marker = text(vec![Run::new(marker, inks.marker.colour)], Vec::new(), Flow::Wraps, link);
             let marker = Node::new(Segment::Place(0), marker, inks.marker.clone(), Vec::new());
             let body = Unit::Blocks { blocks, style: &inks.item_body };
 
@@ -173,7 +174,7 @@ fn made<'body, E: Event>(body: &'body Body, segment: Segment, kit: Kit<'body, E>
 /// names one, and the code in a monospace `Rich`, unbroken, in a scroll across. The label is a `Text` apart from the
 /// code's, so a selection made within the code never takes it, and a block whose fence names no language has none,
 /// taking no room for it.
-fn code_panel<E: Event>(language: &str, code: &str, segment: Segment, inks: &Inks, link: Raises<E>) -> Node {
+fn code_panel<E: Event>(language: &Str, code: &Str, segment: Segment, inks: &Inks, link: Raises<E>) -> Node {
     let code = text(highlighted(language, code, inks), Vec::new(), Flow::Unbroken, link);
     let code = Node::new(Segment::Place(0), code, inks.code.clone(), Vec::new());
     let across = Scroll { axis: Axis::Row, ..Scroll::down() };
@@ -189,7 +190,7 @@ fn code_panel<E: Event>(language: &str, code: &str, segment: Segment, inks: &Ink
         padding: Edges { left: pad.left, right: pad.right, ..inks.code_label.padding },
         ..inks.code_label.clone()
     };
-    let label = Node::new(Segment::Place(0), Text::new(language), label_style, Vec::new());
+    let label = Node::new(Segment::Place(0), Text::new(language.clone()), label_style, Vec::new());
     let divider = Node::new(Segment::Place(1), Column, inks.code_divider.clone(), Vec::new());
     let scroll = Node::new(Segment::Place(2), across, Style { padding: pad, ..Style::default() }, vec![code]);
 
@@ -197,11 +198,11 @@ fn code_panel<E: Event>(language: &str, code: &str, segment: Segment, inks: &Ink
 }
 
 /// The alt text `alt` of an image at `segment` whose picture the caller has not decoded, in the image colour.
-fn placeholder<E: Event>(alt: &str, segment: Segment, inks: &Inks, link: Raises<E>) -> Node {
+fn placeholder<E: Event>(alt: &Str, segment: Segment, inks: &Inks, link: Raises<E>) -> Node {
     let alt = if alt.is_empty() {
-        "image"
+        Str::from_static("image")
     } else {
-        alt
+        alt.clone()
     };
     let alt = text(vec![Run::new(alt, inks.image)], Vec::new(), Flow::Wraps, link);
 
@@ -253,7 +254,7 @@ fn rich<E: Event>(
             let run = u32::try_from(runs.len()).unwrap_or(u32::MAX);
             leading.push(Link { run, target });
         }
-        let run = Run::new(&span.text, colour).weighted(span.weight.max(least)).slanted(span.slant);
+        let run = Run::new(span.text.clone(), colour).weighted(span.weight.max(least)).slanted(span.slant);
         let run = match span.look {
             Look::Code => run.font(Font::Mono),
             Look::Plain | Look::Emphasis | Look::Strong | Look::Strike | Look::Image => run,

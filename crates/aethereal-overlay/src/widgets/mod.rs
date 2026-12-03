@@ -12,6 +12,7 @@ pub use hint::Hint;
 use crate::console::Piece;
 use aethereal_lattice::palette::{Ink, Palette};
 use aethereal_render::text::Run;
+use aethereal_ui::Str;
 
 /// `pieces` as a text's runs, each piece in its ink of `palette`, opaque: a piece of no text left out, and a space for
 /// none at all, as a text holds something.
@@ -19,10 +20,10 @@ pub fn runs_of(palette: &Palette, pieces: impl IntoIterator<Item = Piece>) -> Ve
     let mut runs: Vec<Run> = pieces
         .into_iter()
         .filter(|piece| !piece.text.is_empty())
-        .map(|piece| palette.run(&piece.text, piece.ink))
+        .map(|piece| palette.run(piece.text, piece.ink))
         .collect();
     if runs.is_empty() {
-        runs.push(palette.run(" ", Ink::Text));
+        runs.push(palette.run(Str::from_static(" "), Ink::Text));
     }
 
     runs

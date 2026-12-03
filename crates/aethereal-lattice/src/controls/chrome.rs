@@ -102,13 +102,13 @@ aethereal_ui::widget! {
     pub struct ChromeButton {
         palette: Palette,
         tone: Tone,
-        text: String,
+        text: Str,
     }
     raises click;
 
     Row { style: wrapped,
         Button { style: button(&palette, tone), click => click,
-            Text { style: mono_small(&palette, tone.label()), "{text}" }
+            Text { style: mono_small(&palette, tone.label()), text: text }
         }
     }
 }
@@ -118,13 +118,13 @@ aethereal_ui::widget! {
     pub struct ChromeTab {
         palette: Palette,
         tone: Tone,
-        text: String,
+        text: Str,
     }
     raises click;
 
     Row { style: wrapped,
         Button { style: button(&palette, tone), click => click,
-            Text { style: mono(&palette, tone.label()), "{text}" }
+            Text { style: mono(&palette, tone.label()), text: text }
         }
     }
 }
@@ -134,13 +134,13 @@ aethereal_ui::widget! {
     pub struct PrimaryButton {
         palette: Palette,
         tone: Tone,
-        text: String,
+        text: Str,
     }
     raises click;
 
     Row { style: wrapped,
         Button { style: cta_button(&palette, tone), click => click,
-            Text { style: mono(&palette, tone.label()), "{text}" }
+            Text { style: mono(&palette, tone.label()), text: text }
         }
     }
 }
@@ -150,13 +150,13 @@ aethereal_ui::widget! {
     pub struct ChipButton {
         palette: Palette,
         tone: Tone,
-        text: String,
+        text: Str,
     }
     raises click;
 
     Row { style: wrapped,
         Button { style: chip(&palette, tone), click => click,
-            Text { style: mono_small(&palette, tone.label()), "{text}" }
+            Text { style: mono_small(&palette, tone.label()), text: text }
         }
     }
 }
@@ -186,12 +186,12 @@ aethereal_ui::widget! {
     /// A read-only rounded tag pill rendered inside list rows and summaries.
     pub struct TagBadge {
         palette: Palette,
-        text: String,
+        text: Str,
     }
 
     Row { style: wrapped,
         Row { style: tag_badge(&palette),
-            Text { style: mono_small(&palette, Ink::Lichen), "{text}" }
+            Text { style: mono_small(&palette, Ink::Lichen), text: text }
         }
     }
 }
@@ -284,17 +284,17 @@ aethereal_ui::widget! {
     /// on `side` of it in a raised box, over the rest of its screen, as a [`Tooltip`] does.
     pub struct TooltipBox {
         palette: Palette,
-        label: String,
-        tip: String,
+        label: Str,
+        tip: Str,
         side: Side,
     }
 
     Tooltip { side: side, delay: DELAY,
         Row { style: tip_anchor,
-            Text { style: mono_small(&palette, Ink::Dim), "{label}" }
+            Text { style: mono_small(&palette, Ink::Dim), text: label }
         }
         Column { style: tip_box(&palette),
-            Text { style: mono_wrap_small(&palette, Ink::Text), "{tip}" }
+            Text { style: mono_wrap_small(&palette, Ink::Text), text: tip }
         }
     }
 }

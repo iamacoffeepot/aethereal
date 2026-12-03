@@ -199,7 +199,7 @@ impl Widget for AsciiWaveField {
                 wrap: Wrap::None,
                 align: Align::Left,
                 outline: Outline::None,
-                runs: vec![Run::new(&art, self.ink)],
+                runs: vec![Run::new(Str::from_owned(art), self.ink)],
             });
             band_start = band_end;
         }

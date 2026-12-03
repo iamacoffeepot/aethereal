@@ -383,11 +383,11 @@ aethereal_ui::view! { Overlay, ui,
                     }
                     Row { show: row.is_divider(), style: divided,
                         Tint { style: divider_line { colour: self.faded(Ink::Mark, MARK_LINE_OPACITY) } }
-                        Text { style: divider_label { colour: self.ink(Ink::Mark) }, "{row.text()}" }
+                        Text { style: divider_label { colour: self.ink(Ink::Mark) }, text: row.text() }
                         Tint { style: divider_line { colour: self.faded(Ink::Mark, MARK_LINE_OPACITY) } }
                     }
                     Button { show: row.is_fold(), style: fold, click => self.fold(row.key),
-                        Text { style: folded { colour: self.ink(Ink::Dim) }, "{row.text()}" }
+                        Text { style: folded { colour: self.ink(Ink::Dim) }, text: row.text() }
                     }
                     Column { style: reply, items: self.chats.reply(row) as block key block.index,
                         MarkdownBlock { memo, block: block, prose: self.prose(), images: self.images(), link => self.follow() }
@@ -555,7 +555,7 @@ impl Overlay {
 
     /// The transcript's row `row`'s text, in its ink.
     pub(super) fn entry_runs(&self, row: &TranscriptRow) -> Vec<Run> {
-        vec![self.palette.run(&row.text(), row.ink())]
+        vec![self.palette.run(row.text(), row.ink())]
     }
 
     /// The runs of the tag of the transcript's row `row`.
@@ -698,7 +698,7 @@ impl Overlay {
     pub(super) fn alerts_runs(&self) -> Vec<Run> {
         let waiting = self.chats.waiting();
         let after = if waiting > 0 {
-            vec![Piece::new(&format!(" {waiting}?"), Ink::Mark)]
+            vec![Piece::new(Str::from_args(format_args!(" {waiting}?")), Ink::Mark)]
         } else {
             Vec::new()
         };
@@ -825,7 +825,11 @@ impl Overlay {
             return self.painted(Vec::new());
         }
 
-        vec![Run::new(self.console.line(), Colour::CLEAR), self.palette.run(&ahead, Ink::Faint)]
+        // The line is the console's editing buffer, so it is copied to be drawn; the completion is made for this draw.
+        vec![
+            Run::new(Str::copy_str(self.console.line()), Colour::CLEAR),
+            self.palette.run(Str::from_owned(ahead), Ink::Faint),
+        ]
     }
 
     /// What is running, at the prompt's right end.

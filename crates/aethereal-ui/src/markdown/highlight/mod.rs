@@ -15,6 +15,9 @@
 //!   is cut where the next character begins.
 //! - Blanks take the tint of the token before them, as they draw nothing in a monospace face, so a line of code is a
 //!   few runs.
+//! - Each run's text is a slice of the code's one [`Str`] (ADR-0062): a token is read as a range of the code, tokens set
+//!   alike widen one range, and each range is sliced once its run is done, so highlighting copies no text. A slice of
+//!   at most 30 bytes of a code block held inline is held inline itself.
 
 mod diff;
 mod languages;
@@ -25,7 +28,9 @@ mod tags;
 mod tests;
 
 use super::{Inks, Syntax, Tint};
+use aethereal_data::Str;
 use aethereal_render::text::Run;
+use core::ops::Range;
 use languages::Language;
 use scan::Scan;
 use shell::Shell;
@@ -87,49 +92,50 @@ impl Syntax {
 
 impl Tint {
     /// `text`, set in it.
-    fn run(self, text: &str) -> Run {
+    fn run(self, text: Str) -> Run {
         Run::new(text, self.colour).weighted(self.weight).slanted(self.slant)
-    }
-
-    /// Whether `run` is set in it, so a token in it can join the run.
-    fn sets(self, run: &Run) -> bool {
-        let styled = Run::new("", run.colour).weighted(run.weight).slanted(run.slant);
-
-        styled == self.run("")
     }
 }
 
-/// The runs of a code block as they are read, each token joining the last run when they are set alike.
+/// The runs of a code block as they are read, each a range of its code and the tint it is set in, each token joining
+/// the last run when they are set alike. Pieces are read in order, each from where the last ended, so a run's range
+/// widens to take in the next.
 struct Runs<'inks> {
     syntax: &'inks Syntax,
-    runs: Vec<Run>,
+    runs: Vec<(Range<usize>, Tint)>,
 }
 
 impl Runs<'_> {
-    /// `text`, a token of `role`, added.
-    fn token(&mut self, text: &str, role: Role) {
+    /// The bytes `range` of the code, a token of `role`, added.
+    fn token(&mut self, range: Range<usize>, role: Role) {
         let tint = self.syntax.tint(role);
         match self.runs.last_mut() {
-            Some(last) if tint.sets(last) => last.text.push_str(text),
-            Some(_) | None => self.runs.push(tint.run(text)),
+            Some((last, set)) if *set == tint => last.end = range.end,
+            Some(_) | None => self.runs.push((range, tint)),
         }
     }
 
-    /// `text`, blanks, added to the last run, or plain when they begin the code.
-    fn blank(&mut self, text: &str) {
+    /// The bytes `range` of the code, blanks, added to the last run, or plain when they begin the code.
+    fn blank(&mut self, range: Range<usize>) {
         match self.runs.last_mut() {
-            Some(last) => last.text.push_str(text),
-            None => self.token(text, Role::Plain),
+            Some((last, _)) => last.end = range.end,
+            None => self.token(range, Role::Plain),
         }
+    }
+
+    /// The runs read, each a slice of `code`.
+    fn sliced(self, code: &Str) -> Vec<Run> {
+        self.runs.into_iter().map(|(range, tint)| tint.run(code.slice(range))).collect()
     }
 }
 
 /// The runs `code` is drawn in, in a block whose fence names `language`: each token set as `inks.syntax` sets its role
-/// when the language is known, or the code whole in the code's colour when it is not, or there is none.
-pub(super) fn highlighted(language: &str, code: &str, inks: &Inks) -> Vec<Run> {
+/// when the language is known, or the code whole in the code's colour when it is not, or there is none. Each run's
+/// text is a slice of `code`, sharing its storage.
+pub(super) fn highlighted(language: &str, code: &Str, inks: &Inks) -> Vec<Run> {
     let known = languages::named(language);
     let Some(language) = known.filter(|_| !code.is_empty()) else {
-        return vec![Run::new(code, inks.code.colour)];
+        return vec![Run::new(code.clone(), inks.code.colour)];
     };
     let mut runs = Runs { syntax: &inks.syntax, runs: Vec::new() };
     match language {
@@ -148,7 +154,7 @@ pub(super) fn highlighted(language: &str, code: &str, inks: &Inks) -> Vec<Run> {
         Language::Diff => read(code, &mut runs, |at| diff::line(code, at)),
     }
 
-    runs.runs
+    runs.sliced(code)
 }
 
 /// `code` read into `runs` by `next`, which gives the end of the piece starting at a byte and what it is. Each piece
@@ -159,10 +165,9 @@ fn read(code: &str, runs: &mut Runs<'_>, mut next: impl FnMut(usize) -> (usize, 
     while at < code.len() {
         let (end, piece) = next(at);
         let end = (end.max(at + 1)..=code.len()).find(|end| code.is_char_boundary(*end)).unwrap_or(code.len());
-        let text = &code[at..end];
         match piece {
-            Piece::Blank => runs.blank(text),
-            Piece::Token(role) => runs.token(text, role),
+            Piece::Blank => runs.blank(at..end),
+            Piece::Token(role) => runs.token(at..end, role),
         }
         at = end;
     }

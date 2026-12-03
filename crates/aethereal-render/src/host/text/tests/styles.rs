@@ -10,6 +10,7 @@ use crate::text::{
     Align, CaretLine, Colour, Face, Font, FontId, Laid, Run, Slant, Stop, Unheld, Weight, Which, Wrap, carets, lay_out,
     measure,
 };
+use aethereal_data::Str;
 
 /// A character the renderer's own monospace font draws and its proportional one lacks: a box-drawing line.
 const ONLY_MONO: char = '\u{2500}';
@@ -52,18 +53,18 @@ fn own_faces() -> Held {
 /// The runs every test here sets: regular, bold, italic, bold and italic, and inline monospace, each its own word.
 fn mixed() -> Vec<Run> {
     vec![
-        Run::new("Wave ", Colour::WHITE),
-        Run::new("Wave ", Colour::WHITE).bold(),
-        Run::new("Wave ", Colour::WHITE).italic(),
-        Run::new("Wave ", Colour::WHITE).bold().italic(),
-        Run::new("Wave", Colour::WHITE).font(Font::Mono),
+        Run::new(Str::from_static("Wave "), Colour::WHITE),
+        Run::new(Str::from_static("Wave "), Colour::WHITE).bold(),
+        Run::new(Str::from_static("Wave "), Colour::WHITE).italic(),
+        Run::new(Str::from_static("Wave "), Colour::WHITE).bold().italic(),
+        Run::new(Str::from_static("Wave"), Colour::WHITE).font(Font::Mono),
     ]
 }
 
 /// How wide `run` is laid out alone in a text of `font`, its trailing spaces counted by a letter after them.
 fn alone(faces: &Held, font: Font, run: &Run) -> f32 {
-    let marked = Run { text: format!("{}|", run.text), ..run.clone() };
-    let bar = Run { text: String::from("|"), ..run.clone() };
+    let marked = Run { text: Str::from_args(format_args!("{}|", run.text)), ..run.clone() };
+    let bar = Run { text: Str::from_static("|"), ..run.clone() };
     let width =
         |runs: &[Run]| lay_out(faces, font, SIZE, runs, (Wrap::None, Align::Left)).map_or(0.0, |laid| laid.width);
 
@@ -90,7 +91,7 @@ fn each_run_is_set_in_its_own_face_and_the_line_is_as_wide_as_its_runs_set_alone
     let bold = alone(&faces, Font::Sans, &runs[1]);
     assert!(bold - regular > 1.0, "the fixture's premise: bold is wider than regular, {bold} and {regular}");
 
-    let fallen = [Run::new(&ONLY_MONO.to_string(), Colour::WHITE).bold()];
+    let fallen = [Run::new(Str::from_args(format_args!("{ONLY_MONO}")), Colour::WHITE).bold()];
     let fallen = lay_out(&faces, Font::Sans, SIZE, &fallen, (Wrap::None, Align::Left)).map(|laid| laid.glyphs);
     assert_eq!(fallen.map(|glyphs| glyphs.iter().map(|glyph| glyph.font).collect()), Ok(vec![Which::Fallback(0)]));
 }
@@ -102,7 +103,7 @@ fn neighbours_in_two_faces_are_not_kerned() {
     let sans = metrics(SANS);
     let (a, v) = (sans.glyph('A'), sans.glyph('V'));
     assert!(a.zip(v).is_some_and(|(a, v)| sans.kerning(a, v) < 0), "the fixture's premise: A and V are kerned");
-    let runs = [Run::new("A", Colour::WHITE), Run::new("V", Colour::WHITE).bold()];
+    let runs = [Run::new(Str::from_static("A"), Colour::WHITE), Run::new(Str::from_static("V"), Colour::WHITE).bold()];
 
     let Ok(laid) = lay_out(&faces, Font::Sans, SIZE, &runs, (Wrap::None, Align::Left)) else {
         panic!("every face is held");
@@ -117,7 +118,8 @@ fn a_text_wraps_by_each_run_s_own_advances_and_is_spaced_by_its_own_font() {
     // Catches wrapping that measures every run in the text's own face: a bold line that is wider than the width would
     // be left whole, drawn past its box; and lines spaced by a run's face rather than the text's own font.
     let faces = own_faces();
-    let regular: Vec<Run> = ["Wave ", "Wave ", "Wave"].iter().map(|text| Run::new(text, Colour::WHITE)).collect();
+    let regular: Vec<Run> =
+        ["Wave ", "Wave ", "Wave"].iter().map(|text| Run::new(Str::from_static(text), Colour::WHITE)).collect();
     let bold: Vec<Run> = regular.iter().map(|run| run.clone().bold()).collect();
     let Ok(fits) = measure(&faces, Font::Sans, SIZE, &regular, Wrap::None) else {
         panic!("every face is held");
@@ -171,13 +173,19 @@ fn a_font_an_actor_made_sets_every_weight_and_slant_in_its_one_face_and_an_unhel
     let made = Font::Made(FontId { id: 1 });
     let sans = metrics(SANS);
     let faces = Held::new().with(Face::regular(made), &sans, &[]);
-    let runs = [Run::new("Wave", Colour::WHITE).bold().italic()];
+    let runs = [Run::new(Str::from_static("Wave"), Colour::WHITE).bold().italic()];
 
     let laid = lay_out(&faces, made, SIZE, &runs, (Wrap::None, Align::Left));
-    let unheld =
-        lay_out(&faces, made, SIZE, &[Run::new("Wave", Colour::WHITE).font(Font::Mono)], (Wrap::None, Align::Left));
+    let unheld = lay_out(
+        &faces,
+        made,
+        SIZE,
+        &[Run::new(Str::from_static("Wave"), Colour::WHITE).font(Font::Mono)],
+        (Wrap::None, Align::Left),
+    );
 
-    let plain = lay_out(&faces, made, SIZE, &[Run::new("Wave", Colour::WHITE)], (Wrap::None, Align::Left));
+    let plain =
+        lay_out(&faces, made, SIZE, &[Run::new(Str::from_static("Wave"), Colour::WHITE)], (Wrap::None, Align::Left));
     assert_eq!(laid.as_ref().map(|laid| laid.width).ok(), plain.as_ref().map(|laid| laid.width).ok());
     assert!(laid.is_ok_and(|laid: Laid| laid.glyphs.iter().all(|glyph| glyph.face == Face::regular(made))));
     assert_eq!(unheld.map(|laid| laid.width), Err(Unheld(Face::regular(Font::Mono))));

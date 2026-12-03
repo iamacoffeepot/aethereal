@@ -25,6 +25,7 @@ use aethereal_lattice::controls::Fill;
 use aethereal_lattice::palette::{Ink, PASSES, Palette};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::stats::FrameBudget;
+use aethereal_ui::Str;
 
 /// The least the graph's top is: ten microseconds, so an idle GPU's noise is not drawn the graph's full height.
 const FLOOR_NANOS: u64 = 10_000;
@@ -88,7 +89,10 @@ impl GraphTop {
         let width = GUTTER_CHARACTERS - LABEL.len();
         let value = format!("top {} ms", millis(self.nanos));
 
-        vec![Piece::new(LABEL, Ink::Dim), Piece::new(&format!("{value:>width$}"), Ink::Text)]
+        vec![
+            Piece::new(Str::from_static(LABEL), Ink::Dim),
+            Piece::new(Str::from_args(format_args!("{value:>width$}")), Ink::Text),
+        ]
     }
 }
 

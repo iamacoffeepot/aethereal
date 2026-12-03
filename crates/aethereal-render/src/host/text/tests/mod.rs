@@ -9,6 +9,7 @@ mod text;
 use crate::font::Metrics;
 use crate::text::{Align, Carets, Colour, Face, Faces, Font, Laid, Measured, Run, Wrap};
 use crate::text::{carets as carets_of, lay_out as laid_out, measure as measured};
+use aethereal_data::Str;
 
 /// The metrics a test lays text out by: each face's own and its fallbacks', as the test lists them.
 pub struct Held(Vec<(Face, Metrics, Vec<Metrics>)>);
@@ -52,7 +53,7 @@ fn measure(own: &Metrics, fallbacks: &[Metrics], size: f32, runs: &[Run], wrap: 
 
 /// The carets of `text` in the one font `own`, falling back to `fallbacks`.
 fn carets(own: &Metrics, fallbacks: &[Metrics], size: f32, text: &str, wrap: Wrap) -> Carets {
-    let runs = [Run::new(text, Colour::WHITE)];
+    let runs = [Run::new(Str::copy_str(text), Colour::WHITE)];
 
     carets_of(&alone(own, fallbacks), Font::Sans, size, &runs, wrap).expect("the one face is held")
 }

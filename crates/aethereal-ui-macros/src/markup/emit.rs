@@ -774,7 +774,9 @@ pub(super) fn compared(value: &Value) -> TokenStream {
 /// with its arguments copied, and a choice of two such values.
 fn value(value: &Value, scope: &Scope) -> TokenStream {
     match value {
-        Value::Text(literal) => quote_spanned!(spans::at(literal.span())=> ::core::convert::Into::into(#literal)),
+        Value::Text(literal) => {
+            quote_spanned!(spans::at(literal.span())=> <_ as ::aethereal_ui::__private::Literal>::literal(#literal))
+        }
         Value::Literal(literal) => literal.clone(),
         Value::Reference(read) if item(read, scope) => quote!(#read),
         Value::Reference(read) => quote_spanned!(spans::at(read.span())=> #read.clone()),

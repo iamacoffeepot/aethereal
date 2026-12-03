@@ -22,10 +22,10 @@ aethereal_ui::style! {
     confirm_row { gap: gap(6.0, 0.0), align_items: Alignment::Center, shrink: 0.0 }
 }
 
-aethereal_ui::part! { ConfirmButton, (palette: Palette, label: String, confirm_label: String) -> Confirmed,
+aethereal_ui::part! { ConfirmButton, (palette: Palette, label: Str, confirm_label: Str) -> Confirmed,
     Row { style: confirm_row,
-        ChromeButton { show: !self.confirming, palette: palette, tone: Tone::Danger, click => || self.confirming = true, "{label}" }
-        ChromeButton { show: self.confirming, palette: palette, tone: Tone::Danger, click => self.confirm(), "{confirm_label}" }
+        ChromeButton { show: !self.confirming, palette: palette, tone: Tone::Danger, click => || self.confirming = true, text: label }
+        ChromeButton { show: self.confirming, palette: palette, tone: Tone::Danger, click => self.confirm(), text: confirm_label }
         ChromeButton { show: self.confirming, palette: palette, tone: Tone::Muted, click => || self.confirming = false, "Cancel" }
     }
 }

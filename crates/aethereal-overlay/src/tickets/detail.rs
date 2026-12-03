@@ -45,32 +45,32 @@ pub enum DetailOut {
 pub struct CommentItem {
     pub index: u32,
     pub author: String,
-    pub body: String,
+    pub body: Str,
 }
 
 /// What the card shows of its ticket, read from the ticket's row and its screenshot, when it has one in hand.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DetailTicket {
-    pub header: String,
+    pub header: Str,
     pub has_picture: bool,
     pub picture: Pixels,
-    pub placeholder: String,
+    pub placeholder: Str,
     pub has_logs: bool,
-    pub logs_summary: String,
-    pub resolve_label: String,
+    pub logs_summary: Str,
+    pub resolve_label: Str,
     pub comments: Vec<CommentItem>,
 }
 
 impl Default for DetailTicket {
     fn default() -> Self {
         Self {
-            header: String::new(),
+            header: Str::empty(),
             has_picture: false,
             picture: blank(),
-            placeholder: String::new(),
+            placeholder: Str::empty(),
             has_logs: false,
-            logs_summary: String::new(),
-            resolve_label: String::from("Resolve"),
+            logs_summary: Str::empty(),
+            resolve_label: Str::from_static("Resolve"),
             comments: Vec::new(),
         }
     }
@@ -83,8 +83,8 @@ impl DetailTicket {
         let logs = &row.context.recent_logs;
         let first = logs.first().map_or("", String::as_str);
         let logs_summary = match logs.len() {
-            0 | 1 => format!("Log: {first}"),
-            count => format!("Logs ({count}): {first}"),
+            0 | 1 => Str::from_args(format_args!("Log: {first}")),
+            count => Str::from_args(format_args!("Logs ({count}): {first}")),
         };
         let placeholder = match row.image_bytes {
             0 => "(text / log ticket)",
@@ -96,17 +96,21 @@ impl DetailTicket {
         };
         let comments = (0..)
             .zip(&row.comments)
-            .map(|(index, comment)| CommentItem { index, author: comment.author.clone(), body: comment.body.clone() })
+            .map(|(index, comment)| CommentItem {
+                index,
+                author: comment.author.clone(),
+                body: Str::copy_str(&comment.body),
+            })
             .collect();
 
         Self {
             header: header(row),
             has_picture: picture.is_some(),
             picture: picture.unwrap_or_else(blank),
-            placeholder: String::from(placeholder),
+            placeholder: Str::from_static(placeholder),
             has_logs: !logs.is_empty(),
             logs_summary,
-            resolve_label: String::from(resolve_label),
+            resolve_label: Str::from_static(resolve_label),
             comments,
         }
     }
@@ -124,8 +128,8 @@ pub struct DetailLayout {
 
 /// The heading of `row`'s card and of its magnified screenshot: its number, status, size, markup, and logs.
 #[must_use]
-pub fn header(row: &TicketRow) -> String {
-    format!(
+pub fn header(row: &TicketRow) -> Str {
+    Str::from_args(format_args!(
         "#{} · {} · {}x{} · {} markup · {} logs",
         row.id,
         row.status.as_str(),
@@ -133,7 +137,7 @@ pub fn header(row: &TicketRow) -> String {
         row.height,
         row.context.markup.len(),
         row.context.recent_logs.len()
-    )
+    ))
 }
 
 /// A transparent pixel, drawn where no picture is in hand.
@@ -163,13 +167,13 @@ aethereal_ui::part! { DetailCard, (palette: Palette, ticket: DetailTicket, layou
                     style: preview_image_btn(&palette) { width: layout.image_width, height: layout.image_height },
                     click => self.magnify(),
                     Picture { show: ticket.has_picture, style: preview_picture, pixels: ticket.picture, fit: PictureFit::ScaleDown }
-                    Text { show: !ticket.has_picture, style: mono_small(&palette, Ink::Dim), "{ticket.placeholder}" }
+                    Text { show: !ticket.has_picture, style: mono_small(&palette, Ink::Dim), text: ticket.placeholder }
                 }
                 Text { show: ticket.has_picture, style: mono_small(&palette, Ink::Dim), "Click image to magnify" }
             }
             Column { style: preview_side { width: layout.side_width },
                 Row { style: row_between,
-                    Text { style: mono_accent(&palette, Ink::Lichen) { font_size: 13.0 }, "{ticket.header}" }
+                    Text { style: mono_accent(&palette, Ink::Lichen) { font_size: 13.0 }, text: ticket.header }
                     Row { style: row_bar,
                         ChromeButton { show: ticket.has_picture, palette: palette, tone: Tone::Neutral, click => self.magnify(), "Magnify" }
                         ChromeButton { palette: palette, tone: Tone::Neutral, click => self.close(), "Close" }
@@ -191,11 +195,11 @@ aethereal_ui::part! { DetailCard, (palette: Palette, ticket: DetailTicket, layou
                     submit => self.save(),
                     blur: Raises::Nothing,
                 }
-                Text { show: ticket.has_logs, style: mono_small(&palette, Ink::Mark), "{ticket.logs_summary}" }
+                Text { show: ticket.has_logs, style: mono_small(&palette, Ink::Mark), text: ticket.logs_summary }
                 Row { style: row_between,
                     Row { style: row_bar,
                         ChromeButton { palette: palette, tone: Tone::Active, click => self.save(), "Save Changes" }
-                        ChromeButton { palette: palette, tone: Tone::Neutral, click => self.toggle_resolved(), "{ticket.resolve_label}" }
+                        ChromeButton { palette: palette, tone: Tone::Neutral, click => self.toggle_resolved(), text: ticket.resolve_label }
                     }
                     self.confirm_delete: ConfirmButton {
                         palette: palette,
@@ -210,7 +214,7 @@ aethereal_ui::part! { DetailCard, (palette: Palette, ticket: DetailTicket, layou
                     items: ticket.comments as c key c.index,
                     Row { style: row_bar { width: Length::Share(1.0) },
                         Text { style: mono_accent(&palette, Ink::Label), "{c.author}:" }
-                        Text { style: mono_wrap_small(&palette, Ink::Text), "{c.body}" }
+                        Text { style: mono_wrap_small(&palette, Ink::Text), text: c.body }
                     }
                 }
                 Row { style: row_bar { width: Length::Share(1.0) },

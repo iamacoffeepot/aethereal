@@ -21,6 +21,7 @@ use crate::input::{Event, Hears, Input, Key, Pointing, Raised, Raising, Used};
 use crate::style::{Edges, Style};
 use crate::widget::{Arrange, Axis, Draws, Laid, Quad, Sample, Stateless, TextDraw, Widget};
 use aethereal_data::Plain;
+use aethereal_data::Str;
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::draw_list::Pointer;
 use aethereal_render::text::{Align, Colour, Outline, Run, Wrap};
@@ -42,7 +43,7 @@ const OPEN_STRENGTH: f32 = 0.15;
 /// panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tabs<E> {
-    pub titles: Vec<String>,
+    pub titles: Vec<Str>,
     pub selected: u32,
     pub change: E,
 }
@@ -51,7 +52,7 @@ pub struct Tabs<E> {
 /// its tab is open. Its title is what its header shows, which the markup's macro hands `Tabs`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tab {
-    pub title: String,
+    pub title: Str,
 }
 
 /// Which header the pointer is over, and which a press of the main button on is held.
@@ -73,14 +74,14 @@ pub enum Header {
 impl<E> Tabs<E> {
     /// Headers titled `titles`, the one at `selected` open, raising `change`.
     #[must_use]
-    pub fn new(titles: &[&str], selected: u32, change: E) -> Self {
-        Self { titles: titles.iter().map(|title| String::from(*title)).collect(), selected, change }
+    pub const fn new(titles: Vec<Str>, selected: u32, change: E) -> Self {
+        Self { titles, selected, change }
     }
 
     /// How tall its headers are, in pixels: a line of its style's font and the inset above and below it.
     fn height(style: &Style, measuring: &mut Measuring<'_>) -> Result<f32, Unmeasured> {
         let scale = measuring.scale();
-        let line = [Run::new(" ", style.colour)];
+        let line = [Run::new(Str::from_static(" "), style.colour)];
         let measured = measuring.text(style.font, style.font_size * scale, &line, Wrap::None)?;
 
         Ok((INSET * scale).mul_add(2.0, measured.height))
@@ -96,7 +97,7 @@ impl<E> Tabs<E> {
         let top = rect.min.y + edge;
         let mut headers = Vec::with_capacity(self.titles.len());
         for title in &self.titles {
-            let runs = [Run::new(title, style.colour)];
+            let runs = [Run::new(title.clone(), style.colour)];
             let measured = measuring.text(style.font, style.font_size * scale, &runs, Wrap::None)?;
             let width = (INSET * scale).mul_add(2.0, measured.width);
             headers.push(Rect2::from_origin_size(Vec2::new(x, top), Vec2::new(width, height)));
@@ -192,7 +193,7 @@ impl<E: Event> Widget for Tabs<E> {
                 wrap: Wrap::None,
                 align: Align::Left,
                 outline: Outline::None,
-                runs: vec![Run::new(&self.titles[at], style.colour)],
+                runs: vec![Run::new(self.titles[at].clone(), style.colour)],
             });
         }
     }

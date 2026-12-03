@@ -9,6 +9,7 @@ use crate::style::{Edges, Length, Space, Style};
 use crate::tree::{Difference, Memos, Node, Segment, Shape, Tree};
 use crate::widget::{Arrange, Draws, Laid, Lines, Offer, Stateless, Widget};
 use crate::widgets::{Column, Row, Scroll, Text};
+use aethereal_data::Str;
 use aethereal_math::Vec2;
 use aethereal_render::font::{Font as FontFile, Metrics};
 use aethereal_render::text::{Face, Font, Run, Wrap, measure};
@@ -119,7 +120,7 @@ fn fresh(fonts: &Fonts, tree: &Tree, size: Vec2, scale: f32) -> Laidout {
 
 /// A text of `text` in the monospace font at `place`, styled by `style` over that font.
 fn text(place: u32, text: &str, style: Style) -> Node {
-    Node::new(Segment::Place(place), Text::new(text), Style { font: Font::Mono, ..style }, Vec::new())
+    Node::new(Segment::Place(place), Text::new(Str::copy_str(text)), Style { font: Font::Mono, ..style }, Vec::new())
 }
 
 /// A box `width` by `height` logical pixels at `place`, holding nothing.
@@ -313,7 +314,7 @@ impl Widget for Pair {
     fn measure(&self, style: &Style, measuring: &mut Measuring<'_>, _: Offer) -> Vec2 {
         let size = style.font_size * measuring.scale();
         let mut wide = |text: &str| {
-            let runs = [Run::new(text, style.colour)];
+            let runs = [Run::new(Str::copy_str(text), style.colour)];
             measuring.text(Font::Mono, size, &runs, Wrap::None).map_or(0.0, |measured| measured.width)
         };
 
@@ -342,7 +343,7 @@ fn each_text_a_widget_measures_is_measured_as_itself() {
 
     let fonts = known();
     let wide = |text: &str| {
-        let runs = [Run::new(text, style.colour)];
+        let runs = [Run::new(Str::copy_str(text), style.colour)];
         measure(&fonts, Font::Mono, style.font_size, &runs, Wrap::None).map_or(0.0, |measured| measured.width)
     };
     assert_eq!(laid.boxes[2].rect.width(), wide("ab") + wide("a much longer one"));

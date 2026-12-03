@@ -20,6 +20,7 @@ mod tests;
 use aethereal_data::Plain;
 use aethereal_render::text::{Colour, Run};
 use aethereal_ui::Border;
+use aethereal_ui::Str;
 
 /// How the greys are tinted: their hue, and the chroma of the surfaces and of the inks, and the ground they are laid on.
 /// The accents keep their hue in every theme, and their lightness on every ground of one kind. Each is named by its
@@ -404,7 +405,7 @@ impl Palette {
 
     /// A run of `text` in `ink`.
     #[must_use]
-    pub fn run(&self, text: &str, ink: Ink) -> Run {
+    pub const fn run(&self, text: Str, ink: Ink) -> Run {
         Run::new(text, self.ink(ink))
     }
 }

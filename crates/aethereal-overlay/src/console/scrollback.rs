@@ -4,6 +4,7 @@
 
 use aethereal_data::Plain;
 use aethereal_lattice::palette::Ink;
+use aethereal_ui::Str;
 use std::collections::VecDeque;
 
 /// The most rows kept: the last 2,000 (ADR-0053).
@@ -12,14 +13,14 @@ pub const MOST_ROWS: usize = 2_000;
 /// A part of a row printed in one ink.
 #[derive(Plain, Debug, Clone, PartialEq, Eq)]
 pub struct Piece {
-    pub text: String,
+    pub text: Str,
     pub ink: Ink,
 }
 
 impl Piece {
     /// `text`, printed in `ink`.
-    pub fn new(text: &str, ink: Ink) -> Self {
-        Self { text: String::from(text), ink }
+    pub const fn new(text: Str, ink: Ink) -> Self {
+        Self { text, ink }
     }
 }
 
@@ -60,7 +61,7 @@ impl Scrollback {
     /// Prints `text` in `ink` on the sheet: a row for each of its lines.
     pub fn print(&mut self, text: &str, ink: Ink) {
         for line in text.split('\n') {
-            self.push(vec![Piece::new(line, ink)], Shade::Sheet);
+            self.push(vec![Piece::new(Str::copy_str(line), ink)], Shade::Sheet);
         }
     }
 
