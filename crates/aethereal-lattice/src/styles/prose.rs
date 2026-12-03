@@ -3,7 +3,7 @@
 
 use crate::palette::{Ink, Palette, Surface};
 use aethereal_render::text::Font;
-use aethereal_ui::markdown::{Inks, Prose};
+use aethereal_ui::markdown::{Inks, Prose, Syntax, Tint};
 use aethereal_ui::{Border, Style};
 
 /// How large markdown's body text is, in logical pixels: a step above the shared monospace body, as a reply is read at
@@ -12,8 +12,8 @@ pub const PROSE_PIXELS: f32 = 14.0;
 
 /// The style set markdown is built with in `palette`: the library's, with every text in the monospace face, its body
 /// at [`PROSE_PIXELS`]; its text and emphasis in the palette's text ink, its code in the median's over an inset
-/// surface, its tables on the palette's sheet and band surfaces, its links in the link's, and its rules and quote
-/// bars in the divider ink.
+/// surface, its tables on the palette's sheet and band surfaces, its links in the link's, its rules and quote bars
+/// in the divider ink, and highlighted code in the palette's [`syntax`].
 #[must_use]
 pub fn prose(palette: &Palette) -> Prose {
     let inks = Inks::default();
@@ -42,14 +42,46 @@ pub fn prose(palette: &Palette) -> Prose {
         emphasis: text,
         inline_code: code,
         link: palette.ink(Ink::Link),
+        syntax: syntax(palette),
         ..inks
     })
+}
+
+/// How highlighted code is set in `palette`, each role in an ink of its own, so it reads on the theme's ground, dark or
+/// light: names in the text ink; keywords bold and markup's tags in the second pass's violet; types in the mark's
+/// yellow; functions and headings, bold, in the link's blue; macros and attributes, italic, in the third pass's
+/// magenta; strings and added lines in lichen; numbers and constants in the warning's orange; comments, italic, and
+/// operators in the dim ink; keys and variables, italic, in the label's blue; and removed lines in the error's red.
+#[must_use]
+pub fn syntax(palette: &Palette) -> Syntax {
+    let tint = |ink: Ink| Tint::new(palette.ink(ink));
+
+    Syntax {
+        plain: tint(Ink::Text),
+        keyword: tint(Ink::Pass2).bold(),
+        type_name: tint(Ink::Mark),
+        function: tint(Ink::Link),
+        macro_name: tint(Ink::Pass3),
+        attribute: tint(Ink::Pass3).italic(),
+        string: tint(Ink::Lichen),
+        number: tint(Ink::Warn),
+        constant: tint(Ink::Warn),
+        comment: tint(Ink::Dim).italic(),
+        operator: tint(Ink::Dim),
+        variable: tint(Ink::Label).italic(),
+        property: tint(Ink::Label),
+        tag: tint(Ink::Pass2),
+        heading: tint(Ink::Link).bold(),
+        diff_add: tint(Ink::Lichen),
+        diff_del: tint(Ink::Error),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::prose;
     use crate::palette::{Ink, Opacity, Palette, Surface, Theme};
+    use aethereal_render::text::{Slant, Weight};
 
     #[test]
     fn prose_derives_emphasis_and_surfaces_from_light_and_dark_palettes() {
@@ -63,5 +95,37 @@ mod tests {
             assert_eq!(inks.head_cell.background, palette.surface(Surface::Band));
             assert_eq!(inks.cell.background, palette.surface(Surface::Sheet));
         }
+    }
+
+    #[test]
+    fn highlighted_code_takes_its_tints_from_the_palette_on_a_light_and_a_dark_ground() {
+        // Catches the syntax left at the library's dark-panel defaults, so code on Bloom's ground is pale and
+        // unread; a role read from another ink; and a keyword or comment that loses its weight or slant in the
+        // palette's.
+        for theme in [Theme::Bloom, Theme::Slate] {
+            let palette = Palette::new(theme);
+            let prose = prose(&palette);
+            let syntax = prose.inks().syntax;
+            let inks = [
+                (syntax.plain, Ink::Text),
+                (syntax.keyword, Ink::Pass2),
+                (syntax.type_name, Ink::Mark),
+                (syntax.string, Ink::Lichen),
+                (syntax.number, Ink::Warn),
+                (syntax.comment, Ink::Dim),
+                (syntax.diff_add, Ink::Lichen),
+                (syntax.diff_del, Ink::Error),
+            ];
+            for (tint, ink) in inks {
+                assert_eq!(tint.colour, palette.ink(ink), "{theme:?} {ink:?}");
+            }
+            assert_eq!((syntax.keyword.weight, syntax.keyword.slant), (Weight::Bold, Slant::Upright), "{theme:?}");
+            assert_eq!((syntax.comment.weight, syntax.comment.slant), (Weight::Regular, Slant::Italic), "{theme:?}");
+        }
+        let light = prose(&Palette::new(Theme::Bloom)).inks().syntax;
+        let dark = prose(&Palette::new(Theme::Slate)).inks().syntax;
+
+        assert_ne!(light.keyword.colour, dark.keyword.colour);
+        assert_ne!(light.plain.colour, dark.plain.colour);
     }
 }

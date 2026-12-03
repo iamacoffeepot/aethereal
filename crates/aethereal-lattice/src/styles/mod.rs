@@ -11,7 +11,7 @@
 //! controls  button, cta_button, chip                  in (palette, tone)
 //! rules     rule_across, rule_down                    in (palette)
 //! layout    full_width, rule_spaced, row_bar, row_wrap, row_between, disclosed
-//! markdown  prose (palette): the style set markdown is built with
+//! markdown  prose (palette): the style set markdown is built with     syntax (palette): its code's tints
 //! ```
 //!
 //! A screen's own style starts from one of these and adds its layout: `pub tray(p: &Palette): surfaced(p,
@@ -19,7 +19,7 @@
 
 mod prose;
 
-pub use prose::{PROSE_PIXELS, prose};
+pub use prose::{PROSE_PIXELS, prose, syntax};
 
 use crate::controls::Tone;
 use crate::palette::{Ink, Palette, Surface};
