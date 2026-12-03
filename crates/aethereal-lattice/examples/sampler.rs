@@ -4,7 +4,7 @@
 //!
 //! - **Controls**: the surfaces and inks of the palette, every tone, and every control: the buttons, a confirm, chips, a
 //!   tag editor, an input whose change, submit, and blur are written to a log beside it, a toggle, a slider, a
-//!   dropdown, a tooltip, and the status shapes.
+//!   dropdown, a tooltip, the status shapes, and every icon, each over its name.
 //! - **Workbench**: a list beside a sidebar's grip, dragged across, and a column of disclosures and readouts above a
 //!   grip, dragged down, over a page of markdown in the palette's prose.
 //! - **Instruments**: meters against budgets that sliders set, figures in rows, and status marks.
@@ -32,6 +32,7 @@ use aethereal_lattice::controls::{
     RuleH, RuleV, SectionHeader, Shape, StatusIcon, TabButton, TagBadge, TagEditor, TagEditorOut, TagEditorProps,
     TagSuggestion, Tone, TooltipBox,
 };
+use aethereal_lattice::icons::Icon;
 use aethereal_lattice::palette::{Ink, Opacity, Palette, Surface, Theme};
 use aethereal_lattice::styles::{
     body_small, caption, disclosed, figure, gap, heading, inset_panel, mono_small, pad, panel, prose, row_bar,
@@ -184,6 +185,14 @@ pub struct Status {
     label: String,
 }
 
+/// One icon the controls page shows, over its name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shown {
+    index: u32,
+    name: &'static str,
+    source: SvgSource,
+}
+
 /// One line of the event log, numbered from the first event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Logged {
@@ -300,6 +309,8 @@ aethereal_ui::style! {
     swatch_row { gap: gap(8.0, 0.0), align_items: Alignment::Center }
     swatch(colour: Colour) { width: Length::Pixels(56.0), height: Length::Pixels(22.0), radius: 3.0, background: colour }
     icon_slot { width: Length::Pixels(12.0), height: Length::Pixels(12.0), shrink: 0.0 }
+    icon_cell { width: Length::Pixels(104.0), gap: gap(0.0, 6.0), padding: pad(0.0, 0.0, 6.0, 6.0), align_items: Alignment::Center }
+    icon_mark(p: &Palette) { width: Length::Pixels(24.0), height: Length::Pixels(24.0), colour: p.ink(Ink::Text), shrink: 0.0 }
     log_box(p: &Palette): inset_panel(p) { width: Length::Share(1.0), min_height: Length::Pixels(150.0) }
     workbench { width: Length::Share(1.0), grow: 1.0, basis: Length::Pixels(0.0), align_items: Alignment::Stretch }
     sidebar(p: &Palette, wide: f32) {
@@ -466,6 +477,16 @@ aethereal_ui::view! { Sampler, ui,
                             label: "What is a tone?",
                             tip: "A tone colours a control's face, edge, and label by its role, worked out from the palette's theme.",
                             side: Side::Below,
+                        }
+                    }
+                }
+
+                Column { style: wide_card(&self.palette),
+                    SectionHeader { palette: self.palette, text: "Icons" }
+                    Row { style: row_wrap, items: self.icons() as shown key shown.index,
+                        Column { style: icon_cell,
+                            Svg { .., style: icon_mark(&self.palette), source: shown.source, fit: PictureFit::Contain }
+                            Text { style: mono_small(&self.palette, Ink::Dim), "{shown.name}" }
                         }
                     }
                 }
@@ -820,6 +841,11 @@ impl Sampler {
                 label: String::from(label),
             })
             .collect()
+    }
+
+    #[allow(clippy::unused_self, reason = "markup reads a computed value through a `&self` method")]
+    fn icons(&self) -> Vec<Shown> {
+        (0..).zip(Icon::ALL).map(|(index, icon)| Shown { index, name: icon.name(), source: icon.source() }).collect()
     }
 
     fn log_lines(&self) -> Vec<Logged> {

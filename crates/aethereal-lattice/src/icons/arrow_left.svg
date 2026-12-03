@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <title>Arrow left: a shaft with an open head pointing left</title>
+  <g transform="rotate(180 12 12)">
+    <path d="M4.75 10.75H18V13.25H4.75A1.25 1.25 0 0 1 4.75 10.75Z"/>
+    <polygon points="13.5,5 20.5,12 13.5,19 11.73,17.23 16.96,12 11.73,6.77"/>
+  </g>
+</svg>
