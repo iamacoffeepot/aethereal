@@ -175,20 +175,18 @@ fn a_mark_that_fills_nothing_or_reaches_far_past_its_view_box_is_refused() {
 }
 
 #[test]
-fn bytes_past_the_most_or_not_utf8_are_refused_before_they_are_read() {
-    // Catches a document of any length read, which bounds neither memory nor the field's time, and bytes that are not
-    // text read as if they were.
-    let long = vec![b' '; usize::try_from(MOST_MARK_BYTES).unwrap_or(0) + 1];
+fn a_document_past_the_most_bytes_is_refused_before_it_is_read() {
+    // Catches a document of any length read, which bounds neither memory nor the field's time.
+    let long = " ".repeat(usize::try_from(MOST_MARK_BYTES).unwrap_or(0) + 1);
 
     assert_eq!(make(&long), Err(MarkRefused::TooLarge { bytes: MOST_MARK_BYTES + 1, most: MOST_MARK_BYTES }));
-    assert!(matches!(make(&[0xff, 0xfe, b'<']), Err(MarkRefused::MalformedXml(_))));
 }
 
 #[test]
 fn an_svg_ring_is_made_into_a_field_inside_on_its_band_and_its_corner_and_outside_in_its_hole_and_elsewhere() {
     // Catches the reader and the canvas disagreeing on which way `y` runs or where the viewBox's top is, which would
     // draw the corner's square at the bottom, and a hole wound against its band filled.
-    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
         <path d="M2 2H22V22H2Z M8 8V16H16V8Z"/>
         <rect width="1.5" height="1.5"/>
     </svg>"#;

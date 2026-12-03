@@ -24,7 +24,7 @@ fn every_document_the_desk_draws_is_made_by_the_renderer_never_refused() -> Resu
     let documents = Document::ALL.map(|document| (document.name(), document.text()));
 
     for (name, text) in documents.into_iter().chain(toolbar) {
-        let svg = harness.put(text.as_bytes().to_vec())?;
+        let svg = harness.put_utf8(String::from(text))?;
         let asked = harness.ask(renderer, &CreateMark { svg })?;
         let answered = harness.answer(asked)?;
 

@@ -13,7 +13,7 @@ use crate::{Clock, Engine};
 use aethereal_actor::{
     Actor, ActorRef, Actors, Admits, Answered, Bytes, Carries, Declared, ErasedActorRef, Fits, Handled, Handles,
     Ordered, Owed, Protocol, ProtocolRef, Proven, Reaches, Refused, Relied, Relying, Root, Seated, Table, Tie, Time,
-    Unanswered, WallTime,
+    Unanswered, Utf8, WallTime,
 };
 use aethereal_data::{ActorId, ActorPath, Decode, DecodeError, Encode, EncodeError, Kind, KindId, PathSegment};
 use core::any;
@@ -370,6 +370,16 @@ impl<H: Steps> Harness<H> {
     /// [`Unheard::Refused`] when they would take the blobs past the host's budget.
     pub fn put(&mut self, bytes: Vec<u8>) -> Result<Bytes, Unheard> {
         Ok(self.host.engine().put_blob(bytes)?)
+    }
+
+    /// Puts `text` as a blob of text, between steps, as the chassis does: for the text the test's mail holds, which
+    /// crosses between actors only as a blob (ADR-0014, ADR-0062).
+    ///
+    /// # Errors
+    ///
+    /// [`Unheard::Refused`] when it would take the blobs past the host's budget.
+    pub fn put_utf8(&mut self, text: String) -> Result<Utf8, Unheard> {
+        Ok(self.host.engine().put_text(text)?)
     }
 
     /// The bytes of the blob `blob` refers to, as the store holds them between steps: none when it holds no such

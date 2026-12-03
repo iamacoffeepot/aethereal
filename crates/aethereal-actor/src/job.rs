@@ -7,15 +7,17 @@
 //! the context.
 
 #[cfg(feature = "std")]
-use crate::blob::handed_ticket;
+use crate::blob::{handed_ticket, text_prefix};
 #[cfg(feature = "std")]
 use crate::decoded::Refs;
 use crate::{
-    Actors, ActorsReader, ActorsWriter, BlobId, Fault, Kept, MailId, Seated, Spares, Time, Timer, Until, Unwritable,
-    Within,
+    Actors, ActorsReader, ActorsWriter, BlobId, Fault, Kept, MailId, Seated, Spares, Stored, Time, Timer, Until,
+    Unwritable, Within,
 };
 #[cfg(feature = "std")]
-use crate::{Buffer, Bytes, CompiledCode, Given, Guests, NotHeld, Pool, Resource, Services, Unfit, Utf8Buffer, pins};
+use crate::{
+    Buffer, Bytes, CompiledCode, Given, Guests, NotHeld, Pool, Resource, Services, Unfit, Utf8, Utf8Buffer, pins,
+};
 use aethereal_data::{
     ActorId, Boundary, Budget, Decode, DecodeError, Element, Encode, EncodeError, Field, Kind, KindId, Reader, Schema,
     Shape, Writer,
@@ -183,7 +185,23 @@ impl Working {
         }
         let copied = self.blobs.iter().find(|copied| copied.id == id);
 
-        copied.map_or(&[], |copied| &copied.bytes)
+        copied.map_or(&[], |copied| copied.stored.bytes())
+    }
+
+    /// The text of the blob `text` refers to, as [`Doing::read_utf8`](crate::Doing::read_utf8) reads it: a copy of
+    /// text made as the job was handed out, never checked again (ADR-0062). A job puts only bytes, so a reference to
+    /// text among its own puts, or to a copy of bytes, was forged, and reads as the longest prefix of them that is
+    /// UTF-8, as a read of text is never refused; a reference to any other blob reads as no text, as [`Self::read`]
+    /// reads it as no bytes.
+    #[must_use]
+    pub fn read_utf8(&self, text: &Utf8) -> &str {
+        let id = text.id();
+        if id.made_index().is_some() {
+            return text_prefix(self.read(text.as_bytes()));
+        }
+        let copied = self.blobs.iter().find(|copied| copied.id == id);
+
+        copied.map_or("", |copied| copied.stored.text())
     }
 
     /// Waits until `at` on the host's timer, the clock its steps' times are read from: for a job that waits for time,
@@ -349,14 +367,14 @@ impl Lending {
     }
 }
 
-/// A blob a job refers to, as its host is handed it: which it is, and a copy of its bytes, made as the job is handed
-/// out (ADR-0018).
+/// A blob a job refers to, as its host is handed it: which it is, and a copy of what it holds, made as the job is
+/// handed out: bytes, or text, which stays text, so the job reads it as text with no check (ADR-0018, ADR-0062).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Copied {
     /// The blob.
     pub id: BlobId,
-    /// A copy of its bytes.
-    pub bytes: Vec<u8>,
+    /// A copy of what it holds.
+    pub stored: Stored,
 }
 
 /// A job a turn ran: its mail's id, the actor that ran it and the count it took among what it sends (ADR-0018).
