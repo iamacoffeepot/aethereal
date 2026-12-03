@@ -144,7 +144,7 @@ pub struct GrantSession {
     /// The session's name or number: the one whose tab is open when left out. An `Option` only because the command
     /// line reads a flag that may be left out as one; it is read once, as [`Which`], by [`Self::which`].
     #[flag(position)]
-    pub(crate) session: Option<String>,
+    pub session: Option<String>,
 }
 
 impl GrantSession {
@@ -161,7 +161,7 @@ pub struct RevokeSession {
     /// The session's name or number: the one whose tab is open when left out. An `Option` only because the command
     /// line reads a flag that may be left out as one; it is read once, as [`Which`], by [`Self::which`].
     #[flag(position)]
-    pub(crate) session: Option<String>,
+    pub session: Option<String>,
 }
 
 impl RevokeSession {

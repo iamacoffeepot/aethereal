@@ -11,7 +11,7 @@
 //! times as the GPU's timestamps are mapped back, a frame or more later, each beside its pass's name; on a device
 //! without timestamps it is told so once, as it subscribes, and kept no further.
 
-pub(crate) mod budget;
+mod budget;
 
 pub use budget::{FALLBACK_REFRESH_MILLIHERTZ, FrameBudget, refresh_nanos};
 

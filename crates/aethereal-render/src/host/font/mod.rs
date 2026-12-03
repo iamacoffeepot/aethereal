@@ -14,9 +14,9 @@ pub mod outline;
 mod tables;
 
 use crate::font::LineMetrics;
-use crate::font::kerning::{Class, Classes, Kerning, Pair, Pairs};
-use crate::font::metrics::cmap::CharacterMap;
 use crate::font::{FontRefused, GlyphId, Metrics, Table};
+use crate::kerning::{Class, Classes, Kerning, Pair, Pairs};
+use crate::metrics::cmap::CharacterMap;
 use bitmap::{Bitmap, Bitmaps};
 use msdf::Msdf;
 use outline::Outline;

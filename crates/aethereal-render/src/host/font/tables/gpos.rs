@@ -3,7 +3,7 @@
 //! and language alike, and a lookup of any other type is passed over.
 
 use super::{Data, FontRefused};
-use crate::font::kerning::{Classes, Pairs};
+use crate::kerning::{Classes, Pairs};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A lookup's type: pair adjustment.

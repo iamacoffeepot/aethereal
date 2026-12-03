@@ -7,8 +7,8 @@ use super::body::{Carried, Ending, Layered, Walk, walk, write_continue};
 use super::connection::{Inflow, Out, Passing, Phase};
 use super::{Deadline, Sending, Serving};
 use crate::http1::body::{Decoded, Progress};
+use crate::request_head::Refusal;
 use crate::stack::actor::{ParkedPart, Standing, Way, held};
-use crate::stack::request_head::Refusal;
 use crate::stack::{BodyBytes, BodyRead, InboundBody, OutboundBody, SourceEnd};
 use crate::stack::{InboundPart, InboundParts, PartStep, WalkedBy};
 use aethereal_actor::{

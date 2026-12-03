@@ -1,7 +1,7 @@
 //! `head`: the font's units per em, and whether `loca` holds short or long offsets.
 
 use super::{Data, FontRefused};
-use crate::font::UNITS_PER_EM;
+use crate::metrics::UNITS_PER_EM;
 
 /// What is read of `head`.
 pub struct Head {

@@ -128,7 +128,7 @@ pub struct Debt(Owed);
 
 impl Debt {
     /// Claims one holder count for `owed`.
-    pub(crate) fn hold(owed: Owed) -> Self {
+    pub fn hold(owed: Owed) -> Self {
         holders::change(owed, 1);
 
         Self(owed)
@@ -136,7 +136,7 @@ impl Debt {
 
     /// Transfers ownership of this holder count across a guest boundary without decrementing it.
     #[cfg(feature = "guest")]
-    pub(crate) fn transfer(self) {
+    pub fn transfer(self) {
         mem::forget(self);
     }
 }

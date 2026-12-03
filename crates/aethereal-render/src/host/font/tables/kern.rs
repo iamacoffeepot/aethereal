@@ -2,7 +2,7 @@
 //! Both its forms are read: Microsoft's, of 16-bit headers, and Apple's, of 32-bit ones.
 
 use super::{Data, FontRefused};
-use crate::font::kerning::Pairs;
+use crate::kerning::Pairs;
 use std::collections::BTreeMap;
 
 /// Reads the pairs of every format 0 subtable that kerns horizontally, the first adjustment of a pair kept.

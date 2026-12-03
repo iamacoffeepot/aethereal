@@ -1,8 +1,8 @@
 //! `TextInput`: where typed text and deletions land, how the caret moves by character, word, and line, how it wraps,
 //! grows, and slides through its lines, how the pointer selects, and what Enter does.
 
-use super::edit::{Edit, Selecting};
 use super::{Editing, Enter, TextInput};
+use crate::edit::{Edit, Selecting};
 use crate::fonts::{Fonts, Texts};
 use crate::input::{Held, Input, Key, Pointing, Raised, Used};
 use crate::style::Style;

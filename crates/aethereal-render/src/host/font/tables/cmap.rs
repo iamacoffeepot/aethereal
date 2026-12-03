@@ -1,8 +1,8 @@
 //! TrueType `cmap` table reader (format 4 and format 12).
 
 use super::super::data::Data;
-use crate::font::metrics::cmap::{CharacterMap, Group, LAST_CHARACTER};
 use crate::font::{FontRefused, Table};
+use crate::metrics::cmap::{CharacterMap, Group, LAST_CHARACTER};
 
 /// Reads the font's best Unicode subtable, of a font of `glyph_count` glyphs. A character mapped to a glyph the font
 /// has not is left out, so it draws the missing glyph.

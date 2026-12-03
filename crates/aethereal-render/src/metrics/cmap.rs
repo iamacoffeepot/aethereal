@@ -2,7 +2,7 @@
 //! which reaches every plane, before a format 4 one, which reaches only the basic multilingual plane.
 
 use crate::font::MetricsMalformed;
-use crate::font::metrics::codec::{Reader, Writer};
+use crate::metrics::codec::{Reader, Writer};
 
 /// A font's characters and the glyphs that draw them, as runs of characters drawn by runs of glyphs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,7 +34,7 @@ impl CharacterMap {
     }
 
     /// Writes the map's groups, each its first and last character and its first glyph.
-    pub(in crate::font) fn write(&self, writer: &mut Writer) {
+    pub(super) fn write(&self, writer: &mut Writer) {
         writer.count(self.groups.len());
         for group in &self.groups {
             writer.u32(group.start);
@@ -45,7 +45,7 @@ impl CharacterMap {
 
     /// Reads the groups [`Self::write`] wrote, of a font of `glyph_count` glyphs, refusing groups out of order, that
     /// overlap, that reach past Unicode, or whose glyphs run past the font's: the map a font's reading makes.
-    pub(in crate::font) fn read_from(reader: &mut Reader<'_>, glyph_count: usize) -> Result<Self, MetricsMalformed> {
+    pub(super) fn read_from(reader: &mut Reader<'_>, glyph_count: usize) -> Result<Self, MetricsMalformed> {
         let refused = MetricsMalformed::Characters;
         let count = reader.count(12)?;
         let mut groups = Vec::with_capacity(count);

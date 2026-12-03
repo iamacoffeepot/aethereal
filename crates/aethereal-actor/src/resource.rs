@@ -802,7 +802,7 @@ pub enum Reach<'a> {
 
 impl Reach<'_> {
     /// The same reach, lent for a shorter while.
-    pub(crate) fn reborrow(&mut self) -> Reach<'_> {
+    pub fn reborrow(&mut self) -> Reach<'_> {
         match self {
             Self::Here(keeping) => Reach::Here(keeping),
             Self::Claimed => Reach::Claimed,
@@ -810,7 +810,7 @@ impl Reach<'_> {
     }
 
     /// Keeps `value` as the actor's own, under `ticket`: refused in a guest's code, which makes no resource.
-    pub(crate) fn keep<R: Resource>(&mut self, ticket: u64, value: R) -> Result<Handle<R>, Fault> {
+    pub fn keep<R: Resource>(&mut self, ticket: u64, value: R) -> Result<Handle<R>, Fault> {
         match self {
             Self::Here(keeping) => Ok(keeping.keep(ticket, value)),
             Self::Claimed => Err(Fault::bare::<KeepsNothing>()),
@@ -818,7 +818,7 @@ impl Reach<'_> {
     }
 
     /// The resource `handle` names: refused in a guest's code, which opens nothing.
-    pub(crate) fn open<R: Resource>(&mut self, handle: &Handle<R>) -> Result<&mut R, Fault> {
+    pub fn open<R: Resource>(&mut self, handle: &Handle<R>) -> Result<&mut R, Fault> {
         match self {
             Self::Here(keeping) => keeping.open(handle),
             Self::Claimed => Err(Fault::bare::<KeepsNothing>()),
@@ -826,7 +826,7 @@ impl Reach<'_> {
     }
 
     /// The resource `handle` names, shared: refused in a guest's code, which opens nothing.
-    pub(crate) fn resource<R: Resource>(&self, handle: &Handle<R>) -> Result<&R, Fault> {
+    pub fn resource<R: Resource>(&self, handle: &Handle<R>) -> Result<&R, Fault> {
         match self {
             Self::Here(keeping) => keeping.resource(handle),
             Self::Claimed => Err(Fault::bare::<KeepsNothing>()),
@@ -836,7 +836,7 @@ impl Reach<'_> {
     /// Removes the resource `handle` names from what the actor owns and answers with its value: refused in a guest's
     /// code, which opens nothing.
     #[cfg(feature = "std")]
-    pub(crate) fn remove<R: Resource>(&mut self, handle: Handle<R>) -> Result<R, Fault> {
+    pub fn remove<R: Resource>(&mut self, handle: Handle<R>) -> Result<R, Fault> {
         let ticket = handle.into_ticket();
         match self {
             Self::Here(keeping) => {
@@ -850,7 +850,7 @@ impl Reach<'_> {
 
     /// Lets go of the resource `handle` names, for the actor `me` to give it, into `gifts`, or claims it as given into
     /// `claims` in a guest's code: answers with the given resource that names it.
-    pub(crate) fn give<R: Resource>(
+    pub fn give<R: Resource>(
         &mut self,
         me: Seated,
         handle: Handle<R>,
@@ -871,7 +871,7 @@ impl Reach<'_> {
 
     /// Takes the resource `given` names, which came to `me` from the actor `by` with the mail being handled, or claims
     /// it as taken into `claims` in a guest's code.
-    pub(crate) fn take_arrived<R: Resource>(
+    pub fn take_arrived<R: Resource>(
         &mut self,
         me: Seated,
         given: Given<R>,
@@ -895,7 +895,7 @@ impl Reach<'_> {
     /// Takes the resource `given` names out of `gifts`, given to `me` by `by` and carried nowhere, as its own: what a
     /// `begin` takes from its config. In a guest's code it is claimed into `claims`, and, when the giver is of the
     /// same code, it is no longer the giver's to carry.
-    pub(crate) fn take_config<R: Resource>(
+    pub fn take_config<R: Resource>(
         &mut self,
         me: Seated,
         given: Given<R>,

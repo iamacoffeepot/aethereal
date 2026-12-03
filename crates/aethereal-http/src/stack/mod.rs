@@ -23,7 +23,6 @@ mod layers;
 mod message;
 mod outbound_body;
 mod pooled;
-pub(crate) mod request_head;
 mod response_head;
 mod serving;
 mod settings;

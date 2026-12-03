@@ -61,7 +61,7 @@ pub enum Reshaped {
 
 impl Shape {
     /// The place of the node at `path` in the last flattening, if one stood there.
-    pub(crate) fn position(&self, path: &KeyPath) -> Option<usize> {
+    pub fn position(&self, path: &KeyPath) -> Option<usize> {
         self.entries.iter().position(|entry| entry.path == *path)
     }
 }

@@ -11,8 +11,8 @@ pub mod tests;
 use crate::font::{self, Metrics};
 use crate::host::made::Made;
 use crate::host::text::atlas::GlyphKey;
-use crate::text::layout::{self, Laid, LaidGlyph, Which};
 use crate::text::{self, Align, Font, FontId, FontMetrics, FontNotMade, Run, Slant, TextRefused, Unheld, Weight, Wrap};
+use crate::text::{Laid, LaidGlyph, Which, lay_out};
 use aethereal_actor::{Bytes, Refused};
 use std::sync::Arc;
 
@@ -204,7 +204,7 @@ impl TextFaces {
     ///
     /// [`Unheld`] for a run in a face it does not hold: the runs it was gathered for, or rewritten for, never are.
     pub fn lay_out(&self, size: f32, runs: &[Run], shaping: (Wrap, Align)) -> Result<Laid, Unheld> {
-        layout::lay_out(self, self.font, size, runs, shaping)
+        lay_out(self, self.font, size, runs, shaping)
     }
 
     /// The atlas's key for `glyph`, of a text laid out in it. None for a glyph of a font it has not.

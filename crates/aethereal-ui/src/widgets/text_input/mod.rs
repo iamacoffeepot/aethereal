@@ -28,12 +28,11 @@
 //! A text its screen sets that is not its own last edit, a line recalled or completed, puts its caret at the text's
 //! end. Undoing an edit is left out: the input keeps no history of its edits to step back through.
 
-pub mod edit;
 mod shown;
 #[cfg(test)]
 mod tests;
 
-use edit::{Edit, Selecting};
+use crate::edit::{self, Edit, Selecting};
 use shown::{Set, Shown};
 
 use crate::fonts::{Measuring, Unmeasured};

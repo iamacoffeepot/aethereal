@@ -15,7 +15,7 @@ use crate::font::msdf::{BASE_PIXELS_PER_EM, DEFAULT_PADDING};
 use crate::frame::{DepthUse, Size};
 use crate::host::picking;
 use crate::shape::{DepthFormat, Shape};
-use crate::text::layout::LaidGlyph;
+use crate::text::LaidGlyph;
 use crate::text::{Clip, Colour, Layer, Outline};
 use aethereal_math::Vec2;
 

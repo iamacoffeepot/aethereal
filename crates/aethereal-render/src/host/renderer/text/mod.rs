@@ -28,7 +28,7 @@ use crate::host::text::generate::{
 };
 use crate::host::text::glyph_program::{self, INSTANCE_BYTES, Layouts, PICKING, PLACED_BYTES, Pipelines, Placing};
 use crate::host::text::{check as text_check, placement as text_placement};
-use crate::text::layout::Laid;
+use crate::text::Laid;
 use crate::text::{
     self, Align, CreateFont, CreateText, FontId, FontMade, FontMetrics, FontNotMade, FontSource, MetricsRefused,
     MoveText, Outline, PlaceText, ReadMetrics, TextId, TextMade, TextPlaced, Wrap, WriteText,

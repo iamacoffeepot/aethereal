@@ -15,7 +15,7 @@ use super::{
     PartStep, Picked, Response, ResponseBody, Slot, Stack, StackSettings, Unrouted, WalkedBy,
 };
 use crate::http1::head::Malformed;
-use crate::stack::request_head::{self, Framing, Parsed, Refusal, RequestHead};
+use crate::request_head::{self, Framing, Parsed, Refusal, RequestHead};
 use crate::stack::{BodyRead, InboundBody, OutboundBody, SourceEnd};
 use crate::{Method, Status};
 use aethereal_actor::{

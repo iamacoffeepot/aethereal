@@ -10,7 +10,6 @@
 //! The handles and the settings declarations are always here, as the derives write them; the composite, its
 //! overlays, and its flags read and write JSON, and are behind the `json` feature.
 
-pub(crate) mod field;
 mod flagged;
 mod settings;
 
@@ -33,7 +32,7 @@ mod reader;
 #[cfg(all(test, feature = "json"))]
 mod samples;
 
-pub use field::Field;
+pub use crate::field::Field;
 pub use flagged::Flagged;
 pub use settings::{Declared, Members, Settings, Sole, Suggested};
 

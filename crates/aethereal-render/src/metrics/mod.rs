@@ -6,10 +6,14 @@
 pub mod cmap;
 pub mod codec;
 
-use super::kerning::Kerning;
-use super::{GlyphId, LineMetrics, UNITS_PER_EM};
+use crate::font::{GlyphId, LineMetrics};
+use crate::kerning::Kerning;
 use cmap::CharacterMap;
 use codec::{Reader, Writer};
+use core::ops::RangeInclusive;
+
+/// How many font units an em may be: from 16 to 16384, as `head` allows.
+pub const UNITS_PER_EM: RangeInclusive<u16> = 16..=16384;
 
 /// A font's metrics: its units per em, its line spacing, each glyph's advance, its character map, and the pairs it
 /// kerns. Glyph 0, the missing glyph, always has an advance.
