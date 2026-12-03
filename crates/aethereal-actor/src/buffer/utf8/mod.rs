@@ -4,6 +4,7 @@
 use super::{Back, Pool};
 #[cfg(feature = "std")]
 use crate::{Maker, Puts, Refused, Utf8};
+use aethereal_data::Str;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::array;
@@ -56,7 +57,8 @@ fn emptied(mut buffer: Vec<u8>) -> String {
 /// [`Buffer`](super::Buffer) does (ADR-0042, ADR-0062).
 ///
 /// It borrows the pool, so it never outlives the turn and is never kept in the actor's state; text that is to be kept
-/// there is taken out of it with [`Self::into_string`], and is then the actor's own.
+/// there is taken out of it with [`Self::into_string`], and is then the actor's own, or made a retained
+/// [`Str`] with [`Self::into_str`], which leaves the buffer to go back to the actor.
 ///
 /// [`Doing::put_utf8`](crate::Doing::put_utf8) takes only one of these, so no text is put in a buffer made new for it
 /// unseen; a `String` made outside the pool, such as one the OS handed over, is put with
@@ -181,6 +183,21 @@ impl Utf8Buffer<'_> {
     #[must_use]
     pub fn into_string(mut self) -> String {
         mem::take(&mut self.text)
+    }
+
+    /// Its text as a retained [`Str`], to keep past the turn in a view, a run of text, or a document (ADR-0062).
+    ///
+    /// Text of at most [`Str::INLINE_MAX`] bytes is copied into the `Str` itself, allocating nothing; longer text is
+    /// copied once into the one shared buffer every clone and slice of the `Str` points into. Either way the buffer
+    /// goes back to the actor as it drops, emptied, to be handed out again: an `Arc<str>` is made with its count in
+    /// front of its text, so it cannot take over a `String`'s buffer, and moving the `String` in would copy it all the
+    /// same and free the buffer besides.
+    ///
+    /// It is made here rather than as a constructor of `Str`, as `aethereal-data`, where `Str` is, sits below
+    /// `aethereal-actor` and knows nothing of pools.
+    #[must_use]
+    pub fn into_str(self) -> Str {
+        Str::copy_str(&self.text)
     }
 
     /// Puts its text in `puts` as a blob of text made by `maker`: its buffer is moved into the blob. Refused, the

@@ -49,40 +49,43 @@ Strings in Aethereal are split across the two lifetimes actors actually have: **
 For pure `view(&self) -> Tree` (ADR-0056), `Run` (ADR-0052), `Text`, and parsed `Markdown` IR (which outlive a single turn and must be `'static` and `Clone` without holding `&mut Turn`):
 
 ```rust
-/// Immutable, `'static`, O(1)-clone, zero-copy-sliceable UTF-8 string (24 bytes, `#![forbid(unsafe_code)]`).
+/// Immutable, `'static`, O(1)-clone, zero-copy-sliceable UTF-8 string (32 bytes, `#![forbid(unsafe_code)]`).
 #[derive(Clone)]
 pub struct Str(Repr);
 
 enum Repr {
     Static(&'static str),
-    Inline { len: u8, bytes: [u8; 22] },
+    Inline(FixedStr<30>), // { len: u8, bytes: [u8; 30] }
+    Shared(Arc<str>),
     Sliced { buf: Arc<str>, start: u32, end: u32 },
 }
 ```
 
+- **Layout:** `Str` is 32 bytes on 64-bit targets, and `Option<Str>` is also 32 bytes (the variant tag has spare values). `Inline` holds up to `Str::INLINE_MAX` = 30 bytes, the room beside the tag; `Shared` holds a whole buffer without offsets, so whole strings are not capped at 4 GiB by `Sliced`'s `u32` ends. A slice whose ends do not fit a `u32` is copied out rather than refused.
+
 - **Wire compatibility:** `Str` implements `Plain` with `Shape::String`, encoding identically to `String` (mirroring `KeyPath`'s `Shared(Arc<[Segment]>)` in `aethereal-ui`).
 - **Deliberately asymmetric constructors (no `From<String>`, no `From<&str>`):**
   - `Str::from_static(&'static str)` — `const fn`, 0 allocations.
-  - `Str::from_args(core::fmt::Arguments<'_>)` — writes into the 22-byte `Inline` stack buffer first, spilling to `Arc<str>` only past 22 bytes (0 heap allocations for counters, timestamps, short readouts, and tags).
-  - `Str::from_fixed<const N: usize>(FixedStr<N>)` — stack-only when `<= 22` bytes.
-  - `Str::from_utf8_buffer(Utf8Buffer<'_>)` — packs `<= 22` bytes inline and returns the `Vec<u8>` immediately to `Spares`; moves larger buffers once into `Arc<str>`.
+  - `Str::from_args(core::fmt::Arguments<'_>)` — writes into the 30-byte `Inline` stack buffer first, spilling to `Arc<str>` only past 30 bytes (0 heap allocations for counters, timestamps, short readouts, and tags).
+  - `Str::from_fixed<const N: usize>(FixedStr<N>)` — stack-only when `<= 30` bytes.
+  - `Utf8Buffer::into_str(self) -> Str` (in `aethereal-actor`, which sits above `aethereal-data`, so `Str` cannot name a pool type) — copies `<= 30` bytes inline with 0 heap allocations; copies longer text once into a `Shared` `Arc<str>`. Either way the `Vec<u8>` goes straight back to `Spares` as the buffer drops, warm for the next turn: an `Arc<str>` keeps its counts in front of its text, so it can never adopt a `String`'s allocation, and `Arc::from(String)` would copy just the same and then free the buffer.
   - Explicit boundary escape hatches: `Str::from_owned(String)` and `Str::copy_str(&str)` (verbosely named so `String` crossings are visible in code review).
 - **Zero-allocation manipulation chains directly on `Str`:**
-  - `trim()`, `slice(range)`, `split_once(pat)` return `Str` sub-slices pointing into the same `Static` / `Inline` / `Sliced` backing (0 allocations).
-  - `to_ascii_lowercase()` returns `self` unchanged if already lowercase (0 allocations), writes to `Inline` if `<= 22` bytes (0 heap allocations), mutates in place if sole owner (`Arc::strong_count == 1`), and allocates a new `Arc<str>` only when mutating a shared string longer than 22 bytes.
+  - `trim()`, `slice(range)`, `split_once(pat)` return `Str` sub-slices pointing into the same `Static` / `Inline` / `Shared` / `Sliced` backing (0 allocations).
+  - `to_ascii_lowercase()` returns `self` unchanged if already lowercase (0 allocations), writes to `Inline` if `<= 30` bytes (0 heap allocations), mutates in place if sole owner (`Arc::strong_count == 1`), and allocates a new `Arc<str>` only when mutating a shared string longer than 30 bytes.
 - **Lowering to standard Rust APIs:** `Str` implements `Deref<Target = str>` and `AsRef<str>`, so passing `&s` to any Rust API expecting `&str` is zero-cost.
 
 ### 5. Compile-time enforcement across boundaries
 
 - **UI and render boundaries take `Str` directly** (`Text::new(Str)`, `Run::new(Str, Colour)`, `Body::Code { language: Str, code: Str }`), never `impl Into<String>` or `&str`. Double-allocating patterns such as `let s = x.to_lowercase(); Text::new(&s);` fail to compile; `Text::new(language.clone())` is both the shortest compiling expression and zero-allocation.
-- **`view!` lowers literals and interpolations directly to `Str`:** `Text { "Hide chat" }` compiles to `Str::from_static("Hide chat")` (0 allocations); `Text { "Gold: {self.gold}" }` compiles to `Str::from_args(format_args!("Gold: {}", self.gold))` (0 heap allocations up to 22 bytes).
+- **`view!` lowers literals and interpolations directly to `Str`:** `Text { "Hide chat" }` compiles to `Str::from_static("Hide chat")` (0 allocations); `Text { "Gold: {self.gold}" }` compiles to `Str::from_args(format_args!("Gold: {}", self.gold))` (0 heap allocations up to 30 bytes).
 - **Syntax highlighting slices one shared buffer:** a code block's `Str` is sliced into `Run { text: code.slice(token.range), .. }` with zero per-token heap allocations.
 - **Inter-actor mail boundary (`Actors`):** once existing mail kinds are migrated, `String` is restricted to `Bare` and `Within` (removing `Element<Actors>` / `Codec<Actors>` for `String`, matching `Vec<u8>` in ADR-0042). Unbounded text crossing `Actors` must be `Utf8`, and short bounded names must be `FixedStr<N>`. `String` remains valid in actor state, settings (`Bare`/`Within`), and mutable editors.
 
 ### 6. Rollout order
 
-1. **Stage 1 (`aethereal-data`):** `FixedStr<N>` and `Str` with `Plain` codecs, zero-alloc chains, and unit tests.
-2. **Stage 2 (`aethereal-actor`):** `Utf8Buffer<'a>`, `Utf8BufferGroup<'a, N>`, `Utf8`, `Blobs` `Stored::Text(String)`, `Pool::utf8`, `Doing::put_utf8` / `Doing::read_utf8`, and guest local `Spares`.
+1. **Stage 1 (`aethereal-data`):** `FixedStr<N>` and `Str` (with `Str::INLINE_MAX`) with `Plain` codecs, zero-alloc chains, and unit tests.
+2. **Stage 2 (`aethereal-actor`):** `Utf8Buffer<'a>`, `Utf8BufferGroup<'a, N>`, `Utf8`, `Blobs` `Stored::Text(String)`, `Pool::utf8`, `Doing::put_utf8` / `Doing::read_utf8`, `Utf8Buffer::into_str`, and guest local `Spares`.
 3. **Stage 3 (`aethereal-render`, `aethereal-ui`, `aethereal-ui-macros`):** migrate `Run`, `Text`, `Markdown` (including zero-alloc syntax-highlight slicing), `CreateMark { svg: Utf8 }`, and `view!` macro lowering.
 4. **Stage 4 (`aethereal-lattice`, `aethereal-overlay`, `aethereal-chassis-bloomery`):** update callers to `Str`.
 5. **Stage 5 (actor mail boundary lock):** migrate remaining inter-actor `String` mail fields to `Utf8` or `FixedStr<N>` per subsystem, then remove `String` from `Actors` codecs.
@@ -92,8 +95,8 @@ enum Repr {
 - **Static UI text and short dynamic labels stop touching the heap:** `Text { "Hide chat" }` drops from 3 heap allocations per layout/draw to 0; short readouts (`"2m ago"`, `"6.9 ms"`, `"rust"`) stay on the stack; syntax-highlighted blocks drop from hundreds of per-token `String`s to 1 shared buffer.
 - **Inter-actor UTF-8 payloads recycle buffers through `Spares`:** large text payloads cross actors with zero copies, zero page-fault churn in steady state, and zero repeated UTF-8 scans.
 - **Agents cannot silently slip back into `String` churn:** `Text::new(&s)` and `String` in `Actors` mail become compile errors rather than style-review nits.
-- **Small `#![forbid(unsafe_code)]` cost on `Inline` reads:** `Inline::as_str()` validates at most 22 bytes via `core::str::from_utf8` (~5 ns, branch-predicted, no `unsafe`).
-- **Two `Arc` string allocations still exist at the UI boundary:** retained UI text longer than 22 bytes that originates outside `Str` is allocated once into `Arc<str>` (and never re-allocated when cloned or sliced).
+- **Small `#![forbid(unsafe_code)]` cost on `Inline` reads:** `Inline::as_str()` validates at most 30 bytes via `core::str::from_utf8` (~5 ns, branch-predicted, no `unsafe`).
+- **Two `Arc` string allocations still exist at the UI boundary:** retained UI text longer than 30 bytes that originates outside `Str` is allocated once into `Arc<str>` (and never re-allocated when cloned or sliced).
 - **Stage 5 migration touches existing mail kinds** across `overlay`, `sessions`, `link`, `hub`, `tools`, `render`, `http`, and `ui`, so it is explicitly deferred until Stages 1–4 prove the ergonomics.
 
 ## Alternatives considered
@@ -102,5 +105,5 @@ enum Repr {
 - **Use `Utf8` blobs inside `aethereal-ui`'s `Tree` directly.** `view(&self) -> Tree` is pure and holds no `&mut Turn` / `&mut Pool`, so `view!` cannot call `put_utf8` or `read_utf8`; retained widgets still need a `'static` value type (`Str`).
 - **A per-frame bump arena for UI strings.** Forces `'frame` lifetimes onto every `Node`, `Tree`, `Widget`, and `Memos` entry, conflicting with cross-frame tree diffing and memoization (ADR-0056).
 - **Implement `From<String>` and `From<&str>` on `Str`.** Recreates the silent allocation backdoor (`format!(...).into()`, `s.to_lowercase().into()`) that this ADR exists to close.
-- **2-variant `Str` (`Static` | `Sliced(Arc<str>)`, 16 bytes, no `Inline`).** Avoids the 22-byte UTF-8 check on `as_str()`, at the cost of heap-allocating every short formatted readout (`"2m ago"`, `"48 chars"`, `"rust"`) in live 144 Hz UIs.
+- **2-variant `Str` (`Static` | `Sliced(Arc<str>)`, 16 bytes, no `Inline`).** Avoids the 30-byte UTF-8 check on `as_str()`, at the cost of heap-allocating every short formatted readout (`"2m ago"`, `"48 chars"`, `"rust"`) in live 144 Hz UIs.
 - **Add an external small-string crate (`smol_str`, `compact_str`, `ecow`).** None integrates `Plain` wire codecs (`Shape::String`), zero-copy `Sliced` token ranges, asymmetric constructors without `From<&str>`, and `#![forbid(unsafe_code)]` together.

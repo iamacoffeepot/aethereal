@@ -61,6 +61,10 @@ enum Repr {
 }
 
 impl Str {
+    /// The most bytes of text a `Str` holds inline, in the value itself: text no longer than this is made, copied, and
+    /// formatted without allocating (ADR-0062).
+    pub const INLINE_MAX: usize = INLINE;
+
     /// The empty string.
     #[must_use]
     pub const fn empty() -> Self {
