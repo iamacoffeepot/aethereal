@@ -450,6 +450,12 @@ impl Screen {
         &self.table
     }
 
+    /// The keyboard modifiers currently held down on this screen's window.
+    #[must_use]
+    pub fn held(&self) -> crate::Held {
+        self.modifiers.held()
+    }
+
     /// The node of the composite `build` makes at `path`, which `view!` writes for an element marked `memo`, styled
     /// as `look` says: the composite the last tree built at `path`, taken whole, while it is of the same type, was
     /// styled alike, and is `same` as the composite this view would build, its every input compared; otherwise built.

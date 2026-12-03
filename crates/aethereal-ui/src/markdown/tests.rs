@@ -5,7 +5,7 @@ use super::{Block, Body, Document, Images, Inks, Look, MOST_NESTING, Markdown, M
 use crate::fonts::Texts;
 use crate::input::Raises;
 use crate::pixels::Pixels;
-use crate::style::{Style, Track};
+use crate::style::{Length, Style, Track};
 use crate::tree::{Element, ItemKey, KeyPath, Look as Styled, Memos, Node, Segment, Shape, Tree};
 use crate::widget::Axis;
 use crate::widgets::{Column, Flow, Grid, Link, Picture, Rich, Row, Scroll};
@@ -503,4 +503,11 @@ fn a_heading_is_bold_throughout_and_a_style_set_that_recolours_it_keeps_its_weig
     assert_eq!(faces("## Big *idea*", recoloured), expected);
     let light = Inks { heading_weight: Weight::Regular, ..Inks::default() };
     assert_eq!(faces("# Big", light), vec![(String::from("Big"), Weight::Regular, Slant::Upright, RunFont::Inherit)]);
+}
+
+#[test]
+fn default_list_and_quote_bodies_use_auto_basis_for_shrink_wrapped_containers() {
+    let inks = Inks::default();
+    assert_eq!(inks.item_body.basis, Length::Auto);
+    assert_eq!(inks.quote_body.basis, Length::Auto);
 }

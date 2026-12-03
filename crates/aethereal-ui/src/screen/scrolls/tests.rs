@@ -684,7 +684,7 @@ fn a_list_of_replies_each_only_a_rule_or_only_an_image_still_windows() {
     let line = mono.line_metrics().line_height() as f32 * mono.pixels_per_unit(Inks::default().paragraph.font_size);
     let cases = [
         ("---", Images::default(), 9.0),
-        ("![a picture](picture.png)", Images::default(), line),
+        ("![a picture](picture.png)", Images::default(), line.ceil()),
         ("![a picture](wide.png)", pictured, Picture::LEAST),
     ];
     for (reply, images, least) in cases {

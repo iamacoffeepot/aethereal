@@ -343,14 +343,14 @@ impl Default for Inks {
             list: column.clone(),
             item: Style { gap: gapped(6.0), ..Style::default() },
             marker: Style { min_width: Length::Pixels(18.0), ..paragraph.clone() },
-            item_body: Style { grow: 1.0, basis: Length::Pixels(0.0), ..column.clone() },
+            item_body: Style { grow: 1.0, basis: Length::Auto, ..column.clone() },
             quote: Style { gap: gapped(10.0), ..Style::default() },
             quote_bar: Style {
                 width: Length::Pixels(3.0),
                 background: Colour::opaque(0.35, 0.33, 0.30),
                 ..Style::default()
             },
-            quote_body: Style { grow: 1.0, basis: Length::Pixels(0.0), ..column },
+            quote_body: Style { grow: 1.0, basis: Length::Auto, ..column },
             table: Style {
                 gap: gapped(1.0),
                 background: Colour::opaque(0.06, 0.055, 0.05),

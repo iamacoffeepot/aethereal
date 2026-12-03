@@ -359,6 +359,13 @@ impl Laid {
 
         Self { rect: moved(self.rect), content: moved(self.content), clip: moved(self.clip), ..self }
     }
+
+    /// Its border box converted into logical pixels (`rect / scale`).
+    pub fn logical_rect(&self) -> Rect2 {
+        let scale = self.scale.max(0.001);
+
+        Rect2 { min: self.rect.min / scale, max: self.rect.max / scale }
+    }
 }
 
 /// The state of a widget that keeps nothing.

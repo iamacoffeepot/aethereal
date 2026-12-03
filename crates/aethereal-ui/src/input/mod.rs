@@ -162,6 +162,7 @@ pub enum Selecting {
 pub struct Input<'input, 'fonts> {
     style: &'input Style,
     laid: Laid,
+    origin: Vec2,
     measuring: &'input mut Measuring<'fonts>,
     raised: &'input mut Vec<Raised<Erased>>,
     clips: &'input mut Vec<Clip>,
@@ -181,7 +182,8 @@ impl<'input, 'fonts> Input<'input, 'fonts> {
             &'input mut Vec<Selecting>,
         ),
     ) -> Self {
-        Self { style, laid: laid.relative_to(laid.rect.min), measuring, raised, clips, selecting }
+        let origin = laid.rect.min;
+        Self { style, laid: laid.relative_to(origin), origin, measuring, raised, clips, selecting }
     }
 
     /// Its style, resolved from the style its markup names.
@@ -194,6 +196,18 @@ impl<'input, 'fonts> Input<'input, 'fonts> {
     #[must_use]
     pub const fn laid(&self) -> &Laid {
         &self.laid
+    }
+
+    /// Where its border box starts in its screen's physical pixels.
+    pub const fn screen_origin(&self) -> Vec2 {
+        self.origin
+    }
+
+    /// Converts a widget-local physical pixel coordinate `at` (as [`Pointing`] delivers) into screen-logical
+    /// coordinates.
+    pub fn screen_logical(&self, at: Vec2) -> Vec2 {
+        let scale = self.laid.scale.max(0.001);
+        Vec2::new((self.origin.x + at.x) / scale, (self.origin.y + at.y) / scale)
     }
 
     /// The fonts its text measures by, as layout measured them.
