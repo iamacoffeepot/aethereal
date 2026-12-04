@@ -33,45 +33,30 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+#[cfg(feature = "actor")]
+mod actor;
 mod batch;
 mod boundary;
 mod entry;
 mod fold;
 pub mod framing;
 mod head;
-#[cfg(feature = "actor")]
-mod jobs;
-#[cfg(feature = "actor")]
-mod journal;
 mod leaf;
-#[cfg(feature = "actor")]
-mod mail;
 mod reference;
 #[cfg(test)]
 mod samples;
-#[cfg(feature = "actor")]
-mod settings;
-#[cfg(feature = "actor")]
-mod vault;
 
+#[cfg(feature = "actor")]
+pub use actor::{
+    Advanced, Append, Appended, ArtifactRead, Decision, EntriesRead, EntryPage, Found, GetHead, HeadIs, Journal,
+    JournalConfig, JournalSettings, Kept, Listen, ReadArtifact, ReadEntries, ReadSchema, SchemaRead, Stage,
+    StagePayload, Staged, Stored, Unkept, Unopened, Vault, VaultAppending, VaultDescribing, VaultFetching,
+    VaultKeeping, VaultOpening, VaultPaging,
+};
 pub use batch::{Batch, StagedArtifact, StagedEvent};
 pub use boundary::{Citations, Cite, Journaled};
 pub use entry::{Cause, Entry, KindSchema, Seq};
 pub use fold::{Caused, Causes, FoldError, HeadBinding, Heads};
 pub use head::{Head, HeadMoved, Move, Symbol, SymbolError};
-#[cfg(feature = "actor")]
-pub use journal::{Journal, Unopened};
 pub use leaf::{Blob, Text};
-#[cfg(feature = "actor")]
-pub use mail::{
-    Advanced, Append, Appended, ArtifactRead, EntriesRead, GetHead, HeadIs, Listen, ReadArtifact, ReadEntries,
-    ReadSchema, SchemaRead, Stage, StagePayload, Staged,
-};
 pub use reference::{ErasedRef, Ref};
-#[cfg(feature = "actor")]
-pub use settings::{JournalConfig, JournalSettings};
-#[cfg(feature = "actor")]
-pub use vault::{
-    Decision, EntryPage, Found, Kept, Stored, Unkept, Vault, VaultAppending, VaultDescribing, VaultFetching,
-    VaultKeeping, VaultOpening, VaultPaging,
-};

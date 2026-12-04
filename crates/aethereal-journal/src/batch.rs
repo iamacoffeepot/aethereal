@@ -61,38 +61,15 @@ impl Batch {
         self.schemas.values()
     }
 
-    /// Its artifacts, events, and schemas, taken apart.
-    #[cfg(feature = "actor")]
-    pub(crate) fn into_parts(self) -> (Vec<StagedArtifact>, Vec<StagedEvent>, Vec<KindSchema>) {
+    /// Its artifacts, events, and schemas, taken apart: what a vault appends, the schemas in the order of their ids.
+    #[must_use]
+    pub fn into_parts(self) -> (Vec<StagedArtifact>, Vec<StagedEvent>, Vec<KindSchema>) {
         (self.artifacts, self.events, self.schemas.into_values().collect())
     }
 
     /// Keeps `K`'s schema, unless the batch has it.
     fn describe<K: Kind>(&mut self) {
         self.schemas.entry(KindId::of::<K>()).or_insert_with(KindSchema::of::<K>);
-    }
-}
-
-/// Batches a test builds as no honest caller can: of parts it chose, to check that what reads one refuses them.
-#[cfg(all(test, feature = "actor"))]
-impl Batch {
-    /// The batch of `artifacts`, `events`, and `schemas`, as they are.
-    pub(crate) fn from_parts(
-        artifacts: Vec<StagedArtifact>,
-        events: Vec<StagedEvent>,
-        schemas: Vec<KindSchema>,
-    ) -> Self {
-        let schemas = schemas.into_iter().map(|schema| (schema.kind_id, schema)).collect();
-
-        Self { artifacts, events, schemas }
-    }
-}
-
-#[cfg(all(test, feature = "actor"))]
-impl StagedArtifact {
-    /// An artifact of `payload` named `reference`, whatever its bytes' digest, citing nothing.
-    pub(crate) const fn forged(reference: ErasedRef, payload: Vec<u8>) -> Self {
-        Self { reference, payload, citations: Vec::new() }
     }
 }
 

@@ -1,8 +1,6 @@
 //! `Journaled`: the boundary that collects what a value cites as it is encoded (ADR-0063).
 
 use crate::ErasedRef;
-#[cfg(feature = "actor")]
-use aethereal_actor::{ActorsWriter, WithinWriter};
 use aethereal_data::{Boundary, Element};
 use alloc::vec::Vec;
 
@@ -51,18 +49,6 @@ impl Cite for Citations<'_> {
 
 /// `Bare`'s writer: plain data keeps no citations, so a reference is plain data.
 impl Cite for () {
-    fn cite(&mut self, _: ErasedRef) {}
-}
-
-#[cfg(feature = "actor")]
-/// Mail keeps no citations: a reference crosses between actors as its bytes.
-impl Cite for ActorsWriter<'_> {
-    fn cite(&mut self, _: ErasedRef) {}
-}
-
-#[cfg(feature = "actor")]
-/// An actor's state keeps no citations: a reference is kept as its bytes.
-impl Cite for WithinWriter<'_> {
     fn cite(&mut self, _: ErasedRef) {}
 }
 
@@ -129,19 +115,5 @@ mod tests {
             panic!("a nested value is written at the journal boundary");
         };
         assert_eq!(to_bytes(&value), Ok(bytes));
-    }
-
-    #[cfg(feature = "actor")]
-    #[test]
-    fn a_value_holding_references_crosses_every_boundary() {
-        // Catches a reference whose codec is bounded by a writer that only the journal's offers, so a kind that holds
-        // one cannot be mail, an actor's state, or plain data.
-        use aethereal_actor::{Actors, Within};
-        use aethereal_data::Bare;
-
-        fn crosses<T: Encode<Bare> + Encode<Actors> + Encode<Within> + Encode<Journaled>>() {}
-
-        crosses::<Nested>();
-        crosses::<HeadMoved>();
     }
 }

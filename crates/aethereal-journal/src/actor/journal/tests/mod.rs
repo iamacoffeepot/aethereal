@@ -4,7 +4,7 @@
 mod memory;
 
 use super::*;
-use crate::jobs::{Commit, Open};
+use crate::actor::jobs::{Commit, Open};
 use crate::samples::{Count, CountWide, Report, reference};
 use crate::{
     Batch, Blob, Cause, Causes, Entry, Head, HeadBinding, Heads, JournalSettings, Ref, Stored, Symbol, Text, Vault,

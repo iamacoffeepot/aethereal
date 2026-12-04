@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod tests;
 
-use crate::jobs::{
+use crate::actor::jobs::{
     Commit, Committing, Describe, Describing, Fetch, Fetching, Keep, Keeping, Open, Opened, Opening, Page, Paging,
 };
 use crate::{
