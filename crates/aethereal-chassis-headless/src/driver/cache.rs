@@ -37,25 +37,25 @@ impl ModuleCache {
     }
 
     /// Keeps `module` as the bundle `digest`'s, letting go of the one used longest ago when full, and answers with the
-    /// module kept: one another job compiled and kept first wins, so every run of the bundle shares it.
-    pub fn insert(&mut self, digest: Digest, module: Module) -> Module {
+    /// module kept, and the one let go, for its caller to drop once it lets the lock on the cache go: one another job
+    /// compiled and kept first wins, so every run of the bundle shares it.
+    pub fn insert(&mut self, digest: Digest, module: Module) -> (Module, Option<Module>) {
         if let Some(kept) = self.get(&digest) {
-            return kept;
+            return (kept, None);
         }
 
-        if self.entries.len() >= self.most.get() {
-            let oldest = self
-                .entries
-                .iter()
-                .min_by_key(|(_, cached)| cached.used.load(Ordering::Relaxed))
-                .map(|(digest, _)| *digest);
-            if let Some(oldest) = oldest {
-                self.entries.remove(&oldest);
-            }
-        }
+        let oldest = self
+            .entries
+            .iter()
+            .min_by_key(|(_, cached)| cached.used.load(Ordering::Relaxed))
+            .map(|(digest, _)| *digest);
+        let evicted = match oldest {
+            Some(oldest) if self.entries.len() >= self.most.get() => self.entries.remove(&oldest),
+            _ => None,
+        };
         self.entries.insert(digest, Cached { module: module.clone(), used: AtomicU64::new(self.tick()) });
 
-        module
+        (module, evicted.map(|cached| cached.module))
     }
 
     /// The next stamp.
@@ -87,10 +87,12 @@ mod tests {
             panic!("two is not zero");
         };
         let mut cache = ModuleCache::new(most);
-        cache.insert(first, empty(&engine));
+        let (_, none) = cache.insert(first, empty(&engine));
+        assert!(none.is_none());
         cache.insert(second, empty(&engine));
         assert!(cache.get(&first).is_some());
-        cache.insert(third, empty(&engine));
+        let (_, evicted) = cache.insert(third, empty(&engine));
+        assert!(evicted.is_some());
         assert!(cache.get(&first).is_some());
         assert!(cache.get(&second).is_none());
         assert!(cache.get(&third).is_some());

@@ -4,7 +4,7 @@
 use super::bundle::{ALLOC, MEMORY, RESUME, START};
 use aethereal_data::{Budget, Plain, from_bytes, to_bytes};
 use aethereal_journal::framing::BYTES_PER_WRITTEN;
-use aethereal_program::{ExecutionLimits, FaultReason, Step};
+use aethereal_program::{ExecutionLimits, ExecutionStep, FaultReason, ResumeInput, Step, Suspended, SuspendedRun};
 use wasmtime::{Engine, Instance, Memory, Module, ResourceLimiter, Store, Trap, TypedFunc, WasmResults};
 
 /// A run's store's own state: the bound its memory grows to, and whether a growth past it was refused.
@@ -54,9 +54,9 @@ impl Halt {
     }
 }
 
-/// A run, suspended between its steps or about to take one: its store, which is `Send`, held by its executor under the
-/// run's token while it waits, holding no thread.
-pub struct SuspendedRun {
+/// A run, suspended between its steps or about to take one: its store, which is `Send`, owned while it waits by the
+/// driver, as a [`SuspendedRun`] holding no thread, and dropped with it when the driver lets it go.
+pub struct WasmRun {
     store: Store<RunLimiter>,
     memory: Memory,
     alloc: TypedFunc<u32, u32>,
@@ -66,7 +66,7 @@ pub struct SuspendedRun {
     most_output_bytes: usize,
 }
 
-impl SuspendedRun {
+impl WasmRun {
     /// A run of `module`, compiled by `engine`, in a store of its own within `limits`, its memory at most
     /// `most_memory_bytes` whatever `limits` allows, as the pool holds none larger.
     pub fn new(
@@ -97,8 +97,21 @@ impl SuspendedRun {
         Ok(Self { store, memory, alloc, start, resume, most_output_bytes: most_memory_bytes })
     }
 
+    /// Takes the run's step through `entry` on `input`, and answers with what it came to: suspended again when it waits,
+    /// and dropped when it ended.
+    pub fn advance<T: Plain>(mut self, entry: Entry, input: &T) -> ExecutionStep {
+        match self.step(entry, input) {
+            Ok(Step::Read(targets)) => ExecutionStep::NeedRead { run: SuspendedRun::new(self), targets },
+            Ok(Step::Effect(call)) => ExecutionStep::NeedEffect { run: SuspendedRun::new(self), call },
+            Ok(Step::Done { result, batch }) => ExecutionStep::Done { result, batch },
+            // The program's own failure, as its `FaultError` says it.
+            Ok(Step::Fault(detail)) => ExecutionStep::Fault { reason: FaultReason::Failed, detail },
+            Err(Halt { reason, detail }) => ExecutionStep::Fault { reason, detail },
+        }
+    }
+
     /// Hands the module `input`'s plain bytes through `entry`, and answers with the step it yields.
-    pub fn step<T: Plain>(&mut self, entry: Entry, input: &T) -> Result<Step, Halt> {
+    fn step<T: Plain>(&mut self, entry: Entry, input: &T) -> Result<Step, Halt> {
         let bytes = to_bytes(input)
             .map_err(|error| Halt::new(FaultReason::Failed, format!("what is handed in does not encode: {error}")))?;
         let len = u32::try_from(bytes.len())
@@ -132,6 +145,12 @@ impl SuspendedRun {
 
         from_bytes::<Step>(bytes, &mut Budget::new(len.saturating_mul(BYTES_PER_WRITTEN)))
             .map_err(|error| unfollowed(&format!("its step does not read: {error}")))
+    }
+}
+
+impl Suspended for WasmRun {
+    fn resume(self: Box<Self>, input: ResumeInput) -> ExecutionStep {
+        self.advance(Entry::Resume, &input)
     }
 }
 

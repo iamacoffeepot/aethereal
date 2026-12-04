@@ -2,8 +2,10 @@
 
 use super::*;
 use crate::{BundleManifest, ReadError, read_manifest};
-use aethereal_data::Str;
+use aethereal_actor::Entry as Logged;
 use aethereal_journal::{ArtifactRead, ReadArtifact, ReadSchema, SchemaRead};
+use aethereal_substrate::EngineSettings;
+use core::any;
 
 /// The one fault `entries` hold, caused by the request at `request`.
 fn the_fault(entries: &[Entry], request: u64) -> crate::Fault {
@@ -139,9 +141,11 @@ fn a_call_is_answered_as_its_request_ends_and_a_bundle_is_described_from_its_sec
     assert_eq!(call(&mut harness, double, input.erase())?, Called::Transition { seq: Seq::new(4), result });
     let memoized = Called::Memoized { seq: Seq::new(6), result, of: Seq::new(4) };
     assert_eq!(call(&mut harness, double, input.erase())?, memoized);
-    let detail = Str::from_static(FAILING_DETAIL);
-    let fault = Called::Fault { seq: Seq::new(8), reason: FaultReason::Trapped, detail };
-    assert_eq!(call(&mut harness, failing, input.erase())?, fault);
+    let Called::Fault { seq, reason, detail } = call(&mut harness, failing, input.erase())? else {
+        panic!("the failing program's call fails");
+    };
+    assert_eq!((seq, reason), (Seq::new(8), FaultReason::Trapped));
+    assert_eq!(harness.read(detail.as_bytes()), Some(FAILING_DETAIL.as_bytes()));
 
     let driver = harness.root::<Driver>();
     let found = harness.ask(driver, &DescribeBundle { bundle: bundle_ref })?;
@@ -199,13 +203,44 @@ fn an_output_that_breaks_what_a_programs_must_hold_to_commits_as_a_fault() -> Re
 
 #[test]
 fn a_run_that_asks_for_an_effect_is_let_go_and_fails() -> Result<(), Unheard> {
-    // Catches a run left suspended in the executor once the driver refuses its effect.
+    // Catches a suspended run the driver keeps once it refuses its effect, holding what the run holds for the driver's
+    // life.
     let mut harness = fresh()?;
     commit(&mut harness, &requesting::<Effect>(&bundle(), 1).0)?;
-    let jobs = settle(&mut harness);
+    settle(&mut harness);
 
     assert_eq!(the_fault(&log(&mut harness)?, 1).reason, FaultReason::DisallowedEffect);
-    assert_eq!(count::<DropRun>(&jobs), 1);
+    let driver = harness.root::<Driver>().seated();
+    let dropped: Vec<String> = Steps::engine(harness.host())
+        .log(driver)
+        .filter_map(|entry| match entry {
+            Logged::Dropped(name) => Some(name.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dropped, [any::type_name::<SuspendedRun>()]);
+
+    Ok(())
+}
+
+#[test]
+fn a_fault_detail_longer_than_a_turn_reads_of_mail_reaches_the_journal_and_its_caller_whole() -> Result<(), Unheard> {
+    // Catches a detail carried as text inline in the job's answer or the call's, which a turn cannot read past its
+    // limit on one piece of mail, so the run's fault is lost to "the job did not finish" and its caller told nothing.
+    assert!(VERBOSE_BYTES > usize::try_from(EngineSettings::default().read_limit).unwrap_or(usize::MAX));
+    let mut harness = fresh()?;
+    let (batch, bundle_ref, input) = seeding(&bundle(), 1);
+    commit(&mut harness, &batch)?;
+
+    let verbose = ProgramRef::of::<Verbose>(bundle_ref);
+    let Called::Fault { seq, reason, detail } = call(&mut harness, verbose, input.erase())? else {
+        panic!("the verbose program's call fails");
+    };
+    assert_eq!(reason, FaultReason::Trapped);
+    assert_eq!(harness.read(detail.as_bytes()), Some(verbose_detail().as_bytes()));
+    let entries = log(&mut harness)?;
+    let fault = faults(&entries).into_iter().find(|(at, ..)| *at == seq).map(|(.., fault)| fault);
+    assert_eq!(fault.map(|fault| fault.detail), Some(verbose_detail()));
 
     Ok(())
 }

@@ -1,5 +1,6 @@
 //! A bundle of programs the headless chassis's tests run under its executor: one for each way a run ends, finishing,
-//! reading, staging what its result does not reach, burning its fuel, outgrowing its memory, and trapping (ADR-0064).
+//! reading, staging what its result does not reach, burning its fuel, outgrowing its memory, trapping, and failing at
+//! length (ADR-0064).
 
 use aethereal_data::Plain;
 use aethereal_journal::Ref;
@@ -163,6 +164,31 @@ impl Program for PanicTrap {
     }
 }
 
+/// The bytes of the detail [`Verbose`] fails with: more than an engine reads into one piece of mail by default.
+pub const VERBOSE_BYTES: usize = 2500;
+
+/// The detail [`Verbose`] fails with: two-byte characters, [`VERBOSE_BYTES`] of them.
+#[must_use]
+pub fn verbose_detail() -> String {
+    "é".repeat(VERBOSE_BYTES / "é".len())
+}
+
+/// Fails, saying why at length.
+#[derive(Default)]
+pub struct Verbose;
+
+impl Program for Verbose {
+    const NAME: ProgramName = ProgramName::new("verbose");
+    const MODE: Mode = Mode::Pure;
+
+    type Input = Number;
+    type Result = Doubled;
+
+    async fn run(&self, _: &Number, _: &mut Env) -> Result<Doubled, FaultError> {
+        Err(FaultError::new(verbose_detail()))
+    }
+}
+
 /// Echoes its number: sampled, so it runs again each time it is asked.
 #[derive(Default)]
 pub struct SampledEcho;
@@ -179,4 +205,4 @@ impl Program for SampledEcho {
     }
 }
 
-aethereal_program::bundle!(Double, SumRefs, Orphan, Spin, Oom, PanicTrap, SampledEcho);
+aethereal_program::bundle!(Double, SumRefs, Orphan, Spin, Oom, PanicTrap, SampledEcho, Verbose);

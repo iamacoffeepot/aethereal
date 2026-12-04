@@ -2,14 +2,14 @@
 //! and what it came to (ADR-0064, §6).
 
 use super::{
-    Bundle, Commit, Declares, Driver, Fetching, Handed, Outcome, Phase, Resolved, Running, Slot, Stage, Waiter, pack,
-    unpack,
+    Bundle, Commit, Declares, Driver, Fetching, Handed, Outcome, Phase, Resolved, Running, Slot, Stage, Unput, Waiter,
+    pack, release, unpack,
 };
-use crate::driver::RunToken;
-use crate::driver::jobs::{DropRun, Dropping, ResumeRun, StartRun, Stepped, Stepping};
+use crate::driver::SuspendedRun;
+use crate::driver::jobs::{ResumeRun, StartRun, Stepped, Stepping};
 use crate::driver::mail::BundleDescribed;
 use crate::{FaultReason, Memoized, Mode, Transition, verify_output};
-use aethereal_actor::{Answered, Bytes, Fault, Turn, path};
+use aethereal_actor::{Answered, Bytes, Fault, Handle, Turn, path};
 use aethereal_data::{Digest, KindId, Str, to_bytes};
 use aethereal_journal::{ArtifactRead, Batch, Blob, Cause, ErasedRef, Journal, ReadArtifact, Seq};
 use alloc::format;
@@ -259,6 +259,7 @@ impl Driver {
             input: input.clone(),
             fuel_per_run: self.config.fuel_per_run,
             memory_limit_bytes: self.config.memory_limit_bytes,
+            most_fault_detail_bytes: self.config.most_fault_detail_bytes,
         };
         turn.run(&start, &Stepping { number })?;
         self.set(number, Stage::Starting { result, input, wasm: handed });
@@ -277,8 +278,9 @@ impl Driver {
         let (result, input, handed) = match stage {
             Some(Stage::Starting { result, input, wasm }) => (*result, Some(input.clone()), *wasm),
             Some(Stage::Resuming { result }) => (*result, None, Handed::Yes),
-            // A run let go as the program stopped: one the executor still holds is let go there too.
-            _ => return Self::let_go(&answered, turn),
+            // A run let go as the program stopped: a suspended run the step hands is not taken, so it is dropped as the
+            // turn ends.
+            _ => return Ok(()),
         };
         let Answered::Yes(stepped) = answered else {
             return self.fault(number, FaultReason::Failed, "the executor's job did not finish", turn);
@@ -297,39 +299,28 @@ impl Driver {
             (Stepped::NeedBundle, _) => {
                 self.fault(number, FaultReason::Failed, "the executor asked again for a bundle it was handed", turn)
             }
-            (Stepped::NeedRead { run, targets }, _) => self.read(number, result, run, targets, turn),
-            (Stepped::NeedEffect { run, .. }, _) => {
-                Self::drop_run(run, turn)?;
+            (Stepped::NeedRead { run, targets }, _) => {
+                let run = turn.take(run)?;
+                self.read(number, result, run, targets, turn)
+            }
+            // The run is not taken, so it is dropped as the turn ends, and with it all it holds.
+            (Stepped::NeedEffect { .. }, _) => {
                 self.fault(number, FaultReason::DisallowedEffect, "the driver mediates no effect", turn)
             }
             (Stepped::Done { result: made, batch }, _) => self.done(number, result, made, &batch, turn),
-            (Stepped::Fault { reason, detail }, _) => self.fault(number, reason, &detail, turn),
-        }
-    }
-
-    /// Lets go the run a step names, which no run of the driver's waits on.
-    fn let_go(answered: &Answered<Stepped>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        match answered {
-            Answered::Yes(Stepped::NeedRead { run, .. } | Stepped::NeedEffect { run, .. }) => {
-                Self::drop_run(*run, turn)
+            (Stepped::Fault { reason, detail }, _) => {
+                let detail = String::from_utf8_lossy(turn.read(&detail)).into_owned();
+                self.fault(number, reason, &detail, turn)
             }
-            Answered::Yes(_) | Answered::No(_) => Ok(()),
         }
     }
 
-    /// Lets the executor's run `run` go.
-    pub(super) fn drop_run(run: RunToken, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        turn.run(&DropRun { run }, &Dropping)?;
-
-        Ok(())
-    }
-
-    /// Reads `targets` for the run `number`, suspended in the executor as `run`, all at once.
+    /// Reads `targets` for the run `number`, suspended as `run`, all at once.
     fn read(
         &mut self,
         number: u64,
         result: Declares,
-        run: RunToken,
+        run: Handle<SuspendedRun>,
         targets: Vec<ErasedRef>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
@@ -353,7 +344,7 @@ impl Driver {
         read: ArtifactRead,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(Running { stage: Stage::Reading { run, targets, slots, .. }, .. }) = self.runs.get_mut(&number) else {
+        let Some(Running { stage: Stage::Reading { targets, slots, .. }, .. }) = self.runs.get_mut(&number) else {
             return Ok(());
         };
         let index = usize::try_from(index).unwrap_or(usize::MAX);
@@ -368,10 +359,11 @@ impl Driver {
             }
             ArtifactRead::Found { .. } | ArtifactRead::Missing => Slot::Missing,
             // What the journal failed to read is not what it lacks: the run is not handed an answer it would not get
-            // again.
+            // again, and is let go.
             ArtifactRead::Corrupt | ArtifactRead::Failed => {
-                let run = *run;
-                Self::drop_run(run, turn)?;
+                if let Some(running) = self.runs.get_mut(&number) {
+                    release(mem::replace(&mut running.stage, Stage::Committing), turn)?;
+                }
                 return self.fault(number, FaultReason::Failed, "an artifact the run read could not be read", turn);
             }
         };
@@ -388,10 +380,15 @@ impl Driver {
             return Ok(());
         }
 
-        let Some(Running { stage: Stage::Reading { result, run, slots, .. }, .. }) = self.runs.get_mut(&number) else {
+        let Some(running) = self.runs.get_mut(&number) else {
             return Ok(());
         };
-        let (result, run, slots) = (*result, *run, mem::take(slots));
+        let Stage::Reading { result, .. } = running.stage else {
+            return Ok(());
+        };
+        let Stage::Reading { run, slots, .. } = mem::replace(&mut running.stage, Stage::Resuming { result }) else {
+            return Ok(());
+        };
         let artifacts = slots
             .into_iter()
             .map(|slot| match slot {
@@ -399,8 +396,9 @@ impl Driver {
                 Slot::Missing | Slot::Waiting => None,
             })
             .collect();
-        turn.run(&ResumeRun { run, artifacts }, &Stepping { number })?;
-        self.set(number, Stage::Resuming { result });
+        let run = turn.give(run)?;
+        let most_fault_detail_bytes = self.config.most_fault_detail_bytes;
+        turn.run(&ResumeRun { run, artifacts, most_fault_detail_bytes }, &Stepping { number })?;
 
         Ok(())
     }
@@ -458,7 +456,8 @@ impl Driver {
         Ok(())
     }
 
-    /// The run `number` failed, for `reason`: committed as a fault, its detail cut to `most_fault_detail_bytes`.
+    /// The run `number` failed, for `reason`: committed as a fault, its detail cut to `most_fault_detail_bytes`, and put
+    /// as text for the calls it answers. The driver stops when that text does not fit the engine's budget for blobs.
     pub(super) fn fault(
         &mut self,
         number: u64,
@@ -477,7 +476,10 @@ impl Driver {
         let mut batch = Batch::new();
         batch.event(&fault, Cause::Entry(request))?;
         let batch = pack(&batch, turn)?;
-        let outcome = Outcome::Fault { reason, detail: Str::copy_str(detail) };
+        let Ok(detail) = turn.put_utf8_owned(String::from(detail)) else {
+            return Err(Fault::new(&Unput)?);
+        };
+        let outcome = Outcome::Fault { reason, detail };
 
         self.commit(number, request, batch, outcome);
 

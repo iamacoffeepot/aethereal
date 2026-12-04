@@ -45,9 +45,9 @@ mod wire;
 
 #[cfg(feature = "driver")]
 pub use driver::{
-    Appending, BundleDescribed, Call, Called, DescribeBundle, Driver, DriverConfig, DriverSettings, DropRun, Dropping,
-    ExecutionLimits, ExecutionStep, Executor, Fetching, Heading, PagingLog, ResumeRun, RunDropped, RunToken, StartRun,
-    Stepped, Stepping, Unfit, Unfolded, Unheaded, Unput,
+    Appending, BundleDescribed, Call, Called, DescribeBundle, Driver, DriverConfig, DriverSettings, ExecutionLimits,
+    ExecutionStep, Executor, Fetching, Heading, PagingLog, ResumeRun, StartRun, Stepped, Stepping, Suspended,
+    SuspendedRun, Unfit, Unfolded, Unheaded, Unput,
 };
 pub use env::{Env, ReadError};
 pub use event::{Fault, FaultReason, Memoized, Mode, ProgramRef, Requested, Transition};

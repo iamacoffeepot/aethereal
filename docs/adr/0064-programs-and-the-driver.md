@@ -197,19 +197,34 @@ pub enum ResumeInput {
 
 #### `Executor` (`ADR-0034`, `Runner::Cpu`)
 
-`Executor` is a host service trait in `aethereal-program` (gated behind `driver`):
+`Executor` is a host service trait in `aethereal-program` (gated behind `driver`) with one method:
 
 - `start(bundle_digest, bundle_wasm: Option<&[u8]>, request: StartRequest, limits) -> ExecutionStep`
-- `resume(run: RunToken, input: ResumeInput) -> ExecutionStep`
-- `drop_run(run: RunToken)` (frees a suspended store if `Driver` cancels or stops)
 
-`ExecutionStep` distinguishes `NeedRead { run, targets }`, `NeedEffect { run, call }`, `Done { result, batch }`, `Fault { reason, detail }` (mapping Wasmtime fuel exhaustion → `OutOfFuel`, memory-limit hit → `OutOfMemory`, trap → `Trapped`, bad module/imports/exports/section → `BundleInvalid`).
+`ExecutionStep` distinguishes `NeedBundle`, `NeedRead { run: SuspendedRun, targets }`, `NeedEffect { run: SuspendedRun, call }`, `Done { result, batch }`, `Fault { reason, detail }` (mapping Wasmtime fuel exhaustion → `OutOfFuel`, memory-limit hit → `OutOfMemory`, trap → `Trapped`, bad module/imports/exports/section or a module that breaks the boundary → `BundleInvalid`, a program's own `FaultError` → `Failed`).
+
+A run suspended between its steps is owned, not looked up: the executor keeps no run.
+
+```rust
+pub trait Suspended: Send + 'static {
+    fn resume(self: Box<Self>, input: ResumeInput) -> ExecutionStep;
+}
+
+/// A suspended run, an actor resource (ADR-0010).
+pub struct SuspendedRun(Box<dyn Suspended>);
+impl Resource for SuspendedRun {}
+```
+
+- `StartRun` (and `ResumeRun`) hands the suspended run back to `Driver` in its answer as `Stepped::NeedRead { run: Given<SuspendedRun>, .. }` (`job.hand`, ADR-0018).
+- `Driver` takes it (`turn.take`) into a `Handle<SuspendedRun>` in its per-run state while its reads are fetched, holding no thread, and gives it (`turn.give`) to `ResumeRun { run: Given<SuspendedRun>, .. }`, which takes it (`job.take`) and calls `resume` directly on `Runner::Cpu`, with no executor lookup.
+- A run the driver lets go — refused at an effect, failed by a read the journal could not make, or held as the program stops — is given and carried by no mail, or not taken from the step that handed it, so it is dropped as the turn ends, its store with it, as the driver's log records. A job cancelled or failed drops what it holds. There is no token, no table of runs, and no job to drop one.
+- A fault's detail crosses mail as a blob, never inline: `Stepped::Fault { reason, detail: Bytes }` (its UTF-8 bytes, cut to `most_fault_detail_bytes` on a char boundary in the job, as a job puts only bytes) and `Called::Fault { seq, reason, detail: Utf8 }`, so a detail longer than what a turn reads of one piece of mail (the engine's `read_limit`) reaches the journal and the caller whole.
 
 Native Wasmtime implementation in `aethereal-chassis-headless`:
 - Dedicated `wasmtime::Engine` configured with `consume_fuel(true)` and Wasmtime's pooling instance allocator (`PoolingAllocationConfig`, sized from `most_concurrent_runs` and `memory_limit_bytes`) so per-run `Store` creation resets linear memory in microseconds without `mmap`/`munmap` churn under bursty `Pure` workloads.
 - Rejects any WASM module that declares host imports or lacks `memory` / `aethereal_alloc` / `aethereal_start` / `aethereal_resume` / valid `aethereal.programs`.
-- Compiles each `.wasm` blob once and caches the `Module` in an LRU bounded by `most_compiled_bundles`, keyed by `Digest`.
-- Each run executes in its own fresh Wasmtime `Store` with `StoreLimits` (`memory_limit_bytes`) and fuel budget (`fuel_per_run`). Between yields (`NeedRead` / `NeedEffect`), the `Send` `Store` is parked under its `RunToken` in the service with **zero OS thread held**.
+- Compiles each `.wasm` blob once and caches the `Module` in an LRU bounded by `most_compiled_bundles`, keyed by `Digest`, compiling outside the cache's lock and dropping an evicted module outside it.
+- Each run executes in its own fresh Wasmtime `Store` with a `ResourceLimiter` (`memory_limit_bytes`) and fuel budget (`fuel_per_run`). Between yields (`NeedRead` / `NeedEffect`), the `Send` `Store` travels inside the `SuspendedRun` the driver owns, with **zero OS thread held**; dropping it returns its instance to the pool.
 
 #### `Driver` singleton root actor (`path::<Driver>(())`)
 
@@ -224,7 +239,7 @@ Native Wasmtime implementation in `aethereal-chassis-headless`:
     2. If `Mode::Pure` and `Memo` already has `(program, input) -> (of, result)`, appends `Memoized { program, input, result, of }` (`Cause::Entry(req_seq)`) with zero CPU jobs.
     3. Otherwise fetches `input`'s plain bytes from `Journal`, submits `StartRun` on `Runner::Cpu`, loops on `NeedRead` (fanning `targets` out concurrently to `Journal::ReadArtifact`, optionally backed by an immutable content-addressed LRU cache → `ResumeRun`), verifies `Done` via `verify_output`, and commits `Transition` (or `Fault`) to `Journal`, retrying on `Appended::HeadMoved`.
 - **Interactive actor mail (ADR-0062 clean):**
-  - `Call { program: ProgramRef, input: ErasedRef, cause: Cause } -> Called`: appends `Requested` to `Journal` and replies once its terminal `Transition` / `Memoized` / `Fault` commits.
+  - `Call { program: ProgramRef, input: ErasedRef, cause: Cause } -> Called`: appends `Requested` to `Journal` and replies once its terminal `Transition` / `Memoized` / `Fault` commits, a fault's detail as a `Utf8` blob.
   - `DescribeBundle { bundle: Ref<Blob> } -> BundleDescribed`: returns the `BundleManifest` (encoded in `Bytes`) without instantiating WASM, so agents, tools, and UIs can discover a bundle's programs and schemas.
 
 ### 7. Layer 3 extension seam (`Sampled` capabilities and `Clock`)
