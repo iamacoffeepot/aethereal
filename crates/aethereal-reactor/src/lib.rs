@@ -1,0 +1,358 @@
+//! Views and reactors (ADR-0065): shared projections folded from the journal (ADR-0063), and stateless policies that
+//! react to it, each a content-addressed WebAssembly module that imports nothing.
+//!
+//! A view is named by a [`ViewRef`] and a reactor by a [`ReactorRef`], its bundle's `.wasm` bytes as a
+//! [`Blob`](aethereal_journal::Blob) and its [`ViewName`] or [`ReactorName`] in it; a [`ReactorSet`] artifact, pointed
+//! at by a head, is the deployment in force. A [`View`] folds the entries of the kinds it subscribes to into state it
+//! answers queries from, reading cited artifacts through its [`ViewEnv`]; a [`Reactor`] runs once for each entry of the
+//! kinds it subscribes to, reading, querying the views it declares, staging, and emitting through its [`ReactorEnv`],
+//! into one batch its host checks with [`verify_reaction_output`] and commits with a [`ReactorAdvanced`]. The pure
+//! fold [`Cursors`] reads those back, from `&Entry` alone, so a restart reacts to nothing twice. A reaction or a fold
+//! that fails is recorded as a [`ReactorFault`] or a [`ViewFault`].
+//!
+//! An author lists a module's views once with [`views!`], or its reactors with [`reactors!`]. A [`ViewRun`] polls a
+//! view's folds on one thread, yielding a [`ViewFoldStep`] each time one waits for a read, and a [`ReactorRun`] polls a
+//! reaction, yielding a [`ReactorStep`] each time it waits for a read or a query; a [`ViewGuest`](guest::ViewGuest) or
+//! a [`ReactorGuest`](guest::ReactorGuest) drives them from the bytes a host hands in, behind the exports the macros
+//! write for WebAssembly, beside the [`VIEW_SECTION_NAME`] or [`REACTOR_SECTION_NAME`] section declaring each. A host
+//! reads those back with [`read_view_manifest`] and [`read_reactor_manifest`].
+//!
+//! The crate depends on the data, journal, and program crates' vocabulary alone, without the actor runtime, so a view's
+//! or a reactor's module builds from them with only `guest`.
+
+#![no_std]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+#[cfg(any(test, feature = "guest"))]
+extern crate std;
+
+mod event;
+mod exchange;
+mod fold;
+pub mod guest;
+mod manifest;
+mod name;
+mod reactor;
+#[cfg(test)]
+mod samples;
+pub mod section;
+mod verify;
+mod view;
+mod wire;
+
+pub use event::{
+    ReactorAdvanced, ReactorFault, ReactorFaultReason, ReactorRef, ReactorSet, ViewFault, ViewFaultReason, ViewRef,
+};
+pub use fold::{Cursors, FoldError};
+pub use manifest::{
+    ManifestError, REACTOR_SECTION_NAME, ReactorBundleManifest, ReactorManifest, VIEW_SECTION_NAME, ViewBundleManifest,
+    ViewManifest, read_reactor_manifest, read_view_manifest,
+};
+pub use name::{NameError, ReactorName, ViewName};
+pub use reactor::{QueryError, Reactor, ReactorEnv, ReactorRun};
+pub use section::reactor::DeclaredReactor;
+pub use section::view::DeclaredView;
+pub use verify::{ReactionOutputError, verify_reaction_output};
+pub use view::{View, ViewEnv, ViewRun};
+pub use wire::{
+    ReactorResume, ReactorStart, ReactorStep, ViewFoldResume, ViewFoldStep, ViewOpened, ViewQueryCall, ViewQueryReply,
+};
+
+/// Lists the views a bundle's module holds, checking as it builds that no two share a name (ADR-0065).
+///
+/// Built for WebAssembly, it writes the `aethereal.views` section declaring each, and the exports a host runs them
+/// through: `aethereal_alloc`, `aethereal_view_init`, `aethereal_view_fold`, `aethereal_view_resume`, and
+/// `aethereal_view_query`, which need the crate's `guest` feature. Built for anything else, it writes nothing more, so a
+/// native caller names the views' kinds and runs them directly. A module holds views or reactors or programs, never
+/// two of them: each writes its own `aethereal_alloc`.
+///
+/// ```rust
+/// use aethereal_data::{KindKey, Plain};
+/// use aethereal_journal::Entry;
+/// use aethereal_program::FaultError;
+/// use aethereal_reactor::{View, ViewEnv, ViewName};
+///
+/// #[derive(Plain)]
+/// #[kind(name = "example.views.count")]
+/// struct Count;
+///
+/// #[derive(Plain)]
+/// #[kind(name = "example.views.counted")]
+/// struct Counted(u64);
+///
+/// #[derive(Default)]
+/// struct Entries(u64);
+///
+/// impl View for Entries {
+///     const NAME: ViewName = ViewName::new("entries");
+///     const SUBSCRIBES: &'static [KindKey] = &[];
+///
+///     type Query = Count;
+///     type Answer = Counted;
+///
+///     async fn fold(&mut self, _: &Entry, _: &mut ViewEnv) -> Result<(), FaultError> {
+///         self.0 += 1;
+///         Ok(())
+///     }
+///
+///     fn query(&self, _: &Count) -> Result<Counted, FaultError> {
+///         Ok(Counted(self.0))
+///     }
+/// }
+///
+/// aethereal_reactor::views!(Entries);
+/// ```
+///
+/// Two views of one name stop the build.
+///
+/// ```compile_fail
+/// use aethereal_data::{KindKey, Plain};
+/// use aethereal_journal::Entry;
+/// use aethereal_program::FaultError;
+/// use aethereal_reactor::{View, ViewEnv, ViewName};
+///
+/// #[derive(Plain)]
+/// #[kind(name = "example.views.count")]
+/// struct Count;
+///
+/// #[derive(Plain)]
+/// #[kind(name = "example.views.counted")]
+/// struct Counted(u64);
+///
+/// #[derive(Default)]
+/// struct Entries(u64);
+///
+/// impl View for Entries {
+///     const NAME: ViewName = ViewName::new("count");
+///     const SUBSCRIBES: &'static [KindKey] = &[];
+///
+///     type Query = Count;
+///     type Answer = Counted;
+///
+///     async fn fold(&mut self, _: &Entry, _: &mut ViewEnv) -> Result<(), FaultError> {
+///         self.0 += 1;
+///         Ok(())
+///     }
+///
+///     fn query(&self, _: &Count) -> Result<Counted, FaultError> {
+///         Ok(Counted(self.0))
+///     }
+/// }
+///
+/// #[derive(Default)]
+/// struct Nothing;
+///
+/// impl View for Nothing {
+///     const NAME: ViewName = ViewName::new("count");
+///     const SUBSCRIBES: &'static [KindKey] = &[];
+///
+///     type Query = Count;
+///     type Answer = Counted;
+///
+///     async fn fold(&mut self, _: &Entry, _: &mut ViewEnv) -> Result<(), FaultError> {
+///         Ok(())
+///     }
+///
+///     fn query(&self, _: &Count) -> Result<Counted, FaultError> {
+///         Ok(Counted(0))
+///     }
+/// }
+///
+/// aethereal_reactor::views!(Entries, Nothing);
+/// ```
+#[macro_export]
+macro_rules! views {
+    ($($view:ty),+ $(,)?) => {
+        const _: () = {
+            const VIEWS: &[&$crate::DeclaredView] = &[$(&$crate::DeclaredView::of::<$view>()),+];
+            assert!($crate::section::view::distinct(VIEWS), "a bundle's views have distinct names");
+        };
+
+        #[cfg(target_family = "wasm")]
+        const _: () = {
+            const VIEWS: &[&$crate::DeclaredView] = &[$(&$crate::DeclaredView::of::<$view>()),+];
+            const ROOM: usize = $crate::section::view::room(VIEWS);
+            const LEN: usize = $crate::section::view::len::<ROOM>(VIEWS);
+            #[unsafe(link_section = "aethereal.views")]
+            #[used]
+            static SECTION: [u8; LEN] = $crate::section::view::bytes::<LEN, ROOM>(VIEWS);
+
+            $crate::__view_exports!(VIEWS);
+        };
+    };
+}
+
+/// Lists the reactors a bundle's module holds, checking as it builds that no two share a name (ADR-0065).
+///
+/// Built for WebAssembly, it writes the `aethereal.reactors` section declaring each, and the exports a host runs them
+/// through: `aethereal_alloc`, `aethereal_react_start`, and `aethereal_react_resume`, which need the crate's `guest`
+/// feature. Built for anything else, it writes nothing more, so a native caller names the reactors' kinds and runs them
+/// directly. A module holds views or reactors or programs, never two of them: each writes its own `aethereal_alloc`.
+///
+/// ```rust
+/// use aethereal_data::{Kind, KindKey, Plain};
+/// use aethereal_journal::Entry;
+/// use aethereal_program::FaultError;
+/// use aethereal_reactor::{Reactor, ReactorEnv, ReactorName, ViewName};
+///
+/// #[derive(Plain)]
+/// #[kind(name = "example.reactors.ping")]
+/// struct Ping;
+///
+/// #[derive(Plain)]
+/// #[kind(name = "example.reactors.pong")]
+/// struct Pong;
+///
+/// #[derive(Default)]
+/// struct Answer;
+///
+/// impl Reactor for Answer {
+///     const NAME: ReactorName = ReactorName::new("answer");
+///     const SUBSCRIBES: &'static [KindKey] = &[Ping::KEY];
+///     const READS: &'static [ViewName] = &[ViewName::new("pings")];
+///
+///     async fn react(&self, _: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+///         Ok(env.emit(&Pong)?)
+///     }
+/// }
+///
+/// aethereal_reactor::reactors!(Answer);
+/// ```
+///
+/// Two reactors of one name stop the build.
+///
+/// ```compile_fail
+/// use aethereal_data::{Kind, KindKey, Plain};
+/// use aethereal_journal::Entry;
+/// use aethereal_program::FaultError;
+/// use aethereal_reactor::{Reactor, ReactorEnv, ReactorName, ViewName};
+///
+/// #[derive(Plain)]
+/// #[kind(name = "example.reactors.pong")]
+/// struct Pong;
+///
+/// #[derive(Default)]
+/// struct Answer;
+///
+/// impl Reactor for Answer {
+///     const NAME: ReactorName = ReactorName::new("answer");
+///     const SUBSCRIBES: &'static [KindKey] = &[];
+///     const READS: &'static [ViewName] = &[];
+///
+///     async fn react(&self, _: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+///         Ok(env.emit(&Pong)?)
+///     }
+/// }
+///
+/// #[derive(Default)]
+/// struct Ignore;
+///
+/// impl Reactor for Ignore {
+///     const NAME: ReactorName = ReactorName::new("answer");
+///     const SUBSCRIBES: &'static [KindKey] = &[];
+///     const READS: &'static [ViewName] = &[];
+///
+///     async fn react(&self, _: &Entry, _: &mut ReactorEnv) -> Result<(), FaultError> {
+///         Ok(())
+///     }
+/// }
+///
+/// aethereal_reactor::reactors!(Answer, Ignore);
+/// ```
+#[macro_export]
+macro_rules! reactors {
+    ($($reactor:ty),+ $(,)?) => {
+        const _: () = {
+            const REACTORS: &[&$crate::DeclaredReactor] = &[$(&$crate::DeclaredReactor::of::<$reactor>()),+];
+            assert!($crate::section::reactor::distinct(REACTORS), "a bundle's reactors have distinct names");
+        };
+
+        #[cfg(target_family = "wasm")]
+        const _: () = {
+            const REACTORS: &[&$crate::DeclaredReactor] = &[$(&$crate::DeclaredReactor::of::<$reactor>()),+];
+            const LEN: usize = $crate::section::reactor::len(REACTORS);
+            #[unsafe(link_section = "aethereal.reactors")]
+            #[used]
+            static SECTION: [u8; LEN] = $crate::section::reactor::bytes::<LEN>(REACTORS);
+
+            $crate::__reactor_exports!(REACTORS);
+        };
+    };
+}
+
+/// The exports a view module's host runs it through, over its views `$views`.
+#[cfg(feature = "guest")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __view_exports {
+    ($views:ident) => {
+        #[unsafe(no_mangle)]
+        pub extern "C" fn aethereal_alloc(len: u32) -> u32 {
+            $crate::guest::view_alloc(len)
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn aethereal_view_init(len: u32) -> u64 {
+            $crate::guest::view_init($views, len)
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn aethereal_view_fold(len: u32) -> u64 {
+            $crate::guest::view_fold(len)
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn aethereal_view_resume(len: u32) -> u64 {
+            $crate::guest::view_resume(len)
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn aethereal_view_query(len: u32) -> u64 {
+            $crate::guest::view_query(len)
+        }
+    };
+}
+
+/// Without the `guest` feature, a module has nothing to keep its view in between its exports' calls.
+#[cfg(not(feature = "guest"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __view_exports {
+    ($views:ident) => {
+        compile_error!("a view bundle built for WebAssembly needs `aethereal-reactor`'s `guest` feature");
+    };
+}
+
+/// The exports a reactor module's host runs it through, over its reactors `$reactors`.
+#[cfg(feature = "guest")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __reactor_exports {
+    ($reactors:ident) => {
+        #[unsafe(no_mangle)]
+        pub extern "C" fn aethereal_alloc(len: u32) -> u32 {
+            $crate::guest::reactor_alloc(len)
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn aethereal_react_start(len: u32) -> u64 {
+            $crate::guest::react_start($reactors, len)
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn aethereal_react_resume(len: u32) -> u64 {
+            $crate::guest::react_resume(len)
+        }
+    };
+}
+
+/// Without the `guest` feature, a module has nothing to keep its reaction in between its exports' calls.
+#[cfg(not(feature = "guest"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __reactor_exports {
+    ($reactors:ident) => {
+        compile_error!("a reactor bundle built for WebAssembly needs `aethereal-reactor`'s `guest` feature");
+    };
+}

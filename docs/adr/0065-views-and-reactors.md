@@ -185,14 +185,14 @@ pub trait Reactor: Default {
 
 - **`ReactorEnv` wraps `aethereal_journal::Batch` directly:**
   - `env.read<K>(ref).await` / `env.read_all<K>(&refs).await` — lazy batched journal artifact reads (plain bytes, already verified by `Journal`).
-  - `env.query<V: View>(&query).await` — typed query against any view listed in `READS` (querying an undeclared view faults with `ReactorFaultReason::UndeclaredView`).
+  - `env.query<V: View>(&query).await` / `env.query_all<V>(&queries).await` — typed queries against any view listed in `READS`. `READS` is enforced in one place, by the host, from the bundle's manifest: every query leaves the module as a `ReactorStep::Query`, and one naming an undeclared view faults the reaction with `ReactorFaultReason::UndeclaredView`, for modules built with this crate or not.
   - `env.stage<K>(&value)` — stages an artifact into the reaction's `Batch` (e.g., an `Input` artifact for a program run).
   - `env.request<P: Program>(bundle, input_ref)` / `env.request_erased(program_ref, input)` — appends a `Requested` event into `Batch`.
   - `env.move_head<K>(head, target)` — appends a `HeadMoved` event into `Batch`.
   - `env.emit<K>(&event)` — appends a domain event into `Batch`.
 - **Stateless & instant upgrades:** Reactors hold zero state across entries. Each matching entry runs in a fresh isolated `Store` on `Runner::Compute` (reusing the same pooling/limiter model as `aethereal-program`) and drops on completion—upgrading a reactor to v2 takes 0ms with no replay.
 - **Output verification & atomic exactly-once commit:**
-  - `verify_reaction_output` enforces `batch.events().len() <= most_intents_per_reaction`, stamps/verifies `Cause::Entry(entry.seq)` on every emitted event, forbids reactors from forging `ReactorAdvanced` / `ReactorFault` / `ViewFault`, and verifies every staged artifact in `batch.artifacts()` is reachable from at least one emitted event's citations (otherwise `ReactorFaultReason::OrphanStaged`).
+  - `verify_reaction_output` enforces `batch.events().len() <= most_intents_per_reaction`, stamps/verifies `Cause::Entry(entry.seq)` on every emitted event, forbids reactors from forging the records only a host writes — `ReactorAdvanced` / `ReactorFault` / `ViewFault`, and the `Driver`-owned program outcomes `Transition` / `Memoized` / `Fault`, which would close a request in `Pending` or poison `Memo` with a result no program made (a reactor emits `Requested`, `HeadMoved`, and domain events, never a run's outcome) — and verifies every staged artifact in `batch.artifacts()` is reachable from at least one emitted event's citations (otherwise `ReactorFaultReason::OrphanStaged`).
   - The host appends `ReactorAdvanced { reactor, through: entry.seq }` (`Cause::Entry(entry.seq)`) to that same `Batch` and commits atomically to `Journal::Append` (retrying on `Appended::HeadMoved`).
   - On restart, any `entry.seq <= cursors.get(reactor)` is skipped for reactions (while views rebuild normally), guaranteeing exactly-once intent emission across restarts.
   - **Runaway-loop guardrail:** Before running a reactor on `entry`, the host checks the causal chain depth of `entry.seq` via `Causes`; if depth exceeds `most_causal_depth`, the host refuses the reaction and records `ReactorFaultReason::LoopLimit`.
