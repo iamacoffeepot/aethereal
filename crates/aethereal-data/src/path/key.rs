@@ -1,6 +1,6 @@
 //! A key's name (ADR-0008).
 
-use crate::plain::write_text;
+use crate::plain::{read_text, write_text};
 use crate::{Boundary, Decode, DecodeError, Element, Encode, EncodeError, Plain, Reader, Schema, Shape, Writer};
 use alloc::borrow::Cow;
 use alloc::string::String;
@@ -106,10 +106,10 @@ impl<B: Boundary> Encode<B> for KeyName {
 
 impl<B: Boundary> Decode<B> for KeyName {
     fn decode(input: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
-        let text = String::decode(input)?;
+        let text = read_text(input)?;
         let is_name = Self::spells(text.as_bytes());
         if is_name {
-            Ok(Self(Cow::Owned(text)))
+            Ok(Self(Cow::Owned(text.into())))
         } else {
             Err(DecodeError::InvalidKeyName)
         }

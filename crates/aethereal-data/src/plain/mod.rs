@@ -9,6 +9,8 @@ mod text;
 mod time;
 mod tuple;
 
+pub use text::read_text;
+
 use crate::{Bare, Budget, Decode, DecodeError, Encode, EncodeError, Reader, Schema, Writer};
 use alloc::vec::Vec;
 

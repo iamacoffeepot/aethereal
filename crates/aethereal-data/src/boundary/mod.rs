@@ -56,6 +56,7 @@ pub trait Encode<B: Boundary> {
 /// Every type is an element wherever it crosses but a byte: `u8` is an element at [`Bare`] and at the boundary of an
 /// actor's own state, and not between actors. So a byte vector may be in an actor's state, a setting, and a frame to
 /// another engine, and a kind that holds one has no codec for mail or a config, which hold `Bytes`, a blob, instead.
+/// A `String` is an element only where it crosses, which is not between actors either (ADR-0062).
 /// The derives state it for every type they write, and a hand-written codec states it beside its `Encode`. It says
 /// nothing of how a type is written, and a fixed array, `[u8; N]`, crosses as its elements do.
 ///
@@ -105,6 +106,7 @@ pub trait Encode<B: Boundary> {
     label = "not an element of a sequence at `{B}`",
     note = "bytes that cross between actors are a blob: hold `Bytes`, put with `turn.put` and read with `turn.read` \
             (ADR-0042)",
+    note = "text that crosses between actors is a `FixedStr`, a `Str`, a `BoundedStr`, or a `Utf8` blob (ADR-0062)",
     note = "a type with a hand-written codec states `Element` beside its `Encode`"
 )]
 pub trait Element<B: Boundary> {}

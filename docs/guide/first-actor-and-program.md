@@ -45,7 +45,7 @@ in-flight `Held<Greeting>` while waiting for `Counter`, `Greeter` derives `Bound
 ```rust
 use aethereal_actor::{Answered, Fault, Held, Later, Turn, actor, path};
 use aethereal_chassis_headless::Headless;
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{Bootstrap, Host};
 
@@ -60,12 +60,12 @@ struct Count(u64);
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.guide.first.greet")]
 struct Greet {
-    who: String,
+    who: Str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.guide.first.greeting")]
-struct Greeting(String);
+struct Greeting(Str);
 
 #[derive(Debug, Default, Plain)]
 #[kind(name = "aether.guide.first.counter_config")]
@@ -95,7 +95,7 @@ impl Counter {
 #[derive(Debug, Plain)]
 #[kind(name = "aether.guide.first.pending_greet")]
 struct PendingGreet {
-    who: String,
+    who: Str,
     ticket: u64,
 }
 
@@ -138,8 +138,8 @@ impl Greeter {
         };
         let (_, held) = self.waiting.swap_remove(pos);
         let text = match answered {
-            Answered::Yes(Count(n)) => format!("hello #{n}, {who}"),
-            Answered::No(_) => format!("hello, {who}"),
+            Answered::Yes(Count(n)) => text!("hello #{n}, {who}"),
+            Answered::No(_) => text!("hello, {who}"),
         };
         turn.answer(held, &Greeting(text))?;
         Ok(())
@@ -151,11 +151,11 @@ fn main() -> Result<(), Unheard> {
     let mut harness = Harness::of(program)?;
 
     let greeter = harness.root::<Greeter>();
-    let first = harness.ask(greeter, &Greet { who: String::from("world") })?;
-    let second = harness.ask(greeter, &Greet { who: String::from("aethereal") })?;
+    let first = harness.ask(greeter, &Greet { who: text!("world") })?;
+    let second = harness.ask(greeter, &Greet { who: text!("aethereal") })?;
 
-    assert_eq!(harness.answer(first)?, Answered::Yes(Greeting(String::from("hello #1, world"))));
-    assert_eq!(harness.answer(second)?, Answered::Yes(Greeting(String::from("hello #2, aethereal"))));
+    assert_eq!(harness.answer(first)?, Answered::Yes(Greeting(text!("hello #1, world"))));
+    assert_eq!(harness.answer(second)?, Answered::Yes(Greeting(text!("hello #2, aethereal"))));
     Ok(())
 }
 ```

@@ -60,7 +60,7 @@ pub use kind::{IntoKinds, Kind, KindId, KindKey, KindName};
 pub use path::{
     ActorId, ActorKey, ActorPath, Instanced, KeyName, Keyed, PathSegment, PathTooDeep, Singleton, Then, TypedKey,
 };
-pub use plain::{Plain, from_bytes, to_bytes};
+pub use plain::{Plain, from_bytes, read_text, to_bytes};
 pub use schema::{
     AnswerKey, Answered, DEPTH_LIMIT, Field, FieldBytes, FieldNode, Fields, FieldsNode, Float, Integer, NamedFields,
     NamedSchema, NamedValue, ProtocolSet, Schema, SchemaFault, SchemaNode, SchemaNodes, Shape, Variant, VariantNode,

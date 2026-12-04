@@ -14,7 +14,11 @@ use crate::{
 use aethereal_data::Digest;
 #[cfg(feature = "std")]
 use aethereal_data::KindName;
-use aethereal_data::{ActorId, ActorPath, Boundary, DecodeError, Element, EncodeError, KindId, PathSegment};
+use aethereal_data::{
+    ActorId, ActorPath, Boundary, Decode, DecodeError, Element, Encode, EncodeError, KindId, PathSegment, Reader,
+    Writer, read_text,
+};
+use alloc::string::String;
 use alloc::vec::Vec;
 #[cfg(not(feature = "std"))]
 use core::marker::PhantomData;
@@ -229,6 +233,76 @@ pub trait Proves: Refers {
 /// mail::<Parcel>();
 /// ```
 ///
+/// Nor does a `String`, alone or in a collection, so text in mail is a `FixedStr`, a [`Str`](aethereal_data::Str), a
+/// `BoundedStr`, or a [`Utf8`](crate::Utf8) blob (ADR-0062):
+///
+/// ```compile_fail,E0277
+/// use aethereal_actor::Actors;
+/// use aethereal_data::{Encode, Plain};
+///
+/// #[derive(Plain)]
+/// #[kind(name = "aether.doc.note")]
+/// struct Note {
+///     text: String,
+/// }
+///
+/// fn mail<K: Encode<Actors>>() {}
+///
+/// mail::<Note>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use aethereal_actor::Actors;
+/// use aethereal_data::{Decode, Plain};
+///
+/// #[derive(Plain)]
+/// #[kind(name = "aether.doc.notes")]
+/// struct Notes {
+///     lines: Vec<String>,
+/// }
+///
+/// fn mail<K: Decode<Actors>>() {}
+///
+/// mail::<Notes>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use aethereal_actor::Actors;
+/// use aethereal_data::{Encode, Plain};
+/// use std::collections::BTreeMap;
+///
+/// #[derive(Plain)]
+/// #[kind(name = "aether.doc.tally")]
+/// struct Tally {
+///     counts: BTreeMap<String, u32>,
+///     owner: Option<String>,
+/// }
+///
+/// fn mail<K: Encode<Actors>>() {}
+///
+/// mail::<Tally>();
+/// ```
+///
+/// A `String` still crosses `Bare`, as a setting or a frame to another engine holds it, and [`Within`], as an actor's
+/// state holds it:
+///
+/// ```
+/// use aethereal_actor::Within;
+/// use aethereal_data::{Bare, Decode, Encode, Plain};
+///
+/// #[derive(Plain)]
+/// #[kind(name = "aether.doc.draft")]
+/// struct Draft {
+///     text: String,
+///     lines: Vec<String>,
+/// }
+///
+/// fn crosses<B: aethereal_data::Boundary, K: Encode<B> + Decode<B>>() {}
+///
+/// crosses::<Bare, Draft>();
+/// crosses::<Within, Draft>();
+/// ```
+///
 /// A fixed array of bytes, and text as a [`Str`](aethereal_data::Str), still cross (ADR-0062):
 ///
 /// ```
@@ -264,6 +338,22 @@ impl Boundary for Within {
 /// A byte vector crosses [`Within`], so an actor's state may hold one; it crosses nothing between actors, where bytes
 /// are a blob (ADR-0042).
 impl Element<Within> for u8 {}
+
+/// A `String` crosses [`Within`], so an actor's state may hold one, as an editor's text; it crosses nothing between
+/// actors, where text is a `FixedStr`, a `Str`, a `BoundedStr`, or a [`Utf8`](crate::Utf8) blob (ADR-0062).
+impl Encode<Within> for String {
+    fn encode(&self, out: &mut Writer<'_, Within>) -> Result<(), EncodeError> {
+        self.as_str().encode(out)
+    }
+}
+
+impl Decode<Within> for String {
+    fn decode(input: &mut Reader<'_, Within>) -> Result<Self, DecodeError> {
+        read_text(input).map(Self::from)
+    }
+}
+
+impl Element<Within> for String {}
 
 /// What a writer at [`Actors`] holds beside the bytes written so far: the pins of the blobs it refers to, each at
 /// where its reference begins (ADR-0014), and where it notes the resources written, when they are carried on

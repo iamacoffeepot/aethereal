@@ -1,6 +1,6 @@
 //! A kind's name (ADR-0006).
 
-use crate::plain::write_text;
+use crate::plain::{read_text, write_text};
 use crate::{Boundary, Decode, DecodeError, Element, Encode, EncodeError, Kind, Plain, Reader, Schema, Shape, Writer};
 use alloc::borrow::Cow;
 use alloc::string::String;
@@ -143,10 +143,10 @@ impl<B: Boundary> Encode<B> for KindName {
 
 impl<B: Boundary> Decode<B> for KindName {
     fn decode(input: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
-        let text = String::decode(input)?;
+        let text = read_text(input)?;
         let is_name = conforms(text.as_bytes());
         if is_name {
-            Ok(Self(Cow::Owned(text)))
+            Ok(Self(Cow::Owned(text.into())))
         } else {
             Err(DecodeError::InvalidKindName)
         }

@@ -2,7 +2,7 @@
 
 use crate::path::PathSegment;
 use crate::path::cut::cut;
-use crate::plain::write_text;
+use crate::plain::{read_text, write_text};
 use crate::{Boundary, Decode, DecodeError, Element, Encode, EncodeError, Key, Plain, Reader, Schema, Shape, Writer};
 use alloc::borrow::Cow;
 use alloc::string::{String, ToString};
@@ -175,10 +175,10 @@ impl<B: Boundary> Encode<B> for ActorPath {
 
 impl<B: Boundary> Decode<B> for ActorPath {
     fn decode(input: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
-        let text = String::decode(input)?;
+        let text = read_text(input)?;
         let is_path = conforms(text.as_bytes());
         if is_path {
-            Ok(Self(Cow::Owned(text)))
+            Ok(Self(Cow::Owned(text.into())))
         } else {
             Err(DecodeError::InvalidActorPath)
         }

@@ -1,7 +1,7 @@
 //! `Json`: a JSON value carried as its text, as plain data (ADR-0038).
 
 use super::{JsonError, JsonFault, reader};
-use crate::plain::write_text;
+use crate::plain::{read_text, write_text};
 use crate::{
     Boundary, Budget, Decode, DecodeError, Element, Encode, EncodeError, Plain, Reader, Schema, Shape, Writer,
 };
@@ -65,10 +65,10 @@ impl<B: Boundary> Encode<B> for Json {
 
 impl<B: Boundary> Decode<B> for Json {
     fn decode(input: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
-        let text = String::decode(input)?;
-        check(&text, input.budget())?;
+        let text = read_text(input)?;
+        check(text, input.budget())?;
 
-        Ok(Self(text))
+        Ok(Self(text.into()))
     }
 }
 

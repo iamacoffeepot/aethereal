@@ -1,6 +1,7 @@
 //! A fault: why a turn could not go on (ADR-0009).
 
-use aethereal_data::{Budget, DecodeError, EncodeError, Kind, KindId, Plain, from_bytes, to_bytes};
+use crate::Actors;
+use aethereal_data::{Budget, Decode, DecodeError, Encode, EncodeError, Kind, KindId, Plain, from_bytes, to_bytes};
 use alloc::vec::Vec;
 
 /// Why a turn could not go on: a reason the actor chose, as its kind's id and bytes (ADR-0009).
@@ -18,8 +19,39 @@ pub struct Fault {
 impl Fault {
     /// The fault whose reason is `reason`.
     ///
+    /// A reason is handed between actors, so it is plain data that crosses [`Actors`] as mail does: text in it is a
+    /// `FixedStr`, a `Str`, or a `BoundedStr`, never a `String` (ADR-0062).
+    ///
+    /// ```compile_fail,E0277
+    /// use aethereal_actor::Fault;
+    /// use aethereal_data::Plain;
+    ///
+    /// #[derive(Plain)]
+    /// #[kind(name = "aether.doc.missing")]
+    /// struct Missing {
+    ///     name: String,
+    /// }
+    ///
+    /// let fault = Fault::new(&Missing { name: String::from("map.bin") });
+    /// ```
+    ///
+    /// The same reason holding its name as a `Str` is a fault:
+    ///
+    /// ```
+    /// use aethereal_actor::Fault;
+    /// use aethereal_data::{Plain, Str, text};
+    ///
+    /// #[derive(Plain)]
+    /// #[kind(name = "aether.doc.missing")]
+    /// struct Missing {
+    ///     name: Str,
+    /// }
+    ///
+    /// assert!(Fault::new(&Missing { name: text!("map.bin") }).is_ok());
+    /// ```
+    ///
     /// Refused when `reason` holds a collection of more elements than a count can state.
-    pub fn new<K: Kind + Plain>(reason: &K) -> Result<Self, EncodeError> {
+    pub fn new<K: Kind + Plain + Encode<Actors>>(reason: &K) -> Result<Self, EncodeError> {
         Ok(Self { kind: KindId::of::<K>(), bytes: to_bytes(reason)? })
     }
 
@@ -51,7 +83,7 @@ impl Fault {
     ///
     /// A fault can arrive as bytes, from a guest, so bytes that do not decode as the kind they claim are an error
     /// and not a reason of another kind.
-    pub fn read<K: Kind + Plain>(&self, budget: &mut Budget) -> Result<Option<K>, DecodeError> {
+    pub fn read<K: Kind + Plain + Decode<Actors>>(&self, budget: &mut Budget) -> Result<Option<K>, DecodeError> {
         let is_kind = self.kind == KindId::of::<K>();
         if is_kind {
             from_bytes(&self.bytes, budget).map(Some)
