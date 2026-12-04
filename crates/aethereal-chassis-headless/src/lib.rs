@@ -36,6 +36,8 @@ mod tcp;
 #[cfg(test)]
 mod tests;
 #[cfg(not(target_arch = "wasm32"))]
+mod tls;
+#[cfg(not(target_arch = "wasm32"))]
 mod wasm;
 // A test of this crate, or one that steps it through the harness, waits on the host's threads through it.
 #[cfg(any(test, feature = "harness"))]
@@ -68,6 +70,8 @@ pub use running::{Exit, Timer};
 pub use sessions::CredentialFile;
 pub use store::StoreDirectory;
 pub use tcp::Dialers;
+#[cfg(not(target_arch = "wasm32"))]
+pub use tls::{RustlsConnector, RustlsStream, TlsBootSettings, Untrusted};
 
 #[cfg(feature = "harness")]
 use core::time::Duration;

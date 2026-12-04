@@ -161,7 +161,7 @@ pub trait TlsConnector: Send + Sync + 'static {
 Native implementation in `crates/aethereal-chassis-headless/src/tls/`:
 
 - **Protocol:** `rustls` (TLS 1.3 + TLS 1.2 fallback, pure Rust sans-IO, `Apache-2.0 OR ISC OR MIT`).
-- **Crypto provider:** `aws-lc-rs` (non-FIPS default: pre-generated bindings, compiles via `cc` without CMake/Go/bindgen on Linux `x86_64`/`aarch64` and macOS; enables and prefers hybrid post-quantum **`X25519MLKEM768`** by default in TLS 1.3). Requires a single crate-scoped `OpenSSL` license exception for `aws-lc-sys` in `deny.toml` (keeping `OpenSSL` disallowed globally).
+- **Crypto provider:** `aws-lc-rs` (non-FIPS default: pre-generated bindings, compiles via `cc` without CMake/Go/bindgen on Linux `x86_64`/`aarch64` and macOS; enables and prefers hybrid post-quantum **`X25519MLKEM768`** by default in TLS 1.3). `aws-lc-sys`'s licence expression no longer names `OpenSSL`, so it needs no exception; the one crate-scoped exception in `deny.toml` is `CDLA-Permissive-2.0` for `webpki-root-certs`, the verifier's bundle of roots, which it depends on only on `wasm32`, where nothing here builds it.
 - **Certificate verification:** `rustls-platform-verifier` (`MIT OR Apache-2.0`): uses Apple `Security.framework` on macOS and system CA bundles via `rustls-webpki` on Linux, respecting OS trust/distrust policies and enterprise CAs. Supports optional `extra_root_certs` (PEM/DER) in native `TlsBootSettings` for loopback integration tests and private hubs.
 - **Zero mutexes:** `RustlsConnector` builds an immutable `Arc<rustls::ClientConfig>` once at boot (cached across all connections); per-connection `rustls::ClientConnection` state lives solely inside `TlsSession` owned by `TlsDialed`.
 
@@ -197,6 +197,6 @@ Section name: `tls`.
    - `aethereal-tcp`: `Transport { reading, writing }`, shared by `TlsDialed` and `Http::Client`.
    - `aethereal-http`: generalize `Client` to `aethereal_tcp::Transport`, add `Peer::Tls { host, port }`, RFC 9110 default-port `Host` formatting, `Unreached::Tls`, and substrate harness tests.
 3. **PR 3 — Native `rustls` + `aws-lc-rs` + `rustls-platform-verifier` backend in `aethereal-chassis-headless`:**
-   - Crate-scoped `aws-lc-sys` exception in `deny.toml`.
+   - Crate-scoped `webpki-root-certs` licence exception in `deny.toml`.
    - `RustlsConnector`, `Bootstrap<Headless> for Tls`, optional `extra_root_certs` for tests/private hubs.
    - Loopback TLS 1.3 + HTTPS integration tests in `crates/aethereal-chassis-headless/tests/tls.rs` (verifying `X25519MLKEM768` negotiation, `Fetch`, streamed chunked/SSE `Receiving`, keep-alive, cert/SNI rejection, handshake timeout, `close_notify`, and truncation `UnexpectedEof` -> `HungUp::Reset`).
