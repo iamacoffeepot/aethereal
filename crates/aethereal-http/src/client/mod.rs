@@ -1,5 +1,5 @@
-//! A client: one connection `Tcp` dialed for it, over TCP or to a Unix socket, on which it writes one request at a
-//! time and reads each response as it arrives, checking every limit before a response goes further (ADR-0035). A
+//! A client: one connection `Tcp` dialed for it, over TCP or to a Unix socket, or `Tls` opened for it, on which it
+//! writes one request at a time and reads each response as it arrives, checking every limit before a response goes further (ADR-0035). A
 //! response is answered whole, or streamed to its asker as it arrives, paced by the asker's credit; and a connection
 //! that switches protocols is handed to its asker as raw bytes. The root, [`Http`], dials the connection for whoever
 //! asks, and stands the client up beneath it.
@@ -8,34 +8,38 @@ mod message;
 pub mod parse;
 mod root;
 mod settings;
+#[cfg(test)]
+mod tests;
 mod write;
 
 pub use message::{
     Failure, Fetch, Fetched, Finished, Follow, Limit, Outgoing, PROTOCOL_NAME_BYTES, ProtocolName, Received, Receiving,
     Reply, ReplyHead, Switch, Unwritable,
 };
-pub use root::{Connect, Connected, HOST_NAME_BYTES, HostName, Http, Peer, Reaching, ReachingUnix, Unreached};
+pub use root::{
+    Connect, Connected, HOST_NAME_BYTES, HostName, Http, Peer, Reaching, ReachingTls, ReachingUnix, Unreached,
+};
 pub use settings::{ClientLimits, HttpSettings};
 
 use crate::Method;
 use crate::http1::body::{Body, Decoded, Progress};
 use aethereal_actor::{
-    ActorRef, Answered, Beginning, Ended, Enough, Fault, Held, Later, Level, More, Number, Open, Part, Serving, Speaks,
+    Answered, Beginning, Ended, Enough, Fault, Held, Later, Level, More, Number, Open, Part, Serving, Speaks,
     StreamKey, Streams, Taken, Turn, Unsent, actor,
 };
 use aethereal_data::{Bound, Plain};
-use aethereal_tcp::{Dialed, HungUp, Read, Reading, Shut, Write, Writing, Wrote};
+use aethereal_tcp::{HungUp, Read, Reading, Shut, Transport, Write, Wrote};
 use core::mem;
 use parse::{Framing, Head, Parsed};
 use std::num::NonZeroU32;
 use write::Lines;
 
-/// What a client is made from: the connection `Tcp` dialed for it, what it writes as each request's `Host`, and its
-/// limits.
+/// What a client is made from: the connection `Tcp` or `Tls` made for it, what it writes as each request's `Host`, and
+/// its limits.
 #[derive(Debug, Bound)]
 #[kind(name = "aether.http.client_config")]
 pub struct ClientConfig {
-    pub connection: ActorRef<Dialed>,
+    pub transport: Transport,
     /// Its host and port, as `Host` writes them.
     pub host: HostName,
     pub limits: ClientLimits,
@@ -115,7 +119,7 @@ enum Written {
     Unsent(Failure),
 }
 
-/// A client on one connection `Tcp` dialed for it, beneath the root, keyed by the root's count (ADR-0035): asked a
+/// A client on one connection `Tcp` dialed or `Tls` opened for it, beneath the root, keyed by the root's count (ADR-0035): asked a
 /// [`Fetch`], it writes the request and answers with the response whole; opened a [`Receiving`] stream, it writes the
 /// request and streams the response as it arrives, or hands over the connection once it switches protocols. It takes
 /// one request at a time, keeps its connection between them, and closes when the connection does, when a response
@@ -123,7 +127,7 @@ enum Written {
 #[derive(Bound)]
 #[kind(name = "aether.http.client")]
 pub struct Client {
-    connection: ActorRef<Dialed>,
+    transport: Transport,
     host: HostName,
     limits: ClientLimits,
     reading: Streams<Reading, ()>,
@@ -145,10 +149,10 @@ impl Client {
     fn begin(config: ClientConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let window = NonZeroU32::new(config.limits.window).unwrap_or(NonZeroU32::MIN);
         let mut reading = Streams::new(window);
-        let reader = reading.open(turn, config.connection.protocol(), Read, ())?;
+        let reader = reading.open(turn, config.transport.reading, Read, ())?;
 
         Ok(Self {
-            connection: config.connection,
+            transport: config.transport,
             host: config.host,
             limits: config.limits,
             reading,
@@ -310,7 +314,7 @@ impl Client {
         } else {
             vec![head, request.body]
         };
-        turn.to(self.connection.protocol::<Writing>()).ask(&Write { parts }, &Requesting)?;
+        turn.to(self.transport.writing).ask(&Write { parts }, &Requesting)?;
 
         Ok(Written::Asked)
     }
@@ -408,7 +412,7 @@ impl Client {
         match asker {
             Asker::Following { key, switches: true } if takes_over => {
                 self.phase = Phase::Switched { key };
-                let writing = self.connection.protocol::<Writing>();
+                let writing = self.transport.writing;
                 self.send(turn, key, Received::Switched { head: reply, writing })?;
                 Ok(Step::Again)
             }

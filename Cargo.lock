@@ -249,6 +249,7 @@ dependencies = [
  "aethereal-data",
  "aethereal-substrate",
  "aethereal-tcp",
+ "aethereal-tls",
 ]
 
 [[package]]
@@ -491,6 +492,17 @@ dependencies = [
  "aethereal-actor",
  "aethereal-data",
  "libc",
+]
+
+[[package]]
+name = "aethereal-tls"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-data",
+ "aethereal-substrate",
+ "aethereal-tcp",
+ "aethereal-tls",
 ]
 
 [[package]]
