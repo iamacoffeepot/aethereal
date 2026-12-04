@@ -23,6 +23,11 @@ const MOST_MEMORY_BYTES: usize = 1 << 32;
 /// the driver's next run starts.
 const SLOTS_PER_RUN: u32 = 2;
 
+/// The instances, memories, and tables the pool holds for each run the driver holds suspended on an effect: one, as
+/// the driver resumes an answered run ahead of any other, so those suspended and those answered and waiting to resume
+/// together stay within `most_suspended_runs`.
+const SLOTS_PER_SUSPENDED_RUN: u32 = 1;
+
 /// The native executor (ADR-0064): a wasmtime engine of its own that burns fuel and takes each run's instance from a
 /// pool, and the modules it compiled, kept by their bundle's digest. A run it suspends it hands back as a
 /// [`SuspendedRun`](aethereal_program::SuspendedRun), its store with it, which the driver owns: the executor keeps no
@@ -41,8 +46,10 @@ pub struct WasmExecutor {
 }
 
 impl WasmExecutor {
-    /// An executor sized from `settings`: a pool of instances for `most_concurrent_runs` runs, each memory of at most
-    /// `memory_limit_bytes`, and room for `most_compiled_bundles` modules.
+    /// An executor sized from `settings`: a pool of instances for `most_concurrent_runs` runs in flight and
+    /// `most_suspended_runs` held suspended on an effect, each memory of at most `memory_limit_bytes`, and room for
+    /// `most_compiled_bundles` modules. Each memory reserves only what it may grow to, so the pool's reservation is
+    /// its slots times `memory_limit_bytes`.
     ///
     /// # Errors
     ///
@@ -52,7 +59,11 @@ impl WasmExecutor {
             .unwrap_or(usize::MAX)
             .clamp(PAGE_BYTES, MOST_MEMORY_BYTES)
             .next_multiple_of(PAGE_BYTES);
-        let slots = settings.most_concurrent_runs.saturating_mul(SLOTS_PER_RUN).max(1);
+        let slots = settings
+            .most_concurrent_runs
+            .saturating_mul(SLOTS_PER_RUN)
+            .saturating_add(settings.most_suspended_runs.saturating_mul(SLOTS_PER_SUSPENDED_RUN))
+            .max(1);
         let mut pool = PoolingAllocationConfig::new();
         pool.total_core_instances(slots)
             .total_memories(slots)

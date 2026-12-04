@@ -6,7 +6,7 @@
 //! [`room`] sizes for the largest kind a bundle's programs take or make, and the section is written twice: once to
 //! learn its length, then into an array of it.
 
-use crate::{Mode, Program, ProgramName, Run, Step};
+use crate::{Mode, Program, ProgramMode, ProgramName, Run, Step};
 use aethereal_data::constant::{count, put, same_text, schema, text};
 use aethereal_data::{Kind, KindId, KindKey, KindName, Shape};
 use aethereal_journal::ErasedRef;
@@ -41,7 +41,7 @@ impl Declared {
     {
         Self {
             name: P::NAME,
-            mode: P::MODE,
+            mode: <P::Mode as ProgramMode>::MODE,
             doc: P::DOC,
             input: Described::of::<P::Input>(),
             result: Described::of::<P::Result>(),

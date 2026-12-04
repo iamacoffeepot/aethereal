@@ -5,7 +5,8 @@
 //! gives it to the job that resumes it (ADR-0010).
 
 use super::executor::{ExecutionLimits, ExecutionStep, Executor, SuspendedRun};
-use crate::{FaultReason, ProgramName, ResumeInput, StartRequest};
+use super::root::unpack;
+use crate::{EffectResult, FaultReason, ProgramName, ResumeInput, StartRequest};
 use aethereal_actor::{Bytes, Fault, Given, Job, Runner, Running};
 use aethereal_data::{Bound, Digest, Plain, to_bytes};
 use aethereal_journal::ErasedRef;
@@ -28,15 +29,24 @@ pub struct StartRun {
     pub most_fault_detail_bytes: u32,
 }
 
-/// Resumes the suspended run `run` with the plain bytes of each artifact it read, in its order: none for one the journal
-/// lacks.
+/// Resumes the suspended run `run` with the answer to the step it yielded last.
 #[derive(Bound)]
 #[kind(name = "aether.program.resume_run")]
 pub struct ResumeRun {
     pub run: Given<SuspendedRun>,
-    pub artifacts: Vec<Option<Bytes>>,
+    pub input: Resumed,
     /// The most bytes of a fault's detail the job answers with.
     pub most_fault_detail_bytes: u32,
+}
+
+/// What a suspended run is resumed with, as mail carries it: a [`ResumeInput`] whose bytes travel as blobs.
+#[derive(Bound)]
+#[kind(name = "aether.program.resumed")]
+pub enum Resumed {
+    /// The plain bytes of each artifact it read, in its order: none for one the journal lacks.
+    Artifacts(Vec<Option<Bytes>>),
+    /// The answer to its effect: its [`EffectResult`](crate::EffectResult) packed as plain data.
+    EffectReply(Bytes),
 }
 
 /// What a step of a run came to, as mail carries it: an [`ExecutionStep`] whose bytes travel as blobs, and whose
@@ -91,9 +101,20 @@ impl Job for ResumeRun {
 
     async fn run(self, job: &mut Running) -> Result<Stepped, Fault> {
         let suspended = job.take(self.run)?;
-        let artifacts =
-            self.artifacts.iter().map(|artifact| artifact.as_ref().map(|bytes| job.read(bytes).to_vec())).collect();
-        let step = suspended.resume(ResumeInput::Artifacts(artifacts));
+        let input = match &self.input {
+            Resumed::Artifacts(artifacts) => ResumeInput::Artifacts(
+                artifacts.iter().map(|artifact| artifact.as_ref().map(|bytes| job.read(bytes).to_vec())).collect(),
+            ),
+            // A reply that does not read drops the run here, with the job.
+            Resumed::EffectReply(reply) => match unpack::<EffectResult>(job.read(reply)) {
+                Ok(reply) => ResumeInput::EffectReply(reply),
+                Err(error) => {
+                    let detail = format!("the effect's reply does not read: {error}");
+                    return Ok(failed(FaultReason::Failed, &detail, self.most_fault_detail_bytes, job));
+                }
+            },
+        };
+        let step = suspended.resume(input);
 
         Ok(stepped(step, self.most_fault_detail_bytes, job))
     }

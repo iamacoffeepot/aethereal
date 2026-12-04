@@ -27,7 +27,7 @@ pub struct StartRequest {
 pub enum Step {
     /// It waits for these artifacts, read in one round, answered by [`ResumeInput::Artifacts`] in the same order.
     Read(Vec<ErasedRef>),
-    /// It waits for an effect its host mediates, answered by [`ResumeInput::EffectReply`] (Layer 3).
+    /// It waits for an effect its host mediates, answered by [`ResumeInput::EffectReply`].
     Effect(EffectCall),
     /// It finished: its result, staged last in `batch` with every artifact it staged, and no event.
     Done {
@@ -51,7 +51,8 @@ pub enum ResumeInput {
 
 /// An effect a run asks its host for: a request of a kind, as its plain bytes (ADR-0064, §7).
 ///
-/// The seam Layer 3's capabilities go through: in Layers 1 and 2 a driver refuses every one.
+/// A sampled program asks through [`Env::effect`](crate::Env::effect); a driver answers its clock's itself, relays any
+/// other to the handler registered for its kind, and refuses one nothing serves, or any a pure program asks for.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 pub struct EffectCall {
     /// The key of the request's kind.

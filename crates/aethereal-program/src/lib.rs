@@ -3,10 +3,11 @@
 //!
 //! A program is not an actor: it holds no state, has no address, and its module imports nothing. It is named by a
 //! [`ProgramRef`], its bundle's `.wasm` bytes as a [`Blob`](aethereal_journal::Blob) and its [`ProgramName`] in it,
-//! and declares a [`Mode`]: a [`Pure`](Mode::Pure) program's result is reused for the same program and input. Each run
-//! is recorded in the journal as a [`Requested`] entry and at most one terminal entry it caused: a [`Transition`], a
-//! [`Memoized`] reuse, or a [`Fault`]. The pure folds [`Memo`] and [`Pending`] read those entries back, from `&Entry`
-//! alone.
+//! and declares its mode as a type, [`Pure`] or [`Sampled`], written into its manifest as a [`Mode`]: a pure program's
+//! result is reused for the same program and input, and only a sampled one calls on [`Effect`]s, the driver's clock
+//! among them. Each run is recorded in the journal as a [`Requested`] entry and at most one terminal entry it caused: a
+//! [`Transition`], a [`Memoized`] reuse, or a [`Fault`]. The pure folds [`Memo`] and [`Pending`] read those entries
+//! back, from `&Entry` alone.
 //!
 //! An author implements [`Program`], reading and staging through its [`Env`], and lists a module's programs once with
 //! [`bundle!`]. A [`Run`] polls a program's future on one thread, yielding a [`Step`] each time it waits for a read and
@@ -29,11 +30,13 @@ extern crate std;
 
 #[cfg(feature = "driver")]
 mod driver;
+mod effect;
 mod env;
 mod event;
 mod fold;
 pub mod guest;
 mod manifest;
+mod mode;
 mod name;
 mod program;
 mod run;
@@ -45,16 +48,19 @@ mod wire;
 
 #[cfg(feature = "driver")]
 pub use driver::{
-    Appending, BundleDescribed, Call, Called, DescribeBundle, Driver, DriverConfig, DriverSettings, ExecutionLimits,
-    ExecutionStep, Executor, Fetching, Heading, PagingLog, ResumeRun, StartRun, Stepped, Stepping, Suspended,
-    SuspendedRun, Unfit, Unfolded, Unheaded, Unput,
+    Appending, BundleDescribed, Call, Called, DescribeBundle, Driver, DriverConfig, DriverSettings, EffectHandled,
+    EffectHandler, ExecutionLimits, ExecutionStep, Executor, Fetching, HandleEffect, Heading, PagingLog,
+    RegisterCapability, Relaying, ResumeRun, Resumed, Sleeping, StartRun, Stepped, Stepping, Suspended, SuspendedRun,
+    Unfit, Unfolded, Unheaded, Unput,
 };
+pub use effect::{ClockNow, ClockTime, ClockUntil, Effect, EffectError};
 pub use env::{Env, ReadError};
 pub use event::{Fault, FaultReason, Memoized, Mode, ProgramRef, Requested, Transition};
 pub use fold::{FoldError, Memo, Pending};
 pub use manifest::{
     BundleManifest, ManifestError, ProgramManifest, SECTION_NAME, WasmError, read_manifest, read_wasm_section,
 };
+pub use mode::{ProgramMode, Pure, Sampled};
 pub use name::{ProgramName, ProgramNameError};
 pub use program::{FaultError, Program};
 pub use run::Run;
@@ -71,7 +77,7 @@ pub use wire::{EffectCall, EffectResult, ResumeInput, StartRequest, Step};
 ///
 /// ```rust
 /// use aethereal_data::Plain;
-/// use aethereal_program::{Env, FaultError, Mode, Program, ProgramName};
+/// use aethereal_program::{Env, FaultError, Program, ProgramName, Pure};
 ///
 /// #[derive(Plain)]
 /// #[kind(name = "example.bundle.count")]
@@ -82,7 +88,7 @@ pub use wire::{EffectCall, EffectResult, ResumeInput, StartRequest, Step};
 ///
 /// impl Program for Increment {
 ///     const NAME: ProgramName = ProgramName::new("increment");
-///     const MODE: Mode = Mode::Pure;
+///     type Mode = Pure;
 ///     type Input = Count;
 ///     type Result = Count;
 ///
@@ -98,7 +104,7 @@ pub use wire::{EffectCall, EffectResult, ResumeInput, StartRequest, Step};
 ///
 /// ```compile_fail
 /// use aethereal_data::Plain;
-/// use aethereal_program::{Env, FaultError, Mode, Program, ProgramName};
+/// use aethereal_program::{Env, FaultError, Program, ProgramName, Pure};
 ///
 /// #[derive(Plain)]
 /// #[kind(name = "example.bundle.count")]
@@ -109,7 +115,7 @@ pub use wire::{EffectCall, EffectResult, ResumeInput, StartRequest, Step};
 ///
 /// impl Program for Increment {
 ///     const NAME: ProgramName = ProgramName::new("step");
-///     const MODE: Mode = Mode::Pure;
+///     type Mode = Pure;
 ///     type Input = Count;
 ///     type Result = Count;
 ///
@@ -123,7 +129,7 @@ pub use wire::{EffectCall, EffectResult, ResumeInput, StartRequest, Step};
 ///
 /// impl Program for Decrement {
 ///     const NAME: ProgramName = ProgramName::new("step");
-///     const MODE: Mode = Mode::Pure;
+///     type Mode = Pure;
 ///     type Input = Count;
 ///     type Result = Count;
 ///

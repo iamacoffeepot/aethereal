@@ -7,8 +7,8 @@ use aethereal_actor::Answered;
 use aethereal_chassis_headless::Headless;
 use aethereal_data::{Budget, Kind, KindId, Plain, from_bytes, to_bytes};
 use aethereal_guest_program::{
-    Double, Doubled, Echoed, Number, Numbers, OOM_BYTES_PER_UNIT, Oom, Orphan, PanicTrap, Report, SampledEcho, Spin,
-    Sum, SumRefs, VERBOSE_BYTES, Verbose, verbose_detail,
+    ClockEcho, Clocked, Double, Doubled, Echoed, Number, Numbers, OOM_BYTES_PER_UNIT, Oom, Orphan, PanicTrap, Report,
+    SampledEcho, Spin, Sum, SumRefs, VERBOSE_BYTES, Verbose, verbose_detail,
 };
 use aethereal_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, ErasedRef, GetHead, HeadIs, Journal,
@@ -207,6 +207,7 @@ fn a_bundle_is_described_from_its_section_as_its_programs_declare() -> Result<()
             ProgramManifest::of::<PanicTrap>(),
             ProgramManifest::of::<SampledEcho>(),
             ProgramManifest::of::<Verbose>(),
+            ProgramManifest::of::<ClockEcho>(),
         ],
     };
     assert_eq!(described, declared);
@@ -355,6 +356,25 @@ fn a_sampled_program_runs_again_each_time_it_is_called() -> Result<(), Unheard> 
     let entries = log(&mut harness)?;
     assert_eq!(events::<Transition>(&entries).len(), 2);
     assert!(events::<Memoized>(&entries).is_empty());
+
+    Ok(())
+}
+
+#[test]
+fn a_sampled_run_reads_and_sleeps_on_its_drivers_clock_and_commits_what_it_read() -> Result<(), Unheard> {
+    // Catches a clock effect the real module cannot ask across its boundary, or the driver cannot answer, and a sleep
+    // that resumes its run before the wall time reaches its deadline.
+    let dir = Dir::new("clock");
+    let mut harness = engine(&dir, settings())?;
+    let (bundle, numbers) = seed(&mut harness, wasm(), &[10])?;
+
+    let Called::Transition { seq, result } = call::<ClockEcho>(&mut harness, bundle, numbers[0])? else {
+        panic!("the run finishes");
+    };
+    let Clocked { before, after } = artifact::<Clocked>(&mut harness, result)?;
+    assert!(after >= before + 10, "it woke at {after}, short of {before} and 10 milliseconds");
+    let entries = log(&mut harness)?;
+    assert!(events::<Transition>(&entries).iter().any(|(at, ..)| *at == seq));
 
     Ok(())
 }

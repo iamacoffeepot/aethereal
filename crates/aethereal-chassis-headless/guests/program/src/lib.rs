@@ -1,10 +1,10 @@
 //! A bundle of programs the headless chassis's tests run under its executor: one for each way a run ends, finishing,
 //! reading, staging what its result does not reach, burning its fuel, outgrowing its memory, trapping, and failing at
-//! length (ADR-0064).
+//! length, and one that reads and sleeps on its driver's clock (ADR-0064).
 
 use aethereal_data::Plain;
 use aethereal_journal::Ref;
-use aethereal_program::{Env, FaultError, Mode, Program, ProgramName};
+use aethereal_program::{Env, FaultError, Program, ProgramName, Pure, Sampled};
 use core::hint::black_box;
 
 /// A program's input: one number.
@@ -56,9 +56,9 @@ pub struct Double;
 
 impl Program for Double {
     const NAME: ProgramName = ProgramName::new("double");
-    const MODE: Mode = Mode::Pure;
     const DOC: &'static str = "Doubles a number.";
 
+    type Mode = Pure;
     type Input = Number;
     type Result = Doubled;
 
@@ -74,9 +74,9 @@ pub struct SumRefs;
 
 impl Program for SumRefs {
     const NAME: ProgramName = ProgramName::new("sum-refs");
-    const MODE: Mode = Mode::Pure;
     const DOC: &'static str = "Sums the numbers it names, reporting the sum.";
 
+    type Mode = Pure;
     type Input = Numbers;
     type Result = Report;
 
@@ -97,8 +97,8 @@ pub struct Orphan;
 
 impl Program for Orphan {
     const NAME: ProgramName = ProgramName::new("orphan");
-    const MODE: Mode = Mode::Pure;
 
+    type Mode = Pure;
     type Input = Number;
     type Result = Doubled;
 
@@ -114,8 +114,8 @@ pub struct Spin;
 
 impl Program for Spin {
     const NAME: ProgramName = ProgramName::new("spin");
-    const MODE: Mode = Mode::Pure;
 
+    type Mode = Pure;
     type Input = Number;
     type Result = Doubled;
 
@@ -135,8 +135,8 @@ pub struct Oom;
 
 impl Program for Oom {
     const NAME: ProgramName = ProgramName::new("oom");
-    const MODE: Mode = Mode::Pure;
 
+    type Mode = Pure;
     type Input = Number;
     type Result = Doubled;
 
@@ -154,8 +154,8 @@ pub struct PanicTrap;
 
 impl Program for PanicTrap {
     const NAME: ProgramName = ProgramName::new("panic-trap");
-    const MODE: Mode = Mode::Pure;
 
+    type Mode = Pure;
     type Input = Number;
     type Result = Doubled;
 
@@ -179,8 +179,8 @@ pub struct Verbose;
 
 impl Program for Verbose {
     const NAME: ProgramName = ProgramName::new("verbose");
-    const MODE: Mode = Mode::Pure;
 
+    type Mode = Pure;
     type Input = Number;
     type Result = Doubled;
 
@@ -195,14 +195,42 @@ pub struct SampledEcho;
 
 impl Program for SampledEcho {
     const NAME: ProgramName = ProgramName::new("sampled-echo");
-    const MODE: Mode = Mode::Sampled;
 
+    type Mode = Sampled;
     type Input = Number;
     type Result = Echoed;
 
-    async fn run(&self, input: &Number, _: &mut Env) -> Result<Echoed, FaultError> {
+    async fn run(&self, input: &Number, _: &mut Env<Sampled>) -> Result<Echoed, FaultError> {
         Ok(Echoed { value: input.value })
     }
 }
 
-aethereal_program::bundle!(Double, SumRefs, Orphan, Spin, Oom, PanicTrap, SampledEcho, Verbose);
+/// What [`ClockEcho`] read of its driver's clock: the wall time it asked, and the wall time it woke at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.program_guest.clocked")]
+pub struct Clocked {
+    pub before: u64,
+    pub after: u64,
+}
+
+/// Reads the wall time, then sleeps until as many milliseconds past it as its number says.
+#[derive(Default)]
+pub struct ClockEcho;
+
+impl Program for ClockEcho {
+    const NAME: ProgramName = ProgramName::new("clock-echo");
+    const DOC: &'static str = "Reads the clock, and sleeps as many milliseconds past it as its number says.";
+
+    type Mode = Sampled;
+    type Input = Number;
+    type Result = Clocked;
+
+    async fn run(&self, input: &Number, env: &mut Env<Sampled>) -> Result<Clocked, FaultError> {
+        let before = env.now().await?;
+        let after = env.sleep_until(before.saturating_add(u64::from(input.value))).await?;
+
+        Ok(Clocked { before, after })
+    }
+}
+
+aethereal_program::bundle!(Double, SumRefs, Orphan, Spin, Oom, PanicTrap, SampledEcho, Verbose, ClockEcho);

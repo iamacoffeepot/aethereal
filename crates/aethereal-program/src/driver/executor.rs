@@ -64,7 +64,8 @@ pub enum ExecutionStep {
         /// The artifacts it reads.
         targets: Vec<ErasedRef>,
     },
-    /// The run waits for an effect its host mediates: answered from Layer 3 on, and refused before.
+    /// The run waits for an effect its host mediates: answered by the driver's clock or a capability's handler, or
+    /// refused.
     NeedEffect {
         /// The run, suspended.
         run: SuspendedRun,

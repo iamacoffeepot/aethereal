@@ -4,12 +4,17 @@
 mod lane;
 mod runs;
 
+mod effects;
+
 use super::SuspendedRun;
 use super::jobs::{Stepped, Stepping};
-use super::mail::{BundleDescribed, Call, Called, DescribeBundle};
+use super::mail::{BundleDescribed, Call, Called, DescribeBundle, EffectHandled, EffectHandler, RegisterCapability};
 use super::settings::DriverConfig;
-use crate::{BundleManifest, FaultReason, Memo, Pending, Requested};
-use aethereal_actor::{Answered, Beginning, Bytes, Fault, Handle, Held, Later, Level, Stop, Turn, Utf8, actor, path};
+use crate::{BundleManifest, FaultReason, Memo, Mode, Pending, Requested};
+use aethereal_actor::{
+    Answered, Beginning, Bytes, Ended, Fault, Handle, Held, JobId, Later, Level, ProtocolRef, Slept, Stop, Turn, Utf8,
+    actor, path,
+};
 use aethereal_data::{Bound, Budget, DecodeError, Digest, KindId, KindKey, Plain, Str, from_bytes, to_bytes};
 use aethereal_journal::framing::BYTES_PER_WRITTEN;
 use aethereal_journal::{
@@ -30,6 +35,13 @@ use core::mem;
 /// with [`verify_output`](crate::verify_output) before it commits, as a [`Transition`](crate::Transition), a
 /// [`Memoized`](crate::Memoized), or a [`Fault`](crate::Fault) caused by the request.
 ///
+/// A sampled run that asks for an effect is served by the driver's own clock, [`ClockNow`](crate::ClockNow) and
+/// [`ClockUntil`](crate::ClockUntil), or relayed to the [`EffectHandler`] registered for its kind with
+/// [`RegisterCapability`], and resumed with the reply; an effect nothing serves, or any a pure program asks for, fails
+/// its run as a [`DisallowedEffect`](crate::FaultReason::DisallowedEffect). A run that waits on its clock or a handler
+/// is held suspended, at most `most_suspended_runs` at once, and is not among the `most_concurrent_runs` in flight, so
+/// runs that wait do not keep others from running.
+///
 /// An actor asks it to [`Call`] a program, which it appends as a request and answers once that request's terminal
 /// entry commits, and to [`DescribeBundle`], answered from the bundle's section without running it.
 #[derive(Bound)]
@@ -47,8 +59,14 @@ pub struct Driver {
     pending: Pending,
     /// The requests waiting for a run, by their position, in the order they were made.
     queue: VecDeque<Seq>,
-    /// The runs in flight, each by its number.
+    /// The runs begun and not yet committed, each by its number: in flight, suspended on an effect, or waiting.
     runs: BTreeMap<u64, Running>,
+    /// The runs in flight that wait for a place among the suspended, in the order they asked.
+    blocked: VecDeque<u64>,
+    /// The suspended runs whose effect was answered, waiting for a place in flight, in the order answered.
+    woken: VecDeque<u64>,
+    /// The handler of each effect's request kind registered, by the kind's id.
+    capabilities: BTreeMap<KindId, ProtocolRef<EffectHandler>>,
     /// What it knows of each bundle it has read, by its digest.
     bundles: BTreeMap<Digest, Bundle>,
     /// The appends waiting for the lane, in the order made, and the one in it.
@@ -104,11 +122,13 @@ struct Running {
     stage: Stage,
 }
 
-/// The kind a program declares it makes, which its output is checked against.
+/// What a program's manifest declares that its run is held to: the kind it makes, which its output is checked against,
+/// and its mode, which says whether it may ask for effects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 struct Declares {
     kind_key: KindKey,
     kind_id: KindId,
+    mode: Mode,
 }
 
 /// Where a run stands.
@@ -124,10 +144,57 @@ enum Stage {
     Wasm { result: Declares, input: Bytes },
     /// It waits for its reads of `targets`, each answered into its slot, holding the run the executor suspended.
     Reading { result: Declares, run: Handle<SuspendedRun>, targets: Vec<ErasedRef>, slots: Vec<Slot> },
-    /// It is resumed with what it read.
+    /// It is resumed with what it read, or its effect's reply.
     Resuming { result: Declares },
+    /// It asked for an effect that holds it suspended, and waits for a place among the suspended, in flight still.
+    Blocked { result: Declares, run: Handle<SuspendedRun>, parking: Parking },
+    /// It sleeps until the wall time `deadline_millis`, on the job `sleep`.
+    Sleep { result: Declares, run: Handle<SuspendedRun>, deadline_millis: u64, sleep: JobId },
+    /// Its effect is relayed to the handler registered for its kind.
+    Relay { result: Declares, run: Handle<SuspendedRun> },
+    /// Its effect was answered with `reply`, the plain bytes of an [`EffectResult`](crate::EffectResult), and it waits
+    /// for a place in flight.
+    Woken { result: Declares, run: Handle<SuspendedRun>, reply: Bytes },
     /// What it came to is being committed.
     Committing,
+}
+
+/// What a run's place counts against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// The runs in flight, `most_concurrent_runs`.
+    Flight,
+    /// The runs held suspended on an effect, `most_suspended_runs`.
+    Suspended,
+    /// Neither: it waits for a place in flight.
+    Waiting,
+}
+
+impl Stage {
+    /// What its run's place counts against.
+    const fn place(&self) -> Place {
+        match self {
+            Self::Sleep { .. } | Self::Relay { .. } => Place::Suspended,
+            Self::Woken { .. } => Place::Waiting,
+            Self::Bundle
+            | Self::Input { .. }
+            | Self::Starting { .. }
+            | Self::Wasm { .. }
+            | Self::Reading { .. }
+            | Self::Resuming { .. }
+            | Self::Blocked { .. }
+            | Self::Committing => Place::Flight,
+        }
+    }
+}
+
+/// An effect that holds its run suspended until it is answered.
+#[derive(Bound)]
+enum Parking {
+    /// The clock's wake at the wall time `deadline_millis`.
+    Sleep { deadline_millis: u64 },
+    /// An effect of the request kind `kind_id`, its call's plain bytes `call`, for the handler registered for it.
+    Relay { kind_id: KindId, call: Bytes },
 }
 
 /// Whether a start handed the executor the bundle's bytes.
@@ -244,6 +311,20 @@ pub struct PagingLog;
 #[kind(name = "aether.program.appending")]
 pub struct Appending;
 
+/// What the driver keeps for the sleep of the run `number` on its clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.program.sleeping")]
+pub struct Sleeping {
+    pub number: u64,
+}
+
+/// What the driver keeps for the effect of the run `number` it relayed to a handler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.program.relaying")]
+pub struct Relaying {
+    pub number: u64,
+}
+
 /// What the driver keeps for a read of an artifact: what it read it for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.program.fetching")]
@@ -276,6 +357,9 @@ impl Driver {
             pending: Pending::new(),
             queue: VecDeque::new(),
             runs: BTreeMap::new(),
+            blocked: VecDeque::new(),
+            woken: VecDeque::new(),
+            capabilities: BTreeMap::new(),
             bundles: BTreeMap::new(),
             commits: VecDeque::new(),
             lane: Lane::Idle,
@@ -320,8 +404,35 @@ impl Driver {
         self.follow(turn)
     }
 
-    /// The program is stopping: every run the driver holds suspended is let go, and every call waiting is answered
-    /// unavailable.
+    /// Serves the effects of a request kind with a handler, which the driver watches: one of its own clock's kinds is
+    /// refused.
+    #[tell]
+    fn register_capability(
+        &mut self,
+        RegisterCapability { kind_id, handler }: RegisterCapability,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if effects::is_clock(kind_id) {
+            turn.log(Level::Warn, format_args!("the driver's clock is its own, and is not registered"));
+            return Ok(());
+        }
+        turn.watch(handler);
+        self.capabilities.insert(kind_id, handler);
+
+        Ok(())
+    }
+
+    /// A handler ended: the kinds it served are served no more. A run whose effect it held is answered that its ask
+    /// was not, and fails.
+    #[ended]
+    fn ended(&mut self, ended: Ended) -> Result<(), Fault> {
+        self.capabilities.retain(|_, handler| handler.erase() != ended.actor());
+
+        Ok(())
+    }
+
+    /// The program is stopping: every run the driver holds suspended is let go, its sleep cancelled, and every call
+    /// waiting is answered unavailable.
     #[on]
     fn stop(&mut self, _: Stop, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let calls = match mem::replace(&mut self.phase, Phase::Stopping) {
@@ -337,6 +448,8 @@ impl Driver {
         for running in mem::take(&mut self.runs).into_values() {
             release(running.stage, turn)?;
         }
+        self.blocked.clear();
+        self.woken.clear();
 
         Ok(())
     }
@@ -409,6 +522,28 @@ impl Driver {
     }
 
     #[answer]
+    fn slept(
+        &mut self,
+        (answered, Sleeping { number }): (Answered<Slept>, Sleeping),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.woke(number, &answered, turn)?;
+
+        self.pump(turn)
+    }
+
+    #[answer]
+    fn handled(
+        &mut self,
+        (answered, Relaying { number }): (Answered<EffectHandled>, Relaying),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.relayed(number, answered, turn)?;
+
+        self.pump(turn)
+    }
+
+    #[answer]
     fn stepped(
         &mut self,
         (answered, Stepping { number }): (Answered<Stepped>, Stepping),
@@ -420,12 +555,26 @@ impl Driver {
     }
 }
 
-/// Lets go of the run `stage` holds suspended, when it holds one: given and carried by no mail, it is dropped as the
-/// turn ends, and with it all the run holds, as the driver's log records (ADR-0010).
+/// Lets go of the run `stage` holds suspended, when it holds one, cancelling its sleep: given and carried by no mail, it
+/// is dropped as the turn ends, and with it all the run holds, as the driver's log records (ADR-0010).
 fn release(stage: Stage, turn: &mut Turn<'_, Driver>) -> Result<(), Fault> {
-    if let Stage::Reading { run, .. } = stage {
-        let _dropped = turn.give(run)?;
-    }
+    let run = match stage {
+        Stage::Sleep { run, sleep, .. } => {
+            turn.cancel(sleep);
+            run
+        }
+        Stage::Reading { run, .. }
+        | Stage::Blocked { run, .. }
+        | Stage::Relay { run, .. }
+        | Stage::Woken { run, .. } => run,
+        Stage::Bundle
+        | Stage::Input { .. }
+        | Stage::Starting { .. }
+        | Stage::Wasm { .. }
+        | Stage::Resuming { .. }
+        | Stage::Committing => return Ok(()),
+    };
+    let _dropped = turn.give(run)?;
 
     Ok(())
 }
@@ -440,6 +589,6 @@ fn pack(batch: &Batch, turn: &mut Turn<'_, Driver>) -> Result<Bytes, Fault> {
 }
 
 /// The `T` that the plain bytes `bytes` hold, within the budget a value read back from its bytes is allowed.
-fn unpack<T: Plain>(bytes: &[u8]) -> Result<T, DecodeError> {
+pub fn unpack<T: Plain>(bytes: &[u8]) -> Result<T, DecodeError> {
     from_bytes::<T>(bytes, &mut Budget::new(bytes.len().saturating_mul(BYTES_PER_WRITTEN)))
 }

@@ -1,6 +1,6 @@
 //! `Program`: what an author implements, and how it says it failed (ADR-0064, §4).
 
-use crate::{Env, Mode, ProgramName, ReadError};
+use crate::{Env, ProgramMode, ProgramName, ReadError};
 use aethereal_data::{Decode, Encode, EncodeError, Kind};
 use aethereal_journal::Journaled;
 use alloc::string::{String, ToString};
@@ -12,24 +12,31 @@ use core::future::Future;
 /// result artifact (ADR-0064).
 ///
 /// It is stateless: each run is made with [`Default`], so it holds nothing but its configuration in code. A run reads
-/// only through its [`Env`], each read a round trip to its host, so a program that reads nothing never awaits. An
+/// only through its [`Env`], each read a round trip to its host, so a program that reads nothing never awaits. Its
+/// [`Mode`](Program::Mode), [`Pure`](crate::Pure) or [`Sampled`](crate::Sampled), is its determinism contract, and
+/// says what its environment offers: only a sampled program's calls on effects, the clock among them. An
 /// outcome its downstream reacts to, a build that failed among them, belongs in its result; returning a [`FaultError`]
 /// says the run itself failed.
 pub trait Program: Default {
     /// Its name within its bundle.
     const NAME: ProgramName;
-    /// Its determinism contract.
-    const MODE: Mode;
     /// What it does, for a reader of its bundle's manifest.
     const DOC: &'static str = "";
 
+    /// Its determinism contract, and what its environment offers: [`Pure`](crate::Pure) or
+    /// [`Sampled`](crate::Sampled).
+    type Mode: ProgramMode;
     /// The kind it runs on.
     type Input: Kind + Decode<Journaled>;
     /// The kind it makes.
     type Result: Kind + Encode<Journaled>;
 
     /// Runs on `input`, reading and staging through `env`.
-    fn run(&self, input: &Self::Input, env: &mut Env) -> impl Future<Output = Result<Self::Result, FaultError>>;
+    fn run(
+        &self,
+        input: &Self::Input,
+        env: &mut Env<Self::Mode>,
+    ) -> impl Future<Output = Result<Self::Result, FaultError>>;
 }
 
 /// A run that failed, and what failed, for its [`Fault`](crate::Fault)'s detail (ADR-0064).

@@ -1,6 +1,6 @@
 //! Kinds, programs, and values the tests share.
 
-use crate::{Env, FaultError, Mode, Program, ProgramName, ProgramRef};
+use crate::{Env, FaultError, Program, ProgramName, ProgramRef, Pure, Sampled};
 use aethereal_data::{Budget, Encode, Kind, KindId, Plain, Writer, from_bytes, to_bytes};
 use aethereal_journal::{Batch, Blob, Cause, Citations, Entry, ErasedRef, Journaled, Ref, Seq};
 use alloc::vec;
@@ -50,9 +50,9 @@ pub struct Double;
 
 impl Program for Double {
     const NAME: ProgramName = ProgramName::new("double");
-    const MODE: Mode = Mode::Pure;
     const DOC: &'static str = "Doubles a number.";
 
+    type Mode = Pure;
     type Input = Number;
     type Result = Doubled;
 
@@ -69,12 +69,12 @@ pub struct SumAll;
 
 impl Program for SumAll {
     const NAME: ProgramName = ProgramName::new("sum-all");
-    const MODE: Mode = Mode::Sampled;
 
+    type Mode = Sampled;
     type Input = Numbers;
     type Result = Sum;
 
-    async fn run(&self, input: &Numbers, env: &mut Env) -> Result<Sum, FaultError> {
+    async fn run(&self, input: &Numbers, env: &mut Env<Sampled>) -> Result<Sum, FaultError> {
         let mut total = 0_u32;
         let mut parts = Vec::new();
         for read in env.read_all(&input.numbers).await {
@@ -91,18 +91,45 @@ impl Program for SumAll {
     }
 }
 
+/// What a [`Clocked`] run read of the clock: the time it asked, and the time it woke at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.program.waited")]
+pub struct Waited {
+    pub asked: u64,
+    pub woke: u64,
+}
+
+/// Reads the clock, then sleeps until as many milliseconds past it as its number says.
+#[derive(Default)]
+pub struct Clocked;
+
+impl Program for Clocked {
+    const NAME: ProgramName = ProgramName::new("clocked");
+
+    type Mode = Sampled;
+    type Input = Number;
+    type Result = Waited;
+
+    async fn run(&self, input: &Number, env: &mut Env<Sampled>) -> Result<Waited, FaultError> {
+        let asked = env.now().await?;
+        let woke = env.sleep_until(asked.saturating_add(u64::from(input.value))).await?;
+
+        Ok(Waited { asked, woke })
+    }
+}
+
 /// Awaits what nothing ever answers: a future its environment did not make.
 #[derive(Default)]
 pub struct Stall;
 
 impl Program for Stall {
     const NAME: ProgramName = ProgramName::new("stall");
-    const MODE: Mode = Mode::Sampled;
 
+    type Mode = Sampled;
     type Input = Number;
     type Result = Doubled;
 
-    async fn run(&self, _: &Number, _: &mut Env) -> Result<Doubled, FaultError> {
+    async fn run(&self, _: &Number, _: &mut Env<Sampled>) -> Result<Doubled, FaultError> {
         pending().await
     }
 }
