@@ -24,6 +24,7 @@ members = [
     "crates/aethereal-pace",
     "crates/aethereal-process",
     "crates/aethereal-program",
+    "crates/aethereal-quine",
     "crates/aethereal-reactor",
     "crates/aethereal-render",
     "crates/aethereal-sessions",
@@ -62,6 +63,7 @@ default-members = [
     "crates/aethereal-pace",
     "crates/aethereal-process",
     "crates/aethereal-program",
+    "crates/aethereal-quine",
     "crates/aethereal-reactor",
     "crates/aethereal-render",
     "crates/aethereal-sessions",
@@ -75,7 +77,7 @@ default-members = [
 ]
 # The guest and the bundle of programs the headless chassis's tests run: built for wasm32 apart from the workspace by the
 # chassis's build script, and path dependencies of its tests, for their types.
-exclude = ["crates/aethereal-chassis-headless/guests/echo", "crates/aethereal-chassis-headless/guests/program", "fuzz"]
+exclude = ["crates/aethereal-chassis-headless/guests/echo", "crates/aethereal-chassis-headless/guests/program", "crates/aethereal-quine/runtime", "fuzz"]
 
 [workspace.package]
 version = "0.1.0"

@@ -48,6 +48,7 @@ struct LintStep {
 const NO_ENV: &[(&str, &str)] = &[];
 const DENY_RUSTDOC_WARNINGS: &[(&str, &str)] = &[("RUSTDOCFLAGS", "-D warnings")];
 const ECHO_MANIFEST: &str = "crates/aethereal-chassis-headless/guests/echo/Cargo.toml";
+const QUINE_RUNTIME_MANIFEST: &str = "crates/aethereal-quine/runtime/Cargo.toml";
 
 impl Job {
     /// Every job, in the order a bare `check` runs them: the lints first, as they fail soonest.
@@ -75,6 +76,10 @@ impl Job {
                 LintStep { args: &["fmt", "--all", "--", "--check"], env: NO_ENV },
                 // Excluded from the workspace because the headless chassis builds it separately for wasm32.
                 LintStep { args: &["fmt", "--manifest-path", ECHO_MANIFEST, "--all", "--", "--check"], env: NO_ENV },
+                LintStep {
+                    args: &["fmt", "--manifest-path", QUINE_RUNTIME_MANIFEST, "--all", "--", "--check"],
+                    env: NO_ENV,
+                },
             ],
             Self::Deny => &[LintStep { args: &["deny", "check"], env: NO_ENV }],
             Self::Clippy => &[
@@ -138,6 +143,21 @@ impl Job {
                         "clippy",
                         "--manifest-path",
                         ECHO_MANIFEST,
+                        "--all-targets",
+                        "--target",
+                        "wasm32-unknown-unknown",
+                        "--",
+                        "-D",
+                        "warnings",
+                    ],
+                    env: NO_ENV,
+                },
+                // Excluded from the workspace: lint Quine's pre-compiled wasm32 runtime shell explicitly.
+                LintStep {
+                    args: &[
+                        "clippy",
+                        "--manifest-path",
+                        QUINE_RUNTIME_MANIFEST,
                         "--all-targets",
                         "--target",
                         "wasm32-unknown-unknown",
