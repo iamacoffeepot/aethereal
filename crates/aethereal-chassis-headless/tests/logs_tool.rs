@@ -19,7 +19,7 @@ const WALK_BYTES: usize = 1 << 20;
 #[kind(name = "aether.test.logs.say")]
 struct Say {
     level: LogLevel,
-    text: String,
+    text: Str,
 }
 
 /// Tells the talker to fail its turn, and so end.
@@ -147,7 +147,7 @@ fn said(level: LogLevel, text: &str) -> (LogLevel, LoggedEntry) {
 fn say(harness: &mut Harness<Headless>, lines: &[(LogLevel, &str)]) -> Result<(), Unheard> {
     let talker = harness.root::<Talker>();
     for (level, text) in lines {
-        harness.tell(talker, &Say { level: *level, text: String::from(*text) })?;
+        harness.tell(talker, &Say { level: *level, text: Str::copy_str(text) })?;
     }
     harness.step();
 

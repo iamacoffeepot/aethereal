@@ -1,6 +1,6 @@
 //! A file's path within a namespace (ADR-0032).
 
-use crate::plain::write_text;
+use crate::plain::{read_text, write_text};
 use crate::{Boundary, Decode, DecodeError, Element, Encode, EncodeError, Key, Plain, Reader, Schema, Shape, Writer};
 use alloc::borrow::Cow;
 use alloc::string::String;
@@ -133,7 +133,7 @@ impl<B: Boundary> Encode<B> for FilePath {
 
 impl<B: Boundary> Decode<B> for FilePath {
     fn decode(input: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
-        Self::parse(String::decode(input)?)
+        Self::parse(read_text(input)?)
     }
 }
 

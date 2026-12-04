@@ -1,7 +1,8 @@
 //! `Journaled`: the boundary that collects what a value cites as it is encoded (ADR-0063).
 
 use crate::ErasedRef;
-use aethereal_data::{Boundary, Element};
+use aethereal_data::{Boundary, Decode, DecodeError, Element, Encode, EncodeError, Reader, Writer, read_text};
+use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The boundary an event or artifact is written across into the journal (ADR-0063).
@@ -18,6 +19,22 @@ impl Boundary for Journaled {
 /// A byte vector crosses [`Journaled`]: a [`Blob`](crate::Blob) is the artifact of raw bytes, and its bytes are the
 /// journal's own to keep, not a blob of the engine's.
 impl Element<Journaled> for u8 {}
+
+/// A `String` crosses [`Journaled`]: an event's or an artifact's text is the journal's own to keep, as its bytes are,
+/// though it crosses nothing between actors (ADR-0062).
+impl Encode<Journaled> for String {
+    fn encode(&self, out: &mut Writer<'_, Journaled>) -> Result<(), EncodeError> {
+        self.as_str().encode(out)
+    }
+}
+
+impl Decode<Journaled> for String {
+    fn decode(input: &mut Reader<'_, Journaled>) -> Result<Self, DecodeError> {
+        read_text(input).map(Self::from)
+    }
+}
+
+impl Element<Journaled> for String {}
 
 /// What a writer offers a reference to an artifact being written: somewhere to report it (ADR-0063).
 ///

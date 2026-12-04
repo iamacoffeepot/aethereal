@@ -1572,7 +1572,7 @@ enum PlanEnd {
 #[kind(name = "test.http_stack.plan")]
 struct Plan {
     length: ResponseLength,
-    parts: Vec<String>,
+    parts: Vec<Str>,
     end: PlanEnd,
 }
 
@@ -1680,7 +1680,7 @@ impl Serve {
         };
         while let Some(part) = self.plan.parts.get(usize::try_from(next).unwrap_or(usize::MAX)) {
             self.most_credit = self.most_credit.max(streaming.credit());
-            let Ok(bytes) = turn.put(part.clone().into_bytes()) else {
+            let Ok(bytes) = turn.put(part.as_bytes()) else {
                 return Err(Fault::of_parts(KindId::of::<Self>(), Vec::new()));
             };
             match streaming.send(turn, ResponseBytes { bytes }) {
@@ -2035,7 +2035,7 @@ fn a_body_of_unknown_length_is_chunked_to_one_one_and_delimited_by_the_close_to_
     // Catches a chunked body's size lines or its last chunk written wrong; an empty part written as a chunk, which
     // ends the body early; a chunked body written to an HTTP/1.0 client, which reads no chunks, or its connection kept
     // with nothing to say where the body ends; and the next request on the connection read before the last chunk.
-    let parts = vec![String::from("hello "), String::new(), String::from("world")];
+    let parts = vec![text!("hello "), text!(""), text!("world")];
     let plan = Plan { length: ResponseLength::Unknown, parts, end: PlanEnd::Whole };
     let (mut harness, port) = sourcing(&plan, Shouts::No)?;
 
@@ -2064,8 +2064,8 @@ fn a_known_length_its_source_comes_short_of_or_runs_past_closes_the_connection_c
     // reads the next response as them; and one that ran past it written whole, so the client reads its end as the
     // next response.
     const ASKED: &[u8] = b"GET /a HTTP/1.1\r\n\r\n";
-    let short = Plan { length: ResponseLength::Known(10), parts: vec![String::from("12345")], end: PlanEnd::Whole };
-    let long = Plan { length: ResponseLength::Known(3), parts: vec![String::from("12345")], end: PlanEnd::Hold };
+    let short = Plan { length: ResponseLength::Known(10), parts: vec![text!("12345")], end: PlanEnd::Whole };
+    let long = Plan { length: ResponseLength::Known(3), parts: vec![text!("12345")], end: PlanEnd::Hold };
     let (mut shorted, short_port) = sourcing(&short, Shouts::No)?;
     let (mut lengthened, long_port) = sourcing(&long, Shouts::No)?;
 
@@ -2088,7 +2088,7 @@ fn a_known_length_its_source_comes_short_of_or_runs_past_closes_the_connection_c
 fn a_source_that_fails_midway_closes_the_connection_without_ending_the_body() -> Result<(), Unheard> {
     // Catches a failed source's body ended with its last chunk, which a client would take for the whole body, and a
     // connection kept open after a head whose status can no longer say the body broke.
-    let parts = vec![String::from("one "), String::from("two "), String::from("three")];
+    let parts = vec![text!("one "), text!("two "), text!("three")];
     let plan = Plan { length: ResponseLength::Unknown, parts, end: PlanEnd::Fail };
     let (mut harness, port) = sourcing(&plan, Shouts::No)?;
 
@@ -2109,7 +2109,7 @@ fn a_source_that_fails_midway_closes_the_connection_without_ending_the_body() ->
 fn a_streamed_responses_source_runs_no_more_than_its_window_ahead_of_what_is_written() -> Result<(), Unheard> {
     // Catches a part granted back to its source as the stack takes it as well as once it is written, which lets the
     // source run past its window, so a client that reads slowly no longer holds it back.
-    let parts = vec!["x".repeat(100); 60];
+    let parts = vec![Str::from_owned("x".repeat(100)); 60];
     let plan = Plan { length: ResponseLength::Unknown, parts, end: PlanEnd::Whole };
     let (mut harness, port) = sourcing(&plan, Shouts::No)?;
 
@@ -2132,7 +2132,7 @@ fn a_client_that_resets_mid_response_stops_its_source() -> Result<(), Unheard> {
     // Catches a source left sending to a connection that has gone, its stream never stopped, so it holds what it makes
     // the body from for ever. The client resets the connection, as a client does that closes with bytes it has not
     // read: one that only finished writing may still read its response, which is written on.
-    let parts = vec![String::from("some of the body"); 4];
+    let parts = vec![text!("some of the body"); 4];
     let plan = Plan { length: ResponseLength::Unknown, parts, end: PlanEnd::Hold };
     let (mut harness, port) = sourcing(&plan, Shouts::No)?;
     #[allow(clippy::disallowed_methods)] // The client is a native thread of its own, outside the engine.
@@ -2173,7 +2173,7 @@ fn a_head_request_is_written_its_head_alone_and_its_source_is_stopped_unread() -
     // Catches a body written in answer to a `HEAD`; its length left out of the head; and a source opened and left
     // waiting to be read, or never opened, so it never learns it will not be.
     // The source holds its body open once it has sent it, so it ends only when it is stopped.
-    let plan = Plan { length: ResponseLength::Known(5), parts: vec![String::from("hello")], end: PlanEnd::Hold };
+    let plan = Plan { length: ResponseLength::Known(5), parts: vec![text!("hello")], end: PlanEnd::Hold };
     let (mut harness, port) = sourcing(&plan, Shouts::No)?;
 
     let written = joined(&mut harness, raw(port, b"HEAD /a HTTP/1.1\r\nConnection: close\r\n\r\n"));
@@ -2209,7 +2209,7 @@ fn a_request_sent_after_a_streamed_body_is_read_once_that_body_ends_and_answered
 fn an_actor_layer_that_takes_a_streamed_body_rewrites_each_part_before_it_is_written() -> Result<(), Unheard> {
     // Catches a streamed part written before an actor layer that lists `OutboundPart` has passed it, or written as it
     // came rather than as the layer passed it; and the parts written out of order once a layer is asked about each.
-    let parts = vec![String::from("hello "), String::from("streamed "), String::from("world")];
+    let parts = vec![text!("hello "), text!("streamed "), text!("world")];
     let plan = Plan { length: ResponseLength::Known(20), parts, end: PlanEnd::Whole };
     let (mut harness, port) = sourcing(&plan, Shouts::Yes)?;
 
