@@ -10,6 +10,7 @@ mod state;
 mod tests;
 
 use crate::{AnsweredWith, Beneath, Declared, Handler, Spawner, StateSchema, TypeSegment, Unfit};
+use aethereal_data::constant::{count, put, text};
 use aethereal_data::{Budget, Keyed, KindId, KindName, Plain, SchemaNodes, Shape, from_bytes};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -215,41 +216,12 @@ const fn built(declared: &Declared) -> &'static Shape {
     }
 }
 
-/// Writes `bytes` at `at`, when `out` has room, and answers with where what follows them goes.
-const fn put(out: &mut [u8], at: usize, bytes: &[u8]) -> usize {
-    let fits = out.len() >= at + bytes.len();
-    if fits {
-        let mut index = 0;
-        while index < bytes.len() {
-            out[at + index] = bytes[index];
-            index += 1;
-        }
-    }
-
-    at + bytes.len()
-}
-
-/// A count or a selector: an unsigned 32-bit number, little-endian (ADR-0002).
-const fn count(out: &mut [u8], at: usize, count: usize) -> usize {
-    assert!(count <= u32::MAX as usize, "a section counts less than u32::MAX of anything");
-    #[allow(clippy::cast_possible_truncation, reason = "the count was checked to fit")]
-    put(out, at, &(count as u32).to_le_bytes())
-}
-
 const fn id(out: &mut [u8], at: usize, id: KindId) -> usize {
     put(out, at, &id.plain_bytes())
 }
 
 const fn name(out: &mut [u8], at: usize, name: &KindName) -> usize {
     text(out, at, name.as_str())
-}
-
-/// Text: a count, then that many bytes of UTF-8 (ADR-0002).
-const fn text(out: &mut [u8], at: usize, text: &str) -> usize {
-    let bytes = text.as_bytes();
-    let at = count(out, at, bytes.len());
-
-    put(out, at, bytes)
 }
 
 /// Writes the typed path to each type a type depends on: its last segment, then those above it to its root, as

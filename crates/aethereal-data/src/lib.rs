@@ -17,6 +17,7 @@ mod boundary;
 mod bounded_str;
 mod budget;
 pub mod config;
+pub mod constant;
 mod digest;
 mod ephemeral;
 mod error;

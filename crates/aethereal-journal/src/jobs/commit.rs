@@ -7,11 +7,6 @@ use aethereal_data::{Bound, Budget, KindId, KindKey, Plain, from_bytes};
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
-/// How many bytes a batch read back may allocate for each byte it is written in: a value in memory is larger than its
-/// bytes by a bounded factor (a count of 4 bytes stands for a vector of 24, an erased reference of 48 is one of 48),
-/// and no factor of a batch's types reaches this.
-const BYTES_PER_WRITTEN: usize = 16;
-
 /// Checks the batch packed in `batch` and appends it after `expect_head` through the host's vault. Private to this
 /// crate, so every append is checked, and one at a time.
 #[derive(Bound)]
@@ -68,7 +63,7 @@ struct Checked {
 /// schema it holds that describes it, and every artifact named by the digest of its own framed bytes. The bounds are
 /// checked before its shape, so a batch too large is answered so whatever else is wrong with it.
 fn check(bytes: &[u8], config: JournalConfig) -> Result<Checked, Appended> {
-    let mut budget = Budget::new(bytes.len().saturating_mul(BYTES_PER_WRITTEN));
+    let mut budget = Budget::new(bytes.len().saturating_mul(framing::BYTES_PER_WRITTEN));
     let batch = from_bytes::<Batch>(bytes, &mut budget).map_err(|_| Appended::Malformed)?;
     let (artifacts, events, schemas) = batch.into_parts();
 

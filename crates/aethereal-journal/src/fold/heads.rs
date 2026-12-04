@@ -1,6 +1,6 @@
 //! `Heads`: where each head points, folded from its moves (ADR-0063).
 
-use super::{FoldError, next_after};
+use super::FoldError;
 use crate::{Entry, ErasedRef, Head, HeadMoved, Ref, Seq, Symbol};
 use aethereal_data::{Budget, Kind, KindId, KindKey, from_bytes};
 use alloc::collections::BTreeMap;
@@ -32,7 +32,7 @@ impl Heads {
     /// Applies `entry`, the one after the cursor: a head move binds its head, and any other entry only moves the
     /// cursor. A refused entry leaves the fold as it was.
     pub fn apply(&mut self, entry: &Entry) -> Result<(), FoldError> {
-        let seq = next_after(self.cursor, entry)?;
+        let seq = entry.follows(self.cursor)?;
 
         if entry.kind_key == HeadMoved::KEY {
             let moved = read_move(seq, entry)?;

@@ -18,9 +18,16 @@
 //! it [`Listen`] to be told [`Advanced`] as the log moves on. Its work is done through the host's [`Vault`], a service
 //! a native host serves its jobs (ADR-0034): the crate itself knows nothing of what the ledger records, and does no
 //! I/O.
+//!
+//! The root and everything of the actor runtime it needs sit behind the default `actor` feature. Without it the crate
+//! is the vocabulary and folds alone, over `aethereal-data`, as a program guest builds it (ADR-0064).
 
 #![no_std]
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(feature = "actor"),
+    allow(rustdoc::broken_intra_doc_links, reason = "the root and its mail, named above, are the `actor` feature's")
+)]
 
 extern crate alloc;
 #[cfg(test)]
@@ -32,14 +39,19 @@ mod entry;
 mod fold;
 pub mod framing;
 mod head;
+#[cfg(feature = "actor")]
 mod jobs;
+#[cfg(feature = "actor")]
 mod journal;
 mod leaf;
+#[cfg(feature = "actor")]
 mod mail;
 mod reference;
 #[cfg(test)]
 mod samples;
+#[cfg(feature = "actor")]
 mod settings;
+#[cfg(feature = "actor")]
 mod vault;
 
 pub use batch::{Batch, StagedArtifact, StagedEvent};
@@ -47,14 +59,18 @@ pub use boundary::{Citations, Cite, Journaled};
 pub use entry::{Cause, Entry, KindSchema, Seq};
 pub use fold::{Caused, Causes, FoldError, HeadBinding, Heads};
 pub use head::{Head, HeadMoved, Move, Symbol, SymbolError};
+#[cfg(feature = "actor")]
 pub use journal::{Journal, Unopened};
 pub use leaf::{Blob, Text};
+#[cfg(feature = "actor")]
 pub use mail::{
     Advanced, Append, Appended, ArtifactRead, EntriesRead, GetHead, HeadIs, Listen, ReadArtifact, ReadEntries,
     ReadSchema, SchemaRead, Stage, StagePayload, Staged,
 };
 pub use reference::{ErasedRef, Ref};
+#[cfg(feature = "actor")]
 pub use settings::{JournalConfig, JournalSettings};
+#[cfg(feature = "actor")]
 pub use vault::{
     Decision, EntryPage, Found, Kept, Stored, Unkept, Vault, VaultAppending, VaultDescribing, VaultFetching,
     VaultKeeping, VaultOpening, VaultPaging,

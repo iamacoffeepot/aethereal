@@ -1,0 +1,74 @@
+//! What crosses a program module's boundary: the request that starts a run, each step it yields, and what resumes it
+//! (ADR-0064, §5).
+//!
+//! Each is plain data, written to and read from the module's memory. Every artifact handed in is its plain payload, as
+//! the journal answers a read: the journal checked its digest and kind as it fetched it, so the module checks only the
+//! kind of the reference it asked by, and reads the bytes as that kind.
+
+use crate::ProgramName;
+use aethereal_data::{KindId, KindKey, Plain};
+use aethereal_journal::{Batch, ErasedRef};
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// The start of a run: the program to run, by its name in the bundle, and its input (ADR-0064).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+pub struct StartRequest {
+    /// The program's name in its bundle.
+    pub name: ProgramName,
+    /// The reference to the input artifact.
+    pub input_ref: ErasedRef,
+    /// The input artifact's plain bytes.
+    pub input_bytes: Vec<u8>,
+}
+
+/// What a run yields each time it is polled (ADR-0064).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+pub enum Step {
+    /// It waits for these artifacts, read in one round, answered by [`ResumeInput::Artifacts`] in the same order.
+    Read(Vec<ErasedRef>),
+    /// It waits for an effect its host mediates, answered by [`ResumeInput::EffectReply`] (Layer 3).
+    Effect(EffectCall),
+    /// It finished: its result, staged last in `batch` with every artifact it staged, and no event.
+    Done {
+        /// The reference to its result.
+        result: ErasedRef,
+        /// What it staged.
+        batch: Batch,
+    },
+    /// It failed, and what failed.
+    Fault(String),
+}
+
+/// What a suspended run is resumed with (ADR-0064).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+pub enum ResumeInput {
+    /// The plain bytes of each artifact a [`Step::Read`] asked for, in its order: none for one the journal lacks.
+    Artifacts(Vec<Option<Vec<u8>>>),
+    /// The answer to a [`Step::Effect`].
+    EffectReply(EffectResult),
+}
+
+/// An effect a run asks its host for: a request of a kind, as its plain bytes (ADR-0064, §7).
+///
+/// The seam Layer 3's capabilities go through: in Layers 1 and 2 a driver refuses every one.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+pub struct EffectCall {
+    /// The key of the request's kind.
+    pub kind_key: KindKey,
+    /// The id of the request's kind.
+    pub kind_id: KindId,
+    /// The request's plain bytes.
+    pub payload: Vec<u8>,
+}
+
+/// The answer to an [`EffectCall`]: a reply of a kind, as its plain bytes (ADR-0064, §7).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+pub struct EffectResult {
+    /// The key of the reply's kind.
+    pub kind_key: KindKey,
+    /// The id of the reply's kind.
+    pub kind_id: KindId,
+    /// The reply's plain bytes.
+    pub payload: Vec<u8>,
+}

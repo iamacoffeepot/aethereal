@@ -3,7 +3,6 @@
 use super::layout::{nodes_layout, shape_layout};
 use super::{Kind, KindName};
 use crate::{Fnv, Key, Plain, SchemaNodes};
-use core::marker::PhantomData;
 
 /// What a piece of mail is: 64 bits computed from a kind's name and layout (ADR-0006).
 #[derive(Debug, Clone, Copy, Hash, Plain, Key)]
@@ -26,7 +25,7 @@ impl KindId {
     /// ```
     #[must_use]
     pub const fn of<K: Kind + ?Sized>() -> Self {
-        const { Self::from_layout(Constant::<K>::NAME, shape_layout(&K::SHAPE)) }
+        const { Self::from_layout(KindName::of::<K>(), shape_layout(&K::SHAPE)) }
     }
 
     /// The id of the kind a received name and schema describe, each kind its references name written as its key.
@@ -57,13 +56,6 @@ impl KindId {
     const fn from_layout(name: &KindName, layout: u64) -> Self {
         Self(Fnv::new().bytes(name.bytes()).hash(layout).finish())
     }
-}
-
-/// `K`'s name held by reference, so a constant can read it without dropping it.
-struct Constant<K: ?Sized>(PhantomData<K>);
-
-impl<K: Kind + ?Sized> Constant<K> {
-    const NAME: &'static KindName = &K::NAME;
 }
 
 #[cfg(test)]
