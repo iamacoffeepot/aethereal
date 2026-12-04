@@ -1,0 +1,33 @@
+[package]
+name = "aethereal-guest-view"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "A bundle of views the headless chassis's tests run: a ledger a reactor and a program close a loop through, a view of a second version, and one for each way a view fails (ADR-0065)"
+
+# Built by the chassis's build script for wasm32, apart from the workspace, which excludes it.
+
+[lib]
+# A cdylib for the bundle, and an rlib so the host's tests, and the reactors' bundle, can name its kinds and views.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["bundle"]
+# Writes the bundle's section and exports. The reactors' bundle, which queries these views, builds without it, as a
+# module has one `aethereal_alloc`, its own (ADR-0065).
+bundle = []
+
+[dependencies]
+aethereal-data = { path = "../../../aethereal-data" }
+# The program whose results the ledger folds, for its kinds alone.
+aethereal-guest-program = { path = "../program", default-features = false }
+# The ledger's, the programs', and the views' vocabulary alone: a bundle builds without the actor runtime (ADR-0065).
+aethereal-journal = { path = "../../../aethereal-journal", default-features = false }
+aethereal-program = { path = "../../../aethereal-program", default-features = false }
+aethereal-reactor = { path = "../../../aethereal-reactor", default-features = false, features = ["guest"] }
+
+[lints.rust]
+# The second version of the views and reactors a test moves onto, set by the build that makes it: a cfg, not a
+# feature, so a build with every feature on still names the first version's.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(reactor_v2)"] }

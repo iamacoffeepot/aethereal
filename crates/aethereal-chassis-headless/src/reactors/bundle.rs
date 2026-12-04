@@ -1,0 +1,86 @@
+//! What makes a bundle's `.wasm` a view module or a reactor module the executors run: its manifest, and a module that
+//! imports nothing and exports its memory and the functions its views or reactions are driven through (ADR-0065, §5).
+
+use crate::wasm::{Export, check, refused};
+use aethereal_reactor::{
+    ReactorBundleManifest, ReactorName, ViewBundleManifest, ViewName, read_reactor_manifest, read_view_manifest,
+};
+use std::sync::Arc;
+use wasmtime::{Engine, Module};
+
+/// What a view module is called, in what its host says of it.
+pub const VIEW: &str = "view";
+/// What a reactor module is called, in what its host says of it.
+pub const REACTOR: &str = "reactor";
+
+/// The export that opens a view from the inbox, and answers where its reply lies: `(u32) -> u64`.
+pub const VIEW_INIT: &str = "aethereal_view_init";
+/// The export that folds a batch of entries from the inbox, and answers where its step lies: `(u32) -> u64`.
+pub const VIEW_FOLD: &str = "aethereal_view_fold";
+/// The export that resumes a fold from the inbox, and answers where its step lies: `(u32) -> u64`.
+pub const VIEW_RESUME: &str = "aethereal_view_resume";
+/// The export that answers the query in the inbox, and answers where its reply lies: `(u32) -> u64`.
+pub const VIEW_QUERY: &str = "aethereal_view_query";
+/// The export that starts a reaction from the inbox, and answers where its step lies: `(u32) -> u64`.
+pub const REACT_START: &str = "aethereal_react_start";
+/// The export that resumes a reaction from the inbox, and answers where its step lies: `(u32) -> u64`.
+pub const REACT_RESUME: &str = "aethereal_react_resume";
+
+/// A view module compiled, and the manifest it declares.
+#[derive(Clone)]
+pub struct Views {
+    module: Module,
+    manifest: Arc<ViewBundleManifest>,
+}
+
+impl Views {
+    /// The module.
+    pub const fn module(&self) -> &Module {
+        &self.module
+    }
+
+    /// Whether the bundle declares the view `name`.
+    pub fn declares(&self, name: &ViewName) -> bool {
+        self.manifest.view(name).is_some()
+    }
+}
+
+/// A reactor module compiled, and the manifest it declares.
+#[derive(Clone)]
+pub struct Reactors {
+    module: Module,
+    manifest: Arc<ReactorBundleManifest>,
+}
+
+impl Reactors {
+    /// The module.
+    pub const fn module(&self) -> &Module {
+        &self.module
+    }
+
+    /// Whether the bundle declares the reactor `name`.
+    pub fn declares(&self, name: &ReactorName) -> bool {
+        self.manifest.reactor(name).is_some()
+    }
+}
+
+/// The view module the bundle `wasm` compiles to with `engine`: refused, saying why, when its manifest does not read,
+/// it does not compile, it imports anything, or it lacks an export of the shape the boundary needs.
+pub fn compile_views(engine: &Engine, wasm: &[u8]) -> Result<Views, String> {
+    let manifest = read_view_manifest(wasm).map_err(|error| refused(VIEW, "its manifest does not read", error))?;
+    let exports =
+        [Export::packed(VIEW_INIT), Export::packed(VIEW_FOLD), Export::packed(VIEW_RESUME), Export::packed(VIEW_QUERY)];
+    let module = check(engine, wasm, VIEW, &exports)?;
+
+    Ok(Views { module, manifest: Arc::new(manifest) })
+}
+
+/// The reactor module the bundle `wasm` compiles to with `engine`: refused, saying why, when its manifest does not
+/// read, it does not compile, it imports anything, or it lacks an export of the shape the boundary needs.
+pub fn compile_reactors(engine: &Engine, wasm: &[u8]) -> Result<Reactors, String> {
+    let manifest =
+        read_reactor_manifest(wasm).map_err(|error| refused(REACTOR, "its manifest does not read", error))?;
+    let module = check(engine, wasm, REACTOR, &[Export::packed(REACT_START), Export::packed(REACT_RESUME)])?;
+
+    Ok(Reactors { module, manifest: Arc::new(manifest) })
+}

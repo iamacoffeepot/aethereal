@@ -1,0 +1,188 @@
+//! One instance of a module in a store of its own, and the boundary its calls cross: what the host hands in written
+//! into the module's inbox, and what the module answers read back from where it says it lies, within its memory and
+//! its fuel, its failures told apart (ADR-0064, §5, ADR-0065, §5).
+
+use super::module::{ALLOC, MEMORY};
+use aethereal_data::{Budget, Plain, from_bytes, to_bytes};
+use aethereal_journal::framing::BYTES_PER_WRITTEN;
+use wasmtime::{Engine, Instance, Memory, Module, ResourceLimiter, Store, Trap, TypedFunc, WasmResults};
+
+/// An instance's store's own state: the bound its memory grows to, and whether a growth past it was refused.
+pub struct Limiter {
+    most_memory_bytes: usize,
+    hit_memory_limit: bool,
+}
+
+impl ResourceLimiter for Limiter {
+    fn memory_growing(&mut self, _: usize, desired: usize, _: Option<usize>) -> wasmtime::Result<bool> {
+        // Refused, not failed: the module's `memory.grow` answers -1 and its allocator fails, trapping as a panic
+        // does, so the failure is told apart by this mark.
+        if desired > self.most_memory_bytes {
+            self.hit_memory_limit = true;
+            return Ok(false);
+        }
+
+        Ok(true)
+    }
+
+    fn table_growing(&mut self, _: usize, _: usize, _: Option<usize>) -> wasmtime::Result<bool> {
+        // The engine bounds a table's elements, as it is configured.
+        Ok(true)
+    }
+}
+
+/// Why an instance's call ended without an answer, as every executor tells it apart: each maps it to its own reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HaltReason {
+    /// The module does not follow the boundary, whatever it declared.
+    BundleInvalid,
+    /// It burned its fuel.
+    OutOfFuel,
+    /// Its memory would have grown past its bound.
+    OutOfMemory,
+    /// It trapped.
+    Trapped,
+    /// Anything else.
+    Failed,
+}
+
+/// Why an instance's call ended without an answer, and what failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Halt {
+    pub reason: HaltReason,
+    pub detail: String,
+}
+
+impl Halt {
+    /// A halt for `reason`, saying `detail`.
+    pub fn new(reason: HaltReason, detail: impl Into<String>) -> Self {
+        Self { reason, detail: detail.into() }
+    }
+}
+
+/// One instance of a `what` module (a program, a view, a reactor), in a store of its own, which is `Send`: owned by
+/// whatever keeps it between its calls, and dropped with it.
+pub struct Boundary {
+    what: &'static str,
+    store: Store<Limiter>,
+    instance: Instance,
+    memory: Memory,
+    alloc: TypedFunc<u32, u32>,
+    /// The most bytes a reply the module answers may hold.
+    most_output_bytes: usize,
+}
+
+impl Boundary {
+    /// An instance of the `what` module `module`, compiled by `engine` and checked to export its memory and
+    /// `aethereal_alloc`, in a store of its own given `fuel`, its memory at most `most_memory_bytes`.
+    pub fn new(
+        engine: &Engine,
+        module: &Module,
+        what: &'static str,
+        most_memory_bytes: usize,
+        fuel: u64,
+    ) -> Result<Self, Halt> {
+        let mut store = Store::new(engine, Limiter { most_memory_bytes, hit_memory_limit: false });
+        store.limiter(|limiter| limiter);
+        store.set_fuel(fuel).map_err(|error| Halt::new(HaltReason::Failed, format!("{error}")))?;
+        let instance = match Instance::new(&mut store, module, &[]) {
+            Ok(instance) => instance,
+            Err(error) => return Err(halted(&store, &error, HaltReason::Failed, "the module did not instantiate")),
+        };
+        // The module was checked to export each, of its shape, as it was compiled.
+        let Some(memory) = instance.get_memory(&mut store, MEMORY) else {
+            return Err(Halt::new(HaltReason::BundleInvalid, format!("the module exports no `{MEMORY}`")));
+        };
+        let alloc = typed(&instance, &mut store, ALLOC)?;
+
+        Ok(Self { what, store, instance, memory, alloc, most_output_bytes: most_memory_bytes })
+    }
+
+    /// The export `name`, which answers where its reply lies: the module was checked to export it of its shape as it
+    /// was compiled.
+    pub fn export(&mut self, name: &str) -> Result<TypedFunc<u32, u64>, Halt> {
+        typed(&self.instance, &mut self.store, name)
+    }
+
+    /// Gives the instance `fuel`, in place of what it has left.
+    pub fn refuel(&mut self, fuel: u64) -> Result<(), Halt> {
+        self.store.set_fuel(fuel).map_err(|error| Halt::new(HaltReason::Failed, format!("{error}")))
+    }
+
+    /// Hands the module `input`'s plain bytes through `export`, and answers with the `S` it replies.
+    pub fn exchange<T: Plain, S: Plain>(&mut self, export: &TypedFunc<u32, u64>, input: &T) -> Result<S, Halt> {
+        let bytes = to_bytes(input)
+            .map_err(|error| Halt::new(HaltReason::Failed, format!("what is handed in does not encode: {error}")))?;
+
+        self.exchange_bytes(export, &bytes)
+    }
+
+    /// Hands the module `bytes` as they are through `export`, and answers with the `S` it replies.
+    pub fn exchange_bytes<S: Plain>(&mut self, export: &TypedFunc<u32, u64>, bytes: &[u8]) -> Result<S, Halt> {
+        // A mark left by a call before, whose module met its refusal and carried on, is not this call's.
+        self.store.data_mut().hit_memory_limit = false;
+        let len = u32::try_from(bytes.len())
+            .map_err(|_| Halt::new(HaltReason::Failed, "what is handed in is larger than a module's memory"))?;
+        let at = call(&mut self.store, &self.alloc, len)?;
+        let at = usize::try_from(at).unwrap_or(usize::MAX);
+        let written = self.memory.write(&mut self.store, at, bytes);
+        written.map_err(|_| self.unfollowed("its inbox lies outside its memory"))?;
+        let packed = call(&mut self.store, export, len)?;
+
+        self.reply(packed)
+    }
+
+    /// The reply the bytes `packed` locates hold: its address in the high 32 bits, its length in the low. Refused when
+    /// they lie outside the module's memory, are more than a reply may hold, or do not read as an `S`, so a module that
+    /// answers anything never makes its host read past its memory or allocate past its bound.
+    fn reply<S: Plain>(&self, packed: u64) -> Result<S, Halt> {
+        let at = usize::try_from(packed >> 32).unwrap_or(usize::MAX);
+        let len = usize::try_from(packed & u64::from(u32::MAX)).unwrap_or(usize::MAX);
+        if len > self.most_output_bytes {
+            return Err(self.unfollowed("its reply is larger than its memory may grow to"));
+        }
+        let bytes = self
+            .memory
+            .data(&self.store)
+            .get(at..at.saturating_add(len))
+            .ok_or_else(|| self.unfollowed("its reply lies outside its memory"))?;
+
+        from_bytes::<S>(bytes, &mut Budget::new(len.saturating_mul(BYTES_PER_WRITTEN)))
+            .map_err(|error| self.unfollowed(&format!("its reply does not read: {error}")))
+    }
+
+    /// The halt of a module that does not follow the boundary: it is not a module of its kind, whatever it declared.
+    fn unfollowed(&self, why: &str) -> Halt {
+        Halt::new(HaltReason::BundleInvalid, format!("the module does not follow the {} boundary: {why}", self.what))
+    }
+}
+
+/// Calls `export` in `store` on `len`, its trap read as the instance's halt.
+fn call<R: WasmResults>(store: &mut Store<Limiter>, export: &TypedFunc<u32, R>, len: u32) -> Result<R, Halt> {
+    export.call(&mut *store, len).map_err(|error| halted(store, &error, HaltReason::Trapped, "the module trapped"))
+}
+
+/// The export `name` of `instance`, typed: the module was checked to export it of its shape as it was compiled.
+fn typed<R: WasmResults>(
+    instance: &Instance,
+    store: &mut Store<Limiter>,
+    name: &str,
+) -> Result<TypedFunc<u32, R>, Halt> {
+    instance
+        .get_typed_func(store, name)
+        .map_err(|error| Halt::new(HaltReason::BundleInvalid, format!("the module's `{name}` does not type: {error}")))
+}
+
+/// The halt of an instance whose store `store` failed with `error` as it `what`: out of memory when its limiter refused
+/// a growth, which a module's allocator turns into a trap of its own; out of fuel when it ran out; `otherwise` else.
+fn halted(store: &Store<Limiter>, error: &wasmtime::Error, otherwise: HaltReason, what: &str) -> Halt {
+    // With no wasm backtrace kept, a trap's error is its message alone.
+    let reason = match error.downcast_ref::<Trap>() {
+        _ if store.data().hit_memory_limit => HaltReason::OutOfMemory,
+        Some(Trap::OutOfFuel) => HaltReason::OutOfFuel,
+        Some(_) => HaltReason::Trapped,
+        None => otherwise,
+    };
+
+    Halt::new(reason, format!("{what}: {error}"))
+}

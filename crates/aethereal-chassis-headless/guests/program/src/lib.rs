@@ -233,4 +233,5 @@ impl Program for ClockEcho {
     }
 }
 
+#[cfg(feature = "bundle")]
 aethereal_program::bundle!(Double, SumRefs, Orphan, Spin, Oom, PanicTrap, SampledEcho, Verbose, ClockEcho);

@@ -25,6 +25,8 @@ pub mod native;
 mod pool;
 mod processes;
 mod program;
+#[cfg(not(target_arch = "wasm32"))]
+mod reactors;
 mod rehearsal;
 mod resident;
 mod running;
@@ -33,18 +35,24 @@ mod store;
 mod tcp;
 #[cfg(test)]
 mod tests;
+#[cfg(not(target_arch = "wasm32"))]
+mod wasm;
 // A test of this crate, or one that steps it through the harness, waits on the host's threads through it.
 #[cfg(any(test, feature = "harness"))]
 pub mod waiting;
 
 pub use clock::{Monotonic, WallClock};
 #[cfg(not(target_arch = "wasm32"))]
-pub use driver::{Unstarted, WasmExecutor};
+pub use driver::WasmExecutor;
 pub use files::{Directories, FileRoots};
 pub use jobs::{Poller, Runners};
 #[cfg(not(target_arch = "wasm32"))]
 pub use journal::JournalDirectory;
 pub use link::{NoRandomness, SystemRandomness};
+#[cfg(not(target_arch = "wasm32"))]
+pub use reactors::{WasmReactorExecutor, WasmViewExecutor};
+#[cfg(not(target_arch = "wasm32"))]
+pub use wasm::Unstarted;
 
 use aethereal_actor::Time;
 use aethereal_pace::Clockwork;

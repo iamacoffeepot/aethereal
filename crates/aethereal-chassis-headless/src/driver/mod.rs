@@ -2,13 +2,12 @@
 //! to the driver's jobs as its [`Executor`] (ADR-0034, ADR-0064).
 
 mod bundle;
-mod cache;
 mod executor;
 mod run;
 #[cfg(test)]
 mod tests;
 
-pub use executor::{Unstarted, WasmExecutor};
+pub use executor::WasmExecutor;
 
 use crate::Headless;
 use aethereal_actor::Service;
