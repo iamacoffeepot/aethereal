@@ -12,8 +12,9 @@ use aethereal_store::{
     Binary, CheckIn, CheckedIn, Entry, Held, Hold, Launch, Launched, ListStored, Pin, Pinned, Place, Placed, Store,
     StoreName, StoreSettings, StoredBinary, module_file,
 };
-use aethereal_substrate::Host;
 use aethereal_substrate::harness::{Harness, Unheard};
+use aethereal_substrate::{EngineSettings, Host};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::{env, fs, process};
 
@@ -108,6 +109,11 @@ fn name(text: &str) -> StoreName {
 /// A program holding the store, kept as `settings` say, built and started.
 fn store(settings: StoreSettings) -> Result<Harness<Headless>, Unheard> {
     Harness::of(Headless::program().root_with::<Store>(settings))
+}
+
+/// A program holding the store, kept as `settings` say, on an engine sized as `engine` says, built and started.
+fn store_on(settings: StoreSettings, engine: EngineSettings) -> Result<Harness<Headless>, Unheard> {
+    Harness::of(Headless::program().with_engine(engine).root_with::<Store>(settings))
 }
 
 /// What checking `path` in under `under` comes to.
@@ -461,6 +467,63 @@ fn names_and_pins_are_back_after_a_restart() -> Result<(), Unheard> {
     assert_eq!(entries(&mut harness)?, back);
 
     Ok(())
+}
+
+/// How many builds the test of many names checks in: enough that every name, or every entry, together is past what a
+/// turn reads of one piece of mail under a tight `read_limit`.
+const MANY_BUILDS: usize = 32;
+
+/// Checks in [`MANY_BUILDS`] builds, each under a name of its own, on an engine sized as `engine` says, then restarts
+/// the store and launches each by its name.
+fn many_names_are_written_and_back_after_a_restart(test: &str, engine: &EngineSettings) -> Result<(), Unheard> {
+    let dir = Dir::new(test);
+    let settings = dir.settings(1 << 30, 1 << 30);
+    let builds: Vec<(StoreName, Digest)> = {
+        let mut harness = store_on(settings.clone(), engine.clone())?;
+        let mut builds = Vec::with_capacity(MANY_BUILDS);
+        for at in 0..MANY_BUILDS {
+            let under = format!("build-{at:02}");
+            let (hash, fresh) = stored(&mut harness, &dir.file(&under, under.as_bytes()), &under)?;
+            assert!(fresh, "`{under}` is new bytes");
+            builds.push((name(&under), hash));
+        }
+        written(&mut harness, &dir)?;
+
+        builds
+    };
+
+    let names_file = fs::read(dir.0.join("store").join("names")).unwrap_or_default();
+    let on_disk = from_bytes::<BTreeMap<StoreName, Digest>>(&names_file, &mut Budget::new(1 << 20)).ok();
+    assert_eq!(on_disk, Some(builds.iter().cloned().collect()), "the names file holds every name");
+    let listed = dir.listed();
+    for (under, hash) in &builds {
+        let is_kept = listed.contains(&hash.to_string()) && listed.contains(&format!("{hash}.entry"));
+        assert!(is_kept, "`{under}` is kept with its record: {listed:?}");
+    }
+    let mut harness = store_on(settings, engine.clone())?;
+    for (under, hash) in &builds {
+        let (_, launched_hash) = launched(&mut harness, &Binary::Named(under.clone()))?;
+        assert_eq!(launched_hash, *hash, "`{under}` is back after the restart");
+    }
+
+    Ok(())
+}
+
+#[test]
+fn many_names_are_written_and_back_under_a_tight_read_limit() -> Result<(), Unheard> {
+    // Catches the names file, or the entries a recount found, carried inline in the store's jobs: past the engine's
+    // `read_limit` the job is never read, so no check-in past the first few is written, and the store cannot begin
+    // again.
+    let engine = EngineSettings { read_limit: 1024, ..EngineSettings::default() };
+
+    many_names_are_written_and_back_after_a_restart("many-tight", &engine)
+}
+
+#[test]
+fn many_names_are_written_and_back_under_the_default_engine() -> Result<(), Unheard> {
+    // Catches a default engine whose `read_limit` refuses the store's own jobs and answers once it holds a few dozen
+    // names.
+    many_names_are_written_and_back_after_a_restart("many-default", &EngineSettings::default())
 }
 
 #[test]

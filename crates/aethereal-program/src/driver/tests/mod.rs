@@ -22,7 +22,7 @@ use aethereal_journal::{
 };
 use aethereal_substrate::harness::Jobbed;
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
-use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, Jobs, Taken, Unbuilt};
+use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, Jobs, Taken, Unbuilt};
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::string::{String, ToString};
@@ -568,7 +568,21 @@ fn roomy() -> JournalSettings {
 
 /// A harness running the journal and the driver with `settings` over `runner`, at [`NOW`], recording its jobs.
 fn running(runner: Arc<Holding>, settings: DriverSettings) -> Result<Harness<Desk>, Unheard> {
-    let program = Desk::program().with_cycle::<()>().root_with::<Journal>(roomy()).root_with::<Driver>(settings);
+    running_on(runner, settings, EngineSettings::default())
+}
+
+/// A harness running the journal and the driver with `settings` over `runner` on an engine sized as `engine` says, at
+/// [`NOW`], recording its jobs.
+fn running_on(
+    runner: Arc<Holding>,
+    settings: DriverSettings,
+    engine: EngineSettings,
+) -> Result<Harness<Desk>, Unheard> {
+    let program = Desk::program()
+        .with_engine(engine)
+        .with_cycle::<()>()
+        .root_with::<Journal>(roomy())
+        .root_with::<Driver>(settings);
     let mut harness = Harness::of(program)?;
     harness.set_wall_time(NOW);
     Steps::engine(harness.host()).set_jobs(runner);

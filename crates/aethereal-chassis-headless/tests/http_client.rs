@@ -416,14 +416,16 @@ fn http_does_not_start_where_a_responses_head_could_not_be_read() {
     // Catches the check dropped, which lets one server end a client's asker with a response's head it cannot read.
     let settings = HttpSettings::default();
     let needed = settings.most_read_bytes();
-    let engine = EngineSettings::default();
+    let read_limit: u16 = 1024;
+    assert!(usize::from(read_limit) < needed, "a head is past the engine's limit");
+    let engine = EngineSettings { read_limit: read_limit.into(), ..EngineSettings::default() };
     let program = Headless::program().with_engine(engine).root::<Tcp>().root_with::<Http>(settings);
 
     let Err(Unheard::Program(why)) = Harness::of(program) else {
         panic!("the program does not start");
     };
 
-    assert!(why.contains(&ReadLimitTooLow { read_limit: 1024, needed }.to_string()), "{why}");
+    assert!(why.contains(&ReadLimitTooLow { read_limit: read_limit.into(), needed }.to_string()), "{why}");
 }
 
 #[test]

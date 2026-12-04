@@ -1040,8 +1040,10 @@ fn a_stack_does_not_start_where_a_request_could_not_be_read() {
     // Catches the check dropped, which lets one client end a handler with a request whose head it cannot read.
     let settings = StackSettings::default();
     let needed = settings.most_read_bytes();
+    let read_limit: u16 = 1024;
+    assert!(usize::from(read_limit) < needed, "a head is past the engine's limit");
     let program = Headless::program()
-        .with_engine(EngineSettings::default())
+        .with_engine(EngineSettings { read_limit: read_limit.into(), ..EngineSettings::default() })
         .root::<Tcp>()
         .root_with::<Echo>(EchoSettings { most_bytes: 64 })
         .root_with::<EchoStack>(settings);
@@ -1050,7 +1052,7 @@ fn a_stack_does_not_start_where_a_request_could_not_be_read() {
         panic!("the program does not start");
     };
 
-    assert!(why.contains(&ReadLimitTooLow { read_limit: 1024, needed }.to_string()), "{why}");
+    assert!(why.contains(&ReadLimitTooLow { read_limit: read_limit.into(), needed }.to_string()), "{why}");
 }
 
 #[test]

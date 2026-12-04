@@ -4,7 +4,6 @@ use super::*;
 use crate::{BundleManifest, ReadError, read_manifest};
 use aethereal_actor::Entry as Logged;
 use aethereal_journal::{ArtifactRead, ReadArtifact, ReadSchema, SchemaRead};
-use aethereal_substrate::EngineSettings;
 use core::any;
 
 /// The one fault `entries` hold, caused by the request at `request`.
@@ -227,8 +226,10 @@ fn a_run_that_asks_for_an_effect_is_let_go_and_fails() -> Result<(), Unheard> {
 fn a_fault_detail_longer_than_a_turn_reads_of_mail_reaches_the_journal_and_its_caller_whole() -> Result<(), Unheard> {
     // Catches a detail carried as text inline in the job's answer or the call's, which a turn cannot read past its
     // limit on one piece of mail, so the run's fault is lost to "the job did not finish" and its caller told nothing.
-    assert!(VERBOSE_BYTES > usize::try_from(EngineSettings::default().read_limit).unwrap_or(usize::MAX));
-    let mut harness = fresh()?;
+    let engine = EngineSettings { read_limit: 1024, ..EngineSettings::default() };
+    assert!(VERBOSE_BYTES > usize::try_from(engine.read_limit).unwrap_or(usize::MAX));
+    let vault = Shared::over(&Arc::new(Memory::default()));
+    let mut harness = running_on(Arc::new(Holding::over(vault, Vec::new())), DriverSettings::default(), engine)?;
     let (batch, bundle_ref, input) = seeding(&bundle(), 1);
     commit(&mut harness, &batch)?;
 

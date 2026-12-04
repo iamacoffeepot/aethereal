@@ -151,7 +151,7 @@ fn args(behaviour: Behaviour, extra: &[Str]) -> Vec<Str> {
 }
 
 /// A program holding the process capability as `settings` say, built and started, on an engine that reads an
-/// `Exited` whole: a program's stderr is kept to a few kilobytes, past the engine's default read limit.
+/// `Exited` whole: a program's stderr is kept to a few kilobytes, which the engine reads within its limit.
 fn processes(settings: ProcessesSettings) -> Result<Harness<Headless>, Unheard> {
     let engine = EngineSettings { read_limit: 64 * 1024, ..EngineSettings::default() };
 

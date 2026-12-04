@@ -2,6 +2,7 @@
 
 use crate::engine::{MOST_FLUSH_STEPS, MOST_KEPT_BYTES};
 use crate::{Engine, MOST_LOGGED, MOST_RECENT, Setup};
+use aethereal_actor::ARENA_BYTES;
 use aethereal_data::Plain;
 use core::num::{NonZeroU32, NonZeroUsize};
 
@@ -22,7 +23,8 @@ pub struct EngineSettings {
     /// The parts the engine's views are kept in, rounded up to a power of two.
     #[flag]
     pub parts: NonZeroU32,
-    /// The most bytes a turn reads into any one piece of mail.
+    /// The most bytes a turn reads into any one piece of mail: by default [`ARENA_BYTES`], what one arena holds. Bytes
+    /// and text cross as blobs (ADR-0042, ADR-0062), which no limit on mail bounds, so mail is records and lists.
     pub read_limit: u32,
     /// The bytes of arenas mail in flight is written to, shared equally among the writers.
     pub mail_bytes: u64,
@@ -49,7 +51,7 @@ impl Default for EngineSettings {
         Self {
             workers: NonZeroU32::MIN,
             parts: NonZeroU32::MIN,
-            read_limit: 1024,
+            read_limit: u32::try_from(ARENA_BYTES).unwrap_or(u32::MAX),
             mail_bytes: 1 << 20,
             blob_bytes: 1 << 26,
             most_kept_bytes: MOST_KEPT_BYTES as u64,
