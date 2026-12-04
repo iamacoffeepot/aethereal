@@ -233,6 +233,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aethereal-journal"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-data",
+]
+
+[[package]]
 name = "aethereal-lattice"
 version = "0.1.0"
 dependencies = [

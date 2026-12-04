@@ -1,0 +1,141 @@
+//! `Journaled`: the boundary that collects what a value cites as it is encoded (ADR-0063).
+
+use crate::ErasedRef;
+use aethereal_actor::{ActorsWriter, WithinWriter};
+use aethereal_data::{Boundary, Element};
+use alloc::vec::Vec;
+
+/// The boundary an event or artifact is written across into the journal (ADR-0063).
+///
+/// Its writer holds the [`Citations`] of the value being written: every [`Ref`](crate::Ref) and
+/// [`ErasedRef`] the value holds, at any depth, cites itself there as it is written. Reading at it offers nothing.
+pub struct Journaled;
+
+impl Boundary for Journaled {
+    type WriterOffers<'a> = Citations<'a>;
+    type ReaderOffers<'a> = ();
+}
+
+/// A byte vector crosses [`Journaled`]: a [`Blob`](crate::Blob) is the artifact of raw bytes, and its bytes are the
+/// journal's own to keep, not a blob of the engine's.
+impl Element<Journaled> for u8 {}
+
+/// What a writer offers a reference to an artifact being written: somewhere to report it (ADR-0063).
+///
+/// A boundary whose writer offers it carries references to artifacts. The journal's records each; the others a
+/// reference crosses, `Bare` and the actor boundaries, keep none, and the reference is its bytes alone there.
+pub trait Cite {
+    /// Reports that the value being written refers to `reference`.
+    fn cite(&mut self, reference: ErasedRef);
+}
+
+/// Where a writer at [`Journaled`] records each reference written, in the order they are written.
+pub struct Citations<'a> {
+    cited: &'a mut Vec<ErasedRef>,
+}
+
+impl<'a> Citations<'a> {
+    /// Citations that are appended to `cited`.
+    #[must_use]
+    pub const fn new(cited: &'a mut Vec<ErasedRef>) -> Self {
+        Self { cited }
+    }
+}
+
+impl Cite for Citations<'_> {
+    fn cite(&mut self, reference: ErasedRef) {
+        self.cited.push(reference);
+    }
+}
+
+/// `Bare`'s writer: plain data keeps no citations, so a reference is plain data.
+impl Cite for () {
+    fn cite(&mut self, _: ErasedRef) {}
+}
+
+/// Mail keeps no citations: a reference crosses between actors as its bytes.
+impl Cite for ActorsWriter<'_> {
+    fn cite(&mut self, _: ErasedRef) {}
+}
+
+/// An actor's state keeps no citations: a reference is kept as its bytes.
+impl Cite for WithinWriter<'_> {
+    fn cite(&mut self, _: ErasedRef) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::samples::{Count, Nested, Tally, reference};
+    use crate::{HeadMoved, Symbol};
+    use aethereal_actor::{Actors, Within};
+    use aethereal_data::{Bare, Encode, EncodeError, Kind, Writer, to_bytes};
+    use alloc::collections::BTreeMap;
+    use alloc::vec;
+
+    /// What `value` cites, written at [`Journaled`], with its bytes.
+    fn journaled<T: Encode<Journaled>>(value: &T) -> Result<(Vec<u8>, Vec<ErasedRef>), EncodeError> {
+        let mut cited = Vec::new();
+        let mut out = Writer::<Journaled>::new(Citations::new(&mut cited));
+        value.encode(&mut out)?;
+        Ok((out.into_bytes(), cited))
+    }
+
+    /// A value holding references at every depth the walk must reach.
+    fn nested() -> Nested {
+        Nested {
+            counts: vec![Some(reference::<Count>(b"first")), None, Some(reference::<Count>(b"second"))],
+            tallies: BTreeMap::from([(1, reference::<Tally>(b"one")), (2, reference::<Tally>(b"two"))]),
+            moved: HeadMoved { symbol: Symbol::new("main"), to: reference::<Count>(b"moved").erase() },
+        }
+    }
+
+    #[test]
+    fn every_nested_reference_is_cited_in_order() {
+        // Catches a reference inside an option, a sequence, a map's values, or an erased one inside an event that is
+        // written without citing, and citations recorded out of the order they are written in.
+        let Ok((_, cited)) = journaled(&nested()) else {
+            panic!("a nested value is written at the journal boundary");
+        };
+        assert_eq!(
+            cited,
+            [
+                reference::<Count>(b"first").erase(),
+                reference::<Count>(b"second").erase(),
+                reference::<Tally>(b"one").erase(),
+                reference::<Tally>(b"two").erase(),
+                reference::<Count>(b"moved").erase(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_cited_reference_keeps_its_kind() {
+        // Catches a typed reference that cites with another kind's key or id than its own.
+        let Ok((_, cited)) = journaled(&reference::<Tally>(b"one")) else {
+            panic!("a reference is written at the journal boundary");
+        };
+        assert_eq!(cited.iter().map(ErasedRef::kind_key).collect::<Vec<_>>(), [Tally::KEY]);
+    }
+
+    #[test]
+    fn citing_does_not_change_the_bytes() {
+        // Catches a journal boundary that writes a reference's citation into its bytes, so the same value has two
+        // layouts.
+        let value = nested();
+        let Ok((bytes, _)) = journaled(&value) else {
+            panic!("a nested value is written at the journal boundary");
+        };
+        assert_eq!(to_bytes(&value), Ok(bytes));
+    }
+
+    #[test]
+    fn a_value_holding_references_crosses_every_boundary() {
+        // Catches a reference whose codec is bounded by a writer that only the journal's offers, so a kind that holds
+        // one cannot be mail, an actor's state, or plain data.
+        fn crosses<T: Encode<Bare> + Encode<Actors> + Encode<Within> + Encode<Journaled>>() {}
+
+        crosses::<Nested>();
+        crosses::<HeadMoved>();
+    }
+}
