@@ -8,7 +8,7 @@ use aethereal_actor::{ActorRef, Answered, Entry as Logged, Fault, Level, Turn, p
 use aethereal_actor::{Service, Spares, actor};
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_chassis_headless::{Directories, FileRoots, Headless};
-use aethereal_data::{Bound, Budget, FilePath, Plain, Schema, SchemaNodes, from_bytes, to_bytes};
+use aethereal_data::{Bound, Budget, FilePath, Plain, Schema, SchemaNodes, from_bytes, text, to_bytes};
 use aethereal_files::{
     ByteRange, Files, Listing, ListingEntries, Namespace, Reading, ReadingPart, Removing, Stating, Storage, Unwritten,
     Writing,
@@ -2188,7 +2188,7 @@ fn a_hub_that_starts_again_lets_in_the_bearer_of_each_container_it_adopts_as_the
     let calling = sent(&mut harness, call);
     let call = harness.asked::<Call>()?;
     let named = call.request.caller;
-    harness.reply(call, &Called::Refused(String::from("heard")))?;
+    harness.reply(call, &Called::Refused(text!("heard")))?;
     let called = heard_by(&mut harness, &mut daemon, calling);
 
     assert_eq!(named, By::Session { session }, "the session its record names, not the one its environment says");
@@ -2338,7 +2338,7 @@ fn a_session_s_call_reaches_its_tool_as_that_session_s_and_a_session_tool_refuse
     let calling = sent(&mut harness, rpc("tools/call", Some("nothing"), r#""name":"nothing","#, Some(&authorization)));
     let call = harness.asked::<Call>()?;
     let named = call.request.caller;
-    harness.reply(call, &Called::Refused(String::from("heard")))?;
+    harness.reply(call, &Called::Refused(text!("heard")))?;
     let called = heard_by(&mut harness, &mut daemon, calling);
     let fields = r#""name":"list_sessions","arguments":{},"#;
     let refused =
@@ -4020,8 +4020,8 @@ fn sheet() -> ToolSheet {
     let shape = SchemaNodes::of(&ListSessions::SHAPE);
 
     ToolSheet {
-        name: String::from("nothing"),
-        description: String::from("Does nothing"),
+        name: text!("nothing"),
+        description: text!("Does nothing"),
         input: shape.clone(),
         flags: Vec::new(),
         output: Output::Value(shape),

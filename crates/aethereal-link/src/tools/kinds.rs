@@ -3,7 +3,7 @@
 //! its `MintToken` and `Minted`, `spawn_engine` its `SpawnEngine`, `terminate_engine` its `TerminateEngine`, and
 //! `place_modules` its `PlaceModules` (ADR-0040).
 
-use aethereal_data::{FilePath, Json, Plain};
+use aethereal_data::{FilePath, Json, Plain, Str};
 
 /// Which of an engine's tools `describe_engine` shows, and how much of each.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -50,8 +50,8 @@ pub enum DescribedTools {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.link.tool_summary")]
 pub struct ToolSummary {
-    pub name: String,
-    pub description: String,
+    pub name: Str,
+    pub description: Str,
 }
 
 /// A tool's sheet with its input and output written as JSON Schema: a `ToolSheet`'s schemas have no JSON form of
@@ -59,8 +59,8 @@ pub struct ToolSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.link.json_sheet")]
 pub struct JsonSheet {
-    pub name: String,
-    pub description: String,
+    pub name: Str,
+    pub description: Str,
     pub input: Json,
     pub output: Json,
 }
@@ -74,7 +74,7 @@ pub struct EngineCall {
     pub engine: u32,
     /// The tool to call.
     #[flag(position)]
-    pub tool: String,
+    pub tool: Str,
     /// The tool's input, as JSON of its input schema.
     #[flag(position)]
     pub input: Json,

@@ -11,7 +11,7 @@ use crate::readback::Region;
 use crate::readback::{Pixels, ReadBack, ReadRefused, Readable};
 use crate::texture::TextureFormat;
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
-use aethereal_data::{Bound, Budget, Plain, from_bytes};
+use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text};
 use aethereal_pace::{Pace, PaceRead, Pacer, ReadPace};
 use aethereal_tools::{Call, Called, Output, Tool, ToolSheet, Tooling};
 use aethereal_window::WindowId;
@@ -116,7 +116,7 @@ struct Asked {
 #[derive(Bound)]
 struct Made {
     held: Held<Called>,
-    text: String,
+    text: Str,
 }
 
 /// The tool `capture_frame`: asks the [`Pacer`] how the clock moves, then the [`Renderer`] for the next frame drawn
@@ -143,11 +143,11 @@ impl CaptureTool {
     #[request]
     fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
         let Ok(capture) = from_bytes::<Capture>(turn.read(&call.input), &mut Budget::new(INPUT_BYTES)) else {
-            return Ok(Reply::Now(refused("that is no capture")));
+            return Ok(Reply::Now(refused(text!("that is no capture"))));
         };
         let longest = longest_or_frame(capture.longest);
         if longest == 0 {
-            return Ok(Reply::Now(refused("`longest` is at least 1")));
+            return Ok(Reply::Now(refused(text!("`longest` is at least 1"))));
         }
         let (held, later) = turn.hold();
         let number = self.next;
@@ -191,21 +191,21 @@ impl CaptureTool {
         let (width, height, format, pixels) = match answered {
             Answered::Yes(Pixels::Read { width, height, format, pixels }) => (width, height, format, pixels),
             Answered::Yes(Pixels::Refused(why)) => {
-                turn.answer(held, &refused(unread(why)))?;
+                turn.answer(held, &refused(Str::from_static(unread(why))))?;
                 return Ok(());
             }
             Answered::No(why) => {
-                turn.answer(held, &Called::Refused(format!("the renderer did not answer: {why:?}")))?;
+                turn.answer(held, &Called::Refused(text!("the renderer did not answer: {why:?}")))?;
                 return Ok(());
             }
         };
         if !is_shown(format) {
-            turn.answer(held, &refused("the frame is of a format no image is written from"))?;
+            turn.answer(held, &refused(text!("the frame is of a format no image is written from")))?;
             return Ok(());
         }
         let region = crop.region(width, height);
         if !region.within(width, height) {
-            let outside = format!("the crop is not within the frame, which is {width}x{height}");
+            let outside = text!("the crop is not within the frame, which is {width}x{height}");
             turn.answer(held, &Called::Refused(outside))?;
             return Ok(());
         }
@@ -230,7 +230,7 @@ impl CaptureTool {
         };
         let called = match answered {
             Answered::Yes(Encoded { png }) => Called::Image { png, text },
-            Answered::No(_) => refused("the frame could not be written as a PNG"),
+            Answered::No(_) => refused(text!("the frame could not be written as a PNG")),
         };
         turn.answer(held, &called)?;
 
@@ -241,14 +241,16 @@ impl CaptureTool {
 impl Tool for CaptureTool {
     fn sheets() -> Vec<ToolSheet> {
         vec![ToolSheet::of::<Capture>(
-            "capture_frame",
-            "Captures the next frame drawn onto a window as a PNG image. The window is numbered from 0, and a line \
+            text!("capture_frame"),
+            text!(
+                "Captures the next frame drawn onto a window as a PNG image. The window is numbered from 0, and a line \
              with the image gives the frame's size, the crop, and the image's size. Under a held clock it captures \
              the last frame drawn, as no frame is drawn until the clock is advanced. `longest` bounds the image's \
              longer side: a larger image is shrunk to keep its shape, and a smaller one is never enlarged; left out, \
              the frame is sent at its own size. An image costs about width × height / 750 tokens, so a whole frame \
              at 1024 is about a thousand. `crop` cuts a region of the frame, in its pixels from the top left, before \
-             shrinking: crop to look closely at part of a frame. Left out, the whole frame is sent.",
+             shrinking: crop to look closely at part of a frame. Left out, the whole frame is sent."
+            ),
             Output::Image,
         )]
     }
@@ -259,8 +261,8 @@ impl Tool for CaptureTool {
 }
 
 /// A refusal saying `why`.
-fn refused(why: &str) -> Called {
-    Called::Refused(String::from(why))
+fn refused(why: Str) -> Called {
+    Called::Refused(why)
 }
 
 /// Whether a frame of `format` is as its window shows it, a byte a channel, which is what an image is written from.
@@ -294,11 +296,13 @@ pub const fn unread(why: ReadRefused) -> &'static str {
 
 /// The line the agent reads beside an image `sent_width` by `sent_height` of a frame `frame_width` by `frame_height`
 /// cut by `crop`: what it cannot read off the pixels, to map what it sees back to the frame's for the next crop.
-fn said(frame_width: u32, frame_height: u32, crop: Crop, sent_width: u32, sent_height: u32) -> String {
-    let cut = match crop {
-        Crop::Whole => String::from("whole"),
-        Crop::Region { x, y, width, height } => format!("{width}x{height} at {x},{y}"),
-    };
-
-    format!("frame {frame_width}x{frame_height}, crop {cut}, image {sent_width}x{sent_height}")
+fn said(frame_width: u32, frame_height: u32, crop: Crop, sent_width: u32, sent_height: u32) -> Str {
+    match crop {
+        Crop::Whole => text!("frame {frame_width}x{frame_height}, crop whole, image {sent_width}x{sent_height}"),
+        Crop::Region { x, y, width, height } => {
+            text!(
+                "frame {frame_width}x{frame_height}, crop {width}x{height} at {x},{y}, image {sent_width}x{sent_height}"
+            )
+        }
+    }
 }

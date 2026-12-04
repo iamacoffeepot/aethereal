@@ -5,7 +5,7 @@
 use super::*;
 use crate::{Caller, Output, Tool, ToolFlag, ToolSheet, Toolbox, ToolboxConfig, Tooling, Typed};
 use aethereal_actor::{ActorRef, Anywhere, ProtocolRef};
-use aethereal_data::{Budget, Schema, SchemaNodes, from_bytes, to_bytes};
+use aethereal_data::{Budget, Schema, SchemaNodes, Str, from_bytes, text, to_bytes};
 use aethereal_substrate::Engine;
 use aethereal_substrate::harness::{Bench, Harness, Unheard};
 use std::num::NonZeroUsize;
@@ -46,7 +46,7 @@ impl Length {
             .map(|say| Said { length: u32::try_from(say.text.len()).unwrap_or(u32::MAX) });
         let called = match said {
             Ok(said) => Called::output(turn, to_bytes(&said)?),
-            Err(why) => Called::Refused(format!("the input did not read: {why:?}")),
+            Err(why) => Called::Refused(text!("the input did not read: {why:?}")),
         };
         Ok(called)
     }
@@ -63,10 +63,10 @@ impl Tool for Length {
 }
 
 /// The sheet of a tool `name` from `Say` to `Said`.
-fn sheet(name: &str) -> ToolSheet {
+fn sheet(name: &'static str) -> ToolSheet {
     ToolSheet {
-        name: String::from(name),
-        description: String::from("Says how long a text is"),
+        name: Str::from_static(name),
+        description: text!("Says how long a text is"),
         input: SchemaNodes::of(&Say::SHAPE),
         flags: Vec::new(),
         output: Output::Value(SchemaNodes::of(&Said::SHAPE)),
@@ -96,17 +96,17 @@ fn offered() -> Result<Harness<Bench>, Unheard> {
 
 /// What calling `tool` of the tools root with `input`, read from the set of `revision`, came to: what it answered, its
 /// output read out of its blob.
-fn call(harness: &mut Harness<Bench>, tool: &str, revision: u64, input: &Say) -> Result<Result<Said, String>, Unheard> {
+fn call(harness: &mut Harness<Bench>, tool: Str, revision: u64, input: &Say) -> Result<Result<Said, Str>, Unheard> {
     let input = harness.put(to_bytes(input)?)?;
     let tools = harness.root::<Tools>();
-    let asked = harness.ask(tools, &CallTool { tool: String::from(tool), revision, input, caller: Caller::Owner })?;
+    let asked = harness.ask(tools, &CallTool { tool, revision, input, caller: Caller::Owner })?;
     let called = match harness.answer(asked)? {
         Answered::Yes(Called::Output(output)) => {
             let bytes = harness.read(&output).map(<[u8]>::to_vec).unwrap_or_default();
             Ok(from_bytes::<Said>(&bytes, &mut Budget::new(1 << 16))?)
         }
         Answered::Yes(Called::Refused(why)) => Err(why),
-        Answered::Yes(Called::Image { .. }) | Answered::No(_) => Err(String::from("not an answer the tool gives")),
+        Answered::Yes(Called::Image { .. }) | Answered::No(_) => Err(text!("not an answer the tool gives")),
     };
 
     Ok(called)
@@ -122,9 +122,9 @@ fn an_engine_with_no_link_lists_its_toolbox_s_tools_and_calls_one_for_any_actor(
     let listed = harness.ask(tools, &ListTools)?;
     assert_eq!(harness.answer(listed)?, Answered::Yes(Sheets { revision: 1, tools: vec![sheet("length")] }));
 
-    assert_eq!(call(&mut harness, "length", 1, &Say { text: String::from("hello") })?, Ok(Said { length: 5 }));
-    let unknown = call(&mut harness, "nothing", 1, &Say { text: String::from("hello") })?;
-    assert_eq!(unknown, Err(String::from("the engine holds no tool named nothing")));
+    assert_eq!(call(&mut harness, text!("length"), 1, &Say { text: String::from("hello") })?, Ok(Said { length: 5 }));
+    let unknown = call(&mut harness, text!("nothing"), 1, &Say { text: String::from("hello") })?;
+    assert_eq!(unknown, Err(text!("the engine holds no tool named nothing")));
 
     Ok(())
 }
@@ -144,7 +144,7 @@ fn a_subscriber_hears_the_set_as_it_stands_and_again_after_each_change() -> Resu
     assert_eq!(harness.answer(offering)?, Answered::Yes(Offered::Yes));
     assert_eq!(harness.heard::<Sheets>()?, Sheets { revision: 1, tools: vec![sheet("say")] });
 
-    harness.tell(tools, &Withdraw { tool: String::from("say"), worker })?;
+    harness.tell(tools, &Withdraw { tool: text!("say"), worker })?;
     assert_eq!(harness.heard::<Sheets>()?, Sheets { revision: 2, tools: Vec::new() });
 
     Ok(())
@@ -160,22 +160,21 @@ fn a_call_of_a_set_changed_since_is_refused_and_one_of_the_set_held_is_served() 
 
     let offering = harness.ask(tools, &Offer { tools: vec![sheet("say")], worker })?;
     assert_eq!(harness.answer(offering)?, Answered::Yes(Offered::Yes));
-    harness.tell(tools, &Withdraw { tool: String::from("say"), worker })?;
+    harness.tell(tools, &Withdraw { tool: text!("say"), worker })?;
     let offering = harness.ask(tools, &Offer { tools: vec![sheet("say")], worker })?;
     assert_eq!(harness.answer(offering)?, Answered::Yes(Offered::Yes));
 
     let caller = Caller::Session { session: 7 };
-    let stale =
-        harness.ask(tools, &CallTool { tool: String::from("say"), revision: 1, input: input.clone(), caller })?;
-    let changed = String::from("the engine's tools have changed since revision 1: read them again");
+    let stale = harness.ask(tools, &CallTool { tool: text!("say"), revision: 1, input: input.clone(), caller })?;
+    let changed = text!("the engine's tools have changed since revision 1: read them again");
     assert_eq!(harness.answer(stale)?, Answered::Yes(Called::Refused(changed)));
 
-    let current = harness.ask(tools, &CallTool { tool: String::from("say"), revision: 3, input, caller })?;
+    let current = harness.ask(tools, &CallTool { tool: text!("say"), revision: 3, input, caller })?;
     let call = harness.asked::<Call>()?;
     assert_eq!(call.request.tool, "say");
     assert_eq!(call.request.caller, caller);
-    harness.reply(call, &Called::Refused(String::from("served")))?;
-    assert_eq!(harness.answer(current)?, Answered::Yes(Called::Refused(String::from("served"))));
+    harness.reply(call, &Called::Refused(text!("served")))?;
+    assert_eq!(harness.answer(current)?, Answered::Yes(Called::Refused(text!("served"))));
 
     Ok(())
 }
@@ -186,7 +185,7 @@ fn an_offer_whose_flag_names_no_field_of_its_input_is_refused() -> Result<(), Un
     // would be read into a field the input does not have.
     let mut harness = held()?;
     let (tools, worker) = (harness.root::<Tools>(), harness.protocol::<Tooling>());
-    let words = ToolFlag { field: String::from("words"), typed: Typed::Position, doc: String::from("The words.") };
+    let words = ToolFlag { field: text!("words"), typed: Typed::Position, doc: text!("The words.") };
     let drifted = ToolSheet { flags: vec![words], ..sheet("say") };
 
     let offering = harness.ask(tools, &Offer { tools: vec![drifted], worker })?;

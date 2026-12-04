@@ -1,7 +1,7 @@
 //! A line entered at the console, run (ADR-0053: Commands are tools): `help` and `clear` are the console's own words,
 //! and any other first word names one of the engine's tools, whose sheet reads the rest of the line into its input.
 
-use aethereal_data::{Budget, from_json};
+use aethereal_data::{Budget, Str, from_json};
 use aethereal_tools::{CommandLine, Output, Sheets, ToolSheet, help_listing, split_words};
 
 /// The console's word that lists every tool, or shows one tool's help.
@@ -26,7 +26,7 @@ pub enum Command {
     /// The scrollback to empty.
     Clear,
     /// A tool to call, with its input's bytes, of the sheets of `revision`, and what it answers with.
-    Call { tool: String, revision: u64, input: Vec<u8>, output: Output },
+    Call { tool: Str, revision: u64, input: Vec<u8>, output: Output },
     /// Why the line is not a command, to print as a refusal.
     Refused(String),
 }
@@ -80,7 +80,7 @@ fn call(tool: &str, rest: &[String], sheets: &Sheets) -> Command {
 
     match input {
         Ok(input) => {
-            Command::Call { tool: String::from(tool), revision: sheets.revision, input, output: sheet.output.clone() }
+            Command::Call { tool: Str::copy_str(tool), revision: sheets.revision, input, output: sheet.output.clone() }
         }
         Err(error) => Command::Refused(format!("{tool}: {error}")),
     }

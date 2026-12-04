@@ -2,7 +2,7 @@
 
 use crate::{Caller, ToolSheet};
 use aethereal_actor::Bytes;
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, Str};
 
 /// Asks the tools root for every tool it holds: answered with [`Sheets`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -32,7 +32,7 @@ pub struct Subscribe;
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "aether.tools.call_tool")]
 pub struct CallTool {
-    pub tool: String,
+    pub tool: Str,
     pub revision: u64,
     pub input: Bytes,
     pub caller: Caller,

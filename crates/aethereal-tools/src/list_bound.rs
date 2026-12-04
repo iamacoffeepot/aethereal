@@ -75,7 +75,7 @@ fn unwrap_option(schema: &SchemaNodes, index: u32) -> Option<&SchemaNode> {
 mod tests {
     use super::*;
     use crate::{Done, Output, ToolSheet};
-    use aethereal_data::{Plain, Schema, SchemaNodes};
+    use aethereal_data::{Plain, Schema, SchemaNodes, text};
 
     #[derive(Plain)]
     #[kind(name = "aether.tools.test.bounded_in")]
@@ -102,8 +102,12 @@ mod tests {
 
     #[test]
     fn non_list_and_image_sheets_pass() {
-        let done = ToolSheet::json::<UnboundedIn>("done", "does work.", Output::Value(SchemaNodes::of(&Done::SHAPE)));
-        let image = ToolSheet::json::<UnboundedIn>("shot", "captures a frame.", Output::Image);
+        let done = ToolSheet::json::<UnboundedIn>(
+            text!("done"),
+            text!("does work."),
+            Output::Value(SchemaNodes::of(&Done::SHAPE)),
+        );
+        let image = ToolSheet::json::<UnboundedIn>(text!("shot"), text!("captures a frame."), Output::Image);
 
         assert_eq!(list_bound(&done), Ok(()));
         assert_eq!(list_bound(&image), Ok(()));
@@ -112,8 +116,8 @@ mod tests {
     #[test]
     fn list_sheet_with_limit_and_omitted_passes() {
         let sheet = ToolSheet::json::<BoundedIn>(
-            "list_things",
-            "lists things.",
+            text!("list_things"),
+            text!("lists things."),
             Output::Value(SchemaNodes::of(&BoundedOut::SHAPE)),
         );
 
@@ -123,13 +127,13 @@ mod tests {
     #[test]
     fn list_sheet_without_limit_or_omitted_is_refused() {
         let no_limit = ToolSheet::json::<UnboundedIn>(
-            "list_things",
-            "lists things.",
+            text!("list_things"),
+            text!("lists things."),
             Output::Value(SchemaNodes::of(&BoundedOut::SHAPE)),
         );
         let no_omitted = ToolSheet::json::<BoundedIn>(
-            "list_things",
-            "lists things.",
+            text!("list_things"),
+            text!("lists things."),
             Output::Value(SchemaNodes::of(&NoOmittedOut::SHAPE)),
         );
 

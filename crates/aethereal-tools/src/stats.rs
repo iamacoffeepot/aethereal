@@ -6,7 +6,7 @@ use crate::{Call, Called, Output, Tool, ToolSheet, Tooling};
 use aethereal_actor::{
     ActorRef, Against, Anywhere, EngineStats, Fault, Figures, LARGEST, Process, ProtocolRef, Turn, actor,
 };
-use aethereal_data::{Budget, Plain, Schema, SchemaNodes, from_bytes, to_bytes};
+use aethereal_data::{Budget, Plain, Schema, SchemaNodes, Str, from_bytes, text, to_bytes};
 
 /// The tool's name.
 const ENGINE_STATS: &str = "engine_stats";
@@ -67,7 +67,7 @@ pub struct Meter {
 #[kind(name = "aether.tools.guest_figure")]
 pub struct GuestFigure {
     /// The first actor's path, or its id in hex when the engine no longer remembers its name.
-    pub actor: String,
+    pub actor: Str,
     pub bytes: u64,
     /// How many actors run in it.
     pub actors: u32,
@@ -78,7 +78,7 @@ pub struct GuestFigure {
 #[kind(name = "aether.tools.backlog_figure")]
 pub struct BacklogFigure {
     /// The actor's path, or its id in hex when the engine no longer remembers its name.
-    pub actor: String,
+    pub actor: Str,
     pub bytes: u64,
     pub most: u64,
 }
@@ -148,11 +148,11 @@ impl EngineStatsTool {
         let read = match from_bytes::<ReadEngineStats>(turn.read(&call.input), &mut Budget::new(INPUT_BYTES)) {
             Ok(read) => read,
             Err(fault) => {
-                return Ok(Called::Refused(format!("the input of `{ENGINE_STATS}`: {fault}")));
+                return Ok(Called::Refused(text!("the input of `{ENGINE_STATS}`: {fault}")));
             }
         };
         let EngineStats::Read(figures) = turn.engine_stats() else {
-            return Ok(Called::Refused(format!("`{ENGINE_STATS}` runs where no engine's figures are read")));
+            return Ok(Called::Refused(text!("`{ENGINE_STATS}` runs where no engine's figures are read")));
         };
         let most = read.most.map_or(LARGEST, |most| usize::try_from(most).unwrap_or(usize::MAX));
         let answer = EngineFigures::of(figures, most);
@@ -163,7 +163,7 @@ impl EngineStatsTool {
 
 impl Tool for EngineStatsTool {
     fn sheets() -> Vec<ToolSheet> {
-        let description = format!(
+        let description = text!(
             "Reads the engine's memory against its limits. It reads them as the step began: `process`, the program's \
              memory as its chassis reads it (resident on a native host, the script heap a browser reports, or \
              unknown); `blobs`, the bytes the blob store holds against its most; `backlog`, the most bytes any one \
@@ -173,8 +173,8 @@ impl Tool for EngineStatsTool {
         );
 
         vec![ToolSheet::of::<ReadEngineStats>(
-            ENGINE_STATS,
-            &description,
+            Str::from_static(ENGINE_STATS),
+            description,
             Output::Value(SchemaNodes::of(&EngineFigures::SHAPE)),
         )]
     }

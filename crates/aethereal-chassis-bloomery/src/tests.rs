@@ -142,10 +142,10 @@ impl TestHost {
         let void_pin = PinConfig { frame, viewport: Viewport::window(1, 1, 1.0), name: PinName::new("void") };
         let desk_pin = PinConfig { frame, viewport: Viewport::window(1, 1, 1.0), name: PinName::new("desk") };
         let Ok(void) = turn.spawn::<VoidBackdrop>(&VOID_SLOT, void_pin) else {
-            return Err(Fault::new(&Unlisted::Unspawned(String::from("void")))?);
+            return Err(Fault::new(&Unlisted::Unspawned(text!("void")))?);
         };
         let Ok(desk) = turn.spawn::<Desk>(&DESK_SLOT, desk_pin) else {
-            return Err(Fault::new(&Unlisted::Unspawned(String::from("desk")))?);
+            return Err(Fault::new(&Unlisted::Unspawned(text!("desk")))?);
         };
         turn.to(path::<Renderer>(())).send(&DrawList {
             entries: vec![

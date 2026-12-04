@@ -182,12 +182,13 @@ pub fn warnings_and_errors(recent: &RecentLog) -> Vec<LogEntry> {
 #[cfg(test)]
 mod tests {
     use super::warnings_and_errors;
+    use aethereal_data::Str;
     use aethereal_tools::{LogLevel, LoggedEntry, RecentEntry, RecentLog};
 
     fn line(actor: &str, level: LogLevel, text: &str) -> RecentEntry {
-        let entry = LoggedEntry::Line { level, text: String::from(text) };
+        let entry = LoggedEntry::Line { level, text: Str::copy_str(text) };
 
-        RecentEntry { actor: String::from(actor), level, step: 0, entry }
+        RecentEntry { actor: Str::copy_str(actor), level, step: 0, entry }
     }
 
     #[test]

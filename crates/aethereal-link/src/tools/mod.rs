@@ -18,7 +18,8 @@ use crate::{
 };
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
 use aethereal_data::{
-    Bound, Budget, Json, JsonError, Plain, Schema, SchemaNodes, from_bytes, from_json, json_schema, to_bytes, to_json,
+    Bound, Budget, Json, JsonError, Plain, Schema, SchemaNodes, Str, from_bytes, from_json, json_schema, text,
+    to_bytes, to_json,
 };
 use aethereal_process::ExitStatus;
 use aethereal_store::{Binary, Placed};
@@ -70,9 +71,9 @@ enum Pending {
     /// `describe_engine`: the engine is asked for its tools, to show them as `show` says.
     Describing { held: Held<Called>, engine: u32, show: ToolsShown },
     /// `call_tool`: the engine is asked for its tools, to find `tool` and convert `input` by its input schema.
-    Finding { held: Held<Called>, engine: u32, tool: String, input: Json, caller: Caller },
+    Finding { held: Held<Called>, engine: u32, tool: Str, input: Json, caller: Caller },
     /// `call_tool`: the engine is asked to call `tool`, whose sheet says it answers with `output`.
-    Calling { held: Held<Called>, tool: String, output: Output },
+    Calling { held: Held<Called>, tool: Str, output: Output },
     /// `mint_token`: `Engines` is asked for a token.
     Minting { held: Held<Called> },
     /// `spawn_engine`: `Engines` is asked to spawn an engine.
@@ -197,7 +198,7 @@ impl EngineTools {
             }
         };
         if matches!((&order, call.caller), (Order::Grant(_) | Order::Revoke(_), Caller::Session { .. })) {
-            let refusal = String::from("only the owner may grant or revoke access to an engine");
+            let refusal = text!("only the owner may grant or revoke access to an engine");
             return Ok(Reply::Now(Called::Refused(refusal)));
         }
         let (held, later) = turn.hold();
@@ -247,7 +248,7 @@ impl EngineTools {
         };
         let (held, called) = match (pending, answered) {
             (Pending::Listing { held, caller }, Answered::Yes(list)) => (held, listed(&list.reachable_by(caller))?),
-            (Pending::Listing { held, .. }, Answered::No(_)) => (held, refused("`Engines` did not answer")),
+            (Pending::Listing { held, .. }, Answered::No(_)) => (held, refused(text!("`Engines` did not answer"))),
             (
                 other @ (Pending::Checking { .. }
                 | Pending::Describing { .. }
@@ -285,7 +286,7 @@ impl EngineTools {
                 Answered::Yes(EngineAccess::Granted),
             ) => (
                 held,
-                refused(format!(
+                refused(text!(
                     "engine {engine} was granted to this session, not started by it: only the owner may terminate it"
                 )),
             ),
@@ -300,7 +301,7 @@ impl EngineTools {
             (Pending::Checking { held, reaching, .. }, Answered::Yes(EngineAccess::Denied)) => {
                 (held, unreached(reaching.engine()))
             }
-            (Pending::Checking { held, .. }, Answered::No(_)) => (held, refused("`Engines` did not answer")),
+            (Pending::Checking { held, .. }, Answered::No(_)) => (held, refused(text!("`Engines` did not answer"))),
             (
                 other @ (Pending::Listing { .. }
                 | Pending::Describing { .. }
@@ -337,7 +338,7 @@ impl EngineTools {
                 match converted(answered, engine, &tool, &input) {
                     Ok(Converted { revision, input, output }) => {
                         let Ok(input) = turn.put(input) else {
-                            let unheld = Called::Refused(String::from("the hub had no room to hold the input"));
+                            let unheld = Called::Refused(text!("the hub had no room to hold the input"));
                             turn.answer(held, &unheld)?;
                             return Ok(());
                         };
@@ -405,7 +406,7 @@ impl EngineTools {
         };
         let (held, called) = match (pending, answered) {
             (Pending::Minting { held }, Answered::Yes(minted)) => (held, Outcome::Output(to_bytes(&minted)?)),
-            (Pending::Minting { held }, Answered::No(_)) => (held, refused("`Engines` minted no token")),
+            (Pending::Minting { held }, Answered::No(_)) => (held, refused(text!("`Engines` minted no token"))),
             (
                 other @ (Pending::Listing { .. }
                 | Pending::Checking { .. }
@@ -468,9 +469,9 @@ impl EngineTools {
                 (held, Outcome::Output(to_bytes(&Done {})?))
             }
             (Pending::Terminating { held, engine }, Answered::Yes(Terminated::NotLinked)) => {
-                (held, refused(format!("no engine {engine} is linked")))
+                (held, refused(text!("no engine {engine} is linked")))
             }
-            (Pending::Terminating { held, .. }, Answered::No(_)) => (held, refused("`Engines` did not answer")),
+            (Pending::Terminating { held, .. }, Answered::No(_)) => (held, refused(text!("`Engines` did not answer"))),
             (
                 other @ (Pending::Listing { .. }
                 | Pending::Checking { .. }
@@ -533,13 +534,13 @@ impl EngineTools {
                 (held, Outcome::Output(to_bytes(&Done {})?))
             }
             (Pending::Granting { held, engine }, Answered::Yes(EngineGranted::NotLinked)) => {
-                (held, refused(format!("no engine {engine} is linked")))
+                (held, refused(text!("no engine {engine} is linked")))
             }
             (Pending::Granting { held, engine }, Answered::Yes(EngineGranted::Untrusted)) => (
                 held,
-                refused(format!("engine {engine} is untrusted: only a trusted engine may be granted to a session")),
+                refused(text!("engine {engine} is untrusted: only a trusted engine may be granted to a session")),
             ),
-            (Pending::Granting { held, .. }, Answered::No(_)) => (held, refused("`Engines` did not answer")),
+            (Pending::Granting { held, .. }, Answered::No(_)) => (held, refused(text!("`Engines` did not answer"))),
             (
                 other @ (Pending::Listing { .. }
                 | Pending::Checking { .. }
@@ -564,76 +565,94 @@ impl Tool for EngineTools {
     fn sheets() -> Vec<ToolSheet> {
         vec![
             ToolSheet::json::<ListEngines>(
-                LIST_ENGINES,
-                "Lists the engines linked to this hub and those that last ended. Each linked engine is listed with \
+                Str::from_static(LIST_ENGINES),
+                text!(
+                    "Lists the engines linked to this hub and those that last ended. Each linked engine is listed with \
                  its id, name, count of tools, link revision, optional build, and origin, the binary and hash it was \
                  spawned from or `External` for \
                  one started by hand. Also lists the last engines the hub spawned that have ended (at most \
                  `most_exited`, 8 unless set), each with its binary, exit status, and its stderr: its first 1 KiB \
                  and its last 512 bytes, cut at lines, with a line saying how many lines and bytes were left out \
                  between them, and every line past 200 characters cut with `…`. A session is shown only the engines \
-                 it started or was granted access to.",
+                 it started or was granted access to."
+                ),
                 Output::Value(SchemaNodes::of(&EngineList::SHAPE)),
             ),
             ToolSheet::of::<DescribeTools>(
-                DESCRIBE_ENGINE,
-                "Describes an engine's tools. Ask with `\"show\": \"Names\"` first, or leave `show` out, for every \
+                Str::from_static(DESCRIBE_ENGINE),
+                Str::from_static(
+                    "Describes an engine's tools. Ask with `\"show\": \"Names\"` first, or leave `show` out, for every \
                  tool's name and the first sentence of what it does; then with `\"show\": {\"Sheets\": [...]}`, naming \
                  the tools you will call, for each one's full description and its input and output as JSON Schema. A \
                  name the engine has no tool of is refused, and so is an engine a session neither started nor was \
                  granted.",
+                ),
                 Output::Value(SchemaNodes::of(&EngineDescription::SHAPE)),
             ),
             ToolSheet::of::<EngineCall>(
-                CALL_TOOL,
-                "Calls an engine's tool and answers its output. The input is of the tool's input schema, and the \
+                Str::from_static(CALL_TOOL),
+                text!(
+                    "Calls an engine's tool and answers its output. The input is of the tool's input schema, and the \
                  answer is its output, or the image and text it answers when its output is `\"image\"`. Describe the \
                  engine again when a call is refused because its tools changed. A session may call only the engines \
-                 it started or was granted access to.",
+                 it started or was granted access to."
+                ),
                 Output::ValueOrImage(SchemaNodes::of(&EngineAnswer::SHAPE)),
             ),
             ToolSheet::json::<MintToken>(
-                MINT_TOKEN,
-                "Mints a token for an engine started outside the hub. It answers the arguments to start it with. The \
-                 token links one engine once, and expires if it goes unused.",
+                Str::from_static(MINT_TOKEN),
+                text!(
+                    "Mints a token for an engine started outside the hub. It answers the arguments to start it with. \
+                 The token links one engine once, and expires if it goes unused."
+                ),
                 Output::Value(SchemaNodes::of(&Minted::SHAPE)),
             ),
             ToolSheet::of::<SpawnEngine>(
-                SPAWN_ENGINE,
-                "Spawns an engine from a binary checked into the store. The binary is named by a name or by its \
+                Str::from_static(SPAWN_ENGINE),
+                text!(
+                    "Spawns an engine from a binary checked into the store. The binary is named by a name or by its \
                  64-digit hash, and the engine is started with `args` (none when left out) and then the arguments \
                  that link it to this hub. Answers the engine's id once it has linked; refused if nothing is stored \
                  by that binary, the hub would not start it, it exited before linking (with its exit status and the \
-                 head and tail of its stderr, bounded), or it did not link in time, when it is stopped.",
+                 head and tail of its stderr, bounded), or it did not link in time, when it is stopped."
+                ),
                 Output::Value(SchemaNodes::of(&SpawnedEngine::SHAPE)),
             ),
             ToolSheet::of::<PlaceModules>(
-                PLACE_MODULES,
-                "Places guest modules checked into the store in the `Code` of an engine this hub spawned, each as \
+                Str::from_static(PLACE_MODULES),
+                text!(
+                    "Places guest modules checked into the store in the `Code` of an engine this hub spawned, each as \
                  `<hash>.wasm`, so the engine's own `publish` can take the returned paths directly. Each module is a \
                  stored binary, by a name or its 64-digit hash. Answers the paths placed in `Code`, in the order \
                  asked. Refused, placing nothing, for a module not stored or an engine the hub did not spawn, and \
-                 when a session neither started nor was granted it.",
+                 when a session neither started nor was granted it."
+                ),
                 Output::Value(SchemaNodes::of(&PlacedModules::SHAPE)),
             ),
             ToolSheet::of::<TerminateEngine>(
-                TERMINATE_ENGINE,
-                "Terminates an engine. A spawned engine's process is stopped, and an engine started by hand has its \
-                 link shut, so it ends. Refused if no engine of that id is linked, or when a session did not start \
-                 it.",
+                Str::from_static(TERMINATE_ENGINE),
+                text!(
+                    "Terminates an engine. A spawned engine's process is stopped, and an engine started by hand has \
+                 its link shut, so it ends. Refused if no engine of that id is linked, or when a session did not start \
+                 it."
+                ),
                 Output::Value(SchemaNodes::of(&Done::SHAPE)),
             ),
             ToolSheet::of::<GrantEngine>(
-                GRANT_ENGINE,
-                "Grants a session access to a trusted engine's tools (`describe_engine`, `call_tool`, and \
+                Str::from_static(GRANT_ENGINE),
+                text!(
+                    "Grants a session access to a trusted engine's tools (`describe_engine`, `call_tool`, and \
                  `place_modules`, not `terminate_engine`) until revoked or the engine ends. Owner-only; refused if \
-                 the engine is not linked or is untrusted.",
+                 the engine is not linked or is untrusted."
+                ),
                 Output::Value(SchemaNodes::of(&Done::SHAPE)),
             ),
             ToolSheet::of::<RevokeEngine>(
-                REVOKE_ENGINE,
-                "Revokes a session's granted access to a trusted engine. Owner-only; refused if the engine is not \
-                 linked or is untrusted.",
+                Str::from_static(REVOKE_ENGINE),
+                text!(
+                    "Revokes a session's granted access to a trusted engine. Owner-only; refused if the engine is not \
+                 linked or is untrusted."
+                ),
                 Output::Value(SchemaNodes::of(&Done::SHAPE)),
             ),
         ]
@@ -646,13 +665,13 @@ impl Tool for EngineTools {
 
 /// The refusal of a call whose answer came to it at the wrong stage, which one ask out for each call rules out.
 fn lost() -> Outcome {
-    refused("the hub's tools lost track of this call")
+    refused(text!("the hub's tools lost track of this call"))
 }
 
 /// The refusal of a session's call of engine `engine`, which it did not start: the same whether the engine is the
 /// owner's, another session's, or not linked, so it tells the session nothing of engines it cannot reach.
 fn unreached(engine: u32) -> Outcome {
-    refused(format!(
+    refused(text!(
         "engine {engine} is not one this session started or was granted: a session reaches only the engines it \
          started or was granted, which `list_engines` lists"
     ))
@@ -692,8 +711,8 @@ fn reach(
 }
 
 /// A refusal saying `why`.
-fn refused(why: impl Into<String>) -> Outcome {
-    Outcome::Refused(why.into())
+fn refused(why: Str) -> Outcome {
+    Outcome::Refused(why)
 }
 
 /// What a call of `tool` with `input`, the bytes of its input, asks for, or its refusal: a tool these are not, or
@@ -710,10 +729,10 @@ fn order(tool: &str, input: &[u8]) -> Result<Order, Outcome> {
         PLACE_MODULES => from_bytes(input, budget).map(|place| Order::Reach(Reaching::Place(place))),
         GRANT_ENGINE => from_bytes(input, budget).map(Order::Grant),
         REVOKE_ENGINE => from_bytes(input, budget).map(Order::Revoke),
-        other => return Err(refused(format!("there is no tool `{other}` here"))),
+        other => return Err(refused(text!("there is no tool `{other}` here"))),
     };
 
-    read.map_err(|fault| refused(format!("the input of `{tool}`: {fault}")))
+    read.map_err(|fault| refused(text!("the input of `{tool}`: {fault}")))
 }
 
 /// What `spawn_engine` answers of what the spawn came to: the engine's id once it has linked, and otherwise a refusal
@@ -721,13 +740,13 @@ fn order(tool: &str, input: &[u8]) -> Result<Order, Outcome> {
 fn spawned(answered: Answered<Spawn>) -> Result<Outcome, Fault> {
     let called = match answered {
         Answered::Yes(Spawn::Linked { engine }) => Outcome::Output(to_bytes(&SpawnedEngine { engine })?),
-        Answered::Yes(Spawn::NotStored) => refused("no binary of that name or hash is stored"),
-        Answered::Yes(Spawn::Refused) => refused("the hub would not start the binary"),
+        Answered::Yes(Spawn::NotStored) => refused(text!("no binary of that name or hash is stored")),
+        Answered::Yes(Spawn::Refused) => refused(text!("the hub would not start the binary")),
         Answered::Yes(Spawn::Exited { status, stderr }) => {
-            refused(format!("the engine exited before it linked, {}; its stderr ended: {stderr}", ended(status)))
+            refused(text!("the engine exited before it linked, {}; its stderr ended: {stderr}", ended(status)))
         }
-        Answered::Yes(Spawn::Unlinked) => refused("the engine did not link in time, and was stopped"),
-        Answered::No(_) => refused("`Engines` did not answer"),
+        Answered::Yes(Spawn::Unlinked) => refused(text!("the engine did not link in time, and was stopped")),
+        Answered::No(_) => refused(text!("`Engines` did not answer")),
     };
 
     Ok(called)
@@ -740,14 +759,14 @@ fn placed(answered: Answered<Placed>, engine: u32) -> Result<Outcome, Fault> {
         Answered::Yes(Placed::Ready { paths }) => Outcome::Output(to_bytes(&PlacedModules { paths })?),
         Answered::Yes(Placed::NotStored { modules }) => {
             let names: Vec<String> = modules.iter().map(Binary::to_string).collect();
-            refused(format!("nothing was placed: no binary is stored by {}", names.join(", ")))
+            refused(text!("nothing was placed: no binary is stored by {}", names.join(", ")))
         }
-        Answered::Yes(Placed::NotLaunched) => refused(format!(
+        Answered::Yes(Placed::NotLaunched) => refused(text!(
             "engine {engine} is not one this hub spawned, linked and running: only an engine `spawn_engine` started \
              has a `Code` the hub places in"
         )),
-        Answered::Yes(Placed::Failed) => refused("the hub could not place every module"),
-        Answered::No(_) => refused("`Engines` did not answer"),
+        Answered::Yes(Placed::Failed) => refused(text!("the hub could not place every module")),
+        Answered::No(_) => refused(text!("`Engines` did not answer")),
     };
 
     Ok(called)
@@ -770,8 +789,8 @@ fn listed(list: &EngineList) -> Result<Outcome, Fault> {
 fn unread(answered: Answered<Described>, engine: u32) -> Result<(u64, Vec<ToolSheet>), Outcome> {
     match answered {
         Answered::Yes(Described::Tools { revision, tools }) => Ok((revision, tools)),
-        Answered::Yes(Described::NotYet) => Err(refused(format!("engine {engine} has not sent its tools yet"))),
-        Answered::No(_) => Err(refused(format!("there is no engine {engine}"))),
+        Answered::Yes(Described::NotYet) => Err(refused(text!("engine {engine} has not sent its tools yet"))),
+        Answered::No(_) => Err(refused(text!("there is no engine {engine}"))),
     }
 }
 
@@ -795,7 +814,8 @@ fn described(answered: Answered<Described>, engine: u32, show: &ToolsShown) -> R
 
 /// `sheet` as `describe_engine` lists it by name: its name and the first sentence of its description.
 fn summary(sheet: ToolSheet) -> ToolSummary {
-    let description = String::from(first_sentence(&sheet.description));
+    // The first sentence begins the description, so it is a slice of the same text.
+    let description = sheet.description.slice(0..first_sentence(&sheet.description).len());
 
     ToolSummary { name: sheet.name, description }
 }
@@ -805,12 +825,12 @@ fn summary(sheet: ToolSheet) -> ToolSummary {
 fn asked_sheets(tools: Vec<ToolSheet>, names: &[String], engine: u32) -> Result<Vec<JsonSheet>, Outcome> {
     let unknown = names.iter().find(|name| !tools.iter().any(|sheet| sheet.name == **name));
     if let Some(tool) = unknown {
-        return Err(refused(format!("engine {engine} has no tool `{tool}`")));
+        return Err(refused(text!("engine {engine} has no tool `{tool}`")));
     }
     let written: Result<Vec<JsonSheet>, JsonError> =
-        tools.into_iter().filter(|sheet| names.contains(&sheet.name)).map(json_sheet).collect();
+        tools.into_iter().filter(|sheet| names.iter().any(|name| sheet.name == *name)).map(json_sheet).collect();
 
-    written.map_err(|_| refused("a tool's schema has no JSON Schema"))
+    written.map_err(|_| refused(text!("a tool's schema has no JSON Schema")))
 }
 
 /// `sheet` as `describe_engine` shows it: an output that is an image as `"image"`, and one that may be either as the
@@ -847,10 +867,10 @@ fn schema_json(schema: &SchemaNodes) -> Result<Json, JsonError> {
 fn converted(answered: Answered<Described>, engine: u32, tool: &str, input: &Json) -> Result<Converted, Outcome> {
     let (revision, tools) = unread(answered, engine)?;
     let Some(sheet) = tools.into_iter().find(|sheet| sheet.name == tool) else {
-        return Err(refused(format!("engine {engine} has no tool `{tool}`")));
+        return Err(refused(text!("engine {engine} has no tool `{tool}`")));
     };
     let read = from_json(&sheet.input, input.as_str(), &mut Budget::new(WALK_BYTES));
-    let input = read.map_err(|why| refused(format!("the input is not of `{tool}`'s input schema: {why}")))?;
+    let input = read.map_err(|why| refused(text!("the input is not of `{tool}`'s input schema: {why}")))?;
 
     Ok(Converted { revision, input, output: sheet.output })
 }
@@ -869,18 +889,18 @@ fn output_of(
             return Ok(Outcome::Image { png: turn.read(&png).to_vec(), text });
         }
         (Answered::Yes(Called::Output(_)), Output::Image) => {
-            return Ok(refused(format!("`{tool}` answered a value, and its sheet says an image")));
+            return Ok(refused(text!("`{tool}` answered a value, and its sheet says an image")));
         }
         (Answered::Yes(Called::Image { .. }), Output::Value(_)) => {
-            return Ok(refused(format!("`{tool}` answered an image, and its sheet says a value")));
+            return Ok(refused(text!("`{tool}` answered an image, and its sheet says a value")));
         }
         (Answered::Yes(Called::Refused(why)), _) => return Ok(Outcome::Refused(why)),
-        (Answered::No(_), _) => return Ok(refused("the engine went before it answered")),
+        (Answered::No(_), _) => return Ok(refused(text!("the engine went before it answered"))),
     };
     let budget = &mut Budget::new(WALK_BYTES);
     let written = to_json(schema, turn.read(&bytes), budget).and_then(|text| Json::parse(text, budget));
     let Ok(output) = written else {
-        return Ok(refused(format!("the engine's output is not of `{tool}`'s output schema")));
+        return Ok(refused(text!("the engine's output is not of `{tool}`'s output schema")));
     };
 
     Ok(Outcome::Output(to_bytes(&EngineAnswer { output })?))

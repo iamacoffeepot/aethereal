@@ -14,7 +14,9 @@ use crate::readback::{Pixels, ReadBack, Readable};
 use aethereal_actor::{
     ActorRef, Answered, Anywhere, Bytes, Fault, Handle, Held, ProtocolRef, Reply, Turn, Unanswered, actor, path,
 };
-use aethereal_data::{Bound, Budget, DecodeError, FilePath, Plain, Schema, SchemaNodes, from_bytes, to_bytes};
+use aethereal_data::{
+    Bound, Budget, DecodeError, FilePath, Plain, Schema, SchemaNodes, Str, from_bytes, text, to_bytes,
+};
 use aethereal_files::{FileWritten, Files, Namespace, WriteFile, Writes};
 use aethereal_pace::{Advance, Advanced, Pace, PaceSet, Pacer, SetPace, Unadvanced};
 use aethereal_tools::{Call, Called, Output, Tool, ToolSheet, Tooling};
@@ -233,7 +235,7 @@ struct Cut {
 #[derive(Bound)]
 enum Answering {
     Recorded(Recorded),
-    Refused(String),
+    Refused(Str),
 }
 
 #[actor(parent = Anywhere, depends(Pacer, Renderer, Files))]
@@ -246,20 +248,20 @@ impl RecordTool {
     #[request]
     fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
         let Ok(asked) = from_bytes::<Record>(turn.read(&call.input), &mut Budget::new(INPUT_BYTES)) else {
-            return Ok(Reply::Now(refused("that is no clip to record")));
+            return Ok(Reply::Now(refused(text!("that is no clip to record"))));
         };
         if let Some(why) = unrecordable(asked.frames, asked.rate(), longest_or_frame(asked.longest)) {
-            return Ok(Reply::Now(refused(why)));
+            return Ok(Reply::Now(refused(Str::from_static(why))));
         }
         if !video::ENCODES {
             return Ok(Reply::Now(Called::Refused(said(Unencodable::NoEncoder))));
         }
         let is_named = clip_path(&asked.name).is_ok();
         if !is_named {
-            return Ok(Reply::Now(refused("the clip's name makes no file's path")));
+            return Ok(Reply::Now(refused(text!("the clip's name makes no file's path"))));
         }
         if let Clipping::Recording(_) = self.clip {
-            return Ok(Reply::Now(refused("a clip is being recorded already: record one at a time")));
+            return Ok(Reply::Now(refused(text!("a clip is being recorded already: record one at a time"))));
         }
         let (held, later) = turn.hold();
         let number = self.next;
@@ -290,7 +292,7 @@ impl RecordTool {
                 let Clipping::Recording(done) = mem::replace(&mut self.clip, Clipping::Idle) else {
                     return Ok(());
                 };
-                turn.answer(done.held, &refused("the program lists no pacer, so its clock cannot be held"))?;
+                turn.answer(done.held, &refused(text!("the program lists no pacer, so its clock cannot be held")))?;
             }
             (Stage::Restoring(_), _) => {
                 let Clipping::Recording(done) = mem::replace(&mut self.clip, Clipping::Idle) else {
@@ -325,7 +327,7 @@ impl RecordTool {
         let why = match answered {
             Answered::Yes(Advanced::Advanced { .. }) => return Ok(()),
             Answered::Yes(Advanced::Refused(why)) => unadvanced(why),
-            Answered::No(_) => String::from("the pacer did not advance the clock"),
+            Answered::No(_) => text!("the pacer did not advance the clock"),
         };
         recording.fail(why, turn)
     }
@@ -345,7 +347,7 @@ impl RecordTool {
             Answered::Yes(Pixels::Read { width, height, format, pixels }) => (width, height, format, pixels),
             Answered::Yes(Pixels::Refused(why)) => return recording.fail(at(frame, unread(why)), turn),
             Answered::No(why) => {
-                return recording.fail(at(frame, &format!("the renderer did not answer: {why:?}")), turn);
+                return recording.fail(at(frame, &text!("the renderer did not answer: {why:?}")), turn);
             }
         };
         if !is_shown(format) {
@@ -407,7 +409,7 @@ impl RecordTool {
             Answered::Yes(FrameEncoded::Encoded { encoder }) => encoder,
             Answered::Yes(FrameEncoded::Refused(why)) => return recording.fail(at(frame, &said(why)), turn),
             Answered::No(why) => {
-                return recording.fail(at(frame, &format!("the frame was not encoded: {why:?}")), turn);
+                return recording.fail(at(frame, &text!("the frame was not encoded: {why:?}")), turn);
             }
         };
         // A clip that has failed takes no encoder back: it is dropped with the answer, and the tool's log says so.
@@ -441,11 +443,11 @@ impl RecordTool {
         let mp4 = match answered {
             Answered::Yes(ClipFinished::Finished { mp4 }) => mp4,
             Answered::Yes(ClipFinished::Refused(why)) => return recording.fail(said(why), turn),
-            Answered::No(Unanswered::Faulted) => return recording.fail(String::from(UNPUT), turn),
-            Answered::No(why) => return recording.fail(format!("the clip's MP4 was not finished: {why:?}"), turn),
+            Answered::No(Unanswered::Faulted) => return recording.fail(Str::from_static(UNPUT), turn),
+            Answered::No(why) => return recording.fail(text!("the clip's MP4 was not finished: {why:?}"), turn),
         };
         let Ok(file) = clip_path(&recording.asked.name) else {
-            return recording.fail(String::from("the clip's name makes no file's path"), turn);
+            return recording.fail(text!("the clip's name makes no file's path"), turn);
         };
         let Stage::Held { step, .. } = &mut recording.stage else {
             return Ok(());
@@ -479,7 +481,7 @@ impl RecordTool {
             Answered::No(_) => Some("the program lists no file capability, or it did not answer"),
         };
         if let Some(why) = why {
-            return recording.fail(String::from(why), turn);
+            return recording.fail(Str::from_static(why), turn);
         }
         let Stage::Held { step: Step::Writing(recorded), .. } = &recording.stage else {
             return Ok(());
@@ -493,8 +495,9 @@ impl RecordTool {
 impl Tool for RecordTool {
     fn sheets() -> Vec<ToolSheet> {
         vec![ToolSheet::of::<Record>(
-            "record_clip",
-            "Records frames drawn onto a window as an MP4. It records `frames` frames of the window at \
+            text!("record_clip"),
+            text!(
+                "Records frames drawn onto a window as an MP4. It records `frames` frames of the window at \
              `frames_per_second` (60 when left out), encoded as H.264 and written into the program's saves as \
              clips/<name>.mp4. It holds the program's clock and advances it one cycle per frame, each by exactly \
              1/fps, so the clip plays in exact real time however slowly its frames draw, and two runs of a \
@@ -503,7 +506,8 @@ impl Tool for RecordTool {
              stores colour two by two pixels, so a frame not shrunk loses its last column or row. At most 3600 \
              frames and 240 a second, and the file must fit the engine's budget for blobs. It answers the file, \
              within the save directory the engine was given, and its frames, rate and size. The program must list \
-             the pacer and the file capability; a browser's engine has no encoder.",
+             the pacer and the file capability; a browser's engine has no encoder."
+            ),
             Output::Value(SchemaNodes::of(&Recorded::SHAPE)),
         )]
     }
@@ -599,7 +603,7 @@ impl Clip {
     }
 
     /// The clip cannot go on, for `why`: the clock is set back, and the call refused once it is.
-    fn fail(&mut self, why: String, turn: &mut Turn<'_, RecordTool>) -> Result<(), Fault> {
+    fn fail(&mut self, why: Str, turn: &mut Turn<'_, RecordTool>) -> Result<(), Fault> {
         self.restore(Answering::Refused(why), turn)
     }
 
@@ -685,12 +689,12 @@ fn clip_path(name: &FilePath) -> Result<FilePath, DecodeError> {
 }
 
 /// What the agent reads of why frame `frame` went no further.
-fn at(frame: u32, why: &str) -> String {
-    format!("frame {frame}: {why}")
+fn at(frame: u32, why: &str) -> Str {
+    text!("frame {frame}: {why}")
 }
 
 /// What the agent reads of why the pacer did not advance the clock.
-fn unadvanced(why: Unadvanced) -> String {
+fn unadvanced(why: Unadvanced) -> Str {
     let said = match why {
         Unadvanced::Running => "the clock was set running while the clip was recorded",
         Unadvanced::NoCycles | Unadvanced::NoTime => "the pacer was asked for no time",
@@ -701,10 +705,10 @@ fn unadvanced(why: Unadvanced) -> String {
         Unadvanced::Stopping => "the program is stopping",
     };
 
-    String::from(said)
+    Str::from_static(said)
 }
 
 /// A refusal saying `why`.
-fn refused(why: &str) -> Called {
-    Called::Refused(String::from(why))
+fn refused(why: Str) -> Called {
+    Called::Refused(why)
 }

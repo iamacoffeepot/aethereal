@@ -10,7 +10,7 @@ pub use settings::ToolsSettings;
 
 use crate::{Call, Called, Holder, Offer, Offered, Table, Withdraw};
 use aethereal_actor::{Answered, Ended, Fault, Held, Level, Reply, Subscribers, Turn, Unanswered, actor};
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, text};
 use aethereal_substrate::Bootstrap;
 use std::collections::BTreeMap;
 
@@ -133,11 +133,11 @@ impl Tools {
     fn call_tool(&mut self, call: CallTool, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
         let CallTool { tool, revision, input, caller } = call;
         if revision != self.revision {
-            let changed = format!("the engine's tools have changed since revision {revision}: read them again");
+            let changed = text!("the engine's tools have changed since revision {revision}: read them again");
             return Ok(Reply::Now(Called::Refused(changed)));
         }
         let Some(held) = self.table.tool(&tool) else {
-            return Ok(Reply::Now(Called::Refused(format!("the engine holds no tool named {tool}"))));
+            return Ok(Reply::Now(Called::Refused(text!("the engine holds no tool named {tool}"))));
         };
         let worker = held.worker;
         let (held, later) = turn.hold();
@@ -161,8 +161,8 @@ impl Tools {
         };
         let called = match answered {
             Answered::Yes(called) => called,
-            Answered::No(Unanswered::Expired) => Called::Refused(String::from("the tool did not answer in time")),
-            Answered::No(why) => Called::Refused(format!("the tool did not answer: {why:?}")),
+            Answered::No(Unanswered::Expired) => Called::Refused(text!("the tool did not answer in time")),
+            Answered::No(why) => Called::Refused(text!("the tool did not answer: {why:?}")),
         };
         turn.answer(held, &called)?;
 

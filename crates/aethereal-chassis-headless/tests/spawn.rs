@@ -627,7 +627,7 @@ fn tools(harness: &mut Harness<Headless>) -> ProtocolRef<Tooling> {
 fn called<T: Plain>(harness: &mut Harness<Headless>, tool: &str, input: &T) -> Result<Answered<Called>, Unheard> {
     let worker = tools(harness);
     let input = harness.put(bytes_of(input))?;
-    let asked = harness.ask(worker, &Call { tool: String::from(tool), input, caller: Caller::Owner })?;
+    let asked = harness.ask(worker, &Call { tool: Str::copy_str(tool), input, caller: Caller::Owner })?;
 
     harness.answer(asked)
 }
@@ -724,7 +724,7 @@ fn published(harness: &mut Harness<Headless>, engine: u32, paths: Vec<FilePath>)
     let Ok(input) = written else {
         panic!("the publish writes as JSON");
     };
-    let calling = called(harness, "call_tool", &EngineCall { engine, tool: String::from("publish"), input })?;
+    let calling = called(harness, "call_tool", &EngineCall { engine, tool: text!("publish"), input })?;
     let EngineAnswer { output } = output(harness, calling);
     let read = from_json(&SchemaNodes::of(&PublishRecord::SHAPE), output.as_str(), &mut Budget::new(WALK_BYTES));
     let record = read.ok().and_then(|bytes| from_bytes(&bytes, &mut Budget::new(WALK_BYTES)).ok());

@@ -6,7 +6,7 @@ mod tests;
 
 use crate::windows::{ListWindows, ModeSet, MoveWindow, Moved, ResizeWindow, Resized, SetMode, WindowList, Windows};
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
-use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, from_bytes, to_bytes};
+use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, from_bytes, text, to_bytes};
 use aethereal_tools::{Call, Called, Output, Tool, ToolSheet, Tooling};
 use std::collections::BTreeMap;
 
@@ -74,8 +74,8 @@ impl WindowTool {
                 turn.to(path::<Windows>(())).ask(&set, &placing)?;
             }
             _ => {
-                let why = "this worker serves list_windows, resize_window, move_window, and set_window_mode";
-                return Ok(Reply::Now(Called::Refused(String::from(why))));
+                let why = text!("this worker serves list_windows, resize_window, move_window, and set_window_mode");
+                return Ok(Reply::Now(Called::Refused(why)));
             }
         }
         self.next += 1;
@@ -126,31 +126,39 @@ impl Tool for WindowTool {
     fn sheets() -> Vec<ToolSheet> {
         vec![
             ToolSheet::json::<ListWindows>(
-                "list_windows",
-                "Lists every open window, in the order of their ids. Each is listed with its id, which names it to \
+                text!("list_windows"),
+                text!(
+                    "Lists every open window, in the order of their ids. Each is listed with its id, which names it to \
                  capture_frame, record_clip, send_input, and the tools here; its title; its surface, in its pixels, \
                  and the screen's scale; the mode it is shown in; and whether it has the keyboard. A window still \
-                 opening is not listed.",
+                 opening is not listed."
+                ),
                 Output::Value(SchemaNodes::of(&WindowList::SHAPE)),
             ),
             ToolSheet::of::<ResizeWindow>(
-                "resize_window",
-                "Resizes a window shown windowed to `size` in logical pixels. It answers its surface as it is drawn \
-                 now; a windowing system that resizes later answers the size before. Refused for a window maximized \
-                 or fullscreen: set it windowed first.",
+                text!("resize_window"),
+                text!(
+                    "Resizes a window shown windowed to `size` in logical pixels. It answers its surface as it is \
+                 drawn now; a windowing system that resizes later answers the size before. Refused for a window \
+                 maximized or fullscreen: set it windowed first."
+                ),
                 Output::Value(SchemaNodes::of(&Resized::SHAPE)),
             ),
             ToolSheet::of::<MoveWindow>(
-                "move_window",
-                "Moves a window shown windowed to `at`. `at` is where its frame's top left goes, in logical pixels \
+                text!("move_window"),
+                text!(
+                    "Moves a window shown windowed to `at`. `at` is where its frame's top left goes, in logical pixels \
                  from the screen's top left. Refused on Wayland, whose compositor alone places windows, and in a \
-                 browser.",
+                 browser."
+                ),
                 Output::Value(SchemaNodes::of(&Moved::SHAPE)),
             ),
             ToolSheet::of::<SetMode>(
-                "set_window_mode",
-                "Shows a window `Windowed`, `Maximized`, or `Fullscreen`, and answers its surface as it is drawn \
-                 now. Refused in a browser.",
+                text!("set_window_mode"),
+                text!(
+                    "Shows a window `Windowed`, `Maximized`, or `Fullscreen`, and answers its surface as it is drawn \
+                 now. Refused in a browser."
+                ),
                 Output::Value(SchemaNodes::of(&ModeSet::SHAPE)),
             ),
         ]
@@ -174,7 +182,7 @@ impl WindowTool {
         };
         let called = match answered {
             Answered::Yes(answer) => Called::output(turn, to_bytes(&answer)?),
-            Answered::No(why) => Called::Refused(format!("the window root did not answer: {why:?}")),
+            Answered::No(why) => Called::Refused(text!("the window root did not answer: {why:?}")),
         };
         turn.answer(held, &called)?;
 
@@ -184,5 +192,5 @@ impl WindowTool {
 
 /// A call whose input is not what its tool takes, refused at once.
 fn untaken() -> Reply<Called> {
-    Reply::Now(Called::Refused(String::from("that is not what the tool takes")))
+    Reply::Now(Called::Refused(text!("that is not what the tool takes")))
 }

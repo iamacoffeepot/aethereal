@@ -260,7 +260,7 @@ fn called<I: Plain>(
     input: &I,
 ) -> Result<Called, Unheard> {
     let input = harness.put(to_bytes(input)?)?;
-    let asked = harness.ask(worker, &Call { tool: String::from(tool), input, caller: Caller::Owner })?;
+    let asked = harness.ask(worker, &Call { tool: Str::copy_str(tool), input, caller: Caller::Owner })?;
     let Answered::Yes(called) = harness.answer(asked)? else {
         panic!("`{tool}` is answered");
     };

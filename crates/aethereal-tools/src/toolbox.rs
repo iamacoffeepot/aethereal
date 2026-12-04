@@ -5,7 +5,8 @@ use aethereal_actor::{
     Answered, Beginning, Down, Ending, Fault, Level, Pick, Spawn, Through, Turn, Whole, actor, path,
 };
 use aethereal_data::{
-    Boundary, Decode, DecodeError, Encode, EncodeError, Field, Kind, KindName, Plain, Reader, Schema, Shape, Writer,
+    Boundary, Decode, DecodeError, Encode, EncodeError, Field, Kind, KindName, Plain, Reader, Schema, Shape, Str,
+    Writer,
 };
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use core::marker::PhantomData;
@@ -26,9 +27,9 @@ pub struct Offering;
 #[kind(name = "aether.tools.unlisted")]
 pub enum Unlisted {
     /// Two tools of the list share this name.
-    Repeated(String),
+    Repeated(Str),
     /// A tool of this kind was refused as it began.
-    Unspawned(String),
+    Unspawned(Str),
     /// The holder refused an offer, or did not answer it, which stops the program.
     Refused,
 }
@@ -142,7 +143,7 @@ fn stood_up<T: Tool, L: ToolList, R: Holder, P: Pick<L, Picked = T>>(
 ) -> Result<Offer, Fault> {
     let spawned = Spawn::<Toolbox<L, R>, Through<P>>::spawn::<T>(turn, &(), T::Config::default());
     let Ok(me) = spawned else {
-        return Err(Fault::new(&Unlisted::Unspawned(T::NAME.to_string()))?);
+        return Err(Fault::new(&Unlisted::Unspawned(Str::copy_str(T::NAME.as_str())))?);
     };
 
     Ok(Offer { tools: T::sheets(), worker: T::worker(me) })

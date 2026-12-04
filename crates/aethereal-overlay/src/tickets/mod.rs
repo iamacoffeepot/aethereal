@@ -587,7 +587,7 @@ impl TicketBar {
         let due = turn.now() + TOOL_DEADLINE;
         turn.to(path::<Tools>(()))
             .within(due)
-            .ask(&CallTool { tool: String::from(tool), revision, input, caller: Caller::Owner }, tag)?;
+            .ask(&CallTool { tool: sheet.name.clone(), revision, input, caller: Caller::Owner }, tag)?;
 
         Ok(true)
     }
@@ -611,7 +611,7 @@ impl TicketBar {
         let due = turn.now() + TOOL_DEADLINE;
         turn.to(path::<Tools>(()))
             .within(due)
-            .ask(&CallTool { tool: String::from(tool), revision, input, caller: Caller::Owner }, &make_tag(output))?;
+            .ask(&CallTool { tool: sheet.name.clone(), revision, input, caller: Caller::Owner }, &make_tag(output))?;
 
         Ok(())
     }

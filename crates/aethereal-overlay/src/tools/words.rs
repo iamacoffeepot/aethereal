@@ -7,7 +7,7 @@
 
 use crate::chat::Which;
 use aethereal_data::config::Flagged;
-use aethereal_data::{Plain, Schema, SchemaNodes};
+use aethereal_data::{Plain, Schema, SchemaNodes, Str};
 use aethereal_tools::{Done, Output, ToolSheet};
 
 /// One of the chat's words, as the owner called it, asked of the overlay, whose chat it changes: answered with
@@ -203,6 +203,10 @@ pub fn chat_sheets() -> Vec<ToolSheet> {
 }
 
 /// The sheet of the word `name`, which reads a `K` and answers that it was done.
-fn sheet<K: Flagged>(name: &str, description: &str) -> ToolSheet {
-    ToolSheet::of::<K>(name, description, Output::Value(SchemaNodes::of(&Done::SHAPE)))
+fn sheet<K: Flagged>(name: &'static str, description: &'static str) -> ToolSheet {
+    ToolSheet::of::<K>(
+        Str::from_static(name),
+        Str::from_static(description),
+        Output::Value(SchemaNodes::of(&Done::SHAPE)),
+    )
 }

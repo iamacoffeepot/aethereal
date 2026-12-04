@@ -31,7 +31,7 @@ use aethereal_actor::{
     ActorName, ActorRef, Against, Answered, Anywhere, EngineStats, Fault, Figures, Held, LARGEST, Later, Portability,
     Portable, Process, ProtocolRef, Reply, TakeOverError, Turn, Upgrade, Upgrades, actor, protocol,
 };
-use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, from_bytes, to_bytes};
+use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, Str, from_bytes, text, to_bytes};
 use aethereal_tools::{Call, Called, Caller, Done, Output, ToolSheet, Tooling};
 use opacity::{SET_OPACITY, opacity_sheet};
 use std::collections::BTreeMap;
@@ -191,7 +191,7 @@ impl OverlayTools {
             REVOKE_SESSION => owned(call.caller)
                 .and_then(|()| read(REVOKE_SESSION, input))
                 .map(|revoke: RevokeSession| Order::Word(ChatWord::Revoke(revoke.which()))),
-            other => Err(format!("the overlay has no tool named `{other}`")),
+            other => Err(text!("the overlay has no tool named `{other}`")),
         };
 
         match order {
@@ -232,7 +232,7 @@ impl OverlayTools {
     ) -> Result<(), Fault> {
         let called = match answered {
             Answered::Yes(shown) => Called::output(turn, to_bytes(&shown)?),
-            Answered::No(_) => Called::Refused(String::from("the overlay ended before it could set its opacity")),
+            Answered::No(_) => Called::Refused(text!("the overlay ended before it could set its opacity")),
         };
         self.answer(answering, &called, turn)
     }
@@ -246,7 +246,7 @@ impl OverlayTools {
     ) -> Result<(), Fault> {
         let called = match answered {
             Answered::Yes(shown) => Called::output(turn, to_bytes(&shown)?),
-            Answered::No(why) => Called::Refused(format!("the overlay did not answer: {why:?}")),
+            Answered::No(why) => Called::Refused(text!("the overlay did not answer: {why:?}")),
         };
 
         self.answer(answering, &called, turn)
@@ -261,8 +261,8 @@ impl OverlayTools {
     ) -> Result<(), Fault> {
         let called = match answered {
             Answered::Yes(Worded::Told) => Called::output(turn, to_bytes(&Done {})?),
-            Answered::Yes(Worded::Refused(why)) => Called::Refused(why),
-            Answered::No(why) => Called::Refused(format!("the overlay did not answer: {why:?}")),
+            Answered::Yes(Worded::Refused(why)) => Called::Refused(Str::from_owned(why)),
+            Answered::No(why) => Called::Refused(text!("the overlay did not answer: {why:?}")),
         };
 
         self.answer(answering, &called, turn)
@@ -297,7 +297,7 @@ impl OverlayTools {
         let mark = "Pins a mark at this moment on the dev overlay. The mark is a tick in the mark's ink on the overlay's frame \
                     chart at this time, sliding left with the columns for sixty seconds, and a line in the mark's ink in its \
                     console's scrollback. Answers once the overlay has been told.";
-        let memory = format!(
+        let memory = text!(
             "Prints the engine's memory against its limits. It reads them as the step began: `process`, the \
              program's memory as its chassis reads it; `blobs`, the bytes the blob store holds against its most; \
              `backlog`, the most bytes any one actor holds unsent against its most; `guests`, every guest's memory \
@@ -306,8 +306,16 @@ impl OverlayTools {
         );
 
         vec![
-            ToolSheet::of::<Mark>(MARK, mark, Output::Value(SchemaNodes::of(&Done::SHAPE))),
-            ToolSheet::of::<Memory>(MEMORY, &memory, Output::Value(SchemaNodes::of(&MemoryShown::SHAPE))),
+            ToolSheet::of::<Mark>(
+                Str::from_static(MARK),
+                Str::from_static(mark),
+                Output::Value(SchemaNodes::of(&Done::SHAPE)),
+            ),
+            ToolSheet::of::<Memory>(
+                Str::from_static(MEMORY),
+                memory,
+                Output::Value(SchemaNodes::of(&MemoryShown::SHAPE)),
+            ),
             theme_sheet(),
             opacity_sheet(),
         ]
@@ -349,7 +357,7 @@ impl OverlayTools {
     /// Answers `memory`: the engine's figures as the step began, at most `most` guests and backlogs named.
     fn memory(memory: &Memory, turn: &mut Turn<'_, Self>) -> Result<Called, Fault> {
         let EngineStats::Read(figures) = turn.engine_stats() else {
-            return Ok(Called::Refused(format!("`{MEMORY}` runs where no engine's figures are read")));
+            return Ok(Called::Refused(text!("`{MEMORY}` runs where no engine's figures are read")));
         };
         let most = memory.most.map_or(LARGEST, |most| usize::try_from(most).unwrap_or(usize::MAX));
 
@@ -358,15 +366,15 @@ impl OverlayTools {
 }
 
 /// The input `bytes` of the tool `tool` as a `K`, or why they are not one.
-fn read<K: Plain>(tool: &str, bytes: &[u8]) -> Result<K, String> {
-    from_bytes::<K>(bytes, &mut Budget::new(INPUT_BYTES)).map_err(|fault| format!("the input of `{tool}`: {fault}"))
+fn read<K: Plain>(tool: &str, bytes: &[u8]) -> Result<K, Str> {
+    from_bytes::<K>(bytes, &mut Budget::new(INPUT_BYTES)).map_err(|fault| text!("the input of `{tool}`: {fault}"))
 }
 
 /// Whether `caller` may call the chat's words: the owner may, and a session is refused, as the sessions are the owner's.
-fn owned(caller: Caller) -> Result<(), String> {
+fn owned(caller: Caller) -> Result<(), Str> {
     match caller {
         Caller::Owner => Ok(()),
-        Caller::Session { session } => Err(format!("the chat's words are the owner's, not session {session}'s")),
+        Caller::Session { session } => Err(text!("the chat's words are the owner's, not session {session}'s")),
     }
 }
 

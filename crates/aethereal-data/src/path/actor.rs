@@ -123,6 +123,12 @@ impl ActorPath {
         self.text().bytes().filter(|byte| *byte == SEGMENT_MARK).count() + 1
     }
 
+    /// The path's text, its segments joined by `/`, as it is written and compared.
+    #[must_use]
+    pub const fn as_str(&self) -> &str {
+        self.text()
+    }
+
     /// The path's text.
     const fn text(&self) -> &str {
         match &self.0 {

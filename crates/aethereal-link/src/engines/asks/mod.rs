@@ -170,7 +170,7 @@ pub enum Described {
 #[kind(name = "aether.link.call_engine")]
 pub struct CallEngine {
     pub revision: u64,
-    pub tool: String,
+    pub tool: Str,
     /// In a blob (ADR-0042), read into the frame the call is written to.
     pub input: Bytes,
     pub caller: Caller,

@@ -3,7 +3,7 @@
 
 use aethereal_actor::{Bytes, ProtocolRef, Turn, protocol};
 use aethereal_data::config::{Declared, Flagged, Suggested};
-use aethereal_data::{Bound, Plain, Schema, SchemaNodes};
+use aethereal_data::{Bound, Plain, Schema, SchemaNodes, Str, text};
 
 /// What a tool's worker speaks: each [`Call`], asked of it and answered with [`Called`].
 #[protocol(Call(answers = Called))]
@@ -14,7 +14,7 @@ pub struct Tooling;
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "aether.tools.call")]
 pub struct Call {
-    pub tool: String,
+    pub tool: Str,
     pub input: Bytes,
     pub caller: Caller,
 }
@@ -38,24 +38,23 @@ pub enum Called {
     /// A value of the tool's output schema, as its bytes in a blob (ADR-0042).
     Output(Bytes),
     /// A PNG, in a blob, and `text` for the agent to read beside it: what it cannot read off the pixels (ADR-0043).
-    Image { png: Bytes, text: String },
+    Image { png: Bytes, text: Str },
     /// The tool could not do it, and says why, for the agent to read.
-    Refused(String),
+    Refused(Str),
 }
 
 impl Called {
     /// The output whose bytes, a value of the tool's output schema, are `bytes`, put in `turn`: refused, for the agent
     /// to read, when the engine has no room to hold it (ADR-0014). A buffer the turn handed out is put without a copy.
     pub fn output<A>(turn: &mut Turn<'_, A>, bytes: Vec<u8>) -> Self {
-        turn.put(bytes)
-            .map_or_else(|_| Self::Refused(String::from("the engine had no room to hold the output")), Self::Output)
+        turn.put(bytes).map_or_else(|_| Self::Refused(text!("the engine had no room to hold the output")), Self::Output)
     }
 
     /// The image whose PNG is `png`, put in `turn`, with `text` beside it: refused, for the agent to read, when the
     /// engine has no room to hold it (ADR-0014).
-    pub fn image<A>(turn: &mut Turn<'_, A>, png: Vec<u8>, text: String) -> Self {
+    pub fn image<A>(turn: &mut Turn<'_, A>, png: Vec<u8>, text: Str) -> Self {
         turn.put(png).map_or_else(
-            |_| Self::Refused(String::from("the engine had no room to hold the image")),
+            |_| Self::Refused(text!("the engine had no room to hold the image")),
             |png| Self::Image { png, text },
         )
     }
@@ -74,8 +73,8 @@ pub struct Done {}
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.tools.tool_sheet")]
 pub struct ToolSheet {
-    pub name: String,
-    pub description: String,
+    pub name: Str,
+    pub description: Str,
     pub input: SchemaNodes,
     /// The input's fields a command line fills, in declared order, as its `#[flag]`s mark them.
     pub flags: Vec<ToolFlag>,
@@ -86,7 +85,7 @@ impl ToolSheet {
     /// The sheet of the tool `name`, doing what `description` says, whose input is `I`, typed with the flags `I`'s
     /// fields mark (ADR-0053), and answering with `output`.
     #[must_use]
-    pub fn of<I: Flagged>(name: &str, description: &str, output: Output) -> Self {
+    pub fn of<I: Flagged>(name: Str, description: Str, output: Output) -> Self {
         let flags = I::FIELDS.iter().filter_map(ToolFlag::of).collect();
 
         Self { flags, ..Self::json::<I>(name, description, output) }
@@ -95,14 +94,8 @@ impl ToolSheet {
     /// The sheet of the tool `name`, doing what `description` says, whose input is `I`, typed as one JSON word, or
     /// none for an input of no fields; and answering with `output`.
     #[must_use]
-    pub fn json<I: Schema>(name: &str, description: &str, output: Output) -> Self {
-        Self {
-            name: String::from(name),
-            description: String::from(description),
-            input: SchemaNodes::of(&I::SHAPE),
-            flags: Vec::new(),
-            output,
-        }
+    pub fn json<I: Schema>(name: Str, description: Str, output: Output) -> Self {
+        Self { name, description, input: SchemaNodes::of(&I::SHAPE), flags: Vec::new(), output }
     }
 }
 
@@ -112,11 +105,11 @@ impl ToolSheet {
 #[kind(name = "aether.tools.tool_flag")]
 pub struct ToolFlag {
     /// The name of the input's field.
-    pub field: String,
+    pub field: Str,
     /// How the flag is typed.
     pub typed: Typed,
     /// The field's doc comment.
-    pub doc: String,
+    pub doc: Str,
 }
 
 impl ToolFlag {
@@ -125,11 +118,11 @@ impl ToolFlag {
         let typed = match declared.flag {
             Suggested::NoFlag => return None,
             Suggested::Position => Typed::Position,
-            Suggested::Long { long } => Typed::Long { long: String::from(long) },
-            Suggested::LongAndShort { long, short } => Typed::LongAndShort { long: String::from(long), short },
+            Suggested::Long { long } => Typed::Long { long: Str::from_static(long) },
+            Suggested::LongAndShort { long, short } => Typed::LongAndShort { long: Str::from_static(long), short },
         };
 
-        Some(Self { field: String::from(declared.name), typed, doc: String::from(declared.doc) })
+        Some(Self { field: Str::from_static(declared.name), typed, doc: Str::from_static(declared.doc) })
     }
 }
 
@@ -140,9 +133,9 @@ pub enum Typed {
     /// As the next bare word, in declared order.
     Position,
     /// As `--long value`, or `--long=value`; a switch alone, or `--no-long`.
-    Long { long: String },
+    Long { long: Str },
     /// As `--long`, or as `-short value`.
-    LongAndShort { long: String, short: char },
+    LongAndShort { long: Str, short: char },
 }
 
 /// What a tool answers with (ADR-0043).
@@ -191,6 +184,6 @@ pub enum Offered {
 #[derive(Debug, Clone, Bound)]
 #[kind(name = "aether.tools.withdraw")]
 pub struct Withdraw {
-    pub tool: String,
+    pub tool: Str,
     pub worker: ProtocolRef<Tooling>,
 }

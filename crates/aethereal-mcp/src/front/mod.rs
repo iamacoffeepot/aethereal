@@ -5,7 +5,7 @@ mod reply;
 #[cfg(test)]
 mod tests;
 
-use aethereal_data::{Budget, JsonTree, JsonValue, from_json, from_value, read_json};
+use aethereal_data::{Budget, JsonTree, JsonValue, Str, from_json, from_value, read_json};
 use aethereal_http::stack::Request;
 use aethereal_http::{Status, base64};
 use aethereal_tools::{Caller, Table};
@@ -29,7 +29,7 @@ pub enum Routed {
     /// It is answered now.
     Respond(Reply),
     /// It is a call of a tool held, with its input read: the worker answers it.
-    Call { id: String, tool: String, input: Vec<u8> },
+    Call { id: String, tool: Str, input: Vec<u8> },
 }
 
 /// Whether `request` comes from no page, or from a page of an origin it takes: this machine's, or one of `origins`.
@@ -250,7 +250,7 @@ impl<'call, 'json> Rpc<'call, 'json> {
             |arguments| from_value(&tool.input, self.tree, arguments),
         );
         match read {
-            Ok(input) => Routed::Call { id: self.id.clone(), tool: String::from(name), input },
+            Ok(input) => Routed::Call { id: self.id.clone(), tool: Str::copy_str(name), input },
             Err(fault) => Routed::Respond(refused(&self.id, &format!("the arguments: {fault}"))),
         }
     }

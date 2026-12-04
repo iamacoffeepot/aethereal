@@ -17,7 +17,7 @@ use aethereal_actor::{
     ActorRef, Answered, Beginning, Bytes, Due, Ended, Fault, Level, Number, Part, Speaks, Streams, Subscribers, Taken,
     Turn, Unanswered, actor, path,
 };
-use aethereal_data::{Bound, Plain, to_bytes};
+use aethereal_data::{Bound, Plain, text, to_bytes};
 use aethereal_sessions::{Chat, ShowAsk, ShowDeclined, ShowEvents};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_tcp::{Connect, Connected, Dialed, Framing, HungUp, Read, Reading, Shut, Tcp, Write, Writing, Wrote};
@@ -230,7 +230,7 @@ impl Link {
             }
             Down::Call { call, revision, tool, input, within, caller } => {
                 let Ok(input) = turn.put(input) else {
-                    let unheld = Called::Refused(String::from("the engine had no room to hold the input"));
+                    let unheld = Called::Refused(text!("the engine had no room to hold the input"));
                     return self.answer(turn, call, unheld);
                 };
                 let due = within.due(turn.now());
@@ -314,8 +314,8 @@ impl Link {
         };
         let called = match answered {
             Answered::Yes(called) => called,
-            Answered::No(Unanswered::Expired) => Called::Refused(String::from("the tool did not answer in time")),
-            Answered::No(why) => Called::Refused(format!("the tool did not answer: {why:?}")),
+            Answered::No(Unanswered::Expired) => Called::Refused(text!("the tool did not answer in time")),
+            Answered::No(why) => Called::Refused(text!("the tool did not answer: {why:?}")),
         };
 
         self.answer(turn, call, called)
@@ -387,7 +387,7 @@ impl Link {
         let bytes = match written {
             Written::Fits(bytes) => bytes,
             Written::TooLarge => {
-                let refused = Outcome::Refused(String::from("the tool's answer is too large for the link"));
+                let refused = Outcome::Refused(text!("the tool's answer is too large for the link"));
                 to_bytes(&Up::Called { call, called: refused })?
             }
         };

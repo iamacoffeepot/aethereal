@@ -6,7 +6,7 @@ use crate::event::{Mode, Surface};
 use crate::host::Opening;
 use crate::window::WindowId;
 use crate::windows::{Heard, Listed, Logical, Place, Unplaced, Windowing};
-use aethereal_data::text;
+use aethereal_data::{Str, text};
 use aethereal_substrate::Engine;
 use aethereal_substrate::harness::{Bench, Harness, Unheard};
 use aethereal_tools::{Caller, CommandLine, FlagsFault};
@@ -27,14 +27,14 @@ fn tooled() -> Result<Harness<Bench>, Unheard> {
 }
 
 /// Calls `tool` with `input`, and answers what it answered: the bytes of its value, or why it refused.
-fn call<K: Plain>(harness: &mut Harness<Bench>, tool: &str, input: &K) -> Result<Result<Vec<u8>, String>, Unheard> {
+fn call<K: Plain>(harness: &mut Harness<Bench>, tool: &str, input: &K) -> Result<Result<Vec<u8>, Str>, Unheard> {
     let input = harness.put(to_bytes(input)?)?;
     let worker = WindowTool::worker(harness.root::<WindowTool>());
-    let asked = harness.ask(worker, &Call { tool: String::from(tool), input, caller: Caller::Owner })?;
+    let asked = harness.ask(worker, &Call { tool: Str::copy_str(tool), input, caller: Caller::Owner })?;
     let called = match harness.answer(asked)? {
         Answered::Yes(Called::Output(output)) => Ok(harness.read(&output).map(<[u8]>::to_vec).unwrap_or_default()),
         Answered::Yes(Called::Refused(why)) => Err(why),
-        Answered::Yes(Called::Image { .. }) | Answered::No(_) => Err(String::from("not an answer the tool gives")),
+        Answered::Yes(Called::Image { .. }) | Answered::No(_) => Err(text!("not an answer the tool gives")),
     };
 
     Ok(called)
