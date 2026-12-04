@@ -4,7 +4,7 @@ use crate::stockroom::{Copied, Uncopied};
 use crate::{DropName, Stockroom};
 use aethereal_actor::{Fault, Job, Runner, Running};
 use aethereal_data::Digest;
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str};
 
 /// Copies the file `from` names into the stockroom, hashing it as it copies. The bytes never enter the engine. Private
 /// to this crate, so no actor but [`Store`](crate::Store) copies a file in.
@@ -21,7 +21,7 @@ pub struct Stock {
 #[kind(name = "aether.store.source")]
 pub enum Source {
     /// At a path on the host's machine, as the owner names it.
-    Path(String),
+    Path(Str),
     /// Named `file` in the drop box of the session numbered `session` (ADR-0057).
     Dropped { session: u32, file: DropName },
 }

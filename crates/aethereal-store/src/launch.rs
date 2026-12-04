@@ -1,13 +1,98 @@
 //! Launching a stored binary: a copy of it to run, and an empty `Code` for the engine it runs, its build held while
 //! the asker lives (ADR-0040).
 
-use aethereal_data::Digest;
-
-use crate::StoreName;
+use crate::{STORE_NAME_BYTES, StoreName};
 use aethereal_data::{
-    Boundary, Decode, DecodeError, Element, Encode, EncodeError, Plain, Reader, Schema, Shape, Writer,
+    Boundary, BoundedStr, Decode, DecodeError, Digest, Element, Encode, EncodeError, FixedStr, Plain, Reader, Schema,
+    Shape, Str, Writer,
 };
-use core::fmt;
+use core::fmt::{self, Write as _};
+
+/// The most bytes of a launch copy's file name, `<name>-<n>`: a name's, a `-`, and the 20 digits of the most a count
+/// reaches.
+pub const LAUNCH_COPY_BYTES: usize = STORE_NAME_BYTES + 1 + 20;
+
+/// How many hexadecimal digits a hash is written in.
+const HASH_DIGITS: usize = 64;
+
+/// The 64 lowercase hexadecimal digits of `hash`, written inline as its `Display` writes them, so writing a binary's
+/// string allocates nothing.
+fn hex(hash: &Digest) -> FixedStr<HASH_DIGITS> {
+    let mut digits = FixedStr::empty();
+    // The string holds every digit a hash writes, so the write is never refused.
+    let _ = write!(digits, "{hash}");
+    digits
+}
+
+/// How many hexadecimal digits of its hash name the launch copy of an entry no name points at.
+const HASH_NAME_DIGITS: usize = 12;
+
+/// The refusal of text too long to be a launch copy's name.
+const REFUSED_COPY: DecodeError = DecodeError::Refused {
+    name: "LaunchCopy",
+    rule: "a launch copy's name is at most a name's 128 bytes, a `-`, and a count's 20 digits",
+};
+
+/// A launch copy's file name, `<name>-<n>`: `<name>` the name a launch asked by, or the first 12 hexadecimal digits of
+/// a hash no name points at, and `<n>` the store's count of launches. A [`Str`], so it crosses actors in 32 bytes, with
+/// no heap text when it is at most 30 bytes long (ADR-0062).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchCopy(Str);
+
+impl LaunchCopy {
+    /// The copy of the launch numbered `launch`, named for `name`.
+    #[must_use]
+    pub fn named(name: &StoreName, launch: u64) -> Self {
+        Self(Str::from_args(format_args!("{name}-{launch}")))
+    }
+
+    /// The copy of the launch numbered `launch` of the entry `hash`, which no name points at.
+    #[must_use]
+    pub fn hashed(hash: &Digest, launch: u64) -> Self {
+        let digits = hex(hash);
+        let short = digits.get(..HASH_NAME_DIGITS).unwrap_or_default();
+
+        Self(Str::from_args(format_args!("{short}-{launch}")))
+    }
+
+    /// The file name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl fmt::Display for LaunchCopy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Schema for LaunchCopy {
+    const SHAPE: Shape = Shape::String;
+}
+
+impl<B: Boundary> Encode<B> for LaunchCopy {
+    fn encode(&self, out: &mut Writer<'_, B>) -> Result<(), EncodeError> {
+        self.0.encode(out)
+    }
+}
+
+impl<B: Boundary> Decode<B> for LaunchCopy {
+    fn decode(input: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
+        // Text longer than a launch copy's name is refused before anything is allocated for it.
+        let text = BoundedStr::<LAUNCH_COPY_BYTES>::decode(input).map_err(|error| match error {
+            DecodeError::Refused { .. } => REFUSED_COPY,
+            other => other,
+        })?;
+
+        Ok(Self(text.into_text()))
+    }
+}
+
+impl Plain for LaunchCopy {}
+
+impl<B: Boundary> Element<B> for LaunchCopy {}
 
 /// The refusal of text that names no binary, with the rule it breaks.
 const REFUSED: DecodeError = DecodeError::Refused {
@@ -45,11 +130,22 @@ impl Binary {
     /// # Errors
     ///
     /// [`DecodeError::Refused`], naming `Binary` and its rule, when `text` spells neither.
-    pub fn parse(text: impl Into<String>) -> Result<Self, DecodeError> {
-        let text = text.into();
-
-        let Some(hash) = Digest::from_hex(&text) else {
+    pub fn parse(text: &str) -> Result<Self, DecodeError> {
+        let Some(hash) = Digest::from_hex(text) else {
             return StoreName::parse(text).map(Self::Named).map_err(|_| REFUSED);
+        };
+
+        Ok(Self::Hash(hash))
+    }
+
+    /// The binary `text` names, as [`Self::parse`] reads it, its name held as it is, with no copy.
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError::Refused`], naming `Binary` and its rule, when `text` spells neither.
+    pub fn from_text(text: Str) -> Result<Self, DecodeError> {
+        let Some(hash) = Digest::from_hex(&text) else {
+            return StoreName::from_text(text).map(Self::Named).map_err(|_| REFUSED);
         };
 
         Ok(Self::Hash(hash))
@@ -72,13 +168,23 @@ impl Schema for Binary {
 
 impl<B: Boundary> Encode<B> for Binary {
     fn encode(&self, out: &mut Writer<'_, B>) -> Result<(), EncodeError> {
-        self.to_string().encode(out)
+        match self {
+            Self::Named(name) => name.encode(out),
+            Self::Hash(hash) => hex(hash).encode(out),
+        }
     }
 }
 
 impl<B: Boundary> Decode<B> for Binary {
     fn decode(input: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
-        Self::parse(String::decode(input)?)
+        // Text past the most a binary's string holds is refused, as any text that names none is, before anything is
+        // allocated for it.
+        let text = BoundedStr::<STORE_NAME_BYTES>::decode(input).map_err(|error| match error {
+            DecodeError::Refused { .. } => REFUSED,
+            other => other,
+        })?;
+
+        Self::from_text(text.into_text())
     }
 }
 
@@ -96,12 +202,12 @@ pub enum Launched {
         /// marked executable. `<name>` is the name the launch asked by; for a hash, the first name pointing at it in
         /// the order of their bytes, or the hash's first 12 hexadecimal digits when none does. `<n>` is the store's
         /// count of launches since it began.
-        program: String,
+        program: Str,
         /// The hash of the entry it copies.
         hash: Digest,
         /// The absolute path of the launch's `Code`, `code/<n>` beneath the store's directory: empty, and the engine's
         /// `--code` (ADR-0054).
-        code: String,
+        code: Str,
         /// The launch's number, `<n>`, which a [`Place`](crate::Place) names.
         launch: u64,
     },
@@ -153,5 +259,24 @@ mod tests {
             let string = written.ok().and_then(|bytes| from_bytes::<String>(&bytes, &mut Budget::new(1 << 10)).ok());
             assert_eq!(string.as_deref(), Some(text), "the binary `{text}` writes as its string");
         }
+    }
+
+    #[test]
+    fn a_launch_copy_longer_than_the_longest_it_is_made_is_refused_where_it_is_read() {
+        // Catches the bound lost or off by one as the copy's name moved from an inline string to a `Str`: a copy read
+        // from a job's bytes could then name a file of any length beneath `running/`, or the longest copy the store
+        // makes, the longest name and the largest count, could not be read back.
+        let Ok(longest_name) = StoreName::parse(&"a".repeat(STORE_NAME_BYTES)) else {
+            panic!("the longest name is a name");
+        };
+        let longest = LaunchCopy::named(&longest_name, u64::MAX);
+        assert_eq!(longest.as_str().len(), LAUNCH_COPY_BYTES);
+        let read =
+            to_bytes(&longest).ok().and_then(|bytes| from_bytes::<LaunchCopy>(&bytes, &mut Budget::new(1 << 10)).ok());
+        assert_eq!(read, Some(longest), "the longest copy is read back");
+        let Ok(too_long) = to_bytes(&"a".repeat(LAUNCH_COPY_BYTES + 1)) else {
+            panic!("a string is written");
+        };
+        assert_eq!(from_bytes::<LaunchCopy>(&too_long, &mut Budget::new(1 << 10)), Err(REFUSED_COPY));
     }
 }

@@ -1,7 +1,7 @@
 //! The store's index: its entries, names, and holds, and how a check-in is fitted into its budget (ADR-0039).
 
 use crate::record::{Record, Recorded};
-use crate::{Binary, DEFAULT_LIST_LIMIT, Entry, Held, ListStored, Pinned, StoreName, Stored, StoredShown};
+use crate::{Binary, DEFAULT_LIST_LIMIT, Entry, Held, LaunchCopy, ListStored, Pinned, StoreName, Stored, StoredShown};
 use aethereal_actor::ErasedActorRef;
 use aethereal_data::Bound;
 use aethereal_data::Digest;
@@ -28,8 +28,23 @@ pub enum Admitted {
     Full,
 }
 
-/// How many hexadecimal digits of its hash name the launch copy of an entry no name points at.
-const HASH_NAME_DIGITS: usize = 12;
+/// What a launch copy is named for: a name pointing at its entry, or, when none does, its hash.
+pub enum CopyName {
+    /// The name.
+    Named(StoreName),
+    /// The hash, which no name points at.
+    Hash(Digest),
+}
+
+impl CopyName {
+    /// The name of the launch copy numbered `launch`.
+    pub fn copy(&self, launch: u64) -> LaunchCopy {
+        match self {
+            Self::Named(name) => LaunchCopy::named(name, launch),
+            Self::Hash(hash) => LaunchCopy::hashed(hash, launch),
+        }
+    }
+}
 
 /// What a launch found in the index.
 pub enum Launchable {
@@ -38,7 +53,7 @@ pub enum Launchable {
         /// The entry.
         hash: Digest,
         /// The name its launch copy is given.
-        name: String,
+        name: CopyName,
     },
     /// No entry of that name or hash: nothing is held.
     NotStored,
@@ -176,7 +191,7 @@ impl Shelves {
     /// bytes, or its first 12 hexadecimal digits when none does.
     pub fn launch(&mut self, binary: &Binary, holder: ErasedActorRef) -> Launchable {
         let found = match binary {
-            Binary::Named(name) => self.names.get(name).map(|hash| (*hash, name.to_string())),
+            Binary::Named(name) => self.names.get(name).map(|hash| (*hash, CopyName::Named(name.clone()))),
             Binary::Hash(hash) => Some((*hash, self.launch_name(*hash))),
         };
         let Some((hash, name)) = found else {
@@ -190,11 +205,11 @@ impl Shelves {
 
     /// The name of a launch copy of `hash` asked by its hash: the first name pointing at it, or its first 12
     /// hexadecimal digits when none does.
-    fn launch_name(&self, hash: Digest) -> String {
+    fn launch_name(&self, hash: Digest) -> CopyName {
         let named = self.names.iter().find(|(_, named)| **named == hash);
         match named {
-            Some((name, _)) => name.to_string(),
-            None => hash.to_string().chars().take(HASH_NAME_DIGITS).collect(),
+            Some((name, _)) => CopyName::Named(name.clone()),
+            None => CopyName::Hash(hash),
         }
     }
 

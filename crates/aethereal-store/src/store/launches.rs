@@ -1,5 +1,7 @@
 //! The launches the store has handed out, and whose each is (ADR-0040).
 
+use super::shelves::CopyName;
+use crate::LaunchCopy;
 use aethereal_actor::ErasedActorRef;
 use aethereal_data::Bound;
 use std::mem;
@@ -8,7 +10,7 @@ use std::mem;
 #[derive(Bound)]
 struct Handed {
     asker: ErasedActorRef,
-    copy: String,
+    copy: LaunchCopy,
     launch: u64,
 }
 
@@ -25,9 +27,9 @@ pub struct Launches {
 impl Launches {
     /// Numbers a launch of the binary `name` for `asker`, with `n` the next count, and keeps it as `asker`'s until it
     /// ends: its launch copy's name, `<name>-<n>`, and `n`, which names its `Code`.
-    pub fn hand(&mut self, asker: ErasedActorRef, name: &str) -> (String, u64) {
+    pub fn hand(&mut self, asker: ErasedActorRef, name: &CopyName) -> (LaunchCopy, u64) {
         let launch = self.next;
-        let copy = format!("{name}-{launch}");
+        let copy = name.copy(launch);
         self.next += 1;
         self.handed.push(Handed { asker, copy: copy.clone(), launch });
 
@@ -41,7 +43,7 @@ impl Launches {
 
     /// Lets go of every launch of `asker`, which has ended, and answers what they leave to remove: their launch copies,
     /// and the numbers that name their `Code`.
-    pub fn ended(&mut self, asker: ErasedActorRef) -> (Vec<String>, Vec<u64>) {
+    pub fn ended(&mut self, asker: ErasedActorRef) -> (Vec<LaunchCopy>, Vec<u64>) {
         let (gone, kept): (Vec<Handed>, Vec<Handed>) =
             mem::take(&mut self.handed).into_iter().partition(|handed| handed.asker == asker);
         self.handed = kept;

@@ -8,8 +8,8 @@ use crate::jobs::{
     Shelve, Shelved, Shelving, Source, Stock, Stocked, Stocking,
 };
 use crate::{
-    Binary, CheckIn, CheckInDropped, CheckedIn, Held, Hold, Launch, Launched, ListStored, Pin, Pinned, Place, Placed,
-    StoreConfig, StoreName, Stored, StoredBinary, Unpin, module_file,
+    Binary, CheckIn, CheckInDropped, CheckedIn, Held, Hold, Launch, LaunchCopy, Launched, ListStored, Pin, Pinned,
+    Place, Placed, StoreConfig, StoreName, Stored, StoredBinary, Unpin, module_file,
 };
 use aethereal_actor::Held as Debt;
 use aethereal_actor::{Answered, Beginning, Ended, ErasedActorRef, Fault, Later, Level, Turn, actor};
@@ -70,11 +70,11 @@ enum Waiting {
     CheckIn { debt: Debt<CheckedIn>, from: Source, name: StoreName },
     /// The launch numbered `launch` of the entry `hash`, held already, waiting for its launch copy `copy` and its
     /// `Code`.
-    Launch { debt: Debt<Launched>, hash: Digest, copy: String, launch: u64 },
+    Launch { debt: Debt<Launched>, hash: Digest, copy: LaunchCopy, launch: u64 },
     /// Entries waiting to be placed in the `Code` of the launch numbered `launch`, kept from pruning until copied.
     Place { debt: Debt<Placed>, launch: u64, hashes: Vec<Digest> },
     /// The launch copies and `Code` of an asker that has ended, waiting to be removed.
-    Recall { copies: Vec<String>, codes: Vec<u64> },
+    Recall { copies: Vec<LaunchCopy>, codes: Vec<u64> },
 }
 
 /// The job of the stockroom the store is running.

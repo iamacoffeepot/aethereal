@@ -2,7 +2,8 @@
 
 use aethereal_data::Digest;
 use aethereal_data::{
-    Boundary, Decode, DecodeError, Element, Encode, EncodeError, Key, Plain, Reader, Schema, Shape, Writer,
+    Boundary, BoundedStr, Decode, DecodeError, Element, Encode, EncodeError, Key, Plain, Reader, Schema, Shape, Str,
+    Writer,
 };
 use core::fmt;
 
@@ -14,14 +15,15 @@ const REFUSED: DecodeError = DecodeError::Refused {
 };
 
 /// The most bytes a name holds.
-const MOST_BYTES: usize = 128;
+pub const STORE_NAME_BYTES: usize = 128;
 
 /// A name in the store: 1 to 128 of ASCII letters, digits, `_`, `-`, and `.` (ADR-0039), and not 64 lowercase
 /// hexadecimal digits, which spell a hash (ADR-0040), so text that names a binary is a hash when it spells one and a
 /// name otherwise. It points at the hash last checked in under it. A name that does not conform is refused where it is
-/// made and where it is read.
+/// made and where it is read. It is a [`Str`], so a name of at most 30 bytes crosses actors with no heap text, and a
+/// longer one is shared, not copied (ADR-0062).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct StoreName(String);
+pub struct StoreName(Str);
 
 impl StoreName {
     /// The name `text` spells.
@@ -29,10 +31,21 @@ impl StoreName {
     /// # Errors
     ///
     /// [`DecodeError::Refused`], naming `StoreName` and its rule, when `text` does not conform.
-    pub fn parse(text: impl Into<String>) -> Result<Self, DecodeError> {
-        let text = text.into();
-        let is_name = spells(&text);
-        if !is_name {
+    pub fn parse(text: &str) -> Result<Self, DecodeError> {
+        if !spells(text) {
+            return Err(REFUSED);
+        }
+
+        Ok(Self(Str::copy_str(text)))
+    }
+
+    /// The name `text` spells, held as it is, with no copy.
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError::Refused`], naming `StoreName` and its rule, when `text` does not conform.
+    pub fn from_text(text: Str) -> Result<Self, DecodeError> {
+        if !spells(&text) {
             return Err(REFUSED);
         }
 
@@ -42,14 +55,14 @@ impl StoreName {
     /// The name's text.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.0
+        self.0.as_str()
     }
 }
 
 /// Whether `text` spells a name: the one statement of the rule.
 fn spells(text: &str) -> bool {
     let has_text = !text.is_empty();
-    let fits = text.len() <= MOST_BYTES;
+    let fits = text.len() <= STORE_NAME_BYTES;
     let is_plain = text.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'));
     let spells_hash = Digest::from_hex(text).is_some();
 
@@ -58,7 +71,7 @@ fn spells(text: &str) -> bool {
 
 impl fmt::Display for StoreName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(self.as_str())
     }
 }
 
@@ -74,7 +87,14 @@ impl<B: Boundary> Encode<B> for StoreName {
 
 impl<B: Boundary> Decode<B> for StoreName {
     fn decode(input: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
-        Self::parse(String::decode(input)?)
+        // Text past the most a name holds is refused, as any name that breaks the rule is, before anything is
+        // allocated for it.
+        let text = BoundedStr::<STORE_NAME_BYTES>::decode(input).map_err(|error| match error {
+            DecodeError::Refused { .. } => REFUSED,
+            other => other,
+        })?;
+
+        Self::from_text(text.into_text())
     }
 }
 
@@ -105,14 +125,18 @@ mod tests {
         // a `/` that climbs out of the store, a space, or no text; a rule off by one at its length; and a name that spells
         // a hash, which the agent's one string for a binary could not tell from it, or a hash's rule so broad that it
         // refuses digits a hash cannot be: one short, or uppercase.
-        let longest = "a".repeat(MOST_BYTES);
+        let longest = "a".repeat(STORE_NAME_BYTES);
         let hex = "0123456789abcdef".repeat(4);
         let short_hex = &hex[1..];
         let upper_hex = hex.to_uppercase();
         for good in ["hub", "aether-headless_0.1.2", "A", longest.as_str(), short_hex, upper_hex.as_str()] {
-            assert_eq!(decoded(good).map(|name| name.0), Ok(String::from(good)), "the name `{good}`");
+            assert_eq!(
+                decoded(good).map(|name| String::from(name.as_str())),
+                Ok(String::from(good)),
+                "the name `{good}`"
+            );
         }
-        let too_long = "a".repeat(MOST_BYTES + 1);
+        let too_long = "a".repeat(STORE_NAME_BYTES + 1);
         for bad in ["", "a/b", "../hub", "a b", "é", too_long.as_str(), hex.as_str()] {
             assert_eq!(decoded(bad), Err(REFUSED), "the name `{bad}`");
         }

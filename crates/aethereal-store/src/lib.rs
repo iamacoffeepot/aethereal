@@ -31,11 +31,11 @@ mod store;
 #[cfg(feature = "tools")]
 mod tools;
 
-pub use check_in::{CheckIn, CheckInDropped, CheckedIn, DROP_BOX, DropName, StoredBinary};
+pub use check_in::{CheckIn, CheckInDropped, CheckedIn, DROP_BOX, DROP_NAME_BYTES, DropName, StoredBinary};
 pub use hold::{Held, Hold};
-pub use launch::{Binary, Launch, Launched};
+pub use launch::{Binary, LAUNCH_COPY_BYTES, Launch, LaunchCopy, Launched};
 pub use list::{DEFAULT_LIST_LIMIT, Entry, ListStored, Stored, StoredShown};
-pub use name::StoreName;
+pub use name::{STORE_NAME_BYTES, StoreName};
 pub use pin::{Pin, Pinned, Unpin};
 pub use place::{Place, Placed, module_file};
 pub use settings::{StoreConfig, StoreSettings};

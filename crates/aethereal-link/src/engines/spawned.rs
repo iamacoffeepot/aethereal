@@ -121,10 +121,11 @@ impl Spawned {
             }
         };
         self.stage = Stage::Booting { link_within_millis, launch };
-        args.extend([String::from("--code"), code]);
+        // A process's command line is `String`s, so the launch's paths are copied out of the store's answer here.
+        args.extend([String::from("--code"), String::from(code.as_str())]);
         turn.to(turn.parent()).send(&Runs { hash })?;
         let start = Start {
-            program,
+            program: String::from(program.as_str()),
             args,
             environment: Environment::Inherited,
             stdin: Stdio::Closed,

@@ -14,7 +14,7 @@ use aethereal_chassis_headless::native::{Invocation, Invoked, NativeLayers};
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::Digest;
 use aethereal_data::{
-    Budget, FilePath, Json, Kind, Plain, Schema, SchemaNodes, from_bytes, from_json, to_bytes, to_json,
+    Budget, FilePath, Json, Kind, Plain, Schema, SchemaNodes, Str, from_bytes, from_json, to_bytes, to_json,
 };
 use aethereal_files::Files;
 use aethereal_guest_echo as echo;
@@ -292,7 +292,7 @@ fn hub(dir: &Dir, link_within_millis: u64) -> Result<(Harness<Headless>, u16, Di
     let Ok(name) = StoreName::parse(SPAWNEE) else {
         panic!("the tests' name conforms");
     };
-    let asked = harness.ask(store, &CheckIn { path: this_binary(), name })?;
+    let asked = harness.ask(store, &CheckIn { path: Str::from_owned(this_binary()), name })?;
     let Answered::Yes(CheckedIn::Stored(StoredBinary { hash, .. })) = harness.answer(asked)? else {
         panic!("this binary is checked in");
     };
@@ -697,7 +697,7 @@ fn check_in(harness: &mut Harness<Headless>, dir: &Dir, name: &str, bytes: &[u8]
         panic!("the module's name conforms");
     };
     let store = harness.root::<Store>();
-    let asked = harness.ask(store, &CheckIn { path: file.display().to_string(), name })?;
+    let asked = harness.ask(store, &CheckIn { path: Str::from_owned(file.display().to_string()), name })?;
     let Answered::Yes(CheckedIn::Stored(StoredBinary { hash, .. })) = harness.answer(asked)? else {
         panic!("the module is checked in");
     };
