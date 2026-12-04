@@ -1,4 +1,5 @@
-//! A vault that keeps everything in memory, as the native one keeps it on disk: the seam the tests serve their jobs.
+//! A vault that keeps everything in memory, as the native one keeps it on disk: the seam tests serve their jobs, in
+//! this crate and in those that run the journal (the `memory` feature).
 
 use crate::Cause;
 use crate::{
@@ -34,12 +35,14 @@ impl Memory {
     }
 
     /// A vault whose log already holds `entries`, as one a journal wrote before it last stopped.
+    #[must_use]
     pub fn holding(entries: Vec<Entry>) -> Self {
         Self { kept: Mutex::new(Holdings { entries, ..Holdings::default() }) }
     }
 
     /// A vault that holds `stored` under `digest`, whatever its bytes are: as a disk that rotted, or a file changed
     /// behind the vault, leaves one.
+    #[must_use]
     pub fn rotted(digest: Digest, stored: Stored) -> Self {
         Self { kept: Mutex::new(Holdings { artifacts: BTreeMap::from([(digest, stored)]), ..Holdings::default() }) }
     }

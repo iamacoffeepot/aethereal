@@ -15,9 +15,10 @@
 //! [`ProgramManifest`]. A host reads that back with [`read_manifest`], and checks a finished run with
 //! [`verify_output`] before committing it.
 //!
-//! The crate depends on the journal's vocabulary alone, without the actor runtime, so a program's module builds from
-//! the data, journal, and program crates. It holds no driver: what runs programs for the engine builds on it
-//! (ADR-0064, §6).
+//! The [`Driver`], behind the default `driver` feature, runs programs for the engine: a root actor that follows the
+//! [`Journal`](aethereal_journal::Journal), runs each request it reads through the host's [`Executor`], and commits
+//! what each run came to (ADR-0064, §6). Without it the crate depends on the journal's vocabulary alone, without the
+//! actor runtime, so a program's module builds from the data, journal, and program crates with only `guest`.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -26,6 +27,8 @@ extern crate alloc;
 #[cfg(any(test, feature = "guest"))]
 extern crate std;
 
+#[cfg(feature = "driver")]
+mod driver;
 mod env;
 mod event;
 mod fold;
@@ -40,6 +43,12 @@ pub mod section;
 mod verify;
 mod wire;
 
+#[cfg(feature = "driver")]
+pub use driver::{
+    Appending, BundleDescribed, Call, Called, DescribeBundle, Driver, DriverConfig, DriverSettings, DropRun, Dropping,
+    ExecutionLimits, ExecutionStep, Executor, Fetching, Heading, PagingLog, ResumeRun, RunDropped, RunToken, StartRun,
+    Stepped, Stepping, Unfit, Unfolded, Unheaded, Unput,
+};
 pub use env::{Env, ReadError};
 pub use event::{Fault, FaultReason, Memoized, Mode, ProgramRef, Requested, Transition};
 pub use fold::{FoldError, Memo, Pending};

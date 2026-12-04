@@ -30,7 +30,7 @@
 )]
 
 extern crate alloc;
-#[cfg(test)]
+#[cfg(any(test, feature = "memory"))]
 extern crate std;
 
 #[cfg(feature = "actor")]
@@ -46,6 +46,8 @@ mod reference;
 #[cfg(test)]
 mod samples;
 
+#[cfg(feature = "memory")]
+pub use actor::memory;
 #[cfg(feature = "actor")]
 pub use actor::{
     Advanced, Append, Appended, ArtifactRead, Decision, EntriesRead, EntryPage, Found, GetHead, HeadIs, Journal,

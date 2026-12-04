@@ -6,6 +6,8 @@ mod boundary;
 mod jobs;
 mod journal;
 mod mail;
+#[cfg(any(test, feature = "memory"))]
+pub mod memory;
 mod settings;
 mod vault;
 

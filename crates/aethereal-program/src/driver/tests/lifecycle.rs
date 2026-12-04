@@ -1,0 +1,90 @@
+//! The driver as it begins over a log a stop left, as it runs many requests at once, and as another appends beside it.
+
+use super::*;
+
+/// A harness running the journal alone over `memory`: an engine before the driver entered it, or one that stopped
+/// mid-run.
+fn journal_alone(memory: &Arc<Memory>) -> Result<Harness<Desk>, Unheard> {
+    let program = Desk::program().with_cycle::<()>().root_with::<Journal>(roomy());
+    let mut harness = Harness::of(program)?;
+    harness.set_wall_time(NOW);
+    Steps::engine(harness.host()).set_jobs(Arc::new(Holding::over(Shared::over(memory), Vec::new())));
+
+    Ok(harness)
+}
+
+#[test]
+fn a_request_a_stop_left_open_fails_as_interrupted_before_any_call_is_run() -> Result<(), Unheard> {
+    // Catches a driver that runs a request it finds open as it begins, which may have half run, leaves it open for
+    // good, or runs a call asked as it begins before it has read the log.
+    let memory = Arc::new(Memory::default());
+    let (batch, program, input) = requesting::<Double>(&bundle(), 2);
+    commit(&mut journal_alone(&memory)?, &batch)?;
+
+    let mut harness = over(Shared::over(&memory))?;
+    let called = call(&mut harness, program, input.erase())?;
+
+    let entries = log(&mut harness)?;
+    let interrupted = faults(&entries);
+    assert_eq!(interrupted.len(), 1);
+    assert_eq!((interrupted[0].0, interrupted[0].1), (Seq::new(2), Cause::Entry(Seq::new(1))));
+    assert_eq!(interrupted[0].2.reason, FaultReason::Interrupted);
+    assert_eq!(called, Called::Transition { seq: Seq::new(4), result: doubled_ref(4).erase() });
+
+    Ok(())
+}
+
+#[test]
+fn requests_past_the_most_runs_wait_and_run_in_the_order_made() -> Result<(), Unheard> {
+    // Catches a driver that runs every request at once whatever its bound, one at a time when it may run more, or the
+    // requests waiting in another order than they were made.
+    let mut batch = Batch::new();
+    let Ok(bundle_ref) = batch.stage(&bundle()) else {
+        panic!("the bundle stages");
+    };
+    for value in 1..=3 {
+        let staged = batch.stage(&Number { value });
+        let Ok(input) = staged else {
+            panic!("a number stages");
+        };
+        assert_eq!(batch.event(&Requested::for_program::<Double>(bundle_ref, input), Cause::Seed), Ok(()));
+    }
+    let runner = Arc::new(Holding::over(Shared::over(&Arc::new(Memory::default())), vec![KindId::of::<StartRun>()]));
+    let settings = DriverSettings { most_concurrent_runs: 2, ..DriverSettings::default() };
+    let mut harness = running(Arc::clone(&runner), settings)?;
+    commit(&mut harness, &batch)?;
+    settle(&mut harness);
+
+    let mut most = 0;
+    while runner.count() > 0 {
+        most = most.max(runner.count());
+        runner.let_go_first();
+        settle(&mut harness);
+    }
+
+    assert_eq!(most, 2);
+    let causes: Vec<Cause> = transitions(&log(&mut harness)?).into_iter().map(|(_, cause, _)| cause).collect();
+    assert_eq!(causes, [1, 2, 3].map(|request| Cause::Entry(Seq::new(request))));
+
+    Ok(())
+}
+
+#[test]
+fn an_append_that_loses_the_race_for_the_head_is_made_again_after_it() -> Result<(), Unheard> {
+    // Catches a driver that answers a call unavailable, or drops its request, when another appended first.
+    let memory = Arc::new(Memory::default());
+    let (batch, bundle_ref, input) = seeding(&bundle(), 5);
+    commit(&mut journal_alone(&memory)?, &batch)?;
+    let mut rival = Batch::new();
+    assert_eq!(rival.event(&Number { value: 99 }, Cause::Seed), Ok(()));
+
+    let mut harness = over(Shared::over(&memory).contended(rival))?;
+    let called = call(&mut harness, ProgramRef::of::<Double>(bundle_ref), input.erase())?;
+
+    assert_eq!(called, Called::Transition { seq: Seq::new(4), result: doubled_ref(10).erase() });
+    let entries = log(&mut harness)?;
+    assert_eq!(events::<Number>(&entries).iter().map(|(seq, ..)| *seq).collect::<Vec<_>>(), [Seq::new(1), Seq::new(2)]);
+    assert_eq!(events::<Requested>(&entries).len(), 1);
+
+    Ok(())
+}
