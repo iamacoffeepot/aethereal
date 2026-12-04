@@ -47,8 +47,10 @@ impl KeyName {
         Self(Cow::Borrowed(name))
     }
 
-    /// Whether `bytes` spell a key's name: the one statement of the rule.
-    pub(super) const fn spells(bytes: &[u8]) -> bool {
+    /// Whether `bytes` spell a key's name: the one statement of the rule, which a name that follows it reads too
+    /// (ADR-0008, ADR-0064).
+    #[must_use]
+    pub const fn spells(bytes: &[u8]) -> bool {
         let has_text = !bytes.is_empty();
         let fits = bytes.len() <= MAX_BYTES;
         let sized = has_text && fits;

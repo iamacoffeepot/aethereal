@@ -1,10 +1,11 @@
 //! A kind's name (ADR-0006).
 
 use crate::plain::write_text;
-use crate::{Boundary, Decode, DecodeError, Element, Encode, EncodeError, Plain, Reader, Schema, Shape, Writer};
+use crate::{Boundary, Decode, DecodeError, Element, Encode, EncodeError, Kind, Plain, Reader, Schema, Shape, Writer};
 use alloc::borrow::Cow;
 use alloc::string::String;
 use core::fmt;
+use core::marker::PhantomData;
 
 /// A kind's name: segments separated by `.` (ADR-0006).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -44,6 +45,26 @@ impl KindName {
         Self(Cow::Borrowed(name))
     }
 
+    /// The name of the kind `K`, held by reference, for a writer that runs in a constant: there `K::NAME` is a value
+    /// it would have to drop, which a constant cannot.
+    ///
+    /// ```rust
+    /// use aethereal_data::{KindName, Plain};
+    ///
+    /// #[derive(Plain)]
+    /// #[kind(name = "aether.audio.note_on")]
+    /// struct NoteOn {
+    ///     pitch: u8,
+    /// }
+    ///
+    /// const TEXT: &str = KindName::of::<NoteOn>().as_str();
+    /// assert_eq!(TEXT, "aether.audio.note_on");
+    /// ```
+    #[must_use]
+    pub const fn of<K: Kind + ?Sized>() -> &'static Self {
+        Held::<K>::NAME
+    }
+
     /// The name's text, for a writer that runs in a constant.
     #[must_use]
     pub const fn as_str(&self) -> &str {
@@ -72,6 +93,13 @@ impl KindName {
             Cow::Owned(text) => text.as_str(),
         }
     }
+}
+
+/// `K`'s name held by reference, so a constant can read it without dropping it.
+struct Held<K: ?Sized>(PhantomData<K>);
+
+impl<K: Kind + ?Sized> Held<K> {
+    const NAME: &'static KindName = &K::NAME;
 }
 
 /// Whether `bytes` are one or more segments separated by `.`, each a lowercase

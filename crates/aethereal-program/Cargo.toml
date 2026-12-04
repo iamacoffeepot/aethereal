@@ -1,0 +1,20 @@
+[package]
+name = "aethereal-program"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Programs: content-addressed, typed WebAssembly computations over the journal, their vocabulary and folds, the authoring SDK and its resumable guest ABI (ADR-0064)"
+
+[features]
+# What a program's module runs on inside its instance: the one run its exports drive, kept between their calls. A
+# program crate built for WebAssembly turns it on (ADR-0064).
+guest = []
+
+[dependencies]
+aethereal-data = { path = "../aethereal-data" }
+# The ledger's vocabulary alone: a program's module builds without the actor runtime (ADR-0064).
+aethereal-journal = { path = "../aethereal-journal", default-features = false }
+
+[lints]
+workspace = true

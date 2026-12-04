@@ -18,6 +18,12 @@ use core::fmt;
 /// The bytes of the kind id an artifact's framed bytes begin with.
 pub const PREFIX_BYTES: usize = 8;
 
+/// How many bytes a value read back from its plain bytes may allocate for each byte it is written in: a value in memory
+/// is larger than its bytes by a bounded factor (a count of 4 bytes stands for a vector of 24, an erased reference of 48
+/// is one of 48), and no factor of the journal's types reaches this. A batch's reader and a program's are budgeted by
+/// it (ADR-0063, ADR-0064).
+pub const BYTES_PER_WRITTEN: usize = 16;
+
 /// The framed bytes of the payload `payload` of the kind `kind_id`: the id's 8 bytes, then the payload.
 #[must_use]
 pub fn frame(kind_id: KindId, payload: &[u8]) -> Vec<u8> {

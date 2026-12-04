@@ -72,12 +72,15 @@ impl fmt::Display for FoldError {
 
 impl Error for FoldError {}
 
-/// The position of `entry`, once it is the one after `cursor`.
-fn next_after(cursor: Seq, entry: &Entry) -> Result<Seq, FoldError> {
-    let expected = cursor.next().ok_or(FoldError::Exhausted)?;
-    if entry.seq != expected {
-        return Err(FoldError::OutOfOrder { expected, actual: entry.seq });
-    }
+impl Entry {
+    /// Its position, once it is the entry right after `cursor`: what a fold checks before it applies an entry, its own
+    /// or another crate's (ADR-0063, ADR-0064).
+    pub fn follows(&self, cursor: Seq) -> Result<Seq, FoldError> {
+        let expected = cursor.next().ok_or(FoldError::Exhausted)?;
+        if self.seq != expected {
+            return Err(FoldError::OutOfOrder { expected, actual: self.seq });
+        }
 
-    Ok(expected)
+        Ok(expected)
+    }
 }

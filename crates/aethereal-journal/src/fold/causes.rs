@@ -1,6 +1,6 @@
 //! `Causes`: what each entry caused, folded from every entry's cause (ADR-0063).
 
-use super::{FoldError, next_after};
+use super::FoldError;
 use crate::{Cause, Entry, Seq};
 use aethereal_data::{KindId, KindKey};
 use alloc::collections::BTreeMap;
@@ -41,7 +41,7 @@ impl Causes {
     /// Applies `entry`, the one after the cursor, under what caused it. An entry caused by one that is not before it is
     /// refused, and a refused entry leaves the fold as it was.
     pub fn apply(&mut self, entry: &Entry) -> Result<(), FoldError> {
-        let seq = next_after(self.cursor, entry)?;
+        let seq = entry.follows(self.cursor)?;
         let caused = Caused { seq, kind_key: entry.kind_key, kind_id: entry.kind_id };
         match entry.cause {
             Cause::Seed => self.seeds.push(caused),

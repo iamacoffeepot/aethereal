@@ -62,6 +62,7 @@ impl Batch {
     }
 
     /// Its artifacts, events, and schemas, taken apart.
+    #[cfg(feature = "actor")]
     pub(crate) fn into_parts(self) -> (Vec<StagedArtifact>, Vec<StagedEvent>, Vec<KindSchema>) {
         (self.artifacts, self.events, self.schemas.into_values().collect())
     }
@@ -73,7 +74,7 @@ impl Batch {
 }
 
 /// Batches a test builds as no honest caller can: of parts it chose, to check that what reads one refuses them.
-#[cfg(test)]
+#[cfg(all(test, feature = "actor"))]
 impl Batch {
     /// The batch of `artifacts`, `events`, and `schemas`, as they are.
     pub(crate) fn from_parts(
@@ -87,7 +88,7 @@ impl Batch {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "actor"))]
 impl StagedArtifact {
     /// An artifact of `payload` named `reference`, whatever its bytes' digest, citing nothing.
     pub(crate) const fn forged(reference: ErasedRef, payload: Vec<u8>) -> Self {
