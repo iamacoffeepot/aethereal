@@ -99,6 +99,7 @@ fn from_vec<T, const LENGTH: usize>(items: Vec<T>) -> Result<[T; LENGTH], Decode
 mod tests {
     use super::*;
     use crate::{Budget, from_bytes, to_bytes};
+    use alloc::string::String;
 
     #[test]
     fn vec_is_count_then_elements() {
@@ -107,6 +108,17 @@ mod tests {
         assert_eq!(to_bytes(&values), Ok(alloc::vec![0x02, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04]));
         let decoded = from_bytes::<Vec<u16>>(&[0x02, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04], &mut Budget::new(16));
         assert_eq!(decoded, Ok(values));
+    }
+
+    #[test]
+    fn vec_is_made_at_its_length() {
+        // Catches elements read into a vector that starts small and grows, moving every element read so far each time
+        // it does, when the count read already says how many there are.
+        let names: Vec<String> = ["a", "b", "c", "d", "e"].map(String::from).into();
+        let bytes = to_bytes(&names).unwrap_or_default();
+        let decoded = from_bytes::<Vec<String>>(&bytes, &mut Budget::new(1024)).unwrap_or_default();
+        assert_eq!(decoded, names);
+        assert_eq!(decoded.capacity(), names.len());
     }
 
     #[test]

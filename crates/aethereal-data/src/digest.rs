@@ -2,6 +2,7 @@
 
 use crate::{Key, Plain};
 use core::fmt;
+use core::str::from_utf8;
 
 /// The BLAKE3 hash of some bytes (ADR-0014, ADR-0039): a blob's content hash, kept with the blob, and the name of a
 /// stored binary, one hash for one build. Two runs of the same bytes have the same digest, in any engine. JSON writes
@@ -58,14 +59,21 @@ const fn digit(byte: u8) -> Option<u8> {
     }
 }
 
-/// The 64 lowercase hexadecimal digits of the digest.
+/// The lowercase hexadecimal digits, each at its value.
+const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+
+/// The 64 lowercase hexadecimal digits of the digest, written as one piece: a store names a binary by them in every
+/// `Place` it writes, and formatting each byte on its own took ten times as long.
 impl fmt::Display for Digest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for byte in self.0 {
-            write!(f, "{byte:02x}")?;
+        let mut digits = [0; 64];
+        for (pair, byte) in digits.chunks_exact_mut(2).zip(self.0) {
+            pair[0] = HEX_DIGITS[usize::from(byte >> 4)];
+            pair[1] = HEX_DIGITS[usize::from(byte & 0x0F)];
         }
 
-        Ok(())
+        // Hexadecimal digits are ASCII, so this never fails.
+        f.write_str(from_utf8(&digits).unwrap_or_default())
     }
 }
 
