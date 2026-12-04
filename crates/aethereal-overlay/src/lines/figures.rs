@@ -6,7 +6,7 @@ use super::{FrameLines, Line};
 use crate::console::Piece;
 use crate::layout::{GUTTER_CHARACTERS, GUTTER_LABEL_CHARACTERS};
 use crate::tools::bytes_shown;
-use aethereal_data::text;
+use aethereal_data::{Str, text};
 use aethereal_lattice::palette::Ink;
 
 /// How many characters a value is given, flush right: the gutter's after its label's.
@@ -26,7 +26,7 @@ impl Line {
     }
 
     /// `value` written as the line's unit is.
-    fn written(self, value: u64) -> String {
+    fn written(self, value: u64) -> Str {
         match self {
             Self::Draws | Self::Triangles => count(value),
             Self::Uploaded => bytes_shown(value),
@@ -56,9 +56,9 @@ impl FrameLines {
 
 /// A count: whole up to ten thousand, then in thousands, millions, and billions, with one place: `9999`, `12.3k`,
 /// `4.6M`.
-pub(super) fn count(value: u64) -> String {
+pub(super) fn count(value: u64) -> Str {
     if value < 10_000 {
-        return value.to_string();
+        return text!("{value}");
     }
     // A count far under an f64's exact range, shown with one place.
     #[allow(clippy::cast_precision_loss)]
@@ -75,5 +75,5 @@ pub(super) fn count(value: u64) -> String {
         unit += 1;
     }
 
-    format!("{amount:.1}{}", COUNT_UNITS[unit])
+    text!("{amount:.1}{}", COUNT_UNITS[unit])
 }

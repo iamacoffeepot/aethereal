@@ -9,7 +9,7 @@ use super::{EngineMemory, Held, MemoryFigures, Meter, ProcessMemory};
 use crate::console::Piece;
 use crate::layout::{GUTTER_CHARACTERS, GUTTER_LABEL_CHARACTERS};
 use crate::tools::bytes_shown;
-use aethereal_data::text;
+use aethereal_data::{Str, text};
 use aethereal_lattice::palette::Ink;
 
 /// How many characters a value is given, flush right: the gutter's after its label's.
@@ -32,17 +32,17 @@ impl Meter {
 
 /// A meter's value as it is written, and its ink: the text's for a figure, dim for what is none.
 struct Value {
-    text: String,
+    text: Str,
     ink: Ink,
 }
 
 impl Value {
-    fn figure(text: String) -> Self {
+    fn figure(text: Str) -> Self {
         Self { text, ink: Ink::Text }
     }
 
-    fn none(text: &str) -> Self {
-        Self { text: String::from(text), ink: Ink::Dim }
+    fn none(text: &'static str) -> Self {
+        Self { text: Str::from_static(text), ink: Ink::Dim }
     }
 
     /// The bytes held, `412.0 MiB`, as the bar shows their share of the most; and `none` for nothing against nothing.

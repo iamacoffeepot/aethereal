@@ -36,7 +36,7 @@ use transcript::Tone;
 pub use transcript::{Look, Mine, Row};
 
 use crate::console::Mode;
-use aethereal_data::{Plain, Str};
+use aethereal_data::{Plain, Str, text};
 use aethereal_lattice::palette::{Ink, Palette, Surface};
 use aethereal_render::text::Colour;
 use aethereal_sessions::{Chat, Entry, Numbered, Refusal, SessionRow, ShowAsk, Speaker, State};
@@ -162,7 +162,7 @@ enum Making {
     Nothing,
     /// The session named `name`, made when the hub listed the sessions `listed`: the first session so named the hub
     /// lists that is not among them is it.
-    Named { name: String, listed: Vec<u32> },
+    Named { name: Str, listed: Vec<u32> },
 }
 
 /// Which session one of the chat's words names.
@@ -172,13 +172,13 @@ pub enum Which {
     /// The one whose tab is open.
     Open,
     /// The one listed under this name.
-    Named(String),
+    Named(Str),
 }
 
 impl Which {
     /// The session a word's input names, `named` as its command line read it: the one so named, or with none named the
     /// one whose tab is open.
-    pub fn of(named: Option<String>) -> Self {
+    pub fn of(named: Option<Str>) -> Self {
         named.map_or(Self::Open, Self::Named)
     }
 }
@@ -416,39 +416,39 @@ impl Chats {
     }
 
     /// A session made, named `name`, opened once the hub lists it.
-    pub fn make(&mut self, name: String) -> Chat {
+    pub fn make(&mut self, name: Str) -> Chat {
         let listed = self.live().iter().map(|tab| tab.session).collect();
         self.making = Making::Named { name: name.clone(), listed };
 
-        Chat::New { name: Str::from_owned(name) }
+        Chat::New { name }
     }
 
     /// Interrupts the turn of the session `which` names, or says why no session is named.
-    pub fn interrupt(&self, which: &Which) -> Result<Chat, String> {
+    pub fn interrupt(&self, which: &Which) -> Result<Chat, Str> {
         self.session(which).map(|session| Chat::Interrupt { session })
     }
 
     /// Hibernates the session `which` names, or says why no session is named.
-    pub fn hibernate(&self, which: &Which) -> Result<Chat, String> {
+    pub fn hibernate(&self, which: &Which) -> Result<Chat, Str> {
         self.session(which).map(|session| Chat::Hibernate { session })
     }
 
     /// Wakes the session `which` names, or says why no session is named.
-    pub fn wake(&self, which: &Which) -> Result<Chat, String> {
+    pub fn wake(&self, which: &Which) -> Result<Chat, Str> {
         self.session(which).map(|session| Chat::Wake { session })
     }
 
     /// Archives the session `which` names, or says why no session is named.
-    pub fn archive(&self, which: &Which) -> Result<Chat, String> {
+    pub fn archive(&self, which: &Which) -> Result<Chat, Str> {
         self.session(which).map(|session| Chat::Archive { session })
     }
 
     /// The session `which` names among those listed and not archived, by exact name or numeric id, or why none is: no
     /// tab of a session is open, no session has the name or number, or several share the name.
-    pub fn session(&self, which: &Which) -> Result<u32, String> {
+    pub fn session(&self, which: &Which) -> Result<u32, Str> {
         let name = match (which, self.open) {
             (Which::Open, Open::Session(session)) => return Ok(session),
-            (Which::Open, Open::Console) => return Err(String::from("no session's tab is open: name the session")),
+            (Which::Open, Open::Console) => return Err(text!("no session's tab is open: name the session")),
             (Which::Named(name), _) => name,
         };
         let live = self.live();
@@ -461,9 +461,9 @@ impl Chats {
                 {
                     return Ok(id);
                 }
-                Err(format!("no session is named `{name}`"))
+                Err(text!("no session is named `{name}`"))
             }
-            _ => Err(format!(
+            _ => Err(text!(
                 "{} sessions are named `{name}`: open its tab, pass its number, or leave the name out",
                 named.len()
             )),

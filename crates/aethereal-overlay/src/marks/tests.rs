@@ -1,5 +1,6 @@
 use super::{MOST_MARKS, Marks};
 use crate::frames::WINDOW_NANOS;
+use aethereal_data::text;
 
 /// A mark stays while it is within the chart's sixty seconds of the newest moment and leaves once it is not, and
 /// the marks kept are bounded, so a mark that never leaves the chart, or leaves early, is caught.
@@ -26,7 +27,7 @@ fn marks_older_than_the_chart_leave_it() {
 fn a_mark_waits_for_the_next_tick() {
     let mut marks = Marks::default();
 
-    marks.wait(String::from("hello"));
+    marks.wait(text!("hello"));
     let stamped = marks.stamp(5_000);
     let again = marks.stamp(6_000);
 

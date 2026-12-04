@@ -52,16 +52,16 @@ impl ChooseOpacity {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.overlay.opacities_shown")]
 pub struct OpacitiesShown {
-    pub current: String,
-    pub opacities: Vec<String>,
+    pub current: Str,
+    pub opacities: Vec<Str>,
 }
 
 impl OpacitiesShown {
     /// Every opacity preset, and `current`.
     fn of(current: Opacity) -> Self {
         Self {
-            current: String::from(current.name()),
-            opacities: Opacity::ALL.map(|opacity| String::from(opacity.name())).into(),
+            current: Str::from_static(current.name()),
+            opacities: Opacity::ALL.map(|opacity| Str::from_static(opacity.name())).into(),
         }
     }
 }

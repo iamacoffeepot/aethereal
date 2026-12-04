@@ -8,7 +8,7 @@
 mod tests;
 
 use crate::frames::WINDOW_NANOS;
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str};
 use core::mem;
 use std::collections::VecDeque;
 
@@ -20,13 +20,13 @@ pub const MOST_MARKS: u32 = 64;
 #[derive(Plain, Debug, Clone, Default, PartialEq, Eq)]
 pub struct Marks {
     pinned: VecDeque<u64>,
-    waiting: Vec<String>,
+    waiting: Vec<Str>,
 }
 
 impl Marks {
     /// Takes in a mark saying `text`, to be pinned at the next `Tick`; past [`MOST_MARKS`] waiting, the newest is
     /// dropped.
-    pub fn wait(&mut self, text: String) {
+    pub fn wait(&mut self, text: Str) {
         let room = self.waiting.len() < MOST_MARKS as usize;
         if room {
             self.waiting.push(text);
@@ -35,7 +35,7 @@ impl Marks {
 
     /// Pins every mark waiting at `at_nanos`, the time of the `Tick` heard, and answers their texts, in the order
     /// they were told.
-    pub fn stamp(&mut self, at_nanos: u64) -> Vec<String> {
+    pub fn stamp(&mut self, at_nanos: u64) -> Vec<Str> {
         let stamped = mem::take(&mut self.waiting);
         for _ in &stamped {
             self.pin(at_nanos);
