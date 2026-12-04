@@ -12,7 +12,7 @@ use crate::meters::{MOST_METER_COLUMNS, Meter};
 use crate::stop::Stop;
 use crate::tools::{ChooseOpacity, ChooseTheme, GrantSession, NewSession, OverlayTools, RevokeSession};
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Held, Prepare, Render, Reply, Tick, Turn, actor, path};
-use aethereal_data::{Bound, Budget, Json, Plain, Schema, SchemaNodes, to_bytes};
+use aethereal_data::{Bound, Budget, Json, Plain, Schema, SchemaNodes, Str, text, to_bytes};
 use aethereal_lattice::palette::Opacity;
 use aethereal_lattice::palette::{Palette, Theme};
 use aethereal_render::shape::ColourFormat;
@@ -60,7 +60,7 @@ impl Bootstrap<Desk> for Windows {
 
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Desk, Self>) -> Result<(InitialWindows,), Unbuilt> {
         let mut opening = Opening::new(cx.source(), cx.controller());
-        let window = opening.open("overlay", SURFACE, Mode::Windowed, true);
+        let window = opening.open(text!("overlay"), SURFACE, Mode::Windowed, true);
         let (config, hosting) = opening.config();
         cx.begin(&(), config)?;
 
@@ -158,12 +158,12 @@ fn key(harness: &mut Harness<Desk>, window: WindowId, event: KeyEvent) -> Result
 
 /// The key at `code`, meaning `key`, pressed.
 fn down(code: &str, key: &str) -> KeyEvent {
-    KeyEvent::KeyDown { code: String::from(code), key: String::from(key), repeat: false }
+    KeyEvent::KeyDown { code: Str::copy_str(code), key: Str::copy_str(key), repeat: false }
 }
 
 /// The text `text`, typed.
 fn typed(text: &str) -> KeyEvent {
-    KeyEvent::Text { text: String::from(text) }
+    KeyEvent::Text { text: Str::copy_str(text) }
 }
 
 #[test]
@@ -345,7 +345,7 @@ fn idle(session: u32, name: &str) -> SessionRow {
 
 /// The key at `code`, meaning `key`, let up.
 fn up(code: &str, key: &str) -> KeyEvent {
-    KeyEvent::KeyUp { code: String::from(code), key: String::from(key) }
+    KeyEvent::KeyUp { code: Str::copy_str(code), key: Str::copy_str(key) }
 }
 
 /// Types `line` at the open console and enters it, its answer settled.

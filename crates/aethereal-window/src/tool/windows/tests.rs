@@ -6,6 +6,7 @@ use crate::event::{Mode, Surface};
 use crate::host::Opening;
 use crate::window::WindowId;
 use crate::windows::{Heard, Listed, Logical, Place, Unplaced, Windowing};
+use aethereal_data::text;
 use aethereal_substrate::Engine;
 use aethereal_substrate::harness::{Bench, Harness, Unheard};
 use aethereal_tools::{Caller, CommandLine, FlagsFault};
@@ -18,7 +19,7 @@ const SURFACE: Surface = Surface { width: 640, height: 480, scale: 1.0 };
 fn tooled() -> Result<Harness<Bench>, Unheard> {
     let mut setup = Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0).with_cycle::<()>();
     let mut opening = Opening::new(setup.source::<Heard>(), setup.controller::<Windowing>());
-    let _feed = opening.open("main", SURFACE, Mode::Maximized, true);
+    let _feed = opening.open(text!("main"), SURFACE, Mode::Maximized, true);
     let (config, _hosting) = opening.config();
     let engine = setup.add_root::<Windows>(&(), config)?.add_root::<WindowTool>(&(), WindowToolConfig)?.ready();
 
@@ -45,8 +46,7 @@ fn each_call_is_asked_of_the_window_root_as_named_and_answered_with_its_answer()
     // not serve left unanswered.
     let mut harness = tooled()?;
     let main = WindowId::nth(0);
-    let listed =
-        Listed { window: main, title: String::from("main"), surface: SURFACE, mode: Mode::Maximized, focused: true };
+    let listed = Listed { window: main, title: text!("main"), surface: SURFACE, mode: Mode::Maximized, focused: true };
     let list = WindowList { windows: vec![listed] };
     assert_eq!(call(&mut harness, "list_windows", &ListWindows)?, Ok(to_bytes(&list)?));
 

@@ -4,6 +4,7 @@
 use crate::said::{Program, say};
 use aethereal_actor::{Answered, Beginning, Fault, Level, Render, Tick, Turn, actor, child, path};
 use aethereal_chassis_browser::{Browser, WindowsSettings};
+use aethereal_data::text;
 use aethereal_data::{Bound, Plain, TypedKey};
 use aethereal_render::Renderer;
 use aethereal_render::draw_list::{Area, DrawList, Entry, Pointer};
@@ -319,8 +320,7 @@ impl Scene {
                 }
                 let another = code == "KeyN" && !repeat;
                 if another {
-                    let open =
-                        OpenWindow { title: String::from("another"), size: Logical { width: 480.0, height: 360.0 } };
+                    let open = OpenWindow { title: text!("another"), size: Logical { width: 480.0, height: 360.0 } };
                     turn.to(path::<Windows>(())).ask(&open, &Nothing)?;
                 }
             }

@@ -7,6 +7,7 @@ use crate::fonts::{Fonts, Texts};
 use crate::input::{Held, Input, Key, Pointing, Raised, Used};
 use crate::style::Style;
 use crate::widget::{Draws, Focused, Laid, Lit, Offer, Offered, Piece, Span, Widget};
+use aethereal_data::Str;
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::font::{Font as FontFile, Metrics};
 use aethereal_render::text::{Face, Font};
@@ -105,7 +106,7 @@ impl Typing {
 
     /// Presses the key at `code`, `held` held.
     fn key(&mut self, code: &str, held: Held) -> Used {
-        let key = Key { code: String::from(code), key: String::from(code), repeat: false, held };
+        let key = Key { code: Str::copy_str(code), key: Str::copy_str(code), repeat: false, held };
         self.reach(|input, editing, reached| input.key(editing, &key, reached))
     }
 

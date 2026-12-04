@@ -3,13 +3,18 @@
 //! answers that it has none.
 //!
 //! ```text
-//! copy:  turn.run(&WriteClipboard { text: blob }, &context) ──> the host's Clipboard::write ──> Copied
+//! copy:  turn.run(&WriteClipboard { text: utf8 }, &context) ──> the host's Clipboard::write ──> Copied
 //! paste: turn.run(&ReadClipboard, &context) ──> the host's Clipboard::read ──> Pasted::{Text, Empty, Refused, Unavailable}
 //! ```
 //!
-//! The text crosses as a blob both ways (ADR-0042), as a paste or a copy may be far longer than a piece of mail.
+//! The text crosses as a blob both ways (ADR-0042), as a paste or a copy may be far longer than a piece of mail: a
+//! copy as a blob of text, [`Utf8`], which the screen proved UTF-8 as it put it, so the job reads it with no check
+//! (ADR-0062); a paste as a blob of bytes, as a job puts only bytes, which the screen reads as text.
 
-use aethereal_actor::{Bytes, Fault, Job, Runner, Running};
+#[cfg(test)]
+mod tests;
+
+use aethereal_actor::{Bytes, Fault, Job, Runner, Running, Utf8};
 use aethereal_data::{Bound, Plain};
 use core::future::Future;
 use core::pin::Pin;
@@ -77,11 +82,11 @@ pub enum Pasted {
     Unavailable,
 }
 
-/// Writes `text`, a blob of UTF-8, to the host's clipboard: run by a screen that copies or cuts (ADR-0056).
+/// Writes `text`, a blob of text, to the host's clipboard: run by a screen that copies or cuts (ADR-0056).
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "aether.window.write_clipboard")]
 pub struct WriteClipboard {
-    pub text: Bytes,
+    pub text: Utf8,
 }
 
 /// What a write of the clipboard came to.
@@ -117,14 +122,14 @@ impl Job for ReadClipboard {
     }
 }
 
-/// It waits on the host's clipboard, so it runs where waiting is polled. Its text is read as UTF-8, a character that
-/// does not read written as the replacement character.
+/// It waits on the host's clipboard, so it runs where waiting is polled. Its text is read as its blob holds it, put as
+/// text, so never checked again; the host's clipboard takes a copy it owns.
 impl Job for WriteClipboard {
     type Done = Copied;
     const RUNNER: Runner = Runner::Io;
 
     async fn run(self, job: &mut Running) -> Result<Copied, Fault> {
-        let text = String::from_utf8_lossy(job.read(&self.text)).into_owned();
+        let text = job.read_utf8(&self.text).to_owned();
         let Some(clipboard) = job.service::<dyn Clipboard>() else {
             return Ok(Copied::Unavailable);
         };

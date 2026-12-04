@@ -12,7 +12,7 @@ use crate::event::{Event, Mode, Surface};
 use crate::window::{Window, WindowConfig, WindowId};
 use crate::windows::{Closing, Heard, Initial, Unclosed, Unopened, Unplaced, Unset, Windowing, Windows, WindowsConfig};
 use aethereal_actor::{ActorRef, Controller, Given, Requests, Source, path};
-use aethereal_data::Bound;
+use aethereal_data::{Bound, Str};
 use aethereal_substrate::{Bootstrapping, Closed, Feed, Host, Unbuilt};
 use core::iter;
 
@@ -41,10 +41,9 @@ impl Opening {
 
     /// Opens a window `title`d, whose `surface`, `mode`, and `focused` stand as given, under the next id, and answers
     /// with the feed its events are pushed onto.
-    pub fn open(&mut self, title: &str, surface: Surface, mode: Mode, focused: bool) -> WindowFeed {
+    pub fn open(&mut self, title: Str, surface: Surface, mode: Mode, focused: bool) -> WindowFeed {
         // A host opens some windows, never more than a `u64` counts.
         let window = WindowId::nth(self.windows.len() as u64);
-        let title = String::from(title);
         self.windows.push(Initial { title, config: WindowConfig { window, surface, mode, focused } });
 
         WindowFeed { window, feed: self.feed.clone() }

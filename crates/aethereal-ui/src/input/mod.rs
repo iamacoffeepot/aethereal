@@ -16,7 +16,7 @@ pub use raises::{Raises, Raising, raising};
 use crate::fonts::Measuring;
 use crate::style::Style;
 use crate::widget::Laid;
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str};
 use aethereal_math::Vec2;
 use aethereal_window::Button;
 
@@ -43,8 +43,8 @@ pub enum Pointing {
 /// is the keyboard's repeat; and the modifiers held as it went down.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Key {
-    pub code: String,
-    pub key: String,
+    pub code: Str,
+    pub key: Str,
     pub repeat: bool,
     pub held: Held,
 }

@@ -5,6 +5,7 @@ use super::dom::{
     Alt, Canvas, Density, Measured, Modifiers, PointerState, bit_of_button, button_of, button_of_bit, css_pixels,
     is_chord, prevents_default, typed,
 };
+use aethereal_data::text;
 use aethereal_window::{Button, Event};
 
 /// Every device pixel of the screen.
@@ -125,9 +126,9 @@ fn a_key_types_its_one_character_unless_named_composing_or_in_a_chord() {
     // Catches a named key's word (`Enter`, `Dead`) sent as text; a character of several bytes, such as `é`, taken for
     // a word by counting bytes; and a key pressed while the input method composes, or in a chord such as Ctrl+C, typing
     // its character.
-    assert_eq!(typed("w", false, false), Some(String::from("w")));
-    assert_eq!(typed("é", false, false), Some(String::from("é")));
-    assert_eq!(typed(" ", false, false), Some(String::from(" ")));
+    assert_eq!(typed("w", false, false), Some(text!("w")));
+    assert_eq!(typed("é", false, false), Some(text!("é")));
+    assert_eq!(typed(" ", false, false), Some(text!(" ")));
     assert_eq!(typed("Enter", false, false), None);
     assert_eq!(typed("Dead", false, false), None);
     assert_eq!(typed("w", true, false), None);
@@ -145,8 +146,8 @@ fn alt_gr_is_not_a_chord_while_plain_ctrl_and_meta_are() {
     assert!(!is_chord(false, false, true), "Alt or AltGraph alone is not a chord");
     assert!(!is_chord(true, false, true), "Ctrl with Alt or AltGraph (AltGr) is not a chord");
 
-    assert_eq!(typed("@", false, is_chord(true, false, true)), Some(String::from("@")));
-    assert_eq!(typed("{", false, is_chord(true, false, true)), Some(String::from("{")));
+    assert_eq!(typed("@", false, is_chord(true, false, true)), Some(text!("@")));
+    assert_eq!(typed("{", false, is_chord(true, false, true)), Some(text!("{{")));
     assert_eq!(typed("c", false, is_chord(true, false, false)), None);
 }
 

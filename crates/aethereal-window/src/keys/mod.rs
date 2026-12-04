@@ -18,7 +18,7 @@
 use crate::event::Event;
 use crate::window::WindowId;
 use aethereal_actor::ProtocolRef;
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, Str};
 use std::collections::BTreeMap;
 
 /// The keys an entry hears, each by its place on the keyboard, its `code`, as the W3C UI Events name it (`"KeyW"`,
@@ -29,14 +29,14 @@ pub enum KeySet {
     /// Every key.
     All,
     /// These keys.
-    Of(Vec<String>),
+    Of(Vec<Str>),
 }
 
 impl KeySet {
     /// The keys at `codes`.
     #[must_use]
-    pub fn of<const N: usize>(codes: [&str; N]) -> Self {
-        Self::Of(codes.into_iter().map(String::from).collect())
+    pub fn of<const N: usize>(codes: [&'static str; N]) -> Self {
+        Self::Of(codes.into_iter().map(Str::from_static).collect())
     }
 
     /// Whether it holds the key at `code`.
@@ -86,13 +86,13 @@ pub struct Keyed {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 pub enum KeyEvent {
     /// A key went down, or repeats as it is held, as [`Event::KeyDown`] says.
-    KeyDown { code: String, key: String, repeat: bool },
+    KeyDown { code: Str, key: Str, repeat: bool },
     /// A key came up, as [`Event::KeyUp`] says.
-    KeyUp { code: String, key: String },
+    KeyUp { code: Str, key: Str },
     /// Text typed, as [`Event::Text`] says: sent where the key that typed it was.
-    Text { text: String },
+    Text { text: Str },
     /// What the input method is composing, as [`Event::Composing`] says: sent where typed text goes.
-    Composing { text: String, caret: u32 },
+    Composing { text: Str, caret: u32 },
 }
 
 /// The most keys a window keeps a record of as down. Far more than a keyboard has, it bounds what performed keys that
@@ -113,7 +113,7 @@ struct Reached {
 #[derive(Debug, Default, Bound)]
 pub struct KeyCascade {
     listed: Vec<KeysEntry>,
-    down: BTreeMap<String, Vec<Reached>>,
+    down: BTreeMap<Str, Vec<Reached>>,
     typing: Vec<Reached>,
 }
 
@@ -167,14 +167,14 @@ impl KeyCascade {
 
     /// The entries a press of the key at `code` is sent to: those its record says, when it is down already, or those it
     /// reaches through the entries, recorded unless the record is full. Typed text follows them from here.
-    fn press(&mut self, code: &str) -> Vec<Reached> {
+    fn press(&mut self, code: &Str) -> Vec<Reached> {
         let reached = if let Some(pressed) = self.down.get(code) {
             pressed.clone()
         } else {
             let reached = cascade(&self.listed, code);
             let is_full = self.down.len() >= MOST_KEYS_DOWN;
             if !is_full {
-                self.down.insert(String::from(code), reached.clone());
+                self.down.insert(code.clone(), reached.clone());
             }
             reached
         };

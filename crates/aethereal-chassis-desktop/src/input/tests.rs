@@ -2,6 +2,7 @@
 //! key typed or an input method committed sent once, as the window capability sends text.
 
 use super::{Composition, close_composition, code, composed, key, typed, wheel};
+use aethereal_data::{Str, text};
 use aethereal_window::Event;
 use winit::dpi::PhysicalPosition;
 use winit::event::{Ime, MouseScrollDelta};
@@ -50,15 +51,15 @@ fn a_key_types_its_text_without_control_characters_and_never_in_a_chord() {
     let none = ModifiersState::empty();
     let closed = Composition::Closed;
 
-    assert_eq!(typed(Some("é"), none, closed), Some(String::from("é")));
+    assert_eq!(typed(Some("é"), none, closed), Some(text!("é")));
     assert_eq!(typed(Some("\u{8}"), none, closed), None);
     assert_eq!(typed(Some("\r"), none, closed), None);
-    assert_eq!(typed(Some("a\u{7f}b"), none, closed), Some(String::from("ab")));
+    assert_eq!(typed(Some("a\u{7f}b"), none, closed), Some(text!("ab")));
     assert_eq!(typed(None, none, closed), None);
     assert_eq!(typed(Some("c"), ModifiersState::CONTROL, closed), None);
     assert_eq!(typed(Some("c"), ModifiersState::SUPER, closed), None);
-    assert_eq!(typed(Some("é"), ModifiersState::ALT, closed), Some(String::from("é")));
-    assert_eq!(typed(Some("E"), ModifiersState::SHIFT, closed), Some(String::from("E")));
+    assert_eq!(typed(Some("é"), ModifiersState::ALT, closed), Some(text!("é")));
+    assert_eq!(typed(Some("E"), ModifiersState::SHIFT, closed), Some(text!("E")));
 }
 
 #[test]
@@ -69,7 +70,7 @@ fn a_composition_holds_back_key_text_and_sends_its_commit_once() {
     // without first closing what was shown composing, which a field would show beside the committed text.
     let none = ModifiersState::empty();
     let preedit = |text: &str, cursor| Ime::Preedit(String::from(text), cursor);
-    let composing = |text: &str, caret| Event::Composing { text: String::from(text), caret };
+    let composing = |text: &str, caret| Event::Composing { text: Str::copy_str(text), caret };
     let closed_up = vec![composing("", 0)];
 
     let (open, sent) = composed(Composition::Closed, preedit("にほ", Some((3, 3))));
@@ -79,9 +80,9 @@ fn a_composition_holds_back_key_text_and_sends_its_commit_once() {
     assert_eq!(composed(open, preedit("にほ", None)).1, vec![composing("にほ", 6)]);
 
     let (closed, sent) = composed(open, Ime::Commit(String::from("日本")));
-    let committed = vec![composing("", 0), Event::Text { text: String::from("日本") }];
+    let committed = vec![composing("", 0), Event::Text { text: text!("日本") }];
     assert_eq!((closed, sent), (Composition::Closed, committed));
-    assert_eq!(typed(Some("w"), none, closed), Some(String::from("w")));
+    assert_eq!(typed(Some("w"), none, closed), Some(text!("w")));
 
     assert_eq!(composed(open, preedit("", None)), (Composition::Closed, closed_up.clone()));
     assert_eq!(composed(open, Ime::Disabled), (Composition::Closed, closed_up));
@@ -97,8 +98,8 @@ fn focus_loss_closes_an_open_composition_and_restores_key_text() {
 
     let (closed, cleared) = close_composition(open);
     assert_eq!(closed, Composition::Closed);
-    assert_eq!(cleared, Some(Event::Composing { text: String::new(), caret: 0 }));
-    assert_eq!(typed(Some("a"), none, closed), Some(String::from("a")));
+    assert_eq!(cleared, Some(Event::Composing { text: Str::empty(), caret: 0 }));
+    assert_eq!(typed(Some("a"), none, closed), Some(text!("a")));
 
     assert_eq!(close_composition(Composition::Closed), (Composition::Closed, None));
 }

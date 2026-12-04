@@ -3,7 +3,7 @@
 //! subscribers (ADR-0055).
 
 use crate::event::{Button, Event};
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str};
 
 /// The most inputs one request performs: far more than a script's step needs, and a bound on one turn's sends. An
 /// engine reads a piece of mail within its `read_limit`, 1024 bytes by default, so a request of more than a few dozen
@@ -26,9 +26,9 @@ pub enum Input {
     PointerDown { x: f32, y: f32, button: Button },
     PointerUp { x: f32, y: f32, button: Button },
     Wheel { x: f32, y: f32, delta_x: f32, delta_y: f32 },
-    KeyDown { code: String, key: String, repeat: bool },
-    KeyUp { code: String, key: String },
-    Text { text: String },
+    KeyDown { code: Str, key: Str, repeat: bool },
+    KeyUp { code: Str, key: Str },
+    Text { text: Str },
 }
 
 impl Input {

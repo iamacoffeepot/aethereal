@@ -151,14 +151,14 @@ where
     for clip in clips {
         match clip {
             Clipping::Copy(text) => {
-                let Ok(text) = turn.put(text.into_bytes()) else {
+                let Ok(text) = turn.put_utf8_owned(text) else {
                     turn.log(Level::Error, "a copy was not written to the clipboard: its text was not put");
                     continue;
                 };
                 turn.run(&WriteClipboard { text }, &Copying::Copy)?;
             }
             Clipping::Cut(text, path) => {
-                let Ok(text) = turn.put(text.into_bytes()) else {
+                let Ok(text) = turn.put_utf8_owned(text) else {
                     turn.log(Level::Error, "a cut was not written to the clipboard: its text was not put");
                     continue;
                 };

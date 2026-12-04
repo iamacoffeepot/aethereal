@@ -18,6 +18,7 @@ use crate::tree::{Element, ItemKey, KeyPath, Node, Segment, Shape, Tree};
 use crate::widget::{Anchor, Jump, Keeps, Laid, Stand};
 use crate::widgets::{Button, Column, Picture, Scroll};
 use aethereal_actor::Level;
+use aethereal_data::text;
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::text::{Colour, Face, Font};
 use aethereal_window::{Over, PointerEvent};
@@ -632,8 +633,7 @@ fn a_key_handed_to_a_scroll_by_its_path_slides_it_though_it_has_no_focus() {
     frame(&mut screen, &list_keys);
     frame(&mut screen, &list_keys);
 
-    let page =
-        Key { code: String::from("PageDown"), key: String::from("PageDown"), repeat: false, held: Held::default() };
+    let page = Key { code: text!("PageDown"), key: text!("PageDown"), repeat: false, held: Held::default() };
     screen.press_key(&list(), &page);
     frame(&mut screen, &list_keys);
     frame(&mut screen, &list_keys);

@@ -23,7 +23,7 @@ use aethereal_actor::{Answered, Beginning, Fault, Level, Render, Spawn, Start, T
 use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
 use aethereal_chassis_headless::Exit;
 use aethereal_chassis_headless::native::{Launched, NativeLayers};
-use aethereal_data::{Bound, Plain, TypedKey};
+use aethereal_data::{Bound, Plain, TypedKey, text};
 use aethereal_render::Renderer;
 use aethereal_render::draw_list::{Area, DrawList, Entry, Pointer};
 use aethereal_render::frame::{Frame, ShapeOf, Shaped};
@@ -218,7 +218,7 @@ impl Director {
 
 /// The window asked for: titled after the window that asked, at a size in logical pixels.
 fn another() -> OpenWindow {
-    OpenWindow { title: String::from("aethereal: another"), size: Logical { width: 480.0, height: 480.0 } }
+    OpenWindow { title: text!("aethereal: another"), size: Logical { width: 480.0, height: 480.0 } }
 }
 
 #[actor(depends(Renderer, Windows), spawns(Scene))]

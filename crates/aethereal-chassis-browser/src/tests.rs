@@ -6,7 +6,7 @@ use aethereal_actor::{
     Actors, Answered, Beginning, Fault, Given, Handle, Render, Seated, Services, Sleep, Slept, Source, Tick, Turn,
     Unanswered, actor,
 };
-use aethereal_data::{Bound, Encode, Kind, KindId, Plain};
+use aethereal_data::{Bound, Encode, Kind, KindId, Plain, text};
 use aethereal_substrate::harness::{Turned, Unheard};
 use aethereal_substrate::{Inline, Jobs};
 use aethereal_window::{
@@ -205,7 +205,7 @@ fn a_window_asked_to_open_close_or_show_in_a_mode_is_answered_no_host_within_the
     // to be shown fullscreen, answered as done, or refused as not open, though the page still shows it as it was.
     let mut setup = Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0).with_cycle::<()>();
     let mut opening = Opening::new(setup.source::<Heard>(), setup.controller::<Windowing>());
-    let canvas = opening.open("canvas", Surface { width: 640, height: 480, scale: 1.0 }, Mode::Windowed, true);
+    let canvas = opening.open(text!("canvas"), Surface { width: 640, height: 480, scale: 1.0 }, Mode::Windowed, true);
     let (windows, hosting) = opening.config();
     let mut engine = setup.ready();
     let Ok(id) = engine.add_root::<Windows>(&(), windows) else {
@@ -218,7 +218,7 @@ fn a_window_asked_to_open_close_or_show_in_a_mode_is_answered_no_host_within_the
     let (outside, _arrivals) = engine.seat_outside()?;
     let mut browser = Browser::new(engine, Still, Serving::Nothing, Hosted::Windows(hosting, Cursors::none()));
 
-    let open = OpenWindow { title: String::from("another"), size: Logical { width: 640.0, height: 480.0 } };
+    let open = OpenWindow { title: text!("another"), size: Logical { width: 640.0, height: 480.0 } };
     ask::<_, Opened>(&mut browser, outside, windows, &open);
     let fullscreen = SetMode { window: canvas.window(), mode: Mode::Fullscreen };
     ask::<_, ModeSet>(&mut browser, outside, windows, &fullscreen);

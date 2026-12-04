@@ -2,6 +2,7 @@
 
 use super::Icon;
 use aethereal_actor::{Answered, Prepare, Render, Services, Tick};
+use aethereal_data::text;
 use aethereal_render::mark::{CreateMark, Marked};
 use aethereal_render::shape::ColourFormat;
 use aethereal_render::stats::FrameBudget;
@@ -36,7 +37,7 @@ impl Bootstrap<Bench> for Windows {
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Bench, Self>) -> Result<(InitialWindows,), Unbuilt> {
         let mut opening = Opening::new(cx.source(), cx.controller());
         let surface = Surface { width: 320, height: 240, scale: 1.0 };
-        let window = opening.open("icons", surface, Mode::Windowed, true);
+        let window = opening.open(text!("icons"), surface, Mode::Windowed, true);
         let (config, hosting) = opening.config();
         cx.begin(&(), config)?;
         let windows = InitialWindows::found(cx, window.window(), &[])?;

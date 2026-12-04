@@ -547,7 +547,7 @@ impl Screen {
     /// the keys it declares: `hotkeys`, the screen's own, by their places on the keyboard, and the focus keys. When the
     /// tree changed or the pointer moved onto or off a hit, its tooltips are looked at first: one newly hovered sleeps
     /// for its delay, and one left shuts. Focus the screen waits to give a widget it did not hold is given in it now.
-    pub fn prepare(&mut self, tree: Tree, hotkeys: &[&str]) -> Prepared {
+    pub fn prepare(&mut self, tree: Tree, hotkeys: &[&'static str]) -> Prepared {
         let mut orders = Orders::default();
         let same = self.unkept.built(tree) == Difference::Same;
         self.settle_focus();
@@ -582,7 +582,7 @@ impl Screen {
     /// around it, and a popup's own draws and hit are listed over its anchor's. A child placed in a slot shown is called
     /// there, and told its size when it changed. The source of a drag under way lists its hit with the drag's cursor,
     /// and the target the drag is over draws lit.
-    fn lay_out(&mut self, orders: &mut Orders, hotkeys: &[&str]) -> Outcome {
+    fn lay_out(&mut self, orders: &mut Orders, hotkeys: &[&'static str]) -> Outcome {
         let unmade = self.program.made().is_none();
         if unmade {
             return Outcome::Waiting;

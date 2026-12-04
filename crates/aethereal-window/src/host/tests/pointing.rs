@@ -9,7 +9,7 @@ use crate::pointing::*;
 use crate::window::{Window, WindowId};
 use crate::windows::{Heard, Windowing, Windows};
 use aethereal_actor::{ActorRef, Fault, ProtocolRef, SeatNumber, Seated, Table, Turn, actor, path};
-use aethereal_data::{ActorId, ActorPath, Bound, Kind, KindId, PathSegment, Plain, Schema, SchemaNodes};
+use aethereal_data::{ActorId, ActorPath, Bound, Kind, KindId, PathSegment, Plain, Schema, SchemaNodes, text};
 use aethereal_math::Vec2;
 use aethereal_substrate::Engine;
 use aethereal_substrate::harness::{Bench, Harness, Steps, Unheard};
@@ -435,7 +435,7 @@ fn probed_window() -> Result<(Harness<Bench>, WindowFeed, Hosting), Unheard> {
     let mut setup = Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0).with_cycle::<()>();
     let mut opening = Opening::new(setup.source::<Heard>(), setup.controller::<Windowing>());
     let surface = Surface { width: 640, height: 480, scale: 1.0 };
-    let feed = opening.open("window", surface, Mode::Windowed, true);
+    let feed = opening.open(text!("window"), surface, Mode::Windowed, true);
     let (config, hosting) = opening.config();
     let engine =
         setup.add_root::<Windows>(&(), config)?.add_root::<Prober>(&(), Prober)?.add_root::<Widget>(&(), Widget)?;

@@ -23,7 +23,7 @@ use super::{Fresh, Screen, Target};
 use crate::input::{Hears, Held};
 use crate::table::Focus;
 use crate::tree::{Flat, KeyPath};
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str};
 use aethereal_render::frame::Frame;
 use aethereal_window::{AllowIme, KeySet};
 
@@ -155,7 +155,7 @@ pub(super) fn typing(flat: &[Flat<'_>], focus: &Focus) -> bool {
 pub(super) fn declared(
     flat: &[Flat<'_>],
     focus: &Focus,
-    hotkeys: &[&str],
+    hotkeys: &[&'static str],
     open: Open,
     taking: Taking,
 ) -> Vec<Declared> {
@@ -163,7 +163,7 @@ pub(super) fn declared(
     if taking == Taking::Every {
         return every;
     }
-    let mut codes: Vec<&str> = hotkeys.to_vec();
+    let mut codes: Vec<&'static str> = hotkeys.to_vec();
     match open {
         Open::Nothing => {}
         Open::Popup => codes.push(ESCAPE),
@@ -183,10 +183,14 @@ pub(super) fn declared(
     if codes.is_empty() {
         return Vec::new();
     }
-    let watched = WATCHED.iter().map(|code| String::from(*code)).collect();
+    let watched = WATCHED.into_iter().map(Str::from_static).collect();
 
     vec![
-        Declared { keys: KeySet::Of(codes.into_iter().map(String::from).collect()), blocks: true, role: Role::Screen },
+        Declared {
+            keys: KeySet::Of(codes.into_iter().map(Str::from_static).collect()),
+            blocks: true,
+            role: Role::Screen,
+        },
         Declared { keys: KeySet::Of(watched), blocks: false, role: Role::Modifiers },
     ]
 }

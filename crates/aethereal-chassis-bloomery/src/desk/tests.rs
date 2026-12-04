@@ -4,6 +4,7 @@
 use super::styles::HERO_STAMP;
 use super::{Activity, DeskNode, Placement, Visibility};
 use crate::tests::{Bench, desk_of, program, run, window_of};
+use aethereal_data::{Str, text};
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_ui::{Focus, Segment};
 use aethereal_window::{KeyEvent, Keyed};
@@ -21,8 +22,8 @@ fn key(harness: &mut Harness<Bench>, event: KeyEvent) -> Result<(), Unheard> {
 /// Types `text` into what has the desk's focus, as the window sends the key that types it and then its text, and runs
 /// the cycles that lay out what it changed.
 fn type_text(harness: &mut Harness<Bench>, text: &str) -> Result<(), Unheard> {
-    key(harness, KeyEvent::KeyDown { code: String::from("KeyA"), key: String::from("a"), repeat: false })?;
-    key(harness, KeyEvent::Text { text: String::from(text) })?;
+    key(harness, KeyEvent::KeyDown { code: text!("KeyA"), key: text!("a"), repeat: false })?;
+    key(harness, KeyEvent::Text { text: Str::copy_str(text) })?;
     run(harness, 3);
 
     Ok(())
@@ -30,7 +31,7 @@ fn type_text(harness: &mut Harness<Bench>, text: &str) -> Result<(), Unheard> {
 
 /// Presses Enter, and runs the cycles that lay out what it changed.
 fn enter(harness: &mut Harness<Bench>) -> Result<(), Unheard> {
-    key(harness, KeyEvent::KeyDown { code: String::from("Enter"), key: String::from("Enter"), repeat: false })?;
+    key(harness, KeyEvent::KeyDown { code: text!("Enter"), key: text!("Enter"), repeat: false })?;
     run(harness, 3);
 
     Ok(())
@@ -83,11 +84,11 @@ fn escape_folds_the_desk_to_the_stamp_and_restores_it() -> Result<(), Unheard> {
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
 
-    key(&mut harness, KeyEvent::KeyDown { code: String::from("Escape"), key: String::from("Escape"), repeat: false })?;
+    key(&mut harness, KeyEvent::KeyDown { code: text!("Escape"), key: text!("Escape"), repeat: false })?;
     run(&mut harness, 3);
     assert_eq!(harness.state(desk)?.state().visibility(), Visibility::Minimized);
 
-    key(&mut harness, KeyEvent::KeyDown { code: String::from("Escape"), key: String::from("Escape"), repeat: false })?;
+    key(&mut harness, KeyEvent::KeyDown { code: text!("Escape"), key: text!("Escape"), repeat: false })?;
     run(&mut harness, 3);
     assert_eq!(harness.state(desk)?.state().visibility(), Visibility::Open);
 

@@ -68,7 +68,7 @@ pub(in crate::screen) fn child(place: u32) -> KeyPath {
 
 /// Lays `tree` out on `screen` with `hotkeys`, every draw answered made: what the `Prepare` did, and every order sent
 /// on the way.
-pub(in crate::screen) fn laid(screen: &mut Screen, tree: Tree, hotkeys: &[&str]) -> (Outcome, Vec<Order>) {
+pub(in crate::screen) fn laid(screen: &mut Screen, tree: Tree, hotkeys: &[&'static str]) -> (Outcome, Vec<Order>) {
     let prepared = screen.prepare(tree, hotkeys);
 
     (prepared.outcome, answered(screen, &prepared.orders, false))
@@ -116,14 +116,14 @@ pub(in crate::screen) fn over(entry: u32, x: f32, y: f32) -> Over {
 
 /// The key at `code`, meaning `key`, pressed through the entry `entry`.
 pub(in crate::screen) fn key_down(screen: &mut Screen, entry: u32, code: &str, key: &str) -> Heard {
-    let event = KeyEvent::KeyDown { code: String::from(code), key: String::from(key), repeat: false };
+    let event = KeyEvent::KeyDown { code: Str::copy_str(code), key: Str::copy_str(key), repeat: false };
 
     screen.keyed(Keyed { window: window(), entry, event }, &[])
 }
 
 /// `text` typed through the entry `entry`.
 pub(in crate::screen) fn typed(screen: &mut Screen, entry: u32, text: &str) -> Heard {
-    screen.keyed(Keyed { window: window(), entry, event: KeyEvent::Text { text: String::from(text) } }, &[])
+    screen.keyed(Keyed { window: window(), entry, event: KeyEvent::Text { text: Str::copy_str(text) } }, &[])
 }
 
 /// What `heard` raised, as the tests' events.
@@ -328,8 +328,7 @@ fn a_screen_that_takes_every_key_declares_them_all_whatever_has_its_focus_and_gi
     assert_eq!(screen.table().focus(), &Focus::Nowhere);
     assert_eq!(first(&taking), Some(every));
     assert_eq!(left_over(&letter), vec!["KeyQ"], "a key none uses still reaches the screen");
-    let hotkeys =
-        Entry::Keys { frame: screen.target.frame, keys: KeySet::Of(vec![String::from("KeyI")]), blocks: true };
+    let hotkeys = Entry::Keys { frame: screen.target.frame, keys: KeySet::of(["KeyI"]), blocks: true };
     assert_eq!(first(&after), Some(hotkeys));
 }
 
@@ -388,7 +387,7 @@ fn a_key_the_screen_takes_first_reaches_it_past_a_focused_input_and_types_nothin
     let tree = || column(vec![text_input("")]);
     let first = [First::Key("Backquote")];
     let down = |screen: &mut Screen, entry: u32, code: &str, key: &str| {
-        let event = KeyEvent::KeyDown { code: String::from(code), key: String::from(key), repeat: false };
+        let event = KeyEvent::KeyDown { code: Str::copy_str(code), key: Str::copy_str(key), repeat: false };
         screen.keyed(Keyed { window: window(), entry, event }, &first)
     };
     laid(&mut screen, tree(), &["Backquote"]);
@@ -424,8 +423,8 @@ fn a_key_taken_first_with_alt_reaches_the_screen_only_chorded_and_types_alone() 
         screen.keyed(Keyed { window: window(), entry, event }, &first)
     };
     let down =
-        |code: &str, key: &str| KeyEvent::KeyDown { code: String::from(code), key: String::from(key), repeat: false };
-    let text = |text: &str| KeyEvent::Text { text: String::from(text) };
+        |code: &str, key: &str| KeyEvent::KeyDown { code: Str::copy_str(code), key: Str::copy_str(key), repeat: false };
+    let text = |text: &str| KeyEvent::Text { text: Str::copy_str(text) };
     laid(&mut screen, tree(), &[]);
     screen.focus(&child(0));
     laid(&mut screen, tree(), &[]);

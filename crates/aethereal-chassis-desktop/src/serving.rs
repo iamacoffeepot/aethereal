@@ -10,6 +10,7 @@ use crate::input::Composition;
 use crate::moding;
 use crate::redrawing::{self, Asked, Drew, Hold, Redraw, Silence};
 use aethereal_actor::Requests;
+use aethereal_data::text;
 use aethereal_render::Gpu;
 use aethereal_render::mapping::{Mapped, Mapping};
 use aethereal_render::stats::FrameBudget;
@@ -366,7 +367,7 @@ impl Drawing {
             Ok(made) => made,
             Err(unopened) => {
                 // Refused only once the window root has gone, and no one is then owed an answer.
-                let _ = hosting.unopened(window, window::Unopened::Failed(unopened.to_string()));
+                let _ = hosting.unopened(window, window::Unopened::Failed(text!("{unopened}")));
                 return;
             }
         };

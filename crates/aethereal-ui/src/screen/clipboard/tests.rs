@@ -10,6 +10,7 @@ use super::super::{Heard, Screen};
 use super::{Clipping, Copying, Pasting};
 use crate::input::Raised;
 use aethereal_actor::Answered;
+use aethereal_data::text;
 use aethereal_window::{Copied, KeyEvent, Keyed, Pasted};
 
 /// A screen showing one text input of `text`, at the end of which the main button was pressed, so it has the focus and
@@ -29,7 +30,7 @@ fn focused(text: &str) -> (Screen, u32) {
 fn chord(screen: &mut Screen, entry: u32, code: &str) -> Heard {
     key_down(screen, entry, "ControlLeft", "Control");
     let heard = key_down(screen, entry, code, code);
-    let up = KeyEvent::KeyUp { code: String::from("ControlLeft"), key: String::from("Control") };
+    let up = KeyEvent::KeyUp { code: text!("ControlLeft"), key: text!("Control") };
     screen.keyed(Keyed { window: window(), entry, event: up }, &[]);
 
     heard
@@ -39,7 +40,7 @@ fn chord(screen: &mut Screen, entry: u32, code: &str) -> Heard {
 fn shifted(screen: &mut Screen, entry: u32, code: &str) {
     key_down(screen, entry, "ShiftLeft", "Shift");
     key_down(screen, entry, code, code);
-    let up = KeyEvent::KeyUp { code: String::from("ShiftLeft"), key: String::from("Shift") };
+    let up = KeyEvent::KeyUp { code: text!("ShiftLeft"), key: text!("Shift") };
     screen.keyed(Keyed { window: window(), entry, event: up }, &[]);
 }
 

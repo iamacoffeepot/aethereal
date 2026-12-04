@@ -10,7 +10,7 @@ use crate::perform::{Input, Perform};
 use crate::window::{Window, WindowId};
 use crate::windows::{Heard, Windowing, Windows};
 use aethereal_actor::{ActorRef, Beginning, Fault, ProtocolRef, SeatNumber, Seated, actor, path};
-use aethereal_data::{ActorId, ActorPath, Kind, PathSegment, Plain};
+use aethereal_data::{ActorId, ActorPath, Kind, PathSegment, Plain, Str, text};
 use aethereal_substrate::Engine;
 use aethereal_substrate::harness::{Bench, Harness, Steps, Turned, Unheard};
 use std::num::NonZeroUsize;
@@ -37,23 +37,23 @@ fn listing(entries: Vec<KeysEntry>) -> KeyCascade {
 }
 
 /// The key at `code` going down, as the window hears it.
-fn down(code: &str) -> Event {
-    Event::KeyDown { code: String::from(code), key: String::from(code), repeat: false }
+fn down(code: &'static str) -> Event {
+    Event::KeyDown { code: Str::from_static(code), key: Str::from_static(code), repeat: false }
 }
 
 /// The key at `code` repeating as it is held.
-fn repeat(code: &str) -> Event {
-    Event::KeyDown { code: String::from(code), key: String::from(code), repeat: true }
+fn repeat(code: &'static str) -> Event {
+    Event::KeyDown { code: Str::from_static(code), key: Str::from_static(code), repeat: true }
 }
 
 /// The key at `code` coming up.
-fn up(code: &str) -> Event {
-    Event::KeyUp { code: String::from(code), key: String::from(code) }
+fn up(code: &'static str) -> Event {
+    Event::KeyUp { code: Str::from_static(code), key: Str::from_static(code) }
 }
 
 /// `text` typed.
-fn typed(text: &str) -> Event {
-    Event::Text { text: String::from(text) }
+fn typed(text: &'static str) -> Event {
+    Event::Text { text: Str::from_static(text) }
 }
 
 /// Whom `events`, heard in order, reach through `cascade`: each delivery as the actor and the entry it went through,
@@ -225,7 +225,7 @@ fn typed_at() -> Result<(Harness<Bench>, WindowFeed, ActorRef<Prober>), Unheard>
     let mut setup = Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0).with_cycle::<()>();
     let mut opening = Opening::new(setup.source::<Heard>(), setup.controller::<Windowing>());
     let surface = Surface { width: 640, height: 480, scale: 1.0 };
-    let feed = opening.open("window", surface, Mode::Windowed, true);
+    let feed = opening.open(text!("window"), surface, Mode::Windowed, true);
     let (config, _hosting) = opening.config();
     let engine = setup
         .add_root::<Windows>(&(), config)?
@@ -298,7 +298,7 @@ fn a_window_sends_its_keys_only_through_the_entries_its_prober_lists_and_never_r
 
     assert_eq!(heard(&mut harness), [vec![through(2, &down("KeyC")), through(2, &typed("c"))], vec![]]);
 
-    let performed = harness.ask(window, &Perform { inputs: vec![Input::Text { text: String::from("d") }] })?;
+    let performed = harness.ask(window, &Perform { inputs: vec![Input::Text { text: text!("d") }] })?;
     let heard = heard(&mut harness);
     harness.answer(performed)?;
 
@@ -324,7 +324,7 @@ fn a_repeated_focus_loss_still_forgets_keys_recorded_down() -> Result<(), Unhear
     let window = ActorRef::<Window>::found(found::<Window>(&mut harness, path::<Window>(WINDOW).names()));
     let pressed = harness.ask(
         window,
-        &Perform { inputs: vec![Input::KeyDown { code: String::from("KeyW"), key: String::from("w"), repeat: false }] },
+        &Perform { inputs: vec![Input::KeyDown { code: text!("KeyW"), key: text!("w"), repeat: false }] },
     )?;
     let _ = heard(&mut harness);
     harness.answer(pressed)?;

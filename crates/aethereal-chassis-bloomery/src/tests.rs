@@ -4,7 +4,7 @@
 use crate::desk::DeskNode;
 use crate::{Desk, VoidBackdrop};
 use aethereal_actor::{ActorRef, Beginning, Fault, Prepare, Render, Services, Tick, Turn, actor, child, path};
-use aethereal_data::{Bound, Kind};
+use aethereal_data::{Bound, Kind, text};
 use aethereal_lattice::palette::{Opacity, Palette, Surface, Theme};
 use aethereal_render::draw_list::{Area, DrawList, Entry};
 use aethereal_render::frame::Frame;
@@ -54,7 +54,7 @@ impl Bootstrap<Bench> for Windows {
 
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Bench, Self>) -> Result<(InitialWindows,), Unbuilt> {
         let mut opening = Opening::new(cx.source(), cx.controller());
-        let window = opening.open("bloomery", SURFACE, Mode::Windowed, true);
+        let window = opening.open(text!("bloomery"), SURFACE, Mode::Windowed, true);
         let (config, hosting) = opening.config();
         cx.begin(&(), config)?;
 
