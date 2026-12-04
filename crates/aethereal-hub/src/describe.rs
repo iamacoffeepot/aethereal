@@ -30,7 +30,7 @@ pub struct HubBuild {
 #[kind(name = "aether.hub.source")]
 pub enum Source {
     /// The git commit checked out as it was built. Changes not committed are not said.
-    Commit { commit: String },
+    Commit { commit: Str },
     /// Built where git read no commit, as from a source tarball or with no git installed.
     Unknown,
 }
@@ -42,7 +42,7 @@ impl Source {
             return Self::Unknown;
         }
 
-        Self::Commit { commit: String::from(COMMIT) }
+        Self::Commit { commit: Str::from_static(COMMIT) }
     }
 }
 

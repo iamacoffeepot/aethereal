@@ -1,7 +1,7 @@
 //! Validated cache key captures for `sccache` `WebDAV` routes (`GET` / `HEAD` / `PUT`), and where each key is kept in
 //! `Files`' `Cache` namespace.
 
-use aethereal_data::{DecodeError, FilePath, Plain};
+use aethereal_data::{BoundedStr, DecodeError, FilePath, FixedStr, Plain};
 use aethereal_http::Captures;
 
 /// Where the health-check sentinel `sccache` probes on startup (`GET` / `PUT` `/sccache/.sccache_check`) is kept. Its
@@ -36,16 +36,20 @@ const PREPROCESSOR_PREFIX: &str = "/sccache/preprocessor/";
 /// Maximum length of the leaf hex key segment.
 const MOST_KEY_LEN: usize = 128;
 
+/// One shard directory's name: a single hex digit.
+type Shard = FixedStr<1>;
+
 /// Typed path captures for `/{d0}/{d1}/{d2}/{key}` cache object routes: validated to ASCII hex digits in the router so
 /// malformed paths or traversal segments never reach [`BuildCache`](super::BuildCache), and lower-cased, so a key in
-/// either case names one entry, and its path is a [`FilePath`], which is lower case.
+/// either case names one entry, and its path is a [`FilePath`], which is lower case. Each shard is one digit, held
+/// inline; the key is at most [`MOST_KEY_LEN`] digits, so one longer is refused as it is decoded.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.hub.sccache_key")]
 pub struct CacheKey {
-    pub d0: String,
-    pub d1: String,
-    pub d2: String,
-    pub key: String,
+    pub d0: Shard,
+    pub d1: Shard,
+    pub d2: Shard,
+    pub key: BoundedStr<MOST_KEY_LEN>,
 }
 
 impl CacheKey {
@@ -74,20 +78,30 @@ impl Captures for CacheKey {
         let [d0, d1, d2, key] = slices else {
             return None;
         };
-        let is_shard = |segment: &str| segment.len() == 1 && segment.bytes().all(|b| b.is_ascii_hexdigit());
-        let is_key = !key.is_empty() && key.len() <= MOST_KEY_LEN && key.bytes().all(|b| b.is_ascii_hexdigit());
-        let valid = is_shard(d0) && is_shard(d1) && is_shard(d2) && is_key;
-        if !valid {
+        let is_key = !key.is_empty() && key.bytes().all(|b| b.is_ascii_hexdigit());
+        if !is_key {
             return None;
         }
 
         Some(Self {
-            d0: d0.to_ascii_lowercase(),
-            d1: d1.to_ascii_lowercase(),
-            d2: d2.to_ascii_lowercase(),
-            key: key.to_ascii_lowercase(),
+            d0: shard(d0)?,
+            d1: shard(d1)?,
+            d2: shard(d2)?,
+            key: BoundedStr::try_from_str(key).ok()?.to_ascii_lowercase(),
         })
     }
+}
+
+/// The shard `segment` names, lower-cased: `None` unless it is one hex digit.
+fn shard(segment: &str) -> Option<Shard> {
+    let mut shard = Shard::try_from_str(segment).ok()?;
+    let is_digit = !shard.is_empty() && shard.as_bytes().iter().all(u8::is_ascii_hexdigit);
+    if !is_digit {
+        return None;
+    }
+    shard.make_ascii_lowercase();
+
+    Some(shard)
 }
 
 #[cfg(test)]
@@ -109,5 +123,21 @@ mod tests {
         assert_eq!(upper.relative_path("/sccache/A/b/C/DEADbeef"), lower.relative_path("/sccache/a/b/c/deadbeef"));
         let preprocessed = lower.relative_path("/sccache/preprocessor/a/b/c/deadbeef");
         assert_eq!(preprocessed, Ok(FilePath::new("preprocessor/a/b/c/deadbeef")));
+    }
+
+    #[test]
+    fn a_segment_not_hex_or_of_the_wrong_length_is_refused() {
+        // Catches a shard held as a one-byte string that lets an empty segment through, as `{d0}` matched by nothing
+        // would be, and a key past its bound captured, which its mail could then not carry.
+        let long = "a".repeat(MOST_KEY_LEN + 1);
+        let longest = "a".repeat(MOST_KEY_LEN);
+
+        assert_eq!(CacheKey::read(&["", "b", "c", "dead"]), None);
+        assert_eq!(CacheKey::read(&["ab", "b", "c", "dead"]), None);
+        assert_eq!(CacheKey::read(&["g", "b", "c", "dead"]), None);
+        assert_eq!(CacheKey::read(&["a", "b", "c", ""]), None);
+        assert_eq!(CacheKey::read(&["a", "b", "c", "dead/../beef"]), None);
+        assert_eq!(CacheKey::read(&["a", "b", "c", &long]), None);
+        assert!(CacheKey::read(&["a", "b", "c", &longest]).is_some(), "a key at its bound is captured");
     }
 }
