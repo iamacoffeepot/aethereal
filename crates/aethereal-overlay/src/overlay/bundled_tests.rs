@@ -7,7 +7,7 @@ use super::Overlay;
 use crate::tools::{ChooseOpacity, ChooseTheme, Mark, Memory, MemoryShown, OpacitiesShown, OverlayTools, ThemesShown};
 use aethereal_actor::{Answered, Prepare, Render, Service, Services, Spares, Tick};
 use aethereal_chassis_headless::guest::Runtime;
-use aethereal_data::{Budget, FilePath, Kind, Plain, from_bytes, to_bytes};
+use aethereal_data::{Budget, FilePath, Kind, Plain, from_bytes, text, to_bytes};
 use aethereal_files::{
     ByteRange, Files, FilesConfig, Listing, ListingEntries, Namespace, Read, ReadPart, Reading, ReadingPart, Removing,
     Stat, Stating, Storage, Unlisted, Unread, Unremoved, Unwritten, Writing,
@@ -146,7 +146,7 @@ impl Bootstrap<Desk> for Windows {
 
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Desk, Self>) -> Result<(InitialWindows,), Unbuilt> {
         let mut opening = Opening::new(cx.source(), cx.controller());
-        let window = opening.open("corkboard", SURFACE, Mode::Windowed, true);
+        let window = opening.open(text!("corkboard"), SURFACE, Mode::Windowed, true);
         let (config, hosting) = opening.config();
         cx.begin(&(), config)?;
 
@@ -251,7 +251,7 @@ fn call_tool<I: Plain, O: Plain>(
 
 /// Sends a backtick key press to the board's window and advances one frame.
 fn press_backtick(harness: &mut Harness<Desk>) {
-    let event = Event::KeyDown { code: String::from("Backquote"), key: String::from("`"), repeat: false };
+    let event = Event::KeyDown { code: text!("Backquote"), key: text!("`"), repeat: false };
     harness.host().kept().windows[0].push(event).expect("window feed is open");
     harness.advance(CYCLE);
     harness.settle();

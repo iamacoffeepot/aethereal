@@ -10,7 +10,7 @@ use crate::host::{Hosting, InitialWindow, InitialWindows, Opening, WindowFeed};
 use crate::window::{Window, WindowId};
 use crate::windows::*;
 use aethereal_actor::{ActorRef, Actors, Answered, Beginning, Fault, Table, Time, WallTime, actor, path};
-use aethereal_data::{ActorPath, Bound, DecodeError, Encode, Kind, KindId, PathSegment};
+use aethereal_data::{ActorPath, Bound, DecodeError, Encode, Kind, KindId, PathSegment, Str, text};
 use aethereal_substrate::harness::{Arrival, Askable, Bench, Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Clock, Engine, Host, Setup, Unbuilt};
 use std::num::NonZeroUsize;
@@ -99,8 +99,8 @@ impl Bootstrap<Desk> for Windows {
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Desk, Self>) -> Result<(InitialWindows,), Unbuilt> {
         let small = Surface { width: 640, height: 480, scale: 1.0 };
         let mut opening = Opening::new(cx.source(), cx.controller());
-        let first = opening.open("first", small, Mode::Windowed, true);
-        let second = opening.open("second", small, Mode::Maximized, false);
+        let first = opening.open(text!("first"), small, Mode::Windowed, true);
+        let second = opening.open(text!("second"), small, Mode::Maximized, false);
         let (mut config, hosting) = opening.config();
         config.closing = Closing::ByProgram;
         cx.begin(&(), config)?;
@@ -164,7 +164,7 @@ fn a_subscriber_hears_its_window_as_it_stood_then_what_its_host_pushed_that_says
     let large = Surface { width: 1280, height: 960, scale: 2.0 };
 
     let pushed = [
-        first.push(Event::KeyDown { code: String::from("KeyW"), key: String::from("w"), repeat: false }),
+        first.push(Event::KeyDown { code: text!("KeyW"), key: text!("w"), repeat: false }),
         second.push(Event::PointerMoved { x: 1.0, y: 2.0 }),
         second.push(Event::Resized(small)),
         second.push(Event::Resized(large)),
@@ -270,7 +270,7 @@ fn windowed(
 ) -> Result<(Harness<Bench>, Hosting, Vec<WindowFeed>), Unheard> {
     let mut made = self::setup();
     let mut opening = Opening::new(made.source::<Heard>(), made.controller::<Windowing>());
-    let feeds = (0..setup).map(|_| opening.open("window", surface, Mode::Windowed, false)).collect();
+    let feeds = (0..setup).map(|_| opening.open(text!("window"), surface, Mode::Windowed, false)).collect();
     let (mut config, hosting) = opening.config();
     config.closing = closing;
     let harness = Harness::bare(made.add_root::<Windows>(&(), config)?.ready())?;
@@ -292,7 +292,7 @@ where
 
 /// What asks the window root for a window.
 fn open() -> OpenWindow {
-    OpenWindow { title: String::from("asked"), size: Logical { width: 640.0, height: 480.0 } }
+    OpenWindow { title: text!("asked"), size: Logical { width: 640.0, height: 480.0 } }
 }
 
 /// Subscribes the outside to `window`, whose actor is found where the window's id says.
@@ -350,7 +350,7 @@ fn windows_asked_for_are_given_ids_after_those_set_up_in_the_order_asked_and_nev
 
     let asked = hosting.take();
     assert_eq!(windows_of(&asked), [Took::Open(window(2)), Took::Open(window(3)), Took::Open(window(4))]);
-    let failed = Unopened::Failed(String::from("no window"));
+    let failed = Unopened::Failed(text!("no window"));
     let answered = [
         hosting.unopened(window(3), failed.clone()),
         hosting.opened(window(2), surface, true).map(drop),
@@ -571,9 +571,9 @@ fn the_list_names_each_open_window_with_its_title_and_how_its_host_last_said_it_
     settled(&mut harness)?;
     ask(&mut harness, &ListWindows)?;
 
-    let listed = |nth, title: &str, surface, mode, focused| Listed {
+    let listed = |nth, title: &'static str, surface, mode, focused| Listed {
         window: window(nth),
-        title: String::from(title),
+        title: Str::from_static(title),
         surface,
         mode,
         focused,

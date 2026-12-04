@@ -8,6 +8,7 @@ use crate::shape::ColourFormat;
 use crate::stats::FrameBudget;
 use crate::surface::{Front, Handing, Surfaced, WindowFormat};
 use aethereal_actor::{Answered, Render, Requests};
+use aethereal_data::text;
 use aethereal_substrate::harness::{Harness, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Feed, Host, Unbuilt};
 use aethereal_window::{InitialWindows, Mode, Opening, Surface, WindowFeed, WindowId, Windows};
@@ -43,8 +44,8 @@ impl Bootstrap<ReadDesk> for Windows {
         cx: &mut Bootstrapping<'_, ReadDesk, Self>,
     ) -> Result<(InitialWindows,), Unbuilt> {
         let mut opening = Opening::new(cx.source(), cx.controller());
-        let first = opening.open("first", SURFACE, Mode::Windowed, true);
-        let second = opening.open("second", SURFACE, Mode::Windowed, false);
+        let first = opening.open(text!("first"), SURFACE, Mode::Windowed, true);
+        let second = opening.open(text!("second"), SURFACE, Mode::Windowed, false);
         let (config, hosting) = opening.config();
         cx.begin(&(), config)?;
 

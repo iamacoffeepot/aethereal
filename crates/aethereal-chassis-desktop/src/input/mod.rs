@@ -5,6 +5,7 @@
 #[cfg(test)]
 mod tests;
 
+use aethereal_data::{Str, text};
 use aethereal_window::{Button, Event};
 use winit::event::Ime;
 use winit::event::MouseButton;
@@ -17,12 +18,12 @@ pub const LINE_LOGICAL_PIXELS: f64 = 40.0;
 /// The W3C UI Events `code` of the key at `key`: the name of its `KeyCode` variant, which winit names after the
 /// specification, but for the two keys winit names otherwise, `SuperLeft` and `SuperRight`, which the specification
 /// calls `MetaLeft` and `MetaRight`. A key winit could not place is `Unidentified`, as a page names one.
-pub fn code(key: PhysicalKey) -> String {
+pub fn code(key: PhysicalKey) -> Str {
     match key {
-        PhysicalKey::Code(KeyCode::SuperLeft) => String::from("MetaLeft"),
-        PhysicalKey::Code(KeyCode::SuperRight) => String::from("MetaRight"),
-        PhysicalKey::Code(code) => format!("{code:?}"),
-        PhysicalKey::Unidentified(_) => String::from("Unidentified"),
+        PhysicalKey::Code(KeyCode::SuperLeft) => text!("MetaLeft"),
+        PhysicalKey::Code(KeyCode::SuperRight) => text!("MetaRight"),
+        PhysicalKey::Code(code) => text!("{code:?}"),
+        PhysicalKey::Unidentified(_) => text!("Unidentified"),
     }
 }
 
@@ -30,14 +31,14 @@ pub fn code(key: PhysicalKey) -> String {
 /// named key's `NamedKey` variant, which winit names after the specification, but for `Super`, which the
 /// specification calls `Meta`, and `Space`, which types a space and so is named by it, `" "`, and `Dead` or
 /// `Unidentified` as a page names them.
-pub fn key(key: &Key) -> String {
+pub fn key(key: &Key) -> Str {
     match key {
-        Key::Character(text) => text.to_string(),
-        Key::Named(NamedKey::Super) => String::from("Meta"),
-        Key::Named(NamedKey::Space) => String::from(" "),
-        Key::Named(named) => format!("{named:?}"),
-        Key::Dead(_) => String::from("Dead"),
-        Key::Unidentified(_) => String::from("Unidentified"),
+        Key::Character(text) => Str::copy_str(text),
+        Key::Named(NamedKey::Super) => text!("Meta"),
+        Key::Named(NamedKey::Space) => text!(" "),
+        Key::Named(named) => text!("{named:?}"),
+        Key::Dead(_) => text!("Dead"),
+        Key::Unidentified(_) => text!("Unidentified"),
     }
 }
 
@@ -87,7 +88,7 @@ pub enum Composition {
 /// characters removed, as Backspace, Enter, Tab, Escape, and Delete are only keys. None when that leaves nothing; when
 /// Ctrl or Super is held in `modifiers`, as a chord types nothing, which winit's text does not count, as it counts every
 /// modifier but Ctrl; and while `composition` is open.
-pub fn typed(text: Option<&str>, modifiers: ModifiersState, composition: Composition) -> Option<String> {
+pub fn typed(text: Option<&str>, modifiers: ModifiersState, composition: Composition) -> Option<Str> {
     let chord = modifiers.control_key() || modifiers.super_key();
     let composing = composition == Composition::Open;
     if chord || composing {
@@ -104,7 +105,7 @@ pub fn typed(text: Option<&str>, modifiers: ModifiersState, composition: Composi
 /// uncommitted text before it types the committed.
 pub fn composed(composition: Composition, ime: Ime) -> (Composition, Vec<Event>) {
     let closing = match composition {
-        Composition::Open => vec![Event::Composing { text: String::new(), caret: 0 }],
+        Composition::Open => vec![Event::Composing { text: Str::empty(), caret: 0 }],
         Composition::Closed => Vec::new(),
     };
     match ime {
@@ -113,7 +114,7 @@ pub fn composed(composition: Composition, ime: Ime) -> (Composition, Vec<Event>)
         Ime::Preedit(text, cursor) => {
             let at = cursor.map_or(text.len(), |(start, _)| start);
             let caret = u32::try_from(at).unwrap_or(u32::MAX);
-            (Composition::Open, vec![Event::Composing { text, caret }])
+            (Composition::Open, vec![Event::Composing { text: Str::from_owned(text), caret }])
         }
         Ime::Commit(text) => {
             let mut sent = closing;
@@ -128,14 +129,20 @@ pub fn composed(composition: Composition, ime: Ime) -> (Composition, Vec<Event>)
 /// Used when the window loses focus, where a platform may not send `Ime::Disabled` or an empty preedit.
 pub const fn close_composition(composition: Composition) -> (Composition, Option<Event>) {
     match composition {
-        Composition::Open => (Composition::Closed, Some(Event::Composing { text: String::new(), caret: 0 })),
+        Composition::Open => (Composition::Closed, Some(Event::Composing { text: Str::empty(), caret: 0 })),
         Composition::Closed => (Composition::Closed, None),
     }
 }
 
 /// `text` with its control characters removed: none when that leaves nothing.
-fn printable(text: &str) -> Option<String> {
-    let kept = text.chars().filter(|character| !character.is_control()).collect::<String>();
+fn printable(text: &str) -> Option<Str> {
+    // Text holding no control character, nearly every key's and commit's, is copied whole: inline, with no heap, up to
+    // `Str::INLINE_MAX` bytes.
+    let kept = if text.contains(char::is_control) {
+        Str::from_owned(text.chars().filter(|character| !character.is_control()).collect())
+    } else {
+        Str::copy_str(text)
+    };
     if kept.is_empty() {
         return None;
     }

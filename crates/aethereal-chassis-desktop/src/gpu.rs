@@ -8,6 +8,7 @@ use crate::presenting::Unoffered;
 use crate::serving::Drawing;
 use aethereal_actor::Service;
 use aethereal_chassis_headless::Serving;
+use aethereal_data::Str;
 use aethereal_pace::Clockwork;
 use aethereal_render::Gpu;
 use aethereal_substrate::Unbuilt;
@@ -137,7 +138,7 @@ impl<'a> Screen<'a> {
         mode: Mode,
     ) -> Result<WindowId, Unopened> {
         let native = native(self.event_loop, title, LogicalSize::new(f64::from(width), f64::from(height)), mode)?;
-        let feed = opening.open(title, standing(&native), mode, native.has_focus());
+        let feed = opening.open(Str::copy_str(title), standing(&native), mode, native.has_focus());
         let window = feed.window();
         self.windows.push(OnScreen { native, feed, mode });
 

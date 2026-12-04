@@ -10,7 +10,7 @@ use crate::perform::{MOST_INPUTS, MOST_NAME_BYTES, MOST_TEXT_BYTES};
 use crate::pointing::{Probed, SubscribeProbes};
 use crate::windows::{Heard, Windowing, Windows};
 use aethereal_actor::{Beginning, actor};
-use aethereal_data::{ActorPath, Kind, PathSegment};
+use aethereal_data::{ActorPath, Kind, PathSegment, Str, text};
 use aethereal_substrate::Engine;
 use aethereal_substrate::harness::{Bench, Harness, Steps, Turned, Unheard};
 use aethereal_tools::{Caller, CommandLine, FlagsFault};
@@ -73,7 +73,7 @@ fn heard(turned: &Turned) -> Option<Event> {
 fn opened() -> Result<Harness<Bench>, Unheard> {
     let mut setup = Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0).with_cycle::<()>();
     let mut opening = Opening::new(setup.source::<Heard>(), setup.controller::<Windowing>());
-    let _feed = opening.open("window", SURFACE, Mode::Windowed, false);
+    let _feed = opening.open(text!("window"), SURFACE, Mode::Windowed, false);
     let (config, _hosting) = opening.config();
     let engine = setup
         .add_root::<Windows>(&(), config)?
@@ -109,7 +109,7 @@ fn send(harness: &mut Harness<Bench>, window: u64, inputs: Vec<Input>) -> Result
 
 /// The key `W`, down.
 fn w_down() -> Input {
-    Input::KeyDown { code: String::from("KeyW"), key: String::from("w"), repeat: false }
+    Input::KeyDown { code: text!("KeyW"), key: text!("w"), repeat: false }
 }
 
 #[test]
@@ -134,7 +134,7 @@ fn inputs_reach_the_window_s_subscribers_in_order_unless_one_cannot_be_performed
 
     let unfinite = vec![w_down(), Input::Wheel { x: 0.0, y: 0.0, delta_x: 0.0, delta_y: f32::NAN }];
     assert_eq!(send(&mut harness, 0, unfinite)?, (Performed::Refused(Unperformed::NotFinite { at: 1 }), Vec::new()));
-    let long = Input::KeyUp { code: "K".repeat(MOST_NAME_BYTES as usize + 1), key: String::from("k") };
+    let long = Input::KeyUp { code: Str::from_owned("K".repeat(MOST_NAME_BYTES as usize + 1)), key: text!("k") };
     let refused = Performed::Refused(Unperformed::NameTooLong { at: 1, most: MOST_NAME_BYTES });
     assert_eq!(send(&mut harness, 0, vec![w_down(), long])?, (refused, Vec::new()));
     let too_many = vec![Input::PointerMoved { x: 0.0, y: 0.0 }; MOST_INPUTS as usize + 1];
@@ -156,22 +156,22 @@ fn text_reaches_the_window_s_subscribers_unless_it_is_too_long_empty_or_holds_a_
     let mut harness = opened()?;
     let _ = send(&mut harness, 0, Vec::new())?;
 
-    let most = "a".repeat(MOST_TEXT_BYTES as usize);
-    let typed = vec![w_down(), Input::Text { text: String::from("w日本") }, Input::Text { text: most.clone() }];
+    let most = Str::from_owned("a".repeat(MOST_TEXT_BYTES as usize));
+    let typed = vec![w_down(), Input::Text { text: text!("w日本") }, Input::Text { text: most.clone() }];
     let (performed, heard) = send(&mut harness, 0, typed)?;
     assert_eq!(performed, Performed::Performed);
     let expected = [
-        Event::KeyDown { code: String::from("KeyW"), key: String::from("w"), repeat: false },
-        Event::Text { text: String::from("w日本") },
+        Event::KeyDown { code: text!("KeyW"), key: text!("w"), repeat: false },
+        Event::Text { text: text!("w日本") },
         Event::Text { text: most },
     ];
     assert_eq!(heard, expected);
 
-    let long = Input::Text { text: "a".repeat(MOST_TEXT_BYTES as usize + 1) };
+    let long = Input::Text { text: Str::from_owned("a".repeat(MOST_TEXT_BYTES as usize + 1)) };
     let refused = Performed::Refused(Unperformed::TextTooLong { at: 1, most: MOST_TEXT_BYTES });
     assert_eq!(send(&mut harness, 0, vec![w_down(), long])?, (refused, Vec::new()));
     for text in ["", "\r", "ab\u{8}"] {
-        let not_text = vec![w_down(), Input::Text { text: String::from(text) }];
+        let not_text = vec![w_down(), Input::Text { text: Str::from_static(text) }];
         let refused = Performed::Refused(Unperformed::NotText { at: 1 });
         assert_eq!(send(&mut harness, 0, not_text)?, (refused, Vec::new()), "{text:?}");
     }

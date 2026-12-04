@@ -2,7 +2,7 @@
 //! the page numbered, how far the wheel turned, in the canvas's pixels too, and the text a key typed; and how many
 //! pixels the canvas is drawn at, from the size the page lays it out at.
 
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str};
 use aethereal_window::{Button, Event};
 
 /// The canvas as the page lays it out: the size of its backing store, in its pixels, and the size it is shown at, in
@@ -386,7 +386,7 @@ pub fn prevents_default(key: &str, composing: bool, browser_chord: bool) -> bool
 /// The text a `keydown` of `key`, as the page names it, typed: the key itself when it is one character, as a named
 /// key's is a word (`"Enter"`, `"ArrowLeft"`, `"Dead"`), and no control character. None while the page's input method
 /// composes, `composing`, as its commit is no keydown; or in a chord, `chord`, as a chord types nothing (ADR-0051).
-pub fn typed(key: &str, composing: bool, chord: bool) -> Option<String> {
+pub fn typed(key: &str, composing: bool, chord: bool) -> Option<Str> {
     let one = key.chars().count() == 1;
     let control = key.chars().any(char::is_control);
     let types = one && !control && !composing && !chord;
@@ -394,5 +394,5 @@ pub fn typed(key: &str, composing: bool, chord: bool) -> Option<String> {
         return None;
     }
 
-    Some(String::from(key))
+    Some(Str::copy_str(key))
 }

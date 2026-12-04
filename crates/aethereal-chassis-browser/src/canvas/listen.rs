@@ -4,6 +4,7 @@
 
 use super::dom::{Alt, Canvas, Density, Measured, Modifiers, PointerState, prevents_default, typed};
 use crate::Listening;
+use aethereal_data::Str;
 use aethereal_window::{Event, Mode, Opening, Surface, WindowFeed, WindowId};
 use core::cell::Cell;
 use js_sys::Reflect;
@@ -71,7 +72,7 @@ impl Page {
             focus_canvas(canvas);
         }
         let focused = self.focused && is_active(&self.document, canvas);
-        let feed = opening.open(&canvas.id(), surface(canvas, &self.window), Mode::Windowed, focused);
+        let feed = opening.open(Str::from_owned(canvas.id()), surface(canvas, &self.window), Mode::Windowed, focused);
         let size = Rc::new(Cell::new((canvas.width(), canvas.height())));
 
         Shown { feed, size }
@@ -275,7 +276,9 @@ fn listen_keys(listening: &mut Listening, canvas: &HtmlCanvasElement, window: &W
             key.prevent_default();
         }
         let text = typed(&name, composing, modifiers.is_typing_chord());
-        pressed.push(Event::KeyDown { code: key.code(), key: name, repeat: key.repeat() }).ok();
+        let down =
+            Event::KeyDown { code: Str::from_owned(key.code()), key: Str::from_owned(name), repeat: key.repeat() };
+        pressed.push(down).ok();
         if let Some(text) = text {
             pressed.push(Event::Text { text }).ok();
         }
@@ -286,7 +289,7 @@ fn listen_keys(listening: &mut Listening, canvas: &HtmlCanvasElement, window: &W
             return;
         }
         if let Some(key) = event.dyn_ref::<KeyboardEvent>() {
-            released.push(Event::KeyUp { code: key.code(), key: key.key() }).ok();
+            released.push(Event::KeyUp { code: Str::from_owned(key.code()), key: Str::from_owned(key.key()) }).ok();
         }
     })?;
 

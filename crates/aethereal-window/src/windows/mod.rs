@@ -17,7 +17,7 @@ use crate::window::{Window, WindowConfig, WindowId};
 use aethereal_actor::{
     Beginning, Controller, Fault, Given, Handle, Held, Later, Level, Reply, Source, Spawn, Turn, actor, child,
 };
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, Str, text};
 use core::mem;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
@@ -64,7 +64,7 @@ pub enum Heard {
 /// the draw lists, which the host does without answering, and which the next replaces (ADR-0055).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Windowing {
-    Open { window: WindowId, title: String, size: Logical },
+    Open { window: WindowId, title: Str, size: Logical },
     Close { window: WindowId },
     SetMode { window: WindowId, mode: Mode },
     Resize { window: WindowId, size: Logical },
@@ -88,7 +88,7 @@ pub enum Closing {
 /// A window the host opened as the program was set up, its title, and how it stood, its id among it.
 #[derive(Debug, Clone, PartialEq, Plain)]
 pub struct Initial {
-    pub(crate) title: String,
+    pub(crate) title: Str,
     pub(crate) config: WindowConfig,
 }
 
@@ -132,7 +132,7 @@ pub struct Windows {
 #[derive(Bound)]
 enum Standing {
     /// Asked of the host, which has not said whether it opened it: the request to open it, held, and the title asked.
-    Opening { held: Held<Opened>, title: String },
+    Opening { held: Held<Opened>, title: Str },
     /// Open, shown as this says.
     Open(Shown),
 }
@@ -143,7 +143,7 @@ enum Standing {
 /// them, as it answers them in that order; and whether it has been asked to close.
 #[derive(Bound)]
 struct Shown {
-    title: String,
+    title: Str,
     surface: Surface,
     mode: Mode,
     focused: bool,
@@ -166,7 +166,7 @@ enum Close {
 
 impl Shown {
     /// A window `title`d, standing as `config` says, asked nothing.
-    const fn new(title: String, config: WindowConfig) -> Self {
+    const fn new(title: Str, config: WindowConfig) -> Self {
         Self {
             title,
             surface: config.surface,
@@ -397,7 +397,7 @@ impl Windows {
 
 impl Windows {
     /// The request held to open `window`, taken, with the title it asked: none when the window is not opening.
-    fn opening(&mut self, window: WindowId) -> Option<(Held<Opened>, String)> {
+    fn opening(&mut self, window: WindowId) -> Option<(Held<Opened>, Str)> {
         let Entry::Occupied(standing) = self.standing.entry(window) else {
             return None;
         };
@@ -493,7 +493,7 @@ impl Windows {
             Some(Standing::Open(shown)) => shown,
             Some(Standing::Opening { held, .. }) => {
                 turn.log(Level::Warn, format_args!("the host closed window {window:?} before it said it opened"));
-                turn.answer(held, &Opened::Refused(Unopened::Failed(String::from("closed as it opened"))))?;
+                turn.answer(held, &Opened::Refused(Unopened::Failed(text!("closed as it opened"))))?;
                 return Ok(());
             }
             None => {

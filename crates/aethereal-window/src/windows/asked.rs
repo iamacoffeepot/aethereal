@@ -3,7 +3,7 @@
 
 use crate::event::{Mode, Surface};
 use crate::window::WindowId;
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str};
 
 /// A size in the host's logical pixels: the size a person sees whatever the screen, which its scale turns into the
 /// surface's pixels once the window is on one.
@@ -18,7 +18,7 @@ pub struct Logical {
 #[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "aether.windows.open_window")]
 pub struct OpenWindow {
-    pub title: String,
+    pub title: Str,
     pub size: Logical,
 }
 
@@ -39,7 +39,7 @@ pub enum Unopened {
     /// The host opens no window on request, as a page does not: it owns its canvases.
     NoHost,
     /// The windowing library or the GPU would not make the window or its surface, as the host says here.
-    Failed(String),
+    Failed(Str),
     /// The host made it, and the actor of the window was refused: the host is asked to close it.
     Refused,
 }
@@ -123,7 +123,7 @@ pub struct WindowList {
 #[derive(Debug, Clone, PartialEq, Plain)]
 pub struct Listed {
     pub window: WindowId,
-    pub title: String,
+    pub title: Str,
     pub surface: Surface,
     pub mode: Mode,
     pub focused: bool,

@@ -1,6 +1,7 @@
 //! A desk a test steps a program on, with the roots every screen depends on: a window, and the renderer on a device
 //! that draws nothing, drawing it (ADR-0036). A test adds its own roots after them.
 
+use aethereal_data::text;
 use aethereal_render::shape::ColourFormat;
 use aethereal_render::stats::FrameBudget;
 use aethereal_render::surface::{Front, WindowFormat};
@@ -35,7 +36,7 @@ impl Bootstrap<Desk> for Windows {
 
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Desk, Self>) -> Result<(InitialWindows,), Unbuilt> {
         let mut opening = Opening::new(cx.source(), cx.controller());
-        let window = opening.open("screen", SURFACE, Mode::Windowed, true);
+        let window = opening.open(text!("screen"), SURFACE, Mode::Windowed, true);
         let (config, hosting) = opening.config();
         cx.begin(&(), config)?;
 
