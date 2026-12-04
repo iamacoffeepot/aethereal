@@ -12,6 +12,12 @@ description = "A bundle of programs the headless chassis's tests run: each a way
 # A cdylib for the bundle, and an rlib so the host's tests can name its kinds and programs.
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = ["bundle"]
+# Writes the bundle's section and exports. A view or reactor bundle that names these programs' kinds builds without
+# it, as a module has one `aethereal_alloc`, its own (ADR-0065).
+bundle = []
+
 [dependencies]
 aethereal-data = { path = "../../../aethereal-data" }
 # The ledger's vocabulary and the program SDK alone: a bundle builds without the actor runtime (ADR-0064).

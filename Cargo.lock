@@ -130,6 +130,8 @@ dependencies = [
  "aethereal-git",
  "aethereal-guest-echo",
  "aethereal-guest-program",
+ "aethereal-guest-reactor",
+ "aethereal-guest-view",
  "aethereal-http",
  "aethereal-journal",
  "aethereal-library",
@@ -138,6 +140,7 @@ dependencies = [
  "aethereal-pace",
  "aethereal-process",
  "aethereal-program",
+ "aethereal-reactor",
  "aethereal-sessions",
  "aethereal-store",
  "aethereal-substrate",
@@ -213,6 +216,29 @@ dependencies = [
  "aethereal-data",
  "aethereal-journal",
  "aethereal-program",
+]
+
+[[package]]
+name = "aethereal-guest-reactor"
+version = "0.0.0"
+dependencies = [
+ "aethereal-data",
+ "aethereal-guest-program",
+ "aethereal-guest-view",
+ "aethereal-journal",
+ "aethereal-program",
+ "aethereal-reactor",
+]
+
+[[package]]
+name = "aethereal-guest-view"
+version = "0.0.0"
+dependencies = [
+ "aethereal-data",
+ "aethereal-guest-program",
+ "aethereal-journal",
+ "aethereal-program",
+ "aethereal-reactor",
 ]
 
 [[package]]

@@ -1,5 +1,5 @@
-//! Builds the guests the tests run, and the bundle of programs they run, for wasm32, into the build's own directory
-//! (ADR-0015, ADR-0064).
+//! Builds the guests the tests run, and the bundles of programs, views, and reactors they run, for wasm32, into the
+//! build's own directory (ADR-0015, ADR-0064, ADR-0065).
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -30,6 +30,20 @@ fn main() {
     println!("cargo::rerun-if-changed=../aethereal-program/src");
     let bundle = build(&programs, &out.join("programs"), "", "aethereal_guest_program");
     println!("cargo::rustc-env=AETHEREAL_GUEST_PROGRAM={}", bundle.display());
+    // The bundles of views and of reactors the reactors' tests run (ADR-0065): two modules, as each writes its own
+    // `aethereal_alloc`, built into one directory so the crates both are built from compile once. A second build of
+    // both, with their second versions, which a test upgrades them to: a cfg selects it, as for the echo's guests.
+    let guests = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("guests");
+    println!("cargo::rerun-if-changed=guests/view");
+    println!("cargo::rerun-if-changed=guests/reactor");
+    println!("cargo::rerun-if-changed=../aethereal-reactor/src");
+    for (directory, flags, suffix) in [("reactors", "", ""), ("reactors-v2", "--cfg reactor_v2", "_V2")] {
+        let views = build(&guests.join("view/Cargo.toml"), &out.join(directory), flags, "aethereal_guest_view");
+        println!("cargo::rustc-env=AETHEREAL_GUEST_VIEW{suffix}={}", views.display());
+        let reactors =
+            build(&guests.join("reactor/Cargo.toml"), &out.join(directory), flags, "aethereal_guest_reactor");
+        println!("cargo::rustc-env=AETHEREAL_GUEST_REACTOR{suffix}={}", reactors.display());
+    }
 }
 
 /// Builds the guest whose manifest is `manifest` for wasm32 into `target`, with `flags` for the compiler, and answers

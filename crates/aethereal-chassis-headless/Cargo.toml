@@ -19,6 +19,7 @@ aethereal-link = { path = "../aethereal-link" }
 aethereal-pace = { path = "../aethereal-pace" }
 aethereal-process = { path = "../aethereal-process" }
 aethereal-program = { path = "../aethereal-program" }
+aethereal-reactor = { path = "../aethereal-reactor" }
 aethereal-sessions = { path = "../aethereal-sessions" }
 aethereal-store = { path = "../aethereal-store" }
 aethereal-substrate = { path = "../aethereal-substrate" }
@@ -49,6 +50,10 @@ libc = "0.2.190"
 aethereal-guest-echo = { path = "guests/echo" }
 # The bundle of programs the tests run, for its kinds: its module is built for wasm32 by the build script.
 aethereal-guest-program = { path = "guests/program" }
+# The bundles of views and reactors the tests run, for their kinds: their modules are built for wasm32 by the build
+# script.
+aethereal-guest-reactor = { path = "guests/reactor" }
+aethereal-guest-view = { path = "guests/view" }
 aethereal-chassis-headless = { path = ".", features = ["harness"] }
 aethereal-files = { path = "../aethereal-files", features = ["tools"] }
 aethereal-git = { path = "../aethereal-git" }

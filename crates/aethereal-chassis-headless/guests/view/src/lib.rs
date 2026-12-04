@@ -1,0 +1,250 @@
+//! A bundle of views the headless chassis's tests run under its view executor: a ledger that folds bumps and the
+//! results of the program a reactor requests, a sum that changes with its version, and one view for each way a view
+//! fails, burning its fuel, outgrowing its memory, and trapping (ADR-0065).
+//!
+//! Built with the cfg `reactor_v2`, it is the views' second version: the ledger answers another query, of other kinds,
+//! and the sum is scaled by ten.
+
+#![no_std]
+
+extern crate alloc;
+
+use aethereal_data::{Decode, Kind, KindKey, Plain};
+use aethereal_guest_program::{Double, Doubled};
+use aethereal_journal::{Entry, Journaled};
+use aethereal_program::{FaultError, Transition, decode};
+use aethereal_reactor::{View, ViewEnv, ViewName};
+use alloc::format;
+use alloc::vec;
+use core::hint::black_box;
+
+/// A number added to the ledger and the sum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor_guest.bump")]
+pub struct Bump {
+    pub by: u32,
+}
+
+/// An event every failing view folds, and every failing reactor reacts to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor_guest.poke")]
+pub struct Poke;
+
+/// The ledger's query, in its first version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor_guest.total")]
+pub struct Total;
+
+/// The ledger's answer, in its first version: the sum of its bumps, and the last number the program doubled to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor_guest.totalled")]
+pub struct Totalled {
+    pub total: u64,
+    pub doubled: u32,
+}
+
+/// The ledger's query, in its second version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor_guest.summary")]
+pub struct Summary;
+
+/// The ledger's answer, in its second version: what the first answers, and how many bumps it folded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor_guest.summarized")]
+pub struct Summarized {
+    pub total: u64,
+    pub doubled: u32,
+    pub bumps: u32,
+}
+
+/// The sum's query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor_guest.scale")]
+pub struct Scale;
+
+/// The sum's answer: its bumps, each scaled by its version's factor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor_guest.scaled")]
+pub struct Scaled {
+    pub total: u64,
+}
+
+/// The event `K` `entry` holds.
+pub fn decoded<K: Kind + Decode<Journaled>>(entry: &Entry) -> Result<K, FaultError> {
+    decode(&entry.payload).map_err(|error| FaultError::new(format!("{error}")))
+}
+
+/// Folds each bump into its total, and each run of the program `double` into the number it doubled to, which it reads
+/// from the journal.
+#[derive(Default)]
+pub struct Ledger {
+    total: u64,
+    doubled: u32,
+    bumps: u32,
+}
+
+/// The ledger's name, in both versions.
+pub const LEDGER: ViewName = ViewName::new("ledger");
+
+impl Ledger {
+    /// Folds `entry`, a bump or a transition, reading the result of a run of `double`.
+    async fn fold_entry(&mut self, entry: &Entry, env: &mut ViewEnv) -> Result<(), FaultError> {
+        if entry.kind_key == Bump::KEY {
+            let Bump { by } = decoded::<Bump>(entry)?;
+            self.total += u64::from(by);
+            self.bumps += 1;
+            return Ok(());
+        }
+
+        let transition = decoded::<Transition>(entry)?;
+        if let Some(result) = transition.result_for::<Double>() {
+            let Doubled { value } = env.read(result).await.map_err(|error| FaultError::new(format!("{error}")))?;
+            self.doubled = value;
+        }
+
+        Ok(())
+    }
+}
+
+#[cfg(not(reactor_v2))]
+impl View for Ledger {
+    const NAME: ViewName = LEDGER;
+    const DOC: &'static str = "Sums bumps, and keeps what the program last doubled to.";
+    const SUBSCRIBES: &'static [KindKey] = &[Bump::KEY, Transition::KEY];
+
+    type Query = Total;
+    type Answer = Totalled;
+
+    async fn fold(&mut self, entry: &Entry, env: &mut ViewEnv) -> Result<(), FaultError> {
+        self.fold_entry(entry, env).await
+    }
+
+    fn query(&self, _: &Total) -> Result<Totalled, FaultError> {
+        Ok(Totalled { total: self.total, doubled: self.doubled })
+    }
+}
+
+#[cfg(reactor_v2)]
+impl View for Ledger {
+    const NAME: ViewName = LEDGER;
+    const DOC: &'static str = "Sums bumps, counts them, and keeps what the program last doubled to.";
+    const SUBSCRIBES: &'static [KindKey] = &[Bump::KEY, Transition::KEY];
+
+    type Query = Summary;
+    type Answer = Summarized;
+
+    async fn fold(&mut self, entry: &Entry, env: &mut ViewEnv) -> Result<(), FaultError> {
+        self.fold_entry(entry, env).await
+    }
+
+    fn query(&self, _: &Summary) -> Result<Summarized, FaultError> {
+        Ok(Summarized { total: self.total, doubled: self.doubled, bumps: self.bumps })
+    }
+}
+
+/// What each bump is multiplied by in this version of the sum.
+#[cfg(not(reactor_v2))]
+pub const SCALE: u64 = 1;
+/// What each bump is multiplied by in this version of the sum.
+#[cfg(reactor_v2)]
+pub const SCALE: u64 = 10;
+
+/// Sums each bump, times [`SCALE`]: an answer says which version gave it.
+#[derive(Default)]
+pub struct ScaledSum {
+    total: u64,
+}
+
+impl View for ScaledSum {
+    const NAME: ViewName = ViewName::new("scaled");
+    const DOC: &'static str = if SCALE == 1 {
+        "Sums bumps."
+    } else {
+        "Sums bumps, times ten."
+    };
+    const SUBSCRIBES: &'static [KindKey] = &[Bump::KEY];
+
+    type Query = Scale;
+    type Answer = Scaled;
+
+    async fn fold(&mut self, entry: &Entry, _: &mut ViewEnv) -> Result<(), FaultError> {
+        let Bump { by } = decoded::<Bump>(entry)?;
+        self.total += u64::from(by) * SCALE;
+        Ok(())
+    }
+
+    fn query(&self, _: &Scale) -> Result<Scaled, FaultError> {
+        Ok(Scaled { total: self.total })
+    }
+}
+
+/// Loops for ever on each poke.
+#[derive(Default)]
+pub struct Spinning;
+
+impl View for Spinning {
+    const NAME: ViewName = ViewName::new("spinning");
+    const SUBSCRIBES: &'static [KindKey] = &[Poke::KEY];
+
+    type Query = Scale;
+    type Answer = Scaled;
+
+    async fn fold(&mut self, _: &Entry, _: &mut ViewEnv) -> Result<(), FaultError> {
+        loop {
+            black_box(());
+        }
+    }
+
+    fn query(&self, _: &Scale) -> Result<Scaled, FaultError> {
+        Ok(Scaled { total: 0 })
+    }
+}
+
+/// The bytes a hoarding view or reactor allocates: more than any test lets a module's memory grow to.
+pub const HOARD_BYTES: usize = 64 << 20;
+
+/// Allocates [`HOARD_BYTES`] on each poke.
+#[derive(Default)]
+pub struct Hoarding {
+    held: usize,
+}
+
+impl View for Hoarding {
+    const NAME: ViewName = ViewName::new("hoarding");
+    const SUBSCRIBES: &'static [KindKey] = &[Poke::KEY];
+
+    type Query = Scale;
+    type Answer = Scaled;
+
+    async fn fold(&mut self, _: &Entry, _: &mut ViewEnv) -> Result<(), FaultError> {
+        self.held += black_box(vec![1_u8; HOARD_BYTES]).len();
+        Ok(())
+    }
+
+    fn query(&self, _: &Scale) -> Result<Scaled, FaultError> {
+        Ok(Scaled { total: self.held as u64 })
+    }
+}
+
+/// Panics on each poke.
+#[derive(Default)]
+pub struct Panicking;
+
+impl View for Panicking {
+    const NAME: ViewName = ViewName::new("panicking");
+    const SUBSCRIBES: &'static [KindKey] = &[Poke::KEY];
+
+    type Query = Scale;
+    type Answer = Scaled;
+
+    async fn fold(&mut self, _: &Entry, _: &mut ViewEnv) -> Result<(), FaultError> {
+        panic!("boom")
+    }
+
+    fn query(&self, _: &Scale) -> Result<Scaled, FaultError> {
+        Ok(Scaled { total: 0 })
+    }
+}
+
+#[cfg(feature = "bundle")]
+aethereal_reactor::views!(Ledger, ScaledSum, Spinning, Hoarding, Panicking);

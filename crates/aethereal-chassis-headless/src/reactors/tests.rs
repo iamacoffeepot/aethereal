@@ -1,0 +1,285 @@
+//! The view and reactor executors driven directly, as the reactors' jobs drive them, on the bundles the build script
+//! built and on modules built by hand that break the boundary (ADR-0065).
+
+use super::{WasmReactorExecutor, WasmViewExecutor};
+use crate::wasm::handmade::{self, Function};
+use aethereal_data::{Bare, Budget, Decode, Digest, Encode, Kind, KindId, Reader, Writer};
+use aethereal_guest_reactor::{Echo, Ping, Pong};
+use aethereal_guest_view::{Bump, Hoarding, LEDGER, Ledger, Panicking, Poke, Spinning, Total, Totalled};
+use aethereal_journal::framing::BYTES_PER_WRITTEN;
+use aethereal_journal::{Batch, Cause, Entry, Journaled, Seq};
+use aethereal_program::decode;
+use aethereal_reactor::section::{reactor, view};
+use aethereal_reactor::{
+    DeclaredReactor, DeclaredView, OpenedView, REACTOR_SECTION_NAME, ReactionLimits, Reactor, ReactorExecutionStep,
+    ReactorExecutor, ReactorFaultReason, ReactorName, ReactorNeed, ReactorResume, ReactorSettings, ReactorStart,
+    VIEW_SECTION_NAME, View, ViewExecutor, ViewFaultReason, ViewFolded, ViewInstance, ViewLimits, ViewName,
+    ViewQueryCall, ViewQueryReply,
+};
+use std::{fs, iter};
+
+/// The bundle the build script built at `path`.
+#[allow(clippy::disallowed_methods, reason = "a test reads the bundle it runs")]
+fn bundle(path: &str) -> Vec<u8> {
+    let Ok(wasm) = fs::read(path) else {
+        panic!("the build script built the bundle at {path}");
+    };
+    wasm
+}
+
+/// The views' bundle.
+fn views() -> Vec<u8> {
+    bundle(env!("AETHEREAL_GUEST_VIEW"))
+}
+
+/// The reactors' bundle.
+fn reactors() -> Vec<u8> {
+    bundle(env!("AETHEREAL_GUEST_REACTOR"))
+}
+
+/// Limits no view here reaches but those that test them.
+const VIEW_LIMITS: ViewLimits = ViewLimits { fuel_per_call: 100_000_000, memory_limit_bytes: 16 << 20 };
+
+/// Limits no reaction here reaches but those that test them.
+const REACTION_LIMITS: ReactionLimits = ReactionLimits { fuel_per_reaction: 100_000_000, memory_limit_bytes: 16 << 20 };
+
+/// A view executor sized as the reactors' by default.
+fn view_executor() -> WasmViewExecutor {
+    let Ok(executor) = WasmViewExecutor::new(&ReactorSettings::default()) else {
+        panic!("the view executor starts");
+    };
+    executor
+}
+
+/// A reactor executor sized from `settings`.
+fn reactor_executor(settings: &ReactorSettings) -> WasmReactorExecutor {
+    let Ok(executor) = WasmReactorExecutor::new(settings) else {
+        panic!("the reactor executor starts");
+    };
+    executor
+}
+
+/// The entries `events` make, seeded, from the position `first` on.
+fn entries<K: Kind + Encode<Journaled>>(first: u64, events: &[K]) -> Vec<Entry> {
+    let mut batch = Batch::new();
+    for event in events {
+        assert_eq!(batch.event(event, Cause::Seed), Ok(()));
+    }
+    let (_, events, _) = batch.into_parts();
+
+    events.into_iter().zip(first..).map(|(event, seq)| event.into_entry(Seq::new(seq), 0)).collect()
+}
+
+/// `value`'s bare bytes: a query, or an answer, as it crosses a view's boundary.
+fn bare<T: Encode<Bare>>(value: &T) -> Vec<u8> {
+    let mut out = Writer::<Bare>::new(());
+    assert_eq!(value.encode(&mut out), Ok(()));
+    out.into_bytes()
+}
+
+/// The `T` the bare bytes `bytes` hold.
+fn from_bare<T: Decode<Bare>>(bytes: &[u8]) -> T {
+    let mut budget = Budget::new(bytes.len().saturating_mul(BYTES_PER_WRITTEN));
+    let Ok(value) = T::decode(&mut Reader::<Bare>::new(bytes, &mut budget, ())) else {
+        panic!("the bytes read");
+    };
+    value
+}
+
+/// The view `name` of `wasm`, opened by `executor` within `limits`, which opens.
+fn open(executor: &WasmViewExecutor, wasm: &[u8], name: ViewName, limits: ViewLimits) -> ViewInstance {
+    let opened = executor.open(Digest::of(wasm), wasm, name, limits);
+    let OpenedView::Ready(view) = opened else {
+        panic!("the view {name} opens, not {opened:?}");
+    };
+    view
+}
+
+/// What the ledger `view` answers its query.
+fn totalled(view: &mut ViewInstance) -> Totalled {
+    let ViewQueryReply::Answer { kind_key, kind_id, payload } = view.query(&bare(&Total)) else {
+        panic!("the ledger answers");
+    };
+    assert_eq!((kind_key, kind_id), (Totalled::KEY, KindId::of::<Totalled>()));
+    from_bare(&payload)
+}
+
+/// The instance a fold that finished came to.
+fn done(folded: ViewFolded) -> ViewInstance {
+    let ViewFolded::Done(view) = folded else {
+        panic!("the fold finishes, not {folded:?}");
+    };
+    view
+}
+
+#[test]
+fn a_view_opens_by_its_name_folds_and_answers_and_one_its_bundle_lacks_is_unknown() {
+    // Catches a view opened whatever its name, the guest's own refusal read as a failure rather than as a name the
+    // manifest lacks, and a query handed in as anything but its bare bytes, which the module would not read.
+    let executor = view_executor();
+    let wasm = views();
+    let absent = executor.open(Digest::of(&wasm), &wasm, ViewName::new("absent"), VIEW_LIMITS);
+    assert!(matches!(absent, OpenedView::Fault { reason: ViewFaultReason::UnknownView, .. }), "{absent:?}");
+
+    let mut ledger = open(&executor, &wasm, LEDGER, VIEW_LIMITS);
+    assert_eq!(totalled(&mut ledger), Totalled { total: 0, doubled: 0 });
+    let mut ledger = done(ledger.fold_batch(entries(1, &[Bump { by: 3 }, Bump { by: 4 }])));
+    assert_eq!(totalled(&mut ledger), Totalled { total: 7, doubled: 0 });
+    assert_eq!(ledger.snapshot(), None);
+}
+
+/// Whether a ledger opened with `fuel` for each call opens and folds `batch`.
+fn folds_within(executor: &WasmViewExecutor, wasm: &[u8], batch: &[Entry], fuel: u64) -> bool {
+    let limits = ViewLimits { fuel_per_call: fuel, ..VIEW_LIMITS };
+    let OpenedView::Ready(view) = executor.open(Digest::of(wasm), wasm, LEDGER, limits) else {
+        return false;
+    };
+
+    matches!(view.fold_batch(batch.to_vec()), ViewFolded::Done(_))
+}
+
+#[test]
+fn each_call_of_a_view_is_given_its_fuel_afresh() {
+    // Catches fuel given once, as a view opens, rather than to each call: a view that folds within its bound on every
+    // call runs dry after a few, and its runner faults a healthy view as out of fuel.
+    let executor = view_executor();
+    let wasm = views();
+    let batch = entries(1, &[Bump { by: 1 }, Bump { by: 2 }, Bump { by: 3 }]);
+    // The least fuel a call opens the ledger and folds the batch in, found by halving: fuel burns the same for the
+    // same module and input, so this is the bound itself.
+    let (mut short, mut enough) = (0, VIEW_LIMITS.fuel_per_call);
+    assert!(folds_within(&executor, &wasm, &batch, enough));
+    while enough - short > 1 {
+        let middle = short + (enough - short) / 2;
+        if folds_within(&executor, &wasm, &batch, middle) {
+            enough = middle;
+        } else {
+            short = middle;
+        }
+    }
+
+    let mut ledger = open(&executor, &wasm, LEDGER, ViewLimits { fuel_per_call: enough, ..VIEW_LIMITS });
+    for _ in 0..8 {
+        ledger = done(ledger.fold_batch(batch.clone()));
+    }
+    assert_eq!(totalled(&mut ledger), Totalled { total: 48, doubled: 0 });
+}
+
+#[test]
+fn a_view_that_burns_its_fuel_outgrows_its_memory_or_traps_is_told_apart() {
+    // Catches each of a view's ways to fail read as any other: a refused growth read as the trap its allocator makes of
+    // it, fuel exhaustion read as any trap, and the fault placed at no entry of its batch.
+    let executor = view_executor();
+    let wasm = views();
+    let limits = ViewLimits { fuel_per_call: 1_000_000, ..VIEW_LIMITS };
+    for (name, expected) in [
+        (Spinning::NAME, ViewFaultReason::OutOfFuel),
+        (Hoarding::NAME, ViewFaultReason::OutOfMemory),
+        (Panicking::NAME, ViewFaultReason::Trapped),
+    ] {
+        let view = open(&executor, &wasm, name, limits);
+        let folded = view.fold_batch(entries(5, &[Poke]));
+        let ViewFolded::Fault { reason, entry, .. } = folded else {
+            panic!("the view {name} fails, not {folded:?}");
+        };
+        assert_eq!((reason, entry), (expected, Seq::new(5)), "the view {name}");
+    }
+}
+
+/// The start of a reaction of `name` to a ping of `value`.
+fn ping(name: ReactorName, value: u32) -> ReactorStart {
+    let Some(entry) = entries(9, &[Ping { value }]).pop() else {
+        panic!("a ping makes an entry");
+    };
+    ReactorStart { name, entry }
+}
+
+#[test]
+fn a_reaction_suspends_at_its_query_and_resumes_to_its_batch_and_an_unknown_reactor_is_refused() {
+    // Catches a reaction run whatever its reactor's name, a store not carried across its query, and a resumption
+    // through another export than the module's own.
+    let executor = reactor_executor(&ReactorSettings::default());
+    let wasm = reactors();
+    let digest = Digest::of(&wasm);
+    let absent = executor.start(digest, &wasm, ping(ReactorName::new("absent"), 1), REACTION_LIMITS);
+    assert!(matches!(absent, ReactorExecutionStep::Fault { reason: ReactorFaultReason::UnknownReactor, .. }));
+
+    let step = executor.start(digest, &wasm, ping(Echo::NAME, 4), REACTION_LIMITS);
+    let ReactorExecutionStep::Suspended { need: ReactorNeed::Query(calls), run } = step else {
+        panic!("the echo queries the ledger, not {step:?}");
+    };
+    let call =
+        ViewQueryCall { view: LEDGER, kind_key: Total::KEY, kind_id: KindId::of::<Total>(), payload: bare(&Total) };
+    assert_eq!(calls, vec![call]);
+    let answer = ViewQueryReply::Answer {
+        kind_key: Totalled::KEY,
+        kind_id: KindId::of::<Totalled>(),
+        payload: bare(&Totalled { total: 5, doubled: 0 }),
+    };
+    let step = run.resume(&ReactorResume::Answers(vec![answer]));
+    let ReactorExecutionStep::Done { batch } = step else {
+        panic!("the echo finishes, not {step:?}");
+    };
+    let pongs: Vec<Pong> = batch.events().iter().filter_map(|event| decode::<Pong>(event.payload()).ok()).collect();
+    assert_eq!(pongs, vec![Pong { value: 4, seen: 5, version: 1 }]);
+}
+
+#[test]
+fn the_pool_holds_the_reactions_the_root_keeps_and_one_let_go_frees_its_instance() {
+    // Catches a pool not sized for the reactions the root keeps in flight, and a reaction let go whose instance stays
+    // taken, so a burst of reactions the root drops leaves no room for the next.
+    let settings = ReactorSettings { most_concurrent_reactions: 1, ..ReactorSettings::default() };
+    let executor = reactor_executor(&settings);
+    let wasm = reactors();
+    let digest = Digest::of(&wasm);
+    let start = || executor.start(digest, &wasm, ping(Echo::NAME, 1), REACTION_LIMITS);
+
+    // The pool holds two instances for a root of one reaction in flight: both are taken by these, suspended.
+    let (first, second) = (start(), start());
+    let (ReactorExecutionStep::Suspended { run: _first, .. }, ReactorExecutionStep::Suspended { run: second, .. }) =
+        (first, second)
+    else {
+        panic!("each reaction queries");
+    };
+    let full = start();
+    assert!(matches!(full, ReactorExecutionStep::Fault { reason: ReactorFaultReason::Failed, .. }), "{full:?}");
+
+    drop(second);
+    let third = start();
+    assert!(matches!(third, ReactorExecutionStep::Suspended { .. }), "{third:?}");
+}
+
+/// The views a hand-built view module declares: what lets its manifest read, so the module is judged for itself.
+const VIEWS: &[&DeclaredView] = &[&DeclaredView::of::<Ledger>()];
+const VIEW_ROOM: usize = view::room(VIEWS);
+const VIEW_LEN: usize = view::len::<VIEW_ROOM>(VIEWS);
+const VIEW_MANIFEST: [u8; VIEW_LEN] = view::bytes::<VIEW_LEN, VIEW_ROOM>(VIEWS);
+
+/// The reactors a hand-built reactor module declares.
+const REACTORS: &[&DeclaredReactor] = &[&DeclaredReactor::of::<Echo>()];
+const REACTOR_LEN: usize = reactor::len(REACTORS);
+const REACTOR_MANIFEST: [u8; REACTOR_LEN] = reactor::bytes::<REACTOR_LEN>(REACTORS);
+
+#[test]
+fn a_module_that_breaks_its_boundary_is_invalid_and_its_host_reads_nothing_past_it() {
+    // Catches a view module opened that lacks an export, or one whose reply its host reads from where the module says
+    // it lies without checking that it lies in its memory, and a reactor module linked whatever it imports.
+    let executor = view_executor();
+    // The reply each export answers is 128 KiB long, at 0: past the module's one page.
+    let outside = 1 << 17;
+    let exports = ["aethereal_view_init", "aethereal_view_fold", "aethereal_view_resume", "aethereal_view_query"];
+    let all: Vec<Function> = iter::once(Function::zero("aethereal_alloc"))
+        .chain(exports.iter().map(|&name| Function::constant(name, outside)))
+        .collect();
+    let lacking: Vec<Function> = all.iter().take(all.len() - 1).cloned().collect();
+    let custom = Some((VIEW_SECTION_NAME, VIEW_MANIFEST.as_slice()));
+    for wasm in [handmade::module(&lacking, custom), handmade::module(&all, custom)] {
+        let opened = executor.open(Digest::of(&wasm), &wasm, LEDGER, VIEW_LIMITS);
+        assert!(matches!(opened, OpenedView::Fault { reason: ViewFaultReason::BundleInvalid, .. }), "{opened:?}");
+    }
+
+    let executor = reactor_executor(&ReactorSettings::default());
+    let wasm = handmade::importing((REACTOR_SECTION_NAME, REACTOR_MANIFEST.as_slice()));
+    let step = executor.start(Digest::of(&wasm), &wasm, ping(Echo::NAME, 1), REACTION_LIMITS);
+    assert!(matches!(step, ReactorExecutionStep::Fault { reason: ReactorFaultReason::BundleInvalid, .. }), "{step:?}");
+}
