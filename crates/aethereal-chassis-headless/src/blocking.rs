@@ -138,18 +138,40 @@ impl<W: Send + 'static> BlockingPool<W> {
     /// Panics when the host cannot make a thread.
     #[must_use]
     pub fn new(name: &str, count: NonZeroUsize, run: impl Fn(W) + Send + Sync + 'static) -> Self {
+        Self::with_state(name, count, || (), move |(): &mut (), item| run(item))
+    }
+
+    /// A pool of `count` threads named `{name}-{n}`, each making its own state with `make` as it starts, then taking
+    /// queued work and passing it to `run` with that state. The state is the thread's alone, on its own stack, so it
+    /// needs no lock and need not be `Send`: it lives from the thread's first work to its last, and is dropped as the
+    /// thread stops, when the pool drops.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the host cannot make a thread.
+    #[must_use]
+    pub fn with_state<S, Make, Run>(name: &str, count: NonZeroUsize, make: Make, run: Run) -> Self
+    where
+        Make: Fn() -> S + Send + Sync + 'static,
+        Run: Fn(&mut S, W) + Send + Sync + 'static,
+    {
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue { items: VecDeque::new(), stopping: false }),
             ready: Condvar::new(),
         });
+        let make = Arc::new(make);
         let run = Arc::new(run);
         let threads: Vec<JoinHandle<()>> = (0..count.get())
             .map(|number| {
                 let shared = Arc::clone(&shared);
+                let make = Arc::clone(&make);
                 let run = Arc::clone(&run);
                 let thread_name = format!("{name}-{number}");
                 #[allow(clippy::disallowed_methods)] // The native host owns the real threads (ADR-0001).
-                let spawned = thread::Builder::new().name(thread_name).spawn(move || work(&shared, &*run));
+                let spawned = thread::Builder::new().name(thread_name).spawn(move || {
+                    let mut state = make();
+                    work(&shared, |item| run(&mut state, item));
+                });
                 let Ok(thread) = spawned else {
                     panic!("the host makes a thread for `{name}`");
                 };
@@ -206,7 +228,7 @@ impl<W: Send + 'static> Drop for BlockingPool<W> {
 
 /// Takes work from `shared` and runs each item until told to stop and the queue is empty, parking whenever none is
 /// ready.
-fn work<W, F: Fn(W)>(shared: &Shared<W>, run: &F) {
+fn work<W>(shared: &Shared<W>, mut run: impl FnMut(W)) {
     loop {
         let next = {
             let mut queue = locked(&shared.queue);
@@ -327,6 +349,30 @@ mod tests {
         drop(deliver);
         assert!(flag.0.load(Ordering::Acquire));
         assert_eq!(Pin::new(&mut oneshot).poll(&mut cx), Poll::Ready(Err(Lost)));
+    }
+
+    #[test]
+    fn each_thread_keeps_its_own_state_from_one_work_to_the_next() {
+        // Catches state made afresh for each piece of work rather than once as the thread starts, or made on the thread
+        // that builds the pool and shared, so a worker that holds a connection would reopen it every time.
+        let pool = BlockingPool::with_state(
+            "test-state",
+            NonZeroUsize::MIN,
+            || (thread::current().id(), 0_u32),
+            |(made_on, count): &mut (thread::ThreadId, u32), done: Deliver<(bool, u32)>| {
+                *count += 1;
+                done.deliver((*made_on == thread::current().id(), *count));
+            },
+        );
+        let mut counts = Vec::new();
+        for _ in 0..3 {
+            let (done, counted) = Oneshot::pair();
+            pool.submit(done);
+            counts.push(counted);
+        }
+
+        let answers: Vec<Result<(bool, u32), Lost>> = counts.into_iter().map(pollster::block_on).collect();
+        assert_eq!(answers, [Ok((true, 1)), Ok((true, 2)), Ok((true, 3))]);
     }
 
     #[test]
