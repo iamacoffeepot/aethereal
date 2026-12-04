@@ -1,0 +1,256 @@
+# ADR-0064: Programs and the driver
+
+- **Status:** Proposed
+- **Date:** 2026-12-03
+
+## Context
+
+The hub now has a single append-only, content-addressed ledger (`aethereal-journal`, ADR-0063) storing typed events, framed artifacts, self-describing `KindSchema` records, and mutable `Head<K>` pointers. What is missing is a safe, reproducible, self-describing way to *compute* new artifacts from existing ones and record provenance in that ledger.
+
+Existing execution primitives on `main` serve different roles:
+
+- **Guest actors** (`aethereal-actor`, ADR-0015, ADR-0054) are long-lived, addressable, stateful processes that execute turns inside the engine's lockstep steps (ADR-0011). A long CPU computation inside a guest actor turn stalls the step barrier for every other actor (`Journal`, `Render`, `Http`), and the native guest runtime intentionally shares one Wasmtime linear memory per `(blob, partition)` across actors of the same blob.
+- **Host services and `Runner::Cpu` jobs** (ADR-0011, ADR-0018, ADR-0034) run compute off the step thread on worker pools without blocking engine steps, as `CompileCode` already does.
+- **Processes / shell commands** execute unstructured host binaries with ambient OS authority and untyped byte streams, leaving no schema-typed contract or content-addressed code provenance.
+
+What is already decided and leaned on here:
+
+- **The journal** (ADR-0063: `Ref<K>`, `ErasedRef`, `Blob`, `Text`, `Journaled`, `Batch`, `StagedArtifact`, `KindSchema`, `Seq`, `Cause`, `Entry`, `Journal`, `Listen`, `Advanced`, `Append`, `ReadEntries`, `ReadArtifact`). A `Batch` is `Plain` data that collects `StagedArtifact`s, their `Journaled` citations, and `KindSchema`s in one encoding pass and re-verifies every digest and citation atomically on `Journal::Append`.
+- **Plain data, kind identity, and schemas** (ADR-0002, ADR-0003, ADR-0004, ADR-0006, ADR-0062: `Plain`, `Kind`, `KindName`, `KindKey`, `KindId`, `SchemaNodes`, `Digest`, `FixedStr`, `Str`, `Bytes`, `Utf8`).
+- **Host services and configuration** (ADR-0028, ADR-0034: `Job`, `Runner::Cpu`, `Running::service`, `Bootstrapping`, settings/config sections).
+
+## Decision
+
+**A new crate, `aethereal-program`, defines content-addressed, typed WebAssembly computations (`Program`s) and the singleton root actor (`Driver`) that executes them off the step thread through a `Runner::Cpu` host service (`Executor`). Programs are not actors: they are stateless, unaddressable WASM modules with zero host imports, a three-export resumable ABI, and a compile-time `aethereal.programs` manifest section. Every invocation is requested and finalized in `Journal` (`Requested` → `Transition` | `Memoized` | `Fault`), with deterministic `Pure` runs memoized by `(ProgramRef, input)` and `Sampled` runs reserved for mediated host capabilities.**
+
+### 1. Crate layout and zero-dependency guest path
+
+A `.wasm` program crate must compile quickly without pulling in `aethereal-actor` or any host runtime.
+
+- **`aethereal-journal` `actor` feature:** Gate `Journal`, `Vault`, `mail`, `jobs`, `settings`, and the `ActorsWriter`/`WithinWriter` `Cite` impls behind a default-on `actor` feature (`default = ["actor"]`). With `default-features = false`, `aethereal-journal` is `#![no_std]` + `alloc` depending solely on `aethereal-data`.
+- **`aethereal-program` (`#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`):**
+  - **Core (always enabled, depends only on `aethereal-data` and `aethereal-journal` with `default-features = false`):** execution vocabulary and Journal event kinds, pure `Memo` and `Pending` folds, the `Program` authoring trait and `Env`, the single-threaded future poll runner, `Step`/`ResumeInput` wire types, `BundleManifest` and a pure-Rust WASM custom-section scanner, output reachability verification, and the `bundle!(...)` registration macro.
+  - **Driver (`driver` feature, default-on on host; disabled in `.wasm` guests):** the `Executor` host service trait, `DriverSettings`/`DriverConfig`, `Driver` singleton root actor, `Runner::Cpu` jobs, and `Driver` actor mail (`Call`, `DescribeBundle`).
+- **Native Wasmtime `Executor` in `aethereal-chassis-headless`** (`cfg(not(target_arch = "wasm32"))`): implements `Executor` using Wasmtime with per-run fuel and memory limits, a compiled-module cache keyed by `Digest`, and detached `Send` stores across yields. `aethereal-program` itself compiles cleanly for `wasm32-unknown-unknown` as both host and guest.
+
+### 2. Program identity, modes, and Journal event kinds
+
+Compiled program bundles live in the `Journal` as ordinary `Blob` artifacts (`Ref<Blob>`). Named mutable pointers to "the current bundle" or "the current program" are ordinary `Head<Blob>` or `Head<ProgramRef>` pointers in the `Journal`—no separate library or code directory is used.
+
+```rust
+/// Validated program name within a bundle: 1..=64 ASCII bytes,
+/// starting with `[a-z0-9]` followed by `[a-z0-9._-]` (matching `KeyName`).
+pub struct ProgramName(FixedStr<64>);
+
+/// Content-addressed identity of one program inside a compiled `.wasm` bundle.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
+#[kind(name = "aether.program.ref")]
+pub struct ProgramRef {
+    pub bundle: Ref<Blob>,
+    pub name: ProgramName,
+}
+
+/// Determinism contract of a program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.program.mode")]
+pub enum Mode {
+    /// Deterministic over `(ProgramRef, input)` and the immutable artifacts it reads; memoizable.
+    Pure,
+    /// Non-deterministic or invokes mediated host capabilities; never memoized.
+    Sampled,
+}
+```
+
+Every execution lifecycle is recorded as Journal events:
+
+```rust
+/// Request to execute `program` on `input`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.program.requested")]
+pub struct Requested {
+    pub program: ProgramRef,
+    pub input: ErasedRef,
+}
+
+/// Successful execution of a `Requested` entry (`Cause::Entry(request_seq)`).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.program.transition")]
+pub struct Transition {
+    pub program: ProgramRef,
+    pub input: ErasedRef,
+    pub result: ErasedRef,
+}
+
+/// Memoized completion of a `Pure` `Requested` entry (`Cause::Entry(request_seq)`).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.program.memoized")]
+pub struct Memoized {
+    pub program: ProgramRef,
+    pub input: ErasedRef,
+    pub result: ErasedRef,
+    /// Sequence number of the original `Transition` entry whose result is reused.
+    pub of: Seq,
+}
+
+/// Failed execution of a `Requested` entry (`Cause::Entry(request_seq)`).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.program.fault")]
+pub struct Fault {
+    pub program: ProgramRef,
+    pub input: ErasedRef,
+    pub reason: FaultReason,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.program.fault_reason")]
+pub enum FaultReason {
+    BundleMissing,
+    BundleInvalid,
+    UnknownProgram,
+    InputMissing,
+    InputType,
+    InputDecode,
+    DisallowedEffect,
+    OrphanStaged,
+    OutOfFuel,
+    OutOfMemory,
+    Trapped,
+    Interrupted,
+    Failed,
+}
+```
+
+Invariants:
+- Every `Transition`, `Memoized`, and `Fault` carries `Cause::Entry(request_seq)` pointing to its `Requested` entry.
+- Every `Requested` reaches at most one terminal entry (`Transition`, `Memoized`, or `Fault`), giving downstream readers, Reactors, and callers a uniform 1:1 completion model.
+- `Driver` truncates `Fault::detail` to `most_fault_detail_bytes` (on a UTF-8 char boundary) before appending.
+
+### 3. Pure folds (`Memo` and `Pending`)
+
+Following `Heads` and `Causes` in `aethereal-journal`, `aethereal-program` provides two pure, zero-dependency folds over `&Entry`:
+
+- **`Memo`:** maps `(ProgramRef, input: ErasedRef) -> (Seq, result: ErasedRef)` for committed `Transition` entries.
+  - Because `ProgramRef::bundle` is a `Ref<Blob>` (content hash of the `.wasm`) and `input` is an `ErasedRef` (kind + content hash), any change to code or input automatically misses the cache.
+  - `Fault` entries never populate `Memo`; transient failures remain retryable.
+  - `Memo` records only `Pure` runs (`Driver` only consults `Memo` when the target program's manifest declares `Mode::Pure`).
+- **`Pending`:** tracks `Requested` entries (`Seq -> Requested`) that have not yet been closed by a `Transition`, `Memoized`, or `Fault` with matching `Cause::Entry(req_seq)`.
+  - On startup, every entry remaining in `Pending` after catching up to the Journal head represents work interrupted by a crash or restart.
+
+### 4. Authoring SDK, `Env`, and output verification
+
+Authors implement `Program` in ordinary `#![no_std]` + `alloc` Rust without touching actor or WASM plumbing:
+
+```rust
+pub trait Program: Default {
+    const NAME: ProgramName;
+    const MODE: Mode;
+    const DOC: &'static str = "";
+
+    type Input: Kind + Decode<Journaled>;
+    type Result: Kind + Encode<Journaled>;
+
+    async fn run(&self, input: &Self::Input, env: &mut Env) -> Result<Self::Result, FaultError>;
+}
+```
+
+- **Unified lazy `async fn run` with batched reads:** `Env::read<K>(&mut self, reference: Ref<K>)` yields `Step::Read(vec![reference.erase()])`, and `Env::read_all<K>(&mut self, refs: &[Ref<K>])` yields `Step::Read(refs)` in a single round-trip so `Driver` fans reads out concurrently across `Journal`'s reader threads instead of paying N+1 step round-trips. Programs that need no extra reads simply never `.await` inside `run`.
+- **Direct `Batch` staging:** `Env` owns an `aethereal_journal::Batch`. `env.stage<K>(&mut self, value: &K) -> Result<Ref<K>, EncodeError>` calls `Batch::stage`, automatically computing the framed `Ref<K>`, collecting `Journaled` citations, and capturing `KindSchema` for guest-defined kinds that `Driver` was never compiled with.
+- **Domain errors vs. `FaultError`:** Domain outcomes that downstream workflows react to (e.g., `BuildOutcome::Failed(Diagnostics)`) belong in `Self::Result`. Returning `Err(FaultError)` signals an execution fault (`FaultReason::Failed`).
+- **Output verification (`verify_output`):** Before `Driver` commits `Step::Done { result, batch }`, it verifies:
+  1. `batch.events().is_empty()` — programs cannot forge arbitrary Journal events.
+  2. `result` is present in `batch.artifacts()` and matches the program's declared `Result` `(KindKey, KindId)`.
+  3. Every artifact in `batch.artifacts()` is reachable from `result` through `StagedArtifact::citations()` — unreachable staged artifacts fail with `FaultReason::OrphanStaged`.
+  4. `Driver` appends `Transition { program, input, result }` (`Cause::Entry(request_seq)`) to that same `Batch` and sends it to `Journal::Append`, where `Journal` independently re-verifies every digest, framing, citation, and schema.
+
+### 5. Standalone WASM Program ABI and `aethereal.programs` section
+
+`aethereal_program::bundle!(ProgA, ProgB, ...)` emits nothing on non-`wasm` targets (so native tests and callers can import the crate's `Input`/`Result` types directly). On `target_family = "wasm"`, it emits:
+
+1. **Zero host imports.** A program `.wasm` cannot invoke WASI, syscalls, clocks, or actor host calls.
+2. **One custom section (`aethereal.programs`)** containing the `Plain`-encoded `BundleManifest` (`Vec<ProgramManifest>` with `name`, `mode`, `doc`, `input` and `result` `KindName`/`KindKey`/`KindId`/`SchemaNodes`), generated at compile time using a `const fn` `SchemaNodes` writer (shared with `aethereal-data`).
+   - A ~35-line pure-Rust `#![no_std]` WASM custom-section scanner in `aethereal-program` extracts `aethereal.programs` directly from raw `.wasm` bytes without compiling or instantiating WASM.
+3. **Three function exports plus linear `memory`:**
+   - `aethereal_alloc(len: u32) -> u32`: resizes the run's single reusable guest inbox buffer and returns its pointer.
+   - `aethereal_start(len: u32) -> u64`: decodes `StartRequest` (`name`, `input_ref`, `input_bytes`) from inbox, constructs the program's future, polls it once with a minimal no-op waker, writes the encoded `Step` into the guest outbox, and returns packed `((out_ptr as u64) << 32) | (out_len as u64)`.
+   - `aethereal_resume(len: u32) -> u64`: decodes `ResumeInput` from inbox, delivers it to the suspended future, polls once, writes the next encoded `Step` into the outbox, and returns packed `(out_ptr, out_len)`.
+
+Wire types crossing the WASM boundary:
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+pub enum Step {
+    Read(Vec<ErasedRef>),
+    Effect(EffectCall),
+    Done { result: ErasedRef, batch: Batch },
+    Fault(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+pub enum ResumeInput {
+    Artifacts(Vec<Option<Vec<u8>>>),
+    EffectReply(EffectResult),
+}
+```
+
+### 6. The `Executor` host service and `Driver` root actor
+
+#### `Executor` (`ADR-0034`, `Runner::Cpu`)
+
+`Executor` is a host service trait in `aethereal-program` (gated behind `driver`):
+
+- `start(bundle_digest, bundle_wasm: Option<&[u8]>, request: StartRequest, limits) -> ExecutionStep`
+- `resume(run: RunToken, input: ResumeInput) -> ExecutionStep`
+- `drop_run(run: RunToken)` (frees a suspended store if `Driver` cancels or stops)
+
+`ExecutionStep` distinguishes `NeedRead { run, targets }`, `NeedEffect { run, call }`, `Done { result, batch }`, `Fault { reason, detail }` (mapping Wasmtime fuel exhaustion → `OutOfFuel`, memory-limit hit → `OutOfMemory`, trap → `Trapped`, bad module/imports/exports/section → `BundleInvalid`).
+
+Native Wasmtime implementation in `aethereal-chassis-headless`:
+- Dedicated `wasmtime::Engine` configured with `consume_fuel(true)` and Wasmtime's pooling instance allocator (`PoolingAllocationConfig`, sized from `most_concurrent_runs` and `memory_limit_bytes`) so per-run `Store` creation resets linear memory in microseconds without `mmap`/`munmap` churn under bursty `Pure` workloads.
+- Rejects any WASM module that declares host imports or lacks `memory` / `aethereal_alloc` / `aethereal_start` / `aethereal_resume` / valid `aethereal.programs`.
+- Compiles each `.wasm` blob once and caches the `Module` in an LRU bounded by `most_compiled_bundles`, keyed by `Digest`.
+- Each run executes in its own fresh Wasmtime `Store` with `StoreLimits` (`memory_limit_bytes`) and fuel budget (`fuel_per_run`). Between yields (`NeedRead` / `NeedEffect`), the `Send` `Store` is parked under its `RunToken` in the service with **zero OS thread held**.
+
+#### `Driver` singleton root actor (`path::<Driver>(())`)
+
+- **Configuration (`DriverSettings` / `DriverConfig`, ADR-0028):** `most_concurrent_runs`, `fuel_per_run`, `memory_limit_bytes`, `most_compiled_bundles`, `most_fault_detail_bytes`.
+- **Startup (`Phase::CatchingUp` → `Phase::Ready`):**
+  1. Sends `Listen` to `Journal` and pages `ReadEntries` from `Seq::ZERO` to current head, folding into `Memo` and `Pending`.
+  2. For any entry still in `Pending` at head, appends one `Batch` of `Fault { reason: Interrupted }` (`Cause::Entry(req_seq)`), then enters `Phase::Ready`.
+- **Journal-driven dispatch:**
+  - On `Advanced { head }`, pages new entries, updates `Memo` and `Pending`, and enqueues newly seen `Requested` entries (bounded by `most_concurrent_runs`, FIFO overflow queue).
+  - For each dispatched `Requested`:
+    1. Reads/caches the bundle's `BundleManifest` (from `Journal::ReadArtifact` if not already known), checking `BundleMissing` / `BundleInvalid` / `UnknownProgram` / `InputType`.
+    2. If `Mode::Pure` and `Memo` already has `(program, input) -> (of, result)`, appends `Memoized { program, input, result, of }` (`Cause::Entry(req_seq)`) with zero CPU jobs.
+    3. Otherwise fetches `input`'s plain bytes from `Journal`, submits `StartRun` on `Runner::Cpu`, loops on `NeedRead` (fanning `targets` out concurrently to `Journal::ReadArtifact`, optionally backed by an immutable content-addressed LRU cache → `ResumeRun`), verifies `Done` via `verify_output`, and commits `Transition` (or `Fault`) to `Journal`, retrying on `Appended::HeadMoved`.
+- **Interactive actor mail (ADR-0062 clean):**
+  - `Call { program: ProgramRef, input: ErasedRef, cause: Cause } -> Called`: appends `Requested` to `Journal` and replies once its terminal `Transition` / `Memoized` / `Fault` commits.
+  - `DescribeBundle { bundle: Ref<Blob> } -> BundleDescribed`: returns the `BundleManifest` (encoded in `Bytes`) without instantiating WASM, so agents, tools, and UIs can discover a bundle's programs and schemas.
+
+### 7. Layer 3 extension seam (`Sampled` capabilities and `Clock`)
+
+`Step::Effect(EffectCall)` and `ResumeInput::EffectReply(EffectResult)` are part of the wire protocol from day one so the WASM ABI does not break later.
+
+- In Layers 1–2, `Driver` rejects any `Step::Effect` with `FaultReason::DisallowedEffect` (and `Mode::Pure` rejects `Step::Effect` unconditionally forever).
+- In Layer 3, `Sampled` programs receive a `SampledEnv` exposing typed capability helpers (starting with driver-native `Clock` for durable `until` deadlines, followed by external capabilities like `Workspace` or `Llm`), dispatched by `Driver` to registered capability actors and resumed via `ResumeInput::EffectReply`.
+- Program-to-program sub-calls (`env.call`) are intentionally omitted from v1; composition across programs happens through callers or Reactors (ADR-0065).
+
+## Consequences
+
+- **Non-blocking compute:** Heavy or looping programs never stall `aethereal-substrate` steps; fuel and memory limits turn runaway code into ordinary `Fault` entries.
+- **Fast guest compiles & minimal ABI:** Program `.wasm` crates depend only on `#![no_std]` data/journal/program crates with zero host imports and zero actor runtime overhead, opening the door to non-Rust WASM authors later.
+- **Full provenance & memoization:** Every derived artifact links back to exact code hash, input hash, and `Cause`, while `Pure` runs skip redundant work automatically.
+- **Clean testing:** `Driver` tests run with an in-memory Rust `Executor` (fast, deterministic, `wasm32`-host compatible); `aethereal-chassis-headless` tests compile and execute real `.wasm` bundles under Wasmtime.
+- **Trade-off:** Introducing `Executor` adds a second Wasmtime usage beside `aethereal-chassis-headless`'s guest actor runtime. Keeping them separate is deliberate: guest actors need 28 engine imports and shared per-partition linear memory; programs need 0 imports, per-run isolated stores, fuel limits, and off-step execution.
+
+## Phased delivery
+
+1. **PR 1 — Pure Layer 1 core (no runtime/actor/WASM deps):**
+   - `aethereal-journal` default-on `actor` feature; lift `const fn` `SchemaNodes` section writer helper into `aethereal-data` (reused by `aethereal-actor` and `aethereal-program`).
+   - New `aethereal-program` crate core: vocabulary & Journal kinds, `Memo` and `Pending` folds, `Program` trait + `Env` + poll runner + `Step`/`ResumeInput`, `verify_output`, `BundleManifest` + pure-Rust WASM custom-section scanner, `bundle!(...)` macro, and unit tests.
+2. **PR 2 — `Executor` trait and `Driver` root actor:**
+   - `driver` feature in `aethereal-program`: `Executor` trait, `DriverSettings`/`DriverConfig`, `Driver` root actor, `Runner::Cpu` jobs, `Call`/`DescribeBundle` mail, startup `Interrupted` recovery, and harness tests with an in-memory `Executor`.
+3. **PR 3 — Native Wasmtime `Executor` in `aethereal-chassis-headless`:**
+   - `WasmExecutor` implementing `Executor` (`consume_fuel`, `StoreLimits`, compiled-module LRU, detached `Send` stores), `Bootstrap<Headless> for Driver`, and integration tests compiling and running real `.wasm` program bundles (including traps, fuel exhaustion, lazy `env.read`, and `OrphanStaged`).
+4. **PR 4 — Layer 3 (`Sampled` capability relay and driver-native `Clock`):**
+   - `SampledEnv`, capability dispatch table in `Driver`, and durable `Clock` deadlines.
