@@ -239,8 +239,6 @@ impl SchemaNodes {
 impl Schema for SchemaNodes {
     const SHAPE: Shape =
         Shape::Struct { name: "SchemaNodes", fields: &[Field { name: "nodes", shape: Vec::<SchemaNode>::SHAPE }] };
-    const RUST_TYPE: crate::RustType =
-        crate::RustType::Named { type_name: crate::TypeName::of::<Self>(), target: None };
 }
 
 impl<B: Boundary> Encode<B> for SchemaNodes {

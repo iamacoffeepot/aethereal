@@ -204,7 +204,6 @@ impl<const N: usize> PartialOrd<str> for BoundedStr<N> {
 
 impl<const N: usize> Schema for BoundedStr<N> {
     const SHAPE: Shape = Shape::String;
-    const RUST_TYPE: crate::RustType = crate::RustType::BoundedStr { max_bytes: N };
 }
 
 impl<B: Boundary, const N: usize> Encode<B> for BoundedStr<N> {

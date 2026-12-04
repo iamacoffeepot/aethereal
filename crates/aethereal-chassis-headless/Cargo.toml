@@ -41,7 +41,7 @@ wasmparser = { version = "=0.254.2", default-features = false }
 wasmtime = { version = "=48.0.10", default-features = false, features = ["cranelift", "pooling-allocator", "runtime"] }
 # The native journal's ledger (ADR-0063): SQLite, built from its bundled source so no system library is assumed.
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
-# The native TLS connector (ADR-0067): TLS 1.3, and 1.2 for older servers, over `aws-lc-rs`, which prefers the hybrid
+# The native TLS connector (ADR-0066): TLS 1.3, and 1.2 for older servers, over `aws-lc-rs`, which prefers the hybrid
 # post-quantum `X25519MLKEM768`; built only here, so no browser host or guest compiles `aws-lc-sys`.
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 # Checks a server's chain against the platform's trust store and its policies, with the extra roots a program names.

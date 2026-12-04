@@ -1,6 +1,6 @@
 //! A connector whose sessions speak a scripted record format in the clear, and a wire that stands in for a dialed TCP
 //! connection: for the tests of crates that run TLS connections, which play the server's side with [`Record`]s and
-//! carry its bytes over a [`Wire`] in memory, with no cryptography and no socket (ADR-0067). A root made with
+//! carry its bytes over a [`Wire`] in memory, with no cryptography and no socket (ADR-0066). A root made with
 //! [`TlsConfig::carried`](crate::TlsConfig::carried) asks the test's [`Carrying`] to dial in place of `Tcp`, and is
 //! answered with a wire's [`aethereal_tcp::Transport`].
 //!

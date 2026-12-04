@@ -41,13 +41,6 @@ impl KindId {
         self.0.to_le_bytes()
     }
 
-    /// Reconstructs an id from its 8 little-endian plain bytes (the inverse of [`Self::plain_bytes`]): for dynamic
-    /// guest runtimes crossing a C ABI boundary (ADR-0066).
-    #[must_use]
-    pub const fn from_plain_bytes(bytes: [u8; 8]) -> Self {
-        Self(u64::from_le_bytes(bytes))
-    }
-
     /// Whether it is `other`, compared where a constant is made: a declaration checked as the program is built.
     #[must_use]
     pub const fn same(self, other: Self) -> bool {

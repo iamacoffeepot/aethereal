@@ -1,4 +1,4 @@
-//! The TLS capability on the native host (ADR-0067): a connector over `rustls`, its cryptography `aws-lc-rs`'s, which
+//! The TLS capability on the native host (ADR-0066): a connector over `rustls`, its cryptography `aws-lc-rs`'s, which
 //! prefers the hybrid post-quantum key exchange `X25519MLKEM768` and falls back to a classical one for a server that
 //! offers none, its trust the platform's, and its bootstrap, which serves it.
 
@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::{fs, io};
 
 /// The TLS capability's section on the native host, `tls`: the capability's limits, and the roots it trusts beside the
-/// platform's (ADR-0028, ADR-0067).
+/// platform's (ADR-0028, ADR-0066).
 #[derive(Plain, Debug, Clone, PartialEq, Eq, Default)]
 #[kind(name = "aether.tls.boot_settings")]
 #[settings]
@@ -69,7 +69,7 @@ impl Display for Untrusted {
 impl Error for Untrusted {}
 
 /// The TLS capability on the native host: its connector, built once as it starts over the platform's trust store and
-/// the extra roots its settings name, served into the services its runners hand every job (ADR-0034, ADR-0067). It
+/// the extra roots its settings name, served into the services its runners hand every job (ADR-0034, ADR-0066). It
 /// refuses to start when those roots cannot be read, or no verifier can be built.
 impl Bootstrap<Headless> for Tls {
     const SECTION: &'static str = "tls";

@@ -29,7 +29,7 @@ pub enum Peer {
     /// On `host`, a name or an address written out, at `port`.
     Tcp { host: HostName, port: u16 },
     /// On `host` at `port`, over TLS: `host` is the name the server's certificate must name. HTTP/1.1 is offered as
-    /// the application protocol (ADR-0067).
+    /// the application protocol (ADR-0066).
     Tls { host: HostName, port: u16 },
     /// On the Unix socket at `path`, on this machine.
     Unix { path: SocketPath },
@@ -117,7 +117,7 @@ struct Connecting {
 }
 
 /// The HTTP capability: asks HTTP/1.1 of other servers, over `Tcp` or `Tls`, for every other actor (ADR-0035,
-/// ADR-0067). An actor asks it to [`Connect`] to a server at its typed path, `path::<Http>(())`, and is answered with
+/// ADR-0066). An actor asks it to [`Connect`] to a server at its typed path, `path::<Http>(())`, and is answered with
 /// the client that asks it. A program serves a port with a [stack](crate::stack) of its own, which needs no root.
 ///
 /// It reaches `Tls` by finding it at its path as each connect over TLS is asked, not by depending on it: a program

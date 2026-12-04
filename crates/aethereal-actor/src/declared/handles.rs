@@ -2,7 +2,7 @@
 
 use super::{Carries, Declared, Handler, Kinds, Role};
 use crate::AnsweredWith;
-use crate::answering::{Answering, Answers, Refusal, Token};
+use crate::answering::{Answering, Refusal, Token};
 use crate::boundary::Tickets;
 use crate::decoded::Refs;
 use crate::guard::{Anyone, Checks, SenderType};
@@ -10,7 +10,7 @@ use crate::{
     Actor, Actors, Answer, Ended, ErasedActorRef, Fault, Item, Mail, On, Stage, Turn, Turning, Unreadable, Within,
     Written,
 };
-use aethereal_data::{Decode, DecodeError, Kind, KindDescription, KindId};
+use aethereal_data::{Decode, DecodeError, Kind, KindId};
 
 /// The actor handles mail of the kind `K`, from whoever its guard admits (ADR-0013, ADR-0058).
 ///
@@ -158,21 +158,10 @@ impl<A: Kind + Decode<Actors> + 'static, C: Kind + Decode<Within> + 'static> Rec
 
 /// What an actor of type `A` handles, reached through the trait for its role: [`Handles`] for mail of a kind,
 /// [`Receives`] for the rest (ADR-0058).
-/// Full compile-time descriptions of the kinds one handler touches (ADR-0066).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HandlerKinds {
-    /// Primary kind handled (`K` for mail, stage `S` for `#[on]`, or answered kind `R` for `#[answer]`).
-    pub mail: Option<KindDescription>,
-    /// Secondary kind (`A` for a `#[request]` answer, or context `C` for `#[answer]`).
-    pub answer: Option<KindDescription>,
-}
-
 pub trait Reached<A: Actor>: Handled {
     /// The handler of `A` for it, as the engine reads it: what it handles, with the kind it answers with, or the kind
     /// of context an answer is handed with (ADR-0054, ADR-0059).
     const HANDLER: Handler;
-    /// Full compile-time descriptions of the kinds this handler touches (ADR-0066).
-    const KINDS: HandlerKinds;
 
     /// Hands `item` to the handler of `A` for it, in a turn of an actor whose type declares `declared`: or, when it is
     /// not to be handed, ends the turn as why says (ADR-0017).
@@ -183,10 +172,6 @@ impl<A: Handles<K>, K: Kind + Decode<Actors> + 'static> Reached<A> for K {
     const HANDLER: Handler = Handler::Kind {
         kind: KindId::of::<K>(),
         answer: AnsweredWith::of(<<A as Carries<K>>::Answers as Kinds>::KINDS),
-    };
-    const KINDS: HandlerKinds = HandlerKinds {
-        mail: Some(KindDescription::of::<K>()),
-        answer: <<A as Carries<K>>::Answers as Answers>::DESCRIPTION,
     };
 
     #[allow(clippy::inline_always, reason = "once for every turn, in place of the call to the handler it wraps")]
@@ -239,10 +224,9 @@ fn refuse<A: Handles<K>, K: Kind>(
 }
 
 macro_rules! received {
-    ($( [$($generics:tt)*] $handled:ty => $handler:expr, $kinds:expr; )*) => {$(
+    ($( [$($generics:tt)*] $handled:ty => $handler:expr; )*) => {$(
         impl<A: Receives<$handled>, $($generics)*> Reached<A> for $handled {
             const HANDLER: Handler = $handler;
-            const KINDS: HandlerKinds = $kinds;
 
             #[allow(
                 clippy::inline_always,
@@ -271,14 +255,11 @@ macro_rules! received {
 }
 
 received! {
-    [] Ended => Handler::Ended, HandlerKinds { mail: None, answer: None };
-    [] Others => Handler::Others, HandlerKinds { mail: None, answer: None };
-    [K: Stage] On<K> =>
-        Handler::Stage(KindId::of::<K>()),
-        HandlerKinds { mail: Some(KindDescription::of::<K>()), answer: None };
+    [] Ended => Handler::Ended;
+    [] Others => Handler::Others;
+    [K: Stage] On<K> => Handler::Stage(KindId::of::<K>());
     [R: Kind + Decode<Actors> + 'static, C: Kind + Decode<Within> + 'static] Answer<R, C> =>
-        Handler::Answer { kind: KindId::of::<R>(), context: KindId::of::<C>() },
-        HandlerKinds { mail: Some(KindDescription::of::<R>()), answer: Some(KindDescription::of::<C>()) };
+        Handler::Answer { kind: KindId::of::<R>(), context: KindId::of::<C>() };
 }
 
 /// Why an item was not handed to its handler (ADR-0017).
@@ -354,8 +335,6 @@ impl Handled for Others {
 pub trait HandledList<A: Actor>: 'static {
     /// Each thing handled, as the engine reads them.
     const HANDLERS: &'static [Handler];
-    /// Full compile-time descriptions of the kinds each handler on `A` touches (ADR-0066).
-    const DESCRIBED: &'static [HandlerKinds];
 
     /// Hands `item` to the handler for it: the one for its kind or for endings, else the fallback for mail, in a turn
     /// of an actor whose type declares `declared`.
@@ -408,7 +387,6 @@ macro_rules! tuples {
     ($( [$($name:ident)*] )*) => {$(
         impl<A: Actor, $($name: Reached<A>),*> HandledList<A> for ($($name,)*) {
             const HANDLERS: &'static [Handler] = &[$(<$name as Reached<A>>::HANDLER),*];
-            const DESCRIBED: &'static [HandlerKinds] = &[$(<$name as Reached<A>>::KINDS),*];
 
             fn dispatch(
                 actor: &mut A,
@@ -520,7 +498,6 @@ tuples! {
 
 impl<A: Actor> HandledList<A> for () {
     const HANDLERS: &'static [Handler] = &[];
-    const DESCRIBED: &'static [HandlerKinds] = &[];
 
     fn dispatch(_: &mut A, item: Item<'_>, _: Turning<'_>, _: &'static Declared) -> Result<(), Fault> {
         unhandled::<A>(role(&item))

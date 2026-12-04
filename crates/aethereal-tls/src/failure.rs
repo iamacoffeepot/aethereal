@@ -1,4 +1,4 @@
-//! Why a TLS connection was not made, or failed (ADR-0067).
+//! Why a TLS connection was not made, or failed (ADR-0066).
 
 use aethereal_data::Plain;
 

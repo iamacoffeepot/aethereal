@@ -1,4 +1,4 @@
-//! The TLS capability (ADR-0067): one root, [`Tls`], whose children run a client TLS session over a TCP connection.
+//! The TLS capability (ADR-0066): one root, [`Tls`], whose children run a client TLS session over a TCP connection.
 //!
 //! An actor asks the root to [`Connect`] to a host at its typed path, `path::<Tls>(())`, naming the application
 //! protocols it offers (ALPN) and how the connection frames what it reads. The root asks `Tcp` to dial, and stands a

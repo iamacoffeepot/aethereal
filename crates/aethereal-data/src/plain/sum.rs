@@ -7,7 +7,6 @@ use crate::{
 
 impl<T: Schema> Schema for Option<T> {
     const SHAPE: Shape = Shape::Option(&T::SHAPE);
-    const RUST_TYPE: crate::RustType = crate::RustType::Option(&T::RUST_TYPE);
 }
 
 impl<B: Boundary, T: Encode<B>> Encode<B> for Option<T> {
@@ -51,7 +50,6 @@ impl<T: Schema, E: Schema> Schema for Result<T, E> {
             Variant { name: "Err", selector: 1, fields: Fields::Unnamed(&[E::SHAPE]) },
         ],
     };
-    const RUST_TYPE: crate::RustType = crate::RustType::Result { ok: &T::RUST_TYPE, err: &E::RUST_TYPE };
 }
 
 impl<B: Boundary, T: Encode<B>, E: Encode<B>> Encode<B> for Result<T, E> {

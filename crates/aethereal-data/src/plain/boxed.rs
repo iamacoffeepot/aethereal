@@ -5,7 +5,6 @@ use alloc::boxed::Box;
 
 impl<T: Schema> Schema for Box<T> {
     const SHAPE: Shape = T::SHAPE;
-    const RUST_TYPE: crate::RustType = crate::RustType::Box(&T::RUST_TYPE);
     const SEQUENCE: Shape = T::SEQUENCE;
 }
 

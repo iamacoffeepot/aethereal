@@ -9,7 +9,7 @@ use rustls::{ClientConfig, ClientConnection};
 use rustls_platform_verifier::Verifier;
 use std::sync::Arc;
 
-/// The native host's TLS connector (ADR-0067): `rustls` over `aws-lc-rs`, TLS 1.3 and, for an older server, 1.2, the
+/// The native host's TLS connector (ADR-0066): `rustls` over `aws-lc-rs`, TLS 1.3 and, for an older server, 1.2, the
 /// hybrid post-quantum `X25519MLKEM768` offered first, each server's chain checked by the platform's verifier against
 /// its trust store and the extra roots it was given.
 ///

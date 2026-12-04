@@ -1,4 +1,4 @@
-# ADR-0067: Outbound TLS and HTTPS
+# ADR-0066: Outbound TLS and HTTPS
 
 - **Status:** Proposed
 - **Date:** 2026-12-04
@@ -191,7 +191,7 @@ Section name: `tls`.
 
 ## Phased delivery
 
-1. **PR 1 — ADR-0067 (`docs/adr/0067-tls-and-https.md`).**
+1. **PR 1 — ADR-0066 (`docs/adr/0066-tls-and-https.md`).**
 2. **PR 2 — Zero-crypto `aethereal-tls` crate and `Peer::Tls` in `aethereal-http`:**
    - `aethereal-tls`: `Tls` root, `TlsDialed` child (off-step `Runner::Compute` handshake + in-turn symmetric records, credit backpressure, `close_notify`, truncation detection, deadline & size caps), `TlsConnector` / `TlsSession` service & resource seam, and `aethereal-substrate` harness tests with an in-memory mock `TlsConnector`.
    - `aethereal-tcp`: `Transport { reading, writing }`, shared by `TlsDialed` and `Http::Client`.

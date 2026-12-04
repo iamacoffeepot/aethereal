@@ -123,7 +123,6 @@ impl fmt::Display for FilePath {
 
 impl Schema for FilePath {
     const SHAPE: Shape = Shape::String;
-    const RUST_TYPE: crate::RustType = crate::RustType::FilePath;
 }
 
 impl<B: Boundary> Encode<B> for FilePath {

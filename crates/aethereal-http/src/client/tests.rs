@@ -1,5 +1,5 @@
 //! The client over TLS, on a bare engine: the outside plays `Tcp` for `Tls`, carrying each connection over a wire whose
-//! server the test plays with scripted records (ADR-0036, ADR-0067).
+//! server the test plays with scripted records (ADR-0036, ADR-0066).
 
 use crate::{
     Client, Connect, Connected, Failure, Fetch, Fetched, Finished, Follow, Http, HttpSettings, Method, Outgoing, Peer,

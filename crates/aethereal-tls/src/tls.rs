@@ -1,4 +1,4 @@
-//! The TLS capability's root (ADR-0067): it dials TCP for each actor that asks, and stands a [`TlsDialed`] up beneath
+//! The TLS capability's root (ADR-0066): it dials TCP for each actor that asks, and stands a [`TlsDialed`] up beneath
 //! it on the connection, answering the asker once its handshake has succeeded.
 
 #[cfg(feature = "scripted")]
@@ -142,7 +142,7 @@ struct Standing {
     asker: u64,
 }
 
-/// The TLS capability: connects over TLS for every other actor (ADR-0067). An actor asks it to [`Connect`] at its
+/// The TLS capability: connects over TLS for every other actor (ADR-0066). An actor asks it to [`Connect`] at its
 /// typed path, `path::<Tls>(())`, and is answered with a connection once its handshake has succeeded.
 ///
 /// It watches each actor that asks, and when one ends, shuts every connection it opened for it, handshaking or open.

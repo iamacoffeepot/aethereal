@@ -1,5 +1,5 @@
 //! The jobs a connection runs its handshake in, off the step on a compute runner: a certificate's chain is checked,
-//! and a key agreed, in them (ADR-0011, ADR-0067).
+//! and a key agreed, in them (ADR-0011, ADR-0066).
 
 use crate::{AlpnProtocol, TlsConnector, TlsFailure, TlsSession};
 use aethereal_actor::{Bytes, Fault, Given, Job, Runner, Running};

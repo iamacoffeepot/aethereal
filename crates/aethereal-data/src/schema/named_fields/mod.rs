@@ -179,22 +179,6 @@ impl<'a> NamedFields<'a> {
         }
     }
 
-    /// What the value holds under `name`, matched against node `target_node` inside `target` (ignoring names and
-    /// reference protocols, ADR-0054, ADR-0066).
-    #[must_use]
-    pub fn field_at(&self, name: &str, target: &SchemaNodes, target_node: u32) -> FieldBytes<'a> {
-        let Some((node, bytes)) = self.find(name) else {
-            return FieldBytes::Absent;
-        };
-
-        let same = self.schema.layouts.matches_node(node, target, target_node);
-        if same {
-            FieldBytes::Same(bytes)
-        } else {
-            FieldBytes::OtherLayout
-        }
-    }
-
     /// What the value holds under `name`, its own fields to be found by name in turn: none when it has no field of that
     /// name.
     ///

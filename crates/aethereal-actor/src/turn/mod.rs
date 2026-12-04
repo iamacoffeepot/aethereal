@@ -2,7 +2,6 @@
 
 mod asked;
 mod beginning;
-mod dynamic;
 mod ending;
 mod hosted;
 #[cfg(feature = "std")]
@@ -17,7 +16,6 @@ mod to;
 
 pub use asked::{Above, Asked, Buffers, Stood};
 pub use beginning::Beginning;
-pub use dynamic::{DynamicBeginning, DynamicEnding, DynamicTurn};
 pub use ending::{Closing, Ending, Why};
 pub use hosted::{
     Broke, FalseRely, FalseSend, FalseStage, FalseWatch, Forged, Garbled, Hosted, Request, Trapped, Unspawned,
@@ -172,12 +170,6 @@ impl<'a> Turning<'a> {
         let relying = (self.keeps.reliant(), &mut self.asked.buffers.effects, self.table);
 
         Sender::new(self.source, sender_type, self.me, declared, self.above, self.made, relying)
-    }
-
-    /// Opens a type-erased [`DynamicTurn`] over `declared` for a runtime-defined actor (ADR-0066).
-    #[must_use]
-    pub fn into_dynamic(self, declared: &'static Declared) -> DynamicTurn<'a> {
-        DynamicTurn::from_turning(self, declared)
     }
 
     /// The turn of the handler of `A`, whose type declares `declared`, and whose guard `F` checked the sender as

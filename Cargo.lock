@@ -405,20 +405,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "aethereal-quine"
-version = "0.1.0"
-dependencies = [
- "aethereal-actor",
- "aethereal-chassis-headless",
- "aethereal-data",
- "aethereal-files",
- "aethereal-guest-build",
- "aethereal-substrate",
- "wasm-encoder 0.254.2",
- "wasmparser 0.254.2",
-]
-
-[[package]]
 name = "aethereal-reactor"
 version = "0.1.0"
 dependencies = [

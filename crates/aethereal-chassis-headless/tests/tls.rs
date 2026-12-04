@@ -1,4 +1,4 @@
-//! The TLS capability on the native host (ADR-0067): `rustls` over `aws-lc-rs` dialing a loopback server of the test's
+//! The TLS capability on the native host (ADR-0066): `rustls` over `aws-lc-rs` dialing a loopback server of the test's
 //! own, a `rustls` server over a certificate authority made for the run, which the client trusts beside the platform's
 //! roots. The server runs on the test's thread, its socket's calls returning at once, pumped as the harness steps the
 //! host: nothing leaves the machine.

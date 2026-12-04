@@ -11,7 +11,6 @@ fn follows<T: Ord>(last: Option<&T>, next: &T) -> bool {
 
 impl<K: Key, V: Schema> Schema for BTreeMap<K, V> {
     const SHAPE: Shape = Shape::Map { key: &K::SHAPE, value: &V::SHAPE };
-    const RUST_TYPE: crate::RustType = crate::RustType::BTreeMap { key: &K::RUST_TYPE, value: &V::RUST_TYPE };
 }
 
 impl<B: Boundary, K: Encode<B>, V: Encode<B>> Encode<B> for BTreeMap<K, V> {
@@ -53,7 +52,6 @@ impl<B: Boundary, K, V> Element<B> for BTreeMap<K, V> {}
 
 impl<T: Key> Schema for BTreeSet<T> {
     const SHAPE: Shape = Shape::Set(&T::SHAPE);
-    const RUST_TYPE: crate::RustType = crate::RustType::BTreeSet(&T::RUST_TYPE);
 }
 
 impl<B: Boundary, T: Encode<B>> Encode<B> for BTreeSet<T> {
@@ -98,7 +96,6 @@ use std::collections::{HashMap, HashSet};
 #[cfg(feature = "std")]
 impl<K: Key + Hash, V: Schema, S: BuildHasher> Schema for HashMap<K, V, S> {
     const SHAPE: Shape = Shape::Map { key: &K::SHAPE, value: &V::SHAPE };
-    const RUST_TYPE: crate::RustType = crate::RustType::HashMap { key: &K::RUST_TYPE, value: &V::RUST_TYPE };
 }
 
 #[cfg(feature = "std")]
@@ -147,7 +144,6 @@ impl<B: Boundary, K, V, S> Element<B> for HashMap<K, V, S> {}
 #[cfg(feature = "std")]
 impl<T: Key + Hash, S: BuildHasher> Schema for HashSet<T, S> {
     const SHAPE: Shape = Shape::Set(&T::SHAPE);
-    const RUST_TYPE: crate::RustType = crate::RustType::HashSet(&T::RUST_TYPE);
 }
 
 #[cfg(feature = "std")]

@@ -1,9 +1,9 @@
-//! The TLS capability's settings (ADR-0028, ADR-0067).
+//! The TLS capability's settings (ADR-0028, ADR-0066).
 
 use crate::TlsConfig;
 use aethereal_data::Plain;
 
-/// The TLS capability's section, `tls`: its limits on connections, their handshakes, and what each holds (ADR-0067).
+/// The TLS capability's section, `tls`: its limits on connections, their handshakes, and what each holds (ADR-0066).
 #[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
 #[kind(name = "aether.tls.settings")]
 #[settings]

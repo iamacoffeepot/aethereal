@@ -1,5 +1,5 @@
 //! The seam between the capability and the host's TLS implementation: a session's state, which its connection owns as
-//! a resource, and the connector that makes one (ADR-0010, ADR-0034, ADR-0067).
+//! a resource, and the connector that makes one (ADR-0010, ADR-0034, ADR-0066).
 
 use crate::TlsFailure;
 use aethereal_actor::Resource;
