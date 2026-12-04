@@ -2189,10 +2189,6 @@ pub(crate) fn sent_proves(calls: &Calls, item: u32, source: ActorId, relying: &[
     (calls.sent_proves)(item, source.bits(), address(written.as_ptr().cast()), count(len)) == 1
 }
 
-/// Exports the calls a guest's host makes, for the actor types listed, imports the calls out it makes of its host,
-/// and writes the section that declares them (ADR-0015). A guest's crate calls it once, at its root. Built for
-/// anything but WebAssembly, it emits nothing, so a native program can name the guest's types and spawn them from
-/// its blob.
 /// Emits the shared `aethereal` host imports, [`Calls`](crate::guest::Calls) builder, and 15 `aethereal_*` guest ABI
 /// exports for either static ([`guest!`](crate::guest!)) or runtime-registered ([`guest_dynamic!`](crate::guest_dynamic!))
 /// wasm32 guest modules (ADR-0015, ADR-0066).
@@ -2357,8 +2353,8 @@ macro_rules! __guest_abi {
     };
 }
 
-/// Exports the 15 `aethereal_*` guest ABI entry points and defines `pub fn $calls_fn(made) -> Calls` for a runtime
-/// whose actors are registered dynamically at module start (such as Quine, ADR-0066).
+/// Exports the 15 `aethereal_*` guest ABI entry points and defines a private `const fn $calls_fn(made) -> Calls`
+/// builder for a runtime whose actors are registered dynamically at module start (such as Quine, ADR-0066).
 #[macro_export]
 macro_rules! guest_dynamic {
     (calls_fn: $calls_fn:ident, made: $made:expr, calls: $calls:expr) => {
@@ -2367,6 +2363,10 @@ macro_rules! guest_dynamic {
     };
 }
 
+/// Exports the calls a guest's host makes, for the actor types listed, imports the calls out it makes of its host,
+/// and writes the section that declares them (ADR-0015). A guest's crate calls it once, at its root. Built for
+/// anything but WebAssembly, it emits nothing, so a native program can name the guest's types and spawn them from
+/// its blob.
 #[macro_export]
 macro_rules! guest {
     ($($actor:ty),+ $(,)?) => {
