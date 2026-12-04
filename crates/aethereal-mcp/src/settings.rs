@@ -1,6 +1,6 @@
 //! The MCP capability's settings (ADR-0028, ADR-0037).
 
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str};
 
 /// The MCP capability's section, `mcp`: its limits, how long a tool may take, and the origins it takes (ADR-0037). They
 /// are the root's config. Where it is served is its stacks' settings, each a section of its own (ADR-0035).
@@ -20,7 +20,7 @@ pub struct McpSettings {
     /// slot of `most_calls` comes back. The stack that asked the request times its own answer apart.
     pub call_within_millis: u32,
     /// Origins allowed besides this machine's, each compared exactly.
-    pub origins: Vec<String>,
+    pub origins: Vec<Str>,
 }
 
 impl Default for McpSettings {

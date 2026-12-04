@@ -700,9 +700,9 @@ fn a_guest_asked_what_it_cannot_read_lives_on_and_its_asker_hears_unreadable() -
         let mut harness = Harness::bare(engine)?;
         let echo = harness.root::<echo::Echo>();
 
-        let past = harness.ask(echo, &echo::Parcel { text: "7".repeat(1024) })?;
+        let past = harness.ask(echo, &echo::Parcel { text: Str::from_owned("7".repeat(1024)) })?;
         let unread = harness.answer(past).map(pong_of)?;
-        let within = harness.ask(echo, &echo::Parcel { text: "7".repeat(16) })?;
+        let within = harness.ask(echo, &echo::Parcel { text: Str::from_owned("7".repeat(16)) })?;
         let read = harness.answer(within).map(pong_of)?;
 
         assert_eq!(unread, Err(Unanswered::Unreadable), "{parts} parts, {hops} hops");

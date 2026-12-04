@@ -26,11 +26,11 @@ pub fn init(settings: &GitSettings, starter: ProtocolRef<Exits>) -> Start {
         text!("--quiet"),
         text!("--initial-branch=main"),
         text!("--"),
-        Str::copy_str(&settings.repository),
+        settings.repository.clone(),
     ];
 
     Start {
-        program: Str::copy_str(&settings.program),
+        program: settings.program.clone(),
         args,
         environment: Environment::Only(configured(settings)),
         stdin: Stdio::Closed,
@@ -72,7 +72,7 @@ pub fn backend<A, C>(
         ("QUERY_STRING", Str::from_static(call.query())),
         ("REMOTE_USER", text!("session-{session}")),
         // Every repository beneath the root is served, and the root is the repository itself.
-        ("GIT_PROJECT_ROOT", Str::copy_str(&settings.repository)),
+        ("GIT_PROJECT_ROOT", settings.repository.clone()),
         ("GIT_HTTP_EXPORT_ALL", text!("1")),
     ];
     // What git's client says of its body and its protocol: the body's type, which the program checks; its coding, as a
@@ -87,7 +87,7 @@ pub fn backend<A, C>(
     environment.extend(asked.into_iter().chain(said).map(|(name, value)| variable(name, value)));
 
     Start {
-        program: Str::copy_str(&settings.program),
+        program: settings.program.clone(),
         args: vec![text!("http-backend")],
         environment: Environment::Only(environment),
         stdin: Stdio::Connected,
@@ -107,7 +107,7 @@ fn configured(settings: &GitSettings) -> Vec<Variable> {
         ("GIT_CONFIG_GLOBAL", text!("/dev/null")),
         ("GIT_CONFIG_COUNT", text!("1")),
         ("GIT_CONFIG_KEY_0", text!("core.hooksPath")),
-        ("GIT_CONFIG_VALUE_0", Str::copy_str(&settings.hooks)),
+        ("GIT_CONFIG_VALUE_0", settings.hooks.clone()),
     ];
 
     set.into_iter().map(|(name, value)| variable(name, value)).collect()

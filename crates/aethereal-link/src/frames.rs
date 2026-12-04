@@ -31,7 +31,7 @@ pub enum Up {
     /// The first frame of a connection: the revision the engine speaks, the name the hub shows the agent beside it,
     /// which is not an identity, the token the hub minted for it, which is (ADR-0040), and the build identifier the
     /// program gave if any (such as a git commit).
-    Hello { revision: u32, name: String, token: Token, build: Option<String> },
+    Hello { revision: u32, name: Str, token: Token, build: Option<Str> },
     /// Every tool the engine holds, and the revision of the set: a count the engine raises with each change.
     Sheets { revision: u64, tools: Vec<ToolSheet> },
     /// What the hub's call `call` came to.

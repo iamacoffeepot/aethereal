@@ -5,7 +5,7 @@
 use super::logs::LogEntry;
 use super::styles::{color_dot, color_notes_col, label_col};
 use super::{SWATCH_NAMES, SWATCHES};
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str};
 use aethereal_lattice::controls::{ChromeButton, InputBox, PrimaryButton, RuleH, Tone};
 use aethereal_lattice::controls::{TagEditor, TagEditorOut, TagEditorProps, TagSuggestion};
 use aethereal_lattice::palette::{Ink, Palette};
@@ -237,14 +237,16 @@ impl Composer {
 
     /// The ticket's text: what the owner wrote, then the note of each of `noted`, the swatches that want one.
     #[must_use]
-    pub fn body(&self, noted: &[u8]) -> String {
+    pub fn body(&self, noted: &[u8]) -> Str {
         let main = self.body.trim();
         let noted = noted.iter().filter_map(|&idx| {
             let note = self.color_notes.get(usize::from(idx))?.trim();
             (!note.is_empty()).then(|| format!("[{}] {note}", SWATCH_NAMES[usize::from(idx)]))
         });
 
-        iter::once(main.to_owned()).filter(|main| !main.is_empty()).chain(noted).collect::<Vec<_>>().join("\n")
+        Str::from_owned(
+            iter::once(main.to_owned()).filter(|main| !main.is_empty()).chain(noted).collect::<Vec<_>>().join("\n"),
+        )
     }
 
     /// Starts afresh, as a ticket is filed, keeping its tags and whether a screenshot goes with the next one.

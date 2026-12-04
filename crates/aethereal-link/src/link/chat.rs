@@ -16,7 +16,7 @@ use super::Link;
 use crate::frames::{self, Written};
 use crate::{ListenTickets, TicketAction, TicketActionWire, TicketEvent, TicketEventWire, TicketsListening, Up};
 use aethereal_actor::{Ended, Fault, Level, Speaks, Time, Turn};
-use aethereal_data::Plain;
+use aethereal_data::{Plain, text};
 use aethereal_sessions::{Chat, SessionRow, ShowAsk, ShowDeclined, ShowEvents, ShowSessions};
 
 /// What a listener is shown: the kinds of the sessions' `Showing`, which the hub's `Engine` is told.
@@ -221,9 +221,8 @@ impl Link {
             Written::Fits(bytes) => self.write(turn, bytes),
             Written::TooLarge => {
                 turn.log(Level::Warn, "a note frame past the link's size limit was not written");
-                let declined = TicketEvent::Declined {
-                    reason: String::from("the note screenshot is larger than the link frame limit"),
-                };
+                let declined =
+                    TicketEvent::Declined { reason: text!("the note screenshot is larger than the link frame limit") };
                 for listener in self.ticket_listeners.references() {
                     turn.to(*listener).send(&declined)?;
                 }

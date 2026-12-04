@@ -323,7 +323,7 @@ fn minted(harness: &mut Harness<Headless>) -> Token {
 
 /// The `Hello` of an engine named `name`, of this crate's revision, bringing a token `Engines` minted.
 fn hello(harness: &mut Harness<Headless>, name: &str) -> Up {
-    Up::Hello { revision: REVISION, name: String::from(name), token: minted(harness), build: None }
+    Up::Hello { revision: REVISION, name: Str::copy_str(name), token: minted(harness), build: None }
 }
 
 /// What `Engines` lists.
@@ -370,7 +370,7 @@ fn listen_sheet() -> ToolSheet {
 
 /// The input of `describe_engine` that asks engine `engine` for the full sheets of the tools `names`.
 fn sheets_of(engine: u32, names: &[&str]) -> DescribeTools {
-    let names = names.iter().map(|name| String::from(*name)).collect();
+    let names = names.iter().map(|name| Str::copy_str(name)).collect();
 
     DescribeTools { engine, show: Some(ToolsShown::Sheets(names)) }
 }
@@ -395,7 +395,7 @@ fn list_engines_shows_each_engine_by_its_id_name_and_count_of_tools() -> Result<
         listed.engines,
         vec![EngineListing {
             engine: 0,
-            name: String::from("scene"),
+            name: text!("scene"),
             tools: 1,
             link_revision: REVISION,
             build: None,
@@ -715,7 +715,7 @@ fn mint_token_answers_the_arguments_that_start_an_engine_that_links() -> Result<
         listed(&mut hub)?.engines,
         vec![EngineListing {
             engine: 0,
-            name: String::from("engine"),
+            name: text!("engine"),
             tools: 0,
             link_revision: REVISION,
             build: None,
@@ -745,7 +745,7 @@ fn grant_engine_lets_a_session_drive_a_trusted_engine_with_its_caller_until_revo
     let mut untrusted_stream = dialed(port);
     send(
         &mut untrusted_stream,
-        &Up::Hello { revision: REVISION, name: String::from("work"), token: minted_five.token, build: None },
+        &Up::Hello { revision: REVISION, name: text!("work"), token: minted_five.token, build: None },
     );
     send(&mut untrusted_stream, &Up::Sheets { revision: 1, tools: vec![sheet()] });
     waiting::until(BUDGET, || listed(&mut harness).is_ok_and(|list| list.engines.len() == 2));

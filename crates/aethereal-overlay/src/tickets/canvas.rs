@@ -1,7 +1,7 @@
 //! Transparent full-viewport paint canvas widget supporting freehand brush strokes, outline boxes, and directed arrows,
 //! plus export to normalized [`TicketMarkup`] coordinates and an aspect-preserving fit-to-box picture widget.
 
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str};
 use aethereal_link::TicketMarkup;
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::draw_list::Pointer;
@@ -107,8 +107,8 @@ impl Stroke {
     }
 }
 
-fn swatch_slug(idx: u8) -> String {
-    String::from(SWATCH_SLUGS[usize::from(idx).min(SWATCH_SLUGS.len() - 1)])
+fn swatch_slug(idx: u8) -> Str {
+    Str::from_static(SWATCH_SLUGS[usize::from(idx).min(SWATCH_SLUGS.len() - 1)])
 }
 
 /// Pointer drag tracking state kept per [`PaintCanvas`] widget instance.

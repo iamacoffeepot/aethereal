@@ -25,7 +25,7 @@ pub enum ToolsShown {
     /// Every tool, by its name and the first sentence of its description.
     Names,
     /// The full sheets of the tools named, each of which the engine must have.
-    Sheets(Vec<String>),
+    Sheets(Vec<Str>),
 }
 
 /// An engine's tools, as it last sent them, written for the agent as `describe_engine` was asked to show them.

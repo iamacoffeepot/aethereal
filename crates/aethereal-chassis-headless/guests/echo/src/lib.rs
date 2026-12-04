@@ -19,7 +19,7 @@ use aethereal_actor::{
     parent, path, protocol,
 };
 use aethereal_data::{
-    ActorPath, Bound, Decode, DecodeError, Encode, EncodeError, KindId, KindName, Plain, Schema, Shape, Writer,
+    ActorPath, Bound, Decode, DecodeError, Encode, EncodeError, KindId, KindName, Plain, Schema, Shape, Str, Writer,
 };
 use core::mem;
 
@@ -49,7 +49,7 @@ pub struct WallPing;
 #[derive(Plain)]
 #[kind(name = "aether.guest.parcel")]
 pub struct Parcel {
-    pub text: String,
+    pub text: Str,
 }
 
 /// One to count, which an echo counts and does not answer.
@@ -85,7 +85,7 @@ pub struct ReadTelemetry {
 pub struct Telemetry {
     pub recent_next: u64,
     pub recent_left: u64,
-    pub lines: Vec<String>,
+    pub lines: Vec<Str>,
     pub stats_read: bool,
     pub guest_bytes: u64,
     pub blobs_most: u64,
@@ -149,7 +149,7 @@ impl Echo {
             .entries
             .iter()
             .filter_map(|named| match named.recorded.entry() {
-                Entry::Line { text, .. } => Some(text.clone()),
+                Entry::Line { text, .. } => Some(Str::copy_str(text)),
                 _ => None,
             })
             .collect();

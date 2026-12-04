@@ -34,7 +34,7 @@ pub enum Routed {
 
 /// Whether `request` comes from no page, or from a page of an origin it takes: this machine's, or one of `origins`.
 /// The first row of ADR-0037's table, checked before the body is read.
-pub fn is_from_allowed(request: &Request<Caller, ()>, origins: &[String]) -> bool {
+pub fn is_from_allowed(request: &Request<Caller, ()>, origins: &[Str]) -> bool {
     request.header("origin").is_none_or(|origin| origin::is_allowed(origin, origins))
 }
 

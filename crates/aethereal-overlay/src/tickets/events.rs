@@ -6,6 +6,7 @@ use super::logs::LogsOut;
 use super::paint::PaintOut;
 use super::{BarTab, TicketBar};
 use aethereal_actor::{Fault, Turn};
+use aethereal_data::Str;
 use aethereal_lattice::controls::TagEditorOut;
 use aethereal_link::{TicketAction, TicketContext, TicketStatus};
 
@@ -122,7 +123,7 @@ impl TicketBar {
         let Some(row) = self.tickets.iter().find(|t| t.id == id).cloned() else {
             return Ok(());
         };
-        self.detail = Some(DetailCard::open(id, row.labels, row.ticket));
+        self.detail = Some(DetailCard::open(id, &row.labels, &row.ticket));
         self.lightbox.close();
         self.toast.clear();
         if row.image_bytes > 0 && !self.has_cached_preview(id) {
@@ -191,12 +192,12 @@ impl TicketBar {
             paused: self.paint.is_paused(),
             engine_nanos: turn.now().nanos(),
             markup: self.paint.markup(logical_width, logical_height),
-            screens_json: String::new(),
-            upgrades_json: String::new(),
-            recent_logs: self.composer.attached_logs(),
-            scene_json: String::new(),
+            screens_json: Str::empty(),
+            upgrades_json: Str::empty(),
+            recent_logs: self.composer.attached_logs().iter().map(|line| Str::copy_str(line)).collect(),
+            scene_json: Str::empty(),
         };
-        let labels = self.composer.labels();
+        let labels = self.composer.labels().iter().map(|label| Str::copy_str(label)).collect();
         let body = self.composer.body(&self.paint.noted_colours());
         let include_screenshot = self.composer.include_screenshot() || self.forces_screenshot();
 
@@ -246,6 +247,6 @@ impl TicketBar {
             return Ok(());
         }
 
-        self.send_action(turn, &TicketAction::Comment { id, body })
+        self.send_action(turn, &TicketAction::Comment { id, body: Str::from_owned(body) })
     }
 }

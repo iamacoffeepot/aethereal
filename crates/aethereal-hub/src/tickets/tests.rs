@@ -10,7 +10,7 @@ use super::{
 use aethereal_actor::{ActorRef, Answered, WallTime};
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_chassis_headless::{FileRoots, Headless, WallClock};
-use aethereal_data::{Budget, KindId};
+use aethereal_data::{Budget, KindId, Str, text};
 use aethereal_files::{FileRemoved, FileWritten, Files};
 use aethereal_link::{TicketContext, TicketMarkup, TicketRow, TicketStatus};
 use aethereal_substrate::harness::{Handed, Harness, Turned, Unheard};
@@ -128,11 +128,11 @@ fn seeded(id: u64, image_bytes: u64) -> TicketRow {
     TicketRow {
         id,
         created_unix_secs: 1_700_000_000,
-        engine: String::from("corkboard"),
-        labels: vec![String::from("overlay"), String::from("tabs")],
-        ticket: String::from("Close button needed"),
+        engine: text!("corkboard"),
+        labels: vec![text!("overlay"), text!("tabs")],
+        ticket: text!("Close button needed"),
         status: TicketStatus::Open,
-        resolution: String::new(),
+        resolution: Str::empty(),
         width: 1280,
         height: 720,
         image_bytes,
@@ -142,17 +142,11 @@ fn seeded(id: u64, image_bytes: u64) -> TicketRow {
             scale: 1.0,
             paused: true,
             engine_nanos: 42_000,
-            markup: vec![TicketMarkup::Box {
-                colour: String::from("red"),
-                min_x: 0.1,
-                min_y: 0.2,
-                max_x: 0.3,
-                max_y: 0.4,
-            }],
-            screens_json: String::from("[\"overlay\",\"paint-tickets\"]"),
-            upgrades_json: String::new(),
-            recent_logs: vec![String::from("sample warning")],
-            scene_json: String::new(),
+            markup: vec![TicketMarkup::Box { colour: text!("red"), min_x: 0.1, min_y: 0.2, max_x: 0.3, max_y: 0.4 }],
+            screens_json: text!("[\"overlay\",\"paint-tickets\"]"),
+            upgrades_json: Str::empty(),
+            recent_logs: vec![text!("sample warning")],
+            scene_json: Str::empty(),
         },
         comments: Vec::new(),
     }
@@ -214,7 +208,7 @@ fn the_store_reloads_its_tickets_from_save_and_keeps_every_change_there() -> Res
         let Answered::Yes(TicketGot::WithImage { ticket, png }) = harness.answer(read)? else {
             panic!("the ticket is read with its image");
         };
-        assert_eq!((ticket.id, ticket.context.recent_logs.as_slice()), (1, &[String::from("sample warning")][..]));
+        assert_eq!((ticket.id, ticket.context.recent_logs.as_slice()), (1, &[text!("sample warning")][..]));
         assert_eq!(harness.read(&png), Some(sample_png.as_slice()));
 
         let resolve = ApplyUpdateTicket {
@@ -236,7 +230,7 @@ fn the_store_reloads_its_tickets_from_save_and_keeps_every_change_there() -> Res
         };
         assert_eq!(
             (updated.labels.as_slice(), updated.status),
-            (&[String::from("overlay"), String::from("done")][..], TicketStatus::Resolved)
+            (&[text!("overlay"), text!("done")][..], TicketStatus::Resolved)
         );
         assert_eq!(
             (updated.comments.len(), updated.comments[0].author.as_str(), updated.comments[0].created_unix_secs),
@@ -283,7 +277,7 @@ fn two_changes_asked_together_land_in_the_order_asked() -> Result<(), Unheard> {
     let first = harness.ask(tickets, &retext(1, "first"))?;
     let second = harness.ask(tickets, &retext(1, "second"))?;
 
-    let texts: Vec<Option<String>> = harness
+    let texts: Vec<Option<Str>> = harness
         .answers(vec![first, second])?
         .into_iter()
         .map(|answered| match answered {
@@ -291,7 +285,7 @@ fn two_changes_asked_together_land_in_the_order_asked() -> Result<(), Unheard> {
             _ => None,
         })
         .collect();
-    assert_eq!(texts, vec![Some(String::from("first")), Some(String::from("second"))]);
+    assert_eq!(texts, vec![Some(text!("first")), Some(text!("second"))]);
     assert_eq!(landed(&mut harness, tickets, 2), Landed { writes: 2, removals: 0 }, "the index is written twice");
     let index = saves.index();
     let kept: Vec<&str> = index.tickets.iter().map(|row| row.ticket.as_str()).collect();

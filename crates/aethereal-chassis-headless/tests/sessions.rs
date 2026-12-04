@@ -8,7 +8,7 @@ use aethereal_actor::{ActorRef, Answered, Entry as Logged, Fault, Level, Turn, p
 use aethereal_actor::{Service, Spares, actor};
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_chassis_headless::{Directories, FileRoots, Headless};
-use aethereal_data::{Bound, Budget, FilePath, Plain, Schema, SchemaNodes, from_bytes, text, to_bytes};
+use aethereal_data::{Bound, Budget, FilePath, Plain, Schema, SchemaNodes, Str, from_bytes, text, to_bytes};
 use aethereal_files::{
     ByteRange, Files, Listing, ListingEntries, Namespace, Reading, ReadingPart, Removing, Stating, Storage, Unwritten,
     Writing,
@@ -406,7 +406,10 @@ impl Daemon {
 
     /// The repository's settings: made in the test's directory, with the crate's own hooks.
     fn git(&self) -> GitSettings {
-        GitSettings { repository: self.dir.join("repository.git").display().to_string(), ..GitSettings::default() }
+        GitSettings {
+            repository: Str::from_owned(self.dir.join("repository.git").display().to_string()),
+            ..GitSettings::default()
+        }
     }
 
     /// `Files`' settings: each namespace a directory in the test's.
@@ -3692,7 +3695,7 @@ fn linked_as(
         panic!("the engine's side connects");
     };
     assert!(stream.set_read_timeout(Some(Duration::from_secs(10))).is_ok(), "the read timeout sets");
-    send_frame(&mut stream, &Up::Hello { revision: REVISION, name: String::from(name), token, build: None });
+    send_frame(&mut stream, &Up::Hello { revision: REVISION, name: Str::copy_str(name), token, build: None });
     send_frame(&mut stream, &Up::Sheets { revision: 0, tools: Vec::new() });
     let mut listed = 0;
     waiting::until(BUDGET, || {
