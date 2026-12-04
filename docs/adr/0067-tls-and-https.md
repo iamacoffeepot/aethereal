@@ -42,17 +42,18 @@ Tls (aethereal-tls, crypto-free, depends = [Tcp])
 TlsDialed (child of Tls) — serves Reading + handles Writing (exact protocols of tcp::Dialed)
   ▲
   │  plaintext Frame stream (credit-paced) & Write { parts }
-Http::Client (holds Transport { reading, writing } — works identically for Tcp, Unix, and Tls)
+Http::Client (holds aethereal_tcp::Transport { reading, writing } — works identically for Tcp, Unix, and Tls)
 ```
 
 ### 1. Crate layout and host-service split (ADR-0034)
 
 - **`crates/aethereal-tls`** (depends only on `aethereal-actor`, `aethereal-data`, `aethereal-tcp` — **zero crypto dependencies**, compiles cleanly to `wasm32-unknown-unknown`):
   - Defines `Tls` root (`path::<Tls>(())`, `depends(Tcp)`), `TlsDialed` child (`#[actor(parent = Tls, key = u64)]`), `TlsSettings`, mail types (`Connect`, `Connected`, `TlsUnreached`, `TlsFailure`, `AlpnProtocol`), and the host service trait `TlsConnector` + `Resource` wrapper `TlsSession(Box<dyn TlsStream>)`.
-  - Unit and `aethereal-substrate` harness tests run in milliseconds using an in-memory mock `TlsConnector`.
+  - Reads and writes the TCP connection beneath it through `aethereal_tcp::Transport` (below), so `TlsDialed` holds no `ActorRef<Dialed>` of its own and runs over anything that reads and writes as a dialed connection does.
+  - Unit and `aethereal-substrate` harness tests run in milliseconds using an in-memory mock `TlsConnector`. A `scripted` feature, enabled only by tests (this crate's and `aethereal-http`'s), holds that connector, a `Wire` actor that serves `Reading` and `Writing` in memory, and the carrier a test's root dials through (`TlsConfig::carried`, answered with `Carried { transport, peer }`). A program's `TlsConfig` (`TlsConfig::new(settings)`) has no such seam: its connections are always carried by `Tcp`.
 - **`crates/aethereal-http`** (still crypto-free, `impl<H: Host> Bootstrap<H> for Http` unchanged):
   - Depends on `aethereal-tls` for mail/actor types only.
-  - Generalizes `ClientConfig` from `ActorRef<Dialed>` to `Transport { reading: ProtocolRef<Streamed<Reading>>, writing: ProtocolRef<Writing> }` so `Client` speaks identically to `tcp::Dialed` and `tls::TlsDialed`.
+  - Generalizes `ClientConfig` from `ActorRef<Dialed>` to `aethereal_tcp::Transport { reading: ProtocolRef<Streamed<Reading>>, writing: ProtocolRef<Writing> }`, which `aethereal-tcp` defines (`Transport::of_dialed`, `Transport::of_accepted`, `Transport::new`) and `TlsDialed` shares (`TlsDialed::transport`), so `Client` speaks identically to `tcp::Dialed` and `tls::TlsDialed`.
   - Adds `Peer::Tls { host: HostName, port: u16 }` and `Unreached::Tls(TlsFailure)`.
   - If `Tls` is not running in a program (e.g., browser hosts or plain-HTTP hosts), `Http::Connect` with `Peer::Tls` cleanly answers `Connected::Unavailable`.
   - Formats the HTTP `Host` header per RFC 9110 §7.2, omitting the default port `:443` for `Peer::Tls` (so `Peer::Tls { host: "api.anthropic.com", port: 443 }` sends `Host: api.anthropic.com`).
@@ -113,7 +114,7 @@ pub enum TlsFailure {
 **Single-reader handshake design:** Because `aethereal_tcp::Dialed` allows only one `Reading` stream and shuts itself if its reader ends (ADR-0033), **`TlsDialed` itself owns the `Dialed` connection from the moment TCP connects**:
 
 1. Caller asks `Tls` (`path::<Tls>(())`) to `Connect`; `Tls` holds the request (`turn.hold`), checks `most_connections`, and asks `Tcp::Connect { host, port, framing: Framing::Chunks { most_bytes: settings.chunk_bytes } }`.
-2. When `Tcp` answers `Open { connection: ActorRef<Dialed>, peer }`, `Tls` spawns `TlsDialed` with `(connection, host, alpn, framing, handshake_limits)`. `TlsDialed` is the sole actor that opens `Reading` on `Dialed`.
+2. When `Tcp` answers `Open { connection: ActorRef<Dialed>, peer }`, `Tls` spawns `TlsDialed` with `(Transport::of_dialed(connection), host, alpn, framing, handshake_limits)`. `TlsDialed` is the sole actor that opens `Reading` on `Dialed`.
 3. `TlsDialed` begins in `Phase::Handshaking`:
    - Runs a `TlsOpen` job on `Runner::Compute` (calling `TlsConnector::connect`, returning `Given<TlsSession>` + initial `ClientHello` ciphertext `Bytes`), writes `ClientHello` to `Dialed`, and starts a `Sleep` deadline (`handshake_within_millis`).
    - As each ciphertext `Frame` arrives from `Dialed`, `TlsDialed` hands its `Handle<TlsSession>` and ciphertext `Bytes` into a `TlsHandshakeStep` job on `Runner::Compute` (enforcing `most_handshake_bytes`), flushing any outbound handshake ciphertext to `Dialed`.
@@ -126,7 +127,7 @@ pub enum TlsFailure {
 
 Once `Phase::Open`, `TlsDialed` owns its `Handle<TlsSession>` `Resource` directly (zero `Mutex`es, zero per-connection threads):
 
-- **In-turn symmetric record crypto:** Symmetric TLS record encrypt/decrypt (`AES-GCM` / `ChaCha20-Poly1305`) takes ~10–50 µs per 16 KiB record with zero syscalls and zero blocking, so `TlsDialed` runs it directly in its turn (`turn.get_mut(&session)`), avoiding job-hop latency on streamed responses (such as SSE token chunks). Post-handshake TLS 1.3 messages (e.g., `NewSessionTicket`, `KeyUpdate`) are processed inline and any reply records flushed to `Dialed`.
+- **In-turn symmetric record crypto:** Symmetric TLS record encrypt/decrypt (`AES-GCM` / `ChaCha20-Poly1305`) takes ~10–50 µs per 16 KiB record with zero syscalls and zero blocking, so `TlsDialed` runs it directly in its turn (`turn.open(&mut session)`), avoiding job-hop latency on streamed responses (such as SSE token chunks). Post-handshake TLS 1.3 messages (e.g., `NewSessionTicket`, `KeyUpdate`) are processed inline and any reply records flushed to `Dialed`.
 - **Credit-paced backpressure (ADR-0017):** `TlsDialed` takes ciphertext `Frame`s from `Dialed` with `part_held`, decrypts into its framing buffer while the consumer's `Reading` stream has credit, emits whole `Frame`s (`Chunks` or `LengthPrefixed`), and grants credit back to `Dialed` only when more ciphertext is needed to make progress. A slow HTTP reader stalls `TlsDialed`, which stalls `Dialed`, which closes the TCP window end-to-end.
 - **Bounded writes (`Writing` protocol):** On `Write { parts }`, `TlsDialed` checks `most_unsent_bytes` (answering `Wrote::Full` immediately if exceeded), encrypts into TLS records (applying `LengthPrefixed` prefix if configured), and forwards ciphertext `Write`s to `Dialed`, answering the caller `Wrote::Sent` once `Dialed` accepts them.
 - **Half-close (`Finish`) and truncation protection:**
@@ -193,7 +194,8 @@ Section name: `tls`.
 1. **PR 1 — ADR-0067 (`docs/adr/0067-tls-and-https.md`).**
 2. **PR 2 — Zero-crypto `aethereal-tls` crate and `Peer::Tls` in `aethereal-http`:**
    - `aethereal-tls`: `Tls` root, `TlsDialed` child (off-step `Runner::Compute` handshake + in-turn symmetric records, credit backpressure, `close_notify`, truncation detection, deadline & size caps), `TlsConnector` / `TlsSession` service & resource seam, and `aethereal-substrate` harness tests with an in-memory mock `TlsConnector`.
-   - `aethereal-http`: generalize `Client` to `Transport { reading, writing }`, add `Peer::Tls { host, port }`, RFC 9110 default-port `Host` formatting, `Unreached::Tls`, and substrate harness tests.
+   - `aethereal-tcp`: `Transport { reading, writing }`, shared by `TlsDialed` and `Http::Client`.
+   - `aethereal-http`: generalize `Client` to `aethereal_tcp::Transport`, add `Peer::Tls { host, port }`, RFC 9110 default-port `Host` formatting, `Unreached::Tls`, and substrate harness tests.
 3. **PR 3 — Native `rustls` + `aws-lc-rs` + `rustls-platform-verifier` backend in `aethereal-chassis-headless`:**
    - Crate-scoped `aws-lc-sys` exception in `deny.toml`.
    - `RustlsConnector`, `Bootstrap<Headless> for Tls`, optional `extra_root_certs` for tests/private hubs.

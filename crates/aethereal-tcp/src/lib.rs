@@ -28,6 +28,7 @@ mod ready;
 mod settings;
 mod socket;
 mod tcp;
+mod transport;
 
 pub use address::{HOST_NAME_BYTES, HostName, SocketAddress, SocketPath, Unaddressable};
 pub use connection::{
@@ -36,7 +37,7 @@ pub use connection::{
 #[cfg(unix)]
 pub use dialer::UnixDialing;
 pub use dialer::{Dialer, Dialing, Undialed};
-pub use framing::Framing;
+pub use framing::{Framed, Framing};
 pub use listener::{Accept, Accepting, Incoming, Listener, ListenerConfig, Unbound};
 pub use readiness::{Interest, Readiness, Readying};
 pub use ready::Readied;
@@ -46,3 +47,4 @@ pub use tcp::{
     Connect, ConnectUnix, Connected, ConnectedUnix, INTERFACE_ADDRESS_BYTES, Interface, InterfaceAddress, Listen,
     Listening, Tcp, TcpConfig,
 };
+pub use transport::Transport;

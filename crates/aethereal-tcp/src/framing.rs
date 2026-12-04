@@ -20,7 +20,9 @@ const PREFIX: usize = 4;
 /// The length prefix width as a `u64`, for unsent-byte bounds.
 const PREFIX_BYTES: u64 = 4;
 
-/// What a connection's buffer holds at its front, as a framing reads it.
+/// What a connection's buffer holds at its front, as a framing reads it: what a connection of another crate, as a TLS
+/// one, cuts its frames by too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Framed {
     /// Not a whole frame yet.
     More,
@@ -33,7 +35,8 @@ pub enum Framed {
 impl Framing {
     /// The fewest unsent bytes a connection with this framing must hold so a single legal frame fits on an empty
     /// connection: under `LengthPrefixed`, `most_bytes` plus its 4-byte length prefix.
-    pub(crate) fn min_unsent_bytes(self) -> u64 {
+    #[must_use]
+    pub fn min_unsent_bytes(self) -> u64 {
         match self {
             Self::Chunks { .. } => 0,
             Self::LengthPrefixed { most_bytes } => u64::from(most_bytes) + PREFIX_BYTES,
@@ -41,7 +44,8 @@ impl Framing {
     }
 
     /// The most bytes a connection keeps of what it has read and not yet framed.
-    pub(crate) fn most(self) -> usize {
+    #[must_use]
+    pub fn most(self) -> usize {
         match self {
             Self::Chunks { most_bytes } => usize::try_from(most_bytes).unwrap_or(usize::MAX),
             Self::LengthPrefixed { most_bytes } => {
@@ -51,7 +55,8 @@ impl Framing {
     }
 
     /// What the front of `buffered` holds.
-    pub(crate) fn frame(self, buffered: &[u8]) -> Framed {
+    #[must_use]
+    pub fn frame(self, buffered: &[u8]) -> Framed {
         match self {
             Self::Chunks { most_bytes } => {
                 let most = usize::try_from(most_bytes).unwrap_or(usize::MAX).max(1);
@@ -80,7 +85,8 @@ impl Framing {
     }
 
     /// What the framing writes before `length` bytes: under `LengthPrefixed`, their length; under `Chunks`, nothing.
-    pub(crate) fn prefix(self, length: usize) -> Vec<u8> {
+    #[must_use]
+    pub fn prefix(self, length: usize) -> Vec<u8> {
         match self {
             Self::Chunks { .. } => Vec::new(),
             Self::LengthPrefixed { .. } => u32::try_from(length).unwrap_or(u32::MAX).to_be_bytes().to_vec(),
