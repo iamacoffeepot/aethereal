@@ -16,6 +16,8 @@ mod files;
 pub mod guest;
 pub mod guide;
 mod jobs;
+#[cfg(not(target_arch = "wasm32"))]
+mod journal;
 mod link;
 pub mod native;
 mod pool;
@@ -36,6 +38,8 @@ pub mod waiting;
 pub use clock::{Monotonic, WallClock};
 pub use files::{Directories, FileRoots};
 pub use jobs::{Poller, Runners};
+#[cfg(not(target_arch = "wasm32"))]
+pub use journal::JournalDirectory;
 pub use link::{NoRandomness, SystemRandomness};
 
 use aethereal_actor::Time;
