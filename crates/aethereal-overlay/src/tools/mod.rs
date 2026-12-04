@@ -56,7 +56,7 @@ const INPUT_BYTES: usize = 8 * 1024;
 pub struct Mark {
     /// What the mark says, in the scrollback beside its time. Quote it to say more than a word.
     #[flag(position)]
-    pub text: String,
+    pub text: Str,
 }
 
 /// Asks for the engine's memory, naming at most `most` of its largest guests and longest backlogs.
@@ -73,13 +73,13 @@ pub struct Memory {
 #[kind(name = "aether.overlay.memory_shown")]
 pub struct MemoryShown {
     /// The memory the program holds, as its chassis reads it.
-    pub process: String,
+    pub process: Str,
     /// The bytes the blob store holds, against the most it may.
-    pub blobs: String,
+    pub blobs: Str,
     /// The most bytes any one actor holds unsent, against its most.
-    pub backlog: String,
+    pub backlog: Str,
     /// Every guest's memory, added up.
-    pub guests: String,
+    pub guests: Str,
     /// The guests with the most memory, the most first.
     pub largest_guests: Vec<GuestShown>,
     /// The actors holding the most bytes unsent, the most first.
@@ -90,8 +90,8 @@ pub struct MemoryShown {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.overlay.guest_shown")]
 pub struct GuestShown {
-    pub actor: String,
-    pub memory: String,
+    pub actor: Str,
+    pub memory: Str,
     /// How many actors run in it.
     pub actors: u32,
 }
@@ -100,15 +100,15 @@ pub struct GuestShown {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.overlay.backlog_shown")]
 pub struct BacklogShown {
-    pub actor: String,
-    pub unsent: String,
+    pub actor: Str,
+    pub unsent: Str,
 }
 
 /// A mark pinned through the `mark` tool, told to the overlay, which pins it at the newest moment it has heard.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.overlay.marked")]
 pub struct Marked {
-    pub text: String,
+    pub text: Str,
 }
 
 /// What the worker keeps for its ask of the overlay: which call it answers.
@@ -261,7 +261,7 @@ impl OverlayTools {
     ) -> Result<(), Fault> {
         let called = match answered {
             Answered::Yes(Worded::Told) => Called::output(turn, to_bytes(&Done {})?),
-            Answered::Yes(Worded::Refused(why)) => Called::Refused(Str::from_owned(why)),
+            Answered::Yes(Worded::Refused(why)) => Called::Refused(why),
             Answered::No(why) => Called::Refused(text!("the overlay did not answer: {why:?}")),
         };
 
@@ -382,9 +382,9 @@ impl MemoryShown {
     /// `figures` as a person reads them, naming at most `most` guests and as many backlogs.
     fn of(figures: &Figures, most: usize) -> Self {
         let process = match figures.process {
-            Process::Resident { bytes } => format!("{} resident", bytes_shown(bytes)),
-            Process::Heap { bytes } => format!("{} of script heap", bytes_shown(bytes)),
-            Process::Unknown => String::from("unknown"),
+            Process::Resident { bytes } => text!("{} resident", bytes_shown(bytes)),
+            Process::Heap { bytes } => text!("{} of script heap", bytes_shown(bytes)),
+            Process::Unknown => text!("unknown"),
         };
         let largest_guests = figures.largest_guests.iter().take(most).map(|guest| GuestShown {
             actor: named(&guest.actor),
@@ -409,29 +409,29 @@ impl MemoryShown {
 }
 
 /// `actor` as a person names it: its path, or its id in hex.
-pub fn named(actor: &ActorName) -> String {
+pub fn named(actor: &ActorName) -> Str {
     match actor {
-        ActorName::Path(path) => path.to_string(),
-        ActorName::Unnamed(id) => format!("{:#018x}", id.bits()),
+        ActorName::Path(path) => text!("{path}"),
+        ActorName::Unnamed(id) => text!("{:#018x}", id.bits()),
     }
 }
 
 /// Bytes held against their most, and the share of it: `12.0 MiB of 1.0 GiB (1%)`; the bytes alone against no most.
-fn against(held: Against) -> String {
+fn against(held: Against) -> Str {
     if held.most == 0 {
         return bytes_shown(held.bytes);
     }
     let percent = held.bytes.saturating_mul(100) / held.most;
 
-    format!("{} of {} ({percent}%)", bytes_shown(held.bytes), bytes_shown(held.most))
+    text!("{} of {} ({percent}%)", bytes_shown(held.bytes), bytes_shown(held.most))
 }
 
 /// `bytes` in the largest power of 1,024 they reach, with one place: `412.3 MiB`; bytes below a KiB whole. The
 /// band's GPU memory and upload rows show their values so too.
-pub fn bytes_shown(bytes: u64) -> String {
+pub fn bytes_shown(bytes: u64) -> Str {
     const UNITS: [&str; 5] = ["KiB", "MiB", "GiB", "TiB", "PiB"];
     if bytes < 1024 {
-        return format!("{bytes} B");
+        return text!("{bytes} B");
     }
     // Bytes of memory, which an f64 holds closely enough to show with one place.
     #[allow(clippy::cast_precision_loss)]
@@ -448,5 +448,5 @@ pub fn bytes_shown(bytes: u64) -> String {
         unit += 1;
     }
 
-    format!("{value:.1} {}", UNITS[unit])
+    text!("{value:.1} {}", UNITS[unit])
 }

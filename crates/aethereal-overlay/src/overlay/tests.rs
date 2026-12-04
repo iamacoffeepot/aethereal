@@ -519,9 +519,8 @@ fn the_worker_asks_the_overlay_for_a_session_s_theme_and_refuses_it_the_chat_s_w
     let themed = called(&mut harness, session, "set_theme", &ChooseTheme::naming(Theme::Stone))?;
     let opacitied = called(&mut harness, session, "set_opacity", &ChooseOpacity::naming(Opacity::Solid))?;
     let palette = harness.state(overlay)?.palette;
-    let worded = called(&mut harness, session, "new_session", &NewSession { name: String::from("more") })?;
-    let granted =
-        called(&mut harness, session, "grant_session", &GrantSession { session: Some(String::from("work")) })?;
+    let worded = called(&mut harness, session, "new_session", &NewSession { name: text!("more") })?;
+    let granted = called(&mut harness, session, "grant_session", &GrantSession { session: Some(text!("work")) })?;
     let revoked = called(&mut harness, session, "revoke_session", &RevokeSession { session: None })?;
     let expected = Err(text!("the chat's words are the owner's, not session 1's"));
 

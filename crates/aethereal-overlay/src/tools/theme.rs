@@ -56,16 +56,16 @@ impl ChooseTheme {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.overlay.themes_shown")]
 pub struct ThemesShown {
-    pub current: String,
-    pub themes: Vec<String>,
+    pub current: Str,
+    pub themes: Vec<Str>,
 }
 
 impl ThemesShown {
     /// Every theme, and `current`.
     fn of(current: Theme) -> Self {
         Self {
-            current: String::from(current.name()),
-            themes: Theme::ALL.map(|theme| String::from(theme.name())).into(),
+            current: Str::from_static(current.name()),
+            themes: Theme::ALL.map(|theme| Str::from_static(theme.name())).into(),
         }
     }
 }

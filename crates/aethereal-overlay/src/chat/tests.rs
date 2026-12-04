@@ -224,14 +224,14 @@ fn a_word_names_the_open_session_or_one_by_its_name_and_says_why_none_is() {
     let _ = chats.listed(vec![tab(1, State::Idle, 0), tab(2, State::Idle, 0), row(3, text!("s2"), State::Idle, 0)]);
 
     assert_eq!(chats.interrupt(&Which::Open), Ok(Chat::Interrupt { session: 3 }));
-    assert_eq!(chats.hibernate(&Which::Named(String::from("s1"))), Ok(Chat::Hibernate { session: 1 }));
+    assert_eq!(chats.hibernate(&Which::Named(text!("s1"))), Ok(Chat::Hibernate { session: 1 }));
     assert_eq!(chats.wake(&Which::Open), Ok(Chat::Wake { session: 3 }));
-    assert_eq!(chats.archive(&Which::Named(String::from("s1"))), Ok(Chat::Archive { session: 1 }));
-    assert!(chats.archive(&Which::Named(String::from("s2"))).is_err(), "two sessions are named s2");
-    assert_eq!(chats.session(&Which::Named(String::from("2"))), Ok(2));
-    assert_eq!(chats.session(&Which::Named(String::from("3"))), Ok(3));
-    assert!(chats.session(&Which::Named(String::from("99"))).is_err(), "no session has number 99");
-    assert!(chats.interrupt(&Which::Named(String::from("s9"))).is_err(), "none is named s9");
+    assert_eq!(chats.archive(&Which::Named(text!("s1"))), Ok(Chat::Archive { session: 1 }));
+    assert!(chats.archive(&Which::Named(text!("s2"))).is_err(), "two sessions are named s2");
+    assert_eq!(chats.session(&Which::Named(text!("2"))), Ok(2));
+    assert_eq!(chats.session(&Which::Named(text!("3"))), Ok(3));
+    assert!(chats.session(&Which::Named(text!("99"))).is_err(), "no session has number 99");
+    assert!(chats.interrupt(&Which::Named(text!("s9"))).is_err(), "none is named s9");
 
     let _ = chats.choose(0);
 
@@ -247,7 +247,7 @@ fn a_session_made_here_opens_once_the_hub_lists_it_and_not_one_of_its_name_liste
     let _ = chats.listed(vec![named(1), tab(2, State::Idle, 0)]);
     let _ = chats.choose(0);
 
-    assert_eq!(chats.make(String::from("work")), Chat::New { name: text!("work") });
+    assert_eq!(chats.make(text!("work")), Chat::New { name: text!("work") });
     assert_eq!(chats.listed(vec![named(1), tab(2, State::Idle, 0)]), []);
     assert_eq!(chats.listed(vec![named(1), tab(2, State::Idle, 0), named(3)]), [Chat::Open { session: 3, after: 0 }]);
     assert_eq!(chats.listed(vec![named(1), tab(2, State::Idle, 0), named(3), named(4)]), []);

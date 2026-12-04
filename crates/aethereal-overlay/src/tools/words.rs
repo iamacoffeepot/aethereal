@@ -16,7 +16,7 @@ use aethereal_tools::{Done, Output, ToolSheet};
 #[kind(name = "aether.overlay.chat_word")]
 pub enum ChatWord {
     /// Make a session named `name`.
-    New { name: String },
+    New { name: Str },
     /// Interrupt the running turn of the session named: the session carries on.
     Interrupt(Which),
     /// Hibernate the session named.
@@ -36,7 +36,7 @@ pub enum ChatWord {
 #[kind(name = "aether.overlay.worded")]
 pub enum Worded {
     Told,
-    Refused(String),
+    Refused(Str),
 }
 
 /// The word that makes a session.
@@ -66,7 +66,7 @@ pub const REVOKE_SESSION: &str = "revoke_session";
 pub struct NewSession {
     /// What the session is named, as its tab shows it. Quote it to say more than a word.
     #[flag(position)]
-    pub name: String,
+    pub name: Str,
 }
 
 /// Interrupts the running turn of a session, as Escape on an empty line does at its tab: the session carries on.
@@ -76,7 +76,7 @@ pub struct InterruptSession {
     /// The session's name, as its tab shows it: the one whose tab is open when left out. An `Option` only because the
     /// command line reads a flag that may be left out as one; it is read once, as [`Which`], by [`Self::which`].
     #[flag(position)]
-    session: Option<String>,
+    session: Option<Str>,
 }
 
 impl InterruptSession {
@@ -93,7 +93,7 @@ pub struct HibernateSession {
     /// The session's name, as its tab shows it: the one whose tab is open when left out. An `Option` only because the
     /// command line reads a flag that may be left out as one; it is read once, as [`Which`], by [`Self::which`].
     #[flag(position)]
-    session: Option<String>,
+    session: Option<Str>,
 }
 
 impl HibernateSession {
@@ -110,7 +110,7 @@ pub struct WakeSession {
     /// The session's name, as its tab shows it: the one whose tab is open when left out. An `Option` only because the
     /// command line reads a flag that may be left out as one; it is read once, as [`Which`], by [`Self::which`].
     #[flag(position)]
-    session: Option<String>,
+    session: Option<Str>,
 }
 
 impl WakeSession {
@@ -127,7 +127,7 @@ pub struct ArchiveSession {
     /// The session's name, as its tab shows it: the one whose tab is open when left out. An `Option` only because the
     /// command line reads a flag that may be left out as one; it is read once, as [`Which`], by [`Self::which`].
     #[flag(position)]
-    session: Option<String>,
+    session: Option<Str>,
 }
 
 impl ArchiveSession {
@@ -144,7 +144,7 @@ pub struct GrantSession {
     /// The session's name or number: the one whose tab is open when left out. An `Option` only because the command
     /// line reads a flag that may be left out as one; it is read once, as [`Which`], by [`Self::which`].
     #[flag(position)]
-    pub session: Option<String>,
+    pub session: Option<Str>,
 }
 
 impl GrantSession {
@@ -161,7 +161,7 @@ pub struct RevokeSession {
     /// The session's name or number: the one whose tab is open when left out. An `Option` only because the command
     /// line reads a flag that may be left out as one; it is read once, as [`Which`], by [`Self::which`].
     #[flag(position)]
-    pub session: Option<String>,
+    pub session: Option<Str>,
 }
 
 impl RevokeSession {

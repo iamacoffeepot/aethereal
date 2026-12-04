@@ -280,7 +280,7 @@ fn bundled_overlay_pins_as_wasm_guest_serves_tools_and_renders() -> Result<(), U
     );
 
     // Calling `mark` proves OverlayTools (WASM guest) talks to Overlay (WASM guest) over `OverlayControl`.
-    let _: Done = call_tool(&mut harness, "mark", &Mark { text: String::from("guest-boot") })?.expect("mark succeeds");
+    let _: Done = call_tool(&mut harness, "mark", &Mark { text: text!("guest-boot") })?.expect("mark succeeds");
 
     // Calling `memory` exercises `turn.engine_stats()` across the WASM host ABI: at least Overlay & OverlayTools run
     // as WASM guests, so `largest_guests` must be non-empty.
