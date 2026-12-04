@@ -188,8 +188,7 @@ fn is_position_name(name: &str, position: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Budget, Plain, Schema, from_bytes, to_bytes};
-    use alloc::string::String;
+    use crate::{Budget, Plain, Schema, Str, from_bytes, to_bytes};
     use alloc::vec;
 
     #[derive(Plain)]
@@ -227,12 +226,16 @@ mod tests {
         };
         assert_eq!(Layout::of_struct(one_fields), Layout::Single(0));
 
-        let mixed =
-            vec![FieldNode { name: String::from("0"), shape: 0 }, FieldNode { name: String::from("x"), shape: 0 }];
+        let mixed = vec![
+            FieldNode { name: Str::from_static("0"), shape: 0 },
+            FieldNode { name: Str::from_static("x"), shape: 0 },
+        ];
         assert_eq!(Layout::of_struct(&mixed), Layout::Named(mixed.as_slice()));
 
-        let swapped =
-            vec![FieldNode { name: String::from("1"), shape: 0 }, FieldNode { name: String::from("0"), shape: 0 }];
+        let swapped = vec![
+            FieldNode { name: Str::from_static("1"), shape: 0 },
+            FieldNode { name: Str::from_static("0"), shape: 0 },
+        ];
         assert_eq!(Layout::of_struct(&swapped), Layout::Named(swapped.as_slice()));
 
         let unit = SchemaNodes::of(&<Unit as Schema>::SHAPE);
@@ -242,13 +245,13 @@ mod tests {
         assert_eq!(Layout::of_struct(unit_fields), Layout::Empty);
 
         let twelve: Vec<FieldNode> =
-            (0..12).map(|index| FieldNode { name: alloc::format!("{index}"), shape: 0 }).collect();
+            (0..12).map(|index| FieldNode { name: Str::from_args(format_args!("{index}")), shape: 0 }).collect();
         assert_eq!(Layout::of_struct(&twelve), Layout::Several(vec![0; 12]));
 
-        let leading_zero = vec![FieldNode { name: String::from("00"), shape: 0 }];
+        let leading_zero = vec![FieldNode { name: Str::from_static("00"), shape: 0 }];
         assert_eq!(Layout::of_struct(&leading_zero), Layout::Named(leading_zero.as_slice()));
 
-        let plus_sign = vec![FieldNode { name: String::from("+0"), shape: 0 }];
+        let plus_sign = vec![FieldNode { name: Str::from_static("+0"), shape: 0 }];
         assert_eq!(Layout::of_struct(&plus_sign), Layout::Named(plus_sign.as_slice()));
 
         assert!(!is_position_name("", 0));

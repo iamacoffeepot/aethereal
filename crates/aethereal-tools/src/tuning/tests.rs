@@ -59,9 +59,9 @@ impl Tunable for Dial {
         DialTuning { level: self.level, name: self.name.clone(), marks: self.marks.clone() }
     }
 
-    fn tune(&mut self, tuning: DialTuning) -> Result<(), String> {
+    fn tune(&mut self, tuning: DialTuning) -> Result<(), Str> {
         if tuning.level > 10 {
-            return Err(String::from("`level` is at most 10"));
+            return Err(text!("`level` is at most 10"));
         }
         (self.level, self.name, self.marks) = (tuning.level, tuning.name, tuning.marks);
 

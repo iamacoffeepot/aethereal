@@ -3,8 +3,7 @@
 
 use crate::{Actor, ActorRef, Bytes, Fault, Handles, ProtocolRef, Turn, protocol};
 use aethereal_data::config::Settings;
-use aethereal_data::{Bound, Budget, Plain, from_bytes, to_bytes};
-use alloc::string::String;
+use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, to_bytes};
 
 /// The most bytes decoding a tuning may take.
 pub const MOST_TUNING_BYTES: usize = 64 * 1024;
@@ -37,8 +36,8 @@ pub trait Tunable: Actor + Handles<ReadTuning> + Handles<Tune> {
     ///
     /// # Errors
     ///
-    /// Why it was refused, for the agent to read.
-    fn tune(&mut self, tuning: Self::Tuning) -> Result<(), String>;
+    /// Why it was refused, for the agent to read: `text!("…")`, which allocates nothing up to 30 bytes.
+    fn tune(&mut self, tuning: Self::Tuning) -> Result<(), Str>;
 
     /// This actor as one tuned: `me.protocol()`, which builds only when it handles [`Tunes`] as the protocol carries
     /// it.
@@ -75,7 +74,7 @@ pub enum Tuned {
     /// Taken: the tuning as it now stands.
     Tuned(Tuning),
     /// Refused by the actor, saying why.
-    Refused(String),
+    Refused(Str),
     /// The bytes were not a tuning of the actor's.
     Unread,
 }

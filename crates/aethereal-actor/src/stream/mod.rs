@@ -30,12 +30,12 @@ use core::marker::PhantomData;
 ///
 /// ```
 /// use aethereal_actor::{Anyone, Bytes, Stream};
-/// use aethereal_data::{Bound, Plain};
+/// use aethereal_data::{Bound, Plain, Str};
 ///
 /// #[derive(Plain)]
 /// #[kind(name = "aether.doc.read")]
 /// struct Read {
-///     path: String,
+///     path: Str,
 /// }
 ///
 /// #[derive(Bound)]

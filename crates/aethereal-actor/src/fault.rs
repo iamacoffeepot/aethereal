@@ -122,30 +122,30 @@ impl From<EncodeError> for Fault {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::string::String;
+    use aethereal_data::{Str, text};
 
     #[derive(Debug, PartialEq, Plain)]
     #[kind(name = "aether.test.file_missing")]
     struct FileMissing {
-        name: String,
+        name: Str,
     }
 
     /// The same layout as [`FileMissing`] under another name.
     #[derive(Debug, PartialEq, Plain)]
     #[kind(name = "aether.test.file_locked")]
     struct FileLocked {
-        name: String,
+        name: Str,
     }
 
     #[test]
     fn reason_reads_back_only_as_its_own_kind() {
         // Catches a read that decodes whatever bytes fit: the two kinds have one layout and differ in name alone.
-        let Ok(fault) = Fault::new(&FileMissing { name: String::from("map.bin") }) else {
+        let Ok(fault) = Fault::new(&FileMissing { name: text!("map.bin") }) else {
             panic!("a short name encodes");
         };
         let mut budget = Budget::new(64);
 
-        assert_eq!(fault.read(&mut budget), Ok(Some(FileMissing { name: String::from("map.bin") })));
+        assert_eq!(fault.read(&mut budget), Ok(Some(FileMissing { name: text!("map.bin") })));
         assert_eq!(fault.read::<FileLocked>(&mut budget), Ok(None));
     }
 

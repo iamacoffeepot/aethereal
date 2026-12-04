@@ -8,7 +8,7 @@ use aethereal_actor::{
     ActorRef, Answered, Beginning, Fault, Level, ProtocolRef, ReadTuning, Start, Tick, Tunable, Tune, Tuned, Tunes,
     Tuning, Turn, actor, path, tuning,
 };
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_render::Renderer;
 use aethereal_render::draw_list::{DrawList, Entry, Pointer};
 use aethereal_render::effect::{CreateEffect, Effected};
@@ -773,13 +773,13 @@ impl Tunable for Scene {
         self.tuning
     }
 
-    fn tune(&mut self, tuning: RingTuning) -> Result<(), String> {
+    fn tune(&mut self, tuning: RingTuning) -> Result<(), Str> {
         let turns = (100..=600_000).contains(&tuning.turn_millis);
         let sized = |scale: f32| scale > 0.0 && scale <= 4.0;
         let fits = sized(tuning.near) && sized(tuning.far);
         match (turns, fits) {
-            (false, _) => Err(String::from("`turn_millis` is from 100 to 600000")),
-            (_, false) => Err(String::from("`near` and `far` are above 0 and at most 4")),
+            (false, _) => Err(text!("`turn_millis` is from 100 to 600000")),
+            (_, false) => Err(text!("`near` and `far` are above 0 and at most 4")),
             (true, true) => {
                 self.tuning = tuning;
                 Ok(())

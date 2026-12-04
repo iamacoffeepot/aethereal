@@ -3,7 +3,6 @@ use crate::{BlobId, Bytes, ErasedActorRef, Portability, ProtocolRef, SeatNumber,
 use aethereal_data::{
     ActorId, Bound, DEPTH_LIMIT, Encode, FieldNode, Plain, SchemaFault, SchemaNode, from_bytes, to_bytes,
 };
-use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -305,8 +304,8 @@ fn text(json: Result<Option<Json>, TakeOverError>) -> Result<Option<String>, Tak
 fn chain(levels: u32) -> SchemaNodes {
     let mut nodes = Vec::from([SchemaNode::Boolean]);
     for level in 0..levels {
-        let fields = Vec::from([FieldNode { name: String::from("inner"), shape: level }]);
-        nodes.push(SchemaNode::Struct { name: format!("Level{level}"), fields });
+        let fields = Vec::from([FieldNode { name: aethereal_data::text!("inner"), shape: level }]);
+        nodes.push(SchemaNode::Struct { name: aethereal_data::text!("Level{level}"), fields });
     }
     let Ok(bytes) = to_bytes(&nodes) else {
         panic!("the chain encodes");

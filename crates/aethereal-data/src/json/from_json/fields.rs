@@ -208,9 +208,10 @@ impl Walk<'_, '_> {
                     continue;
                 }
                 let refused: JsonError = JsonFault::MissingField.into();
-                return Err(refused.within(JsonStep::Field(field.name.clone())));
+                return Err(refused.within(JsonStep::Field(String::from(&*field.name))));
             };
-            self.value(child, member_value, out).map_err(|error| error.within(JsonStep::Field(field.name.clone())))?;
+            self.value(child, member_value, out)
+                .map_err(|error| error.within(JsonStep::Field(String::from(&*field.name))))?;
             found_count += 1;
         }
         let members = self.tree.members(span_value);

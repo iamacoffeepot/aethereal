@@ -15,7 +15,7 @@ use aethereal_actor::{Beginning, Declared, Root, Tie};
 use aethereal_actor::{Entry, actor};
 use aethereal_actor::{Time, WallTime};
 use aethereal_data::{ActorId, PathSegment};
-use aethereal_data::{Bound, Kind, KindName, Plain};
+use aethereal_data::{Bound, Kind, KindName, Plain, Str, text};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// What a test reads of one turn from the engine's record (ADR-0036). A number is the last key of the actor's path,
@@ -148,7 +148,7 @@ enum Refusal {
     /// A blob had no room.
     NoRoom,
     /// A typed path of singletons held no live actor of the type of this name.
-    Missing(String),
+    Missing(Str),
     /// Anything else, which these tests never expect.
     Other,
 }
@@ -157,7 +157,7 @@ impl From<Refused> for Refusal {
     fn from(refused: Refused) -> Self {
         match refused {
             Refused::NoRoom => Self::NoRoom,
-            Refused::Missing(name) => Self::Missing(name.to_string()),
+            Refused::Missing(name) => Self::Missing(Str::copy_str(name.as_str())),
             _ => Self::Other,
         }
     }
@@ -214,7 +214,7 @@ enum Order {
     /// Fails its turn.
     Fail,
     /// Logs this line, sends its parent `Word::Never`, and fails its turn.
-    FailLogging(String),
+    FailLogging(Str),
     /// Sends the sender `Word::Answer`.
     Reply,
     /// Sends the sender `Bounce(2)`, then `Last`.
@@ -390,8 +390,8 @@ fn fail() -> Note {
 }
 
 /// See [`Order::FailLogging`].
-fn fail_logging(line: &str) -> Note {
-    Note::of(Order::FailLogging(String::from(line)))
+fn fail_logging(line: &'static str) -> Note {
+    Note::of(Order::FailLogging(Str::from_static(line)))
 }
 
 /// See [`Order::Reply`].
@@ -2647,7 +2647,7 @@ fn a_child_that_reaches_a_typed_path_of_singletons_is_refused_while_no_actor_is_
 
     let harbor = state::<Harbor>(&engine, root);
     assert_eq!(harbor.pilot, Ok(()));
-    assert_eq!(harbor.smuggler, Err(Refusal::Missing(String::from("aether.test.lighthouse"))));
+    assert_eq!(harbor.smuggler, Err(Refusal::Missing(text!("aether.test.lighthouse"))));
 }
 
 #[test]

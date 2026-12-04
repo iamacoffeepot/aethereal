@@ -3,9 +3,8 @@
 use crate::plain::write_count;
 use crate::{
     Answered, Boundary, Decode, DecodeError, Element, Encode, EncodeError, Field, Float, Integer, Plain, Reader,
-    Schema, Shape, Writer,
+    Schema, Shape, Str, Writer,
 };
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
@@ -35,14 +34,14 @@ pub enum SchemaNode {
         value: u32,
     },
     Struct {
-        name: String,
+        name: Str,
         fields: Vec<FieldNode>,
     },
     Tuple {
         elements: Vec<u32>,
     },
     Enum {
-        name: String,
+        name: Str,
         variants: Vec<VariantNode>,
     },
     /// Last, so the variants before it keep their selectors (ADR-0038).
@@ -92,7 +91,7 @@ impl SchemaNode {
 #[derive(Plain, Debug, Clone, PartialEq, Eq)]
 pub struct FieldNode {
     /// The field's name; for readers that need it, never in the bytes.
-    pub name: String,
+    pub name: Str,
     /// The field's shape as an index into the node list.
     pub shape: u32,
 }
@@ -101,7 +100,7 @@ pub struct FieldNode {
 #[derive(Plain, Debug, Clone, PartialEq, Eq)]
 pub struct VariantNode {
     /// The variant's name; for readers that need it, never in the bytes.
-    pub name: String,
+    pub name: Str,
     /// The variant's declared number on the wire, not its position.
     pub selector: u32,
     /// The variant's fields in order.
@@ -170,14 +169,14 @@ impl SchemaNodes {
 
     /// The flat form of a struct named `name` with `fields`, each a name and its shape, in order.
     #[cfg(feature = "json")]
-    pub(crate) fn of_fields(name: &str, fields: &[(&str, Shape)]) -> Self {
+    pub(crate) fn of_fields(name: &'static str, fields: &[(&'static str, Shape)]) -> Self {
         let mut earlier = Vec::new();
         let mut flat = Vec::new();
         for (field, shape) in fields {
             let child = intern(shape, &mut earlier);
-            flat.push(FieldNode { name: String::from(*field), shape: child });
+            flat.push(FieldNode { name: Str::from_static(field), shape: child });
         }
-        let root = SchemaNode::Struct { name: String::from(name), fields: flat };
+        let root = SchemaNode::Struct { name: Str::from_static(name), fields: flat };
 
         Self { earlier, root }
     }
@@ -322,10 +321,10 @@ fn node_of(shape: &Shape, earlier: &mut Vec<SchemaNode>) -> SchemaNode {
             let mut flat = Vec::new();
             for field in fields {
                 let child = intern(&field.shape, earlier);
-                let entry = FieldNode { name: String::from(field.name), shape: child };
+                let entry = FieldNode { name: Str::from_static(field.name), shape: child };
                 flat.push(entry);
             }
-            SchemaNode::Struct { name: String::from(name), fields: flat }
+            SchemaNode::Struct { name: Str::from_static(name), fields: flat }
         }
         Shape::Tuple { elements } => {
             let mut flat = Vec::new();
@@ -339,10 +338,10 @@ fn node_of(shape: &Shape, earlier: &mut Vec<SchemaNode>) -> SchemaNode {
             let mut flat = Vec::new();
             for variant in variants {
                 let fields = intern_fields(&variant.fields, earlier);
-                let entry = VariantNode { name: String::from(variant.name), selector: variant.selector, fields };
+                let entry = VariantNode { name: Str::from_static(variant.name), selector: variant.selector, fields };
                 flat.push(entry);
             }
-            SchemaNode::Enum { name: String::from(name), variants: flat }
+            SchemaNode::Enum { name: Str::from_static(name), variants: flat }
         }
         Shape::Reference { written, protocol } => {
             let child = intern(written, earlier);
@@ -364,7 +363,7 @@ fn intern_fields(fields: &crate::Fields, earlier: &mut Vec<SchemaNode>) -> Field
             let mut flat = Vec::new();
             for field in *named {
                 let child = intern(&field.shape, earlier);
-                let entry = FieldNode { name: String::from(field.name), shape: child };
+                let entry = FieldNode { name: Str::from_static(field.name), shape: child };
                 flat.push(entry);
             }
             FieldsNode::Named(flat)
@@ -689,6 +688,7 @@ mod tests {
     use super::*;
     use crate::{Budget, from_bytes, to_bytes};
     use alloc::collections::BTreeMap;
+    use alloc::string::String;
     use alloc::vec;
 
     #[test]
@@ -704,10 +704,10 @@ mod tests {
         let flat = SchemaNodes::of(&shape);
         let first = SchemaNode::Integer(Integer::U32);
         let root = SchemaNode::Struct {
-            name: String::from("Small"),
+            name: Str::from_static("Small"),
             fields: vec![
-                FieldNode { name: String::from("a"), shape: 0 },
-                FieldNode { name: String::from("b"), shape: 0 },
+                FieldNode { name: Str::from_static("a"), shape: 0 },
+                FieldNode { name: Str::from_static("b"), shape: 0 },
             ],
         };
         assert_eq!(flat.count(), 2);
@@ -824,10 +824,10 @@ mod tests {
         let nodes = vec![
             SchemaNode::Integer(Integer::U8),
             SchemaNode::Struct {
-                name: String::from("Dup"),
+                name: Str::from_static("Dup"),
                 fields: vec![
-                    FieldNode { name: String::from("a"), shape: 0 },
-                    FieldNode { name: String::from("a"), shape: 0 },
+                    FieldNode { name: Str::from_static("a"), shape: 0 },
+                    FieldNode { name: Str::from_static("a"), shape: 0 },
                 ],
             },
         ];
@@ -848,13 +848,13 @@ mod tests {
         let nodes = vec![
             SchemaNode::Integer(Integer::U8),
             SchemaNode::Enum {
-                name: String::from("E"),
+                name: Str::from_static("E"),
                 variants: vec![VariantNode {
-                    name: String::from("V"),
+                    name: Str::from_static("V"),
                     selector: 0,
                     fields: FieldsNode::Named(vec![
-                        FieldNode { name: String::from("a"), shape: 0 },
-                        FieldNode { name: String::from("a"), shape: 0 },
+                        FieldNode { name: Str::from_static("a"), shape: 0 },
+                        FieldNode { name: Str::from_static("a"), shape: 0 },
                     ]),
                 }],
             },
@@ -876,10 +876,10 @@ mod tests {
         let nodes = vec![
             SchemaNode::Boolean,
             SchemaNode::Enum {
-                name: String::from("E"),
+                name: Str::from_static("E"),
                 variants: vec![
-                    VariantNode { name: String::from("A"), selector: 0, fields: FieldsNode::Unnamed(vec![0]) },
-                    VariantNode { name: String::from("A"), selector: 1, fields: FieldsNode::Unnamed(vec![0]) },
+                    VariantNode { name: Str::from_static("A"), selector: 0, fields: FieldsNode::Unnamed(vec![0]) },
+                    VariantNode { name: Str::from_static("A"), selector: 1, fields: FieldsNode::Unnamed(vec![0]) },
                 ],
             },
         ];
@@ -900,10 +900,10 @@ mod tests {
         let nodes = vec![
             SchemaNode::Boolean,
             SchemaNode::Enum {
-                name: String::from("E"),
+                name: Str::from_static("E"),
                 variants: vec![
-                    VariantNode { name: String::from("A"), selector: 3, fields: FieldsNode::Unnamed(vec![0]) },
-                    VariantNode { name: String::from("B"), selector: 3, fields: FieldsNode::Unnamed(vec![0]) },
+                    VariantNode { name: Str::from_static("A"), selector: 3, fields: FieldsNode::Unnamed(vec![0]) },
+                    VariantNode { name: Str::from_static("B"), selector: 3, fields: FieldsNode::Unnamed(vec![0]) },
                 ],
             },
         ];
@@ -922,17 +922,17 @@ mod tests {
     fn same_field_name_in_two_variants_is_kept() {
         // Catches a check that compares field names across variants.
         let root = SchemaNode::Enum {
-            name: String::from("E"),
+            name: Str::from_static("E"),
             variants: vec![
                 VariantNode {
-                    name: String::from("A"),
+                    name: Str::from_static("A"),
                     selector: 0,
-                    fields: FieldsNode::Named(vec![FieldNode { name: String::from("a"), shape: 0 }]),
+                    fields: FieldsNode::Named(vec![FieldNode { name: Str::from_static("a"), shape: 0 }]),
                 },
                 VariantNode {
-                    name: String::from("B"),
+                    name: Str::from_static("B"),
                     selector: 1,
-                    fields: FieldsNode::Named(vec![FieldNode { name: String::from("a"), shape: 0 }]),
+                    fields: FieldsNode::Named(vec![FieldNode { name: Str::from_static("a"), shape: 0 }]),
                 },
             ],
         };

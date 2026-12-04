@@ -308,7 +308,7 @@ impl<L: TunableList> TuningTool<L> {
                 Ok(set) => Called::output(turn, to_bytes(&set)?),
                 Err(why) => Called::Refused(why),
             },
-            Answered::Yes(Tuned::Refused(why)) => Called::Refused(Str::from_owned(why)),
+            Answered::Yes(Tuned::Refused(why)) => Called::Refused(why),
             Answered::Yes(Tuned::Unread) => Called::Refused(text!("the actor did not read the tuning as its")),
             Answered::No(why) => Called::Refused(text!("the actor did not answer: {why:?}")),
         };

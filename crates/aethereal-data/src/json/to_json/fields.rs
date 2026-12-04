@@ -5,6 +5,7 @@ use crate::json::escape;
 use crate::json::layout::{At, Layout};
 use crate::plain::read_selector;
 use crate::{FieldNode, JsonError, JsonFault, JsonStep, VariantNode};
+use alloc::string::String;
 
 impl Walk<'_, '_> {
     /// Writes a struct's fields by layout.
@@ -43,7 +44,7 @@ impl Walk<'_, '_> {
                     escape::write(&field.name, &mut self.out);
                     self.out.push(':');
                     let child = at.child(field.shape)?;
-                    self.value(child).map_err(|error| error.within(JsonStep::Field(field.name.clone())))?;
+                    self.value(child).map_err(|error| error.within(JsonStep::Field(String::from(&*field.name))))?;
                 }
                 self.out.push('}');
                 Ok(())
@@ -70,7 +71,7 @@ impl Walk<'_, '_> {
                     escape::write(&variant.name, &mut self.out);
                     self.out.push(':');
                     let child = at.child(index)?;
-                    self.value(child).map_err(|error| error.within(JsonStep::Variant(variant.name.clone())))?;
+                    self.value(child).map_err(|error| error.within(JsonStep::Variant(String::from(&*variant.name))))?;
                     self.out.push('}');
                     return Ok(());
                 }
@@ -88,7 +89,7 @@ impl Walk<'_, '_> {
                         let child = at.child(field_index)?;
                         self.value(child)
                             .map_err(|error| error.within(JsonStep::Index(position)))
-                            .map_err(|error| error.within(JsonStep::Variant(variant.name.clone())))?;
+                            .map_err(|error| error.within(JsonStep::Variant(String::from(&*variant.name))))?;
                     }
                     self.out.push(']');
                     self.out.push('}');
@@ -108,8 +109,8 @@ impl Walk<'_, '_> {
                         self.out.push(':');
                         let child = at.child(field.shape)?;
                         self.value(child)
-                            .map_err(|error| error.within(JsonStep::Field(field.name.clone())))
-                            .map_err(|error| error.within(JsonStep::Variant(variant.name.clone())))?;
+                            .map_err(|error| error.within(JsonStep::Field(String::from(&*field.name))))
+                            .map_err(|error| error.within(JsonStep::Variant(String::from(&*variant.name))))?;
                     }
                     self.out.push('}');
                     self.out.push('}');
