@@ -56,7 +56,7 @@ pub use json::{
     to_json,
 };
 pub use key::Key;
-pub use kind::{IntoKinds, Kind, KindId, KindKey, KindName};
+pub use kind::{IntoKinds, InvalidKindName, Kind, KindId, KindKey, KindName};
 pub use path::{
     ActorId, ActorKey, ActorPath, Instanced, InvalidActorPath, KeyName, Keyed, PathSegment, PathTooDeep, Singleton,
     Then, TypedKey,

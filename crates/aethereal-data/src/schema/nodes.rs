@@ -234,6 +234,30 @@ impl SchemaNodes {
     pub fn count(&self) -> u32 {
         node_index(self.earlier.len() + 1)
     }
+
+    /// Builds a validated [`SchemaNodes`] from a bottom-up node list whose last entry is the root, enforcing the same
+    /// structural invariants as wire decoding (ADR-0003, ADR-0066).
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError::InvalidSchema`] if the list is empty, contains forward references, invalid map keys, repeated or
+    /// unreferenced nodes, duplicate field/variant names or selectors, or unordered protocol kinds.
+    pub fn from_nodes(mut nodes: Vec<SchemaNode>) -> Result<Self, DecodeError> {
+        reject_forward(&nodes)?;
+        reject_bad_key(&nodes)?;
+        reject_repeated(&nodes)?;
+        reject_unreferenced(&nodes)?;
+        reject_repeated_field(&nodes)?;
+        reject_repeated_variant(&nodes)?;
+        reject_repeated_selector(&nodes)?;
+        reject_unordered_kinds(&nodes)?;
+
+        let Some(root) = nodes.pop() else {
+            return Err(DecodeError::InvalidSchema { node: 0, fault: SchemaFault::Empty });
+        };
+
+        Ok(Self { earlier: nodes, root })
+    }
 }
 
 impl Schema for SchemaNodes {
@@ -256,21 +280,8 @@ impl<B: Boundary> Encode<B> for SchemaNodes {
 
 impl<B: Boundary> Decode<B> for SchemaNodes {
     fn decode(input: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
-        let mut nodes = Vec::<SchemaNode>::decode(input)?;
-        reject_forward(&nodes)?;
-        reject_bad_key(&nodes)?;
-        reject_repeated(&nodes)?;
-        reject_unreferenced(&nodes)?;
-        reject_repeated_field(&nodes)?;
-        reject_repeated_variant(&nodes)?;
-        reject_repeated_selector(&nodes)?;
-        reject_unordered_kinds(&nodes)?;
-
-        let Some(root) = nodes.pop() else {
-            return Err(DecodeError::InvalidSchema { node: 0, fault: SchemaFault::Empty });
-        };
-
-        Ok(Self { earlier: nodes, root })
+        let nodes = Vec::<SchemaNode>::decode(input)?;
+        Self::from_nodes(nodes)
     }
 }
 

@@ -1,0 +1,5 @@
+error: `unsafe` blocks are outside the Quine subset
+ --> tests/ui/reject_unsafe.rs:5:9
+  |
+5 |         unsafe {}
+  |         ^^^^^^

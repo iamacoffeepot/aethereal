@@ -1,0 +1,5 @@
+error: returning references is outside the Quine subset (non-escaping borrows only)
+ --> tests/ui/reject_return_ref.rs:4:24
+  |
+4 |     fn bad(x: &i32) -> &i32 {
+  |                        ^

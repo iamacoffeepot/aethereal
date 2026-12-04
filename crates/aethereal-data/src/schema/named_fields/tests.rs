@@ -123,3 +123,25 @@ fn bytes_that_are_no_struct_or_more_than_one_are_refused() {
     assert_eq!(NamedFields::of(&mood, &calm).err(), Some(DecodeError::NotAStruct));
     assert_eq!(NamedFields::of(&saved, &longer).err(), Some(DecodeError::TrailingBytes { count: 1 }));
 }
+
+#[test]
+fn field_at_distinguishes_same_absent_and_other_layout() {
+    // Catches `field_at` conflating absent fields with mismatched layouts or failing on renamed inner structs.
+    let old_schema = SchemaNodes::of(&SaveOne::SHAPE);
+    let old_named = NamedSchema::of(&old_schema);
+    let old_bytes = bytes_of(&SaveOne { slot: 9, label: String::from("ok") });
+    let old_fields = NamedFields::of(&old_named, &old_bytes).expect("old struct walks");
+
+    let target_same = SchemaNodes::of(&SaveOne::SHAPE);
+    let SchemaNode::Struct { fields: same_fields, .. } = target_same.root() else {
+        panic!("SaveOne is a struct");
+    };
+    assert_eq!(old_fields.field_at("slot", &target_same, same_fields[0].shape), FieldBytes::Same(&[9]));
+    assert_eq!(old_fields.field_at("missing", &target_same, same_fields[0].shape), FieldBytes::Absent);
+
+    let target_wide = SchemaNodes::of(&SaveWide::SHAPE);
+    let SchemaNode::Struct { fields: wide_fields, .. } = target_wide.root() else {
+        panic!("SaveWide is a struct");
+    };
+    assert_eq!(old_fields.field_at("slot", &target_wide, wide_fields[0].shape), FieldBytes::OtherLayout);
+}

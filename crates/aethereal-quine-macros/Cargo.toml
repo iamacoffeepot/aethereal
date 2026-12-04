@@ -1,0 +1,23 @@
+[package]
+name = "aethereal-quine-macros"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Token-passthrough quine! macro enforcing the Quine Rust subset at rustc compile time (ADR-0066)"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+aethereal-quine = { path = "../aethereal-quine", default-features = false }
+proc-macro2 = { workspace = true }
+syn = { workspace = true }
+
+[dev-dependencies]
+aethereal-actor = { path = "../aethereal-actor" }
+aethereal-data = { path = "../aethereal-data" }
+trybuild = "1"
+
+[lints]
+workspace = true

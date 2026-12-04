@@ -395,4 +395,17 @@ mod tests {
             assert!(after_branch.all(|path| !path.is_beneath(&base)), "beneath `{base}`");
         }
     }
+
+    #[test]
+    fn parse_matches_decode_acceptance_and_rejection() {
+        // Catches `ActorPath::parse` diverging from `conforms` on valid, boundary, or invalid paths.
+        let deepest = deep(32);
+        for valid in ["a", "aether.window", "aether.window/aether.window.surface:left", deepest.as_str()] {
+            assert_eq!(ActorPath::parse(valid), Ok(path(valid)));
+        }
+        let too_deep = deep(33);
+        for bad in ["", "a:", "a//b", "/a", "a/", "A", "a:b:c", too_deep.as_str()] {
+            assert_eq!(ActorPath::parse(bad), Err(InvalidActorPath), "the path `{bad}`");
+        }
+    }
 }

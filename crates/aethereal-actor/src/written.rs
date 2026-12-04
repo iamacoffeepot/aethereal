@@ -295,6 +295,8 @@ mod tests {
     use super::*;
     use crate::{Due, Held, Owed, SeatNumber, Seated, holders};
     use aethereal_data::{ActorId, Schema, Shape};
+    use aethereal_data::{Decode, Encode};
+    use alloc::string::String;
 
     fn net_change(changes: &[(Owed, i64)], owed: Owed) -> i64 {
         changes.iter().filter(|(seen, _)| *seen == owed).map(|(_, by)| *by).sum()
@@ -347,5 +349,30 @@ mod tests {
         }
         let changes = holders::close();
         assert_eq!(net_change(&changes, owed), -1, "only the original Held's own drop should remain: {changes:?}");
+    }
+
+    #[test]
+    fn read_carried_decodes_whole_buffer_and_rejects_trailing_bytes_or_budget_overflow() {
+        // Catches `read_carried` ignoring trailing bytes, bypassing the read limit, or dropping values.
+        let pair = (42u64, String::from("hello"));
+        let written = Written::of(&pair).expect("pair encodes");
+
+        let decoded = written
+            .read_carried(64, |reader| {
+                let first = u64::decode(reader)?;
+                let second = String::decode(reader)?;
+                Ok((first, second))
+            })
+            .expect("full decode succeeds");
+        assert_eq!(decoded, pair);
+
+        let trailing = written.read_carried(64, u64::decode);
+        assert!(matches!(trailing, Err(DecodeError::TrailingBytes { count }) if count > 0));
+
+        let over_budget = written.read_carried(2, |reader| {
+            let _ = u64::decode(reader)?;
+            String::decode(reader)
+        });
+        assert!(matches!(over_budget, Err(DecodeError::BudgetExceeded { .. })));
     }
 }

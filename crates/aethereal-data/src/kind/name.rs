@@ -4,6 +4,7 @@ use crate::plain::{read_text, write_text};
 use crate::{Boundary, Decode, DecodeError, Element, Encode, EncodeError, Kind, Plain, Reader, Schema, Shape, Writer};
 use alloc::borrow::Cow;
 use alloc::string::String;
+use core::error::Error;
 use core::fmt;
 use core::marker::PhantomData;
 
@@ -63,6 +64,19 @@ impl KindName {
     #[must_use]
     pub const fn of<K: Kind + ?Sized>() -> &'static Self {
         Held::<K>::NAME
+    }
+
+    /// Parses `name` at runtime, checking the same conformance rules as [`Self::new`] (ADR-0006, ADR-0066).
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidKindName`] when `name` does not conform to ADR-0006's segment syntax.
+    pub fn parse(name: &str) -> Result<Self, InvalidKindName> {
+        if conforms(name.as_bytes()) {
+            Ok(Self(Cow::Owned(String::from(name))))
+        } else {
+            Err(InvalidKindName)
+        }
     }
 
     /// The name's text, for a writer that runs in a constant.
@@ -158,6 +172,18 @@ impl Plain for KindName {}
 
 impl<B: Boundary> Element<B> for KindName {}
 
+/// A string passed to [`KindName::parse`] did not conform to ADR-0006's kind name syntax.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidKindName;
+
+impl fmt::Display for InvalidKindName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("kind name does not conform to lowercase dotted segment syntax")
+    }
+}
+
+impl Error for InvalidKindName {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,5 +235,17 @@ mod tests {
     fn name_bytes_equal_string_bytes() {
         // Catches an encoder that writes what a string decoder would not read.
         assert_eq!(to_bytes(&KindName::new("a.b")), to_bytes(&String::from("a.b")));
+    }
+
+    #[test]
+    fn parse_matches_decode_acceptance_and_rejection() {
+        // Catches a runtime parser that accepts nonconforming names or differs from `KindName::new`.
+        for name in ["a", "aether.audio.note_on", "a1.b_2"] {
+            assert_eq!(KindName::parse(name), Ok(KindName::from_conforming(name)));
+        }
+        assert_eq!(KindName::parse("aether.audio.note_on"), Ok(KindName::new("aether.audio.note_on")));
+        for bad in [".", "a.", ".a", "a..b", "A", "a.B", "1a", "_a", "a-b", ""] {
+            assert_eq!(KindName::parse(bad), Err(InvalidKindName), "the name `{bad}`");
+        }
     }
 }

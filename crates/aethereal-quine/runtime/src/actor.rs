@@ -16,6 +16,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ptr;
+use core::str;
 
 const CTX_BEGINNING: u32 = 1;
 const CTX_TURN: u32 = 2;
@@ -64,16 +65,20 @@ pub struct QuineActor {
     state_ptr: u32,
 }
 
+fn drop_state_ptr(hooks: ActorHooks, state_ptr: u32) {
+    if state_ptr == 0 {
+        return;
+    }
+    if let Some(drop_fn) = hooks.drop_state {
+        drop_fn(state_ptr);
+    } else if hooks.state_size > 0 {
+        quine_rt_dealloc(state_ptr, hooks.state_size, hooks.state_align);
+    }
+}
+
 impl Drop for QuineActor {
     fn drop(&mut self) {
-        if self.state_ptr == 0 {
-            return;
-        }
-        if let Some(drop_fn) = self.hooks.drop_state {
-            drop_fn(self.state_ptr);
-        } else if self.hooks.state_size > 0 {
-            quine_rt_dealloc(self.state_ptr, self.hooks.state_size, self.hooks.state_align);
-        }
+        drop_state_ptr(self.hooks, self.state_ptr);
         self.state_ptr = 0;
     }
 }
@@ -217,6 +222,7 @@ pub fn dyn_begin(
         drop(guard);
         let faulted = LAST_FAULT.with(|cell| cell.borrow().is_some());
         if faulted || (ptr == 0 && hooks.state_size > 0) {
+            drop_state_ptr(hooks, ptr);
             return Err(take_fault());
         }
         clear_fault();
@@ -261,8 +267,14 @@ pub fn dyn_take_over(
         drop(guard);
         let faulted = LAST_FAULT.with(|cell| cell.borrow().is_some());
         if faulted || (state_ptr == 0 && hooks.state_size > 0) {
-            clear_fault();
-            return Err(String::from("quine take_over callback failed"));
+            drop_state_ptr(hooks, state_ptr);
+            let fault = take_fault();
+            if let Ok(detail) = str::from_utf8(fault.bytes())
+                && !detail.is_empty()
+            {
+                return Err(String::from(detail));
+            }
+            return Err(format!("quine take_over failed (kind={:?}, bytes={})", fault.kind(), fault.bytes().len()));
         }
         clear_fault();
         return Ok(Box::new(QuineActor { hooks, state_ptr }));

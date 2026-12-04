@@ -9,7 +9,7 @@ pub mod samples;
 
 pub use id::KindId;
 pub use key::KindKey;
-pub use name::KindName;
+pub use name::{InvalidKindName, KindName};
 
 use crate::Schema;
 

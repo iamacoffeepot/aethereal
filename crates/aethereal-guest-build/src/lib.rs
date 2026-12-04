@@ -45,8 +45,7 @@ pub fn build_self_if_bundled(watch_dirs: &[&str]) -> Option<PathBuf> {
     // deadlocks on outer Cargo's lock, shares compiled wasm dependencies across bundled guests, and is cleaned by
     // `cargo clean`.
     let target_dir = guest_target_dir(&manifest_dir);
-    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let mut command = Command::new(cargo);
+    let mut command = nested_cargo_command();
     command
         .args([
             "rustc",
@@ -61,16 +60,7 @@ pub fn build_self_if_bundled(watch_dirs: &[&str]) -> Option<PathBuf> {
         .arg(&manifest)
         .arg("--target-dir")
         .arg(&target_dir)
-        .args(["--", "--cfg", "aethereal_guest"])
-        .env_remove("RUSTFLAGS")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
-        .env_remove("CARGO_TARGET_DIR")
-        .env_remove("RUSTC_WORKSPACE_WRAPPER")
-        .env_remove("CLIPPY_ARGS");
-    // Skip fat LTO during debug/test builds to keep iteration fast; keep workspace LTO for release builds.
-    if env::var("PROFILE").as_deref() != Ok("release") {
-        command.env("CARGO_PROFILE_RELEASE_LTO", "off").env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16");
-    }
+        .args(["--", "--cfg", "aethereal_guest"]);
 
     let status = command.status().expect("spawn cargo for bundled guest wasm");
     assert!(status.success(), "bundled guest build failed for {package}");
@@ -97,26 +87,35 @@ pub fn build_manifest(manifest_rel: &str, subdir: &str, artifact: &str, watch_di
     }
 
     let target_dir = target_subdir(&manifest_dir, subdir);
-    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let mut command = Command::new(cargo);
+    let mut command = nested_cargo_command();
     command
         .args(["build", "--release", "--target", "wasm32-unknown-unknown", "--manifest-path"])
         .arg(&manifest)
         .arg("--target-dir")
-        .arg(&target_dir)
-        .env_remove("RUSTFLAGS")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
-        .env_remove("CARGO_TARGET_DIR")
-        .env_remove("RUSTC_WORKSPACE_WRAPPER")
-        .env_remove("CLIPPY_ARGS");
-    if env::var("PROFILE").as_deref() != Ok("release") {
-        command.env("CARGO_PROFILE_RELEASE_LTO", "off").env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16");
-    }
+        .arg(&target_dir);
 
     let status = command.status().expect("spawn cargo for wasm32 guest manifest");
     assert!(status.success(), "wasm32 guest build failed for {manifest_rel}");
 
     target_dir.join("wasm32-unknown-unknown/release").join(artifact)
+}
+
+/// Constructs a nested `cargo` command with outer rustflags/clippy/target-dir env vars stripped and fast non-release
+/// LTO settings applied.
+fn nested_cargo_command() -> Command {
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut command = Command::new(cargo);
+    command
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("RUSTC_WORKSPACE_WRAPPER")
+        .env_remove("CLIPPY_ARGS");
+    // Skip fat LTO during debug/test builds to keep iteration fast; keep workspace LTO for release builds.
+    if env::var("PROFILE").as_deref() != Ok("release") {
+        command.env("CARGO_PROFILE_RELEASE_LTO", "off").env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16");
+    }
+    command
 }
 
 /// Resolves the shared `guest-wasm` target directory beneath `CARGO_TARGET_DIR` (if set) or the nearest ancestor

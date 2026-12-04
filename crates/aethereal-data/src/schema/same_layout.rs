@@ -311,4 +311,28 @@ mod tests {
         assert!(ours.same_layout(&theirs));
         assert!(!ours.same_layout(&different));
     }
+
+    #[test]
+    fn node_layouts_matches_node_compares_subtrees_and_rejects_mismatch_or_oob() {
+        // Catches `matches_node` comparing node indices rather than layout classes or accepting unmet/oob nodes.
+        let seg = SchemaNodes::of(&Segment::SHAPE);
+        let edge = SchemaNodes::of(&Edge::SHAPE);
+        let wide = SchemaNodes::of(&Wide::SHAPE);
+        let layouts = NodeLayouts::of(&seg);
+
+        let SchemaNode::Struct { fields: seg_fields, .. } = seg.root() else {
+            panic!("Segment is a struct");
+        };
+        let SchemaNode::Struct { fields: edge_fields, .. } = edge.root() else {
+            panic!("Edge is a struct");
+        };
+        let SchemaNode::Struct { fields: wide_fields, .. } = wide.root() else {
+            panic!("Wide is a struct");
+        };
+
+        assert!(layouts.matches_node(seg_fields[0].shape, &edge, edge_fields[1].shape));
+        assert!(!layouts.matches_node(seg_fields[0].shape, &wide, wide_fields[0].shape));
+        assert!(!layouts.matches_node(999, &edge, edge_fields[0].shape));
+        assert!(!layouts.matches_node(seg_fields[0].shape, &edge, 999));
+    }
 }
