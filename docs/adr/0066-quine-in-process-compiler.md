@@ -212,7 +212,7 @@ pub struct Diagnostic {
 
 Rather than hand-emitting ~1,000 lines of `records.rs` runtime, a custom WASM heap allocator, and re-implemented string/collection/formatting libraries in raw WASM opcodes, Quine appends user code onto a pre-compiled `rustc` runtime shell:
 
-- **Pre-compiled runtime shell (`aethereal-quine-runtime`):**
+- **Pre-compiled runtime shell (`crates/aethereal-quine/runtime`, package `aethereal-quine-runtime`):**
   - Built once to `wasm32-unknown-unknown` at engine build time (`opt-level = "z"`, `lto = "fat"`, `panic = "abort"`, stripped) via `aethereal-guest-build` and embedded into `aethereal-quine`.
   - Uses `aethereal-actor::guest` directly (`MADE`, `Lodged`, `Runs`, all 15 exports, all 28 host imports, `records.rs`, `Spares`, `Blobs`/`Utf8`, `Held`/`Later`/`Reply`, and `SchemaNodes` cross-version schema evolution), exposing fixed-index runtime helpers for `Str`, `String`, `text!` / `core::fmt`, `libm` float math, and type-erased generic collection primitives (`Vec<T>`/`VecDeque<T>` via `(ptr, len, cap, elem_size, elem_align)` + drop/clone glue; `BTreeMap<K, V>` via `(key_size, val_size, cmp_table_idx, drop_k_idx, drop_v_idx)`).
   - Calls into Quine-emitted actor entry points (`begin`, `turn`, `end`, `encode_state`, `decode_state`, `upgrade_policy`) through reserved slots in the WASM indirect function table (`call_indirect`).

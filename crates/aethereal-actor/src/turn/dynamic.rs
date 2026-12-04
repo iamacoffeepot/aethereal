@@ -98,14 +98,13 @@ impl DynamicBeginning<'_> {
     /// Why encoding or carrying the message failed.
     pub fn send_with(
         &mut self,
-        to: ErasedActorRef,
+        to: Seated,
         kind: KindId,
         write: impl FnOnce(&mut Writer<'_, Actors>) -> Result<(), EncodeError>,
     ) -> Result<(), EncodeError> {
-        let target = to.seated();
-        let is_like_last = self.seat.last_send().is_some_and(|(last, prev)| last == target && prev == kind);
+        let is_like_last = self.seat.last_send().is_some_and(|(last, prev)| last == to && prev == kind);
 
-        self.seat.write_with_after(target, kind, write, is_like_last, Tie::TELL, Due::Never)
+        self.seat.write_with_after(to, kind, write, is_like_last, Tie::TELL, Due::Never)
     }
 
     /// Sends pre-encoded ADR-0002 bytes of kind `kind` as a tell to `to`.
@@ -113,7 +112,7 @@ impl DynamicBeginning<'_> {
     /// # Errors
     ///
     /// Why queueing the message failed.
-    pub fn send_raw(&mut self, to: ErasedActorRef, kind: KindId, raw: &[u8]) -> Result<(), EncodeError> {
+    pub fn send_raw(&mut self, to: Seated, kind: KindId, raw: &[u8]) -> Result<(), EncodeError> {
         self.send_with(to, kind, |out| {
             out.bytes().extend_from_slice(raw);
             Ok(())
@@ -127,7 +126,7 @@ impl DynamicBeginning<'_> {
     /// Why encoding the request or its wait context failed.
     pub fn ask_with(
         &mut self,
-        to: ErasedActorRef,
+        to: Seated,
         kind: KindId,
         write: impl FnOnce(&mut Writer<'_, Actors>) -> Result<(), EncodeError>,
         answer: KindId,
@@ -136,7 +135,7 @@ impl DynamicBeginning<'_> {
     ) -> Result<(), EncodeError> {
         let count = self.seat.sent + 1;
         let written = Written::writing(context)?;
-        self.seat.write_with_after(to.seated(), kind, write, false, Tie::asks(count), due)?;
+        self.seat.write_with_after(to, kind, write, false, Tie::asks(count), due)?;
         self.seat
             .asked
             .asks
@@ -153,7 +152,7 @@ impl DynamicBeginning<'_> {
     /// Why queueing the request failed.
     pub fn ask_raw(
         &mut self,
-        to: ErasedActorRef,
+        to: Seated,
         kind: KindId,
         raw: &[u8],
         answer: KindId,
@@ -182,8 +181,8 @@ impl DynamicBeginning<'_> {
     }
 
     /// Watches `of` for its ending.
-    pub fn watch(&mut self, of: ErasedActorRef) {
-        self.seat.watch(of);
+    pub fn watch(&mut self, of: Seated) {
+        self.seat.watch(ErasedActorRef::new(of));
     }
 
     /// Resolves `path` to a live actor, if any.
@@ -319,14 +318,13 @@ impl<'a> DynamicTurn<'a> {
     /// Why encoding or carrying the message failed.
     pub fn send_with(
         &mut self,
-        to: ErasedActorRef,
+        to: Seated,
         kind: KindId,
         write: impl FnOnce(&mut Writer<'_, Actors>) -> Result<(), EncodeError>,
     ) -> Result<(), EncodeError> {
-        let target = to.seated();
-        let is_like_last = self.seat.last_send().is_some_and(|(last, prev)| last == target && prev == kind);
+        let is_like_last = self.seat.last_send().is_some_and(|(last, prev)| last == to && prev == kind);
 
-        self.seat.write_with_after(target, kind, write, is_like_last, Tie::TELL, Due::Never)
+        self.seat.write_with_after(to, kind, write, is_like_last, Tie::TELL, Due::Never)
     }
 
     /// Sends pre-encoded ADR-0002 bytes of kind `kind` as a tell to `to`.
@@ -334,7 +332,7 @@ impl<'a> DynamicTurn<'a> {
     /// # Errors
     ///
     /// Why queueing the message failed.
-    pub fn send_raw(&mut self, to: ErasedActorRef, kind: KindId, raw: &[u8]) -> Result<(), EncodeError> {
+    pub fn send_raw(&mut self, to: Seated, kind: KindId, raw: &[u8]) -> Result<(), EncodeError> {
         self.send_with(to, kind, |out| {
             out.bytes().extend_from_slice(raw);
             Ok(())
@@ -381,7 +379,7 @@ impl<'a> DynamicTurn<'a> {
     /// Why encoding the request or its wait context failed.
     pub fn ask_with(
         &mut self,
-        to: ErasedActorRef,
+        to: Seated,
         kind: KindId,
         write: impl FnOnce(&mut Writer<'_, Actors>) -> Result<(), EncodeError>,
         answer: KindId,
@@ -394,7 +392,7 @@ impl<'a> DynamicTurn<'a> {
             other @ Due::Before(_) => other,
         };
         let written = Written::writing(context)?;
-        self.seat.write_with_after(to.seated(), kind, write, false, Tie::asks(count), effective_due)?;
+        self.seat.write_with_after(to, kind, write, false, Tie::asks(count), effective_due)?;
         self.seat.asked.asks.push((
             self.seat.me,
             Awaited::Request(Asking { count, answer, context: written, lent: Vec::new(), due: effective_due }),
@@ -410,7 +408,7 @@ impl<'a> DynamicTurn<'a> {
     /// Why queueing the request failed.
     pub fn ask_raw(
         &mut self,
-        to: ErasedActorRef,
+        to: Seated,
         kind: KindId,
         raw: &[u8],
         answer: KindId,
@@ -483,8 +481,8 @@ impl<'a> DynamicTurn<'a> {
     }
 
     /// Watches `of` for its ending.
-    pub fn watch(&mut self, of: ErasedActorRef) {
-        self.seat.watch(of);
+    pub fn watch(&mut self, of: Seated) {
+        self.seat.watch(ErasedActorRef::new(of));
     }
 
     /// Requests that this actor close after the current turn completes.
@@ -600,14 +598,13 @@ impl<'a> DynamicEnding<'a> {
     /// Why encoding or carrying the message failed.
     pub fn send_with(
         &mut self,
-        to: ErasedActorRef,
+        to: Seated,
         kind: KindId,
         write: impl FnOnce(&mut Writer<'_, Actors>) -> Result<(), EncodeError>,
     ) -> Result<(), EncodeError> {
-        let target = to.seated();
-        let is_like_last = self.seat.last_send().is_some_and(|(last, prev)| last == target && prev == kind);
+        let is_like_last = self.seat.last_send().is_some_and(|(last, prev)| last == to && prev == kind);
 
-        self.seat.write_with_after(target, kind, write, is_like_last, Tie::TELL, Due::Never)
+        self.seat.write_with_after(to, kind, write, is_like_last, Tie::TELL, Due::Never)
     }
 
     /// Sends pre-encoded ADR-0002 bytes of kind `kind` as a tell to `to`.
@@ -615,7 +612,7 @@ impl<'a> DynamicEnding<'a> {
     /// # Errors
     ///
     /// Why queueing the message failed.
-    pub fn send_raw(&mut self, to: ErasedActorRef, kind: KindId, raw: &[u8]) -> Result<(), EncodeError> {
+    pub fn send_raw(&mut self, to: Seated, kind: KindId, raw: &[u8]) -> Result<(), EncodeError> {
         self.send_with(to, kind, |out| {
             out.bytes().extend_from_slice(raw);
             Ok(())

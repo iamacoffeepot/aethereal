@@ -79,11 +79,57 @@ pub fn build_self_if_bundled(watch_dirs: &[&str]) -> Option<PathBuf> {
     Some(target_dir.join("wasm32-unknown-unknown/release").join(artifact))
 }
 
+/// Compiles an external guest crate manifest (`manifest_rel`, relative to `CARGO_MANIFEST_DIR`) as a
+/// `wasm32-unknown-unknown` release artifact into `<target>/<subdir>`, returning the built `.wasm` path (ADR-0066).
+///
+/// Runs regardless of the outer target architecture so a browser-host crate (`wasm32-unknown-unknown`) can still embed
+/// a separately built wasm32 runtime module via `include_bytes!`.
+///
+/// # Panics
+///
+/// Panics if Cargo's expected build-script environment variables are missing or if the nested wasm32 build fails.
+#[must_use]
+pub fn build_manifest(manifest_rel: &str, subdir: &str, artifact: &str, watch_dirs: &[&str]) -> PathBuf {
+    let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set"));
+    let manifest = manifest_dir.join(manifest_rel);
+    for path in watch_dirs {
+        println!("cargo::rerun-if-changed={path}");
+    }
+
+    let target_dir = target_subdir(&manifest_dir, subdir);
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut command = Command::new(cargo);
+    command
+        .args(["build", "--release", "--target", "wasm32-unknown-unknown", "--manifest-path"])
+        .arg(&manifest)
+        .arg("--target-dir")
+        .arg(&target_dir)
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("RUSTC_WORKSPACE_WRAPPER")
+        .env_remove("CLIPPY_ARGS");
+    if env::var("PROFILE").as_deref() != Ok("release") {
+        command.env("CARGO_PROFILE_RELEASE_LTO", "off").env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16");
+    }
+
+    let status = command.status().expect("spawn cargo for wasm32 guest manifest");
+    assert!(status.success(), "wasm32 guest build failed for {manifest_rel}");
+
+    target_dir.join("wasm32-unknown-unknown/release").join(artifact)
+}
+
 /// Resolves the shared `guest-wasm` target directory beneath `CARGO_TARGET_DIR` (if set) or the nearest ancestor
 /// `target/` directory above `OUT_DIR`.
 fn guest_target_dir(manifest_dir: &Path) -> PathBuf {
+    target_subdir(manifest_dir, "guest-wasm")
+}
+
+/// Resolves a dedicated nested Cargo target directory `<target>/<subdir>` so nested builds never deadlock on outer
+/// Cargo's lock and are cleaned by `cargo clean`.
+fn target_subdir(manifest_dir: &Path, subdir: &str) -> PathBuf {
     if let Some(dir) = env::var_os("CARGO_TARGET_DIR") {
-        return PathBuf::from(dir).join("guest-wasm");
+        return PathBuf::from(dir).join(subdir);
     }
     if let Some(out) = env::var_os("OUT_DIR").map(PathBuf::from) {
         // OUT_DIR is `<target>/<profile>/build/<pkg>-<hash>/out` (or `<target>/<triple>/<profile>/build/...`).
@@ -92,10 +138,10 @@ fn guest_target_dir(manifest_dir: &Path) -> PathBuf {
                 && let Some(profile) = ancestor.parent()
                 && let Some(target) = profile.parent()
             {
-                return target.join("guest-wasm");
+                return target.join(subdir);
             }
         }
     }
 
-    manifest_dir.join("target/guest-wasm")
+    manifest_dir.join("target").join(subdir)
 }

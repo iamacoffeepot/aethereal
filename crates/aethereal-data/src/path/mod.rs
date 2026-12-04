@@ -9,7 +9,7 @@ pub mod samples;
 mod segment;
 mod typed;
 
-pub use actor::{ActorPath, PathTooDeep};
+pub use actor::{ActorPath, InvalidActorPath, PathTooDeep};
 pub use id::ActorId;
 pub use key::KeyName;
 pub use segment::PathSegment;

@@ -58,7 +58,8 @@ pub use json::{
 pub use key::Key;
 pub use kind::{IntoKinds, Kind, KindId, KindKey, KindName};
 pub use path::{
-    ActorId, ActorKey, ActorPath, Instanced, KeyName, Keyed, PathSegment, PathTooDeep, Singleton, Then, TypedKey,
+    ActorId, ActorKey, ActorPath, Instanced, InvalidActorPath, KeyName, Keyed, PathSegment, PathTooDeep, Singleton,
+    Then, TypedKey,
 };
 pub use plain::{Plain, from_bytes, read_text, to_bytes};
 pub use schema::{
