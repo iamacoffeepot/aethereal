@@ -77,7 +77,7 @@ enum Shows {
     /// Nothing: it has not told what it shows.
     Nothing,
     /// The name it gave, how many tools it holds, the link revision it spoke, and its build if reported.
-    Named { name: String, tools: u32, link_revision: u32, build: Option<String> },
+    Named { name: Str, tools: u32, link_revision: u32, build: Option<Str> },
 }
 
 /// Where an engine whose token was taken came from, and who asked for it.

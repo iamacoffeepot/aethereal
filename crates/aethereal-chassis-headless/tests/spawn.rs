@@ -404,7 +404,7 @@ fn refusal_of(harness: &mut Harness<Headless>, port: u16, token: Token) -> (Down
         panic!("the engine's side connects");
     };
     assert!(stream.set_read_timeout(Some(Duration::from_secs(10))).is_ok(), "the read timeout sets");
-    send(&mut stream, &Up::Hello { revision: REVISION, name: String::from("copy"), token, build: None });
+    send(&mut stream, &Up::Hello { revision: REVISION, name: text!("copy"), token, build: None });
     #[allow(clippy::disallowed_methods)] // The engine's side is a native thread of its own, outside the engine.
     let peer = thread::spawn(move || {
         let down: Down = receive(&mut stream);
@@ -448,7 +448,7 @@ fn a_spawn_that_links_answers_its_engine_and_lists_it_as_spawned_from_its_binary
         list.engines,
         vec![EngineListing {
             engine: 0,
-            name: String::from("engine"),
+            name: text!("engine"),
             tools: 0,
             link_revision: REVISION,
             build: None,

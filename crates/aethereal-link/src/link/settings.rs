@@ -1,7 +1,7 @@
 //! The engine end's settings (ADR-0028, ADR-0038, ADR-0040).
 
 use crate::{PORT, Token};
-use aethereal_data::{Plain, TooLong};
+use aethereal_data::{Plain, Str, TooLong};
 use aethereal_tcp::HostName;
 use core::error::Error;
 use core::fmt;
@@ -60,12 +60,12 @@ impl LinkSettings {
             .map_err(|_| Unlinkable::NoToken(NoToken { bytes: self.token.len() }))?;
         let hub = HostName::try_from_str(&self.hub).map_err(Unlinkable::Hub)?;
 
-        let build = (!self.build.is_empty()).then(|| self.build.clone());
+        let build = (!self.build.is_empty()).then(|| Str::copy_str(&self.build));
 
         Ok(LinkConfig {
             hub,
             port: self.port,
-            name: self.name.clone(),
+            name: Str::copy_str(&self.name),
             token: Token(bytes),
             most_bytes: self.most_bytes,
             build,
@@ -79,10 +79,10 @@ impl LinkSettings {
 pub struct LinkConfig {
     pub hub: HostName,
     pub port: u16,
-    pub name: String,
+    pub name: Str,
     pub token: Token,
     pub most_bytes: u32,
-    pub build: Option<String>,
+    pub build: Option<Str>,
 }
 
 /// Why `Link` did not start: its setting `token`, `--hub-token`, is not a token's 16 bytes. An engine links only with

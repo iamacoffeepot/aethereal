@@ -822,13 +822,13 @@ fn summary(sheet: ToolSheet) -> ToolSummary {
 
 /// The sheets of `tools` that `names` asks for, in the order `tools` lists them, each written for the agent; or the
 /// refusal of a name engine `engine` has no tool of, or of a schema with no JSON Schema.
-fn asked_sheets(tools: Vec<ToolSheet>, names: &[String], engine: u32) -> Result<Vec<JsonSheet>, Outcome> {
+fn asked_sheets(tools: Vec<ToolSheet>, names: &[Str], engine: u32) -> Result<Vec<JsonSheet>, Outcome> {
     let unknown = names.iter().find(|name| !tools.iter().any(|sheet| sheet.name == **name));
     if let Some(tool) = unknown {
         return Err(refused(text!("engine {engine} has no tool `{tool}`")));
     }
     let written: Result<Vec<JsonSheet>, JsonError> =
-        tools.into_iter().filter(|sheet| names.iter().any(|name| sheet.name == *name)).map(json_sheet).collect();
+        tools.into_iter().filter(|sheet| names.contains(&sheet.name)).map(json_sheet).collect();
 
     written.map_err(|_| refused(text!("a tool's schema has no JSON Schema")))
 }

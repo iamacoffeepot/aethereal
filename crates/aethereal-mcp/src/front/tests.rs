@@ -1,6 +1,7 @@
 //! The parts of the front a request over HTTP does not reach each case of.
 
 use super::{decoded_name, origin};
+use aethereal_data::text;
 
 #[test]
 fn a_name_in_the_base64_form_is_decoded_and_a_plain_one_is_not() {
@@ -13,7 +14,7 @@ fn a_name_in_the_base64_form_is_decoded_and_a_plain_one_is_not() {
 #[test]
 fn only_this_machines_origins_and_those_listed_are_allowed() {
     // Catches a name matched by prefix, as a rebinding page's `localhost.evil.test` would be, and a scheme not checked.
-    let listed = [String::from("https://tool.example")];
+    let listed = [text!("https://tool.example")];
 
     assert!(origin::is_allowed("http://localhost", &[]));
     assert!(origin::is_allowed("http://localhost:3000", &[]));

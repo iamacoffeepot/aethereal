@@ -1293,7 +1293,7 @@ fn linked(
         panic!("the engine's side connects");
     };
     assert!(stream.set_read_timeout(Some(Duration::from_secs(10))).is_ok(), "the read timeout sets");
-    send_frame(&mut stream, &Up::Hello { revision: REVISION, name: String::from(name), token, build: None });
+    send_frame(&mut stream, &Up::Hello { revision: REVISION, name: Str::copy_str(name), token, build: None });
     send_frame(&mut stream, &Up::Sheets { revision: 1, tools: vec![sheet("say")] });
     waiting::until(BUDGET, || engine_list(harness).is_ok_and(|list| list.engines.len() == count));
     assert_eq!(engine_list(harness)?.engines.len(), count, "the engine is linked");

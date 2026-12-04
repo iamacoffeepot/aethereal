@@ -9,7 +9,7 @@
 use aethereal_actor::path;
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str};
 use aethereal_git::{Git, GitSettings, Readiness};
 use aethereal_http::stack::{Credentials, Head, Layer, LayerForm, Response, StackSettings, Step};
 use aethereal_http::{Method, Route, Router, Routes, Unroutable};
@@ -103,7 +103,10 @@ impl Scratch {
     /// The settings of a root serving the repository `repository.git` in it, which is not there yet, with the crate's
     /// own hooks.
     fn settings(&self) -> GitSettings {
-        GitSettings { repository: self.path("repository.git").display().to_string(), ..GitSettings::default() }
+        GitSettings {
+            repository: Str::from_owned(self.path("repository.git").display().to_string()),
+            ..GitSettings::default()
+        }
     }
 }
 
@@ -388,10 +391,11 @@ fn a_repository_that_cannot_be_made_or_whose_hook_is_not_in_place_is_never_serve
     assert!(fs::write(scratch.path("file"), b"").is_ok(), "the test writes a file where a directory would go");
     assert!(fs::create_dir_all(scratch.path("hooks")).is_ok(), "the test makes a directory with no hook");
     let blocked = GitSettings {
-        repository: scratch.path("file").join("repository.git").display().to_string(),
+        repository: Str::from_owned(scratch.path("file").join("repository.git").display().to_string()),
         ..scratch.settings()
     };
-    let hookless = GitSettings { hooks: scratch.path("hooks").display().to_string(), ..scratch.settings() };
+    let hookless =
+        GitSettings { hooks: Str::from_owned(scratch.path("hooks").display().to_string()), ..scratch.settings() };
 
     for unmade in [blocked, hookless] {
         let (mut harness, port) = hub(unmade, on_loopback())?;

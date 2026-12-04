@@ -6,7 +6,7 @@
 //! inside an engine or hub they cross as zero-copy [`Bytes`] blobs in [`TicketAction`] and [`TicketEvent`] (ADR-0042).
 
 use aethereal_actor::{Bytes, ProtocolRef, Turn, protocol};
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, Str};
 
 /// Lifecycle status of a visual ticket so owners and concurrent agents can coordinate work cleanly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -38,11 +38,11 @@ impl TicketStatus {
 #[kind(name = "aether.link.ticket_markup")]
 pub enum TicketMarkup {
     /// Bounding box of a freehand brush stroke.
-    Freehand { colour: String, min_x: f32, min_y: f32, max_x: f32, max_y: f32, points: u32 },
+    Freehand { colour: Str, min_x: f32, min_y: f32, max_x: f32, max_y: f32, points: u32 },
     /// Rectangle outline callout.
-    Box { colour: String, min_x: f32, min_y: f32, max_x: f32, max_y: f32 },
+    Box { colour: Str, min_x: f32, min_y: f32, max_x: f32, max_y: f32 },
     /// Directed arrow from `(start_x, start_y)` to `(end_x, end_y)`.
-    Arrow { colour: String, start_x: f32, start_y: f32, end_x: f32, end_y: f32 },
+    Arrow { colour: Str, start_x: f32, start_y: f32, end_x: f32, end_y: f32 },
 }
 
 /// Automatic reproducibility context captured when a ticket is saved.
@@ -56,22 +56,22 @@ pub struct TicketContext {
     pub engine_nanos: u64,
     pub markup: Vec<TicketMarkup>,
     /// JSON snapshot of `list_screens` at capture time, when available.
-    pub screens_json: String,
+    pub screens_json: Str,
     /// JSON snapshot of `upgrades` at capture time, when available.
-    pub upgrades_json: String,
+    pub upgrades_json: Str,
     /// Recent `Warn`/`Error` engine log lines around capture time, when available.
-    pub recent_logs: Vec<String>,
+    pub recent_logs: Vec<Str>,
     /// Optional game-specific JSON snapshot from `describe_scene`, when offered by the engine.
-    pub scene_json: String,
+    pub scene_json: Str,
 }
 
 /// One message in a ticket's back-and-forth discussion thread.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.link.ticket_comment")]
 pub struct TicketComment {
-    pub author: String,
+    pub author: Str,
     pub created_unix_secs: u64,
-    pub body: String,
+    pub body: Str,
 }
 
 /// Complete metadata and discussion record of one stored visual ticket (without its PNG bytes).
@@ -80,11 +80,11 @@ pub struct TicketComment {
 pub struct TicketRow {
     pub id: u64,
     pub created_unix_secs: u64,
-    pub engine: String,
-    pub labels: Vec<String>,
-    pub ticket: String,
+    pub engine: Str,
+    pub labels: Vec<Str>,
+    pub ticket: Str,
     pub status: TicketStatus,
-    pub resolution: String,
+    pub resolution: Str,
     pub width: u32,
     pub height: u32,
     pub image_bytes: u64,
@@ -97,11 +97,11 @@ pub struct TicketRow {
 #[kind(name = "aether.link.ticket_action")]
 pub enum TicketAction {
     /// Creates a new ticket with its annotated PNG screenshot blob and automatic reproducibility context.
-    Save { labels: Vec<String>, ticket: String, png: Option<Bytes>, width: u32, height: u32, context: TicketContext },
+    Save { labels: Vec<Str>, ticket: Str, png: Option<Bytes>, width: u32, height: u32, context: TicketContext },
     /// Retroactively edits an existing ticket's labels, body text, or status.
-    Update { id: u64, labels: Vec<String>, ticket: String, status: TicketStatus },
+    Update { id: u64, labels: Vec<Str>, ticket: Str, status: TicketStatus },
     /// Appends a reply from the engine's owner to a ticket's discussion thread.
-    Comment { id: u64, body: String },
+    Comment { id: u64, body: Str },
     /// Removes an existing ticket and its stored screenshot.
     Delete { id: u64 },
     /// Requests the stored PNG bytes of `id` so the engine can preview it.
@@ -112,9 +112,9 @@ pub enum TicketAction {
 #[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "aether.link.ticket_action_wire")]
 pub enum TicketActionWire {
-    Save { labels: Vec<String>, ticket: String, png: Vec<u8>, width: u32, height: u32, context: TicketContext },
-    Update { id: u64, labels: Vec<String>, ticket: String, status: TicketStatus },
-    Comment { id: u64, body: String },
+    Save { labels: Vec<Str>, ticket: Str, png: Vec<u8>, width: u32, height: u32, context: TicketContext },
+    Update { id: u64, labels: Vec<Str>, ticket: Str, status: TicketStatus },
+    Comment { id: u64, body: Str },
     Delete { id: u64 },
     ReadImage { id: u64 },
 }
@@ -165,7 +165,7 @@ pub enum TicketEvent {
     /// Stored PNG bytes answering [`TicketAction::ReadImage`].
     Image { id: u64, png: Bytes },
     /// Refusal of an action, with the reason to display.
-    Declined { reason: String },
+    Declined { reason: Str },
 }
 
 /// Wire form of [`TicketEvent`] carried inside [`Down::Ticket`](crate::Down::Ticket) across the TCP link.
@@ -175,7 +175,7 @@ pub enum TicketEventWire {
     Listed { tickets: Vec<TicketRow> },
     Saved { ticket: Box<TicketRow> },
     Image { id: u64, png: Vec<u8> },
-    Declined { reason: String },
+    Declined { reason: Str },
 }
 
 impl TicketEventWire {
@@ -206,7 +206,7 @@ impl TicketEventWire {
 #[kind(name = "aether.link.ticket_joined")]
 pub struct TicketJoined {
     pub engine: u32,
-    pub name: String,
+    pub name: Str,
 }
 
 /// Tells the hub's tickets actor that trusted engine `engine` (`name`) performed `action`.
@@ -214,7 +214,7 @@ pub struct TicketJoined {
 #[kind(name = "aether.link.ticketed")]
 pub struct Ticketed {
     pub engine: u32,
-    pub name: String,
+    pub name: Str,
     pub action: TicketAction,
 }
 

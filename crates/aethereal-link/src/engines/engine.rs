@@ -103,10 +103,10 @@ enum Said {
     Nothing,
     /// `Hello`, naming itself, whose token `Engines` is asked to take, and the set it has sent since, kept until it
     /// answers.
-    Vouching { revision: u32, name: String, build: Option<String>, tools: Described },
+    Vouching { revision: u32, name: Str, build: Option<Str>, tools: Described },
     /// `Hello`, its token taken, the set it has sent last, and whether the hub trusts it, as `Engines` answered the
     /// take of its token (ADR-0057).
-    Linked { revision: u32, name: String, build: Option<String>, tools: Described, trust: Trust },
+    Linked { revision: u32, name: Str, build: Option<Str>, tools: Described, trust: Trust },
     /// It was refused: the refusal is being written, and what it sends is passed over.
     Refused,
 }
@@ -233,7 +233,7 @@ impl Engine {
                 Said::Linked { revision: link_revision, name, build, tools: kept, .. },
             ) => {
                 *kept = Described::Tools { revision, tools };
-                let shown = shown(*link_revision, name, build.as_deref(), kept);
+                let shown = shown(*link_revision, name, build.as_ref(), kept);
                 turn.to(turn.parent()).send(&shown)?;
                 Ok(())
             }
@@ -310,16 +310,13 @@ impl Engine {
             turn.log(Level::Info, format_args!("an engine's token was refused: {answered:?}"));
             return self.write(turn, to_bytes(&Down::Refused(Refusal::Token))?, SendingKind::Closing);
         };
-        let shown = shown(revision, &name, build.as_deref(), &tools);
+        let shown = shown(revision, &name, build.as_ref(), &tools);
+        let joined = TicketJoined { engine: self.id, name: name.clone() };
         self.said = Said::Linked { revision, name, build, tools, trust };
         turn.to(turn.parent()).send(&shown)?;
         if trust.is_trusted() {
             turn.to(&self.chat_to).send(&Joined { engine: self.id })?;
-            let engine_name = match &self.said {
-                Said::Linked { name, .. } => name.clone(),
-                _ => String::new(),
-            };
-            turn.to(&self.ticket_to).send(&TicketJoined { engine: self.id, name: engine_name })?;
+            turn.to(&self.ticket_to).send(&joined)?;
         }
 
         Ok(())
@@ -559,9 +556,9 @@ impl Engine {
         &mut self,
         turn: &mut Turn<'_, Self>,
         revision: u32,
-        name: String,
+        name: Str,
         token: Token,
-        build: Option<String>,
+        build: Option<Str>,
     ) -> Result<(), Fault> {
         if revision != REVISION {
             turn.log(Level::Info, format_args!("an engine of revision {revision} was refused"));
@@ -674,7 +671,7 @@ impl Engine {
                     return self.write_down(
                         turn,
                         &Down::Ticket(Box::new(TicketEventWire::Declined {
-                            reason: String::from("the hub had no blob room for the ticket screenshot"),
+                            reason: text!("the hub had no blob room for the ticket screenshot"),
                         })),
                     );
                 };
@@ -733,11 +730,11 @@ fn halves(mut events: Vec<Numbered>, engine: u32, turn: &mut Turn<'_, Engine>) -
 }
 
 /// What an engine named `name`, holding `tools`, shows the agent.
-fn shown(link_revision: u32, name: &str, build: Option<&str>, tools: &Described) -> Shown {
+fn shown(link_revision: u32, name: &Str, build: Option<&Str>, tools: &Described) -> Shown {
     let count = match tools {
         Described::Tools { tools, .. } => u32::try_from(tools.len()).unwrap_or(u32::MAX),
         Described::NotYet => 0,
     };
 
-    Shown { name: String::from(name), tools: count, link_revision, build: build.map(String::from) }
+    Shown { name: name.clone(), tools: count, link_revision, build: build.cloned() }
 }

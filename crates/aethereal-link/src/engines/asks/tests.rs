@@ -1,7 +1,7 @@
 use super::{EngineList, EngineListing, ExitedEngine, Origin};
 use crate::REVISION;
 use crate::Trust;
-use aethereal_data::{Digest, Str};
+use aethereal_data::{Digest, Str, text};
 use aethereal_process::ExitStatus;
 use aethereal_store::Binary;
 use aethereal_tools::Caller;
@@ -10,7 +10,7 @@ use aethereal_tools::Caller;
 fn linked(engine: u32, trust: Trust, granted: Vec<u32>) -> EngineListing {
     EngineListing {
         engine,
-        name: String::from("engine"),
+        name: text!("engine"),
         tools: 0,
         link_revision: REVISION,
         build: None,

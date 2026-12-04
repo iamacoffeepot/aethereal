@@ -98,15 +98,15 @@ enum CaptureStage {
     Hiding {
         capture_id: u64,
         ticks_left: u8,
-        labels: Vec<String>,
-        body: String,
+        labels: Vec<Str>,
+        body: Str,
         context: TicketContext,
         include_screenshot: bool,
     },
     Capturing {
         capture_id: u64,
-        labels: Vec<String>,
-        body: String,
+        labels: Vec<Str>,
+        body: Str,
         context: TicketContext,
     },
     HidingFreeze {
@@ -335,17 +335,17 @@ impl TicketBar {
             }
             TicketCall::ContextScreens { capture_id, output } => {
                 if let Some(json) = decode_tool_json(&answered, &output, turn) {
-                    self.set_capture_context(capture_id, |ctx| ctx.screens_json = json);
+                    self.set_capture_context(capture_id, |ctx| ctx.screens_json = Str::from_owned(json));
                 }
             }
             TicketCall::ContextUpgrades { capture_id, output } => {
                 if let Some(json) = decode_tool_json(&answered, &output, turn) {
-                    self.set_capture_context(capture_id, |ctx| ctx.upgrades_json = json);
+                    self.set_capture_context(capture_id, |ctx| ctx.upgrades_json = Str::from_owned(json));
                 }
             }
             TicketCall::ContextScene { capture_id, output } => {
                 if let Some(json) = decode_tool_json(&answered, &output, turn) {
-                    self.set_capture_context(capture_id, |ctx| ctx.scene_json = json);
+                    self.set_capture_context(capture_id, |ctx| ctx.scene_json = Str::from_owned(json));
                 }
             }
             TicketCall::ContextLogs { capture_id } => {
@@ -353,7 +353,7 @@ impl TicketBar {
                     self.logs.set_entries(parsed.clone());
                     self.set_capture_context(capture_id, |ctx| {
                         for entry in &parsed {
-                            let line = entry.formatted();
+                            let line = Str::from_owned(entry.formatted());
                             if !ctx.recent_logs.contains(&line) && ctx.recent_logs.len() < MAX_RECENT_LOGS {
                                 ctx.recent_logs.push(line);
                             }
@@ -669,8 +669,8 @@ impl TicketBar {
     pub(super) fn begin_save_capture(
         &mut self,
         turn: &mut Turn<'_, Self>,
-        labels: Vec<String>,
-        body: String,
+        labels: Vec<Str>,
+        body: Str,
         context: TicketContext,
         include_screenshot: bool,
     ) -> Result<(), Fault> {

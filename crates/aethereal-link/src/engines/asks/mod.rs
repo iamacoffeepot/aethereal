@@ -57,10 +57,10 @@ impl EngineList {
 #[kind(name = "aether.link.engine_listing")]
 pub struct EngineListing {
     pub engine: u32,
-    pub name: String,
+    pub name: Str,
     pub tools: u32,
     pub link_revision: u32,
-    pub build: Option<String>,
+    pub build: Option<Str>,
     pub origin: Origin,
     pub trust: Trust,
     pub granted: Vec<u32>,
@@ -181,8 +181,8 @@ pub struct CallEngine {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.link.shown")]
 pub struct Shown {
-    pub name: String,
+    pub name: Str,
     pub tools: u32,
     pub link_revision: u32,
-    pub build: Option<String>,
+    pub build: Option<Str>,
 }

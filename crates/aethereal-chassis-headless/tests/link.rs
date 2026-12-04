@@ -229,7 +229,7 @@ fn minted(harness: &mut Harness<Headless>) -> Result<Token, Unheard> {
 
 /// The `Hello` of an engine named `name`, of this crate's revision, bringing `token`.
 fn hello(name: &str, token: Token) -> Up {
-    Up::Hello { revision: REVISION, name: String::from(name), token, build: None }
+    Up::Hello { revision: REVISION, name: Str::copy_str(name), token, build: None }
 }
 
 /// The frame the hub answers on `stream`, and whether it then hangs up, the harness stepping the host until it has.
@@ -305,7 +305,7 @@ fn an_engines_hello_with_a_minted_token_and_latest_set_are_listed_and_described(
         list.engines,
         vec![EngineListing {
             engine: 0,
-            name: String::from("scene"),
+            name: text!("scene"),
             tools: 2,
             link_revision: REVISION,
             build: None,
@@ -382,7 +382,7 @@ fn an_engine_of_another_revision_is_refused_and_hung_up_on() -> Result<(), Unhea
     let (mut harness, port) = hub(&dir)?;
     let token = minted(&mut harness)?;
     let mut stream = dialed(port);
-    send(&mut stream, &Up::Hello { revision: REVISION + 1, name: String::from("future"), token, build: None });
+    send(&mut stream, &Up::Hello { revision: REVISION + 1, name: text!("future"), token, build: None });
 
     let (down, closed) = refusal(&mut harness, stream);
 
@@ -401,7 +401,7 @@ fn an_engine_of_the_revision_before_calls_carried_their_time_is_refused() -> Res
     let (mut harness, port) = hub(&dir)?;
     let token = minted(&mut harness)?;
     let mut stream = dialed(port);
-    send(&mut stream, &Up::Hello { revision: 1, name: String::from("stored"), token, build: None });
+    send(&mut stream, &Up::Hello { revision: 1, name: text!("stored"), token, build: None });
 
     let (down, closed) = refusal(&mut harness, stream);
 
@@ -452,7 +452,7 @@ fn a_token_is_good_for_one_hello_and_refused_the_second_time() -> Result<(), Unh
         listed(&mut harness)?.engines,
         vec![EngineListing {
             engine: 0,
-            name: String::from("scene"),
+            name: text!("scene"),
             tools: 1,
             link_revision: REVISION,
             build: None,
@@ -1363,25 +1363,20 @@ fn list_engines_reports_each_engine_s_link_revision_and_optional_build() -> Resu
         &mut with_build,
         &Up::Hello {
             revision: REVISION,
-            name: String::from("tagged"),
+            name: text!("tagged"),
             token: with_build_token,
-            build: Some(String::from("deadbeef")),
+            build: Some(text!("deadbeef")),
         },
     );
     let mut without_build = dialed(port);
     send(
         &mut without_build,
-        &Up::Hello { revision: REVISION, name: String::from("plain"), token: without_build_token, build: None },
+        &Up::Hello { revision: REVISION, name: text!("plain"), token: without_build_token, build: None },
     );
     let mut empty_build = dialed(port);
     send(
         &mut empty_build,
-        &Up::Hello {
-            revision: REVISION,
-            name: String::from("empty"),
-            token: empty_build_token,
-            build: Some(String::new()),
-        },
+        &Up::Hello { revision: REVISION, name: text!("empty"), token: empty_build_token, build: Some(Str::empty()) },
     );
 
     let list = listed_once(&mut harness, |list| list.engines.len() == 3)?;
@@ -1411,12 +1406,7 @@ fn list_engines_reports_each_engine_s_link_revision_and_optional_build() -> Resu
     let (sent, _stream) = frames::<Up>(&mut link_harness, stream, 2);
     assert_eq!(
         sent[0],
-        Up::Hello {
-            revision: REVISION,
-            name: String::from("built"),
-            token: TOKEN,
-            build: Some(String::from("abc1234")),
-        }
+        Up::Hello { revision: REVISION, name: text!("built"), token: TOKEN, build: Some(text!("abc1234")) }
     );
 
     Ok(())

@@ -18,7 +18,7 @@ use aethereal_actor::{
     Answered, Beginning, Bytes, Ended, Fault, Guard, Held, Later, Level, ProtocolRef, Speaks, Subscribers, Turn, actor,
     path,
 };
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_files::{FileRead, FileRemoved, FileWritten, Files, Namespace, ReadFile, RemoveFile, WriteFile, Writes};
 use aethereal_link::{TicketAction, TicketComment, TicketEvent, TicketJoined, TicketRow, TicketStatus, Ticketed};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
@@ -52,11 +52,11 @@ impl TicketSummary {
         Self {
             id: row.id,
             created_unix_secs: row.created_unix_secs,
-            engine: row.engine.clone(),
-            labels: row.labels.clone(),
-            ticket: row.ticket.clone(),
+            engine: row.engine.to_string(),
+            labels: row.labels.iter().map(Str::to_string).collect(),
+            ticket: row.ticket.to_string(),
             status: row.status,
-            resolution: row.resolution.clone(),
+            resolution: row.resolution.to_string(),
             width: row.width,
             height: row.height,
             image_bytes: row.image_bytes,
@@ -204,7 +204,7 @@ enum Phase {
 /// What the store was asked while it read its index.
 #[derive(Bound)]
 enum Waiting {
-    Ticketed { engine: ProtocolRef<(TicketEvent,)>, name: String, action: TicketAction },
+    Ticketed { engine: ProtocolRef<(TicketEvent,)>, name: Str, action: TicketAction },
     List { held: Held<TicketsListed>, query: ListTickets },
     Read { held: Held<TicketGot>, id: u64 },
     Update { held: Held<TicketUpdated>, update: ApplyUpdateTicket },
@@ -478,7 +478,7 @@ impl Tickets {
     fn act<F: Guard<Self>>(
         &mut self,
         engine: ProtocolRef<(TicketEvent,)>,
-        name: String,
+        name: Str,
         action: TicketAction,
         turn: &mut Turn<'_, Self, F>,
     ) -> Result<(), Fault> {
@@ -487,7 +487,7 @@ impl Tickets {
                 let image_bytes = png.as_ref().map_or(0, |blob| u64::try_from(turn.read(blob).len()).unwrap_or(0));
                 if image_bytes > self.settings.most_image_bytes {
                     turn.to(engine).send(&TicketEvent::Declined {
-                        reason: format!(
+                        reason: text!(
                             "screenshot ({image_bytes} bytes) exceeds tickets.most_image_bytes ({})",
                             self.settings.most_image_bytes
                         ),
@@ -500,10 +500,10 @@ impl Tickets {
                     id,
                     created_unix_secs: turn.wall_time().secs(),
                     engine: name,
-                    labels: normalize_labels(labels),
-                    ticket: ticket.trim().to_owned(),
+                    labels: normalize_labels(labels.iter().map(Str::as_str)),
+                    ticket: ticket.trim(),
                     status: TicketStatus::Open,
-                    resolution: String::new(),
+                    resolution: Str::empty(),
                     width,
                     height,
                     image_bytes,
@@ -520,11 +520,11 @@ impl Tickets {
             }
             TicketAction::Update { id, labels, ticket, status } => {
                 let Some(entry) = self.rows.get_mut(&id) else {
-                    turn.to(engine).send(&TicketEvent::Declined { reason: format!("ticket #{id} was not found") })?;
+                    turn.to(engine).send(&TicketEvent::Declined { reason: text!("ticket #{id} was not found") })?;
                     return Ok(());
                 };
-                entry.labels = normalize_labels(labels);
-                ticket.trim().clone_into(&mut entry.ticket);
+                entry.labels = normalize_labels(labels.iter().map(Str::as_str));
+                entry.ticket = ticket.trim();
                 entry.status = status;
                 self.write_index(turn)?;
                 self.broadcast_list(turn)?;
@@ -535,13 +535,13 @@ impl Tickets {
                     return Ok(());
                 }
                 let Some(entry) = self.rows.get_mut(&id) else {
-                    turn.to(engine).send(&TicketEvent::Declined { reason: format!("ticket #{id} was not found") })?;
+                    turn.to(engine).send(&TicketEvent::Declined { reason: text!("ticket #{id} was not found") })?;
                     return Ok(());
                 };
                 entry.comments.push(TicketComment {
-                    author: String::from("owner"),
+                    author: text!("owner"),
                     created_unix_secs: turn.wall_time().secs(),
-                    body: trimmed.to_owned(),
+                    body: trimmed,
                 });
                 self.write_index(turn)?;
                 self.broadcast_list(turn)?;
@@ -549,12 +549,12 @@ impl Tickets {
             TicketAction::Delete { id } => {
                 let deleted = self.delete(id, turn)?;
                 if deleted == TicketDeleted::Missing {
-                    turn.to(engine).send(&TicketEvent::Declined { reason: format!("ticket #{id} was not found") })?;
+                    turn.to(engine).send(&TicketEvent::Declined { reason: text!("ticket #{id} was not found") })?;
                 }
             }
             TicketAction::ReadImage { id } => {
                 let Some(entry) = self.rows.get(&id) else {
-                    turn.to(engine).send(&TicketEvent::Declined { reason: format!("ticket #{id} was not found") })?;
+                    turn.to(engine).send(&TicketEvent::Declined { reason: text!("ticket #{id} was not found") })?;
                     return Ok(());
                 };
                 if entry.image_bytes == 0 {
@@ -587,7 +587,7 @@ impl Tickets {
                 StatusFilter::All => true,
             })
             .filter(|row| {
-                label_filter.as_ref().is_none_or(|want| row.labels.iter().any(|l| l.to_ascii_lowercase() == *want))
+                label_filter.as_ref().is_none_or(|want| row.labels.iter().any(|l| l.eq_ignore_ascii_case(want)))
             })
             .collect();
         let omitted = u32::try_from(matching.len().saturating_sub(limit)).unwrap_or(u32::MAX);
@@ -652,22 +652,21 @@ impl Tickets {
             return Ok(TicketUpdated::Missing);
         };
         if let Some(ticket) = update.ticket {
-            ticket.trim().clone_into(&mut entry.ticket);
+            entry.ticket = Str::copy_str(ticket.trim());
         }
         if let Some(add) = update.add_labels {
-            let mut combined = entry.labels.clone();
-            combined.extend(add);
+            let combined = entry.labels.iter().map(Str::as_str).chain(add.iter().map(String::as_str));
             entry.labels = normalize_labels(combined);
         }
         if let Some(remove) = update.remove_labels {
             let drop_set: Vec<String> = remove.into_iter().map(|l| l.trim().to_ascii_lowercase()).collect();
-            entry.labels.retain(|l| !drop_set.iter().any(|d| d == &l.to_ascii_lowercase()));
+            entry.labels.retain(|l| !drop_set.iter().any(|d| d.eq_ignore_ascii_case(l)));
         }
         if let Some(status) = parsed_status {
             entry.status = status;
         }
         if let Some(resolution) = update.resolution {
-            resolution.trim().clone_into(&mut entry.resolution);
+            entry.resolution = Str::copy_str(resolution.trim());
         }
         let comment_author =
             update.author.as_deref().map(str::trim).filter(|name| !name.is_empty()).map_or(author, str::to_owned);
@@ -675,9 +674,9 @@ impl Tickets {
             let trimmed = comment.trim();
             if !trimmed.is_empty() {
                 entry.comments.push(TicketComment {
-                    author: comment_author,
+                    author: Str::copy_str(&comment_author),
                     created_unix_secs: turn.wall_time().secs(),
-                    body: trimmed.to_owned(),
+                    body: Str::copy_str(trimmed),
                 });
             }
         }
@@ -755,8 +754,8 @@ fn unloaded(turn: &mut Turn<'_, Tickets>, unloaded: Unloaded, why: &str) -> Resu
 }
 
 /// Trims, deduplicates (case-insensitively), and drops empty labels while preserving first-seen order.
-fn normalize_labels(labels: Vec<String>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+fn normalize_labels<'a>(labels: impl IntoIterator<Item = &'a str>) -> Vec<Str> {
+    let mut out: Vec<Str> = Vec::new();
     for raw in labels {
         for piece in raw.split(',') {
             let trimmed = piece.trim();
@@ -764,7 +763,7 @@ fn normalize_labels(labels: Vec<String>) -> Vec<String> {
                 continue;
             }
             if !out.iter().any(|existing| existing.eq_ignore_ascii_case(trimmed)) {
-                out.push(trimmed.to_owned());
+                out.push(Str::copy_str(trimmed));
             }
         }
     }

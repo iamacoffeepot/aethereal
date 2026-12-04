@@ -203,7 +203,7 @@ impl TicketBar {
         let current = self.filter_tag.trim().to_ascii_lowercase();
         for row in &self.tickets {
             for lbl in &row.labels {
-                let trimmed = lbl.trim();
+                let trimmed = lbl.as_str().trim();
                 if trimmed.is_empty() {
                     continue;
                 }

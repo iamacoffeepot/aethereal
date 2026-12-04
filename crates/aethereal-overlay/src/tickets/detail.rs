@@ -44,7 +44,7 @@ pub enum DetailOut {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommentItem {
     pub index: u32,
-    pub author: String,
+    pub author: Str,
     pub body: Str,
 }
 
@@ -81,7 +81,7 @@ impl DetailTicket {
     #[must_use]
     pub fn of(row: &TicketRow, picture: Option<Pixels>) -> Self {
         let logs = &row.context.recent_logs;
-        let first = logs.first().map_or("", String::as_str);
+        let first = logs.first().map_or("", Str::as_str);
         let logs_summary = match logs.len() {
             0 | 1 => text!("Log: {first}"),
             count => text!("Logs ({count}): {first}"),
@@ -273,11 +273,11 @@ impl DetailCard {
 impl DetailCard {
     /// A card for the ticket `id`, tagged `labels` and reading `body`, with no reply drafted.
     #[must_use]
-    pub fn open(id: u64, labels: Vec<String>, body: String) -> Self {
+    pub fn open(id: u64, labels: &[Str], body: &str) -> Self {
         let mut tags = TagEditor::default();
-        tags.set_tags(labels);
+        tags.set_tags(labels.iter().map(Str::to_string));
 
-        Self { id, tags, body, reply_draft: String::new(), confirm_delete: ConfirmButton::default() }
+        Self { id, tags, body: body.to_owned(), reply_draft: String::new(), confirm_delete: ConfirmButton::default() }
     }
 
     /// This card no longer asking to confirm a delete, as a move leaves it.
@@ -301,14 +301,14 @@ impl DetailCard {
 
     /// The tags chosen.
     #[must_use]
-    pub fn labels(&self) -> Vec<String> {
-        self.tags.tags().to_vec()
+    pub fn labels(&self) -> Vec<Str> {
+        self.tags.tags().iter().map(|tag| Str::copy_str(tag)).collect()
     }
 
     /// The text as edited.
     #[must_use]
-    pub fn body(&self) -> String {
-        self.body.clone()
+    pub fn body(&self) -> Str {
+        Str::copy_str(&self.body)
     }
 
     /// The reply drafted, leaving none.

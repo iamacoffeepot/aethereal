@@ -2,7 +2,7 @@
 
 use crate::PORT;
 use crate::limits;
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str, text};
 use aethereal_substrate::Unbuilt;
 
 /// The hub end's section, `engines`: the port engines dial, the host they dial it on, its tokens, its spawns, and its
@@ -19,7 +19,7 @@ pub struct EnginesSettings {
     /// The host an engine dials to reach this hub, as the arguments a token is minted with name it: where `Tcp`
     /// listens.
     #[flag]
-    pub host: String,
+    pub host: Str,
     /// The most engines linked at once; past it, a connection is shut as it is accepted.
     #[flag]
     pub most_engines: u32,
@@ -50,7 +50,7 @@ impl Default for EnginesSettings {
     fn default() -> Self {
         Self {
             port: PORT,
-            host: String::from("127.0.0.1"),
+            host: text!("127.0.0.1"),
             most_engines: 64,
             most_calls: 64,
             most_bytes: 1 << 20,
