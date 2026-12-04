@@ -118,8 +118,15 @@ pub trait Decode<B: Boundary>: Sized {
 
     /// Reads `length` values in turn, as a sequence's elements are read, once the budget is charged for them
     /// (ADR-0002). A type whose bytes are its memory reads them all at once.
+    ///
+    /// The vector is made at its whole length at once, which the budget already holds: collecting a `Result` knows no
+    /// lower bound, so it would start small and grow, moving every value read so far each time.
     #[doc(hidden)]
     fn decode_each(input: &mut Reader<'_, B>, length: usize) -> Result<Vec<Self>, DecodeError> {
-        (0..length).map(|_| Self::decode(input)).collect()
+        let mut items = Vec::with_capacity(length);
+        for _ in 0..length {
+            items.push(Self::decode(input)?);
+        }
+        Ok(items)
     }
 }
