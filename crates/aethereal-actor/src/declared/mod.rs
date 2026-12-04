@@ -20,15 +20,17 @@ mod state;
 mod tests;
 
 pub use depends::{Depends, DependsOn, Last, RootIs, RootsHold};
-pub use handles::{Handled, HandledList, Handles, Others, Reached, Received, Receives, Untaken};
+pub use handles::{Handled, HandledList, HandlerKinds, Handles, Others, Reached, Received, Receives, Untaken};
 pub use list::{ByName, Down, Each, Many, One, Pick, Through, TypeList, Whole};
 pub use lists::{At, Lists};
-pub use protocols::{AnsweredAlike, CarriedBy, Carries, Conforms, Covers, HandledBy, Kinds, Listed, Protocol};
+pub use protocols::{
+    AnsweredAlike, CarriedBy, Carries, Conforms, Covers, HandledBy, Kinds, Listed, Protocol, ProtocolDescription,
+};
 pub use spawns::Spawns;
 pub use state::StateSchema;
 
 use crate::{AnsweredWith, ChildOf, Placement, Proving, Relying, Spawner, TypeSegment};
-use aethereal_data::{ActorKey, ActorPath, Keyed, KindId, KindName};
+use aethereal_data::{ActorKey, ActorPath, Keyed, KindDescription, KindId, KindName, TypeName};
 use core::hint;
 use core::marker::PhantomData;
 
@@ -137,7 +139,40 @@ impl Declared {
     pub const fn id(&self) -> KindId {
         self.id
     }
+}
 
+/// Full compile-time description of an actor type `A` for compilers and tools (ADR-0066): its engine [`Declared`]
+/// metadata, its own [`KindDescription`], its `Config` kind description, its key's [`TypeName`], and every message,
+/// answer, stage, and context kind its handlers touch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActorDescription {
+    /// Engine declaration (`Declared::of::<A>()`).
+    pub declared: &'static Declared,
+    /// Actor state kind description (`KindDescription::of::<A>()`).
+    pub actor: KindDescription,
+    /// Config kind description (`KindDescription::of::<A::Config>()`).
+    pub config: KindDescription,
+    /// Actor key's concrete Rust type metadata.
+    pub key: TypeName,
+    /// Described kinds of every handler listed in `A::Handles`.
+    pub handlers: &'static [HandlerKinds],
+}
+
+impl ActorDescription {
+    /// Builds the full description of the actor type `A` at compile time.
+    #[must_use]
+    pub const fn of<A: ChildOf>() -> Self {
+        Self {
+            declared: Declared::of::<A>(),
+            actor: KindDescription::of::<A>(),
+            config: KindDescription::of::<A::Config>(),
+            key: TypeName::of::<A::Key>(),
+            handlers: <A::Handles as HandledList<A>>::DESCRIBED,
+        }
+    }
+}
+
+impl Declared {
     /// The schema of an actor's state, its names included: what its state is read by when it moves onto new code
     /// (ADR-0054).
     #[must_use]

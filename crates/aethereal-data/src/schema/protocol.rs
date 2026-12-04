@@ -72,6 +72,8 @@ impl AnswerKey {
 
 impl Schema for AnswerKey {
     const SHAPE: Shape = KindKey::SHAPE;
+    const RUST_TYPE: crate::RustType =
+        crate::RustType::Named { type_name: crate::TypeName::of::<Self>(), target: None };
 }
 
 impl<B: Boundary> Encode<B> for AnswerKey {

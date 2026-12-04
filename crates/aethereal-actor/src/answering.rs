@@ -14,7 +14,7 @@
 
 use crate::guard::Guard;
 use crate::{Actors, Doing, Kinds};
-use aethereal_data::{Encode, EncodeError, IntoKinds, Kind};
+use aethereal_data::{Encode, EncodeError, IntoKinds, Kind, KindDescription};
 use core::any;
 use core::fmt;
 use core::marker::PhantomData;
@@ -91,6 +91,9 @@ pub trait Answering: Sized {
 /// What a kind is answered with: no kind, `()`, or one kind, `(A,)` (ADR-0017). A request is answered with one kind, so
 /// no other tuple is an answer.
 pub trait Answers: Kinds + sealed::Sealed {
+    /// Full compile-time description of the answered kind, or `None` for a tell (ADR-0066).
+    const DESCRIPTION: Option<KindDescription>;
+
     /// Sends the answer, when it is one, to the asker of the request `doing` handles: what the engine does once the
     /// handler returns.
     ///
@@ -145,6 +148,8 @@ impl<A: Kind + Encode<Actors>> Answering for Reply<A> {
 }
 
 impl Answers for () {
+    const DESCRIPTION: Option<KindDescription> = None;
+
     #[inline]
     fn send<Me, F: Guard<Me>>(self, _: &mut Doing<'_, Me, F>, _: Token) -> Result<(), EncodeError> {
         Ok(())
@@ -152,6 +157,8 @@ impl Answers for () {
 }
 
 impl<A: Kind + Encode<Actors>> Answers for (A,) {
+    const DESCRIPTION: Option<KindDescription> = Some(KindDescription::of::<A>());
+
     #[inline]
     fn send<Me, F: Guard<Me>>(self, doing: &mut Doing<'_, Me, F>, _: Token) -> Result<(), EncodeError> {
         doing.answer_now(&self.0)

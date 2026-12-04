@@ -156,6 +156,20 @@ impl Seat<'_> {
     fn proven<T: Schema>(&mut self, read: impl FnOnce(Refs<'_>) -> Result<T, DecodeError>) -> Result<T, DecodeError> {
         read_proven((self.me, self.table), (self.held.reborrow(), self.asked), read)
     }
+
+    /// Runtime-typed counterpart to [`Self::proven`] for dynamic actors (ADR-0066): always proves any protocol
+    /// reference decoded by `read` without requiring a compile-time `T: Schema`.
+    ///
+    /// # Errors
+    ///
+    /// What `read` fails with, and [`DecodeError::Refused`] when a reference's actor's type does not keep its
+    /// protocol.
+    pub(super) fn proven_dynamic<T>(
+        &mut self,
+        read: impl FnOnce(Refs<'_>) -> Result<T, DecodeError>,
+    ) -> Result<T, DecodeError> {
+        read_proven_any((self.me, self.table), (self.held.reborrow(), self.asked), read)
+    }
 }
 
 /// What `read` reads, a value of `T`, in a turn of the actor `me`, which reads `table`, handed what it does with each
@@ -178,6 +192,15 @@ fn read_proven<T: Schema>(
     if !refers {
         return read(Refs::Refused);
     }
+    read_proven_any((me, table), (held, asked), read)
+}
+
+/// Proves any protocol reference decoded by `read` without statically gating on `Schema::SHAPE` (ADR-0066).
+fn read_proven_any<T>(
+    (me, table): (Seated, &dyn Table),
+    (held, asked): (Reliant<'_>, &mut Asked),
+    read: impl FnOnce(Refs<'_>) -> Result<T, DecodeError>,
+) -> Result<T, DecodeError> {
     let Reliant::Here(held) = held else {
         return read(Refs::Asked { by: me, table });
     };

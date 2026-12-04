@@ -210,13 +210,23 @@ impl<'a> Mail<'a> {
     /// The mail's contents, read as `K`, whose handler it was handed to: the kind is already known to match. Each
     /// protocol reference in them is done with as `refs` says (ADR-0054).
     pub(crate) fn contents<K: Decode<Actors>>(&self, refs: Refs<'_>) -> Result<K, DecodeError> {
+        self.contents_with(refs, K::decode)
+    }
+
+    /// The mail's contents, decoded by `read` over an [`Actors`] reader carrying this mail's pins and reference policy
+    /// (ADR-0014, ADR-0054, ADR-0066).
+    pub(crate) fn contents_with<T>(
+        &self,
+        refs: Refs<'_>,
+        read: impl FnOnce(&mut Reader<'_, Actors>) -> Result<T, DecodeError>,
+    ) -> Result<T, DecodeError> {
         let mut budget = Budget::new(self.limit);
         #[cfg(feature = "std")]
         let offers = ActorsReader::of(self.pins, refs);
         #[cfg(not(feature = "std"))]
         let offers = ActorsReader::of(refs);
         let mut reader = Reader::<Actors>::new(self.bytes, &mut budget, offers);
-        let contents = K::decode(&mut reader)?;
+        let contents = read(&mut reader)?;
         let trailing = reader.input().len();
         let is_whole = trailing == 0;
         if is_whole {

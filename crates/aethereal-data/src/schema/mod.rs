@@ -3,6 +3,7 @@
 mod named_fields;
 mod nodes;
 mod protocol;
+mod rust_type;
 mod same_layout;
 #[cfg(test)]
 mod tests;
@@ -10,6 +11,7 @@ mod tests;
 pub use named_fields::{FieldBytes, NamedFields, NamedSchema, NamedValue};
 pub use nodes::{FieldNode, FieldsNode, SchemaFault, SchemaNode, SchemaNodes, VariantNode};
 pub use protocol::{AnswerKey, Answered, ProtocolSet};
+pub use rust_type::{FieldType, KindDescription, RustType, TypeName, VariantFields, VariantType};
 
 use crate::Plain;
 
@@ -206,6 +208,8 @@ pub enum Fields {
 pub trait Schema {
     /// The type's shape in the schema vocabulary (ADR-0003).
     const SHAPE: Shape;
+    /// The type's concrete Rust type metadata, outside wire identity hashing (ADR-0066).
+    const RUST_TYPE: RustType = RustType::Shape;
     /// The shape of a sequence of this type (ADR-0004: `Vec<u8>` is `Bytes`).
     #[doc(hidden)]
     const SEQUENCE: Shape = Shape::Sequence(&Self::SHAPE);

@@ -503,6 +503,7 @@ impl Hash for Str {
 
 impl Schema for Str {
     const SHAPE: Shape = Shape::String;
+    const RUST_TYPE: crate::RustType = crate::RustType::Str;
 }
 
 impl<B: Boundary> Encode<B> for Str {

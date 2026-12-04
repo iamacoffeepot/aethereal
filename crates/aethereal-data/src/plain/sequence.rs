@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 
 impl<T: Schema> Schema for Vec<T> {
     const SHAPE: Shape = T::SEQUENCE;
+    const RUST_TYPE: crate::RustType = crate::RustType::Vec(&T::RUST_TYPE);
 }
 
 impl<B: Boundary, T: Encode<B> + Element<B>> Encode<B> for Vec<T> {
@@ -33,6 +34,7 @@ impl<B: Boundary, T> Element<B> for Vec<T> {}
 
 impl<T: Schema> Schema for VecDeque<T> {
     const SHAPE: Shape = T::SEQUENCE;
+    const RUST_TYPE: crate::RustType = crate::RustType::VecDeque(&T::RUST_TYPE);
 }
 
 impl<B: Boundary, T: Encode<B> + Element<B>> Encode<B> for VecDeque<T> {
@@ -62,6 +64,7 @@ impl<T: Schema, const LENGTH: usize> Schema for [T; LENGTH] {
         #[allow(clippy::cast_possible_truncation, reason = "the assertion above proves LENGTH fits in u32")]
         Shape::Array { element: &T::SHAPE, length: LENGTH as u32 }
     };
+    const RUST_TYPE: crate::RustType = crate::RustType::Array { element: &T::RUST_TYPE, length: LENGTH };
 }
 
 impl<B: Boundary, T: Encode<B>, const LENGTH: usize> Encode<B> for [T; LENGTH] {

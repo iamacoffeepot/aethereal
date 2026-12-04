@@ -16,6 +16,7 @@ impl Schema for Duration {
             Field { name: "nanos", shape: Shape::Integer(Integer::U32) },
         ],
     };
+    const RUST_TYPE: crate::RustType = crate::RustType::Duration;
 }
 
 impl<B: Boundary> Encode<B> for Duration {

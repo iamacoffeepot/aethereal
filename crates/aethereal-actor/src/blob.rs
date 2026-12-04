@@ -397,6 +397,8 @@ mod pinned {
             name: "Bytes",
             fields: &[Field { name: "engine", shape: u32::SHAPE }, Field { name: "id", shape: u64::SHAPE }],
         };
+        const RUST_TYPE: aethereal_data::RustType =
+            aethereal_data::RustType::Named { type_name: aethereal_data::TypeName::of::<Self>(), target: None };
     }
 
     /// An actor's state holds its references as their ids, and the bytes keep a pin on each one's blob beside them
@@ -506,6 +508,8 @@ mod pinned {
             name: "Utf8",
             fields: &[Field { name: "engine", shape: u32::SHAPE }, Field { name: "id", shape: u64::SHAPE }],
         };
+        const RUST_TYPE: aethereal_data::RustType =
+            aethereal_data::RustType::Named { type_name: aethereal_data::TypeName::of::<Self>(), target: None };
     }
 
     /// Written, and read back, as its pin is: the bytes keep a pin on its blob beside them, as they do a [`Bytes`]'s.

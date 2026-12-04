@@ -412,6 +412,8 @@ impl Schema for JobId {
         name: "JobId",
         fields: &[Field { name: "sender", shape: u64::SHAPE }, Field { name: "count", shape: u64::SHAPE }],
     };
+    const RUST_TYPE: aethereal_data::RustType =
+        aethereal_data::RustType::Named { type_name: aethereal_data::TypeName::of::<Self>(), target: None };
 }
 
 impl Encode<Within> for JobId {

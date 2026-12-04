@@ -4,12 +4,13 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote, quote_spanned};
 use syn::spanned::Spanned;
 
-use super::{Codec, Declaration, Derive, decode_binding, encode_call, impls, shape_field};
+use super::{Codec, Declaration, Derive, decode_binding, encode_call, impls, rust_type_field, shape_field};
 use syn::{Attribute, DataEnum, DeriveInput, FieldsNamed, FieldsUnnamed, LitInt, Token, Type, Variant};
 
 /// One variant's three emitted pieces.
 struct Built {
     shape: TokenStream2,
+    rust_type: TokenStream2,
     encode_arm: TokenStream2,
     decode_arm: TokenStream2,
 }
@@ -28,6 +29,7 @@ pub fn expand(
     }
 
     let mut shapes = Vec::new();
+    let mut rust_types = Vec::new();
     let mut encodes = Vec::new();
     let mut decodes = Vec::new();
     let mut used: Vec<u32> = Vec::new();
@@ -46,6 +48,7 @@ pub fn expand(
 
         let built = build_variant(variant, selector)?;
         shapes.push(built.shape);
+        rust_types.push(built.rust_type);
         encodes.push(built.encode_arm);
         decodes.push(built.decode_arm);
     }
@@ -53,16 +56,28 @@ pub fn expand(
     let all_fields = data.variants.iter().flat_map(|variant| variant.fields.iter());
     let field_types: Vec<&Type> = all_fields.map(|field| &field.ty).collect();
 
-    Ok(impls(input, &field_types, &codec(input, &shapes, &encodes, &decodes), derive, declaration))
+    Ok(impls(input, &field_types, &codec(input, &shapes, &rust_types, &encodes, &decodes), derive, declaration))
 }
 
 /// The enum's shape and the bodies of its codec.
-fn codec(input: &DeriveInput, shapes: &[TokenStream2], encodes: &[TokenStream2], decodes: &[TokenStream2]) -> Codec {
+fn codec(
+    input: &DeriveInput,
+    shapes: &[TokenStream2],
+    rust_types: &[TokenStream2],
+    encodes: &[TokenStream2],
+    decodes: &[TokenStream2],
+) -> Codec {
     let type_name = input.ident.to_string();
     let shape = quote! {
         ::aethereal_data::Shape::Enum {
             name: #type_name,
             variants: &[ #( #shapes ),* ],
+        }
+    };
+    let rust_type = quote! {
+        ::aethereal_data::RustType::Enum {
+            type_name: ::aethereal_data::TypeName::of::<Self>(),
+            variants: &[ #( #rust_types ),* ],
         }
     };
     let encode = quote! {
@@ -81,7 +96,7 @@ fn codec(input: &DeriveInput, shapes: &[TokenStream2], encodes: &[TokenStream2],
         }
     };
 
-    Codec { shape, encode, decode }
+    Codec { shape, rust_type, encode, decode }
 }
 
 /// The variant's selector: its position unless `#[plain(selector = N)]` says otherwise.
@@ -153,6 +168,7 @@ fn build_named(variant: &Variant, selector: u32, fields: &FieldsNamed) -> syn::R
     let name = &variant.ident;
     let variant_name = name.to_string();
     let mut shape_fields = Vec::new();
+    let mut rust_type_fields = Vec::new();
     let mut encode_statements = Vec::new();
     let mut decode_bindings = Vec::new();
     let mut build_fields = Vec::new();
@@ -167,12 +183,14 @@ fn build_named(variant: &Variant, selector: u32, fields: &FieldsNamed) -> syn::R
         let field_name = field_ident.to_string();
         let decode_ident = format_ident!("__field{position}");
         let shape = shape_field(&field_name, field_type);
+        let rust_type = rust_type_field(&field_name, field_type);
         let access = quote! { #field_ident };
         let encode = encode_call(&access, field_type);
         let binding = decode_binding(&decode_ident, field_type);
         let build = quote! { #field_ident: #decode_ident };
 
         shape_fields.push(shape);
+        rust_type_fields.push(rust_type);
         encode_statements.push(encode);
         decode_bindings.push(binding);
         build_fields.push(build);
@@ -184,6 +202,13 @@ fn build_named(variant: &Variant, selector: u32, fields: &FieldsNamed) -> syn::R
             name: #variant_name,
             selector: #selector,
             fields: ::aethereal_data::Fields::Named(&[ #( #shape_fields ),* ]),
+        }
+    };
+    let rust_type = quote! {
+        ::aethereal_data::VariantType {
+            name: #variant_name,
+            selector: #selector,
+            fields: ::aethereal_data::VariantFields::Named(&[ #( #rust_type_fields ),* ]),
         }
     };
     let encode_arm = quote! {
@@ -198,7 +223,7 @@ fn build_named(variant: &Variant, selector: u32, fields: &FieldsNamed) -> syn::R
             ::core::result::Result::Ok(Self::#name { #( #build_fields ),* })
         }
     };
-    let built = Built { shape, encode_arm, decode_arm };
+    let built = Built { shape, rust_type, encode_arm, decode_arm };
 
     Ok(built)
 }
@@ -216,6 +241,13 @@ fn build_unnamed(variant: &Variant, selector: u32, fields: &FieldsUnnamed) -> Bu
                 fields: ::aethereal_data::Fields::Unnamed(&[]),
             }
         };
+        let rust_type = quote! {
+            ::aethereal_data::VariantType {
+                name: #variant_name,
+                selector: #selector,
+                fields: ::aethereal_data::VariantFields::Unnamed(&[]),
+            }
+        };
         let encode_arm = quote! {
             Self::#name () => {
                 ::aethereal_data::__derive::write_selector(::aethereal_data::Writer::bytes(out), #selector);
@@ -224,12 +256,13 @@ fn build_unnamed(variant: &Variant, selector: u32, fields: &FieldsUnnamed) -> Bu
         let decode_arm = quote! {
             #selector => ::core::result::Result::Ok(Self::#name ())
         };
-        let built = Built { shape, encode_arm, decode_arm };
+        let built = Built { shape, rust_type, encode_arm, decode_arm };
 
         return built;
     }
 
     let mut shapes = Vec::new();
+    let mut rust_types = Vec::new();
     let mut encodes = Vec::new();
     let mut decodes = Vec::new();
     let mut encode_idents = Vec::new();
@@ -240,11 +273,13 @@ fn build_unnamed(variant: &Variant, selector: u32, fields: &FieldsUnnamed) -> Bu
         let encode_ident = format_ident!("__field{position}");
         let decode_ident = format_ident!("__field{position}");
         let shape = quote_spanned! { field_type.span() => <#field_type as ::aethereal_data::Schema>::SHAPE };
+        let rust_type = quote_spanned! { field_type.span() => &<#field_type as ::aethereal_data::Schema>::RUST_TYPE };
         let access = quote! { #encode_ident };
         let encode = encode_call(&access, field_type);
         let binding = decode_binding(&decode_ident, field_type);
 
         shapes.push(shape);
+        rust_types.push(rust_type);
         encodes.push(encode);
         decodes.push(binding);
         encode_idents.push(encode_ident);
@@ -261,6 +296,13 @@ fn build_unnamed(variant: &Variant, selector: u32, fields: &FieldsUnnamed) -> Bu
             fields: ::aethereal_data::Fields::Unnamed(&[ #( #shapes ),* ]),
         }
     };
+    let rust_type = quote! {
+        ::aethereal_data::VariantType {
+            name: #variant_name,
+            selector: #selector,
+            fields: ::aethereal_data::VariantFields::Unnamed(&[ #( #rust_types ),* ]),
+        }
+    };
     let encode_arm = quote! {
         Self::#name (#( #pattern_idents ),*) => {
             ::aethereal_data::__derive::write_selector(::aethereal_data::Writer::bytes(out), #selector);
@@ -273,7 +315,7 @@ fn build_unnamed(variant: &Variant, selector: u32, fields: &FieldsUnnamed) -> Bu
             ::core::result::Result::Ok(Self::#name (#( #build_idents ),*))
         }
     };
-    Built { shape, encode_arm, decode_arm }
+    Built { shape, rust_type, encode_arm, decode_arm }
 }
 
 /// A unit variant's pieces: the selector alone.
@@ -287,6 +329,13 @@ fn build_unit(variant: &Variant, selector: u32) -> Built {
             fields: ::aethereal_data::Fields::Unnamed(&[]),
         }
     };
+    let rust_type = quote! {
+        ::aethereal_data::VariantType {
+            name: #variant_name,
+            selector: #selector,
+            fields: ::aethereal_data::VariantFields::Unnamed(&[]),
+        }
+    };
     let encode_arm = quote! {
         Self::#name => {
             ::aethereal_data::__derive::write_selector(::aethereal_data::Writer::bytes(out), #selector);
@@ -296,5 +345,5 @@ fn build_unit(variant: &Variant, selector: u32) -> Built {
         #selector => ::core::result::Result::Ok(Self::#name)
     };
 
-    Built { shape, encode_arm, decode_arm }
+    Built { shape, rust_type, encode_arm, decode_arm }
 }

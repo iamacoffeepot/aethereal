@@ -617,6 +617,36 @@ impl Seat<'_> {
         Ok(())
     }
 
+    /// Sends pre-encoded ADR-0002 bytes `raw` of kind `kind` to `to`, tied as `tie` says and due as `due` says
+    /// (ADR-0066).
+    /// Encodes a message of `kind` with `write` over an [`Actors`] writer and queues it for `to` (ADR-0066).
+    pub(super) fn write_with_after(
+        &mut self,
+        to: Seated,
+        kind: KindId,
+        write: impl FnOnce(&mut Writer<'_, Actors>) -> Result<(), EncodeError>,
+        is_like_last: bool,
+        tie: Tie,
+        due: Due,
+    ) -> Result<(), EncodeError> {
+        let bytes = self.encode_with(write)?;
+        self.carry(to)?;
+        self.sent += 1;
+        if is_like_last
+            && let Some(last) = self.asked.buffers.mailed.last_mut()
+            && last.count + u64::from(last.bytes.pieces()) == self.sent
+            && last.tie.is_tell()
+            && let Some(joined) = last.bytes.joined(bytes)
+        {
+            last.bytes = joined;
+            return Ok(());
+        }
+        let sent_as = SentAs::Actor(self.declared);
+        self.asked.buffers.mailed.push(Mailed { by: self.me, sent_as, to, count: self.sent, kind, bytes, tie, due });
+
+        Ok(())
+    }
+
     /// Encodes `mail` once and sends it to each of `to`, which this actor reaches as each is: one a typed reference
     /// proves. Each is its own piece of mail, with its own count, in the order `to` gives, as if each were sent alone;
     /// all of them read the one copy of its bytes, and of the pins it holds.
@@ -648,19 +678,26 @@ impl Seat<'_> {
     /// Writes `mail` into the worker's arena, with the pins on the blobs it refers to, and answers where it lies. The
     /// tickets of the resources it holds are noted, for [`Self::carry`].
     pub(super) fn encode<K: Kind + Encode<Actors>>(&mut self, mail: &K) -> Result<Payload, EncodeError> {
+        self.encode_with(|out| mail.encode(out))
+    }
+
+    pub(super) fn encode_with(
+        &mut self,
+        write: impl FnOnce(&mut Writer<'_, Actors>) -> Result<(), EncodeError>,
+    ) -> Result<Payload, EncodeError> {
         #[cfg(feature = "std")]
         let carrying = &mut self.asked.carrying;
         #[cfg(feature = "std")]
         let bytes = self.asked.arena.write_holding(|bytes, held| {
             let mut out = Writer::<Actors>::appending(bytes, ActorsWriter::carrying(held, carrying));
-            let written = mail.encode(&mut out);
+            let written = write(&mut out);
 
             (out.into_bytes(), written)
         });
         #[cfg(not(feature = "std"))]
         let bytes = self.asked.arena.write(|bytes| {
             let mut out = Writer::<Actors>::appending(bytes, ActorsWriter::new());
-            let written = mail.encode(&mut out);
+            let written = write(&mut out);
 
             (out.into_bytes(), written)
         });
