@@ -6,12 +6,14 @@ use crate::Headless;
 use crate::blocking::{BlockingPool, Errand};
 use aethereal_actor::Service;
 use aethereal_data::Digest;
+use aethereal_data::Str;
 use aethereal_store::{
-    Copying, DropName, Keeping, Launching, RecordFile, Recounting, Stockroom, Store, StoreSettings, Uncopied, Unkept,
+    Copying, DropName, Keeping, LaunchCopy, Launching, RecordFile, Recounting, Stockroom, Store, StoreSettings,
+    Uncopied, Unkept,
 };
 use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -51,10 +53,10 @@ impl StoreDirectory {
 }
 
 impl Stockroom for StoreDirectory {
-    fn copy(&self, path: String, most_bytes: u64) -> Copying<'_> {
+    fn copy(&self, path: Str, most_bytes: u64) -> Copying<'_> {
         let root = self.root.clone();
         let number = self.next_copy.fetch_add(1, Ordering::Relaxed);
-        let copying = self.errands.ask(move || disk::copy(&root, &PathBuf::from(path), most_bytes, number));
+        let copying = self.errands.ask(move || disk::copy(&root, Path::new(path.as_str()), most_bytes, number));
 
         Box::pin(async move { copying.await.unwrap_or(Err(Uncopied::Failed)) })
     }
@@ -100,9 +102,9 @@ impl Stockroom for StoreDirectory {
         Box::pin(async move { pruning.await.unwrap_or(Err(Unkept)) })
     }
 
-    fn launch(&self, hash: Digest, copy: String) -> Launching<'_> {
+    fn launch(&self, hash: Digest, copy: LaunchCopy) -> Launching<'_> {
         let root = self.root.clone();
-        let launching = self.errands.ask(move || disk::launch(&root, hash, &copy));
+        let launching = self.errands.ask(move || disk::launch(&root, hash, copy.as_str()));
 
         Box::pin(async move { launching.await.unwrap_or(Err(Unkept)) })
     }
@@ -121,7 +123,7 @@ impl Stockroom for StoreDirectory {
         Box::pin(async move { placing.await.unwrap_or(Err(Unkept)) })
     }
 
-    fn unlaunch(&self, copies: Vec<String>, codes: Vec<u64>) -> Keeping<'_> {
+    fn unlaunch(&self, copies: Vec<LaunchCopy>, codes: Vec<u64>) -> Keeping<'_> {
         let root = self.root.clone();
         let unlaunching = self.errands.ask(move || disk::unlaunch(&root, &copies, &codes));
 

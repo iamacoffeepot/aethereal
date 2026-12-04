@@ -2,8 +2,7 @@
 #![allow(clippy::disallowed_methods, reason = "the native host's store owns its directory on disk (ADR-0039)")]
 
 use aethereal_data::Digest;
-
-use aethereal_store::{Copied, NamesFile, RecordFile, Shelf, Uncopied, Unkept, module_file};
+use aethereal_store::{Copied, LaunchCopy, NamesFile, RecordFile, Shelf, Uncopied, Unkept, module_file};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -419,11 +418,11 @@ fn place_one(source: &Path, code: &Path, file: &Path, hash: Digest) -> io::Resul
 /// Removes each of the launch copies `copies` from `running/`, and the `Code` of each launch `codes` numbers, with all
 /// it holds, in the store at `root`. One already gone is not missed; any other that is not removed is told once all
 /// have been tried.
-pub fn unlaunch(root: &Path, copies: &[String], codes: &[u64]) -> Result<(), Unkept> {
+pub fn unlaunch(root: &Path, copies: &[LaunchCopy], codes: &[u64]) -> Result<(), Unkept> {
     let running = root.join(RUNNING);
     let mut kept = false;
     for copy in copies {
-        let removed = fs::remove_file(running.join(copy));
+        let removed = fs::remove_file(running.join(copy.as_str()));
         let is_left = removed.is_err_and(|error| error.kind() != ErrorKind::NotFound);
         kept |= is_left;
     }

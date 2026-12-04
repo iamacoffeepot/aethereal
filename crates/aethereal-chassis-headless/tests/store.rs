@@ -5,8 +5,9 @@
 use aethereal_actor::Held as Debt;
 use aethereal_actor::{Answered, Fault, Later, Turn, actor, path};
 use aethereal_chassis_headless::Headless;
-use aethereal_data::Digest;
-use aethereal_data::{Bound, Budget, DecodeError, FilePath, Plain, Schema, SchemaNodes, from_bytes, from_json};
+use aethereal_data::{
+    Bound, Budget, DecodeError, Digest, FilePath, Plain, Schema, SchemaNodes, Str, from_bytes, from_json,
+};
 use aethereal_store::{
     Binary, CheckIn, CheckedIn, Entry, Held, Hold, Launch, Launched, ListStored, Pin, Pinned, Place, Placed, Store,
     StoreName, StoreSettings, StoredBinary, module_file,
@@ -112,7 +113,7 @@ fn store(settings: StoreSettings) -> Result<Harness<Headless>, Unheard> {
 /// What checking `path` in under `under` comes to.
 fn check_in(harness: &mut Harness<Headless>, path: &str, under: &str) -> Result<CheckedIn, Unheard> {
     let store = harness.root::<Store>();
-    let asked = harness.ask(store, &CheckIn { path: String::from(path), name: name(under) })?;
+    let asked = harness.ask(store, &CheckIn { path: Str::copy_str(path), name: name(under) })?;
     let Answered::Yes(checked_in) = harness.answer(asked)? else {
         panic!("the store answers a check-in");
     };
@@ -164,7 +165,7 @@ fn launched(harness: &mut Harness<Headless>, binary: &Binary) -> Result<(PathBuf
         panic!("{binary:?} is launched");
     };
 
-    Ok((PathBuf::from(program), hash))
+    Ok((PathBuf::from(program.as_str()), hash))
 }
 
 /// Waits until every write the store has asked of its stockroom is done. The store runs its stockroom's jobs one at a
@@ -579,7 +580,7 @@ fn a_launch_holds_its_build_until_the_asker_ends_and_then_its_copy_and_code_go()
     else {
         panic!("the harness's launch is made");
     };
-    assert!(PathBuf::from(&code).is_dir(), "the launch's `Code` is made");
+    assert!(PathBuf::from(code.as_str()).is_dir(), "the launch's `Code` is made");
     let held = entries(&mut harness)?.into_iter().find(|entry| entry.hash == launched_hash).map(|entry| entry.held);
     assert_eq!(held, Some(true), "the launched entry is listed held");
 
@@ -592,10 +593,10 @@ fn a_launch_holds_its_build_until_the_asker_ends_and_then_its_copy_and_code_go()
     harness.settle();
     written(&mut harness, &dir)?;
 
-    assert!(!PathBuf::from(&program).exists(), "the ended asker's launch copy is removed");
-    assert!(!PathBuf::from(&code).exists(), "the ended asker's `Code` is removed");
-    assert!(PathBuf::from(&kept_program).exists(), "the live asker's launch copy stays");
-    assert!(PathBuf::from(&kept_code).is_dir(), "the live asker's `Code` stays");
+    assert!(!PathBuf::from(program.as_str()).exists(), "the ended asker's launch copy is removed");
+    assert!(!PathBuf::from(code.as_str()).exists(), "the ended asker's `Code` is removed");
+    assert!(PathBuf::from(kept_program.as_str()).exists(), "the live asker's launch copy stays");
+    assert!(PathBuf::from(kept_code.as_str()).is_dir(), "the live asker's `Code` stays");
     let (fits, _) = stored(&mut harness, &dir.path("c"), "y")?;
     assert_eq!(hashes(&mut harness)?, vec![fits, named], "once its asker ended, the launched entry was pruned");
 
@@ -718,9 +719,9 @@ fn placing_a_module_copies_it_as_its_hash_and_does_not_hold_it_past_the_copy() -
     assert_eq!(placed, Placed::Ready { paths: vec![expected_path] });
     assert_eq!(missing, Placed::NotStored { modules: vec![Binary::Named(name("absent"))] });
     assert_eq!(wrong, Placed::NotLaunched);
-    let placed_file = PathBuf::from(&code).join(module_file(v1));
+    let placed_file = PathBuf::from(code.as_str()).join(module_file(v1));
     assert_eq!(fs::read(&placed_file).ok(), Some(b"guest-v1".to_vec()));
-    assert!(!PathBuf::from(&code).join(module_file(v2)).exists(), "a refused batch places nothing");
+    assert!(!PathBuf::from(code.as_str()).join(module_file(v2)).exists(), "a refused batch places nothing");
     let v1_held = entries(&mut harness)?.into_iter().find(|entry| entry.hash == v1).map(|entry| entry.held);
     assert_eq!(v1_held, Some(false), "a placed module is not held once copied");
 

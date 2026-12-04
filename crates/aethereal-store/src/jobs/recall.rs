@@ -1,6 +1,6 @@
 //! The job that removes launch copies and their `Code`, once their asker has ended (ADR-0040).
 
-use crate::Stockroom;
+use crate::{LaunchCopy, Stockroom};
 use aethereal_actor::{Fault, Job, Runner, Running};
 use aethereal_data::Plain;
 
@@ -9,7 +9,7 @@ use aethereal_data::Plain;
 #[kind(name = "aether.store.recall")]
 pub struct Recall {
     /// The launch copies' file names.
-    pub copies: Vec<String>,
+    pub copies: Vec<LaunchCopy>,
     /// The launches' numbers, which name their `Code`.
     pub codes: Vec<u64>,
 }

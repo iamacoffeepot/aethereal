@@ -6,7 +6,7 @@ use aethereal_actor::{Answered, ProtocolRef};
 use aethereal_chassis_headless::Headless;
 use aethereal_data::Digest;
 use aethereal_data::{
-    Budget, JsonValue, Plain, Schema, SchemaNodes, from_bytes, from_json, read_json, to_bytes, to_json,
+    Budget, JsonValue, Plain, Schema, SchemaNodes, Str, from_bytes, from_json, read_json, to_bytes, to_json,
 };
 use aethereal_store::{
     CheckIn, DEFAULT_LIST_LIMIT, Entry, Held, Hold, ListStored, Pin, Store, StoreName, StoreSettings, StoreTools,
@@ -131,7 +131,7 @@ fn refusal(called: Answered<Called>) -> String {
 
 /// The input of `check_in` for `path` under `under`.
 fn check_in_input(path: String, under: &str) -> CheckIn {
-    CheckIn { path, name: name(under) }
+    CheckIn { path: Str::from_owned(path), name: name(under) }
 }
 
 /// What `check_in` answers of `path` under `name`, which the test expects to be stored.

@@ -1,9 +1,9 @@
 //! The host's stockroom, where the store's bytes and records are kept: a service the host serves its jobs (ADR-0034,
 //! ADR-0039).
 
+use crate::{DropName, LaunchCopy};
 use aethereal_data::Digest;
-
-use crate::DropName;
+use aethereal_data::Str;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -79,7 +79,7 @@ pub type Launching<'a> = Pin<Box<dyn Future<Output = Result<String, Unkept>> + '
 pub trait Stockroom: Send + Sync {
     /// Copies the file at `path` in, hashing it as it copies: only a regular file of at most `most_bytes`. A copy of
     /// bytes already kept is let go, and the entry kept.
-    fn copy(&self, path: String, most_bytes: u64) -> Copying<'_>;
+    fn copy(&self, path: Str, most_bytes: u64) -> Copying<'_>;
 
     /// Copies the file named `file` in the drop box of the session numbered `session` in, as [`copy`](Self::copy)
     /// does, never following a link: what is at that name is copied only when it is itself a regular file
@@ -106,7 +106,7 @@ pub trait Stockroom: Send + Sync {
     /// Copies the entry `hash` to the launch copy named `copy`, marked executable where the host marks files so, and
     /// answers its absolute path. `copy` is one plain file name, which the store makes unique among the launch copies
     /// it has not removed; a file already of that name, which a removal missed, is replaced.
-    fn launch(&self, hash: Digest, copy: String) -> Launching<'_>;
+    fn launch(&self, hash: Digest, copy: LaunchCopy) -> Launching<'_>;
 
     /// Makes the `Code` of the launch numbered `launch`, empty, replacing whatever a removal missed there, and answers
     /// its absolute path.
@@ -119,5 +119,5 @@ pub trait Stockroom: Send + Sync {
 
     /// Removes the launch copies `copies` name, and the `Code` of each launch `codes` numbers, with all it holds. One
     /// already gone, or never made, is not missed.
-    fn unlaunch(&self, copies: Vec<String>, codes: Vec<u64>) -> Keeping<'_>;
+    fn unlaunch(&self, copies: Vec<LaunchCopy>, codes: Vec<u64>) -> Keeping<'_>;
 }
