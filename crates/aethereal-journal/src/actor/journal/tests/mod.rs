@@ -1,10 +1,9 @@
 //! The journal's root, on a desk whose jobs run inline over an in-memory vault, but those the test holds back to let go
 //! in its own time (ADR-0036, ADR-0063).
 
-mod memory;
-
 use super::*;
 use crate::actor::jobs::{Commit, Open};
+use crate::actor::memory::{Broken, Memory};
 use crate::samples::{Count, CountWide, Report, reference};
 use crate::{
     Batch, Blob, Cause, Causes, Entry, Head, HeadBinding, Heads, JournalSettings, Ref, Stored, Symbol, Text, Vault,
@@ -14,7 +13,6 @@ use aethereal_actor::{JobId, JobType, Service, Services, WallTime, path};
 use aethereal_data::{Budget, Encode, FieldBytes, Kind, NamedFields, NamedSchema, Plain, Schema, from_bytes, to_bytes};
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, Jobs, Taken, Unbuilt};
-use memory::{Broken, Memory};
 use std::collections::VecDeque;
 use std::string::String;
 use std::sync::{Arc, Mutex, PoisonError};

@@ -9,7 +9,7 @@
 //! which check the event is of `P`, by its name, and each reference of `P`'s kind.
 
 use crate::{Program, ProgramName};
-use aethereal_data::{Kind, Plain};
+use aethereal_data::{Key, Kind, Plain};
 use aethereal_journal::{Blob, ErasedRef, Ref, Seq};
 use alloc::string::String;
 
@@ -25,6 +25,9 @@ pub struct ProgramRef {
     /// The program's name in its bundle.
     pub name: ProgramName,
 }
+
+/// A set of program references, or a map keyed by them, is written in the order of their bundle, then their name.
+impl Key for ProgramRef {}
 
 impl ProgramRef {
     /// The program `P` in the bundle `bundle`.

@@ -3,7 +3,7 @@
 
 use super::{FoldError, read};
 use crate::{Fault, Memoized, Requested, Transition};
-use aethereal_data::Kind;
+use aethereal_data::{Kind, Plain};
 use aethereal_journal::{Cause, Entry, Seq};
 use alloc::collections::BTreeMap;
 
@@ -13,7 +13,7 @@ use alloc::collections::BTreeMap;
 /// What is left once a driver has caught up to the log's head is the work a stop or a restart cut off. A terminal entry
 /// is matched to its request by its cause alone, and one that names no open request, as a second answer to one does,
 /// changes nothing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
 pub struct Pending {
     cursor: Seq,
     open: BTreeMap<Seq, Requested>,

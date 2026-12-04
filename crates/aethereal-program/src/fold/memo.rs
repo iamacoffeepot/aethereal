@@ -2,7 +2,7 @@
 
 use super::{FoldError, read};
 use crate::{ProgramRef, Transition};
-use aethereal_data::Kind;
+use aethereal_data::{Kind, Plain};
 use aethereal_journal::{Entry, ErasedRef, Seq};
 use alloc::collections::BTreeMap;
 
@@ -16,10 +16,11 @@ use alloc::collections::BTreeMap;
 ///
 /// Every transition is folded, of any program: whether its program is pure, which its bundle's manifest says, is the
 /// asker's to check before it reuses a result.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
 pub struct Memo {
     cursor: Seq,
-    results: BTreeMap<(ProgramRef, ErasedRef), (Seq, ErasedRef)>,
+    /// Each program's results, by its input.
+    results: BTreeMap<ProgramRef, BTreeMap<ErasedRef, (Seq, ErasedRef)>>,
 }
 
 impl Memo {
@@ -42,7 +43,7 @@ impl Memo {
 
         if entry.kind_key == Transition::KEY {
             let Transition { program, input, result } = read::<Transition>(seq, entry)?;
-            self.results.entry((program, input)).or_insert((seq, result));
+            self.results.entry(program).or_default().entry(input).or_insert((seq, result));
         }
 
         self.cursor = seq;
@@ -52,7 +53,7 @@ impl Memo {
     /// The position of the transition that ran `program` on `input`, and the result it made.
     #[must_use]
     pub fn get(&self, program: &ProgramRef, input: ErasedRef) -> Option<(Seq, ErasedRef)> {
-        self.results.get(&(*program, input)).copied()
+        self.results.get(program).and_then(|results| results.get(&input)).copied()
     }
 }
 

@@ -16,6 +16,8 @@ default = ["actor"]
 # The root that keeps the ledger, its vault, jobs, mail, and settings, and the actor boundaries' writers. Without it,
 # the crate is the ledger's vocabulary and folds over `aethereal-data` alone, as a program guest builds it (ADR-0064).
 actor = ["dep:aethereal-actor"]
+# A vault kept in memory, for the tests of crates that run the journal over one: in this crate's own tests too.
+memory = ["actor"]
 
 [dev-dependencies]
 # The tests run the root on a desk whose jobs run inline over an in-memory vault (ADR-0036).
