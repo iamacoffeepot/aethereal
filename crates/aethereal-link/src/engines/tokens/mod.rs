@@ -7,7 +7,7 @@ use super::{Spawn, SpawnEngine, Spawned};
 use crate::{Token, Trust};
 use aethereal_actor::{ActorRef, Held, Time};
 use aethereal_data::Digest;
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, Str};
 use aethereal_store::Binary;
 use aethereal_tools::Caller;
 use core::time::Duration;
@@ -35,7 +35,7 @@ pub struct MintFor {
 #[kind(name = "aether.link.minted")]
 pub struct Minted {
     pub token: Token,
-    pub args: Vec<String>,
+    pub args: Vec<Str>,
 }
 
 /// Asks `Engines`, by an engine whose `Hello` brought `token`, to take the token out of its table, answered with what

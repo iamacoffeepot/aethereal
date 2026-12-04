@@ -2,7 +2,7 @@
 
 use crate::{ExitStatus, Exited, Launcher};
 use aethereal_actor::{Fault, Job, Runner, Running};
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str};
 
 /// Waits for the program numbered `process` to exit, through the host's launcher, which waits on a thread of its own
 /// and wakes it. Private to this crate, so no actor but the program's [`Process`](crate::Process) takes its exit.
@@ -22,7 +22,7 @@ pub struct Waiting;
 #[kind(name = "aether.process.waited")]
 pub enum Waited {
     /// The program exited: how, and the head and tail of its stderr.
-    Exited { status: ExitStatus, stderr: String },
+    Exited { status: ExitStatus, stderr: Str },
     /// The host serves no launcher, or its launcher could not tell the exit.
     Lost,
 }

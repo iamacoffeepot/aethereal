@@ -3,7 +3,7 @@
 use crate::jobs::{Launch, Launched, Launching, Raise, Raised, Raising};
 use crate::{Environment, Exits, Invocation, Pipe, PipeConfig, Process, ProcessConfig, Signal, Stdio};
 use aethereal_actor::{ActorRef, Answered, Fault, Held, Later, Level, ProtocolRef, Spawn, Turn, actor};
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, Str};
 use aethereal_tcp::Shut;
 use std::collections::BTreeMap;
 use std::fmt::Debug;
@@ -14,8 +14,8 @@ use std::fmt::Debug;
 #[derive(Debug, Bound)]
 #[kind(name = "aether.process.start")]
 pub struct Start {
-    pub program: String,
-    pub args: Vec<String>,
+    pub program: Str,
+    pub args: Vec<Str>,
     pub environment: Environment,
     pub stdin: Stdio,
     pub stdout: Stdio,

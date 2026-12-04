@@ -4,7 +4,7 @@
 use super::{Engines, PlaceModules, Placing, Spawn};
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, JobId, Level, Reply, Sleep, Slept, Turn, actor, path};
 use aethereal_data::Digest;
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_process::{Environment, Exited, Process, Processes, Start, Started, Stdio, Stop};
 use aethereal_store::{Binary, Launch, Launched, Place, Placed, Store};
 use core::mem;
@@ -16,7 +16,7 @@ use core::time::Duration;
 #[kind(name = "aether.link.spawned_config")]
 pub struct SpawnedConfig {
     pub binary: Binary,
-    pub args: Vec<String>,
+    pub args: Vec<Str>,
     pub link_within_millis: u64,
 }
 
@@ -56,7 +56,7 @@ pub struct Patience;
 enum Stage {
     /// The store is asked for a launch copy, started with `args` once it is made, and given `link_within_millis` to
     /// link once it starts.
-    Fetching { args: Vec<String>, link_within_millis: u64 },
+    Fetching { args: Vec<Str>, link_within_millis: u64 },
     /// `Processes` is asked to start the launch copy, which is given `link_within_millis` to link once it starts.
     /// `launch` is the store's number of the launch, whose `Code` the program reads.
     Booting { link_within_millis: u64, launch: u64 },
@@ -121,11 +121,10 @@ impl Spawned {
             }
         };
         self.stage = Stage::Booting { link_within_millis, launch };
-        // A process's command line is `String`s, so the launch's paths are copied out of the store's answer here.
-        args.extend([String::from("--code"), String::from(code.as_str())]);
+        args.extend([text!("--code"), code]);
         turn.to(turn.parent()).send(&Runs { hash })?;
         let start = Start {
-            program: String::from(program.as_str()),
+            program,
             args,
             environment: Environment::Inherited,
             stdin: Stdio::Closed,

@@ -7,7 +7,9 @@ use aethereal_actor::{Answered, Fault, ProtocolRef, actor};
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::native::{Invocation, Invoked, NativeLayers};
 use aethereal_chassis_headless::waiting::{self, BUDGET};
-use aethereal_data::{Bound, Budget, Json, Plain, Schema, SchemaNodes, from_bytes, json_schema, to_bytes, to_json};
+use aethereal_data::{
+    Bound, Budget, Json, Plain, Schema, SchemaNodes, Str, from_bytes, json_schema, to_bytes, to_json,
+};
 use aethereal_link::{
     DescribeTools, DescribedTools, Down, Engine, EngineAnswer, EngineCall, EngineDescription, EngineList,
     EngineListing, EngineTools, Engines, EnginesSettings, GrantEngine, JsonSheet, Link, LinkSettings, ListEngines,
@@ -638,11 +640,11 @@ fn an_image_from_a_tool_whose_sheet_says_a_value_is_refused() -> Result<(), Unhe
 
 /// An engine of a `Link` alone, over `Tools`, started with `args` as a person would type them after its name, the engine reading
 /// frames as large as the hub's.
-fn started(args: &[String]) -> Result<Harness<Headless>, Unheard> {
+fn started(args: &[Str]) -> Result<Harness<Headless>, Unheard> {
     let link = LinkSettings { most_bytes: MOST_BYTES, ..LinkSettings::default() };
     let program = Headless::program().with_engine(engine()).root::<Tcp>().root::<Tools>().root_with::<Link>(link);
     let invocation =
-        Invocation::new(iter::once("engine").chain(args.iter().map(String::as_str)), Vec::<(String, String)>::new());
+        Invocation::new(iter::once("engine").chain(args.iter().map(Str::as_str)), Vec::<(String, String)>::new());
     let Ok(Invoked::Run(program)) = program.read("engine", invocation) else {
         panic!("the engine reads the arguments it was started with");
     };

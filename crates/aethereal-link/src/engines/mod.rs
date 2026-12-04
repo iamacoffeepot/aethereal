@@ -30,7 +30,7 @@ use aethereal_actor::{
     Taken, Turn, actor, path,
 };
 use aethereal_data::Digest;
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_process::Exited;
 use aethereal_store::{Binary, Placed};
 use aethereal_tcp::{Accept, Accepting, Framing, Interface, Listen, Listening, Shut, Tcp, Unbound};
@@ -542,14 +542,14 @@ impl Engines {
     /// The arguments that link an engine to this hub at `port` with `token`: `--hub`, the host engines dial,
     /// `--port`, and `--hub-token`. A token minted for an engine started outside the hub is answered with them, and a
     /// spawned engine is started with them after the agent's own.
-    fn link_args(&self, token: Token, port: u16) -> Vec<String> {
+    fn link_args(&self, token: Token, port: u16) -> Vec<Str> {
         vec![
-            String::from("--hub"),
-            self.settings.host.clone(),
-            String::from("--port"),
-            port.to_string(),
-            String::from("--hub-token"),
-            token.to_string(),
+            text!("--hub"),
+            Str::copy_str(&self.settings.host),
+            text!("--port"),
+            text!("{port}"),
+            text!("--hub-token"),
+            text!("{token}"),
         ]
     }
 }

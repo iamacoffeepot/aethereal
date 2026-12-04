@@ -7,7 +7,7 @@ use crate::engines::tokens::Purpose;
 use crate::{Token, Trust};
 use aethereal_actor::Spawn as _;
 use aethereal_actor::{ActorRef, Fault, Held, Later, Level, Turn};
-use aethereal_data::{ActorId, Bound, Plain};
+use aethereal_data::{ActorId, Bound, Plain, Str};
 use aethereal_process::{ExitStatus, Exited, Stop};
 use aethereal_store::Binary;
 use aethereal_tcp::Shut;
@@ -24,7 +24,7 @@ pub struct SpawnEngine {
     pub binary: Binary,
     /// The arguments the engine is started with, before those that link it: none for no arguments.
     #[flag]
-    pub args: Option<Vec<String>>,
+    pub args: Option<Vec<Str>>,
 }
 
 /// Asks `Engines`, at `path::<Engines>(())`, to spawn the engine `spawn` names, for `by`: answered with [`Spawn`]
@@ -48,7 +48,7 @@ pub enum Spawn {
     /// The host would not start it.
     Refused,
     /// It ended before it linked: how, and the head and tail of its stderr.
-    Exited { status: ExitStatus, stderr: String },
+    Exited { status: ExitStatus, stderr: Str },
     /// It ran, and did not link within the hub's `link_within_millis`: its process was then stopped.
     Unlinked,
 }
