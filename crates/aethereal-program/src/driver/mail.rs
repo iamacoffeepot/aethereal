@@ -1,9 +1,10 @@
 //! What an actor asks the driver, and what it is answered (ADR-0064, §6).
 //!
-//! Every kind here crosses actor mail: bytes travel as a blob, [`Bytes`], and text as a [`Str`] (ADR-0042, ADR-0062).
+//! Every kind here crosses actor mail: bytes travel as a blob, [`Bytes`], short text as a [`Str`], and text of any
+//! length as a [`Utf8`] (ADR-0042, ADR-0062).
 
 use crate::{FaultReason, ProgramRef};
-use aethereal_actor::Bytes;
+use aethereal_actor::{Bytes, Utf8};
 use aethereal_data::{Bound, Plain, Str};
 use aethereal_journal::{Blob, Cause, ErasedRef, Ref, Seq};
 
@@ -21,7 +22,7 @@ pub struct Call {
 }
 
 /// How a [`Call`] ended: as the terminal entry of its request, committed at `seq`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "aether.program.called")]
 pub enum Called {
     /// The program ran, and made `result`.
@@ -46,8 +47,8 @@ pub enum Called {
         seq: Seq,
         /// Why.
         reason: FaultReason,
-        /// What failed.
-        detail: Str,
+        /// What failed, as text in a blob, which crosses mail at any length: the detail its fault entry keeps.
+        detail: Utf8,
     },
     /// The request was not appended: the journal refused it, or the driver is stopping.
     Unavailable,

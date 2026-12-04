@@ -23,7 +23,7 @@ use aethereal_substrate::harness::Jobbed;
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, Jobs, Taken, Unbuilt};
 use alloc::boxed::Box;
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::VecDeque;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -111,6 +111,31 @@ impl Program for Failing {
     }
 }
 
+/// The bytes of the detail every run of [`Verbose`] fails with: more than a turn reads into one piece of mail, and
+/// fewer than a fault's detail keeps by default.
+const VERBOSE_BYTES: usize = 2500;
+
+/// The detail every run of [`Verbose`] fails with: two-byte characters, `VERBOSE_BYTES` of them.
+fn verbose_detail() -> String {
+    "é".repeat(VERBOSE_BYTES / "é".len())
+}
+
+/// Fails, saying why at length.
+#[derive(Default)]
+struct Verbose;
+
+impl Program for Verbose {
+    const NAME: ProgramName = ProgramName::new("verbose");
+    const MODE: Mode = Mode::Pure;
+
+    type Input = Number;
+    type Result = Doubled;
+
+    async fn run(&self, _: &Number, _: &mut Env) -> Result<Doubled, FaultError> {
+        Err(FaultError::new(verbose_detail()))
+    }
+}
+
 /// Declared to the driver as any program is: its run is the executor's [`Act::Forge`].
 #[derive(Default)]
 struct Forge;
@@ -165,6 +190,7 @@ const PROGRAMS: &[&Declared] = &[
     &Declared::of::<SumAll>(),
     &Declared::of::<Orphan>(),
     &Declared::of::<Failing>(),
+    &Declared::of::<Verbose>(),
     &Declared::of::<Forge>(),
     &Declared::of::<Effect>(),
 ];
@@ -208,24 +234,13 @@ fn act(name: ProgramName) -> Option<Act> {
     }
 }
 
-/// An executor that compiles a bundle once it is handed its bytes, and holds each suspended run as what it was started
-/// on and resumed with, replaying it through a fresh [`Run`] at each step: a `Run` is the guest's, held on one thread,
-/// and an executor is reached through `&self` from the threads that run jobs. What it holds is behind a lock of its
-/// own, as the seam needs, and never read by a test, which sees what it did in the journal and the jobs recorded.
+/// An executor that compiles a bundle once it is handed its bytes, and suspends each run as what it was started on and
+/// resumed with, replaying it through a fresh [`Run`] at each step: a `Run` is the guest's, held on one thread, and a
+/// suspended run travels between threads. The bundles it compiled are behind a lock of its own, as the seam needs, and
+/// never read by a test, which sees what it did in the journal and the jobs recorded.
 #[derive(Default)]
 struct Replaying {
-    state: Mutex<Replays>,
-}
-
-/// What a [`Replaying`] holds.
-#[derive(Default)]
-struct Replays {
-    /// The bundles it was handed the bytes of.
-    compiled: Vec<Digest>,
-    /// The runs suspended, each by its token.
-    runs: BTreeMap<RunToken, Replay>,
-    /// The token of the next run.
-    next: u64,
+    compiled: Mutex<Vec<Digest>>,
 }
 
 /// A suspended run: what it was started on, and each answer it was resumed with since.
@@ -235,34 +250,37 @@ struct Replay {
     answers: Vec<ResumeInput>,
 }
 
-impl Replaying {
-    /// What it holds, whatever a thread that panicked holding it left.
-    fn state(&self) -> MutexGuard<'_, Replays> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-impl Replays {
-    /// Replays `replay` and answers with its step, holding it as `run` when it waits again.
-    fn step(&mut self, run: RunToken, replay: Replay) -> ExecutionStep {
+impl Replay {
+    /// Replays the run, and answers with its step, suspending it again when it waits.
+    fn step(self) -> ExecutionStep {
         let mut fresh = Run::new();
-        let mut step = replay.declared.start(&mut fresh, replay.request.input_ref, &replay.request.input_bytes);
-        for answer in &replay.answers {
+        let mut step = self.declared.start(&mut fresh, self.request.input_ref, &self.request.input_bytes);
+        for answer in &self.answers {
             step = fresh.resume(answer.clone());
         }
 
         match step {
-            Step::Read(targets) => {
-                self.runs.insert(run, replay);
-                ExecutionStep::NeedRead { run, targets }
-            }
-            Step::Effect(call) => {
-                self.runs.insert(run, replay);
-                ExecutionStep::NeedEffect { run, call }
-            }
+            Step::Read(targets) => ExecutionStep::NeedRead { run: SuspendedRun::new(self), targets },
+            Step::Effect(call) => ExecutionStep::NeedEffect { run: SuspendedRun::new(self), call },
             Step::Done { result, batch } => ExecutionStep::Done { result, batch },
             Step::Fault(detail) => ExecutionStep::Fault { reason: FaultReason::Trapped, detail },
         }
+    }
+}
+
+impl Suspended for Replay {
+    fn resume(mut self: Box<Self>, input: ResumeInput) -> ExecutionStep {
+        self.answers.push(input);
+        self.step()
+    }
+}
+
+/// A run suspended at an effect, which nothing answers.
+struct Unanswerable;
+
+impl Suspended for Unanswerable {
+    fn resume(self: Box<Self>, _: ResumeInput) -> ExecutionStep {
+        ExecutionStep::Fault { reason: FaultReason::Failed, detail: String::from("an effect is never answered") }
     }
 }
 
@@ -274,17 +292,16 @@ impl Executor for Replaying {
         request: StartRequest,
         _: ExecutionLimits,
     ) -> ExecutionStep {
-        let mut state = self.state();
-
-        if !state.compiled.contains(&bundle_digest) {
-            if bundle_wasm.is_none() {
-                return ExecutionStep::NeedBundle;
+        {
+            let mut compiled = self.compiled.lock().unwrap_or_else(PoisonError::into_inner);
+            if !compiled.contains(&bundle_digest) {
+                if bundle_wasm.is_none() {
+                    return ExecutionStep::NeedBundle;
+                }
+                compiled.push(bundle_digest);
             }
-            state.compiled.push(bundle_digest);
         }
 
-        let run = RunToken::new(state.next);
-        state.next += 1;
         let Some(act) = act(request.name) else {
             return ExecutionStep::Fault {
                 reason: FaultReason::UnknownProgram,
@@ -292,27 +309,13 @@ impl Executor for Replaying {
             };
         };
         match act {
-            Act::Run(declared) => state.step(run, Replay { declared, request, answers: Vec::new() }),
+            Act::Run(declared) => Replay { declared, request, answers: Vec::new() }.step(),
             Act::Forge => forged(),
             Act::Effect => {
                 let call = EffectCall { kind_key: Number::KEY, kind_id: KindId::of::<Number>(), payload: Vec::new() };
-                ExecutionStep::NeedEffect { run, call }
+                ExecutionStep::NeedEffect { run: SuspendedRun::new(Unanswerable), call }
             }
         }
-    }
-
-    fn resume(&self, run: RunToken, input: ResumeInput) -> ExecutionStep {
-        let mut state = self.state();
-        let Some(mut replay) = state.runs.remove(&run) else {
-            return ExecutionStep::Fault { reason: FaultReason::Failed, detail: String::from("no such run") };
-        };
-        replay.answers.push(input);
-
-        state.step(run, replay)
-    }
-
-    fn drop_run(&self, run: RunToken) {
-        self.state().runs.remove(&run);
     }
 }
 

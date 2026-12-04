@@ -82,7 +82,8 @@ fn a_bundle_not_kept_is_asked_for_once_and_kept_for_the_runs_after() {
     let wasm = wasm();
     let digest = Digest::of(&wasm);
     let input = Number { value: 4 };
-    assert_eq!(executor.start(digest, None, request::<Double>(&input), LIMITS), ExecutionStep::NeedBundle);
+    let unkept = executor.start(digest, None, request::<Double>(&input), LIMITS);
+    assert!(matches!(unkept, ExecutionStep::NeedBundle), "{unkept:?}");
     let handed = executor.start(digest, Some(&wasm), request::<Double>(&input), LIMITS);
     assert_eq!(result::<Doubled>(&handed), Doubled { value: 8 });
     let kept = executor.start(digest, None, request::<Double>(&input), LIMITS);
@@ -90,14 +91,20 @@ fn a_bundle_not_kept_is_asked_for_once_and_kept_for_the_runs_after() {
 }
 
 #[test]
-fn a_run_waits_under_its_token_until_resumed_and_a_dropped_one_is_gone() {
-    // Catches a store not kept across a read, a token that names another run, and a run let go that still resumes.
-    let executor = executor();
+fn a_suspended_run_resumes_to_its_result_and_one_let_go_frees_its_instance() {
+    // Catches a store not carried in the suspended run across its read, a resume through another export than the
+    // module's own, and a run let go whose instance stays taken from the pool, so a burst of cancelled runs leaves no
+    // room for the next.
+    let settings = DriverSettings { most_concurrent_runs: 1, ..DriverSettings::default() };
+    let Ok(executor) = WasmExecutor::new(&settings) else {
+        panic!("the executor starts");
+    };
     let wasm = wasm();
     let digest = Digest::of(&wasm);
     let numbers: Vec<(Ref<Number>, Vec<u8>)> = [1, 2].iter().map(|&value| staged(&Number { value })).collect();
     let input = Numbers { numbers: numbers.iter().map(|(reference, _)| *reference).collect() };
 
+    // The pool holds two instances for a driver of one run at a time: both are taken by these runs, suspended.
     let first = executor.start(digest, Some(&wasm), request::<SumRefs>(&input), LIMITS);
     let second = executor.start(digest, None, request::<SumRefs>(&input), LIMITS);
     let (ExecutionStep::NeedRead { run: first, targets }, ExecutionStep::NeedRead { run: second, .. }) =
@@ -105,18 +112,18 @@ fn a_run_waits_under_its_token_until_resumed_and_a_dropped_one_is_gone() {
     else {
         panic!("each run reads its numbers");
     };
-    assert_ne!(first, second);
     let erased: Vec<ErasedRef> = input.numbers.iter().map(|reference| reference.erase()).collect();
     assert_eq!(targets, erased);
+    let full = executor.start(digest, None, request::<SumRefs>(&input), LIMITS);
+    assert_eq!(reason(&full), FaultReason::Failed);
 
-    executor.drop_run(second);
+    drop(second);
+    let third = executor.start(digest, None, request::<SumRefs>(&input), LIMITS);
+    assert!(matches!(third, ExecutionStep::NeedRead { .. }), "{third:?}");
     let artifacts = ResumeInput::Artifacts(numbers.into_iter().map(|(_, bytes)| Some(bytes)).collect());
-    assert_eq!(reason(&executor.resume(second, artifacts.clone())), FaultReason::Failed);
-    let done = executor.resume(first, artifacts);
-    let report = result::<Report>(&done);
+    let report = result::<Report>(&first.resume(artifacts));
     let (sum, _) = staged(&Sum { total: 3, parts: input.numbers });
     assert_eq!(report, Report { sum });
-    assert_eq!(reason(&executor.resume(first, ResumeInput::Artifacts(Vec::new()))), FaultReason::Failed);
 }
 
 #[test]

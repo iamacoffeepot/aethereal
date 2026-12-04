@@ -8,18 +8,18 @@ use aethereal_chassis_headless::Headless;
 use aethereal_data::{Budget, Kind, KindId, Plain, from_bytes, to_bytes};
 use aethereal_guest_program::{
     Double, Doubled, Echoed, Number, Numbers, OOM_BYTES_PER_UNIT, Oom, Orphan, PanicTrap, Report, SampledEcho, Spin,
-    Sum, SumRefs,
+    Sum, SumRefs, VERBOSE_BYTES, Verbose, verbose_detail,
 };
 use aethereal_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, ErasedRef, GetHead, HeadIs, Journal,
     JournalSettings, KindSchema, ReadArtifact, ReadEntries, ReadSchema, Ref, SchemaRead, Seq,
 };
 use aethereal_program::{
-    BundleDescribed, BundleManifest, Call, Called, DescribeBundle, Driver, DriverSettings, FaultReason, Memoized,
-    Program, ProgramManifest, ProgramRef, SECTION_NAME, Transition, read_manifest, section,
+    BundleDescribed, BundleManifest, Call, Called, DescribeBundle, Driver, DriverSettings, Fault, FaultReason,
+    Memoized, Program, ProgramManifest, ProgramRef, SECTION_NAME, Transition, read_manifest, section,
 };
-use aethereal_substrate::Host;
 use aethereal_substrate::harness::{Harness, Unheard};
+use aethereal_substrate::{EngineSettings, Host};
 use std::path::PathBuf;
 use std::{env, fs, process};
 
@@ -206,6 +206,7 @@ fn a_bundle_is_described_from_its_section_as_its_programs_declare() -> Result<()
             ProgramManifest::of::<Oom>(),
             ProgramManifest::of::<PanicTrap>(),
             ProgramManifest::of::<SampledEcho>(),
+            ProgramManifest::of::<Verbose>(),
         ],
     };
     assert_eq!(described, declared);
@@ -312,6 +313,27 @@ fn a_run_that_panics_is_trapped() -> Result<(), Unheard> {
     let (bundle, numbers) = seed(&mut harness, wasm(), &[1])?;
 
     assert_eq!(fault_reason(&call::<PanicTrap>(&mut harness, bundle, numbers[0])?), FaultReason::Trapped);
+
+    Ok(())
+}
+
+#[test]
+fn a_programs_failure_said_at_length_reaches_the_journal_and_its_caller_whole() -> Result<(), Unheard> {
+    // Catches a detail carried inline in the job's answer or the call's, which a turn cannot read past its limit on
+    // one piece of mail, so the program's own failure is lost to "the job did not finish" and its caller told nothing.
+    assert!(VERBOSE_BYTES > usize::try_from(EngineSettings::default().read_limit).unwrap_or(usize::MAX));
+    let dir = Dir::new("verbose");
+    let mut harness = engine(&dir, settings())?;
+    let (bundle, numbers) = seed(&mut harness, wasm(), &[1])?;
+
+    let Called::Fault { seq, reason, detail } = call::<Verbose>(&mut harness, bundle, numbers[0])? else {
+        panic!("the verbose program's call fails");
+    };
+    assert_eq!(reason, FaultReason::Failed);
+    assert_eq!(harness.read(detail.as_bytes()), Some(verbose_detail().as_bytes()));
+    let entries = log(&mut harness)?;
+    let fault = events::<Fault>(&entries).into_iter().find(|(at, ..)| *at == seq).map(|(.., fault)| fault);
+    assert_eq!(fault.map(|fault| fault.detail), Some(verbose_detail()));
 
     Ok(())
 }

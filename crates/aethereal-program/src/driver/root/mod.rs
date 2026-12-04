@@ -4,12 +4,12 @@
 mod lane;
 mod runs;
 
-use super::RunToken;
-use super::jobs::{Dropping, RunDropped, Stepped, Stepping};
+use super::SuspendedRun;
+use super::jobs::{Stepped, Stepping};
 use super::mail::{BundleDescribed, Call, Called, DescribeBundle};
 use super::settings::DriverConfig;
 use crate::{BundleManifest, FaultReason, Memo, Pending, Requested};
-use aethereal_actor::{Answered, Beginning, Bytes, Fault, Held, Later, Level, Stop, Turn, actor, path};
+use aethereal_actor::{Answered, Beginning, Bytes, Fault, Handle, Held, Later, Level, Stop, Turn, Utf8, actor, path};
 use aethereal_data::{Bound, Budget, DecodeError, Digest, KindId, KindKey, Plain, Str, from_bytes, to_bytes};
 use aethereal_journal::framing::BYTES_PER_WRITTEN;
 use aethereal_journal::{
@@ -122,8 +122,8 @@ enum Stage {
     Starting { result: Declares, input: Bytes, wasm: Handed },
     /// The bundle's bytes are being read, for the executor that holds no compiled module of it.
     Wasm { result: Declares, input: Bytes },
-    /// It waits for its reads of `targets`, each answered into its slot.
-    Reading { result: Declares, run: RunToken, targets: Vec<ErasedRef>, slots: Vec<Slot> },
+    /// It waits for its reads of `targets`, each answered into its slot, holding the run the executor suspended.
+    Reading { result: Declares, run: Handle<SuspendedRun>, targets: Vec<ErasedRef>, slots: Vec<Slot> },
     /// It is resumed with what it read.
     Resuming { result: Declares },
     /// What it came to is being committed.
@@ -184,12 +184,12 @@ enum Commit {
     Recovery { batch: Bytes },
 }
 
-/// What a run came to, as its terminal entry says it.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+/// What a run came to, as its terminal entry says it: a fault's detail put as text, for the calls it answers.
+#[derive(Bound)]
 enum Outcome {
     Transition { result: ErasedRef },
     Memoized { result: ErasedRef, of: Seq },
-    Fault { reason: FaultReason, detail: Str },
+    Fault { reason: FaultReason, detail: Utf8 },
 }
 
 impl Outcome {
@@ -320,7 +320,7 @@ impl Driver {
         self.follow(turn)
     }
 
-    /// The program is stopping: every run the executor holds suspended is let go, and every call waiting is answered
+    /// The program is stopping: every run the driver holds suspended is let go, and every call waiting is answered
     /// unavailable.
     #[on]
     fn stop(&mut self, _: Stop, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -334,20 +334,8 @@ impl Driver {
         for held in mem::take(&mut self.waiters).into_values().flatten() {
             turn.answer(held, &Called::Unavailable)?;
         }
-        let suspended: Vec<RunToken> = mem::take(&mut self.runs)
-            .into_values()
-            .filter_map(|running| match running.stage {
-                Stage::Reading { run, .. } => Some(run),
-                Stage::Bundle
-                | Stage::Input { .. }
-                | Stage::Starting { .. }
-                | Stage::Wasm { .. }
-                | Stage::Resuming { .. }
-                | Stage::Committing => None,
-            })
-            .collect();
-        for run in suspended {
-            Self::drop_run(run, turn)?;
+        for running in mem::take(&mut self.runs).into_values() {
+            release(running.stage, turn)?;
         }
 
         Ok(())
@@ -430,13 +418,16 @@ impl Driver {
 
         self.pump(turn)
     }
+}
 
-    /// A run let go: nothing waits on it.
-    #[answer]
-    #[allow(clippy::unnecessary_wraps, reason = "actor answer handler returns Result")]
-    fn dropped(&mut self, _: (Answered<RunDropped>, Dropping)) -> Result<(), Fault> {
-        Ok(())
+/// Lets go of the run `stage` holds suspended, when it holds one: given and carried by no mail, it is dropped as the
+/// turn ends, and with it all the run holds, as the driver's log records (ADR-0010).
+fn release(stage: Stage, turn: &mut Turn<'_, Driver>) -> Result<(), Fault> {
+    if let Stage::Reading { run, .. } = stage {
+        let _dropped = turn.give(run)?;
     }
+
+    Ok(())
 }
 
 /// `batch`'s plain bytes, put as a blob: the driver stops when one does not fit the engine's budget for blobs.
