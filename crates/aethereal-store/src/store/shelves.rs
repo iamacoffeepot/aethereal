@@ -288,7 +288,7 @@ impl Shelves {
     }
 
     /// Every name, and its hash, to write.
-    pub fn names(&self) -> BTreeMap<StoreName, Digest> {
-        self.names.clone()
+    pub const fn names(&self) -> &BTreeMap<StoreName, Digest> {
+        &self.names
     }
 }

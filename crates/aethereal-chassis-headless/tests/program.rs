@@ -54,7 +54,13 @@ impl Drop for Dir {
 
 /// A program holding the journal, kept in `dir`, and the driver, within `driver`, built and started.
 fn engine(dir: &Dir, driver: DriverSettings) -> Result<Harness<Headless>, Unheard> {
-    Harness::of(Headless::program().root_with::<Journal>(dir.settings()).root_with::<Driver>(driver))
+    engine_on(dir, driver, EngineSettings::default())
+}
+
+/// A program holding the journal in `dir` and the driver as `driver` says, on an engine sized as `sized` says, built
+/// and started.
+fn engine_on(dir: &Dir, driver: DriverSettings, sized: EngineSettings) -> Result<Harness<Headless>, Unheard> {
+    Harness::of(Headless::program().with_engine(sized).root_with::<Journal>(dir.settings()).root_with::<Driver>(driver))
 }
 
 /// The bundle the build script built, as its `.wasm` bytes.
@@ -321,9 +327,10 @@ fn a_run_that_panics_is_trapped() -> Result<(), Unheard> {
 fn a_programs_failure_said_at_length_reaches_the_journal_and_its_caller_whole() -> Result<(), Unheard> {
     // Catches a detail carried inline in the job's answer or the call's, which a turn cannot read past its limit on
     // one piece of mail, so the program's own failure is lost to "the job did not finish" and its caller told nothing.
-    assert!(VERBOSE_BYTES > usize::try_from(EngineSettings::default().read_limit).unwrap_or(usize::MAX));
+    let sized = EngineSettings { read_limit: 1024, ..EngineSettings::default() };
+    assert!(VERBOSE_BYTES > usize::try_from(sized.read_limit).unwrap_or(usize::MAX));
     let dir = Dir::new("verbose");
-    let mut harness = engine(&dir, settings())?;
+    let mut harness = engine_on(&dir, settings(), sized)?;
     let (bundle, numbers) = seed(&mut harness, wasm(), &[1])?;
 
     let Called::Fault { seq, reason, detail } = call::<Verbose>(&mut harness, bundle, numbers[0])? else {

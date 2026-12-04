@@ -1,23 +1,25 @@
 //! The job that prunes entries and writes records (ADR-0039).
 
-use crate::record::{Names, Recorded};
+use crate::Stockroom;
+use crate::record::Recorded;
 use crate::stockroom::RecordFile;
-use crate::{Stockroom, StoreName};
-use aethereal_actor::{Fault, Job, Runner, Running};
+use aethereal_actor::{Bytes, Fault, Job, Runner, Running};
 use aethereal_data::Digest;
-use aethereal_data::{Plain, to_bytes};
-use std::collections::BTreeMap;
+use aethereal_data::{Bound, Plain, to_bytes};
 
 /// Removes the entries `prune` names, then writes each of `records` and the names file. Private to this crate.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+///
+/// The names file is every name the store keeps, so it grows with the store: it is carried as the blob of its bytes,
+/// encoded once by the store and written as they are, which no limit on mail bounds (ADR-0042).
+#[derive(Debug, Bound)]
 #[kind(name = "aether.store.shelve")]
 pub struct Shelve {
     /// The entries to remove, bytes and record.
     pub prune: Vec<Digest>,
     /// The records to write.
     pub records: Vec<Recorded>,
-    /// Every name, and its hash.
-    pub names: BTreeMap<StoreName, Digest>,
+    /// The names file's bytes: every name, and its hash, as [`Names`](crate::record::Names).
+    pub names: Bytes,
 }
 
 /// What the store keeps for a write it runs: nothing, as it runs one at a time.
@@ -48,9 +50,11 @@ impl Job for Shelve {
             .iter()
             .map(|Recorded { hash, record }| to_bytes(record).map(|bytes| RecordFile { hash: *hash, bytes }))
             .collect();
-        let (Ok(files), Ok(names)) = (files, to_bytes(&Names { names: self.names })) else {
+        let Ok(files) = files else {
             return Ok(Shelved::Failed);
         };
+        // The stockroom writes on threads of its own, so it takes a buffer of its own.
+        let names = job.read(&self.names).to_vec();
         let pruned = room.prune(self.prune).await;
         let written = room.write(files, names).await;
         let shelved = match (pruned, written) {

@@ -40,14 +40,14 @@ a hub.
 
 ## Watch `EngineSettings::read_limit`
 
-`EngineSettings::default().read_limit` is `1024` bytes. An `Offer` carrying a tool's `ToolSheet` (schemas, flag help,
-and descriptions) is larger than 1 KiB, so a `Tools` or `Mcp` root under the default `read_limit` cannot read the
-toolbox's offers. Raise `EngineSettings::read_limit` (for example `1 << 16`, or `link.most_bytes` when linked to a
-hub) in any program that lists a `Toolbox`.
+`EngineSettings::default().read_limit` is `ARENA_BYTES`, 64 KiB: what one arena holds. An `Offer` carrying a tool's
+`ToolSheet` (schemas, flag help, and descriptions) fits within it, but a program that lowers `read_limit` must keep it
+above its largest offer, or a `Tools` or `Mcp` root cannot read the toolbox's offers. When linked to a hub, set it to
+`link.most_bytes`.
 
 ## Example: listing tools and querying `Tools`
 
-Here a headless program raises `read_limit`, lists `Tools`, `Files`, and a `Toolbox` with `ReadTool`, `LogsTool`, and
+Here a headless program sets `read_limit`, lists `Tools`, `Files`, and a `Toolbox` with `ReadTool`, `LogsTool`, and
 `EngineStatsTool`, then settles and asks `Tools` for `ListTools`:
 
 ```rust

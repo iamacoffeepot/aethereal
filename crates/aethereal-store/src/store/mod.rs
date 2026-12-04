@@ -7,6 +7,7 @@ use crate::jobs::{
     Counted, Counting, Deliver, Delivered, Delivering, Issue, Issued, Issuing, Recall, Recalled, Recalling, Recount,
     Shelve, Shelved, Shelving, Source, Stock, Stocked, Stocking,
 };
+use crate::record::{ENTRIES_BUDGET_BYTES, NAMES_BUDGET_BYTES, Names, Recorded};
 use crate::{
     Binary, CheckIn, CheckInDropped, CheckedIn, Held, Hold, Launch, LaunchCopy, Launched, ListStored, Pin, Pinned,
     Place, Placed, StoreConfig, StoreName, Stored, StoredBinary, Unpin, module_file,
@@ -14,7 +15,7 @@ use crate::{
 use aethereal_actor::Held as Debt;
 use aethereal_actor::{Answered, Beginning, Ended, ErasedActorRef, Fault, Later, Level, Turn, actor};
 use aethereal_data::Digest;
-use aethereal_data::{Bound, FilePath, Plain};
+use aethereal_data::{Bound, Budget, FilePath, Plain, from_bytes};
 use launches::Launches;
 use shelves::{Admitted, Launchable, Shelves};
 use std::collections::{BTreeSet, VecDeque};
@@ -245,14 +246,23 @@ impl Open {
             return Ok(());
         }
         if let Unwritten::Due { records, prune } = mem::replace(&mut self.unwritten, Unwritten::Clean) {
-            let shelve = Shelve {
-                prune: prune.into_iter().collect(),
-                records: self.shelves.records(&records),
-                names: self.shelves.names(),
-            };
-            turn.run(&shelve, &Shelving)?;
-            self.lane = Lane::Shelving;
-            return Ok(());
+            let names = self.shelves.names();
+            let buffer = Vec::from(turn.buffer(Names::room(names)));
+            // The names file is put as a blob, as every name grows it. One the blobs have no room for leaves what is
+            // due to be written with the next, and the jobs waiting go on meanwhile.
+            match turn.put(Names::write(names, buffer)?) {
+                Ok(names) => {
+                    let shelve =
+                        Shelve { prune: prune.into_iter().collect(), records: self.shelves.records(&records), names };
+                    turn.run(&shelve, &Shelving)?;
+                    self.lane = Lane::Shelving;
+                    return Ok(());
+                }
+                Err(refused) => {
+                    turn.log(Level::Warn, format_args!("the store's names file was not put to write: {refused:?}"));
+                    self.unwritten = Unwritten::Due { records, prune };
+                }
+            }
         }
         let Some(waiting) = self.queue.pop_front() else {
             return Ok(());
@@ -498,6 +508,12 @@ impl Store {
             turn.log(Level::Error, format_args!("the store's index was not read: {answered:?}"));
             return Err(Fault::new(&Uncounted)?);
         };
+        let entries = from_bytes::<Vec<Recorded>>(turn.read(&entries), &mut Budget::new(ENTRIES_BUDGET_BYTES));
+        let names = from_bytes::<Names>(turn.read(&names), &mut Budget::new(NAMES_BUDGET_BYTES));
+        let (Ok(entries), Ok(Names { names })) = (entries, names) else {
+            turn.log(Level::Error, "the store's index does not read");
+            return Err(Fault::new(&Uncounted)?);
+        };
         let open = Open {
             shelves: Shelves::rebuilt(entries, names),
             lane: Lane::Idle,
@@ -544,8 +560,10 @@ impl Store {
         open.lane = Lane::Idle;
         let is_done = matches!(answered, Answered::Yes(Shelved::Done));
         if !is_done {
-            // The index stands. A record the stockroom missed is set right by its next write, and an entry it did not
-            // remove is found by the recount as the store next begins, unnamed, to be pruned again.
+            // The index stands, and what was due is not put back: a stockroom that keeps failing would be asked again
+            // at once, without end. The names file is written whole by every write, so the next sets it right; a
+            // record the stockroom missed is set right as its entry next changes, read back older until then; and an
+            // entry it did not remove is found by the recount as the store next begins, unnamed, to be pruned again.
             turn.log(Level::Warn, format_args!("the store's stockroom was not all written: {answered:?}"));
         }
         open.pump(self.config, turn)
