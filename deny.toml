@@ -21,6 +21,11 @@ allow = [
     "BSL-1.0",
     "CC0-1.0",
 ]
+exceptions = [
+    # The platform verifier's bundle of roots (ADR-0067), its dependency only where it runs on wasm32, which nothing
+    # here builds it for: the native chassis alone depends on the verifier, and only natively.
+    { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
+]
 
 [bans]
 multiple-versions = "allow"
