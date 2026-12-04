@@ -1,6 +1,7 @@
 use super::Reading;
 use crate::Std;
 use crate::sessions::transcript::Entry;
+use aethereal_data::text;
 
 #[test]
 fn output_skips_what_the_transcript_holds_and_cuts_lines_across_pieces() {
@@ -20,5 +21,5 @@ fn output_skips_what_the_transcript_holds_and_cuts_lines_across_pieces() {
     assert_eq!(texts, ["claude {\"type\":1}", "stdout plain 5"]);
 
     let entries = reading.read(Std::Stderr, b"x\nboom\n");
-    assert_eq!(entries, [Entry::Stderr { text: String::from("boom"), bytes: 4 }]);
+    assert_eq!(entries, [Entry::Stderr { text: text!("boom"), bytes: 4 }]);
 }

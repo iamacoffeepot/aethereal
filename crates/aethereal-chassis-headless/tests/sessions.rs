@@ -8,7 +8,7 @@ use aethereal_actor::{ActorRef, Answered, Entry as Logged, Fault, Level, Turn, p
 use aethereal_actor::{Service, Spares, actor};
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_chassis_headless::{Directories, FileRoots, Headless};
-use aethereal_data::{Bound, Budget, FilePath, Plain, Schema, SchemaNodes, from_bytes, text, to_bytes};
+use aethereal_data::{Bound, Budget, FilePath, Plain, Schema, SchemaNodes, Str, from_bytes, text, to_bytes};
 use aethereal_files::{
     ByteRange, Files, Listing, ListingEntries, Namespace, Reading, ReadingPart, Removing, Stating, Storage, Unwritten,
     Writing,
@@ -390,9 +390,9 @@ impl Daemon {
     /// and `idle_secs` say.
     fn sessions(&self, most_running: u32, idle_secs: u32) -> SessionsSettings {
         SessionsSettings {
-            credential: self.dir.join("claude.env").display().to_string(),
-            label: String::from("test"),
-            labels: vec![String::from("aethereal.test=1")],
+            credential: Str::from_owned(self.dir.join("claude.env").display().to_string()),
+            label: text!("test"),
+            labels: vec![text!("aethereal.test=1")],
             most_running,
             idle_secs,
             ..SessionsSettings::default()
@@ -888,7 +888,7 @@ fn caller(harness: &mut Harness<Headless>) -> Result<&Caller, Unheard> {
 /// Opens a session named `name`, and answers its number once it runs.
 fn open(harness: &mut Harness<Headless>, daemon: &mut Daemon, name: &str) -> Result<u32, Unheard> {
     let before = caller(harness)?.opened.len();
-    order(harness, &Order::New(NewSession { name: String::from(name), effort: None }))?;
+    order(harness, &Order::New(NewSession { name: Str::copy_str(name), effort: None }))?;
     until(harness, daemon, |caller, _| caller.opened.len() > before);
     let Some(Opened::Open(session)) = caller(harness)?.opened.last().cloned() else {
         panic!("the session opens: {:?}", caller(harness)?.opened);
@@ -900,7 +900,7 @@ fn open(harness: &mut Harness<Headless>, daemon: &mut Daemon, name: &str) -> Res
 /// Says `text` to `session`, and answers the number of its transcript's entry.
 fn say(harness: &mut Harness<Headless>, daemon: &mut Daemon, session: u32, text: &str) -> Result<u64, Unheard> {
     let before = caller(harness)?.said.len();
-    order(harness, &Order::Say(Say { session, text: String::from(text) }))?;
+    order(harness, &Order::Say(Say { session, text: Str::copy_str(text) }))?;
     until(harness, daemon, |caller, _| caller.said.len() > before);
     let Some(Said::Taken { number }) = caller(harness)?.said.last().cloned() else {
         panic!("the line is taken: {:?}", caller(harness)?.said);
@@ -1066,7 +1066,7 @@ fn a_transcript_numbers_every_line_in_order_and_keeps_a_turn_the_hub_did_not_sta
     assert_eq!(numbers, (1..=9).collect::<Vec<u64>>(), "every entry is numbered in order");
     assert_eq!(entries[0].entry, Entry::Hub(Note::Bootstrapping { run: 1 }), "{entries:?}");
     assert_eq!(entries[1].entry, Entry::Hub(Note::Started { run: 1, resumed: false }), "{entries:?}");
-    assert_eq!(entries[2].entry, Entry::Said { by: Speaker::Caller, text: String::from("hello") });
+    assert_eq!(entries[2].entry, Entry::Said { by: Speaker::Caller, text: text!("hello") });
     assert_eq!(number, 3);
     assert_eq!(claude_events(&entries), 6, "the turn nobody started is kept as any other");
     let after = read(&mut harness, &mut daemon, session, 5)?;
@@ -1085,10 +1085,10 @@ fn a_session_or_a_wake_past_the_most_awake_is_refused_naming_the_awake_sessions_
     let mut daemon = Daemon::new("limit");
     let mut harness = hub(&daemon, daemon.sessions(1, 3600))?;
     let first = open(&mut harness, &mut daemon, "first")?;
-    order(&mut harness, &Order::New(NewSession { name: String::from("second"), effort: None }))?;
+    order(&mut harness, &Order::New(NewSession { name: text!("second"), effort: None }))?;
     until(&mut harness, &mut daemon, |caller, _| caller.opened.len() == 2);
     let refused = caller(&mut harness)?.opened.last().cloned();
-    let awake = |session: u32, name: &str| vec![AwakeSession { session, name: String::from(name) }];
+    let awake = |session: u32, name: &str| vec![AwakeSession { session, name: Str::copy_str(name) }];
     assert_eq!(refused, Some(Opened::Refused(Refusal::Full { most: 1, awake: awake(first, "first") })));
     assert_eq!(daemon.made.len(), 2, "no container is made for a session refused");
 
@@ -1428,7 +1428,7 @@ fn a_container_that_ends_by_itself_leaves_its_session_lost_until_it_wakes_to_the
     // written after the line that woke it, on its stdin or in its transcript, so Claude carries on before it is told
     // its last turn and its tree may have been cut short.
     let mut daemon = Daemon::new("lost");
-    let settings = SessionsSettings { lost: String::from(LOST), ..daemon.sessions(4, 3600) };
+    let settings = SessionsSettings { lost: Str::copy_str(LOST), ..daemon.sessions(4, 3600) };
     let mut harness = hub(&daemon, settings)?;
     let session = open(&mut harness, &mut daemon, "lost")?;
     let first = daemon.claude(0);
@@ -1464,8 +1464,8 @@ fn a_container_that_ends_by_itself_leaves_its_session_lost_until_it_wakes_to_the
     assert_eq!(
         said,
         [
-            Entry::Said { by: Speaker::Hub, text: String::from(LOST) },
-            Entry::Said { by: Speaker::Caller, text: String::from("back again") },
+            Entry::Said { by: Speaker::Hub, text: Str::copy_str(LOST) },
+            Entry::Said { by: Speaker::Caller, text: text!("back again") },
         ]
     );
 
@@ -1490,7 +1490,7 @@ fn said_lines(harness: &mut Harness<Headless>, daemon: &mut Daemon, session: u32
 
 /// What the caller said, `text`, as its session's transcript notes it.
 fn by_caller(text: &str) -> Entry {
-    Entry::Said { by: Speaker::Caller, text: String::from(text) }
+    Entry::Said { by: Speaker::Caller, text: Str::copy_str(text) }
 }
 
 /// The hub's notes in `session`'s transcript, in order.
@@ -1515,7 +1515,7 @@ const UNLOCKED: &str = "aethereal-session-start: removed /session/home/work/.git
 /// The refusal a start whose bootstrap container [`fail_bootstrap`] ended is answered with: its code, and the lines it
 /// said, for the owner to read.
 fn failed() -> Refusal {
-    let said = vec![String::from(UNLOCKED), String::from(FAILED)];
+    let said = vec![Str::from_static(UNLOCKED), Str::from_static(FAILED)];
 
     Refusal::Unbootstrapped(Unbootstrapped { ended: Ended::Exited { code: BOOTSTRAP_FAILED }, said })
 }
@@ -1565,7 +1565,7 @@ fn a_wake_runs_its_bootstrap_container_first_and_claude_code_s_only_once_that_on
     let mut daemon = Daemon::new("bootstrap");
     let mut harness = hub(&daemon, daemon.sessions(4, 3600))?;
     daemon.bootstraps = Bootstraps::Running;
-    order(&mut harness, &Order::New(NewSession { name: String::from("bootstrap"), effort: None }))?;
+    order(&mut harness, &Order::New(NewSession { name: text!("bootstrap"), effort: None }))?;
     until(&mut harness, &mut daemon, |_, daemon| daemon.bootstrap_runs(0));
     let bootstrap = daemon.bootstrap(0);
     let number = say(&mut harness, &mut daemon, 1, "early")?;
@@ -1609,10 +1609,10 @@ fn a_bootstrap_container_that_exits_with_any_other_code_is_a_failed_start_holdin
     // its lines dropped, written after the line that starts the next run, out of order, or noted again; and a start
     // that is tried again by itself.
     let mut daemon = Daemon::new("unbootstrapped");
-    let settings = SessionsSettings { lost: String::from(LOST), ..daemon.sessions(4, 3600) };
+    let settings = SessionsSettings { lost: Str::copy_str(LOST), ..daemon.sessions(4, 3600) };
     let mut harness = hub(&daemon, settings)?;
     daemon.bootstraps = Bootstraps::Running;
-    order(&mut harness, &Order::New(NewSession { name: String::from("unbootstrapped"), effort: None }))?;
+    order(&mut harness, &Order::New(NewSession { name: text!("unbootstrapped"), effort: None }))?;
     until(&mut harness, &mut daemon, |_, daemon| daemon.bootstrap_runs(0));
     let first = daemon.bootstrap(0);
     say(&mut harness, &mut daemon, 1, "one")?;
@@ -1621,7 +1621,7 @@ fn a_bootstrap_container_that_exits_with_any_other_code_is_a_failed_start_holdin
     until(&mut harness, &mut daemon, |caller, _| !caller.opened.is_empty());
     until_state(&mut harness, &mut daemon, 1, State::Hibernating)?;
 
-    let why = failed().to_string();
+    let why = text!("{}", failed());
     assert_eq!(opened(&mut harness)?, [Opened::Refused(failed())]);
     assert!(why.contains("code 78") && why.contains(FAILED), "the refusal shows the code and the reason: {why}");
     assert_eq!(row(&mut harness, &mut daemon, 1)?.container, Housed::Unstarted { why: why.clone(), holding: 2 });
@@ -1656,7 +1656,7 @@ fn a_bootstrap_container_docker_cannot_make_or_start_is_a_failed_start_and_makes
         let mut daemon = Daemon::new(test);
         daemon.refuses = refuse;
         let mut harness = hub(&daemon, daemon.sessions(4, 3600))?;
-        order(&mut harness, &Order::New(NewSession { name: String::from(test), effort: None }))?;
+        order(&mut harness, &Order::New(NewSession { name: Str::copy_str(test), effort: None }))?;
         until(&mut harness, &mut daemon, |caller, _| !caller.opened.is_empty());
         until_state(&mut harness, &mut daemon, 1, State::Hibernating)?;
 
@@ -1681,7 +1681,7 @@ fn a_lost_session_whose_wake_fails_its_bootstrap_is_told_once_at_the_next_wake()
     // last turn may have been cut short; and the line written twice, as the session is still taken as lost and given
     // another.
     let mut daemon = Daemon::new("lost-unbootstrapped");
-    let settings = SessionsSettings { lost: String::from(LOST), ..daemon.sessions(4, 3600) };
+    let settings = SessionsSettings { lost: Str::copy_str(LOST), ..daemon.sessions(4, 3600) };
     let mut harness = hub(&daemon, settings)?;
     let session = open(&mut harness, &mut daemon, "lost-unbootstrapped")?;
     let first = daemon.claude(0);
@@ -1692,7 +1692,7 @@ fn a_lost_session_whose_wake_fails_its_bootstrap_is_told_once_at_the_next_wake()
     until(&mut harness, &mut daemon, |_, daemon| daemon.bootstrap_runs(1));
     let second = daemon.bootstrap(1);
     fail_bootstrap(&mut daemon, &second);
-    let unstarted = Housed::Unstarted { why: failed().to_string(), holding: 2 };
+    let unstarted = Housed::Unstarted { why: text!("{}", failed()), holding: 2 };
     let shown = until_housed(&mut harness, &mut daemon, session, &unstarted)?;
 
     assert_eq!(shown, unstarted, "a failed start is not lost");
@@ -1702,7 +1702,7 @@ fn a_lost_session_whose_wake_fails_its_bootstrap_is_told_once_at_the_next_wake()
     until(&mut harness, &mut daemon, |_, daemon| daemon.claudes() == 2);
     let third = daemon.claude(1);
     let written = stdin(&mut harness, &mut daemon, &third, 3);
-    let lost = Entry::Said { by: Speaker::Hub, text: String::from(LOST) };
+    let lost = Entry::Said { by: Speaker::Hub, text: Str::copy_str(LOST) };
 
     assert_eq!(written, [user_message(LOST), user_message("back again"), user_message("third time")]);
     assert_eq!(
@@ -1721,12 +1721,12 @@ fn a_failed_start_and_the_lines_it_held_are_kept_and_shown_while_the_hub_starts_
     let settings = daemon.sessions(4, 3600);
     let mut harness = hub(&daemon, settings.clone())?;
     daemon.bootstraps = Bootstraps::Running;
-    order(&mut harness, &Order::New(NewSession { name: String::from("unread"), effort: None }))?;
+    order(&mut harness, &Order::New(NewSession { name: text!("unread"), effort: None }))?;
     until(&mut harness, &mut daemon, |_, daemon| daemon.bootstrap_runs(0));
     let first = daemon.bootstrap(0);
     let number = say(&mut harness, &mut daemon, 1, "one")?;
     fail_bootstrap(&mut daemon, &first);
-    let why = failed().to_string();
+    let why = text!("{}", failed());
     let unread = Standing::Unstarted { unread: vec![number], why: why.clone() };
     until(&mut harness, &mut daemon, |_, daemon| kept(daemon, 1).as_ref() == Some(&unread));
     drop(harness);
@@ -1761,7 +1761,7 @@ fn a_session_holding_unread_lines_whose_next_start_fails_before_it_runs_holds_th
     let settings = daemon.sessions(4, 3600);
     let mut harness = hub(&daemon, settings)?;
     daemon.bootstraps = Bootstraps::Running;
-    order(&mut harness, &Order::New(NewSession { name: String::from("unstarted"), effort: None }))?;
+    order(&mut harness, &Order::New(NewSession { name: text!("unstarted"), effort: None }))?;
     until(&mut harness, &mut daemon, |_, daemon| daemon.bootstrap_runs(0));
     let first = daemon.bootstrap(0);
     let one = say(&mut harness, &mut daemon, 1, "one")?;
@@ -1802,7 +1802,7 @@ fn a_claude_code_container_that_ends_by_itself_is_lost_whatever_its_code() -> Re
     // lost, so the owner is not told its last turn may have been cut short; the hub's line to it never written; and
     // the lines it read written again to its next container, so Claude answers them twice.
     let mut daemon = Daemon::new("printed");
-    let settings = SessionsSettings { lost: String::from(LOST), ..daemon.sessions(4, 3600) };
+    let settings = SessionsSettings { lost: Str::copy_str(LOST), ..daemon.sessions(4, 3600) };
     let mut harness = hub(&daemon, settings)?;
     let session = open(&mut harness, &mut daemon, "printed")?;
     let first = daemon.claude(0);
@@ -1848,7 +1848,7 @@ fn a_session_s_own_effort_reaches_each_of_its_containers_through_a_hub_that_star
     let mut daemon = Daemon::new("effort");
     let settings = SessionsSettings { effort: Some(Effort::Low), ..daemon.sessions(4, 3600) };
     let mut harness = hub(&daemon, settings.clone())?;
-    order(&mut harness, &Order::New(NewSession { name: String::from("own"), effort: Some(Effort::Max) }))?;
+    order(&mut harness, &Order::New(NewSession { name: text!("own"), effort: Some(Effort::Max) }))?;
     until(&mut harness, &mut daemon, |caller, _| !caller.opened.is_empty());
     let first = daemon.claude(0);
     let body = daemon.body(&first);
@@ -1882,7 +1882,7 @@ fn killed_bootstrapping(test: &str, away: Away) -> Result<(Harness<Headless>, Da
     let settings = daemon.sessions(4, 3600);
     let mut harness = hub(&daemon, settings.clone())?;
     daemon.bootstraps = Bootstraps::Running;
-    order(&mut harness, &Order::New(NewSession { name: String::from("killed"), effort: None }))?;
+    order(&mut harness, &Order::New(NewSession { name: text!("killed"), effort: None }))?;
     until(&mut harness, &mut daemon, |_, daemon| daemon.bootstrap_runs(0));
     let bootstrap = daemon.bootstrap(0);
     let recorded = |daemon: &Daemon| matches!(kept(daemon, 1), Some(Standing::Bootstrapping { run: 1, .. }));
@@ -1945,14 +1945,14 @@ fn a_hub_that_starts_again_judges_a_bootstrap_container_that_ended_by_its_code_a
     drop(daemon);
 
     let (mut harness, mut daemon, failed_bootstrap) = killed_bootstrapping("restart-failed", Away::Fails)?;
-    let unstarted = Housed::Unstarted { why: failed().to_string(), holding: 0 };
+    let unstarted = Housed::Unstarted { why: text!("{}", failed()), holding: 0 };
     let shown = until_housed(&mut harness, &mut daemon, 1, &unstarted)?;
 
     assert_eq!(shown, unstarted, "any other code is a failed start, saying it and what the script said");
     assert_eq!(daemon.claudes(), 0, "no Claude Code container is made");
     until(&mut harness, &mut daemon, |_, daemon| daemon.containers.is_empty());
     assert!(!daemon.containers.contains_key(&failed_bootstrap), "the bootstrap container is removed");
-    let unread = Standing::Unstarted { unread: Vec::new(), why: failed().to_string() };
+    let unread = Standing::Unstarted { unread: Vec::new(), why: text!("{}", failed()) };
     until(&mut harness, &mut daemon, |_, daemon| kept(daemon, 1).as_ref() == Some(&unread));
     assert_eq!(kept(&daemon, 1), Some(unread));
 
@@ -1965,7 +1965,7 @@ fn a_hub_that_starts_again_takes_a_bootstrap_container_that_is_gone_for_a_failed
     // session is told its last turn was cut short when Claude Code never ran, or as running, so the session never
     // starts again; and a Claude Code container made after it.
     let (mut harness, mut daemon, _) = killed_bootstrapping("restart-gone", Away::Goes)?;
-    let why = Refusal::Unbootstrapped(Unbootstrapped { ended: Ended::Lost, said: Vec::new() }).to_string();
+    let why = text!("{}", Refusal::Unbootstrapped(Unbootstrapped { ended: Ended::Lost, said: Vec::new() }));
     let unstarted = Housed::Unstarted { why: why.clone(), holding: 0 };
     let shown = until_housed(&mut harness, &mut daemon, 1, &unstarted)?;
 
@@ -1984,14 +1984,14 @@ fn a_start_the_hub_s_repository_cannot_serve_is_refused_before_any_container_is_
     // refusal that does not say why; the lines said meanwhile dropped; and a start refused once the repository is
     // served.
     let mut daemon = Daemon::new("unserved");
-    let settings = SessionsSettings { git_url: String::from("http://127.0.0.1:9/git"), ..daemon.sessions(4, 3600) };
+    let settings = SessionsSettings { git_url: text!("http://127.0.0.1:9/git"), ..daemon.sessions(4, 3600) };
     let mut harness = hub(&daemon, settings)?;
     order(&mut harness, &Order::Repository(Repository::Unmade))?;
-    order(&mut harness, &Order::New(NewSession { name: String::from("unserved"), effort: None }))?;
+    order(&mut harness, &Order::New(NewSession { name: text!("unserved"), effort: None }))?;
     until(&mut harness, &mut daemon, |caller, _| !caller.opened.is_empty());
     until_state(&mut harness, &mut daemon, 1, State::Hibernating)?;
 
-    let why = Refusal::RepositoryUnmade.to_string();
+    let why = text!("{}", Refusal::RepositoryUnmade);
     assert_eq!(opened(&mut harness)?, [Opened::Refused(Refusal::RepositoryUnmade)]);
     assert_eq!(row(&mut harness, &mut daemon, 1)?.container, Housed::Unstarted { why: why.clone(), holding: 0 });
     let noted = notes(&mut harness, &mut daemon, 1)?;
@@ -2378,7 +2378,7 @@ fn an_interrupt_is_written_as_claude_s_control_request_and_an_archive_leaves_no_
     assert_eq!(caller(&mut harness)?.archived, [Archived::Done]);
     assert!(daemon.containers.is_empty(), "no container of it is left");
     let before = caller(&mut harness)?.said.len();
-    order(&mut harness, &Order::Say(Say { session, text: String::from("hello?") }))?;
+    order(&mut harness, &Order::Say(Say { session, text: text!("hello?") }))?;
     until(&mut harness, &mut daemon, |caller, _| caller.said.len() > before);
     assert_eq!(caller(&mut harness)?.said.last(), Some(&Said::Refused(Refusal::Archived)));
 
@@ -2427,7 +2427,7 @@ fn a_hub_that_starts_again_reattaches_to_a_running_session_reads_only_what_it_mi
     order(&mut harness, &Order::List)?;
     until(&mut harness, &mut daemon, |caller, _| !caller.listed.is_empty());
     let listed = caller(&mut harness)?.listed.last().cloned();
-    assert_eq!(listed.map(|listed| listed.strays), Some(vec![String::from("someone-elses")]));
+    assert_eq!(listed.map(|listed| listed.strays), Some(vec![text!("someone-elses")]));
     assert!(daemon.containers.contains_key(&format!("{:064x}", 99)), "a stray is never removed");
     say(&mut harness, &mut daemon, session, "still there?")?;
     let written = stdin(&mut harness, &mut daemon, &id, 2);
@@ -2488,7 +2488,7 @@ fn a_hub_that_starts_again_and_cannot_list_its_containers_fails_and_leaves_every
 }
 
 /// Every session listed, by number, with its name and state.
-fn listed(harness: &mut Harness<Headless>, daemon: &mut Daemon) -> Result<Vec<(u32, String, State)>, Unheard> {
+fn listed(harness: &mut Harness<Headless>, daemon: &mut Daemon) -> Result<Vec<(u32, Str, State)>, Unheard> {
     let before = caller(harness)?.listed.len();
     order(harness, &Order::List)?;
     until(harness, daemon, |caller, _| caller.listed.len() > before);
@@ -2543,8 +2543,8 @@ fn a_hub_that_starts_again_reads_its_sessions_back_through_files_by_the_index_wi
 
         sessions.len() == 2
     });
-    let names: Vec<(u32, String)> = sessions.iter().map(|(number, name, _)| (*number, name.clone())).collect();
-    assert_eq!(names, [(1, String::from("first")), (2, String::from("second"))]);
+    let names: Vec<(u32, Str)> = sessions.iter().map(|(number, name, _)| (*number, name.clone())).collect();
+    assert_eq!(names, [(1, text!("first")), (2, text!("second"))]);
     assert_eq!(sessions[1].2, State::Archived);
     let archived = read(&mut harness, &mut daemon, second, 0)?;
     assert!(!archived.is_empty(), "an archived session reads with no container");
@@ -2587,7 +2587,7 @@ fn with_no_index_there_are_no_sessions_whatever_else_save_holds() -> Result<(), 
     // list, and one that fails to start when there is no index, as on its first run.
     let mut daemon = Daemon::new("no-index");
     let record = Record {
-        name: String::from("orphan"),
+        name: text!("orphan"),
         conversation: Conversation::Unbegun,
         runs: 1,
         kept: Standing::Hibernating,
@@ -2604,7 +2604,7 @@ fn with_no_index_there_are_no_sessions_whatever_else_save_holds() -> Result<(), 
     // A new session is answered only once the sessions are read back, so the list after it shows what was read.
     let session = open(&mut harness, &mut daemon, "fresh")?;
     assert_eq!(session, 1);
-    let names: Vec<String> = listed(&mut harness, &mut daemon)?.into_iter().map(|(_, name, _)| name).collect();
+    let names: Vec<Str> = listed(&mut harness, &mut daemon)?.into_iter().map(|(_, name, _)| name).collect();
     assert_eq!(names, ["fresh"], "no session is read without the index");
     until(&mut harness, &mut daemon, |_, daemon| index(daemon) == [1]);
 
@@ -3279,8 +3279,8 @@ fn raw(request: &str) -> String {
 }
 
 /// The live run's setting `name`, from the environment.
-fn live(name: &str) -> String {
-    env::var(format!("AETHEREAL_SESSIONS_LIVE_{name}")).unwrap_or_default()
+fn live(name: &str) -> Str {
+    Str::from_owned(env::var(format!("AETHEREAL_SESSIONS_LIVE_{name}")).unwrap_or_default())
 }
 
 /// The live run's hub: `Files` in the run's directory `root`, this machine's daemon, and the sessions on Haiku, as the
@@ -3296,11 +3296,11 @@ fn live_hub(root: &FsPath, label: &str) -> Result<Harness<Headless>, Unheard> {
     let settings = SessionsSettings {
         credential: live("CREDENTIAL"),
         image: live("IMAGE"),
-        model: String::from("haiku"),
-        hub_url: String::new(),
-        git_url: String::new(),
-        label: String::from(label),
-        labels: vec![String::from("aethereal.test=1")],
+        model: text!("haiku"),
+        hub_url: Str::empty(),
+        git_url: Str::empty(),
+        label: Str::copy_str(label),
+        labels: vec![text!("aethereal.test=1")],
         ..SessionsSettings::default()
     };
     let program = Headless::program()
@@ -3376,7 +3376,7 @@ fn a_session_runs_on_the_machines_own_daemon_and_claude() -> Result<(), Unheard>
     // interrupt, the container made from the settings running at all, and its volumes, which Docker makes root's,
     // written by the session's user, as the session image holds their directories owned by that user, with the
     // image's cargo on the shared cargo home.
-    let root = PathBuf::from(live("ROOT"));
+    let root = PathBuf::from(live("ROOT").as_str());
     let label = format!("live-{}", process::id());
     let _cleanup = Cleanup { label: label.clone(), root: root.clone() };
     let mut harness = live_hub(&root, &label)?;
@@ -3388,7 +3388,7 @@ fn a_session_runs_on_the_machines_own_daemon_and_claude() -> Result<(), Unheard>
         });
     };
 
-    harness.tell(caller_ref, &Order::New(NewSession { name: String::from("live"), effort: None }))?;
+    harness.tell(caller_ref, &Order::New(NewSession { name: text!("live"), effort: None }))?;
     wait(&mut harness, &mut |caller| !caller.opened.is_empty());
     let opened = caller(&mut harness)?.opened.clone();
     report("new_session", &format!("{opened:?}"));
@@ -3417,7 +3417,7 @@ fn a_session_runs_on_the_machines_own_daemon_and_claude() -> Result<(), Unheard>
 
     let text = "Run the shell command `touch ~/written \"$CARGO_TARGET_DIR/written\" \"$CARGO_HOME/written\" && cargo \
                 --version && echo $((6 * 7))written`, then reply with the word ok.";
-    harness.tell(caller_ref, &Order::Say(Say { session, text: String::from(text) }))?;
+    harness.tell(caller_ref, &Order::Say(Say { session, text: Str::copy_str(text) }))?;
     read_until(&mut harness, &mut entries, &|entries| holding(entries, r#""type":"result""#) >= 1);
     let wrote_home = wrote_home(&entries);
     report("the session's user writes its volumes", &format!("{wrote_home} tool results hold what the touch printed"));
@@ -3433,7 +3433,7 @@ fn a_session_runs_on_the_machines_own_daemon_and_claude() -> Result<(), Unheard>
     assert_eq!(holding(&entries, r#""type":"result""#), 1, "the turn ends");
 
     let text = "Run the shell command `sleep 60`, then reply with the word done.";
-    harness.tell(caller_ref, &Order::Say(Say { session, text: String::from(text) }))?;
+    harness.tell(caller_ref, &Order::Say(Say { session, text: Str::copy_str(text) }))?;
     read_until(&mut harness, &mut entries, &|entries| holding(entries, r#""type":"tool_use""#) >= 1);
     harness.tell(caller_ref, &Order::Interrupt(Interrupt { session }))?;
     read_until(&mut harness, &mut entries, &|entries| holding(entries, r#""type":"result""#) >= 2);
@@ -3482,7 +3482,7 @@ const LINK_BYTES: u32 = 1 << 16;
 #[kind(name = "aether.test.sessions.pose")]
 enum Pose {
     Join { engine: u32 },
-    Say { engine: u32, session: u32, text: String },
+    Say { engine: u32, session: u32, text: Str },
     Point { engine: u32 },
     Hear,
 }
@@ -3754,9 +3754,9 @@ fn an_untrusted_engine_s_chat_is_dropped_and_it_is_shown_none_of_it() -> Result<
     let mut untrusted = linked_as(&mut harness, &mut daemon, By::Session { session }, "session's", 2)?;
     pose(&mut harness, &Pose::Point { engine: 1 })?;
 
-    send_frame(&mut untrusted, &Up::Say { session, text: String::from("from code a session wrote") });
+    send_frame(&mut untrusted, &Up::Say { session, text: text!("from code a session wrote") });
     send_frame(&mut untrusted, &Up::Interrupt { session });
-    send_frame(&mut untrusted, &Up::New { name: String::from("another") });
+    send_frame(&mut untrusted, &Up::New { name: text!("another") });
     send_frame(&mut untrusted, &Up::Sheets { revision: 1, tools: vec![sheet()] });
     waiting::until(BUDGET, || {
         harness.step();
@@ -3819,8 +3819,8 @@ fn a_trusted_engine_is_shown_the_sessions_and_its_lines_and_commands_reach_claud
         .collect();
     assert_eq!(shown, (2..=last).collect::<Vec<u64>>(), "the backlog after event 1, once each");
 
-    send_frame(&mut stream, &Up::Ran { session, line: String::from("capture"), printed: String::from("a frame\n") });
-    send_frame(&mut stream, &Up::Say { session, text: String::from("what do you see?") });
+    send_frame(&mut stream, &Up::Ran { session, line: text!("capture"), printed: text!("a frame\n") });
+    send_frame(&mut stream, &Up::Say { session, text: text!("what do you see?") });
     let written = stdin(&mut harness, &mut daemon, &id, 3);
     let (downs, _stream) = downs_until(&mut harness, &mut daemon, stream, move |down| shows_said_at(down, session, 0));
 
@@ -3850,7 +3850,7 @@ fn a_chat_frame_the_hub_cannot_do_is_declined_to_its_engine_with_the_refusal_the
     let stream = linked_as(&mut harness, &mut daemon, By::Owner, "owner's", 1)?;
     let (_, mut stream) = downs_until(&mut harness, &mut daemon, stream, |down| matches!(down, Down::Sessions { .. }));
 
-    let said = Chat::Say { session, text: String::from("anyone there?") };
+    let said = Chat::Say { session, text: text!("anyone there?") };
     let archived = Chat::Archive { session: session + 1 };
     let hibernated = Chat::Hibernate { session };
     let woken = Chat::Wake { session: session + 1 };
@@ -3954,7 +3954,7 @@ fn an_actor_that_joins_as_a_joined_engine_takes_nothing_of_its_place() -> Result
     let request = r#"{"type":"control_request","request_id":"r-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}"#;
     daemon.emit(&id, request);
     let (downs, _stream) = downs_until(&mut harness, &mut daemon, stream, |down| matches!(down, Down::Ask { .. }));
-    pose(&mut harness, &Pose::Say { engine: 0, session, text: String::from("as the owner") })?;
+    pose(&mut harness, &Pose::Say { engine: 0, session, text: text!("as the owner") })?;
 
     let sessions = harness.root::<Sessions>();
     assert_eq!(harness.state(sessions)?.joined(), vec![0]);

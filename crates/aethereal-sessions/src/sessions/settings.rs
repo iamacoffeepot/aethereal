@@ -3,7 +3,7 @@
 
 use super::effort::Effort;
 use crate::Label;
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str, text};
 use core::error::Error;
 use core::fmt;
 use core::iter;
@@ -61,16 +61,16 @@ pub struct SessionsSettings {
     /// path is a setting; it is read by the host as each container is made, never through `Files`, and never written
     /// anywhere else.
     #[flag]
-    pub credential: String,
+    pub credential: Str,
     /// The image each container runs: a session image `cargo xtask create-session-image` made on this machine, by
     /// the tag it printed, which holds Claude Code. It holds `/session/home`, `/session/target`, and `/session/cargo`
     /// owned by [`user`](Self::user), which Docker copies into each new volume mounted there; an image without them
     /// leaves each volume root's, and the session cannot write its home.
     #[flag]
-    pub image: String,
+    pub image: Str,
     /// The model each session runs, stated as print mode otherwise picks its own.
     #[flag]
-    pub model: String,
+    pub model: Str,
     /// The effort each session's Claude Code spends on a turn, given to it as `--effort`, unless the session was opened
     /// with its own: none for Claude Code's own default, when no `--effort` is given. A flag names it as Claude Code
     /// does, `high`, and a level it does not take is refused as the settings are read.
@@ -79,22 +79,22 @@ pub struct SessionsSettings {
     /// The user each container's process runs as, `uid:gid`: the one the image was built for, which owns the
     /// directories its volumes are mounted at.
     #[flag]
-    pub user: String,
+    pub user: Str,
     /// The sessions' route to the hub's tools, as a container on Docker's default bridge reaches it: the port and
     /// interface of the program's container stack, whose actor layer this capability is (ADR-0035, ADR-0057). Empty
     /// for none.
     #[flag]
-    pub hub_url: String,
+    pub hub_url: Str,
     /// The hub's repository, as a container on Docker's default bridge reaches it: the sessions' port's `/git`, which
     /// each bootstrap container's start script clones its work tree from, or fetches, and which a session pushes its
     /// own branches to. Given to both of a run's containers as a variable, so neither the script nor the prompt spells
     /// out an address. Empty for none: the start script then readies no work tree.
     #[flag]
-    pub git_url: String,
+    pub git_url: Str,
     /// The hub's shared HTTP build cache endpoint for `sccache`, as a container on Docker's default bridge reaches it
     /// (ADR-0057). Empty disables `sccache` in session containers.
     #[flag]
-    pub sccache_url: String,
+    pub sccache_url: Str,
     /// The seconds each step of a bootstrap container's start script is given, before Claude Code's container is
     /// made: its git config, its credential helper, and the clone or the fetch of its work tree. A step that runs past
     /// it fails the bootstrap.
@@ -102,9 +102,9 @@ pub struct SessionsSettings {
     pub bootstrap_secs: u32,
     /// The value of the label every container of this hub carries, [`HUB_LABEL`].
     #[flag]
-    pub label: String,
+    pub label: Str,
     /// More labels every container carries, each `key=value`.
-    pub labels: Vec<String>,
+    pub labels: Vec<Str>,
     /// The most sessions awake at once, a hibernating or archived session holding no container: a new session, or a
     /// wake, past it is refused, naming the awake ones.
     #[flag]
@@ -118,13 +118,13 @@ pub struct SessionsSettings {
     /// What the hub tells a session before it compacts it to hibernate: that it is about to be, and nothing of why, as
     /// the same notice comes before a wind-down asked for early as before an idle one; and that it commits and pushes
     /// its work in progress to branches of its own, so the owner and the other sessions see it.
-    pub notice: String,
+    pub notice: Str,
     /// What the hub tells a session whose last container was lost as it wakes, before any line of the owner's: that
     /// its last turn may have been cut short, that its work tree is as that container left it, and that it checks the
     /// tree and pushes what is worth keeping.
-    pub lost: String,
+    pub lost: Str,
     /// What each session is told of where it is, appended to Claude Code's system prompt.
-    pub prompt: String,
+    pub prompt: Str,
     /// The seconds the notice's turn, and then the compaction, are each given before the session's container is
     /// stopped anyway.
     #[flag]
@@ -146,32 +146,32 @@ pub struct SessionsSettings {
 impl Default for SessionsSettings {
     fn default() -> Self {
         Self {
-            credential: String::from("sessions/claude.env"),
-            image: String::from("aethereal-session"),
-            model: String::from("opus"),
+            credential: text!("sessions/claude.env"),
+            image: text!("aethereal-session"),
+            model: text!("opus"),
             effort: None,
-            user: String::from("1000:1000"),
-            hub_url: String::from("http://172.17.0.1:8893/mcp"),
-            git_url: String::from("http://172.17.0.1:8893/git"),
-            sccache_url: String::from("http://172.17.0.1:8893/sccache"),
+            user: text!("1000:1000"),
+            hub_url: text!("http://172.17.0.1:8893/mcp"),
+            git_url: text!("http://172.17.0.1:8893/git"),
+            sccache_url: text!("http://172.17.0.1:8893/sccache"),
             bootstrap_secs: 2 * 60,
-            label: String::from("hub"),
+            label: text!("hub"),
             labels: Vec::new(),
             most_running: 4,
             idle_secs: 55 * 60,
-            notice: String::from(
+            notice: text!(
                 "The hub: this session will be compacted and hibernated next. Before that, write down your loose \
                  threads: unfinished work, open questions, uncommitted changes, and what to pick up next. Then commit \
                  your work in progress in /session/home/work, and push it to a branch under \
                  sessions/$AETHEREAL_SESSION/ named for what it is, not one branch shared by all your work, so the \
                  owner and the other sessions can see it.",
             ),
-            lost: String::from(
+            lost: text!(
                 "The hub: your last container ended without warning, so your last turn may have been cut short. Your \
                  work tree at /session/home/work is as that container left it. Check it, and push what is worth \
                  keeping to a branch under sessions/$AETHEREAL_SESSION/.",
             ),
-            prompt: String::from(PROMPT.trim_end()),
+            prompt: Str::from_static(PROMPT).trim_end(),
             wind_down_secs: 10 * 60,
             millicpus: 4000,
             memory_bytes: 8 << 30,
@@ -188,12 +188,12 @@ impl SessionsSettings {
     ///
     /// The label of `labels` that is not `key=value` with a key.
     pub fn container_labels(&self) -> Result<Vec<Label>, Unlabelled> {
-        let hub = Label { key: String::from(HUB_LABEL), value: self.label.clone() };
+        let hub = Label { key: Str::from_static(HUB_LABEL), value: self.label.clone() };
         let more = self.labels.iter().map(|written| {
-            let split = written.split_once('=').filter(|(key, _)| !key.is_empty());
+            let split = written.split_once("=").filter(|(key, _)| !key.is_empty());
             split
-                .map(|(key, value)| Label { key: String::from(key), value: String::from(value) })
-                .ok_or_else(|| Unlabelled { label: written.clone() })
+                .map(|(key, value)| Label { key, value })
+                .ok_or_else(|| Unlabelled { label: String::from(written.as_str()) })
         });
 
         iter::once(Ok(hub)).chain(more).collect()
@@ -202,7 +202,7 @@ impl SessionsSettings {
     /// The label a list and the events are filtered by: the hub's.
     #[must_use]
     pub fn hub_label(&self) -> Label {
-        Label { key: String::from(HUB_LABEL), value: self.label.clone() }
+        Label { key: Str::from_static(HUB_LABEL), value: self.label.clone() }
     }
 }
 

@@ -13,6 +13,7 @@ use super::transcript::{Counted, Ended, Entry, Note};
 use super::{Feed, Sessions};
 use crate::{ContainerId, Logs, Until};
 use aethereal_actor::{Fault, Turn};
+use aethereal_data::{Str, text};
 
 /// The most lines a bootstrap container wrote to stderr that its failed start's refusal shows, the last it wrote.
 const SAID_LINES: usize = 3;
@@ -105,13 +106,13 @@ impl Sessions {
     /// line, as what waited for it went with the hub before.
     pub(super) fn bootstrap_gone(&mut self, turn: &Turn<'_, Self>, session: u32, run: u32) {
         let said = self.bootstrap_said(session, run);
-        let why = Refusal::Unbootstrapped(Unbootstrapped { ended: Ended::Lost, said }).to_string();
+        let why = text!("{}", Refusal::Unbootstrapped(Unbootstrapped { ended: Ended::Lost, said }));
         self.left_unstarted(turn, session, run, why);
     }
 
     /// The last lines the bootstrap container of `session`'s run `run` wrote to stderr, as the transcript holds them,
     /// shown to people and never read: none when the transcript does not count that container's output.
-    fn bootstrap_said(&self, session: u32, run: u32) -> Vec<String> {
+    fn bootstrap_said(&self, session: u32, run: u32) -> Vec<Str> {
         let Some(held) = self.held.get(&session) else {
             return Vec::new();
         };

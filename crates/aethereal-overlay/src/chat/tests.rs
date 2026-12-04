@@ -3,16 +3,16 @@
 
 use super::{Chats, Icon, Look, Open, Row, Status, Tone, Typed, Which, typed};
 use crate::console::Mode;
-use aethereal_data::{Budget, Json};
+use aethereal_data::{Budget, Json, Str, text};
 use aethereal_sessions::{Chat, Connection, Entry, Grew, Numbered, Refusal, SessionRow, ShowAsk, Speaker, State};
 
 /// A session's row, `session`, named so, in `state`, its container as `state` has it, with `asking` asks waiting.
 fn tab(session: u32, state: State, asking: u32) -> SessionRow {
-    row(session, format!("s{session}"), state, asking)
+    row(session, text!("s{session}"), state, asking)
 }
 
 /// A session's row, `session`, named `name`, in `state`, its container as `state` has it, with `asking` asks waiting.
-fn row(session: u32, name: String, state: State, asking: u32) -> SessionRow {
+fn row(session: u32, name: Str, state: State, asking: u32) -> SessionRow {
     let container = match state {
         State::Hibernating | State::Archived => Connection::None,
         State::Idle | State::Working | State::Waiting | State::Compacting => Connection::Attached,
@@ -30,7 +30,7 @@ fn claude(number: u64, json: &str) -> Numbered {
 
 /// The entry numbered `number`: `text`, said at the engine `engine`.
 fn said(number: u64, engine: u32, text: &str) -> Numbered {
-    Numbered { number, entry: Entry::Said { by: Speaker::Engine { engine }, text: String::from(text) } }
+    Numbered { number, entry: Entry::Said { by: Speaker::Engine { engine }, text: Str::copy_str(text) } }
 }
 
 /// The text of each line of `rows`, a reply as `<reply>`.
@@ -126,7 +126,7 @@ fn the_engine_learns_its_id_from_its_own_line_echoed_and_dims_every_other_engine
     chats.shown(1, &[said(1, 12, "from another engine")]);
     let sent = chats.say(String::from("what do you see?"));
 
-    assert_eq!(sent, [Chat::Say { session: 1, text: String::from("what do you see?") }]);
+    assert_eq!(sent, [Chat::Say { session: 1, text: text!("what do you see?") }]);
 
     chats.shown(1, &[said(2, 12, "something else"), said(3, 37, "what do you see?")]);
     let tones: Vec<Tone> = chats
@@ -189,7 +189,7 @@ fn a_command_run_in_bang_mode_is_marked_so_with_what_it_printed_under_it_and_a_c
     // the turn it starts marked as begun by itself, and Claude Code's fresh conversation after `/clear` shown as
     // nothing.
     let mut chats = opened();
-    let ran = Entry::Ran { engine: 12, line: String::from("memory"), printed: String::from("4 MiB") };
+    let ran = Entry::Ran { engine: 12, line: text!("memory"), printed: text!("4 MiB") };
     chats.shown(
         1,
         &[
@@ -208,7 +208,7 @@ fn an_owner_s_line_is_a_turn_and_a_line_the_hub_or_a_caller_wrote_is_not() {
     // Catches Claude's lines, or the hub's and its callers', set apart as the owner's turns, and an owner's line at
     // another engine not set apart.
     let mut chats = opened();
-    let written = Numbered { number: 2, entry: Entry::Said { by: Speaker::Hub, text: String::from("winding down") } };
+    let written = Numbered { number: 2, entry: Entry::Said { by: Speaker::Hub, text: text!("winding down") } };
     chats.shown(1, &[said(1, 12, "at another engine"), written, claude(3, REPLY)]);
     let turns: Vec<bool> = chats.rows().iter().map(|row| row.is_turn()).collect();
 
@@ -221,8 +221,7 @@ fn a_word_names_the_open_session_or_one_by_its_name_and_says_why_none_is() {
     // guesses among sessions of one name, and one from the console's own tab that names none but acts.
     let mut chats = Chats::default();
     let _ = chats.listed(vec![tab(1, State::Idle, 0), tab(2, State::Idle, 0), tab(3, State::Idle, 0)]);
-    let _ =
-        chats.listed(vec![tab(1, State::Idle, 0), tab(2, State::Idle, 0), row(3, String::from("s2"), State::Idle, 0)]);
+    let _ = chats.listed(vec![tab(1, State::Idle, 0), tab(2, State::Idle, 0), row(3, text!("s2"), State::Idle, 0)]);
 
     assert_eq!(chats.interrupt(&Which::Open), Ok(Chat::Interrupt { session: 3 }));
     assert_eq!(chats.hibernate(&Which::Named(String::from("s1"))), Ok(Chat::Hibernate { session: 1 }));
@@ -244,11 +243,11 @@ fn a_session_made_here_opens_once_the_hub_lists_it_and_not_one_of_its_name_liste
     // Catches a session made here left closed once it lists, and an older session of the same name opened in its
     // place.
     let mut chats = Chats::default();
-    let named = |session: u32| row(session, String::from("work"), State::Idle, 0);
+    let named = |session: u32| row(session, text!("work"), State::Idle, 0);
     let _ = chats.listed(vec![named(1), tab(2, State::Idle, 0)]);
     let _ = chats.choose(0);
 
-    assert_eq!(chats.make(String::from("work")), Chat::New { name: String::from("work") });
+    assert_eq!(chats.make(String::from("work")), Chat::New { name: text!("work") });
     assert_eq!(chats.listed(vec![named(1), tab(2, State::Idle, 0)]), []);
     assert_eq!(chats.listed(vec![named(1), tab(2, State::Idle, 0), named(3)]), [Chat::Open { session: 3, after: 0 }]);
     assert_eq!(chats.listed(vec![named(1), tab(2, State::Idle, 0), named(3), named(4)]), []);
@@ -310,8 +309,8 @@ fn events_shown_twice_or_out_of_order_are_held_once_in_order() {
 fn an_ask_waits_until_answered_here_or_its_session_waits_on_none() {
     // Catches an ask answered here still shown, one answered at another engine shown forever, and the answer's chat.
     let mut chats = opened();
-    chats.asked(ShowAsk { ask: 7, session: 1, what: String::from("Bash {}") });
-    chats.asked(ShowAsk { ask: 8, session: 1, what: String::from("Edit {}") });
+    chats.asked(ShowAsk { ask: 7, session: 1, what: Str::from_static("Bash {}") });
+    chats.asked(ShowAsk { ask: 8, session: 1, what: Str::from_static("Edit {}") });
 
     assert_eq!(chats.answer(7, true), Chat::Answer { ask: 7, allow: true });
     assert_eq!(chats.asks().len(), 1);
@@ -328,7 +327,7 @@ fn a_session_s_status_is_its_ask_first_then_its_container_then_its_state() {
     // the hub lists shown as anything else; and a session the hub wound down, or is archiving, shown lost.
     let status = Status::of;
     let (none, attached, lost) = (&Connection::None, &Connection::Attached, &Connection::Lost);
-    let unstarted = &Connection::Unstarted { why: String::from("the start script failed"), holding: 2 };
+    let unstarted = &Connection::Unstarted { why: text!("the start script failed"), holding: 2 };
 
     assert_eq!(status(State::Compacting, attached, 1), Status::Waiting);
     assert_eq!(status(State::Hibernating, lost, 2), Status::Waiting);

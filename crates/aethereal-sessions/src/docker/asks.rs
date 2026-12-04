@@ -2,7 +2,7 @@
 
 use super::{ContainerSpec, Variable};
 use aethereal_actor::Unanswered;
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str};
 use aethereal_http::{Failure, Unreached};
 
 /// A container Docker made, by the id it gave it: 64 lowercase hex digits. A request names a container only by such
@@ -10,15 +10,15 @@ use aethereal_http::{Failure, Unreached};
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Plain)]
 #[kind(name = "aether.docker.container_id")]
 pub struct ContainerId {
-    id: String,
+    id: Str,
 }
 
 /// A label a container carries: a key and its value.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.docker.label")]
 pub struct Label {
-    pub key: String,
-    pub value: String,
+    pub key: Str,
+    pub value: Str,
 }
 
 /// Asked of the client: make a container from `spec`, which is not started.
@@ -99,7 +99,7 @@ pub enum Inspected {
 #[kind(name = "aether.docker.read_variable")]
 pub struct ReadVariable {
     pub container: ContainerId,
-    pub name: String,
+    pub name: Str,
 }
 
 /// What a variable's read came to.
@@ -142,7 +142,7 @@ pub enum ContainerState {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Plain)]
 #[kind(name = "aether.docker.volume_name")]
 pub struct VolumeName {
-    name: String,
+    name: Str,
 }
 
 /// Asked of the client: make the named volume `name`, carrying `labels`. One that is there already is answered made,
@@ -185,7 +185,7 @@ pub enum Listed {
 pub struct Listing {
     pub id: ContainerId,
     /// Its name, without the `/` Docker writes before it.
-    pub name: String,
+    pub name: Str,
     pub phase: Phase,
     /// Every label it carries, by key.
     pub labels: Vec<Label>,
@@ -209,12 +209,12 @@ pub enum Phase {
 #[kind(name = "aether.docker.error")]
 pub enum DockerError {
     /// Docker has no such container (`404`), saying so in `message`.
-    NotFound { message: String },
+    NotFound { message: Str },
     /// The container's state conflicts with the request (`409`): its name is taken, it is not running, or it is being
     /// removed, as `message` says.
-    Conflict { message: String },
+    Conflict { message: Str },
     /// Docker answered another error, of `status`.
-    Refused { status: u16, message: String },
+    Refused { status: u16, message: Str },
     /// Docker's socket could not be reached, for the reason `Http` gave: [`Unreached::Missing`] when no socket is at
     /// the path, and [`Unreached::Refused`] when one is and nothing listens on it.
     Unreachable(Unreached),
@@ -225,7 +225,7 @@ pub enum DockerError {
     /// `Http`'s client answered nothing, as the engine says: it ended, or the request's deadline came first.
     Unanswered(Unanswered),
     /// Docker wrote an error into a stream it had already begun, saying `message`.
-    Stream { message: String },
+    Stream { message: Str },
     /// The request could not be written from what it was given, and nothing was sent.
     Unwritable(Unwritable),
 }
@@ -235,9 +235,9 @@ pub enum DockerError {
 #[kind(name = "aether.docker.unwritable")]
 pub enum Unwritable {
     /// An environment variable's name is empty or holds `=`.
-    Variable { name: String },
+    Variable { name: Str },
     /// A label's key is empty, or, where a list or the events are filtered by it, holds `=`.
-    Label { key: String },
+    Label { key: Str },
     /// A container's id is not one Docker gave: it would not name one container in a request's path.
     Container,
     /// A volume's name is not one Docker takes: it could name a directory of this machine.
@@ -253,7 +253,7 @@ impl VolumeName {
     pub fn read(name: &str) -> Option<Self> {
         let is_name = Self::is_name(name);
 
-        is_name.then(|| Self { name: String::from(name) })
+        is_name.then(|| Self { name: Str::copy_str(name) })
     }
 
     /// Whether `name` is one Docker takes for a volume, and so never a path.
@@ -292,7 +292,7 @@ impl ContainerId {
     pub fn read(id: &str) -> Option<Self> {
         let is_id = Self::is_id(id);
 
-        is_id.then(|| Self { id: String::from(id) })
+        is_id.then(|| Self { id: Str::copy_str(id) })
     }
 
     /// Whether `id` is one Docker gives.

@@ -1,4 +1,5 @@
 use crate::{Access, Bind, ContainerSpec, Create, Label, Network, Stdin, Unwritable, Variable, Volume, VolumeName};
+use aethereal_data::text;
 
 /// The volume named `name`, which Docker takes.
 fn volume(name: &str) -> VolumeName {
@@ -8,29 +9,21 @@ fn volume(name: &str) -> VolumeName {
 /// A session's container, as a capability's config would state one.
 fn spec() -> ContainerSpec {
     ContainerSpec {
-        name: String::from("aethereal-session-7"),
-        image: String::from("aethereal-session:1"),
-        user: String::from("1000:1000"),
-        working_dir: String::from("/work/project"),
-        command: vec![String::from("claude"), String::from("-p"), String::from("--model \"x\"")],
-        env: vec![Variable { name: String::from("HOME"), value: String::from("/work/home") }],
+        name: text!("aethereal-session-7"),
+        image: text!("aethereal-session:1"),
+        user: text!("1000:1000"),
+        working_dir: text!("/work/project"),
+        command: vec![text!("claude"), text!("-p"), text!("--model \"x\"")],
+        env: vec![Variable { name: text!("HOME"), value: text!("/work/home") }],
         binds: vec![
-            Bind {
-                source: String::from("/srv/s/7/project"),
-                target: String::from("/work/project"),
-                access: Access::ReadWrite,
-            },
-            Bind {
-                source: String::from("/srv/bin/claude"),
-                target: String::from("/usr/bin/claude"),
-                access: Access::ReadOnly,
-            },
+            Bind { source: text!("/srv/s/7/project"), target: text!("/work/project"), access: Access::ReadWrite },
+            Bind { source: text!("/srv/bin/claude"), target: text!("/usr/bin/claude"), access: Access::ReadOnly },
         ],
-        volumes: vec![Volume { name: volume("aethereal-session-7"), target: String::from("/work/home") }],
-        network: Network::Named(String::from("aethereal")),
+        volumes: vec![Volume { name: volume("aethereal-session-7"), target: text!("/work/home") }],
+        network: Network::Named(text!("aethereal")),
         millicpus: 4000,
         memory_bytes: 8 << 30,
-        labels: vec![Label { key: String::from("aethereal.session"), value: String::from("7") }],
+        labels: vec![Label { key: text!("aethereal.session"), value: text!("7") }],
         stdin: Stdin::Kept,
     }
 }
@@ -62,8 +55,8 @@ fn a_spec_is_written_as_the_create_body_docker_documents() {
 fn a_variable_docker_would_split_elsewhere_is_refused_before_anything_is_sent() {
     // Catches a name holding `=` written as is, so the container sees another variable than the spec states.
     let mut split = spec();
-    split.env.push(Variable { name: String::from("A=B"), value: String::from("C") });
-    assert_eq!(split.body(), Err(Unwritable::Variable { name: String::from("A=B") }));
+    split.env.push(Variable { name: text!("A=B"), value: text!("C") });
+    assert_eq!(split.body(), Err(Unwritable::Variable { name: text!("A=B") }));
 }
 
 #[test]

@@ -10,7 +10,7 @@
 use super::Bearer;
 use crate::Variable;
 use aethereal_actor::{Fault, Job, Randomness, Runner, Running};
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, Str};
 use aethereal_store::Stockroom;
 use core::str;
 
@@ -51,7 +51,7 @@ pub struct Crediting {
 #[kind(name = "aether.sessions.provisioned")]
 pub enum Provisioned {
     /// The credential's variables, the bearer of the session's route, and the absolute path of its drop box.
-    Ready { env: Vec<Variable>, bearer: Bearer, drop_box: String },
+    Ready { env: Vec<Variable>, bearer: Bearer, drop_box: Str },
     /// The host serves no credential, could not read its file, or a line of it is not `KEY=VALUE`.
     Unread,
     /// The host serves no randomness, or it filled nothing.
@@ -87,7 +87,7 @@ impl Job for Provision {
             return Ok(Provisioned::Unboxed);
         };
 
-        Ok(Provisioned::Ready { env, bearer: Bearer(bytes), drop_box })
+        Ok(Provisioned::Ready { env, bearer: Bearer(bytes), drop_box: Str::from_owned(drop_box) })
     }
 }
 
@@ -106,7 +106,7 @@ fn variables(bytes: &[u8]) -> Result<Vec<Variable>, Unsettable> {
     lines
         .map(|line| {
             let (name, value) = line.split_once('=').ok_or(Unsettable)?;
-            Ok(Variable { name: String::from(name.trim()), value: String::from(value.trim()) })
+            Ok(Variable { name: Str::copy_str(name.trim()), value: Str::copy_str(value.trim()) })
         })
         .collect()
 }

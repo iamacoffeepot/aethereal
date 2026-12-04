@@ -8,6 +8,7 @@ use super::session::{Activity, Gone, Life, Then};
 use super::transcript::{Ended, Entry, Note, Since, Speaker, WindDown};
 use super::{Resting, Sessions};
 use aethereal_actor::{Answered, Fault, JobId, Sleep, Slept, Turn};
+use aethereal_data::Str;
 use core::time::Duration;
 
 /// The line that asks Claude Code to compact its session.
@@ -43,7 +44,7 @@ impl Sessions {
         running.activity.cancel(turn);
         let deadline = wait(turn, session, rest, wind_down_secs)?;
         running.activity = Activity::Compacting { deadline, rest };
-        self.note(turn, session, Entry::Said { by: Speaker::Hub, text: String::from(COMPACT) });
+        self.note(turn, session, Entry::Said { by: Speaker::Hub, text: Str::copy_str(COMPACT) });
 
         self.type_line(turn, session, COMPACT)
     }

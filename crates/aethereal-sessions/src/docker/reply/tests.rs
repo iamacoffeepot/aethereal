@@ -3,6 +3,7 @@ use crate::{
     Acted, ContainerId, ContainerState, Created, DockerError, Inspected, Label, Listed, Listing, Phase, Variable,
     VariableRead,
 };
+use aethereal_data::{Str, text};
 
 /// An id as Docker writes one.
 const ID: &str = "4f9a0c1e2b3d4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f90";
@@ -18,18 +19,18 @@ fn error_replies_are_named_by_their_status_with_the_message_docker_gave() {
     let missing = br#"{"message":"No such container: aethereal-7"}"#;
     assert_eq!(
         acted(404, missing),
-        Acted::Failed(DockerError::NotFound { message: String::from("No such container: aethereal-7") })
+        Acted::Failed(DockerError::NotFound { message: text!("No such container: aethereal-7") })
     );
     let taken = br#"{"message":"Conflict. The container name \"/aethereal-7\" is already in use"}"#;
     assert_eq!(
         created(409, taken),
         Created::Failed(DockerError::Conflict {
-            message: String::from("Conflict. The container name \"/aethereal-7\" is already in use"),
+            message: text!("Conflict. The container name \"/aethereal-7\" is already in use"),
         })
     );
     assert_eq!(
         inspected(500, b"daemon is shutting down\n"),
-        Inspected::Failed(DockerError::Refused { status: 500, message: String::from("daemon is shutting down") })
+        Inspected::Failed(DockerError::Refused { status: 500, message: text!("daemon is shutting down") })
     );
     assert_eq!(acted(304, b""), Acted::Unchanged, "a container started or stopped already");
 }
@@ -63,15 +64,15 @@ fn a_variable_s_read_answers_only_the_variable_named_whole_and_writes_no_byte_of
     let env = br#"{"Config":{"Env":["AETHEREAL_HUB_BEARER_OLD=stale","PATH=/bin","AETHEREAL_HUB_BEARER=ab=cd"]}}"#;
     let set = variable_read(200, env, "AETHEREAL_HUB_BEARER");
 
-    let value = String::from("ab=cd");
-    assert_eq!(set, VariableRead::Set(Variable { name: String::from("AETHEREAL_HUB_BEARER"), value }));
+    let value = text!("ab=cd");
+    assert_eq!(set, VariableRead::Set(Variable { name: text!("AETHEREAL_HUB_BEARER"), value }));
     assert!(!format!("{set:?}").contains("ab=cd"), "{set:?}");
     assert_eq!(variable_read(200, env, "HOME"), VariableRead::Unset);
     assert_eq!(variable_read(200, br#"{"Config":{"Env":null}}"#, "HOME"), VariableRead::Unset);
     assert_eq!(variable_read(200, br#"{"Config":{"Env":[7]}}"#, "HOME"), VariableRead::Failed(DockerError::Malformed));
     assert_eq!(
         variable_read(404, br#"{"message":"No such container"}"#, "HOME"),
-        VariableRead::Failed(DockerError::NotFound { message: String::from("No such container") })
+        VariableRead::Failed(DockerError::NotFound { message: text!("No such container") })
     );
 }
 
@@ -84,10 +85,10 @@ fn a_list_is_read_as_each_container_its_name_phase_and_labels() {
             "Labels":{{"aethereal.session":"7","aethereal.test":"1"}}}},
            {{"Id":"{ID}","Names":["/aethereal-8"],"State":"running","Labels":{{}}}}]"#
     );
-    let session = |name: &str, phase, labels| Listing { id: id(), name: String::from(name), phase, labels };
+    let session = |name: &str, phase, labels| Listing { id: id(), name: Str::copy_str(name), phase, labels };
     let labelled = vec![
-        Label { key: String::from("aethereal.session"), value: String::from("7") },
-        Label { key: String::from("aethereal.test"), value: String::from("1") },
+        Label { key: text!("aethereal.session"), value: text!("7") },
+        Label { key: text!("aethereal.test"), value: text!("1") },
     ];
     assert_eq!(
         listed(200, list.as_bytes()),

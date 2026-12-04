@@ -6,7 +6,7 @@
 use aethereal_actor::{ActorRef, Answered, Fault, Number, Part, ProtocolRef, Streams, Turn, actor};
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_http::{Http, HttpSettings, Unreached};
 use aethereal_sessions::{
     Access, Acted, Attach, Attached, Attaching, Bind, ContainerId, ContainerSpec, ContainerState, Create, Created,
@@ -419,25 +419,25 @@ fn id() -> ContainerId {
 /// A container a test makes: `cat`, its stdin kept, labelled `aethereal.test=1` and `label`.
 fn spec(name: &str, label: &Label) -> ContainerSpec {
     ContainerSpec {
-        name: String::from(name),
-        image: String::from("alpine:latest"),
-        user: String::from("65534:65534"),
-        working_dir: String::from("/"),
-        command: vec![String::from("cat")],
+        name: Str::copy_str(name),
+        image: text!("alpine:latest"),
+        user: text!("65534:65534"),
+        working_dir: text!("/"),
+        command: vec![text!("cat")],
         env: Vec::new(),
         binds: Vec::new(),
         volumes: Vec::new(),
         network: Network::Isolated,
         millicpus: 500,
         memory_bytes: 64 << 20,
-        labels: vec![Label { key: String::from("aethereal.test"), value: String::from("1") }, label.clone()],
+        labels: vec![Label { key: text!("aethereal.test"), value: text!("1") }, label.clone()],
         stdin: Stdin::Kept,
     }
 }
 
 /// The label of the containers the tests make.
 fn probe() -> Label {
-    Label { key: String::from("aethereal.probe"), value: String::from("fake") }
+    Label { key: text!("aethereal.probe"), value: text!("fake") }
 }
 
 #[test]
@@ -473,7 +473,7 @@ fn requests_go_to_the_pinned_api_each_on_a_connection_hung_up_once_its_reply_is_
     let line = format!("DELETE /v1.44/containers/{ID}?force=1&v=1 HTTP/1.1\r\n");
     assert!(asked.head.starts_with(&line), "{}", asked.head);
     send(&mut peer, &json("404 Not Found", &format!(r#"{{"message":"No such container: {ID}"}}"#)));
-    let missing = DockerError::NotFound { message: format!("No such container: {ID}") };
+    let missing = DockerError::NotFound { message: text!("No such container: {ID}") };
     assert_eq!(harness.answer(removing)?, Answered::Yes(Acted::Failed(missing)));
 
     Ok(())
@@ -561,7 +561,7 @@ fn an_attach_docker_refuses_before_taking_the_connection_fails_with_its_error() 
     let mut peer = daemon.accept(&mut harness);
     request(&mut harness, &mut peer);
 
-    let message = format!("container {ID} is not running");
+    let message = text!("container {ID} is not running");
     send(&mut peer, &json("409 Conflict", &format!(r#"{{"message":"{message}"}}"#)));
     let session_state = heard(&mut harness, |session| !session.detached.is_empty())?;
     assert_eq!(session_state.detached, [Detached::Failed(DockerError::Conflict { message })]);
@@ -716,15 +716,15 @@ fn a_container_runs_through_its_life_on_the_machines_own_daemon() -> Result<(), 
     let _removing = Removing(name.clone());
     let mounted = env::temp_dir().join(&name);
     assert!(fs::create_dir_all(&mounted).is_ok(), "the run makes the directory it binds");
-    let run = Label { key: String::from("aethereal.probe"), value: name.clone() };
+    let run = Label { key: text!("aethereal.probe"), value: Str::copy_str(&name) };
     let mut harness = host(HttpSettings::default(), DockerSettings::default())?;
     let docker = harness.root::<Docker>();
     let session = harness.root::<Session>();
 
     harness.tell(session, &Order::Events { docker, events: Events { label: run.clone() } })?;
     let mut made = spec(&name, &run);
-    let target = String::from("/probe");
-    made.binds.push(Bind { source: mounted.display().to_string(), target, access: Access::ReadOnly });
+    let target = text!("/probe");
+    made.binds.push(Bind { source: Str::from_owned(mounted.display().to_string()), target, access: Access::ReadOnly });
     let creating = harness.ask(docker, &Create { spec: made })?;
     let created = harness.answer(creating)?;
     report("create", &created);

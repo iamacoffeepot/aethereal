@@ -37,10 +37,10 @@ pub enum Up {
     /// What the hub's call `call` came to.
     Called { call: u64, called: Outcome },
     /// A line the owner typed in chat mode, to the session `session` (ADR-0057).
-    Say { session: u32, text: String },
+    Say { session: u32, text: Str },
     /// A command the owner ran here in `!` mode, with `session`'s tab open, and what it printed: a line to the session,
     /// which starts a turn.
-    Ran { session: u32, line: String, printed: String },
+    Ran { session: u32, line: Str, printed: Str },
     /// The owner's answer to the ask numbered `ask`.
     Answer { ask: u64, allow: bool },
     /// Interrupt the session's running turn: the session carries on.
@@ -50,7 +50,7 @@ pub enum Up {
     /// A tab closed.
     Close { session: u32 },
     /// A session made.
-    New { name: String },
+    New { name: Str },
     /// A session archived: it never wakes again.
     Archive { session: u32 },
     /// A session wound down to hibernate, as an idle one is.
@@ -162,7 +162,7 @@ pub enum Down {
     /// Events of `session`'s transcript, for a tab open: the backlog first, then each as it comes.
     Show { session: u32, events: Vec<Numbered> },
     /// Something in `session` waits for the owner's answer, numbered `ask`, and says `what`.
-    Ask { ask: u64, session: u32, what: String },
+    Ask { ask: u64, session: u32, what: Str },
     /// A chat frame of this engine's that the hub could not do, and why: the refusal its tools would answer.
     Declined { chat: Chat, why: aethereal_sessions::Refusal },
     /// Visual note update from the hub to a trusted engine.

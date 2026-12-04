@@ -1,6 +1,6 @@
 use super::{Compaction, Counted, Ended, Entry, Grew, Note, Numbered, Since, Speaker, Transcript, Turning};
 use aethereal_actor::Time;
-use aethereal_data::{Budget, Json, from_bytes};
+use aethereal_data::{Budget, Json, Str, from_bytes, text};
 
 /// The time each entry is added at, where the test does not reason about it.
 const AT: Time = Time::ZERO;
@@ -32,7 +32,7 @@ fn a_transcript_read_back_numbers_on_and_leaves_out_a_frame_cut_short() {
     // Catches a transcript that a crash mid-append leaves unreadable, or one read back whose numbers restart, so a
     // `read_session` after a hub restart answers entries twice or skips them; and one read back listed as grown at a
     // time the hub never saw, or one added to listed as not grown.
-    let said = Entry::Said { by: Speaker::Caller, text: String::from("hello") };
+    let said = Entry::Said { by: Speaker::Caller, text: text!("hello") };
     let mut bytes = file(vec![Entry::Hub(Note::Started { run: 1, resumed: false }), said.clone(), said]);
     let whole = Transcript::read(&bytes);
     bytes.truncate(bytes.len() - 3);
@@ -63,15 +63,15 @@ fn the_output_a_transcript_holds_is_counted_from_the_latest_container_s_start() 
     let mut transcript = Transcript::new();
     transcript.add(Entry::Hub(Note::Started { run: 1, resumed: false }), AT);
     transcript.add(claude(r#"{"type":"system","subtype":"init"}"#), AT);
-    transcript.add(Entry::Stderr { text: String::from("warn"), bytes: 4 }, AT);
+    transcript.add(Entry::Stderr { text: text!("warn"), bytes: 4 }, AT);
     assert_eq!(transcript.output_bytes(), (35, 5));
 
     transcript.add(Entry::Hub(Note::Bootstrapping { run: 2 }), AT);
-    transcript.add(Entry::Stderr { text: String::from("removed"), bytes: 7 }, AT);
+    transcript.add(Entry::Stderr { text: text!("removed"), bytes: 7 }, AT);
     assert_eq!((transcript.counted(), transcript.output_bytes()), (Counted::Bootstrap(2), (0, 8)));
 
     transcript.add(Entry::Hub(Note::Started { run: 2, resumed: true }), AT);
-    transcript.add(Entry::Stdout { text: String::from("plain"), bytes: 5 }, AT);
+    transcript.add(Entry::Stdout { text: text!("plain"), bytes: 5 }, AT);
     assert_eq!((transcript.counted(), transcript.output_bytes()), (Counted::Run(2), (6, 0)));
 }
 
@@ -81,7 +81,7 @@ fn a_transcript_knows_whether_a_turn_runs_and_whether_one_ran_since_the_last_com
     // taken as idle while its turn runs, or as busy for good once its turn ended.
     let mut transcript = Transcript::new();
     assert_eq!((transcript.turning(), transcript.since()), (Turning::Ended, Since::Compacted));
-    transcript.add(Entry::Said { by: Speaker::Caller, text: String::from("hi") }, AT);
+    transcript.add(Entry::Said { by: Speaker::Caller, text: text!("hi") }, AT);
     assert_eq!(transcript.turning(), Turning::Running);
     transcript.add(claude(r#"{"type":"result","subtype":"success"}"#), AT);
     assert_eq!((transcript.turning(), transcript.since()), (Turning::Ended, Since::Turned));
@@ -132,7 +132,7 @@ fn a_container_s_stop_an_earlier_hub_saved_reads_as_how_it_stopped() {
 
 /// A line of the container's stderr.
 fn stderr(text: &str) -> Entry {
-    Entry::Stderr { text: String::from(text), bytes: u64::try_from(text.len()).unwrap_or(u64::MAX) }
+    Entry::Stderr { text: Str::copy_str(text), bytes: u64::try_from(text.len()).unwrap_or(u64::MAX) }
 }
 
 #[test]
@@ -146,7 +146,7 @@ fn what_a_bootstrap_container_said_last_is_its_own_last_lines_in_the_order_writt
     assert_eq!(transcript.stderr_tail(3), Vec::<String>::new(), "the run before's lines are not the bootstrap's");
 
     transcript.add(stderr("aethereal-session-start: removed /session/home/.gitconfig.lock, a lock no git holds"), AT);
-    transcript.add(Entry::Said { by: Speaker::Caller, text: String::from("early") }, AT);
+    transcript.add(Entry::Said { by: Speaker::Caller, text: text!("early") }, AT);
     transcript.add(stderr("fatal: unable to access the repository"), AT);
     transcript.add(stderr("aethereal-session-start: the fetch of origin failed with exit code 128"), AT);
     let said = [

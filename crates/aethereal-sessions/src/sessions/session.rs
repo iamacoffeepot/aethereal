@@ -10,14 +10,14 @@ use super::saves::Landing;
 use super::transcript::{Compaction, Transcript};
 use crate::ContainerId;
 use aethereal_actor::{JobId, Number, ProtocolRef};
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, Str};
 use aethereal_tcp::Writing;
 use std::collections::BTreeSet;
 
 /// A session.
 #[derive(Bound)]
 pub(super) struct Session {
-    pub name: String,
+    pub name: Str,
     pub conversation: Conversation,
     /// The effort its Claude Code spends on each turn, fixed as it was opened: none for the settings'.
     pub effort: Option<Effort>,
@@ -59,7 +59,7 @@ pub(super) enum Gone {
     /// and a hub that started again found no container of it. None of the lines that waited for it were written:
     /// `unread`, each the number of its entry in the transcript, in order, are written first to its next container,
     /// before any line that wakes it, and noted nowhere again. Empty when there were none.
-    Unstarted { unread: Vec<u64>, why: String },
+    Unstarted { unread: Vec<u64>, why: Str },
 }
 
 /// Which of a run's two containers a step of its start makes.
@@ -158,7 +158,7 @@ pub(super) enum Activity {
 impl Session {
     /// A new session named `name`, its Claude Code spending `effort`, about to start its first container, `opener`
     /// answered once it runs.
-    pub fn new(name: String, effort: Option<Effort>, opener: Asker<Opened>) -> Self {
+    pub fn new(name: Str, effort: Option<Effort>, opener: Asker<Opened>) -> Self {
         Self {
             name,
             conversation: Conversation::Unbegun,

@@ -6,7 +6,7 @@
 mod tests;
 
 use aethereal_actor::Time;
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str};
 
 /// One session as it is listed.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -14,7 +14,7 @@ use aethereal_data::Plain;
 pub struct SessionRow {
     /// Its number, which every ask names it by.
     pub session: u32,
-    pub name: String,
+    pub name: Str,
     pub state: State,
     /// Its container's state: a detail beneath `state`.
     pub container: Connection,
@@ -60,7 +60,7 @@ pub enum Connection {
     /// It has no container, as its last start failed before Claude Code ran, as `why` says, and it holds `holding`
     /// lines that waited for that start, which its next is written first. It starts again only as the owner asks, as a
     /// line or a wake does.
-    Unstarted { why: String, holding: u32 },
+    Unstarted { why: Str, holding: u32 },
 }
 
 /// When a session's transcript last grew, on the clock of whoever holds the row.

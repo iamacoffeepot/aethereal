@@ -21,6 +21,7 @@ use crate::{
     Stop, Until, Unwritable,
 };
 use aethereal_actor::{Answered, Fault, Level, Turn, path};
+use aethereal_data::text;
 use core::mem;
 use std::collections::BTreeSet;
 
@@ -242,7 +243,8 @@ impl Sessions {
         else {
             return Ok(());
         };
-        let gone = Gone::Unstarted { unread: lines, why: why.to_string() };
+        let said = text!("{why}");
+        let gone = Gone::Unstarted { unread: lines, why: said.clone() };
         match step {
             Step::Launching { container, .. }
             | Step::Bootstrapping { container, .. }
@@ -259,7 +261,7 @@ impl Sessions {
         for waiting in opening {
             self.reply(turn, waiting, &refused)?;
         }
-        self.note(turn, session, Entry::Hub(Note::Unstarted { run, why: why.to_string() }));
+        self.note(turn, session, Entry::Hub(Note::Unstarted { run, why: said }));
 
         Ok(())
     }

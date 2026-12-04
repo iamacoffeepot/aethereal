@@ -36,7 +36,7 @@ use transcript::Tone;
 pub use transcript::{Look, Mine, Row};
 
 use crate::console::Mode;
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str};
 use aethereal_lattice::palette::{Ink, Palette, Surface};
 use aethereal_render::text::Colour;
 use aethereal_sessions::{Chat, Entry, Numbered, Refusal, SessionRow, ShowAsk, Speaker, State};
@@ -395,7 +395,7 @@ impl Chats {
         };
         self.sent(session, &text);
 
-        vec![Chat::Say { session, text }]
+        vec![Chat::Say { session, text: Str::from_owned(text) }]
     }
 
     /// A command run here in `!` mode, `line`, and what it printed, sent to the session whose tab was open when it was
@@ -403,7 +403,7 @@ impl Chats {
     pub fn ran(&mut self, session: u32, line: String, printed: String) -> Chat {
         self.sent(session, &line);
 
-        Chat::Ran { session, line, printed }
+        Chat::Ran { session, line: Str::from_owned(line), printed: Str::from_owned(printed) }
     }
 
     /// Interrupts the turn of the session whose tab is open, as Escape on its empty line does: nothing with the
@@ -420,7 +420,7 @@ impl Chats {
         let listed = self.live().iter().map(|tab| tab.session).collect();
         self.making = Making::Named { name: name.clone(), listed };
 
-        Chat::New { name }
+        Chat::New { name: Str::from_owned(name) }
     }
 
     /// Interrupts the turn of the session `which` names, or says why no session is named.
@@ -538,7 +538,7 @@ impl Chats {
     pub fn titles(&self) -> Vec<Title> {
         let sessions = self.live().into_iter().map(|tab| {
             let status = Status::of(tab.state, &tab.container, tab.asking);
-            (tab.name.clone(), Icon::Marked(status))
+            (String::from(tab.name.as_str()), Icon::Marked(status))
         });
 
         let selected = self.selected();

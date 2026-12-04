@@ -6,7 +6,7 @@ mod tests;
 
 use super::transcript::Entry;
 use crate::Std;
-use aethereal_data::{Budget, Json, Plain};
+use aethereal_data::{Budget, Json, Plain, Str};
 use core::mem;
 
 /// The bytes of budget each byte of a line may cost as it is checked for JSON.
@@ -74,16 +74,16 @@ impl Lines {
 /// The entry a line of `stream` is: Claude's event when it is stdout's and one JSON value, and its text otherwise.
 fn entry(stream: Std, line: &[u8]) -> Entry {
     let bytes = u64::try_from(line.len()).unwrap_or(u64::MAX);
-    let text = String::from_utf8_lossy(line).into_owned();
+    let text = String::from_utf8_lossy(line);
     match stream {
         Std::Stdout => {
             let is_exact = text.len() == line.len();
             let mut budget = Budget::new(line.len().saturating_mul(BUDGET_PER_BYTE));
-            match Json::parse(text.clone(), &mut budget) {
+            match Json::parse(&*text, &mut budget) {
                 Ok(json) if is_exact => Entry::Claude(json),
-                Ok(_) | Err(_) => Entry::Stdout { text, bytes },
+                Ok(_) | Err(_) => Entry::Stdout { text: Str::copy_str(&text), bytes },
             }
         }
-        Std::Stderr => Entry::Stderr { text, bytes },
+        Std::Stderr => Entry::Stderr { text: Str::copy_str(&text), bytes },
     }
 }

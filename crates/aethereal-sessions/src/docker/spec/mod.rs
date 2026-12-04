@@ -5,7 +5,7 @@
 mod tests;
 
 use super::{Label, Unwritable, VolumeName};
-use aethereal_data::{Plain, write_json_string};
+use aethereal_data::{Plain, Str, write_json_string};
 use core::fmt::{self, Write as _};
 
 /// What a container is made from: its name, image, user, working directory, command, environment, binds, network,
@@ -17,15 +17,15 @@ use core::fmt::{self, Write as _};
 #[kind(name = "aether.docker.container_spec")]
 pub struct ContainerSpec {
     /// The container's name, unique on the daemon.
-    pub name: String,
+    pub name: Str,
     /// The image it runs, by name and tag or by digest.
-    pub image: String,
+    pub image: Str,
     /// The user its process runs as: a name, or `uid:gid`.
-    pub user: String,
+    pub user: Str,
     /// The absolute directory its process starts in.
-    pub working_dir: String,
+    pub working_dir: Str,
     /// The program and its arguments, in place of the image's own command.
-    pub command: Vec<String>,
+    pub command: Vec<Str>,
     /// Its environment, in order.
     pub env: Vec<Variable>,
     /// Directories of this machine it sees, each at a path of its own.
@@ -47,8 +47,8 @@ pub struct ContainerSpec {
 #[derive(Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.docker.variable")]
 pub struct Variable {
-    pub name: String,
-    pub value: String,
+    pub name: Str,
+    pub value: Str,
 }
 
 impl fmt::Debug for Variable {
@@ -65,8 +65,8 @@ impl fmt::Debug for Variable {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.docker.bind")]
 pub struct Bind {
-    pub source: String,
-    pub target: String,
+    pub source: Str,
+    pub target: Str,
     pub access: Access,
 }
 
@@ -78,7 +78,7 @@ pub struct Bind {
 #[kind(name = "aether.docker.volume")]
 pub struct Volume {
     pub name: VolumeName,
-    pub target: String,
+    pub target: Str,
 }
 
 /// Whether a container may write to what it is bound.
@@ -100,7 +100,7 @@ pub enum Network {
     /// This machine's own network.
     Host,
     /// A network made on the daemon, by its name.
-    Named(String),
+    Named(Str),
 }
 
 /// Whether a container's stdin is open.
@@ -141,7 +141,7 @@ impl ContainerSpec {
         body.push_str(",\"WorkingDir\":");
         write_json_string(&self.working_dir, &mut body);
         body.push_str(",\"Cmd\":");
-        strings(self.command.iter().map(String::as_str), &mut body);
+        strings(self.command.iter().map(Str::as_str), &mut body);
         body.push_str(",\"Env\":");
         let env = self.env.iter().map(Variable::line).collect::<Result<Vec<_>, _>>()?;
         strings(env.iter().map(String::as_str), &mut body);

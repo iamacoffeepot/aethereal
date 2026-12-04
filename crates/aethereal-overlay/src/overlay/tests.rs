@@ -284,7 +284,7 @@ fn with_a_session_listed_a_line_goes_to_it_and_in_bang_mode_runs_here_and_escape
         &mut Budget::new(1 << 12),
     )
     .expect("the reply is JSON");
-    let said = Entry::Said { by: Speaker::Engine { engine: 4 }, text: String::from("hi") };
+    let said = Entry::Said { by: Speaker::Engine { engine: 4 }, text: text!("hi") };
     let events = vec![Numbered { number: 1, entry: said }, Numbered { number: 2, entry: Entry::Claude(reply) }];
     harness.tell(overlay, &ShowEvents { session: 1, events })?;
     run(&mut harness, 3);
@@ -338,7 +338,7 @@ fn with_a_session_listed_a_line_goes_to_it_and_in_bang_mode_runs_here_and_escape
 
 /// A session's row, `session`, named `name`, idle in its container.
 fn idle(session: u32, name: &str) -> SessionRow {
-    let name = String::from(name);
+    let name = Str::copy_str(name);
 
     SessionRow { session, name, state: State::Idle, container: Connection::Attached, grew: Grew::Unseen, asking: 0 }
 }

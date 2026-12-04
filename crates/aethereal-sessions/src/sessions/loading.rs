@@ -30,7 +30,7 @@ use crate::{
     Docker, DockerError, Events, List, Listed, Listing, Phase as DockerPhase, ReadVariable, Variable, VariableRead,
 };
 use aethereal_actor::{ActorRef, Answered, Fault, Level, Turn, path};
-use aethereal_data::{Budget, Plain, from_bytes};
+use aethereal_data::{Budget, Plain, Str, from_bytes};
 use aethereal_files::{FileRead, Files, Namespace, ReadFile};
 use core::{fmt, mem};
 use std::collections::BTreeMap;
@@ -259,7 +259,7 @@ impl Sessions {
                         self.note(turn, session, Entry::Hub(Note::Stopped { run, why: Ended::Lost }));
                     }
                     Named::Bootstrap(_) => self.bootstrap_gone(turn, session, run),
-                    Named::Starting { .. } => self.left_unstarted(turn, session, run, String::from(UNFINISHED)),
+                    Named::Starting { .. } => self.left_unstarted(turn, session, run, Str::from_static(UNFINISHED)),
                 },
             }
         }
@@ -268,7 +268,7 @@ impl Sessions {
         }
         let due = self.due(turn, 0);
         for Adoption { session, container, run, .. } in &adopting {
-            let read = ReadVariable { container: container.clone(), name: String::from(BEARER_VARIABLE) };
+            let read = ReadVariable { container: container.clone(), name: Str::copy_str(BEARER_VARIABLE) };
             let asking = Asking { session: *session, run: *run };
             turn.to(path::<Docker>(())).within(due).ask(&read, &asking)?;
         }
@@ -339,7 +339,7 @@ impl Sessions {
     /// The start of `session`'s run `run` failed, as `why` says, which a hub that starts again finds as it lists the
     /// run's containers: the session hibernates saying so, holding no line, as what waited for the run went with the
     /// hub before, and is never told it was lost, as Claude Code never ran in the run.
-    pub(super) fn left_unstarted(&mut self, turn: &Turn<'_, Self>, session: u32, run: u32, why: String) {
+    pub(super) fn left_unstarted(&mut self, turn: &Turn<'_, Self>, session: u32, run: u32, why: Str) {
         let Some(held) = self.held.get_mut(&session) else {
             return;
         };
