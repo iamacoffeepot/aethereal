@@ -9,6 +9,7 @@ use crate::host::made::Owned;
 use crate::host::mark::Field;
 use crate::mark::{CreateMark, MARK_FIELD_SIZE, MarkMade, MarkRefused, Marked};
 use aethereal_actor::{Answered, Services};
+use aethereal_data::text;
 use aethereal_math::Vec2;
 use aethereal_substrate::harness::{Steps, Unheard};
 use aethereal_substrate::{Inline, Jobs};
@@ -77,7 +78,7 @@ fn a_mark_asked_for_is_answered_once_its_field_is_made_and_one_it_cannot_draw_is
             if (width, height, made_box) == (side, side, view_box)),
         "{made:?}"
     );
-    let stroke = MarkRefused::UnsupportedAttribute(String::from("stroke=#000"));
+    let stroke = MarkRefused::UnsupportedAttribute(text!("stroke=#000"));
     assert!(matches!(&refused, Answered::Yes(Marked::Refused(why)) if *why == stroke), "{refused:?}");
 
     Ok(())

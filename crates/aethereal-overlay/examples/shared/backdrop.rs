@@ -4,7 +4,7 @@
 //! list, beneath the overlay (ADR-0021, ADR-0023, ADR-0055).
 
 use aethereal_actor::{Answered, Beginning, Fault, Level, Start, Turn, actor, path};
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, text};
 use aethereal_render::Renderer;
 use aethereal_render::draw_list::{DrawList, Entry, Pointer};
 use aethereal_render::frame::{Frame, ShapeOf, Shaped};
@@ -146,8 +146,8 @@ impl Backdrop {
         };
         let program = CreateProgram {
             wgsl,
-            vertex: String::from("place"),
-            fragment: String::from("shade"),
+            vertex: text!("place"),
+            fragment: text!("shade"),
             layout: corner(),
             instances: PerInstance::None,
             bindings: Vec::new(),

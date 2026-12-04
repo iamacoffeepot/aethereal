@@ -7,7 +7,7 @@
 use crate::said::{Program, say};
 use aethereal_actor::{Answered, Beginning, Fault, Render, Start, Tick, Turn, actor, path};
 use aethereal_chassis_browser::Browser;
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_render::Renderer;
 use aethereal_render::compute::{ComputeId, Computed, CreateCompute};
 use aethereal_render::dispatch::{CreateDispatch, Dispatch, Dispatched, Invocations, Runs};
@@ -358,8 +358,8 @@ impl Culler {
         // Nothing per instance: the shader reads the item its instance names from storage.
         let dots = CreateProgram {
             wgsl,
-            vertex: String::from("place"),
-            fragment: String::from("shade"),
+            vertex: text!("place"),
+            fragment: text!("shade"),
             layout: VertexLayout { stride: 8, attributes: vec![corner] },
             instances: PerInstance::None,
             bindings: vec![stored(0, 8, Access::Read), stored(1, 4, Access::Read)],
@@ -618,7 +618,7 @@ const fn stored(binding: u32, bytes: u32, access: Access) -> Binding {
 
 /// The compute program of the cull's entry point `entry`, binding what that pass binds: the items at 0, the totals at
 /// 1, the visible list at 2, the arguments at 3, and the totals again at 4, to read the offsets.
-fn cull(entry: &str, turn: &mut Turn<'_, Culler>) -> Result<CreateCompute, String> {
+fn cull(entry: &'static str, turn: &mut Turn<'_, Culler>) -> Result<CreateCompute, String> {
     let bindings = match entry {
         "tally" => vec![stored(0, 8, Access::Read), stored(1, 4, Access::Write)],
         "offsets" => vec![stored(1, 4, Access::Write), stored(3, 20, Access::Write)],
@@ -626,7 +626,7 @@ fn cull(entry: &str, turn: &mut Turn<'_, Culler>) -> Result<CreateCompute, Strin
     };
     let wgsl = turn.put(Vec::from(CULL)).map_err(|why| format!("no {entry} asked: {why}"))?;
 
-    Ok(CreateCompute { wgsl, entry: String::from(entry), bindings })
+    Ok(CreateCompute { wgsl, entry: Str::from_static(entry), bindings })
 }
 
 /// `storage` bound at each of `bindings`, in group 0.

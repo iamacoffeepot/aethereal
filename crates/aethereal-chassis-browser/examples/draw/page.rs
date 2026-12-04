@@ -4,7 +4,7 @@
 use crate::said::{Program, say};
 use aethereal_actor::{Answered, Beginning, Fault, Level, Render, Start, Tick, Turn, actor, path};
 use aethereal_chassis_browser::Browser;
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, text};
 use aethereal_render::Renderer;
 use aethereal_render::draw_list::{DrawList, Entry, Pointer};
 use aethereal_render::frame::{Frame, ShapeOf, Shaped};
@@ -227,8 +227,8 @@ impl Drawer {
         let position = Attribute { location: 0, format: VertexFormat::Float32x2, offset: 0 };
         let shade = CreateProgram {
             wgsl,
-            vertex: String::from("place"),
-            fragment: String::from("shade"),
+            vertex: text!("place"),
+            fragment: text!("shade"),
             layout: VertexLayout { stride: 8, attributes: vec![position] },
             instances: PerInstance::Records(record()),
             bindings: vec![Binding { group: 0, binding: 0, kind: BindingKind::Uniform { bytes: 16 } }],

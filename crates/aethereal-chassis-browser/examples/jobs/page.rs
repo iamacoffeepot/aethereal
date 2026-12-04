@@ -6,7 +6,7 @@ use aethereal_actor::{
     Answered, Beginning, Fault, Job, JobId, Render, Runner, Running, Sleep, Slept, Start, Tick, Time, Turn, actor, path,
 };
 use aethereal_chassis_browser::Browser;
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, text};
 use aethereal_render::Renderer;
 use aethereal_render::draw_list::{DrawList, Entry, Pointer};
 use aethereal_render::frame::{Frame, ShapeOf, Shaped};
@@ -377,8 +377,8 @@ fn program(turn: &mut Turn<'_, Prober>, wgsl: String, shape: Shape) -> Result<Cr
     let wgsl = turn.put(Vec::from(wgsl)).map_err(|why| format!("no program asked: {why}"))?;
     let program = CreateProgram {
         wgsl,
-        vertex: String::from("place"),
-        fragment: String::from("shade"),
+        vertex: text!("place"),
+        fragment: text!("shade"),
         layout: corners(),
         instances: PerInstance::None,
         bindings: Vec::new(),

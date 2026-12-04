@@ -10,6 +10,7 @@ use crate::program::{Access, BindingKind};
 use crate::program::{Binding, Blend};
 use crate::shape::ColourFormat;
 use crate::shape::Shape;
+use aethereal_data::text;
 
 /// An effect that reads a target of floats, one of whole numbers, and a depth, by the pixel it shades, and tints
 /// what it reads by uniforms.
@@ -32,7 +33,7 @@ fn glaze(@builtin(position) at: vec4<f32>, @location(0) uv: vec2<f32>) -> @locat
 fn effect() -> Asked<CreateEffect> {
     let create = CreateEffect {
         wgsl: blob(),
-        fragment: String::from("glaze"),
+        fragment: text!("glaze"),
         reads: vec![Read::Float, Read::Uint, Read::Depth],
         bindings: vec![Binding { group: 1, binding: 0, kind: BindingKind::Uniform { bytes: 16 } }],
         blend: Blend::Opaque,
@@ -130,7 +131,7 @@ fn copy(@builtin(position) at: vec4<f32>) -> @location(0) u32 {
 ";
     let copy = CreateEffect {
         wgsl: blob(),
-        fragment: String::from("copy"),
+        fragment: text!("copy"),
         reads: vec![Read::Uint],
         bindings: Vec::new(),
         blend: Blend::Opaque,
@@ -174,7 +175,7 @@ fn sky(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
 fn sky() -> Asked<CreateEffect> {
     let create = CreateEffect {
         wgsl: blob(),
-        fragment: String::from("sky"),
+        fragment: text!("sky"),
         reads: Vec::new(),
         bindings: vec![Binding { group: 1, binding: 0, kind: BindingKind::Uniform { bytes: 16 } }],
         blend: Blend::Opaque,

@@ -6,7 +6,7 @@
 use crate::said::{Program, say};
 use aethereal_actor::{Answered, Beginning, Bytes, Fault, Render, Start, Tick, Turn, actor, path};
 use aethereal_chassis_browser::Browser;
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, text};
 use aethereal_render::Renderer;
 use aethereal_render::draw_list::{DrawList, Entry, Pointer};
 use aethereal_render::effect::{CreateEffect, EffectId, Effected, Read};
@@ -326,7 +326,7 @@ impl Framer {
         };
         let tint = CreateEffect {
             wgsl,
-            fragment: String::from("tint"),
+            fragment: text!("tint"),
             reads: vec![Read::Float, Read::Float],
             bindings: Vec::new(),
             blend: Blend::Opaque,
@@ -362,7 +362,7 @@ impl Framer {
                 };
                 let sky = CreateEffect {
                     wgsl,
-                    fragment: String::from("sky"),
+                    fragment: text!("sky"),
                     reads: Vec::new(),
                     bindings: Vec::new(),
                     blend: Blend::Opaque,
@@ -385,7 +385,7 @@ impl Framer {
                 };
                 let detail = CreateEffect {
                     wgsl,
-                    fragment: String::from("detail"),
+                    fragment: text!("detail"),
                     reads: Vec::new(),
                     bindings: Vec::new(),
                     blend: Blend::Opaque,
@@ -567,8 +567,8 @@ fn corners() -> VertexLayout {
 fn program(wgsl: Bytes, depth: Depth) -> CreateProgram {
     CreateProgram {
         wgsl,
-        vertex: String::from("place"),
-        fragment: String::from("shade"),
+        vertex: text!("place"),
+        fragment: text!("shade"),
         layout: corners(),
         instances: PerInstance::None,
         bindings: Vec::new(),

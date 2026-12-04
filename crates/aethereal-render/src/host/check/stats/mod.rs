@@ -6,6 +6,7 @@ mod tests;
 use crate::frame::Frame;
 use crate::pass::PassName;
 use crate::stats::{FrameDrawn, GpuDescribed, GpuMemory, PassTime};
+use aethereal_data::{Str, text};
 
 impl GpuMemory {
     /// Counts `more` in, each kind into its own.
@@ -32,7 +33,7 @@ impl GpuMemory {
 pub struct Ran {
     pub frame: Frame,
     pub pass: PassName,
-    pub label: String,
+    pub label: Str,
 }
 
 impl GpuDescribed {
@@ -40,11 +41,11 @@ impl GpuDescribed {
     #[must_use]
     pub fn of(info: &wgpu::AdapterInfo) -> Self {
         Self {
-            name: info.name.clone(),
-            device_type: format!("{:?}", info.device_type),
-            backend: String::from(info.backend.to_str()),
-            driver: info.driver.clone(),
-            driver_info: info.driver_info.clone(),
+            name: Str::copy_str(&info.name),
+            device_type: text!("{:?}", info.device_type),
+            backend: Str::from_static(info.backend.to_str()),
+            driver: Str::copy_str(&info.driver),
+            driver_info: Str::copy_str(&info.driver_info),
         }
     }
 }

@@ -446,8 +446,8 @@ pub struct Blank;
 #[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "aether.test.press")]
 pub enum Press {
-    Type(String),
-    Submit(String),
+    Type(Str),
+    Submit(Str),
     Mute(bool),
     Slide(f32),
     /// A toggle's flag raised to the text input's change: a hand its closure does not take.
@@ -462,8 +462,8 @@ impl Press {
     /// The event it raises, as the widget whose event it is raises it.
     fn raised(self) -> Raised<FormEvent> {
         match self {
-            Self::Type(text) => Raised::Text(FormEvent::Action1, text),
-            Self::Submit(text) => Raised::Text(FormEvent::Send, text),
+            Self::Type(text) => Raised::Text(FormEvent::Action1, String::from(text.as_str())),
+            Self::Submit(text) => Raised::Text(FormEvent::Send, String::from(text.as_str())),
             Self::Mute(on) => Raised::Flag(FormEvent::Action2, on),
             Self::Slide(value) => Raised::Number(FormEvent::Action3, value),
             Self::Misfit(on) => Raised::Flag(FormEvent::Action1, on),
@@ -569,7 +569,7 @@ fn inline_closures_run_in_the_screen_s_place_as_their_widgets_raise_them() -> Re
     // hand of another type run into a closure that does not take it.
     let (mut harness, form) = form()?;
     let presses = vec![
-        Press::Type(String::from("draft")),
+        Press::Type(text!("draft")),
         Press::Misfit(true),
         Press::Mute(false),
         Press::Mute(true),
@@ -599,7 +599,7 @@ fn an_event_s_method_that_takes_no_hand_is_called_with_its_hand_dropped() -> Res
     // Catches a submit whose text-raising widget reaches a method that takes no text as unmatched, so the method is
     // never called and a screen needs a wrapper that takes the text only to drop it.
     let (mut harness, form) = form()?;
-    pressed(&mut harness, form, vec![Press::Type(String::from("first")), Press::Submit(String::from("first"))])?;
+    pressed(&mut harness, form, vec![Press::Type(text!("first")), Press::Submit(text!("first"))])?;
     let state = harness.state(form)?;
 
     assert_eq!(state.sent, vec![String::from("first")]);
@@ -992,7 +992,7 @@ fn board(ui: Screen) -> Board {
 pub enum Poke {
     BumpLeft,
     ResetLeft,
-    NoteLeft(String),
+    NoteLeft(Str),
     LevelRight(f32),
     PickRight(WareId),
     BumpDetail,
@@ -1000,7 +1000,7 @@ pub enum Poke {
     Yes,
     No,
     Sure(bool),
-    Typed(String),
+    Typed(Str),
     CheckNo,
     BumpPair,
     PairYes,
@@ -1013,7 +1013,7 @@ impl Poke {
         match self {
             Self::BumpLeft => Raised::Event(BoardEvent::Left(TallyEvent::Bump)),
             Self::ResetLeft => Raised::Event(BoardEvent::Left(TallyEvent::Action0)),
-            Self::NoteLeft(text) => Raised::Text(BoardEvent::Left(TallyEvent::Action1), text),
+            Self::NoteLeft(text) => Raised::Text(BoardEvent::Left(TallyEvent::Action1), String::from(text.as_str())),
             Self::LevelRight(level) => Raised::Number(BoardEvent::Right(TallyEvent::SetLevel), level),
             Self::PickRight(ware) => Raised::Event(BoardEvent::Right(TallyEvent::Pick(ware))),
             Self::BumpDetail => Raised::Event(BoardEvent::Detail(TallyEvent::Bump)),
@@ -1021,7 +1021,7 @@ impl Poke {
             Self::Yes => Raised::Event(BoardEvent::Confirm(ConfirmEvent::Yes)),
             Self::No => Raised::Event(BoardEvent::Confirm(ConfirmEvent::Action0)),
             Self::Sure(on) => Raised::Flag(BoardEvent::Confirm(ConfirmEvent::Action1), on),
-            Self::Typed(word) => Raised::Text(BoardEvent::Confirm(ConfirmEvent::Typed), word),
+            Self::Typed(word) => Raised::Text(BoardEvent::Confirm(ConfirmEvent::Typed), String::from(word.as_str())),
             Self::CheckNo => Raised::Event(BoardEvent::Check(ConfirmEvent::Action0, 7)),
             Self::BumpPair => Raised::Event(BoardEvent::Pair(PairEvent::Inner(TallyEvent::Bump))),
             Self::PairYes => Raised::Event(BoardEvent::Pair(PairEvent::Confirm(ConfirmEvent::Yes))),
@@ -1178,13 +1178,13 @@ fn a_screen_hands_each_part_its_own_events_and_takes_what_it_hands_up() -> Resul
     let pokes = vec![
         Poke::BumpLeft,
         Poke::BumpLeft,
-        Poke::NoteLeft(String::from("draft")),
+        Poke::NoteLeft(text!("draft")),
         Poke::LevelRight(0.5),
         Poke::PickRight(WareId(3)),
         Poke::BumpDetail,
         Poke::Yes,
         Poke::Sure(true),
-        Poke::Typed(String::from("maybe")),
+        Poke::Typed(text!("maybe")),
         Poke::No,
         Poke::CheckNo,
         Poke::BumpPair,

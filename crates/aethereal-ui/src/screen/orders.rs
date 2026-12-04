@@ -18,6 +18,7 @@ use crate::marks::Marking;
 use crate::pixels::Pixels;
 use crate::svg::SvgSource;
 use aethereal_actor::{Answer, DependsOn, Fault, Level, ProtocolRef, Receives, Sleep, Slept, Turn, path};
+use aethereal_data::Str;
 use aethereal_render::draw_list::{DrawList, Entry};
 use aethereal_render::instances::Instanced;
 use aethereal_render::instances::{CreateInstances, InstancesId, WriteInstances};
@@ -385,8 +386,8 @@ fn program(wgsl: aethereal_actor::Bytes, shape: Shape, asked: Asked) -> CreatePr
 
     CreateProgram {
         wgsl,
-        vertex: String::from(PLACE),
-        fragment: String::from(SHADE),
+        vertex: Str::from_static(PLACE),
+        fragment: Str::from_static(SHADE),
         layout: corner_layout(),
         instances: PerInstance::Records(records),
         bindings,

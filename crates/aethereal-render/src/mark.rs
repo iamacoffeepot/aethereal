@@ -10,7 +10,7 @@
 use crate::font::DEFAULT_PADDING;
 use crate::texture::TextureId;
 use aethereal_actor::Utf8;
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, Str};
 use aethereal_math::{Rect2, Vec2};
 
 /// The most bytes a mark's SVG may take: far past any icon, and bounding the time its field takes.
@@ -89,22 +89,22 @@ pub enum MarkRefused {
     /// Its outline has more than `most` curves and lines, past what one field is made from in good time.
     TooComplex { most: u32 },
     /// It is not well-formed XML: what the reader said.
-    MalformedXml(String),
+    MalformedXml(Str),
     /// Its `svg` element has no `viewBox`, which says what part of its plane the mark is.
     MissingViewBox,
     /// Its `viewBox` is not four numbers with a positive width and height: the value.
-    InvalidViewBox(String),
+    InvalidViewBox(Str),
     /// It fills nothing: no shape, or every shape unfilled.
     EmptyMark,
     /// An element a silhouette cannot draw as asked, or one the reader does not know: its name.
-    UnsupportedElement(String),
+    UnsupportedElement(Str),
     /// An attribute, or a value of one, a silhouette cannot draw as asked: the attribute, with its value.
-    UnsupportedAttribute(String),
+    UnsupportedAttribute(Str),
     /// A value of an attribute the reader draws that does not read as the attribute's kind of value: the attribute,
     /// with its value.
-    InvalidAttribute(String),
+    InvalidAttribute(Str),
     /// A path's `d` that does not read as path data: where it went wrong.
-    InvalidPath(String),
+    InvalidPath(Str),
     /// The field could not be made of the outline: why.
-    GenerationFailed(String),
+    GenerationFailed(Str),
 }

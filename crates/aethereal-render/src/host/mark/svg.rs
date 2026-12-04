@@ -14,6 +14,7 @@ use super::colour::{self, Paint};
 use super::path::{self, Builder, Scanner};
 use super::transform;
 use crate::mark::MarkRefused;
+use aethereal_data::{Str, text};
 use aethereal_math::Affine2;
 use aethereal_math::Vec2;
 use core::fmt::Display;
@@ -100,7 +101,7 @@ pub fn read(svg: &str, field_size: u32) -> Result<Document, MarkRefused> {
     let (root, open) = root(&mut reader)?;
     let name = name(&root)?;
     if name != "svg" {
-        return Err(MarkRefused::UnsupportedElement(String::from(name)));
+        return Err(MarkRefused::UnsupportedElement(Str::copy_str(name)));
     }
     let read = attributes(&root, Element::Svg)?;
     let view_box = view_box(&read.values)?;
@@ -109,7 +110,7 @@ pub fn read(svg: &str, field_size: u32) -> Result<Document, MarkRefused> {
     let centred = matches!(aspect.as_deref(), None | Some(["xMidYMid"] | ["xMidYMid", "meet"]));
     if !centred {
         let value = lookup(&read.values, "preserveAspectRatio").unwrap_or_default();
-        return Err(MarkRefused::UnsupportedAttribute(format!("preserveAspectRatio={value}")));
+        return Err(MarkRefused::UnsupportedAttribute(text!("preserveAspectRatio={value}")));
     }
     for name in ["x", "y"] {
         length(&read.values, name, 0.0)?;
@@ -144,8 +145,8 @@ fn root<'a>(reader: &mut Reader<&'a [u8]>) -> Result<(BytesStart<'a>, bool), Mar
             Event::Empty(start) => return Ok((start, false)),
             Event::Decl(_) | Event::DocType(_) | Event::Comment(_) => {}
             Event::Text(text) => whitespace(&text)?,
-            Event::Eof => return Err(MarkRefused::MalformedXml(String::from("there is no root element"))),
-            Event::End(_) => return Err(MarkRefused::MalformedXml(String::from("an end tag before the root"))),
+            Event::Eof => return Err(MarkRefused::MalformedXml(text!("there is no root element"))),
+            Event::End(_) => return Err(MarkRefused::MalformedXml(text!("an end tag before the root"))),
             Event::PI(_) => return Err(unsupported_element("processing instruction")),
             Event::CData(_) | Event::GeneralRef(_) => return Err(unsupported_element("text content")),
         }
@@ -160,7 +161,7 @@ fn walk(reader: &mut Reader<&[u8]>, builder: &mut Builder, flip: Affine2, root: 
         match reader.read_event().map_err(|why| malformed(reader, why))? {
             Event::Start(start) => {
                 let Some(&parent) = stack.last() else {
-                    return Err(MarkRefused::MalformedXml(String::from("an element after the root closed")));
+                    return Err(MarkRefused::MalformedXml(text!("an element after the root closed")));
                 };
                 match visit(&start, parent, builder, flip)? {
                     Visit::Enter(frame) => {
@@ -176,7 +177,7 @@ fn walk(reader: &mut Reader<&[u8]>, builder: &mut Builder, flip: Affine2, root: 
             }
             Event::Empty(start) => {
                 let Some(&parent) = stack.last() else {
-                    return Err(MarkRefused::MalformedXml(String::from("an element after the root closed")));
+                    return Err(MarkRefused::MalformedXml(text!("an element after the root closed")));
                 };
                 visit(&start, parent, builder, flip)?;
             }
@@ -191,9 +192,9 @@ fn walk(reader: &mut Reader<&[u8]>, builder: &mut Builder, flip: Affine2, root: 
             Event::CData(_) | Event::GeneralRef(_) => return Err(unsupported_element("text content")),
             Event::PI(_) => return Err(unsupported_element("processing instruction")),
             Event::Decl(_) | Event::DocType(_) => {
-                return Err(MarkRefused::MalformedXml(String::from("a declaration inside the root element")));
+                return Err(MarkRefused::MalformedXml(text!("a declaration inside the root element")));
             }
-            Event::Eof => return Err(MarkRefused::MalformedXml(String::from("the document ends inside an element"))),
+            Event::Eof => return Err(MarkRefused::MalformedXml(text!("the document ends inside an element"))),
         }
     }
 }
@@ -206,7 +207,7 @@ fn after(reader: &mut Reader<&[u8]>) -> Result<(), MarkRefused> {
             Event::Comment(_) => {}
             Event::Text(text) => whitespace(&text)?,
             Event::PI(_) => return Err(unsupported_element("processing instruction")),
-            _ => return Err(MarkRefused::MalformedXml(String::from("content after the root element"))),
+            _ => return Err(MarkRefused::MalformedXml(text!("content after the root element"))),
         }
     }
 }
@@ -270,12 +271,12 @@ fn element(name: &str) -> Result<Element, MarkRefused> {
 fn attributes(start: &BytesStart<'_>, element: Element) -> Result<Read, MarkRefused> {
     let mut read = Read { transform: Affine2::IDENTITY, paint: Paint::Inherit, hidden: false, values: Vec::new() };
     for attribute in start.attributes() {
-        let attribute = attribute.map_err(|why| MarkRefused::MalformedXml(why.to_string()))?;
+        let attribute = attribute.map_err(|why| MarkRefused::MalformedXml(text!("{why}")))?;
         let key = str::from_utf8(attribute.key.as_ref())
-            .map_err(|why| MarkRefused::MalformedXml(format!("an attribute's name is not UTF-8: {why}")))?;
+            .map_err(|why| MarkRefused::MalformedXml(text!("an attribute's name is not UTF-8: {why}")))?;
         let value = attribute
             .normalized_value(XmlVersion::Implicit1_0)
-            .map_err(|why| MarkRefused::MalformedXml(format!("{key}: {why}")))?;
+            .map_err(|why| MarkRefused::MalformedXml(text!("{key}: {why}")))?;
         attribute_of(key, &value, element, &mut read)?;
     }
 
@@ -319,7 +320,7 @@ const INERT: &[&str] = &[
 
 /// Reads the attribute `key` of `value` of an `element` into `read`, or refuses it.
 fn attribute_of(key: &str, value: &str, element: Element, read: &mut Read) -> Result<(), MarkRefused> {
-    let unsupported = || MarkRefused::UnsupportedAttribute(format!("{key}={value}"));
+    let unsupported = || MarkRefused::UnsupportedAttribute(text!("{key}={value}"));
     if own(element).contains(&key) {
         read.values.push((String::from(key), String::from(value)));
         return Ok(());
@@ -369,7 +370,7 @@ fn whole(key: &str, value: &str) -> Result<bool, MarkRefused> {
     let (number, full) = trimmed.strip_suffix('%').map_or((trimmed, 1.0), |number| (number, 100.0));
     let numbers = Scanner::new(number).numbers();
     let Some(&[number]) = numbers.as_deref() else {
-        return Err(MarkRefused::InvalidAttribute(format!("{key}={value}")));
+        return Err(MarkRefused::InvalidAttribute(text!("{key}={value}")));
     };
 
     Ok(number == full)
@@ -416,7 +417,7 @@ fn draw(shape: Shape, values: &[(String, String)], builder: &mut Builder, map: A
             let value = lookup(values, "points").unwrap_or_default();
             let numbers = Scanner::new(value).numbers();
             let Some(numbers) = numbers.filter(|numbers| numbers.len() % 2 == 0) else {
-                return Err(MarkRefused::InvalidAttribute(format!("points={value}")));
+                return Err(MarkRefused::InvalidAttribute(text!("points={value}")));
             };
             let mut points = numbers.chunks_exact(2).map(|pair| [pair[0], pair[1]]);
             let Some(first) = points.next() else {
@@ -502,11 +503,11 @@ fn length(values: &[(String, String)], name: &str, default: f64) -> Result<f64, 
     let trimmed = value.trim();
     let mut scanner = Scanner::new(trimmed.strip_suffix("px").unwrap_or(trimmed));
     let Some(number) = scanner.number() else {
-        return Err(MarkRefused::InvalidAttribute(format!("{name}={value}")));
+        return Err(MarkRefused::InvalidAttribute(text!("{name}={value}")));
     };
     scanner.skip_whitespace();
     if !scanner.at_end() {
-        return Err(MarkRefused::UnsupportedAttribute(format!("{name}={value}")));
+        return Err(MarkRefused::UnsupportedAttribute(text!("{name}={value}")));
     }
 
     Ok(number)
@@ -524,7 +525,7 @@ fn positive(values: &[(String, String)], name: &str) -> Result<Option<f64>, Mark
     }
     let length = length(values, name, 0.0)?;
     if length < 0.0 {
-        return Err(MarkRefused::InvalidAttribute(format!("{name}={}", given.unwrap_or_default())));
+        return Err(MarkRefused::InvalidAttribute(text!("{name}={}", given.unwrap_or_default())));
     }
 
     Ok(Some(length))
@@ -535,10 +536,10 @@ fn view_box(values: &[(String, String)]) -> Result<ViewBox, MarkRefused> {
     let value = lookup(values, "viewBox").ok_or(MarkRefused::MissingViewBox)?;
     let numbers = Scanner::new(value).numbers();
     let Some(&[x, y, width, height]) = numbers.as_deref() else {
-        return Err(MarkRefused::InvalidViewBox(String::from(value)));
+        return Err(MarkRefused::InvalidViewBox(Str::copy_str(value)));
     };
     if width <= 0.0 || height <= 0.0 {
-        return Err(MarkRefused::InvalidViewBox(String::from(value)));
+        return Err(MarkRefused::InvalidViewBox(Str::copy_str(value)));
     }
 
     Ok(ViewBox { x, y, width, height })
@@ -552,7 +553,7 @@ fn size(values: &[(String, String)], view_box: ViewBox) -> Result<Vec2, MarkRefu
             return Ok(None);
         };
         if length == 0.0 {
-            return Err(MarkRefused::InvalidAttribute(format!("{name}={length}")));
+            return Err(MarkRefused::InvalidAttribute(text!("{name}={length}")));
         }
         Ok(Some(length))
     };
@@ -575,7 +576,7 @@ fn vector(x: f64, y: f64) -> Vec2 {
 /// The name of `start`.
 fn name<'s>(start: &'s BytesStart<'_>) -> Result<&'s str, MarkRefused> {
     str::from_utf8(start.name().into_inner())
-        .map_err(|why| MarkRefused::MalformedXml(format!("an element's name is not UTF-8: {why}")))
+        .map_err(|why| MarkRefused::MalformedXml(text!("an element's name is not UTF-8: {why}")))
 }
 
 /// Checks that `text` between elements is whitespace alone: text is not drawn by a mark.
@@ -590,10 +591,10 @@ fn whitespace(text: &BytesText<'_>) -> Result<(), MarkRefused> {
 
 /// The refusal of the element `name`.
 fn unsupported_element(name: &str) -> MarkRefused {
-    MarkRefused::UnsupportedElement(String::from(name))
+    MarkRefused::UnsupportedElement(Str::copy_str(name))
 }
 
 /// The refusal of XML `reader` could not read, as it said why.
 fn malformed(reader: &Reader<&[u8]>, why: impl Display) -> MarkRefused {
-    MarkRefused::MalformedXml(format!("at byte {}: {why}", reader.error_position()))
+    MarkRefused::MalformedXml(text!("at byte {}: {why}", reader.error_position()))
 }

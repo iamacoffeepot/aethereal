@@ -17,7 +17,7 @@ pub use budget::{FALLBACK_REFRESH_MILLIHERTZ, FrameBudget, refresh_nanos};
 
 use crate::frame::Frame;
 use crate::pass::PassName;
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str};
 
 /// Asks the renderer to send this actor [`FrameStats`] after each `Render` that draws, until it unsubscribes or ends:
 /// the sender must handle `FrameStats`.
@@ -137,7 +137,7 @@ pub enum GpuTimes {
 pub struct PassTime {
     pub frame: Frame,
     pub pass: PassName,
-    pub label: String,
+    pub label: Str,
     pub nanos: u64,
 }
 
@@ -151,9 +151,9 @@ pub struct DescribeGpu;
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.gpu_described")]
 pub struct GpuDescribed {
-    pub name: String,
-    pub device_type: String,
-    pub backend: String,
-    pub driver: String,
-    pub driver_info: String,
+    pub name: Str,
+    pub device_type: Str,
+    pub backend: Str,
+    pub driver: Str,
+    pub driver_info: Str,
 }

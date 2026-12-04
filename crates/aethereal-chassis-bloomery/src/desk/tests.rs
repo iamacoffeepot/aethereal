@@ -67,7 +67,7 @@ fn a_request_typed_and_entered_docks_waits_and_pulses_with_time() -> Result<(), 
 
     let state = harness.state(desk)?;
     assert_eq!(state.state().placement(), Placement::Docked);
-    assert_eq!(state.state().activity(), &Activity::Waiting { request: String::from("a quiet reading room") });
+    assert_eq!(state.state().activity(), &Activity::Waiting { request: text!("a quiet reading room") });
     assert_eq!(state.state().draft(), "");
     assert!(state.now_nanos > waited, "the pulse follows the time: {waited} then {}", state.now_nanos);
 

@@ -12,7 +12,7 @@
 use super::{ChipButton, InlineTagInput, TagChip, Tone};
 use crate::palette::Palette;
 use crate::styles::gap;
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str};
 use aethereal_ui::prelude::*;
 
 /// The most suggestions shown at once, the first ones not chosen yet.
@@ -41,7 +41,7 @@ fn holds(tags: &[String], tag: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.overlay.tag_suggestion")]
 pub struct TagSuggestion {
-    pub label: String,
+    pub label: Str,
     pub custom: bool,
 }
 
@@ -52,14 +52,14 @@ pub enum TagEditorOut {
     /// remember them as suggestions.
     Added(Vec<String>),
     /// A custom suggestion the owner forgot with its chip's `×`, which the editor no longer offers.
-    Forgot(String),
+    Forgot(Str),
 }
 
 /// One tag a [`TagEditor`] shows, as a pill or a chip, under its stable key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagItem {
     pub key: u64,
-    pub label: String,
+    pub label: Str,
     pub custom: bool,
 }
 
@@ -177,11 +177,12 @@ impl TagEditor {
         self.suggestions.clear();
         for suggestion in suggestions {
             let label = suggestion.label.trim();
-            let offered = self.suggestions.iter().any(|found| found.label.eq_ignore_ascii_case(label));
+            let offered =
+                self.suggestions.iter().any(|found| found.label.as_bytes().eq_ignore_ascii_case(label.as_bytes()));
             if label.is_empty() || offered {
                 continue;
             }
-            self.suggestions.push(TagSuggestion { label: label.to_owned(), ..suggestion });
+            self.suggestions.push(TagSuggestion { label, ..suggestion });
         }
     }
 
@@ -204,7 +205,7 @@ impl TagEditor {
 
     /// The chosen tags as pills.
     fn pills(&self) -> Vec<TagItem> {
-        self.tags.iter().map(|tag| TagItem { key: tag_key(tag), label: tag.clone(), custom: false }).collect()
+        self.tags.iter().map(|tag| TagItem { key: tag_key(tag), label: Str::copy_str(tag), custom: false }).collect()
     }
 
     /// The first suggestions not chosen yet, as chips.
@@ -225,12 +226,13 @@ impl TagEditor {
 #[cfg(test)]
 mod tests {
     use super::{MAX_SUGGESTIONS, TagEditor, TagEditorOut, TagSuggestion, tag_key};
+    use aethereal_data::{Str, text};
 
-    fn suggested(label: &str, custom: bool) -> TagSuggestion {
-        TagSuggestion { label: String::from(label), custom }
+    fn suggested(label: Str, custom: bool) -> TagSuggestion {
+        TagSuggestion { label, custom }
     }
 
-    fn labels(editor: &TagEditor) -> Vec<String> {
+    fn labels(editor: &TagEditor) -> Vec<Str> {
         editor.offered().into_iter().map(|item| item.label).collect()
     }
 
@@ -298,8 +300,8 @@ mod tests {
     fn suggestions_leave_out_chosen_tags_and_stop_at_the_limit() {
         // Catches a chosen tag still offered, a duplicate suggestion, or more chips than the row holds.
         let mut editor = TagEditor::default();
-        let many = (0..12).map(|at| suggested(&format!("t{at}"), false));
-        editor.set_suggestions([suggested("Bug", false), suggested("bug", true)].into_iter().chain(many));
+        let many = (0..12).map(|at| suggested(text!("t{at}"), false));
+        editor.set_suggestions([suggested(text!("Bug"), false), suggested(text!("bug"), true)].into_iter().chain(many));
         editor.set_tags([String::from("BUG"), String::from("t0")]);
         let offered = labels(&editor);
 
@@ -312,7 +314,7 @@ mod tests {
     fn picking_a_chip_chooses_its_suggestion() {
         // Catches a chip whose key finds no label, or the wrong one.
         let mut editor = TagEditor::default();
-        editor.set_suggestions([suggested("Bug", false), suggested("UI", true)]);
+        editor.set_suggestions([suggested(text!("Bug"), false), suggested(text!("UI"), true)]);
         editor.pick(tag_key("ui"));
 
         assert_eq!(editor.tags(), ["UI"]);
@@ -323,10 +325,10 @@ mod tests {
     fn forgetting_hands_up_only_a_custom_suggestion() {
         // Catches a built-in suggestion forgotten, or a forgotten one still offered.
         let mut editor = TagEditor::default();
-        editor.set_suggestions([suggested("Bug", false), suggested("Mine", true)]);
+        editor.set_suggestions([suggested(text!("Bug"), false), suggested(text!("Mine"), true)]);
 
         assert_eq!(editor.forget(tag_key("bug")), None);
-        assert_eq!(editor.forget(tag_key("mine")), Some(TagEditorOut::Forgot(String::from("Mine"))));
+        assert_eq!(editor.forget(tag_key("mine")), Some(TagEditorOut::Forgot(text!("Mine"))));
         assert_eq!(labels(&editor), ["Bug"]);
     }
 }

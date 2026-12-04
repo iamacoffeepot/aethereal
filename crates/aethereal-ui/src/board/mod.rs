@@ -28,7 +28,7 @@ use crate::{PinConfig, PinLayer, PinName, Pinned, Resize, Unpin, Viewport};
 use aethereal_actor::{Answered, Beginning, Ended, Fault, Level, ProtocolRef, Refused, Spawn, Turn, actor, path};
 use aethereal_data::{
     Bound, Boundary, Decode, DecodeError, Encode, EncodeError, Field, Kind, KindName, Plain, Reader, Schema, Shape,
-    Str, Writer,
+    Str, Writer, text,
 };
 use aethereal_library::{Defaulted, Library};
 use aethereal_render::Renderer;
@@ -279,7 +279,7 @@ impl<D: DefaultPins> CorkBoard<D> {
         let PinScreen { name, kind, layer, at } = pin;
         let layer = layer.unwrap_or_default();
         if self.pins.iter().any(|existing| existing.name == name) {
-            return Ok(BoardReply::Refused(format!("a screen named `{name}` is already pinned")));
+            return Ok(BoardReply::Refused(text!("a screen named `{name}` is already pinned")));
         }
         match self.spawn_pin(name, kind, layer, at, turn) {
             Ok(screen) => {
@@ -294,7 +294,7 @@ impl<D: DefaultPins> CorkBoard<D> {
     #[request]
     fn unpin_screen(&mut self, unpin: UnpinScreen, turn: &mut Turn<'_, Self>) -> Result<BoardReply, Fault> {
         let Some(index) = self.pins.iter().position(|pin| pin.name == unpin.name) else {
-            return Ok(BoardReply::Refused(format!("no screen named `{}` is pinned", unpin.name)));
+            return Ok(BoardReply::Refused(text!("no screen named `{}` is pinned", unpin.name)));
         };
         let pin = self.pins.remove(index);
         turn.to(pin.actor).send(&Unpin)?;
@@ -308,7 +308,7 @@ impl<D: DefaultPins> CorkBoard<D> {
     #[request]
     fn reorder_screen(&mut self, reorder: ReorderScreen, turn: &mut Turn<'_, Self>) -> Result<BoardReply, Fault> {
         let Some(from) = self.pins.iter().position(|pin| pin.name == reorder.name) else {
-            return Ok(BoardReply::Refused(format!("no screen named `{}` is pinned", reorder.name)));
+            return Ok(BoardReply::Refused(text!("no screen named `{}` is pinned", reorder.name)));
         };
         let mut pin = self.pins.remove(from);
         if let Some(layer) = reorder.layer {
@@ -353,7 +353,7 @@ impl<D: DefaultPins> CorkBoard<D> {
         layer: PinLayer,
         at: Option<u32>,
         turn: &mut Turn<'_, Self>,
-    ) -> Result<PinnedScreen, String> {
+    ) -> Result<PinnedScreen, Str> {
         let slot = self.next;
         let config = PinConfig { frame: self.frame, viewport: self.viewport, name: name.clone() };
         let actor =
@@ -385,18 +385,18 @@ impl<D: DefaultPins> CorkBoard<D> {
 }
 
 /// Human-readable refusal when `turn.spawn_named::<Pinned>` rejects `kind`.
-fn refusal_text(kind: &KindName, refused: &Refused) -> String {
+fn refusal_text(kind: &KindName, refused: &Refused) -> Str {
     match refused {
-        Refused::NoHead => format!("no code is published for `{kind}`: publish its module first"),
+        Refused::NoHead => text!("no code is published for `{kind}`: publish its module first"),
         Refused::Unplaced => {
-            format!(
+            text!(
                 "`{kind}` does not stand beneath `CorkBoard` keyed by `u64`: declare `#[actor(parent = Anywhere, key = u64, ...)]`"
             )
         }
-        Refused::Nonconforming => format!("`{kind}` does not handle the `Pinned` protocol (`Resize` and `Unpin`)"),
-        Refused::Config => format!("`{kind}` is not configured by `PinConfig` (`aether.ui.pin_config`)"),
-        Refused::Missing(root) => format!("`{kind}` depends on missing root `{root}`"),
-        Refused::Began(fault) => format!("`{kind}` failed in `begin`: {fault:?}"),
-        other => format!("`{kind}` could not be pinned: {other:?}"),
+        Refused::Nonconforming => text!("`{kind}` does not handle the `Pinned` protocol (`Resize` and `Unpin`)"),
+        Refused::Config => text!("`{kind}` is not configured by `PinConfig` (`aether.ui.pin_config`)"),
+        Refused::Missing(root) => text!("`{kind}` depends on missing root `{root}`"),
+        Refused::Began(fault) => text!("`{kind}` failed in `begin`: {fault:?}"),
+        other => text!("`{kind}` could not be pinned: {other:?}"),
     }
 }

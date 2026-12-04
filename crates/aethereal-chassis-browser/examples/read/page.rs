@@ -4,7 +4,7 @@
 use crate::said::{Program, say};
 use aethereal_actor::{Answered, Beginning, Bytes, Fault, Render, Start, Tick, Turn, actor, path};
 use aethereal_chassis_browser::Browser;
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, Str};
 use aethereal_render::Renderer;
 use aethereal_render::draw_list::{DrawList, Entry, Pointer};
 use aethereal_render::frame::{Frame, ShapeOf, Shaped};
@@ -468,15 +468,15 @@ fn corners() -> VertexLayout {
 /// `bindings`, blending by `blend`.
 fn program(
     wgsl: Bytes,
-    (vertex, fragment): (&str, &str),
+    (vertex, fragment): (&'static str, &'static str),
     shape: Shape,
     bindings: Vec<Binding>,
     blend: Blend,
 ) -> CreateProgram {
     CreateProgram {
         wgsl,
-        vertex: String::from(vertex),
-        fragment: String::from(fragment),
+        vertex: Str::from_static(vertex),
+        fragment: Str::from_static(fragment),
         layout: corners(),
         instances: PerInstance::None,
         bindings,

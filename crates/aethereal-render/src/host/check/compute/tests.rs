@@ -5,6 +5,7 @@ use super::*;
 use crate::host::asked::{Asked, blob};
 use crate::program::Binding;
 use crate::program::{Access, BindingKind};
+use aethereal_data::text;
 
 /// A compute program that moves each particle of a field by its speed and a pull it reads, over a step of time, its
 /// speed gathered in workgroup memory on the way.
@@ -38,7 +39,7 @@ fn compute() -> Asked<CreateCompute> {
         Binding { group: 0, binding: 2, kind: BindingKind::Storage { bytes: 16, access: Access::Read } },
     ];
 
-    Asked::new(CreateCompute { wgsl: blob(), entry: String::from("simulate"), bindings }, WGSL)
+    Asked::new(CreateCompute { wgsl: blob(), entry: text!("simulate"), bindings }, WGSL)
 }
 
 /// [`compute`] with its WGSL's `from` written as `to`.
@@ -95,15 +96,15 @@ fn a_workgroup_size_a_pipeline_overrides_is_refused() {
 fn an_entry_point_that_is_missing_or_not_a_compute_stage_is_refused() {
     // Catches an entry point found by its name alone: a fragment stage made into a compute pipeline.
     let mut missing = compute();
-    missing.entry = String::from("settle");
+    missing.entry = text!("settle");
     let mut fragment = rewritten(
         "var<workgroup>",
         "@fragment\nfn shade() -> @location(0) vec4<f32> {\n    return vec4(1.0);\n}\n\nvar<workgroup>",
     );
-    fragment.entry = String::from("shade");
+    fragment.entry = text!("shade");
 
-    assert_eq!(checked(&missing), Err(ProgramRefused::Entry { stage: Stage::Compute, name: String::from("settle") }));
-    assert_eq!(checked(&fragment), Err(ProgramRefused::Entry { stage: Stage::Compute, name: String::from("shade") }));
+    assert_eq!(checked(&missing), Err(ProgramRefused::Entry { stage: Stage::Compute, name: text!("settle") }));
+    assert_eq!(checked(&fragment), Err(ProgramRefused::Entry { stage: Stage::Compute, name: text!("shade") }));
 }
 
 #[test]

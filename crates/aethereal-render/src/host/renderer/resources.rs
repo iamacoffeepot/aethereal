@@ -26,7 +26,7 @@ use crate::host::check::uniforms;
 use crate::texture::{self, CreateTexture, TextureFormat, TextureId, Textured};
 use crate::uniforms::{CreateUniforms, Uniformed, UniformsId, WriteUniforms};
 use aethereal_actor::{Fault, Level, Turn};
-use aethereal_data::ActorId;
+use aethereal_data::{ActorId, Str};
 
 /// A mesh on the GPU.
 pub(super) struct Mesh {
@@ -200,7 +200,9 @@ impl Renderer {
         let gpu = turn.open(&mut self.state.gpu)?;
         let made = match validated(gpu.device(), || pipeline(gpu, create, &wgsl, &picking)) {
             Ok(made) => made,
-            Err(message) => return Ok(Programmed::Refused(ProgramRefused::Invalid { message })),
+            Err(message) => {
+                return Ok(Programmed::Refused(ProgramRefused::Invalid { message: Str::from_owned(message) }));
+            }
         };
         let id = self.made(turn, |kept, id, maker| kept.programs.keep(id, maker, made))?;
         self.log_gpu_errors(turn)?;
@@ -224,7 +226,9 @@ impl Renderer {
         let gpu = turn.open(&mut self.state.gpu)?;
         let made = match validated(gpu.device(), || compute_pipeline(gpu.device(), create, wgsl, checked)) {
             Ok(made) => made,
-            Err(message) => return Ok(Computed::Refused(ProgramRefused::Invalid { message })),
+            Err(message) => {
+                return Ok(Computed::Refused(ProgramRefused::Invalid { message: Str::from_owned(message) }));
+            }
         };
         let id = self.made(turn, |kept, id, maker| kept.computes.keep(id, maker, made))?;
         self.log_gpu_errors(turn)?;
@@ -431,7 +435,9 @@ impl Renderer {
         let gpu = turn.open(&mut self.state.gpu)?;
         let made = match validated(gpu.device(), || effect_pipeline(gpu.device(), &create, wgsl)) {
             Ok(made) => made,
-            Err(message) => return Ok(Effected::Refused(ProgramRefused::Invalid { message })),
+            Err(message) => {
+                return Ok(Effected::Refused(ProgramRefused::Invalid { message: Str::from_owned(message) }));
+            }
         };
         let id = self.made(turn, |kept, id, maker| kept.programs.keep(id, maker, made))?;
         self.log_gpu_errors(turn)?;

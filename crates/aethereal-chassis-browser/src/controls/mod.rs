@@ -13,7 +13,7 @@ mod tests;
 pub(crate) use listen::listen;
 
 use aethereal_actor::{Beginning, Ended, Fault, Given, Handle, Level, Source, Subscribers, Turn, actor};
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, Str};
 use std::collections::BTreeMap;
 
 /// A control the page marks changed, or was read as the page began listening; or this is how it stands, sent as the
@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "aether.controls.control")]
 pub struct Control {
-    pub name: String,
+    pub name: Str,
     pub value: Value,
 }
 
@@ -34,7 +34,7 @@ pub enum Value {
     Checked(bool),
     /// Any other control's value as the page holds it: a select's, a text field's, and a number input's that does
     /// not read as a number, such as one left empty.
-    Text(String),
+    Text(Str),
 }
 
 /// Asks the controls root to send this actor every control as it stands, and each change from the next: the sender
@@ -59,7 +59,7 @@ pub struct Unsubscribe;
 pub struct Controls {
     source: Handle<Source<Control>>,
     listeners: Subscribers<(Control,)>,
-    standing: BTreeMap<String, Value>,
+    standing: BTreeMap<Str, Value>,
 }
 
 /// What the controls root is made from: the source the chassis feeds the page's controls onto.

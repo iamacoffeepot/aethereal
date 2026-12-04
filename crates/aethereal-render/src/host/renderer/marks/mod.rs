@@ -12,7 +12,7 @@ use crate::host::mark::generate::{GenerateMark, MarkGenerated, Marking};
 use crate::mark::{CreateMark, MARK_FIELD_SIZE, MARK_PADDING, MOST_MARK_BYTES, MarkMade, MarkRefused, Marked};
 use crate::texture::{self, TextureFormat, TextureId};
 use aethereal_actor::{Answered, Fault, Reply, Turn};
-use aethereal_data::ActorId;
+use aethereal_data::{ActorId, text};
 
 impl Kept {
     /// Makes a texture of the mark's `field` on `gpu`'s device and queue, kept for `maker`, and answers the mark: none when `maker` has
@@ -24,7 +24,7 @@ impl Kept {
         let Field { width, height, rgba, view_box, size } = field;
         let checked = texture::check(*width, *height, TextureFormat::Rgba8, rgba, self.longest);
         if let Err(why) = checked {
-            return Some(Marked::Refused(MarkRefused::GenerationFailed(format!("its texture was refused: {why:?}"))));
+            return Some(Marked::Refused(MarkRefused::GenerationFailed(text!("its texture was refused: {why:?}"))));
         }
         let made = uploaded(gpu, (*width, *height), TextureFormat::Rgba8, rgba);
         let id = self.ids.next();
@@ -85,7 +85,7 @@ impl Renderer {
                 return Ok(());
             }
             Answered::No(why) => {
-                let why = MarkRefused::GenerationFailed(format!("its job did not finish: {why:?}"));
+                let why = MarkRefused::GenerationFailed(text!("its job did not finish: {why:?}"));
                 turn.answer(held, &Marked::Refused(why))?;
                 return Ok(());
             }

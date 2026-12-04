@@ -6,6 +6,7 @@ use crate::mesh::Attribute;
 use crate::mesh::MeshRefused;
 use crate::program::{Cull, Fixed};
 use crate::shape::ColourFormat;
+use aethereal_data::text;
 
 /// A program that lifts each vertex by a camera and shades it from a texture through a sampler.
 const WGSL: &str = "
@@ -42,8 +43,8 @@ fn program() -> Asked<CreateProgram> {
     ];
     let create = CreateProgram {
         wgsl: blob(),
-        vertex: String::from("lift"),
-        fragment: String::from("shade"),
+        vertex: text!("lift"),
+        fragment: text!("shade"),
         layout: VertexLayout { stride: 20, attributes: vec![position, uv] },
         instances: PerInstance::None,
         bindings,
@@ -134,12 +135,12 @@ fn wgsl_that_does_not_parse_or_is_not_valid_is_refused_with_why() {
 fn an_entry_point_that_is_missing_or_of_the_other_stage_is_refused() {
     // Catches an entry point found by its name alone: the fragment stage named as the vertex stage.
     let mut missing = program();
-    missing.fragment = String::from("paint");
+    missing.fragment = text!("paint");
     let mut swapped = program();
-    swapped.vertex = String::from("shade");
+    swapped.vertex = text!("shade");
 
-    assert_eq!(checked(&missing), Err(ProgramRefused::Entry { stage: Stage::Fragment, name: String::from("paint") }));
-    assert_eq!(checked(&swapped), Err(ProgramRefused::Entry { stage: Stage::Vertex, name: String::from("shade") }));
+    assert_eq!(checked(&missing), Err(ProgramRefused::Entry { stage: Stage::Fragment, name: text!("paint") }));
+    assert_eq!(checked(&swapped), Err(ProgramRefused::Entry { stage: Stage::Vertex, name: text!("shade") }));
 }
 
 #[test]
@@ -426,8 +427,8 @@ fn rim() -> Asked<CreateProgram> {
     let corner = Attribute { location: 0, format: VertexFormat::Float32x2, offset: 0 };
     let create = CreateProgram {
         wgsl: blob(),
-        vertex: String::from("place"),
-        fragment: String::from("shade"),
+        vertex: text!("place"),
+        fragment: text!("shade"),
         layout: VertexLayout { stride: 8, attributes: vec![corner] },
         instances: PerInstance::None,
         bindings: vec![Binding { group: 1, binding: 0, kind: BindingKind::Uniform { bytes: 16 } }],

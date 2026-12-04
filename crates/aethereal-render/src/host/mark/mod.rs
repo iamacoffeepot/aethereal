@@ -23,6 +23,7 @@ mod transform;
 use crate::font::msdf::{self, Msdf};
 use crate::font::outline::Outline;
 use crate::mark::{MARK_FIELD_SIZE, MARK_PADDING, MOST_MARK_BYTES, MarkRefused};
+use aethereal_data::text;
 use aethereal_math::Vec2;
 use core::str;
 
@@ -79,7 +80,7 @@ pub fn field(document: &Document, field_size: u32, padding: u32) -> Result<Field
     let scale = pixels_per_unit(*view_box, field_size);
     let generated = msdf::generate(outline, scale, padding);
     if generated.pixels.is_empty() {
-        return Err(MarkRefused::GenerationFailed(String::from(
+        return Err(MarkRefused::GenerationFailed(text!(
             "its outline reaches too far past its viewBox for a field to be made of it",
         )));
     }

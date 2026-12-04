@@ -5,6 +5,7 @@
 
 use super::path::Scanner;
 use crate::mark::MarkRefused;
+use aethereal_data::text;
 use aethereal_math::Affine2;
 
 /// The map a `transform` attribute's `value` writes: its functions composed in order, so the last is applied first. An
@@ -16,7 +17,7 @@ use aethereal_math::Affine2;
 /// numbers its function does not take, or anything that does not read as a transform list.
 #[allow(clippy::many_single_char_names, reason = "a matrix's six numbers are named as SVG names them")]
 pub fn parse(value: &str) -> Result<Affine2, MarkRefused> {
-    let invalid = || MarkRefused::InvalidAttribute(format!("transform={value}"));
+    let invalid = || MarkRefused::InvalidAttribute(text!("transform={value}"));
     let mut scanner = Scanner::new(value);
     let mut map = Affine2::IDENTITY;
     scanner.skip_whitespace();

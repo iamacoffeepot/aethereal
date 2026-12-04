@@ -11,6 +11,7 @@ use crate::svg::SvgSource;
 use crate::tree::{Node, Segment, Tree};
 use crate::widgets::{Column, Svg};
 use aethereal_actor::{Answered, Level};
+use aethereal_data::text;
 use aethereal_math::Vec2;
 use aethereal_render::Release;
 use aethereal_render::mark::{MarkMade, MarkRefused, Marked};
@@ -126,7 +127,7 @@ fn a_document_refused_is_logged_naming_why_draws_nothing_and_is_not_asked_for_ag
     // a refused mark asked for again at every layout, and a layout that waits on it for good.
     let mut screen = screen();
     let source = square();
-    let refused = MarkRefused::UnsupportedAttribute(String::from("stroke=#000"));
+    let refused = MarkRefused::UnsupportedAttribute(text!("stroke=#000"));
 
     let (outcomes, orders) = marked(&mut screen, || shown(&source, 1), |_| Marked::Refused(refused.clone()));
 

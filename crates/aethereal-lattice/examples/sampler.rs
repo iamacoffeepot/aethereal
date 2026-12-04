@@ -956,10 +956,8 @@ impl Sampler {
         let mut tags = TagEditor::default();
         tags.set_tags([String::from("ui"), String::from("lattice")]);
         let suggested = ["render", "input", "layout", "perf"]
-            .map(|label| TagSuggestion { label: String::from(label), custom: false });
-        tags.set_suggestions(
-            suggested.into_iter().chain([TagSuggestion { label: String::from("mine"), custom: true }]),
-        );
+            .map(|label| TagSuggestion { label: Str::from_static(label), custom: false });
+        tags.set_suggestions(suggested.into_iter().chain([TagSuggestion { label: text!("mine"), custom: true }]));
 
         Ok(Self {
             ui,

@@ -7,6 +7,7 @@ use super::path::MOST_SEGMENTS;
 use super::svg::{MOST_DEPTH, read};
 use crate::font::outline::{Outline, Segment};
 use crate::mark::{MARK_FIELD_SIZE, MarkRefused};
+use aethereal_data::{Str, text};
 use aethereal_math::{Rect2, Vec2};
 use core::str;
 
@@ -105,8 +106,8 @@ fn a_mark_asks_for_its_width_and_height_or_its_view_boxs_size() {
     assert_eq!(size(r#"width="48""#), Ok((Vec2::new(48.0, 24.0), Vec2::new(24.0, 12.0))));
     assert_eq!(size(r#"height="6px""#), Ok((Vec2::new(12.0, 6.0), Vec2::new(24.0, 12.0))));
     assert_eq!(size(r#"width="10" height="30""#), Ok((Vec2::new(10.0, 30.0), Vec2::new(24.0, 12.0))));
-    assert_eq!(size(r#"width="50%""#), Err(MarkRefused::UnsupportedAttribute(String::from("width=50%"))));
-    assert_eq!(size(r#"width="2em""#), Err(MarkRefused::UnsupportedAttribute(String::from("width=2em"))));
+    assert_eq!(size(r#"width="50%""#), Err(MarkRefused::UnsupportedAttribute(text!("width=50%"))));
+    assert_eq!(size(r#"width="2em""#), Err(MarkRefused::UnsupportedAttribute(text!("width=2em"))));
 }
 
 #[test]
@@ -152,7 +153,7 @@ fn a_polygon_is_its_points_closed() {
 
     let ends: Vec<Vec2> = triangle.contours[0].segments.iter().map(|segment| segment.from()).collect();
     assert_eq!(ends, vec![Vec2::new(2.0, -2.0), Vec2::new(22.0, -2.0), Vec2::new(12.0, -20.0)]);
-    assert_eq!(refused(r#"<polygon points="2 2 22"/>"#), MarkRefused::InvalidAttribute(String::from("points=2 2 22")));
+    assert_eq!(refused(r#"<polygon points="2 2 22"/>"#), MarkRefused::InvalidAttribute(text!("points=2 2 22")));
 }
 
 #[test]
@@ -261,14 +262,14 @@ fn every_element_a_silhouette_cannot_draw_is_refused_by_name() {
     ];
 
     for element in elements {
-        assert_eq!(refused(&format!("<{element}/>")), MarkRefused::UnsupportedElement(String::from(element)));
+        assert_eq!(refused(&format!("<{element}/>")), MarkRefused::UnsupportedElement(Str::copy_str(element)));
     }
     let animated = refused(r#"<path d="M0 0 L4 0 L4 4Z"><animate attributeName="d"/></path>"#);
     let nested = refused(r#"<svg viewBox="0 0 1 1"/>"#);
     let rooted = read_mark(r#"<g viewBox="0 0 1 1"/>"#);
-    assert_eq!(animated, MarkRefused::UnsupportedElement(String::from("animate")));
-    assert_eq!(nested, MarkRefused::UnsupportedElement(String::from("svg")));
-    assert_eq!(rooted, Err(MarkRefused::UnsupportedElement(String::from("g"))));
+    assert_eq!(animated, MarkRefused::UnsupportedElement(text!("animate")));
+    assert_eq!(nested, MarkRefused::UnsupportedElement(text!("svg")));
+    assert_eq!(rooted, Err(MarkRefused::UnsupportedElement(text!("g"))));
 }
 
 #[test]
@@ -296,14 +297,14 @@ fn every_attribute_a_silhouette_cannot_draw_is_refused_with_its_value() {
 
     for attribute in attributes {
         let (key, value) = attribute.split_once('=').unwrap_or_default();
-        let named = format!("{key}={}", value.trim_matches('"'));
+        let named = text!("{key}={}", value.trim_matches('"'));
         let why = refused(&format!(r#"<rect width="4" height="4" {attribute}/>"#));
         assert_eq!(why, MarkRefused::UnsupportedAttribute(named), "{attribute}");
     }
     let rooted = read_mark(r#"<svg viewBox="0 0 1 1" transform="scale(2)"><rect width="1" height="1"/></svg>"#);
     let aspect = read_mark(r#"<svg viewBox="0 0 1 1" preserveAspectRatio="none"><rect width="1" height="1"/></svg>"#);
-    assert_eq!(rooted, Err(MarkRefused::UnsupportedAttribute(String::from("transform=scale(2)"))));
-    assert_eq!(aspect, Err(MarkRefused::UnsupportedAttribute(String::from("preserveAspectRatio=none"))));
+    assert_eq!(rooted, Err(MarkRefused::UnsupportedAttribute(text!("transform=scale(2)"))));
+    assert_eq!(aspect, Err(MarkRefused::UnsupportedAttribute(text!("preserveAspectRatio=none"))));
 }
 
 #[test]
@@ -311,15 +312,12 @@ fn values_that_do_not_read_are_refused_as_invalid() {
     // Catches a fill, a transform, or a length that is no value drawn as a default, as a browser draws it.
     let invalid = |attribute: &str| refused(&format!(r#"<rect width="4" height="4" {attribute}/>"#));
 
-    assert_eq!(invalid(r#"fill="bogus""#), MarkRefused::InvalidAttribute(String::from("fill=bogus")));
-    assert_eq!(invalid(r#"transform="spin(3)""#), MarkRefused::InvalidAttribute(String::from("transform=spin(3)")));
-    assert_eq!(
-        invalid(r#"transform="scale(1 2 3)""#),
-        MarkRefused::InvalidAttribute(String::from("transform=scale(1 2 3)"))
-    );
-    assert_eq!(invalid(r#"x="left""#), MarkRefused::InvalidAttribute(String::from("x=left")));
-    assert_eq!(refused(r#"<rect width="-4" height="4"/>"#), MarkRefused::InvalidAttribute(String::from("width=-4")));
-    assert_eq!(refused(r#"<circle r="-1"/>"#), MarkRefused::InvalidAttribute(String::from("r=-1")));
+    assert_eq!(invalid(r#"fill="bogus""#), MarkRefused::InvalidAttribute(text!("fill=bogus")));
+    assert_eq!(invalid(r#"transform="spin(3)""#), MarkRefused::InvalidAttribute(text!("transform=spin(3)")));
+    assert_eq!(invalid(r#"transform="scale(1 2 3)""#), MarkRefused::InvalidAttribute(text!("transform=scale(1 2 3)")));
+    assert_eq!(invalid(r#"x="left""#), MarkRefused::InvalidAttribute(text!("x=left")));
+    assert_eq!(refused(r#"<rect width="-4" height="4"/>"#), MarkRefused::InvalidAttribute(text!("width=-4")));
+    assert_eq!(refused(r#"<circle r="-1"/>"#), MarkRefused::InvalidAttribute(text!("r=-1")));
     assert!(matches!(refused(r#"<path d="M0 0 L4"/>"#), MarkRefused::InvalidPath(_)));
 }
 
@@ -327,8 +325,8 @@ fn values_that_do_not_read_are_refused_as_invalid() {
 fn text_and_instructions_are_refused_as_what_a_mark_does_not_draw() {
     // Catches text between elements passed over, which a browser would draw nowhere but which says the document is
     // not what it looks like, and a style sheet brought in by an instruction.
-    let text = MarkRefused::UnsupportedElement(String::from("text content"));
-    let instruction = MarkRefused::UnsupportedElement(String::from("processing instruction"));
+    let text = MarkRefused::UnsupportedElement(text!("text content"));
+    let instruction = MarkRefused::UnsupportedElement(text!("processing instruction"));
 
     assert_eq!(refused("<g>hi</g>"), text);
     assert_eq!(refused("<g><![CDATA[x]]></g>"), text);
@@ -363,7 +361,7 @@ fn a_view_box_is_required_and_must_be_four_numbers_of_some_size() {
     assert_eq!(square(""), Err(MarkRefused::MissingViewBox));
     for value in ["0 0 0 24", "0 0 24", "a b c d", "0 0 -1 1", "0 0 1 1 1"] {
         let view_box = format!(r#"viewBox="{value}""#);
-        assert_eq!(square(&view_box), Err(MarkRefused::InvalidViewBox(String::from(value))));
+        assert_eq!(square(&view_box), Err(MarkRefused::InvalidViewBox(Str::copy_str(value))));
     }
     assert!(square(r#"viewBox="0,0,24,24""#).is_ok());
 }

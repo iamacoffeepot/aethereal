@@ -2,7 +2,7 @@
 //! whether it is open or folded away a [`Visibility`], what it is doing for the person at it an [`Activity`], each an
 //! enum of named cases, and the line being typed is a string, empty when nothing is typed.
 
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str};
 
 #[cfg(test)]
 mod tests;
@@ -40,7 +40,7 @@ pub enum Activity {
     Idle,
     /// A request was handed over, trimmed, and the workspace is taking form for it; a calm pulse shows on the bar and
     /// its pill until it is answered.
-    Waiting { request: String },
+    Waiting { request: Str },
 }
 
 /// What submitting the line did.
@@ -112,7 +112,7 @@ impl DeskState {
             return Submission::Blank;
         }
         self.placement = Placement::Docked;
-        self.activity = Activity::Waiting { request: String::from(request) };
+        self.activity = Activity::Waiting { request: Str::copy_str(request) };
         self.draft.clear();
 
         Submission::Asked
