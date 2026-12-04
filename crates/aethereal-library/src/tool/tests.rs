@@ -2,7 +2,7 @@
 
 use super::{BehindGuest, GuestStanding, GuestWaits, HeadRecord, LibraryTool, Upgrading};
 use aethereal_actor::{ActorName, Behind, HeadMoves, Standing, Standings, WaitsOn};
-use aethereal_data::{ActorPath, KindName, PathSegment};
+use aethereal_data::{ActorPath, KindName, PathSegment, Str, text};
 use aethereal_tools::{CommandLine, FlagsFault, Tool};
 
 const HUD: KindName = KindName::new("aether.test.hud");
@@ -21,8 +21,8 @@ const fn waiting(on: GuestWaits, steps: u32) -> GuestStanding {
 }
 
 /// The name `upgrades` gives the guest of the kind `kind` at the root keyed `key`.
-fn named(kind: KindName, key: u64) -> String {
-    ActorPath::from_root(&PathSegment::new(kind, &key)).to_string()
+fn named(kind: KindName, key: u64) -> Str {
+    Str::from_owned(ActorPath::from_root(&PathSegment::new(kind, &key)).to_string())
 }
 
 #[test]
@@ -47,11 +47,16 @@ fn upgrades_reads_every_head_s_moves_and_every_group_behind_with_where_it_stands
     let upgrading = Upgrading::of(&standings);
 
     let heads = vec![
-        HeadRecord { kind: HUD, publish: 4, moved: 2, absent: vec![String::from("show_cooldowns")] },
+        HeadRecord { kind: HUD, publish: 4, moved: 2, absent: vec![text!("show_cooldowns")] },
         HeadRecord { kind: MAP, publish: 5, moved: 0, absent: Vec::new() },
     ];
     let guests = vec![
-        BehindGuest { actor: named(HUD, 2), kind: HUD, publish: 3, standing: GuestStanding::Parked { reason } },
+        BehindGuest {
+            actor: named(HUD, 2),
+            kind: HUD,
+            publish: 3,
+            standing: GuestStanding::Parked { reason: Str::copy_str(&reason) },
+        },
         BehindGuest { actor: named(HUD, 1), kind: HUD, publish: 4, standing: waiting(GuestWaits::Later, 3) },
         BehindGuest { actor: named(MAP, 3), kind: MAP, publish: 5, standing: waiting(GuestWaits::Mail, 1) },
         BehindGuest { actor: named(MAP, 4), kind: MAP, publish: 6, standing: waiting(GuestWaits::Ask, 2) },

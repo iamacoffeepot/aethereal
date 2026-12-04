@@ -13,7 +13,9 @@ use aethereal_actor::{
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_chassis_headless::{FileRoots, Headless};
-use aethereal_data::{ActorPath, Budget, FilePath, Kind, KindId, KindName, PathSegment, Plain, from_bytes, to_bytes};
+use aethereal_data::{
+    ActorPath, Budget, FilePath, Kind, KindId, KindName, PathSegment, Plain, Str, from_bytes, text, to_bytes,
+};
 use aethereal_files::Files;
 use aethereal_guest_echo as echo;
 use aethereal_library::{
@@ -315,14 +317,14 @@ fn head_of<'u>(upgrading: &'u Upgrading, kind: &KindName) -> &'u HeadRecord {
 }
 
 /// How many actors `upgrading` shows moved onto the head of the kind `kind`, and the fields their old states lacked.
-fn moved_onto(upgrading: &Upgrading, kind: &KindName) -> (u64, Vec<String>) {
+fn moved_onto(upgrading: &Upgrading, kind: &KindName) -> (u64, Vec<Str>) {
     let head = head_of(upgrading, kind);
 
     (head.moved, head.absent.clone())
 }
 
 /// Every group `upgrading` lists, as its guest's path and kind, its publish, and its standing.
-fn listed(upgrading: &Upgrading) -> Vec<(String, KindName, u64, GuestStanding)> {
+fn listed(upgrading: &Upgrading) -> Vec<(Str, KindName, u64, GuestStanding)> {
     let guests = upgrading.guests.iter().map(|guest| {
         let standing = guest.standing.clone();
 
@@ -333,12 +335,12 @@ fn listed(upgrading: &Upgrading) -> Vec<(String, KindName, u64, GuestStanding)> 
 }
 
 /// The path the tools name the root `actor` by.
-fn spoken<A>(actor: ActorRef<A>, harness: &mut Harness<Headless>) -> String {
+fn spoken<A>(actor: ActorRef<A>, harness: &mut Harness<Headless>) -> Str {
     let Some(path) = harness.host().engine().table().name(actor.seated().id) else {
         panic!("the guest is live");
     };
 
-    path.to_string()
+    Str::from_owned(path.to_string())
 }
 
 /// `echo2.wasm` published, then the engine driven until nothing is left to do: its group has been looked at.
@@ -396,7 +398,7 @@ fn upgrades_shows_the_guest_a_waiting_group_waits_on_and_what_the_group_moved_on
     assert_eq!((path, kind, *number), (&mover_path, &echo::Mover::NAME, publish), "on the mover, under its publish");
     assert!(then > first, "the steps it waits are counted: {first}, then {then}");
     assert_eq!((held_version, moved_version), (1, 2), "the mover moved once it let go");
-    let lacked = vec![String::from("first_move")];
+    let lacked = vec![text!("first_move")];
     assert_eq!(moved_onto(&moved, &echo::Mover::NAME), (1, lacked), "its move counted, with what it lacked");
     assert_eq!(moved_onto(&moved, &echo::Keeper::NAME), (1, Vec::new()), "the keeper moved with it");
     assert_eq!(listed(&moved), Vec::new(), "the group that moved is not listed");
@@ -415,7 +417,7 @@ fn upgrades_shows_a_parked_group_by_the_guest_that_did_not_move_and_why() -> Res
     let stubborn = running.harness.root::<echo::Stubborn>();
     let stubborn_path = spoken(stubborn, &mut running.harness);
     let publish = numbered(&record);
-    let reason = String::from("the old state has no `answered`");
+    let reason = text!("the old state has no `answered`");
     let parked = (stubborn_path, echo::Stubborn::NAME, publish, GuestStanding::Parked { reason });
     assert_eq!(listed(&upgrading), vec![parked]);
     for kind in [echo::Mover::NAME, echo::Keeper::NAME, echo::Stubborn::NAME] {
@@ -514,7 +516,8 @@ fn publish_names_each_holder_outside_the_group_and_the_kinds_it_relies_on_that_t
     let record: PublishRecord = output(&mut harness, tool, "publish", &Publish { paths })?;
     harness.settle();
 
-    let holder = HolderRecord { actor: peer_path.to_string(), kinds: vec![KindId::of::<echo::Ping>()] };
+    let holder =
+        HolderRecord { actor: Str::from_owned(peer_path.to_string()), kinds: vec![KindId::of::<echo::Ping>()] };
     assert_eq!(record, PublishRecord::Refused { holders: vec![holder] });
     assert_eq!(head(&mut harness, &echo::Dropper::NAME).as_deref(), Some(ECHO), "the refused group moves no head");
     Ok(())
