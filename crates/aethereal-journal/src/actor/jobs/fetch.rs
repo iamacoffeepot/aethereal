@@ -1,6 +1,6 @@
 //! The job that reads one artifact, checking its bytes as it does (ADR-0063).
 
-use crate::vault::{Found, Stored};
+use crate::actor::vault::{Found, Stored};
 use crate::{ArtifactRead, Vault, framing};
 use aethereal_actor::{Fault, Job, Runner, Running};
 use aethereal_data::{Digest, Plain};

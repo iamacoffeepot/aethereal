@@ -106,8 +106,9 @@ fn check(bytes: &[u8], config: JournalConfig) -> Result<Checked, Appended> {
 mod tests {
     use super::*;
     use crate::samples::{Count, Tally};
-    use crate::{Blob, Cause};
+    use crate::{Blob, Cause, ErasedRef};
     use aethereal_data::{Kind, to_bytes};
+    use alloc::collections::BTreeMap;
     use alloc::vec;
 
     /// Bounds no test batch reaches.
@@ -160,31 +161,69 @@ mod tests {
         assert_eq!(check(&[1, 2, 3], ROOMY), Err(Appended::Malformed));
     }
 
+    /// A batch's layout, of parts a test chose: the bytes a sender no honest batch is built by writes, which `check`
+    /// reads as a batch.
+    #[derive(Plain)]
+    struct Forged {
+        artifacts: Vec<ForgedArtifact>,
+        events: Vec<StagedEvent>,
+        schemas: BTreeMap<KindId, KindSchema>,
+    }
+
+    /// An artifact's layout, of parts a test chose.
+    #[derive(Plain)]
+    struct ForgedArtifact {
+        reference: ErasedRef,
+        payload: Vec<u8>,
+        citations: Vec<ErasedRef>,
+    }
+
+    impl Forged {
+        /// The parts `batch` holds, as they are.
+        fn of(batch: Batch) -> Self {
+            let (artifacts, events, schemas) = batch.into_parts();
+            let artifacts = artifacts
+                .iter()
+                .map(|artifact| ForgedArtifact {
+                    reference: artifact.reference(),
+                    payload: artifact.payload().to_vec(),
+                    citations: artifact.citations().to_vec(),
+                })
+                .collect();
+            let schemas = schemas.into_iter().map(|schema| (schema.kind_id, schema)).collect();
+
+            Self { artifacts, events, schemas }
+        }
+    }
+
+    #[test]
+    fn a_batch_taken_apart_is_written_as_the_batch() {
+        // Catches the forgeries below falling out of step with a batch's layout, so each is refused for not reading
+        // as a batch rather than for what it forges.
+        let honest = batch(4, 1);
+        assert_eq!(to_bytes(&Forged::of(honest.clone())), to_bytes(&honest));
+    }
+
     #[test]
     fn a_forged_batch_is_malformed() {
         // Catches an artifact kept under a digest that is not its bytes', an event of a kind no schema describes, and
         // a schema that describes another kind than it claims: each would be kept, and read back as something else.
-        let honest = batch(4, 1);
-        let (artifacts, events, schemas) = honest.into_parts();
-        let mut swapped = artifacts.clone();
-        let other = {
+        let other = Forged::of({
             let mut other = Batch::new();
             assert!(other.stage(&Blob(vec![8; 4])).is_ok());
-            other.into_parts().0
-        };
-        swapped[0] = StagedArtifact::forged(other[0].reference(), artifacts[0].payload().to_vec());
-        let undescribed: Vec<KindSchema> =
-            schemas.iter().filter(|schema| schema.kind_id != KindId::of::<Count>()).cloned().collect();
-        let mut misdescribed = schemas.clone();
-        for schema in &mut misdescribed {
-            if schema.kind_id == KindId::of::<Count>() {
-                schema.name = <Tally as Kind>::NAME;
-            }
+            other
+        });
+        let mut swapped = Forged::of(batch(4, 1));
+        swapped.artifacts[0].reference = other.artifacts[0].reference;
+        let mut undescribed = Forged::of(batch(4, 1));
+        undescribed.schemas.remove(&KindId::of::<Count>());
+        let mut misdescribed = Forged::of(batch(4, 1));
+        if let Some(schema) = misdescribed.schemas.get_mut(&KindId::of::<Count>()) {
+            schema.name = <Tally as Kind>::NAME;
         }
 
-        for (artifacts, schemas) in [(swapped, schemas), (artifacts.clone(), undescribed), (artifacts, misdescribed)] {
-            let forged = Batch::from_parts(artifacts, events.clone(), schemas);
-            assert_eq!(checked(&forged, ROOMY), Err(Appended::Malformed));
+        for forged in [swapped, undescribed, misdescribed] {
+            assert_eq!(check(&to_bytes(&forged).unwrap_or_default(), ROOMY), Err(Appended::Malformed));
         }
     }
 }

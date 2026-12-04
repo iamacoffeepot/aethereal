@@ -1,6 +1,6 @@
 //! The job that reads one kind's schema (ADR-0063).
 
-use crate::vault::Found;
+use crate::actor::vault::Found;
 use crate::{SchemaRead, Vault};
 use aethereal_actor::{Fault, Job, Runner, Running};
 use aethereal_data::{KindId, Plain};

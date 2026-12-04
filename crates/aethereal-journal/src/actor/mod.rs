@@ -1,0 +1,21 @@
+//! The root that keeps the ledger, and what of the actor runtime it needs: its vault, jobs, mail, and settings, and the
+//! writers of the actor boundaries a reference crosses without citing (ADR-0063). Built with the `actor` feature; the
+//! rest of the crate is the ledger's vocabulary and folds alone (ADR-0064).
+
+mod boundary;
+mod jobs;
+mod journal;
+mod mail;
+mod settings;
+mod vault;
+
+pub use journal::{Journal, Unopened};
+pub use mail::{
+    Advanced, Append, Appended, ArtifactRead, EntriesRead, GetHead, HeadIs, Listen, ReadArtifact, ReadEntries,
+    ReadSchema, SchemaRead, Stage, StagePayload, Staged,
+};
+pub use settings::{JournalConfig, JournalSettings};
+pub use vault::{
+    Decision, EntryPage, Found, Kept, Stored, Unkept, Vault, VaultAppending, VaultDescribing, VaultFetching,
+    VaultKeeping, VaultOpening, VaultPaging,
+};

@@ -1,6 +1,6 @@
 //! The job that keeps one leaf artifact, staged ahead of the append that cites it (ADR-0063).
 
-use crate::vault::Kept;
+use crate::actor::vault::Kept;
 use crate::{Blob, KindSchema, Ref, StagePayload, Staged, Text, Vault};
 use aethereal_actor::{Fault, Job, Runner, Running};
 use aethereal_data::{Bound, Kind, Plain, to_bytes};
