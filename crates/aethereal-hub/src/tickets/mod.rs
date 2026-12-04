@@ -35,11 +35,11 @@ const DEFAULT_LIST_LIMIT: u32 = 50;
 pub struct TicketSummary {
     pub id: u64,
     pub created_unix_secs: u64,
-    pub engine: String,
-    pub labels: Vec<String>,
-    pub ticket: String,
+    pub engine: Str,
+    pub labels: Vec<Str>,
+    pub ticket: Str,
     pub status: TicketStatus,
-    pub resolution: String,
+    pub resolution: Str,
     pub width: u32,
     pub height: u32,
     pub image_bytes: u64,
@@ -52,11 +52,11 @@ impl TicketSummary {
         Self {
             id: row.id,
             created_unix_secs: row.created_unix_secs,
-            engine: row.engine.to_string(),
-            labels: row.labels.iter().map(Str::to_string).collect(),
-            ticket: row.ticket.to_string(),
+            engine: row.engine.clone(),
+            labels: row.labels.clone(),
+            ticket: row.ticket.clone(),
             status: row.status,
-            resolution: row.resolution.to_string(),
+            resolution: row.resolution.clone(),
             width: row.width,
             height: row.height,
             image_bytes: row.image_bytes,
@@ -70,8 +70,8 @@ impl TicketSummary {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
 #[kind(name = "aether.hub.list_tickets")]
 pub struct ListTickets {
-    pub label: Option<String>,
-    pub status: Option<String>,
+    pub label: Option<Str>,
+    pub status: Option<Str>,
     pub limit: Option<u32>,
 }
 
@@ -105,20 +105,20 @@ pub enum TicketGot {
 #[kind(name = "aether.hub.update_ticket")]
 pub struct UpdateTicket {
     pub id: u64,
-    pub ticket: Option<String>,
-    pub add_labels: Option<Vec<String>>,
-    pub remove_labels: Option<Vec<String>>,
-    pub status: Option<String>,
-    pub resolution: Option<String>,
-    pub comment: Option<String>,
-    pub author: Option<String>,
+    pub ticket: Option<Str>,
+    pub add_labels: Option<Vec<Str>>,
+    pub remove_labels: Option<Vec<Str>>,
+    pub status: Option<Str>,
+    pub resolution: Option<Str>,
+    pub comment: Option<Str>,
+    pub author: Option<Str>,
 }
 
 /// Internal request from [`TicketsTools`] pairing [`UpdateTicket`] with the caller's author tag (`"owner"` / `"session:N"`).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.hub.apply_update_ticket")]
 pub struct ApplyUpdateTicket {
-    pub author: String,
+    pub author: Str,
     pub update: UpdateTicket,
 }
 
@@ -128,7 +128,7 @@ pub struct ApplyUpdateTicket {
 pub enum TicketUpdated {
     Updated(Box<TicketRow>),
     Missing,
-    Invalid(String),
+    Invalid(Str),
 }
 
 /// Request asking [`Tickets`] to delete a ticket and its stored screenshot.
@@ -575,7 +575,7 @@ impl Tickets {
             Some("all" | "All") => StatusFilter::All,
             _ => StatusFilter::Active,
         };
-        let label_filter = query.label.as_deref().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+        let label_filter = query.label.as_deref().map(str::trim).filter(|label| !label.is_empty());
         let limit = usize::try_from(query.limit.unwrap_or(DEFAULT_LIST_LIMIT)).unwrap_or(usize::MAX);
 
         let matching: Vec<TicketRow> = self
@@ -586,9 +586,7 @@ impl Tickets {
                 StatusFilter::Exact(want) => row.status == want,
                 StatusFilter::All => true,
             })
-            .filter(|row| {
-                label_filter.as_ref().is_none_or(|want| row.labels.iter().any(|l| l.eq_ignore_ascii_case(want)))
-            })
+            .filter(|row| label_filter.is_none_or(|want| row.labels.iter().any(|l| l.eq_ignore_ascii_case(want))))
             .collect();
         let omitted = u32::try_from(matching.len().saturating_sub(limit)).unwrap_or(u32::MAX);
         let tickets: Vec<TicketSummary> = matching.into_iter().take(limit).map(|row| TicketSummary::of(&row)).collect();
@@ -643,7 +641,7 @@ impl Tickets {
             Some("in_progress" | "InProgress") => Some(TicketStatus::InProgress),
             Some("resolved" | "Resolved") => Some(TicketStatus::Resolved),
             Some(other) => {
-                return Ok(TicketUpdated::Invalid(format!(
+                return Ok(TicketUpdated::Invalid(text!(
                     "unknown status `{other}` (expected `open`, `in_progress`, or `resolved`)"
                 )));
             }
@@ -652,31 +650,29 @@ impl Tickets {
             return Ok(TicketUpdated::Missing);
         };
         if let Some(ticket) = update.ticket {
-            entry.ticket = Str::copy_str(ticket.trim());
+            entry.ticket = ticket.trim();
         }
         if let Some(add) = update.add_labels {
-            let combined = entry.labels.iter().map(Str::as_str).chain(add.iter().map(String::as_str));
+            let combined = entry.labels.iter().map(Str::as_str).chain(add.iter().map(Str::as_str));
             entry.labels = normalize_labels(combined);
         }
         if let Some(remove) = update.remove_labels {
-            let drop_set: Vec<String> = remove.into_iter().map(|l| l.trim().to_ascii_lowercase()).collect();
-            entry.labels.retain(|l| !drop_set.iter().any(|d| d.eq_ignore_ascii_case(l)));
+            entry.labels.retain(|l| !remove.iter().any(|d| d.as_str().trim().eq_ignore_ascii_case(l)));
         }
         if let Some(status) = parsed_status {
             entry.status = status;
         }
         if let Some(resolution) = update.resolution {
-            entry.resolution = Str::copy_str(resolution.trim());
+            entry.resolution = resolution.trim();
         }
-        let comment_author =
-            update.author.as_deref().map(str::trim).filter(|name| !name.is_empty()).map_or(author, str::to_owned);
+        let comment_author = update.author.as_ref().map(Str::trim).filter(|name| !name.is_empty()).unwrap_or(author);
         if let Some(comment) = update.comment {
             let trimmed = comment.trim();
             if !trimmed.is_empty() {
                 entry.comments.push(TicketComment {
-                    author: Str::copy_str(&comment_author),
+                    author: comment_author,
                     created_unix_secs: turn.wall_time().secs(),
-                    body: Str::copy_str(trimmed),
+                    body: trimmed,
                 });
             }
         }

@@ -156,7 +156,7 @@ fn seeded(id: u64, image_bytes: u64) -> TicketRow {
 fn retext(id: u64, text: &str) -> ApplyUpdateTicket {
     let update = UpdateTicket {
         id,
-        ticket: Some(String::from(text)),
+        ticket: Some(Str::copy_str(text)),
         add_labels: None,
         remove_labels: None,
         status: None,
@@ -165,7 +165,7 @@ fn retext(id: u64, text: &str) -> ApplyUpdateTicket {
         author: None,
     };
 
-    ApplyUpdateTicket { author: String::from("session:3"), update }
+    ApplyUpdateTicket { author: text!("session:3"), update }
 }
 
 /// The index as a hub before this one left it, holding `tickets`.
@@ -193,8 +193,7 @@ fn the_store_reloads_its_tickets_from_save_and_keeps_every_change_there() -> Res
         let tickets = harness.root::<Tickets>();
         harness.host().engine_mut().record_turns();
 
-        let tabs =
-            harness.ask(tickets, &ListTickets { label: Some(String::from("TABS")), status: None, limit: None })?;
+        let tabs = harness.ask(tickets, &ListTickets { label: Some(text!("TABS")), status: None, limit: None })?;
         let Answered::Yes(TicketsListed { tickets: listed, omitted: 0 }) = harness.answer(tabs)? else {
             panic!("the tickets are listed");
         };
@@ -212,16 +211,16 @@ fn the_store_reloads_its_tickets_from_save_and_keeps_every_change_there() -> Res
         assert_eq!(harness.read(&png), Some(sample_png.as_slice()));
 
         let resolve = ApplyUpdateTicket {
-            author: String::from("session:3"),
+            author: text!("session:3"),
             update: UpdateTicket {
                 id: 1,
-                ticket: Some(String::from("Updated ticket text")),
-                add_labels: Some(vec![String::from("done")]),
-                remove_labels: Some(vec![String::from("tabs")]),
-                status: Some(String::from("resolved")),
-                resolution: Some(String::from("Fixed in PR")),
+                ticket: Some(text!("Updated ticket text")),
+                add_labels: Some(vec![text!("done")]),
+                remove_labels: Some(vec![text!("tabs")]),
+                status: Some(text!("resolved")),
+                resolution: Some(text!("Fixed in PR")),
                 author: None,
-                comment: Some(String::from("Implemented close button")),
+                comment: Some(text!("Implemented close button")),
             },
         };
         let resolving = harness.ask(tickets, &resolve)?;
@@ -243,8 +242,7 @@ fn the_store_reloads_its_tickets_from_save_and_keeps_every_change_there() -> Res
     let tickets = harness.root::<Tickets>();
     harness.host().engine_mut().record_turns();
 
-    let resolved =
-        harness.ask(tickets, &ListTickets { label: None, status: Some(String::from("resolved")), limit: None })?;
+    let resolved = harness.ask(tickets, &ListTickets { label: None, status: Some(text!("resolved")), limit: None })?;
     let Answered::Yes(TicketsListed { tickets: listed, omitted: 0 }) = harness.answer(resolved)? else {
         panic!("the resolved tickets are listed");
     };

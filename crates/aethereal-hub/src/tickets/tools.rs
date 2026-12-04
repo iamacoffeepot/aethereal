@@ -64,8 +64,8 @@ impl TicketsTools {
         let asking = Asking { number: self.next };
         self.next += 1;
         let author = match call.caller {
-            Caller::Owner => String::from("agent"),
-            Caller::Session { session } => format!("session:{session}"),
+            Caller::Owner => text!("agent"),
+            Caller::Session { session } => text!("session:{session}"),
         };
         let tickets = path::<Tickets>(());
         match order {
@@ -108,7 +108,7 @@ impl TicketsTools {
         };
         let called = match answered {
             Answered::Yes(TicketGot::WithImage { ticket, png }) => {
-                let text = Str::from_owned(format_ticket_text(&ticket));
+                let text = format_ticket_text(&ticket);
                 Called::Image { png, text }
             }
             Answered::Yes(TicketGot::TextOnly { ticket }) => {
@@ -136,7 +136,7 @@ impl TicketsTools {
         let called = match answered {
             Answered::Yes(TicketUpdated::Updated(ticket)) => Called::output(turn, to_bytes(&ticket)?),
             Answered::Yes(TicketUpdated::Missing) => refused(text!("no ticket with that id")),
-            Answered::Yes(TicketUpdated::Invalid(reason)) => refused(Str::from_owned(reason)),
+            Answered::Yes(TicketUpdated::Invalid(reason)) => refused(reason),
             Answered::No(_) => unanswered(),
         };
         turn.answer(held, &called)?;
@@ -220,15 +220,15 @@ fn parse_order(tool: &str, input: &[u8]) -> Result<Order, Called> {
     }
 }
 
-fn format_ticket_text(ticket: &TicketRow) -> String {
+fn format_ticket_text(ticket: &TicketRow) -> Str {
     let schema = SchemaNodes::of(&TicketRow::SHAPE);
     if let Ok(raw) = to_bytes(ticket)
         && let Ok(json) = to_json(&schema, &raw, &mut Budget::new(TEXT_BUDGET))
     {
-        return json;
+        return Str::from_owned(json);
     }
 
-    format!("ticket #{} [{}] ({}): {}", ticket.id, ticket.labels.join(", "), ticket.status.as_str(), ticket.ticket)
+    text!("ticket #{} [{}] ({}): {}", ticket.id, ticket.labels.join(", "), ticket.status.as_str(), ticket.ticket)
 }
 
 fn bad_input() -> Called {
