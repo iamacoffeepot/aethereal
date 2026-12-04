@@ -7,7 +7,7 @@ use super::settings::{BOOTSTRAP_FAILED, BOOTSTRAP_OVERDUE};
 use super::transcript::{Ended, Numbered};
 use crate::DockerError;
 use aethereal_actor::Time;
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str};
 use core::fmt;
 
 /// Asked: open a new session, named `name`, its Claude Code spending `effort` on each turn. Answered once its container
@@ -17,7 +17,7 @@ use core::fmt;
 pub struct NewSession {
     /// What the session is called where it is listed: only shown, and never part of its container.
     #[flag(position)]
-    pub name: String,
+    pub name: Str,
     /// The effort its Claude Code spends on each turn, kept for its every run: none for the setting `sessions.effort`.
     #[flag]
     pub effort: Option<Effort>,
@@ -33,7 +33,7 @@ pub struct Say {
     pub session: u32,
     /// The message.
     #[flag(position)]
-    pub text: String,
+    pub text: Str,
 }
 
 /// Asked: the session's transcript after the entry numbered `after`, at most `most` entries; 0 reads from the start.
@@ -138,7 +138,7 @@ pub struct Listed {
     /// How many may run at once.
     pub most_running: u32,
     /// The containers found carrying the hub's label that it has no record of, by name: reported, never removed.
-    pub strays: Vec<String>,
+    pub strays: Vec<Str>,
 }
 
 /// What an interrupt came to.
@@ -224,7 +224,7 @@ pub struct Unbootstrapped {
     /// How it ended: its process exited with a code other than 0, the kernel killed it for its memory, or it was gone,
     /// or had never run, when the hub came to it.
     pub ended: Ended,
-    pub said: Vec<String>,
+    pub said: Vec<Str>,
 }
 
 /// An awake session, as a refusal past the most awake names it: by its number, and its name as the list shows it.
@@ -232,7 +232,7 @@ pub struct Unbootstrapped {
 #[kind(name = "aether.sessions.awake_session")]
 pub struct AwakeSession {
     pub session: u32,
-    pub name: String,
+    pub name: Str,
 }
 
 /// What a refusal says, for its asker to read: what the hub's tools answer, and what an engine prints of a frame it

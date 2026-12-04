@@ -40,7 +40,7 @@ impl Bootstrap<Headless> for Sessions {
         cx: &mut Bootstrapping<'_, Headless, Self>,
     ) -> Result<(), Unbuilt> {
         settings.container_labels().map_err(|why| Unbuilt::Failed(Box::new(why)))?;
-        let credential = CredentialFile { path: PathBuf::from(&settings.credential) };
+        let credential = CredentialFile { path: PathBuf::from(settings.credential.as_str()) };
         cx.serve(Service::<dyn Credential>::of(Arc::new(credential)));
         let randomness = SystemRandomness::open().map_err(|why| Unbuilt::Failed(Box::new(why)))?;
         cx.serve(Service::<dyn Randomness>::of(Arc::new(randomness)));

@@ -4,7 +4,7 @@
 #[cfg(test)]
 mod tests;
 
-use aethereal_data::{Budget, JsonTree, JsonValue, read_json};
+use aethereal_data::{Budget, JsonTree, JsonValue, Str, read_json};
 
 /// The bytes of budget each byte of a line may cost as it is read.
 const BUDGET_PER_BYTE: usize = 64;
@@ -40,13 +40,13 @@ pub enum Heard {
 /// What the line `line` says, and the id of Claude's session it names: none when it names none, or one that is not a
 /// UUID, which is never passed on to a container's command.
 #[must_use]
-pub fn read(line: &str) -> (Heard, Option<String>) {
+pub fn read(line: &str) -> (Heard, Option<Str>) {
     let mut budget = Budget::new(line.len().saturating_mul(BUDGET_PER_BYTE));
     let Ok(tree) = read_json(line, &mut budget) else {
         return (Heard::Other, None);
     };
     let root = tree.root();
-    let session = text(&tree, root, "session_id").filter(|id| is_uuid(id)).map(String::from);
+    let session = text(&tree, root, "session_id").filter(|id| is_uuid(id)).map(Str::copy_str);
     let kind = text(&tree, root, "type");
     let subtype = text(&tree, root, "subtype");
     let task = text(&tree, root, "task_id").map(String::from);

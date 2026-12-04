@@ -1,5 +1,6 @@
 use super::{Demux, Piece};
 use crate::{DockerError, Std};
+use aethereal_data::text;
 
 /// A frame on `stream`, Docker's number for it, carrying `payload`.
 fn frame(stream: u8, payload: &[u8]) -> Vec<u8> {
@@ -95,7 +96,7 @@ fn an_error_docker_writes_into_the_stream_ends_it_after_the_output_before_it() {
     let stream = [frame(1, b"partial"), frame(3, b"error from daemon\n"), frame(1, b"never")].concat();
     let (read_out, ended) = read(&[&stream]);
     assert_eq!(read_out, [(Std::Stdout, b"partial".to_vec())]);
-    assert_eq!(ended, Err(DockerError::Stream { message: String::from("error from daemon") }));
+    assert_eq!(ended, Err(DockerError::Stream { message: text!("error from daemon") }));
 
     let (_, unknown) = read(&[&frame(7, b"what")]);
     assert_eq!(unknown, Err(DockerError::Malformed));

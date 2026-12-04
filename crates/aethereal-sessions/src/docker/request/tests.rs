@@ -1,10 +1,11 @@
 use crate::{ContainerId, CreateVolume, Events, Label, List, Logs, Until, Unwritable, VolumeName};
+use aethereal_data::text;
 
 #[test]
 fn a_list_and_the_events_are_filtered_by_their_label_and_every_filter_is_percent_encoded() {
     // Tripwire: the queries Docker reads a list's and the events' filters from, as JSON percent-encoded. A filter
     // written raw breaks the query at its `&` or `=`, and the events would follow every container on the daemon.
-    let label = Label { key: String::from("aethereal.session"), value: String::from("a b&c") };
+    let label = Label { key: text!("aethereal.session"), value: text!("a b&c") };
     let listed = List { label: label.clone() }.call().map(|call| (call.path, call.query));
     assert_eq!(
         listed,
@@ -21,8 +22,8 @@ fn a_list_and_the_events_are_filtered_by_their_label_and_every_filter_is_percent
         ))
     );
 
-    let ambiguous = Label { key: String::from("a=b"), value: String::from("c") };
-    assert_eq!(List { label: ambiguous }.call(), Err(Unwritable::Label { key: String::from("a=b") }));
+    let ambiguous = Label { key: text!("a=b"), value: text!("c") };
+    assert_eq!(List { label: ambiguous }.call(), Err(Unwritable::Label { key: text!("a=b") }));
 }
 
 #[test]
@@ -45,7 +46,7 @@ fn a_volume_is_created_by_its_name_with_its_labels() {
     let Some(name) = VolumeName::read("aethereal-session-hub-7") else {
         panic!("the name is one Docker takes");
     };
-    let labels = vec![Label { key: String::from("aethereal.session"), value: String::from("7") }];
+    let labels = vec![Label { key: text!("aethereal.session"), value: text!("7") }];
     let call = CreateVolume { name, labels }.call().map(|call| (call.path, call.body));
     let body = String::from(r#"{"Name":"aethereal-session-hub-7","Labels":{"aethereal.session":"7"}}"#);
     assert_eq!(call, Ok((String::from("/v1.44/volumes/create"), super::Body::Json(body))));

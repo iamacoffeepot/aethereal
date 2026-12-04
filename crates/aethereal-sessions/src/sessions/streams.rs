@@ -9,6 +9,7 @@ use super::transcript::{Ended, Entry, Note};
 use super::{Feed, Sessions, Typing};
 use crate::{Attached, Attaching, Detached, Event, EventsDone, Logging, LogsDone, Output, Watching};
 use aethereal_actor::{Answered, Fault, Level, Number, Part, Taken, Turn};
+use aethereal_data::{Str, text};
 use aethereal_tcp::{Write, Wrote};
 use core::mem;
 
@@ -182,7 +183,7 @@ impl Sessions {
     }
 
     /// Claude named `session`'s conversation `id`: it is recorded, for the next container to resume.
-    fn named(&mut self, session: u32, id: String) {
+    fn named(&mut self, session: u32, id: Str) {
         let Some(held) = self.held.get_mut(&session) else {
             return;
         };
@@ -267,7 +268,7 @@ impl Sessions {
             }
         };
         let Ok(part) = turn.put(line.into_bytes()) else {
-            let why = String::from("the engine had no room for the line");
+            let why = text!("the engine had no room for the line");
             self.note(turn, session, Entry::Hub(Note::Unwritten { why }));
             return Ok(());
         };
@@ -284,8 +285,8 @@ impl Sessions {
     ) -> Result<(), Fault> {
         let why = match answered {
             Answered::Yes(Wrote::Sent) => return Ok(()),
-            Answered::Yes(wrote) => format!("{wrote:?}"),
-            Answered::No(why) => format!("{why:?}"),
+            Answered::Yes(wrote) => text!("{wrote:?}"),
+            Answered::No(why) => text!("{why:?}"),
         };
         self.note(turn, session, Entry::Hub(Note::Unwritten { why }));
 

@@ -25,7 +25,7 @@ use super::row::SessionRow;
 use super::session::Session;
 use super::transcript::{Entry, Numbered, Speaker};
 use aethereal_actor::{Ended, Fault, Level, ProtocolRef, Speaks, Turn};
-use aethereal_data::{ActorId, Bound, Plain, write_json_string};
+use aethereal_data::{ActorId, Bound, Plain, Str, text, write_json_string};
 use core::fmt::Write as _;
 use std::collections::BTreeMap;
 
@@ -62,7 +62,7 @@ pub struct ShowEvents {
 pub struct ShowAsk {
     pub ask: u64,
     pub session: u32,
-    pub what: String,
+    pub what: Str,
 }
 
 /// A chat frame of the engine shown it that the hub could not do, and why: the refusal the hub's tools would answer the
@@ -79,10 +79,10 @@ pub struct ShowDeclined {
 #[kind(name = "aether.sessions.chat")]
 pub enum Chat {
     /// A line typed in chat mode, a `/` line among them.
-    Say { session: u32, text: String },
+    Say { session: u32, text: Str },
     /// A command the owner ran in `!` mode at the engine, with `session`'s tab open, and what it printed: a line to the
     /// session, as `Say` is.
-    Ran { session: u32, line: String, printed: String },
+    Ran { session: u32, line: Str, printed: Str },
     /// An answer to the ask numbered `ask`.
     Answer { ask: u64, allow: bool },
     /// Interrupt the session's running turn: the session carries on.
@@ -92,7 +92,7 @@ pub enum Chat {
     /// A tab closed.
     Close { session: u32 },
     /// A session made.
-    New { name: String },
+    New { name: Str },
     /// A session archived: it never wakes again.
     Archive { session: u32 },
     /// A session wound down to hibernate, as an idle one is.
@@ -144,7 +144,7 @@ pub(super) struct Question {
     session: u32,
     request: String,
     input: String,
-    what: String,
+    what: Str,
 }
 
 /// What the capability keeps of the chat: each trusted engine joined, by its id, the list last shown, and each ask
@@ -385,7 +385,7 @@ impl Sessions {
     ) -> Result<(), Fault> {
         let ask = self.chats.next_ask;
         self.chats.next_ask += 1;
-        let what = format!("{tool} {input}");
+        let what = text!("{tool} {input}");
         for watcher in self.chats.engines.values() {
             turn.to(watcher.shown).send(&ShowAsk { ask, session, what: what.clone() })?;
         }

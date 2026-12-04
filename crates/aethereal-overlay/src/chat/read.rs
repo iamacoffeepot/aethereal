@@ -83,16 +83,20 @@ pub fn read(entry: &Entry) -> Vec<Read> {
     match entry {
         Entry::Claude(json) => claude(json.as_str()),
         Entry::Stdout { text, .. } => {
-            vec![Read::main(Told::Note { text: text.clone(), alert: false })]
+            vec![Read::main(Told::Note { text: String::from(text.as_str()), alert: false })]
         }
         Entry::Stderr { text, .. } => {
-            vec![Read::main(Told::Note { text: text.clone(), alert: true })]
+            vec![Read::main(Told::Note { text: String::from(text.as_str()), alert: true })]
         }
-        Entry::Said { by, text } => vec![Read::main(Told::Said { by: *by, text: text.clone() })],
+        Entry::Said { by, text } => vec![Read::main(Told::Said { by: *by, text: String::from(text.as_str()) })],
         Entry::Interrupted { by } => vec![Read::main(Told::Interrupted { by: *by })],
         Entry::Hub(note) => vec![Read::main(noted(note))],
         Entry::Ran { engine, line, printed } => {
-            vec![Read::main(Told::Ran { engine: *engine, line: line.clone(), printed: printed.clone() })]
+            vec![Read::main(Told::Ran {
+                engine: *engine,
+                line: String::from(line.as_str()),
+                printed: String::from(printed.as_str()),
+            })]
         }
         Entry::Answered { ask, allow, by } => vec![Read::main(Told::Answered { ask: *ask, allow: *allow, by: *by })],
     }

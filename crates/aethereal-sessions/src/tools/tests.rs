@@ -3,7 +3,7 @@
 
 use super::{NEW_SESSION, Order, SessionsTools, order};
 use crate::{Effort, NewSession};
-use aethereal_data::{Budget, from_json};
+use aethereal_data::{Budget, from_json, text};
 use aethereal_tools::{CommandLine, FlagsFault, Tool, ToolSheet};
 use core::error::Error;
 
@@ -57,7 +57,7 @@ fn every_list_sheet_is_bounded() {
 fn new_session_asks_for_the_effort_it_is_called_with_and_none_when_it_names_none() -> Result<(), Box<dyn Error>> {
     // Catches an effort left out of what the capability is asked, so the session spends the settings'; a call that
     // names none refused, so every caller must name one; and a level Claude Code does not take let through to it.
-    let named = |effort| NewSession { name: String::from("a"), effort };
+    let named = |effort| NewSession { name: text!("a"), effort };
     assert_eq!(asked(r#"{"name":"a"}"#)?, named(None));
     assert_eq!(asked(r#"{"name":"a","effort":"Xhigh"}"#)?, named(Some(Effort::Xhigh)));
     assert!(asked(r#"{"name":"a","effort":"Highest"}"#).is_err());
@@ -73,7 +73,7 @@ fn new_session_s_command_line_names_the_effort_as_claude_code_spells_it() -> Res
     let line = CommandLine::of(&sheet)?;
     let words = |typed: &[&str]| -> Vec<String> { typed.iter().copied().map(String::from).collect() };
     let json = line.read(&words(&["a", "--effort", "xhigh"]))?;
-    assert_eq!(asked(json.as_str())?, NewSession { name: String::from("a"), effort: Some(Effort::Xhigh) });
+    assert_eq!(asked(json.as_str())?, NewSession { name: text!("a"), effort: Some(Effort::Xhigh) });
     assert!(line.read(&words(&["a", "--effort", "highest"])).is_err());
 
     Ok(())

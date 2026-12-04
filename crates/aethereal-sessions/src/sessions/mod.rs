@@ -55,7 +55,7 @@ use crate::{
     VolumeCreated, Watching,
 };
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Later, Number, Part, Slept, Speaks, Streams, Turn, actor};
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, Str};
 use aethereal_files::{FileRead, FileWritten, Files, Namespace, ReadFile};
 use aethereal_http::stack::{FromStack, Inbound, Inward, Outbound, Outward};
 use aethereal_tcp::Wrote;
@@ -181,7 +181,7 @@ pub struct Sessions {
     phase: Phase,
     held: BTreeMap<u32, Session>,
     /// The containers found carrying the hub's label that it has no record of, by name.
-    strays: Vec<String>,
+    strays: Vec<Str>,
     lane: Lane,
     /// What each session has to write: frames to append to its transcript, and its record, rewritten.
     unwritten: BTreeMap<u32, Vec<u8>>,
@@ -244,7 +244,7 @@ enum Named {
     Bootstrap(ContainerId),
     /// A container of the run being made, by the names its Claude Code container and its bootstrap container are made
     /// under, as Docker had not answered an id when the record was written.
-    Starting { claude: String, bootstrap: String },
+    Starting { claude: Str, bootstrap: Str },
 }
 
 #[actor(depends(Docker, Files))]

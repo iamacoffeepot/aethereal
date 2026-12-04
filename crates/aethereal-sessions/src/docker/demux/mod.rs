@@ -5,7 +5,7 @@
 mod tests;
 
 use super::{DockerError, Std};
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str};
 use core::mem;
 
 /// The bytes of a frame's header.
@@ -129,7 +129,7 @@ impl Sink {
         match self {
             Self::Output(_) => Ok(Demux::new()),
             Self::Daemon(message) => {
-                let message = String::from_utf8_lossy(&message).trim_end().to_owned();
+                let message = Str::copy_str(String::from_utf8_lossy(&message).trim_end());
                 Err(DockerError::Stream { message })
             }
         }

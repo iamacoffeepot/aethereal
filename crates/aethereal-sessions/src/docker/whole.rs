@@ -28,7 +28,7 @@ enum Answering {
     /// A variable's read, of the variable it names.
     VariableRead {
         held: Held<VariableRead>,
-        name: String,
+        name: Str,
     },
     Listed(Held<Listed>),
     VolumeCreated(Held<VolumeCreated>),

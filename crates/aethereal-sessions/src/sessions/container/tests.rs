@@ -4,15 +4,16 @@ use crate::sessions::effort::Effort;
 use crate::sessions::record::Conversation;
 use crate::sessions::settings::SessionsSettings;
 use crate::{Label, Variable};
+use aethereal_data::{Str, text};
 
 fn settings() -> SessionsSettings {
     SessionsSettings {
-        model: String::from("opus"),
-        prompt: String::from("You run in a container."),
-        label: String::from("hub"),
-        labels: vec![String::from("aethereal.test=1")],
-        hub_url: String::from("http://172.17.0.1:8893/mcp"),
-        git_url: String::from("http://172.17.0.1:8893/git"),
+        model: text!("opus"),
+        prompt: text!("You run in a container."),
+        label: text!("hub"),
+        labels: vec![text!("aethereal.test=1")],
+        hub_url: text!("http://172.17.0.1:8893/mcp"),
+        git_url: text!("http://172.17.0.1:8893/git"),
         bootstrap_secs: 300,
         ..SessionsSettings::default()
     }
@@ -31,10 +32,10 @@ fn a_session_s_container_is_written_from_the_settings_and_the_session_alone() {
     // readied by the run's bootstrap container before; without the session's number or the repository's URL, it
     // cannot name its branches, and git's credential helper answers nothing when it pushes; and the hub's own
     // variables come after the credential's, so a line of its file never stands in for one.
-    let conversation = Conversation::Begun(String::from("0f4c2a9e-5b1d-4e3f-8a7b-6c5d4e3f2a1b"));
-    let env = vec![Variable { name: String::from("TOKEN"), value: String::from("t") }];
+    let conversation = Conversation::Begun(text!("0f4c2a9e-5b1d-4e3f-8a7b-6c5d4e3f2a1b"));
+    let env = vec![Variable { name: text!("TOKEN"), value: text!("t") }];
     let bearer = Bearer([0xab; 16]);
-    let drop_box = String::from("/srv/store/drops/7");
+    let drop_box = text!("/srv/store/drops/7");
     let made = Made { session: 7, run: 2, conversation: &conversation, effort: None, env, bearer, drop_box };
     let Ok(spec) = spec(&settings(), made) else {
         panic!("the settings' labels are labels");
@@ -106,8 +107,8 @@ fn a_session_s_own_volumes_carry_its_number_and_the_shared_cargo_home_the_hub_s_
     };
     let hub = [("aethereal.sessions", "hub"), ("aethereal.test", "1")];
     let session = [("aethereal.sessions", "hub"), ("aethereal.test", "1"), ("aethereal.session", "7")];
-    let labelled = |pairs: &[(&str, &str)]| -> Vec<Label> {
-        pairs.iter().map(|(key, value)| Label { key: String::from(*key), value: String::from(*value) }).collect()
+    let labelled = |pairs: &[(&'static str, &'static str)]| -> Vec<Label> {
+        pairs.iter().map(|(key, value)| Label { key: Str::from_static(key), value: Str::from_static(value) }).collect()
     };
     let made: Vec<(&str, &[Label])> =
         volumes.iter().map(|volume| (volume.name.as_str(), volume.labels.as_slice())).collect();
@@ -123,17 +124,17 @@ fn a_session_s_own_volumes_carry_its_number_and_the_shared_cargo_home_the_hub_s_
 fn empty_sccache_url_omits_sccache_environment_variables() {
     // Catches an empty `sccache_url` still enabling `RUSTC_WRAPPER` or leaking `SCCACHE_WEBDAV_*` into containers.
     let mut disabled = settings();
-    disabled.sccache_url = String::new();
+    disabled.sccache_url = Str::empty();
     let Ok(container) = spec(
         &disabled,
         Made {
             session: 7,
             run: 2,
-            conversation: &Conversation::Begun(String::from("0f4c2a9e-5b1d-4e3f-8a7b-6c5d4e3f2a1b")),
+            conversation: &Conversation::Begun(text!("0f4c2a9e-5b1d-4e3f-8a7b-6c5d4e3f2a1b")),
             effort: None,
             env: Vec::new(),
             bearer: Bearer([0xab; 16]),
-            drop_box: String::from("/srv/store/drops/7"),
+            drop_box: text!("/srv/store/drops/7"),
         },
     ) else {
         panic!("spec builds with sccache disabled");
@@ -159,7 +160,7 @@ fn a_session_s_own_effort_wins_over_the_settings_and_neither_leaves_claude_code_
     for (settings_effort, session_effort, expected) in cases {
         let words = command(&with(settings_effort), &Conversation::Unbegun, session_effort);
         let at = words.iter().position(|word| word == "--effort");
-        let given = at.and_then(|at| words.get(at + 1)).map(String::as_str);
+        let given = at.and_then(|at| words.get(at + 1)).map(Str::as_str);
         assert_eq!(given, expected, "settings {settings_effort:?}, session {session_effort:?}: {words:?}");
         let flags = words.iter().filter(|word| *word == "--effort").count();
         assert_eq!(flags, usize::from(expected.is_some()), "{words:?}");

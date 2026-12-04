@@ -8,14 +8,14 @@ mod tests;
 
 use super::effort::Effort;
 use crate::ContainerId;
-use aethereal_data::{Budget, DecodeError, Plain, from_bytes};
+use aethereal_data::{Budget, DecodeError, Plain, Str, from_bytes};
 
 /// A session as the hub keeps it on disk.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.sessions.record")]
 pub struct Record {
     /// What its caller named it: shown, and never part of its container.
-    pub name: String,
+    pub name: Str,
     pub conversation: Conversation,
     /// How many containers it has run in, each a run.
     pub runs: u32,
@@ -29,7 +29,7 @@ pub struct Record {
 /// of each field as a record is.
 #[derive(Plain)]
 struct Effortless {
-    name: String,
+    name: Str,
     conversation: Conversation,
     runs: u32,
     kept: Standing,
@@ -66,7 +66,7 @@ pub enum Conversation {
     /// Claude has named none yet: the next container starts one.
     Unbegun,
     /// Claude named it by this id, a UUID: the next container resumes it.
-    Begun(String),
+    Begun(Str),
 }
 
 /// Where a session stood when the hub last wrote its record: awake, with a container of it that may exist, its
@@ -97,7 +97,7 @@ pub enum Standing {
     /// hibernates, and `unread`, the lines that waited for that start, each the number of its entry in the
     /// transcript, in order, are written first to its next. Last of the cases, after `Lost`, so a record written before
     /// there was one still reads.
-    Unstarted { unread: Vec<u64>, why: String },
+    Unstarted { unread: Vec<u64>, why: Str },
     /// Awake: its bootstrap container of the run `run` was made, and may run, or may have ended, still. A hub that
     /// starts again judges it from Docker alone, as the hub before would have, and takes one that is gone for a failed
     /// start. After `Unstarted`, so a record written before there was one still reads.

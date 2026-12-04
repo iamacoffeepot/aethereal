@@ -13,7 +13,7 @@ use super::settings::{
     BOOTSTRAP_LABEL, CARGO, CLAUDE, HOME, SCCACHE, SESSION_LABEL, START, SessionsSettings, TARGET, Unlabelled,
 };
 use crate::{Access, Bind, ContainerSpec, CreateVolume, Label, Network, Stdin, Variable, Volume, VolumeName};
-use aethereal_data::write_json_string;
+use aethereal_data::{Str, text, write_json_string};
 use aethereal_store::DROP_BOX;
 
 /// The variable that holds the bearer of a session's route in its container's environment, which its MCP config
@@ -43,7 +43,7 @@ pub struct Made<'a> {
     pub effort: Option<Effort>,
     pub env: Vec<Variable>,
     pub bearer: Bearer,
-    pub drop_box: String,
+    pub drop_box: Str,
 }
 
 /// Why a session's container, or a volume it mounts, could not be made from the settings.
@@ -119,7 +119,7 @@ pub fn volumes(settings: &SessionsSettings, session: u32) -> Result<Vec<CreateVo
 /// A label of the settings is not `key=value` with a key.
 pub fn labels(settings: &SessionsSettings, session: u32) -> Result<Vec<Label>, Unlabelled> {
     let mut labels = settings.container_labels()?;
-    labels.push(Label { key: String::from(SESSION_LABEL), value: session.to_string() });
+    labels.push(Label { key: Str::from_static(SESSION_LABEL), value: text!("{session}") });
 
     Ok(labels)
 }
@@ -135,25 +135,25 @@ pub fn labels(settings: &SessionsSettings, session: u32) -> Result<Vec<Label>, U
 ///
 /// As [`Unmade`] says.
 pub fn bootstrap(settings: &SessionsSettings, session: u32, run: u32, bearer: Bearer) -> Result<ContainerSpec, Unmade> {
-    let mut variables = vec![variable("HOME", String::from(HOME)), variable(SESSION_VARIABLE, session.to_string())];
+    let mut variables = vec![variable("HOME", Str::from_static(HOME)), variable(SESSION_VARIABLE, text!("{session}"))];
     if !settings.git_url.is_empty() {
         variables.push(variable(GIT_URL_VARIABLE, settings.git_url.clone()));
     }
-    variables.push(variable(BOOTSTRAP_SECS_VARIABLE, settings.bootstrap_secs.to_string()));
-    variables.push(variable(BEARER_VARIABLE, bearer.hex()));
+    variables.push(variable(BOOTSTRAP_SECS_VARIABLE, text!("{}", settings.bootstrap_secs)));
+    variables.push(variable(BEARER_VARIABLE, Str::from_owned(bearer.hex())));
     let [home, _, _] = shelves(settings, session)?;
     let mut labelled = labels(settings, session)?;
-    labelled.push(Label { key: String::from(BOOTSTRAP_LABEL), value: run.to_string() });
+    labelled.push(Label { key: Str::from_static(BOOTSTRAP_LABEL), value: text!("{run}") });
 
     Ok(ContainerSpec {
         name: bootstrap_name(settings, session, run),
         image: settings.image.clone(),
         user: settings.user.clone(),
-        working_dir: String::from(HOME),
-        command: vec![String::from(START)],
+        working_dir: Str::from_static(HOME),
+        command: vec![Str::from_static(START)],
         env: variables,
         binds: Vec::new(),
-        volumes: vec![Volume { name: home.name, target: String::from(home.target) }],
+        volumes: vec![Volume { name: home.name, target: Str::from_static(home.target) }],
         network: Network::Bridge,
         millicpus: settings.millicpus,
         memory_bytes: settings.memory_bytes,
@@ -171,33 +171,33 @@ pub fn spec(settings: &SessionsSettings, made: Made<'_>) -> Result<ContainerSpec
     let Made { session, run, conversation, effort, env, bearer, drop_box } = made;
     let places = [("HOME", HOME), ("CARGO_HOME", CARGO), ("CARGO_TARGET_DIR", TARGET)];
     let mut variables: Vec<Variable> =
-        places.map(|(name, value)| Variable { name: String::from(name), value: String::from(value) }).to_vec();
+        places.map(|(name, value)| Variable { name: Str::from_static(name), value: Str::from_static(value) }).to_vec();
     variables.extend(env);
     // The hub's own variables go after the credential's, so a line of its file never stands in for one.
-    variables.push(variable(SESSION_VARIABLE, session.to_string()));
+    variables.push(variable(SESSION_VARIABLE, text!("{session}")));
     if !settings.git_url.is_empty() {
         variables.push(variable(GIT_URL_VARIABLE, settings.git_url.clone()));
     }
-    variables.push(variable(BEARER_VARIABLE, bearer.hex()));
+    variables.push(variable(BEARER_VARIABLE, Str::from_owned(bearer.hex())));
     if !settings.sccache_url.is_empty() {
-        variables.push(variable("RUSTC_WRAPPER", String::from(SCCACHE)));
+        variables.push(variable("RUSTC_WRAPPER", Str::from_static(SCCACHE)));
         variables.push(variable("SCCACHE_WEBDAV_ENDPOINT", settings.sccache_url.clone()));
-        variables.push(variable("SCCACHE_WEBDAV_DISABLE_CREATE_DIR", String::from("true")));
-        variables.push(variable("CARGO_INCREMENTAL", String::from("0")));
+        variables.push(variable("SCCACHE_WEBDAV_DISABLE_CREATE_DIR", text!("true")));
+        variables.push(variable("CARGO_INCREMENTAL", text!("0")));
     }
     let volumes =
-        shelves(settings, session)?.map(|shelf| Volume { name: shelf.name, target: String::from(shelf.target) });
+        shelves(settings, session)?.map(|shelf| Volume { name: shelf.name, target: Str::from_static(shelf.target) });
 
     Ok(ContainerSpec {
         name: name(settings, session, run),
         image: settings.image.clone(),
         user: settings.user.clone(),
-        working_dir: String::from(HOME),
+        working_dir: Str::from_static(HOME),
         command: command(settings, conversation, effort),
         env: variables,
         // Claude Code is in the image, so nothing of the machine is bound in but the session's drop box, which the
         // store reads only what the session puts in, never following a link.
-        binds: vec![Bind { source: drop_box, target: String::from(DROP_BOX), access: Access::ReadWrite }],
+        binds: vec![Bind { source: drop_box, target: Str::from_static(DROP_BOX), access: Access::ReadWrite }],
         volumes: Vec::from(volumes),
         // A network of its own: the container reaches the hub's tools only by its route, never the owner's port on the
         // loopback.
@@ -213,21 +213,21 @@ pub fn spec(settings: &SessionsSettings, made: Made<'_>) -> Result<ContainerSpec
 /// `aethereal-session-<label>-<n>-<run>`: named for the hub's label, so two hubs on one daemon never share one, and
 /// known before Docker makes it, so a record written before names it.
 #[must_use]
-pub fn name(settings: &SessionsSettings, session: u32, run: u32) -> String {
-    format!("aethereal-session-{}-{session}-{run}", settings.label)
+pub fn name(settings: &SessionsSettings, session: u32, run: u32) -> Str {
+    text!("aethereal-session-{}-{session}-{run}", settings.label)
 }
 
 /// The name of the bootstrap container of the session numbered `session` for its run `run`,
 /// `aethereal-session-<label>-<n>-<run>-bootstrap`: its Claude Code container's, which ends in the run's number, so
 /// never one of them, with `-bootstrap` after it, and known before Docker makes it, as that one is.
 #[must_use]
-pub fn bootstrap_name(settings: &SessionsSettings, session: u32, run: u32) -> String {
-    format!("{}-bootstrap", name(settings, session, run))
+pub fn bootstrap_name(settings: &SessionsSettings, session: u32, run: u32) -> Str {
+    text!("{}-bootstrap", name(settings, session, run))
 }
 
 /// The variable `name`, holding `value`.
-fn variable(name: &str, value: String) -> Variable {
-    Variable { name: String::from(name), value }
+fn variable(name: &'static str, value: Str) -> Variable {
+    Variable { name: Str::from_static(name), value }
 }
 
 /// Claude Code in print mode, reading and writing stream-json, on the settings' model, its permissions skipped as the
@@ -235,31 +235,30 @@ fn variable(name: &str, value: String) -> Variable {
 /// settings' when the session was opened with none, and Claude Code's own default when neither names one, resuming
 /// the conversation Claude named, and reaching the hub's tools when the settings name them. Its work tree was readied
 /// by the run's bootstrap container.
-fn command(settings: &SessionsSettings, conversation: &Conversation, effort: Option<Effort>) -> Vec<String> {
-    let words = [
-        CLAUDE,
-        "-p",
-        "--input-format",
-        "stream-json",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--model",
-        &settings.model,
-        "--dangerously-skip-permissions",
-        "--append-system-prompt",
-        &settings.prompt,
+fn command(settings: &SessionsSettings, conversation: &Conversation, effort: Option<Effort>) -> Vec<Str> {
+    let mut command = vec![
+        Str::from_static(CLAUDE),
+        text!("-p"),
+        text!("--input-format"),
+        text!("stream-json"),
+        text!("--output-format"),
+        text!("stream-json"),
+        text!("--verbose"),
+        text!("--model"),
+        settings.model.clone(),
+        text!("--dangerously-skip-permissions"),
+        text!("--append-system-prompt"),
+        settings.prompt.clone(),
     ];
-    let mut command: Vec<String> = words.iter().map(|word| String::from(*word)).collect();
     if let Some(effort) = effort.or(settings.effort) {
-        command.extend([String::from("--effort"), String::from(effort.as_str())]);
+        command.extend([text!("--effort"), Str::from_static(effort.as_str())]);
     }
     if let Conversation::Begun(id) = conversation {
-        command.extend([String::from("--resume"), id.clone()]);
+        command.extend([text!("--resume"), id.clone()]);
     }
     let reaches_hub = !settings.hub_url.is_empty();
     if reaches_hub {
-        command.extend([String::from("--mcp-config"), mcp_config(&settings.hub_url)]);
+        command.extend([text!("--mcp-config"), Str::from_owned(mcp_config(&settings.hub_url))]);
     }
 
     command

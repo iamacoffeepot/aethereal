@@ -7,7 +7,7 @@ mod tests;
 use super::heard::{self, Heard};
 use super::row::Grew;
 use aethereal_actor::Time;
-use aethereal_data::{Budget, Json, Plain, from_bytes, to_bytes};
+use aethereal_data::{Budget, Json, Plain, Str, from_bytes, to_bytes};
 
 /// The most bytes one entry's frame holds as it is read back: past any line a container writes.
 const MOST_ENTRY_BYTES: usize = 16 << 20;
@@ -27,19 +27,19 @@ pub enum Entry {
     /// A line of the container's stdout that is one JSON value: an event of Claude's.
     Claude(Json),
     /// A line of the container's stdout that is not JSON, as text, and how many bytes it was.
-    Stdout { text: String, bytes: u64 },
+    Stdout { text: Str, bytes: u64 },
     /// A line of the container's stderr, its bootstrap container's or its Claude Code container's, as text, and how
     /// many bytes it was.
-    Stderr { text: String, bytes: u64 },
+    Stderr { text: Str, bytes: u64 },
     /// A line written to the session as a user's message, and who wrote it.
-    Said { by: Speaker, text: String },
+    Said { by: Speaker, text: Str },
     /// An interrupt written to the session's running turn, and who asked for it.
     Interrupted { by: Speaker },
     /// Something the hub did with the session's container, or saw become of it.
     Hub(Note),
     /// A command the owner ran in `!` mode at the trusted engine `engine`, with the session's tab open, and what it
     /// printed: written to the session as a line of its own, which starts a turn (ADR-0057).
-    Ran { engine: u32, line: String, printed: String },
+    Ran { engine: u32, line: Str, printed: Str },
     /// The owner's answer to the ask numbered `ask`, written to the session as Claude Code's control response, and
     /// who gave it.
     Answered { ask: u64, allow: bool, by: Speaker },
@@ -68,11 +68,11 @@ pub enum Note {
     Stopped { run: u32, why: Ended },
     /// The start of `run` failed before Claude Code ran: a container of it could not be made or started, or its
     /// bootstrap container did not exit 0, as `why` says. The lines that waited for it are held for the session's next.
-    Unstarted { run: u32, why: String },
+    Unstarted { run: u32, why: Str },
     /// A step of winding a session down to hibernate took past its deadline: its container is stopped anyway.
     Overdue { step: WindDown },
     /// A line to the session's stdin was not written, as `why` says.
-    Unwritten { why: String },
+    Unwritten { why: Str },
     /// The bootstrap container of `run` started: its start script readies the session's work tree, and what it writes
     /// follows, until it ends.
     Bootstrapping { run: u32 },
@@ -280,17 +280,17 @@ impl Transcript {
     /// written: shown to people, as a failed bootstrap's refusal shows them, and never read for what they say. Empty
     /// when it wrote none.
     #[must_use]
-    pub fn stderr_tail(&self, most: usize) -> Vec<String> {
+    pub fn stderr_tail(&self, most: usize) -> Vec<Str> {
         let start = self.entries.iter().rposition(|numbered| starts_container(&numbered.entry)).map_or(0, |at| at + 1);
-        let lines: Vec<&str> = self.entries[start..]
+        let lines: Vec<&Str> = self.entries[start..]
             .iter()
             .filter_map(|numbered| match &numbered.entry {
-                Entry::Stderr { text, .. } => Some(text.as_str()),
+                Entry::Stderr { text, .. } => Some(text),
                 _ => None,
             })
             .collect();
 
-        lines[lines.len().saturating_sub(most)..].iter().map(|line| String::from(*line)).collect()
+        lines[lines.len().saturating_sub(most)..].iter().map(|&line| line.clone()).collect()
     }
 
     /// The bytes of the latest container's stdout and of its stderr the transcript holds.

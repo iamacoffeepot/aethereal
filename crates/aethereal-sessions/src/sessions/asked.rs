@@ -14,7 +14,7 @@ use super::session::{Activity, Life, Session, Then};
 use super::transcript::{Ended, Entry, Speaker, is_command};
 use super::{Phase, Sessions};
 use aethereal_actor::{Actors, Fault, Held, Later, Turn};
-use aethereal_data::{Bound, Encode, Kind};
+use aethereal_data::{Bound, Encode, Kind, Str};
 use core::fmt::Write as _;
 
 /// The most entries a read answers when it states no most of its own, and the most it may state.
@@ -25,13 +25,13 @@ const MOST_ENTRIES: u32 = 200;
 pub(super) enum Waiting {
     New {
         held: Held<Opened>,
-        name: String,
+        name: Str,
         effort: Option<Effort>,
     },
     Say {
         held: Held<Said>,
         session: u32,
-        text: String,
+        text: Str,
     },
     Read {
         held: Held<Transcribed>,
@@ -205,7 +205,7 @@ impl Sessions {
         &mut self,
         turn: &mut Turn<'_, Self>,
         opener: Asker<Opened>,
-        name: String,
+        name: Str,
         effort: Option<Effort>,
     ) -> Result<(), Fault> {
         if let Err(why) = self.may_start() {
@@ -375,7 +375,7 @@ impl Sessions {
         turn: &mut Turn<'_, Self>,
         session: u32,
         by: Speaker,
-        text: String,
+        text: Str,
     ) -> Result<Said, Fault> {
         let written = said(by, &text);
 
@@ -390,8 +390,8 @@ impl Sessions {
         turn: &mut Turn<'_, Self>,
         session: u32,
         engine: u32,
-        line: String,
-        printed: String,
+        line: Str,
+        printed: Str,
     ) -> Result<Said, Fault> {
         let written = ran(engine, &line, &printed);
 

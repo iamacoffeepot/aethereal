@@ -1,6 +1,6 @@
 use super::{Conversation, Record, Standing};
 use crate::sessions::effort::Effort;
-use aethereal_data::{Budget, from_bytes, to_bytes};
+use aethereal_data::{Budget, from_bytes, text, to_bytes};
 
 /// The bytes of a record named `a`, its conversation unbegun, of two runs, standing as the selector `standing` and the
 /// bytes after it say: as a hub writes it.
@@ -19,8 +19,7 @@ fn a_record_an_earlier_hub_saved_reads_as_where_its_session_stood() {
     // other words, or the lines and why read in each other's place; and a bootstrap container read as Claude Code's,
     // so a hub that starts again takes one that is gone for lost work, or as no container, so it is never judged.
     let read = |standing: &[u8]| Record::read(&saved(standing), 1 << 10);
-    let record =
-        |kept| Record { name: String::from("a"), conversation: Conversation::Unbegun, runs: 2, kept, effort: None };
+    let record = |kept| Record { name: text!("a"), conversation: Conversation::Unbegun, runs: 2, kept, effort: None };
 
     assert_eq!(read(&[1, 0, 0, 0]), Ok(record(Standing::Hibernating)));
     assert_eq!(read(&[2, 0, 0, 0]), Ok(record(Standing::Archived)));
@@ -28,7 +27,7 @@ fn a_record_an_earlier_hub_saved_reads_as_where_its_session_stood() {
     assert_eq!(read(&[4, 0, 0, 0]), Ok(record(Standing::Lost)));
     let lines = [&[5, 0, 0, 0, 2, 0, 0, 0][..], &[2, 0, 0, 0, 0, 0, 0, 0], &[9, 0, 0, 0, 0, 0, 0, 0]].concat();
     let unread = [&lines[..], &[2, 0, 0, 0, b'n', b'o']].concat();
-    let why = String::from("no");
+    let why = text!("no");
     assert_eq!(read(&unread), Ok(record(Standing::Unstarted { unread: vec![2, 9], why })));
     let awake = read(&[0, 0, 0, 0, 1, 0, 0, 0, b'c', 2, 0, 0, 0]);
     assert!(matches!(awake, Ok(Record { kept: Standing::Awake { run: 2, .. }, .. })), "{awake:?}");
@@ -45,7 +44,7 @@ fn a_record_keeps_its_session_s_effort_and_one_saved_before_it_did_reads_as_none
     // where the effort would begin, left out as unreadable, so its session is lost to a hub that starts again; and an
     // effort not kept, so a woken session spends the settings' rather than the one it was opened with.
     let record = Record {
-        name: String::from("a"),
+        name: text!("a"),
         conversation: Conversation::Unbegun,
         runs: 2,
         kept: Standing::Hibernating,

@@ -9,7 +9,7 @@ use super::{
     Acted, ContainerId, ContainerState, Created, DockerError, Inspected, Label, Listed, Listing, Phase, Variable,
     VariableRead, VolumeCreated,
 };
-use aethereal_data::{JsonTree, JsonValue};
+use aethereal_data::{JsonTree, JsonValue, Str};
 use core::str;
 
 /// What an error status Docker answered with says: not found, a conflict, or another, each with Docker's message.
@@ -24,12 +24,12 @@ pub(super) fn error(status: u16, body: &[u8]) -> DockerError {
 
 /// The message of an error Docker answered with: its body's `message`, or, when the body is not Docker's JSON, its
 /// text as it came.
-fn message(body: &[u8]) -> String {
+fn message(body: &[u8]) -> Str {
     let written = String::from_utf8_lossy(body);
     let read = tree(&written);
     let said = read.as_ref().and_then(|read| field(read, read.root(), "message")).and_then(text);
 
-    said.map_or_else(|| written.trim().to_owned(), str::to_owned)
+    Str::copy_str(said.unwrap_or_else(|| written.trim()))
 }
 
 /// What a create came to: `201` with the new container's id.
@@ -75,7 +75,7 @@ pub(super) fn variable_read(status: u16, body: &[u8], name: &str) -> VariableRea
             _ => elements(tree, env)?.iter().map(text).collect::<Option<Vec<_>>>()?,
         };
         let value = variables.into_iter().find_map(|variable| value_of(variable, name));
-        let set = value.map(|value| Variable { name: String::from(name), value: String::from(value) });
+        let set = value.map(|value| Variable { name: Str::copy_str(name), value: Str::copy_str(value) });
 
         Some(set.map_or(VariableRead::Unset, VariableRead::Set))
     });
@@ -148,10 +148,12 @@ fn listing(tree: &JsonTree<'_>, container: &JsonValue<'_>) -> Option<Listing> {
     let labels = field(tree, container, "Labels").and_then(|labels| members(tree, labels))?;
     let labels = labels
         .iter()
-        .map(|member| text(&member.value).map(|value| Label { key: member.name.clone(), value: String::from(value) }))
+        .map(|member| {
+            text(&member.value).map(|value| Label { key: Str::copy_str(&member.name), value: Str::copy_str(value) })
+        })
         .collect::<Option<Vec<_>>>()?;
 
-    Some(Listing { id, name: String::from(name.trim_start_matches('/')), phase, labels })
+    Some(Listing { id, name: Str::copy_str(name.trim_start_matches('/')), phase, labels })
 }
 
 /// The phase Docker's name for a container's state names: none for a name it has not used.
