@@ -141,6 +141,14 @@ impl ErasedRef {
     pub const fn digest(&self) -> Digest {
         self.digest
     }
+
+    /// The reference typed as a `K`: none when the artifact is not one, in `K`'s layout.
+    #[must_use]
+    pub fn typed<K: Kind>(self) -> Option<Ref<K>> {
+        let is_k = self.kind_key == K::KEY && self.kind_id == KindId::of::<K>();
+
+        is_k.then(|| Ref::from_digest(self.digest))
+    }
 }
 
 impl Schema for ErasedRef {
@@ -218,5 +226,16 @@ mod tests {
         let erased = Ref::<Count>::from_digest(Digest::of(b"count")).erase();
         let bytes = to_bytes(&erased).unwrap_or_default();
         assert_eq!(from_bytes::<ErasedRef>(&bytes, &mut Budget::new(64)), Ok(erased));
+    }
+
+    #[test]
+    fn typing_an_erased_reference_checks_its_kind() {
+        // Catches a typed view of an artifact of another kind, or of the same name in another layout, which a caller
+        // would decode as the wrong type.
+        use crate::samples::{CountWide, Tally};
+        let erased = Ref::<Count>::from_digest(Digest::of(b"count")).erase();
+        assert_eq!(erased.typed::<Count>(), Some(Ref::from_digest(Digest::of(b"count"))));
+        assert_eq!(erased.typed::<Tally>(), None);
+        assert_eq!(erased.typed::<CountWide>(), None);
     }
 }

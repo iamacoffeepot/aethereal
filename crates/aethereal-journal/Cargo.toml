@@ -4,12 +4,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "The journal's core: content-addressed artifacts, typed references and heads, the entry envelope, and the pure folds over it (ADR-0063)"
+description = "The journal: one append-only ledger of typed events and content-addressed artifacts, its pure folds, and the root that keeps it through its host's vault (ADR-0063)"
 
 [dependencies]
-# The writers of the actor boundaries, `Actors` and `Within`, that a reference crosses without citing (ADR-0063).
+# The root, its jobs and mail, and the writers of the actor boundaries a reference crosses without citing (ADR-0063).
 aethereal-actor = { path = "../aethereal-actor" }
 aethereal-data = { path = "../aethereal-data" }
+
+[dev-dependencies]
+# The tests run the root on a desk whose jobs run inline over an in-memory vault (ADR-0036).
+aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
 
 [lints]
 workspace = true
