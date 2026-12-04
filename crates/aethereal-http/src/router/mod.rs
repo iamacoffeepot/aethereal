@@ -9,11 +9,6 @@
 //!
 //! The trie holds each route's value, a type of its user's: a routes type's [`Router`] keeps there which of its handlers
 //! the route reaches, and by which of the handler's routes, whose path it makes of the captures.
-#![allow(
-    clippy::result_large_err,
-    reason = "a refusal holds its patterns inline so it crosses as a fault with no heap text (ADR-0062), and a route is \
-              refused at most once, as its stack begins"
-)]
 
 mod captures;
 mod pattern;

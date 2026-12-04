@@ -14,6 +14,7 @@ extern crate self as aethereal_data;
 extern crate std;
 
 mod boundary;
+mod bounded_str;
 mod budget;
 pub mod config;
 mod digest;
@@ -34,6 +35,7 @@ mod schema;
 mod shared_str;
 
 pub use boundary::{Bare, Boundary, Decode, Element, Encode, Reader, Writer};
+pub use bounded_str::BoundedStr;
 pub use budget::Budget;
 pub use digest::Digest;
 pub use ephemeral::Ephemeral;

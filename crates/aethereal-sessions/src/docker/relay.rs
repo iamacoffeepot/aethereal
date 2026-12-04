@@ -16,7 +16,7 @@ use aethereal_actor::{
     ActorRef, Answered, Enough, Fault, Later, More, Number, Open, Part, ProtocolRef, Serving, Speaks, Stream,
     StreamKey, Taken, Turn, Unsent,
 };
-use aethereal_data::{Bound, Plain, fixed};
+use aethereal_data::{Bound, Plain, bounded};
 use aethereal_http::{Client, Failure, Finished, Follow, Received, Receiving, Switch};
 use aethereal_tcp::{HungUp, Shut, Writing};
 use core::mem;
@@ -269,7 +269,7 @@ impl Docker {
             return self.conclude(turn, served, End::Failed(DockerError::Broken(Failure::NoRoom)));
         };
         let switch = match served {
-            Served::Attach(_) => Switch::To { protocol: fixed!("tcp") },
+            Served::Attach(_) => Switch::To { protocol: bounded!("tcp") },
             Served::Logs(_) | Served::Events(_) => Switch::Stay,
         };
         let upstream = self.receiving.open(turn, client.protocol(), Follow { request, switch }, number)?;

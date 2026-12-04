@@ -3,7 +3,7 @@
 use crate::McpSettings;
 use crate::front::{self, Reply, Routed};
 use aethereal_actor::{Answered, Ended, Fault, Held, Turn, actor};
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, text};
 use aethereal_http::Status;
 use aethereal_http::stack::{FromStack, Gathered, Request, Response};
 use aethereal_substrate::Bootstrap;
@@ -206,6 +206,6 @@ fn response(turn: &mut Turn<'_, Mcp>, reply: Reply) -> Response {
 
     turn.put(body.into_bytes()).map_or_else(
         |_| Response::empty(Status::ServiceUnavailable),
-        |body| Response::new(status, "application/json", body),
+        |body| Response::new(status, text!("application/json"), body),
     )
 }

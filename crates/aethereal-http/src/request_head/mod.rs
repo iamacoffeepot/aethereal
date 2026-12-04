@@ -5,15 +5,15 @@ use crate::http1::body::{Body, Broken, Chunk};
 use crate::http1::head::{self, Ends, Malformed};
 use crate::stack::BodyLength;
 use crate::{Header, Method, Status};
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str};
 
 /// A request's head, parsed: what its layers and its handler are given of it, and what the stack reads of it to frame
 /// the body and the connection.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 pub struct RequestHead {
     pub method: Method,
-    pub path: String,
-    pub query: String,
+    pub path: Str,
+    pub query: Str,
     pub headers: Vec<Header>,
     /// How its body is framed, by its `Content-Length` or its `Transfer-Encoding`.
     pub framing: Framing,
@@ -113,8 +113,7 @@ fn parsed(text: &[u8]) -> Result<RequestHead, Refusal> {
     let request_line = lines.next().ok_or(Refusal::Malformed)?;
     let (method, target, version) = request_line_of(request_line)?;
     let headers = lines.map(head::header).collect::<Result<Vec<Header>, Malformed>>()?;
-    let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
-    let (path, query) = (String::from(path), String::from(query));
+    let (path, query) = target.split_once("?").unwrap_or((target, Str::empty()));
 
     let framing = framing(&headers, version)?;
     let asks_close = head::lists(&headers, "connection", "close");
@@ -159,8 +158,9 @@ enum Version {
     Http11,
 }
 
-/// A request line's method, its target in origin form, and its version.
-fn request_line_of(line: &[u8]) -> Result<(Method, String, Version), Refusal> {
+/// A request line's method, its target in origin form, and its version. The target is one `Str`, which its path and
+/// query are slices of.
+fn request_line_of(line: &[u8]) -> Result<(Method, Str, Version), Refusal> {
     let mut parts = line.split(|&byte| byte == b' ');
     let (Some(method), Some(target), Some(version), None) = (parts.next(), parts.next(), parts.next(), parts.next())
     else {
@@ -181,7 +181,7 @@ fn request_line_of(line: &[u8]) -> Result<(Method, String, Version), Refusal> {
     if !is_origin_form {
         return Err(Refusal::Malformed);
     }
-    let target = String::from_utf8(target.to_vec()).map_err(|_| Refusal::Malformed)?;
+    let target = str::from_utf8(target).map(Str::copy_str).map_err(|_| Refusal::Malformed)?;
 
     Ok((method, target, version))
 }

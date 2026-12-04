@@ -20,7 +20,7 @@ use aethereal_actor::{
 };
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
-use aethereal_data::{Bound, Plain, fixed};
+use aethereal_data::{Bound, Plain, bounded, text};
 use aethereal_http::stack::{
     Answering, Binding, BodyRead, Deadline, FromStack, Gather, Gathered, InboundBody, Layers, Listened, OutboundBody,
     Outward, ParkedPart, ParkedResponse, PartStep, Request, Response, ResponseBody, ResponseBytes, ResponseLength,
@@ -103,7 +103,7 @@ impl Source {
         let body = StreamedBody { source: turn.me().protocol(), body: 1, length };
         let response = Response {
             status: Status::Ok,
-            headers: vec![Header::new(fixed!("content-type"), "application/octet-stream")],
+            headers: vec![Header::new(bounded!("content-type"), text!("application/octet-stream"))],
             body: ResponseBody::Streamed(body),
         };
 

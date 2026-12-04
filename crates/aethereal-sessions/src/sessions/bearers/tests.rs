@@ -1,4 +1,5 @@
 use super::{Bearer, Bearers};
+use aethereal_data::{Str, text};
 use aethereal_http::stack::Credentials;
 
 /// A bearer of the bytes `0..16`.
@@ -6,7 +7,7 @@ const BEARER: Bearer = Bearer([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
 
 /// The credentials of a request bearing `bearer`.
 fn bearing(bearer: Bearer) -> Credentials {
-    Credentials::Bearer { token: bearer.hex() }
+    Credentials::Bearer { token: Str::from_owned(bearer.hex()) }
 }
 
 #[test]
@@ -35,9 +36,9 @@ fn a_session_admitted_again_is_named_only_by_its_latest_bearer() {
 
     assert_eq!(bearers.session_of(&bearing(older)), None);
     assert_eq!(bearers.session_of(&bearing(BEARER)), Some(3));
-    let as_password = Credentials::Basic { user: String::from("git"), password: BEARER.hex() };
+    let as_password = Credentials::Basic { user: text!("git"), password: Str::from_owned(BEARER.hex()) };
     assert_eq!(bearers.session_of(&as_password), Some(3));
-    let as_user = Credentials::Basic { user: BEARER.hex(), password: String::new() };
+    let as_user = Credentials::Basic { user: Str::from_owned(BEARER.hex()), password: Str::empty() };
     assert_eq!(bearers.session_of(&as_user), None);
 
     bearers.dismiss(3);

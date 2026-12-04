@@ -22,7 +22,7 @@ impl<'a> Pattern<'a> {
     /// The segments of `pattern`, refused `Malformed` when it does not start with `/`, a capture is not a whole
     /// segment, or a capture's name is empty or repeated.
     pub fn read(pattern: &'a RoutePattern) -> Result<Self, Unroutable> {
-        let malformed = || Unroutable::Malformed { pattern: *pattern };
+        let malformed = || Unroutable::Malformed { pattern: pattern.clone() };
         let segments: Vec<Segment<'a>> = pattern
             .strip_prefix('/')
             .ok_or_else(malformed)?

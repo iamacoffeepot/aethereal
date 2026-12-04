@@ -6,7 +6,7 @@ use crate::{
     SocketPath, Unaddressable,
 };
 use aethereal_actor::{ActorRef, Answered, Ended, Fault, Given, Held, Reply, Spawn, Turn, actor};
-use aethereal_data::{Bound, FixedStr, Plain};
+use aethereal_data::{Bound, BoundedStr, Plain};
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::net::{IpAddr, TcpListener};
@@ -18,8 +18,8 @@ const LOOPBACK: &str = "127.0.0.1";
 /// holds it less the zero that ends it.
 pub const INTERFACE_ADDRESS_BYTES: usize = 45;
 
-/// An interface's address written out, held inline (ADR-0062).
-pub type InterfaceAddress = FixedStr<INTERFACE_ADDRESS_BYTES>;
+/// An interface's address written out: a `Str` of at most [`INTERFACE_ADDRESS_BYTES`], inline up to 30 (ADR-0062).
+pub type InterfaceAddress = BoundedStr<INTERFACE_ADDRESS_BYTES>;
 
 /// What an actor asks the root to listen on: a port, 0 for any the host picks, the interface it is bound on, and how
 /// the connections it accepts frame what they read.

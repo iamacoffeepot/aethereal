@@ -30,6 +30,7 @@ Strings in Aethereal are split across the two lifetimes actors actually have: **
 | Immutable engine blob handle | `Bytes` (`Doing::put`, `Doing::read`) | `Utf8` (`Doing::put_utf8`, `Doing::read_utf8`) | `aethereal-actor` |
 | Fixed-capacity inline value | `[u8; N]` | `FixedStr<const N: usize>` | `aethereal-data` |
 | Retained sliceable immutable text | — | `Str` | `aethereal-data` |
+| Bounded text past 32 bytes, checked where made and read | — | `BoundedStr<const N: usize>` | `aethereal-data` |
 
 ### 2. Turn-pooled UTF-8 buffers and `Utf8` blobs (`aethereal-actor`)
 
@@ -43,6 +44,7 @@ Strings in Aethereal are split across the two lifetimes actors actually have: **
 
 - Stack-only `[u8; N]` + `len: u8`, `Copy`, `#![forbid(unsafe_code)]`, `Deref<Target = str>`, implementing `Plain` with `Shape::String` (wire-compatible with `String` under ADR-0002 / ADR-0004).
 - Used for short bounded labels, identifiers, key names, language tags, and enum-like strings that cross `Actors` without needing a blob put. Refuses inputs longer than `N` bytes explicitly at construction rather than silently truncating.
+- **Only for `N <= 32`.** A `FixedStr<N>` is `N + 1` bytes wherever it is held, whatever its text: every value is zero-filled whole when made, moved whole, and sized whole into every enum variant and `Result` that holds it. At `N <= 32` it is no larger than a `Str` (32 bytes) and is `Copy`, so it is the compact choice. Past 32 it costs bytes for nothing the text uses: before this rule `aethereal-tcp`'s `HostName` was a `FixedStr<255>`, so `tcp::Connect` was 268 bytes and `http::Peer` 260 bytes for a host name of 9, and the two crates carried a `clippy::large_enum_variant` allow (`Peer`) and a `clippy::result_large_err` allow (`router`) to hold them. A bound past 32 bytes is a `BoundedStr<N>` (§4).
 
 ### 4. Retained sliceable strings (`Str` in `aethereal-data`)
 
@@ -75,13 +77,35 @@ enum Repr {
   - `trim()`, `slice(range)`, `split_once(pat)` return `Str` sub-slices pointing into the same `Static` / `Inline` / `Shared` / `Sliced` backing (0 allocations).
   - `to_ascii_lowercase()` returns `self` unchanged if already lowercase (0 allocations), writes to `Inline` if `<= 30` bytes (0 heap allocations), mutates in place if sole owner (`Arc::strong_count == 1`), and allocates a new `Arc<str>` only when mutating a shared string longer than 30 bytes.
 - **Lowering to standard Rust APIs:** `Str` implements `Deref<Target = str>` and `AsRef<str>`, so passing `&s` to any Rust API expecting `&str` is zero-cost.
+- **Bounded text past 32 bytes, `BoundedStr<const N: usize>(Str)`:** a `Str` no longer than `N` bytes, refused whole (`TooLong`) where it is made (`BoundedStr::new(Str)`, `BoundedStr::try_from_str(&str)`) and where it is decoded (the count is read and refused past `N` before a byte is taken, and text past `Str::INLINE_MAX` is charged to the budget before it is copied, as for `Str`). It is 32 bytes whatever `N` is, encodes as `Shape::String`, and has no `From<&str>` nor `From<String>`. A literal is `bounded!("content-type")` (`const { BoundedStr::from_static(…) }`, its `N` inferred from its place and an overlong literal a build error, as `fixed!` is). A crate names each bound it owns as an alias (`type HeaderName = BoundedStr<64>`, `type HostName = BoundedStr<255>`); a type with rules past its length wraps one (`SocketPath { path: BoundedStr<{ SocketPath::MOST_BYTES }> }`, which checks the path is absolute and holds no zero byte again where it is dialed).
 
 ### 5. Compile-time enforcement across boundaries
 
 - **UI and render boundaries take `Str` directly** (`Text::new(Str)`, `Run::new(Str, Colour)`, `Body::Code { language: Str, code: Str }`), never `impl Into<String>` or `&str`. Double-allocating patterns such as `let s = x.to_lowercase(); Text::new(&s);` fail to compile; `Text::new(language.clone())` is both the shortest compiling expression and zero-allocation.
 - **`view!` lowers literals and interpolations directly to `Str`:** `Text { "Hide chat" }` compiles to `Str::from_static("Hide chat")` (0 allocations); `Text { "Gold: {self.gold}" }` compiles to `Str::from_args(format_args!("Gold: {}", self.gold))` (0 heap allocations up to 30 bytes). A field's literal reads its braces the same way: `Tab { title: "Tab {index}" }` compiles to `<_ as Template>::template(format_args!(…))`, implemented by `Str` (`from_args`) and `String` (formatted to the heap) and by nothing else, so a `&'static str` field cannot be handed text made at runtime; a literal with no holes still goes through `Literal`, its doubled braces made single.
 - **Syntax highlighting slices one shared buffer:** a code block's `Str` is sliced into `Run { text: code.slice(token.range), .. }` with zero per-token heap allocations.
-- **Inter-actor mail boundary (`Actors`):** once existing mail kinds are migrated, `String` is restricted to `Bare` and `Within` (removing `Element<Actors>` / `Codec<Actors>` for `String`, matching `Vec<u8>` in ADR-0042). Unbounded text crossing `Actors` must be `Utf8`, and short bounded names must be `FixedStr<N>`. `String` remains valid in actor state, settings (`Bare`/`Within`), and mutable editors.
+- **Inter-actor mail boundary (`Actors`):** once existing mail kinds are migrated, `String` is restricted to `Bare` and `Within` (removing `Element<Actors>` / `Codec<Actors>` for `String`, matching `Vec<u8>` in ADR-0042). `String` remains valid in actor state, settings (`Bare`/`Within`), and mutable editors. Text in mail is one of three types, chosen by its bound and its size:
+
+  | Text in mail | Type | Size held | Heap |
+  |---|---|---|---|
+  | A bounded token of at most 32 bytes: a label, a tag, a key name | `FixedStr<N>`, `N <= 32` | `N + 1` bytes, `Copy` | never |
+  | Structured `Plain` text bounded past 32 bytes, or not bounded but short in practice: a header's name and value, a host's name, a socket's path, a route's pattern, a request's path, query, and credentials (ADR-0035 `Head`, which pure layers take and give back with no `&mut Turn`), ADR-0037 JSON tool inputs, retained UI text | `Str`, or `BoundedStr<N>` when the protocol bounds it | 32 bytes | none up to 30 bytes; one `Arc<str>` past that, shared by every clone and slice |
+  | A large opaque payload: an SVG, a file, an HTTP body, a log, a transcript | `Utf8` (or `Bytes`) | 16 bytes (`BlobId` pin) | the blob, recycled through `Spares` |
+
+  `Str` is the default for text in a `Plain` kind: it keeps a kind `Plain` (a `Utf8` needs a turn to read), it is 32 bytes whatever its text, and nearly every name, header, and value is 30 bytes or less, so it allocates nothing. Measured in `aethereal-chassis-headless`'s `http_strings` example, moving `aethereal-http`'s and `aethereal-tcp`'s names from `FixedStr<45..255>` to `BoundedStr<N>` and every `String` of an HTTP head to `Str`:
+
+  | Measured (x86-64 Linux, glibc, release) | `FixedStr<45..255>` names, `String` head | `BoundedStr<N>` names, `Str` head |
+  |---|---|---|
+  | `size_of` `Header` / `HostName` / `SocketPath` | 96 / 256 / 108 B | 64 / 32 / 32 B |
+  | `size_of` `http::Peer` / `tcp::Connect` / `tcp::ConnectUnix` | 260 / 268 / 116 B | 40 / 48 / 40 B |
+  | Loopback round trip, client to stack (6 request headers, 4 response headers, JSON body): heap allocations a request | 216.9 | 158.9 (−27%) |
+  | … bytes allocated a request | 27,603 / 37,269 / 64,322 (three modes, by buffer growth) | each mode 3,251 less |
+  | … time a request | 88–95 µs | 89–99 µs (no change past noise) |
+  | `ReplyHead` of 8 headers, decoded and encoded: allocations / bytes | 10 / 1,277 B | 3 / 816 B |
+  | … time | 546–565 ns | 708–766 ns |
+  | `Connect` and `ConnectUnix`, encoded and decoded: allocations / time | 0 / 77–91 ns | 0 / 55–57 ns |
+
+  The allocations and bytes fall wherever text is decoded or made, and a value 32 bytes wide moves and clones in a fraction of the time (eight `Str`s clone and drop in 37 ns, eight `String`s in 144 ns). Decoding is not faster: copying short text inline costs about what glibc's thread-cached `malloc` and a copy cost (≈10 ns for 12 bytes either way), and a decoded `ReplyHead` is a third slower, its 64-byte headers and its one text past 30 bytes copied into an `Arc<str>` (≈15 ns against ≈12 ns for a `String`). What `Str` buys is no heap traffic for short text (no fragmentation, nothing for a slower allocator, such as a guest's, to serve) and compact, cheaply cloned mail, not a faster decode.
 
 ### 6. Rollout order
 
@@ -89,7 +113,7 @@ enum Repr {
 2. **Stage 2 (`aethereal-actor`):** `Utf8Buffer<'a>`, `Utf8BufferGroup<'a, N>`, `Utf8`, `Blobs` `Stored::Text(String)`, `Pool::utf8`, `Doing::put_utf8` / `Doing::read_utf8`, `Utf8Buffer::into_str`, and guest local `Spares`.
 3. **Stage 3 (`aethereal-render`, `aethereal-ui`, `aethereal-ui-macros`):** migrate `Run`, `Text`, `Markdown` (including zero-alloc syntax-highlight slicing), `CreateMark { svg: Utf8 }`, and `view!` macro lowering.
 4. **Stage 4 (`aethereal-lattice`, `aethereal-overlay`, `aethereal-chassis-bloomery`):** update callers to `Str`.
-5. **Stage 5 (actor mail boundary lock):** migrate remaining inter-actor `String` mail fields to `Utf8` or `FixedStr<N>` per subsystem, then remove `String` from `Actors` codecs.
+5. **Stage 5 (actor mail boundary lock):** migrate remaining inter-actor `String` mail fields to `FixedStr<N>`, `Str` / `BoundedStr<N>`, or `Utf8` per subsystem, as §5's table says, then remove `String` from `Actors` codecs. `aethereal-http` and `aethereal-tcp` are migrated: none of their kinds holds a `String` or a `FixedStr` past 32 bytes.
 
 ## Consequences
 
@@ -107,4 +131,5 @@ enum Repr {
 - **A per-frame bump arena for UI strings.** Forces `'frame` lifetimes onto every `Node`, `Tree`, `Widget`, and `Memos` entry, conflicting with cross-frame tree diffing and memoization (ADR-0056).
 - **Implement `From<String>` and `From<&str>` on `Str`.** Recreates the silent allocation backdoor (`format!(...).into()`, `s.to_lowercase().into()`) that this ADR exists to close.
 - **2-variant `Str` (`Static` | `Sliced(Arc<str>)`, 16 bytes, no `Inline`).** Avoids the 30-byte UTF-8 check on `as_str()`, at the cost of heap-allocating every short formatted readout (`"2m ago"`, `"48 chars"`, `"rust"`) in live 144 Hz UIs.
+- **`FixedStr<N>` for every bounded name, whatever `N`.** Holds the text with no heap at all, but every value is `N + 1` bytes made, zeroed, and moved whole: a 255-byte host name made `tcp::Connect` 268 bytes and `http::Peer` 260, and forced `large_enum_variant` and `result_large_err` allows onto the types that held them. A `BoundedStr<N>` keeps the bound, checked as strictly, in 32 bytes.
 - **Add an external small-string crate (`smol_str`, `compact_str`, `ecow`).** None integrates `Plain` wire codecs (`Shape::String`), zero-copy `Sliced` token ranges, asymmetric constructors without `From<&str>`, and `#![forbid(unsafe_code)]` together.

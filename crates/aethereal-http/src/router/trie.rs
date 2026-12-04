@@ -94,16 +94,17 @@ impl<R> Trie<R> {
             .map_err(|too_long| Unroutable::TooLong { bytes: u32::try_from(too_long.length()).unwrap_or(u32::MAX) })?;
         let read = Pattern::read(&pattern)?;
         if !read.captures_are(C::NAMES) {
-            return Err(Unroutable::Uncaptured { pattern });
+            return Err(Unroutable::Uncaptured { pattern: pattern.clone() });
         }
 
         let overlapped = self.routes_along(read.segments()).find(|route| route.method == method);
         if let Some(other) = overlapped {
-            return Err(Unroutable::Overlaps { pattern, other: other.pattern });
+            return Err(Unroutable::Overlaps { pattern: pattern.clone(), other: other.pattern.clone() });
         }
 
         let end = read.segments().iter().fold(ROOT, |node, segment| self.child(node, segment));
-        let route = Route { method, pattern, captures: read.capture_positions(), value };
+        let captures = read.capture_positions();
+        let route = Route { method, pattern, captures, value };
         self.nodes[end].routes.push(route);
 
         Ok(self)

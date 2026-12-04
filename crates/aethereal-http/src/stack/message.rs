@@ -7,7 +7,7 @@ use crate::http1::head::is_token;
 use crate::stack::{BodyLength, InboundBody, ReadBody, ResponseLength, StreamedBody};
 use crate::{Header, HeaderName, Method, Status};
 use aethereal_actor::{Bytes, ProtocolRef, Streamed};
-use aethereal_data::{Bound, Plain, fixed};
+use aethereal_data::{Bound, Plain, Str, bounded, text};
 use aethereal_tcp::SocketAddress;
 
 /// A request a stack asks its handler, once every layer has passed it: typed by `A`, what the layers attached, and by
@@ -17,9 +17,9 @@ use aethereal_tcp::SocketAddress;
 pub struct Request<A, C> {
     pub method: Method,
     /// The target's path, as sent.
-    pub path: String,
+    pub path: Str,
     /// What follows the target's `?`, empty when there is none.
-    pub query: String,
+    pub query: Str,
     /// In the order sent, duplicates kept, each name lowercased, but `Authorization`.
     pub headers: Vec<Header>,
     /// What the layers attached.
@@ -120,10 +120,10 @@ pub struct ResponseHead {
 impl Response {
     /// A response of `status` whose body is `body`, of the type `content_type`.
     #[must_use]
-    pub fn new(status: Status, content_type: &str, body: Bytes) -> Self {
+    pub fn new(status: Status, content_type: Str, body: Bytes) -> Self {
         Self {
             status,
-            headers: vec![Header::new(fixed!("content-type"), content_type)],
+            headers: vec![Header::new(bounded!("content-type"), content_type)],
             body: ResponseBody::Whole(body),
         }
     }
@@ -145,7 +145,7 @@ impl Response {
         if !writes {
             return Self::empty(Status::InternalServerError);
         }
-        let challenge = Header::new(fixed!("www-authenticate"), &format!("{scheme} realm=\"{realm}\""));
+        let challenge = Header::new(bounded!("www-authenticate"), text!("{scheme} realm=\"{realm}\""));
 
         Self { status: Status::Unauthorized, headers: vec![challenge], body: ResponseBody::Empty }
     }
@@ -164,7 +164,7 @@ impl Response {
         if let ResponseBody::Streamed(StreamedBody { length, .. }) = body {
             headers.retain(|header| header.name != CONTENT_LENGTH);
             if let ResponseLength::Known(length) = length {
-                headers.push(Header::new(CONTENT_LENGTH, &length.to_string()));
+                headers.push(Header::new(CONTENT_LENGTH, text!("{length}")));
             }
         }
 
@@ -173,7 +173,7 @@ impl Response {
 }
 
 /// The header a streamed body's length is named by in its response's head as the head passes the layers.
-const CONTENT_LENGTH: HeaderName = fixed!("content-length");
+const CONTENT_LENGTH: HeaderName = bounded!("content-length");
 
 impl ResponseHead {
     /// The length its streamed body is framed by, its `content-length` taken out of its headers once every layer has
@@ -195,7 +195,7 @@ impl ResponseHead {
 mod tests {
     use super::{Response, ResponseBody};
     use crate::{Header, Status};
-    use aethereal_data::fixed;
+    use aethereal_data::{bounded, text};
 
     #[test]
     fn a_challenge_names_its_scheme_and_realm_and_one_that_would_not_parse_is_a_fault() {
@@ -204,7 +204,7 @@ mod tests {
         let challenge = Response::challenge("Basic", "the hub");
 
         assert_eq!(challenge.status, Status::Unauthorized);
-        assert_eq!(challenge.headers, [Header::new(fixed!("www-authenticate"), "Basic realm=\"the hub\"")]);
+        assert_eq!(challenge.headers, [Header::new(bounded!("www-authenticate"), text!("Basic realm=\"the hub\""))]);
         assert_eq!(challenge.body, ResponseBody::Empty);
         assert_eq!(Response::challenge("Basic", "a \"quoted\" realm").status, Status::InternalServerError);
         assert_eq!(Response::challenge("Basic", "two\r\nlines").status, Status::InternalServerError);

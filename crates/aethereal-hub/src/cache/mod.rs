@@ -17,7 +17,7 @@ use aethereal_actor::{
     ActorRef, Answered, Beginning, Bytes, Ended, Enough, Fault, Held, JobId, Later, Level, More, Number, Open, Part,
     Reply, Serving, Sleep, Slept, Speaks, StreamKey, Streams, Taken, Turn, Unsent, actor, path,
 };
-use aethereal_data::{Bound, FilePath, Plain, fixed};
+use aethereal_data::{Bound, FilePath, Plain, bounded, text};
 use aethereal_files::{
     CommitStaged, DiscardStaged, EntriesListed, FileEntry, FileRemoved, FileStat, FileWritten, Files, ListEntries,
     Namespace, OpenStaged, RangeRead, ReadRange, RemoveFile, Staged, StagedOpened, StatFile, WritePart,
@@ -600,7 +600,7 @@ impl BuildCache {
         );
         let response = Response {
             status: Status::Ok,
-            headers: vec![Header::new(fixed!("content-type"), "application/octet-stream")],
+            headers: vec![Header::new(bounded!("content-type"), text!("application/octet-stream"))],
             body: ResponseBody::Streamed(StreamedBody {
                 source: turn.me().protocol(),
                 body: download,

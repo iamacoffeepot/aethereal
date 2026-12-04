@@ -4,7 +4,7 @@
 use crate::http1::body::Broken;
 use crate::{Header, HeaderName, Method};
 use aethereal_actor::{Bytes, ProtocolRef, Stream};
-use aethereal_data::{Bound, FixedStr, Plain};
+use aethereal_data::{Bound, BoundedStr, Plain, Str};
 use aethereal_tcp::{HungUp, Writing};
 
 /// A request a client writes: its method, its target, its headers, and its body. The client writes `Host`,
@@ -14,9 +14,9 @@ use aethereal_tcp::{HungUp, Writing};
 pub struct Outgoing {
     pub method: Method,
     /// The target's path: `/`, and what follows it up to the query.
-    pub path: String,
+    pub path: Str,
     /// What follows the target's `?`: empty for a target with no query, and then no `?` is written.
-    pub query: String,
+    pub query: Str,
     /// In the order written.
     pub headers: Vec<Header>,
     /// Put by the asker: an empty blob for a request with no body.
@@ -98,8 +98,9 @@ pub enum Switch {
 /// the registered ones under 20 bytes (ADR-0062).
 pub const PROTOCOL_NAME_BYTES: usize = 64;
 
-/// The name of a protocol a request asks to switch to, held inline (ADR-0062).
-pub type ProtocolName = FixedStr<PROTOCOL_NAME_BYTES>;
+/// The name of a protocol a request asks to switch to: a `Str` of at most [`PROTOCOL_NAME_BYTES`], inline up to 30
+/// (ADR-0062).
+pub type ProtocolName = BoundedStr<PROTOCOL_NAME_BYTES>;
 
 /// One part of a streamed response.
 #[derive(Debug, Bound)]

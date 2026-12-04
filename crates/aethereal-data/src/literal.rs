@@ -1,6 +1,7 @@
-//! `text!` and `fixed!` (ADR-0062): a [`Str`](crate::Str) or a [`FixedStr`](crate::FixedStr) written from a string
-//! literal, the sugar over `Str::from_static`, `Str::from_args`, and `FixedStr::from_static`. Neither takes a runtime
-//! `&str` or `String`: text made at runtime is made a `Str` by a constructor that names how.
+//! `text!`, `fixed!`, and `bounded!` (ADR-0062): a [`Str`](crate::Str), a [`FixedStr`](crate::FixedStr), or a
+//! [`BoundedStr`](crate::BoundedStr) written from a string literal, the sugar over `Str::from_static`,
+//! `Str::from_args`, `FixedStr::from_static`, and `BoundedStr::from_static`. None takes a runtime `&str` or `String`:
+//! text made at runtime is made a `Str` by a constructor that names how.
 
 /// A [`Str`](crate::Str) of a string literal: borrowed when it formats nothing, else formatted as `format!` would.
 ///
@@ -91,5 +92,45 @@ macro_rules! text {
 macro_rules! fixed {
     ($($input:tt)*) => {
         $crate::__derive::fixed!($crate; $($input)*)
+    };
+}
+
+/// A [`BoundedStr`](crate::BoundedStr) of a string literal, built as a constant: its bound is the one its place asks
+/// for, and a literal longer than that stops the build. Nothing is allocated: the literal is borrowed.
+///
+/// ```
+/// use aethereal_data::{BoundedStr, bounded};
+///
+/// type HeaderName = BoundedStr<64>;
+///
+/// const LENGTH: HeaderName = bounded!("content-length");
+/// fn named(name: HeaderName) -> usize {
+///     name.len()
+/// }
+///
+/// assert_eq!(LENGTH, "content-length");
+/// assert_eq!(named(bounded!("content-type")), 12);
+/// ```
+///
+/// A literal longer than the bound is refused:
+///
+/// ```compile_fail
+/// use aethereal_data::{BoundedStr, bounded};
+///
+/// let _: BoundedStr<4> = bounded!("hello");
+/// ```
+///
+/// And so is a runtime string:
+///
+/// ```compile_fail
+/// use aethereal_data::{BoundedStr, bounded};
+///
+/// let s = "hi";
+/// let _: BoundedStr<4> = bounded!(s);
+/// ```
+#[macro_export]
+macro_rules! bounded {
+    ($text:literal) => {
+        const { $crate::BoundedStr::from_static($text) }
     };
 }

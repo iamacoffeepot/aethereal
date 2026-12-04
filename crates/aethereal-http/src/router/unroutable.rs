@@ -1,14 +1,15 @@
 //! Why a route is refused as the router is built (ADR-0035).
 
-use aethereal_data::{FixedStr, Plain};
+use aethereal_data::{BoundedStr, Plain};
 use core::error::Error;
 use core::fmt;
 
 /// The most bytes of a route's pattern: a route longer is refused as the router is built (ADR-0062).
 pub const ROUTE_PATTERN_BYTES: usize = 128;
 
-/// A route's pattern, held inline (ADR-0062).
-pub type RoutePattern = FixedStr<ROUTE_PATTERN_BYTES>;
+/// A route's pattern: a `Str` of at most [`ROUTE_PATTERN_BYTES`], a literal borrowed as the route writes it
+/// (ADR-0062).
+pub type RoutePattern = BoundedStr<ROUTE_PATTERN_BYTES>;
 
 /// Why a route is refused as the router is built, so the stack fails its `begin`, with this as its fault, and the
 /// program does not start.

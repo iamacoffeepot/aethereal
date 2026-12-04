@@ -4,12 +4,11 @@
 use crate::http1::fit::{BlobBytesTooLow, ReadLimitTooLow};
 use crate::{Client, ClientConfig, HttpSettings};
 use aethereal_actor::{ActorRef, Answered, Ended, Fault, Held, Spawn, Turn, actor, path};
-use aethereal_data::{Bound, Plain, fixed};
+use aethereal_data::{Bound, Plain, bounded, text};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_tcp::{self as tcp, ConnectUnix, ConnectedUnix, Dialed, Framing, Shut, SocketPath, Tcp, Unaddressable};
 /// A host's name, as `Tcp` dials it, and the `Host` a client writes for it, which adds its port to fit the same bytes.
 pub use aethereal_tcp::{HOST_NAME_BYTES, HostName};
-use core::fmt::Write as _;
 use std::collections::BTreeMap;
 
 /// What an actor asks the root to connect to: a server over TCP or on a Unix socket, which a [`Client`] beneath the
@@ -23,10 +22,6 @@ pub struct Connect {
 /// Where a server is.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.http.peer")]
-#[allow(
-    clippy::large_enum_variant,
-    reason = "a host's name is held inline so a connect carries no heap text (ADR-0062), and one is made a connection"
-)]
 pub enum Peer {
     /// On `host`, a name or an address written out, at `port`.
     Tcp { host: HostName, port: u16 },
@@ -162,7 +157,7 @@ impl Http {
         let host = match &connect.peer {
             Peer::Tcp { host, port } => host_of(host, *port),
             // A Unix socket names no host, and a server on one reads none: this machine's name stands for it.
-            Peer::Unix { .. } => Ok(fixed!("localhost")),
+            Peer::Unix { .. } => Ok(bounded!("localhost")),
         };
         let Ok(host) = host else {
             return Ok(aethereal_actor::Reply::Now(Connected::Unreached(Unreached::Unresolved)));
@@ -305,10 +300,7 @@ fn host_of(host: &str, port: u16) -> Result<HostName, Unreached> {
     } else {
         ("", "")
     };
-    let mut written = HostName::empty();
-    write!(written, "{open}{host}{close}:{port}").map_err(|_| Unreached::Unresolved)?;
-
-    Ok(written)
+    HostName::new(text!("{open}{host}{close}:{port}")).map_err(|_| Unreached::Unresolved)
 }
 
 #[cfg(test)]
