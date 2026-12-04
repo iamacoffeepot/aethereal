@@ -6,7 +6,7 @@ mod tests;
 use crate::Trust;
 use aethereal_actor::Bytes;
 use aethereal_data::Digest;
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, Str};
 use aethereal_process::ExitStatus;
 use aethereal_store::Binary;
 use aethereal_tools::{Caller, ToolSheet};
@@ -84,7 +84,7 @@ pub enum Origin {
 pub struct ExitedEngine {
     pub binary: Binary,
     pub status: ExitStatus,
-    pub stderr: String,
+    pub stderr: Str,
     pub trust: Trust,
 }
 

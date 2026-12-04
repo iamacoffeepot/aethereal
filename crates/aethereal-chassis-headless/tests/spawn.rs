@@ -14,7 +14,7 @@ use aethereal_chassis_headless::native::{Invocation, Invoked, NativeLayers};
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::Digest;
 use aethereal_data::{
-    Budget, FilePath, Json, Kind, Plain, Schema, SchemaNodes, Str, from_bytes, from_json, to_bytes, to_json,
+    Budget, FilePath, Json, Kind, Plain, Schema, SchemaNodes, Str, from_bytes, from_json, text, to_bytes, to_json,
 };
 use aethereal_files::Files;
 use aethereal_guest_echo as echo;
@@ -160,9 +160,9 @@ fn link_settings() -> LinkSettings {
 }
 
 /// `program`, read from `args` as a person would type them after its name: `None` when they do not read.
-fn invoked<R, D>(program: Program<Headless, R, D>, args: &[String]) -> Option<Program<Headless, R, D>> {
+fn invoked<R, D>(program: Program<Headless, R, D>, args: &[impl AsRef<str>]) -> Option<Program<Headless, R, D>> {
     let invocation =
-        Invocation::new(iter::once("engine").chain(args.iter().map(String::as_str)), Vec::<(String, String)>::new());
+        Invocation::new(iter::once("engine").chain(args.iter().map(AsRef::as_ref)), Vec::<(String, String)>::new());
     let Ok(Invoked::Run(program)) = program.read("engine", invocation) else {
         return None;
     };
@@ -171,7 +171,7 @@ fn invoked<R, D>(program: Program<Headless, R, D>, args: &[String]) -> Option<Pr
 }
 
 /// An engine of a `Link` and `Files` alone, read from `args`: `None` when they do not read.
-fn link_program(args: &[String]) -> Option<LinkProgram> {
+fn link_program(args: &[impl AsRef<str>]) -> Option<LinkProgram> {
     let program = Headless::program()
         .with_engine(engine())
         .root::<Tcp>()
@@ -256,11 +256,11 @@ fn spawnee() -> Binary {
 
 /// The arguments that start this binary's `program` test alone, behaving as `behaviour`, writing its token into `dir`,
 /// and ending in `--`, so the arguments the hub appends after them are filters that match no test.
-fn args(behaviour: Behaviour, dir: &Dir) -> Vec<String> {
-    let mut args: Vec<String> = ["--exact", "program", "--nocapture", "--test-threads=1"].map(String::from).into();
-    args.push(behaviour.token());
-    args.push(format!("{TOKEN_FILE}{}", dir.token_file().display()));
-    args.push(String::from("--"));
+fn args(behaviour: Behaviour, dir: &Dir) -> Vec<Str> {
+    let mut args = vec![text!("--exact"), text!("program"), text!("--nocapture"), text!("--test-threads=1")];
+    args.push(Str::from_owned(behaviour.token()));
+    args.push(text!("{TOKEN_FILE}{}", dir.token_file().display()));
+    args.push(text!("--"));
 
     args
 }
@@ -301,12 +301,12 @@ fn hub(dir: &Dir, link_within_millis: u64) -> Result<(Harness<Headless>, u16, Di
 }
 
 /// What spawning `binary` with `args` for the owner comes to.
-fn spawn(harness: &mut Harness<Headless>, binary: Binary, args: Vec<String>) -> Result<Spawn, Unheard> {
+fn spawn(harness: &mut Harness<Headless>, binary: Binary, args: Vec<Str>) -> Result<Spawn, Unheard> {
     spawn_for(harness, Caller::Owner, binary, args)
 }
 
 /// What spawning `binary` with `args` for `by` comes to.
-fn spawn_for(harness: &mut Harness<Headless>, by: Caller, binary: Binary, args: Vec<String>) -> Result<Spawn, Unheard> {
+fn spawn_for(harness: &mut Harness<Headless>, by: Caller, binary: Binary, args: Vec<Str>) -> Result<Spawn, Unheard> {
     let engines = harness.root::<Engines>();
     let asked = harness.ask(engines, &SpawnFor { spawn: SpawnEngine { binary, args: Some(args) }, by })?;
     let Answered::Yes(spawn) = harness.answer(asked)? else {
@@ -474,8 +474,8 @@ fn a_program_that_exits_before_it_links_answers_exited_and_its_token_goes_with_i
     let (down, closed) = refusal_of(&mut harness, port, dir.token());
 
     let status = ExitStatus::Code(3);
-    assert_eq!(spawned, Spawn::Exited { status, stderr: String::from(GAVE_UP) });
-    let stderr = String::from(GAVE_UP);
+    assert_eq!(spawned, Spawn::Exited { status, stderr: Str::from_static(GAVE_UP) });
+    let stderr = Str::from_static(GAVE_UP);
     assert_eq!(list.exited, vec![ExitedEngine { binary: spawnee(), status, stderr, trust: Trust::Trusted }]);
     assert_eq!(down, Down::Refused(Refusal::Token));
     assert!(closed, "the hub hangs up once its refusal is sent");
@@ -542,7 +542,7 @@ fn terminating_a_spawned_engine_stops_its_program_and_lists_it_as_exited() -> Re
 }
 
 /// An engine of a `Link` alone, started with `args`, in a harness of its own.
-fn started(args: &[String]) -> Result<Harness<Headless>, Unheard> {
+fn started(args: &[Str]) -> Result<Harness<Headless>, Unheard> {
     let Some(program) = link_program(args) else {
         panic!("the engine reads the arguments it was started with");
     };

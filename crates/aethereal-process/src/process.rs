@@ -5,7 +5,7 @@ use crate::{Processes, Signal, Unwaited};
 use aethereal_actor::{
     Answered, Beginning, Ended, Fault, JobId, Level, ProtocolRef, Sleep, Slept, Turn, actor, protocol,
 };
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, Str};
 use core::time::Duration;
 
 /// How a program exited.
@@ -25,7 +25,7 @@ pub enum ExitStatus {
 #[kind(name = "aether.process.exited")]
 pub struct Exited {
     pub status: ExitStatus,
-    pub stderr: String,
+    pub stderr: Str,
 }
 
 /// Asks a process to stop its program: its group is sent SIGTERM, then SIGKILL if it still runs once the setting

@@ -8,7 +8,7 @@
 use aethereal_actor::{ActorRef, Answered, Fault, Number, Part, ProtocolRef, Streams, Turn, actor};
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_process::{
     Environment, ExitStatus, Exited, Exits, Pipe, Piped, Process, Processes, ProcessesSettings, Start, Started, Stdio,
     Stop, Variable,
@@ -133,18 +133,18 @@ impl Drop for Dir {
 }
 
 /// This test binary, as a program to start.
-fn this_binary() -> String {
+fn this_binary() -> Str {
     let Ok(binary) = env::current_exe() else {
         panic!("the test knows its own binary");
     };
 
-    binary.display().to_string()
+    Str::from_owned(binary.display().to_string())
 }
 
 /// The arguments that run this binary's `program` test alone, behaving as `behaviour`, and `extra` after.
-fn args(behaviour: Behaviour, extra: &[String]) -> Vec<String> {
-    let mut args: Vec<String> = ["--exact", "program", "--nocapture", "--test-threads=1"].map(String::from).into();
-    args.push(behaviour.token());
+fn args(behaviour: Behaviour, extra: &[Str]) -> Vec<Str> {
+    let mut args = vec![text!("--exact"), text!("program"), text!("--nocapture"), text!("--test-threads=1")];
+    args.push(Str::from_owned(behaviour.token()));
     args.extend_from_slice(extra);
 
     args
@@ -165,7 +165,7 @@ const fn settings(kill_after_millis: u32) -> ProcessesSettings {
 
 /// A start of `program` with `args`, its environment the host's and its stdin and stdout closed, its exit told to
 /// `starter`.
-fn closed(program: String, args: Vec<String>, starter: ProtocolRef<Exits>) -> Start {
+fn closed(program: Str, args: Vec<Str>, starter: ProtocolRef<Exits>) -> Start {
     Start { program, args, environment: Environment::Inherited, stdin: Stdio::Closed, stdout: Stdio::Closed, starter }
 }
 
@@ -181,11 +181,7 @@ fn start(harness: &mut Harness<Headless>, start: &Start) -> Result<Started, Unhe
 }
 
 /// The process running this binary as `behaviour`, `extra` among its arguments, its exit told to the outside.
-fn running(
-    harness: &mut Harness<Headless>,
-    behaviour: Behaviour,
-    extra: &[String],
-) -> Result<ActorRef<Process>, Unheard> {
+fn running(harness: &mut Harness<Headless>, behaviour: Behaviour, extra: &[Str]) -> Result<ActorRef<Process>, Unheard> {
     let starter = harness.protocol::<Exits>();
     let Started::Running { process, .. } = start(harness, &closed(this_binary(), args(behaviour, extra), starter))?
     else {
@@ -253,7 +249,7 @@ fn a_program_that_ignores_sigterm_is_killed_once_its_time_has_passed() -> Result
     let ready = dir.path("ready");
     let kill_after = Duration::from_millis(200);
     let mut harness = processes(settings(200))?;
-    let process = running(&mut harness, Behaviour::IgnoresTerm, &[format!("{READY}{}", ready.display())])?;
+    let process = running(&mut harness, Behaviour::IgnoresTerm, &[text!("{READY}{}", ready.display())])?;
     waiting::until(BUDGET, || Path::exists(&ready));
     assert!(ready.exists(), "the program ignores SIGTERM before it is stopped");
 
@@ -333,7 +329,10 @@ fn a_missing_program_is_refused() -> Result<(), Unheard> {
     let mut harness = processes(settings(60_000))?;
     let outside = harness.protocol::<Exits>();
 
-    let started = start(&mut harness, &closed(dir.path("no-such-program").display().to_string(), Vec::new(), outside))?;
+    let started = start(
+        &mut harness,
+        &closed(Str::from_owned(dir.path("no-such-program").display().to_string()), Vec::new(), outside),
+    )?;
 
     assert!(matches!(started, Started::Refused), "a missing program is refused: {started:?}");
 
@@ -456,15 +455,9 @@ fn read_to_the_end(harness: &mut Harness<Headless>) -> Result<(Vec<u8>, Vec<Hung
 fn printed(environment: Environment) -> Result<Vec<u8>, Unheard> {
     let mut harness = piping()?;
     let starter = harness.protocol::<Exits>();
-    let args = ["-c", "printf %s \"$AETHEREAL_GIVEN/$CARGO_PKG_NAME\""].map(String::from).into();
-    let start = Start {
-        program: String::from("/bin/sh"),
-        args,
-        environment,
-        stdin: Stdio::Closed,
-        stdout: Stdio::Connected,
-        starter,
-    };
+    let args = vec![text!("-c"), text!("printf %s \"$AETHEREAL_GIVEN/$CARGO_PKG_NAME\"")];
+    let start =
+        Start { program: text!("/bin/sh"), args, environment, stdin: Stdio::Closed, stdout: Stdio::Connected, starter };
     let (_, pipe) = piped(&mut harness, &start)?;
     let reader = harness.root::<Reader>();
     harness.tell(reader, &Follow(pipe))?;
@@ -486,7 +479,7 @@ fn bytes_written_to_cat_come_back_and_finish_ends_its_stdin_before_the_pipe_is_r
     let mut harness = piping()?;
     let starter = harness.protocol::<Exits>();
     let start = Start {
-        program: String::from("/bin/cat"),
+        program: text!("/bin/cat"),
         args: Vec::new(),
         environment: Environment::Inherited,
         stdin: Stdio::Connected,
@@ -518,7 +511,7 @@ fn bytes_written_to_cat_come_back_and_finish_ends_its_stdin_before_the_pipe_is_r
 fn an_environment_of_only_given_variables_leaves_out_the_hosts_own() -> Result<(), Unheard> {
     // Catches `Only` that adds its variables to the host's rather than replacing them, one whose variables are never
     // set, and `Inherited` that passes the host's environment on no longer, as every engine the hub spawns needs it.
-    let given = Variable { name: String::from("AETHEREAL_GIVEN"), value: String::from("given") };
+    let given = Variable { name: text!("AETHEREAL_GIVEN"), value: text!("given") };
 
     let only = printed(Environment::Only(vec![given]))?;
     let inherited = printed(Environment::Inherited)?;
@@ -536,7 +529,7 @@ fn a_closed_stdin_reads_to_its_end_at_once_while_stdout_is_piped() -> Result<(),
     let mut harness = piping()?;
     let starter = harness.protocol::<Exits>();
     let start = Start {
-        program: String::from("/bin/cat"),
+        program: text!("/bin/cat"),
         args: Vec::new(),
         environment: Environment::Inherited,
         stdin: Stdio::Closed,

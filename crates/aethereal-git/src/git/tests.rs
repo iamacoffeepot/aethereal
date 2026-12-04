@@ -1,6 +1,7 @@
 //! The git capability's root, on a desk: `Exited` is accepted only from a `Process` actor (ADR-0058).
 
 use super::*;
+use aethereal_data::Str;
 use aethereal_process::{ExitStatus, Exits, ProcessesConfig};
 use aethereal_substrate::harness::{Harness, Unheard, desk};
 use aethereal_substrate::{Bootstrapping, Host, Unbuilt};
@@ -33,7 +34,7 @@ fn exited_from_a_non_process_sender_is_refused_and_never_stored_in_unclaimed() -
     let mut harness = Harness::of(program)?;
     let git = harness.root::<Git>();
 
-    harness.tell(git.protocol::<Exits>(), &Exited { status: ExitStatus::Code(0), stderr: String::new() })?;
+    harness.tell(git.protocol::<Exits>(), &Exited { status: ExitStatus::Code(0), stderr: Str::empty() })?;
     harness.settle();
 
     assert!(harness.state(git)?.unclaimed.is_empty(), "a refused Exited must not enter unclaimed");

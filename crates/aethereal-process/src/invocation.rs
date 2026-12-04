@@ -1,15 +1,15 @@
 //! What a program is started with: its path, its arguments, its environment, and whether its stdin and its stdout are
 //! connected to a pipe its starter reads and writes (ADR-0040).
 
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str};
 
 /// A program to start, as the root hands it to the host's launcher.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.process.invocation")]
 pub struct Invocation {
     /// Where the program is on the host's machine.
-    pub program: String,
-    pub args: Vec<String>,
+    pub program: Str,
+    pub args: Vec<Str>,
     pub environment: Environment,
     pub stdin: Stdio,
     pub stdout: Stdio,
@@ -29,8 +29,8 @@ pub enum Environment {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.process.variable")]
 pub struct Variable {
-    pub name: String,
-    pub value: String,
+    pub name: Str,
+    pub value: Str,
 }
 
 /// What a program's stdin or its stdout is.

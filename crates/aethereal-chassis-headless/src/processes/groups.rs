@@ -3,6 +3,7 @@
 
 use super::head_and_tail::HeadAndTail;
 use crate::blocking::{Deliver, Oneshot};
+use aethereal_data::Str;
 use aethereal_process::{
     Environment, ExitStatus, Exited, Exiting, Invocation, Launcher, PipeEnd, Signal, Starting, Stdio, Unstarted,
     Unwaited,
@@ -74,7 +75,7 @@ enum Group {
 
 impl Launcher for ProcessGroups {
     fn start(&self, process: u64, invocation: Invocation) -> Starting<'_> {
-        let Ok((command, kept)) = command(invocation) else {
+        let Ok((command, kept)) = command(&invocation) else {
             return Box::pin(future::ready(Err(Unstarted)));
         };
         let (deliver_started, started) = Oneshot::pair();
@@ -189,11 +190,11 @@ impl Shared {
 /// states and its stderr piped to the launcher, and the launcher's end of its pipe. A stdin closed is empty and a
 /// stdout closed discarded; those connected are both one end of a socket pair, whose other end, set not to block, is
 /// the launcher's: refused when the host cannot make the pair.
-fn command(invocation: Invocation) -> Result<(Command, PipeEnd), Unstarted> {
-    let mut command = Command::new(invocation.program);
-    command.args(invocation.args).stderr(ChildStdio::piped()).process_group(0);
-    if let Environment::Only(variables) = invocation.environment {
-        command.env_clear().envs(variables.into_iter().map(|variable| (variable.name, variable.value)));
+fn command(invocation: &Invocation) -> Result<(Command, PipeEnd), Unstarted> {
+    let mut command = Command::new(invocation.program.as_str());
+    command.args(invocation.args.iter().map(Str::as_str)).stderr(ChildStdio::piped()).process_group(0);
+    if let Environment::Only(variables) = &invocation.environment {
+        command.env_clear().envs(variables.iter().map(|variable| (variable.name.as_str(), variable.value.as_str())));
     }
     let kept = match (invocation.stdin, invocation.stdout) {
         (Stdio::Closed, Stdio::Closed) => {
@@ -267,7 +268,7 @@ fn keep(
         reaped
     };
     let exited = reaped.map(status).map_err(|_| Unwaited);
-    exit.deliver(exited.map(|status| Exited { status, stderr: stderr.text(DRAIN_WITHIN) }));
+    exit.deliver(exited.map(|status| Exited { status, stderr: Str::from_owned(stderr.text(DRAIN_WITHIN)) }));
 }
 
 /// Marks `process` as reaped and reaps `child` while holding the launcher's lock, so no signal can race with the OS

@@ -4,6 +4,7 @@
 
 use crate::{Call, GitSettings};
 use aethereal_actor::ProtocolRef;
+use aethereal_data::{Str, text};
 use aethereal_http::stack::Request;
 use aethereal_process::{Environment, Exits, Start, Stdio, Variable};
 
@@ -19,11 +20,18 @@ const HOOK: &str = "pre-receive";
 
 /// `git init --bare` of the repository, its first branch `main`, which leaves a repository already there as it is.
 pub fn init(settings: &GitSettings, starter: ProtocolRef<Exits>) -> Start {
-    let args = ["init", "--bare", "--quiet", "--initial-branch=main", "--", settings.repository.as_str()];
+    let args = vec![
+        text!("init"),
+        text!("--bare"),
+        text!("--quiet"),
+        text!("--initial-branch=main"),
+        text!("--"),
+        Str::copy_str(&settings.repository),
+    ];
 
     Start {
-        program: settings.program.clone(),
-        args: args.map(String::from).to_vec(),
+        program: Str::copy_str(&settings.program),
+        args,
         environment: Environment::Only(configured(settings)),
         stdin: Stdio::Closed,
         stdout: Stdio::Closed,
@@ -34,12 +42,12 @@ pub fn init(settings: &GitSettings, starter: ProtocolRef<Exits>) -> Start {
 /// The check that the hook is in place: a file git can run, in the directory of hooks. Without it git runs no hook,
 /// and every push would be taken, so the repository is not served until it is.
 pub fn check(settings: &GitSettings, starter: ProtocolRef<Exits>) -> Start {
-    let hook = format!("{}/{HOOK}", settings.hooks);
-    let args = ["-c", "test -f \"$1\" && test -x \"$1\"", "sh", hook.as_str()];
+    let hook = text!("{}/{HOOK}", settings.hooks);
+    let args = vec![text!("-c"), text!("test -f \"$1\" && test -x \"$1\""), text!("sh"), hook];
 
     Start {
-        program: String::from(SHELL),
-        args: args.map(String::from).to_vec(),
+        program: Str::from_static(SHELL),
+        args,
         environment: Environment::Only(Vec::new()),
         stdin: Stdio::Closed,
         stdout: Stdio::Closed,
@@ -58,15 +66,14 @@ pub fn backend<A, C>(
 ) -> Start {
     // CGI's variables: what was asked, named by the call itself, and who asked. `REMOTE_USER` is the session the
     // hook lets push its own branches, and `git http-backend` takes a push only from a user it names.
-    let user = format!("session-{session}");
     let asked = [
-        ("REQUEST_METHOD", call.method()),
-        ("PATH_INFO", call.path_info()),
-        ("QUERY_STRING", call.query()),
-        ("REMOTE_USER", user.as_str()),
+        ("REQUEST_METHOD", Str::from_static(call.method())),
+        ("PATH_INFO", Str::from_static(call.path_info())),
+        ("QUERY_STRING", Str::from_static(call.query())),
+        ("REMOTE_USER", text!("session-{session}")),
         // Every repository beneath the root is served, and the root is the repository itself.
-        ("GIT_PROJECT_ROOT", settings.repository.as_str()),
-        ("GIT_HTTP_EXPORT_ALL", "1"),
+        ("GIT_PROJECT_ROOT", Str::copy_str(&settings.repository)),
+        ("GIT_HTTP_EXPORT_ALL", text!("1")),
     ];
     // What git's client says of its body and its protocol: the body's type, which the program checks; its coding, as a
     // large fetch's request comes gzipped; and the protocol version it asks for, without which it is spoken version 0.
@@ -75,13 +82,13 @@ pub fn backend<A, C>(
         ("HTTP_CONTENT_ENCODING", request.header("content-encoding")),
         ("GIT_PROTOCOL", request.header("git-protocol")),
     ];
-    let said = said.into_iter().filter_map(|(name, value)| Some((name, value?)));
+    let said = said.into_iter().filter_map(|(name, value)| Some((name, Str::copy_str(value?))));
     let mut environment = configured(settings);
     environment.extend(asked.into_iter().chain(said).map(|(name, value)| variable(name, value)));
 
     Start {
-        program: settings.program.clone(),
-        args: vec![String::from("http-backend")],
+        program: Str::copy_str(&settings.program),
+        args: vec![text!("http-backend")],
         environment: Environment::Only(environment),
         stdin: Stdio::Connected,
         stdout: Stdio::Connected,
@@ -95,18 +102,18 @@ pub fn backend<A, C>(
 /// chooses them.
 fn configured(settings: &GitSettings) -> Vec<Variable> {
     let set = [
-        ("PATH", PATH),
-        ("GIT_CONFIG_NOSYSTEM", "1"),
-        ("GIT_CONFIG_GLOBAL", "/dev/null"),
-        ("GIT_CONFIG_COUNT", "1"),
-        ("GIT_CONFIG_KEY_0", "core.hooksPath"),
-        ("GIT_CONFIG_VALUE_0", settings.hooks.as_str()),
+        ("PATH", Str::from_static(PATH)),
+        ("GIT_CONFIG_NOSYSTEM", text!("1")),
+        ("GIT_CONFIG_GLOBAL", text!("/dev/null")),
+        ("GIT_CONFIG_COUNT", text!("1")),
+        ("GIT_CONFIG_KEY_0", text!("core.hooksPath")),
+        ("GIT_CONFIG_VALUE_0", Str::copy_str(&settings.hooks)),
     ];
 
     set.into_iter().map(|(name, value)| variable(name, value)).collect()
 }
 
 /// The variable `name`, set to `value`.
-fn variable(name: &str, value: &str) -> Variable {
-    Variable { name: String::from(name), value: String::from(value) }
+const fn variable(name: &'static str, value: Str) -> Variable {
+    Variable { name: Str::from_static(name), value }
 }
