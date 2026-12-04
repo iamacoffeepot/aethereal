@@ -1,0 +1,679 @@
+//! The reactors' root: it follows the journal, deploys views and reactors as their head moves, moves every view to
+//! each entry a reactor reacts to before it runs the reactor, and commits what each reaction came to (ADR-0065, §6).
+
+mod deploy;
+mod depths;
+mod follow;
+mod lane;
+mod reactions;
+
+use super::executor::SuspendedReaction;
+use super::jobs::{Reacted, Replied};
+use super::mail::{
+    DescribeReactorBundle, DescribeViewBundle, QueryView, ReactorBundleDescribed, ViewBundleDescribed, ViewFaulted,
+    ViewQueried, ViewReached, ViewSwapped, ViewWarmed,
+};
+use super::runner::ViewRunner;
+use super::settings::ReactorConfig;
+use crate::{
+    Cursors, ReactorBundleManifest, ReactorManifest, ReactorName, ReactorRef, ViewBundleManifest, ViewName, ViewRef,
+};
+use aethereal_actor::guard::Child;
+use aethereal_actor::{ActorRef, Answered, Beginning, Bytes, Fault, Handle, Held, Later, Stop, Turn, actor, path};
+use aethereal_data::{Bound, Digest, Plain};
+use aethereal_journal::{
+    Advanced, Appended, ArtifactRead, EntriesRead, Entry, ErasedRef, GetHead, HeadIs, Journal, Listen, Seq,
+};
+use alloc::boxed::Box;
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::mem;
+use depths::Depths;
+
+/// The reactors' root: the singleton that deploys views and reactors and runs them over the journal, at
+/// `path::<Reactors>(())` (ADR-0065).
+///
+/// It follows the [`Journal`]: as it begins it listens for the log's advances, reads the log from its start up to its
+/// head, folding each reactor's [`Cursors`] and each entry's depth of causes, then reads it again from the start, so
+/// every deployment and every view is rebuilt as the log made it while no reaction a reactor committed is run again.
+///
+/// Each move of the `Head<ReactorSet>` its config names deploys the [`ReactorSet`](crate::ReactorSet) it points at, at
+/// that entry: each view's runner, a [`ViewRunner`] at `/reactors/view/<name>`, is spawned or told to warm a new
+/// version or let its view go, and each reactor is added, upgraded, or removed. A reactor added reacts only to entries
+/// after the one that added it, never to the log before it; one upgraded keeps its cursor. A reactor upgraded with a
+/// view it reads, in the same move or while that view still warms, keeps its old version until the view's new version
+/// swaps in, and both change over at the same entry.
+///
+/// It moves through the log by a barrier, in two phases. It finds the next entry that moves the deployment's head or
+/// that a reactor subscribes to and has not yet reacted to, tells every view's runner to [`Advance`](super::Advance)
+/// to it, and waits until every view the reactors that react to it read has reached it; then, every view pinned there,
+/// it runs those reactions, at most `most_concurrent_reactions` at once, each on the compute runner through the host's
+/// [`ReactorExecutor`](crate::ReactorExecutor), its reads fanned out to the journal and its queries to the views'
+/// runners, which answer from the state at that entry and no later. A reaction to an entry deeper in causes than
+/// `most_causal_depth` is refused as a loop, a query of a view its manifest does not read as undeclared, and one of a
+/// view that does not answer as unavailable. What a reaction emitted is checked with
+/// [`verify_reaction_output`](crate::verify_reaction_output) and committed in one batch with the reactor's
+/// [`ReactorAdvanced`](crate::ReactorAdvanced) through the entry; a reaction that fails commits its
+/// [`ReactorFault`](crate::ReactorFault) with that advance, so the entry is not reacted to again. Only once every
+/// reaction to the entry is committed does it move on. Entries no reactor reacts to move every view on at once.
+///
+/// An actor asks it to [`QueryView`], forwarded to the view's runner, and to [`DescribeViewBundle`] and
+/// [`DescribeReactorBundle`], answered from the bundle's section without running it.
+#[derive(Bound)]
+#[kind(name = "aether.reactor.reactors")]
+pub struct Reactors {
+    config: ReactorConfig,
+    phase: Phase,
+    /// The log's head as the root last heard it.
+    head: Seq,
+    /// The log's head as the root began, once the journal has answered it: what it folds up to before it runs.
+    startup: Startup,
+    /// Its read of the log.
+    paging: Paging,
+    /// How far each reactor has reacted, read from the whole log.
+    cursors: Cursors,
+    /// How deep in causes each entry is.
+    depths: Depths,
+    /// The furthest entry read into `pending`, as it reads the log again from its start.
+    read: Seq,
+    /// The entries read past the barrier, in order.
+    pending: VecDeque<Entry>,
+    /// The furthest entry every reaction to which is committed and every deployment by which is made.
+    barrier: Seq,
+    /// Where the root stands at the entry after its barrier.
+    step: Step,
+    /// Each view deployed, or once deployed, by its name: its runner, and what the root knows of it.
+    views: BTreeMap<ViewName, ViewSlot>,
+    /// Each reactor deployed, by its name.
+    deployed: BTreeMap<ReactorName, Deployed>,
+    /// What it knows of each bundle it has read, by its digest, while it is deployed or read.
+    bundles: BTreeMap<Digest, Bundle>,
+    /// The reactions under way, each by its number.
+    reactions: BTreeMap<u64, Reaction>,
+    /// The queries forwarded to a view's runner, each by its number, waiting for its answer.
+    forwards: BTreeMap<u64, Held<ViewQueried>>,
+    /// The appends waiting for the lane, in the order made, and the one in it.
+    commits: VecDeque<Commit>,
+    lane: Lane,
+    /// The number of the next reaction or forward.
+    next: u64,
+}
+
+/// Where the root is in its life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+enum Phase {
+    /// It folds the log up to the head it began at, running nothing.
+    Folding,
+    /// It reads the log again from its start, and runs what it reads.
+    Feeding,
+    /// The program is stopping: it starts nothing more.
+    Stopping,
+}
+
+/// The log's head as the root began.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+enum Startup {
+    /// The journal has yet to answer it.
+    Asking,
+    /// It is this.
+    At(Seq),
+}
+
+/// The root's read of the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+enum Paging {
+    Idle,
+    Asked,
+}
+
+/// Where the root stands at the entry after its barrier.
+#[derive(Bound)]
+enum Step {
+    /// Nothing is under way.
+    Idle,
+    /// The views move to `entry`, and the root waits for those the reactions to it read.
+    Advancing { entry: Entry },
+    /// The reactions to `entry` run, the views pinned at it: `queue` waiting, `running` under way.
+    Reacting { entry: Entry, queue: VecDeque<ReactorName>, running: u32 },
+    /// The deployment the entry at `seq` moved the head to is being read and made.
+    Deploying { seq: Seq, stage: Deploying },
+}
+
+/// How far a deployment has been read.
+#[derive(Bound)]
+enum Deploying {
+    /// The set is being read.
+    Set,
+    /// The bundles the set names are being read, those that could not be noted in `troubles`.
+    Bundles { set: crate::ReactorSet, troubles: BTreeMap<Digest, Trouble> },
+}
+
+/// Why a bundle could not be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+enum Trouble {
+    /// The journal keeps no blob of it.
+    Missing,
+    /// The journal could not read it.
+    Failed,
+}
+
+/// A view as the root knows it: its runner, the version deployed, the one serving, the one warming, and how far the
+/// one serving has folded.
+#[derive(Bound)]
+struct ViewSlot {
+    runner: ActorRef<ViewRunner>,
+    deployed: Deployment,
+    live: Serving,
+    warm: Warm,
+    reached: Seq,
+}
+
+/// Whether a view is deployed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+enum Deployment {
+    Active(ViewRef),
+    Retired,
+}
+
+/// The version of a view serving.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+enum Serving {
+    Nothing,
+    View(ViewRef),
+}
+
+/// Where the version of a view warming stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+enum Warm {
+    /// None warms.
+    Settled,
+    /// This version warms.
+    Warming(ViewRef),
+    /// This version has folded up to the one serving, and waits for the root to say to swap.
+    Warmed(ViewRef),
+    /// The root has said to swap this version in, and waits for its runner to say it has.
+    Swapping(ViewRef),
+}
+
+impl ViewSlot {
+    /// Whether a version of the view warms, to swap in for the one serving.
+    const fn is_warming(&self) -> bool {
+        !matches!(self.warm, Warm::Settled)
+    }
+
+    /// The version deployed, when one is.
+    const fn active(&self) -> Option<ViewRef> {
+        match self.deployed {
+            Deployment::Active(view) => Some(view),
+            Deployment::Retired => None,
+        }
+    }
+}
+
+/// A reactor deployed: the version reacting, any version waiting to take over, and the entry it was added at.
+#[derive(Bound)]
+struct Deployed {
+    live: Version,
+    cutover: Cutover,
+    /// The entry whose move added it: it reacts only to entries after it.
+    activated: Seq,
+}
+
+/// One version of a reactor.
+#[derive(Bound)]
+struct Version {
+    reference: ReactorRef,
+    form: Form,
+}
+
+/// What a version of a reactor is, as its bundle declares it.
+#[derive(Bound)]
+enum Form {
+    /// It reacts as its manifest declares.
+    Ready { manifest: ReactorManifest },
+    /// Its bundle could not be read, or does not declare it: it reacts to nothing.
+    Broken,
+}
+
+impl Version {
+    /// The views it reads.
+    fn reads(&self) -> &[ViewName] {
+        match &self.form {
+            Form::Ready { manifest } => &manifest.reads,
+            Form::Broken => &[],
+        }
+    }
+}
+
+/// Whether a reactor's next version waits to take over.
+#[derive(Bound)]
+enum Cutover {
+    Settled,
+    /// `next` takes over once each of `views` has swapped in its new version.
+    Waiting {
+        next: Box<Version>,
+        views: BTreeSet<ViewName>,
+    },
+}
+
+/// What the root knows of a bundle.
+#[derive(Bound)]
+enum Bundle {
+    /// Its blob is being read, for these.
+    Loading { waiters: Vec<Waiter> },
+    /// Its bytes, and what they declare.
+    Known { wasm: Bytes, views: ViewsDeclared, reactors: ReactorsDeclared },
+}
+
+/// What a bundle declares of views.
+#[derive(Bound)]
+enum ViewsDeclared {
+    Read(ViewBundleManifest),
+    Invalid(String),
+}
+
+/// What a bundle declares of reactors.
+#[derive(Bound)]
+enum ReactorsDeclared {
+    Read(ReactorBundleManifest),
+    Invalid(String),
+}
+
+/// What waits for a bundle.
+#[derive(Bound)]
+enum Waiter {
+    /// The deployment being made.
+    Deploy,
+    /// A description of its views asked.
+    DescribeViews(Held<ViewBundleDescribed>),
+    /// A description of its reactors asked.
+    DescribeReactors(Held<ReactorBundleDescribed>),
+}
+
+/// A reaction under way: its reactor, the entry it reacts to, the views its manifest reads, and where it stands.
+#[derive(Bound)]
+struct Reaction {
+    reactor: ReactorName,
+    seq: Seq,
+    reads: Vec<ViewName>,
+    stage: Stage,
+}
+
+/// Where a reaction stands.
+#[derive(Bound)]
+enum Stage {
+    /// Its start, or its resumption, is asked of the executor.
+    Stepping,
+    /// It waits for its reads of `targets`, each answered into its slot.
+    Reading { run: Handle<SuspendedReaction>, targets: Vec<ErasedRef>, slots: Vec<Slot> },
+    /// It waits for its queries, each answered into its place.
+    Querying { run: Handle<SuspendedReaction>, answers: Vec<Answer> },
+    /// What it came to is being committed.
+    Committing,
+}
+
+/// One read of a reaction's round.
+#[derive(Bound)]
+enum Slot {
+    Waiting,
+    Found(Bytes),
+    Missing,
+}
+
+/// One query of a reaction's round.
+#[derive(Bound)]
+enum Answer {
+    Waiting,
+    Got(Replied),
+}
+
+/// An append the root makes, its batch packed as plain data.
+#[derive(Bound)]
+enum Commit {
+    /// What the reaction of this number came to.
+    Reaction { number: u64, batch: Bytes, outcome: Outcome },
+    /// A fault the root records.
+    Record { batch: Bytes },
+}
+
+/// Whether a reaction's commit holds what it emitted, or its fault.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+enum Outcome {
+    Output,
+    Fault,
+}
+
+/// The root's append in flight.
+#[derive(Bound)]
+enum Lane {
+    Idle,
+    Appending { commit: Commit },
+}
+
+/// Why the root stopped: the journal did not answer it the log's head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.reactor.unheaded")]
+pub struct Unheaded;
+
+/// Why the root stopped: the log after `seq` could not be read, or its next entry does not fold, which a root that
+/// carried on past it would leave out of what it knows of every reactor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.reactor.unfolded")]
+pub struct Unfolded {
+    /// The position of the last entry folded.
+    pub seq: Seq,
+}
+
+/// Why the root stopped: a batch it made to commit did not fit the engine's budget for blobs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.reactor.unput")]
+pub struct Unput;
+
+/// What the root keeps for its ask of the log's head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.reactor.heading")]
+pub struct Heading;
+
+/// What the root keeps for its read of the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.reactor.paging")]
+pub struct PagingLog;
+
+/// What the root keeps for its append.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.reactor.appending")]
+pub struct Appending;
+
+/// What the root keeps for a step of the reaction `number`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.reactor.reacting")]
+pub struct Reacting {
+    pub number: u64,
+}
+
+/// What the root keeps for a query it asked of a view's runner: what it asked it for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.reactor.asking")]
+pub enum Asking {
+    /// The `index`th query of the round of the reaction `number`.
+    Reaction { number: u64, index: u32 },
+    /// The query `number` it forwards.
+    Forward { number: u64 },
+}
+
+/// What the root keeps for a read of an artifact: what it read it for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.reactor.fetching")]
+pub enum Fetching {
+    /// The deployment the entry at `seq` moved the head to.
+    Set { seq: Seq },
+    /// The bundle `digest` names.
+    Bundle { digest: Digest },
+    /// The `index`th read of the reaction `number`'s round.
+    Read { number: u64, index: u32 },
+}
+
+#[actor(depends(Journal), spawns(ViewRunner))]
+impl Reactors {
+    /// Listens for the log's advances, asks its head, and subscribes to `Stop`.
+    fn begin(config: ReactorConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        turn.to(path::<Journal>(())).send(&Listen)?;
+        turn.to(path::<Journal>(())).ask(&GetHead, &Heading)?;
+        turn.subscribe::<Stop>();
+
+        Ok(Self {
+            config,
+            phase: Phase::Folding,
+            head: Seq::ZERO,
+            startup: Startup::Asking,
+            paging: Paging::Idle,
+            cursors: Cursors::new(),
+            depths: Depths::new(),
+            read: Seq::ZERO,
+            pending: VecDeque::new(),
+            barrier: Seq::ZERO,
+            step: Step::Idle,
+            views: BTreeMap::new(),
+            deployed: BTreeMap::new(),
+            bundles: BTreeMap::new(),
+            reactions: BTreeMap::new(),
+            forwards: BTreeMap::new(),
+            commits: VecDeque::new(),
+            lane: Lane::Idle,
+            next: 0,
+        })
+    }
+
+    /// Forwards the query to the view's runner, which answers it: unavailable at once when no such view is deployed.
+    #[request]
+    fn query_view(&mut self, query: QueryView, turn: &mut Turn<'_, Self>) -> Result<Later<ViewQueried>, Fault> {
+        let (held, later) = turn.hold();
+        let runner = self.views.get(&query.view).filter(|slot| slot.active().is_some()).map(|slot| slot.runner);
+        let Some(runner) = runner.filter(|_| self.phase != Phase::Stopping) else {
+            turn.answer(held, &ViewQueried::Unavailable)?;
+            return Ok(later);
+        };
+        let number = self.next;
+        self.next += 1;
+        turn.to(runner).ask(&query, &Asking::Forward { number })?;
+        self.forwards.insert(number, held);
+
+        Ok(later)
+    }
+
+    #[request]
+    fn describe_view_bundle(
+        &mut self,
+        DescribeViewBundle { bundle }: DescribeViewBundle,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Later<ViewBundleDescribed>, Fault> {
+        let (held, later) = turn.hold();
+        self.want_bundle(bundle.digest(), Waiter::DescribeViews(held), turn)?;
+
+        Ok(later)
+    }
+
+    #[request]
+    fn describe_reactor_bundle(
+        &mut self,
+        DescribeReactorBundle { bundle }: DescribeReactorBundle,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Later<ReactorBundleDescribed>, Fault> {
+        let (held, later) = turn.hold();
+        self.want_bundle(bundle.digest(), Waiter::DescribeReactors(held), turn)?;
+
+        Ok(later)
+    }
+
+    /// The log moved on: it is read up to its new head.
+    #[tell]
+    fn advanced(&mut self, Advanced { head }: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.head = self.head.max(head);
+
+        self.pump(turn)
+    }
+
+    #[tell]
+    fn view_reached(
+        &mut self,
+        ViewReached { name, seq }: ViewReached,
+        turn: &mut Turn<'_, Self, Child<ViewRunner>>,
+    ) -> Result<(), Fault> {
+        if let Some(slot) = self.views.get_mut(&name) {
+            slot.reached = slot.reached.max(seq);
+        }
+
+        turn.unguarded(|turn| self.pump(turn))
+    }
+
+    #[tell]
+    fn view_warmed(
+        &mut self,
+        ViewWarmed { name, view }: ViewWarmed,
+        turn: &mut Turn<'_, Self, Child<ViewRunner>>,
+    ) -> Result<(), Fault> {
+        if let Some(slot) = self.views.get_mut(&name)
+            && slot.warm == Warm::Warming(view)
+        {
+            slot.warm = Warm::Warmed(view);
+        }
+
+        turn.unguarded(|turn| self.pump(turn))
+    }
+
+    #[tell]
+    fn view_swapped(
+        &mut self,
+        swapped: ViewSwapped,
+        turn: &mut Turn<'_, Self, Child<ViewRunner>>,
+    ) -> Result<(), Fault> {
+        self.swapped(swapped);
+
+        turn.unguarded(|turn| self.pump(turn))
+    }
+
+    #[tell]
+    fn view_faulted(
+        &mut self,
+        faulted: ViewFaulted,
+        turn: &mut Turn<'_, Self, Child<ViewRunner>>,
+    ) -> Result<(), Fault> {
+        turn.unguarded(|turn| {
+            self.view_failed(&faulted, turn)?;
+
+            self.pump(turn)
+        })
+    }
+
+    /// The program is stopping: every reaction the root holds suspended is let go, and nothing more starts.
+    #[on]
+    fn stop(&mut self, _: Stop, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.phase = Phase::Stopping;
+        for reaction in mem::take(&mut self.reactions).into_values() {
+            release(reaction.stage, turn)?;
+        }
+
+        Ok(())
+    }
+
+    #[answer]
+    fn headed(
+        &mut self,
+        (answered, Heading): (Answered<HeadIs>, Heading),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Answered::Yes(HeadIs { head }) = answered else {
+            turn.log(aethereal_actor::Level::Error, format_args!("the journal did not answer the reactors their head"));
+            return Err(Fault::new(&Unheaded)?);
+        };
+        self.startup = Startup::At(head);
+        self.head = self.head.max(head);
+
+        self.pump(turn)
+    }
+
+    #[answer]
+    fn paged(
+        &mut self,
+        (answered, PagingLog): (Answered<EntriesRead>, PagingLog),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.page_read(answered, turn)?;
+
+        self.pump(turn)
+    }
+
+    #[answer]
+    fn appended(
+        &mut self,
+        (answered, Appending): (Answered<Appended>, Appending),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let appended = match answered {
+            Answered::Yes(appended) => appended,
+            Answered::No(_) => Appended::Failed,
+        };
+        self.landed(appended, turn)?;
+
+        self.pump(turn)
+    }
+
+    #[answer]
+    fn fetched(
+        &mut self,
+        (answered, fetching): (Answered<ArtifactRead>, Fetching),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let read = match answered {
+            Answered::Yes(read) => read,
+            Answered::No(_) => ArtifactRead::Failed,
+        };
+        match fetching {
+            Fetching::Set { seq } => self.set_read(seq, read, turn)?,
+            Fetching::Bundle { digest } => self.bundle_read(digest, read, turn)?,
+            Fetching::Read { number, index } => self.artifact_read(number, index, read, turn)?,
+        }
+
+        self.pump(turn)
+    }
+
+    #[answer]
+    fn reacted(
+        &mut self,
+        (answered, Reacting { number }): (Answered<Reacted>, Reacting),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.step_reaction(number, answered, turn)?;
+
+        self.pump(turn)
+    }
+
+    #[answer]
+    fn asked(
+        &mut self,
+        (answered, asking): (Answered<ViewQueried>, Asking),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        match asking {
+            Asking::Reaction { number, index } => self.query_answered(number, index, answered, turn)?,
+            Asking::Forward { number } => {
+                let Some(held) = self.forwards.remove(&number) else {
+                    return Ok(());
+                };
+                let queried = match answered {
+                    Answered::Yes(queried) => queried,
+                    Answered::No(_) => ViewQueried::Unavailable,
+                };
+                turn.answer(held, &queried)?;
+            }
+        }
+
+        self.pump(turn)
+    }
+}
+
+impl Reactors {
+    /// Reads the log on, moves the barrier as far as it goes, and appends what waits.
+    fn pump(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.follow(turn)?;
+        self.drive(turn)?;
+        self.append_next(turn)?;
+
+        // What the barrier took from `pending` may leave room for the next page.
+        self.follow(turn)
+    }
+}
+
+/// Lets go of the reaction `stage` holds suspended, when it holds one: given and carried by no mail, it is dropped as
+/// the turn ends, and with it all the reaction holds (ADR-0010).
+fn release(stage: Stage, turn: &mut Turn<'_, Reactors>) -> Result<(), Fault> {
+    match stage {
+        Stage::Reading { run, .. } | Stage::Querying { run, .. } => {
+            let _ = turn.give(run)?;
+        }
+        Stage::Stepping | Stage::Committing => {}
+    }
+
+    Ok(())
+}

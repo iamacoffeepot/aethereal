@@ -377,9 +377,11 @@ dependencies = [
 name = "aethereal-reactor"
 version = "0.1.0"
 dependencies = [
+ "aethereal-actor",
  "aethereal-data",
  "aethereal-journal",
  "aethereal-program",
+ "aethereal-substrate",
 ]
 
 [[package]]

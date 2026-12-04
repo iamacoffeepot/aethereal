@@ -17,8 +17,11 @@
 //! write for WebAssembly, beside the [`VIEW_SECTION_NAME`] or [`REACTOR_SECTION_NAME`] section declaring each. A host
 //! reads those back with [`read_view_manifest`] and [`read_reactor_manifest`].
 //!
-//! The crate depends on the data, journal, and program crates' vocabulary alone, without the actor runtime, so a view's
-//! or a reactor's module builds from them with only `guest`.
+//! The crate's core depends on the data, journal, and program crates' vocabulary alone, without the actor runtime, so a
+//! view's or a reactor's module builds from them with only `guest`. Its `host` feature, on by default, adds the host's
+//! side: the [`Reactors`] root, which deploys views and reactors from their head and runs them over the journal, the
+//! [`ViewRunner`] beneath it that keeps each view, and the [`ViewExecutor`] and [`ReactorExecutor`] its host serves
+//! their jobs.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -31,6 +34,8 @@ mod event;
 mod exchange;
 mod fold;
 pub mod guest;
+#[cfg(feature = "host")]
+mod host;
 mod manifest;
 mod name;
 mod reactor;
@@ -45,6 +50,17 @@ pub use event::{
     ReactorAdvanced, ReactorFault, ReactorFaultReason, ReactorRef, ReactorSet, ViewFault, ViewFaultReason, ViewRef,
 };
 pub use fold::{Cursors, FoldError};
+#[cfg(feature = "host")]
+pub use host::{
+    Advance, Appending, Asking, Deploy, DescribeReactorBundle, DescribeViewBundle, Fetching, FetchingView, FoldView,
+    Folded, FoldingView, Heading, InstanceQueried, LiveFold, LiveView, OpenView, Opened, OpenedView, OpeningView,
+    PagingLog, PagingView, QueryInstance, QueryView, QueryingView, Reacted, Reacting, ReactionLimits, ReactionResumed,
+    ReactorBundleDescribed, ReactorConfig, ReactorExecutionStep, ReactorExecutor, ReactorNeed, ReactorSettings,
+    Reactors, Replied, ResumeReaction, ResumeViewFold, Retire, StartReaction, SuspendedReaction, SuspendedReactor,
+    SuspendedViewFold, Swap, Unfit, Unfolded, Unheaded, Unput, ViewBundleDescribed, ViewConfig, ViewExecutor,
+    ViewFaulted, ViewFolded, ViewInstance, ViewLimits, ViewQueried, ViewReached, ViewRunner, ViewRunnerConfig,
+    ViewSwapped, ViewWarmed,
+};
 pub use manifest::{
     ManifestError, REACTOR_SECTION_NAME, ReactorBundleManifest, ReactorManifest, VIEW_SECTION_NAME, ViewBundleManifest,
     ViewManifest, read_reactor_manifest, read_view_manifest,
