@@ -52,6 +52,14 @@ impl NodeLayouts {
 
         self.nodes.get(index as usize) == Some(&theirs)
     }
+
+    /// Whether the node at `index` has the layout of `other`'s node at `other_index` (ignoring names and reference
+    /// protocols, ADR-0054, ADR-0066).
+    pub(super) fn matches_node(&self, index: u32, other: &SchemaNodes, other_index: u32) -> bool {
+        let theirs = self.classes.met_node_class(other, other_index);
+
+        theirs != UNMET && self.nodes.get(index as usize) == Some(&theirs)
+    }
 }
 
 /// A node with every name removed and each child replaced by its layout class.
@@ -154,6 +162,16 @@ impl Classes {
         }
 
         self.met_class(&nameless(schema.root(), &earlier, self.protocols))
+    }
+
+    fn met_node_class(&self, schema: &SchemaNodes, target: u32) -> u32 {
+        let mut classes = Vec::with_capacity(schema.earlier().len() + 1);
+        for node in schema.earlier() {
+            classes.push(self.met_class(&nameless(node, &classes, self.protocols)));
+        }
+        classes.push(self.met_class(&nameless(schema.root(), &classes, self.protocols)));
+
+        classes.get(target as usize).copied().unwrap_or(UNMET)
     }
 
     /// The number of `form`'s class when it was met, and [`UNMET`] otherwise.

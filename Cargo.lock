@@ -381,8 +381,8 @@ dependencies = [
  "aethereal-chassis-headless",
  "aethereal-data",
  "aethereal-files",
+ "aethereal-guest-build",
  "aethereal-substrate",
- "libm",
  "wasm-encoder 0.254.2",
  "wasmparser 0.254.2",
 ]

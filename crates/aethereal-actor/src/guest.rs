@@ -2193,6 +2193,180 @@ pub(crate) fn sent_proves(calls: &Calls, item: u32, source: ActorId, relying: &[
 /// and writes the section that declares them (ADR-0015). A guest's crate calls it once, at its root. Built for
 /// anything but WebAssembly, it emits nothing, so a native program can name the guest's types and spawn them from
 /// its blob.
+/// Emits the shared `aethereal` host imports, [`Calls`](crate::guest::Calls) builder, and 15 `aethereal_*` guest ABI
+/// exports for either static ([`guest!`](crate::guest!)) or runtime-registered ([`guest_dynamic!`](crate::guest_dynamic!))
+/// wasm32 guest modules (ADR-0015, ADR-0066).
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __guest_abi {
+    (calls_fn: $calls_fn:ident, made: $made:expr, calls: $calls:expr) => {
+        #[link(wasm_import_module = "aethereal")]
+        unsafe extern "C" {
+            safe fn aethereal_child(parent: u64, naming: u32, len: u32) -> u64;
+            safe fn aethereal_child_seat(id: u64) -> u64;
+            safe fn aethereal_has_made(id: u64) -> u32;
+            safe fn aethereal_resolve(path: u32, len: u32, seated: u32) -> u32;
+            safe fn aethereal_reach(path: u32, len: u32, kind: u64, seated: u32);
+            safe fn aethereal_reach_child(parent: u64, naming: u32, len: u32, kind: u64, seated: u32) -> u32;
+            safe fn aethereal_is_live(id: u64) -> u32;
+            safe fn aethereal_lists(id: u64, kinds: u32, len: u32) -> u32;
+            safe fn aethereal_sent_is(item: u32, actor_type: u64) -> u32;
+            safe fn aethereal_sent_proves(item: u32, source: u64, relying: u32, len: u32) -> u32;
+            safe fn aethereal_proves(turn: u32, by: u64, id: u64, relying: u32, len: u32) -> u32;
+            safe fn aethereal_reads(turn: u32, by: u64, id: u64, seat: u64, relying: u32, len: u32) -> u32;
+            safe fn aethereal_rely(turn: u32, by: u64, id: u64, relying: u32, len: u32);
+            safe fn aethereal_held(id: u64) -> u32;
+            safe fn aethereal_take_seat() -> u64;
+            safe fn aethereal_give_back_seat(seat: u64);
+            safe fn aethereal_spawn(spawning: u32, len: u32) -> u64;
+            safe fn aethereal_refusal(fault: u32);
+            safe fn aethereal_blob_len(engine: u32, bits: u64) -> u64;
+            safe fn aethereal_blob_read(engine: u32, bits: u64, at: u32);
+            safe fn aethereal_blob_hash(engine: u32, bits: u64, at: u32) -> u32;
+            safe fn aethereal_put(at: u32, len: u32, id: u32) -> u64;
+            safe fn aethereal_put_utf8(at: u32, len: u32, id: u32) -> u64;
+            safe fn aethereal_now() -> u64;
+            safe fn aethereal_wall_time() -> u64;
+            safe fn aethereal_runs_stage(stage: u64) -> u32;
+            safe fn aethereal_head(kind: u32, len: u32, blob: u32) -> u32;
+            safe fn aethereal_recent_len(since: u64) -> u32;
+            safe fn aethereal_engine_stats_len() -> u32;
+            safe fn aethereal_reply_read(at: u32);
+        }
+
+        fn __aethereal_put(bytes: &[u8]) -> Result<$crate::BlobId, $crate::Refused> {
+            $crate::guest::put_with(aethereal_put, bytes)
+        }
+
+        fn __aethereal_put_utf8(text: &str) -> Result<$crate::BlobId, $crate::Refused> {
+            $crate::guest::put_utf8_with(aethereal_put_utf8, text)
+        }
+
+        fn __aethereal_take() -> $crate::SeatNumber {
+            $crate::guest::given_seat(aethereal_take_seat())
+        }
+
+        fn __aethereal_give_back(seat: $crate::SeatNumber) {
+            aethereal_give_back_seat(seat.number());
+        }
+
+        const fn $calls_fn(made: &'static [&'static $crate::Declared]) -> $crate::guest::Calls {
+            $crate::guest::Calls {
+                child: aethereal_child,
+                child_seat: aethereal_child_seat,
+                has_made: aethereal_has_made,
+                resolve: aethereal_resolve,
+                reach: aethereal_reach,
+                reach_child: aethereal_reach_child,
+                is_live: aethereal_is_live,
+                lists: aethereal_lists,
+                sent_is: aethereal_sent_is,
+                sent_proves: aethereal_sent_proves,
+                proves: aethereal_proves,
+                reads: aethereal_reads,
+                rely: aethereal_rely,
+                held: aethereal_held,
+                take: __aethereal_take,
+                give_back: __aethereal_give_back,
+                spawn: aethereal_spawn,
+                refusal: aethereal_refusal,
+                made,
+                blob_len: aethereal_blob_len,
+                blob_read: aethereal_blob_read,
+                blob_hash: aethereal_blob_hash,
+                put: $crate::HostPuts { bytes: __aethereal_put, text: __aethereal_put_utf8 },
+                now: aethereal_now,
+                wall_time: aethereal_wall_time,
+                runs_stage: aethereal_runs_stage,
+                head: aethereal_head,
+                recent_len: aethereal_recent_len,
+                engine_stats_len: aethereal_engine_stats_len,
+                reply_read: aethereal_reply_read,
+            }
+        }
+
+        #[unsafe(no_mangle)]
+        extern "C" fn aethereal_read_limit(bytes: u32) {
+            $crate::guest::read_limit_at(bytes)
+        }
+
+        #[unsafe(no_mangle)]
+        extern "C" fn aethereal_pins() -> u64 {
+            $crate::guest::pins_out()
+        }
+
+        #[unsafe(no_mangle)]
+        extern "C" fn aethereal_holders() -> u64 {
+            $crate::guest::holders_out()
+        }
+
+        #[unsafe(no_mangle)]
+        extern "C" fn aethereal_end(handle: u32, why: u32) -> u64 {
+            $crate::guest::end_at($made, $calls, handle, why)
+        }
+
+        #[unsafe(no_mangle)]
+        extern "C" fn aethereal_drop(handle: u32) {
+            $crate::guest::drop_at(handle)
+        }
+
+        #[unsafe(no_mangle)]
+        extern "C" fn aethereal_inbox(len: u32) -> u32 {
+            $crate::guest::inbox(len)
+        }
+
+        #[unsafe(no_mangle)]
+        extern "C" fn aethereal_out() -> u64 {
+            $crate::guest::out()
+        }
+
+        #[unsafe(no_mangle)]
+        extern "C" fn aethereal_begin(of: u32, me: u64, seat: u64, len: u32) -> u32 {
+            $crate::guest::begin_at($made, $calls, of, me, seat, len)
+        }
+
+        #[unsafe(no_mangle)]
+        extern "C" fn aethereal_take_in(of: u32, me: u64, seat: u64, len: u32) -> u32 {
+            $crate::guest::take_in_at($made, of, me, seat, len)
+        }
+
+        #[unsafe(no_mangle)]
+        extern "C" fn aethereal_take_out(handle: u32) -> u64 {
+            $crate::guest::take_out_at(handle)
+        }
+
+        #[unsafe(no_mangle)]
+        extern "C" fn aethereal_turns(handle: u32, items: u32, len: u32, sent: u64) -> u64 {
+            $crate::guest::turns($made, $calls, handle, items, len, sent)
+        }
+
+        #[unsafe(no_mangle)]
+        extern "C" fn aethereal_upgrade(handle: u32) -> u32 {
+            $crate::guest::upgrade_at(handle)
+        }
+
+        #[unsafe(no_mangle)]
+        extern "C" fn aethereal_take_over(of: u32, me: u64, seat: u64, len: u32) -> u64 {
+            $crate::guest::take_over_at($made, of, me, seat, len)
+        }
+
+        #[unsafe(no_mangle)]
+        extern "C" fn aethereal_reread(handle: u32, len: u32) -> u64 {
+            $crate::guest::reread_at($calls, handle, len)
+        }
+    };
+}
+
+/// Exports the 15 `aethereal_*` guest ABI entry points and defines `pub fn $calls_fn(made) -> Calls` for a runtime
+/// whose actors are registered dynamically at module start (such as Quine, ADR-0066).
+#[macro_export]
+macro_rules! guest_dynamic {
+    (calls_fn: $calls_fn:ident, made: $made:expr, calls: $calls:expr) => {
+        #[cfg(target_family = "wasm")]
+        $crate::__guest_abi!(calls_fn: $calls_fn, made: $made, calls: $calls);
+    };
+}
+
 #[macro_export]
 macro_rules! guest {
     ($($actor:ty),+ $(,)?) => {
@@ -2210,159 +2384,9 @@ macro_rules! guest {
             #[used]
             static SECTION: [u8; LEN] = $crate::section::bytes::<LEN, ROOM>(TYPES);
             static MADE: &[$crate::guest::Type] = &[$($crate::guest::Type::of::<$actor>()),+];
+            static CALLS: $crate::guest::Calls = __aethereal_make_calls(TYPES);
 
-            #[link(wasm_import_module = "aethereal")]
-            unsafe extern "C" {
-                safe fn aethereal_child(parent: u64, naming: u32, len: u32) -> u64;
-                safe fn aethereal_child_seat(id: u64) -> u64;
-                safe fn aethereal_has_made(id: u64) -> u32;
-                safe fn aethereal_resolve(path: u32, len: u32, seated: u32) -> u32;
-                safe fn aethereal_reach(path: u32, len: u32, kind: u64, seated: u32);
-                safe fn aethereal_reach_child(parent: u64, naming: u32, len: u32, kind: u64, seated: u32) -> u32;
-                safe fn aethereal_is_live(id: u64) -> u32;
-                safe fn aethereal_lists(id: u64, kinds: u32, len: u32) -> u32;
-                safe fn aethereal_sent_is(item: u32, actor_type: u64) -> u32;
-                safe fn aethereal_sent_proves(item: u32, source: u64, relying: u32, len: u32) -> u32;
-                safe fn aethereal_proves(turn: u32, by: u64, id: u64, relying: u32, len: u32) -> u32;
-                safe fn aethereal_reads(turn: u32, by: u64, id: u64, seat: u64, relying: u32, len: u32) -> u32;
-                safe fn aethereal_rely(turn: u32, by: u64, id: u64, relying: u32, len: u32);
-                safe fn aethereal_held(id: u64) -> u32;
-                safe fn aethereal_take_seat() -> u64;
-                safe fn aethereal_give_back_seat(seat: u64);
-                safe fn aethereal_spawn(spawning: u32, len: u32) -> u64;
-                safe fn aethereal_refusal(fault: u32);
-                safe fn aethereal_blob_len(engine: u32, bits: u64) -> u64;
-                safe fn aethereal_blob_read(engine: u32, bits: u64, at: u32);
-                safe fn aethereal_blob_hash(engine: u32, bits: u64, at: u32) -> u32;
-                safe fn aethereal_put(at: u32, len: u32, id: u32) -> u64;
-                safe fn aethereal_put_utf8(at: u32, len: u32, id: u32) -> u64;
-                safe fn aethereal_now() -> u64;
-                safe fn aethereal_wall_time() -> u64;
-                safe fn aethereal_runs_stage(stage: u64) -> u32;
-                safe fn aethereal_head(kind: u32, len: u32, blob: u32) -> u32;
-                safe fn aethereal_recent_len(since: u64) -> u32;
-                safe fn aethereal_engine_stats_len() -> u32;
-                safe fn aethereal_reply_read(at: u32);
-            }
-
-            fn put(bytes: &[u8]) -> Result<$crate::BlobId, $crate::Refused> {
-                $crate::guest::put_with(aethereal_put, bytes)
-            }
-
-            fn put_utf8(text: &str) -> Result<$crate::BlobId, $crate::Refused> {
-                $crate::guest::put_utf8_with(aethereal_put_utf8, text)
-            }
-
-            fn take() -> $crate::SeatNumber {
-                $crate::guest::given_seat(aethereal_take_seat())
-            }
-
-            fn give_back(seat: $crate::SeatNumber) {
-                aethereal_give_back_seat(seat.number());
-            }
-
-            static CALLS: $crate::guest::Calls = $crate::guest::Calls {
-                child: aethereal_child,
-                child_seat: aethereal_child_seat,
-                has_made: aethereal_has_made,
-                resolve: aethereal_resolve,
-                reach: aethereal_reach,
-                reach_child: aethereal_reach_child,
-                is_live: aethereal_is_live,
-                lists: aethereal_lists,
-                sent_is: aethereal_sent_is,
-                sent_proves: aethereal_sent_proves,
-                proves: aethereal_proves,
-                reads: aethereal_reads,
-                rely: aethereal_rely,
-                held: aethereal_held,
-                take,
-                give_back,
-                spawn: aethereal_spawn,
-                refusal: aethereal_refusal,
-                made: TYPES,
-                blob_len: aethereal_blob_len,
-                blob_read: aethereal_blob_read,
-                blob_hash: aethereal_blob_hash,
-                put: $crate::HostPuts { bytes: put, text: put_utf8 },
-                now: aethereal_now,
-                wall_time: aethereal_wall_time,
-                runs_stage: aethereal_runs_stage,
-                head: aethereal_head,
-                recent_len: aethereal_recent_len,
-                engine_stats_len: aethereal_engine_stats_len,
-                reply_read: aethereal_reply_read,
-            };
-
-            #[unsafe(no_mangle)]
-            extern "C" fn aethereal_read_limit(bytes: u32) {
-                $crate::guest::read_limit_at(bytes)
-            }
-
-            #[unsafe(no_mangle)]
-            extern "C" fn aethereal_pins() -> u64 {
-                $crate::guest::pins_out()
-            }
-
-            #[unsafe(no_mangle)]
-            extern "C" fn aethereal_holders() -> u64 {
-                $crate::guest::holders_out()
-            }
-
-            #[unsafe(no_mangle)]
-            extern "C" fn aethereal_end(handle: u32, why: u32) -> u64 {
-                $crate::guest::end_at(MADE, &CALLS, handle, why)
-            }
-
-            #[unsafe(no_mangle)]
-            extern "C" fn aethereal_drop(handle: u32) {
-                $crate::guest::drop_at(handle)
-            }
-
-            #[unsafe(no_mangle)]
-            extern "C" fn aethereal_inbox(len: u32) -> u32 {
-                $crate::guest::inbox(len)
-            }
-
-            #[unsafe(no_mangle)]
-            extern "C" fn aethereal_out() -> u64 {
-                $crate::guest::out()
-            }
-
-            #[unsafe(no_mangle)]
-            extern "C" fn aethereal_begin(of: u32, me: u64, seat: u64, len: u32) -> u32 {
-                $crate::guest::begin_at(MADE, &CALLS, of, me, seat, len)
-            }
-
-            #[unsafe(no_mangle)]
-            extern "C" fn aethereal_take_in(of: u32, me: u64, seat: u64, len: u32) -> u32 {
-                $crate::guest::take_in_at(MADE, of, me, seat, len)
-            }
-
-            #[unsafe(no_mangle)]
-            extern "C" fn aethereal_take_out(handle: u32) -> u64 {
-                $crate::guest::take_out_at(handle)
-            }
-
-            #[unsafe(no_mangle)]
-            extern "C" fn aethereal_turns(handle: u32, items: u32, len: u32, sent: u64) -> u64 {
-                $crate::guest::turns(MADE, &CALLS, handle, items, len, sent)
-            }
-
-            #[unsafe(no_mangle)]
-            extern "C" fn aethereal_upgrade(handle: u32) -> u32 {
-                $crate::guest::upgrade_at(handle)
-            }
-
-            #[unsafe(no_mangle)]
-            extern "C" fn aethereal_take_over(of: u32, me: u64, seat: u64, len: u32) -> u64 {
-                $crate::guest::take_over_at(MADE, of, me, seat, len)
-            }
-
-            #[unsafe(no_mangle)]
-            extern "C" fn aethereal_reread(handle: u32, len: u32) -> u64 {
-                $crate::guest::reread_at(&CALLS, handle, len)
-            }
+            $crate::__guest_abi!(calls_fn: __aethereal_make_calls, made: MADE, calls: &CALLS);
         };
     };
 }

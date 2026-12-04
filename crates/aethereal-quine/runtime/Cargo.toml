@@ -6,7 +6,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 description = "Pre-compiled wasm32 runtime shell wrapped by Quine-compiled guest modules (ADR-0066)"
 
-# Built by `aethereal-quine`'s build script for wasm32-unknown-unknown, apart from the workspace, which excludes it.
+# Built by `aethereal-quine`'s build script via `aethereal-guest-build` for wasm32-unknown-unknown.
 
 [lib]
 crate-type = ["cdylib"]
@@ -14,7 +14,6 @@ crate-type = ["cdylib"]
 [dependencies]
 aethereal-actor = { path = "../../aethereal-actor", features = ["guest"] }
 aethereal-data = { path = "../../aethereal-data" }
-libm = { version = "0.2", default-features = false }
 
 [profile.release]
 opt-level = "z"

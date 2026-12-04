@@ -4,7 +4,7 @@
 //! and zero runtime instructions are rewritten), appends user-compiled types, functions, indirect-table `Elem`
 //! entries, passive `Data` segments (`memory.init` into `quine_rt_alloc`), a synthesized WASM `Start` function that
 //! registers each actor, the `"aethereal.declared"` custom section, and an optional WASM `"name"` custom section for
-//! readable stack traces.
+//! debug/test builds.
 
 use aethereal_actor::section;
 use aethereal_data::to_bytes;
@@ -24,9 +24,9 @@ use wasmparser::{ExternalKind, Parser, Payload, TypeRef, Validator};
 pub enum SpliceError {
     /// Failed to parse the embedded runtime WASM binary.
     ParseRuntime(String),
-    /// Required runtime section or export was missing from `quine_runtime.wasm`.
+    /// Required runtime section, table invariant, or export was missing from `quine_runtime.wasm`.
     MissingRuntimeItem(String),
-    /// Invalid splice plan (e.g. actor count mismatch or out-of-range function/type index).
+    /// Invalid splice plan (e.g. no actors, or out-of-range function/type index).
     InvalidPlan(String),
     /// Failed to encode `"aethereal.declared"` bytes.
     EncodeDeclared(String),
@@ -76,6 +76,7 @@ pub struct RuntimeExports {
     pub writer_write_bytes: u32,
     pub reader_read_bytes: u32,
     pub reader_remaining: u32,
+    pub old_field: u32,
     pub f32_round: u32,
     pub f64_round: u32,
     pub f32_min: u32,
@@ -128,6 +129,7 @@ impl RuntimeExports {
             writer_write_bytes: req("quine_rt_writer_write_bytes")?,
             reader_read_bytes: req("quine_rt_reader_read_bytes")?,
             reader_remaining: req("quine_rt_reader_remaining")?,
+            old_field: req("quine_rt_old_field")?,
             f32_round: req("quine_rt_f32_round")?,
             f64_round: req("quine_rt_f64_round")?,
             f32_min: req("quine_rt_f32_min")?,
@@ -150,7 +152,7 @@ impl RuntimeExports {
     }
 }
 
-/// Parsed, reusable template of `quine_runtime.wasm` ready for fast (<100 us) zero-linker splicing.
+/// Parsed, reusable template of `quine_runtime.wasm` ready for fast zero-linker splicing.
 #[derive(Debug, Clone)]
 pub struct RuntimeTemplate {
     raw_sections: BTreeMap<u8, Vec<u8>>,
@@ -170,16 +172,18 @@ pub struct SplicedFunction {
     pub added_type_index: u32,
     /// WASM function body.
     pub body: Function,
-    /// Optional human-readable name emitted into the WASM `"name"` custom section.
+    /// Optional human-readable name emitted into the WASM `"name"` custom section when `emit_names` is enabled.
     pub debug_name: Option<String>,
     /// Whether to assign a slot in `__indirect_function_table` (table 0) for `call_indirect` hooks.
     pub in_table: bool,
 }
 
-/// Hook table binding one declared actor (`SplicePlan::declared[actor_index]`) to appended function indices.
+/// Declaration and indirect-table hook bindings for one actor in a [`SplicePlan`].
 /// Every `Option<u32>` holds a 0-based index into `SplicePlan::functions` (which MUST have `in_table: true`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SplicedActor {
+    /// Wire actor declaration written into `"aethereal.declared"` and registered at module `start`.
+    pub declared: section::Made,
     /// Fixed actor state size in bytes (`0` for unit/zero-sized state).
     pub state_size: u32,
     /// Actor state alignment in bytes (clamped to `>= 1`).
@@ -191,13 +195,14 @@ pub struct SplicedActor {
     pub decode_state: Option<u32>,
     pub drop_state: Option<u32>,
     pub upgrade: Option<u32>,
+    pub take_over: Option<u32>,
 }
 
 /// Complete description of user code, data, and actor declarations to splice onto a [`RuntimeTemplate`].
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct SplicePlan {
-    /// Actor declarations written into `"aethereal.declared"` and registered at module `start`.
-    pub declared: Vec<section::Made>,
+    /// Declared actors and their indirect-table hook bindings.
+    pub actors: Vec<SplicedActor>,
     /// User-defined passive data blobs (e.g. UTF-8 string literals) appended after the declared-bytes segment.
     /// Passive segment index of `passive_data[i]` is `template.first_user_data_index() + i`.
     pub passive_data: Vec<Vec<u8>>,
@@ -206,8 +211,20 @@ pub struct SplicePlan {
     /// User functions appended to `Function` and `Code` sections.
     /// Absolute WASM function index of `functions[i]` is `template.first_user_func_index() + i`.
     pub functions: Vec<SplicedFunction>,
-    /// Hook bindings corresponding 1-to-1 with `declared`.
-    pub actors: Vec<SplicedActor>,
+    /// Whether to emit a WASM `"name"` custom section for user functions (defaults to `cfg!(debug_assertions)`).
+    pub emit_names: bool,
+}
+
+impl Default for SplicePlan {
+    fn default() -> Self {
+        Self {
+            actors: Vec::new(),
+            passive_data: Vec::new(),
+            types: Vec::new(),
+            functions: Vec::new(),
+            emit_names: cfg!(debug_assertions),
+        }
+    }
 }
 
 impl RuntimeTemplate {
@@ -295,6 +312,11 @@ impl RuntimeTemplate {
         if tables.is_empty() {
             return Err(SpliceError::MissingRuntimeItem(String::from("indirect function table (table 0)")));
         }
+        if tables[0].initial < 1 {
+            return Err(SpliceError::MissingRuntimeItem(String::from(
+                "indirect function table must reserve slot 0 for None hooks",
+            )));
+        }
 
         let exports = RuntimeExports::from_map(&func_exports)?;
 
@@ -340,25 +362,18 @@ impl RuntimeTemplate {
     ///
     /// Returns [`SpliceError::InvalidPlan`], [`SpliceError::EncodeDeclared`], or [`SpliceError::InvalidWasm`].
     pub fn splice(&self, plan: &SplicePlan) -> Result<Vec<u8>, SpliceError> {
-        if plan.declared.is_empty() {
+        if plan.actors.is_empty() {
             return Err(SpliceError::InvalidPlan(String::from("at least one actor must be declared")));
         }
-        if plan.declared.len() != plan.actors.len() {
-            return Err(SpliceError::InvalidPlan(format!(
-                "declared count ({}) does not match actor hook count ({})",
-                plan.declared.len(),
-                plan.actors.len(),
-            )));
-        }
 
-        let declared_bytes = to_bytes(&plan.declared).map_err(|err| SpliceError::EncodeDeclared(err.to_string()))?;
+        let declared: Vec<section::Made> = plan.actors.iter().map(|actor| actor.declared.clone()).collect();
+        let declared_bytes = to_bytes(&declared).map_err(|err| SpliceError::EncodeDeclared(err.to_string()))?;
 
         let first_user_fn = self.first_user_func_index();
         let added_user_fns = u32::try_from(plan.functions.len())
             .map_err(|_| SpliceError::InvalidPlan(String::from("too many funcs")))?;
         let fn_start = first_user_fn + added_user_fns;
 
-        // 1. Append user types + synthesized `() -> ()` start type.
         let added_type_count =
             u32::try_from(plan.types.len()).map_err(|_| SpliceError::InvalidPlan(String::from("too many types")))?;
         let ty_start = self.type_count + added_type_count;
@@ -374,11 +389,9 @@ impl RuntimeTemplate {
             strip_vec_header(&added_types_bytes)?,
         )?;
 
-        // 2. Assign table slots, grow table 0, and append active Element segment.
         let TableSplice { fn_table_slots, table_section, elem_payload } =
             self.build_table_and_elements(plan, first_user_fn, added_type_count)?;
 
-        // 3. Append user functions + `quine_start` to `Function` and `Code` sections.
         let mut added_funcs = FunctionSection::new();
         for func in &plan.functions {
             added_funcs.function(self.type_count + func.added_type_index);
@@ -404,7 +417,6 @@ impl RuntimeTemplate {
             strip_vec_header(&added_code_bytes)?,
         )?;
 
-        // 4. Append passive Data segments: `[declared_bytes, passive_data...]`.
         let added_data_count = 1 + u32::try_from(plan.passive_data.len())
             .map_err(|_| SpliceError::InvalidPlan(String::from("too many passive data segments")))?;
         let mut added_data = DataSection::new();
@@ -419,8 +431,11 @@ impl RuntimeTemplate {
             strip_section_len(&added_data_bytes)?.to_vec()
         };
 
-        // 5. Build optional WASM `"name"` custom section and assemble canonical module.
-        let name_section = build_name_section(first_user_fn, &plan.functions, fn_start);
+        let name_section = if plan.emit_names {
+            build_name_section(first_user_fn, &plan.functions, fn_start)
+        } else {
+            None
+        };
         let wasm = self.assemble_module(
             &type_payload,
             &func_payload,
@@ -567,12 +582,11 @@ impl RuntimeTemplate {
         let decl_len = u32::try_from(declared_bytes.len())
             .map_err(|_| SpliceError::InvalidPlan(String::from("aethereal.declared exceeds u32")))?;
 
-        let mut f = Function::new([(1, ValType::I32)]); // local 0: ptr to declared bytes buffer
+        let mut f = Function::new([(1, ValType::I32)]);
         if let Some(old_start) = self.existing_start {
             f.instruction(&Ins::Call(old_start));
         }
 
-        // Copy passive segment `declared_data_index()` into linear memory via `quine_rt_alloc` + `memory.init`.
         f.instruction(&Ins::I32Const(decl_len.cast_signed()));
         f.instruction(&Ins::I32Const(1));
         f.instruction(&Ins::Call(self.exports.alloc));
@@ -615,6 +629,7 @@ impl RuntimeTemplate {
             f.instruction(&Ins::I32Const(resolve_slot(actor.decode_state, "decode_state")?));
             f.instruction(&Ins::I32Const(resolve_slot(actor.drop_state, "drop_state")?));
             f.instruction(&Ins::I32Const(resolve_slot(actor.upgrade, "upgrade")?));
+            f.instruction(&Ins::I32Const(resolve_slot(actor.take_over, "take_over")?));
             f.instruction(&Ins::Call(self.exports.register_actor));
         }
 
@@ -625,7 +640,6 @@ impl RuntimeTemplate {
     }
 }
 
-/// Outputs of growing table 0 and building the appended active element segment.
 struct TableSplice {
     fn_table_slots: Vec<Option<u32>>,
     table_section: TableSection,
@@ -697,7 +711,7 @@ fn append_vec_section(raw_existing: &[u8], added_count: u32, added_bytes: &[u8])
     Ok(out)
 }
 
-/// Builds a WASM `"name"` custom section payload (subsection id `1`: function names) for spliced functions.
+/// Builds a WASM `"name"` custom section payload (subsection id `1`: function names) for spliced user functions.
 fn build_name_section(first_user_fn: u32, functions: &[SplicedFunction], fn_start: u32) -> Option<Vec<u8>> {
     let mut entries: Vec<(u32, &str)> = Vec::new();
     for (idx, func) in functions.iter().enumerate() {
@@ -707,11 +721,10 @@ fn build_name_section(first_user_fn: u32, functions: &[SplicedFunction], fn_star
             entries.push((first_user_fn + offset, name.as_str()));
         }
     }
-    entries.push((fn_start, "quine::start"));
-
     if entries.is_empty() {
         return None;
     }
+    entries.push((fn_start, "quine::start"));
 
     let mut sub = Vec::new();
     encode_uleb(u32::try_from(entries.len()).ok()?, &mut sub);
@@ -722,7 +735,7 @@ fn build_name_section(first_user_fn: u32, functions: &[SplicedFunction], fn_star
     }
 
     let mut payload = Vec::with_capacity(sub.len() + 6);
-    payload.push(1); // function name subsection id
+    payload.push(1);
     encode_uleb(u32::try_from(sub.len()).ok()?, &mut payload);
     payload.extend_from_slice(&sub);
     Some(payload)

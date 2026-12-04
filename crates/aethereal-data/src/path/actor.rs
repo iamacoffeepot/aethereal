@@ -56,6 +56,19 @@ impl ActorPath {
         Self(Cow::Borrowed(path))
     }
 
+    /// Parses `path` at runtime, checking the same conformance rules as [`Self::new`] (ADR-0008, ADR-0066).
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidActorPath`] when `path` does not conform or exceeds [`Self::MAX_DEPTH`].
+    pub fn parse(path: &str) -> Result<Self, InvalidActorPath> {
+        if conforms(path.as_bytes()) {
+            Ok(Self(Cow::Owned(String::from(path))))
+        } else {
+            Err(InvalidActorPath)
+        }
+    }
+
     /// The path of the root `root` names.
     #[must_use]
     pub fn from_root(root: &PathSegment) -> Self {
@@ -203,6 +216,18 @@ impl fmt::Display for PathTooDeep {
 }
 
 impl Error for PathTooDeep {}
+
+/// A string passed to [`ActorPath::parse`] did not conform to ADR-0008's path syntax or depth limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidActorPath;
+
+impl fmt::Display for InvalidActorPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("actor path does not conform to segment syntax or depth limit")
+    }
+}
+
+impl Error for InvalidActorPath {}
 
 #[cfg(test)]
 mod tests {

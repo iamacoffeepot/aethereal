@@ -3,9 +3,10 @@
 //! Populated directly from compiled Rust metadata (`KindDescription::of::<K>()`, `ActorDescription::of::<A>()`,
 //! `ProtocolDescription::of::<P>()`) with zero hand-maintained mirrors:
 //!
-//! - Indexes every kind by `KindId`, `KindName`, full Rust `type_name`, and `(crate_name, short_name)`.
-//! - Resolves `use crate_name::TypeName` (and qualified module paths) directly against registered `type_name`s without
-//!   snake-case guessing, explicitly rejecting ambiguous duplicate short names within a crate.
+//! - Indexes every kind by `KindId`, `KindName`, exact Rust `type_name::<K>()` (preserving generic parameters so
+//!   distinct instantiations never collide), and non-generic `(crate_name, short_name)`.
+//! - Resolves `use crate_name::TypeName` (2-segment crate-root re-exports) or exact full `type_name` paths without
+//!   snake-case guessing or partial-suffix matching, refusing ambiguous duplicate short names within a crate.
 //! - Registering one actor via [`KindCatalog::register_actor`] transitively pulls in its actor state, `Config`, and
 //!   every message, answer, stage, and context kind its handlers touch.
 //! - [`KindCatalog::validate`] verifies completeness so no registered declaration references an unknown 64-bit
@@ -64,12 +65,12 @@ pub struct CatalogActor {
     pub id: KindId,
     /// Wire actor kind name.
     pub name: KindName,
-    /// Exact Rust type name of the actor struct.
-    pub type_name: TypeName,
+    /// Exact Rust type name of the actor struct, when registered via `register_actor`.
+    pub type_name: Option<TypeName>,
     /// `A::Config` kind id.
     pub config: KindId,
-    /// `A::Key` concrete Rust type name.
-    pub key: TypeName,
+    /// `A::Key` concrete Rust type name, when registered via `register_actor`.
+    pub key: Option<TypeName>,
     /// Handler kind/answer pairs in declaration order.
     pub handlers: Vec<CatalogHandler>,
 }
@@ -90,7 +91,8 @@ pub enum ResolveError {
     InvalidPath { path: String },
     /// No registered kind matched the requested path.
     NotFound { path: String },
-    /// Multiple distinct kinds in the same crate share the requested short type name; caller must qualify the module.
+    /// Multiple distinct kinds in the same crate share the requested short type name; caller must use the exact
+    /// module-qualified path.
     Ambiguous { path: String, candidates: Vec<String> },
 }
 
@@ -111,25 +113,25 @@ impl Error for ResolveError {}
 /// Integrity error reported by [`KindCatalog::validate`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CatalogError {
+    /// A registered actor's state kind id is missing from the catalog.
+    MissingActorKind { actor: KindName, id: KindId },
     /// A registered actor's config kind id is missing from the catalog.
     MissingConfigKind { actor: KindName, config: KindId },
     /// A handler on a registered actor references a mail/stage/answer/context kind id missing from the catalog.
     MissingHandlerKind { actor: KindName, kind: KindId },
-    /// A handler on a registered protocol references a kind id missing from the catalog.
-    MissingProtocolKind { protocol: String, kind: KindId },
 }
 
 impl fmt::Display for CatalogError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::MissingActorKind { actor, id } => {
+                write!(f, "actor `{actor}` references unregistered state kind {id:?}")
+            }
             Self::MissingConfigKind { actor, config } => {
                 write!(f, "actor `{actor}` references unregistered config kind {config:?}")
             }
             Self::MissingHandlerKind { actor, kind } => {
                 write!(f, "actor `{actor}` references unregistered handler kind {kind:?}")
-            }
-            Self::MissingProtocolKind { protocol, kind } => {
-                write!(f, "protocol `{protocol}` references unregistered kind {kind:?}")
             }
         }
     }
@@ -162,12 +164,12 @@ impl KindCatalog {
         self
     }
 
-    /// Registers a [`KindDescription`] directly (used internally for transitive actor/protocol expansion).
+    /// Registers a [`KindDescription`] directly (used for transitive actor/protocol expansion).
     pub fn register_kind_description(&mut self, desc: &KindDescription) -> &mut Self {
         let entry = CatalogKind::from_description(desc);
         let id = entry.id;
-        let full_type = normalize_type_name(entry.type_name.as_str());
-        if let Some((crate_name, short_name)) = split_crate_and_short(&full_type) {
+        let full_type = entry.type_name.as_str().to_owned();
+        if let Some((crate_name, short_name)) = split_non_generic_crate_and_short(&full_type) {
             self.by_crate_short.entry((crate_name, short_name)).or_default().insert(id);
         }
         self.by_name.insert(entry.name.clone(), id);
@@ -198,17 +200,47 @@ impl KindCatalog {
         }
 
         let actor_id = desc.actor.id;
-        let full_type = normalize_type_name(desc.actor.type_name.as_str());
-        self.actors_by_type.insert(full_type, actor_id);
+        self.actors_by_type.insert(desc.actor.type_name.as_str().to_owned(), actor_id);
         self.actors_by_id.insert(
             actor_id,
             CatalogActor {
                 declared: desc.declared,
                 id: actor_id,
                 name: desc.actor.name.clone(),
-                type_name: desc.actor.type_name,
+                type_name: Some(desc.actor.type_name),
                 config: desc.config.id,
-                key: desc.key,
+                key: Some(desc.key),
+                handlers,
+            },
+        );
+        self
+    }
+
+    /// Registers a raw engine [`Declared`] without transitively inserting its referenced kinds (e.g. a guest actor
+    /// loaded from an `"aethereal.declared"` section). Call [`Self::validate`] to verify all referenced `KindId`s are
+    /// present in the catalog.
+    pub fn register_declared(&mut self, declared: &'static Declared) -> &mut Self {
+        let handlers = declared
+            .handlers()
+            .iter()
+            .map(|handler| match *handler {
+                Handler::Kind { kind, answer } => CatalogHandler { mail: Some(kind), answer: answer.id() },
+                Handler::Answer { kind, context } => CatalogHandler { mail: Some(kind), answer: Some(context) },
+                Handler::Stage(kind) => CatalogHandler { mail: Some(kind), answer: None },
+                Handler::Ended | Handler::Others => CatalogHandler { mail: None, answer: None },
+            })
+            .collect();
+
+        let id = declared.id();
+        self.actors_by_id.insert(
+            id,
+            CatalogActor {
+                declared,
+                id,
+                name: declared.name().clone(),
+                type_name: None,
+                config: declared.config(),
+                key: None,
                 handlers,
             },
         );
@@ -232,8 +264,8 @@ impl KindCatalog {
                 answer: handler.answer.as_ref().map(|kind| kind.id),
             });
         }
-        let full_type = normalize_type_name(desc.type_name.as_str());
-        self.protocols_by_type.insert(full_type, CatalogProtocol { type_name: desc.type_name, handlers });
+        self.protocols_by_type
+            .insert(desc.type_name.as_str().to_owned(), CatalogProtocol { type_name: desc.type_name, handlers });
         self
     }
 
@@ -259,6 +291,13 @@ impl KindCatalog {
         self.by_id.get(id)
     }
 
+    /// Looks up a registered kind by its exact Rust [`TypeName`].
+    #[must_use]
+    pub fn get_by_type(&self, type_name: TypeName) -> Option<&CatalogKind> {
+        let id = self.by_full_type.get(type_name.as_str())?;
+        self.by_id.get(id)
+    }
+
     /// Looks up a registered actor by wire [`KindId`].
     #[must_use]
     pub fn actor_by_id(&self, id: KindId) -> Option<&CatalogActor> {
@@ -268,22 +307,24 @@ impl KindCatalog {
     /// Looks up a registered actor by Rust [`TypeName`].
     #[must_use]
     pub fn actor_by_type(&self, type_name: TypeName) -> Option<&CatalogActor> {
-        let id = self.actors_by_type.get(&normalize_type_name(type_name.as_str()))?;
+        let id = self.actors_by_type.get(type_name.as_str())?;
         self.actors_by_id.get(id)
     }
 
     /// Looks up a registered protocol by Rust [`TypeName`].
     #[must_use]
     pub fn protocol_by_type(&self, type_name: TypeName) -> Option<&CatalogProtocol> {
-        self.protocols_by_type.get(&normalize_type_name(type_name.as_str()))
+        self.protocols_by_type.get(type_name.as_str())
     }
 
-    /// Resolves a Rust `use` path (e.g. `&["aethereal_files", "ReadFile"]` or
-    /// `&["aethereal_overlay", "ticket", "Paint"]`) against registered kinds' recorded `type_name::<K>()`.
+    /// Resolves a Rust `use` path against registered kinds' recorded `type_name::<K>()`:
     ///
-    /// - First checks for an exact full-path match (`path.join("::")`).
-    /// - Otherwise resolves by `(crate_name, short_type_name)`, returning [`ResolveError::Ambiguous`] if multiple
-    ///   distinct kinds in that crate share the same short type name.
+    /// - First checks for an exact full-path match (`segments.join("::")`), which is always unambiguous.
+    /// - For a 2-segment crate-root import (`&["crate_name", "TypeName"]`), resolves by `(crate_name, TypeName)` across
+    ///   non-generic kinds in that crate, returning [`ResolveError::Ambiguous`] if multiple distinct kinds share the
+    ///   same short name.
+    /// - Multi-segment paths that do not match an exact full `type_name` are rejected with [`ResolveError::NotFound`]
+    ///   so Quine never accepts a module path that `rustc` rejects.
     ///
     /// # Errors
     ///
@@ -294,40 +335,27 @@ impl KindCatalog {
             return Err(ResolveError::InvalidPath { path: joined });
         }
 
-        // 1. Exact full type_name match (always unambiguous).
         if let Some(id) = self.by_full_type.get(&joined)
             && let Some(kind) = self.by_id.get(id)
         {
             return Ok(kind);
         }
 
-        // 2. Suffix-qualified match when the user writes a partial module path inside a crate
-        //    (e.g. `my_crate::sub::Type` matching `my_crate::inner::sub::Type`), or `(crate, Type)`.
-        let crate_name = segments[0];
-        let short_name = segments[segments.len() - 1];
-        let Some(ids) = self.by_crate_short.get(&(crate_name.to_owned(), short_name.to_owned())) else {
+        if segments.len() != 2 {
+            return Err(ResolveError::NotFound { path: joined });
+        }
+
+        let key = (segments[0].to_owned(), segments[1].to_owned());
+        let Some(ids) = self.by_crate_short.get(&key) else {
             return Err(ResolveError::NotFound { path: joined });
         };
 
-        let matching: Vec<&CatalogKind> = if segments.len() == 2 {
-            ids.iter().filter_map(|id| self.by_id.get(id)).collect()
-        } else {
-            let suffix = format!("::{}", segments[1..].join("::"));
-            ids.iter()
-                .filter_map(|id| self.by_id.get(id))
-                .filter(|kind| {
-                    let norm = normalize_type_name(kind.type_name.as_str());
-                    norm == joined || (norm.starts_with(crate_name) && norm.ends_with(&suffix))
-                })
-                .collect()
-        };
-
+        let matching: Vec<&CatalogKind> = ids.iter().filter_map(|id| self.by_id.get(id)).collect();
         match matching.as_slice() {
             [] => Err(ResolveError::NotFound { path: joined }),
             [only] => Ok(*only),
             many => {
-                let mut candidates: Vec<String> =
-                    many.iter().map(|kind| normalize_type_name(kind.type_name.as_str())).collect();
+                let mut candidates: Vec<String> = many.iter().map(|kind| kind.type_name.as_str().to_owned()).collect();
                 candidates.sort();
                 Err(ResolveError::Ambiguous { path: joined, candidates })
             }
@@ -352,16 +380,19 @@ impl KindCatalog {
         self.protocols_by_type.len()
     }
 
-    /// Verifies that every `KindId` referenced by every registered actor's `Declared` handlers and config and every
-    /// registered protocol exists in this catalog.
+    /// Verifies that every `KindId` referenced by every registered actor's `Declared` state, config, and handlers
+    /// exists in this catalog.
     ///
     /// # Errors
     ///
-    /// Returns every missing `KindId` reference found across all registered actors and protocols.
+    /// Returns every missing `KindId` reference found across all registered actors.
     pub fn validate(&self) -> Result<(), Vec<CatalogError>> {
         let mut errors = Vec::new();
 
         for actor in self.actors_by_id.values() {
+            if !self.by_id.contains_key(&actor.id) {
+                errors.push(CatalogError::MissingActorKind { actor: actor.name.clone(), id: actor.id });
+            }
             if !self.by_id.contains_key(&actor.config) {
                 errors.push(CatalogError::MissingConfigKind { actor: actor.name.clone(), config: actor.config });
             }
@@ -395,27 +426,6 @@ impl KindCatalog {
             }
         }
 
-        for protocol in self.protocols_by_type.values() {
-            for handler in &protocol.handlers {
-                if let Some(kind) = handler.mail
-                    && !self.by_id.contains_key(&kind)
-                {
-                    errors.push(CatalogError::MissingProtocolKind {
-                        protocol: protocol.type_name.as_str().to_owned(),
-                        kind,
-                    });
-                }
-                if let Some(kind) = handler.answer
-                    && !self.by_id.contains_key(&kind)
-                {
-                    errors.push(CatalogError::MissingProtocolKind {
-                        protocol: protocol.type_name.as_str().to_owned(),
-                        kind,
-                    });
-                }
-            }
-        }
-
         if errors.is_empty() {
             Ok(())
         } else {
@@ -424,15 +434,15 @@ impl KindCatalog {
     }
 }
 
-/// Strips generic arguments (if any) from a `core::any::type_name::<T>()` string for crate/path indexing.
-fn normalize_type_name(raw: &str) -> String {
-    raw.split('<').next().unwrap_or(raw).trim().to_owned()
-}
-
-/// Splits a normalized Rust path `"crate_name::mod::Type"` into `("crate_name", "Type")`.
-fn split_crate_and_short(normalized: &str) -> Option<(String, String)> {
-    let (first, _) = normalized.split_once("::")?;
-    let (_, last) = normalized.rsplit_once("::")?;
+/// Splits a non-generic Rust path `"crate_name::mod::Type"` into `("crate_name", "Type")`.
+/// Returns `None` for generic instantiations (containing `<`) so distinct instantiations never collide under one
+/// crate-short key.
+fn split_non_generic_crate_and_short(full: &str) -> Option<(String, String)> {
+    if full.contains('<') {
+        return None;
+    }
+    let (first, _) = full.split_once("::")?;
+    let (_, last) = full.rsplit_once("::")?;
     if first.is_empty() || last.is_empty() {
         return None;
     }

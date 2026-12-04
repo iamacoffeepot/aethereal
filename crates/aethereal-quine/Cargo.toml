@@ -9,10 +9,11 @@ description = "Quine: in-process compiler, runtime splicer, and kind catalog for
 [dependencies]
 aethereal-actor = { path = "../aethereal-actor" }
 aethereal-data = { path = "../aethereal-data" }
-# Listed alongside runtime's dependencies so workspace affected-package selection tracks libm changes cleanly.
-libm = { workspace = true }
 wasm-encoder = "=0.254.2"
 wasmparser = { version = "=0.254.2", default-features = false, features = ["validate", "features"] }
+
+[build-dependencies]
+aethereal-guest-build = { path = "../aethereal-guest-build" }
 
 [dev-dependencies]
 aethereal-files = { path = "../aethereal-files" }

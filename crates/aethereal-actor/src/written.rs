@@ -146,6 +146,28 @@ impl Written {
         self.read_with(limit, Refs::Refused)
     }
 
+    /// Reads carried state with a custom [`Reader<Within>`] callback, preserving blob pins, carried protocol
+    /// references, and held-debt accounting (ADR-0054, ADR-0066).
+    ///
+    /// # Errors
+    ///
+    /// What `read` fails with, or [`DecodeError::TrailingBytes`] when unread bytes remain.
+    pub fn read_carried<T>(
+        &self,
+        limit: usize,
+        read: impl FnOnce(&mut Reader<'_, Within>) -> Result<T, DecodeError>,
+    ) -> Result<T, DecodeError> {
+        self.reading(limit, Refs::Carried, |reader| {
+            let value = read(reader)?;
+            let count = reader.input().len();
+            if count == 0 {
+                Ok(value)
+            } else {
+                Err(DecodeError::TrailingBytes { count })
+            }
+        })
+    }
+
     /// The value read back as `T`, as [`Self::read`] reads it, each protocol reference in it done with as `refs` says
     /// (ADR-0054).
     ///
