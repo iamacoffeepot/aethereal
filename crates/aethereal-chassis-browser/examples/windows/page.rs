@@ -366,8 +366,8 @@ impl Scene {
         let position = Attribute { location: 0, format: VertexFormat::Float32x2, offset: 0 };
         let shade = CreateProgram {
             wgsl,
-            vertex: String::from("place"),
-            fragment: String::from("shade"),
+            vertex: text!("place"),
+            fragment: text!("shade"),
             layout: VertexLayout { stride: 8, attributes: vec![position] },
             instances: PerInstance::Records(record()),
             bindings: vec![Binding { group: 0, binding: 0, kind: BindingKind::Uniform { bytes: 16 } }],

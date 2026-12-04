@@ -23,6 +23,7 @@ mod tests;
 
 use crate::host::check::program;
 use crate::program::{ProgramRefused, Stage};
+use aethereal_data::{Str, text};
 use naga::back::wgsl::{WriterFlags, write_string};
 use naga::valid::{Capabilities, ValidationFlags, Validator};
 use naga::{
@@ -187,10 +188,10 @@ pub fn picked(wgsl: &str, (vertex, fragment): (&str, &str), group: u32) -> Resul
     }
     let info = Validator::new(ValidationFlags::all(), Capabilities::empty())
         .validate(&module)
-        .map_err(|error| ProgramRefused::Invalid { message: error.emit_to_string(&source) })?;
+        .map_err(|error| ProgramRefused::Invalid { message: Str::from_owned(error.emit_to_string(&source)) })?;
 
     write_string(&module, &info, WriterFlags::empty())
-        .map_err(|error| ProgramRefused::Invalid { message: error.to_string() })
+        .map_err(|error| ProgramRefused::Invalid { message: text!("{error}") })
 }
 
 /// The step's function `name` in `module`: refused when the module's own WGSL holds one by its name.
@@ -198,7 +199,7 @@ fn function(module: &Module, name: &str) -> Result<Handle<Function>, ProgramRefu
     module
         .functions
         .fetch_if(|function| function.name.as_deref() == Some(name))
-        .ok_or_else(|| ProgramRefused::Invalid { message: format!("`{name}` is the renderer's") })
+        .ok_or_else(|| ProgramRefused::Invalid { message: text!("`{name}` is the renderer's") })
 }
 
 /// Where a vertex stage writes its position.
@@ -216,7 +217,7 @@ enum Placed {
 /// does.
 fn shifted(types: &UniqueArena<Type>, function: &mut Function, shift: Handle<Function>) -> Result<(), ProgramRefused> {
     let placed = placed(types, function)
-        .ok_or_else(|| ProgramRefused::Invalid { message: String::from("the vertex stage writes no position") })?;
+        .ok_or_else(|| ProgramRefused::Invalid { message: text!("the vertex stage writes no position") })?;
     let Function { expressions, body, .. } = function;
     rewrite_returns(body, |value| {
         let Some(value) = value else {

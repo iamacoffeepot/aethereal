@@ -3,7 +3,7 @@
 
 use crate::program::{Binding, ProgramRefused};
 use aethereal_actor::Bytes;
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, Str};
 
 /// Asks the renderer for a compute program: the compute stage `entry` of the WGSL the blob `wgsl` holds as UTF-8,
 /// binding what `bindings` lists, storage to read or to write. Answered with [`Computed`].
@@ -14,7 +14,7 @@ use aethereal_data::{Bound, Plain};
 #[kind(name = "aether.render.create_compute")]
 pub struct CreateCompute {
     pub wgsl: Bytes,
-    pub entry: String,
+    pub entry: Str,
     pub bindings: Vec<Binding>,
 }
 

@@ -4,6 +4,7 @@
 
 use super::path::Scanner;
 use crate::mark::MarkRefused;
+use aethereal_data::text;
 
 /// What an element's `fill` says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,12 +34,12 @@ pub fn paint(value: &str) -> Result<Paint, MarkRefused> {
     }
     let server = trimmed.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("url("));
     if server {
-        return Err(MarkRefused::UnsupportedAttribute(format!("fill={value}")));
+        return Err(MarkRefused::UnsupportedAttribute(text!("fill={value}")));
     }
     let lower = trimmed.to_ascii_lowercase();
     let colour = lower == "currentcolor" || is_hex(&lower) || is_functional(&lower) || is_named(&lower);
     if !colour {
-        return Err(MarkRefused::InvalidAttribute(format!("fill={value}")));
+        return Err(MarkRefused::InvalidAttribute(text!("fill={value}")));
     }
 
     Ok(Paint::Filled)

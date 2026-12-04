@@ -7,7 +7,7 @@ use crate::program::{Binding, Blend, ProgramId, ProgramRefused};
 use crate::shape::Shape;
 use aethereal_actor::Bytes;
 use aethereal_data::{
-    Bare, Bound, Boundary, Decode, DecodeError, Element, Encode, EncodeError, Plain, Reader, Schema, Writer,
+    Bare, Bound, Boundary, Decode, DecodeError, Element, Encode, EncodeError, Plain, Reader, Schema, Str, Writer,
 };
 use core::fmt::{self, Debug, Formatter};
 use core::marker::PhantomData;
@@ -29,7 +29,7 @@ use core::marker::PhantomData;
 #[kind(name = "aether.render.create_effect")]
 pub struct CreateEffect {
     pub wgsl: Bytes,
-    pub fragment: String,
+    pub fragment: Str,
     pub reads: Vec<Read>,
     pub bindings: Vec<Binding>,
     pub blend: Blend,

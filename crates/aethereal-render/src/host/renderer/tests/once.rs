@@ -5,6 +5,7 @@
 use super::runs::{dispatched, runs};
 use super::*;
 use crate::dispatch::{CreateDispatch, Dispatch, Invocations, Runs};
+use aethereal_data::text;
 
 /// A compute program that counts up each element of the field it writes, in workgroups of 64.
 const COUNT: &str = "
@@ -22,7 +23,7 @@ fn count(@builtin(global_invocation_id) at: vec3<u32>) {
 pub(super) fn counting(gpu: &Gpu, kept: &mut Kept, maker: ActorId) -> (ComputeId, StorageId) {
     let create = CreateCompute {
         wgsl: blob(),
-        entry: String::from("count"),
+        entry: text!("count"),
         bindings: vec![Binding {
             group: 0,
             binding: 0,

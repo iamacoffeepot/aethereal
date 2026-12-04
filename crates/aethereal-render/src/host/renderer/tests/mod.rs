@@ -64,8 +64,8 @@ use crate::stats::FrameDrawing;
 
 use crate::host::text::faces::tests::faces;
 use crate::texture::TextureFormat;
-use aethereal_data::Plain;
 use aethereal_data::{Budget, from_bytes};
+use aethereal_data::{Plain, Str, text};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_window::{KeysEntry, KeysListed};
 
@@ -181,7 +181,7 @@ fn an_effect_binding_a_sampler_none_has_made_is_made_and_drawn() {
 
     let create = CreateEffect {
         wgsl: blob(),
-        fragment: String::from("composite"),
+        fragment: text!("composite"),
         reads: vec![Read::Float],
         bindings: vec![Binding { group: 1, binding: 0, kind: BindingKind::Sampler }],
         blend: Blend::Opaque,
@@ -307,7 +307,7 @@ fn a_frame_begun_by_an_effect_that_reads_nothing_is_made_and_drawn_from_black() 
 
     let create = CreateEffect {
         wgsl: blob(),
-        fragment: String::from("sky"),
+        fragment: text!("sky"),
         reads: Vec::new(),
         bindings: vec![Binding { group: 1, binding: 0, kind: BindingKind::Uniform { bytes: 16 } }],
         blend: Blend::Opaque,
@@ -383,13 +383,13 @@ fn composite(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
 fn effect_of(
     device: &wgpu::Device,
     kept: &mut Kept,
-    (wgsl, fragment): (&str, &str),
+    (wgsl, fragment): (&str, &'static str),
     bindings: Vec<Binding>,
     shape: Shape,
 ) -> ProgramId {
     let create = CreateEffect {
         wgsl: blob(),
-        fragment: String::from(fragment),
+        fragment: Str::from_static(fragment),
         reads: Vec::new(),
         bindings,
         blend: Blend::Opaque,
@@ -552,8 +552,8 @@ fn pipeline_validation_errors_are_captured_by_error_scope_and_uncaptured_errors_
     let bad_wgsl = "@vertex fn v() -> @builtin(position) vec4<f32> { return vec4(0.0); }                     @fragment fn f() -> @location(0) vec4<f32> { return vec4(1.0); }";
     let bad_program = CreateProgram {
         wgsl: blob(),
-        vertex: String::from("v"),
-        fragment: String::from("f"),
+        vertex: text!("v"),
+        fragment: text!("f"),
         layout: VertexLayout { stride: device.limits().max_vertex_buffer_array_stride + 4, attributes: Vec::new() },
         instances: PerInstance::None,
         bindings: Vec::new(),
@@ -609,7 +609,7 @@ fn a_frame_of_half_and_quarter_size_targets_is_drawn_at_each_size_its_window_is_
     let reading = |kept: &mut Kept, shape| {
         let create = CreateEffect {
             wgsl: blob(),
-            fragment: String::from("composite"),
+            fragment: text!("composite"),
             reads: vec![Read::Float],
             bindings: Vec::new(),
             blend: Blend::Opaque,
@@ -776,8 +776,8 @@ fn rim_placed(gpu: &Gpu, kept: &mut Kept) -> u64 {
 
     let create = CreateProgram {
         wgsl: blob(),
-        vertex: String::from("place"),
-        fragment: String::from("shade"),
+        vertex: text!("place"),
+        fragment: text!("shade"),
         layout: corners(),
         instances: PerInstance::None,
         bindings: Vec::new(),
@@ -845,7 +845,7 @@ fn rims_frame(lay: ProgramId, reads: Vec<Target>) -> CreateFrame {
 fn laid(device: &wgpu::Device, kept: &mut Kept) -> ProgramId {
     let create = CreateEffect {
         wgsl: blob(),
-        fragment: String::from("composite"),
+        fragment: text!("composite"),
         reads: vec![Read::Float],
         bindings: Vec::new(),
         blend: Blend::Opaque,

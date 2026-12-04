@@ -28,7 +28,9 @@ use aethereal_actor::{
     Answered, Anywhere, Beginning, Fault, Level, Portability, Portable, ProtocolRef, Speaks, TakeOverError, Tick, Turn,
     Upgrade, Upgrades, actor, path,
 };
-use aethereal_data::{ActorPath, Bound, Budget, Ephemeral, Kind, PathSegment, Plain, from_bytes, from_json, to_json};
+use aethereal_data::{
+    ActorPath, Bound, Budget, Ephemeral, Kind, PathSegment, Plain, Str, from_bytes, from_json, to_json,
+};
 use aethereal_lattice::controls::{Lightbox, TagSuggestion};
 use aethereal_lattice::palette::{Ink, Palette, Theme};
 use aethereal_link::{TicketAction, TicketContext, TicketEvent, TicketRow};
@@ -497,14 +499,14 @@ impl TicketBar {
     pub(super) fn refresh_tag_suggestions(&mut self) {
         let saved = self.saved_tags.iter().map(|tag| {
             let custom = !DEFAULT_LABELS.iter().any(|default| default.eq_ignore_ascii_case(tag));
-            TagSuggestion { label: tag.clone(), custom }
+            TagSuggestion { label: Str::copy_str(tag), custom }
         });
         let ticketed = self
             .tickets
             .iter()
             .flat_map(|row| &row.labels)
-            .map(|tag| TagSuggestion { label: tag.clone(), custom: false });
-        let defaults = DEFAULT_LABELS.iter().map(|&tag| TagSuggestion { label: String::from(tag), custom: false });
+            .map(|tag| TagSuggestion { label: Str::copy_str(tag), custom: false });
+        let defaults = DEFAULT_LABELS.iter().map(|&tag| TagSuggestion { label: Str::from_static(tag), custom: false });
         self.composer.set_suggestions(saved.chain(ticketed).chain(defaults));
     }
 

@@ -104,7 +104,7 @@ impl CorkBoardTools {
         let called = match answered {
             Answered::Yes(BoardReply::Done) => Called::output(turn, to_bytes(&Done {})?),
             Answered::Yes(BoardReply::Pinned(screen)) => Called::output(turn, to_bytes(&screen)?),
-            Answered::Yes(BoardReply::Refused(why)) => Called::Refused(Str::from_owned(why)),
+            Answered::Yes(BoardReply::Refused(why)) => Called::Refused(why),
             Answered::No(why) => Called::Refused(text!("the corkboard did not answer: {why:?}")),
         };
 

@@ -5,7 +5,7 @@
 use crate::said::{Program, say};
 use aethereal_actor::{Answered, Beginning, Bytes, Fault, Render, Start, Tick, Turn, actor, path};
 use aethereal_chassis_browser::Browser;
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_render::draw_list::{DrawList, Entry, Pointer};
 use aethereal_render::effect::{CreateEffect, EffectId, Effected};
 use aethereal_render::frame::builder::{Effect, FrameBuilder, Onto, depth};
@@ -466,8 +466,8 @@ fn corners() -> VertexLayout {
 fn program(wgsl: Bytes, shape: Shape, bindings: Vec<Binding>) -> CreateProgram {
     CreateProgram {
         wgsl,
-        vertex: String::from("place"),
-        fragment: String::from("shade"),
+        vertex: text!("place"),
+        fragment: text!("shade"),
         layout: corners(),
         instances: PerInstance::None,
         bindings,
@@ -764,10 +764,10 @@ impl Glower {
 
 /// An effect of the WGSL the blob `wgsl` holds, its fragment stage `fragment`, reading no target, binding `bindings`,
 /// and drawing into `colour`.
-fn effect(wgsl: Bytes, fragment: &str, bindings: Vec<Binding>, colour: ColourFormat) -> CreateEffect {
+fn effect(wgsl: Bytes, fragment: &'static str, bindings: Vec<Binding>, colour: ColourFormat) -> CreateEffect {
     CreateEffect {
         wgsl,
-        fragment: String::from(fragment),
+        fragment: Str::from_static(fragment),
         reads: Vec::new(),
         bindings,
         blend: Blend::Opaque,

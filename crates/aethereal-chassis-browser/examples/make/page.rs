@@ -3,7 +3,7 @@
 use crate::said::{Program, say};
 use aethereal_actor::{Answered, Beginning, Fault, Refused, Render, Start, Tick, Turn, actor, path};
 use aethereal_chassis_browser::Browser;
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, text};
 use aethereal_render::mesh::{Attribute, CreateMesh, Meshed, VertexFormat, VertexLayout};
 use aethereal_render::program::{Blend, Coverage, CreateProgram, Cull, Depth, Fixed, PerInstance, Programmed};
 use aethereal_render::shape::{ColourFormat, Shape};
@@ -176,8 +176,8 @@ impl Requests {
         };
         let shade = CreateProgram {
             wgsl: turn.put(Vec::from(SHADE))?,
-            vertex: String::from("place"),
-            fragment: String::from("shade"),
+            vertex: text!("place"),
+            fragment: text!("shade"),
             layout,
             instances: PerInstance::None,
             bindings: Vec::new(),

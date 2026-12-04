@@ -4,6 +4,7 @@
 use super::read::value_of;
 use super::{Control, Value};
 use crate::Listening;
+use aethereal_data::Str;
 use aethereal_substrate::Feed;
 use wasm_bindgen::{JsCast, JsError};
 use web_sys::{Element, HtmlInputElement, HtmlSelectElement, HtmlTextAreaElement};
@@ -24,7 +25,7 @@ pub fn listen(feed: &Feed<Control>) -> Result<Listening, JsError> {
 
     let marked = document.query_selector_all("[data-control]").map_err(|_| JsError::new("no controls were found"))?;
     for control in (0..marked.length()).filter_map(|at| marked.get(at)?.dyn_into::<Element>().ok()) {
-        let name = control.id();
+        let name = Str::from_owned(control.id());
         if name.is_empty() {
             continue;
         }
@@ -50,8 +51,8 @@ fn read(element: &Element) -> Option<Value> {
         return Some(value_of(&input.type_(), input.value(), input.checked()));
     }
     if let Some(select) = element.dyn_ref::<HtmlSelectElement>() {
-        return Some(Value::Text(select.value()));
+        return Some(Value::Text(Str::from_owned(select.value())));
     }
 
-    element.dyn_ref::<HtmlTextAreaElement>().map(|area| Value::Text(area.value()))
+    element.dyn_ref::<HtmlTextAreaElement>().map(|area| Value::Text(Str::from_owned(area.value())))
 }

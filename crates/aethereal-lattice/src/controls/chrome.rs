@@ -165,7 +165,7 @@ aethereal_ui::widget! {
     /// A reusable tag suggestion chip (`+ label`) with an optional `×` forget button when `removable` is true.
     pub struct TagChip {
         palette: Palette,
-        label: String,
+        label: Str,
         removable: bool,
     }
     raises select, remove;

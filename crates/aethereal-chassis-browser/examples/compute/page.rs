@@ -5,7 +5,7 @@
 use crate::said::{Program, say};
 use aethereal_actor::{Answered, Beginning, Fault, Render, Start, Tick, Turn, actor, path};
 use aethereal_chassis_browser::Browser;
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, text};
 use aethereal_render::Renderer;
 use aethereal_render::compute::{ComputeId, Computed, CreateCompute};
 use aethereal_render::dispatch::{CreateDispatch, Dispatch, Dispatched, Invocations, Runs};
@@ -275,8 +275,8 @@ impl Simulator {
         let corner = Attribute { location: 0, format: VertexFormat::Float32x2, offset: 0 };
         let dots = CreateProgram {
             wgsl,
-            vertex: String::from("place"),
-            fragment: String::from("shade"),
+            vertex: text!("place"),
+            fragment: text!("shade"),
             layout: VertexLayout { stride: 8, attributes: vec![corner] },
             instances: PerInstance::None,
             bindings: vec![field(Access::Read)],
@@ -306,7 +306,7 @@ impl Simulator {
                 return Ok(());
             }
         };
-        let simulate = CreateCompute { wgsl, entry: String::from("simulate"), bindings: vec![field(Access::Write)] };
+        let simulate = CreateCompute { wgsl, entry: text!("simulate"), bindings: vec![field(Access::Write)] };
         turn.to(path::<Renderer>(())).ask(&simulate, &Drawing { mesh, dots })?;
 
         Ok(())

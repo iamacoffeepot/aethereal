@@ -6,7 +6,7 @@ use super::read::value_of;
 use super::*;
 use crate::{Browser, Hosted, Serving, WallClock};
 use aethereal_actor::{Actors, Refused, Seated, Tie, WallTime};
-use aethereal_data::{Encode, Kind};
+use aethereal_data::{Encode, Kind, text};
 use aethereal_substrate::{Clock, Engine, Feed};
 use std::num::NonZeroUsize;
 
@@ -14,7 +14,7 @@ use std::num::NonZeroUsize;
 fn a_control_holds_a_number_a_check_or_its_text_by_its_type() {
     // Catches a checkbox read by its value, which the page holds as "on" whether or not it is checked, a range read
     // as text, and a number input left empty or holding what reads as no finite number taken for one.
-    let text = |value: &str| Value::Text(String::from(value));
+    let text = |value: &'static str| Value::Text(Str::from_static(value));
 
     assert_eq!(value_of("range", String::from("0.25"), false), Value::Number(0.25));
     assert_eq!(value_of("checkbox", String::from("on"), false), Value::Checked(false));
@@ -40,8 +40,8 @@ impl WallClock for Still {
 }
 
 /// The control named `name` holding the number `value`.
-fn number(name: &str, value: f64) -> Control {
-    Control { name: String::from(name), value: Value::Number(value) }
+fn number(name: &'static str, value: f64) -> Control {
+    Control { name: Str::from_static(name), value: Value::Number(value) }
 }
 
 /// A browser over a page's controls, and what a test reaches them through.
@@ -98,7 +98,7 @@ fn a_subscriber_is_sent_what_the_page_pushed_in_the_order_pushed_and_nothing_ano
     assert_eq!(page.feed.push(read.clone()), Ok(()));
     assert_eq!(page.browser.frame(16.0), Ok(()));
 
-    let pushed = [number("speed", 0.5), Control { name: String::from("shown"), value: Value::Checked(true) }];
+    let pushed = [number("speed", 0.5), Control { name: text!("shown"), value: Value::Checked(true) }];
     for control in pushed.clone() {
         assert_eq!(page.feed.push(control), Ok(()));
     }

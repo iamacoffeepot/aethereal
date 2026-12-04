@@ -14,7 +14,7 @@ use crate::placement::{Bind, JoinRefused};
 use crate::program::ProgramId;
 use crate::shape::{ColourFormat, Samples, Shape};
 use crate::texture::{TextureFormat, TextureId};
-use aethereal_data::{ActorId, Plain};
+use aethereal_data::{ActorId, Plain, Str};
 use aethereal_window::WindowId;
 
 /// A frame, as a placement joins its passes: a window's main frame, whichever frame it is at each `Render`, or a frame
@@ -128,7 +128,7 @@ impl Scale {
 #[kind(name = "aether.render.pass_spec")]
 pub struct PassSpec {
     pub name: PassName,
-    pub label: String,
+    pub label: Str,
     pub does: Does,
 }
 
@@ -136,7 +136,7 @@ impl PassSpec {
     /// The pass `P`, named and labelled by its type, doing as `does` says.
     #[must_use]
     pub fn of<P: Pass>(does: Does) -> Self {
-        Self { name: PassName::of::<P>(), label: String::from(P::NAME.as_str()), does }
+        Self { name: PassName::of::<P>(), label: Str::copy_str(P::NAME.as_str()), does }
     }
 
     /// Whether `other` has its name or its label: a placement could not tell them apart, nor a person their times.

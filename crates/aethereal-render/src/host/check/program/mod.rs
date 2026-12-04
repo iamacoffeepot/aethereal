@@ -11,6 +11,7 @@ use crate::program::{
     Access, Binding, BindingKind, Blend, Coverage, CreateProgram, Depth, PerInstance, ProgramRefused, Stage,
 };
 use crate::shape::{ColourFormat, DepthFormat, Samples, Shape};
+use aethereal_data::Str;
 use naga::front::wgsl;
 use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
 use naga::{
@@ -104,11 +105,11 @@ pub fn used(bindings: &[Binding], reads: &[Read], group: u32, binding: u32) -> O
 /// The module `wgsl` is, validated, with what its validation found: refused when it does not parse, is not valid, or
 /// declares a constant a pipeline overrides.
 pub fn parsed(wgsl: &str) -> Result<(Module, ModuleInfo), ProgramRefused> {
-    let module =
-        wgsl::parse_str(wgsl).map_err(|error| ProgramRefused::Parse { message: error.emit_to_string(wgsl) })?;
+    let module = wgsl::parse_str(wgsl)
+        .map_err(|error| ProgramRefused::Parse { message: Str::from_owned(error.emit_to_string(wgsl)) })?;
     let info = Validator::new(ValidationFlags::all(), Capabilities::empty())
         .validate(&module)
-        .map_err(|error| ProgramRefused::Invalid { message: error.emit_to_string(wgsl) })?;
+        .map_err(|error| ProgramRefused::Invalid { message: Str::from_owned(error.emit_to_string(wgsl)) })?;
     if !module.overrides.is_empty() {
         return Err(ProgramRefused::Overrides);
     }
@@ -208,7 +209,7 @@ pub fn entry(module: &Module, stage: Stage, name: &str) -> Result<usize, Program
     };
     let found = module.entry_points.iter().position(|entry| entry.stage == shader && entry.name == name);
 
-    found.ok_or_else(|| ProgramRefused::Entry { stage, name: String::from(name) })
+    found.ok_or_else(|| ProgramRefused::Entry { stage, name: Str::copy_str(name) })
 }
 
 /// One value passed into or out of a stage at a location: its location, its type, and how it is interpolated.

@@ -2,7 +2,7 @@
 
 use crate::{PinLayer, PinName};
 use aethereal_actor::protocol;
-use aethereal_data::{KindName, Plain};
+use aethereal_data::{KindName, Plain, Str};
 
 /// The protocol [`CorkBoard`](super::CorkBoard) speaks to its tools worker and any other controller, regardless of its
 /// default-pin type parameter.
@@ -87,5 +87,5 @@ pub struct ScreenList {
 pub enum BoardReply {
     Done,
     Pinned(PinnedScreen),
-    Refused(String),
+    Refused(Str),
 }

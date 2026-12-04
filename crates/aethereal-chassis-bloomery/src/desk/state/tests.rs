@@ -1,4 +1,5 @@
 use super::{Activity, DeskState, Placement, Submission, Visibility};
+use aethereal_data::text;
 
 /// A desk with `line` typed into its bar.
 fn typed(line: &str) -> DeskState {
@@ -16,7 +17,7 @@ fn inert_desk_starts_centered_and_submitting_docks_and_waits() {
 
     assert_eq!(state.submit(), Submission::Asked);
     assert_eq!(state.placement(), Placement::Docked);
-    assert_eq!(state.activity(), &Activity::Waiting { request: String::from("lay out a reading room") });
+    assert_eq!(state.activity(), &Activity::Waiting { request: text!("lay out a reading room") });
     assert_eq!(state.draft(), "");
     assert!(!state.has_draft());
     assert!(state.waits());
@@ -42,7 +43,7 @@ fn a_later_request_takes_the_place_of_the_one_waited_on() {
     state.type_line(String::from("with a window seat"));
 
     assert_eq!(state.submit(), Submission::Asked);
-    assert_eq!(state.activity(), &Activity::Waiting { request: String::from("with a window seat") });
+    assert_eq!(state.activity(), &Activity::Waiting { request: text!("with a window seat") });
 }
 
 #[test]

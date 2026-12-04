@@ -5,7 +5,7 @@ use crate::effect::Read;
 use crate::mesh::{MeshRefused, VertexLayout};
 use crate::shape::Shape;
 use aethereal_actor::Bytes;
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, Str};
 
 /// Asks the renderer for a program: the WGSL the blob `wgsl` holds as UTF-8, drawn from its vertex stage `vertex` and
 /// its fragment stage `fragment`, reading vertices laid out as `layout` says and what `instances` says once per
@@ -26,8 +26,8 @@ use aethereal_data::{Bound, Plain};
 #[kind(name = "aether.render.create_program")]
 pub struct CreateProgram {
     pub wgsl: Bytes,
-    pub vertex: String,
-    pub fragment: String,
+    pub vertex: Str,
+    pub fragment: Str,
     pub layout: VertexLayout,
     pub instances: PerInstance,
     pub bindings: Vec<Binding>,
@@ -171,9 +171,9 @@ pub enum ProgramRefused {
     /// The WGSL's bytes are not UTF-8: the first `valid` of them are.
     Utf8 { valid: u64 },
     /// The WGSL does not parse; `message` says where and why.
-    Parse { message: String },
+    Parse { message: Str },
     /// The WGSL parses, and is not a valid module; `message` says where and why.
-    Invalid { message: String },
+    Invalid { message: Str },
     /// The module declares a constant that a pipeline overrides, which a program does not set.
     Overrides,
     /// The vertex layout is one no mesh could have.
@@ -183,7 +183,7 @@ pub enum ProgramRefused {
     /// The vertex and instance layouts both read `location`.
     Shared { location: u32 },
     /// The module has no entry point `name` of the stage.
-    Entry { stage: Stage, name: String },
+    Entry { stage: Stage, name: Str },
     /// The vertex stage reads a location neither layout gives an attribute at.
     Input { location: u32 },
     /// The vertex stage reads an attribute as another kind of number than its format is.

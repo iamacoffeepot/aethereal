@@ -12,6 +12,7 @@
 
 use crate::font::outline::{Contour, Outline, Segment};
 use crate::mark::MarkRefused;
+use aethereal_data::text;
 use aethereal_math::{Affine2, CubicBezier, EllipticalArc, Vec2};
 use core::{mem, str};
 
@@ -236,7 +237,7 @@ impl Builder {
 fn vector(point: Point) -> Result<Vec2, MarkRefused> {
     let vector = Vec2::new(point[0] as f32, point[1] as f32);
     if !vector.x.is_finite() || !vector.y.is_finite() {
-        return Err(MarkRefused::InvalidPath(String::from("a point lies past what a field can hold")));
+        return Err(MarkRefused::InvalidPath(text!("a point lies past what a field can hold")));
     }
 
     Ok(vector)
@@ -561,6 +562,6 @@ impl<'a> Scanner<'a> {
     /// The refusal of path data that went wrong here, as `why` says.
     #[must_use]
     pub fn invalid(&self, why: &str) -> MarkRefused {
-        MarkRefused::InvalidPath(format!("at byte {}: {why}", self.at))
+        MarkRefused::InvalidPath(text!("at byte {}: {why}", self.at))
     }
 }

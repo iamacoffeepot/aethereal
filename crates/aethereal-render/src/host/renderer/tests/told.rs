@@ -39,7 +39,7 @@ fn passes_are_named_in_the_order_they_write_their_timestamps() {
     let names = kept.pass_names(&windows);
 
     let main = Frame::Main(window());
-    let ran = |frame, pass, label: &str| Ran { frame, pass, label: String::from(label) };
+    let ran = |frame, pass, label: &'static str| Ran { frame, pass, label: Str::from_static(label) };
     let expected = [
         ran(Frame::Texture(frame), PassName::of::<Main>(), "aether.render.main"),
         ran(main, PassName::of::<Main>(), "aether.render.main"),

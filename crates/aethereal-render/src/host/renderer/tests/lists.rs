@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::host::test_gpu;
+use aethereal_data::text;
 use core::ptr;
 
 /// An actor other than [`MAKER`], a root as it is.
@@ -42,8 +43,8 @@ pub(in crate::host::renderer) fn tinted(gpu: &Gpu, kept: &mut Kept) -> ProgramId
 pub(in crate::host::renderer) fn quads(gpu: &Gpu, kept: &mut Kept, wgsl: &str, depth: Depth) -> ProgramId {
     let create = CreateProgram {
         wgsl: blob(),
-        vertex: String::from("place"),
-        fragment: String::from("shade"),
+        vertex: text!("place"),
+        fragment: text!("shade"),
         layout: corners(),
         instances: PerInstance::None,
         bindings: vec![Binding { group: 0, binding: 0, kind: BindingKind::Uniform { bytes: 16 } }],
