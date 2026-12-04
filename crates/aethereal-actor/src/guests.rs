@@ -7,11 +7,10 @@ use crate::{
     Above, Actors, ActorsReader, Asked, Beginning, BlobId, BlobType, ChildOf, Declared, Fault, Instances, Keeping,
     Refused, Resource, Runs, SeatNumber, Seated, Table,
 };
-use aethereal_data::{ActorId, ActorPath, Budget, Decode, KindName, Plain, Reader};
+use aethereal_data::{ActorId, ActorPath, Budget, Decode, KindName, Plain, Reader, Str};
 #[cfg(feature = "std")]
 use aethereal_data::{Encode, EncodeError, Writer};
 use alloc::boxed::Box;
-use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::any::Any;
@@ -333,14 +332,14 @@ pub enum Unfit {
     /// The engine runs no guests.
     NoRuntime,
     /// The runtime could not compile it.
-    Uncompiled(String),
+    Uncompiled(Str),
     /// It has no section that declares what it makes, or one that does not read back.
     Undeclared,
     /// Its section states the type of this name with a state of another layout than the one its id is made from
     /// (ADR-0006, ADR-0054).
     Misstated(KindName),
     /// It lacks the export of this name.
-    Unexported(String),
+    Unexported(Str),
     /// It imports what the host does not give.
-    Unlinked(String),
+    Unlinked(Str),
 }

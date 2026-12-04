@@ -229,17 +229,17 @@ pub trait Proves: Refers {
 /// mail::<Parcel>();
 /// ```
 ///
-/// A fixed array of bytes, and text, still cross:
+/// A fixed array of bytes, and text as a [`Str`](aethereal_data::Str), still cross (ADR-0062):
 ///
 /// ```
 /// use aethereal_actor::Actors;
-/// use aethereal_data::{Encode, Plain};
+/// use aethereal_data::{Encode, Plain, Str};
 ///
 /// #[derive(Plain)]
 /// #[kind(name = "aether.doc.stamp")]
 /// struct Stamp {
 ///     hash: [u8; 32],
-///     note: String,
+///     note: Str,
 /// }
 ///
 /// fn mail<K: Encode<Actors>>() {}

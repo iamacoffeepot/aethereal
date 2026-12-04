@@ -4,7 +4,7 @@
 use crate::Engine;
 use crate::harness::{Bench, Harness, Unheard};
 use aethereal_actor::{Answered, Fault, ProtocolRef, Turn, Unanswered, actor, protocol};
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Plain, Str};
 use std::num::NonZeroUsize;
 
 /// The most bytes a read of one piece of mail may take, in these tests' engines.
@@ -24,19 +24,19 @@ const ENGINES: [(usize, usize); 4] = [(1, 0), (1, 64), (4, 0), (4, 64)];
 #[derive(Debug, PartialEq, Eq, Plain)]
 #[kind(name = "aether.test.unreadable.parcel")]
 struct Parcel {
-    text: String,
+    text: Str,
 }
 
 /// What a parcel is answered with: as much text as it held.
 #[derive(Debug, PartialEq, Eq, Plain)]
 #[kind(name = "aether.test.unreadable.receipt")]
 struct Receipt {
-    text: String,
+    text: Str,
 }
 
 /// `len` bytes of text.
-fn text(len: usize) -> String {
-    "7".repeat(len)
+fn text(len: usize) -> Str {
+    Str::from_owned("7".repeat(len))
 }
 
 /// A parcel of `len` bytes of text.

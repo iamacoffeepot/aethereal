@@ -11,7 +11,7 @@ use super::place::Place;
 use crate::json::layout::{At, Layout};
 use crate::json::reader;
 use crate::json::tree::{Tree, Value};
-use crate::{Budget, Float, Integer, SchemaNode, SchemaNodes, VariantNode};
+use crate::{Budget, Float, Integer, SchemaNode, SchemaNodes, Str, VariantNode};
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
@@ -35,7 +35,7 @@ pub enum Form {
         variants: Vec<VariantForm>,
         /// The variants of several fields, by their schema names in declared order: no word names one, so only JSON
         /// sets it.
-        json_only: Vec<String>,
+        json_only: Vec<Str>,
     },
     /// A `bool`: the flag alone turns it on and `--no-<name>` off, and text is `true` or `false`.
     Switch,
@@ -57,7 +57,7 @@ pub enum Form {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VariantForm {
     /// The variant's name, as the schema spells it; a flag's value spells it in kebab case.
-    pub name: String,
+    pub name: Str,
     /// What follows the name.
     pub value: VariantValue,
 }
@@ -74,7 +74,7 @@ pub enum VariantValue {
     /// variant's name.
     Named {
         /// The field's name.
-        field: String,
+        field: Str,
         /// How the field's value is read.
         form: Form,
     },
@@ -103,7 +103,7 @@ impl VariantForm {
         let form = match &self.value {
             VariantValue::Bare => {
                 let named = text == name;
-                return named.then(|| Ok(Json::Leaf(Leaf::String(self.name.clone()))));
+                return named.then(|| Ok(Json::Leaf(Leaf::String(String::from(&*self.name)))));
             }
             VariantValue::Positional(form) | VariantValue::Named { form, .. } => form,
         };
@@ -145,11 +145,11 @@ impl VariantForm {
     /// This variant holding `value` in its one field, as the document writes it.
     fn holding(&self, value: Json) -> Json {
         let held = match &self.value {
-            VariantValue::Named { field, .. } => Json::Object(Vec::from([(field.clone(), value)])),
+            VariantValue::Named { field, .. } => Json::Object(Vec::from([(String::from(&**field), value)])),
             VariantValue::Bare | VariantValue::Positional(_) => value,
         };
 
-        Json::Object(Vec::from([(self.name.clone(), held)]))
+        Json::Object(Vec::from([(String::from(&*self.name), held)]))
     }
 }
 
@@ -528,7 +528,7 @@ mod tests {
         assert_eq!(form_of::<(u16, f32)>(), Form::Size { width: NumberForm::Narrow, height: NumberForm::Float });
         assert_eq!(form_of::<[u8; 2]>(), Form::Text);
         assert_eq!(form_of::<[u32; 3]>(), Form::Json);
-        let bare = |name: &str| VariantForm { name: String::from(name), value: VariantValue::Bare };
+        let bare = |name: &str| VariantForm { name: Str::copy_str(name), value: VariantValue::Bare };
         assert_eq!(
             form_of::<Presentation>(),
             Form::Variant { variants: Vec::from([bare("Fifo"), bare("VeryFast")]), json_only: Vec::new() }
@@ -589,7 +589,7 @@ mod tests {
         let (names, json_only): (Vec<&str>, Vec<&str>) = match &density {
             Form::Variant { variants, json_only } => (
                 variants.iter().map(|variant| variant.name.as_str()).collect(),
-                json_only.iter().map(String::as_str).collect(),
+                json_only.iter().map(Str::as_str).collect(),
             ),
             Form::Size { .. } | Form::Switch | Form::Number(_) | Form::Text | Form::List { .. } | Form::Json => {
                 (Vec::new(), Vec::new())

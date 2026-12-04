@@ -157,7 +157,7 @@ fn refuse_unflagged(fields: &[FieldNode], entries: &[Entry<'_>], sheet: &ToolShe
         let flagged = entries.iter().any(|entry| entry.flag.field == field.name);
         let given = optional || flagged;
         if !given {
-            return Err(FlagsFault::Unflagged { field: field.name.clone() });
+            return Err(FlagsFault::Unflagged { field: String::from(&*field.name) });
         }
     }
 

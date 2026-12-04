@@ -366,7 +366,8 @@ fn an_empty_tuple_and_enum_write_no_empty_keyword() {
     let tuple = SchemaNodes::of(&<() as Schema>::SHAPE);
     assert_eq!(schema_text(&tuple), "{\"type\":\"array\",\"maxItems\":0}");
 
-    let bytes = crate::to_bytes(&vec![SchemaNode::Enum { name: String::from("Never"), variants: Vec::new() }]);
+    let bytes =
+        crate::to_bytes(&vec![SchemaNode::Enum { name: crate::Str::from_static("Never"), variants: Vec::new() }]);
     let Ok(bytes) = bytes else {
         panic!("the nodes encode");
     };

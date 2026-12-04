@@ -2,11 +2,9 @@
 
 use crate::{
     AnswerKey, Answered, Boundary, Budget, Decode, DecodeError, Encode, EncodeError, FieldNode, Kind, Plain, Reader,
-    Schema, SchemaNode, SchemaNodes, Shape, Writer, from_bytes, to_bytes,
+    Schema, SchemaNode, SchemaNodes, Shape, Str, Writer, from_bytes, to_bytes,
 };
 use alloc::collections::{BTreeMap, BTreeSet};
-use alloc::format;
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::iter::once;
 use core::marker::PhantomData;
@@ -30,7 +28,7 @@ pub struct Point {
 #[derive(Plain)]
 #[kind(name = "test.path")]
 pub struct Path {
-    label: String,
+    label: Str,
     points: Vec<Point>,
     origin: Point,
     closed: bool,
@@ -49,7 +47,7 @@ pub enum Command {
         dx: i32,
         dy: i32,
     },
-    Say(String, u16),
+    Say(Str, u16),
 }
 
 /// A struct holding maps and a set.
@@ -57,7 +55,7 @@ pub enum Command {
 #[kind(name = "test.ledger")]
 pub struct Ledger {
     balances: BTreeMap<u64, i64>,
-    notes: BTreeMap<String, (u32, bool)>,
+    notes: BTreeMap<Str, (u32, bool)>,
     marks: BTreeSet<u16>,
 }
 
@@ -72,7 +70,7 @@ pub struct Spot {
 #[derive(Plain)]
 #[kind(name = "test.path")]
 pub struct Route {
-    title: String,
+    title: Str,
     stops: Vec<Spot>,
     start: Spot,
     done: bool,
@@ -89,7 +87,7 @@ pub enum Renamed {
     #[plain(selector = 7)]
     Go(i32, i32),
     Speak {
-        text: String,
+        text: Str,
         volume: u16,
     },
 }
@@ -104,7 +102,7 @@ pub enum Reselected {
         dx: i32,
         dy: i32,
     },
-    Say(String, u16),
+    Say(Str, u16),
 }
 
 /// `NoteOn` with the second byte widened.
@@ -219,10 +217,10 @@ pub struct Asking {
 pub fn doubling(depth: u32, prefix: &str, leaf: SchemaNode) -> SchemaNodes {
     let mut levels = Vec::new();
     for level in 0..depth {
-        let name = format!("{prefix}{level}");
+        let name = Str::from_args(format_args!("{prefix}{level}"));
         let fields = Vec::from([
-            FieldNode { name: String::from("left"), shape: level },
-            FieldNode { name: String::from("right"), shape: level },
+            FieldNode { name: Str::from_static("left"), shape: level },
+            FieldNode { name: Str::from_static("right"), shape: level },
         ]);
         levels.push(SchemaNode::Struct { name, fields });
     }

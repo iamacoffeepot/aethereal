@@ -36,7 +36,7 @@ use aethereal_actor::{
     Runs, Unfit,
 };
 use aethereal_data::Digest;
-use aethereal_data::{Budget, KindId, KindName, SchemaNode, SchemaNodes, to_bytes};
+use aethereal_data::{Budget, KindId, KindName, SchemaNode, SchemaNodes, Str, to_bytes};
 use std::collections::HashMap;
 use std::mem;
 use std::sync::{Arc, PoisonError, RwLock, Weak};
@@ -167,7 +167,8 @@ impl Runtime {
 
     /// Compiles `bytes` as guest code, and reads what it makes: refused when it is not fit to run.
     fn compile_module(&self, bytes: &[u8]) -> Result<(InstancePre<Lending>, Vec<Made>), Unfit> {
-        let module = Module::new(&self.engine, bytes).map_err(|error| Unfit::Uncompiled(error.to_string()))?;
+        let module = Module::new(&self.engine, bytes)
+            .map_err(|error| Unfit::Uncompiled(Str::from_args(format_args!("{error}"))))?;
         let section = declared_section(bytes).ok_or(Unfit::Undeclared)?;
         let mut budget = Budget::new(1 << 20);
         let made = section::read(section, &mut budget)?;
@@ -178,12 +179,12 @@ impl Runtime {
         for export in exports.into_iter().chain(more) {
             let has = module.get_export(export).is_some();
             if !has {
-                return Err(Unfit::Unexported(export.into()));
+                return Err(Unfit::Unexported(Str::from_static(export)));
             }
         }
         let module = calls_out(&self.engine)
             .and_then(|linker| linker.instantiate_pre(&module))
-            .map_err(|error| Unfit::Unlinked(error.to_string()))?;
+            .map_err(|error| Unfit::Unlinked(Str::from_args(format_args!("{error}"))))?;
 
         Ok((module, made))
     }
@@ -398,7 +399,10 @@ fn absent(old: &SchemaNodes, new: &SchemaNodes) -> Vec<String> {
         return Vec::new();
     };
 
-    now.iter().filter(|field| was.iter().all(|had| had.name != field.name)).map(|field| field.name.clone()).collect()
+    now.iter()
+        .filter(|field| was.iter().all(|had| had.name != field.name))
+        .map(|field| String::from(&*field.name))
+        .collect()
 }
 
 /// The bytes of the `aethereal.declared` section of the module `bytes`, when it has one.

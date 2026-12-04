@@ -113,7 +113,7 @@ impl Parts {
     /// The composite's schema: a struct with a field for each section, named for it, holding its kind's schema.
     #[must_use]
     pub fn schema(&self) -> SchemaNodes {
-        let fields: Vec<(&str, Shape)> = self.sections.iter().map(|part| (part.name, part.shape)).collect();
+        let fields: Vec<(&'static str, Shape)> = self.sections.iter().map(|part| (part.name, part.shape)).collect();
         SchemaNodes::of_fields(COMPOSITE, &fields)
     }
 
