@@ -11,6 +11,8 @@
 
 mod blocking;
 mod clock;
+#[cfg(not(target_arch = "wasm32"))]
+mod driver;
 mod files;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod guest;
@@ -36,6 +38,8 @@ mod tests;
 pub mod waiting;
 
 pub use clock::{Monotonic, WallClock};
+#[cfg(not(target_arch = "wasm32"))]
+pub use driver::{Unstarted, WasmExecutor};
 pub use files::{Directories, FileRoots};
 pub use jobs::{Poller, Runners};
 #[cfg(not(target_arch = "wasm32"))]

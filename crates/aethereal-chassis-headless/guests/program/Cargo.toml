@@ -1,0 +1,19 @@
+[package]
+name = "aethereal-guest-program"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "A bundle of programs the headless chassis's tests run: each a way a run ends (ADR-0064)"
+
+# Built by the chassis's build script for wasm32, apart from the workspace, which excludes it.
+
+[lib]
+# A cdylib for the bundle, and an rlib so the host's tests can name its kinds and programs.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+aethereal-data = { path = "../../../aethereal-data" }
+# The ledger's vocabulary and the program SDK alone: a bundle builds without the actor runtime (ADR-0064).
+aethereal-journal = { path = "../../../aethereal-journal", default-features = false }
+aethereal-program = { path = "../../../aethereal-program", default-features = false, features = ["guest"] }

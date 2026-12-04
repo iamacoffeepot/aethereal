@@ -18,6 +18,7 @@ aethereal-journal = { path = "../aethereal-journal" }
 aethereal-link = { path = "../aethereal-link" }
 aethereal-pace = { path = "../aethereal-pace" }
 aethereal-process = { path = "../aethereal-process" }
+aethereal-program = { path = "../aethereal-program" }
 aethereal-sessions = { path = "../aethereal-sessions" }
 aethereal-store = { path = "../aethereal-store" }
 aethereal-substrate = { path = "../aethereal-substrate" }
@@ -34,7 +35,8 @@ pollster = { workspace = true }
 # The native guest host (ADR-0015); a browser runs guests with its own WebAssembly.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 wasmparser = { version = "=0.254.2", default-features = false }
-wasmtime = { version = "=48.0.10", default-features = false, features = ["cranelift", "runtime"] }
+# Programs' runs take their instances from a pool, so a burst of short runs maps no memory of its own (ADR-0064).
+wasmtime = { version = "=48.0.10", default-features = false, features = ["cranelift", "pooling-allocator", "runtime"] }
 # The native journal's ledger (ADR-0063): SQLite, built from its bundled source so no system library is assumed.
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
 
@@ -45,6 +47,8 @@ libc = "0.2.190"
 [dev-dependencies]
 # The guest the tests run, for its types: its blob is built for wasm32 by the build script.
 aethereal-guest-echo = { path = "guests/echo" }
+# The bundle of programs the tests run, for its kinds: its module is built for wasm32 by the build script.
+aethereal-guest-program = { path = "guests/program" }
 aethereal-chassis-headless = { path = ".", features = ["harness"] }
 aethereal-files = { path = "../aethereal-files", features = ["tools"] }
 aethereal-git = { path = "../aethereal-git" }

@@ -1,4 +1,5 @@
-//! Builds the guests the tests run, for wasm32, into the build's own directory (ADR-0015).
+//! Builds the guests the tests run, and the bundle of programs they run, for wasm32, into the build's own directory
+//! (ADR-0015, ADR-0064).
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -12,21 +13,28 @@ fn main() {
     println!("cargo::rerun-if-changed=guests/echo");
     println!("cargo::rerun-if-changed=../aethereal-actor/src");
     println!("cargo::rerun-if-changed=../aethereal-data/src");
-    let first = build(&manifest, &out.join("guests"), "");
+    let first = build(&manifest, &out.join("guests"), "", "aethereal_guest_echo");
     println!("cargo::rustc-env=AETHEREAL_GUEST_ECHO={}", first.display());
     // A second build of the same guests, with their second version, which a test moves them onto (ADR-0054). A cfg
     // selects it, as a feature would be turned on by a build of every feature, the first's types among them.
-    let second = build(&manifest, &out.join("guests-v2"), "--cfg echo_v2");
+    let second = build(&manifest, &out.join("guests-v2"), "--cfg echo_v2", "aethereal_guest_echo");
     println!("cargo::rustc-env=AETHEREAL_GUEST_ECHO_V2={}", second.display());
     // A module of the same crate that makes the peer alone: guests of a kind outside a publish's group of the echo's
     // builds, which rely on the guests the group moves (ADR-0054).
-    let peer = build(&manifest, &out.join("guests-peer"), "--cfg echo_peer");
+    let peer = build(&manifest, &out.join("guests-peer"), "--cfg echo_peer", "aethereal_guest_echo");
     println!("cargo::rustc-env=AETHEREAL_GUEST_ECHO_PEER={}", peer.display());
+    // The bundle of programs the executor's tests run (ADR-0064): programs, not guests, importing nothing.
+    let programs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("guests/program/Cargo.toml");
+    println!("cargo::rerun-if-changed=guests/program");
+    println!("cargo::rerun-if-changed=../aethereal-journal/src");
+    println!("cargo::rerun-if-changed=../aethereal-program/src");
+    let bundle = build(&programs, &out.join("programs"), "", "aethereal_guest_program");
+    println!("cargo::rustc-env=AETHEREAL_GUEST_PROGRAM={}", bundle.display());
 }
 
 /// Builds the guest whose manifest is `manifest` for wasm32 into `target`, with `flags` for the compiler, and answers
-/// with where its module is.
-fn build(manifest: &Path, target: &Path, flags: &str) -> PathBuf {
+/// with where its module, named for its library `library`, is.
+fn build(manifest: &Path, target: &Path, flags: &str, library: &str) -> PathBuf {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     // The nested build gets an environment of its own: what the outer build set for this script is not for it.
     let status = Command::new(cargo)
@@ -41,5 +49,5 @@ fn build(manifest: &Path, target: &Path, flags: &str) -> PathBuf {
     let built = status.is_ok_and(|status| status.success());
     assert!(built, "the guests the tests run are built for wasm32");
 
-    target.join("wasm32-unknown-unknown/release/aethereal_guest_echo.wasm")
+    target.join("wasm32-unknown-unknown/release").join(library).with_extension("wasm")
 }

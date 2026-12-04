@@ -1,0 +1,182 @@
+//! A bundle of programs the headless chassis's tests run under its executor: one for each way a run ends, finishing,
+//! reading, staging what its result does not reach, burning its fuel, outgrowing its memory, and trapping (ADR-0064).
+
+use aethereal_data::Plain;
+use aethereal_journal::Ref;
+use aethereal_program::{Env, FaultError, Mode, Program, ProgramName};
+use core::hint::black_box;
+
+/// A program's input: one number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.program_guest.number")]
+pub struct Number {
+    pub value: u32,
+}
+
+/// A number doubled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.program_guest.doubled")]
+pub struct Doubled {
+    pub value: u32,
+}
+
+/// A number echoed back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.program_guest.echoed")]
+pub struct Echoed {
+    pub value: u32,
+}
+
+/// A program's input that names numbers in the journal to read.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "test.program_guest.numbers")]
+pub struct Numbers {
+    pub numbers: Vec<Ref<Number>>,
+}
+
+/// The sum of numbers, citing them.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "test.program_guest.sum")]
+pub struct Sum {
+    pub total: u32,
+    pub parts: Vec<Ref<Number>>,
+}
+
+/// A result that cites the sum it reports, staged beside it.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "test.program_guest.report")]
+pub struct Report {
+    pub sum: Ref<Sum>,
+}
+
+/// Doubles its number, reading nothing.
+#[derive(Default)]
+pub struct Double;
+
+impl Program for Double {
+    const NAME: ProgramName = ProgramName::new("double");
+    const MODE: Mode = Mode::Pure;
+    const DOC: &'static str = "Doubles a number.";
+
+    type Input = Number;
+    type Result = Doubled;
+
+    async fn run(&self, input: &Number, _: &mut Env) -> Result<Doubled, FaultError> {
+        let value = input.value.checked_mul(2).ok_or_else(|| FaultError::new("the number doubled overflows"))?;
+        Ok(Doubled { value })
+    }
+}
+
+/// Reads its numbers from the journal in one round, stages their sum, and reports it.
+#[derive(Default)]
+pub struct SumRefs;
+
+impl Program for SumRefs {
+    const NAME: ProgramName = ProgramName::new("sum-refs");
+    const MODE: Mode = Mode::Pure;
+    const DOC: &'static str = "Sums the numbers it names, reporting the sum.";
+
+    type Input = Numbers;
+    type Result = Report;
+
+    async fn run(&self, input: &Numbers, env: &mut Env) -> Result<Report, FaultError> {
+        let mut total = 0_u32;
+        for read in env.read_all(&input.numbers).await {
+            total = total.saturating_add(read?.value);
+        }
+        let sum = env.stage(&Sum { total, parts: input.numbers.clone() })?;
+
+        Ok(Report { sum })
+    }
+}
+
+/// Stages a number its result does not cite.
+#[derive(Default)]
+pub struct Orphan;
+
+impl Program for Orphan {
+    const NAME: ProgramName = ProgramName::new("orphan");
+    const MODE: Mode = Mode::Pure;
+
+    type Input = Number;
+    type Result = Doubled;
+
+    async fn run(&self, input: &Number, env: &mut Env) -> Result<Doubled, FaultError> {
+        env.stage(&Number { value: input.value.wrapping_add(1) })?;
+        Ok(Doubled { value: input.value })
+    }
+}
+
+/// Loops for ever.
+#[derive(Default)]
+pub struct Spin;
+
+impl Program for Spin {
+    const NAME: ProgramName = ProgramName::new("spin");
+    const MODE: Mode = Mode::Pure;
+
+    type Input = Number;
+    type Result = Doubled;
+
+    async fn run(&self, _: &Number, _: &mut Env) -> Result<Doubled, FaultError> {
+        loop {
+            black_box(());
+        }
+    }
+}
+
+/// The bytes [`Oom`] allocates for each unit of its number.
+pub const OOM_BYTES_PER_UNIT: usize = 1 << 20;
+
+/// Allocates as many mebibytes as its number says, and answers with how many bytes it holds.
+#[derive(Default)]
+pub struct Oom;
+
+impl Program for Oom {
+    const NAME: ProgramName = ProgramName::new("oom");
+    const MODE: Mode = Mode::Pure;
+
+    type Input = Number;
+    type Result = Doubled;
+
+    async fn run(&self, input: &Number, _: &mut Env) -> Result<Doubled, FaultError> {
+        let held = black_box(vec![1_u8; (input.value as usize).saturating_mul(OOM_BYTES_PER_UNIT)]);
+        let value = u32::try_from(held.len()).unwrap_or(u32::MAX);
+
+        Ok(Doubled { value })
+    }
+}
+
+/// Panics.
+#[derive(Default)]
+pub struct PanicTrap;
+
+impl Program for PanicTrap {
+    const NAME: ProgramName = ProgramName::new("panic-trap");
+    const MODE: Mode = Mode::Pure;
+
+    type Input = Number;
+    type Result = Doubled;
+
+    async fn run(&self, _: &Number, _: &mut Env) -> Result<Doubled, FaultError> {
+        panic!("boom")
+    }
+}
+
+/// Echoes its number: sampled, so it runs again each time it is asked.
+#[derive(Default)]
+pub struct SampledEcho;
+
+impl Program for SampledEcho {
+    const NAME: ProgramName = ProgramName::new("sampled-echo");
+    const MODE: Mode = Mode::Sampled;
+
+    type Input = Number;
+    type Result = Echoed;
+
+    async fn run(&self, input: &Number, _: &mut Env) -> Result<Echoed, FaultError> {
+        Ok(Echoed { value: input.value })
+    }
+}
+
+aethereal_program::bundle!(Double, SumRefs, Orphan, Spin, Oom, PanicTrap, SampledEcho);
