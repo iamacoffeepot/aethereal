@@ -111,6 +111,7 @@ impl fmt::Display for KeyName {
 
 impl Schema for KeyName {
     const SHAPE: Shape = Shape::String;
+    const RUST_TYPE: crate::RustType = crate::RustType::KeyName;
 }
 
 impl<B: Boundary> Encode<B> for KeyName {

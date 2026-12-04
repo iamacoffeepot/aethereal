@@ -87,6 +87,8 @@ impl Schema for ErasedActorRef {
         name: "ErasedActorRef",
         fields: &[Field { name: "id", shape: ActorId::SHAPE }, Field { name: "seat", shape: u64::SHAPE }],
     };
+    const RUST_TYPE: aethereal_data::RustType =
+        aethereal_data::RustType::Named { type_name: aethereal_data::TypeName::of::<Self>(), target: None };
 }
 
 impl<B: Boundary> Encode<B> for ErasedActorRef
@@ -209,6 +211,10 @@ impl<T> From<ActorRef<T>> for ErasedActorRef {
 /// Written and read as an [`ErasedActorRef`] is: its type is the type of the field it is read into.
 impl<T> Schema for ActorRef<T> {
     const SHAPE: Shape = ErasedActorRef::SHAPE;
+    const RUST_TYPE: aethereal_data::RustType = aethereal_data::RustType::Named {
+        type_name: aethereal_data::TypeName::of::<Self>(),
+        target: Some(aethereal_data::TypeName::of::<T>()),
+    };
 }
 
 impl<B: Boundary, T> Encode<B> for ActorRef<T>
@@ -361,6 +367,10 @@ impl<P> From<ProtocolRef<P>> for ErasedActorRef {
 /// reference is proven again where it is read, with the reader's full kind ids (ADR-0054).
 impl<P: Listed> Schema for ProtocolRef<P> {
     const SHAPE: Shape = Shape::Reference { written: &ErasedActorRef::SHAPE, protocol: P::PROTOCOL };
+    const RUST_TYPE: aethereal_data::RustType = aethereal_data::RustType::Named {
+        type_name: aethereal_data::TypeName::of::<Self>(),
+        target: Some(aethereal_data::TypeName::of::<P>()),
+    };
 }
 
 impl<B: Boundary, P> Encode<B> for ProtocolRef<P>

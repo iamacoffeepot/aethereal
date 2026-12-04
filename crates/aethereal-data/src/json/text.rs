@@ -55,6 +55,7 @@ pub(super) fn check(text: &str, budget: &mut Budget) -> Result<(), DecodeError> 
 
 impl Schema for Json {
     const SHAPE: Shape = Shape::Json;
+    const RUST_TYPE: crate::RustType = crate::RustType::Json;
 }
 
 impl<B: Boundary> Encode<B> for Json {

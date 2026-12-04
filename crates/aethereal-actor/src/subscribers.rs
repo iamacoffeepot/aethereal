@@ -104,6 +104,10 @@ impl<P> Default for Subscribers<P> {
 /// Written as the list of references it holds, each laid out with the protocol it names (ADR-0016).
 impl<P: Listed> Schema for Subscribers<P> {
     const SHAPE: Shape = <Vec<ProtocolRef<P>>>::SHAPE;
+    const RUST_TYPE: aethereal_data::RustType = aethereal_data::RustType::Named {
+        type_name: aethereal_data::TypeName::of::<Self>(),
+        target: Some(aethereal_data::TypeName::of::<P>()),
+    };
 }
 
 impl<B: Boundary, P> Encode<B> for Subscribers<P>

@@ -61,6 +61,13 @@ impl<'a> Closing<'a> {
         Self { me, path, above, table, asked, instances, keeps, sent, why }
     }
 
+    /// Opens a type-erased [`DynamicEnding`](super::DynamicEnding) over `declared` for a runtime-defined actor
+    /// (ADR-0066).
+    #[must_use]
+    pub fn into_dynamic(self, declared: &'static Declared) -> super::DynamicEnding<'a> {
+        super::DynamicEnding::from_closing(self, declared)
+    }
+
     /// The closing turn of an actor of type `A`.
     pub(crate) fn declaring<A: ChildOf>(self) -> Ending<'a, A> {
         let Self { me, path, above, table, asked, keeps, sent, why, .. } = self;

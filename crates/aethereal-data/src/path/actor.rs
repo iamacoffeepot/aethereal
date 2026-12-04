@@ -165,6 +165,7 @@ impl fmt::Display for ActorPath {
 
 impl Schema for ActorPath {
     const SHAPE: Shape = Shape::String;
+    const RUST_TYPE: crate::RustType = crate::RustType::ActorPath;
 }
 
 impl<B: Boundary> Encode<B> for ActorPath {

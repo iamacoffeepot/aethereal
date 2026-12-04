@@ -62,8 +62,9 @@ pub use path::{
 };
 pub use plain::{Plain, from_bytes, read_text, to_bytes};
 pub use schema::{
-    AnswerKey, Answered, DEPTH_LIMIT, Field, FieldBytes, FieldNode, Fields, FieldsNode, Float, Integer, NamedFields,
-    NamedSchema, NamedValue, ProtocolSet, Schema, SchemaFault, SchemaNode, SchemaNodes, Shape, Variant, VariantNode,
+    AnswerKey, Answered, DEPTH_LIMIT, Field, FieldBytes, FieldNode, FieldType, Fields, FieldsNode, Float, Integer,
+    KindDescription, NamedFields, NamedSchema, NamedValue, ProtocolSet, RustType, Schema, SchemaFault, SchemaNode,
+    SchemaNodes, Shape, TypeName, Variant, VariantFields, VariantNode, VariantType,
 };
 pub use shared_str::Str;
 

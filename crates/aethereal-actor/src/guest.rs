@@ -10,7 +10,7 @@
 //! for, in the layout of [`records`], and its host reads each
 //! where it lies, the bytes of mail and the text of lines among them. A child
 //! that sits in the part of the actor that spawned it lives in the same
-//! instance; one that sits in another part is taken out at [`Within`](crate::Within), for its
+//! instance; one that sits in another part is taken out at [`Within`], for its
 //! host to take into that part's instance. A child of other code, a native
 //! type or another blob's, its host begins in a call out, and holds.
 //!
@@ -36,19 +36,19 @@ use crate::{
     Fault, How, Item, Recent, RecentWire, Tie, Tied, Unanswered,
 };
 use crate::{
-    Arena, Beginning, Birth, BlobType, Closing, CompiledCode, Guests, HostPuts, Instances, Keeps, Mail, PinSource,
-    Preparing, Puts, Refused, Spares, Stored,
+    Arena, Beginning, Birth, BlobType, Closing, CompiledCode, DynamicBeginning, Guests, HostPuts, Instances, Keeps,
+    Mail, PinSource, Preparing, Puts, Refused, Spares, Stored,
 };
 use crate::{
     Effect, OldState, Owed, Owes, Proof, Proving, Relying, Runs, SeatNumber, Seated, Seats, SenderType, Table, Time,
-    Turning, Unfit, WallTime, What,
+    Turning, Unfit, WallTime, What, Within,
 };
 use crate::{HandledList, HeldAt, TakeOverError, Upgrade, Upgrades};
 use crate::{holders, pins};
 use aethereal_data::Digest;
 use aethereal_data::{
     ActorId, ActorPath, Budget, Decode, DecodeError, Encode, EncodeError, FieldBytes, KindId, KindName, NamedFields,
-    NamedSchema, PathSegment, Reader, SchemaNodes, Shape, from_bytes, to_bytes,
+    NamedSchema, PathSegment, Reader, SchemaNodes, Shape, Writer, from_bytes, to_bytes,
 };
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -115,15 +115,116 @@ impl Standing {
     }
 }
 
+/// A runtime-defined actor hosted inside [`aethereal_actor::guest`](mod@crate::guest), such as a Quine guest
+/// (ADR-0066).
+///
+/// Reuses `aethereal-actor::guest`'s 15 exports, 28 host imports, `records.rs` wire framing, `Spares`, `Blobs`, and
+/// `aethereal_take_over` lifecycle while delegating state encoding and turn handling to runtime callbacks.
+pub trait DynamicActor: Runs {
+    /// Whether this actor is ready to move onto its kind's head (ADR-0054).
+    fn upgrade(&self) -> Upgrade;
+
+    /// Encodes this actor's ADR-0002 state into `out` at [`Within`], capturing any carried blob pins and held debts.
+    ///
+    /// # Errors
+    ///
+    /// Why the actor's state failed to encode.
+    fn encode_state(&self, out: &mut Writer<'_, Within>) -> Result<(), EncodeError>;
+
+    /// Re-verifies held protocol references after a group move (ADR-0054).
+    ///
+    /// Returns the tickets of any held handles; defaults to empty for actors whose state holds no protocol references.
+    ///
+    /// # Errors
+    ///
+    /// Why a held reference could not be proven.
+    fn reread_state(
+        &self,
+        _me: Seated,
+        _asks: &[Waited],
+        _host: &Host,
+        _read_limit: usize,
+    ) -> Result<Vec<u64>, String> {
+        Ok(Vec::new())
+    }
+}
+
+/// Begins a [`DynamicActor`] of `declared` from its [`Actors`]-encoded config reader (ADR-0066).
+pub type DynamicBegin =
+    fn(&'static Declared, &mut Reader<'_, Actors>, &mut DynamicBeginning<'_>) -> Result<Box<dyn DynamicActor>, Fault>;
+
+/// Restores a [`DynamicActor`] of `declared` from its [`Within`] state reader after `Born` has been read (ADR-0066).
+pub type DynamicTakeIn = fn(&'static Declared, &mut Reader<'_, Within>) -> Result<Box<dyn DynamicActor>, DecodeError>;
+
+/// Migrates a [`DynamicActor`] of `declared` from another version's carried [`Written`] state and `SchemaNodes`
+/// (ADR-0054, ADR-0066).
+pub type DynamicTakeOver =
+    fn(&'static Declared, &Written, &SchemaNodes, usize) -> Result<Box<dyn DynamicActor>, String>;
+
+/// Wraps `actor` so it can be lodged inside the same guest instance when spawned as a child (ADR-0066).
+#[must_use]
+pub fn lodge_dynamic(actor: Box<dyn DynamicActor>) -> Box<dyn Runs> {
+    Box::new(DynamicLodged(actor))
+}
+
+/// Adapter letting a [`DynamicActor`] satisfy the crate-private [`Lodged`] trait.
+struct DynamicLodged(Box<dyn DynamicActor>);
+
+impl Runs for DynamicLodged {
+    fn declared(&self) -> &'static Declared {
+        self.0.declared()
+    }
+
+    fn prepares(&self) -> bool {
+        self.0.prepares()
+    }
+
+    fn prepare(&mut self, preparing: Preparing<'_>) {
+        self.0.prepare(preparing);
+    }
+
+    fn turn(&mut self, item: Item<'_>, turning: Turning<'_>) -> Result<(), Fault> {
+        self.0.turn(item, turning)
+    }
+
+    fn end(self: Box<Self>, closing: Closing<'_>) -> Result<(), Fault> {
+        self.0.end(closing)
+    }
+}
+
+impl Lodged for DynamicLodged {
+    fn upgrade(&self) -> Upgrade {
+        self.0.upgrade()
+    }
+
+    fn take_out(&self, standing: &Standing, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        let mut written = Written::writing(|writer| {
+            standing.born().encode(writer)?;
+            self.0.encode_state(writer)
+        })?;
+        records::write_carried(out, written.bytes(), written.pins().iter().map(Bytes::id));
+        written.transfer_debts();
+
+        Ok(())
+    }
+
+    fn reread(&self, me: Seated, asks: &[Waited], host: &Host, read_limit: usize) -> Result<Vec<u64>, String> {
+        self.0.reread_state(me, asks, host, read_limit)
+    }
+}
+
+/// Static vs. dynamic entry points backing a [`Type`].
+enum Maker {
+    Static { begin: Begin, take_in: TakeIn, take_over: TakeOver, lodge: Lodge },
+    Dynamic { begin: DynamicBegin, take_in: DynamicTakeIn, take_over: DynamicTakeOver },
+}
+
 /// What the guest's code does for one actor type it makes before there is an actor of it to ask: begin one, take one
 /// in, build one from the state another version of it left (ADR-0054), and hold a child of it its turn stood up. What
 /// an actor of it does itself, `Lodged` asks of it.
 pub struct Type {
     declared: &'static Declared,
-    begin: Begin,
-    take_in: TakeIn,
-    take_over: TakeOver,
-    lodge: Lodge,
+    maker: Maker,
 }
 
 impl Type {
@@ -132,10 +233,119 @@ impl Type {
     pub const fn of<A: ChildOf + Upgrades>() -> Self {
         Self {
             declared: Declared::of::<A>(),
-            begin: begin::<A>,
-            take_in: take_in::<A>,
-            take_over: take_over::<A>,
-            lodge: lodge::<A>,
+            maker: Maker::Static {
+                begin: begin::<A>,
+                take_in: take_in::<A>,
+                take_over: take_over::<A>,
+                lodge: lodge::<A>,
+            },
+        }
+    }
+
+    /// What the guest's code does for a runtime-defined actor type described by `declared` (ADR-0066).
+    #[must_use]
+    pub const fn dynamic(
+        declared: &'static Declared,
+        begin: DynamicBegin,
+        take_in: DynamicTakeIn,
+        take_over: DynamicTakeOver,
+    ) -> Self {
+        Self { declared, maker: Maker::Dynamic { begin, take_in, take_over } }
+    }
+
+    /// What this entry's actor type declares.
+    #[must_use]
+    pub const fn declared(&self) -> &'static Declared {
+        self.declared
+    }
+
+    /// Begins an actor of this entry's type from `config`.
+    #[allow(clippy::too_many_arguments, reason = "forwards the arguments of guest::begin")]
+    fn begin_actor(
+        &self,
+        config: &[u8],
+        me: Seated,
+        standing: &Standing,
+        host: &Host,
+        asked: &mut Asked,
+        instances: &mut Instances,
+        spares: &mut Spares,
+    ) -> Result<Box<dyn Lodged>, Fault> {
+        match self.maker {
+            Maker::Static { begin, .. } => begin(config, me, standing, host, asked, instances, spares),
+            Maker::Dynamic { begin, .. } => {
+                let mut budget = Budget::new(instances.read_limit());
+                let offers = ActorsReader::of(&PinSource::OFFERED, Refs::Asked { by: me, table: host });
+                let mut reader = Reader::<Actors>::new(config, &mut budget, offers);
+                let mut beginning = DynamicBeginning::new(
+                    self.declared,
+                    me,
+                    &standing.path,
+                    standing.above,
+                    host,
+                    asked,
+                    instances,
+                    Keeps::Claimed(spares),
+                );
+                let actor = begin(self.declared, &mut reader, &mut beginning)?;
+
+                Ok(Box::new(DynamicLodged(actor)))
+            }
+        }
+    }
+
+    /// Restores an actor of this entry's type from carried `bytes`.
+    fn take_in_actor(&self, bytes: &[u8], read_limit: usize) -> Option<(Box<dyn Lodged>, Standing)> {
+        match self.maker {
+            Maker::Static { take_in, .. } => take_in(bytes, read_limit),
+            Maker::Dynamic { take_in, .. } => {
+                let (born, actor) = carried_in(bytes)?
+                    .reading(read_limit, Refs::Carried, |reader| {
+                        let born = Born::decode(reader)?;
+                        let actor = take_in(self.declared, reader)?;
+
+                        Ok((born, actor))
+                    })
+                    .ok()?;
+
+                Some((Box::new(DynamicLodged(actor)), Standing::of(born)))
+            }
+        }
+    }
+
+    /// Migrates an actor of this entry's type from carried `bytes` and another version's `schema`.
+    fn take_over_actor(
+        &self,
+        carried: &[u8],
+        schema: &SchemaNodes,
+        read_limit: usize,
+    ) -> Result<(Box<dyn Lodged>, Standing), String> {
+        match self.maker {
+            Maker::Static { take_over, .. } => take_over(carried, schema, read_limit),
+            Maker::Dynamic { take_over, .. } => {
+                let written =
+                    carried_in(carried).ok_or_else(|| String::from("the old state was not handed over whole"))?;
+                let (born, rest) = written
+                    .reading(read_limit, Refs::Carried, |reader| Ok((Born::decode(reader)?, reader.input().len())))
+                    .map_err(|error| error.to_string())?;
+                let raw = written.bytes();
+                let state = Written::new(raw[raw.len() - rest..].to_vec(), written.pins().to_vec());
+                let actor = take_over(self.declared, &state, schema, read_limit)?;
+
+                Ok((Box::new(DynamicLodged(actor)), Standing::of(born)))
+            }
+        }
+    }
+
+    /// Lodges a child actor stood up inside this guest instance.
+    fn lodge_actor(&self, runs: Box<dyn Runs>) -> Option<Box<dyn Lodged>> {
+        match self.maker {
+            Maker::Static { lodge, .. } => lodge(runs),
+            Maker::Dynamic { .. } => {
+                let actor = (runs as Box<dyn Any>).downcast::<DynamicLodged>().ok()?;
+
+                Some(actor)
+            }
         }
     }
 }
@@ -147,7 +357,7 @@ trait Lodged: Runs {
     fn upgrade(&self) -> Upgrade;
 
     /// Writes it, standing where `standing` says, after `out`, as [`records::carried`] reads it: the length of what
-    /// follows, where it stands and then its state, at [`Within`](crate::Within), and then the blob of each reference in them.
+    /// follows, where it stands and then its state, at [`Within`], and then the blob of each reference in them.
     ///
     /// # Errors
     ///
@@ -487,7 +697,7 @@ fn lodged(types: &[Type], runs: Box<dyn Runs>) -> Option<Box<dyn Lodged>> {
     let id = runs.declared().id();
     let made = types.iter().find(|made| made.declared.id() == id)?;
 
-    (made.lodge)(runs)
+    made.lodge_actor(runs)
 }
 
 /// Where the host writes up to `len` bytes to hand in: an address in the guest's memory, which stays where it is until
@@ -526,7 +736,7 @@ pub fn begin_at(types: &[Type], calls: &'static Calls, of: u32, me: u64, seat: u
         let len = (len as usize).min(inbox.len());
         let began = standing(&inbox[..len], guest.read_limit).map_err(Fault::from).and_then(|(standing, config)| {
             let Guest { asked, instances, spares, .. } = &mut *guest;
-            let runs = (made.begin)(config, me, &standing, &Host::new(calls), asked, instances, spares)?;
+            let runs = made.begin_actor(config, me, &standing, &Host::new(calls), asked, instances, spares)?;
             Ok((runs, standing))
         });
         guest.inbox = inbox;
@@ -564,7 +774,7 @@ pub fn take_in_at(types: &[Type], of: u32, me: u64, seat: u64, len: u32) -> u32 
             return NO_HANDLE;
         };
         let len = (len as usize).min(guest.inbox.len());
-        let Some((runs, standing)) = (made.take_in)(&guest.inbox[..len], guest.read_limit) else {
+        let Some((runs, standing)) = made.take_in_actor(&guest.inbox[..len], guest.read_limit) else {
             return NO_HANDLE;
         };
 
@@ -572,7 +782,7 @@ pub fn take_in_at(types: &[Type], of: u32, me: u64, seat: u64, len: u32) -> u32 
     })
 }
 
-/// Takes the actor `handle` names out of the instance: writes where it stands and its state, at [`Within`](crate::Within), as a child
+/// Takes the actor `handle` names out of the instance: writes where it stands and its state, at [`Within`], as a child
 /// taken out is written, and answers where they lie, as [`out`] does. Nothing, `0`, when it holds no such actor or
 /// its state does not encode.
 #[must_use]
@@ -1390,7 +1600,7 @@ pub fn take_over_at(types: &[Type], of: u32, me: u64, seat: u64, len: u32) -> u6
         let built =
             types.get(of as usize).ok_or_else(|| String::from("the new code makes no such type")).and_then(|made| {
                 let (schema, carried) = handed_over(&inbox[..len])?;
-                (made.take_over)(carried, &schema, read_limit)
+                made.take_over_actor(carried, &schema, read_limit)
             });
         guest.inbox = inbox;
         let taken = match built {
@@ -2155,4 +2365,135 @@ macro_rules! guest {
             }
         };
     };
+}
+
+#[cfg(test)]
+mod dynamic_tests {
+    use super::*;
+    use crate::{Anywhere, Beginning, DynamicEnding, DynamicTurn, actor};
+    use aethereal_data::{Plain, Schema};
+
+    #[derive(Plain)]
+    #[kind(name = "test.guest.dyn_cfg")]
+    struct DynCfg;
+
+    #[derive(Plain)]
+    #[kind(name = "test.guest.dyn_actor")]
+    struct DynTarget {
+        count: u64,
+    }
+
+    #[actor(parent = Anywhere)]
+    impl DynTarget {
+        fn begin(_: DynCfg, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            Ok(Self { count: 0 })
+        }
+    }
+
+    struct CounterActor {
+        declared: &'static Declared,
+        count: u64,
+    }
+
+    impl Runs for CounterActor {
+        fn declared(&self) -> &'static Declared {
+            self.declared
+        }
+
+        fn prepares(&self) -> bool {
+            false
+        }
+
+        fn prepare(&mut self, _: Preparing<'_>) {}
+
+        fn turn(&mut self, _item: Item<'_>, turning: Turning<'_>) -> Result<(), Fault> {
+            let turn: DynamicTurn<'_> = turning.into_dynamic(self.declared);
+            turn.settled()
+        }
+
+        fn end(self: Box<Self>, closing: Closing<'_>) -> Result<(), Fault> {
+            let _ending: DynamicEnding<'_> = closing.into_dynamic(self.declared);
+            Ok(())
+        }
+    }
+
+    impl DynamicActor for CounterActor {
+        fn upgrade(&self) -> Upgrade {
+            Upgrade::Now
+        }
+
+        fn encode_state(&self, out: &mut Writer<'_, Within>) -> Result<(), EncodeError> {
+            self.count.encode(out)
+        }
+    }
+
+    fn dyn_begin(
+        declared: &'static Declared,
+        reader: &mut Reader<'_, Actors>,
+        _: &mut DynamicBeginning<'_>,
+    ) -> Result<Box<dyn DynamicActor>, Fault> {
+        let count = u64::decode(reader)?;
+        Ok(Box::new(CounterActor { declared, count }))
+    }
+
+    fn dyn_take_in(
+        declared: &'static Declared,
+        reader: &mut Reader<'_, Within>,
+    ) -> Result<Box<dyn DynamicActor>, DecodeError> {
+        let count = u64::decode(reader)?;
+        Ok(Box::new(CounterActor { declared, count }))
+    }
+
+    fn dyn_take_over(
+        declared: &'static Declared,
+        state: &Written,
+        _schema: &SchemaNodes,
+        read_limit: usize,
+    ) -> Result<Box<dyn DynamicActor>, String> {
+        let count: u64 = state.read(read_limit).map_err(|error| error.to_string())?;
+        Ok(Box::new(CounterActor { declared, count: count + 100 }))
+    }
+
+    #[test]
+    fn dynamic_type_round_trips_take_out_take_in_take_over_and_lodge() {
+        let declared = Declared::of::<DynTarget>();
+        let ty = Type::dynamic(declared, dyn_begin, dyn_take_in, dyn_take_over);
+        let standing = Standing { path: ActorPath::new("test.guest.dyn_actor"), above: Above::Chassis };
+
+        // 1. Lodge a dynamic child and take it out into carried wire bytes.
+        let lodged = ty
+            .lodge_actor(lodge_dynamic(Box::new(CounterActor { declared, count: 42 })))
+            .expect("lodge_dynamic should downcast cleanly");
+        assert_eq!(lodged.upgrade(), Upgrade::Now);
+
+        let mut carried = Vec::new();
+        lodged.take_out(&standing, &mut carried).expect("take_out should succeed");
+
+        // 2. Take it back in and verify Standing + state survive round-trip.
+        let (restored, restored_standing) = ty.take_in_actor(&carried, 4096).expect("take_in should succeed");
+        assert_eq!(restored_standing.path, standing.path);
+        let mut carried_again = Vec::new();
+        restored.take_out(&restored_standing, &mut carried_again).expect("second take_out");
+        assert_eq!(carried_again, carried);
+
+        // 3. Migrate via take_over and verify transformed state encodes back out cleanly.
+        let schema = SchemaNodes::of(&DynTarget::SHAPE);
+        let (migrated, migrated_standing) =
+            ty.take_over_actor(&carried, &schema, 4096).expect("take_over should succeed");
+        assert_eq!(migrated_standing.path, standing.path);
+
+        let mut migrated_carried = Vec::new();
+        migrated.take_out(&migrated_standing, &mut migrated_carried).expect("migrated take_out");
+        assert_ne!(migrated_carried, carried);
+
+        // Verify migrated state decodes as 142 after Born.
+        let written = carried_in(&migrated_carried).expect("valid carried record");
+        let count: u64 = written
+            .reading(4096, Refs::Carried, |reader| {
+                let _born = Born::decode(reader)?;
+                u64::decode(reader)
+            })
+            .expect("decode migrated count");
+        assert_eq!(count, 142);
+    }
 }

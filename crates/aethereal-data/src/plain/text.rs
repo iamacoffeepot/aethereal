@@ -11,6 +11,7 @@ use core::str::from_utf8;
 
 impl Schema for String {
     const SHAPE: Shape = Shape::String;
+    const RUST_TYPE: crate::RustType = crate::RustType::String;
 }
 
 impl Encode<Bare> for String {

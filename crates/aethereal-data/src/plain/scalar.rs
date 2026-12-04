@@ -138,6 +138,7 @@ impl<B: Boundary> Element<B> for bool {}
 
 impl Schema for char {
     const SHAPE: Shape = Shape::Integer(Integer::U32);
+    const RUST_TYPE: crate::RustType = crate::RustType::Char;
 }
 
 impl<B: Boundary> Encode<B> for char {
@@ -163,6 +164,8 @@ macro_rules! nonzero {
     ($t:ty, $inner:ty, $kind:expr) => {
         impl Schema for $t {
             const SHAPE: Shape = Shape::Integer($kind);
+            const RUST_TYPE: crate::RustType =
+                crate::RustType::Named { type_name: crate::TypeName::of::<Self>(), target: None };
         }
 
         impl<B: Boundary> Encode<B> for $t {
