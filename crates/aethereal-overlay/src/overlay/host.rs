@@ -4,7 +4,7 @@
 
 use super::Overlay;
 use aethereal_actor::{ActorRef, Beginning, Fault, Turn, actor, child, path};
-use aethereal_data::{Bound, Kind};
+use aethereal_data::{Bound, Kind, Str};
 use aethereal_render::Renderer;
 use aethereal_render::draw_list::{Area, DrawList, Entry};
 use aethereal_render::frame::Frame;
@@ -67,7 +67,7 @@ impl OverlayHost {
             name: PinName::new("overlay"),
         };
         let Ok(overlay) = turn.spawn::<Overlay>(&OVERLAY_SLOT, pin) else {
-            return Err(Fault::new(&Unlisted::Unspawned(Overlay::NAME.to_string()))?);
+            return Err(Fault::new(&Unlisted::Unspawned(Str::copy_str(Overlay::NAME.as_str())))?);
         };
         turn.to(path::<Renderer>(()))
             .send(&DrawList { entries: vec![Entry::call(child::<Overlay>(OVERLAY_SLOT), Area::WINDOW)] })?;

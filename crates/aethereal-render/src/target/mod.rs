@@ -8,7 +8,7 @@ use crate::Renderer;
 use crate::frame::{Frame, TargetKind};
 use crate::readback::{ReadFrameTarget, ReadRefused, Region, TargetPixels};
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
-use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, from_bytes, to_bytes};
+use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, Str, from_bytes, text, to_bytes};
 use aethereal_tools::{Call, Called, Output, Tool, ToolSheet, Tooling};
 use aethereal_window::WindowId;
 use std::collections::BTreeMap;
@@ -95,11 +95,11 @@ impl TargetTool {
     #[request]
     fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
         let Ok(asked) = from_bytes::<ReadTarget>(turn.read(&call.input), &mut Budget::new(INPUT_BYTES)) else {
-            return Ok(Reply::Now(Called::Refused(String::from("that is no target to read"))));
+            return Ok(Reply::Now(Called::Refused(text!("that is no target to read"))));
         };
         let reach = asked.around.unwrap_or(0);
         if reach > MOST_AROUND {
-            return Ok(Reply::Now(Called::Refused(format!("`around` is at most {MOST_AROUND}"))));
+            return Ok(Reply::Now(Called::Refused(text!("`around` is at most {MOST_AROUND}"))));
         }
         let targeting = Targeting { call: self.next };
         let read =
@@ -127,8 +127,8 @@ impl TargetTool {
                 let values = values(kind, turn.read(&pixels));
                 Called::output(turn, to_bytes(&TargetRead { region, values })?)
             }
-            Answered::Yes(TargetPixels::Refused(why)) => Called::Refused(String::from(unread(why))),
-            Answered::No(why) => Called::Refused(format!("the renderer did not answer: {why:?}")),
+            Answered::Yes(TargetPixels::Refused(why)) => Called::Refused(Str::from_static(unread(why))),
+            Answered::No(why) => Called::Refused(text!("the renderer did not answer: {why:?}")),
         };
         turn.answer(held, &called)?;
 
@@ -139,15 +139,17 @@ impl TargetTool {
 impl Tool for TargetTool {
     fn sheets() -> Vec<ToolSheet> {
         vec![ToolSheet::of::<ReadTarget>(
-            "read_target",
-            "Reads the pixels a window's main frame drew into one of its targets. It reads the pixel `at`, in the \
+            text!("read_target"),
+            text!(
+                "Reads the pixels a window's main frame drew into one of its targets. It reads the pixel `at`, in the \
              window's surface pixels from the top left, and the pixels within `around` of it (0 to 16, 0 when left \
              out), as the last frame drawn left it: no frame is waited for, so it reads under a held clock the frame \
              a capture just showed. `target` is the target's place in the frame's targets; a program on the \
              renderer's own frame keeps depth at 0. Depth is from 0 at the near plane to 1 at the far, 1 where \
              nothing was drawn; a program that draws ids into a whole-number target is read the same way. The region \
              is answered in the target's pixels, cut to it, row by row. Turning depth into a point in the world \
-             needs the program's camera, and is the program's own tool's.",
+             needs the program's camera, and is the program's own tool's."
+            ),
             Output::Value(SchemaNodes::of(&TargetRead::SHAPE)),
         )]
     }

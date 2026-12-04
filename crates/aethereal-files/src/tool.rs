@@ -3,7 +3,8 @@
 use crate::{FileRead, FileWritten, Files, Namespace, ReadFile, WriteFile, Writes};
 use aethereal_actor::{ActorRef, Answered, Anywhere, Bytes, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
 use aethereal_data::{
-    Bare, Bound, Budget, Encode, EncodeError, FilePath, Plain, Schema, SchemaNodes, Str, Writer, from_bytes, to_bytes,
+    Bare, Bound, Budget, Encode, EncodeError, FilePath, Plain, Schema, SchemaNodes, Str, Writer, from_bytes, text,
+    to_bytes,
 };
 use aethereal_tools::{Call, Called, Done, Output, Tool, ToolSheet, Tooling};
 use std::collections::BTreeMap;
@@ -75,7 +76,7 @@ impl ReadTool {
     fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
         let Ok(read) = from_bytes::<ReadFile>(turn.read(&call.input), &mut Budget::new(INPUT_BYTES)) else {
             // The schema says a string of any spelling, and a path is narrower.
-            return Ok(Reply::Now(Called::Refused(String::from("that is no path"))));
+            return Ok(Reply::Now(Called::Refused(text!("that is no path"))));
         };
         let (held, later) = turn.hold();
         let number = self.next;
@@ -111,8 +112,8 @@ impl ReadTool {
 impl Tool for ReadTool {
     fn sheets() -> Vec<ToolSheet> {
         vec![ToolSheet::of::<ReadFile>(
-            "read_file",
-            &format!("Reads a text file of the program's own, up to {MOST_BYTES} bytes."),
+            text!("read_file"),
+            text!("Reads a text file of the program's own, up to {MOST_BYTES} bytes."),
             Output::Value(SchemaNodes::of(&FileContents::SHAPE)),
         )]
     }
@@ -123,8 +124,8 @@ impl Tool for ReadTool {
 }
 
 /// A refusal saying `why`.
-fn refused(why: &str) -> Called {
-    Called::Refused(String::from(why))
+fn refused(why: &'static str) -> Called {
+    Called::Refused(Str::from_static(why))
 }
 
 /// What the tool answers of a file whose bytes are in the blob `bytes`: its text, as [`FileContents`], built in a buffer
@@ -183,7 +184,7 @@ impl WriteTool {
         let text = match from_bytes::<TextFile>(input, &mut Budget::new(WRITE_INPUT_BYTES)) {
             Ok(text) => text,
             // The schema says a string of any spelling, and a path is narrower: the fault says which rule it broke.
-            Err(fault) => return Ok(Reply::Now(refused(&format!("the input of `write_file`: {fault}")))),
+            Err(fault) => return Ok(Reply::Now(Called::Refused(text!("the input of `write_file`: {fault}")))),
         };
         // The text is copied into a buffer the turn hands out, which comes back to the tool once the blob is freed
         // (ADR-0042).
@@ -228,8 +229,8 @@ impl WriteTool {
 impl Tool for WriteTool {
     fn sheets() -> Vec<ToolSheet> {
         vec![ToolSheet::of::<TextFile>(
-            "write_file",
-            &format!(
+            text!("write_file"),
+            text!(
                 "Writes a text file of the program's own, whole. It holds up to {MOST_WRITE_BYTES} bytes, in a \
                  namespace that is written: `Save`."
             ),

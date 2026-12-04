@@ -29,7 +29,7 @@ impl Row {
                 Self { cells, summary: String::from(line.summary()) }
             }
             Err(fault) => {
-                let cells = [sheet.name.clone(), String::new()];
+                let cells = [sheet.name.to_string(), String::new()];
                 Self { cells, summary: format!("its flags do not fit its input: {fault}") }
             }
         }

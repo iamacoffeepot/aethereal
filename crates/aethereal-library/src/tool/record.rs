@@ -120,7 +120,7 @@ impl Upgrading {
     pub fn of(standings: &Standings) -> Self {
         let heads = standings.heads.iter().map(HeadRecord::of);
         let guests = standings.behind.iter().map(|behind| BehindGuest {
-            actor: Str::from_owned(spoken_name(&behind.actor)),
+            actor: spoken_name(&behind.actor),
             kind: behind.kind.clone(),
             publish: behind.publish,
             standing: GuestStanding::of(&behind.standing),

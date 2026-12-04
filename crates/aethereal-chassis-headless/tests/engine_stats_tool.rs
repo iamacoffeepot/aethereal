@@ -3,7 +3,7 @@
 
 use aethereal_actor::{Answered, Fault, ProtocolRef, Turn, actor, path};
 use aethereal_chassis_headless::Headless;
-use aethereal_data::{Budget, Plain, from_bytes, to_bytes};
+use aethereal_data::{Budget, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_substrate::Host;
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_tools::{
@@ -89,7 +89,7 @@ fn figures(harness: &mut Harness<Headless>, worker: ProtocolRef<Tooling>) -> Res
         panic!("the read encodes");
     };
     let input = harness.put(bytes)?;
-    let asked = harness.ask(worker, &Call { tool: String::from("engine_stats"), input, caller: Caller::Owner })?;
+    let asked = harness.ask(worker, &Call { tool: text!("engine_stats"), input, caller: Caller::Owner })?;
     let Answered::Yes(Called::Output(output)) = harness.answer(asked)? else {
         panic!("the tool answers an output");
     };
@@ -108,7 +108,7 @@ fn the_figures_name_an_actors_backlog_by_path_until_it_ends() -> Result<(), Unhe
     // Catches a backlog the engine never folds from what a turn said, one named by no path, a figure kept after the
     // actor said it holds less or ended, and blob or process figures the tool leaves unread.
     let (mut harness, worker) = stats_tool()?;
-    let sender = path::<Sender>(()).names().to_string();
+    let sender = Str::copy_str(path::<Sender>(()).names().as_str());
 
     hold(&mut harness, 300)?;
     let holding = figures(&mut harness, worker)?;

@@ -2,7 +2,7 @@
 
 use crate::{TicketActionWire, TicketEventWire, Token};
 use aethereal_actor::{Due, Time, Turn};
-use aethereal_data::{Budget, DecodeError, EncodeError, Plain, from_bytes, to_bytes};
+use aethereal_data::{Budget, DecodeError, EncodeError, Plain, Str, from_bytes, to_bytes};
 use aethereal_sessions::{Chat, Numbered, SessionRow};
 use aethereal_tools::{Called, Caller, ToolSheet};
 use core::time::Duration;
@@ -120,9 +120,9 @@ pub enum Outcome {
     /// The bytes of a value of the tool's output schema.
     Output(Vec<u8>),
     /// A PNG's bytes, and the text the agent reads beside it (ADR-0043).
-    Image { png: Vec<u8>, text: String },
+    Image { png: Vec<u8>, text: Str },
     /// The tool could not do it, and says why, for the agent to read.
-    Refused(String),
+    Refused(Str),
 }
 
 impl Outcome {
@@ -154,7 +154,7 @@ pub enum Down {
     Refused(Refusal),
     /// A call of `tool`, numbered by the hub, with `input` bytes of its input schema in the set of `revision`, the one
     /// the hub converted it with, the time it has left (ADR-0041), and who called it (ADR-0057).
-    Call { call: u64, revision: u64, tool: String, input: Vec<u8>, within: Within, caller: Caller },
+    Call { call: u64, revision: u64, tool: Str, input: Vec<u8>, within: Within, caller: Caller },
     /// Every session as a row: sent whole as a trusted engine links, and on every change (ADR-0057). Each row's time is
     /// on the hub's clock, and `now` is the hub's time as it wrote the frame, so the engine reads each on its own, as
     /// two engines' clocks are their own.

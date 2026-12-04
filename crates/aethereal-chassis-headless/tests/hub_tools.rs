@@ -8,7 +8,7 @@ use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::native::{Invocation, Invoked, NativeLayers};
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{
-    Bound, Budget, Json, Plain, Schema, SchemaNodes, Str, from_bytes, json_schema, to_bytes, to_json,
+    Bound, Budget, Json, Plain, Schema, SchemaNodes, Str, from_bytes, json_schema, text, to_bytes, to_json,
 };
 use aethereal_link::{
     DescribeTools, DescribedTools, Down, Engine, EngineAnswer, EngineCall, EngineDescription, EngineList,
@@ -90,8 +90,8 @@ impl Stand {
 /// The sheet of the engine's tool `say`, from `Say` to `Said`.
 fn sheet() -> ToolSheet {
     ToolSheet {
-        name: String::from("say"),
-        description: String::from("Says how long a text is"),
+        name: text!("say"),
+        description: text!("Says how long a text is"),
         input: SchemaNodes::of(&Say::SHAPE),
         flags: Vec::new(),
         output: Output::Value(SchemaNodes::of(&Said::SHAPE)),
@@ -285,7 +285,7 @@ fn ask_by<T: Plain>(
 ) -> Result<Asked<Called>, Unheard> {
     let input = harness.put(bytes_of(input))?;
 
-    harness.ask(worker, &Call { tool: String::from(tool), input, caller })
+    harness.ask(worker, &Call { tool: Str::copy_str(tool), input, caller })
 }
 
 /// What the hub's tools `worker` answer a call of `tool` with `input`, needing nothing of an engine's side.
@@ -360,8 +360,8 @@ fn linked_engine(harness: &mut Harness<Headless>, port: u16, tools: Vec<ToolShee
 /// The sheet of a second engine tool, `listen`, from `Said` to `Say`, whose description runs to two sentences.
 fn listen_sheet() -> ToolSheet {
     ToolSheet {
-        name: String::from("listen"),
-        description: String::from("Listens for 0.5 seconds. Then answers what it heard."),
+        name: text!("listen"),
+        description: text!("Listens for 0.5 seconds. Then answers what it heard."),
         input: SchemaNodes::of(&Said::SHAPE),
         flags: Vec::new(),
         output: Output::Value(SchemaNodes::of(&Say::SHAPE)),
@@ -377,7 +377,7 @@ fn sheets_of(engine: u32, names: &[&str]) -> DescribeTools {
 
 /// The input of `call_tool` that calls `say` on engine 0 with `input`.
 fn call_say(input: Json) -> EngineCall {
-    EngineCall { engine: 0, tool: String::from("say"), input }
+    EngineCall { engine: 0, tool: text!("say"), input }
 }
 
 #[test]
@@ -420,14 +420,14 @@ fn describe_engine_writes_each_sheet_asked_for_with_its_input_and_output_as_json
     let described: EngineDescription = output(&mut harness, describing);
 
     let say = JsonSheet {
-        name: String::from("say"),
-        description: String::from("Says how long a text is"),
+        name: text!("say"),
+        description: text!("Says how long a text is"),
         input: schema_of::<Say>(),
         output: schema_of::<Said>(),
     };
     let listen = JsonSheet {
-        name: String::from("listen"),
-        description: String::from("Listens for 0.5 seconds. Then answers what it heard."),
+        name: text!("listen"),
+        description: text!("Listens for 0.5 seconds. Then answers what it heard."),
         input: schema_of::<Said>(),
         output: schema_of::<Say>(),
     };
@@ -448,8 +448,8 @@ fn describe_engine_lists_every_tool_by_its_name_and_first_sentence_alone() -> Re
     let describing = called(&mut harness, worker, "describe_engine", &names)?;
     let described: EngineDescription = output(&mut harness, describing);
 
-    let say = ToolSummary { name: String::from("say"), description: String::from("Says how long a text is") };
-    let listen = ToolSummary { name: String::from("listen"), description: String::from("Listens for 0.5 seconds.") };
+    let say = ToolSummary { name: text!("say"), description: text!("Says how long a text is") };
+    let listen = ToolSummary { name: text!("listen"), description: text!("Listens for 0.5 seconds.") };
     assert_eq!(described.tools, DescribedTools::Names(vec![say, listen]));
 
     Ok(())
@@ -476,7 +476,7 @@ fn call_tool_sends_the_bytes_its_json_input_is_and_answers_the_engines_bytes_as_
         Down::Call {
             call: 0,
             revision: 3,
-            tool: String::from("say"),
+            tool: text!("say"),
             input,
             within: Within::Unbounded,
             caller: Caller::Owner,
@@ -513,7 +513,7 @@ fn input_not_of_the_tools_schema_is_refused_and_never_written() -> Result<(), Un
         Down::Call {
             call: 0,
             revision: 3,
-            tool: String::from("say"),
+            tool: text!("say"),
             input,
             within: Within::Unbounded,
             caller: Caller::Owner,
@@ -550,7 +550,7 @@ fn an_unknown_engine_one_with_no_tools_yet_and_an_unknown_tool_are_each_refused_
     let unknown = called(&mut harness, worker, "describe_engine", &sheets_of(0, &["say", "nothing"]))?;
     assert!(refuses(&unknown, "no tool `nothing`"), "{unknown:?}");
 
-    let nothing = EngineCall { tool: String::from("nothing"), ..call_say(say) };
+    let nothing = EngineCall { tool: text!("nothing"), ..call_say(say) };
     let unknown = called(&mut harness, worker, "call_tool", &nothing)?;
     assert!(refuses(&unknown, "no tool `nothing`"), "{unknown:?}");
 
@@ -565,9 +565,9 @@ fn an_engines_refusal_passes_through_as_it_gave_it() -> Result<(), Unheard> {
     let stream = linked_engine(&mut harness, port, vec![sheet()]);
 
     let calling = ask(&mut harness, worker, "call_tool", &call_say(json_of(&Say { text: String::from("hello") })))?;
-    let _ = answered_call(&mut harness, stream, Outcome::Refused(String::from("the tools have changed")));
+    let _ = answered_call(&mut harness, stream, Outcome::Refused(text!("the tools have changed")));
 
-    assert_eq!(harness.answer(calling)?, Answered::Yes(Called::Refused(String::from("the tools have changed"))));
+    assert_eq!(harness.answer(calling)?, Answered::Yes(Called::Refused(text!("the tools have changed"))));
 
     Ok(())
 }
@@ -610,7 +610,7 @@ fn call_tool_answers_an_engines_image_as_it_is_and_describe_engine_shows_it_as_a
     assert_eq!(outputs, vec![image]);
 
     let calling = ask(&mut harness, worker, "call_tool", &call_say(say))?;
-    let answer = Outcome::Image { png: b"a png".to_vec(), text: String::from("1 by 1") };
+    let answer = Outcome::Image { png: b"a png".to_vec(), text: text!("1 by 1") };
     let (_, _stream) = answered_call(&mut harness, stream, answer);
     let Answered::Yes(Called::Image { png, text }) = harness.answer(calling)? else {
         panic!("the image is answered as an image");
@@ -630,7 +630,7 @@ fn an_image_from_a_tool_whose_sheet_says_a_value_is_refused() -> Result<(), Unhe
     let stream = linked_engine(&mut harness, port, vec![sheet()]);
 
     let calling = ask(&mut harness, worker, "call_tool", &call_say(json_of(&Say { text: String::from("hello") })))?;
-    let answer = Outcome::Image { png: b"a png".to_vec(), text: String::new() };
+    let answer = Outcome::Image { png: b"a png".to_vec(), text: Str::empty() };
     let (_, _stream) = answered_call(&mut harness, stream, answer);
     let answered = harness.answer(calling)?;
     assert!(refuses(&answered, "its sheet says a value"), "{answered:?}");
@@ -799,7 +799,7 @@ fn grant_engine_lets_a_session_drive_a_trusted_engine_with_its_caller_until_revo
         Down::Call {
             call: 0,
             revision: 3,
-            tool: String::from("say"),
+            tool: text!("say"),
             input: bytes_of(&say),
             within: Within::Unbounded,
             caller: session_five,

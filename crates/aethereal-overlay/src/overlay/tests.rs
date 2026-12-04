@@ -489,15 +489,15 @@ fn called<K: Plain>(
     caller: Caller,
     tool: &str,
     input: &K,
-) -> Result<Result<(), String>, Unheard> {
+) -> Result<Result<(), Str>, Unheard> {
     let overlay = overlay_of(harness)?;
     let worker = OverlayTools::worker(harness.state(overlay)?.tools);
     let input = harness.put(to_bytes(input)?)?;
-    let asked = harness.ask(worker, &Call { tool: String::from(tool), input, caller })?;
+    let asked = harness.ask(worker, &Call { tool: Str::copy_str(tool), input, caller })?;
     let answered = match harness.answer(asked)? {
         Answered::Yes(Called::Output(_)) => Ok(()),
         Answered::Yes(Called::Refused(why)) => Err(why),
-        Answered::Yes(Called::Image { .. }) | Answered::No(_) => Err(String::from("not an answer the worker gives")),
+        Answered::Yes(Called::Image { .. }) | Answered::No(_) => Err(text!("not an answer the worker gives")),
     };
 
     Ok(answered)
@@ -523,7 +523,7 @@ fn the_worker_asks_the_overlay_for_a_session_s_theme_and_refuses_it_the_chat_s_w
     let granted =
         called(&mut harness, session, "grant_session", &GrantSession { session: Some(String::from("work")) })?;
     let revoked = called(&mut harness, session, "revoke_session", &RevokeSession { session: None })?;
-    let expected = Err(String::from("the chat's words are the owner's, not session 1's"));
+    let expected = Err(text!("the chat's words are the owner's, not session 1's"));
 
     assert_eq!(themed, Ok(()));
     assert_eq!(opacitied, Ok(()));
@@ -556,7 +556,11 @@ struct SilentWorker {
 #[actor(depends(Tools))]
 impl SilentWorker {
     fn begin(_: SilentConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        let sheet = ToolSheet::json::<Done>("stall", "never answers", Output::Value(SchemaNodes::of(&Done::SHAPE)));
+        let sheet = ToolSheet::json::<Done>(
+            text!("stall"),
+            text!("never answers"),
+            Output::Value(SchemaNodes::of(&Done::SHAPE)),
+        );
         let worker = turn.me().protocol();
         turn.to(path::<Tools>(())).ask(&Offer { tools: vec![sheet], worker }, &SilentOffering)?;
 

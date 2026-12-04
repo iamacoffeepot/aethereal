@@ -3,7 +3,7 @@
 
 use super::{BoardControl, BoardReply, ListScreens, PinScreen, PinnedScreen, ReorderScreen, ScreenList, UnpinScreen};
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor};
-use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, from_bytes, to_bytes};
+use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, Str, from_bytes, text, to_bytes};
 use aethereal_tools::{Call, Called, Done, Output, ToolSheet, Tooling};
 use std::collections::BTreeMap;
 
@@ -66,7 +66,7 @@ impl CorkBoardTools {
             UNPIN_SCREEN => read(UNPIN_SCREEN, input).map(Order::Unpin),
             REORDER_SCREEN => read(REORDER_SCREEN, input).map(Order::Reorder),
             LIST_SCREENS => read(LIST_SCREENS, input).map(Order::List),
-            other => Err(format!("the corkboard has no tool named `{other}`")),
+            other => Err(text!("the corkboard has no tool named `{other}`")),
         };
         let order = match order {
             Ok(order) => order,
@@ -104,8 +104,8 @@ impl CorkBoardTools {
         let called = match answered {
             Answered::Yes(BoardReply::Done) => Called::output(turn, to_bytes(&Done {})?),
             Answered::Yes(BoardReply::Pinned(screen)) => Called::output(turn, to_bytes(&screen)?),
-            Answered::Yes(BoardReply::Refused(why)) => Called::Refused(why),
-            Answered::No(why) => Called::Refused(format!("the corkboard did not answer: {why:?}")),
+            Answered::Yes(BoardReply::Refused(why)) => Called::Refused(Str::from_owned(why)),
+            Answered::No(why) => Called::Refused(text!("the corkboard did not answer: {why:?}")),
         };
 
         self.answer(answering, &called, turn)
@@ -120,7 +120,7 @@ impl CorkBoardTools {
     ) -> Result<(), Fault> {
         let called = match answered {
             Answered::Yes(list) => Called::output(turn, to_bytes(&list)?),
-            Answered::No(why) => Called::Refused(format!("the corkboard did not answer: {why:?}")),
+            Answered::No(why) => Called::Refused(text!("the corkboard did not answer: {why:?}")),
         };
 
         self.answer(answering, &called, turn)
@@ -131,22 +131,46 @@ impl CorkBoardTools {
     /// The tool sheets [`CorkBoard`](super::CorkBoard) offers to `Tools`.
     #[must_use]
     pub fn sheets() -> Vec<ToolSheet> {
-        let pin = "Pins a screen of `kind` onto the window under `name`, spawning it from the library's current head \
+        let pin = text!(
+            "Pins a screen of `kind` onto the window under `name`, spawning it from the library's current head \
                    for `kind` with `PinConfig` under the `Pinned` protocol (`Resize`, `Unpin`). Each pinned screen \
                    receives the full window viewport and draws in its `layer` (`back`, `board`, or `top`; defaults to \
-                   `board`), appended to the top of that layer when `at` is omitted.";
-        let unpin = "Unpins the screen named `name` from the board, sending it `Unpin` and removing it from the draw \
-                     list.";
-        let reorder = "Moves the pinned screen named `name` to `index` within its layer (or into `layer` when \
-                       specified, clamped to the top of that layer) without respawning it.";
-        let list = "Lists every screen currently pinned on the board, in draw order from bottom (`back`) to top \
-                    (`top`), each with its `name`, `kind`, and `layer`.";
+                   `board`), appended to the top of that layer when `at` is omitted."
+        );
+        let unpin = text!(
+            "Unpins the screen named `name` from the board, sending it `Unpin` and removing it from the draw \
+                     list."
+        );
+        let reorder = text!(
+            "Moves the pinned screen named `name` to `index` within its layer (or into `layer` when \
+                       specified, clamped to the top of that layer) without respawning it."
+        );
+        let list = text!(
+            "Lists every screen currently pinned on the board, in draw order from bottom (`back`) to top \
+                    (`top`), each with its `name`, `kind`, and `layer`."
+        );
 
         vec![
-            ToolSheet::of::<PinScreen>(PIN_SCREEN, pin, Output::Value(SchemaNodes::of(&PinnedScreen::SHAPE))),
-            ToolSheet::of::<UnpinScreen>(UNPIN_SCREEN, unpin, Output::Value(SchemaNodes::of(&Done::SHAPE))),
-            ToolSheet::of::<ReorderScreen>(REORDER_SCREEN, reorder, Output::Value(SchemaNodes::of(&Done::SHAPE))),
-            ToolSheet::json::<ListScreens>(LIST_SCREENS, list, Output::Value(SchemaNodes::of(&ScreenList::SHAPE))),
+            ToolSheet::of::<PinScreen>(
+                Str::from_static(PIN_SCREEN),
+                pin,
+                Output::Value(SchemaNodes::of(&PinnedScreen::SHAPE)),
+            ),
+            ToolSheet::of::<UnpinScreen>(
+                Str::from_static(UNPIN_SCREEN),
+                unpin,
+                Output::Value(SchemaNodes::of(&Done::SHAPE)),
+            ),
+            ToolSheet::of::<ReorderScreen>(
+                Str::from_static(REORDER_SCREEN),
+                reorder,
+                Output::Value(SchemaNodes::of(&Done::SHAPE)),
+            ),
+            ToolSheet::json::<ListScreens>(
+                Str::from_static(LIST_SCREENS),
+                list,
+                Output::Value(SchemaNodes::of(&ScreenList::SHAPE)),
+            ),
         ]
     }
 
@@ -173,6 +197,6 @@ impl CorkBoardTools {
 }
 
 /// Decodes `bytes` as `K`, or returns a refusal naming `tool`.
-fn read<K: Plain>(tool: &str, bytes: &[u8]) -> Result<K, String> {
-    from_bytes::<K>(bytes, &mut Budget::new(INPUT_BYTES)).map_err(|fault| format!("the input of `{tool}`: {fault}"))
+fn read<K: Plain>(tool: &str, bytes: &[u8]) -> Result<K, Str> {
+    from_bytes::<K>(bytes, &mut Budget::new(INPUT_BYTES)).map_err(|fault| text!("the input of `{tool}`: {fault}"))
 }

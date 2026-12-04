@@ -7,7 +7,7 @@ use super::Overlay;
 use crate::tools::{ChooseOpacity, ChooseTheme, Mark, Memory, MemoryShown, OpacitiesShown, OverlayTools, ThemesShown};
 use aethereal_actor::{Answered, Prepare, Render, Service, Services, Spares, Tick};
 use aethereal_chassis_headless::guest::Runtime;
-use aethereal_data::{Budget, FilePath, Kind, Plain, from_bytes, text, to_bytes};
+use aethereal_data::{Budget, FilePath, Kind, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_files::{
     ByteRange, Files, FilesConfig, Listing, ListingEntries, Namespace, Read, ReadPart, Reading, ReadingPart, Removing,
     Stat, Stating, Storage, Unlisted, Unread, Unremoved, Unwritten, Writing,
@@ -226,7 +226,7 @@ fn call_tool<I: Plain, O: Plain>(
     harness: &mut Harness<Desk>,
     tool: &str,
     input: &I,
-) -> Result<Result<O, String>, Unheard> {
+) -> Result<Result<O, Str>, Unheard> {
     let tools = harness.root::<Tools>();
     let listed = harness.ask(tools, &ListTools)?;
     let Answered::Yes(sheets) = harness.answer(listed)? else {
@@ -235,7 +235,7 @@ fn call_tool<I: Plain, O: Plain>(
     let blob = harness.put(to_bytes(input)?)?;
     let asked = harness.ask(
         tools,
-        &CallTool { tool: String::from(tool), revision: sheets.revision, input: blob, caller: Caller::Owner },
+        &CallTool { tool: Str::copy_str(tool), revision: sheets.revision, input: blob, caller: Caller::Owner },
     )?;
     let outcome = match harness.answer(asked)? {
         Answered::Yes(Called::Output(bytes)) => {
@@ -243,7 +243,7 @@ fn call_tool<I: Plain, O: Plain>(
             Ok(from_bytes::<O>(&data, &mut Budget::new(ANSWER_BYTES))?)
         }
         Answered::Yes(Called::Refused(why)) => Err(why),
-        other => Err(format!("unexpected answer: {other:?}")),
+        other => Err(text!("unexpected answer: {other:?}")),
     };
 
     Ok(outcome)

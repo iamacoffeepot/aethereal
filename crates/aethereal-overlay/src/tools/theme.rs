@@ -4,7 +4,7 @@
 //! is offered in every engine, trusted or not, and called by anyone: it changes nothing but how this engine's overlay
 //! looks. The choice is the engine's own, as the console's height is, and is not kept past the engine's end.
 
-use aethereal_data::{Plain, Schema, SchemaNodes};
+use aethereal_data::{Plain, Schema, SchemaNodes, Str};
 use aethereal_lattice::palette::{Palette, Theme};
 use aethereal_tools::{Output, ToolSheet};
 
@@ -78,7 +78,11 @@ pub fn theme_sheet() -> ToolSheet {
                  theme, deepened on a light ground. Named nothing, it changes nothing. Either way it answers the \
                  themes and the one in use. The choice is this engine's alone and lasts until it ends.";
 
-    ToolSheet::of::<ChooseTheme>(SET_THEME, theme, Output::Value(SchemaNodes::of(&ThemesShown::SHAPE)))
+    ToolSheet::of::<ChooseTheme>(
+        Str::from_static(SET_THEME),
+        Str::from_static(theme),
+        Output::Value(SchemaNodes::of(&ThemesShown::SHAPE)),
+    )
 }
 
 /// `palette` after `choice`: a new one of the theme it switches to, or the same when it lists them; and what the tool

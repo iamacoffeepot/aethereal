@@ -3,7 +3,7 @@
 
 use aethereal_actor::{Answered, Fault, Level, ProtocolRef, Turn, actor, path};
 use aethereal_chassis_headless::Headless;
-use aethereal_data::{ActorPath, Budget, Plain, from_bytes, to_bytes};
+use aethereal_data::{ActorPath, Budget, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_substrate::Host;
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_tools::{
@@ -76,7 +76,7 @@ fn talker() -> ActorPath {
 
 /// A read of `actor` from `since`, at `level` and above, holding `contains`, at most `most`.
 fn read(actor: ActorPath, since: u64, level: LogLevel, contains: &str, most: u32) -> ReadLog {
-    ReadLog { actor, since: Some(since), level: Some(level), contains: Some(String::from(contains)), most: Some(most) }
+    ReadLog { actor, since: Some(since), level: Some(level), contains: Some(Str::copy_str(contains)), most: Some(most) }
 }
 
 /// Every entry of `actor` from `since`.
@@ -90,7 +90,7 @@ fn logged(harness: &mut Harness<Headless>, worker: ProtocolRef<Tooling>, read: &
         panic!("the read encodes");
     };
     let input = harness.put(bytes)?;
-    let asked = harness.ask(worker, &Call { tool: String::from("actor_logs"), input, caller: Caller::Owner })?;
+    let asked = harness.ask(worker, &Call { tool: text!("actor_logs"), input, caller: Caller::Owner })?;
     let Answered::Yes(Called::Output(output)) = harness.answer(asked)? else {
         panic!("the tool answers an output");
     };
@@ -116,7 +116,7 @@ fn recent(
         panic!("the read encodes");
     };
     let input = harness.put(bytes)?;
-    let asked = harness.ask(worker, &Call { tool: String::from("read_recent"), input, caller: Caller::Owner })?;
+    let asked = harness.ask(worker, &Call { tool: text!("read_recent"), input, caller: Caller::Owner })?;
     let Answered::Yes(Called::Output(output)) = harness.answer(asked)? else {
         panic!("the tool answers an output");
     };
@@ -140,7 +140,7 @@ fn talkers(log: &RecentLog) -> Vec<(LogLevel, LoggedEntry)> {
 
 /// A line the talker said at `level`, as a recent read answers it.
 fn said(level: LogLevel, text: &str) -> (LogLevel, LoggedEntry) {
-    (level, LoggedEntry::Line { level, text: String::from(text) })
+    (level, LoggedEntry::Line { level, text: Str::copy_str(text) })
 }
 
 /// The talker told to say each of `lines`, and a step run, so its lines are in the log the next step reads.
@@ -156,7 +156,7 @@ fn say(harness: &mut Harness<Headless>, lines: &[(LogLevel, &str)]) -> Result<()
 
 /// A line entry numbered `n`.
 fn line(n: u64, level: LogLevel, text: &str) -> LogEntry {
-    LogEntry { n, entry: LoggedEntry::Line { level, text: String::from(text) } }
+    LogEntry { n, entry: LoggedEntry::Line { level, text: Str::copy_str(text) } }
 }
 
 #[test]

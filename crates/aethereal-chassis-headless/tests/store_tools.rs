@@ -6,7 +6,7 @@ use aethereal_actor::{Answered, ProtocolRef};
 use aethereal_chassis_headless::Headless;
 use aethereal_data::Digest;
 use aethereal_data::{
-    Budget, JsonValue, Plain, Schema, SchemaNodes, Str, from_bytes, from_json, read_json, to_bytes, to_json,
+    Budget, JsonValue, Plain, Schema, SchemaNodes, Str, from_bytes, from_json, read_json, text, to_bytes, to_json,
 };
 use aethereal_store::{
     CheckIn, DEFAULT_LIST_LIMIT, Entry, Held, Hold, ListStored, Pin, Store, StoreName, StoreSettings, StoreTools,
@@ -90,7 +90,7 @@ fn called_with(
     input: Vec<u8>,
 ) -> Result<Answered<Called>, Unheard> {
     let input = harness.put(input)?;
-    let asked = harness.ask(worker, &Call { tool: String::from(tool), input, caller: Caller::Owner })?;
+    let asked = harness.ask(worker, &Call { tool: Str::copy_str(tool), input, caller: Caller::Owner })?;
 
     harness.answer(asked)
 }
@@ -121,7 +121,7 @@ fn output<T: Plain>(harness: &mut Harness<Headless>, called: Answered<Called>) -
 }
 
 /// The reason `called` refuses with.
-fn refusal(called: Answered<Called>) -> String {
+fn refusal(called: Answered<Called>) -> Str {
     let Answered::Yes(Called::Refused(why)) = called else {
         panic!("the tool refuses: {called:?}");
     };
@@ -313,7 +313,7 @@ fn checked_in_by(
 ) -> Result<Answered<Called>, Unheard> {
     let input = harness.put(bytes_of(&check_in_input(String::from(path), under)))?;
     let caller = Caller::Session { session };
-    let asked = harness.ask(worker, &Call { tool: String::from("check_in"), input, caller })?;
+    let asked = harness.ask(worker, &Call { tool: text!("check_in"), input, caller })?;
 
     harness.answer(asked)
 }

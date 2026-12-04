@@ -8,7 +8,7 @@ use aethereal_actor::{
     ActorRef, Anywhere, Birth, BlobId, BlobType, Bytes, Declared, Guests, Links, Prepare, Render, Runs, Service,
     Services, Spares, Tick, Unfit,
 };
-use aethereal_data::{Budget, FilePath, Schema, SchemaNodes, from_bytes, from_json, to_bytes, to_json};
+use aethereal_data::{Budget, FilePath, Schema, SchemaNodes, Str, from_bytes, from_json, text, to_bytes, to_json};
 use aethereal_files::{
     ByteRange, Files, FilesConfig, Listing, ListingEntries, Namespace, Read, ReadPart, Reading, ReadingPart, Removing,
     Stat, Stating, Storage, Unlisted, Unread, Unremoved, Unwritten, Writing,
@@ -385,7 +385,7 @@ fn call_tool<I: Plain, O: Plain>(
     harness: &mut Harness<Desk>,
     tool: &str,
     input: &I,
-) -> Result<Result<O, String>, Unheard> {
+) -> Result<Result<O, Str>, Unheard> {
     let tools = harness.root::<Tools>();
     let listed = harness.ask(tools, &ListTools)?;
     let Answered::Yes(sheets) = harness.answer(listed)? else {
@@ -394,7 +394,7 @@ fn call_tool<I: Plain, O: Plain>(
     let blob = harness.put(to_bytes(input)?)?;
     let asked = harness.ask(
         tools,
-        &CallTool { tool: String::from(tool), revision: sheets.revision, input: blob, caller: Caller::Owner },
+        &CallTool { tool: Str::copy_str(tool), revision: sheets.revision, input: blob, caller: Caller::Owner },
     )?;
     let outcome = match harness.answer(asked)? {
         Answered::Yes(Called::Output(bytes)) => {
@@ -402,7 +402,7 @@ fn call_tool<I: Plain, O: Plain>(
             Ok(from_bytes::<O>(&data, &mut Budget::new(1 << 16))?)
         }
         Answered::Yes(Called::Refused(why)) => Err(why),
-        other => Err(format!("unexpected answer: {other:?}")),
+        other => Err(text!("unexpected answer: {other:?}")),
     };
 
     Ok(outcome)
@@ -463,7 +463,7 @@ fn pin_stub(
     name: &'static str,
     kind: KindName,
     at: Option<u32>,
-) -> Result<Result<PinnedScreen, String>, Unheard> {
+) -> Result<Result<PinnedScreen, Str>, Unheard> {
     call_tool(harness, "pin_screen", &PinScreen { name: PinName::new(name), kind, layer: None, at })
 }
 

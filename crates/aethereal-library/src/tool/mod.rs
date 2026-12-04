@@ -11,7 +11,7 @@ pub use record::{
 
 use crate::{Holder, Library, Made, ModulesPublished, PublishModules, Unloaded};
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, Moves, Pool, ProtocolRef, Reply, Turn, actor, path};
-use aethereal_data::{Bound, Budget, FilePath, Plain, Schema, SchemaNodes, Str, from_bytes, to_bytes};
+use aethereal_data::{Bound, Budget, FilePath, Plain, Schema, SchemaNodes, Str, from_bytes, text, to_bytes};
 use aethereal_tools::{Call, Called, Output, Tool, ToolSheet, Tooling};
 use core::fmt::Write as _;
 use std::collections::BTreeMap;
@@ -80,7 +80,7 @@ impl LibraryTool {
             PUBLISH => {
                 let publish = match from_bytes::<Publish>(input, &mut budget) {
                     Ok(publish) => publish,
-                    Err(fault) => return Ok(Reply::Now(refused(&format!("the input of `{PUBLISH}`: {fault}")))),
+                    Err(fault) => return Ok(Reply::Now(refused(text!("the input of `{PUBLISH}`: {fault}")))),
                 };
                 let call = self.next;
                 self.next += 1;
@@ -92,12 +92,12 @@ impl LibraryTool {
             }
             UPGRADES => {
                 let Moves::Read(standings) = turn.moves() else {
-                    return Ok(Reply::Now(refused(&format!("`{UPGRADES}` runs where no engine's heads are read"))));
+                    return Ok(Reply::Now(refused(text!("`{UPGRADES}` runs where no engine's heads are read"))));
                 };
 
                 Ok(Reply::Now(Called::output(turn, to_bytes(&Upgrading::of(&standings))?)))
             }
-            _ => Ok(Reply::Now(refused("this worker serves publish and upgrades alone"))),
+            _ => Ok(Reply::Now(refused(text!("this worker serves publish and upgrades alone")))),
         }
     }
 
@@ -122,25 +122,29 @@ impl Tool for LibraryTool {
     fn sheets() -> Vec<ToolSheet> {
         vec![
             ToolSheet::of::<Publish>(
-                PUBLISH,
-                "Publishes guest modules of `Code` as one group, the head of every kind each makes, moving the heads \
-                 of kinds other modules made before, and answers at once: each module's hash and the kinds it makes, \
-                 with the number of the publish; or, when live actors outside the group rely on guests it moves for \
-                 kinds it drops, each of them with those kinds, and nothing is published: name their modules too. A \
-                 module that is not read or not taken in as code refuses the whole group. The running guests of \
+                Str::from_static(PUBLISH),
+                text!(
+                    "Publishes guest modules of `Code` as one group, the head of every kind each makes, moving the \
+                 heads of kinds other modules made before, and answers at once: each module's hash and the kinds it \
+                 makes, with the number of the publish; or, when live actors outside the group rely on guests it moves \
+                 for kinds it drops, each of them with those kinds, and nothing is published: name their modules too. \
+                 A module that is not read or not taken in as code refuses the whole group. The running guests of \
                  the group's kinds move onto it together, between steps, once each answers that it moves now: \
-                 `upgrades` shows whether they have.",
+                 `upgrades` shows whether they have."
+                ),
                 Output::Value(SchemaNodes::of(&PublishRecord::SHAPE)),
             ),
             ToolSheet::json::<ReadUpgrades>(
-                UPGRADES,
-                "Shows every kind's head, with the number of the publish that made it, how many actors have moved \
+                Str::from_static(UPGRADES),
+                text!(
+                    "Shows every kind's head, with the number of the publish that made it, how many actors have moved \
                  onto it, and the fields their old states lacked; and every publish's group of running guests that has \
                  not moved onto its heads: waiting on a guest, with how many steps, as it answered `Later`, as mail \
                  its new code does not take as its old code does is on its way to it, as an ask of it waits on an \
                  answer its new code would not take, or as the ending of an actor it watched is on its way to it and \
                  its new code has no handler for endings; or parked with the guest that did not move and why. A parked \
-                 group runs its old code until one of its heads moves again.",
+                 group runs its old code until one of its heads moves again."
+                ),
                 Output::Value(SchemaNodes::of(&Upgrading::SHAPE)),
             ),
         ]
@@ -161,7 +165,7 @@ fn published(answered: Answered<ModulesPublished>, turn: &mut Turn<'_, LibraryTo
     let record = match answered {
         Answered::Yes(ModulesPublished::Published { publish, modules, made }) => {
             let Ok(made) = from_bytes::<Vec<Made>>(turn.read(&made), &mut Budget::new(LIST_BYTES)) else {
-                return Ok(refused("the library's list of what the modules make does not read"));
+                return Ok(refused(text!("the library's list of what the modules make does not read")));
             };
             let modules = modules.iter().zip(made).map(|(module, Made { path, kinds })| {
                 let hash = turn.hash(module);
@@ -175,7 +179,7 @@ fn published(answered: Answered<ModulesPublished>, turn: &mut Turn<'_, LibraryTo
         }
         Answered::Yes(ModulesPublished::Dependents { holders }) => {
             let Ok(holders) = from_bytes::<Vec<Holder>>(turn.read(&holders), &mut Budget::new(LIST_BYTES)) else {
-                return Ok(refused("the library's list of the holders that refused the group does not read"));
+                return Ok(refused(text!("the library's list of the holders that refused the group does not read")));
             };
 
             let (_, pool) = turn.split();
@@ -184,19 +188,19 @@ fn published(answered: Answered<ModulesPublished>, turn: &mut Turn<'_, LibraryTo
             PublishRecord::Refused { holders: holders.collect() }
         }
         Answered::Yes(ModulesPublished::Unloaded { path, why }) => {
-            return Ok(refused(&format!("`{path}`: {}; nothing was published", unloaded_why(&why))));
+            return Ok(refused(text!("`{path}`: {}; nothing was published", unloaded_why(&why))));
         }
         Answered::Yes(ModulesPublished::Twice { kind }) => {
-            return Ok(refused(&format!("two of the modules make `{kind}`; nothing was published")));
+            return Ok(refused(text!("two of the modules make `{kind}`; nothing was published")));
         }
         Answered::Yes(ModulesPublished::Refused) => {
-            return Ok(refused("the engine refused the publish; the library's log says why"));
+            return Ok(refused(text!("the engine refused the publish; the library's log says why")));
         }
-        Answered::Yes(ModulesPublished::Nothing) => return Ok(refused("no module was named")),
+        Answered::Yes(ModulesPublished::Nothing) => return Ok(refused(text!("no module was named"))),
         Answered::Yes(ModulesPublished::Unopened) => {
-            return Ok(refused("the library is still publishing `Code` as the program starts"));
+            return Ok(refused(text!("the library is still publishing `Code` as the program starts")));
         }
-        Answered::No(why) => return Ok(refused(&format!("the library did not answer: {why:?}"))),
+        Answered::No(why) => return Ok(refused(text!("the library did not answer: {why:?}"))),
     };
 
     Ok(Called::output(turn, to_bytes(&record)?))
@@ -224,6 +228,6 @@ fn hex(bytes: &[u8], pool: &mut Pool<'_>) -> Str {
 }
 
 /// A call refused, for the agent to read.
-fn refused(why: &str) -> Called {
-    Called::Refused(String::from(why))
+fn refused(why: Str) -> Called {
+    Called::Refused(why)
 }

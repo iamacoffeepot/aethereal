@@ -6,7 +6,7 @@ mod tests;
 use crate::perform::{Input, MOST_INPUTS, Perform, Performed, Unperformed, unperformable};
 use crate::window::{Window, WindowId};
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, Unanswered, actor, path};
-use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, from_bytes, to_bytes};
+use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, from_bytes, text, to_bytes};
 use aethereal_tools::{Call, Called, Output, Tool, ToolSheet, Tooling};
 use std::collections::BTreeMap;
 
@@ -71,7 +71,7 @@ impl InputTool {
     #[request]
     fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
         let Ok(asked) = from_bytes::<SendInput>(turn.read(&call.input), &mut Budget::new(INPUT_BYTES)) else {
-            return Ok(Reply::Now(Called::Refused(String::from("that is no input to send"))));
+            return Ok(Reply::Now(Called::Refused(text!("that is no input to send"))));
         };
         let SendInput { window, inputs } = asked;
         let checked = unperformable(&inputs).map_or(Performed::Performed, Performed::Refused);
@@ -115,7 +115,7 @@ impl InputTool {
             Answered::No(Unanswered::Ended) => {
                 Called::output(turn, to_bytes(&Performed::Refused(Unperformed::NotOpen))?)
             }
-            Answered::No(why) => Called::Refused(format!("input {at} was not performed: {why:?}")),
+            Answered::No(why) => Called::Refused(text!("input {at} was not performed: {why:?}")),
         };
         let Some(sent) = self.calls.remove(&call) else {
             return Ok(());
@@ -129,8 +129,9 @@ impl InputTool {
 impl Tool for InputTool {
     fn sheets() -> Vec<ToolSheet> {
         vec![ToolSheet::of::<SendInput>(
-            "send_input",
-            "Performs `inputs` on a window, in order, as a person at it would. They are pointer moves, button \
+            text!("send_input"),
+            text!(
+                "Performs `inputs` on a window, in order, as a person at it would. They are pointer moves, button \
              presses and releases, wheel turns, keys down and up, and text typed. A position is in the window's \
              surface pixels from its top left; a key is named as the W3C UI Events name it, `code` its place \
              (`KeyW`, `ShiftLeft`) and `key` what it means (`w`, `Shift`). The program cannot tell them from a \
@@ -141,7 +142,8 @@ impl Tool for InputTool {
              anything after the answer, so a key pressed, then the clock advanced, is down for the advance's first \
              Tick; release it with KeyUp in a later call. At most 1024 inputs a call; a key's names at most 64 \
              bytes each; a Text at most 256 bytes, not empty, and with no control character, as Enter, Backspace \
-             and Tab are keys. None is sent when any is refused.",
+             and Tab are keys. None is sent when any is refused."
+            ),
             Output::Value(SchemaNodes::of(&Performed::SHAPE)),
         )]
     }

@@ -41,7 +41,7 @@ impl Entry<'_> {
 
     /// The flag as a person names it: `--show`, or the field's name for one filled by position.
     pub(super) fn named(&self) -> String {
-        self.long().map_or_else(|| self.flag.field.clone(), |long| format!("--{long}"))
+        self.long().map_or_else(|| self.flag.field.to_string(), |long| format!("--{long}"))
     }
 }
 
@@ -74,11 +74,11 @@ impl<'sheet> CommandLine<'sheet> {
         let mut entries: Vec<Entry<'sheet>> = Vec::new();
         for flag in &sheet.flags {
             let Some(field) = fields.iter().find(|field| field.name == flag.field) else {
-                return Err(FlagsFault::NoField { field: flag.field.clone() });
+                return Err(FlagsFault::NoField { field: flag.field.to_string() });
             };
             let twice = entries.iter().any(|entry| entry.flag.field == flag.field);
             if twice {
-                return Err(FlagsFault::TwoFlags { field: flag.field.clone() });
+                return Err(FlagsFault::TwoFlags { field: flag.field.to_string() });
             }
             let optional = matches!(sheet.input.node(field.shape), Some(SchemaNode::Option(_)));
             let form = Form::of_node(&sheet.input, field.shape);
@@ -138,11 +138,11 @@ fn refuse_positions(entries: &[Entry<'_>]) -> Result<(), FlagsFault> {
     let mut left_out = false;
     for entry in entries.iter().filter(|entry| entry.positional()) {
         if entry.switch() {
-            return Err(FlagsFault::PositionalSwitch { field: entry.flag.field.clone() });
+            return Err(FlagsFault::PositionalSwitch { field: entry.flag.field.to_string() });
         }
         let after = left_out && entry.required;
         if after {
-            return Err(FlagsFault::RequiredAfterOptional { field: entry.flag.field.clone() });
+            return Err(FlagsFault::RequiredAfterOptional { field: entry.flag.field.to_string() });
         }
         left_out = !entry.required;
     }

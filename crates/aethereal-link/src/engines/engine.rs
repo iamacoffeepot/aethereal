@@ -13,7 +13,7 @@ use aethereal_actor::{
     ActorRef, Answered, Beginning, Due, Ended, Fault, Held, JobId, Later, Level, Number, Part, ProtocolRef, Sleep,
     Slept, Streams, Subscribers, Taken, Time, Turn, actor, path,
 };
-use aethereal_data::{Bound, Plain, to_bytes};
+use aethereal_data::{Bound, Plain, Str, text, to_bytes};
 use aethereal_sessions::{Chat, Chatted, Joined, Numbered, ShowAsk, ShowDeclined, ShowEvents, ShowSessions};
 use aethereal_tcp::{Accepted, HungUp, Read, Reading, Shut, Write, Writing, Wrote};
 use aethereal_tools::Called;
@@ -280,7 +280,7 @@ impl Engine {
                     if let Deadline::Sleeping { sleep } = deadline {
                         turn.cancel(sleep);
                     }
-                    turn.answer(held, &Called::Refused(String::from("the link is busy")))?;
+                    turn.answer(held, &Called::Refused(text!("the link is busy")))?;
                 }
                 Ok(())
             }
@@ -356,7 +356,7 @@ impl Engine {
         let Some(Out { held, .. }) = self.calls.remove(&call) else {
             return Ok(());
         };
-        turn.answer(held, &Called::Refused(String::from("the engine did not answer in time")))?;
+        turn.answer(held, &Called::Refused(text!("the engine did not answer in time")))?;
 
         Ok(())
     }
@@ -382,7 +382,7 @@ impl Engine {
         let call = match fate {
             Fate::Writes(call) => call,
             Fate::Refused(why) => {
-                turn.answer(held, &Called::Refused(String::from(why)))?;
+                turn.answer(held, &Called::Refused(Str::from_static(why)))?;
                 return Ok(later);
             }
         };

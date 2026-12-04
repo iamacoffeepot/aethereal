@@ -12,7 +12,7 @@ use crate::tools::{
     chat_sheets, chosen, chosen_opacity,
 };
 use aethereal_actor::{ActorRef, Beginning, Fault, Spawn, Turn, path};
-use aethereal_data::Kind;
+use aethereal_data::{Kind, Str};
 use aethereal_link::SessionGrant;
 use aethereal_sessions::Chat;
 use aethereal_tools::{Offer, Tools, Unlisted};
@@ -24,7 +24,7 @@ impl Overlay {
     pub(super) fn spawn_tools(turn: &mut Beginning<'_, Self>) -> Result<ActorRef<OverlayTools>, Fault> {
         let overlay = turn.me().protocol();
         let Ok(tools) = turn.spawn::<OverlayTools>(&(), OverlayToolsConfig { overlay }) else {
-            return Err(Fault::new(&Unlisted::Unspawned(OverlayTools::NAME.to_string()))?);
+            return Err(Fault::new(&Unlisted::Unspawned(Str::copy_str(OverlayTools::NAME.as_str())))?);
         };
         let offer = Offer { tools: OverlayTools::sheets(), worker: OverlayTools::worker(tools) };
         turn.to(path::<Tools>(())).ask(&offer, &Offering)?;

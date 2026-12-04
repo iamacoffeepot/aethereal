@@ -2,7 +2,7 @@
 //! (ADR-0038), so an agent can tell which tools and fixes the hub it talks to has.
 
 use aethereal_actor::{ActorRef, Anywhere, Fault, ProtocolRef, Turn, actor};
-use aethereal_data::{Plain, Schema, SchemaNodes, to_bytes};
+use aethereal_data::{Plain, Schema, SchemaNodes, Str, text, to_bytes};
 use aethereal_link::REVISION;
 use aethereal_tools::{Call, Called, Output, Tool, ToolSheet, Tooling};
 
@@ -74,10 +74,12 @@ impl DescribeHubTool {
 impl Tool for DescribeHubTool {
     fn sheets() -> Vec<ToolSheet> {
         vec![ToolSheet::json::<DescribeHub>(
-            DESCRIBE_HUB,
-            "Describes this hub's build: `source`, the git commit it was built from, or `Unknown` when it was built \
-             where git read none; and `link_revision`, the revision of the link it speaks, which every engine linked \
-             to it speaks too, as an engine of another is refused.",
+            Str::from_static(DESCRIBE_HUB),
+            text!(
+                "Describes this hub's build: `source`, the git commit it was built from, or `Unknown` when it was \
+             built where git read none; and `link_revision`, the revision of the link it speaks, which every engine \
+             linked to it speaks too, as an engine of another is refused."
+            ),
             Output::Value(SchemaNodes::of(&HubBuild::SHAPE)),
         )]
     }

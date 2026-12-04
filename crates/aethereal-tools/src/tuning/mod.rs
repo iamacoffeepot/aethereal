@@ -13,7 +13,8 @@ use aethereal_actor::{
 use aethereal_data::config::{Declared, Settings};
 use aethereal_data::{
     ActorPath, Bound, Boundary, Budget, Decode, DecodeError, Encode, EncodeError, Field, Json, JsonError, Kind,
-    KindName, Plain, Reader, Schema, SchemaNodes, Shape, Writer, from_bytes, from_json, json_schema, to_bytes, to_json,
+    KindName, Plain, Reader, Schema, SchemaNodes, Shape, Str, Writer, from_bytes, from_json, json_schema, text,
+    to_bytes, to_json,
 };
 use core::marker::PhantomData;
 use overlay::{Unlaid, named, overlay, picked};
@@ -59,8 +60,8 @@ pub struct FieldsSet {
 /// A field of a tuning, and its doc comment.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 pub struct About {
-    pub name: String,
-    pub doc: String,
+    pub name: Str,
+    pub doc: Str,
 }
 
 /// What the agent asks `tune` for: the fields of `actor`'s tuning to set, each to the value given, an object of
@@ -155,7 +156,7 @@ pub enum Reading {
 pub struct Setting {
     call: u64,
     at: u32,
-    names: Vec<String>,
+    names: Vec<Str>,
 }
 
 /// What the tool is made from: nothing, as its list is its type.
@@ -237,7 +238,7 @@ impl<L: TunableList> TuningTool<L> {
         let (pending, later) = match call.tool.as_str() {
             "list_tuning" => {
                 let Ok(ListTuning) = from_bytes::<ListTuning>(input, &mut budget) else {
-                    return Ok(refused(String::from("that is not what `list_tuning` takes")));
+                    return Ok(refused(text!("that is not what `list_tuning` takes")));
                 };
                 let mut left = 0;
                 for (at, place) in (0..L::listed().len()).zip(0..) {
@@ -256,22 +257,22 @@ impl<L: TunableList> TuningTool<L> {
             }
             "tune" => {
                 let Ok(TuneFields { actor, values }) = from_bytes::<TuneFields>(input, &mut budget) else {
-                    return Ok(refused(String::from("that is not what `tune` takes")));
+                    return Ok(refused(text!("that is not what `tune` takes")));
                 };
                 let listed = L::listed();
                 let Some(at) = listed.iter().position(|listed| listed.actor == actor) else {
-                    let named: Vec<String> = listed.iter().map(|listed| listed.actor.to_string()).collect();
-                    return Ok(refused(format!("no root at `{actor}` is tuned here; these are: {}", named.join(", "))));
+                    let named: Vec<&str> = listed.iter().map(|listed| listed.actor.as_str()).collect();
+                    return Ok(refused(text!("no root at `{actor}` is tuned here; these are: {}", named.join(", "))));
                 };
                 let Some(tuned) = L::found(turn, at) else {
-                    return Ok(refused(format!("`{actor}` is not live")));
+                    return Ok(refused(text!("`{actor}` is not live")));
                 };
                 let place = u32::try_from(at).unwrap_or(u32::MAX);
                 turn.to(tuned).ask(&ReadTuning, &Reading::Tuning { call: number, at: place, values })?;
                 let (held, later) = turn.hold();
                 (Pending::Tuning { held }, later)
             }
-            _ => return Ok(refused(String::from("this worker serves list_tuning and tune"))),
+            _ => return Ok(refused(text!("this worker serves list_tuning and tune"))),
         };
         self.calls.pending.insert(number, pending);
         self.calls.next += 1;
@@ -307,9 +308,9 @@ impl<L: TunableList> TuningTool<L> {
                 Ok(set) => Called::output(turn, to_bytes(&set)?),
                 Err(why) => Called::Refused(why),
             },
-            Answered::Yes(Tuned::Refused(why)) => Called::Refused(why),
-            Answered::Yes(Tuned::Unread) => Called::Refused(String::from("the actor did not read the tuning as its")),
-            Answered::No(why) => Called::Refused(format!("the actor did not answer: {why:?}")),
+            Answered::Yes(Tuned::Refused(why)) => Called::Refused(Str::from_owned(why)),
+            Answered::Yes(Tuned::Unread) => Called::Refused(text!("the actor did not read the tuning as its")),
+            Answered::No(why) => Called::Refused(text!("the actor did not answer: {why:?}")),
         };
         turn.answer(pending.into_held(), &called)?;
 
@@ -319,13 +320,14 @@ impl<L: TunableList> TuningTool<L> {
 
 impl<L: TunableList> Tool for TuningTool<L> {
     fn sheets() -> Vec<ToolSheet> {
-        let named: Vec<String> = L::listed().iter().map(|listed| listed.actor.to_string()).collect();
+        let roots = L::listed();
+        let named: Vec<&str> = roots.iter().map(|listed| listed.actor.as_str()).collect();
         let listed = named.join(", ");
 
         vec![
             ToolSheet::json::<ListTuning>(
-                "list_tuning",
-                &format!(
+                text!("list_tuning"),
+                text!(
                     "Lists the tuning of each tunable root. Tuning is the values a root takes while the program \
                      runs, unlike the settings it starts with. Each is answered with its actor's path, which names \
                      it to `tune`, its values, their JSON Schema, and each field's doc comment, which says what the \
@@ -334,12 +336,14 @@ impl<L: TunableList> Tool for TuningTool<L> {
                 Output::Value(SchemaNodes::of(&TuningList::SHAPE)),
             ),
             ToolSheet::of::<TuneFields>(
-                "tune",
-                "Sets fields of one actor's tuning. `values` is an object of the fields to set, each replaced whole \
-                 by the value given and every other kept, checked against the tuning's schema before anything is \
+                text!("tune"),
+                text!(
+                    "Sets fields of one actor's tuning. `values` is an object of the fields to set, each replaced \
+                 whole by the value given and every other kept, checked against the tuning's schema before anything is \
                  sent. The actor may refuse a value past what it can take, saying why. Answers only the fields it \
                  set, as the actor then holds them; `list_tuning` reads the whole tuning. The next frame drawn is \
-                 drawn with it.",
+                 drawn with it."
+                ),
                 Output::Value(SchemaNodes::of(&FieldsSet::SHAPE)),
             ),
         ]
@@ -393,7 +397,7 @@ impl<L: TunableList> TuningTool<L> {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let Answered::Yes(tuning) = answered else {
-            return self.refused(call, format!("the actor did not answer: {answered:?}"), turn);
+            return self.refused(call, text!("the actor did not answer: {answered:?}"), turn);
         };
         let listed = L::listed();
         let Some(listed) = listed.get(at as usize) else {
@@ -405,10 +409,10 @@ impl<L: TunableList> TuningTool<L> {
             Err(why) => return self.refused(call, why, turn),
         };
         let Some(tuned) = L::found(turn, at as usize) else {
-            return self.refused(call, format!("`{}` is not live", listed.actor), turn);
+            return self.refused(call, text!("`{}` is not live", listed.actor), turn);
         };
         let Ok(bytes) = turn.put(bytes) else {
-            return self.refused(call, String::from("the engine had no room to hold the tuning"), turn);
+            return self.refused(call, text!("the engine had no room to hold the tuning"), turn);
         };
         turn.to(tuned).ask(&Tune { bytes }, &Setting { call, at, names })?;
 
@@ -416,7 +420,7 @@ impl<L: TunableList> TuningTool<L> {
     }
 
     /// Answers the call `call` with `why`, when it is held.
-    fn refused(&mut self, call: u64, why: String, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn refused(&mut self, call: u64, why: Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(pending) = self.calls.pending.remove(&call) else {
             return Ok(());
         };
@@ -429,60 +433,59 @@ impl<L: TunableList> TuningTool<L> {
 /// The bytes of the tuning of `schema` whose bytes are `bytes`, with each field `values` names set to the value
 /// given there, and the names of those fields: why not, for the agent to read, when `values` is not an object of
 /// fields of the tuning's schema.
-fn laid(schema: &SchemaNodes, bytes: &[u8], values: &Json) -> Result<(Vec<u8>, Vec<String>), String> {
+fn laid(schema: &SchemaNodes, bytes: &[u8], values: &Json) -> Result<(Vec<u8>, Vec<Str>), Str> {
     let mut budget = Budget::new(JSON_BYTES);
-    let standing = to_json(schema, bytes, &mut budget).map_err(|why| format!("the tuning was not read: {why}"))?;
+    let standing = to_json(schema, bytes, &mut budget).map_err(|why| text!("the tuning was not read: {why}"))?;
     let laid = overlay(&standing, values.as_str(), &mut budget).map_err(|why| match why {
-        Unlaid::Unread(why) => format!("`values` was not read: {why}"),
-        Unlaid::NotFields => String::from("`values` is an object of the fields to set"),
+        Unlaid::Unread(why) => text!("`values` was not read: {why}"),
+        Unlaid::NotFields => text!("`values` is an object of the fields to set"),
     })?;
 
-    let bytes = from_json(schema, &laid, &mut budget)
-        .map_err(|why| format!("`values` is not of the tuning's schema: {why}"))?;
-    let names =
-        named(values.as_str(), &mut budget).map_err(|_| String::from("`values` is an object of the fields to set"))?;
+    let bytes =
+        from_json(schema, &laid, &mut budget).map_err(|why| text!("`values` is not of the tuning's schema: {why}"))?;
+    let names = named(values.as_str(), &mut budget).map_err(|_| text!("`values` is an object of the fields to set"))?;
 
     Ok((bytes, names))
 }
 
 /// The fields `names` names of the tuning of the root at `at` of `L`, whose bytes are `bytes`, as the actor then
 /// holds them: why not, when it is not of the root's tuning.
-fn set<L: TunableList>(at: u32, bytes: &[u8], names: &[String]) -> Result<FieldsSet, String> {
+fn set<L: TunableList>(at: u32, bytes: &[u8], names: &[Str]) -> Result<FieldsSet, Str> {
     let listed = L::listed();
     let Some(listed) = listed.get(at as usize) else {
-        return Err(String::from("the tool lists no root there"));
+        return Err(text!("the tool lists no root there"));
     };
     let mut budget = Budget::new(JSON_BYTES);
     let standing =
-        to_json(&listed.schema, bytes, &mut budget).map_err(|why| format!("the tuning was not read: {why}"))?;
-    let picked = picked(&standing, names, &mut budget).map_err(|_| String::from("the tuning was not an object"))?;
-    let values = Json::parse(picked, &mut budget).map_err(|why| format!("the tuning was not read: {why}"))?;
+        to_json(&listed.schema, bytes, &mut budget).map_err(|why| text!("the tuning was not read: {why}"))?;
+    let picked = picked(&standing, names, &mut budget).map_err(|_| text!("the tuning was not an object"))?;
+    let values = Json::parse(picked, &mut budget).map_err(|why| text!("the tuning was not read: {why}"))?;
 
     Ok(FieldsSet { actor: listed.actor.clone(), values })
 }
 
 /// The tuning of the root at `at` of `L`, whose bytes are `bytes`, as the agent reads it: why not, when it is not
 /// of the root's tuning.
-fn about<L: TunableList>(at: u32, bytes: &[u8]) -> Result<ActorTuning, String> {
+fn about<L: TunableList>(at: u32, bytes: &[u8]) -> Result<ActorTuning, Str> {
     let listed = L::listed();
     let Some(listed) = listed.get(at as usize) else {
-        return Err(String::from("the tool lists no root there"));
+        return Err(text!("the tool lists no root there"));
     };
     let mut budget = Budget::new(JSON_BYTES);
-    let unread = |why: JsonError| format!("the tuning was not read: {why}");
+    let unread = |why: JsonError| text!("the tuning was not read: {why}");
     let values =
         Json::parse(to_json(&listed.schema, bytes, &mut budget).map_err(unread)?, &mut budget).map_err(unread)?;
     let schema = Json::parse(json_schema(&listed.schema, &mut budget).map_err(unread)?, &mut budget).map_err(unread)?;
     let fields = listed
         .fields
         .iter()
-        .map(|declared| About { name: String::from(declared.name), doc: String::from(declared.doc) })
+        .map(|declared| About { name: Str::from_static(declared.name), doc: Str::from_static(declared.doc) })
         .collect();
 
     Ok(ActorTuning { actor: listed.actor.clone(), values, schema, fields })
 }
 
 /// The call being handled, refused at once, saying `why`.
-fn refused(why: String) -> Reply<Called> {
+fn refused(why: Str) -> Reply<Called> {
     Reply::Now(Called::Refused(why))
 }

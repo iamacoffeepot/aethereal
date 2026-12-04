@@ -6,7 +6,7 @@ use super::Overlay;
 use super::chat::Reports;
 use crate::console::Command;
 use aethereal_actor::{Answered, Fault, Level, Turn, Unanswered, path};
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str};
 use aethereal_tools::{CallTool, Called, Caller, Offered, Output, Sheets, Tools};
 use core::time::Duration;
 
@@ -18,7 +18,7 @@ pub(super) const CALL_DEADLINE: Duration = Duration::from_secs(30);
 #[derive(Plain)]
 #[kind(name = "aether.overlay.calling")]
 pub struct Calling {
-    tool: String,
+    tool: Str,
     output: Output,
     reports: Reports,
 }
@@ -83,7 +83,7 @@ impl Overlay {
             Answered::Yes(Called::Image { png, text }) => self.console.answered_image(turn.read(&png), &text),
             Answered::Yes(Called::Refused(why)) => {
                 self.console.refused(&why);
-                why
+                why.to_string()
             }
             Answered::No(Unanswered::Expired) => {
                 let why = String::from("the tool did not answer in time");

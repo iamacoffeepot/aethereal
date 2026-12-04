@@ -8,7 +8,7 @@ pub mod mp4;
 mod tests;
 
 use aethereal_actor::Resource;
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str, text};
 use h264::H264;
 use mp4::Mp4;
 
@@ -92,18 +92,17 @@ impl ClipEncoder {
 }
 
 /// What the agent reads of why a clip went no further than its encoder.
-pub fn said(why: Unencodable) -> String {
+pub fn said(why: Unencodable) -> Str {
     match why {
-        Unencodable::NoEncoder => String::from("this engine has no video encoder, as a browser's has none"),
+        Unencodable::NoEncoder => text!("this engine has no video encoder, as a browser's has none"),
         Unencodable::OutOfOrder { frame, next } => {
-            format!("frame {frame} came to the encoder before frame {next}")
+            text!("frame {frame} came to the encoder before frame {next}")
         }
-        Unencodable::PastMostBytes => format!(
-            "the clip's MP4 would pass {} MB: record fewer frames, or a smaller `longest`",
-            MOST_CLIP_BYTES >> 20
-        ),
-        Unencodable::Failed => String::from("the H.264 encoder failed"),
-        Unencodable::NoPicture => String::from("a frame was encoded as no picture"),
-        Unencodable::NoParameterSets => String::from("the encoder wrote no parameter sets"),
+        Unencodable::PastMostBytes => {
+            text!("the clip's MP4 would pass {} MB: record fewer frames, or a smaller `longest`", MOST_CLIP_BYTES >> 20)
+        }
+        Unencodable::Failed => text!("the H.264 encoder failed"),
+        Unencodable::NoPicture => text!("a frame was encoded as no picture"),
+        Unencodable::NoParameterSets => text!("the encoder wrote no parameter sets"),
     }
 }

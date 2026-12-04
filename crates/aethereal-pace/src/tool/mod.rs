@@ -6,7 +6,7 @@ mod tests;
 
 use crate::pacer::{Advance, Advanced, PaceSet, Pacer, SetPace};
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
-use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, from_bytes, to_bytes};
+use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, Str, from_bytes, text, to_bytes};
 use aethereal_tools::{Call, Called, Output, Tool, ToolSheet, Tooling};
 use std::collections::BTreeMap;
 
@@ -51,17 +51,17 @@ impl PaceTool {
         match call.tool.as_str() {
             "set_pace" => {
                 let Ok(set) = from_bytes::<SetPace>(input, &mut budget) else {
-                    return Ok(Reply::Now(refused("that is no pace to set")));
+                    return Ok(Reply::Now(refused(text!("that is no pace to set"))));
                 };
                 turn.to(path::<Pacer>(())).ask(&set, &calling)?;
             }
             "advance" => {
                 let Ok(advance) = from_bytes::<Advance>(input, &mut budget) else {
-                    return Ok(Reply::Now(refused("that is no advance")));
+                    return Ok(Reply::Now(refused(text!("that is no advance"))));
                 };
                 turn.to(path::<Pacer>(())).ask(&advance, &calling)?;
             }
-            _ => return Ok(Reply::Now(refused("this worker serves set_pace and advance alone"))),
+            _ => return Ok(Reply::Now(refused(text!("this worker serves set_pace and advance alone")))),
         }
         self.next += 1;
         let (held, later) = turn.hold();
@@ -95,18 +95,22 @@ impl Tool for PaceTool {
     fn sheets() -> Vec<ToolSheet> {
         vec![
             ToolSheet::of::<SetPace>(
-                "set_pace",
-                "Sets how the program's clock moves, held or real. `Held` runs no cycle but those `advance` asks \
+                text!("set_pace"),
+                text!(
+                    "Sets how the program's clock moves, held or real. `Held` runs no cycle but those `advance` asks \
                  for, and `Real` runs with the chassis's own time again. It answers how it moved before. A clock set \
-                 running refuses the advances it held. The program must list the pacer.",
+                 running refuses the advances it held. The program must list the pacer."
+                ),
                 Output::Value(SchemaNodes::of(&PaceSet::SHAPE)),
             ),
             ToolSheet::of::<Advance>(
-                "advance",
-                "Runs `cycles` cycles of a held clock, one after another. Each Tick carries exactly `delta_nanos` (a \
-                 sixtieth of a second, 16666666, when left out), and it answers once the last has finished, with the \
-                 program's elapsed time then. Refused while the clock runs, for no cycles or no time, and for a \
-                 delta past the most the engine gives one Tick. Hold the clock with set_pace first.",
+                text!("advance"),
+                text!(
+                    "Runs `cycles` cycles of a held clock, one after another. Each Tick carries exactly `delta_nanos` \
+                 (a sixtieth of a second, 16666666, when left out), and it answers once the last has finished, with \
+                 the program's elapsed time then. Refused while the clock runs, for no cycles or no time, and for a \
+                 delta past the most the engine gives one Tick. Hold the clock with set_pace first."
+                ),
                 Output::Value(SchemaNodes::of(&Advanced::SHAPE)),
             ),
         ]
@@ -130,7 +134,7 @@ impl PaceTool {
         };
         let called = match answered {
             Answered::Yes(answer) => Called::output(turn, to_bytes(&answer)?),
-            Answered::No(why) => Called::Refused(format!("the pacer did not answer: {why:?}")),
+            Answered::No(why) => Called::Refused(text!("the pacer did not answer: {why:?}")),
         };
         turn.answer(held, &called)?;
 
@@ -139,6 +143,6 @@ impl PaceTool {
 }
 
 /// A call refused, for the agent to read.
-fn refused(why: &str) -> Called {
-    Called::Refused(String::from(why))
+fn refused(why: Str) -> Called {
+    Called::Refused(why)
 }

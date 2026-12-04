@@ -47,7 +47,7 @@ pub fn complete(before: &str, sheets: &[ToolSheet]) -> Completion {
 /// words first; a tool's name after `help`; a flag of the tool named first, for a word that starts with `-`; and a
 /// variant's word after a flag whose field is a variant.
 fn candidates(words: &[&str], partial: &str, sheets: &[ToolSheet]) -> Vec<String> {
-    let names = sheets.iter().map(|sheet| sheet.name.clone());
+    let names = sheets.iter().map(|sheet| sheet.name.to_string());
     match words {
         [] => [HELP, CLEAR].into_iter().map(String::from).chain(names).collect(),
         [first] if *first == HELP => names.collect(),

@@ -28,7 +28,7 @@ use crate::{PinConfig, PinLayer, PinName, Pinned, Resize, Unpin, Viewport};
 use aethereal_actor::{Answered, Beginning, Ended, Fault, Level, ProtocolRef, Refused, Spawn, Turn, actor, path};
 use aethereal_data::{
     Bound, Boundary, Decode, DecodeError, Encode, EncodeError, Field, Kind, KindName, Plain, Reader, Schema, Shape,
-    Writer,
+    Str, Writer,
 };
 use aethereal_library::{Defaulted, Library};
 use aethereal_render::Renderer;
@@ -182,7 +182,7 @@ impl<D: DefaultPins> CorkBoard<D> {
         turn.to(config.window.actor()).send(&window::Subscribe)?;
         let board = turn.me().protocol();
         let Ok(worker) = turn.spawn::<CorkBoardTools>(&(), CorkBoardToolsConfig { board }) else {
-            return Err(Fault::new(&Unlisted::Unspawned(CorkBoardTools::NAME.to_string()))?);
+            return Err(Fault::new(&Unlisted::Unspawned(Str::copy_str(CorkBoardTools::NAME.as_str())))?);
         };
         let offer = Offer { tools: CorkBoardTools::sheets(), worker: CorkBoardTools::worker(worker) };
         turn.to(path::<Tools>(())).ask(&offer, &Offering)?;

@@ -13,7 +13,7 @@ use crate::stats::{
     UnsubscribeFrameStats, UnsubscribeGpuTimes,
 };
 use aethereal_actor::{ActorRef, Answered, Anywhere, Beginning, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
-use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, from_bytes, to_bytes};
+use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, Str, from_bytes, text, to_bytes};
 use aethereal_tools::{Call, Called, Output, Tool, ToolSheet, Tooling};
 
 /// The most bytes reading an input may take: one switch.
@@ -83,7 +83,7 @@ enum Adapter {
     /// Answered.
     Told(GpuDescribed),
     /// The renderer did not answer, for this reason.
-    Unanswered(String),
+    Unanswered(Str),
 }
 
 /// Whether calls wait on the next frame.
@@ -129,7 +129,7 @@ impl StatsTool {
     #[request]
     fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
         let Ok(asked) = from_bytes::<ReadRenderStats>(turn.read(&call.input), &mut Budget::new(INPUT_BYTES)) else {
-            return Ok(Reply::Now(Called::Refused(String::from("that is no ask of the render stats"))));
+            return Ok(Reply::Now(Called::Refused(text!("that is no ask of the render stats"))));
         };
         let (held, later) = turn.hold();
         let waiting = Waiting { held, times: asked.gpu_times.unwrap_or(true) };
@@ -175,7 +175,7 @@ impl StatsTool {
     ) -> Result<(), Fault> {
         self.adapter = match answered {
             Answered::Yes(described) => Adapter::Told(described),
-            Answered::No(why) => Adapter::Unanswered(format!("the renderer did not say its adapter: {why:?}")),
+            Answered::No(why) => Adapter::Unanswered(text!("the renderer did not say its adapter: {why:?}")),
         };
 
         self.answer(turn)
@@ -185,8 +185,9 @@ impl StatsTool {
 impl Tool for StatsTool {
     fn sheets() -> Vec<ToolSheet> {
         vec![ToolSheet::of::<ReadRenderStats>(
-            "render_stats",
-            "Reads the renderer's statistics of the next frame it draws. They are as the dev overlay's meters show \
+            text!("render_stats"),
+            text!(
+                "Reads the renderer's statistics of the next frame it draws. They are as the dev overlay's meters show \
              them: the cycle's elapsed_nanos, which lines it up with Tick; the frame budget, a Limit the frames are \
              paced to (capped:N, or fifo at the display's refresh) or a Reference they are drawn against (uncapped, \
              at the display's refresh); the draws, triangles, and bytes written to the GPU since the frame before; \
@@ -197,7 +198,8 @@ impl Tool for StatsTool {
              and its label, the name of the pass's kind (aether.render.main); Unsupported on a device without \
              timestamps. A cycle that drew nothing, as while no window is shown or the compositor asks for no \
              window's frame, is answered with drawn Undrawn and gpu_times Undrawn. Nothing is answered while the \
-             clock is held and no cycle runs.",
+             clock is held and no cycle runs."
+            ),
             Output::Value(SchemaNodes::of(&RenderStats::SHAPE)),
         )]
     }

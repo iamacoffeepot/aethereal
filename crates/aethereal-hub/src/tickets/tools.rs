@@ -6,7 +6,7 @@ use super::{
     TicketsListed, UpdateTicket,
 };
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
-use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, from_bytes, to_bytes, to_json};
+use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, Str, from_bytes, text, to_bytes, to_json};
 use aethereal_link::TicketRow;
 use aethereal_tools::{Call, Called, Caller, Done, Output, Tool, ToolSheet, Tooling};
 use std::collections::BTreeMap;
@@ -108,15 +108,15 @@ impl TicketsTools {
         };
         let called = match answered {
             Answered::Yes(TicketGot::WithImage { ticket, png }) => {
-                let text = format_ticket_text(&ticket);
+                let text = Str::from_owned(format_ticket_text(&ticket));
                 Called::Image { png, text }
             }
             Answered::Yes(TicketGot::TextOnly { ticket }) => {
                 let text = format_ticket_text(&ticket);
-                Called::Refused(format!("ticket #{} has no screenshot; metadata:\n{text}", ticket.id))
+                Called::Refused(text!("ticket #{} has no screenshot; metadata:\n{text}", ticket.id))
             }
-            Answered::Yes(TicketGot::Missing) => refused("no ticket with that id"),
-            Answered::Yes(TicketGot::Failed) => refused("could not read the ticket's screenshot from disk"),
+            Answered::Yes(TicketGot::Missing) => refused(text!("no ticket with that id")),
+            Answered::Yes(TicketGot::Failed) => refused(text!("could not read the ticket's screenshot from disk")),
             Answered::No(_) => unanswered(),
         };
         turn.answer(held, &called)?;
@@ -135,8 +135,8 @@ impl TicketsTools {
         };
         let called = match answered {
             Answered::Yes(TicketUpdated::Updated(ticket)) => Called::output(turn, to_bytes(&ticket)?),
-            Answered::Yes(TicketUpdated::Missing) => refused("no ticket with that id"),
-            Answered::Yes(TicketUpdated::Invalid(reason)) => refused(reason),
+            Answered::Yes(TicketUpdated::Missing) => refused(text!("no ticket with that id")),
+            Answered::Yes(TicketUpdated::Invalid(reason)) => refused(Str::from_owned(reason)),
             Answered::No(_) => unanswered(),
         };
         turn.answer(held, &called)?;
@@ -155,7 +155,7 @@ impl TicketsTools {
         };
         let called = match answered {
             Answered::Yes(TicketDeleted::Deleted) => Called::output(turn, to_bytes(&Done {})?),
-            Answered::Yes(TicketDeleted::Missing) => refused("no ticket with that id"),
+            Answered::Yes(TicketDeleted::Missing) => refused(text!("no ticket with that id")),
             Answered::No(_) => unanswered(),
         };
         turn.answer(held, &called)?;
@@ -168,29 +168,37 @@ impl Tool for TicketsTools {
     fn sheets() -> Vec<ToolSheet> {
         vec![
             ToolSheet::json::<ListTickets>(
-                LIST_TICKETS,
-                "Lists saved visual tickets (newest first) as compact summaries without image bytes. Filter by `label`, \
-                 `status` (`\"open\"` for open + in_progress, `\"in_progress\"`, `\"resolved\"`, or `\"all\"`; \
-                 defaults to `\"open\"`), and `limit` (defaults to 50).",
+                Str::from_static(LIST_TICKETS),
+                text!(
+                    "Lists saved visual tickets (newest first) as compact summaries without image bytes. Filter by \
+                 `label`, `status` (`\"open\"` for open + in_progress, `\"in_progress\"`, `\"resolved\"`, or \
+                 `\"all\"`; defaults to `\"open\"`), and `limit` (defaults to 50)."
+                ),
                 Output::Value(SchemaNodes::of(&TicketsListed::SHAPE)),
             ),
             ToolSheet::json::<ReadTicket>(
-                READ_TICKET,
-                "Reads one visual ticket by `id`, returning its full metadata, vector markup coordinates, active screen \
-                 revisions, recent warnings, optional scene snapshot, discussion comments, and annotated PNG screenshot \
-                 inline as an image.",
+                Str::from_static(READ_TICKET),
+                text!(
+                    "Reads one visual ticket by `id`, returning its full metadata, vector markup coordinates, active \
+                 screen revisions, recent warnings, optional scene snapshot, discussion comments, and annotated PNG \
+                 screenshot inline as an image."
+                ),
                 Output::Image,
             ),
             ToolSheet::json::<UpdateTicket>(
-                UPDATE_TICKET,
-                "Updates an existing visual ticket's text, labels (`add_labels` / `remove_labels`), `status` \
-                 (`\"open\"`, `\"in_progress\"`, or `\"resolved\"`), `resolution` summary, or appends a `comment` (with optional `author` label) to \
-                 its discussion thread, syncing live to linked engines.",
+                Str::from_static(UPDATE_TICKET),
+                text!(
+                    "Updates an existing visual ticket's text, labels (`add_labels` / `remove_labels`), `status` \
+                 (`\"open\"`, `\"in_progress\"`, or `\"resolved\"`), `resolution` summary, or appends a `comment` \
+                 (with optional `author` label) to its discussion thread, syncing live to linked engines."
+                ),
                 Output::Value(SchemaNodes::of(&TicketRow::SHAPE)),
             ),
             ToolSheet::json::<DeleteTicket>(
-                DELETE_TICKET,
-                "Deletes a visual ticket and its stored screenshot by `id`, syncing removal live to linked engines.",
+                Str::from_static(DELETE_TICKET),
+                text!(
+                    "Deletes a visual ticket and its stored screenshot by `id`, syncing removal live to linked engines."
+                ),
                 Output::Value(SchemaNodes::of(&Done::SHAPE)),
             ),
         ]
@@ -208,7 +216,7 @@ fn parse_order(tool: &str, input: &[u8]) -> Result<Order, Called> {
         READ_TICKET => from_bytes::<ReadTicket>(input, &mut budget).map(Order::Read).map_err(|_| bad_input()),
         UPDATE_TICKET => from_bytes::<UpdateTicket>(input, &mut budget).map(Order::Update).map_err(|_| bad_input()),
         DELETE_TICKET => from_bytes::<DeleteTicket>(input, &mut budget).map(Order::Delete).map_err(|_| bad_input()),
-        _ => Err(refused(format!("unknown tickets tool `{tool}`"))),
+        _ => Err(refused(text!("unknown tickets tool `{tool}`"))),
     }
 }
 
@@ -224,13 +232,13 @@ fn format_ticket_text(ticket: &TicketRow) -> String {
 }
 
 fn bad_input() -> Called {
-    refused("the input did not match the tool's schema")
+    refused(text!("the input did not match the tool's schema"))
 }
 
-fn refused(reason: impl Into<String>) -> Called {
-    Called::Refused(reason.into())
+fn refused(reason: Str) -> Called {
+    Called::Refused(reason)
 }
 
 fn unanswered() -> Called {
-    refused("the hub's tickets actor did not answer")
+    refused(text!("the hub's tickets actor did not answer"))
 }

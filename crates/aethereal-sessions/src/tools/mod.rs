@@ -10,7 +10,7 @@ use crate::{
     ReadTranscript, Said, Say, SessionRow, Sessions, SessionsListed as Listed, Transcribed, Wake,
 };
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
-use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, from_bytes, to_bytes};
+use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, Str, from_bytes, text, to_bytes};
 use aethereal_tools::{Call, Called, Caller, Done, Output, Tool, ToolSheet, Tooling};
 use std::collections::BTreeMap;
 
@@ -106,7 +106,7 @@ impl SessionsTools {
     #[request]
     fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
         if let Caller::Session { .. } = call.caller {
-            return Ok(Reply::Now(Called::Refused(String::from("the session tools are the owner's, not a session's"))));
+            return Ok(Reply::Now(Called::Refused(text!("the session tools are the owner's, not a session's"))));
         }
         let order = match order(&call.tool, turn.read(&call.input)) {
             Ok(order) => order,
@@ -205,7 +205,7 @@ impl SessionsTools {
                 Ok(bytes) => Called::output(turn, bytes),
                 Err(why) => Called::Refused(why),
             },
-            Answered::No(why) => Called::Refused(format!("the sessions did not answer: {why:?}")),
+            Answered::No(why) => Called::Refused(text!("the sessions did not answer: {why:?}")),
         };
         turn.answer(held, &called)?;
 
@@ -217,66 +217,80 @@ impl Tool for SessionsTools {
     fn sheets() -> Vec<ToolSheet> {
         vec![
             ToolSheet::of::<NewSession>(
-                NEW_SESSION,
-                "Opens a new Claude session in a container of its own on the hub's machine, and answers once Claude \
-                 Code runs in it, its start script having readied its work tree: its number, which every other session \
-                 tool names it by. The name is only shown. Refused when as many sessions are awake as may, naming the \
-                 awake ones: hibernate one first; and when its start fails, saying why, the session then hibernating \
-                 and listed so, holding any line said to it meanwhile, until a line or `wake_session` starts it again. \
-                 `effort` is the effort its Claude Code spends on each turn, kept for its every run: left out for the \
-                 hub's setting `sessions.effort`, and Claude Code's own default when that names none.",
+                Str::from_static(NEW_SESSION),
+                text!(
+                    "Opens a new Claude session in a container of its own on the hub's machine, and answers once \
+                 Claude Code runs in it, its start script having readied its work tree: its number, which every other \
+                 session tool names it by. The name is only shown. Refused when as many sessions are awake as may, \
+                 naming the awake ones: hibernate one first; and when its start fails, saying why, the session then \
+                 hibernating and listed so, holding any line said to it meanwhile, until a line or `wake_session` \
+                 starts it again. `effort` is the effort its Claude Code spends on each turn, kept for its every run: \
+                 left out for the hub's setting `sessions.effort`, and Claude Code's own default when that names none."
+                ),
                 Output::Value(SchemaNodes::of(&SessionRow::SHAPE)),
             ),
             ToolSheet::of::<Say>(
-                MESSAGE_SESSION,
-                "Says a line to a session, as a user's message. A line said while a turn runs is taken after it, in \
-                 order; a hibernating session is woken, unless as many are awake as may, which refuses it naming them. \
-                 Answers the number of the transcript's entry the line is.",
+                Str::from_static(MESSAGE_SESSION),
+                text!(
+                    "Says a line to a session, as a user's message. A line said while a turn runs is taken after it, \
+                 in order; a hibernating session is woken, unless as many are awake as may, which refuses it naming \
+                 them. Answers the number of the transcript's entry the line is."
+                ),
                 Output::Value(SchemaNodes::of(&Entered::SHAPE)),
             ),
             ToolSheet::of::<ReadTranscript>(
-                READ_SESSION,
-                "Reads a session's transcript after the entry numbered `after`, 0 for the start: every event Claude \
-                 wrote, every line said to it and who said it, and what the hub did with its container. Any session \
-                 reads, hibernating and archived ones too. Answers the entries and the number of the last; read on \
-                 after the last entry answered.",
+                Str::from_static(READ_SESSION),
+                text!(
+                    "Reads a session's transcript after the entry numbered `after`, 0 for the start: every event \
+                 Claude wrote, every line said to it and who said it, and what the hub did with its container. Any \
+                 session reads, hibernating and archived ones too. Answers the entries and the number of the last; \
+                 read on after the last entry answered."
+                ),
                 Output::Value(SchemaNodes::of(&Read::SHAPE)),
             ),
             ToolSheet::json::<ListSessions>(
-                LIST_SESSIONS,
-                "Lists every session: its number, name, its conversation's state, its container's state, when its \
+                Str::from_static(LIST_SESSIONS),
+                text!(
+                    "Lists every session: its number, name, its conversation's state, its container's state, when its \
                  transcript last grew on the hub's clock, and how many of its asks wait; the hub's time as it listed \
                  them; how many may be awake at once; and any container carrying the hub's label that the hub has no \
-                 record of.",
+                 record of."
+                ),
                 Output::Value(SchemaNodes::of(&Listed::SHAPE)),
             ),
             ToolSheet::of::<Interrupt>(
-                INTERRUPT_SESSION,
-                "Interrupts the turn a session runs. The session carries on and takes the next line.",
+                Str::from_static(INTERRUPT_SESSION),
+                text!("Interrupts the turn a session runs. The session carries on and takes the next line."),
                 Output::Value(SchemaNodes::of(&Entered::SHAPE)),
             ),
             ToolSheet::of::<Hibernate>(
-                HIBERNATE_SESSION,
-                "Hibernates a session now, as one idle a while is: it is told it will be compacted and hibernated, \
+                Str::from_static(HIBERNATE_SESSION),
+                text!(
+                    "Hibernates a session now, as one idle a while is: it is told it will be compacted and hibernated, \
                  so it writes down its loose threads, then compacted, and its container stopped and removed. Its \
                  conversation, transcript, and home are kept, and a line or `wake_session` wakes it. Refused while a \
                  turn or a background task runs in it, or a turn waits on the owner's answer to an ask: interrupt or \
                  answer it first; and while it is being compacted, by its owner or Claude Code: ask again once the \
-                 compaction ends. Answers whether it is winding down or hibernates already.",
+                 compaction ends. Answers whether it is winding down or hibernates already."
+                ),
                 Output::Value(SchemaNodes::of(&Hibernation::SHAPE)),
             ),
             ToolSheet::of::<Wake>(
-                WAKE_SESSION,
-                "Wakes a hibernating session in a new container on its home, which resumes its conversation, and \
-                 answers once Claude Code runs in it, as `new_session` does. Refused when as many sessions are awake as \
-                 may, naming the awake ones: hibernate one first; and when its start fails, saying why, the session \
-                 then hibernating and listed so, holding the lines said to it, until it is started again.",
+                Str::from_static(WAKE_SESSION),
+                text!(
+                    "Wakes a hibernating session in a new container on its home, which resumes its conversation, and \
+                 answers once Claude Code runs in it, as `new_session` does. Refused when as many sessions are awake \
+                 as may, naming the awake ones: hibernate one first; and when its start fails, saying why, the session \
+                 then hibernating and listed so, holding the lines said to it, until it is started again."
+                ),
                 Output::Value(SchemaNodes::of(&SessionRow::SHAPE)),
             ),
             ToolSheet::of::<Archive>(
-                ARCHIVE_SESSION,
-                "Archives a session: its container is stopped and removed, and its transcript and home are kept. An \
-                 archived session never wakes again, and still reads.",
+                Str::from_static(ARCHIVE_SESSION),
+                text!(
+                    "Archives a session: its container is stopped and removed, and its transcript and home are kept. \
+                 An archived session never wakes again, and still reads."
+                ),
                 Output::Value(SchemaNodes::of(&Done::SHAPE)),
             ),
         ]
@@ -290,73 +304,73 @@ impl Tool for SessionsTools {
 /// An answer of the capability's, as a tool's output: a value, or a refusal.
 trait Answers: Sized {
     /// Its output's bytes, or what the refusal it is says.
-    fn output(self) -> Result<Vec<u8>, String>;
+    fn output(self) -> Result<Vec<u8>, Str>;
 }
 
 impl Answers for Opened {
-    fn output(self) -> Result<Vec<u8>, String> {
+    fn output(self) -> Result<Vec<u8>, Str> {
         match self {
             Self::Open(session) => bytes(&session),
-            Self::Refused(why) => Err(why.to_string()),
+            Self::Refused(why) => Err(text!("{why}")),
         }
     }
 }
 
 impl Answers for Said {
-    fn output(self) -> Result<Vec<u8>, String> {
+    fn output(self) -> Result<Vec<u8>, Str> {
         match self {
             Self::Taken { number } => bytes(&Entered { number }),
-            Self::Refused(why) => Err(why.to_string()),
+            Self::Refused(why) => Err(text!("{why}")),
         }
     }
 }
 
 impl Answers for Transcribed {
-    fn output(self) -> Result<Vec<u8>, String> {
+    fn output(self) -> Result<Vec<u8>, Str> {
         match self {
             Self::Entries { entries, last } => bytes(&Read { entries, last }),
-            Self::Refused(why) => Err(why.to_string()),
+            Self::Refused(why) => Err(text!("{why}")),
         }
     }
 }
 
 impl Answers for Listed {
-    fn output(self) -> Result<Vec<u8>, String> {
+    fn output(self) -> Result<Vec<u8>, Str> {
         bytes(&self)
     }
 }
 
 impl Answers for Interrupted {
-    fn output(self) -> Result<Vec<u8>, String> {
+    fn output(self) -> Result<Vec<u8>, Str> {
         match self {
             Self::Sent { number } => bytes(&Entered { number }),
-            Self::Refused(why) => Err(why.to_string()),
+            Self::Refused(why) => Err(text!("{why}")),
         }
     }
 }
 
 impl Answers for Hibernated {
-    fn output(self) -> Result<Vec<u8>, String> {
+    fn output(self) -> Result<Vec<u8>, Str> {
         match self {
             Self::WindingDown => bytes(&Hibernation::WindingDown),
             Self::Hibernating => bytes(&Hibernation::Hibernating),
-            Self::Refused(why) => Err(why.to_string()),
+            Self::Refused(why) => Err(text!("{why}")),
         }
     }
 }
 
 impl Answers for Archived {
-    fn output(self) -> Result<Vec<u8>, String> {
+    fn output(self) -> Result<Vec<u8>, Str> {
         match self {
             Self::Done => bytes(&Done {}),
-            Self::Refused(why) => Err(why.to_string()),
+            Self::Refused(why) => Err(text!("{why}")),
         }
     }
 }
 
 /// The bytes of `value`, an output, or what says it could not be written.
-fn bytes<T: Plain>(value: &T) -> Result<Vec<u8>, String> {
-    to_bytes(value).map_err(|why| format!("the answer could not be written: {why:?}"))
+fn bytes<T: Plain>(value: &T) -> Result<Vec<u8>, Str> {
+    to_bytes(value).map_err(|why| text!("the answer could not be written: {why:?}"))
 }
 
 /// What a call of `tool` with `input`, the bytes of its input, asks of the capability, or its refusal.
@@ -371,8 +385,8 @@ fn order(tool: &str, input: &[u8]) -> Result<Order, Called> {
         HIBERNATE_SESSION => from_bytes(input, budget).map(Order::Hibernate),
         WAKE_SESSION => from_bytes(input, budget).map(Order::Wake),
         ARCHIVE_SESSION => from_bytes(input, budget).map(Order::Archive),
-        other => return Err(Called::Refused(format!("there is no tool `{other}` here"))),
+        other => return Err(Called::Refused(text!("there is no tool `{other}` here"))),
     };
 
-    read.map_err(|fault| Called::Refused(format!("the input of `{tool}`: {fault}")))
+    read.map_err(|fault| Called::Refused(text!("the input of `{tool}`: {fault}")))
 }

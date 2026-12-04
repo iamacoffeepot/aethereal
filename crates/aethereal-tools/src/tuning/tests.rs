@@ -85,29 +85,32 @@ fn tuned() -> Result<Harness<Bench>, Unheard> {
 }
 
 /// Calls `tool` with `input`, and answers what it answered, read as an `O`: its value, or why it refused.
-fn call<K: Plain, O: Plain>(harness: &mut Harness<Bench>, tool: &str, input: &K) -> Result<Result<O, String>, Unheard> {
+fn call<K: Plain, O: Plain>(
+    harness: &mut Harness<Bench>,
+    tool: &'static str,
+    input: &K,
+) -> Result<Result<O, Str>, Unheard> {
     let input = harness.put(to_bytes(input)?)?;
     let worker = Tuner::worker(harness.root::<Tuner>());
-    let asked = harness.ask(worker, &Call { tool: String::from(tool), input, caller: Caller::Owner })?;
+    let asked = harness.ask(worker, &Call { tool: Str::from_static(tool), input, caller: Caller::Owner })?;
     let called = match harness.answer(asked)? {
         Answered::Yes(Called::Output(output)) => {
             let bytes = harness.read(&output).map(<[u8]>::to_vec).unwrap_or_default();
-            from_bytes::<O>(&bytes, &mut Budget::new(JSON_BYTES))
-                .map_err(|_| String::from("not an answer the tool gives"))
+            from_bytes::<O>(&bytes, &mut Budget::new(JSON_BYTES)).map_err(|_| text!("not an answer the tool gives"))
         }
         Answered::Yes(Called::Refused(why)) => Err(why),
-        Answered::Yes(Called::Image { .. }) | Answered::No(_) => Err(String::from("not an answer the tool gives")),
+        Answered::Yes(Called::Image { .. }) | Answered::No(_) => Err(text!("not an answer the tool gives")),
     };
 
     Ok(called)
 }
 
 /// The dial's tuning as `list_tuning` answers it, the one root listed.
-fn listed(harness: &mut Harness<Bench>) -> Result<Result<ActorTuning, String>, Unheard> {
+fn listed(harness: &mut Harness<Bench>) -> Result<Result<ActorTuning, Str>, Unheard> {
     let list = call::<_, TuningList>(harness, "list_tuning", &ListTuning)?;
     let one = list.and_then(|TuningList { mut actors }| match actors.len() {
         1 => Ok(actors.remove(0)),
-        _ => Err(String::from("not one root listed")),
+        _ => Err(text!("not one root listed")),
     });
 
     Ok(one)
@@ -145,9 +148,9 @@ fn standing(tuning: &DialTuning) -> ActorTuning {
         panic!("what is written is JSON");
     };
     let fields = vec![
-        About { name: String::from("level"), doc: String::from("How far the dial is turned: at most 10.") },
-        About { name: String::from("name"), doc: String::from("What the dial is called.") },
-        About { name: String::from("marks"), doc: String::from("The marks along the dial.") },
+        About { name: text!("level"), doc: text!("How far the dial is turned: at most 10.") },
+        About { name: text!("name"), doc: text!("What the dial is called.") },
+        About { name: text!("marks"), doc: text!("The marks along the dial.") },
     ];
 
     ActorTuning { actor: path::<Dial>(()).names().clone(), values, schema: described, fields }
@@ -188,7 +191,7 @@ fn a_tune_the_schema_or_the_actor_refuses_leaves_the_tuning_as_it_stood() -> Res
     let shaped = call::<_, FieldsSet>(&mut harness, "tune", &tune(r#"{"level": "high"}"#))?;
     assert!(shaped.is_err_and(|why| why.contains("level")));
     let past = call::<_, FieldsSet>(&mut harness, "tune", &tune(r#"{"level": 11, "name": "loud"}"#))?;
-    assert_eq!(past, Err(String::from("`level` is at most 10")));
+    assert_eq!(past, Err(text!("`level` is at most 10")));
     let elsewhere = TuneFields { actor: ActorPath::new("aether.test.knob"), ..tune("{}") };
     let refused = call::<_, FieldsSet>(&mut harness, "tune", &elsewhere)?;
     assert!(refused.is_err_and(|why| why.contains("aether.test.dial")));

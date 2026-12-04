@@ -6,7 +6,8 @@ use aethereal_actor::{ActorName, ActorRef, Answered, Anywhere, Fault, ProtocolRe
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_chassis_headless::{FileRoots, Headless};
 use aethereal_data::{
-    ActorPath, Budget, Kind, PathSegment, Plain, Schema, SchemaNodes, from_bytes, from_json, to_bytes, to_json,
+    ActorPath, Budget, Kind, PathSegment, Plain, Schema, SchemaNodes, Str, from_bytes, from_json, text, to_bytes,
+    to_json,
 };
 use aethereal_files::{Files, ReadTool, WriteTool};
 use aethereal_http::stack::{Credentials, Head, Layer, LayerForm, Response, StackSettings, Step};
@@ -73,15 +74,15 @@ impl Once {
     fn call(&mut self, _: Call, turn: &mut Turn<'_, Self>) -> Result<Called, Fault> {
         turn.close();
 
-        Ok(Called::Refused(String::from("once is enough")))
+        Ok(Called::Refused(text!("once is enough")))
     }
 }
 
 /// The sheet of a tool `name` from `Say` to `Said`.
 fn sheet(name: &str) -> ToolSheet {
     ToolSheet {
-        name: String::from(name),
-        description: String::from("Says how long a text is"),
+        name: Str::copy_str(name),
+        description: text!("Says how long a text is"),
         input: SchemaNodes::of(&Say::SHAPE),
         flags: Vec::new(),
         output: Output::Value(SchemaNodes::of(&Said::SHAPE)),
@@ -433,7 +434,7 @@ fn caller_of(harness: &mut Harness<Headless>, port: u16, request: &Post) -> Resu
     let client = client(port, request);
     let call = harness.asked::<Call>()?;
     let caller = call.request.caller;
-    harness.reply(call, &Called::Refused(String::from("heard")))?;
+    harness.reply(call, &Called::Refused(text!("heard")))?;
     let read = heard(harness, client);
     assert_eq!(read.status, 200, "{read:?}");
 
@@ -466,7 +467,7 @@ fn what_a_tool_could_not_do_is_a_result_the_agent_reads() -> Result<(), Unheard>
 
     let client_of = client(port, &Post::of(Rpc::CallSay));
     let call = harness.asked::<Call>()?;
-    harness.reply(call, &Called::Refused(String::from("no ink")))?;
+    harness.reply(call, &Called::Refused(text!("no ink")))?;
     let read = heard(&mut harness, client_of);
     assert!(read.body.contains("\"text\":\"no ink\""), "{read:?}");
     assert!(read.body.contains("\"isError\":true"), "{read:?}");
@@ -570,7 +571,7 @@ fn a_name_in_base64_is_compared_decoded() -> Result<(), Unheard> {
 
     let client_of = client(port, &Post { name: Some("=?base64?c2F5?="), ..Post::of(Rpc::CallSay) });
     let call = harness.asked::<Call>()?;
-    harness.reply(call, &Called::Refused(String::from("heard")))?;
+    harness.reply(call, &Called::Refused(text!("heard")))?;
 
     let read = heard(&mut harness, client_of);
     assert!(read.body.contains("heard"), "{read:?}");
@@ -616,7 +617,7 @@ fn an_image_is_answered_as_an_image_block_beside_its_text_and_lists_no_output_sc
     let client_of = client(port, &Post::of(Rpc::CallShout));
     let call = harness.asked::<Call>()?;
     let png = harness.put(b"foobar".to_vec())?;
-    harness.reply(call, &Called::Image { png, text: String::from("6 \"bytes\"") })?;
+    harness.reply(call, &Called::Image { png, text: text!("6 \"bytes\"") })?;
     let read = heard(&mut harness, client_of);
     let image = "{\"type\":\"image\",\"data\":\"Zm9vYmFy\",\"mimeType\":\"image/png\"}";
     assert!(read.body.contains(image), "{read:?}");
@@ -627,7 +628,7 @@ fn an_image_is_answered_as_an_image_block_beside_its_text_and_lists_no_output_sc
     let client_of = client(port, &Post::of(Rpc::CallSay));
     let call = harness.asked::<Call>()?;
     let png = harness.put(b"foobar".to_vec())?;
-    harness.reply(call, &Called::Image { png, text: String::new() })?;
+    harness.reply(call, &Called::Image { png, text: Str::empty() })?;
     let read = heard(&mut harness, client_of);
     assert!(read.body.contains("its sheet says a value"), "{read:?}");
     assert!(read.body.contains("\"isError\":true"), "{read:?}");
@@ -671,7 +672,7 @@ fn a_tool_withdrawn_is_no_longer_held_and_its_name_is_free() -> Result<(), Unhea
     let offering = harness.ask(mcp, &Offer { tools: vec![sheet("say")], worker })?;
     assert_eq!(harness.answer(offering)?, Answered::Yes(Offered::Yes));
 
-    harness.tell(mcp, &Withdraw { tool: String::from("say"), worker })?;
+    harness.tell(mcp, &Withdraw { tool: text!("say"), worker })?;
 
     let read = answered(&mut harness, port, &Post::of(Rpc::CallSay));
     assert!(read.body.contains("-32602"), "{read:?}");
@@ -691,7 +692,7 @@ fn another_workers_withdraw_leaves_a_tool_held() -> Result<(), Unheard> {
     assert_eq!(harness.answer(offering)?, Answered::Yes(Offered::Yes));
 
     let other = harness.root::<Once>().protocol::<Tooling>();
-    harness.tell(mcp, &Withdraw { tool: String::from("say"), worker: other })?;
+    harness.tell(mcp, &Withdraw { tool: text!("say"), worker: other })?;
 
     let read = answered(&mut harness, port, &Post::of(Rpc::List));
     assert!(read.body.contains("\"name\":\"say\""), "{read:?}");
@@ -732,13 +733,13 @@ fn a_call_past_the_most_out_is_a_result_and_a_slot_comes_back() -> Result<(), Un
     let call = harness.asked::<Call>()?;
     let read = answered(&mut harness, port, &Post::of(Rpc::CallSay));
     assert!(read.body.contains("too many calls"), "{read:?}");
-    harness.reply(call, &Called::Refused(String::from("first")))?;
+    harness.reply(call, &Called::Refused(text!("first")))?;
     let read = heard(&mut harness, first);
     assert!(read.body.contains("first"), "{read:?}");
 
     let again = client(port, &Post::of(Rpc::CallSay));
     let call = harness.asked::<Call>()?;
-    harness.reply(call, &Called::Refused(String::from("again")))?;
+    harness.reply(call, &Called::Refused(text!("again")))?;
     let read = heard(&mut harness, again);
     assert!(read.body.contains("again"), "{read:?}");
 
@@ -765,7 +766,7 @@ fn a_call_its_tool_never_answers_is_refused_at_its_deadline_and_frees_its_slot()
 
     let again = client(port, &Post::of(Rpc::CallSay));
     let call = harness.asked::<Call>()?;
-    harness.reply(call, &Called::Refused(String::from("again")))?;
+    harness.reply(call, &Called::Refused(text!("again")))?;
     let read = heard(&mut harness, again);
     assert!(read.body.contains("again"), "the slot came back: {read:?}");
 
@@ -842,12 +843,12 @@ fn a_tool_answer_past_the_read_limit_refuses_that_call_and_mcp_serves_the_next()
 
     let too_large = client(port, &Post::of(Rpc::CallSay));
     let call = harness.asked::<Call>()?;
-    harness.reply(call, &Called::Refused("7".repeat(past)))?;
+    harness.reply(call, &Called::Refused(Str::from_owned("7".repeat(past))))?;
     let refused = heard(&mut harness, too_large);
     let next = client(port, &Post::of(Rpc::CallShout));
     let call = harness.asked::<Call>()?;
     let tool = call.request.tool.clone();
-    harness.reply(call, &Called::Refused(String::from("served")))?;
+    harness.reply(call, &Called::Refused(text!("served")))?;
     let served = heard(&mut harness, next);
 
     assert_eq!(refused.status, 200, "{refused:?}");
@@ -866,7 +867,7 @@ fn an_offer_past_the_read_limit_is_answered_unreadable_and_mcp_takes_the_next() 
     let past = modest().most_read_bytes() + 1;
     let (mut harness, mcp, port) = served_over(modest(), McpSettings::default())?;
     let worker = harness.protocol::<Tooling>();
-    let large = ToolSheet { description: "x".repeat(past), ..sheet("large") };
+    let large = ToolSheet { description: Str::from_owned("x".repeat(past)), ..sheet("large") };
 
     let offering = harness.ask(mcp, &Offer { tools: vec![large], worker })?;
     let refused = harness.answer(offering)?;
@@ -938,7 +939,7 @@ impl Unbegun {
 
     #[request]
     fn call(&mut self, _: Call) -> Result<Called, Fault> {
-        Ok(Called::Refused(String::new()))
+        Ok(Called::Refused(Str::empty()))
     }
 }
 

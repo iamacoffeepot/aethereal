@@ -2,7 +2,7 @@
 
 use crate::{CommandLine, Offered, Output, ToolFlag, ToolSheet, Tooling};
 use aethereal_actor::{ErasedActorRef, ProtocolRef};
-use aethereal_data::{Bound, Budget, SchemaNodes, is_object, json_schema};
+use aethereal_data::{Bound, Budget, SchemaNodes, Str, is_object, json_schema};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The most bytes of JSON Schema one schema may write.
@@ -14,7 +14,7 @@ const MOST_NAME: usize = 128;
 #[derive(Bound)]
 pub struct HeldTool {
     pub worker: ProtocolRef<Tooling>,
-    pub description: String,
+    pub description: Str,
     pub input: SchemaNodes,
     /// The flags its command line is typed with, checked against `input` when it was offered (ADR-0053).
     pub flags: Vec<ToolFlag>,
@@ -49,7 +49,7 @@ impl HeldOutput {
 /// The tools held, by name, in the order of their names.
 #[derive(Bound, Default)]
 pub struct Table {
-    tools: BTreeMap<String, HeldTool>,
+    tools: BTreeMap<Str, HeldTool>,
 }
 
 impl Table {
@@ -102,7 +102,7 @@ impl Table {
         let mut names = BTreeSet::new();
         for sheet in &sheets {
             let is_fresh = names.insert(sheet.name.as_str());
-            let is_held = self.tools.contains_key(&sheet.name);
+            let is_held = self.tools.contains_key(sheet.name.as_str());
             if !is_fresh || is_held {
                 return Offered::Taken;
             }
@@ -157,7 +157,7 @@ fn is_well_named(name: &str) -> bool {
 }
 
 /// The tool `sheet` offers: none when a schema it lists has no JSON Schema.
-fn written_tool(sheet: ToolSheet, worker: ProtocolRef<Tooling>) -> Option<(String, HeldTool)> {
+fn written_tool(sheet: ToolSheet, worker: ProtocolRef<Tooling>) -> Option<(Str, HeldTool)> {
     let input_schema = json_schema(&sheet.input, &mut Budget::new(SCHEMA_BYTES)).ok()?;
     let ToolSheet { name, description, input, flags, output } = sheet;
     let output = match output {

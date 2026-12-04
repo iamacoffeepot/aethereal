@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::{ActorLog, LogEntry, LogLevel, LoggedEntry, LogsTool, Output, ReadLog, Tool, ToolSheet};
-use aethereal_data::{ActorPath, Budget, Plain, Schema, SchemaNodes, from_bytes, from_json, to_bytes};
+use aethereal_data::{ActorPath, Budget, Plain, Schema, SchemaNodes, from_bytes, from_json, text, to_bytes};
 use core::error::Error;
 
 type Outcome = Result<(), Box<dyn Error>>;
@@ -57,8 +57,8 @@ struct Summary {
 /// The sheet of `describe`, from `Describe` to `Described`.
 fn sheet() -> ToolSheet {
     ToolSheet::of::<Describe>(
-        "describe",
-        "Describes an engine's tools.",
+        text!("describe"),
+        text!("Describes an engine's tools."),
         Output::Value(SchemaNodes::of(&Described::SHAPE)),
     )
 }
@@ -171,11 +171,11 @@ fn a_line_typed_by_a_real_tool_s_sheet_calls_it_and_its_answer_prints() -> Outco
         actor: ActorPath::new("aether.window:0"),
         since: Some(4),
         level: Some(LogLevel::Warn),
-        contains: Some(String::from("went wrong")),
+        contains: Some(text!("went wrong")),
         most: Some(2),
     };
     assert_eq!(from_bytes::<ReadLog>(&input, &mut budget)?, expected);
-    let warned = LoggedEntry::Line { level: LogLevel::Warn, text: String::from("it went wrong") };
+    let warned = LoggedEntry::Line { level: LogLevel::Warn, text: text!("it went wrong") };
     let answer = ActorLog { entries: vec![LogEntry { n: 4, entry: warned }], next: 5, skipped: 0 };
     let Output::Value(output) = &sheet.output else {
         return Err("`actor_logs` answers a value".into());
@@ -218,7 +218,7 @@ struct Clip {
 
 /// The sheet of `clip`, from `Clip` to an image.
 fn clip_sheet() -> ToolSheet {
-    ToolSheet::of::<Clip>("clip", "Records a clip of a window. Each frame is a PNG.", Output::Image)
+    ToolSheet::of::<Clip>(text!("clip"), text!("Records a clip of a window. Each frame is a PNG."), Output::Image)
 }
 
 /// The sheets of `describe`, `clip`, and the logs tool's `actor_logs`.

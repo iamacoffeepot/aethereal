@@ -23,14 +23,14 @@ fn tooled() -> Result<Harness<Bench>, Unheard> {
 }
 
 /// Calls `tool` with `input`, and answers what it answered: the bytes of its value, or why it refused.
-fn call<K: Plain>(harness: &mut Harness<Bench>, tool: &str, input: &K) -> Result<Result<Vec<u8>, String>, Unheard> {
+fn call<K: Plain>(harness: &mut Harness<Bench>, tool: &str, input: &K) -> Result<Result<Vec<u8>, Str>, Unheard> {
     let input = harness.put(to_bytes(input)?)?;
     let worker = PaceTool::worker(harness.root::<PaceTool>());
-    let asked = harness.ask(worker, &Call { tool: String::from(tool), input, caller: Caller::Owner })?;
+    let asked = harness.ask(worker, &Call { tool: Str::copy_str(tool), input, caller: Caller::Owner })?;
     let called = match harness.answer(asked)? {
         Answered::Yes(Called::Output(output)) => Ok(harness.read(&output).map(<[u8]>::to_vec).unwrap_or_default()),
         Answered::Yes(Called::Refused(why)) => Err(why),
-        Answered::Yes(Called::Image { .. }) | Answered::No(_) => Err(String::from("not an answer the tool gives")),
+        Answered::Yes(Called::Image { .. }) | Answered::No(_) => Err(text!("not an answer the tool gives")),
     };
 
     Ok(called)

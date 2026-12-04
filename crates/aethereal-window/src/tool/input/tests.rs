@@ -91,7 +91,7 @@ fn opened() -> Result<Harness<Bench>, Unheard> {
 fn send(harness: &mut Harness<Bench>, window: u64, inputs: Vec<Input>) -> Result<(Performed, Vec<Event>), Unheard> {
     let input = harness.put(to_bytes(&SendInput { window: WindowId::nth(window), inputs })?)?;
     let tool = InputTool::worker(harness.root::<InputTool>());
-    let asked = harness.ask(tool, &Call { tool: String::from("send_input"), input, caller: Caller::Owner })?;
+    let asked = harness.ask(tool, &Call { tool: text!("send_input"), input, caller: Caller::Owner })?;
     let Answered::Yes(Called::Output(output)) = harness.answer(asked)? else {
         panic!("send_input answers a value");
     };

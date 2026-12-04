@@ -4,9 +4,10 @@
 use crate::{Call, Called, Output, Tool, ToolSheet, Tooling};
 use aethereal_actor::{ActorName, ActorRef, Anywhere, Entry, Fault, Level, ProtocolRef, Recent, Turn, actor};
 use aethereal_data::{
-    ActorPath, Bare, Budget, Encode, EncodeError, Plain, Schema, SchemaNodes, Writer, from_bytes, to_bytes,
+    ActorPath, Bare, Budget, Encode, EncodeError, Plain, Schema, SchemaNodes, Str, Writer, from_bytes, text, to_bytes,
 };
-use core::fmt::Write as _;
+use core::fmt::{self, Write as _};
+use std::borrow::Cow;
 
 /// The most bytes one answer is written in, its entries' own fields with their text: past it, the answer stops early,
 /// and its `next` says where to go on. Text alone would leave many short entries unbounded.
@@ -60,7 +61,7 @@ pub struct ReadLog {
     pub level: Option<LogLevel>,
     /// Text each entry read must hold: none for every entry.
     #[flag]
-    pub contains: Option<String>,
+    pub contains: Option<Str>,
     /// The most entries read: none for 100.
     #[flag]
     pub most: Option<u32>,
@@ -119,19 +120,19 @@ pub struct LogEntry {
 #[kind(name = "aether.tools.logged_entry")]
 pub enum LoggedEntry {
     /// A line the actor logged.
-    Line { level: LogLevel, text: String },
+    Line { level: LogLevel, text: Str },
     /// A turn returned a fault, and the actor ended.
-    Failed(String),
+    Failed(Str),
     /// The actor's closing turn returned a fault.
-    EndFailed(String),
+    EndFailed(Str),
     /// A resource was dropped on its way.
-    Dropped(String),
+    Dropped(Str),
     /// What a source brought could not be written as mail.
-    Unbrought(String),
+    Unbrought(Str),
     /// A job the actor ran faulted.
-    JobFaulted(String),
+    JobFaulted(Str),
     /// Mail the actor was handed did not read.
-    Unread(String),
+    Unread(Str),
 }
 
 /// An entry as a read weighs and writes it: a line, with its level, or another entry, with its selector in
@@ -199,9 +200,18 @@ impl<'e> Spoken<'e> {
 /// A fault as the agent reads it, written into `scratch`: its reason's kind and size, as no table names a kind by its
 /// id here.
 fn spelled<'s>(fault: &Fault, scratch: &'s mut String) -> &'s str {
-    let _ = write!(scratch, "a fault of kind {:?}, {} bytes", fault.kind(), fault.bytes().len());
+    let _ = write!(scratch, "{}", Spelled(fault));
 
     scratch
+}
+
+/// A fault as the agent reads it: its reason's kind and size, as no table names a kind by its id here.
+struct Spelled<'f>(&'f Fault);
+
+impl fmt::Display for Spelled<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "a fault of kind {:?}, {} bytes", self.0.kind(), self.0.bytes().len())
+    }
 }
 
 /// The tool that reads what every actor logged.
@@ -221,7 +231,7 @@ pub struct ReadRecent {
     pub level: Option<LogLevel>,
     /// Text each entry read must hold: none for every entry.
     #[flag]
-    pub contains: Option<String>,
+    pub contains: Option<Str>,
     /// The most entries read: none for 100.
     #[flag]
     pub most: Option<u32>,
@@ -254,7 +264,7 @@ pub struct RecentLog {
 #[kind(name = "aether.tools.recent_entry")]
 pub struct RecentEntry {
     /// The actor's path, or its id in hex when it ended longer ago than the engine remembers its name.
-    pub actor: String,
+    pub actor: Str,
     pub level: LogLevel,
     pub step: u64,
     pub entry: LoggedEntry,
@@ -263,15 +273,17 @@ pub struct RecentEntry {
 impl LoggedEntry {
     /// `entry` as the agent reads it.
     fn of(entry: &Entry) -> Self {
-        let mut scratch = String::new();
         match entry {
-            Entry::Line { level, text } => Self::Line { level: LogLevel::of(*level), text: text.clone() },
-            Entry::Failed(fault) => Self::Failed(String::from(spelled(fault, &mut scratch))),
-            Entry::EndFailed(fault) => Self::EndFailed(String::from(spelled(fault, &mut scratch))),
-            Entry::Dropped(name) => Self::Dropped(String::from(name.as_ref())),
-            Entry::Unbrought(name) => Self::Unbrought(String::from(name.as_ref())),
-            Entry::JobFaulted(fault) => Self::JobFaulted(String::from(spelled(fault, &mut scratch))),
-            Entry::Unread(reason) => Self::Unread(format!("{reason:?}")),
+            Entry::Line { level, text } => Self::Line { level: LogLevel::of(*level), text: Str::copy_str(text) },
+            Entry::Failed(fault) => Self::Failed(text!("{}", Spelled(fault))),
+            Entry::EndFailed(fault) => Self::EndFailed(text!("{}", Spelled(fault))),
+            // A name logged as a literal is borrowed, and any other copied.
+            Entry::Dropped(Cow::Borrowed(name)) => Self::Dropped(Str::from_static(name)),
+            Entry::Dropped(Cow::Owned(name)) => Self::Dropped(Str::copy_str(name)),
+            Entry::Unbrought(Cow::Borrowed(name)) => Self::Unbrought(Str::from_static(name)),
+            Entry::Unbrought(Cow::Owned(name)) => Self::Unbrought(Str::copy_str(name)),
+            Entry::JobFaulted(fault) => Self::JobFaulted(text!("{}", Spelled(fault))),
+            Entry::Unread(reason) => Self::Unread(text!("{reason:?}")),
         }
     }
 
@@ -302,12 +314,13 @@ impl LogLevel {
     }
 }
 
-/// How a read names an actor to the agent: its path, or its id in hex.
+/// How a read names an actor to the agent: its path, or its id in hex. A path of at most [`Str::INLINE_MAX`] bytes, and
+/// every id, is written inline with nothing allocated; a longer path is copied once.
 #[must_use]
-pub fn spoken_name(actor: &ActorName) -> String {
+pub fn spoken_name(actor: &ActorName) -> Str {
     match actor {
-        ActorName::Path(path) => path.to_string(),
-        ActorName::Unnamed(id) => format!("{:#018x}", id.bits()),
+        ActorName::Path(path) => Str::copy_str(path.as_str()),
+        ActorName::Unnamed(id) => text!("{:#018x}", id.bits()),
     }
 }
 
@@ -369,7 +382,7 @@ impl LogsTool {
     fn read_recent(call: &Call, turn: &mut Turn<'_, Self>) -> Result<Called, Fault> {
         let read = match from_bytes::<ReadRecent>(turn.read(&call.input), &mut Budget::new(INPUT_BYTES)) {
             Ok(read) => read,
-            Err(fault) => return Ok(Called::Refused(format!("the input of `{READ_RECENT}`: {fault}"))),
+            Err(fault) => return Ok(Called::Refused(text!("the input of `{READ_RECENT}`: {fault}"))),
         };
         let answer = recent_answered(turn.recent(read.since.unwrap_or(0)), &read.filter());
 
@@ -401,7 +414,7 @@ impl LogsTool {
         let read = match from_bytes::<ReadLog>(turn.read(&call.input), &mut Budget::new(INPUT_BYTES)) {
             Ok(read) => read,
             Err(fault) => {
-                return Ok(Called::Refused(format!("the input of `actor_logs`: {fault}")));
+                return Ok(Called::Refused(text!("the input of `actor_logs`: {fault}")));
             }
         };
         let since = read.since.unwrap_or(0);
@@ -422,7 +435,7 @@ impl LogsTool {
 
 impl Tool for LogsTool {
     fn sheets() -> Vec<ToolSheet> {
-        let read_log = format!(
+        let read_log = text!(
             "Reads what one actor logged, live or ended. It reads the actor at `actor` (its path): its entries \
              numbered `since` and after (the oldest kept when left out), oldest first; lines at `level` and above \
              (info when left out) and every fault, drop, or unread mail; those whose text holds `contains` (every \
@@ -430,7 +443,7 @@ impl Tool for LogsTool {
              {MOST_ANSWER_BYTES} bytes. Ask again from `next` to go on; `skipped` counts entries that had left the \
              log."
         );
-        let read_recent = format!(
+        let read_recent = text!(
             "Reads what every actor logged, live or ended, with no path needed. It reads entries from the step \
              `since` on (all the engine keeps when left out), merged by step, oldest first, each with its actor's \
              path, level, and step; lines at `level` and above (info when left out), a fault at Error, a drop or \
@@ -441,8 +454,12 @@ impl Tool for LogsTool {
         );
 
         vec![
-            ToolSheet::of::<ReadLog>("actor_logs", &read_log, Output::Value(SchemaNodes::of(&ActorLog::SHAPE))),
-            ToolSheet::of::<ReadRecent>(READ_RECENT, &read_recent, Output::Value(SchemaNodes::of(&RecentLog::SHAPE))),
+            ToolSheet::of::<ReadLog>(text!("actor_logs"), read_log, Output::Value(SchemaNodes::of(&ActorLog::SHAPE))),
+            ToolSheet::of::<ReadRecent>(
+                Str::from_static(READ_RECENT),
+                read_recent,
+                Output::Value(SchemaNodes::of(&RecentLog::SHAPE)),
+            ),
         ]
     }
 
@@ -550,7 +567,7 @@ mod tests {
             actor: ActorPath::new("aether.test.logs"),
             since: Some(since),
             level: Some(level),
-            contains: Some(String::from(contains)),
+            contains: Some(Str::copy_str(contains)),
             most: Some(most),
         }
     }
@@ -574,19 +591,19 @@ mod tests {
     }
 
     /// A fault whose reason is `LogsToolConfig`, and how the agent reads it.
-    fn fault() -> (Fault, String) {
+    fn fault() -> (Fault, Str) {
         let Ok(fault) = Fault::new(&LogsToolConfig) else {
             panic!("the reason encodes");
         };
         let mut scratch = String::new();
-        let text = String::from(spelled(&fault, &mut scratch));
+        let text = Str::copy_str(spelled(&fault, &mut scratch));
 
         (fault, text)
     }
 
     /// A line entry numbered `n`, as the agent reads it.
     fn line(n: u64, level: LogLevel, text: &str) -> LogEntry {
-        LogEntry { n, entry: LoggedEntry::Line { level, text: String::from(text) } }
+        LogEntry { n, entry: LoggedEntry::Line { level, text: Str::copy_str(text) } }
     }
 
     #[test]
@@ -612,10 +629,10 @@ mod tests {
                 line(5, LogLevel::Warn, "slow frame"),
                 LogEntry { n: 6, entry: LoggedEntry::Failed(spelled.clone()) },
                 LogEntry { n: 7, entry: LoggedEntry::EndFailed(spelled.clone()) },
-                LogEntry { n: 8, entry: LoggedEntry::Dropped(String::from("a texture")) },
-                LogEntry { n: 9, entry: LoggedEntry::Unbrought(String::from("aether.window.key")) },
+                LogEntry { n: 8, entry: LoggedEntry::Dropped(text!("a texture")) },
+                LogEntry { n: 9, entry: LoggedEntry::Unbrought(text!("aether.window.key")) },
                 LogEntry { n: 10, entry: LoggedEntry::JobFaulted(spelled) },
-                LogEntry { n: 11, entry: LoggedEntry::Unread(String::from("Malformed")) },
+                LogEntry { n: 11, entry: LoggedEntry::Unread(text!("Malformed")) },
             ],
             next: 12,
             skipped: 2,
@@ -630,7 +647,7 @@ mod tests {
             .into_iter()
             .map(|text| Entry::Line { level: Level::Info, text: String::from(text) })
             .collect();
-        let filtered = ReadLog { contains: Some(String::from("a")), ..read(0, LogLevel::Debug, "", 1) };
+        let filtered = ReadLog { contains: Some(text!("a")), ..read(0, LogLevel::Debug, "", 1) };
         let stopped = read(0, LogLevel::Debug, "", 2);
 
         let expected_filtered = ActorLog { entries: vec![line(2, LogLevel::Info, "a")], next: 6, skipped: 2 };
