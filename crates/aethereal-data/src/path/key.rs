@@ -74,13 +74,28 @@ impl KeyName {
         true
     }
 
+    /// The name `text` spells, or none when it does not spell one: a name read at run time, such as a typed key's that
+    /// keeps its text in a form of its own (ADR-0008).
+    ///
+    /// ```rust
+    /// use aethereal_data::KeyName;
+    ///
+    /// assert_eq!(KeyName::parse("left-2"), Some(KeyName::new("left-2")));
+    /// assert_eq!(KeyName::parse("Left"), None);
+    /// ```
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::spells(text.as_bytes()).then(|| Self::from_conforming(text))
+    }
+
     /// The name `text` spells, for a caller that has already put `text` through [`Self::spells`].
     pub(super) fn from_conforming(text: &str) -> Self {
         Self(Cow::Owned(String::from(text)))
     }
 
     /// The name's text.
-    pub(super) const fn text(&self) -> &str {
+    #[must_use]
+    pub const fn as_str(&self) -> &str {
         match &self.0 {
             Cow::Borrowed(text) => text,
             Cow::Owned(text) => text.as_str(),
@@ -90,7 +105,7 @@ impl KeyName {
 
 impl fmt::Display for KeyName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.text())
+        f.write_str(self.as_str())
     }
 }
 
@@ -100,7 +115,7 @@ impl Schema for KeyName {
 
 impl<B: Boundary> Encode<B> for KeyName {
     fn encode(&self, out: &mut Writer<'_, B>) -> Result<(), EncodeError> {
-        write_text(out.bytes(), self.text())
+        write_text(out.bytes(), self.as_str())
     }
 }
 

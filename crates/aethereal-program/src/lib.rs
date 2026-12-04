@@ -54,7 +54,7 @@ pub use driver::{
     Unfit, Unfolded, Unheaded, Unput,
 };
 pub use effect::{ClockNow, ClockTime, ClockUntil, Effect, EffectError};
-pub use env::{Env, ReadError};
+pub use env::{Env, ReadError, decode};
 pub use event::{Fault, FaultReason, Memoized, Mode, ProgramRef, Requested, Transition};
 pub use fold::{FoldError, Memo, Pending};
 pub use manifest::{

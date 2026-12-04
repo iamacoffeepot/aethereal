@@ -55,7 +55,7 @@ impl TypedKey for u64 {
     }
 
     fn from_name(name: &KeyName) -> Option<Self> {
-        let text = name.text();
+        let text = name.as_str();
         let is_number = text.bytes().all(|byte| byte.is_ascii_digit());
         let is_padded = text.len() > 1 && text.starts_with('0');
         let is_canonical = is_number && !is_padded;

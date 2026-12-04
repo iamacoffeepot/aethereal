@@ -55,7 +55,7 @@ impl PathSegment {
     pub fn pieces(&self) -> [&str; 3] {
         let kind = self.kind.text();
 
-        self.key.as_ref().map_or([kind, "", ""], |key| [kind, KEY_TEXT, key.text()])
+        self.key.as_ref().map_or([kind, "", ""], |key| [kind, KEY_TEXT, key.as_str()])
     }
 
     /// Whether `bytes` spell a segment: a kind's name, then for an instanced actor the mark and the key's name.

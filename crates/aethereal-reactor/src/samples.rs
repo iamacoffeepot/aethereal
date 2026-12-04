@@ -1,0 +1,176 @@
+//! Kinds, views, reactors, and values the tests share.
+
+use crate::{Reactor, ReactorEnv, ReactorName, View, ViewEnv, ViewName};
+use aethereal_data::{Decode, Encode, Kind, KindId, KindKey, Plain, Writer, to_bytes};
+use aethereal_journal::{Batch, Cause, Citations, Entry, Journaled, Ref, Seq};
+use aethereal_program::{FaultError, decode};
+use alloc::format;
+use alloc::vec;
+use alloc::vec::Vec;
+
+/// A note: one number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor.note")]
+pub struct Note {
+    pub text: u32,
+}
+
+/// A list of notes, citing each.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor.notes")]
+pub struct Notes {
+    pub notes: Vec<Ref<Note>>,
+}
+
+/// An event posting a list of notes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor.posted")]
+pub struct Posted {
+    pub notes: Ref<Notes>,
+}
+
+/// What [`Tally`] is asked: its totals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor.totals")]
+pub struct Totals;
+
+/// What [`Tally`] answers: the sum of every note posted, and how many posts it folded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor.totaled")]
+pub struct Totaled {
+    pub total: u32,
+    pub posts: u32,
+}
+
+/// Sums the notes of each post, reading its list, then the notes on it in one round; a note of nothing fails it.
+#[derive(Default)]
+pub struct Tally {
+    totaled: Totaled,
+}
+
+impl View for Tally {
+    const NAME: ViewName = ViewName::new("tally");
+    const DOC: &'static str = "Sums every note posted.";
+    const SUBSCRIBES: &'static [KindKey] = &[Posted::KEY];
+
+    type Query = Totals;
+    type Answer = Totaled;
+
+    async fn fold(&mut self, entry: &Entry, env: &mut ViewEnv) -> Result<(), FaultError> {
+        let posted = decoded::<Posted>(entry)?;
+        let notes = env.read(posted.notes).await?;
+        for read in env.read_all(&notes.notes).await {
+            let note = read?;
+            if note.text == 0 {
+                return Err(FaultError::new("a note of nothing"));
+            }
+            self.totaled.total = self.totaled.total.saturating_add(note.text);
+        }
+        self.totaled.posts += 1;
+
+        Ok(())
+    }
+
+    fn query(&self, _: &Totals) -> Result<Totaled, FaultError> {
+        Ok(self.totaled)
+    }
+}
+
+/// On each post, reads its list, asks [`Tally`] its totals, and posts a note of the total: a list it stages, citing a
+/// note it stages, and the post of it.
+#[derive(Default)]
+pub struct Echo;
+
+impl Reactor for Echo {
+    const NAME: ReactorName = ReactorName::new("echo");
+    const DOC: &'static str = "Posts the total of every note so far.";
+    const SUBSCRIBES: &'static [KindKey] = &[Posted::KEY];
+    const READS: &'static [ViewName] = &[Tally::NAME];
+
+    async fn react(&self, entry: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+        let posted = decoded::<Posted>(entry)?;
+        let notes = env.read(posted.notes).await?;
+        let totaled = env.query::<Tally>(&Totals).await?;
+        let note = env.stage(&Note { text: totaled.total })?;
+        let echoed = env.stage(&Notes { notes: [notes.notes, vec![note]].concat() })?;
+
+        Ok(env.emit(&Posted { notes: echoed })?)
+    }
+}
+
+/// Asks [`Tally`], which it does not declare it reads.
+#[derive(Default)]
+pub struct Nosy;
+
+impl Reactor for Nosy {
+    const NAME: ReactorName = ReactorName::new("nosy");
+    const SUBSCRIBES: &'static [KindKey] = &[Posted::KEY];
+    const READS: &'static [ViewName] = &[];
+
+    async fn react(&self, _: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+        env.query::<Tally>(&Totals).await?;
+
+        Ok(())
+    }
+}
+
+/// The `K` `entry` holds, as a view or a reactor reads its own entry.
+fn decoded<K: Kind + Decode<Journaled>>(entry: &Entry) -> Result<K, FaultError> {
+    decode(&entry.payload).map_err(|error| FaultError::new(format!("{error}")))
+}
+
+/// The plain bytes of `value`.
+pub fn plain<T: Plain>(value: &T) -> Vec<u8> {
+    let Ok(bytes) = to_bytes(value) else {
+        panic!("a sample encodes");
+    };
+    bytes
+}
+
+/// The reference to a `value` as a batch stages it.
+pub fn staged<K: Kind + Encode<Journaled>>(value: &K) -> Ref<K> {
+    let Ok(reference) = Batch::new().stage(value) else {
+        panic!("a sample stages");
+    };
+    reference
+}
+
+/// The entry at `seq` of `event`, caused by `cause`, as the journal records it.
+pub fn entry<K: Kind + Encode<Journaled>>(seq: u64, event: &K, cause: Cause) -> Entry {
+    let mut citations = Vec::new();
+    let mut out = Writer::<Journaled>::new(Citations::new(&mut citations));
+    assert_eq!(event.encode(&mut out), Ok(()));
+    Entry {
+        seq: Seq::new(seq),
+        kind_key: K::KEY,
+        kind_id: KindId::of::<K>(),
+        cause,
+        recorded_at_millis: 0,
+        payload: out.into_bytes(),
+        citations,
+    }
+}
+
+/// `value` in unsigned LEB128, in the 5 bytes a `u32` of any size fits: the tests' own writer of what a module's
+/// reader reads.
+fn leb(value: u32) -> Vec<u8> {
+    (0..5)
+        .map(|group| {
+            let low = u8::try_from((value >> (7 * group)) & 0x7f).unwrap_or(0);
+            let more = if group < 4 {
+                0x80
+            } else {
+                0
+            };
+            low | more
+        })
+        .collect()
+}
+
+/// A module of version 1 whose one section is the custom section `name` holding `payload`.
+pub fn module(name: &str, payload: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(name.len()).unwrap_or(u32::MAX);
+    let contents = [leb(length), name.as_bytes().to_vec(), payload.to_vec()].concat();
+    let size = u32::try_from(contents.len()).unwrap_or(u32::MAX);
+    [b"\0asm\x01\0\0\0".to_vec(), vec![0], leb(size), contents].concat()
+}
