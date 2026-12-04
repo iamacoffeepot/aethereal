@@ -1,17 +1,18 @@
 //! The driver, on a desk whose jobs run inline over the journal's in-memory vault and an executor that replays each run
 //! through [`Run`], but those the test holds back to let go in its own time (ADR-0036, ADR-0064).
 
+mod effects;
 mod lifecycle;
 mod runs;
 
 use super::*;
-use crate::samples::{Double, Doubled, Number, Numbers, Sum, SumAll, custom, module, staged};
+use crate::samples::{Clocked, Double, Doubled, Number, Numbers, Sum, SumAll, custom, module, staged};
 use crate::section::{self, Declared};
 use crate::{
-    EffectCall, Env, FaultError, FaultReason, Memoized, Mode, Program, ProgramName, ProgramRef, Requested, ResumeInput,
-    Run, SECTION_NAME, StartRequest, Step, Transition,
+    ClockNow, Effect as EffectOf, EffectCall, Env, FaultError, FaultReason, Memoized, Program, ProgramName, ProgramRef,
+    Pure, Requested, ResumeInput, Run, SECTION_NAME, Sampled, StartRequest, Step, Transition,
 };
-use aethereal_actor::{Answered, JobId, JobType, Service, Services, WallTime};
+use aethereal_actor::{Answered, JobId, JobType, Service, Services, Time, Timer, WallTime};
 use aethereal_data::{Budget, Digest, Kind, KindId, Plain, from_bytes, to_bytes};
 use aethereal_journal::memory::Memory;
 use aethereal_journal::{
@@ -28,6 +29,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::mem;
+use core::task::{Context, Poll, Waker};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 desk!(
@@ -81,12 +83,12 @@ struct Orphan;
 
 impl Program for Orphan {
     const NAME: ProgramName = ProgramName::new("orphan");
-    const MODE: Mode = Mode::Sampled;
 
+    type Mode = Sampled;
     type Input = Number;
     type Result = Doubled;
 
-    async fn run(&self, input: &Number, env: &mut Env) -> Result<Doubled, FaultError> {
+    async fn run(&self, input: &Number, env: &mut Env<Sampled>) -> Result<Doubled, FaultError> {
         env.stage(&Number { value: input.value + 1 })?;
         Ok(Doubled { value: input.value })
     }
@@ -101,8 +103,8 @@ struct Failing;
 
 impl Program for Failing {
     const NAME: ProgramName = ProgramName::new("failing");
-    const MODE: Mode = Mode::Pure;
 
+    type Mode = Pure;
     type Input = Number;
     type Result = Doubled;
 
@@ -126,8 +128,8 @@ struct Verbose;
 
 impl Program for Verbose {
     const NAME: ProgramName = ProgramName::new("verbose");
-    const MODE: Mode = Mode::Pure;
 
+    type Mode = Pure;
     type Input = Number;
     type Result = Doubled;
 
@@ -142,12 +144,12 @@ struct Forge;
 
 impl Program for Forge {
     const NAME: ProgramName = ProgramName::new("forge");
-    const MODE: Mode = Mode::Sampled;
 
+    type Mode = Sampled;
     type Input = Number;
     type Result = Doubled;
 
-    async fn run(&self, input: &Number, _: &mut Env) -> Result<Doubled, FaultError> {
+    async fn run(&self, input: &Number, _: &mut Env<Sampled>) -> Result<Doubled, FaultError> {
         Ok(Doubled { value: input.value })
     }
 }
@@ -158,13 +160,65 @@ struct Effect;
 
 impl Program for Effect {
     const NAME: ProgramName = ProgramName::new("effect");
-    const MODE: Mode = Mode::Sampled;
 
+    type Mode = Sampled;
+    type Input = Number;
+    type Result = Doubled;
+
+    async fn run(&self, input: &Number, _: &mut Env<Sampled>) -> Result<Doubled, FaultError> {
+        Ok(Doubled { value: input.value })
+    }
+}
+
+/// Declared pure to the driver: its run is the executor's [`Act::Smuggle`].
+#[derive(Default)]
+struct Smuggle;
+
+impl Program for Smuggle {
+    const NAME: ProgramName = ProgramName::new("smuggle");
+
+    type Mode = Pure;
     type Input = Number;
     type Result = Doubled;
 
     async fn run(&self, input: &Number, _: &mut Env) -> Result<Doubled, FaultError> {
         Ok(Doubled { value: input.value })
+    }
+}
+
+/// A capability's request: a number to answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.program.ping")]
+struct Ping {
+    value: u32,
+}
+
+/// A capability's reply: the number it answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.program.pong")]
+struct Pong {
+    value: u32,
+}
+
+impl EffectOf for Ping {
+    type Request = Self;
+    type Reply = Pong;
+}
+
+/// Asks the capability that serves [`Ping`] of its number, and makes what it answers.
+#[derive(Default)]
+struct Pinger;
+
+impl Program for Pinger {
+    const NAME: ProgramName = ProgramName::new("pinger");
+
+    type Mode = Sampled;
+    type Input = Number;
+    type Result = Doubled;
+
+    async fn run(&self, input: &Number, env: &mut Env<Sampled>) -> Result<Doubled, FaultError> {
+        let Pong { value } = env.effect::<Ping>(&Ping { value: input.value }).await?;
+        Ok(Doubled { value })
     }
 }
 
@@ -174,8 +228,8 @@ struct Misdeclared;
 
 impl Program for Misdeclared {
     const NAME: ProgramName = ProgramName::new("double");
-    const MODE: Mode = Mode::Pure;
 
+    type Mode = Pure;
     type Input = Number;
     type Result = Number;
 
@@ -193,6 +247,9 @@ const PROGRAMS: &[&Declared] = &[
     &Declared::of::<Verbose>(),
     &Declared::of::<Forge>(),
     &Declared::of::<Effect>(),
+    &Declared::of::<Smuggle>(),
+    &Declared::of::<Clocked>(),
+    &Declared::of::<Pinger>(),
 ];
 const ROOM: usize = section::room(PROGRAMS);
 const LEN: usize = section::len::<ROOM>(PROGRAMS);
@@ -221,8 +278,10 @@ enum Act {
     Run(&'static Declared),
     /// Finishes at once with a batch that holds an event, which no program's run can stage.
     Forge,
-    /// Asks for an effect.
+    /// Asks for an effect nothing serves.
     Effect,
+    /// Asks for the clock's time, though declared pure.
+    Smuggle,
 }
 
 /// The executor's act for the program `name`.
@@ -230,6 +289,7 @@ fn act(name: ProgramName) -> Option<Act> {
     match name.as_str() {
         "forge" => Some(Act::Forge),
         "effect" => Some(Act::Effect),
+        "smuggle" => Some(Act::Smuggle),
         _ => PROGRAMS.iter().find(|declared| declared.name() == name).map(|&declared| Act::Run(declared)),
     }
 }
@@ -313,6 +373,11 @@ impl Executor for Replaying {
             Act::Forge => forged(),
             Act::Effect => {
                 let call = EffectCall { kind_key: Number::KEY, kind_id: KindId::of::<Number>(), payload: Vec::new() };
+                ExecutionStep::NeedEffect { run: SuspendedRun::new(Unanswerable), call }
+            }
+            Act::Smuggle => {
+                let call =
+                    EffectCall { kind_key: ClockNow::KEY, kind_id: KindId::of::<ClockNow>(), payload: Vec::new() };
                 ExecutionStep::NeedEffect { run: SuspendedRun::new(Unanswerable), call }
             }
         }
@@ -447,6 +512,32 @@ impl Holding {
         };
         self.inline.start(id, of, job);
     }
+
+    /// Runs the job it was handed first of those it holds, a sleep, on a timer whose every time has come: so the
+    /// sleep ends, as it does once the host's timer reaches its time.
+    fn wake_first(&self) {
+        let first = self.held().pop_front();
+        let Some((_, of, Taken { bytes, lent, limit, finish })) = first else {
+            panic!("a sleep is held");
+        };
+        let mut future = of.drive(bytes, lent, limit, Arc::new(Come), Arc::new(Services::none()));
+        let Poll::Ready(outcome) = future.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
+            panic!("a sleep ends once its time has come");
+        };
+        finish.done(outcome);
+    }
+}
+
+/// A timer whose every time has come: a sleep on it ends as it is first polled. A fake handed through the timer's
+/// seam, which reports nothing.
+struct Come;
+
+impl Timer for Come {
+    fn now(&self) -> Time {
+        Time::from_nanos(u64::MAX)
+    }
+
+    fn wake_at(&self, _: Time, _: Waker) {}
 }
 
 impl Jobs for Holding {

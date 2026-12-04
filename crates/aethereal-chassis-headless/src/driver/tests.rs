@@ -94,8 +94,8 @@ fn a_bundle_not_kept_is_asked_for_once_and_kept_for_the_runs_after() {
 fn a_suspended_run_resumes_to_its_result_and_one_let_go_frees_its_instance() {
     // Catches a store not carried in the suspended run across its read, a resume through another export than the
     // module's own, and a run let go whose instance stays taken from the pool, so a burst of cancelled runs leaves no
-    // room for the next.
-    let settings = DriverSettings { most_concurrent_runs: 1, ..DriverSettings::default() };
+    // room for the next; and a pool not sized for the runs held suspended on an effect as well as those in flight.
+    let settings = DriverSettings { most_concurrent_runs: 1, most_suspended_runs: 1, ..DriverSettings::default() };
     let Ok(executor) = WasmExecutor::new(&settings) else {
         panic!("the executor starts");
     };
@@ -104,11 +104,16 @@ fn a_suspended_run_resumes_to_its_result_and_one_let_go_frees_its_instance() {
     let numbers: Vec<(Ref<Number>, Vec<u8>)> = [1, 2].iter().map(|&value| staged(&Number { value })).collect();
     let input = Numbers { numbers: numbers.iter().map(|(reference, _)| *reference).collect() };
 
-    // The pool holds two instances for a driver of one run at a time: both are taken by these runs, suspended.
+    // The pool holds two instances for a driver of one run in flight, and one for the one it holds suspended: all
+    // three are taken by these runs, suspended.
     let first = executor.start(digest, Some(&wasm), request::<SumRefs>(&input), LIMITS);
     let second = executor.start(digest, None, request::<SumRefs>(&input), LIMITS);
-    let (ExecutionStep::NeedRead { run: first, targets }, ExecutionStep::NeedRead { run: second, .. }) =
-        (first, second)
+    let suspended = executor.start(digest, None, request::<SumRefs>(&input), LIMITS);
+    let (
+        ExecutionStep::NeedRead { run: first, targets },
+        ExecutionStep::NeedRead { run: second, .. },
+        ExecutionStep::NeedRead { run: _suspended, .. },
+    ) = (first, second, suspended)
     else {
         panic!("each run reads its numbers");
     };

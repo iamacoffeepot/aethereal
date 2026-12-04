@@ -6,7 +6,7 @@
 //! resumed, so its waker does nothing.
 
 use crate::env::decode;
-use crate::{Env, Program, ResumeInput, Step};
+use crate::{EffectCall, Env, Program, ResumeInput, Step};
 use aethereal_data::{Decode, Kind, KindName};
 use aethereal_journal::{ErasedRef, Journaled};
 use alloc::boxed::Box;
@@ -26,7 +26,7 @@ use core::task::{Context, Poll, Waker};
 /// use aethereal_data::Plain;
 /// use aethereal_data::to_bytes;
 /// use aethereal_journal::Batch;
-/// use aethereal_program::{Env, FaultError, Mode, Program, ProgramName, Run, Step};
+/// use aethereal_program::{Env, FaultError, Program, ProgramName, Pure, Run, Step};
 ///
 /// #[derive(Debug, PartialEq, Plain)]
 /// #[kind(name = "example.program.word")]
@@ -37,7 +37,7 @@ use core::task::{Context, Poll, Waker};
 ///
 /// impl Program for Shout {
 ///     const NAME: ProgramName = ProgramName::new("shout");
-///     const MODE: Mode = Mode::Pure;
+///     type Mode = Pure;
 ///     type Input = Word;
 ///     type Result = Word;
 ///
@@ -99,7 +99,7 @@ impl Run {
             Err(detail) => return Step::Fault(detail),
         };
         let exchange = Rc::new(RefCell::new(Exchange::Quiet));
-        let mut env = Env::new(Rc::clone(&exchange));
+        let mut env = Env::<P::Mode>::new(Rc::clone(&exchange));
         let future = Box::pin(async move {
             let outcome = P::default().run(&input, &mut env).await;
             env.finish(outcome)
@@ -129,12 +129,13 @@ impl Run {
         let polled = future.as_mut().poll(&mut Context::from_waker(Waker::noop()));
         let asked = mem::replace(&mut *exchange.borrow_mut(), Exchange::Awaiting);
         let step = match (polled, asked) {
-            (Poll::Pending, Exchange::Asking(targets)) => return Step::Read(targets),
+            (Poll::Pending, Exchange::Asking(Wants::Read(targets))) => return Step::Read(targets),
+            (Poll::Pending, Exchange::Asking(Wants::Effect(call))) => return Step::Effect(call),
             (Poll::Ready(step), _) => step,
             // A run that waits on what it did not ask its environment for waits for ever: nothing else resumes it.
-            (Poll::Pending, _) => {
-                Step::Fault(String::from("the program awaited something other than its environment's reads"))
-            }
+            (Poll::Pending, _) => Step::Fault(String::from(
+                "the program awaited something other than its environment's reads and effects",
+            )),
         };
         self.state = State::Idle;
 
@@ -159,19 +160,27 @@ fn read_input<K: Kind + Decode<Journaled>>(input_ref: ErasedRef, payload: &[u8])
     decode(payload).map_err(|error| format!("the input does not read: {error}"))
 }
 
-/// What a run's reads share with its poller: the one round trip a run has out at a time.
+/// What a round trip asks its run's host for.
+pub enum Wants {
+    /// These artifacts, read in one round.
+    Read(Vec<ErasedRef>),
+    /// An effect the host mediates.
+    Effect(EffectCall),
+}
+
+/// What a run's reads and effects share with its poller: the one round trip a run has out at a time.
 pub enum Exchange {
     /// Nothing asked or answered.
     Quiet,
-    /// A read asked for these artifacts, and the poller has yet to take them out.
-    Asking(Vec<ErasedRef>),
+    /// A round trip asked for this, and the poller has yet to take it out.
+    Asking(Wants),
     /// The poller took the ask out, and the run waits to be resumed.
     Awaiting,
     /// The run was resumed with this, for the read to take.
     Answered(ResumeInput),
 }
 
-/// A read's round trip: it asks, once, then waits until it is answered.
+/// A read's or an effect's round trip: it asks, once, then waits until it is answered.
 pub struct Ask {
     exchange: Rc<RefCell<Exchange>>,
     state: Asking,
@@ -179,16 +188,16 @@ pub struct Ask {
 
 /// Where a round trip stands.
 enum Asking {
-    /// It has yet to ask for these artifacts.
-    Unasked(Vec<ErasedRef>),
+    /// It has yet to ask for this.
+    Unasked(Wants),
     /// It asked, and waits for the answer.
     Asked,
 }
 
 impl Ask {
-    /// A round trip through `exchange` for `targets`.
-    pub(crate) const fn new(exchange: Rc<RefCell<Exchange>>, targets: Vec<ErasedRef>) -> Self {
-        Self { exchange, state: Asking::Unasked(targets) }
+    /// A round trip through `exchange` for what `wants` asks.
+    pub(crate) const fn new(exchange: Rc<RefCell<Exchange>>, wants: Wants) -> Self {
+        Self { exchange, state: Asking::Unasked(wants) }
     }
 }
 
@@ -199,9 +208,11 @@ impl Future for Ask {
         let this = &mut *self;
         match mem::replace(&mut this.state, Asking::Asked) {
             // Nothing to read is answered at once, without a round trip.
-            Asking::Unasked(targets) if targets.is_empty() => Poll::Ready(ResumeInput::Artifacts(Vec::new())),
-            Asking::Unasked(targets) => {
-                *this.exchange.borrow_mut() = Exchange::Asking(targets);
+            Asking::Unasked(Wants::Read(targets)) if targets.is_empty() => {
+                Poll::Ready(ResumeInput::Artifacts(Vec::new()))
+            }
+            Asking::Unasked(wants) => {
+                *this.exchange.borrow_mut() = Exchange::Asking(wants);
                 Poll::Pending
             }
             Asking::Asked => {
@@ -221,8 +232,10 @@ impl Future for Ask {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::samples::{Double, Doubled, Number, Numbers, Stall, Sum, SumAll, plain, staged, staged_value};
-    use crate::verify_output;
+    use crate::samples::{
+        Clocked, Double, Doubled, Number, Numbers, Stall, Sum, SumAll, Waited, plain, staged, staged_value,
+    };
+    use crate::{ClockNow, ClockTime, ClockUntil, EffectResult, verify_output};
     use aethereal_data::{KindId, to_bytes};
     use aethereal_journal::Ref;
     use alloc::vec;
@@ -296,5 +309,69 @@ mod tests {
         assert!(matches!(run.start::<Stall>(staged(&Number { value: 1 }).erase(), &plain(1)), Step::Fault(_)));
         assert!(!run.is_suspended());
         assert!(matches!(run.resume(ResumeInput::Artifacts(vec![])), Step::Fault(_)));
+    }
+
+    /// The plain bytes of `value`.
+    fn bytes<T: aethereal_data::Plain>(value: &T) -> Vec<u8> {
+        let Ok(bytes) = to_bytes(value) else {
+            panic!("a sample encodes")
+        };
+        bytes
+    }
+
+    /// The call for the effect `request`, as a run asks it.
+    fn call<K: Kind + aethereal_data::Plain>(request: &K) -> EffectCall {
+        EffectCall { kind_key: K::KEY, kind_id: KindId::of::<K>(), payload: bytes(request) }
+    }
+
+    /// The reply `reply`, as a host answers an effect.
+    fn answer<K: Kind + aethereal_data::Plain>(reply: &K) -> ResumeInput {
+        ResumeInput::EffectReply(EffectResult { kind_key: K::KEY, kind_id: KindId::of::<K>(), payload: bytes(reply) })
+    }
+
+    #[test]
+    fn a_sampled_run_suspends_at_each_effect_and_finishes_with_what_its_clock_answered() {
+        // Catches an effect yielded as a read, a request whose kind or bytes are not its own, and a reply not handed
+        // to the effect that asked: the deadline is read from the first answer, so a lost one moves it.
+        let mut run = Run::new();
+        let input = staged(&Number { value: 5 }).erase();
+        assert_eq!(run.start::<Clocked>(input, &plain(5)), Step::Effect(call(&ClockNow)));
+        assert_eq!(
+            run.resume(answer(&ClockTime { millis: 1_000 })),
+            Step::Effect(call(&ClockUntil { deadline_millis: 1_005 }))
+        );
+        let Step::Done { result, batch } = run.resume(answer(&ClockTime { millis: 1_007 })) else {
+            panic!("the run finishes once its clock answers");
+        };
+        assert_eq!(staged_value::<Waited>(&batch, result), Some(Waited { asked: 1_000, woke: 1_007 }));
+        assert!(!run.is_suspended());
+    }
+
+    #[test]
+    fn an_effect_answered_with_another_kind_or_with_artifacts_fails_the_run() {
+        // Catches a reply read as the effect's whatever kind it is of, by its key or its id alone, and an effect that
+        // takes a read's answer as its own.
+        let input = staged(&Number { value: 5 }).erase();
+        let time = bytes(&ClockTime { millis: 1 });
+        let answers = [
+            answer(&Number { value: 1 }),
+            ResumeInput::EffectReply(EffectResult {
+                kind_key: ClockTime::KEY,
+                kind_id: KindId::of::<Number>(),
+                payload: time.clone(),
+            }),
+            ResumeInput::EffectReply(EffectResult {
+                kind_key: Number::KEY,
+                kind_id: KindId::of::<ClockTime>(),
+                payload: time,
+            }),
+            ResumeInput::Artifacts(vec![]),
+        ];
+        for answer in answers {
+            let mut run = Run::new();
+            assert!(matches!(run.start::<Clocked>(input, &plain(5)), Step::Effect(_)));
+            assert!(matches!(run.resume(answer.clone()), Step::Fault(_)), "{answer:?}");
+            assert!(!run.is_suspended());
+        }
     }
 }

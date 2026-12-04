@@ -9,9 +9,14 @@ use core::fmt;
 #[kind(name = "aether.program.driver_settings")]
 #[settings]
 pub struct DriverSettings {
-    /// The most runs in flight at once: requests past it wait their turn, in the order they were made.
+    /// The most runs in flight at once, computing or reading: requests past it wait their turn, in the order they were
+    /// made. A sampled run waiting on its clock or a capability is not among them.
     #[flag]
     pub most_concurrent_runs: u32,
+    /// The most sampled runs held suspended at once while they wait on their clock or a capability, apart from those in
+    /// flight: a run that asks for such an effect past it keeps its place in flight until one is resumed.
+    #[flag]
+    pub most_suspended_runs: u32,
     /// The fuel each run is given, across all its steps.
     #[flag]
     pub fuel_per_run: u64,
@@ -30,6 +35,7 @@ impl Default for DriverSettings {
     fn default() -> Self {
         Self {
             most_concurrent_runs: 8,
+            most_suspended_runs: 64,
             fuel_per_run: 10_000_000_000,
             memory_limit_bytes: 256 << 20,
             most_compiled_bundles: 32,
@@ -48,6 +54,9 @@ impl DriverSettings {
         if self.most_concurrent_runs == 0 {
             return Err(Unfit::Zero("most_concurrent_runs"));
         }
+        if self.most_suspended_runs == 0 {
+            return Err(Unfit::Zero("most_suspended_runs"));
+        }
         if self.fuel_per_run == 0 {
             return Err(Unfit::Zero("fuel_per_run"));
         }
@@ -60,6 +69,7 @@ impl DriverSettings {
 
         Ok(DriverConfig {
             most_concurrent_runs: self.most_concurrent_runs,
+            most_suspended_runs: self.most_suspended_runs,
             fuel_per_run: self.fuel_per_run,
             memory_limit_bytes: self.memory_limit_bytes,
             most_fault_detail_bytes: self.most_fault_detail_bytes,
@@ -74,6 +84,8 @@ impl DriverSettings {
 pub struct DriverConfig {
     /// The most runs in flight at once.
     pub most_concurrent_runs: u32,
+    /// The most sampled runs held suspended at once, waiting on their clock or a capability.
+    pub most_suspended_runs: u32,
     /// The fuel each run is given.
     pub fuel_per_run: u64,
     /// The most bytes a run's linear memory grows to.
@@ -113,6 +125,7 @@ mod tests {
             settings.config()
         };
         assert_eq!(zero(|settings| settings.most_concurrent_runs = 0), Err(Unfit::Zero("most_concurrent_runs")));
+        assert_eq!(zero(|settings| settings.most_suspended_runs = 0), Err(Unfit::Zero("most_suspended_runs")));
         assert_eq!(zero(|settings| settings.fuel_per_run = 0), Err(Unfit::Zero("fuel_per_run")));
         assert_eq!(zero(|settings| settings.memory_limit_bytes = 0), Err(Unfit::Zero("memory_limit_bytes")));
         assert_eq!(zero(|settings| settings.most_compiled_bundles = 0), Err(Unfit::Zero("most_compiled_bundles")));

@@ -55,7 +55,7 @@ impl ProgramManifest {
     pub fn of<P: Program>() -> Self {
         Self {
             name: P::NAME,
-            mode: P::MODE,
+            mode: <P::Mode as crate::ProgramMode>::MODE,
             doc: String::from(P::DOC),
             input: KindSchema::of::<P::Input>(),
             result: KindSchema::of::<P::Result>(),

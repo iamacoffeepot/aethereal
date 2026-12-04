@@ -4,8 +4,8 @@
 //! length as a [`Utf8`] (ADR-0042, ADR-0062).
 
 use crate::{FaultReason, ProgramRef};
-use aethereal_actor::{Bytes, Utf8};
-use aethereal_data::{Bound, Plain, Str};
+use aethereal_actor::{Bytes, ProtocolRef, Utf8, protocol};
+use aethereal_data::{Bound, KindId, Plain, Str};
 use aethereal_journal::{Blob, Cause, ErasedRef, Ref, Seq};
 
 /// Run `program` on `input`: asked of [`Driver`](crate::Driver), which appends the [`Requested`](crate::Requested)
@@ -81,4 +81,51 @@ pub enum BundleDescribed {
     },
     /// The journal could not read it.
     Failed,
+}
+
+/// What a capability's handler speaks: each [`HandleEffect`] the driver relays to it, asked of it and answered with
+/// [`EffectHandled`] (ADR-0064, §7).
+#[protocol(HandleEffect(answers = EffectHandled))]
+pub struct EffectHandler;
+
+/// Serve every effect a sampled run asks for of the request kind `kind_id` with `handler`: told to
+/// [`Driver`](crate::Driver), which watches the handler and forgets it once it ends. A later registration of the kind
+/// takes the place of an earlier one; the driver's own clock's kinds are its own, and are not taken.
+#[derive(Debug, Clone, Copy, Bound)]
+#[kind(name = "aether.program.register_capability")]
+pub struct RegisterCapability {
+    /// The id of the request kind it serves.
+    pub kind_id: KindId,
+    /// The actor that serves it.
+    pub handler: ProtocolRef<EffectHandler>,
+}
+
+/// An effect a sampled run asks for, relayed to the handler registered for its kind: the run is held suspended until
+/// the handler answers.
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "aether.program.handle_effect")]
+pub struct HandleEffect {
+    /// The [`EffectCall`](crate::EffectCall), packed as plain data: its request's kind and plain bytes.
+    pub call: Bytes,
+}
+
+/// How a handler answered a [`HandleEffect`].
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "aether.program.effect_handled")]
+pub enum EffectHandled {
+    /// It served the effect: the run is resumed with this reply.
+    Replied {
+        /// The [`EffectResult`](crate::EffectResult), packed as plain data: its reply's kind and plain bytes.
+        reply: Bytes,
+    },
+    /// It refuses the effect to the run, which fails as a [`DisallowedEffect`](FaultReason::DisallowedEffect).
+    Denied {
+        /// Why, for the run's fault.
+        detail: Utf8,
+    },
+    /// It could not serve the effect, which fails the run.
+    Failed {
+        /// What failed, for the run's fault.
+        detail: Utf8,
+    },
 }

@@ -144,15 +144,17 @@ Authors implement `Program` in ordinary `#![no_std]` + `alloc` Rust without touc
 ```rust
 pub trait Program: Default {
     const NAME: ProgramName;
-    const MODE: Mode;
     const DOC: &'static str = "";
 
+    type Mode: ProgramMode; // `Pure` or `Sampled`
     type Input: Kind + Decode<Journaled>;
     type Result: Kind + Encode<Journaled>;
 
-    async fn run(&self, input: &Self::Input, env: &mut Env) -> Result<Self::Result, FaultError>;
+    async fn run(&self, input: &Self::Input, env: &mut Env<Self::Mode>) -> Result<Self::Result, FaultError>;
 }
 ```
+
+- **The mode is a type:** `Pure` and `Sampled` are zero-sized markers implementing a sealed `ProgramMode { const MODE: Mode; }`, which writes the `Mode` into the manifest. `Env<M: ProgramMode = Pure>` reads and stages in every mode; only `Env<Sampled>` has effect methods (§7), so a pure program that asks for an effect does not compile.
 
 - **Unified lazy `async fn run` with batched reads:** `Env::read<K>(&mut self, reference: Ref<K>)` yields `Step::Read(vec![reference.erase()])`, and `Env::read_all<K>(&mut self, refs: &[Ref<K>])` yields `Step::Read(refs)` in a single round-trip so `Driver` fans reads out concurrently across `Journal`'s reader threads instead of paying N+1 step round-trips. Programs that need no extra reads simply never `.await` inside `run`.
 - **Direct `Batch` staging:** `Env` owns an `aethereal_journal::Batch`. `env.stage<K>(&mut self, value: &K) -> Result<Ref<K>, EncodeError>` calls `Batch::stage`, automatically computing the framed `Ref<K>`, collecting `Journaled` citations, and capturing `KindSchema` for guest-defined kinds that `Driver` was never compiled with.
@@ -221,14 +223,16 @@ impl Resource for SuspendedRun {}
 - A fault's detail crosses mail as a blob, never inline: `Stepped::Fault { reason, detail: Bytes }` (its UTF-8 bytes, cut to `most_fault_detail_bytes` on a char boundary in the job, as a job puts only bytes) and `Called::Fault { seq, reason, detail: Utf8 }`, so a detail longer than what a turn reads of one piece of mail (the engine's `read_limit`) reaches the journal and the caller whole.
 
 Native Wasmtime implementation in `aethereal-chassis-headless`:
-- Dedicated `wasmtime::Engine` configured with `consume_fuel(true)` and Wasmtime's pooling instance allocator (`PoolingAllocationConfig`, sized from `most_concurrent_runs` and `memory_limit_bytes`) so per-run `Store` creation resets linear memory in microseconds without `mmap`/`munmap` churn under bursty `Pure` workloads.
+- Dedicated `wasmtime::Engine` configured with `consume_fuel(true)` and Wasmtime's pooling instance allocator (`PoolingAllocationConfig`, sized from `most_concurrent_runs`, `most_suspended_runs`, and `memory_limit_bytes`) so per-run `Store` creation resets linear memory in microseconds without `mmap`/`munmap` churn under bursty `Pure` workloads. The pool holds two slots per run in flight, as a run the driver lets go is dropped only as its turn ends or its job's answer lands, and one per suspended run, as the driver resumes an answered run ahead of any new request (§7). Each memory reserves only `memory_limit_bytes`, so the pool's address-space reservation is its slot count times that bound.
 - Rejects any WASM module that declares host imports or lacks `memory` / `aethereal_alloc` / `aethereal_start` / `aethereal_resume` / valid `aethereal.programs`.
 - Compiles each `.wasm` blob once and caches the `Module` in an LRU bounded by `most_compiled_bundles`, keyed by `Digest`, compiling outside the cache's lock and dropping an evicted module outside it.
 - Each run executes in its own fresh Wasmtime `Store` with a `ResourceLimiter` (`memory_limit_bytes`) and fuel budget (`fuel_per_run`). Between yields (`NeedRead` / `NeedEffect`), the `Send` `Store` travels inside the `SuspendedRun` the driver owns, with **zero OS thread held**; dropping it returns its instance to the pool.
 
 #### `Driver` singleton root actor (`path::<Driver>(())`)
 
-- **Configuration (`DriverSettings` / `DriverConfig`, ADR-0028):** `most_concurrent_runs`, `fuel_per_run`, `memory_limit_bytes`, `most_compiled_bundles`, `most_fault_detail_bytes`.
+- **Configuration (`DriverSettings` / `DriverConfig`, ADR-0028):** `most_concurrent_runs`, `most_suspended_runs`, `fuel_per_run`, `memory_limit_bytes`, `most_compiled_bundles`, `most_fault_detail_bytes`. Every bound but `most_fault_detail_bytes` must be non-zero.
+  - `most_concurrent_runs` bounds the runs **in flight**: computing on `Runner::Compute`, reading from the journal, or committing.
+  - `most_suspended_runs` bounds the `Sampled` runs **held suspended** on an effect that waits: a `ClockUntil` sleep or a relayed capability (§7). They hold no place in flight, so runs that sleep or wait on a slow capability never starve `Pure` runs.
 - **Startup (`Phase::CatchingUp` → `Phase::Ready`):**
   1. Sends `Listen` to `Journal` and pages `ReadEntries` from `Seq::ZERO` to current head, folding into `Memo` and `Pending`.
   2. For any entry still in `Pending` at head, appends one `Batch` of `Fault { reason: Interrupted }` (`Cause::Entry(req_seq)`), then enters `Phase::Ready`.
@@ -242,13 +246,67 @@ Native Wasmtime implementation in `aethereal-chassis-headless`:
   - `Call { program: ProgramRef, input: ErasedRef, cause: Cause } -> Called`: appends `Requested` to `Journal` and replies once its terminal `Transition` / `Memoized` / `Fault` commits, a fault's detail as a `Utf8` blob.
   - `DescribeBundle { bundle: Ref<Blob> } -> BundleDescribed`: returns the `BundleManifest` (encoded in `Bytes`) without instantiating WASM, so agents, tools, and UIs can discover a bundle's programs and schemas.
 
-### 7. Layer 3 extension seam (`Sampled` capabilities and `Clock`)
+### 7. Layer 3: `Sampled` effects, the driver's `Clock`, and capability handlers
 
-`Step::Effect(EffectCall)` and `ResumeInput::EffectReply(EffectResult)` are part of the wire protocol from day one so the WASM ABI does not break later.
+`Step::Effect(EffectCall)` and `ResumeInput::EffectReply(EffectResult)` are part of the wire protocol from day one, so the WASM ABI does not change for effects.
 
-- In Layers 1–2, `Driver` rejects any `Step::Effect` with `FaultReason::DisallowedEffect` (and `Mode::Pure` rejects `Step::Effect` unconditionally forever).
-- In Layer 3, `Sampled` programs receive a `SampledEnv` exposing typed capability helpers (starting with driver-native `Clock` for durable `until` deadlines, followed by external capabilities like `Workspace` or `Llm`), dispatched by `Driver` to registered capability actors and resumed via `ResumeInput::EffectReply`.
-- Program-to-program sub-calls (`env.call`) are intentionally omitted from v1; composition across programs happens through callers or Reactors (ADR-0065).
+#### Typed effects in the SDK
+
+```rust
+pub trait Effect {
+    type Request: Kind + Encode<Bare> + Decode<Bare>;
+    type Reply: Kind + Encode<Bare> + Decode<Bare>;
+}
+
+impl Env<Sampled> {
+    pub fn effect<E: Effect>(&mut self, request: &E::Request) -> impl Future<Output = Result<E::Reply, EffectError>>;
+    pub fn now(&mut self) -> impl Future<Output = Result<u64, EffectError>>; // wall time, Unix-epoch millis
+    pub fn sleep_until(&mut self, deadline_millis: u64) -> impl Future<Output = Result<u64, EffectError>>;
+}
+```
+
+- `effect` encodes the request as an `EffectCall { kind_key, kind_id, payload }`, yields `Step::Effect`, and on `ResumeInput::EffectReply` checks the reply's `kind_key` **and** `kind_id` against `E::Reply` before decoding it. `EffectError` is `Encode`, `Decode`, `ReplyKind`, or `Unanswered`, and converts into `FaultError`.
+- Kinds cross by id, so a host serves effects whose kinds it was never built with.
+
+#### The driver's own `Clock`
+
+`ClockNow` (`aether.program.clock.now`) and `ClockUntil { deadline_millis }` (`aether.program.clock.until`), each answered with `ClockTime { millis }` (`aether.program.clock.time`), are served by `Driver` itself and cannot be registered by another actor.
+
+- `ClockNow` answers `turn.wall_time()` at once.
+- `ClockUntil` answers at once when the wall time has reached the deadline. Otherwise the run is held suspended and the driver runs `aethereal_actor::Sleep { until: turn.now() + (deadline − wall) }` on `Runner::Io`. When `Slept` arrives it reads the wall time again: if the wall clock still lags the deadline, it sleeps again for what is left, so a run is never answered a time short of its deadline.
+- Deadlines are wall times so a program can write one into an artifact. They are not yet durable across a restart: a run asleep when the engine stops is failed as `Interrupted` like any run left open (§6).
+
+#### Capability handlers (ADR-0042, ADR-0062)
+
+```rust
+#[protocol(HandleEffect(answers = EffectHandled))]
+pub struct EffectHandler;
+
+pub struct RegisterCapability { pub kind_id: KindId, pub handler: ProtocolRef<EffectHandler> } // told to Driver
+pub struct HandleEffect { pub call: Bytes }  // the EffectCall's plain bytes
+pub enum EffectHandled {
+    Replied { reply: Bytes }, // the EffectResult's plain bytes
+    Denied { detail: Utf8 },
+    Failed { detail: Utf8 },
+}
+```
+
+- `RegisterCapability` maps a request kind to a handler, replacing any earlier one. The driver watches the handler (`turn.watch`), and when it ends (`Ended`) every kind it served is unregistered.
+- When a `Sampled` run yields `NeedEffect` of a registered kind, the driver holds its `Handle<SuspendedRun>` and asks the handler `HandleEffect`. Then:
+  - `Replied` resumes the run with the reply.
+  - `Denied` drops the run and commits `Fault { reason: DisallowedEffect }` with the handler's detail.
+  - `Failed`, or an ask left unanswered (the handler ended, failed, or let it go), drops the run and commits `Fault { reason: Failed }`.
+- An effect of a kind nothing serves, and **any** effect a `Mode::Pure` program yields (possible only from a module not built through the SDK), drops the run and commits `Fault { reason: DisallowedEffect }`. The compile-time `Env<Pure>` restriction and this runtime check enforce the same rule.
+
+#### Suspended runs and the two budgets
+
+A run waiting on a `ClockUntil` sleep or a handler gives up its place **in flight** (`most_concurrent_runs`) and takes a place **among the suspended** (`most_suspended_runs`), holding only its suspended store and no thread.
+
+- When the suspended places are full, the run keeps its place in flight until one frees. It is never failed for load.
+- An answered run waits for a place in flight. Freed places go first to answered runs (in the order answered), then to queued requests (in the order made). Resuming an answered run is what frees a place among the suspended for a run that waits in flight, so the two bounds never deadlock. Suspended runs and answered runs waiting to resume together stay within `most_suspended_runs`.
+- On `Stop`, every suspended, answered, and waiting run's handle is dropped and its pending sleep is cancelled. A late `Slept` or handler answer finds no run and is ignored.
+
+Program-to-program sub-calls (`env.call`) are intentionally omitted from v1. Composition across programs happens through callers or Reactors (ADR-0065).
 
 ## Consequences
 
@@ -268,4 +326,4 @@ Native Wasmtime implementation in `aethereal-chassis-headless`:
 3. **PR 3 — Native Wasmtime `Executor` in `aethereal-chassis-headless`:**
    - `WasmExecutor` implementing `Executor` (`consume_fuel`, `StoreLimits`, compiled-module LRU, detached `Send` stores), `Bootstrap<Headless> for Driver`, and integration tests compiling and running real `.wasm` program bundles (including traps, fuel exhaustion, lazy `env.read`, and `OrphanStaged`).
 4. **PR 4 — Layer 3 (`Sampled` capability relay and driver-native `Clock`):**
-   - `SampledEnv`, capability dispatch table in `Driver`, and durable `Clock` deadlines.
+   - `Pure`/`Sampled` mode types and `Env<Sampled>` effects, the typed `Effect` trait, the driver's `ClockNow`/`ClockUntil`, the `EffectHandler` relay with `RegisterCapability`, and the `most_suspended_runs` budget, with harness tests and a real Wasmtime `clock-echo` run.

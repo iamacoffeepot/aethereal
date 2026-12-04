@@ -1,7 +1,8 @@
-//! `Env`: what a running program reads through and stages into (ADR-0064, §4).
+//! `Env`: what a running program reads through and stages into, and, sampled, calls on effects through (ADR-0064, §4,
+//! §7).
 
-use crate::run::{Ask, Exchange};
-use crate::{FaultError, ResumeInput, Step};
+use crate::run::{Ask, Exchange, Wants};
+use crate::{FaultError, ProgramMode, Pure, ResumeInput, Step};
 use aethereal_data::{Budget, Decode, DecodeError, Encode, EncodeError, Kind, Reader};
 use aethereal_journal::framing::BYTES_PER_WRITTEN;
 use aethereal_journal::{Batch, ErasedRef, Journaled, Ref};
@@ -11,20 +12,67 @@ use core::cell::RefCell;
 use core::error::Error;
 use core::fmt;
 use core::future::Future;
+use core::marker::PhantomData;
 
 /// A run's environment: the batch it stages into, and the way its reads reach its host (ADR-0064).
 ///
 /// A read is a round trip: its future yields a [`Step::Read`] out of the run, and is answered when the run is resumed.
 /// Reading takes the environment mutably, so a run has at most one read out at a time.
-pub struct Env {
+///
+/// Its mode `M` is its program's: every environment reads and stages, and only a [`Sampled`](crate::Sampled) one calls
+/// on effects, through [`effect`](Env::effect), [`now`](Env::now), and [`sleep_until`](Env::sleep_until). A pure
+/// program that asks for one does not build:
+///
+/// ```compile_fail
+/// use aethereal_program::{Env, EffectError};
+///
+/// async fn sample(env: &mut Env) -> Result<u64, EffectError> {
+///     env.now().await
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use aethereal_program::{Env, EffectError, Pure};
+///
+/// async fn wait(env: &mut Env<Pure>) -> Result<u64, EffectError> {
+///     env.sleep_until(1_000).await
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use aethereal_program::{ClockNow, ClockTime, Env, EffectError};
+///
+/// async fn ask(env: &mut Env) -> Result<ClockTime, EffectError> {
+///     env.effect::<ClockNow>(&ClockNow).await
+/// }
+/// ```
+///
+/// A sampled one does:
+///
+/// ```rust
+/// use aethereal_program::{ClockNow, ClockTime, EffectError, Env, Sampled};
+///
+/// async fn ask(env: &mut Env<Sampled>) -> Result<(ClockTime, u64), EffectError> {
+///     let time = env.effect::<ClockNow>(&ClockNow).await?;
+///     let woke = env.sleep_until(time.millis + 10).await?;
+///     Ok((time, woke))
+/// }
+/// ```
+pub struct Env<M: ProgramMode = Pure> {
     batch: Batch,
     exchange: Rc<RefCell<Exchange>>,
+    mode: PhantomData<fn() -> M>,
 }
 
-impl Env {
+impl<M: ProgramMode> Env<M> {
     /// An environment that stages nothing yet, whose reads go out through `exchange`.
     pub(crate) fn new(exchange: Rc<RefCell<Exchange>>) -> Self {
-        Self { batch: Batch::new(), exchange }
+        Self { batch: Batch::new(), exchange, mode: PhantomData }
+    }
+
+    /// A round trip through the run's exchange for what `wants` asks.
+    pub(crate) fn ask(&self, wants: Wants) -> Ask {
+        Ask::new(Rc::clone(&self.exchange), wants)
     }
 
     /// Stages `value` as an artifact, and answers with the reference to it, for the result or another artifact to
@@ -39,7 +87,7 @@ impl Env {
     pub fn read<'env, K: Kind + Decode<Journaled> + 'env>(
         &'env mut self,
         reference: Ref<K>,
-    ) -> impl Future<Output = Result<K, ReadError>> + use<'env, K> {
+    ) -> impl Future<Output = Result<K, ReadError>> + use<'env, K, M> {
         let read = self.read_all(&[reference]);
 
         async move { read.await.into_iter().next().unwrap_or(Err(ReadError::Unanswered)) }
@@ -51,9 +99,9 @@ impl Env {
     pub fn read_all<'env, K: Kind + Decode<Journaled> + 'env>(
         &'env mut self,
         refs: &[Ref<K>],
-    ) -> impl Future<Output = Vec<Result<K, ReadError>>> + use<'env, K> {
+    ) -> impl Future<Output = Vec<Result<K, ReadError>>> + use<'env, K, M> {
         let refs = refs.to_vec();
-        let ask = Ask::new(Rc::clone(&self.exchange), refs.iter().map(|reference| reference.erase()).collect());
+        let ask = self.ask(Wants::Read(refs.iter().map(|reference| reference.erase()).collect()));
 
         async move {
             let ResumeInput::Artifacts(artifacts) = ask.await else {

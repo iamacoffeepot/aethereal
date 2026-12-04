@@ -2,11 +2,11 @@
 //! and what it came to (ADR-0064, §6).
 
 use super::{
-    Bundle, Commit, Declares, Driver, Fetching, Handed, Outcome, Phase, Resolved, Running, Slot, Stage, Unput, Waiter,
-    pack, release, unpack,
+    Bundle, Commit, Declares, Driver, Fetching, Handed, Outcome, Phase, Place, Resolved, Running, Slot, Stage, Unput,
+    Waiter, pack, release, unpack,
 };
 use crate::driver::SuspendedRun;
-use crate::driver::jobs::{ResumeRun, StartRun, Stepped, Stepping};
+use crate::driver::jobs::{ResumeRun, Resumed, StartRun, Stepped, Stepping};
 use crate::driver::mail::BundleDescribed;
 use crate::{FaultReason, Memoized, Mode, Transition, verify_output};
 use aethereal_actor::{Answered, Bytes, Fault, Handle, Turn, path};
@@ -18,14 +18,30 @@ use alloc::vec::Vec;
 use core::mem;
 
 impl Driver {
-    /// Starts the requests waiting, in the order made, while fewer than `most_concurrent_runs` run.
+    /// Suspends the runs waiting for a place among the suspended while fewer than `most_suspended_runs` are, then
+    /// fills the places in flight while fewer than `most_concurrent_runs` are taken: first with the runs whose effect
+    /// was answered, in the order answered, then with the requests waiting, in the order made.
     pub(super) fn dispatch(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if !matches!(self.phase, Phase::Ready) {
             return Ok(());
         }
 
+        let most_suspended = usize::try_from(self.config.most_suspended_runs).unwrap_or(usize::MAX);
+        while self.placed(Place::Suspended) < most_suspended {
+            let Some(number) = self.blocked.pop_front() else {
+                break;
+            };
+            self.unblock(number, turn)?;
+        }
+
+        // An answered run is resumed ahead of any request: it holds its store while it waits, and resuming it is what
+        // lets a run in flight that waits for a place among the suspended take one.
         let most = usize::try_from(self.config.most_concurrent_runs).unwrap_or(usize::MAX);
-        while self.runs.len() < most {
+        while self.placed(Place::Flight) < most {
+            if let Some(number) = self.woken.pop_front() {
+                self.resume_woken(number, turn)?;
+                continue;
+            }
             let Some(request) = self.queue.pop_front() else {
                 break;
             };
@@ -158,7 +174,8 @@ impl Driver {
             return self.memoized(number, result, of, turn);
         }
 
-        let result = Declares { kind_key: declared.result.kind_key, kind_id: declared.result.kind_id };
+        let result =
+            Declares { kind_key: declared.result.kind_key, kind_id: declared.result.kind_id, mode: declared.mode };
         turn.to(path::<Journal>(())).ask(&ReadArtifact { digest: input.digest() }, &Fetching::Input { number })?;
         self.set(number, Stage::Input { result });
 
@@ -303,9 +320,9 @@ impl Driver {
                 let run = turn.take(run)?;
                 self.read(number, result, run, targets, turn)
             }
-            // The run is not taken, so it is dropped as the turn ends, and with it all it holds.
-            (Stepped::NeedEffect { .. }, _) => {
-                self.fault(number, FaultReason::DisallowedEffect, "the driver mediates no effect", turn)
+            (Stepped::NeedEffect { run, call }, _) => {
+                let run = turn.take(run)?;
+                self.effect(number, result, run, call, turn)
             }
             (Stepped::Done { result: made, batch }, _) => self.done(number, result, made, &batch, turn),
             (Stepped::Fault { reason, detail }, _) => {
@@ -398,7 +415,8 @@ impl Driver {
             .collect();
         let run = turn.give(run)?;
         let most_fault_detail_bytes = self.config.most_fault_detail_bytes;
-        turn.run(&ResumeRun { run, artifacts, most_fault_detail_bytes }, &Stepping { number })?;
+        let input = Resumed::Artifacts(artifacts);
+        turn.run(&ResumeRun { run, input, most_fault_detail_bytes }, &Stepping { number })?;
 
         Ok(())
     }
@@ -492,8 +510,13 @@ impl Driver {
         self.commits.push_back(Commit::Terminal { number, request, batch, outcome });
     }
 
+    /// How many runs take a place that counts against `place`.
+    pub(super) fn placed(&self, place: Place) -> usize {
+        self.runs.values().filter(|running| running.stage.place() == place).count()
+    }
+
     /// Moves the run `number` to `stage`.
-    fn set(&mut self, number: u64, stage: Stage) {
+    pub(super) fn set(&mut self, number: u64, stage: Stage) {
         if let Some(running) = self.runs.get_mut(&number) {
             running.stage = stage;
         }
