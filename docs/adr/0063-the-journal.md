@@ -88,7 +88,7 @@ impl Cite for aethereal_actor::WithinWriter<'_> { fn cite(&mut self, _: ErasedRe
 ### 3. Symbols and mutable heads
 
 ```rust
-/// Validated name for a mutable head: 1..=128 UTF-8 bytes, no whitespace or control characters.
+/// Validated name for a mutable head: 1..=128 ASCII graphic bytes (`0x21..=0x7E`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Symbol(FixedStr<128>);
 
@@ -109,7 +109,7 @@ pub struct HeadMoved {
 }
 ```
 
-- **`Symbol` wraps `FixedStr<128>` (ADR-0062):** `Copy`, stack-only, zero heap allocation, valid across `Actors` mail. `Symbol::new(&'static str)` validates at compile time (`const fn`), and `Symbol::parse` / `Decode` refuse empty, overlong (> 128 bytes), whitespace (`char::is_whitespace`), or control (`char::is_control`) characters without repair. Equality and ordering are exact case-sensitive UTF-8 bytes; punctuation (`/`, `.`, `-`) has no filesystem semantics.
+- **`Symbol` wraps `FixedStr<128>` (ADR-0062):** `Copy`, stack-only, zero heap allocation, valid across `Actors` mail. A symbol is 1..=128 ASCII graphic bytes, `0x21..=0x7E` (`u8::is_ascii_graphic`): no space, no control character, and no non-ASCII text, so one name has exactly one spelling, with no Unicode normalization or look-alike characters to reason about. `Symbol::new(&'static str)` validates at compile time (`const fn`) by a plain byte loop, and `Symbol::parse` / `Decode` refuse empty, overlong (> 128 bytes), or non-graphic bytes without repair. Equality and ordering are exact case-sensitive bytes; punctuation (`/`, `.`, `-`) has no filesystem semantics.
 - **Heads need no registration, deletion, or separate table:** a head comes into existence on its first `HeadMoved` entry. Different target kinds may share the same `Symbol` independently. Moving a head back to an earlier `Ref<K>` is a normal append; nothing is ever mutated or invalidated.
 - **`Move<K>::into_event(self) -> HeadMoved`** is the sole typed construction path from `Head<K>::move_to(Ref<K>)`. Because `HeadMoved::to` is an `ErasedRef`, it emits a citation through `Cite` like any other event: **`Journal::append` recognizes zero special event shapes.**
 
