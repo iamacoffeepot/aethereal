@@ -1,7 +1,7 @@
 //! `Batch`: events and artifacts written at the journal boundary, ready to append together (ADR-0063).
 
-use crate::{Cause, Citations, ErasedRef, Journaled, KindSchema, Ref, framing};
-use aethereal_data::{Encode, EncodeError, Kind, KindId, KindKey, SchemaNodes, Writer};
+use crate::{Cause, Citations, Entry, ErasedRef, Journaled, KindSchema, Ref, Seq, framing};
+use aethereal_data::{Encode, EncodeError, Kind, KindId, KindKey, Plain, Writer};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
@@ -10,7 +10,10 @@ use alloc::vec::Vec;
 /// Every value is written across [`Journaled`] once, which gives its bytes and every artifact it cites together; its
 /// kind's key, id, name, and schema come from the same type, and each kind's schema is kept once however many values
 /// of it the batch holds. There is no way to add bytes or a digest the batch did not write itself.
-#[derive(Debug, Default)]
+///
+/// It is plain data, so it travels to the journal packed in one blob: what arrives there is checked again, as bytes
+/// from anywhere are, before anything of it is kept.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Plain)]
 pub struct Batch {
     artifacts: Vec<StagedArtifact>,
     events: Vec<StagedEvent>,
@@ -58,14 +61,37 @@ impl Batch {
         self.schemas.values()
     }
 
+    /// Its artifacts, events, and schemas, taken apart.
+    pub(crate) fn into_parts(self) -> (Vec<StagedArtifact>, Vec<StagedEvent>, Vec<KindSchema>) {
+        (self.artifacts, self.events, self.schemas.into_values().collect())
+    }
+
     /// Keeps `K`'s schema, unless the batch has it.
     fn describe<K: Kind>(&mut self) {
-        self.schemas.entry(KindId::of::<K>()).or_insert_with(|| KindSchema {
-            kind_key: K::KEY,
-            kind_id: KindId::of::<K>(),
-            name: K::NAME,
-            schema: SchemaNodes::of(&K::SHAPE),
-        });
+        self.schemas.entry(KindId::of::<K>()).or_insert_with(KindSchema::of::<K>);
+    }
+}
+
+/// Batches a test builds as no honest caller can: of parts it chose, to check that what reads one refuses them.
+#[cfg(test)]
+impl Batch {
+    /// The batch of `artifacts`, `events`, and `schemas`, as they are.
+    pub(crate) fn from_parts(
+        artifacts: Vec<StagedArtifact>,
+        events: Vec<StagedEvent>,
+        schemas: Vec<KindSchema>,
+    ) -> Self {
+        let schemas = schemas.into_iter().map(|schema| (schema.kind_id, schema)).collect();
+
+        Self { artifacts, events, schemas }
+    }
+}
+
+#[cfg(test)]
+impl StagedArtifact {
+    /// An artifact of `payload` named `reference`, whatever its bytes' digest, citing nothing.
+    pub(crate) const fn forged(reference: ErasedRef, payload: Vec<u8>) -> Self {
+        Self { reference, payload, citations: Vec::new() }
     }
 }
 
@@ -82,7 +108,7 @@ fn journaled<K: Encode<Journaled>>(value: &K) -> Result<(Vec<u8>, Vec<ErasedRef>
 ///
 /// The payload is not framed: the journal's store frames it with the kind's id and computes the digest again, so the
 /// bytes it keeps are named by what it computed itself.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
 pub struct StagedArtifact {
     reference: ErasedRef,
     payload: Vec<u8>,
@@ -107,10 +133,16 @@ impl StagedArtifact {
     pub fn citations(&self) -> &[ErasedRef] {
         &self.citations
     }
+
+    /// Its framed bytes, as a vault keeps them: its kind's id, then its payload.
+    #[must_use]
+    pub fn framed(&self) -> Vec<u8> {
+        framing::frame(self.reference.kind_id(), &self.payload)
+    }
 }
 
 /// An event a [`Batch`] holds: its kind, its cause, its plain payload, and what it cites (ADR-0063).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
 pub struct StagedEvent {
     kind_key: KindKey,
     kind_id: KindId,
@@ -149,13 +181,21 @@ impl StagedEvent {
     pub fn citations(&self) -> &[ErasedRef] {
         &self.citations
     }
+
+    /// The entry it is once appended at `seq`, recorded at `recorded_at_millis`.
+    #[must_use]
+    pub fn into_entry(self, seq: Seq, recorded_at_millis: u64) -> Entry {
+        let Self { kind_key, kind_id, cause, payload, citations } = self;
+
+        Entry { seq, kind_key, kind_id, cause, recorded_at_millis, payload, citations }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::samples::{Count, Report};
-    use crate::{Blob, Head, HeadMoved, Seq, Symbol, Text, framing};
+    use crate::{Blob, Head, HeadMoved, Symbol, Text, framing};
     use aethereal_data::{Digest, Kind, to_bytes};
     use alloc::string::String;
     use alloc::vec;

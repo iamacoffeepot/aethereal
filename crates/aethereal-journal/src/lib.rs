@@ -13,7 +13,11 @@
 //! its [`Seq`], with the [`Cause`] it came from; [`Heads`] folds entries into where each head points, and [`Causes`]
 //! into what each entry caused, both from `&Entry` alone.
 //!
-//! The crate knows nothing of what the ledger records, and does no I/O.
+//! [`Journal`] is the root that keeps the ledger (ADR-0063, §7): an actor asks it at `path::<Journal>(())` to
+//! [`Stage`] a leaf artifact, [`Append`] a [`Batch`], or read the log, an artifact, or a kind's schema back, and tells
+//! it [`Listen`] to be told [`Advanced`] as the log moves on. Its work is done through the host's [`Vault`], a service
+//! a native host serves its jobs (ADR-0034): the crate itself knows nothing of what the ledger records, and does no
+//! I/O.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -28,15 +32,30 @@ mod entry;
 mod fold;
 pub mod framing;
 mod head;
+mod jobs;
+mod journal;
 mod leaf;
+mod mail;
 mod reference;
 #[cfg(test)]
 mod samples;
+mod settings;
+mod vault;
 
 pub use batch::{Batch, StagedArtifact, StagedEvent};
 pub use boundary::{Citations, Cite, Journaled};
 pub use entry::{Cause, Entry, KindSchema, Seq};
 pub use fold::{Caused, Causes, FoldError, HeadBinding, Heads};
 pub use head::{Head, HeadMoved, Move, Symbol, SymbolError};
+pub use journal::{Journal, Unopened};
 pub use leaf::{Blob, Text};
+pub use mail::{
+    Advanced, Append, Appended, ArtifactRead, EntriesRead, GetHead, HeadIs, Listen, ReadArtifact, ReadEntries,
+    ReadSchema, SchemaRead, Stage, StagePayload, Staged,
+};
 pub use reference::{ErasedRef, Ref};
+pub use settings::{JournalConfig, JournalSettings};
+pub use vault::{
+    Decision, EntryPage, Found, Kept, Stored, Unkept, Vault, VaultAppending, VaultDescribing, VaultFetching,
+    VaultKeeping, VaultOpening, VaultPaging,
+};

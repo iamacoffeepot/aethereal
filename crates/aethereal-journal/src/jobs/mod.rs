@@ -1,0 +1,16 @@
+//! The jobs only the journal makes: each the vault's work, run on `Io` as it waits on the host (ADR-0018, ADR-0063).
+//! The journal runs one append at a time, and every other job beside it.
+
+mod commit;
+mod describe;
+mod fetch;
+mod keep;
+mod open;
+mod page;
+
+pub use commit::{Commit, Committing};
+pub use describe::{Describe, Describing};
+pub use fetch::{Fetch, Fetching};
+pub use keep::{Keep, Keeping};
+pub use open::{Open, Opened, Opening};
+pub use page::{Page, Paging};

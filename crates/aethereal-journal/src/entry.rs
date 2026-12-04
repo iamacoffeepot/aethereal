@@ -1,7 +1,7 @@
 //! The entry envelope: one event at its place in the log, with what caused it (ADR-0063).
 
 use crate::ErasedRef;
-use aethereal_data::{Key, KindId, KindKey, KindName, Plain, SchemaNodes};
+use aethereal_data::{Key, Kind, KindId, KindKey, KindName, Plain, SchemaNodes};
 use alloc::vec::Vec;
 
 /// A dense, 1-based position in the log: entry `n` is the `n`th appended, and `Seq::ZERO` is the empty log's head
@@ -80,9 +80,44 @@ pub struct KindSchema {
     pub schema: SchemaNodes,
 }
 
+impl KindSchema {
+    /// The description of the kind `K`.
+    #[must_use]
+    pub fn of<K: Kind>() -> Self {
+        Self { kind_key: K::KEY, kind_id: KindId::of::<K>(), name: K::NAME, schema: SchemaNodes::of(&K::SHAPE) }
+    }
+
+    /// Whether it describes the kind it names: its id is the one its name and schema make, and its key is its name's,
+    /// as a named kind's is, or its id, as any other's is (ADR-0006). A description that arrives as bytes is checked
+    /// so before it is kept, as it is what the kind's records are read by once its type is gone.
+    #[must_use]
+    pub fn is_consistent(&self) -> bool {
+        let is_described = KindId::from_description(&self.name, &self.schema) == self.kind_id;
+        let is_named = self.kind_key == KindKey::name(&self.name);
+        let is_by_id = self.kind_key == KindKey::id(self.kind_id);
+
+        is_described && (is_named || is_by_id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kinds_own_description_is_consistent_and_a_forged_one_is_not() {
+        // Catches a check that trusts the id a description claims, so records are kept under a schema that does not
+        // read them, or one that refuses a named kind keyed by its name.
+        use crate::samples::{Count, CountWide, Tally};
+        use aethereal_data::Schema;
+        assert!(KindSchema::of::<Count>().is_consistent());
+        let renamed = KindSchema { name: Tally::NAME, ..KindSchema::of::<Count>() };
+        let rekeyed = KindSchema { kind_key: Tally::KEY, ..KindSchema::of::<Count>() };
+        let reshaped = KindSchema { schema: SchemaNodes::of(&CountWide::SHAPE), ..KindSchema::of::<Count>() };
+        assert!(!renamed.is_consistent());
+        assert!(!rekeyed.is_consistent());
+        assert!(!reshaped.is_consistent());
+    }
 
     #[test]
     fn next_stops_at_the_last_position() {
