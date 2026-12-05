@@ -59,7 +59,10 @@ use depths::Depths;
 /// reaction to the entry is committed does it move on. Entries no reactor reacts to move every view on at once.
 ///
 /// An actor asks it to [`QueryView`], forwarded to the view's runner, and to [`DescribeViewBundle`] and
-/// [`DescribeReactorBundle`], answered from the bundle's section without running it.
+/// [`DescribeReactorBundle`], answered from the bundle's section without running it. A query that comes while the root
+/// replays the log it began with is held until its barrier has passed that log's head and every view deployed has
+/// reached it, so a view is not answered missing, or from part of the log, only because the root has yet to deploy it
+/// again or move it on.
 #[derive(Bound)]
 #[kind(name = "aether.reactor.reactors")]
 pub struct Reactors {
@@ -93,11 +96,20 @@ pub struct Reactors {
     reactions: BTreeMap<u64, Reaction>,
     /// The queries forwarded to a view's runner, each by its number, waiting for its answer.
     forwards: BTreeMap<u64, Held<ViewQueried>>,
+    /// The queries that came while it replays the log it began with, in the order asked.
+    held: VecDeque<HeldQuery>,
     /// The appends waiting for the lane, in the order made, and the one in it.
     commits: VecDeque<Commit>,
     lane: Lane,
     /// The number of the next reaction or forward.
     next: u64,
+}
+
+/// A query held until the root has replayed the log it began with.
+#[derive(Bound)]
+struct HeldQuery {
+    query: QueryView,
+    held: Held<ViewQueried>,
 }
 
 /// Where the root is in its life.
@@ -209,6 +221,16 @@ impl ViewSlot {
             Deployment::Retired => None,
         }
     }
+
+    /// The runner a reaction asks, when a version of the view is deployed and one serves. A runner whose version
+    /// failed holds a query while a new one warms, which swaps in only between reactions: a reaction asking it would
+    /// wait on itself.
+    fn serving(&self) -> Option<ActorRef<ViewRunner>> {
+        let is_active = self.active().is_some();
+        let is_serving = self.live != Serving::Nothing;
+
+        (is_active && is_serving).then_some(self.runner)
+    }
 }
 
 /// A reactor deployed: the version reacting, any version waiting to take over, and the entry it was added at.
@@ -298,6 +320,19 @@ struct Reaction {
     seq: Seq,
     reads: Vec<ViewName>,
     stage: Stage,
+}
+
+impl Reaction {
+    /// Whether it reads the view `view` and waits for an answer to a query of its round.
+    fn awaits(&self, view: &ViewName) -> bool {
+        let is_reader = self.reads.contains(view);
+        let is_waiting = match &self.stage {
+            Stage::Querying { answers, .. } => answers.iter().any(|answer| matches!(answer, Answer::Waiting)),
+            Stage::Stepping | Stage::Reading { .. } | Stage::Committing => false,
+        };
+
+        is_reader && is_waiting
+    }
 }
 
 /// Where a reaction stands.
@@ -439,25 +474,23 @@ impl Reactors {
             bundles: BTreeMap::new(),
             reactions: BTreeMap::new(),
             forwards: BTreeMap::new(),
+            held: VecDeque::new(),
             commits: VecDeque::new(),
             lane: Lane::Idle,
             next: 0,
         })
     }
 
-    /// Forwards the query to the view's runner, which answers it: unavailable at once when no such view is deployed.
+    /// Forwards the query to the view's runner, which answers it, once the root has replayed the log it began with:
+    /// not deployed at once when no such view is.
     #[request]
     fn query_view(&mut self, query: QueryView, turn: &mut Turn<'_, Self>) -> Result<Later<ViewQueried>, Fault> {
         let (held, later) = turn.hold();
-        let runner = self.views.get(&query.view).filter(|slot| slot.active().is_some()).map(|slot| slot.runner);
-        let Some(runner) = runner.filter(|_| self.phase != Phase::Stopping) else {
-            turn.answer(held, &ViewQueried::Unavailable)?;
+        if self.is_replaying() {
+            self.held.push_back(HeldQuery { query, held });
             return Ok(later);
-        };
-        let number = self.next;
-        self.next += 1;
-        turn.to(runner).ask(&query, &Asking::Forward { number })?;
-        self.forwards.insert(number, held);
+        }
+        self.forward(&query, held, turn)?;
 
         Ok(later)
     }
@@ -546,12 +579,16 @@ impl Reactors {
         })
     }
 
-    /// The program is stopping: every reaction the root holds suspended is let go, and nothing more starts.
+    /// The program is stopping: every reaction the root holds suspended is let go, every query it holds is answered
+    /// that its view is not deployed, and nothing more starts.
     #[on]
     fn stop(&mut self, _: Stop, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.phase = Phase::Stopping;
         for reaction in mem::take(&mut self.reactions).into_values() {
             release(reaction.stage, turn)?;
+        }
+        for HeldQuery { held, .. } in mem::take(&mut self.held) {
+            turn.answer(held, &ViewQueried::NotDeployed)?;
         }
 
         Ok(())
@@ -643,7 +680,7 @@ impl Reactors {
                 };
                 let queried = match answered {
                     Answered::Yes(queried) => queried,
-                    Answered::No(_) => ViewQueried::Unavailable,
+                    Answered::No(_) => ViewQueried::NotDeployed,
                 };
                 turn.answer(held, &queried)?;
             }
@@ -654,14 +691,61 @@ impl Reactors {
 }
 
 impl Reactors {
-    /// Reads the log on, moves the barrier as far as it goes, and appends what waits.
+    /// Reads the log on, moves the barrier as far as it goes, appends what waits, and forwards the queries held once
+    /// the log it began with is replayed.
     fn pump(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.follow(turn)?;
         self.drive(turn)?;
         self.append_next(turn)?;
-
         // What the barrier took from `pending` may leave room for the next page.
-        self.follow(turn)
+        self.follow(turn)?;
+
+        self.forward_held(turn)
+    }
+
+    /// Whether the root has yet to replay the log it began with: it waits for its head, folds the log up to it, or has
+    /// not yet moved its barrier there, or a view deployed has not yet reached it. A view whose version failed tells
+    /// the root it reached its target all the same, so it holds nothing back. A root that is stopping replays nothing
+    /// more.
+    fn is_replaying(&self) -> bool {
+        match (self.phase, self.startup) {
+            (Phase::Stopping, _) => false,
+            (_, Startup::Asking) | (Phase::Folding, _) => true,
+            (Phase::Feeding, Startup::At(head)) => {
+                let is_short = self.barrier < head;
+                let is_view_behind = self.views.values().any(|slot| slot.active().is_some() && slot.reached < head);
+
+                is_short || is_view_behind
+            }
+        }
+    }
+
+    /// Forwards the queries held, in the order asked, once the root has replayed the log it began with.
+    fn forward_held(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_replaying() {
+            return Ok(());
+        }
+        for HeldQuery { query, held } in mem::take(&mut self.held) {
+            self.forward(&query, held, turn)?;
+        }
+
+        Ok(())
+    }
+
+    /// Forwards `query` to its view's runner, which answers `held`: not deployed at once when no such view is, or the
+    /// program is stopping.
+    fn forward(&mut self, query: &QueryView, held: Held<ViewQueried>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let runner = self.views.get(&query.view).filter(|slot| slot.active().is_some()).map(|slot| slot.runner);
+        let Some(runner) = runner.filter(|_| self.phase != Phase::Stopping) else {
+            turn.answer(held, &ViewQueried::NotDeployed)?;
+            return Ok(());
+        };
+        let number = self.next;
+        self.next += 1;
+        turn.to(runner).ask(query, &Asking::Forward { number })?;
+        self.forwards.insert(number, held);
+
+        Ok(())
     }
 }
 

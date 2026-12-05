@@ -50,11 +50,14 @@ fn a_fold_that_reads_what_an_entry_cites_is_resumed_with_it() -> Result<(), Unhe
 }
 
 #[test]
-fn a_view_not_deployed_answers_unavailable() -> Result<(), Unheard> {
-    // Catches a root that holds a query for a view no deployment names, which nothing would ever answer.
+fn a_view_not_deployed_answers_not_deployed() -> Result<(), Unheard> {
+    // Catches a root that holds a query for a view no deployment names, which nothing would ever answer, once its
+    // replay of an empty log is done, or that answers it as a view that failed.
     let mut harness = fresh()?;
 
-    assert_eq!(total(&mut harness)?, None);
+    let asked = asking(&mut harness, SUM, &Total)?;
+
+    assert_eq!(queried(&mut harness, asked)?, ViewQueried::NotDeployed);
 
     Ok(())
 }

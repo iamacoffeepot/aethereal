@@ -9,7 +9,8 @@ use crate::host::executor::SuspendedReaction;
 use crate::host::jobs::{Reacted, ReactionResumed, Replied, ResumeReaction, StartReaction, unpack};
 use crate::host::mail::{QueryView, ViewQueried};
 use crate::{
-    ReactorAdvanced, ReactorFault, ReactorFaultReason, ReactorName, ReactorStart, ViewQueryCall, verify_reaction_output,
+    ReactorAdvanced, ReactorFault, ReactorFaultReason, ReactorName, ReactorStart, ViewName, ViewQueryCall,
+    verify_reaction_output,
 };
 use aethereal_actor::{Answered, Fault, Handle, Turn, path};
 use aethereal_data::to_bytes;
@@ -184,7 +185,8 @@ impl Reactors {
     }
 
     /// Asks the views `calls` name for the reaction `number`, suspended as `run`, all at once: a query of a view its
-    /// manifest does not read fails it as undeclared, and one of a view not deployed as unavailable.
+    /// manifest does not read fails it as undeclared, and one of a view not deployed, or serving no version, as
+    /// unavailable.
     fn query(
         &mut self,
         number: u64,
@@ -202,18 +204,14 @@ impl Reactors {
             let _ = turn.give(run)?;
             return self.fault(number, ReactorFaultReason::UndeclaredView, &detail, turn);
         }
-        let runners: Option<Vec<_>> = calls
-            .iter()
-            .map(|call| {
-                self.views.get(&call.view).filter(|slot| ViewSlot::active(slot).is_some()).map(|slot| slot.runner)
-            })
-            .collect();
+        let runners: Option<Vec<_>> =
+            calls.iter().map(|call| self.views.get(&call.view).and_then(ViewSlot::serving)).collect();
         let Some(runners) = runners else {
             let _ = turn.give(run)?;
             return self.fault(
                 number,
                 ReactorFaultReason::ViewUnavailable,
-                "a view the reactor queries is not deployed",
+                "a view the reactor queries is not deployed, or serves no version",
                 turn,
             );
         };
@@ -257,7 +255,7 @@ impl Reactors {
                 };
                 Replied::Fault { detail }
             }
-            Answered::Yes(ViewQueried::Unavailable) | Answered::No(_) => {
+            Answered::Yes(ViewQueried::NotDeployed | ViewQueried::Faulted) | Answered::No(_) => {
                 let detail = "a view the reactor queries did not answer";
                 return self.fault(number, ReactorFaultReason::ViewUnavailable, detail, turn);
             }
@@ -367,6 +365,18 @@ impl Reactors {
             return Err(Fault::new(&super::Unput)?);
         };
         self.commits.push_back(Commit::Reaction { number, batch, outcome: Outcome::Fault });
+
+        Ok(())
+    }
+
+    /// The version serving the view `view` failed: each reaction that reads it and waits on its queries fails as
+    /// unavailable, as the runner may hold what it asked for a version warming, which swaps in only between reactions.
+    pub(super) fn abandon_queries(&mut self, view: ViewName, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let waiting: Vec<u64> =
+            self.reactions.iter().filter(|(_, reaction)| reaction.awaits(&view)).map(|(number, _)| *number).collect();
+        for number in waiting {
+            self.fault(number, ReactorFaultReason::ViewUnavailable, "a view the reactor queries failed", turn)?;
+        }
 
         Ok(())
     }

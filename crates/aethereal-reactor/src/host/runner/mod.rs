@@ -38,13 +38,17 @@ pub struct ViewRunnerConfig {
 /// lock holds a view. Told to [`Advance`] by the root, it reads the log up to the entry it is told, keeps those of the
 /// kinds the view's manifest subscribes to, folds them in batches of `catchup_batch_size`, reading what a fold cites
 /// from the journal, and tells the root it is [`ViewReached`]. It answers each [`QueryView`] from the view serving,
-/// the queries that come while a fold or a query is in flight waiting their turn, and
-/// [`Unavailable`](ViewQueried::Unavailable) while no view serves.
+/// the queries that come while a fold or a query is in flight waiting their turn, and those that come while a version
+/// warms with none serving waiting for it to serve. It answers [`NotDeployed`](ViewQueried::NotDeployed) while it has
+/// no version, and [`Faulted`](ViewQueried::Faulted) while its version has failed and none warms.
 ///
-/// Told to [`Deploy`] another version while one serves, it warms the new one beside it from the log's start, the one
-/// serving still folding and answering, and once the new one has folded up to the same entry it tells the root it is
-/// [`ViewWarmed`], then swaps it in when the root says to [`Swap`], letting the old go, in one turn. A version that
-/// fails as it warms is let go and recorded, the one serving staying; one superseded as it warms is let go at once,
+/// The first version it is told to [`Deploy`] serves once it has folded up to the entry the deployment pinned, however
+/// far the root has moved its target since, so a log that keeps growing does not keep it warming. Told to deploy another
+/// version while one serves, it warms the new one beside it from the log's start, the one serving still folding and
+/// answering, and once the new one has folded as far as the one serving it tells the root it is [`ViewWarmed`]. When
+/// the root says to [`Swap`], it pins the cutover, the furthest entry either is already bound to reach, folds both up to
+/// it and no further, and swaps the new one in at it, letting the old go, in one turn. A version that fails as it warms
+/// beside one serving is let go and recorded, the one serving staying; one superseded as it warms is let go at once,
 /// what its jobs answer later ignored by its generation.
 #[derive(Bound)]
 #[kind(name = "aether.reactor.view_runner")]
@@ -58,7 +62,7 @@ pub struct ViewRunner {
     live: Slot,
     /// The version warming beside it.
     warming: Slot,
-    /// Whether the root has said to swap the version warming in.
+    /// Whether the root has said to swap the version warming in, and at which entry.
     swap: Order,
     /// The queries waiting for the version serving, in the order asked.
     queries: VecDeque<Waiting>,
@@ -77,7 +81,23 @@ enum Slot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 enum Order {
     Unordered,
-    Ordered(ViewRef),
+    /// The root said to swap in `view`, which swaps in once it and the version serving have folded up to `cutover`,
+    /// neither folding past it until then.
+    Ordered {
+        view: ViewRef,
+        cutover: Seq,
+    },
+}
+
+/// What a runner does with a query that comes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Availability {
+    /// It answers it from the version serving, or from the one warming once that serves.
+    Accepting,
+    /// It has no version.
+    NotDeployed,
+    /// Its version failed, and none warms.
+    Faulted,
 }
 
 /// A query waiting for the version serving.
@@ -96,6 +116,8 @@ struct Version {
     generation: u64,
     /// The furthest entry it has folded.
     at: Seq,
+    /// The entry it serves from at the earliest when it warms with none serving: the deployment's pin.
+    initial_target: Seq,
     stage: Stage,
     /// Whether the root has been told it is warmed.
     warmed: Told,
@@ -199,12 +221,19 @@ impl ViewRunner {
     #[request]
     fn query_view(&mut self, query: QueryView, turn: &mut Turn<'_, Self>) -> Result<Later<ViewQueried>, Fault> {
         let (held, later) = turn.hold();
-        if query.view != self.config.name || !self.serves() {
-            turn.answer(held, &ViewQueried::Unavailable)?;
-            return Ok(later);
+        let availability = if query.view == self.config.name {
+            self.availability()
+        } else {
+            Availability::NotDeployed
+        };
+        match availability {
+            Availability::Accepting => {
+                self.queries.push_back(Waiting { held, query: query.query });
+                self.pump(turn)?;
+            }
+            Availability::NotDeployed => turn.answer(held, &ViewQueried::NotDeployed)?,
+            Availability::Faulted => turn.answer(held, &ViewQueried::Faulted)?,
         }
-        self.queries.push_back(Waiting { held, query: query.query });
-        self.pump(turn)?;
 
         Ok(later)
     }
@@ -225,7 +254,7 @@ impl ViewRunner {
             self.release(Role::Live, turn)?;
             self.swap = Order::Unordered;
             for Waiting { held, .. } in mem::take(&mut self.queries) {
-                turn.answer(held, &ViewQueried::Unavailable)?;
+                turn.answer(held, &ViewQueried::NotDeployed)?;
             }
 
             self.pump(turn)
@@ -241,10 +270,13 @@ impl ViewRunner {
 
     #[tell]
     fn swap(&mut self, Swap { view }: Swap, turn: &mut Turn<'_, Self, Parent>) -> Result<(), Fault> {
+        // The cutover is pinned where either version is already bound to reach, and no further, so both meet there
+        // while the root goes on moving the target.
         if let Slot::Held(warming) = &self.warming
             && warming.view == view
         {
-            self.swap = Order::Ordered(view);
+            let cutover = self.live.horizon(self.target).max(warming.horizon(self.target)).min(self.target);
+            self.swap = Order::Ordered { view, cutover };
         }
 
         turn.unguarded(|turn| self.pump(turn))
@@ -310,12 +342,55 @@ impl ViewRunner {
     }
 }
 
+impl Slot {
+    /// The furthest entry the version held is bound to reach before it stops, given the target `target`: none when
+    /// none is held.
+    fn horizon(&self, target: Seq) -> Seq {
+        match self {
+            Self::Held(version) => version.horizon(target),
+            Self::Empty => Seq::ZERO,
+        }
+    }
+}
+
+impl Version {
+    /// The furthest entry it is bound to reach before it stops, given the target `target`: the end of the batch it
+    /// folds, or the target while a page is read for it, which reads on towards it.
+    fn horizon(&self, target: Seq) -> Seq {
+        match self.stage {
+            Stage::Folding { through } | Stage::Reading { through, .. } | Stage::Resuming { through } => through,
+            Stage::Paging { .. } => target,
+            Stage::Idle { .. } | Stage::Querying { .. } | Stage::Opening | Stage::Faulted => self.at,
+        }
+    }
+
+    /// Whether it has failed.
+    const fn is_faulted(&self) -> bool {
+        matches!(self.stage, Stage::Faulted)
+    }
+
+    /// Whether it is home with nothing in flight, at `seq`.
+    fn is_idle_at(&self, seq: Seq) -> bool {
+        matches!(self.stage, Stage::Idle { .. }) && self.at == seq
+    }
+}
+
 impl ViewRunner {
-    /// Whether a version serves queries: one is live, and has not failed.
-    fn serves(&self) -> bool {
-        match &self.live {
-            Slot::Held(live) => !matches!(live.stage, Stage::Faulted),
-            Slot::Empty => false,
+    /// What it does with a query that comes: one serves or warms, or it holds a version that failed, or none.
+    fn availability(&self) -> Availability {
+        match (&self.live, &self.warming) {
+            (Slot::Empty, Slot::Empty) => Availability::NotDeployed,
+            (Slot::Held(live), Slot::Empty) if live.is_faulted() => Availability::Faulted,
+            // A version serving that has not failed, or any version warming.
+            (Slot::Held(_), _) | (Slot::Empty, Slot::Held(_)) => Availability::Accepting,
+        }
+    }
+
+    /// The furthest entry a version folds now: the cutover while a swap is ordered, and otherwise the target.
+    const fn reach(&self) -> Seq {
+        match self.swap {
+            Order::Ordered { cutover, .. } => cutover,
+            Order::Unordered => self.target,
         }
     }
 
@@ -345,14 +420,15 @@ impl ViewRunner {
         None
     }
 
-    /// Starts the work each version is free for, swaps in the version warming when it is due, and tells the root how
-    /// far the view serving has folded.
+    /// Swaps in the version warming when it is due, tells the root how far the view serving has folded, and starts the
+    /// work each version is free for: in that order, so the queries a version warming held are answered by it on the
+    /// turn it serves, and no query delays telling the root the view reached its target.
     fn pump(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.work(Role::Live, turn)?;
-        self.work(Role::Warming, turn)?;
         self.swap_when_due(turn)?;
+        self.report(turn)?;
+        self.work(Role::Live, turn)?;
 
-        self.report(turn)
+        self.work(Role::Warming, turn)
     }
 
     /// Tells the root the view serving has reached its target: once the version serving has folded up to it, or at
@@ -376,41 +452,50 @@ impl ViewRunner {
         Ok(())
     }
 
-    /// The version warming, once it has folded up to the target: made the one serving at once when none is, and
-    /// otherwise said to the root to be warmed, and swapped in once the root says so and the one serving has folded up
-    /// to the same entry, or failed.
+    /// The version warming, once it is home: made the one serving when none is and it has folded up to the entry its
+    /// deployment pinned; and otherwise said to the root to be warmed once it has folded as far as the one serving, and
+    /// swapped in once the root says so and both have folded up to the cutover, or the one serving failed.
     fn swap_when_due(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let target = self.target;
         let name = self.config.name;
+        let swap = self.swap;
         let Slot::Held(warming) = &mut self.warming else {
             return Ok(());
         };
-        let is_idle = matches!(warming.stage, Stage::Idle { .. });
-        let is_caught_up = warming.at == target;
-        if !(is_idle && is_caught_up) {
+        if !matches!(warming.stage, Stage::Idle { .. }) {
             return Ok(());
         }
         let view = warming.view;
 
         let Slot::Held(live) = &self.live else {
-            return self.swapped(turn);
+            if warming.at >= warming.initial_target {
+                return self.swapped(turn);
+            }
+            return Ok(());
         };
 
-        if warming.warmed == Told::No {
+        // Against a version serving that failed, which folds no further, the one warming is warmed at its pin.
+        let warm_at = if live.is_faulted() {
+            warming.initial_target
+        } else {
+            live.at
+        };
+        let is_untold = warming.warmed == Told::No;
+        let is_caught_up = warming.at >= warm_at;
+        if is_untold && is_caught_up {
             warming.warmed = Told::Yes;
             let parent = turn.parent();
             turn.to(parent).send(&ViewWarmed { name, view })?;
         }
 
-        // The one serving swaps out only between its own folds and queries, and at the same entry, so no answer is
-        // given from a state the root did not see both at.
-        let is_ordered = self.swap == Order::Ordered(view);
-        let is_settled = match &live.stage {
-            Stage::Faulted => true,
-            Stage::Idle { .. } => live.at == target,
-            _ => false,
+        // The one serving swaps out only between its own folds and queries, and at the cutover, so no answer is given
+        // from a state the root did not see both at.
+        let Order::Ordered { view: ordered, cutover } = swap else {
+            return Ok(());
         };
-        if is_ordered && is_settled {
+        let is_ordered = ordered == view;
+        let is_warmed = warming.at == cutover;
+        let is_settled = live.is_faulted() || live.is_idle_at(cutover);
+        if is_ordered && is_warmed && is_settled {
             return self.swapped(turn);
         }
 
@@ -434,7 +519,7 @@ impl ViewRunner {
 
     /// Lets go of the version `role` names, and of whatever it holds: given and carried by no mail, its instance or
     /// suspended fold is dropped as the turn ends (ADR-0010). The queries a version serving was answering are answered
-    /// unavailable.
+    /// that it is not deployed.
     fn release(&mut self, role: Role, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let slot = match role {
             Role::Live => &mut self.live,
@@ -444,11 +529,13 @@ impl ViewRunner {
             return Ok(());
         };
 
-        drop_stage(version.stage, turn)
+        drop_stage(version.stage, &ViewQueried::NotDeployed, turn)
     }
 
     /// The version `role` names failed at `entry`, for `reason`: it holds nothing more, and the root is told. One
-    /// warming is let go, the one serving staying; one serving answers nothing more.
+    /// warming beside one serving is let go, the one serving staying; one warming with none serving stays as the
+    /// failed version, so the view answers that it faulted rather than that it is not deployed. Once nothing serves or
+    /// warms, the queries waiting are answered that it faulted.
     fn fault(
         &mut self,
         role: Role,
@@ -464,17 +551,18 @@ impl ViewRunner {
         };
         let view = version.view;
         let stage = mem::replace(&mut version.stage, Stage::Faulted);
-        drop_stage(stage, turn)?;
+        drop_stage(stage, &ViewQueried::Faulted, turn)?;
 
-        match role {
-            Role::Warming => {
-                self.warming = Slot::Empty;
-                self.swap = Order::Unordered;
+        if role == Role::Warming {
+            let failed = mem::replace(&mut self.warming, Slot::Empty);
+            if matches!(self.live, Slot::Empty) {
+                self.live = failed;
             }
-            Role::Live => {
-                for Waiting { held, .. } in mem::take(&mut self.queries) {
-                    turn.answer(held, &ViewQueried::Unavailable)?;
-                }
+            self.swap = Order::Unordered;
+        }
+        if self.availability() == Availability::Faulted {
+            for Waiting { held, .. } in mem::take(&mut self.queries) {
+                turn.answer(held, &ViewQueried::Faulted)?;
             }
         }
 
@@ -490,8 +578,8 @@ impl ViewRunner {
     }
 }
 
-/// Lets go of whatever `stage` holds, and answers the queries it was answering unavailable.
-fn drop_stage(stage: Stage, turn: &mut Turn<'_, ViewRunner>) -> Result<(), Fault> {
+/// Lets go of whatever `stage` holds, and answers the queries it was answering `on_cancel`.
+fn drop_stage(stage: Stage, on_cancel: &ViewQueried, turn: &mut Turn<'_, ViewRunner>) -> Result<(), Fault> {
     match stage {
         Stage::Idle { instance } | Stage::Paging { instance } => {
             let _ = turn.give(instance)?;
@@ -501,7 +589,7 @@ fn drop_stage(stage: Stage, turn: &mut Turn<'_, ViewRunner>) -> Result<(), Fault
         }
         Stage::Querying { held } => {
             for held in held {
-                turn.answer(held, &ViewQueried::Unavailable)?;
+                turn.answer(held, on_cancel)?;
             }
         }
         Stage::Opening | Stage::Folding { .. } | Stage::Resuming { .. } | Stage::Faulted => {}
