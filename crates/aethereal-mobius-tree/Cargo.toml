@@ -13,5 +13,11 @@ aethereal-mobius-journal = { path = "../aethereal-mobius-journal", default-featu
 # NFC checks of entry names, without `std` (ADR-0068).
 unicode-normalization = { version = "0.1", default-features = false }
 
+[features]
+# The Git edge (ADR-0068): Git's plumbing text parsed and written on every target, and, on native hosts, trees and
+# commits imported from and exported to a repository through the `git` program. Off by default, so the crate a program
+# guest builds stays `no_std`.
+git = []
+
 [lints]
 workspace = true

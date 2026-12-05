@@ -86,7 +86,7 @@ pub struct Commit {
 
 ### 4. Pure `#![no_std]` tree and history operations
 
-`aethereal-mobius-tree` provides pure `#![no_std]` algorithms parameterized over minimal read/stage traits (`TreeRead` / `TreeWrite` / `CommitRead`) so host actors, CLIs, and WASM `Programs` share one implementation without coupling to `Journal` mail or native I/O:
+`aethereal-mobius-tree` provides pure `#![no_std]` algorithms parameterized over minimal read/write store traits (`BlobRead` / `BlobWrite`, `TreeRead` / `TreeWrite`, `CommitRead` / `CommitWrite`, each writer extending its reader) so host actors, CLIs, and WASM `Programs` share one implementation without coupling to `Journal` mail or native I/O. `MemoryStore` implements all six in memory:
 
 - **Tree navigation and mutation:** `lookup(root, path)`, `list(root, dir)` (canonical sorted order), and path-copying spine updates (`write`, `remove`, `move`) that allocate only the ancestor `Tree` nodes along the changed path and preserve unchanged subtree digests.
 - **Structural tree diff:** `diff(from, to)` skips subtrees with equal `Ref<Tree>` digests in O(1) and emits canonical path-ordered changes (`Added`, `Modified`, `Removed`).
@@ -96,13 +96,17 @@ pub struct Commit {
 
 The Journal holds **no Git types, OIDs, or sync events**. All Git translation lives at the boundary in `aethereal_mobius_tree::git` (`feature = "git"`), delegating packfiles and object storage to Git's own plumbing:
 
+- **Pure plumbing, every target (`core` + `alloc`):** `GitOid` (a full 40-hex SHA-1 or 64-hex SHA-256 name in lowercase, over `BoundedStr<64>`), `GitMode` (the four carried modes), `parse_ls_tree` (`ls-tree -r -t -z` records), `format_mktree` (`mktree -z` records in a `Tree`'s canonical order), `Signature::of_author` (`Commit::author` read as `Name <email>`, or a plain name with `mobius@local`, or `Mobius <mobius@local>` for none), and `git_date` (`recorded_at_millis` as `@<unix_seconds> +0000`: the `@` marks a raw timestamp, without which Git refuses one of fewer than nine digits).
+- **Native operations (`not(target_arch = "wasm32")`):** `import_tree`, `import_commit`, `export_tree`, `export_commit`, `export_range`, and `export_diff`, failing with `GitError<E>` over the store's error. Each runs `git -C <repo>` with explicit arguments and no shell, drops ambient repository-location variables (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, ...), refuses a revision or ref that `git` would read as an option, and on export sets every `GIT_AUTHOR_*` / `GIT_COMMITTER_*` variable and passes `--no-gpg-sign`, so the ambient user's identity and signing settings never reach an exported commit. Writing a checkout is host-tool file I/O that `Files` (ADR-0032) has no verb for (links, execute bits, arbitrary checkout paths), so that module carries a scoped `clippy::disallowed_methods` allowance.
+
 - **Import (`git → Journal`):**
   - Lists tracked entries of a resolved revision via `git ls-tree -r -t -z` and streams file contents through one `git cat-file --batch`. Untracked files, build outputs, and ignored files are excluded by construction.
   - Maps `100644` → `Node::File`, `100755` → `Node::Executable`, `120000` → `Node::Symlink`, `040000` → `Node::Directory`, and refuses any other mode (including `160000` gitlinks) or invalid `Name`/`SymlinkTarget` naming the offending path.
   - Stages leaf `Blob`s via `Journal::Stage` and builds `Tree` nodes bottom-up in canonical order, returning `Ref<Tree>` (and optionally creating a `Commit` from the Git commit's message and author and moving a `Head<Commit>`).
 - **Export (`Journal → git`):**
+  - **Range export:** `export_range(base, tip)` writes `commit_range(base, tip)` in topological order onto the Git commit the caller says `base` stands for, keeping forks and the mainline-first parent order of merges; a parent that is neither `base` nor in the range is refused (`GitError::Unexported`) rather than dropped. Blobs, links, and trees shared across one export are written once.
   - **Commit/branch export (bare-repo safe, no working tree required):** given a target Git repository, an optional Git parent OID, a Mobius `Tree` or `Commit` range (`base..tip`), and a target ref, writes blobs, trees, and commits directly through `git hash-object -w --stdin`, `git mktree -z`, `git commit-tree`, and `git update-ref`, populating Git author/committer metadata from `Commit::author`, `Commit::message`, and `Entry::recorded_at_millis` (with sensible defaults when `author` is `None`). Because no working tree is needed, this writes directly into bare repositories (including the repository served by `aethereal-git`) as well as normal checkouts.
-  - **Working-tree diff export:** diffs `from: Ref<Tree>` against `to: Ref<Tree>` and applies `A`/`M`/`D` (including execute bits and symlinks) into a local checkout directory.
+  - **Working-tree diff export:** diffs `from: Ref<Tree>` against `to: Ref<Tree>` and applies `A`/`M`/`D` (including execute bits and symlinks) into a local checkout directory: every removal first, deepest first, then every addition, so file↔directory replacements apply cleanly. Every path is joined one plain component at a time and every directory it passes through is checked not to be a link or a file, so nothing is written or removed outside the checkout; nothing is made over an untracked file, and a removed directory that still holds untracked files stays, as Git leaves it.
 
 ## Consequences
 
@@ -124,4 +128,4 @@ The Journal holds **no Git types, OIDs, or sync events**. All Git translation li
 ## Implementation plan
 
 1. **Phase 1 (`aethereal-mobius-tree` core, `#![no_std]`):** `Name`, `TreePath`, `SymlinkTarget`, `Node`, `Tree`, `Commit`, `TreeRead`/`TreeWrite`/`CommitRead` traits, pure lookup/list/write/remove/move, structural `diff`, and commit ancestry/`merge_base`, verified on native and `wasm32-unknown-unknown`.
-2. **Phase 2 (`aethereal_mobius_tree::git`, `feature = "git"`):** pure Git plumbing parsers/formatters + native import (`ls-tree`/`cat-file`), bare-repo commit/branch export (`hash-object`/`mktree`/`commit-tree`/`update-ref`), and checkout diff export, tested end-to-end against real `git` + in-memory `Journal`, plus a thin CLI entry point.
+2. **Phase 2 (`aethereal_mobius_tree::git`, `feature = "git"`):** pure Git plumbing parsers/formatters + native import (`ls-tree`/`cat-file`), bare-repo commit/branch export (`hash-object`/`mktree`/`commit-tree`/`update-ref`), and checkout diff export, tested end-to-end against real `git` + `MemoryStore` (thin CLI / Journal Vault entry point deferred to a follow-up).
