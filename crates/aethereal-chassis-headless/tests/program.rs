@@ -7,8 +7,8 @@ use aethereal_actor::Answered;
 use aethereal_chassis_headless::Headless;
 use aethereal_data::{Budget, Kind, KindId, Plain, from_bytes, to_bytes};
 use aethereal_guest_program::{
-    ClockEcho, Clocked, Double, Doubled, Echoed, Number, Numbers, OOM_BYTES_PER_UNIT, Oom, Orphan, PanicTrap, Report,
-    SampledEcho, Spin, Sum, SumRefs, VERBOSE_BYTES, Verbose, verbose_detail,
+    ClockEcho, Clocked, Double, Doubled, Echoed, HttpsProbe, Number, Numbers, OOM_BYTES_PER_UNIT, Oom, Orphan,
+    PanicTrap, Report, SampledEcho, Spin, Sum, SumRefs, VERBOSE_BYTES, Verbose, verbose_detail,
 };
 use aethereal_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, ErasedRef, GetHead, HeadIs, Journal,
@@ -214,6 +214,7 @@ fn a_bundle_is_described_from_its_section_as_its_programs_declare() -> Result<()
             ProgramManifest::of::<SampledEcho>(),
             ProgramManifest::of::<Verbose>(),
             ProgramManifest::of::<ClockEcho>(),
+            ProgramManifest::of::<HttpsProbe>(),
         ],
     };
     assert_eq!(described, declared);

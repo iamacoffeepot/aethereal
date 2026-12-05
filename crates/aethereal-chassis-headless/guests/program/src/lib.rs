@@ -1,10 +1,13 @@
 //! A bundle of programs the headless chassis's tests run under its executor: one for each way a run ends, finishing,
 //! reading, staging what its result does not reach, burning its fuel, outgrowing its memory, trapping, and failing at
-//! length, and one that reads and sleeps on its driver's clock (ADR-0064).
+//! length, one that reads and sleeps on its driver's clock, and one that fetches over HTTPS with secrets it names and
+//! never sees (ADR-0064, ADR-0067).
 
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str};
 use aethereal_journal::Ref;
-use aethereal_program::{Env, FaultError, Program, ProgramName, Pure, Sampled};
+use aethereal_program::{
+    Env, FaultError, HttpsAuth, HttpsMethod, HttpsOutcome, HttpsRequest, Program, ProgramName, Pure, Sampled,
+};
 use core::hint::black_box;
 
 /// A program's input: one number.
@@ -233,5 +236,48 @@ impl Program for ClockEcho {
     }
 }
 
+/// What [`HttpsProbe`] fetches: the loopback server's port, and the secrets to send it, by their names in the host's
+/// store.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "test.program_guest.probe")]
+pub struct Probe {
+    pub port: u16,
+    pub secrets: Vec<Str>,
+}
+
+/// What each fetch of [`HttpsProbe`] came to, in the order of its secrets.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "test.program_guest.probed")]
+pub struct Probed {
+    pub outcomes: Vec<HttpsOutcome>,
+}
+
+/// Fetches `/v1/messages` from `localhost` at its port over HTTPS once for each secret it names, each sent as a bearer
+/// token: the secret's bytes are the host's, and never the program's.
+#[derive(Default)]
+pub struct HttpsProbe;
+
+impl Program for HttpsProbe {
+    const NAME: ProgramName = ProgramName::new("https-probe");
+    const DOC: &'static str = "Fetches from localhost over HTTPS once for each secret it names, as a bearer token.";
+
+    type Mode = Sampled;
+    type Input = Probe;
+    type Result = Probed;
+
+    async fn run(&self, input: &Probe, env: &mut Env<Sampled>) -> Result<Probed, FaultError> {
+        let mut outcomes = Vec::with_capacity(input.secrets.len());
+        for secret in &input.secrets {
+            let request =
+                HttpsRequest::new(HttpsMethod::Get, Str::copy_str("localhost"), Str::copy_str("/v1/messages"))
+                    .at_port(input.port)
+                    .with_auth(HttpsAuth::bearer(secret.clone()));
+            outcomes.push(env.https_fetch(&request).await?);
+        }
+
+        Ok(Probed { outcomes })
+    }
+}
+
 #[cfg(feature = "bundle")]
-aethereal_program::bundle!(Double, SumRefs, Orphan, Spin, Oom, PanicTrap, SampledEcho, Verbose, ClockEcho);
+aethereal_program::bundle!(Double, SumRefs, Orphan, Spin, Oom, PanicTrap, SampledEcho, Verbose, ClockEcho, HttpsProbe);

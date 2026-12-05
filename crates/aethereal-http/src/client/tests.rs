@@ -94,12 +94,12 @@ impl Follower {
 }
 
 /// Where each test's wire reached.
-const PEER: SocketAddress = SocketAddress::V4 { octets: [192, 0, 2, 7], port: 443 };
+pub const PEER: SocketAddress = SocketAddress::V4 { octets: [192, 0, 2, 7], port: 443 };
 
 /// A bare engine running `Tcp` and the HTTP root, and `Tls` when the test runs it, its connections carried by the
 /// outside, its sessions made by a scripted connector.
-struct Rig {
-    harness: Harness<Bench>,
+pub struct Rig {
+    pub harness: Harness<Bench>,
     http: ActorRef<Http>,
     /// How many bytes written to each wire the test has read.
     read: usize,
@@ -107,7 +107,7 @@ struct Rig {
 
 /// Whether a rig runs `Tls`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Runs {
+pub enum Runs {
     Tls,
     NoTls,
 }
@@ -126,7 +126,7 @@ impl Rig {
     }
 
     /// A rig whose host serves `services`, and a scripted TLS connector.
-    fn of(runs: Runs, services: Services) -> Result<Self, Unheard> {
+    pub fn of(runs: Runs, services: Services) -> Result<Self, Unheard> {
         let services = services.with::<dyn TlsConnector>(Arc::new(ScriptedConnector::new()));
         let jobs: Arc<dyn Jobs> = Arc::new(Inline::new(Arc::new(services)));
         let tcp = TcpConfig {
@@ -182,7 +182,7 @@ impl Rig {
     /// answer is brought in at the next, which `settle` does not run, as nothing waits in any stream between them
     /// (`Engine::is_idle`). Each job the client runs is answered before it runs another, so settling once more brings
     /// its answer in and runs all that follows from it, up to the next job.
-    fn settle_jobs(&mut self) {
+    pub fn settle_jobs(&mut self) {
         self.harness.settle();
         self.harness.settle();
     }
@@ -235,7 +235,7 @@ impl Rig {
 }
 
 /// The root of type `T` keyed `key`, which stands.
-fn keyed<T: Actor<Key = u64> + Root>(harness: &mut Harness<Bench>, key: u64) -> ActorRef<T> {
+pub fn keyed<T: Actor<Key = u64> + Root>(harness: &mut Harness<Bench>, key: u64) -> ActorRef<T> {
     let path = ActorPath::from_root(&PathSegment::new(T::NAME, &key));
     let Some(seated) = Steps::engine(harness.host()).table().found(&path, Declared::of::<T>().id()) else {
         panic!("the root {} keyed {key} stands", T::NAME);
@@ -330,7 +330,7 @@ fn a_connect_over_tls_in_a_program_without_tls_is_answered_unavailable() -> Resu
 
 /// The secret the tests send: long enough to be scrubbed, and holding bytes a URL encodes, so its raw, Base64, and
 /// percent-encoded forms all differ.
-const SECRET: &[u8] = b"sk-ant/test+key=42";
+pub const SECRET: &[u8] = b"sk-ant/test+key=42";
 
 /// The secret `text` names.
 fn named(text: &str) -> SecretName {
@@ -356,7 +356,7 @@ fn scope(text: &str) -> SecretScope {
 }
 
 /// A store keeping `secret` as [`api_key`], allowed in `scopes`.
-fn store(secret: &[u8], scopes: &[&str]) -> MemorySecretStore {
+pub fn store(secret: &[u8], scopes: &[&str]) -> MemorySecretStore {
     let store = MemorySecretStore::new();
     let Ok(input) = SecretInput::new(secret.to_vec()) else {
         panic!("a secret has bytes");
