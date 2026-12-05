@@ -1,10 +1,8 @@
-//! The driver's following of the log, its recovery as it begins, and its one append in flight (ADR-0064, §6).
+//! The driver's log follower, startup recovery, and serialized journal append lane (ADR-0064).
 
-use super::{
-    Appending, Asked, Commit, Driver, Lane, Outcome, Paging, PagingLog, Phase, Startup, Unfolded, pack, unpack,
-};
+use super::{Appending, Asked, Commit, Driver, Lane, Outcome, Paging, PagingLog, Phase, Startup, Unfolded, pack};
 use crate::driver::mail::{Call, Called};
-use crate::{FaultReason, Requested};
+use crate::{FaultReason, Requested, unpack};
 use aethereal_actor::{Bytes, Fault, Held, Level, Turn, path};
 use aethereal_data::{Kind, to_bytes};
 use aethereal_journal::{Append, Appended, Batch, Cause, Entry, Journal, ReadEntries, Seq};
@@ -17,7 +15,6 @@ use core::mem;
 const PAGE_ENTRIES: u32 = 256;
 
 impl Driver {
-    /// Reads the log on up to its head, recovers once it has read up to where it began, and runs what waits.
     pub(super) fn follow(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Startup::At(startup) = self.startup else {
             return Ok(());
@@ -38,8 +35,6 @@ impl Driver {
         self.pump(turn)
     }
 
-    /// Folds the page of entries `entries`, plain bytes of a `Vec<Entry>`, queueing each request made since the driver
-    /// began.
     pub(super) fn fold(&mut self, entries: &Bytes, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Startup::At(startup) = self.startup else {
             return Ok(());
@@ -56,7 +51,6 @@ impl Driver {
                 return Err(Fault::new(&Unfolded { seq: self.memo.cursor() })?);
             }
 
-            // A request open as the driver began is one a stop left, which it fails rather than runs.
             let is_request = entry.kind_key == Requested::KEY;
             let is_since_startup = entry.seq > startup;
             if is_request && is_since_startup {
@@ -67,7 +61,6 @@ impl Driver {
         Ok(())
     }
 
-    /// Fails each request open as the driver began, up to `startup`, then runs.
     fn recover(&mut self, startup: Seq, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let mut batch = Batch::new();
         for (request, requested) in self.pending.iter().filter(|&(seq, _)| seq <= startup) {
@@ -93,7 +86,6 @@ impl Driver {
         Ok(())
     }
 
-    /// Runs, unless the program is stopping: the calls asked meanwhile are appended, in the order asked.
     fn ready(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let calls = match mem::replace(&mut self.phase, Phase::Ready) {
             Phase::CatchingUp { calls } | Phase::Recovering { calls } => calls,
@@ -110,7 +102,6 @@ impl Driver {
         Ok(())
     }
 
-    /// Queues the request `call` asks for for the lane, its caller answered once its terminal entry commits.
     pub(super) fn request(&mut self, held: Held<Called>, call: &Call, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let mut batch = Batch::new();
         batch.event(&Requested { program: call.program, input: call.input }, call.cause)?;
@@ -123,8 +114,6 @@ impl Driver {
         Ok(())
     }
 
-    /// Appends the next commit waiting when none is in flight, against the head as the driver last heard it, and
-    /// starts the requests waiting.
     pub(super) fn pump(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.dispatch(turn)?;
 
@@ -146,8 +135,6 @@ impl Driver {
         Ok(())
     }
 
-    /// The append in flight was answered: a commit made against a head that moved is made again against the head as it
-    /// is, ahead of the rest.
     pub(super) fn landed(&mut self, appended: Appended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Lane::Appending { commit } = mem::replace(&mut self.lane, Lane::Idle) else {
             return Ok(());
@@ -168,15 +155,14 @@ impl Driver {
         self.follow(turn)
     }
 
-    /// `commit` committed, its first entry at `first`.
     fn committed(&mut self, commit: Commit, first: Seq, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match commit {
             Commit::Request { held, .. } if matches!(self.phase, Phase::Stopping) => {
                 turn.answer(held, &Called::Unavailable)?;
             }
             Commit::Request { held, .. } => self.waiters.entry(first).or_default().push(held),
-            Commit::Terminal { number, request, outcome, .. } => {
-                self.runs.remove(&number);
+            Commit::Terminal { request, outcome, .. } => {
+                self.active.remove(&request);
                 self.answer_waiters(request, &outcome.called(first), turn)?;
             }
             Commit::Recovery { .. } => {
@@ -187,21 +173,19 @@ impl Driver {
         Ok(())
     }
 
-    /// The journal refused `commit` for a reason other than a moved head, which making it again would not change.
     fn refused(&mut self, commit: Commit, refused: Appended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match commit {
             Commit::Request { held, .. } => {
                 turn.log(Level::Warn, format_args!("the journal refused a call's request: {refused:?}"));
                 turn.answer(held, &Called::Unavailable)?;
             }
-            // A run whose output the journal refuses fails, so its request is not left open.
-            Commit::Terminal { number, outcome: Outcome::Transition { .. } | Outcome::Memoized { .. }, .. } => {
+            Commit::Terminal { request, outcome: Outcome::Transition { .. } | Outcome::Memoized { .. }, .. } => {
                 let detail = format!("the journal refused the run's output: {refused:?}");
-                self.fault(number, FaultReason::Failed, &detail, turn)?;
+                self.fault_active(request, FaultReason::Failed, &detail, turn)?;
             }
-            Commit::Terminal { number, request, outcome: Outcome::Fault { .. }, .. } => {
+            Commit::Terminal { request, outcome: Outcome::Fault { .. }, .. } => {
                 turn.log(Level::Error, format_args!("the journal refused a run's fault: {refused:?}"));
-                self.runs.remove(&number);
+                self.active.remove(&request);
                 self.answer_waiters(request, &Called::Unavailable, turn)?;
             }
             Commit::Recovery { .. } => {
@@ -213,7 +197,6 @@ impl Driver {
         Ok(())
     }
 
-    /// Answers each call waiting on the request at `request` with `called`.
     fn answer_waiters(&mut self, request: Seq, called: &Called, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         for held in self.waiters.remove(&request).into_iter().flatten() {
             turn.answer(held, called)?;

@@ -1,6 +1,8 @@
 //! The driver as it begins over a log a stop left, as it runs many requests at once, and as another appends beside it.
 
 use super::*;
+use aethereal_actor::Sleep;
+use core::time::Duration;
 
 /// A harness running the journal alone over `memory`: an engine before the driver entered it, or one that stopped
 /// mid-run.
@@ -36,29 +38,33 @@ fn a_request_a_stop_left_open_fails_as_interrupted_before_any_call_is_run() -> R
 
 #[test]
 fn requests_past_the_most_runs_wait_and_run_in_the_order_made() -> Result<(), Unheard> {
-    // Catches a driver that runs every request at once whatever its bound, one at a time when it may run more, or the
-    // requests waiting in another order than they were made.
+    // Catches a driver that spawns every request at once past its active-run bound, runs one at a time when it may
+    // run more, or dispatches waiting requests out of FIFO order.
     let mut batch = Batch::new();
     let Ok(bundle_ref) = batch.stage(&bundle()) else {
         panic!("the bundle stages");
     };
-    for value in 1..=3 {
+    for value in [50, 50, 50] {
         let staged = batch.stage(&Number { value });
         let Ok(input) = staged else {
             panic!("a number stages");
         };
-        assert_eq!(batch.event(&Requested::for_program::<Double>(bundle_ref, input), Cause::Seed), Ok(()));
+        assert_eq!(batch.event(&Requested::for_program::<Clocked>(bundle_ref, input), Cause::Seed), Ok(()));
     }
-    let runner = Arc::new(Holding::over(Shared::over(&Arc::new(Memory::default())), vec![KindId::of::<StartRun>()]));
-    let settings = DriverSettings { most_concurrent_runs: 2, ..DriverSettings::default() };
+    let runner = Arc::new(Holding::over(Shared::over(&Arc::new(Memory::default())), vec![KindId::of::<Sleep>()]));
+    let settings = DriverSettings { most_concurrent_runs: 1, most_suspended_runs: 1, ..DriverSettings::default() };
     let mut harness = running(Arc::clone(&runner), settings)?;
     commit(&mut harness, &batch)?;
     settle(&mut harness);
 
     let mut most = 0;
+    let mut now_millis = NOW.millis();
     while runner.count() > 0 {
         most = most.max(runner.count());
-        runner.let_go_first();
+        now_millis += 60;
+        harness.set_wall_time(WallTime::from_millis(now_millis));
+        harness.advance(Duration::from_millis(60));
+        runner.wake_first();
         settle(&mut harness);
     }
 

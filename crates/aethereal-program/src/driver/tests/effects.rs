@@ -120,8 +120,8 @@ fn a_run_asleep_holds_no_place_in_flight_and_one_past_the_suspended_bound_waits_
     settle(&mut harness);
 
     let entries = log(&mut harness)?;
-    assert_eq!(made::<Doubled>(&entries, 2), Some(doubled_ref(6)), "the pure run runs while the first sleeps");
-    assert_eq!(runner.count(), 1, "the second sleeper keeps its place in flight, so the last request waits");
+    assert_eq!(made::<Doubled>(&entries, 2), Some(doubled_ref(6)), "the pure run finishes while the first sleeps");
+    assert_eq!(runner.count(), 2, "both sleepers occupy the active-run bound, so the fourth request waits");
     assert_eq!(transitions(&entries).len(), 1);
 
     wake(&mut harness, &runner, now_plus(50), Duration::from_millis(50));
@@ -132,9 +132,9 @@ fn a_run_asleep_holds_no_place_in_flight_and_one_past_the_suspended_bound_waits_
     assert_eq!(
         made::<Doubled>(&entries, 4),
         Some(doubled_ref(8)),
-        "the second sleeper left its place in flight once it slept"
+        "the fourth request spawns and finishes once the first sleeper closes"
     );
-    assert_eq!(runner.count(), 1, "the second sleeper sleeps for what is left of its time");
+    assert_eq!(runner.count(), 1, "the second sleeper keeps sleeping for what is left of its time");
 
     wake(&mut harness, &runner, now_plus(80), Duration::from_millis(30));
     settle(&mut harness);

@@ -15,7 +15,7 @@ use crate::{Client, Connect, Connected, Fetch, Fetched, Http, Outgoing, SecretAu
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Guard, Held, NativeActor, Turn, actor, path};
 use aethereal_data::{Bound, KindId, Plain};
 use aethereal_program::{
-    Driver, EffectDecodeError, EffectHandled, HandleEffect, HttpsOutcome, HttpsRequest, RegisterCapability,
+    Driver, EffectDecodeError, EffectHandled, HandleEffect, HttpsOutcome, HttpsRequest, ProgramRun, RegisterCapability,
     decode_effect_request, encode_effect_reply,
 };
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
@@ -102,7 +102,7 @@ impl HttpsEffects {
     fn handle_effect(
         &mut self,
         effect: HandleEffect,
-        turn: &mut Turn<'_, Self, NativeActor<Driver>>,
+        turn: &mut Turn<'_, Self, NativeActor<ProgramRun>>,
     ) -> Result<aethereal_actor::Reply<EffectHandled>, Fault> {
         let request = match decode_effect_request::<HttpsRequest>(turn.read(&effect.call)) {
             Ok(request) => request,
