@@ -13,7 +13,7 @@ pub mod parse;
 mod root;
 mod settings;
 #[cfg(test)]
-pub mod tests;
+mod tests;
 mod write;
 
 pub use auth::SecretAuth;

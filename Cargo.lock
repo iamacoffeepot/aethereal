@@ -126,6 +126,7 @@ dependencies = [
  "aethereal-actor",
  "aethereal-chassis-headless",
  "aethereal-data",
+ "aethereal-effects",
  "aethereal-files",
  "aethereal-git",
  "aethereal-guest-echo",
@@ -182,6 +183,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "aethereal-effects"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-data",
+ "aethereal-http",
+ "aethereal-journal",
+ "aethereal-program",
+ "aethereal-secrets",
+ "aethereal-substrate",
+ "aethereal-tcp",
+ "aethereal-tls",
+]
+
+[[package]]
 name = "aethereal-files"
 version = "0.1.0"
 dependencies = [
@@ -221,6 +237,7 @@ name = "aethereal-guest-program"
 version = "0.0.0"
 dependencies = [
  "aethereal-data",
+ "aethereal-effects",
  "aethereal-journal",
  "aethereal-program",
 ]
@@ -254,8 +271,6 @@ version = "0.1.0"
 dependencies = [
  "aethereal-actor",
  "aethereal-data",
- "aethereal-journal",
- "aethereal-program",
  "aethereal-secrets",
  "aethereal-substrate",
  "aethereal-tcp",

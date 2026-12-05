@@ -302,11 +302,20 @@ pub enum EffectHandled {
   - `Failed`, or an ask left unanswered (the handler ended, failed, or let it go), drops the run and commits `Fault { reason: Failed }`.
 - An effect of a kind nothing serves, and **any** effect a `Mode::Pure` program yields (possible only from a module not built through the SDK), drops the run and commits `Fault { reason: DisallowedEffect }`. The compile-time `Env<Pure>` restriction and this runtime check enforce the same rule.
 
+#### Effect bridges: `aethereal-effects`
+
+`aethereal-program` declares the `Effect` trait, the relay, and the driver's own clock, and no other effect: it names no protocol, so the program runtime never depends on a capability. A capability crate (`aethereal-http`, and each standalone capability after it) names no program type, so it never depends on the program runtime. What joins the two is a bridge crate, `aethereal-effects`, above both: one module per effect, holding its contract and, behind a feature of the same name, the host's handler that serves it over its capability.
+
+- **Contract (default, `#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`):** depends on `aethereal-data` and `aethereal-program` with `default-features = false` alone. A program's module depends on it with no capability, no store of secrets, no cryptography, and no actor runtime, and asks for an effect through an extension trait on `Env<Sampled>`.
+- **Handler (the effect's feature):** turns on `aethereal-program`'s `driver` and the capability crates the handler serves over, and is a singleton root that depends on the capability's root and `Driver`, and registers for the request's kind as it begins. Its `HandleEffect` turn admits only the driver (`NativeActor<Driver>`), and reads the call and writes the reply with `decode_effect_request` and `encode_effect_reply`.
+
+The dependency graph points one way: `aethereal-effects` → (`aethereal-program`, capabilities); never a capability → `aethereal-program`, nor `aethereal-program` → a capability.
+
 #### Outbound HTTPS (ADR-0066, ADR-0067 §5)
 
-`HttpsRequest` (`aether.program.https.request`), answered with `HttpsOutcome` (`Ok(HttpsReply)` or `Err(HttpsError)`, since `Result` is not a kind), is the first effect served by a handler other than the driver. Its contract is plain data in `aethereal-program` itself, so a module asks for it with `env.https_fetch(&request)` and no new dependency; a request names its secret only by its name in the host's store (`HttpsAuth::bearer`, `header`, `basic`), never by its bytes.
+`HttpsRequest` (`aether.effects.https.request`), answered with `HttpsOutcome` (`Ok(HttpsReply)` or `Err(HttpsError)`, since `Result` is not a kind), is the first effect served by a handler other than the driver. Its contract is plain data in `aethereal-effects`'s `https` module, so a module asks for it with `env.https_fetch(&request)` (the `HttpsEnv` trait) and depends on nothing of the host's; a request names its secret only by its name in the host's store (`HttpsAuth::bearer`, `header`, `basic`), never by its bytes.
 
-- `aethereal-http`'s `HttpsEffects` (behind its `driver` feature, so the client builds without the program runtime) is a singleton root that depends on `Http` and `Driver` and registers for the request's kind as it begins.
+- `aethereal-effects`'s `HttpsEffects` (behind its `https` feature, which adds `aethereal-http`, `aethereal-secrets`, `aethereal-tcp`, the actor runtime, and the driver) is a singleton root that depends on `Http` and `Driver` and registers for the request's kind as it begins.
 - It checks every field of a request (host, header names, secret name, target, and the headers the client would refuse, by the client's own `Outgoing::writable`) before anything is dialed, and answers a request that would not write `InvalidRequest`.
 - It dials `Peer::Tls` alone, one connection per effect, so effects of many runs are served at once; asks the client one `Fetch`, carrying `SecretAuth`; and shuts the client once it answers. The client borrows the secret in the scope of the server dialed and scrubs the response (ADR-0067, §5): the handler never touches `SecretStore`, and neither it nor the program holds the secret's bytes.
 - A client that ends before answering is answered `Unanswered` by the engine, which the handler reads as `Failed`, so no run is stranded. When the engine has no room for a reply the effect is let go, which the driver reads as unanswered.

@@ -1,5 +1,5 @@
-//! Outbound HTTPS for programs: the handler that serves a sampled program's [`HttpsRequest`] effect over the client,
-//! sending the secret it names over TLS alone (ADR-0064, §7; ADR-0067, §5).
+//! The host's handler of outbound HTTPS: it serves a sampled program's [`HttpsRequest`] effect over the HTTP
+//! capability's client, sending the secret it names over TLS alone (ADR-0064, §7; ADR-0067, §5).
 //!
 //! [`HttpsEffects`] registers with the [`Driver`] for the request's kind as it begins. Each effect the driver relays
 //! to it is checked whole before anything is dialed, then fetched over a connection of its own, which `Http` dials
@@ -11,12 +11,13 @@ mod convert;
 #[cfg(test)]
 mod tests;
 
-use crate::{Client, Connect, Connected, Fetch, Fetched, Http, Outgoing, SecretAuth};
+use crate::https::{HttpsOutcome, HttpsRequest};
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Guard, Held, NativeActor, Turn, actor, path};
 use aethereal_data::{Bound, KindId, Plain};
+use aethereal_http::{Client, Connect, Connected, Fetch, Fetched, Http, Outgoing, SecretAuth};
 use aethereal_program::{
-    Driver, EffectDecodeError, EffectHandled, HandleEffect, HttpsOutcome, HttpsRequest, ProgramRun, RegisterCapability,
-    decode_effect_request, encode_effect_reply,
+    Driver, EffectDecodeError, EffectHandled, HandleEffect, ProgramRun, RegisterCapability, decode_effect_request,
+    encode_effect_reply,
 };
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_tcp::Shut;
@@ -25,19 +26,19 @@ use std::collections::BTreeMap;
 
 /// What [`HttpsEffects`] is made from: nothing, as what bounds a fetch is the client's settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.http.https_effects_config")]
+#[kind(name = "aether.effects.https.effects_config")]
 pub struct HttpsEffectsConfig;
 
 /// What the handler keeps for a connect it asked of `Http`: which effect it serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.http.https_dialing")]
+#[kind(name = "aether.effects.https.dialing")]
 pub struct HttpsDialing {
     number: u64,
 }
 
 /// What the handler keeps for a fetch it asked of a client: which effect it serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.http.https_fetching")]
+#[kind(name = "aether.effects.https.fetching")]
 pub struct HttpsFetching {
     number: u64,
 }
@@ -63,7 +64,7 @@ enum Serving {
 /// what its own request came to. An effect whose request would not write is answered so before anything is dialed;
 /// one whose connection or fetch fails, or whose client ends before it answers, is answered with why.
 #[derive(Bound)]
-#[kind(name = "aether.http.https_effects")]
+#[kind(name = "aether.effects.https.effects")]
 pub struct HttpsEffects {
     /// Each effect being served, by its number.
     serving: BTreeMap<u64, Serving>,

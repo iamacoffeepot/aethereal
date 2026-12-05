@@ -12,9 +12,6 @@
 //! request over TLS may be sent with a secret the host's store lends for it alone, named by a [`SecretAuth`], and its
 //! response is scrubbed of the secret before it goes further (ADR-0067).
 //!
-//! Behind the `driver` feature, [`effect::HttpsEffects`] serves a sampled program's outbound HTTPS effect over the
-//! client, registering with the program driver: a program names a secret and never holds it (ADR-0064, §7).
-//!
 //! The root needs nothing of its host but `Tcp`, so it is bootstrapped for every host. It finds `Tls` at its path for
 //! a connect over TLS, and answers `Unavailable` in a program that has none, so it holds no cryptography of its own.
 //! Its settings, the section `http`, are its config.
@@ -26,8 +23,6 @@
 pub mod base64;
 pub mod cgi;
 mod client;
-#[cfg(feature = "driver")]
-pub mod effect;
 #[cfg(feature = "fuzz")]
 pub mod fuzz;
 mod http1;
