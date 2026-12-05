@@ -10,13 +10,12 @@ use super::SuspendedRun;
 use super::jobs::{Stepped, Stepping};
 use super::mail::{BundleDescribed, Call, Called, DescribeBundle, EffectHandled, EffectHandler, RegisterCapability};
 use super::settings::DriverConfig;
-use crate::{BundleManifest, FaultReason, Memo, Mode, Pending, Requested};
+use crate::{BundleManifest, FaultReason, Memo, Mode, Pending, Requested, unpack};
 use aethereal_actor::{
     Answered, Beginning, Bytes, Ended, Fault, Handle, Held, JobId, Later, Level, ProtocolRef, Slept, Stop, Turn, Utf8,
     actor, path,
 };
-use aethereal_data::{Bound, Budget, DecodeError, Digest, KindId, KindKey, Plain, Str, from_bytes, to_bytes};
-use aethereal_journal::framing::BYTES_PER_WRITTEN;
+use aethereal_data::{Bound, Digest, KindId, KindKey, Plain, Str, to_bytes};
 use aethereal_journal::{
     Advanced, Appended, ArtifactRead, Batch, EntriesRead, ErasedRef, GetHead, HeadIs, Journal, Listen, Seq,
 };
@@ -586,9 +585,4 @@ fn pack(batch: &Batch, turn: &mut Turn<'_, Driver>) -> Result<Bytes, Fault> {
     };
 
     Ok(bytes)
-}
-
-/// The `T` that the plain bytes `bytes` hold, within the budget a value read back from its bytes is allowed.
-pub fn unpack<T: Plain>(bytes: &[u8]) -> Result<T, DecodeError> {
-    from_bytes::<T>(bytes, &mut Budget::new(bytes.len().saturating_mul(BYTES_PER_WRITTEN)))
 }

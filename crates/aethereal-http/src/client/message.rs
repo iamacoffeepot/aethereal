@@ -1,6 +1,7 @@
 //! What a client is asked, and what it answers with (ADR-0035): a request whole, or a response streamed as it
 //! arrives, and a connection switched to another protocol.
 
+use super::write::{self, Lines};
 use crate::http1::body::Broken;
 use crate::{Header, HeaderName, Method, SecretAuth};
 use aethereal_actor::{Bytes, ProtocolRef, Stream};
@@ -22,6 +23,24 @@ pub struct Outgoing {
     pub headers: Vec<Header>,
     /// Put by the asker: an empty blob for a request with no body.
     pub body: Bytes,
+}
+
+impl Outgoing {
+    /// Whether a client writes it, sent with `auth` when it names a secret: its target and headers, and the header the
+    /// secret is written in, checked as the client checks them before it sends anything. An asker that checks first
+    /// learns a request would not write before it dials a server for it.
+    ///
+    /// # Errors
+    ///
+    /// Why it would not write: its target, or one of its headers, or the secret's.
+    pub fn writable(&self, auth: Option<&SecretAuth>) -> Result<(), Unwritable> {
+        write::check(Lines::from(self), &Switch::Stay)?;
+        let Some(auth) = auth else {
+            return Ok(());
+        };
+
+        auth.check(&self.headers)
+    }
 }
 
 /// Asked of a client: write `request`, and answer with its response once its body is whole.

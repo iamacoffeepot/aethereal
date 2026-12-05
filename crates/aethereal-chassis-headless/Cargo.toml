@@ -70,7 +70,8 @@ aethereal-guest-view = { path = "guests/view" }
 aethereal-chassis-headless = { path = ".", features = ["harness"] }
 aethereal-files = { path = "../aethereal-files", features = ["tools"] }
 aethereal-git = { path = "../aethereal-git" }
-aethereal-http = { path = "../aethereal-http" }
+# The handler of programs' HTTPS effect runs beside the driver in the TLS tests (ADR-0064, ADR-0067).
+aethereal-http = { path = "../aethereal-http", features = ["driver"] }
 aethereal-library = { path = "../aethereal-library", features = ["tools"] }
 aethereal-link = { path = "../aethereal-link", features = ["tools"] }
 aethereal-mcp = { path = "../aethereal-mcp" }

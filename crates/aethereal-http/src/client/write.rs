@@ -81,23 +81,9 @@ pub fn lines(
     switch: &Switch,
     head: &mut Vec<u8>,
 ) -> Result<(), Unwritable> {
-    let Lines { method, path, query, headers } = request;
-    let is_target = is_path(path) && is_query(query);
-    if !is_target {
-        return Err(Unwritable::Target);
-    }
-    let unwritten = headers.iter().find(|header| !writes(header));
-    if let Some(header) = unwritten {
-        return Err(Unwritable::Header { name: header.name.clone() });
-    }
-    let is_protocol = match switch {
-        Switch::Stay => true,
-        Switch::To { protocol } => !protocol.is_empty() && is_token(protocol.as_bytes()),
-    };
-    if !is_protocol {
-        return Err(Unwritable::Protocol);
-    }
+    check(request, switch)?;
 
+    let Lines { method, path, query, headers } = request;
     let token = method.token();
     let mark = if query.is_empty() {
         ""
@@ -114,6 +100,33 @@ pub fn lines(
     }
     if let Switch::To { protocol } = switch {
         head.extend_from_slice(format!("connection: upgrade\r\nupgrade: {protocol}\r\n").as_bytes());
+    }
+
+    Ok(())
+}
+
+/// Whether `request` writes, switching as `switch` says: its target, each of its headers, and the protocol it
+/// switches to.
+///
+/// # Errors
+///
+/// Why it would not write: its target, one of its headers, or the protocol it switches to.
+pub fn check(request: Lines<'_>, switch: &Switch) -> Result<(), Unwritable> {
+    let Lines { path, query, headers, .. } = request;
+    let is_target = is_path(path) && is_query(query);
+    if !is_target {
+        return Err(Unwritable::Target);
+    }
+    let unwritten = headers.iter().find(|header| !writes(header));
+    if let Some(header) = unwritten {
+        return Err(Unwritable::Header { name: header.name.clone() });
+    }
+    let is_protocol = match switch {
+        Switch::Stay => true,
+        Switch::To { protocol } => !protocol.is_empty() && is_token(protocol.as_bytes()),
+    };
+    if !is_protocol {
+        return Err(Unwritable::Protocol);
     }
 
     Ok(())

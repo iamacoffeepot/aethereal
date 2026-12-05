@@ -6,7 +6,8 @@
 //! kind of the reference it asked by, and reads the bytes as that kind.
 
 use crate::ProgramName;
-use aethereal_data::{KindId, KindKey, Plain};
+use aethereal_data::{Budget, DecodeError, KindId, KindKey, Plain, from_bytes};
+use aethereal_journal::framing::BYTES_PER_WRITTEN;
 use aethereal_journal::{Batch, ErasedRef};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -72,4 +73,14 @@ pub struct EffectResult {
     pub kind_id: KindId,
     /// The reply's plain bytes.
     pub payload: Vec<u8>,
+}
+
+/// The `T` that the plain bytes `bytes` hold, within the budget a value read back from its bytes is allowed: what a
+/// host reads an [`EffectCall`] and its request back with, as the driver reads what crosses a module's boundary.
+///
+/// # Errors
+///
+/// Why the bytes do not read as a `T`, or would allocate past the budget.
+pub fn unpack<T: Plain>(bytes: &[u8]) -> Result<T, DecodeError> {
+    from_bytes::<T>(bytes, &mut Budget::new(bytes.len().saturating_mul(BYTES_PER_WRITTEN)))
 }

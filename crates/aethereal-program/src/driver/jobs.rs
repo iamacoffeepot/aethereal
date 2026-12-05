@@ -5,7 +5,7 @@
 //! gives it to the job that resumes it (ADR-0010).
 
 use super::executor::{ExecutionLimits, ExecutionStep, Executor, SuspendedRun};
-use super::root::unpack;
+use crate::unpack;
 use crate::{EffectResult, FaultReason, ProgramName, ResumeInput, StartRequest};
 use aethereal_actor::{Bytes, Fault, Given, Job, Runner, Running};
 use aethereal_data::{Bound, Digest, Plain, to_bytes};

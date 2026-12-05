@@ -254,6 +254,8 @@ version = "0.1.0"
 dependencies = [
  "aethereal-actor",
  "aethereal-data",
+ "aethereal-journal",
+ "aethereal-program",
  "aethereal-secrets",
  "aethereal-substrate",
  "aethereal-tcp",

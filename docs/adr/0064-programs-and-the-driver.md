@@ -298,6 +298,15 @@ pub enum EffectHandled {
   - `Failed`, or an ask left unanswered (the handler ended, failed, or let it go), drops the run and commits `Fault { reason: Failed }`.
 - An effect of a kind nothing serves, and **any** effect a `Mode::Pure` program yields (possible only from a module not built through the SDK), drops the run and commits `Fault { reason: DisallowedEffect }`. The compile-time `Env<Pure>` restriction and this runtime check enforce the same rule.
 
+#### Outbound HTTPS (ADR-0066, ADR-0067 §5)
+
+`HttpsRequest` (`aether.program.https.request`), answered with `HttpsOutcome` (`Ok(HttpsReply)` or `Err(HttpsError)`, since `Result` is not a kind), is the first effect served by a handler other than the driver. Its contract is plain data in `aethereal-program` itself, so a module asks for it with `env.https_fetch(&request)` and no new dependency; a request names its secret only by its name in the host's store (`HttpsAuth::bearer`, `header`, `basic`), never by its bytes.
+
+- `aethereal-http`'s `HttpsEffects` (behind its `driver` feature, so the client builds without the program runtime) is a singleton root that depends on `Http` and `Driver` and registers for the request's kind as it begins.
+- It checks every field of a request (host, header names, secret name, target, and the headers the client would refuse, by the client's own `Outgoing::writable`) before anything is dialed, and answers a request that would not write `InvalidRequest`.
+- It dials `Peer::Tls` alone, one connection per effect, so effects of many runs are served at once; asks the client one `Fetch`, carrying `SecretAuth`; and shuts the client once it answers. The client borrows the secret in the scope of the server dialed and scrubs the response (ADR-0067, §5): the handler never touches `SecretStore`, and neither it nor the program holds the secret's bytes.
+- A client that ends before answering is answered `Unanswered` by the engine, which the handler reads as `Failed`, so no run is stranded. When the engine has no room for a reply the effect is let go, which the driver reads as unanswered.
+
 #### Suspended runs and the two budgets
 
 A run waiting on a `ClockUntil` sleep or a handler gives up its place **in flight** (`most_concurrent_runs`) and takes a place **among the suspended** (`most_suspended_runs`), holding only its suspended store and no thread.
