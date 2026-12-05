@@ -635,15 +635,16 @@ impl SuspendedReactor for Replay {
     }
 }
 
-impl ReactorExecutor for Replaying {
-    fn start(&self, bundle_digest: Digest, _: &[u8], request: ReactorStart, _: ReactionLimits) -> ReactorExecutionStep {
+struct ReplayingBundle {
+    reactors: &'static [&'static DeclaredReactor],
+}
+
+impl CompiledReactorBundle for ReplayingBundle {
+    fn start(&self, request: ReactorStart, _: ReactionLimits) -> ReactorExecutionStep {
         if let Some(reason) = exhausted(request.name) {
             return ReactorExecutionStep::Fault { reason, detail: verbose_detail() };
         }
-        let declared = self
-            .reactors
-            .get(&bundle_digest)
-            .and_then(|reactors| reactors.iter().find(|reactor| reactor.name() == request.name));
+        let declared = self.reactors.iter().find(|reactor| reactor.name() == request.name);
         let Some(&declared) = declared else {
             return ReactorExecutionStep::Fault {
                 reason: ReactorFaultReason::UnknownReactor,
@@ -652,6 +653,14 @@ impl ReactorExecutor for Replaying {
         };
 
         Replay { declared, entry: request.entry, answers: Vec::new() }.step()
+    }
+}
+
+impl ReactorExecutor for Replaying {
+    fn compile(&self, bundle_digest: Digest, _: &[u8]) -> Result<ReactorBundleCode, String> {
+        let reactors = self.reactors.get(&bundle_digest).copied().unwrap_or(&[]);
+
+        Ok(ReactorBundleCode::new(ReplayingBundle { reactors }))
     }
 }
 

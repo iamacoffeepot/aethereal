@@ -26,7 +26,7 @@ What is already decided and leaned on here:
 
 ## Decision
 
-**A new crate, `aethereal-reactor`, separates shared, long-lived *Views* from stateless, one-off *Reactors*. Both are authored as zero-import `#![no_std]` WebAssembly modules stored in `Journal` as `Ref<Blob>` and deployed via a `Head<ReactorSet>`. A dedicated singleton root actor (`Reactors`, separate from `Driver`) watches `Journal` and `Head<ReactorSet>`, spawns one lightweight native child actor (`ViewRunner`) per active view so queries and warm-and-swap upgrades scale across engine partitions, and executes all WASM folding, querying, and reaction logic off the step thread on `Runner::Compute` using `Resource`-owned Wasmtime instances.**
+**A new crate, `aethereal-reactor`, separates shared, long-lived *Views* from stateless, one-off *Reactors*. Both are authored as zero-import `#![no_std]` WebAssembly modules stored in `Journal` as `Ref<Blob>` and deployed via a `Head<ReactorSet>`. A dedicated singleton root actor (`Reactors`, separate from `Driver`) watches `Journal` and `Head<ReactorSet>`, spawns one lightweight native child actor (`ViewRunner`) per active view so queries and warm-and-swap upgrades scale across engine partitions, executes view folding and querying on `Runner::Compute` using `Resource`-owned Wasmtime instances, and runs each triggered reaction as its own instanced child actor (`Reaction`) directly on the engine's worker threads (with only one-time reactor bundle compilation on `Runner::Compute`).**
 
 ### 1. Crate layout and single feature gate
 
@@ -34,7 +34,7 @@ Mirroring `aethereal-journal` and `aethereal-program`:
 
 - **`aethereal-reactor` (`#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`):**
   - **Core (always enabled, zero `aethereal-actor` dependency):** depends only on `aethereal-data`, `aethereal-journal` (`default-features = false`), and `aethereal-program` (`default-features = false`). Contains vocabulary and journal kinds, the pure `Cursors` fold, `View` and `Reactor` authoring traits, `ViewEnv` and `ReactorEnv`, single-threaded poll runners, wire codecs, `verify_reaction_output`, compile-time `aethereal.views` / `aethereal.reactors` section encoders + readers, and the `views!(...)` / `reactors!(...)` macros.
-  - **Host (`host` feature, default-on on host; disabled in `.wasm` guests with `guest` feature):** isolated behind a single `#[cfg(feature = "host")] mod host;` + `pub use` in `src/lib.rs`. Contains `ViewExecutor` and `ReactorExecutor` traits, `ViewInstance` / `SuspendedViewFold` / `SuspendedReaction` actor `Resource`s, `ReactorSettings`/`ReactorConfig`, `ViewRunner` child actor, `Reactors` root actor, compute jobs, and actor mail.
+  - **Host (`host` feature, default-on on host; disabled in `.wasm` guests with `guest` feature):** isolated behind a single `#[cfg(feature = "host")] mod host;` + `pub use` in `src/lib.rs`. Contains `ViewExecutor` and `ReactorExecutor` traits, `ViewInstance` / `SuspendedViewFold` / `ReactorBundleCode` / `SuspendedReaction` actor `Resource`s, `ReactorSettings`/`ReactorConfig`, `ViewRunner` and `Reaction` child actors, `Reactors` root actor, compute jobs, and actor mail.
 - **Native Wasmtime executors in `aethereal-chassis-headless`** (`cfg(not(target_arch = "wasm32"))`): implement `ViewExecutor`, `ReactorExecutor`, and `Bootstrap<Headless> for Reactors`, sharing Wasmtime compilation/limiter/LRU helpers with `src/driver/`.
 
 ### 2. Identity, deployment (`Head<ReactorSet>`), and journal kinds
@@ -190,7 +190,7 @@ pub trait Reactor: Default {
   - `env.request<P: Program>(bundle, input_ref)` / `env.request_erased(program_ref, input)` — appends a `Requested` event into `Batch`.
   - `env.move_head<K>(head, target)` — appends a `HeadMoved` event into `Batch`.
   - `env.emit<K>(&event)` — appends a domain event into `Batch`.
-- **Stateless & instant upgrades:** Reactors hold zero state across entries. Each matching entry runs in a fresh isolated `Store` on `Runner::Compute` (reusing the same pooling/limiter model as `aethereal-program`) and drops on completion—upgrading a reactor to v2 takes 0ms with no replay.
+- **Stateless & instant upgrades:** Reactors hold zero state across entries. Each matching entry runs as an isolated `Reaction` child actor directly on the engine's worker threads (sharing a `ReactorBundleCode` compiled once on `Runner::Compute`, reusing the same pooling/limiter model as `aethereal-program`) and drops its `Store` immediately on completion or fault—upgrading a reactor to v2 takes 0ms with no replay.
 - **Output verification & atomic exactly-once commit:**
   - `verify_reaction_output` enforces `batch.events().len() <= most_intents_per_reaction`, stamps/verifies `Cause::Entry(entry.seq)` on every emitted event, forbids reactors from forging the records only a host writes — `ReactorAdvanced` / `ReactorFault` / `ViewFault`, and the `Driver`-owned program outcomes `Transition` / `Memoized` / `Fault`, which would close a request in `Pending` or poison `Memo` with a result no program made (a reactor emits `Requested`, `HeadMoved`, and domain events, never a run's outcome) — and verifies every staged artifact in `batch.artifacts()` is reachable from at least one emitted event's citations (otherwise `ReactorFaultReason::OrphanStaged`).
   - The host appends `ReactorAdvanced { reactor, through: entry.seq }` (`Cause::Entry(entry.seq)`) to that same `Batch` and commits atomically to `Journal::Append` (retrying on `Appended::HeadMoved`).
@@ -213,7 +213,8 @@ Both view bundles and reactor bundles use zero host imports and reuse `aethereal
 
 ```text
 Reactors (singleton root, depends = [Journal])
-  ├── /reactors/view/<name>   (native ViewRunner child actor, key = ViewName)
+  ├── /reactors/view/<name>         (native ViewRunner child actor, key = ViewName)
+  ├── /reactors/reaction/<id>   (ephemeral Reaction child actor, key = u64)
   └── ...
 ```
 
@@ -232,7 +233,7 @@ Reactors (singleton root, depends = [Journal])
   - Subscribes to `Journal` (`Listen` / `Advanced`), folds `Heads`, `Causes`, and `Cursors` from `Seq::ZERO` to current `head`, reads active `ReactorSet` from `Head<ReactorSet>`, and spawns/upgrades/stops `ViewRunner` children to match.
   - **Two-phase consistency per journal advance (`Seq` barrier):**
     1. **Phase 1 (Views advance to `seq`):** `Reactors` tells subscribed `ViewRunner` children to `Advance { to: seq }` (running in parallel across partitions and `Runner::Compute` threads).
-    2. **Phase 2 (Reactors react to `seq`):** Once every view in Reactor `R`'s `READS` has reported `ViewReached(seq)`, `ViewRunner`s stay pinned at `seq` while `Reactors` runs `R` on `Runner::Compute`, relaying batched `Step::Query` asks to the relevant `ViewRunner`s and `Step::Read` asks to `Journal`, then committing `[Intents..., ReactorAdvanced]` atomically.
+    2. **Phase 2 (Reactors react to `seq`):** Once every view in Reactor `R`'s `READS` has reported `ViewReached(seq)`, `ViewRunner`s stay pinned at `seq` while `Reactors` spawns each reaction as an isolated `Reaction` child actor (up to `most_concurrent_reactions`, sharing a `ReactorBundleCode` compiled once per bundle digest on `Runner::Compute`). Each `Reaction` starts via `StartReaction` on its own worker partition, steps its Wasmtime store in place on actor worker threads, fans out `Journal::ReadArtifact` reads and `ViewRunner::QueryView` queries directly without funneling through `Reactors`, handles `ViewFailed` if a serving view faults mid-round, runs `verify_reaction_output`, packs `[Intents..., ReactorAdvanced]` (or `ReactorFault + ReactorAdvanced`), reports `ReactionFinished` to `Reactors`'s append lane, and closes (`Reactors` watches every child so an unexpected exit commits a fault rather than stalling the barrier).
     3. Only after Phase 2 finishes for `seq` do `ViewRunner`s advance to `seq + 1` — guaranteeing every reactor sees an exact, race-free multi-view snapshot at `seq`.
   - **Updates, warm-and-swap, and rollback (via `Head<ReactorSet>`):**
     - **Reactor upgrade (`v1 -> v2`):** In-flight reactions on `v1` finish; `v2` takes over on the next `Seq` inheriting the same `ReactorName` cursor (`through`). A newly added `ReactorName` initializes its cursor to the `Seq` of the `HeadMoved` that added it (never `Seq::ZERO`), so deploying a new reactor never replays side effects across historical entries.
@@ -245,7 +246,7 @@ Reactors (singleton root, depends = [Journal])
     - All fault details crossing job/actor mail travel as `Bytes` / `Utf8` blobs, bounded to `most_fault_detail_bytes`.
 - **Host services (`ADR-0034`):**
   - `ViewExecutor`: single-method trait `open(&self, bundle_digest, bundle_wasm: Option<&[u8]>, name, limits) -> ViewOpened` returning an owned `ViewInstance` (`Resource`) whose methods (`fold_batch`, `query`, `snapshot`, `restore`) run directly on `Runner::Compute`.
-  - `ReactorExecutor`: single-method trait `start(&self, bundle_digest, bundle_wasm: Option<&[u8]>, request, limits) -> ReactorExecutionStep` returning `Done` / `Fault` or an owned `SuspendedReaction` (`Resource`).
+  - `ReactorExecutor`: single-method trait `compile(&self, bundle_digest, bundle_wasm) -> Result<ReactorBundleCode, String>` invoked once per bundle digest on `Runner::Compute`, returning a shareable `ReactorBundleCode` (`Arc<dyn CompiledReactorBundle>`) that `Reaction` actors instantiate directly on worker threads and resume in place via `SuspendedReaction::resume_in_place`.
   - Native Wasmtime implementations in `aethereal-chassis-headless` hold only their `Engine`, `RwLock<ModuleCache>`, and memory bounds — zero run-table mutexes.
   - Each validates a bundle once, as it compiles it: its manifest reads, it imports nothing (`BundleInvalid` otherwise), and it exports `memory`, `aethereal_alloc`, and its kind's entry points of their shapes; the manifest is kept beside the compiled module, so a view or reactor name the bundle does not declare is refused as `UnknownView` / `UnknownReactor` before any instance is made. A store's `ResourceLimiter` marks a refused growth, so a module's allocator trapping on it is told apart as `OutOfMemory` from `OutOfFuel`, `Trapped`, and `Failed`.
   - A view's halt is reported where it happens, never kept in its instance to be met later: `fold_batch` and `resume` answer `LiveFold::Fault`, and `query` answers `LiveQuery::Fault`, each with the halt's reason.
@@ -254,10 +255,10 @@ Reactors (singleton root, depends = [Journal])
 
 ## Consequences
 
-- **Step-barrier & fuel safety:** View catch-up replays and reactor evaluations run off-step on `Runner::Compute` with fuel and memory caps; a looping or OOM view/reactor faults cleanly without stalling `Journal`, `Render`, or other workflows.
+- **Step-barrier & fuel safety:** View catch-up replays and first-time reactor bundle compilation run off-step on `Runner::Compute` with fuel and memory caps; steady-state reactions execute directly in `Reaction` child actors on worker threads with fuel and memory caps (expecting cooperative turns like programs and UI actors, offloading heavy native compute through programs/effects rather than blocking worker threads).
 - **No duplicated views & 0ms reactor upgrades:** Shared views fold once and stay in RAM once across any number of reactors, UIs, and agents; stateless reactors upgrade instantaneously with zero replay.
 - **Partitioned query scaling:** Spawning one native `ViewRunner` child per view removes the single-mailbox query bottleneck across views and keeps warm-and-swap isolated to small 1-view state machines.
-- **Shared `Runner::Compute` headroom (explicit trade-off):** Offloading programs, views, and reactors onto `Runner::Compute` sidesteps guest-actor step turns for safety and maintainability, meaning total throughput is bounded by the `Runner::Compute` core pool. Operators should configure `DriverSettings::most_concurrent_runs` with headroom below core count so long-running programs do not starve fast view folds/queries or reactors.
+- **Actor-scheduled reaction parallelism & view `Runner::Compute` headroom:** Running steady-state reactions as `Reaction` child actors removes `Reactors` mailbox fan-in and scales multi-reactor fan-out directly with `EngineSettings::workers` (while keeping one-time bundle compilation and `ViewRunner` folds/queries on `Runner::Compute`).
 - **Single-view query serialization & +1 hop (explicit trade-offs):** Each `ViewInstance` holds one mutable Wasmtime `Store`, so queries to the *same* view serialize (parallelism is across distinct views, not within one hot view). Reactor-to-view queries pay one actor-step hop (`Reactors -> ViewRunner`), while direct UI/agent queries to `/reactors/view/<name>` pay zero extra hops.
 
 ## Phased delivery

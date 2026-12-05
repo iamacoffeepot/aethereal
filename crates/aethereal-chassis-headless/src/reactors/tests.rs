@@ -201,10 +201,13 @@ fn a_reaction_suspends_at_its_query_and_resumes_to_its_batch_and_an_unknown_reac
     let executor = reactor_executor(&ReactorSettings::default());
     let wasm = reactors();
     let digest = Digest::of(&wasm);
-    let absent = executor.start(digest, &wasm, ping(ReactorName::new("absent"), 1), REACTION_LIMITS);
+    let Ok(code) = executor.compile(digest, &wasm) else {
+        panic!("the reactor bundle compiles");
+    };
+    let absent = code.start(ping(ReactorName::new("absent"), 1), REACTION_LIMITS);
     assert!(matches!(absent, ReactorExecutionStep::Fault { reason: ReactorFaultReason::UnknownReactor, .. }));
 
-    let step = executor.start(digest, &wasm, ping(Echo::NAME, 4), REACTION_LIMITS);
+    let step = code.start(ping(Echo::NAME, 4), REACTION_LIMITS);
     let ReactorExecutionStep::Suspended { need: ReactorNeed::Query(calls), run } = step else {
         panic!("the echo queries the ledger, not {step:?}");
     };
@@ -232,7 +235,10 @@ fn the_pool_holds_the_reactions_the_root_keeps_and_one_let_go_frees_its_instance
     let executor = reactor_executor(&settings);
     let wasm = reactors();
     let digest = Digest::of(&wasm);
-    let start = || executor.start(digest, &wasm, ping(Echo::NAME, 1), REACTION_LIMITS);
+    let Ok(code) = executor.compile(digest, &wasm) else {
+        panic!("the reactor bundle compiles");
+    };
+    let start = || code.start(ping(Echo::NAME, 1), REACTION_LIMITS);
 
     // The pool holds two instances for a root of one reaction in flight: both are taken by these, suspended.
     let (first, second) = (start(), start());
@@ -280,6 +286,6 @@ fn a_module_that_breaks_its_boundary_is_invalid_and_its_host_reads_nothing_past_
 
     let executor = reactor_executor(&ReactorSettings::default());
     let wasm = handmade::importing((REACTOR_SECTION_NAME, REACTOR_MANIFEST.as_slice()));
-    let step = executor.start(Digest::of(&wasm), &wasm, ping(Echo::NAME, 1), REACTION_LIMITS);
-    assert!(matches!(step, ReactorExecutionStep::Fault { reason: ReactorFaultReason::BundleInvalid, .. }), "{step:?}");
+    let compiled = executor.compile(Digest::of(&wasm), &wasm);
+    assert!(compiled.is_err(), "an importing reactor module does not compile");
 }

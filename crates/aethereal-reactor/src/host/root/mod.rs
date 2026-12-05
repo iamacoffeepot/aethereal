@@ -5,10 +5,15 @@ mod deploy;
 mod depths;
 mod follow;
 mod lane;
+mod reaction;
 mod reactions;
 
-use super::executor::SuspendedReaction;
-use super::jobs::{Reacted, Replied};
+pub use reaction::{
+    AskingView, Reaction, ReactionConfig, ReactionFinished, ReadingArtifact, StartReaction, ViewFailed,
+};
+
+use super::executor::ReactorBundleCode;
+use super::jobs::ReactorBundleCompiled;
 use super::mail::{
     DescribeReactorBundle, DescribeViewBundle, QueryView, ReactorBundleDescribed, ViewBundleDescribed, ViewFaulted,
     ViewQueried, ViewReached, ViewSwapped, ViewWarmed,
@@ -19,11 +24,11 @@ use crate::{
     Cursors, ReactorBundleManifest, ReactorManifest, ReactorName, ReactorRef, ViewBundleManifest, ViewName, ViewRef,
 };
 use aethereal_actor::guard::Child;
-use aethereal_actor::{ActorRef, Answered, Beginning, Bytes, Fault, Handle, Held, Later, Stop, Turn, actor, path};
-use aethereal_data::{Bound, Digest, Plain};
-use aethereal_journal::{
-    Advanced, Appended, ArtifactRead, EntriesRead, Entry, ErasedRef, GetHead, HeadIs, Journal, Listen, Seq,
+use aethereal_actor::{
+    ActorRef, Answered, Beginning, Bytes, Ended, Fault, Handle, Held, Later, Stop, Turn, actor, path,
 };
+use aethereal_data::{Bound, Digest, Plain};
+use aethereal_journal::{Advanced, Appended, ArtifactRead, EntriesRead, Entry, GetHead, HeadIs, Journal, Listen, Seq};
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::string::String;
@@ -48,11 +53,12 @@ use depths::Depths;
 /// It moves through the log by a barrier, in two phases. It finds the next entry that moves the deployment's head or
 /// that a reactor subscribes to and has not yet reacted to, tells every view's runner to [`Advance`](super::Advance)
 /// to it, and waits until every view the reactors that react to it read has reached it; then, every view pinned there,
-/// it runs those reactions, at most `most_concurrent_reactions` at once, each on the compute runner through the host's
-/// [`ReactorExecutor`](crate::ReactorExecutor), its reads fanned out to the journal and its queries to the views'
-/// runners, which answer from the state at that entry and no later. A reaction to an entry deeper in causes than
-/// `most_causal_depth` is refused as a loop, a query of a view its manifest does not read as undeclared, and one of a
-/// view that does not answer as unavailable. What a reaction emitted is checked with
+/// it spawns each reaction as an isolated [`Reaction`] child actor (at most `most_concurrent_reactions` at once),
+/// sharing a bundle compiled once on the compute runner through the host's [`ReactorExecutor`](crate::ReactorExecutor).
+/// Each [`Reaction`] executes directly on the engine's worker threads, fanning out its reads directly to the journal
+/// and its queries directly to the views' runners, which answer from the state at that entry and no later. A reaction
+/// to an entry deeper in causes than `most_causal_depth` is refused as a loop, a query of a view its manifest does not
+/// read as undeclared, and one of a view that does not answer as unavailable. What a reaction emitted is checked with
 /// [`verify_reaction_output`](crate::verify_reaction_output) and committed in one batch with the reactor's
 /// [`ReactorAdvanced`](crate::ReactorAdvanced) through the entry; a reaction that fails commits its
 /// [`ReactorFault`](crate::ReactorFault) with that advance, so the entry is not reacted to again. Only once every
@@ -92,8 +98,10 @@ pub struct Reactors {
     deployed: BTreeMap<ReactorName, Deployed>,
     /// What it knows of each bundle it has read, by its digest, while it is deployed or read.
     bundles: BTreeMap<Digest, Bundle>,
+    /// Compiled reactor bundles cached by digest, pruned alongside `bundles`.
+    compiled: BTreeMap<Digest, Compiled>,
     /// The reactions under way, each by its number.
-    reactions: BTreeMap<u64, Reaction>,
+    reactions: BTreeMap<u64, ActiveReaction>,
     /// The queries forwarded to a view's runner, each by its number, waiting for its answer.
     forwards: BTreeMap<u64, Held<ViewQueried>>,
     /// The queries that came while it replays the log it began with, in the order asked.
@@ -288,6 +296,25 @@ enum Bundle {
     Known { wasm: Bytes, views: ViewsDeclared, reactors: ReactorsDeclared },
 }
 
+/// Compilation state of a reactor bundle cached by digest.
+#[derive(Bound)]
+enum Compiled {
+    /// One compile job is in flight; these reactions spawn once it lands.
+    Compiling { waiting: Vec<PendingSpawn> },
+    /// Compiled once and shareable into every [`Reaction`] child actor.
+    Ready(Handle<ReactorBundleCode>),
+}
+
+/// A reaction waiting for its bundle's one-time compilation to finish before spawning its [`Reaction`] child.
+#[derive(Bound)]
+struct PendingSpawn {
+    number: u64,
+    reactor: ReactorName,
+    reference: ReactorRef,
+    entry: Entry,
+    reads: Vec<ViewName>,
+}
+
 /// What a bundle declares of views.
 #[derive(Bound)]
 enum ViewsDeclared {
@@ -315,52 +342,22 @@ enum Waiter {
 
 /// A reaction under way: its reactor, the entry it reacts to, the views its manifest reads, and where it stands.
 #[derive(Bound)]
-struct Reaction {
+struct ActiveReaction {
     reactor: ReactorName,
     seq: Seq,
     reads: Vec<ViewName>,
-    stage: Stage,
+    state: ActiveState,
 }
 
-impl Reaction {
-    /// Whether it reads the view `view` and waits for an answer to a query of its round.
-    fn awaits(&self, view: &ViewName) -> bool {
-        let is_reader = self.reads.contains(view);
-        let is_waiting = match &self.stage {
-            Stage::Querying { answers, .. } => answers.iter().any(|answer| matches!(answer, Answer::Waiting)),
-            Stage::Stepping | Stage::Reading { .. } | Stage::Committing => false,
-        };
-
-        is_reader && is_waiting
-    }
-}
-
-/// Where a reaction stands.
+/// Where an active reaction stands in [`Reactors`].
 #[derive(Bound)]
-enum Stage {
-    /// Its start, or its resumption, is asked of the executor.
-    Stepping,
-    /// It waits for its reads of `targets`, each answered into its slot.
-    Reading { run: Handle<SuspendedReaction>, targets: Vec<ErasedRef>, slots: Vec<Slot> },
-    /// It waits for its queries, each answered into its place.
-    Querying { run: Handle<SuspendedReaction>, answers: Vec<Answer> },
-    /// What it came to is being committed.
+enum ActiveState {
+    /// Waiting for its reactor bundle's one-time compilation.
+    Compiling,
+    /// Running as its own [`Reaction`] child actor.
+    Running { child: ActorRef<Reaction> },
+    /// Its terminal batch is queued or appending to the journal.
     Committing,
-}
-
-/// One read of a reaction's round.
-#[derive(Bound)]
-enum Slot {
-    Waiting,
-    Found(Bytes),
-    Missing,
-}
-
-/// One query of a reaction's round.
-#[derive(Bound)]
-enum Answer {
-    Waiting,
-    Got(Replied),
 }
 
 /// An append the root makes, its batch packed as plain data.
@@ -374,7 +371,8 @@ enum Commit {
 
 /// Whether a reaction's commit holds what it emitted, or its fault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-enum Outcome {
+#[kind(name = "aether.reactor.reaction_outcome")]
+pub enum Outcome {
     Output,
     Fault,
 }
@@ -420,19 +418,18 @@ pub struct PagingLog;
 #[kind(name = "aether.reactor.appending")]
 pub struct Appending;
 
-/// What the root keeps for a step of the reaction `number`.
+/// What the root keeps for a one-time reactor bundle compilation job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.reactor.reacting")]
-pub struct Reacting {
-    pub number: u64,
+#[kind(name = "aether.reactor.compiling")]
+pub struct Compiling {
+    /// The digest of the reactor bundle being compiled.
+    pub digest: Digest,
 }
 
-/// What the root keeps for a query it asked of a view's runner: what it asked it for.
+/// What the root keeps for a query it forwards to a view's runner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.reactor.asking")]
 pub enum Asking {
-    /// The `index`th query of the round of the reaction `number`.
-    Reaction { number: u64, index: u32 },
     /// The query `number` it forwards.
     Forward { number: u64 },
 }
@@ -445,11 +442,9 @@ pub enum Fetching {
     Set { seq: Seq },
     /// The bundle `digest` names.
     Bundle { digest: Digest },
-    /// The `index`th read of the reaction `number`'s round.
-    Read { number: u64, index: u32 },
 }
 
-#[actor(depends(Journal), spawns(ViewRunner))]
+#[actor(depends(Journal), spawns(ViewRunner, Reaction))]
 impl Reactors {
     /// Listens for the log's advances, asks its head, and subscribes to `Stop`.
     fn begin(config: ReactorConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
@@ -472,6 +467,7 @@ impl Reactors {
             views: BTreeMap::new(),
             deployed: BTreeMap::new(),
             bundles: BTreeMap::new(),
+            compiled: BTreeMap::new(),
             reactions: BTreeMap::new(),
             forwards: BTreeMap::new(),
             held: VecDeque::new(),
@@ -579,13 +575,39 @@ impl Reactors {
         })
     }
 
-    /// The program is stopping: every reaction the root holds suspended is let go, every query it holds is answered
-    /// that its view is not deployed, and nothing more starts.
+    /// A [`Reaction`] child finished and handed back its terminal batch for the append lane.
+    #[tell]
+    fn reaction_finished(
+        &mut self,
+        finished: ReactionFinished,
+        turn: &mut Turn<'_, Self, Child<Reaction>>,
+    ) -> Result<(), Fault> {
+        turn.unguarded(|turn| {
+            self.on_reaction_finished(finished);
+
+            self.pump(turn)
+        })
+    }
+
+    /// A watched [`Reaction`] child ended before reporting [`ReactionFinished`]: commit a fault so the barrier does
+    /// not stall.
+    #[ended]
+    fn child_ended(&mut self, ended: Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.on_child_ended(&ended, turn)?;
+
+        self.pump(turn)
+    }
+
+    /// The program is stopping: every cached compiled bundle handle is released, every query held is answered that its
+    /// view is not deployed, and nothing more starts.
     #[on]
     fn stop(&mut self, _: Stop, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.phase = Phase::Stopping;
-        for reaction in mem::take(&mut self.reactions).into_values() {
-            release(reaction.stage, turn)?;
+        self.reactions.clear();
+        for compiled in mem::take(&mut self.compiled).into_values() {
+            if let Compiled::Ready(code) = compiled {
+                let _ = turn.give(code)?;
+            }
         }
         for HeldQuery { held, .. } in mem::take(&mut self.held) {
             turn.answer(held, &ViewQueried::NotDeployed)?;
@@ -649,19 +671,18 @@ impl Reactors {
         match fetching {
             Fetching::Set { seq } => self.set_read(seq, read, turn)?,
             Fetching::Bundle { digest } => self.bundle_read(digest, read, turn)?,
-            Fetching::Read { number, index } => self.artifact_read(number, index, read, turn)?,
         }
 
         self.pump(turn)
     }
 
     #[answer]
-    fn reacted(
+    fn compiled(
         &mut self,
-        (answered, Reacting { number }): (Answered<Reacted>, Reacting),
+        (answered, Compiling { digest }): (Answered<ReactorBundleCompiled>, Compiling),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.step_reaction(number, answered, turn)?;
+        self.bundle_compiled(digest, answered, turn)?;
 
         self.pump(turn)
     }
@@ -669,22 +690,17 @@ impl Reactors {
     #[answer]
     fn asked(
         &mut self,
-        (answered, asking): (Answered<ViewQueried>, Asking),
+        (answered, Asking::Forward { number }): (Answered<ViewQueried>, Asking),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        match asking {
-            Asking::Reaction { number, index } => self.query_answered(number, index, answered, turn)?,
-            Asking::Forward { number } => {
-                let Some(held) = self.forwards.remove(&number) else {
-                    return Ok(());
-                };
-                let queried = match answered {
-                    Answered::Yes(queried) => queried,
-                    Answered::No(_) => ViewQueried::NotDeployed,
-                };
-                turn.answer(held, &queried)?;
-            }
-        }
+        let Some(held) = self.forwards.remove(&number) else {
+            return Ok(());
+        };
+        let queried = match answered {
+            Answered::Yes(queried) => queried,
+            Answered::No(_) => ViewQueried::NotDeployed,
+        };
+        turn.answer(held, &queried)?;
 
         self.pump(turn)
     }
@@ -747,17 +763,4 @@ impl Reactors {
 
         Ok(())
     }
-}
-
-/// Lets go of the reaction `stage` holds suspended, when it holds one: given and carried by no mail, it is dropped as
-/// the turn ends, and with it all the reaction holds (ADR-0010).
-fn release(stage: Stage, turn: &mut Turn<'_, Reactors>) -> Result<(), Fault> {
-    match stage {
-        Stage::Reading { run, .. } | Stage::Querying { run, .. } => {
-            let _ = turn.give(run)?;
-        }
-        Stage::Stepping | Stage::Committing => {}
-    }
-
-    Ok(())
 }
