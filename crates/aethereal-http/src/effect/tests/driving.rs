@@ -5,8 +5,9 @@ use aethereal_data::{Digest, Kind, KindId};
 use aethereal_journal::Blob;
 use aethereal_program::section::{self, Declared};
 use aethereal_program::{
-    EffectCall, Env, ExecutionLimits, ExecutionStep, Executor, FaultError, FaultReason, HttpsOutcome, HttpsRequest,
-    Program, ProgramName, ResumeInput, Run, SECTION_NAME, Sampled, StartRequest, Step, Suspended, SuspendedRun,
+    BundleCode, CompiledBundle, EffectCall, Env, ExecutionLimits, ExecutionStep, Executor, FaultError, FaultReason,
+    HttpsOutcome, HttpsRequest, Program, ProgramName, ResumeInput, Run, SECTION_NAME, Sampled, StartRequest, Step,
+    Suspended, SuspendedRun,
 };
 
 /// Fetches the request it is handed, and makes what it came to.
@@ -116,8 +117,10 @@ impl Suspended for Refused {
     }
 }
 
-impl Executor for Replaying {
-    fn start(&self, _: Digest, _: Option<&[u8]>, request: StartRequest, _: ExecutionLimits) -> ExecutionStep {
+struct ReplayingBundle;
+
+impl CompiledBundle for ReplayingBundle {
+    fn start(&self, request: StartRequest, _: ExecutionLimits) -> ExecutionStep {
         if request.name == Mislabel::NAME {
             let call = EffectCall {
                 kind_key: HttpsOutcome::KEY,
@@ -128,5 +131,11 @@ impl Executor for Replaying {
         }
 
         Replay { request, answers: Vec::new() }.step()
+    }
+}
+
+impl Executor for Replaying {
+    fn compile(&self, _: Digest, _: &[u8]) -> Result<BundleCode, String> {
+        Ok(BundleCode::new(ReplayingBundle))
     }
 }

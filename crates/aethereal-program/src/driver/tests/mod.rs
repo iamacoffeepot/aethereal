@@ -344,24 +344,11 @@ impl Suspended for Unanswerable {
     }
 }
 
-impl Executor for Replaying {
-    fn start(
-        &self,
-        bundle_digest: Digest,
-        bundle_wasm: Option<&[u8]>,
-        request: StartRequest,
-        _: ExecutionLimits,
-    ) -> ExecutionStep {
-        {
-            let mut compiled = self.compiled.lock().unwrap_or_else(PoisonError::into_inner);
-            if !compiled.contains(&bundle_digest) {
-                if bundle_wasm.is_none() {
-                    return ExecutionStep::NeedBundle;
-                }
-                compiled.push(bundle_digest);
-            }
-        }
+/// A compiled bundle for [`Replaying`], instantiating each program invocation through [`Replay`].
+struct ReplayingBundle;
 
+impl CompiledBundle for ReplayingBundle {
+    fn start(&self, request: StartRequest, _: ExecutionLimits) -> ExecutionStep {
         let Some(act) = act(request.name) else {
             return ExecutionStep::Fault {
                 reason: FaultReason::UnknownProgram,
@@ -381,6 +368,18 @@ impl Executor for Replaying {
                 ExecutionStep::NeedEffect { run: SuspendedRun::new(Unanswerable), call }
             }
         }
+    }
+}
+
+impl Executor for Replaying {
+    fn compile(&self, bundle_digest: Digest, _: &[u8]) -> Result<BundleCode, String> {
+        let mut compiled = self.compiled.lock().unwrap_or_else(PoisonError::into_inner);
+        if !compiled.contains(&bundle_digest) {
+            compiled.push(bundle_digest);
+        }
+        drop(compiled);
+
+        Ok(BundleCode::new(ReplayingBundle))
     }
 }
 
@@ -502,15 +501,6 @@ impl Holding {
     /// How many jobs it holds.
     fn count(&self) -> usize {
         self.held().len()
-    }
-
-    /// Runs the job it was handed first of those it holds.
-    fn let_go_first(&self) {
-        let first = self.held().pop_front();
-        let Some((id, of, job)) = first else {
-            panic!("a job is held");
-        };
-        self.inline.start(id, of, job);
     }
 
     /// Runs the job it was handed first of those it holds, a sleep, on a timer whose every time has come: so the

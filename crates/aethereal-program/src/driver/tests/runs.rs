@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::{BundleManifest, ReadError, read_manifest};
-use aethereal_actor::Entry as Logged;
+use aethereal_actor::{Entry as Logged, Table, path};
 use aethereal_journal::{ArtifactRead, ReadArtifact, ReadSchema, SchemaRead};
 use core::any;
 
@@ -94,28 +94,26 @@ fn a_pure_programs_result_is_reused_without_running_it_and_a_sampled_ones_or_a_f
     let entries = log(&mut harness)?;
     let reuse = Memoized { program, input: input.erase(), result: doubled_ref(6).erase(), of: Seq::new(2) };
     assert_eq!(memoized(&entries), vec![(Seq::new(4), Cause::Entry(Seq::new(3)), reuse)]);
-    assert_eq!(count::<StartRun>(&reused), 0);
+    assert_eq!(count::<CompileBundle>(&reused), 0);
 
-    let mut starts = 0;
     let sampled = summing(&[1]).0;
     for _ in 0..2 {
         commit(&mut harness, &sampled)?;
-        starts += count::<StartRun>(&settle(&mut harness));
+        assert_eq!(count::<CompileBundle>(&settle(&mut harness)), 0);
     }
     let (failing, failing_program, failing_input) = requesting::<Failing>(&bundle(), 1);
     commit(&mut harness, &failing)?;
-    starts += count::<StartRun>(&settle(&mut harness));
+    settle(&mut harness);
     let mut failing_again = Batch::new();
     let request = Requested { program: failing_program, input: failing_input.erase() };
     assert_eq!(failing_again.event(&request, Cause::Seed), Ok(()));
     commit(&mut harness, &failing_again)?;
-    starts += count::<StartRun>(&settle(&mut harness));
+    settle(&mut harness);
 
     let entries = log(&mut harness)?;
     assert_eq!(transitions(&entries).len(), 3, "each sampled run commits its own transition");
     assert_eq!(faults(&entries).len(), 2, "each failing run fails anew");
     assert_eq!(memoized(&entries).len(), 1);
-    assert_eq!(starts, 4, "each sampled or failing run starts once");
 
     Ok(())
 }
@@ -164,11 +162,11 @@ fn a_call_is_answered_as_its_request_ends_and_a_bundle_is_described_from_its_sec
 
 #[test]
 fn an_executor_without_the_bundle_compiled_is_handed_its_bytes_once() -> Result<(), Unheard> {
-    // Catches a driver that hands the bundle on every start, or never, so an executor that has not compiled it fails.
+    // Catches a driver that compiles a bundle on every run rather than caching its compiled code handle once.
     let mut harness = fresh()?;
     let (batch, program, _) = requesting::<Double>(&bundle(), 3);
     commit(&mut harness, &batch)?;
-    assert_eq!(count::<StartRun>(&settle(&mut harness)), 2, "a start, and a start again handed the bundle");
+    assert_eq!(count::<CompileBundle>(&settle(&mut harness)), 1, "the bundle compiles once on its first run");
 
     let mut other = Batch::new();
     let staged = other.stage(&Number { value: 5 });
@@ -178,7 +176,7 @@ fn an_executor_without_the_bundle_compiled_is_handed_its_bytes_once() -> Result<
     assert_eq!(other.event(&Requested { program, input: five.erase() }, Cause::Seed), Ok(()));
     commit(&mut harness, &other)?;
 
-    assert_eq!(count::<StartRun>(&settle(&mut harness)), 1);
+    assert_eq!(count::<CompileBundle>(&settle(&mut harness)), 0, "subsequent runs reuse the cached BundleCode");
     assert_eq!(transitions(&log(&mut harness)?).len(), 2);
 
     Ok(())
@@ -202,22 +200,35 @@ fn an_output_that_breaks_what_a_programs_must_hold_to_commits_as_a_fault() -> Re
 
 #[test]
 fn a_run_that_asks_for_an_effect_is_let_go_and_fails() -> Result<(), Unheard> {
-    // Catches a suspended run the driver keeps once it refuses its effect, holding what the run holds for the driver's
-    // life.
+    // Catches a suspended run kept alive after its effect is refused, or a ProgramRun child left running after fault.
     let mut harness = fresh()?;
     commit(&mut harness, &requesting::<Effect>(&bundle(), 1).0)?;
+    let run_path = path::<ProgramRun>(1);
+    let mut seated = None;
+    for _ in 0..64 {
+        harness.step();
+        if seated.is_none() {
+            seated = Table::resolve(Steps::engine(harness.host()).table(), run_path.names());
+        }
+    }
     settle(&mut harness);
 
     assert_eq!(the_fault(&log(&mut harness)?, 1).reason, FaultReason::DisallowedEffect);
-    let driver = harness.root::<Driver>().seated();
-    let dropped: Vec<String> = Steps::engine(harness.host())
-        .log(driver)
-        .filter_map(|entry| match entry {
-            Logged::Dropped(name) => Some(name.to_string()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(dropped, [any::type_name::<SuspendedRun>()]);
+    let engine = Steps::engine(harness.host());
+    assert!(Table::resolve(engine.table(), run_path.names()).is_none(), "ProgramRun closes after faulting");
+    if let Some(run_seat) = seated {
+        let dropped: Vec<String> = engine
+            .log(run_seat)
+            .filter_map(|entry| match entry {
+                Logged::Dropped(name) => Some(name.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            dropped.iter().any(|name| name == any::type_name::<SuspendedRun>()),
+            "ProgramRun drops SuspendedRun when refusing an effect, saw {dropped:?}"
+        );
+    }
 
     Ok(())
 }

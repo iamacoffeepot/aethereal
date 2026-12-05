@@ -76,19 +76,21 @@ fn reason(step: &ExecutionStep) -> FaultReason {
 }
 
 #[test]
-fn a_bundle_not_kept_is_asked_for_once_and_kept_for_the_runs_after() {
-    // Catches an executor that runs nothing until handed bytes every time, which reads the bundle from the journal on
-    // every run, or one that claims a module it never compiled.
+fn a_bundle_is_compiled_once_and_reused_across_runs() {
+    // Catches an executor whose compiled bundle handle cannot be shared and instantiated across repeated runs.
     let executor = executor();
     let wasm = wasm();
     let digest = Digest::of(&wasm);
     let input = Number { value: 4 };
-    let unkept = executor.start(digest, None, request::<Double>(&input), LIMITS);
-    assert!(matches!(unkept, ExecutionStep::NeedBundle), "{unkept:?}");
-    let handed = executor.start(digest, Some(&wasm), request::<Double>(&input), LIMITS);
-    assert_eq!(result::<Doubled>(&handed), Doubled { value: 8 });
-    let kept = executor.start(digest, None, request::<Double>(&input), LIMITS);
-    assert_eq!(result::<Doubled>(&kept), Doubled { value: 8 });
+    let Ok(bundle) = executor.compile(digest, &wasm) else {
+        panic!("the guest bundle compiles");
+    };
+    let first = bundle.start(request::<Double>(&input), LIMITS);
+    assert_eq!(result::<Doubled>(&first), Doubled { value: 8 });
+    let shared = bundle.clone();
+    let second = shared.start(request::<Double>(&input), LIMITS);
+    assert_eq!(result::<Doubled>(&second), Doubled { value: 8 });
+    drop(bundle);
 }
 
 #[test]
@@ -102,14 +104,17 @@ fn a_suspended_run_resumes_to_its_result_and_one_let_go_frees_its_instance() {
     };
     let wasm = wasm();
     let digest = Digest::of(&wasm);
+    let Ok(bundle) = executor.compile(digest, &wasm) else {
+        panic!("the guest bundle compiles");
+    };
     let numbers: Vec<(Ref<Number>, Vec<u8>)> = [1, 2].iter().map(|&value| staged(&Number { value })).collect();
     let input = Numbers { numbers: numbers.iter().map(|(reference, _)| *reference).collect() };
 
     // The pool holds two instances for a driver of one run in flight, and one for the one it holds suspended: all
     // three are taken by these runs, suspended.
-    let first = executor.start(digest, Some(&wasm), request::<SumRefs>(&input), LIMITS);
-    let second = executor.start(digest, None, request::<SumRefs>(&input), LIMITS);
-    let suspended = executor.start(digest, None, request::<SumRefs>(&input), LIMITS);
+    let first = bundle.start(request::<SumRefs>(&input), LIMITS);
+    let second = bundle.start(request::<SumRefs>(&input), LIMITS);
+    let suspended = bundle.start(request::<SumRefs>(&input), LIMITS);
     let (
         ExecutionStep::NeedRead { run: first, targets },
         ExecutionStep::NeedRead { run: second, .. },
@@ -120,11 +125,11 @@ fn a_suspended_run_resumes_to_its_result_and_one_let_go_frees_its_instance() {
     };
     let erased: Vec<ErasedRef> = input.numbers.iter().map(|reference| reference.erase()).collect();
     assert_eq!(targets, erased);
-    let full = executor.start(digest, None, request::<SumRefs>(&input), LIMITS);
+    let full = bundle.start(request::<SumRefs>(&input), LIMITS);
     assert_eq!(reason(&full), FaultReason::Failed);
 
     drop(second);
-    let third = executor.start(digest, None, request::<SumRefs>(&input), LIMITS);
+    let third = bundle.start(request::<SumRefs>(&input), LIMITS);
     assert!(matches!(third, ExecutionStep::NeedRead { .. }), "{third:?}");
     let artifacts = ResumeInput::Artifacts(numbers.into_iter().map(|(_, bytes)| Some(bytes)).collect());
     let report = result::<Report>(&first.resume(artifacts));
@@ -137,8 +142,11 @@ fn a_run_whose_module_starts_larger_than_its_limit_is_out_of_memory() {
     // Catches an instance refused its first memory read as any failure, rather than as the run's memory bound.
     let executor = executor();
     let wasm = wasm();
+    let Ok(bundle) = executor.compile(Digest::of(&wasm), &wasm) else {
+        panic!("the guest bundle compiles");
+    };
     let limits = ExecutionLimits { memory_limit_bytes: 1 << 16, ..LIMITS };
-    let step = executor.start(Digest::of(&wasm), Some(&wasm), request::<Double>(&Number { value: 1 }), limits);
+    let step = bundle.start(request::<Double>(&Number { value: 1 }), limits);
     assert_eq!(reason(&step), FaultReason::OutOfMemory);
 }
 
@@ -190,7 +198,10 @@ fn a_module_that_breaks_the_boundary_is_invalid_and_the_host_reads_nothing_past_
         ),
     ];
     for wasm in broken {
-        let step = executor.start(Digest::of(&wasm), Some(&wasm), request::<Double>(&Number { value: 1 }), LIMITS);
-        assert_eq!(reason(&step), FaultReason::BundleInvalid, "{step:?}");
+        let outcome = match executor.compile(Digest::of(&wasm), &wasm) {
+            Ok(bundle) => bundle.start(request::<Double>(&Number { value: 1 }), LIMITS),
+            Err(detail) => ExecutionStep::Fault { reason: FaultReason::BundleInvalid, detail },
+        };
+        assert_eq!(reason(&outcome), FaultReason::BundleInvalid, "{outcome:?}");
     }
 }

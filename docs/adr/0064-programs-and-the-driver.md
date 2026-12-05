@@ -21,7 +21,7 @@ What is already decided and leaned on here:
 
 ## Decision
 
-**A new crate, `aethereal-program`, defines content-addressed, typed WebAssembly computations (`Program`s) and the singleton root actor (`Driver`) that executes them off the step thread through a `Runner::Cpu` host service (`Executor`). Programs are not actors: they are stateless, unaddressable WASM modules with zero host imports, a three-export resumable ABI, and a compile-time `aethereal.programs` manifest section. Every invocation is requested and finalized in `Journal` (`Requested` → `Transition` | `Memoized` | `Fault`), with deterministic `Pure` runs memoized by `(ProgramRef, input)` and `Sampled` runs reserved for mediated host capabilities.**
+**A new crate, `aethereal-program`, defines content-addressed, typed WebAssembly computations (`Program`s), the singleton root coordinator (`Driver`), and per-invocation child actors (`ProgramRun`) that step isolated Wasmtime instances directly on the engine's actor worker threads. Only one-time bundle compilation runs off-step on `Runner::Compute` through the host `Executor` service (`CompileBundle` → `BundleCode`). Program modules themselves remain stateless, zero-import WASM with a three-export resumable ABI and a compile-time `aethereal.programs` manifest section. Every invocation is requested and finalized in `Journal` (`Requested` → `Transition` | `Memoized` | `Fault`), with deterministic `Pure` runs memoized by `(ProgramRef, input)` and `Sampled` runs reserved for mediated host capabilities.**
 
 ### 1. Crate layout and zero-dependency guest path
 
@@ -30,7 +30,7 @@ A `.wasm` program crate must compile quickly without pulling in `aethereal-actor
 - **`aethereal-journal` `actor` feature:** Gate `Journal`, `Vault`, `mail`, `jobs`, `settings`, and the `ActorsWriter`/`WithinWriter` `Cite` impls behind a default-on `actor` feature (`default = ["actor"]`). With `default-features = false`, `aethereal-journal` is `#![no_std]` + `alloc` depending solely on `aethereal-data`.
 - **`aethereal-program` (`#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`):**
   - **Core (always enabled, depends only on `aethereal-data` and `aethereal-journal` with `default-features = false`):** execution vocabulary and Journal event kinds, pure `Memo` and `Pending` folds, the `Program` authoring trait and `Env`, the single-threaded future poll runner, `Step`/`ResumeInput` wire types, `BundleManifest` and a pure-Rust WASM custom-section scanner, output reachability verification, and the `bundle!(...)` registration macro.
-  - **Driver (`driver` feature, default-on on host; disabled in `.wasm` guests):** the `Executor` host service trait, `DriverSettings`/`DriverConfig`, `Driver` singleton root actor, `Runner::Cpu` jobs, and `Driver` actor mail (`Call`, `DescribeBundle`).
+  - **Driver (`driver` feature, default-on on host; disabled in `.wasm` guests):** the `Executor` / `CompiledBundle` / `BundleCode` / `SuspendedRun` seams, `DriverSettings`/`DriverConfig`, `Driver` singleton root coordinator, `ProgramRun` instanced child actor, one-time `CompileBundle` job on `Runner::Compute`, and `Driver` actor mail (`Call`, `DescribeBundle`, `RegisterCapability`).
 - **Native Wasmtime `Executor` in `aethereal-chassis-headless`** (`cfg(not(target_arch = "wasm32"))`): implements `Executor` using Wasmtime with per-run fuel and memory limits, a compiled-module cache keyed by `Digest`, and detached `Send` stores across yields. `aethereal-program` itself compiles cleanly for `wasm32-unknown-unknown` as both host and guest.
 
 ### 2. Program identity, modes, and Journal event kinds
@@ -237,11 +237,15 @@ Native Wasmtime implementation in `aethereal-chassis-headless`:
   1. Sends `Listen` to `Journal` and pages `ReadEntries` from `Seq::ZERO` to current head, folding into `Memo` and `Pending`.
   2. For any entry still in `Pending` at head, appends one `Batch` of `Fault { reason: Interrupted }` (`Cause::Entry(req_seq)`), then enters `Phase::Ready`.
 - **Journal-driven dispatch:**
-  - On `Advanced { head }`, pages new entries, updates `Memo` and `Pending`, and enqueues newly seen `Requested` entries (bounded by `most_concurrent_runs`, FIFO overflow queue).
+  - On `Advanced { head }`, pages new entries, updates `Memo` and `Pending`, and enqueues newly seen `Requested` entries (bounded by `most_concurrent_runs + most_suspended_runs` live runs, FIFO overflow queue).
   - For each dispatched `Requested`:
-    1. Reads/caches the bundle's `BundleManifest` (from `Journal::ReadArtifact` if not already known), checking `BundleMissing` / `BundleInvalid` / `UnknownProgram` / `InputType`.
-    2. If `Mode::Pure` and `Memo` already has `(program, input) -> (of, result)`, appends `Memoized { program, input, result, of }` (`Cause::Entry(req_seq)`) with zero CPU jobs.
-    3. Otherwise fetches `input`'s plain bytes from `Journal`, submits `StartRun` on `Runner::Cpu`, loops on `NeedRead` (fanning `targets` out concurrently to `Journal::ReadArtifact`, optionally backed by an immutable content-addressed LRU cache → `ResumeRun`), verifies `Done` via `verify_output`, and commits `Transition` (or `Fault`) to `Journal`, retrying on `Appended::HeadMoved`.
+    1. Reads and caches the bundle's `BundleManifest` (from `Journal::ReadArtifact` if not already known), checking `BundleMissing` / `BundleInvalid` / `UnknownProgram` / `InputType`.
+    2. If `Mode::Pure` and `Memo` already has `(program, input) -> (of, result)`, appends `Memoized { program, input, result, of }` (`Cause::Entry(req_seq)`) with no compilation or spawn.
+    3. Otherwise compiles the bundle once via `CompileBundle` on `Runner::Compute` (returning a shareable `Handle<BundleCode>` cached by digest on `Driver`), clones the `BundleCode` into a new `ProgramRun` child actor keyed by `req_seq` under `Driver`, and watches it (`turn.watch`).
+  - Inside `ProgramRun` (running on its own partition and actor worker thread):
+    1. `begin` keeps `Handle<BundleCode>` and asks `Journal` for the input artifact (zero WASM in `Driver`'s turn so spawn bursts spread across partitions).
+    2. On `ArtifactRead`, instantiates an isolated Wasmtime store from `BundleCode` and steps it directly on the actor worker thread; subsequent yields resume in place via `turn.open(&mut run)?.resume_in_place(...)`, dropping the inner store immediately on `Done` or `Fault`.
+    3. Fans out `NeedRead` directly to `Journal::ReadArtifact`, serves `ClockNow` and past-deadline `ClockUntil` inline in-turn, runs future `ClockUntil` waits on `Runner::Io` (`Sleep`), asks registered `EffectHandler` actors directly, verifies `Done` via `verify_output`, packs the terminal batch, sends `RunFinished` to `Driver`'s serialized append lane, and closes.
 - **Interactive actor mail (ADR-0062 clean):**
   - `Call { program: ProgramRef, input: ErasedRef, cause: Cause } -> Called`: appends `Requested` to `Journal` and replies once its terminal `Transition` / `Memoized` / `Fault` commits, a fault's detail as a `Utf8` blob.
   - `DescribeBundle { bundle: Ref<Blob> } -> BundleDescribed`: returns the `BundleManifest` (encoded in `Bytes`) without instantiating WASM, so agents, tools, and UIs can discover a bundle's programs and schemas.
@@ -307,23 +311,23 @@ pub enum EffectHandled {
 - It dials `Peer::Tls` alone, one connection per effect, so effects of many runs are served at once; asks the client one `Fetch`, carrying `SecretAuth`; and shuts the client once it answers. The client borrows the secret in the scope of the server dialed and scrubs the response (ADR-0067, §5): the handler never touches `SecretStore`, and neither it nor the program holds the secret's bytes.
 - A client that ends before answering is answered `Unanswered` by the engine, which the handler reads as `Failed`, so no run is stranded. When the engine has no room for a reply the effect is let go, which the driver reads as unanswered.
 
-#### Suspended runs and the two budgets
+#### Active run budget and shutdown
 
-A run waiting on a `ClockUntil` sleep or a handler gives up its place **in flight** (`most_concurrent_runs`) and takes a place **among the suspended** (`most_suspended_runs`), holding only its suspended store and no thread.
+Because each invocation is its own `ProgramRun` actor scheduled by the actor engine, a run sleeping on `ClockUntil` or awaiting an `EffectHandler` occupies no worker thread—only its seat and isolated Wasmtime store.
 
-- When the suspended places are full, the run keeps its place in flight until one frees. It is never failed for load.
-- An answered run waits for a place in flight. Freed places go first to answered runs (in the order answered), then to queued requests (in the order made). Resuming an answered run is what frees a place among the suspended for a run that waits in flight, so the two bounds never deadlock. Suspended runs and answered runs waiting to resume together stay within `most_suspended_runs`.
-- On `Stop`, every suspended, answered, and waiting run's handle is dropped and its pending sleep is cancelled. A late `Slept` or handler answer finds no run and is ignored.
+- `Driver` bounds live `ProgramRun` children to `most_concurrent_runs + most_suspended_runs`, matching Wasmtime's pooling allocator slots. Excess requests wait in FIFO order and spawn as active runs commit.
+- `Driver` watches every spawned `ProgramRun`; if a child ends unexpectedly before sending `RunFinished`, `Driver` commits a `Fault` so no request is stranded.
+- On `Stop`, `Driver` sends `CancelRun` to every active `ProgramRun` child (which drops its `Handle<SuspendedRun>` and closes, letting the engine cancel any pending `Sleep`) and answers waiting callers `Unavailable`.
 
 Program-to-program sub-calls (`env.call`) are intentionally omitted from v1. Composition across programs happens through callers or Reactors (ADR-0065).
 
 ## Consequences
 
-- **Non-blocking compute:** Heavy or looping programs never stall `aethereal-substrate` steps; fuel and memory limits turn runaway code into ordinary `Fault` entries.
+- **Actor-scheduled concurrency & cooperative yields:** Each invocation runs on the engine's partitioned, core-pinned actor workers with direct mailbox reads/effects and zero `Driver` fan-in; like UI and protocol actors, programs yield cooperatively via `Env` and offload genuinely heavy or blocking work to native effects/jobs, while fuel and memory limits contain runaway modules as ordinary `Fault` entries.
 - **Fast guest compiles & minimal ABI:** Program `.wasm` crates depend only on `#![no_std]` data/journal/program crates with zero host imports and zero actor runtime overhead, opening the door to non-Rust WASM authors later.
 - **Full provenance & memoization:** Every derived artifact links back to exact code hash, input hash, and `Cause`, while `Pure` runs skip redundant work automatically.
 - **Clean testing:** `Driver` tests run with an in-memory Rust `Executor` (fast, deterministic, `wasm32`-host compatible); `aethereal-chassis-headless` tests compile and execute real `.wasm` bundles under Wasmtime.
-- **Trade-off:** Introducing `Executor` adds a second Wasmtime usage beside `aethereal-chassis-headless`'s guest actor runtime. Keeping them separate is deliberate: guest actors need 28 engine imports and shared per-partition linear memory; programs need 0 imports, per-run isolated stores, fuel limits, and off-step execution.
+- **Trade-off:** Introducing `Executor` adds a second Wasmtime usage beside `aethereal-chassis-headless`'s guest actor runtime. Keeping them separate is deliberate: guest actors need engine imports and shared per-partition linear memory; programs need 0 imports, per-run isolated stores, and fuel/memory limits.
 
 ## Phased delivery
 
