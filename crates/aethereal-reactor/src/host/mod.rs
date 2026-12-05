@@ -13,12 +13,9 @@ mod tests;
 pub use executor::{
     CompiledReactorBundle, InPlaceReactionStep, LiveFold, LiveQuery, LiveView, OpenedView, ReactionLimits,
     ReactorBundleCode, ReactorExecutionStep, ReactorExecutor, ReactorNeed, SuspendedReaction, SuspendedReactor,
-    SuspendedViewFold, ViewExecutor, ViewFolded, ViewInstance, ViewLimits,
+    ViewExecutor, ViewInstance, ViewLimits,
 };
-pub use jobs::{
-    CompileReactorBundle, FoldView, Folded, InstanceQueried, OpenView, Opened, QueryInstance, ReactorBundleCompiled,
-    Replied, ResumeViewFold,
-};
+pub use jobs::{CompileReactorBundle, OpenView, Opened, ReactorBundleCompiled};
 pub use mail::{
     Advance, Deploy, DescribeReactorBundle, DescribeViewBundle, QueryView, ReactorBundleDescribed, Retire, Swap,
     ViewBundleDescribed, ViewFaulted, ViewQueried, ViewReached, ViewSwapped, ViewWarmed,
@@ -27,5 +24,5 @@ pub use root::{
     Appending, Asking, AskingView, Compiling, Fetching, Heading, Outcome, PagingLog, Reaction, ReactionConfig,
     ReactionFinished, Reactors, ReadingArtifact, StartReaction, Unfolded, Unheaded, Unput, ViewFailed,
 };
-pub use runner::{FetchingView, FoldingView, OpeningView, PagingView, QueryingView, ViewRunner, ViewRunnerConfig};
+pub use runner::{FetchingView, OpeningView, PagingView, ViewRunner, ViewRunnerConfig};
 pub use settings::{ReactorConfig, ReactorSettings, Unfit, ViewConfig};

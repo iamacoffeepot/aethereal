@@ -1,10 +1,11 @@
 //! A view's runner: the actor beneath the reactors' root that keeps one view, folds it as the root moves its barrier,
-//! answers its queries on its own partition, and warms and swaps in each new version of it (ADR-0065, §6).
+//! answers its queries directly on its own worker partition, and warms and swaps in each new version of it (ADR-0065,
+//! §6).
 
 mod version;
 
-use super::executor::{SuspendedViewFold, ViewInstance};
-use super::jobs::{Folded, InstanceQueried, Opened};
+use super::executor::ViewInstance;
+use super::jobs::Opened;
 use super::mail::{
     Advance, Deploy, QueryView, Retire, Swap, ViewFaulted, ViewQueried, ViewReached, ViewSwapped, ViewWarmed,
 };
@@ -21,10 +22,6 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem;
 
-/// The most queries one round hands its view: so the round's answer, a reply for each, stays far within what one
-/// piece of mail may carry however many queries wait, and the rest wait for the rounds after.
-pub(in crate::host) const MOST_QUERIES_PER_ROUND: usize = 64;
-
 /// What a view's runner is made from: its view's name, and what it runs its view within.
 #[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
 #[kind(name = "aether.reactor.view_runner_config")]
@@ -37,23 +34,19 @@ pub struct ViewRunnerConfig {
 
 /// A view's runner, at `/reactors/view/<name>` beneath [`Reactors`] (ADR-0065).
 ///
-/// It owns the view serving as a [`ViewInstance`] resource, and the fold of it suspended at a read as a
-/// [`SuspendedViewFold`], each given to the job on the compute runner that steps it and handed back in its answer: no
-/// lock holds a view. Told to [`Advance`] by the root, it reads the log up to the entry it is told, keeps those of the
-/// kinds the view's manifest subscribes to, folds them in batches of `catchup_batch_size`, reading what a fold cites
-/// from the journal, and tells the root it is [`ViewReached`]. It answers each [`QueryView`] from the view serving,
-/// the queries that come while a fold or a query is in flight waiting their turn, and those that come while a version
-/// warms with none serving waiting for it to serve. It answers [`NotDeployed`](ViewQueried::NotDeployed) while it has
-/// no version, and [`Faulted`](ViewQueried::Faulted) while its version has failed and none warms.
+/// Each deployed version opens once on the compute runner into a [`ViewInstance`] resource owned by this actor, which
+/// folds batches and answers queries directly in place on its worker thread. Told to [`Advance`] by the root, it reads
+/// the log up to the entry it is told in pages of `catchup_batch_size`, folds the matching entries inline (reading any
+/// cited artifacts directly from the journal), and tells the root it is [`ViewReached`]. It answers each [`QueryView`]
+/// inline from the serving version when idle, queuing queries only while a page or artifact read is in flight or while
+/// a first version opens and warms.
 ///
 /// The first version it is told to [`Deploy`] serves once it has folded up to the entry the deployment pinned, however
-/// far the root has moved its target since, so a log that keeps growing does not keep it warming. Told to deploy another
-/// version while one serves, it warms the new one beside it from the log's start, the one serving still folding and
-/// answering, and once the new one has folded as far as the one serving it tells the root it is [`ViewWarmed`]. When
-/// the root says to [`Swap`], it pins the cutover, the furthest entry either is already bound to reach, folds both up to
-/// it and no further, and swaps the new one in at it, letting the old go, in one turn. A version that fails as it warms
-/// beside one serving is let go and recorded, the one serving staying; one superseded as it warms is let go at once,
-/// what its jobs answer later ignored by its generation.
+/// far the root has moved its target since, so a log that keeps growing does not keep it warming. Told to deploy
+/// another version while one serves, it warms the new one beside it from the log's start, the one serving still folding
+/// and answering, and once the new one has folded as far as the one serving it tells the root it is [`ViewWarmed`].
+/// When the root says to [`Swap`], it pins the cutover, the furthest entry either is already bound to reach, folds both
+/// up to it and no further, and swaps the new one in at it, letting the old go, in one turn.
 #[derive(Bound)]
 #[kind(name = "aether.reactor.view_runner")]
 pub struct ViewRunner {
@@ -70,22 +63,10 @@ pub struct ViewRunner {
     swap: Order,
     /// The queries waiting for the version serving, in the order asked.
     queries: VecDeque<Waiting>,
-    /// Which the version serving starts next when it is home, behind its target, and queries wait.
-    next_turn: NextTurn,
     /// Whether the root has told it what to run yet.
     lifecycle: Lifecycle,
     /// The generation of the next version.
     next: u64,
-}
-
-/// Which work the version serving starts next when it could start either: so a view catching up while queries keep
-/// coming answers between its batches and still folds one between its rounds, neither starving the other.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-enum NextTurn {
-    /// A round of the queries waiting.
-    Queries,
-    /// A batch of the log.
-    Fold,
 }
 
 /// Whether the root has told a runner what to run: it spawns the runner and tells it to [`Deploy`] in one turn, but
@@ -140,7 +121,7 @@ struct Waiting {
 struct Version {
     view: ViewRef,
     subscribes: Vec<KindKey>,
-    /// Its own, so what a job of a version let go answers is told apart from what one of its successor does.
+    /// Its own, so what a job or read of a version let go answers is told apart from what one of its successor does.
     generation: u64,
     /// The furthest entry it has folded.
     at: Seq,
@@ -161,20 +142,14 @@ enum Told {
 /// Where a version's instance stands.
 #[derive(Bound)]
 enum Stage {
-    /// It is being opened.
+    /// It is being opened on the compute runner.
     Opening,
     /// It is home, with nothing in flight.
     Idle { instance: Handle<ViewInstance> },
     /// It is home while a page of the log is read for it.
     Paging { instance: Handle<ViewInstance> },
-    /// A batch up to `through` is being folded into it.
-    Folding { through: Seq },
     /// Its fold of a batch up to `through` waits for its reads of `targets`, each answered into its slot.
-    Reading { fold: Handle<SuspendedViewFold>, through: Seq, targets: Vec<ErasedRef>, slots: Vec<Read> },
-    /// Its fold of a batch up to `through` is resumed with what it read.
-    Resuming { through: Seq },
-    /// It answers the queries these hold, in order.
-    Querying { held: Vec<Held<ViewQueried>> },
+    Reading { instance: Handle<ViewInstance>, through: Seq, targets: Vec<ErasedRef>, slots: Vec<Read> },
     /// It failed, and holds nothing.
     Faulted,
 }
@@ -208,26 +183,12 @@ pub struct PagingView {
     pub generation: u64,
 }
 
-/// What a runner keeps for a fold, or its resumption, of the version `generation`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.reactor.folding_view")]
-pub struct FoldingView {
-    pub generation: u64,
-}
-
 /// What a runner keeps for the `index`th read of the round of a fold of the version `generation`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.reactor.fetching_view")]
 pub struct FetchingView {
     pub generation: u64,
     pub index: u32,
-}
-
-/// What a runner keeps for a round of queries of the version `generation`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.reactor.querying_view")]
-pub struct QueryingView {
-    pub generation: u64,
 }
 
 #[actor(parent = Reactors, key = ViewName, depends(Journal))]
@@ -242,7 +203,6 @@ impl ViewRunner {
             warming: Slot::Empty,
             swap: Order::Unordered,
             queries: VecDeque::new(),
-            next_turn: NextTurn::Queries,
             lifecycle: Lifecycle::AwaitingDeploy,
             next: 0,
         })
@@ -339,17 +299,6 @@ impl ViewRunner {
     }
 
     #[answer]
-    fn folded(
-        &mut self,
-        (answered, FoldingView { generation }): (Answered<Folded>, FoldingView),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.fold_stepped(generation, answered, turn)?;
-
-        self.pump(turn)
-    }
-
-    #[answer]
     fn fetched(
         &mut self,
         (answered, FetchingView { generation, index }): (Answered<ArtifactRead>, FetchingView),
@@ -360,17 +309,6 @@ impl ViewRunner {
             Answered::No(_) => ArtifactRead::Failed,
         };
         self.artifact_read(generation, index, read, turn)?;
-
-        self.pump(turn)
-    }
-
-    #[answer]
-    fn queried(
-        &mut self,
-        (answered, QueryingView { generation }): (Answered<InstanceQueried>, QueryingView),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.answered(generation, answered, turn)?;
 
         self.pump(turn)
     }
@@ -389,12 +327,12 @@ impl Slot {
 
 impl Version {
     /// The furthest entry it is bound to reach before it stops, given the target `target`: the end of the batch it
-    /// folds, or the target while a page is read for it, which reads on towards it.
+    /// reads for, or the target while a page is read for it, which reads on towards it.
     fn horizon(&self, target: Seq) -> Seq {
         match self.stage {
-            Stage::Folding { through } | Stage::Reading { through, .. } | Stage::Resuming { through } => through,
+            Stage::Reading { through, .. } => through,
             Stage::Paging { .. } => target,
-            Stage::Idle { .. } | Stage::Querying { .. } | Stage::Opening | Stage::Faulted => self.at,
+            Stage::Idle { .. } | Stage::Opening | Stage::Faulted => self.at,
         }
     }
 
@@ -445,8 +383,8 @@ impl ViewRunner {
         }
     }
 
-    /// Which version is of the generation `generation`: none when it has been let go, so what its job answers is
-    /// ignored, and any resource the answer hands dropped with it.
+    /// Which version is of the generation `generation`: none when it has been let go, so what its job or read answers
+    /// is ignored, and any resource the answer hands dropped with it.
     fn role(&self, generation: u64) -> Option<Role> {
         let is = |slot: &Slot| matches!(slot, Slot::Held(version) if version.generation == generation);
         if is(&self.live) {
@@ -459,7 +397,7 @@ impl ViewRunner {
         None
     }
 
-    /// Swaps in the version warming when it is due, tells the root how far the view serving has folded, and starts the
+    /// Swaps in the version warming when it is due, tells the root how far the view serving has folded, and runs the
     /// work each version is free for: in that order, so the queries a version warming held are answered by it on the
     /// turn it serves, and no query delays telling the root the view reached its target.
     fn pump(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -482,7 +420,7 @@ impl ViewRunner {
             Slot::Held(live) => match live.stage {
                 Stage::Faulted => true,
                 Stage::Idle { .. } => live.at == self.target,
-                _ => false,
+                Stage::Opening | Stage::Paging { .. } | Stage::Reading { .. } => false,
             },
             Slot::Empty => matches!(self.warming, Slot::Empty),
         };
@@ -531,8 +469,8 @@ impl ViewRunner {
             turn.to(parent).send(&ViewWarmed { name, view })?;
         }
 
-        // The one serving swaps out only between its own folds and queries, and at the cutover, so no answer is given
-        // from a state the root did not see both at.
+        // The one serving swaps out only between its own folds, and at the cutover, so no answer is given from a state
+        // the root did not see both at.
         let Order::Ordered { view: ordered, cutover } = swap else {
             return Ok(());
         };
@@ -561,9 +499,8 @@ impl ViewRunner {
         Ok(())
     }
 
-    /// Lets go of the version `role` names, and of whatever it holds: given and carried by no mail, its instance or
-    /// suspended fold is dropped as the turn ends (ADR-0010). The queries a version serving was answering are answered
-    /// that it is not deployed.
+    /// Lets go of the version `role` names, and of whatever it holds: given and carried by no mail, its instance is
+    /// dropped as the turn ends (ADR-0010).
     fn release(&mut self, role: Role, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let slot = match role {
             Role::Live => &mut self.live,
@@ -573,7 +510,7 @@ impl ViewRunner {
             return Ok(());
         };
 
-        drop_stage(version.stage, &ViewQueried::NotDeployed, turn)
+        drop_stage(version.stage, turn)
     }
 
     /// The version `role` names failed at `entry`, for `reason`: it holds nothing more, and the root is told. One
@@ -595,7 +532,7 @@ impl ViewRunner {
         };
         let view = version.view;
         let stage = mem::replace(&mut version.stage, Stage::Faulted);
-        drop_stage(stage, &ViewQueried::Faulted, turn)?;
+        drop_stage(stage, turn)?;
 
         if role == Role::Warming {
             let failed = mem::replace(&mut self.warming, Slot::Empty);
@@ -622,21 +559,13 @@ impl ViewRunner {
     }
 }
 
-/// Lets go of whatever `stage` holds, and answers the queries it was answering `on_cancel`.
-fn drop_stage(stage: Stage, on_cancel: &ViewQueried, turn: &mut Turn<'_, ViewRunner>) -> Result<(), Fault> {
+/// Lets go of whatever resource handle `stage` holds.
+fn drop_stage(stage: Stage, turn: &mut Turn<'_, ViewRunner>) -> Result<(), Fault> {
     match stage {
-        Stage::Idle { instance } | Stage::Paging { instance } => {
+        Stage::Idle { instance } | Stage::Paging { instance } | Stage::Reading { instance, .. } => {
             let _ = turn.give(instance)?;
         }
-        Stage::Reading { fold, .. } => {
-            let _ = turn.give(fold)?;
-        }
-        Stage::Querying { held } => {
-            for held in held {
-                turn.answer(held, on_cancel)?;
-            }
-        }
-        Stage::Opening | Stage::Folding { .. } | Stage::Resuming { .. } | Stage::Faulted => {}
+        Stage::Opening | Stage::Faulted => {}
     }
 
     Ok(())

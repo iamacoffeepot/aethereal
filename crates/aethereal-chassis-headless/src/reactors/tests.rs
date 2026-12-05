@@ -11,10 +11,10 @@ use aethereal_journal::{Batch, Cause, Entry, Journaled, Seq};
 use aethereal_program::decode;
 use aethereal_reactor::section::{reactor, view};
 use aethereal_reactor::{
-    DeclaredReactor, DeclaredView, LiveQuery, OpenedView, REACTOR_SECTION_NAME, ReactionLimits, Reactor,
+    DeclaredReactor, DeclaredView, LiveFold, LiveQuery, OpenedView, REACTOR_SECTION_NAME, ReactionLimits, Reactor,
     ReactorExecutionStep, ReactorExecutor, ReactorFaultReason, ReactorName, ReactorNeed, ReactorResume,
-    ReactorSettings, ReactorStart, VIEW_SECTION_NAME, View, ViewExecutor, ViewFaultReason, ViewFolded, ViewInstance,
-    ViewLimits, ViewName, ViewQueryCall, ViewQueryReply,
+    ReactorSettings, ReactorStart, VIEW_SECTION_NAME, View, ViewExecutor, ViewFaultReason, ViewInstance, ViewLimits,
+    ViewName, ViewQueryCall, ViewQueryReply,
 };
 use std::{fs, iter};
 
@@ -104,14 +104,6 @@ fn totalled(view: &mut ViewInstance) -> Totalled {
     from_bare(&payload)
 }
 
-/// The instance a fold that finished came to.
-fn done(folded: ViewFolded) -> ViewInstance {
-    let ViewFolded::Done(view) = folded else {
-        panic!("the fold finishes, not {folded:?}");
-    };
-    view
-}
-
 #[test]
 fn a_view_opens_by_its_name_folds_and_answers_and_one_its_bundle_lacks_is_unknown() {
     // Catches a view opened whatever its name, the guest's own refusal read as a failure rather than as a name the
@@ -123,7 +115,7 @@ fn a_view_opens_by_its_name_folds_and_answers_and_one_its_bundle_lacks_is_unknow
 
     let mut ledger = open(&executor, &wasm, LEDGER, VIEW_LIMITS);
     assert_eq!(totalled(&mut ledger), Totalled { total: 0, doubled: 0 });
-    let mut ledger = done(ledger.fold_batch(entries(1, &[Bump { by: 3 }, Bump { by: 4 }])));
+    assert_eq!(ledger.fold_batch(entries(1, &[Bump { by: 3 }, Bump { by: 4 }])), LiveFold::Done);
     assert_eq!(totalled(&mut ledger), Totalled { total: 7, doubled: 0 });
     assert_eq!(ledger.snapshot(), None);
 }
@@ -131,11 +123,11 @@ fn a_view_opens_by_its_name_folds_and_answers_and_one_its_bundle_lacks_is_unknow
 /// Whether a ledger opened with `fuel` for each call opens and folds `batch`.
 fn folds_within(executor: &WasmViewExecutor, wasm: &[u8], batch: &[Entry], fuel: u64) -> bool {
     let limits = ViewLimits { fuel_per_call: fuel, ..VIEW_LIMITS };
-    let OpenedView::Ready(view) = executor.open(Digest::of(wasm), wasm, LEDGER, limits) else {
+    let OpenedView::Ready(mut view) = executor.open(Digest::of(wasm), wasm, LEDGER, limits) else {
         return false;
     };
 
-    matches!(view.fold_batch(batch.to_vec()), ViewFolded::Done(_))
+    view.fold_batch(batch.to_vec()) == LiveFold::Done
 }
 
 #[test]
@@ -160,7 +152,7 @@ fn each_call_of_a_view_is_given_its_fuel_afresh() {
 
     let mut ledger = open(&executor, &wasm, LEDGER, ViewLimits { fuel_per_call: enough, ..VIEW_LIMITS });
     for _ in 0..8 {
-        ledger = done(ledger.fold_batch(batch.clone()));
+        assert_eq!(ledger.fold_batch(batch.clone()), LiveFold::Done);
     }
     assert_eq!(totalled(&mut ledger), Totalled { total: 48, doubled: 0 });
 }
@@ -177,9 +169,9 @@ fn a_view_that_burns_its_fuel_outgrows_its_memory_or_traps_is_told_apart() {
         (Hoarding::NAME, ViewFaultReason::OutOfMemory),
         (Panicking::NAME, ViewFaultReason::Trapped),
     ] {
-        let view = open(&executor, &wasm, name, limits);
+        let mut view = open(&executor, &wasm, name, limits);
         let folded = view.fold_batch(entries(5, &[Poke]));
-        let ViewFolded::Fault { reason, entry, .. } = folded else {
+        let LiveFold::Fault { reason, entry, .. } = folded else {
             panic!("the view {name} fails, not {folded:?}");
         };
         assert_eq!((reason, entry), (expected, Seq::new(5)), "the view {name}");
