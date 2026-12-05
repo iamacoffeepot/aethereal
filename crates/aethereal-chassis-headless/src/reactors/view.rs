@@ -7,8 +7,8 @@ use aethereal_data::Digest;
 use aethereal_journal::{Entry, Seq};
 use aethereal_program::FaultError;
 use aethereal_reactor::{
-    LiveFold, LiveView, OpenedView, ReactorSettings, ViewExecutor, ViewFaultReason, ViewFoldResume, ViewFoldStep,
-    ViewInstance, ViewLimits, ViewName, ViewOpened, ViewQueryReply,
+    LiveFold, LiveQuery, LiveView, OpenedView, ReactorSettings, ViewExecutor, ViewFaultReason, ViewFoldResume,
+    ViewFoldStep, ViewInstance, ViewLimits, ViewName, ViewOpened,
 };
 use std::num::NonZeroUsize;
 use wasmtime::{Engine, TypedFunc};
@@ -72,15 +72,6 @@ struct WasmView {
     /// The first entry of the batch it folds last: where a fold that halts is said to have failed, as the module cannot
     /// say which of its entries it halted on.
     folding: Seq,
-    health: Health,
-}
-
-/// Whether a view's instance may be called again.
-enum Health {
-    /// It may.
-    Sound,
-    /// A query of it halted: its state may be half-changed, so it folds and answers nothing more.
-    Halted { reason: ViewFaultReason, detail: String },
 }
 
 impl WasmView {
@@ -100,10 +91,7 @@ impl WasmView {
                 let fold = boundary.export(VIEW_FOLD)?;
                 let resume = boundary.export(VIEW_RESUME)?;
                 let query = boundary.export(VIEW_QUERY)?;
-                Ok((
-                    opened,
-                    Self { boundary, fold, resume, query, fuel_per_call, folding: Seq::ZERO, health: Health::Sound },
-                ))
+                Ok((opened, Self { boundary, fold, resume, query, fuel_per_call, folding: Seq::ZERO }))
             });
 
         match opened {
@@ -134,9 +122,6 @@ impl WasmView {
 impl LiveView for WasmView {
     fn fold_batch(&mut self, entries: Vec<Entry>) -> LiveFold {
         self.folding = entries.first().map_or(Seq::ZERO, |entry| entry.seq);
-        if let Health::Halted { reason, detail } = &self.health {
-            return LiveFold::Fault { reason: *reason, entry: self.folding, detail: detail.clone() };
-        }
 
         let fold = self.fold.clone();
         let step = self.boundary.refuel(self.fuel_per_call).and_then(|()| self.boundary.exchange(&fold, &entries));
@@ -152,20 +137,17 @@ impl LiveView for WasmView {
         self.folded(step)
     }
 
-    fn query(&mut self, query: &[u8]) -> ViewQueryReply {
-        if let Health::Halted { detail, .. } = &self.health {
-            return ViewQueryReply::Fault(detail.clone());
-        }
-
+    fn query(&mut self, query: &[u8]) -> LiveQuery {
         let export = self.query.clone();
         let reply =
             self.boundary.refuel(self.fuel_per_call).and_then(|()| self.boundary.exchange_bytes(&export, query));
+
+        // A halt leaves the store's state possibly half-changed: its runner drops the instance, and never calls it again.
         match reply {
-            Ok(reply) => reply,
+            Ok(reply) => LiveQuery::Reply(reply),
             Err(halt) => {
                 let (reason, detail) = reason(halt);
-                self.health = Health::Halted { reason, detail: detail.clone() };
-                ViewQueryReply::Fault(detail)
+                LiveQuery::Fault { reason, detail }
             }
         }
     }

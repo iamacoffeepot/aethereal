@@ -21,6 +21,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem;
 
+/// The most queries one round hands its view: so the round's answer, a reply for each, stays far within what one
+/// piece of mail may carry however many queries wait, and the rest wait for the rounds after.
+pub(in crate::host) const MOST_QUERIES_PER_ROUND: usize = 64;
+
 /// What a view's runner is made from: its view's name, and what it runs its view within.
 #[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
 #[kind(name = "aether.reactor.view_runner_config")]
@@ -66,8 +70,32 @@ pub struct ViewRunner {
     swap: Order,
     /// The queries waiting for the version serving, in the order asked.
     queries: VecDeque<Waiting>,
+    /// Which the version serving starts next when it is home, behind its target, and queries wait.
+    next_turn: NextTurn,
+    /// Whether the root has told it what to run yet.
+    lifecycle: Lifecycle,
     /// The generation of the next version.
     next: u64,
+}
+
+/// Which work the version serving starts next when it could start either: so a view catching up while queries keep
+/// coming answers between its batches and still folds one between its rounds, neither starving the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+enum NextTurn {
+    /// A round of the queries waiting.
+    Queries,
+    /// A batch of the log.
+    Fold,
+}
+
+/// Whether the root has told a runner what to run: it spawns the runner and tells it to [`Deploy`] in one turn, but
+/// the runner is seated, and asked directly, before that mail reaches it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+enum Lifecycle {
+    /// Spawned, told nothing yet: a query waits for the version it is about to be told to deploy.
+    AwaitingDeploy,
+    /// Told to deploy or retire at least once: what it holds says what a query meets.
+    Deployed,
 }
 
 /// A place for a version of the view.
@@ -214,6 +242,8 @@ impl ViewRunner {
             warming: Slot::Empty,
             swap: Order::Unordered,
             queries: VecDeque::new(),
+            next_turn: NextTurn::Queries,
+            lifecycle: Lifecycle::AwaitingDeploy,
             next: 0,
         })
     }
@@ -240,6 +270,8 @@ impl ViewRunner {
 
     #[tell]
     fn deploy(&mut self, deploy: Deploy, turn: &mut Turn<'_, Self, Parent>) -> Result<(), Fault> {
+        self.lifecycle = Lifecycle::Deployed;
+
         turn.unguarded(|turn| {
             self.deployed(deploy, turn)?;
 
@@ -249,6 +281,8 @@ impl ViewRunner {
 
     #[tell]
     fn retire(&mut self, Retire: Retire, turn: &mut Turn<'_, Self, Parent>) -> Result<(), Fault> {
+        self.lifecycle = Lifecycle::Deployed;
+
         turn.unguarded(|turn| {
             self.release(Role::Warming, turn)?;
             self.release(Role::Live, turn)?;
@@ -376,8 +410,13 @@ impl Version {
 }
 
 impl ViewRunner {
-    /// What it does with a query that comes: one serves or warms, or it holds a version that failed, or none.
+    /// What it does with a query that comes: one serves or warms, or it holds a version that failed, or none, or it
+    /// has yet to be told what to deploy, which it holds the query for.
     fn availability(&self) -> Availability {
+        if self.lifecycle == Lifecycle::AwaitingDeploy {
+            return Availability::Accepting;
+        }
+
         match (&self.live, &self.warming) {
             (Slot::Empty, Slot::Empty) => Availability::NotDeployed,
             (Slot::Held(live), Slot::Empty) if live.is_faulted() => Availability::Faulted,
@@ -432,8 +471,13 @@ impl ViewRunner {
     }
 
     /// Tells the root the view serving has reached its target: once the version serving has folded up to it, or at
-    /// once when nothing will, no version serving or warming, or the one serving having failed.
+    /// once when nothing will, no version serving or warming, or the one serving having failed; never before it has
+    /// been told what to deploy, when it holds no version only because the deployment has yet to reach it.
     fn report(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.lifecycle == Lifecycle::AwaitingDeploy {
+            return Ok(());
+        }
+
         let reached = match &self.live {
             Slot::Held(live) => match live.stage {
                 Stage::Faulted => true,

@@ -11,7 +11,7 @@ mod settings;
 mod tests;
 
 pub use executor::{
-    LiveFold, LiveView, OpenedView, ReactionLimits, ReactorExecutionStep, ReactorExecutor, ReactorNeed,
+    LiveFold, LiveQuery, LiveView, OpenedView, ReactionLimits, ReactorExecutionStep, ReactorExecutor, ReactorNeed,
     SuspendedReaction, SuspendedReactor, SuspendedViewFold, ViewExecutor, ViewFolded, ViewInstance, ViewLimits,
 };
 pub use jobs::{

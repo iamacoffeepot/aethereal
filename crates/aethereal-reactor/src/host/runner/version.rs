@@ -2,14 +2,14 @@
 //! its rounds of queries (ADR-0065, §6).
 
 use super::{
-    FetchingView, FoldingView, OpeningView, Order, PagingView, QueryingView, Read, Role, Slot, Stage, Told, Version,
-    ViewRunner, Waiting,
+    FetchingView, FoldingView, MOST_QUERIES_PER_ROUND, NextTurn, OpeningView, Order, PagingView, QueryingView, Read,
+    Role, Slot, Stage, Told, Version, ViewRunner, Waiting,
 };
 use crate::ViewFaultReason;
 use crate::host::jobs::unpack;
 use crate::host::jobs::{FoldView, Folded, InstanceQueried, OpenView, Opened, QueryInstance, Replied, ResumeViewFold};
 use crate::host::mail::{Deploy, ViewQueried};
-use aethereal_actor::{Answered, Fault, Turn, path};
+use aethereal_actor::{Answered, Fault, Held, Turn, path};
 use aethereal_data::to_bytes;
 use aethereal_journal::{ArtifactRead, EntriesRead, Entry, Journal, ReadArtifact, ReadEntries, Seq};
 use alloc::boxed::Box;
@@ -64,47 +64,91 @@ impl ViewRunner {
         Ok(())
     }
 
-    /// Starts the work the version `role` names is free for: a round of the queries waiting, for the one serving, and
-    /// otherwise a read of the log on towards its reach.
+    /// Starts the work the version `role` names is free for, once it is home: a round of the queries waiting, for the
+    /// one serving, and otherwise a read of the log on towards its reach.
     pub(super) fn work(&mut self, role: Role, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let target = self.reach();
-        let limit = self.config.view.catchup_batch_size;
-        let most = self.config.view.most_fault_detail_bytes;
-        let (slot, queries) = match role {
-            Role::Live => (&mut self.live, Some(&mut self.queries)),
-            Role::Warming => (&mut self.warming, None),
-        };
-        let Slot::Held(version) = slot else {
+        let has_queries = role == Role::Live && !self.queries.is_empty();
+        let Some(version) = self.slot(role) else {
             return Ok(());
         };
         let Stage::Idle { .. } = version.stage else {
             return Ok(());
         };
-        let queries = queries.filter(|queries| !queries.is_empty());
-        let is_behind = version.at < target;
-        if queries.is_none() && !is_behind {
+        let is_caught_up = version.at >= target;
+
+        // A version serving with nothing to fold owes no batch: the next turn is the queries'.
+        let is_live = role == Role::Live;
+        if is_live && is_caught_up {
+            self.next_turn = NextTurn::Queries;
+        }
+
+        // Queries go ahead of the next batch, so a view catching up answers between its batches; but while it is behind
+        // a batch goes between any two rounds, so queries that keep coming never keep it from reaching its target.
+        let is_queries_turn = self.next_turn == NextTurn::Queries;
+        if has_queries && (is_caught_up || is_queries_turn) {
+            if !is_caught_up {
+                self.next_turn = NextTurn::Fold;
+            }
+            return self.query_round(turn);
+        }
+
+        if is_caught_up {
             return Ok(());
         }
+        self.page(role, turn)
+    }
+
+    /// Hands the version serving, home, a round of the queries waiting: the first [`MOST_QUERIES_PER_ROUND`] of them,
+    /// in the order asked, the rest waiting for the rounds after.
+    fn query_round(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let most = self.config.view.most_fault_detail_bytes;
+        let Slot::Held(version) = &mut self.live else {
+            return Ok(());
+        };
+        let Stage::Idle { .. } = version.stage else {
+            return Ok(());
+        };
         let Stage::Idle { instance } = mem::replace(&mut version.stage, Stage::Faulted) else {
             return Ok(());
         };
+        let count = self.queries.len().min(MOST_QUERIES_PER_ROUND);
+        let (held, queries): (Vec<_>, Vec<_>) =
+            self.queries.drain(..count).map(|Waiting { held, query }| (held, query)).unzip();
+        version.stage = Stage::Querying { held };
         let generation = version.generation;
+        let view = turn.give(instance)?;
+        turn.run(&QueryInstance { view, queries, most_fault_detail_bytes: most }, &QueryingView { generation })?;
 
-        // Queries go ahead of the next batch, so a view catching up answers between its batches.
-        if let Some(queries) = queries {
-            let (held, queries): (Vec<_>, Vec<_>) =
-                mem::take(queries).into_iter().map(|Waiting { held, query }| (held, query)).unzip();
-            version.stage = Stage::Querying { held };
-            let view = turn.give(instance)?;
-            turn.run(&QueryInstance { view, queries, most_fault_detail_bytes: most }, &QueryingView { generation })?;
+        Ok(())
+    }
+
+    /// Asks the journal for the next page of the log for the version `role` names, home, from where it has folded to.
+    fn page(&mut self, role: Role, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let limit = self.config.view.catchup_batch_size;
+        let Some(version) = self.slot(role) else {
             return Ok(());
-        }
-
+        };
+        let Stage::Idle { .. } = version.stage else {
+            return Ok(());
+        };
+        let Stage::Idle { instance } = mem::replace(&mut version.stage, Stage::Faulted) else {
+            return Ok(());
+        };
         let since = version.at;
+        let generation = version.generation;
         version.stage = Stage::Paging { instance };
         turn.to(path::<Journal>(())).ask(&ReadEntries { since, limit }, &PagingView { generation })?;
 
         Ok(())
+    }
+
+    /// The version `role` names has folded a batch, or passed a page with nothing to fold: when it is the one serving,
+    /// the queries waiting go next.
+    fn batch_folded(&mut self, role: Role) {
+        if role == Role::Live {
+            self.next_turn = NextTurn::Queries;
+        }
     }
 
     /// The version `generation`'s opening was answered.
@@ -184,6 +228,7 @@ impl ViewRunner {
         if matching.is_empty() {
             version.at = through;
             version.stage = Stage::Idle { instance };
+            self.batch_folded(role);
             return Ok(());
         }
 
@@ -223,6 +268,7 @@ impl ViewRunner {
                 let instance = turn.take(view)?;
                 version.at = through;
                 version.stage = Stage::Idle { instance };
+                self.batch_folded(role);
                 Ok(())
             }
             Answered::Yes(Folded::NeedRead { fold, targets }) => {
@@ -322,7 +368,8 @@ impl ViewRunner {
     }
 
     /// A round of queries of the version `generation` was answered: each query is answered in its order, and the
-    /// instance is home again.
+    /// instance is home again. When a query halted the view, those before it are answered, it and those after it are
+    /// answered that the view faulted, and the version fails at once, its instance dropped with the job.
     pub(super) fn answered(
         &mut self,
         generation: u64,
@@ -339,30 +386,51 @@ impl ViewRunner {
         let Stage::Querying { .. } = version.stage else {
             return Ok(());
         };
-        let Answered::Yes(InstanceQueried { view, replies }) = answered else {
+        let Answered::Yes(queried) = answered else {
             return self.fault(role, ViewFaultReason::Failed, at, "the view's queries did not finish", turn);
         };
-        let instance = turn.take(view)?;
-        let Stage::Querying { held } = mem::replace(&mut version.stage, Stage::Idle { instance }) else {
-            return Ok(());
-        };
 
-        let mut replies = replies.into_iter();
-        for held in held {
-            let queried = match replies.next() {
-                Some(Replied::Answer { kind_key, kind_id, payload }) => {
-                    ViewQueried::Answer { kind_key, kind_id, payload }
-                }
-                Some(Replied::Fault { detail }) => {
-                    let detail = String::from_utf8_lossy(turn.read(&detail)).into_owned();
-                    turn.put_utf8_owned(detail)
-                        .map_or_else(|_| ViewQueried::Faulted, |detail| ViewQueried::Fault { detail })
-                }
-                None => ViewQueried::Faulted,
-            };
-            turn.answer(held, &queried)?;
+        match queried {
+            InstanceQueried::Done { view, replies } => {
+                let instance = turn.take(view)?;
+                let Stage::Querying { held } = mem::replace(&mut version.stage, Stage::Idle { instance }) else {
+                    return Ok(());
+                };
+                answer_round(held, replies, turn)
+            }
+            InstanceQueried::Faulted { answered, reason, detail } => {
+                // Faulted before the version fails, so its failure does not answer this round's queries again.
+                let Stage::Querying { held } = mem::replace(&mut version.stage, Stage::Faulted) else {
+                    return Ok(());
+                };
+                answer_round(held, answered, turn)?;
+                let detail = String::from_utf8_lossy(turn.read(&detail)).into_owned();
+                self.fault(role, reason, at, &detail, turn)
+            }
         }
-
-        Ok(())
     }
+}
+
+/// Answers each query `held` holds with its reply in `replies`, in order: one past the replies, whose round halted
+/// before it was answered, that the view faulted.
+fn answer_round(
+    held: Vec<Held<ViewQueried>>,
+    replies: Vec<Replied>,
+    turn: &mut Turn<'_, ViewRunner>,
+) -> Result<(), Fault> {
+    let mut replies = replies.into_iter();
+    for held in held {
+        let queried = match replies.next() {
+            Some(Replied::Answer { kind_key, kind_id, payload }) => ViewQueried::Answer { kind_key, kind_id, payload },
+            Some(Replied::Fault { detail }) => {
+                let detail = String::from_utf8_lossy(turn.read(&detail)).into_owned();
+                turn.put_utf8_owned(detail)
+                    .map_or_else(|_| ViewQueried::Faulted, |detail| ViewQueried::Fault { detail })
+            }
+            None => ViewQueried::Faulted,
+        };
+        turn.answer(held, &queried)?;
+    }
+
+    Ok(())
 }
