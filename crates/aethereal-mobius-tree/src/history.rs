@@ -122,7 +122,7 @@ fn history<S: CommitRead>(store: &S, tip: Ref<Commit>) -> Result<Parents, S::Err
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{MemoryStore, Tree, TreeWrite};
+    use crate::{CommitWrite, MemoryStore, Tree, TreeWrite};
     use aethereal_data::Str;
     use alloc::vec;
 

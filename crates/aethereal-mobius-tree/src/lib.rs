@@ -7,11 +7,15 @@
 //! is moving a [`Head<Commit>`](aethereal_mobius_journal::Head). Every reference either holds is cited as it is
 //! written, so a [`Batch`](aethereal_mobius_journal::Batch) checks them with nothing added here.
 //!
-//! The operations are pure and generic over a store: [`TreeRead`] and [`TreeWrite`] read and write trees, and
-//! [`CommitRead`] reads commits, so a host actor, a tool, and a program guest share one implementation. [`lookup`] and
-//! [`list`] navigate a tree; [`write()`], [`remove`], and [`move_entry`] copy the spine of the path they change and keep
-//! every other subtree's reference; [`diff`] walks two trees, skipping equal subtrees without reading them; and
-//! [`is_ancestor`], [`merge_base`], and [`commit_range`] walk commit history. [`MemoryStore`] keeps both in memory.
+//! The operations are pure and generic over a store: [`BlobRead`] and [`BlobWrite`] read and write file contents,
+//! [`TreeRead`] and [`TreeWrite`] trees, and [`CommitRead`] and [`CommitWrite`] commits, so a host actor, a tool, and a
+//! program guest share one implementation. [`lookup`] and [`list`] navigate a tree; [`write()`], [`remove`], and
+//! [`move_entry`] copy the spine of the path they change and keep every other subtree's reference; [`diff`] walks two
+//! trees, skipping equal subtrees without reading them; and [`is_ancestor`], [`merge_base`], and [`commit_range`] walk
+//! commit history. [`MemoryStore`] keeps all three in memory.
+//!
+//! The `git` feature adds the `git` module: Git's object names and formats in pure Rust, the edge where trees and
+//! commits are read from and written to Git, holding every Git type so the core holds none.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -24,6 +28,8 @@ mod commit;
 mod diff;
 mod edit;
 mod error;
+#[cfg(feature = "git")]
+pub mod git;
 mod history;
 mod navigate;
 mod node;
@@ -41,6 +47,6 @@ pub use error::TreeError;
 pub use history::{commit_range, is_ancestor, merge_base};
 pub use navigate::{list, lookup};
 pub use node::Node;
-pub use store::{CommitRead, MemoryError, MemoryStore, TreeRead, TreeWrite};
+pub use store::{BlobRead, BlobWrite, CommitRead, CommitWrite, MemoryError, MemoryStore, TreeRead, TreeWrite};
 pub use text::{Name, NameError, PathError, SymlinkTarget, TreePath};
 pub use tree::Tree;
