@@ -503,6 +503,14 @@ impl Holding {
         self.held().len()
     }
 
+    /// Finishes every held job as lost so the engine answers its asker `Unanswered::Faulted`.
+    fn fail_all(&self) {
+        let jobs: Vec<_> = self.held().drain(..).collect();
+        for (_, _, taken) in jobs {
+            taken.finish.done(Err(aethereal_actor::Fault::from(aethereal_actor::Unreadable::Malformed)));
+        }
+    }
+
     /// Runs the job it was handed first of those it holds, a sleep, on a timer whose every time has come: so the
     /// sleep ends, as it does once the host's timer reaches its time.
     fn wake_first(&self) {

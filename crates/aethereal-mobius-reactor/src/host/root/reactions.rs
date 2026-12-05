@@ -108,9 +108,10 @@ impl Reactors {
         }
         let compiled = match answered {
             Answered::Yes(compiled) => compiled,
-            Answered::No(_) => {
+            Answered::No(why) => {
+                let detail = format!("the compile job did not finish: {why:?}");
                 for pending in waiting {
-                    self.fault(pending.number, ReactorFaultReason::Failed, "the compile job did not finish", turn)?;
+                    self.fault(pending.number, ReactorFaultReason::Failed, &detail, turn)?;
                 }
                 return Ok(());
             }

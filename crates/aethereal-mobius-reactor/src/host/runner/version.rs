@@ -11,9 +11,13 @@ use crate::{ViewFaultReason, ViewFoldResume, ViewQueryReply};
 use aethereal_actor::{Answered, Fault, Handle, Turn, path};
 use aethereal_mobius_journal::{ArtifactRead, EntriesRead, Entry, Journal, ReadArtifact, ReadEntries, Seq};
 use alloc::boxed::Box;
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem;
+
+/// Maximum concurrent `Journal::ReadArtifact` asks a single view keeps in flight during one fold read round.
+const MOST_INFLIGHT_READS: u32 = 64;
 
 impl ViewRunner {
     /// The root deployed `deploy`: nothing when it is the version warming; the version warming let go when it is the
@@ -188,8 +192,9 @@ impl ViewRunner {
                 let detail = String::from_utf8_lossy(turn.read(&detail)).into_owned();
                 self.fault(role, reason, Seq::ZERO, &detail, turn)
             }
-            Answered::No(_) => {
-                self.fault(role, ViewFaultReason::Failed, Seq::ZERO, "the view bundle did not compile", turn)
+            Answered::No(why) => {
+                let detail = format!("the view bundle did not compile: {why:?}");
+                self.fault(role, ViewFaultReason::Failed, Seq::ZERO, &detail, turn)
             }
         }
     }
@@ -207,8 +212,11 @@ impl ViewRunner {
             return Ok(());
         };
         let page = match answered {
-            Answered::Yes(EntriesRead::Read { entries, .. }) => unpack::<Vec<Entry>>(turn.read(&entries)).ok(),
-            Answered::Yes(EntriesRead::Failed) | Answered::No(_) => None,
+            Answered::Yes(EntriesRead::Read { entries, .. }) => {
+                unpack::<Vec<Entry>>(turn.read(&entries)).map_err(|_| String::from("the log page could not be decoded"))
+            }
+            Answered::Yes(EntriesRead::Failed) => Err(String::from("the log could not be read")),
+            Answered::No(why) => Err(format!("the log could not be read: {why:?}")),
         };
         let Some(version) = self.slot(role) else {
             return Ok(());
@@ -216,9 +224,12 @@ impl ViewRunner {
         let Stage::Paging { .. } = version.stage else {
             return Ok(());
         };
-        let Some(page) = page else {
-            let at = version.at;
-            return self.fault(role, ViewFaultReason::Failed, at, "the log could not be read", turn);
+        let page = match page {
+            Ok(page) => page,
+            Err(detail) => {
+                let at = version.at;
+                return self.fault(role, ViewFaultReason::Failed, at, &detail, turn);
+            }
         };
 
         let within: Vec<Entry> = page.into_iter().filter(|entry| entry.seq <= target).collect();
@@ -274,18 +285,30 @@ impl ViewRunner {
                     folded = turn.open(&mut instance)?.resume(ViewFoldResume::Artifacts(Vec::new()));
                 }
                 LiveFold::Read(targets) => {
-                    let Some(generation) = self.slot(role).map(|version| version.generation) else {
+                    let Some((generation, at)) = self.slot(role).map(|version| (version.generation, version.at)) else {
                         let _ = turn.give(instance)?;
                         return Ok(());
                     };
-                    for (index, target) in targets.iter().enumerate() {
-                        let index = u32::try_from(index).unwrap_or(u32::MAX);
+                    let Ok(total) = u32::try_from(targets.len()) else {
+                        let _ = turn.give(instance)?;
+                        return self.fault(
+                            role,
+                            ViewFaultReason::Failed,
+                            at,
+                            "the view asked to read too many artifacts",
+                            turn,
+                        );
+                    };
+                    let initial = total.min(MOST_INFLIGHT_READS);
+                    for index in 0..initial {
+                        let target = targets[usize::try_from(index).unwrap_or(usize::MAX)];
                         turn.to(path::<Journal>(()))
                             .ask(&ReadArtifact { digest: target.digest() }, &FetchingView { generation, index })?;
                     }
                     let slots = targets.iter().map(|_| Read::Waiting).collect();
                     if let Some(version) = self.slot(role) {
-                        version.stage = Stage::Reading { instance, through, targets, slots };
+                        version.stage =
+                            Stage::Reading { instance, through, targets, slots, next_ask: initial, remaining: total };
                     } else {
                         let _ = turn.give(instance)?;
                     }
@@ -305,7 +328,7 @@ impl ViewRunner {
         &mut self,
         generation: u64,
         index: u32,
-        read: ArtifactRead,
+        answered: Answered<ArtifactRead>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let Some(role) = self.role(generation) else {
@@ -315,23 +338,26 @@ impl ViewRunner {
             return Ok(());
         };
         let at = version.at;
-        let Stage::Reading { targets, slots, .. } = &mut version.stage else {
+        let Stage::Reading { targets, slots, next_ask, remaining, .. } = &mut version.stage else {
             return Ok(());
         };
         let index = usize::try_from(index).unwrap_or(usize::MAX);
-        let (Some(target), Some(slot)) = (targets.get(index), slots.get_mut(index)) else {
+        let (Some(target), Some(slot)) = (targets.get(index).copied(), slots.get_mut(index)) else {
             return Ok(());
         };
-        *slot = match read {
-            ArtifactRead::Found { kind_key, kind_id, payload }
+        let resolved = match answered {
+            Answered::Yes(ArtifactRead::Found { kind_key, kind_id, payload })
                 if kind_key == target.kind_key() && kind_id == target.kind_id() =>
             {
                 Read::Found(payload)
             }
-            ArtifactRead::Found { .. } | ArtifactRead::Missing => Read::Missing,
+            Answered::Yes(ArtifactRead::Found { .. } | ArtifactRead::Missing) => Read::Missing,
             // What the journal failed to read is not what it lacks: the fold is not handed an answer it would not get
             // again.
-            ArtifactRead::Corrupt | ArtifactRead::Failed => {
+            Answered::Yes(ArtifactRead::Corrupt) => {
+                return self.fault(role, ViewFaultReason::Failed, at, "an artifact the view read is corrupt", turn);
+            }
+            Answered::Yes(ArtifactRead::Failed) => {
                 return self.fault(
                     role,
                     ViewFaultReason::Failed,
@@ -340,7 +366,21 @@ impl ViewRunner {
                     turn,
                 );
             }
+            Answered::No(why) => {
+                let detail = format!("an artifact the view read could not be read: {why:?}");
+                return self.fault(role, ViewFaultReason::Failed, at, &detail, turn);
+            }
         };
+        if matches!(slot, Read::Waiting) {
+            *slot = resolved;
+            *remaining = remaining.saturating_sub(1);
+        }
+        if let Some(next_target) = usize::try_from(*next_ask).ok().and_then(|pos| targets.get(pos).copied()) {
+            let ask_index = *next_ask;
+            *next_ask = next_ask.saturating_add(1);
+            turn.to(path::<Journal>(()))
+                .ask(&ReadArtifact { digest: next_target.digest() }, &FetchingView { generation, index: ask_index })?;
+        }
 
         self.resume_when_read(role, turn)
     }
@@ -350,10 +390,10 @@ impl ViewRunner {
         let Some(version) = self.slot(role) else {
             return Ok(());
         };
-        let Stage::Reading { slots, .. } = &version.stage else {
+        let Stage::Reading { remaining, .. } = &version.stage else {
             return Ok(());
         };
-        if slots.iter().any(|slot| matches!(slot, Read::Waiting)) {
+        if *remaining > 0 {
             return Ok(());
         }
 
