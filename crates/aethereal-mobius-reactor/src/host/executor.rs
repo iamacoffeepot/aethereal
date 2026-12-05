@@ -1,9 +1,10 @@
 //! The host's executors, where views' and reactors' modules are compiled and run: services the host serves their jobs
 //! (ADR-0034, ADR-0065, §6).
 //!
-//! Each view opens once on the compute runner into a [`ViewInstance`] resource owned by its [`ViewRunner`](crate::ViewRunner),
-//! which folds batches and answers queries directly in place on its worker thread. Each reactor bundle compiles once on
-//! the compute runner into a shareable [`ReactorBundleCode`] resource, and each reaction runs as its own child actor
+//! Each view bundle compiles once on the compute runner into a shareable [`ViewBundleCode`] resource, which its
+//! [`ViewRunner`](crate::ViewRunner) opens into a [`ViewInstance`] and steps (folds and queries) directly in place on
+//! its worker thread. Each reactor bundle compiles once on the compute runner into a shareable [`ReactorBundleCode`]
+//! resource, and each reaction runs as its own child actor
 //! directly on the engine's worker threads, owning its isolated store as a [`SuspendedReaction`] resource between reads
 //! and queries.
 
@@ -153,16 +154,52 @@ pub enum OpenedView {
     },
 }
 
-/// The host's executor of views, where a view bundle's `.wasm` is compiled and each view opened in a store of its own,
-/// with no import, within its [`ViewLimits`] (ADR-0065): natively, a WebAssembly runtime. A host serves it into the
-/// services its runners hand every job (ADR-0034); one that serves none opens no view.
-///
-/// It is called once per deployed view version from [`OpenView`](crate::OpenView) on the compute runner. A view it
-/// opens it answers as a [`ViewInstance`], which the view's runner owns and steps directly on its worker thread.
+/// A compiled view bundle, ready to open view instances directly on [`ViewRunner`](crate::ViewRunner) worker threads
+/// (ADR-0065).
+pub trait CompiledViewBundle: Send + Sync + 'static {
+    /// Opens the view `name` in a store of its own within `limits`.
+    fn open(&self, name: ViewName, limits: ViewLimits) -> OpenedView;
+}
+
+/// A shareable handle to a compiled view bundle, owned as an actor [`Resource`] (ADR-0010, ADR-0065): compiled once on
+/// the compute runner via [`CompileViewBundle`](crate::CompileViewBundle), then opened on the view runner's worker
+/// thread into a [`ViewInstance`].
+#[derive(Clone)]
+pub struct ViewBundleCode(Arc<dyn CompiledViewBundle>);
+
+impl ViewBundleCode {
+    /// Wraps `bundle` as a shareable resource.
+    pub fn new(bundle: impl CompiledViewBundle) -> Self {
+        Self(Arc::new(bundle))
+    }
+
+    /// Opens the view `name` in a store of its own within `limits`.
+    #[must_use]
+    pub fn open(&self, name: ViewName, limits: ViewLimits) -> OpenedView {
+        self.0.open(name, limits)
+    }
+}
+
+impl Resource for ViewBundleCode {}
+
+impl fmt::Debug for ViewBundleCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ViewBundleCode")
+    }
+}
+
+/// The host's executor of views, where a view bundle's `.wasm` is compiled once on the compute runner into a
+/// shareable [`ViewBundleCode`], which each [`ViewRunner`](crate::ViewRunner) opens in a store of its own within its
+/// [`ViewLimits`] (ADR-0065): natively, a WebAssembly runtime. A host serves it into the services its runners hand
+/// every job (ADR-0034); one that serves none compiles no view bundle.
 pub trait ViewExecutor: Send + Sync + 'static {
-    /// Opens the view `name` of the bundle `bundle_wasm`, whose digest is `bundle_digest`, within `limits`. The
-    /// executor may keep what it compiles of the bundle by its digest.
-    fn open(&self, bundle_digest: Digest, bundle_wasm: &[u8], name: ViewName, limits: ViewLimits) -> OpenedView;
+    /// Compiles the view bundle `bundle_wasm`, whose digest is `bundle_digest`, returning a shareable
+    /// [`ViewBundleCode`]. The executor may keep what it compiles of the bundle by its digest.
+    ///
+    /// # Errors
+    ///
+    /// Why the bundle could not be compiled.
+    fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<ViewBundleCode, String>;
 }
 
 /// A reaction suspended between its steps, as its executor left it: resumed once, with the answer to the step it

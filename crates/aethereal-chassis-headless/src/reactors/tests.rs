@@ -88,7 +88,8 @@ fn from_bare<T: Decode<Bare>>(bytes: &[u8]) -> T {
 
 /// The view `name` of `wasm`, opened by `executor` within `limits`, which opens.
 fn open(executor: &WasmViewExecutor, wasm: &[u8], name: ViewName, limits: ViewLimits) -> ViewInstance {
-    let opened = executor.open(Digest::of(wasm), wasm, name, limits);
+    let code = executor.compile(Digest::of(wasm), wasm).expect("the view bundle compiles");
+    let opened = code.open(name, limits);
     let OpenedView::Ready(view) = opened else {
         panic!("the view {name} opens, not {opened:?}");
     };
@@ -110,7 +111,8 @@ fn a_view_opens_by_its_name_folds_and_answers_and_one_its_bundle_lacks_is_unknow
     // manifest lacks, and a query handed in as anything but its bare bytes, which the module would not read.
     let executor = view_executor();
     let wasm = views();
-    let absent = executor.open(Digest::of(&wasm), &wasm, ViewName::new("absent"), VIEW_LIMITS);
+    let code = executor.compile(Digest::of(&wasm), &wasm).expect("the view bundle compiles");
+    let absent = code.open(ViewName::new("absent"), VIEW_LIMITS);
     assert!(matches!(absent, OpenedView::Fault { reason: ViewFaultReason::UnknownView, .. }), "{absent:?}");
 
     let mut ledger = open(&executor, &wasm, LEDGER, VIEW_LIMITS);
@@ -123,7 +125,10 @@ fn a_view_opens_by_its_name_folds_and_answers_and_one_its_bundle_lacks_is_unknow
 /// Whether a ledger opened with `fuel` for each call opens and folds `batch`.
 fn folds_within(executor: &WasmViewExecutor, wasm: &[u8], batch: &[Entry], fuel: u64) -> bool {
     let limits = ViewLimits { fuel_per_call: fuel, ..VIEW_LIMITS };
-    let OpenedView::Ready(mut view) = executor.open(Digest::of(wasm), wasm, LEDGER, limits) else {
+    let Ok(code) = executor.compile(Digest::of(wasm), wasm) else {
+        return false;
+    };
+    let OpenedView::Ready(mut view) = code.open(LEDGER, limits) else {
         return false;
     };
 
@@ -271,10 +276,12 @@ fn a_module_that_breaks_its_boundary_is_invalid_and_its_host_reads_nothing_past_
         .collect();
     let lacking: Vec<Function> = all.iter().take(all.len() - 1).cloned().collect();
     let custom = Some((VIEW_SECTION_NAME, VIEW_MANIFEST.as_slice()));
-    for wasm in [handmade::module(&lacking, custom), handmade::module(&all, custom)] {
-        let opened = executor.open(Digest::of(&wasm), &wasm, LEDGER, VIEW_LIMITS);
-        assert!(matches!(opened, OpenedView::Fault { reason: ViewFaultReason::BundleInvalid, .. }), "{opened:?}");
-    }
+    let missing_export = handmade::module(&lacking, custom);
+    assert!(executor.compile(Digest::of(&missing_export), &missing_export).is_err());
+    let out_of_bounds = handmade::module(&all, custom);
+    let code = executor.compile(Digest::of(&out_of_bounds), &out_of_bounds).expect("the exports are present");
+    let opened = code.open(LEDGER, VIEW_LIMITS);
+    assert!(matches!(opened, OpenedView::Fault { reason: ViewFaultReason::BundleInvalid, .. }), "{opened:?}");
 
     let executor = reactor_executor(&ReactorSettings::default());
     let wasm = handmade::importing((REACTOR_SECTION_NAME, REACTOR_MANIFEST.as_slice()));

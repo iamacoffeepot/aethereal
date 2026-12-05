@@ -1,4 +1,4 @@
-//! The host's executor, where programs' modules are compiled into [`BundleCode`] that each
+//! The host's executor, where programs' modules are compiled into [`ProgramBundleCode`] that each
 //! [`ProgramRun`](crate::ProgramRun) actor instantiates and steps directly on its own worker thread (ADR-0064).
 
 use crate::{EffectCall, FaultReason, ResumeInput, StartRequest};
@@ -160,7 +160,7 @@ pub enum InPlaceStep {
 }
 
 /// A compiled bundle of programs, safe to share across actor worker threads and instantiate on demand.
-pub trait CompiledBundle: Send + Sync + 'static {
+pub trait CompiledProgramBundle: Send + Sync + 'static {
     /// Instantiates a fresh isolated run of the program named by `request` within `limits`, and executes its first step.
     fn start(&self, request: StartRequest, limits: ExecutionLimits) -> ExecutionStep;
 }
@@ -168,11 +168,11 @@ pub trait CompiledBundle: Send + Sync + 'static {
 /// Shared handle to a compiled program bundle, carried as an actor [`Resource`] into each
 /// [`ProgramRun`](crate::ProgramRun).
 #[derive(Clone)]
-pub struct BundleCode(Arc<dyn CompiledBundle>);
+pub struct ProgramBundleCode(Arc<dyn CompiledProgramBundle>);
 
-impl BundleCode {
-    /// Wraps `compiled` as a shareable [`BundleCode`] resource.
-    pub fn new(compiled: impl CompiledBundle) -> Self {
+impl ProgramBundleCode {
+    /// Wraps `compiled` as a shareable [`ProgramBundleCode`] resource.
+    pub fn new(compiled: impl CompiledProgramBundle) -> Self {
         Self(Arc::new(compiled))
     }
 
@@ -183,22 +183,22 @@ impl BundleCode {
     }
 }
 
-impl Resource for BundleCode {}
+impl Resource for ProgramBundleCode {}
 
-impl fmt::Debug for BundleCode {
+impl fmt::Debug for ProgramBundleCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("BundleCode")
+        f.write_str("ProgramBundleCode")
     }
 }
 
-/// The host's compiler for program bundles, served to the one-time [`CompileBundle`](crate::CompileBundle) job
+/// The host's compiler for program bundles, served to the one-time [`CompileProgramBundle`](crate::CompileProgramBundle) job
 /// (ADR-0034, ADR-0064).
 pub trait Executor: Send + Sync + 'static {
     /// Compiles `bundle_wasm` (whose digest is `bundle_digest`), reusing any cached compiled module for the same
-    /// digest, and returns a [`BundleCode`] that [`ProgramRun`](crate::ProgramRun) actors instantiate directly.
+    /// digest, and returns a [`ProgramBundleCode`] that [`ProgramRun`](crate::ProgramRun) actors instantiate directly.
     ///
     /// # Errors
     ///
     /// A human-readable detail when the bundle is invalid or fails compilation.
-    fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<BundleCode, String>;
+    fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<ProgramBundleCode, String>;
 }

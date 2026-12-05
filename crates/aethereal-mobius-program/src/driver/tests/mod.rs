@@ -347,7 +347,7 @@ impl Suspended for Unanswerable {
 /// A compiled bundle for [`Replaying`], instantiating each program invocation through [`Replay`].
 struct ReplayingBundle;
 
-impl CompiledBundle for ReplayingBundle {
+impl CompiledProgramBundle for ReplayingBundle {
     fn start(&self, request: StartRequest, _: ExecutionLimits) -> ExecutionStep {
         let Some(act) = act(request.name) else {
             return ExecutionStep::Fault {
@@ -372,14 +372,14 @@ impl CompiledBundle for ReplayingBundle {
 }
 
 impl Executor for Replaying {
-    fn compile(&self, bundle_digest: Digest, _: &[u8]) -> Result<BundleCode, String> {
+    fn compile(&self, bundle_digest: Digest, _: &[u8]) -> Result<ProgramBundleCode, String> {
         let mut compiled = self.compiled.lock().unwrap_or_else(PoisonError::into_inner);
         if !compiled.contains(&bundle_digest) {
             compiled.push(bundle_digest);
         }
         drop(compiled);
 
-        Ok(BundleCode::new(ReplayingBundle))
+        Ok(ProgramBundleCode::new(ReplayingBundle))
     }
 }
 

@@ -6,8 +6,9 @@ use aethereal_data::{Digest, Kind, KindId};
 use aethereal_mobius_journal::Blob;
 use aethereal_mobius_program::section::{self, Declared};
 use aethereal_mobius_program::{
-    BundleCode, CompiledBundle, EffectCall, Env, ExecutionLimits, ExecutionStep, Executor, FaultError, FaultReason,
-    Program, ProgramName, ResumeInput, Run, SECTION_NAME, Sampled, StartRequest, Step, Suspended, SuspendedRun,
+    CompiledProgramBundle, EffectCall, Env, ExecutionLimits, ExecutionStep, Executor, FaultError, FaultReason, Program,
+    ProgramBundleCode, ProgramName, ResumeInput, Run, SECTION_NAME, Sampled, StartRequest, Step, Suspended,
+    SuspendedRun,
 };
 
 /// Fetches the request it is handed, and makes what it came to.
@@ -119,7 +120,7 @@ impl Suspended for Refused {
 
 struct ReplayingBundle;
 
-impl CompiledBundle for ReplayingBundle {
+impl CompiledProgramBundle for ReplayingBundle {
     fn start(&self, request: StartRequest, _: ExecutionLimits) -> ExecutionStep {
         if request.name == Mislabel::NAME {
             let call = EffectCall {
@@ -135,7 +136,7 @@ impl CompiledBundle for ReplayingBundle {
 }
 
 impl Executor for Replaying {
-    fn compile(&self, _: Digest, _: &[u8]) -> Result<BundleCode, String> {
-        Ok(BundleCode::new(ReplayingBundle))
+    fn compile(&self, _: Digest, _: &[u8]) -> Result<ProgramBundleCode, String> {
+        Ok(ProgramBundleCode::new(ReplayingBundle))
     }
 }

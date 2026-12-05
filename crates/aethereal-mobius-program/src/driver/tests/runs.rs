@@ -94,12 +94,12 @@ fn a_pure_programs_result_is_reused_without_running_it_and_a_sampled_ones_or_a_f
     let entries = log(&mut harness)?;
     let reuse = Memoized { program, input: input.erase(), result: doubled_ref(6).erase(), of: Seq::new(2) };
     assert_eq!(memoized(&entries), vec![(Seq::new(4), Cause::Entry(Seq::new(3)), reuse)]);
-    assert_eq!(count::<CompileBundle>(&reused), 0);
+    assert_eq!(count::<CompileProgramBundle>(&reused), 0);
 
     let sampled = summing(&[1]).0;
     for _ in 0..2 {
         commit(&mut harness, &sampled)?;
-        assert_eq!(count::<CompileBundle>(&settle(&mut harness)), 0);
+        assert_eq!(count::<CompileProgramBundle>(&settle(&mut harness)), 0);
     }
     let (failing, failing_program, failing_input) = requesting::<Failing>(&bundle(), 1);
     commit(&mut harness, &failing)?;
@@ -166,7 +166,7 @@ fn an_executor_without_the_bundle_compiled_is_handed_its_bytes_once() -> Result<
     let mut harness = fresh()?;
     let (batch, program, _) = requesting::<Double>(&bundle(), 3);
     commit(&mut harness, &batch)?;
-    assert_eq!(count::<CompileBundle>(&settle(&mut harness)), 1, "the bundle compiles once on its first run");
+    assert_eq!(count::<CompileProgramBundle>(&settle(&mut harness)), 1, "the bundle compiles once on its first run");
 
     let mut other = Batch::new();
     let staged = other.stage(&Number { value: 5 });
@@ -176,7 +176,11 @@ fn an_executor_without_the_bundle_compiled_is_handed_its_bytes_once() -> Result<
     assert_eq!(other.event(&Requested { program, input: five.erase() }, Cause::Seed), Ok(()));
     commit(&mut harness, &other)?;
 
-    assert_eq!(count::<CompileBundle>(&settle(&mut harness)), 0, "subsequent runs reuse the cached BundleCode");
+    assert_eq!(
+        count::<CompileProgramBundle>(&settle(&mut harness)),
+        0,
+        "subsequent runs reuse the cached ProgramBundleCode"
+    );
     assert_eq!(transitions(&log(&mut harness)?).len(), 2);
 
     Ok(())

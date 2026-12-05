@@ -19,7 +19,7 @@ fn a_burst_of_queries_is_answered_whole_inline_with_no_compute_jobs() -> Result<
     jobs.let_go_all();
     let started = settle(&mut harness);
 
-    assert!(!started.contains(&KindId::of::<OpenView>()), "{started:?}");
+    assert!(!started.contains(&KindId::of::<CompileViewBundle>()), "{started:?}");
     for asked in asked {
         assert_eq!(total_of(&mut harness, asked)?, Some(4));
     }
@@ -78,7 +78,7 @@ fn a_query_that_halts_its_view_fails_it_at_once_answering_the_queries_before_it(
     jobs.let_go_all();
     let started = settle(&mut harness);
 
-    assert!(!started.contains(&KindId::of::<OpenView>()), "{started:?}");
+    assert!(!started.contains(&KindId::of::<CompileViewBundle>()), "{started:?}");
     assert_eq!(answered::<Totalled>(&mut harness, read)?, Some(Totalled { total: 4 }));
     assert_eq!(queried(&mut harness, crack)?, ViewQueried::Faulted);
     assert_eq!(queried(&mut harness, after)?, ViewQueried::Faulted);
