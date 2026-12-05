@@ -6,7 +6,6 @@ use super::sealing::{self, Sealed};
 use super::{SecretsUnopened, private};
 use aethereal_data::{Budget, Plain, from_bytes, to_bytes};
 use aethereal_secrets::{SecretError, SecretMeta, SecretName, SecretPolicy, SecretScope, SecretSource, SecretVersion};
-use std::ffi::OsString;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -123,7 +122,8 @@ impl FileVault {
             #[allow(clippy::disallowed_methods, reason = "the host keeps its own vault, never through `Files`")]
             fs::create_dir_all(directory).map_err(unread)?;
         }
-        let lock_path = beside(path, ".lock").ok_or_else(|| SecretsUnopened::Malformed { path: path.to_path_buf() })?;
+        let lock_path =
+            private::beside(path, ".lock").ok_or_else(|| SecretsUnopened::Malformed { path: path.to_path_buf() })?;
         let lock = private::open_or_make(&lock_path)?;
         match lock.try_lock() {
             Ok(()) => {}
@@ -359,14 +359,6 @@ fn length(bytes: &[u8]) -> u32 {
     u32::try_from(bytes.len()).unwrap_or(u32::MAX)
 }
 
-/// The path of the file beside `path` named as it is with `suffix` after: none when `path` names no file.
-fn beside(path: &Path, suffix: &str) -> Option<PathBuf> {
-    let mut name = OsString::from(path.file_name()?);
-    name.push(suffix);
-
-    Some(path.with_file_name(name))
-}
-
 /// Writes `contents` as the vault at `path`: whole, to a sibling file made `0600`, synced, renamed over `path`, and
 /// the directory synced where the host syncs one, so the vault is either as it was or as it became. The sibling is the
 /// vault's alone while the vault holds its lock, so one a crash left there is removed first.
@@ -374,7 +366,7 @@ fn beside(path: &Path, suffix: &str) -> Option<PathBuf> {
 fn write(path: &Path, contents: &Contents) -> io::Result<()> {
     let body = to_bytes(contents).map_err(|_| io::Error::other("the vault's contents do not encode"))?;
     let format = FORMAT_VERSION.to_le_bytes();
-    let temporary = beside(path, ".tmp").ok_or_else(|| io::Error::other("the vault's path names no file"))?;
+    let temporary = private::beside(path, ".tmp").ok_or_else(|| io::Error::other("the vault's path names no file"))?;
     match fs::remove_file(&temporary) {
         Ok(()) => {}
         Err(why) if why.kind() == io::ErrorKind::NotFound => {}
@@ -385,21 +377,7 @@ fn write(path: &Path, contents: &Contents) -> io::Result<()> {
     file.sync_all()?;
     drop(file);
     fs::rename(&temporary, path)?;
-    sync_directory(path);
+    private::sync_directory(path);
 
     Ok(())
 }
-
-/// Syncs the directory holding `path`, so a rename into it outlives a crash: on Unix, where a directory opens to be
-/// synced.
-#[cfg(unix)]
-#[allow(clippy::disallowed_methods, reason = "the host keeps its own vault, never through `Files` (ADR-0067)")]
-fn sync_directory(path: &Path) {
-    if let Some(directory) = path.parent().filter(|directory| !directory.as_os_str().is_empty()) {
-        let _ = File::open(directory).and_then(|directory| directory.sync_all());
-    }
-}
-
-/// A host whose directories do not open to be synced makes a rename as durable as it makes it.
-#[cfg(not(unix))]
-const fn sync_directory(_: &Path) {}

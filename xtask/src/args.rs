@@ -13,7 +13,8 @@ const USAGE: &str = "usage: cargo xtask example <example> [--serve [--port <port
        cargo xtask check [fmt | deny | clippy | browser | test]... [-p <package>]...
        cargo xtask affected [--base <ref>] [--github-output] [--run]
        cargo xtask create-session-image --claude <version | latest | stable> [--uid <uid>] [--gid <gid>]
-           [--rust <version>] [--tag <tag>]";
+           [--rust <version>] [--tag <tag>]
+       cargo xtask secrets <command> [<argument>...]";
 
 /// What the command line asks for.
 pub enum Command {
@@ -25,6 +26,8 @@ pub enum Command {
     Affected(affected::Request),
     /// The image Claude sessions run in, made as asked.
     CreateSessionImage(Request),
+    /// The host's secrets tool, run with these arguments as given (ADR-0067).
+    Secrets(Vec<String>),
 }
 
 /// Whether a built example's page is served, and on which port of localhost.
@@ -42,6 +45,7 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, Failure>
         Some("check") => check(args),
         Some("affected") => affected(args),
         Some("create-session-image") => create_session_image(args),
+        Some("secrets") => Ok(Command::Secrets(args.collect())),
         _ => Err(Failure::usage(USAGE)),
     }
 }
@@ -148,4 +152,35 @@ fn create_session_image(mut args: impl Iterator<Item = String>) -> Result<Comman
 /// The uid or gid `value` writes.
 fn id(value: &str) -> Result<u32, Failure> {
     value.parse().map_err(|_| Failure::usage(format_args!("refused id={value}: a uid or gid is a number\n{USAGE}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The command `args` ask for, which must parse.
+    fn parsed(args: &[&str]) -> Command {
+        match parse(args.iter().map(|arg| (*arg).to_owned())) {
+            Ok(command) => command,
+            Err(failure) => panic!("{args:?} parses: {}", failure.message()),
+        }
+    }
+
+    #[test]
+    fn secrets_hands_every_argument_after_it_on_as_given() {
+        // Catches `secrets` reading its arguments as this tool's own, refusing a flag it does not know or eating one
+        // such as `--help`, or reordering or dropping them on their way to the secrets tool.
+        let cases: [&[&str]; 3] = [
+            &["--help"],
+            &["set", "--vault", "vault.bin", "--kek", "master.key", "app/token", "--scope", "https:a", "--raw"],
+            &[],
+        ];
+        for forwarded in cases {
+            let args = [&["secrets"], forwarded].concat();
+            let Command::Secrets(handed) = parsed(&args) else {
+                panic!("{args:?} asks for the secrets tool");
+            };
+            assert_eq!(handed, forwarded, "{args:?}");
+        }
+    }
 }
