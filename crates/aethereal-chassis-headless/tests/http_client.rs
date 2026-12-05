@@ -12,12 +12,14 @@ use aethereal_data::{Bound, Plain, Str, bounded, text};
 use aethereal_http::stack::{FromStack, Gathered, Request, Response, StackSettings};
 use aethereal_http::{
     BlobBytesTooLow, Client, Connect, Connected, Failure, Fetch, Fetched, Finished, Follow, Header, Http, HttpSettings,
-    Limit, Method, Outgoing, Peer, ReadLimitTooLow, Received, Receiving, Reply, Status, Switch,
+    Limit, Method, Outgoing, Peer, ReadLimitTooLow, Received, Receiving, Reply, SecretAuth, Status, Switch,
 };
+use aethereal_secrets::SecretName;
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Unbuilt};
 use aethereal_tcp::{HungUp, SocketAddress, SocketPath, Tcp, Write, Writing, Wrote};
 use std::io::{ErrorKind, Read as _, Write as _};
+use std::net::TcpListener;
 use std::num::NonZeroU32;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -42,6 +44,10 @@ enum Pace {
 /// What the test tells a follower.
 #[derive(Bound)]
 #[kind(name = "aether.test.http.order")]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a test's order is mail, sent a few times a test, and holds the request it streams inline as mail carries it"
+)]
 enum Order {
     /// Open a stream of `follow` on `client`, taking its parts at `pace`.
     Follow { client: ActorRef<Client>, follow: Follow, pace: Pace },
@@ -288,7 +294,7 @@ fn fetched(
     client: ActorRef<Client>,
     request: Outgoing,
 ) -> Result<Answered<Fetched>, Unheard> {
-    let fetching = harness.ask(client, &Fetch { request })?;
+    let fetching = harness.ask(client, &Fetch::new(request))?;
 
     harness.answer(fetching)
 }
@@ -456,10 +462,8 @@ fn a_chunked_response_is_streamed_as_it_arrives_however_its_reads_are_cut() -> R
     let mut peer = peer(&listener);
     let request = outgoing(&mut harness, Method::Get, "/events", b"")?;
     let follower = harness.root::<Follower>();
-    harness.tell(
-        follower,
-        &Order::Follow { client, follow: Follow { request, switch: Switch::Stay }, pace: Pace::Taking },
-    )?;
+    harness
+        .tell(follower, &Order::Follow { client, follow: Follow::new(request, Switch::Stay), pace: Pace::Taking })?;
     let head = request_head(&mut harness, &mut peer);
     assert!(head.starts_with("GET /events HTTP/1.1\r\nhost: localhost\r\n"), "{head}");
 
@@ -500,7 +504,7 @@ fn a_streamed_reader_that_holds_its_credit_holds_the_server_back_until_it_grants
     let mut peer = peer(&listener);
     let request = outgoing(&mut harness, Method::Get, "/containers/7/logs", b"")?;
     let follower = harness.root::<Follower>();
-    let follow = Follow { request, switch: Switch::Stay };
+    let follow = Follow::new(request, Switch::Stay);
     harness.tell(follower, &Order::Follow { client, follow, pace: Pace::Holding })?;
     request_head(&mut harness, &mut peer);
     // One chunk far larger than the socket holds, in a pattern no read's length divides, so a part lost or read twice
@@ -582,7 +586,7 @@ fn a_switched_connection_is_handed_over_raw_with_the_bytes_that_came_with_its_he
         let request = outgoing(&mut harness, Method::Post, "/containers/7/attach", b"")?;
         let switch = Switch::To { protocol: bounded!("tcp") };
         let follower = harness.root::<Follower>();
-        harness.tell(follower, &Order::Follow { client, follow: Follow { request, switch }, pace: Pace::Taking })?;
+        harness.tell(follower, &Order::Follow { client, follow: Follow::new(request, switch), pace: Pace::Taking })?;
         let head = request_head(&mut harness, &mut peer);
         assert!(head.contains("\r\nconnection: upgrade\r\nupgrade: tcp\r\n"), "{head}");
 
@@ -619,7 +623,7 @@ fn a_response_cut_off_mid_body_fails_and_its_client_closes() -> Result<(), Unhea
     let client = connect(&mut harness, at)?;
     let mut peer = peer(&listener);
     let request = outgoing(&mut harness, Method::Get, "/version", b"")?;
-    let fetching = harness.ask(client, &Fetch { request })?;
+    let fetching = harness.ask(client, &Fetch::new(request))?;
     request_head(&mut harness, &mut peer);
 
     send(&mut peer, b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhalf");
@@ -643,7 +647,7 @@ fn a_head_past_the_limit_fails_before_it_goes_further() -> Result<(), Unheard> {
     let client = connect(&mut harness, at)?;
     let mut peer = peer(&listener);
     let request = outgoing(&mut harness, Method::Get, "/info", b"")?;
-    let fetching = harness.ask(client, &Fetch { request })?;
+    let fetching = harness.ask(client, &Fetch::new(request))?;
     request_head(&mut harness, &mut peer);
 
     let long = format!("HTTP/1.1 200 OK\r\nX-Long: {}\r\nContent-Length: 0\r\n\r\n", "a".repeat(1024));
@@ -653,6 +657,43 @@ fn a_head_past_the_limit_fails_before_it_goes_further() -> Result<(), Unheard> {
     assert!(matches!(failed, Answered::Yes(Fetched::Failed(Failure::TooLarge(Limit::Head)))), "{failed:?}");
     let request = outgoing(&mut harness, Method::Get, "/info", b"")?;
     assert!(matches!(fetched(&mut harness, client, request)?, Answered::No(Unanswered::Ended)), "the client closed");
+
+    Ok(())
+}
+
+#[test]
+fn a_secret_is_never_sent_over_plain_tcp_or_a_unix_socket() -> Result<(), Unheard> {
+    // Catches a secret sent in the clear to a server not over TLS, or the store asked for it before the connection is
+    // checked: the program serves no store, so a check made after asking would be answered unavailable; and a client
+    // left busy by the refusal, or that wrote some of the refused request before the next.
+    let Ok(listener) = TcpListener::bind(("127.0.0.1", 0)) else {
+        panic!("the test binds a loopback port");
+    };
+    let Ok(address) = listener.local_addr() else {
+        panic!("a bound listener has an address");
+    };
+    let sockets = Sockets::new("insecure");
+    let (unix, at) = sockets.listen();
+    let Ok(secret) = SecretName::new("anthropic/api-key") else {
+        panic!("the name conforms");
+    };
+    let mut harness = host(HttpSettings::default())?;
+    let tcp = connect(&mut harness, Peer::Tcp { host: bounded!("127.0.0.1"), port: address.port() })?;
+    let socket = connect(&mut harness, at)?;
+    let mut peer = peer(&unix);
+
+    for client in [tcp, socket] {
+        let request = outgoing(&mut harness, Method::Get, "/v1/messages", b"")?;
+        let fetching = harness.ask(client, &Fetch::authenticated(request, SecretAuth::bearer(secret.clone())))?;
+
+        let refused = harness.answer(fetching)?;
+        assert!(matches!(refused, Answered::Yes(Fetched::Failed(Failure::Insecure))), "{refused:?}");
+    }
+    let request = outgoing(&mut harness, Method::Get, "/plain", b"")?;
+    let _fetching = harness.ask(socket, &Fetch::new(request))?;
+    let head = request_head(&mut harness, &mut peer);
+    assert!(head.starts_with("GET /plain HTTP/1.1\r\n"), "only the next request was written: {head}");
+    assert!(!head.to_ascii_lowercase().contains("authorization"), "{head}");
 
     Ok(())
 }

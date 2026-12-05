@@ -389,7 +389,7 @@ fn best(mut run: impl FnMut() -> Cost) -> Cost {
 
 /// A request to `client`, answered whole and checked.
 fn round_trip(harness: &mut Harness<Headless>, client: aethereal_actor::ActorRef<Client>, body: &Bytes) {
-    let Ok(fetching) = harness.ask(client, &Fetch { request: make::request(body.clone()) }) else {
+    let Ok(fetching) = harness.ask(client, &Fetch::new(make::request(body.clone()))) else {
         panic!("the client is asked");
     };
     let Ok(Answered::Yes(Fetched::Whole(Reply { status, headers, .. }))) = harness.answer(fetching) else {

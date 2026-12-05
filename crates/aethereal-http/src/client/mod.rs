@@ -3,7 +3,11 @@
 //! response is answered whole, or streamed to its asker as it arrives, paced by the asker's credit; and a connection
 //! that switches protocols is handed to its asker as raw bytes. The root, [`Http`], dials the connection for whoever
 //! asks, and stands the client up beneath it.
+//!
+//! A request over TLS may be sent with a secret the host's store lends for it, named by a [`SecretAuth`], and its
+//! response is then scrubbed of that secret ([`auth`], ADR-0067).
 
+mod auth;
 mod message;
 pub mod parse;
 mod root;
@@ -12,6 +16,7 @@ mod settings;
 mod tests;
 mod write;
 
+pub use auth::SecretAuth;
 pub use message::{
     Failure, Fetch, Fetched, Finished, Follow, Limit, Outgoing, PROTOCOL_NAME_BYTES, ProtocolName, Received, Receiving,
     Reply, ReplyHead, Switch, Unwritable,
@@ -24,24 +29,29 @@ pub use settings::{ClientLimits, HttpSettings};
 use crate::Method;
 use crate::http1::body::{Body, Decoded, Progress};
 use aethereal_actor::{
-    Answered, Beginning, Ended, Enough, Fault, Held, Later, Level, More, Number, Open, Part, Serving, Speaks,
+    Answered, Beginning, Bytes, Ended, Enough, Fault, Held, Later, Level, More, Number, Open, Part, Serving, Speaks,
     StreamKey, Streams, Taken, Turn, Unsent, actor,
 };
 use aethereal_data::{Bound, Plain};
+use aethereal_secrets::{SecretError, SecretScope};
 use aethereal_tcp::{HungUp, Read, Reading, Shut, Transport, Write, Wrote};
+use auth::{Inject, Injected, Lending, Redacting, Redaction, Scrub, Scrubbed, Unscrubbed};
 use core::mem;
 use parse::{Framing, Head, Parsed};
 use std::num::NonZeroU32;
 use write::Lines;
 
-/// What a client is made from: the connection `Tcp` or `Tls` made for it, what it writes as each request's `Host`, and
-/// its limits.
+/// What a client is made from: the connection `Tcp` or `Tls` made for it, what it writes as each request's `Host`, the
+/// scope it sends secrets in, and its limits.
 #[derive(Debug, Bound)]
 #[kind(name = "aether.http.client_config")]
 pub struct ClientConfig {
     pub transport: Transport,
     /// Its host and port, as `Host` writes them.
     pub host: HostName,
+    /// The scope a secret its requests are sent with is borrowed in: `https:<host>`, with the port when it is not 443,
+    /// named from the server dialed over TLS (ADR-0067, §5). None on a connection not over TLS, which sends no secret.
+    pub tls_scope: Option<SecretScope>,
     pub limits: ClientLimits,
 }
 
@@ -50,22 +60,22 @@ pub struct ClientConfig {
 #[kind(name = "aether.http.requesting")]
 pub struct Requesting;
 
-/// Who waits on the response to the request out.
+/// Who waits on the response to the request out, and what its body is scrubbed of.
 #[derive(Bound)]
 enum Asker {
     /// A fetch, answered once the response's body is whole.
-    Fetching(Held<Fetched>),
+    Fetching { held: Held<Fetched>, redaction: Redaction },
     /// The stream `key`, sent the response as it comes, which asked to switch protocols when it `switches`.
-    Following { key: StreamKey, switches: bool },
+    Following { key: StreamKey, switches: bool, redaction: Redaction },
 }
 
-/// Who takes a response's body.
+/// Who takes a response's body, and what it is scrubbed of.
 #[derive(Bound)]
 enum Taker {
     /// A fetch: the response's head, and its body as far as it has come, answered once it is whole.
-    Gathering { held: Held<Fetched>, head: ReplyHead, body: Vec<u8> },
+    Gathering { held: Held<Fetched>, head: ReplyHead, body: Vec<u8>, redaction: Redaction },
     /// The stream `key`, sent each part of the body as it comes.
-    Following(StreamKey),
+    Following { key: StreamKey, redaction: Redaction },
 }
 
 /// Where a client is in its connection's requests.
@@ -73,13 +83,30 @@ enum Taker {
 enum Phase {
     /// No request is out: the connection waits for the next.
     Idle,
+    /// A request sent with a secret has its head built by a job, which borrows the secret from the host's store: it is
+    /// written once the job answers, its body `body` after it, and then its response is read as `Head` reads it.
+    Injecting { asker: Asker, head_only: bool, body: Bytes },
     /// A request is written, and its response's head is read: the response answers a `HEAD` when `head_only`.
     Head { asker: Asker, head_only: bool },
     /// A response's head is read, and its body is, as `body` says: the connection closes once it ends when it
     /// `closes`.
     Body { taker: Taker, body: Body, closes: bool },
+    /// A fetch's response is whole, and its body is scrubbed by a job of the secret its request was sent with: the
+    /// fetch is answered once the job answers, and the connection closes then when it `closes`.
+    Scrubbing { held: Held<Fetched>, head: ReplyHead, closes: bool },
+    /// A part of a streamed body is scrubbed by a job of the secret its request was sent with: it is sent to the stream
+    /// `key` once the job answers, and the body read on from where `body` says, or ended when `progress` is done. The
+    /// connection is not read meanwhile, so the parts go in order and the asker's credit still paces the server.
+    ScrubbingPart { key: StreamKey, redaction: Redaction, body: Body, closes: bool, progress: Progress },
     /// The connection switched protocols: its bytes go to the stream `key` as they come, and HTTP is no longer read.
     Switched { key: StreamKey },
+}
+
+impl Phase {
+    /// Whether it streams a body whose parts are scrubbed of a secret before they are sent on.
+    const fn scrubs_parts(&self) -> bool {
+        matches!(self, Self::Body { taker: Taker::Following { redaction: Redaction::Secret { .. }, .. }, .. })
+    }
 }
 
 /// Whether the connection's read stream still runs.
@@ -98,6 +125,8 @@ enum Stalled {
     Bytes,
     /// More credit from the stream it sends the response to.
     Credit,
+    /// A job's answer: a head built with a secret, or a body scrubbed of one.
+    Job,
     /// Nothing: the client has closed.
     Closed,
 }
@@ -115,6 +144,9 @@ enum Step {
 enum Written {
     /// It is asked of the connection.
     Asked,
+    /// Its head is being built with a secret by a job, its body `body` to follow it, and its response is to be
+    /// scrubbed of the secret as `redaction` says.
+    Lending { body: Bytes, redaction: Redaction },
     /// It was not sent, for this reason.
     Unsent(Failure),
 }
@@ -129,6 +161,7 @@ enum Written {
 pub struct Client {
     transport: Transport,
     host: HostName,
+    tls_scope: Option<SecretScope>,
     limits: ClientLimits,
     reading: Streams<Reading, ()>,
     /// The stream it reads its connection through, opened as it begins.
@@ -154,6 +187,7 @@ impl Client {
         Ok(Self {
             transport: config.transport,
             host: config.host,
+            tls_scope: config.tls_scope,
             limits: config.limits,
             reading,
             reader,
@@ -166,13 +200,24 @@ impl Client {
     }
 
     #[request]
-    fn fetch(&mut self, fetch: Fetch, turn: &mut Turn<'_, Self>) -> Result<aethereal_actor::Reply<Fetched>, Fault> {
-        let head_only = fetch.request.method == Method::Head;
-        let written = self.write(turn, fetch.request, &Switch::Stay)?;
+    fn fetch(
+        &mut self,
+        Fetch { request, auth }: Fetch,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<aethereal_actor::Reply<Fetched>, Fault> {
+        let head_only = request.method == Method::Head;
+        let written = self.request(turn, request, &Switch::Stay, auth)?;
         let reply = match written {
             Written::Asked => {
                 let (held, later) = turn.hold();
-                self.phase = Phase::Head { asker: Asker::Fetching(held), head_only };
+                let asker = Asker::Fetching { held, redaction: Redaction::Nothing };
+                self.phase = Phase::Head { asker, head_only };
+                aethereal_actor::Reply::Later(later)
+            }
+            Written::Lending { body, redaction } => {
+                let (held, later) = turn.hold();
+                let asker = Asker::Fetching { held, redaction };
+                self.phase = Phase::Injecting { asker, head_only, body };
                 aethereal_actor::Reply::Later(later)
             }
             Written::Unsent(failure) => aethereal_actor::Reply::Now(Fetched::Failed(failure)),
@@ -187,12 +232,19 @@ impl Client {
         open: Open<Receiving>,
         turn: &mut Turn<'_, Self, Speaks<(Part<Receiving>,)>>,
     ) -> Result<Later<Finished>, Fault> {
-        let (key, Follow { request, switch }, later) = self.serving.open(turn, open);
+        let (key, Follow { request, switch, auth }, later) = self.serving.open(turn, open);
         let head_only = request.method == Method::Head;
         let switches = matches!(switch, Switch::To { .. });
-        let written = turn.unguarded(|turn| self.write(turn, request, &switch))?;
+        let written = turn.unguarded(|turn| self.request(turn, request, &switch, auth))?;
         match written {
-            Written::Asked => self.phase = Phase::Head { asker: Asker::Following { key, switches }, head_only },
+            Written::Asked => {
+                let asker = Asker::Following { key, switches, redaction: Redaction::Nothing };
+                self.phase = Phase::Head { asker, head_only };
+            }
+            Written::Lending { body, redaction } => {
+                let asker = Asker::Following { key, switches, redaction };
+                self.phase = Phase::Injecting { asker, head_only, body };
+            }
             Written::Unsent(failure) => turn.unguarded(|turn| self.finish(turn, key, &Finished::Failed(failure)))?,
         }
 
@@ -280,18 +332,113 @@ impl Client {
             return Ok(());
         }
         match mem::replace(&mut self.phase, Phase::Idle) {
-            Phase::Head { asker: Asker::Fetching(held), .. } => turn.answer(held, &Fetched::Failed(Failure::Full))?,
-            Phase::Head { asker: Asker::Following { key, .. }, .. } => {
-                self.finish(turn, key, &Finished::Failed(Failure::Full))?;
-            }
+            Phase::Head { asker, .. } => self.answer_failed(turn, asker, Failure::Full)?,
             other => self.phase = other,
         }
 
         Ok(())
     }
+
+    /// The head of a request sent with a secret is built, and is written with its body; or the store did not lend
+    /// the secret, and nothing was sent. A head built for a request no longer out, as one whose client was shut while
+    /// it was built, is dropped unwritten.
+    #[answer]
+    fn injected(
+        &mut self,
+        (answered, Lending): (Answered<Injected>, Lending),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Phase::Injecting { asker, head_only, body } = mem::replace(&mut self.phase, Phase::Idle) else {
+            return Ok(());
+        };
+        let head = match answered {
+            Answered::Yes(Injected::Head(head)) => head,
+            Answered::Yes(Injected::Refused(why)) => {
+                self.answer_failed(turn, asker, Failure::Auth(why))?;
+                return self.advance(turn);
+            }
+            // A job that faulted, or whose host lost it, failed as far as its asker can tell, as the store's storage.
+            Answered::No(_) => {
+                self.answer_failed(turn, asker, Failure::Auth(SecretError::Io))?;
+                return self.advance(turn);
+            }
+        };
+        self.ask_write(turn, head, body)?;
+        self.phase = Phase::Head { asker, head_only };
+
+        self.advance(turn)
+    }
+
+    /// A response's body, or a part of one, is scrubbed of the secret its request was sent with, and goes on to its
+    /// asker; or the store did not scrub it, and it goes nowhere: a fetch is answered so, and a stream fails, closing
+    /// the client, as its response is left unread.
+    #[answer]
+    fn scrubbed(
+        &mut self,
+        (answered, Redacting): (Answered<Scrubbed>, Redacting),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let scrubbed = match answered {
+            Answered::Yes(Scrubbed::Body(body)) => Ok(body),
+            Answered::Yes(Scrubbed::Refused(why)) => Err(Failure::Auth(why)),
+            // The job faults only when the engine has no room for the body it scrubbed.
+            Answered::No(_) => Err(Failure::NoRoom),
+        };
+        match mem::replace(&mut self.phase, Phase::Idle) {
+            Phase::Scrubbing { held, head, closes } => {
+                let ReplyHead { status, headers } = head;
+                let fetched = match scrubbed {
+                    Ok(body) => Fetched::Whole(Reply { status, headers, body }),
+                    Err(failure) => Fetched::Failed(failure),
+                };
+                turn.answer(held, &fetched)?;
+                if closes {
+                    turn.close();
+                    return Ok(());
+                }
+                self.advance(turn)
+            }
+            Phase::ScrubbingPart { key, redaction, body, closes, progress } => {
+                self.phase = Phase::Body { taker: Taker::Following { key, redaction }, body, closes };
+                let bytes = match scrubbed {
+                    Ok(bytes) => bytes,
+                    Err(failure) => return self.fail(turn, failure),
+                };
+                self.send(turn, key, Received::Bytes(bytes))?;
+                if progress == Progress::More {
+                    return self.advance(turn);
+                }
+                let step = self.done(turn)?;
+                if step == Step::Stop(Stalled::Closed) {
+                    return Ok(());
+                }
+                self.advance(turn)
+            }
+            other => {
+                self.phase = other;
+                Ok(())
+            }
+        }
+    }
 }
 
 impl Client {
+    /// Writes `request` to the connection, switching as `switch` says, when no other request is out: as it is, or,
+    /// with `auth`, with the secret it names, its head built by a job.
+    fn request(
+        &self,
+        turn: &mut Turn<'_, Self>,
+        request: Outgoing,
+        switch: &Switch,
+        auth: Option<SecretAuth>,
+    ) -> Result<Written, Fault> {
+        let Some(auth) = auth else {
+            return self.write(turn, request, switch);
+        };
+
+        self.lend(turn, request, switch, auth)
+    }
+
     /// Writes `request` to the connection, switching as `switch` says, when no other request is out: its head built
     /// in a buffer the turn hands out and put, and its body after it as a part of its own (ADR-0042).
     fn write(&self, turn: &mut Turn<'_, Self>, request: Outgoing, switch: &Switch) -> Result<Written, Fault> {
@@ -309,14 +456,69 @@ impl Client {
         let Ok(head) = doing.put(head) else {
             return Ok(Written::Unsent(Failure::NoRoom));
         };
-        let parts = if body_length == 0 {
-            vec![head]
+        self.ask_write(turn, head, request.body)?;
+
+        Ok(Written::Asked)
+    }
+
+    /// Starts `request` on its way to the connection, sent with the secret `auth` names, switching as `switch` says,
+    /// when no other request is out and the connection is over TLS: all of its head but the secret's header is
+    /// written and checked here, so a request that would not write fails before the store is asked, and a job builds
+    /// the rest with the secret the store lends in the scope of the server dialed (ADR-0067, §5).
+    fn lend(
+        &self,
+        turn: &mut Turn<'_, Self>,
+        request: Outgoing,
+        switch: &Switch,
+        auth: SecretAuth,
+    ) -> Result<Written, Fault> {
+        let is_idle = matches!(self.phase, Phase::Idle);
+        if !is_idle {
+            return Ok(Written::Unsent(Failure::Busy));
+        }
+        let Some(scope) = self.tls_scope.clone() else {
+            return Ok(Written::Unsent(Failure::Insecure));
+        };
+        if let Err(why) = auth.check(&request.headers) {
+            return Ok(Written::Unsent(Failure::Unwritable(why)));
+        }
+        let lines = Lines::from(&request);
+        let body_length = turn.read(&request.body).len();
+        let (doing, pool) = turn.split();
+        let mut written = pool.buffer(write::room(lines, &self.host, switch));
+        if let Err(why) = write::lines(lines, body_length, &self.host, switch, &mut written) {
+            return Ok(Written::Unsent(Failure::Unwritable(why)));
+        }
+        let Ok(lines) = doing.put(written) else {
+            return Ok(Written::Unsent(Failure::NoRoom));
+        };
+        let redaction = Redaction::Secret { secret: auth.secret().clone(), scope: scope.clone() };
+        turn.run(&Inject { auth, scope, lines }, &Lending)?;
+
+        Ok(Written::Lending { body: request.body, redaction })
+    }
+
+    /// Asks the connection to write a request's `head`, then its `body` as a part of its own, when it has one.
+    fn ask_write(&self, turn: &mut Turn<'_, Self>, head: Bytes, body: Bytes) -> Result<(), Fault> {
+        let has_body = !turn.read(&body).is_empty();
+        let parts = if has_body {
+            vec![head, body]
         } else {
-            vec![head, request.body]
+            vec![head]
         };
         turn.to(self.transport.writing).ask(&Write { parts }, &Requesting)?;
 
-        Ok(Written::Asked)
+        Ok(())
+    }
+
+    /// Answers `asker` that its request came to nothing, for `failure`.
+    fn answer_failed(&mut self, turn: &mut Turn<'_, Self>, asker: Asker, failure: Failure) -> Result<(), Fault> {
+        match asker {
+            Asker::Fetching { held, .. } => turn.answer(held, &Fetched::Failed(failure))?,
+            Asker::Following { key, .. } => self.finish(turn, key, &Finished::Failed(failure))?,
+        }
+
+        Ok(())
     }
 
     /// Reads on as far as the buffer goes, then grants the connection the credit withheld when only more of its bytes
@@ -325,7 +527,7 @@ impl Client {
     fn advance(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let stalled = self.read(turn)?;
         match (stalled, self.line) {
-            (Stalled::Closed | Stalled::Credit, _) => Ok(()),
+            (Stalled::Closed | Stalled::Credit | Stalled::Job, _) => Ok(()),
             (Stalled::Bytes, Line::Ended(how)) => self.conclude(turn, how),
             (Stalled::Bytes, Line::Open) => {
                 if let Some(withheld) = NonZeroU32::new(self.withheld) {
@@ -343,9 +545,13 @@ impl Client {
         loop {
             let step = match self.phase {
                 Phase::Idle => self.unasked(turn),
+                // Nothing is read while a job runs: what the connection sends waits in the buffer.
+                Phase::Injecting { .. } | Phase::Scrubbing { .. } | Phase::ScrubbingPart { .. } => {
+                    Step::Stop(Stalled::Job)
+                }
                 Phase::Head { .. } => self.read_head(turn)?,
                 Phase::Body { taker: Taker::Gathering { .. }, .. } => self.gather(turn)?,
-                Phase::Body { taker: Taker::Following(key), .. } => self.follow(turn, key)?,
+                Phase::Body { taker: Taker::Following { key, .. }, .. } => self.follow(turn, key)?,
                 Phase::Switched { key } => self.relay(turn, key)?,
             };
             if let Step::Stop(stalled) = step {
@@ -386,7 +592,7 @@ impl Client {
         }
         let waits = match *asker {
             Asker::Following { key, .. } => !self.serving.has_credit(key),
-            Asker::Fetching(_) => false,
+            Asker::Fetching { .. } => false,
         };
         if waits {
             // The head is a part, and waits for credit, unparsed: it parses the same once credit comes.
@@ -410,7 +616,7 @@ impl Client {
         let reply = ReplyHead { status, headers };
         let body = framing.body();
         match asker {
-            Asker::Following { key, switches: true } if takes_over => {
+            Asker::Following { key, switches: true, .. } if takes_over => {
                 self.phase = Phase::Switched { key };
                 let writing = self.transport.writing;
                 self.send(turn, key, Received::Switched { head: reply, writing })?;
@@ -422,14 +628,15 @@ impl Client {
                 self.fail(turn, Failure::Malformed)?;
                 Ok(Step::Stop(Stalled::Closed))
             }
-            Asker::Fetching(held) => {
+            Asker::Fetching { held, redaction } => {
+                let redaction = redaction.of_body(&reply.headers);
                 let most = u64::from(self.limits.most_body_bytes);
                 let is_past = matches!(framing, Framing::Length(length) if length > most);
                 let gathered = match framing {
                     Framing::Length(length) if !is_past => Vec::from(turn.buffer(usize::try_from(length).unwrap_or(0))),
                     _ => Vec::new(),
                 };
-                let taker = Taker::Gathering { held, head: reply, body: gathered };
+                let taker = Taker::Gathering { held, head: reply, body: gathered, redaction };
                 self.phase = Phase::Body { taker, body, closes };
                 if is_past {
                     self.fail(turn, Failure::TooLarge(Limit::Body))?;
@@ -437,8 +644,9 @@ impl Client {
                 }
                 Ok(Step::Again)
             }
-            Asker::Following { key, .. } => {
-                self.phase = Phase::Body { taker: Taker::Following(key), body, closes };
+            Asker::Following { key, redaction, .. } => {
+                let redaction = redaction.of_body(&reply.headers);
+                self.phase = Phase::Body { taker: Taker::Following { key, redaction }, body, closes };
                 self.send(turn, key, Received::Head(reply))?;
                 Ok(Step::Again)
             }
@@ -505,6 +713,9 @@ impl Client {
         };
         if out.is_empty() {
             drop(out);
+        } else if self.phase.scrubs_parts() {
+            let part = Vec::from(out);
+            return self.scrub_part(turn, part, progress);
         } else {
             let Ok(bytes) = doing.put(out) else {
                 self.fail(turn, Failure::NoRoom)?;
@@ -516,6 +727,25 @@ impl Client {
             Progress::More => Ok(Step::Stop(Stalled::Bytes)),
             Progress::Done => self.done(turn),
         }
+    }
+
+    /// Has a job scrub `part`, the body of a stream decoded, of the secret its request was sent with, and waits on it,
+    /// remembering `progress`, how far the body has come.
+    fn scrub_part(&mut self, turn: &mut Turn<'_, Self>, part: Vec<u8>, progress: Progress) -> Result<Step, Fault> {
+        let Phase::Body {
+            taker: Taker::Following { key, redaction: Redaction::Secret { secret, scope } },
+            body,
+            closes,
+        } = mem::replace(&mut self.phase, Phase::Idle)
+        else {
+            return Ok(Step::Again);
+        };
+        let scrub = Scrub { secret: secret.clone(), scope: scope.clone(), body: give(turn, Unscrubbed(part))? };
+        turn.run(&scrub, &Redacting)?;
+        let redaction = Redaction::Secret { secret, scope };
+        self.phase = Phase::ScrubbingPart { key, redaction, body, closes, progress };
+
+        Ok(Step::Stop(Stalled::Job))
     }
 
     /// Sends the stream `key` what the buffer holds of a connection that switched, as one part, while the stream has
@@ -546,13 +776,8 @@ impl Client {
         let Phase::Body { taker, closes, .. } = mem::replace(&mut self.phase, Phase::Idle) else {
             return Ok(Step::Again);
         };
-        self.answer_whole(turn, taker, &Finished::Whole)?;
-        if closes {
-            turn.close();
-            return Ok(Step::Stop(Stalled::Closed));
-        }
 
-        Ok(Step::Again)
+        self.answer_whole(turn, taker, &Finished::Whole, closes)
     }
 
     /// The connection has ended, and the buffer gives nothing more: a body that runs until the connection closes is
@@ -563,29 +788,49 @@ impl Client {
         if !ends_body {
             return self.fail(turn, Failure::HungUp(how));
         }
-        if let Phase::Body { taker, .. } = mem::replace(&mut self.phase, Phase::Idle) {
-            self.answer_whole(turn, taker, &Finished::Closed(how))?;
-        }
-        turn.close();
+        let Phase::Body { taker, .. } = mem::replace(&mut self.phase, Phase::Idle) else {
+            turn.close();
+            return Ok(());
+        };
+        self.answer_whole(turn, taker, &Finished::Closed(how), true)?;
 
         Ok(())
     }
 
     /// Answers `taker` with the body it took, which has ended: a fetch with the response whole, and a stream with
-    /// `finished`.
-    fn answer_whole(&mut self, turn: &mut Turn<'_, Self>, taker: Taker, finished: &Finished) -> Result<(), Fault> {
+    /// `finished`; then the client takes the next request, or closes when it `closes`. A fetch's body to be scrubbed
+    /// is scrubbed first by a job, and the fetch answered, and the client closed, once the job answers.
+    fn answer_whole(
+        &mut self,
+        turn: &mut Turn<'_, Self>,
+        taker: Taker,
+        finished: &Finished,
+        closes: bool,
+    ) -> Result<Step, Fault> {
         match taker {
-            Taker::Gathering { held, head, body } => {
+            Taker::Gathering { held, head, body, redaction: Redaction::Secret { secret, scope } }
+                if !body.is_empty() =>
+            {
+                let scrub = Scrub { secret, scope, body: give(turn, Unscrubbed(body))? };
+                turn.run(&scrub, &Redacting)?;
+                self.phase = Phase::Scrubbing { held, head, closes };
+                return Ok(Step::Stop(Stalled::Job));
+            }
+            Taker::Gathering { held, head, body, .. } => {
                 let ReplyHead { status, headers } = head;
                 let fetched = turn
                     .put(body)
                     .map_or(Fetched::Failed(Failure::NoRoom), |body| Fetched::Whole(Reply { status, headers, body }));
                 turn.answer(held, &fetched)?;
             }
-            Taker::Following(key) => self.finish(turn, key, finished)?,
+            Taker::Following { key, .. } => self.finish(turn, key, finished)?,
+        }
+        if closes {
+            turn.close();
+            return Ok(Step::Stop(Stalled::Closed));
         }
 
-        Ok(())
+        Ok(Step::Again)
     }
 
     /// Answers whoever waits on the response with `failure`, and closes: the connection is left mid-response, so no
@@ -594,12 +839,11 @@ impl Client {
     fn fail(&mut self, turn: &mut Turn<'_, Self>, failure: Failure) -> Result<(), Fault> {
         match mem::replace(&mut self.phase, Phase::Idle) {
             Phase::Idle => {}
-            Phase::Head { asker: Asker::Fetching(held), .. }
-            | Phase::Body { taker: Taker::Gathering { held, .. }, .. } => {
+            Phase::Injecting { asker, .. } | Phase::Head { asker, .. } => self.answer_failed(turn, asker, failure)?,
+            Phase::Body { taker: Taker::Gathering { held, .. }, .. } | Phase::Scrubbing { held, .. } => {
                 turn.answer(held, &Fetched::Failed(failure))?;
             }
-            Phase::Head { asker: Asker::Following { key, .. }, .. }
-            | Phase::Body { taker: Taker::Following(key), .. } => {
+            Phase::Body { taker: Taker::Following { key, .. }, .. } | Phase::ScrubbingPart { key, .. } => {
                 self.finish(turn, key, &Finished::Failed(failure))?;
             }
             Phase::Switched { key } => {
@@ -638,4 +882,14 @@ impl Client {
 
         Ok(())
     }
+}
+
+/// Gives up `value`, a resource the client made, to go with the job it runs next (ADR-0010).
+fn give<R: aethereal_actor::Resource>(
+    turn: &mut Turn<'_, Client>,
+    value: R,
+) -> Result<aethereal_actor::Given<R>, Fault> {
+    let kept = turn.keep(value)?;
+
+    turn.give(kept)
 }

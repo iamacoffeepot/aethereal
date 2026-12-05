@@ -5,6 +5,7 @@ use crate::http1::fit::{BlobBytesTooLow, ReadLimitTooLow};
 use crate::{Client, ClientConfig, HttpSettings};
 use aethereal_actor::{ActorRef, Answered, Ended, Fault, Held, ProtocolRef, Spawn, Turn, actor, path};
 use aethereal_data::{ActorPath, Bound, Kind, PathSegment, Plain, bounded, text};
+use aethereal_secrets::SecretScope;
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_tcp::{
     self as tcp, ConnectUnix, ConnectedUnix, Framing, Shut, SocketPath, Tcp, Transport, Unaddressable,
@@ -108,11 +109,13 @@ struct Opened {
     asker: u64,
 }
 
-/// A connect the root holds until `Tcp` answers it, the `Host` its client writes, and the actor that asked it.
+/// A connect the root holds until `Tcp` answers it, the `Host` its client writes, the scope its client sends secrets
+/// in, and the actor that asked it.
 #[derive(Bound)]
 struct Connecting {
     held: Held<Connected>,
     host: HostName,
+    tls_scope: Option<SecretScope>,
     asker: u64,
 }
 
@@ -193,6 +196,14 @@ impl Http {
         let Ok(host) = host else {
             return Ok(aethereal_actor::Reply::Now(Connected::Unreached(Unreached::Unresolved)));
         };
+        // A secret is sent only over TLS, and only to the server dialed: its scope is named from that server alone.
+        let tls_scope = match &connect.peer {
+            Peer::Tls { .. } => scope_of(&host).map(Some),
+            Peer::Tcp { .. } | Peer::Unix { .. } => Ok(None),
+        };
+        let Ok(tls_scope) = tls_scope else {
+            return Ok(aethereal_actor::Reply::Now(Connected::Unreached(Unreached::Unresolved)));
+        };
         let dial = match connect.peer {
             Peer::Tcp { host, port } => Dial::Tcp(tcp::Connect { host, port, framing }),
             Peer::Unix { path: socket } => Dial::Unix(ConnectUnix { path: socket, framing }),
@@ -218,7 +229,7 @@ impl Http {
                 turn.to(tls).ask(&connect, &ReachingTls { number })?;
             }
         }
-        self.connecting.insert(number, Connecting { held, host, asker });
+        self.connecting.insert(number, Connecting { held, host, tls_scope, asker });
 
         Ok(aethereal_actor::Reply::Later(later))
     }
@@ -233,13 +244,9 @@ impl Http {
             return Ok(());
         };
         let connected = match answered {
-            Answered::Yes(tcp::Connected::Open { connection, .. }) => self.stand_client(
-                turn,
-                reaching.number,
-                Transport::of_dialed(connection),
-                connecting.host,
-                connecting.asker,
-            )?,
+            Answered::Yes(tcp::Connected::Open { connection, .. }) => {
+                self.stand_client(turn, reaching.number, Transport::of_dialed(connection), &connecting)?
+            }
             Answered::Yes(tcp::Connected::Unresolved) => Connected::Unreached(Unreached::Unresolved),
             Answered::Yes(tcp::Connected::Refused) => Connected::Unreached(Unreached::Refused),
             Answered::Yes(tcp::Connected::Full) => Connected::Unreached(Unreached::Full),
@@ -261,13 +268,9 @@ impl Http {
             return Ok(());
         };
         let connected = match answered {
-            Answered::Yes(ConnectedUnix::Open { connection }) => self.stand_client(
-                turn,
-                reaching.number,
-                Transport::of_dialed(connection),
-                connecting.host,
-                connecting.asker,
-            )?,
+            Answered::Yes(ConnectedUnix::Open { connection }) => {
+                self.stand_client(turn, reaching.number, Transport::of_dialed(connection), &connecting)?
+            }
             Answered::Yes(ConnectedUnix::Unaddressable(why)) => Connected::Unreached(Unreached::Unaddressable(why)),
             Answered::Yes(ConnectedUnix::Missing) => Connected::Unreached(Unreached::Missing),
             Answered::Yes(ConnectedUnix::Refused) => Connected::Unreached(Unreached::Refused),
@@ -292,7 +295,7 @@ impl Http {
         let connected = match answered {
             Answered::Yes(tls::Connected::Open { connection, .. }) => {
                 let transport = TlsDialed::transport(connection);
-                self.stand_client(turn, reaching.number, transport, connecting.host, connecting.asker)?
+                self.stand_client(turn, reaching.number, transport, &connecting)?
             }
             Answered::Yes(tls::Connected::Unreached(unreached)) => Connected::Unreached(Unreached::from(unreached)),
             Answered::Yes(tls::Connected::Full) => Connected::Unreached(Unreached::Full),
@@ -321,23 +324,29 @@ impl Http {
 }
 
 impl Http {
-    /// Stands a client up, keyed `number`, on the connection `Tcp` or `Tls` made for `asker`, writing `host` as each
-    /// request's `Host`; or shuts the connection and says why not.
+    /// Stands a client up, keyed `number`, on the connection `Tcp` or `Tls` made for what `connecting` holds: for its
+    /// asker, writing its host as each request's `Host`, and sending secrets in its scope; or shuts the connection and
+    /// says why not. Its held connect is answered by the caller, with what this answers.
     fn stand_client(
         &mut self,
         turn: &mut Turn<'_, Self>,
         number: u64,
         transport: Transport,
-        host: HostName,
-        asker: u64,
+        connecting: &Connecting,
     ) -> Result<Connected, Fault> {
+        let asker = connecting.asker;
         let is_asked = self.askers.contains(&asker);
         if !is_asked {
             // Its asker has ended: no one is left to ask the client anything.
             turn.to(transport.writing).send(&Shut)?;
             return Ok(Connected::Full);
         }
-        let config = ClientConfig { transport, host, limits: self.settings.client_limits() };
+        let config = ClientConfig {
+            transport,
+            host: connecting.host.clone(),
+            tls_scope: connecting.tls_scope.clone(),
+            limits: self.settings.client_limits(),
+        };
         let Ok(client) = turn.spawn::<Client>(&number, config) else {
             turn.to(transport.writing).send(&Shut)?;
             return Ok(Connected::Full);
@@ -360,6 +369,13 @@ impl Http {
 
         id
     }
+}
+
+/// The scope a client over TLS sends secrets in, named from the `Host` it writes for the server it dialed: `https:`,
+/// then the host, an IPv6 address in brackets, and its port when it is not the default (ADR-0067, §1). A host's name
+/// is matched in any case, so it is lowercased, and a policy names it so.
+fn scope_of(host: &HostName) -> Result<SecretScope, Unreached> {
+    SecretScope::new(&format!("https:{}", host.clone().to_ascii_lowercase())).map_err(|_| Unreached::Unresolved)
 }
 
 /// `Tls`, when the program runs it: found at its path, as the root does not depend on it.
@@ -403,7 +419,7 @@ fn host_of(host: &str, port: Option<u16>) -> Result<HostName, Unreached> {
 
 #[cfg(test)]
 mod tests {
-    use super::{HOST_NAME_BYTES, Unreached, host_of};
+    use super::{HOST_NAME_BYTES, HTTPS_PORT, Unreached, host_of, scope_of};
 
     #[test]
     fn a_host_is_written_with_its_port_and_one_whose_host_would_not_fit_is_unresolved() {
@@ -415,5 +431,21 @@ mod tests {
         let fits = "a".repeat(HOST_NAME_BYTES - ":80".len());
         assert_eq!(host_of(&fits, Some(80)).map(|host| host.len()), Ok(HOST_NAME_BYTES));
         assert_eq!(host_of(&fits, Some(800)), Err(Unreached::Unresolved));
+    }
+
+    #[test]
+    fn a_secrets_scope_names_the_server_dialed_in_one_form() {
+        // Catches a scope that names the default port, so a policy naming `https:<host>` never matches; one that
+        // leaves out another port, so a secret for one service goes to another on the same host; an IPv6 address
+        // without its brackets, whose port could not be told from it; and a name in another case matched as another.
+        let scoped = |host: &str, port: u16| {
+            let port = (port != HTTPS_PORT).then_some(port);
+            host_of(host, port).and_then(|host| scope_of(&host)).map(|scope| scope.to_string())
+        };
+
+        assert_eq!(scoped("API.Anthropic.com", 443), Ok(String::from("https:api.anthropic.com")));
+        assert_eq!(scoped("api.anthropic.com", 8443), Ok(String::from("https:api.anthropic.com:8443")));
+        assert_eq!(scoped("::1", 443), Ok(String::from("https:[::1]")));
+        assert_eq!(scoped("::1", 8443), Ok(String::from("https:[::1]:8443")));
     }
 }

@@ -205,7 +205,7 @@ impl Docker {
             return answering.fail(turn, DockerError::Broken(Failure::NoRoom));
         };
         let due = answering.due();
-        turn.to(client.protocol::<Fetches>()).within(due).ask(&Fetch { request }, &Calling { number })?;
+        turn.to(client.protocol::<Fetches>()).within(due).ask(&Fetch::new(request), &Calling { number })?;
         self.wholes.insert(number, Whole { answering, step: Step::Fetching(client) });
 
         Ok(())

@@ -31,7 +31,7 @@ pub enum Chunk {
 }
 
 /// What a body's read came to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 pub enum Progress {
     /// More of the body is to come.
     More,

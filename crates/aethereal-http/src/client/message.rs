@@ -2,9 +2,10 @@
 //! arrives, and a connection switched to another protocol.
 
 use crate::http1::body::Broken;
-use crate::{Header, HeaderName, Method};
+use crate::{Header, HeaderName, Method, SecretAuth};
 use aethereal_actor::{Bytes, ProtocolRef, Stream};
 use aethereal_data::{Bound, BoundedStr, Plain, Str};
+use aethereal_secrets::SecretError;
 use aethereal_tcp::{HungUp, Writing};
 
 /// A request a client writes: its method, its target, its headers, and its body. The client writes `Host`,
@@ -24,10 +25,30 @@ pub struct Outgoing {
 }
 
 /// Asked of a client: write `request`, and answer with its response once its body is whole.
+///
+/// With `auth`, the request also carries the secret it names, in the header it says, over TLS alone (ADR-0067, §5):
+/// the client borrows the secret from the host's store for this request, in the scope of the server it dialed, and
+/// scrubs it from the response's body before answering, when the body is not compressed.
 #[derive(Debug, Bound)]
 #[kind(name = "aether.http.fetch")]
 pub struct Fetch {
     pub request: Outgoing,
+    /// The secret the request is sent with: none sends it as it is.
+    pub auth: Option<SecretAuth>,
+}
+
+impl Fetch {
+    /// A fetch of `request`, as it is.
+    #[must_use]
+    pub const fn new(request: Outgoing) -> Self {
+        Self { request, auth: None }
+    }
+
+    /// A fetch of `request`, sent with the secret `auth` names.
+    #[must_use]
+    pub const fn authenticated(request: Outgoing, auth: SecretAuth) -> Self {
+        Self { request, auth: Some(auth) }
+    }
 }
 
 /// What a fetch came to.
@@ -74,11 +95,31 @@ impl Stream for Receiving {
 }
 
 /// What a client is asked to stream: the response to `request`, as `switch` says.
+///
+/// With `auth`, the request also carries the secret it names, as a [`Fetch`]'s does, and each part of the response's
+/// body is scrubbed of it before it is sent on, when the body is not compressed. Each part is scrubbed alone, so a
+/// secret split across two parts is not caught; nor is anything after a switch, which is the connection's own bytes.
 #[derive(Debug, Bound)]
 #[kind(name = "aether.http.follow")]
 pub struct Follow {
     pub request: Outgoing,
     pub switch: Switch,
+    /// The secret the request is sent with: none sends it as it is.
+    pub auth: Option<SecretAuth>,
+}
+
+impl Follow {
+    /// A stream of the response to `request`, as `switch` says, sent as it is.
+    #[must_use]
+    pub const fn new(request: Outgoing, switch: Switch) -> Self {
+        Self { request, switch, auth: None }
+    }
+
+    /// A stream of the response to `request`, as `switch` says, sent with the secret `auth` names.
+    #[must_use]
+    pub const fn authenticated(request: Outgoing, switch: Switch, auth: SecretAuth) -> Self {
+        Self { request, switch, auth: Some(auth) }
+    }
 }
 
 /// Whether a request asks to switch its connection to another protocol (RFC 9110 §7.8).
@@ -147,6 +188,13 @@ pub enum Failure {
     /// The engine had no room to hold what the client wrote, and nothing was sent; or what it read, and the client has
     /// closed (ADR-0014).
     NoRoom,
+    /// The request was to be sent with a secret, and the connection is not over TLS, so nothing was sent and the store
+    /// was not asked: a secret never goes out in the clear (ADR-0067, §5).
+    Insecure,
+    /// The host's store did not lend the secret the request was to be sent with, as this says, and nothing was sent;
+    /// or did not scrub it from the response's body, which then goes no further: a fetch is answered so, and a stream
+    /// fails, and the client closes, as the rest of its response is left unread (ADR-0067).
+    Auth(SecretError),
 }
 
 /// A body that breaks its framing does not parse, and a line of it past the most bytes of a head is too large.

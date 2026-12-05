@@ -272,7 +272,7 @@ impl Docker {
             Served::Attach(_) => Switch::To { protocol: bounded!("tcp") },
             Served::Logs(_) | Served::Events(_) => Switch::Stay,
         };
-        let upstream = self.receiving.open(turn, client.protocol(), Follow { request, switch }, number)?;
+        let upstream = self.receiving.open(turn, client.protocol(), Follow::new(request, switch), number)?;
         relay.flow = Flow::Following { client, upstream };
         self.relays.insert(number, relay);
 

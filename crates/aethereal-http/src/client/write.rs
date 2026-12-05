@@ -27,7 +27,10 @@ const FRAMING: [&str; 5] = ["host", "content-length", "transfer-encoding", "conn
 const FRAME_BYTES: usize = 128;
 
 /// The line ending HTTP writes, and the bytes of a header's `: `.
-const SEPARATORS_BYTES: usize = 4;
+pub const SEPARATORS_BYTES: usize = 4;
+
+/// The blank line that ends a head.
+pub const END: &[u8] = b"\r\n";
 
 /// The room the head of `request` to `host` takes, switching as `switch` says, to write it into a buffer that holds
 /// it.
@@ -43,15 +46,35 @@ pub fn room(request: Lines<'_>, host: &str, switch: &Switch) -> usize {
 }
 
 /// Writes the head of `request`, whose body is `body_length` bytes, to the server at `host` into `head`, switching
-/// as `switch` says: its request line, `Host`, the asker's headers, `Content-Length` when the request has a body or
-/// its method expects one, and `Connection: Upgrade` and `Upgrade` when it asks to switch; then the blank line. The
-/// body is not written here: the client writes it after the head as a part of its own.
+/// as `switch` says: its [`lines`], then the blank line. The body is not written here: the client writes it after the
+/// head as a part of its own.
+///
+/// # Errors
+///
+/// As [`lines`].
+pub fn head(
+    request: Lines<'_>,
+    body_length: usize,
+    host: &str,
+    switch: &Switch,
+    head: &mut Vec<u8>,
+) -> Result<(), Unwritable> {
+    lines(request, body_length, host, switch, head)?;
+    head.extend_from_slice(END);
+
+    Ok(())
+}
+
+/// Writes the lines of the head of `request`, whose body is `body_length` bytes, to the server at `host` into `head`,
+/// switching as `switch` says: its request line, `Host`, the asker's headers, `Content-Length` when the request has a
+/// body or its method expects one, and `Connection: Upgrade` and `Upgrade` when it asks to switch; but not the blank
+/// line that ends the head, so a header the client adds later, as one carrying a secret, goes after them.
 ///
 /// # Errors
 ///
 /// Why the request would not write: its target, one of its headers, or the protocol it switches to. Nothing is then
 /// written that matters, as the head is not sent.
-pub fn head(
+pub fn lines(
     request: Lines<'_>,
     body_length: usize,
     host: &str,
@@ -92,7 +115,6 @@ pub fn head(
     if let Switch::To { protocol } = switch {
         head.extend_from_slice(format!("connection: upgrade\r\nupgrade: {protocol}\r\n").as_bytes());
     }
-    head.extend_from_slice(b"\r\n");
 
     Ok(())
 }
@@ -110,14 +132,23 @@ fn is_query(query: &str) -> bool {
     query.bytes().all(|byte| byte.is_ascii_graphic() && byte != b'#')
 }
 
-/// Whether an asker's header is written: its name is a token the client does not write itself, and its value holds
-/// only visible bytes, spaces, and tabs, so no value writes a header of its own.
+/// Whether an asker's header is written: its name is one an asker may write, and its value is clean.
 fn writes(header: &Header) -> bool {
-    let is_token = !header.name.is_empty() && is_token(header.name.as_bytes());
-    let is_framing = FRAMING.iter().any(|framing| header.name.eq_ignore_ascii_case(framing));
-    let is_clean = header.value.bytes().all(|byte| byte == b'\t' || (b' '..=b'~').contains(&byte));
+    is_own_name(&header.name) && is_value(header.value.as_bytes())
+}
 
-    is_token && !is_framing && is_clean
+/// Whether `name` is a header's name an asker may write: a token, and not one the client writes itself.
+pub fn is_own_name(name: &str) -> bool {
+    let is_token = !name.is_empty() && is_token(name.as_bytes());
+    let is_framing = FRAMING.iter().any(|framing| name.eq_ignore_ascii_case(framing));
+
+    is_token && !is_framing
+}
+
+/// Whether `bytes` may stand in a header's value: only visible bytes, spaces, and tabs, so no value writes a header of
+/// its own.
+pub fn is_value(bytes: &[u8]) -> bool {
+    bytes.iter().all(|&byte| byte == b'\t' || (b' '..=b'~').contains(&byte))
 }
 
 /// Whether a request of `method` is written with a `Content-Length` when it has no body: a method that sends one
