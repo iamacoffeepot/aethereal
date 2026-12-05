@@ -41,8 +41,10 @@ pub enum SecretsUnopened {
     Empty { path: PathBuf },
     /// Two external secrets share this name.
     Repeated { name: String },
-    /// The system's randomness failed, so no data key could be made.
+    /// The system's randomness failed, so no data key or master key could be made.
     Unrandom,
+    /// A new master key was to be made as the file at this path, and a file is already there: it is kept as it is.
+    Occupied { path: PathBuf },
 }
 
 impl Display for SecretsUnopened {
@@ -70,6 +72,7 @@ impl Display for SecretsUnopened {
             Self::Empty { path } => write!(f, "{} is empty, which is no secret", path.display()),
             Self::Repeated { name } => write!(f, "the external secret `{name}` is named twice"),
             Self::Unrandom => write!(f, "the system's randomness failed"),
+            Self::Occupied { path } => write!(f, "{} is already there, and is kept as it is", path.display()),
         }
     }
 }

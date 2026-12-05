@@ -70,7 +70,10 @@ pub use program::{RunningSettings, Serving};
 pub use resident::resident;
 pub use running::{Exit, Timer};
 #[cfg(not(target_arch = "wasm32"))]
-pub use secrets::{ExternalSecretSettings, MasterKey, NativeSecretStore, SecretsBootSettings, SecretsUnopened};
+pub use secrets::{
+    ExternalSecretSettings, MasterKey, NativeSecretStore, SecretTyping, SecretsAdminFailure, SecretsBootSettings,
+    SecretsUnopened, run_secrets_admin,
+};
 pub use sessions::CredentialFile;
 pub use store::StoreDirectory;
 pub use tcp::Dialers;

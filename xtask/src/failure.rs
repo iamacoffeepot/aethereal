@@ -21,6 +21,12 @@ impl Failure {
         Self { code: 1, message: message.to_string() }
     }
 
+    /// A tool run on the command line's behalf that exited with `code`, having printed why itself: nothing more is
+    /// printed.
+    pub const fn exited(code: u8) -> Self {
+        Self { code, message: String::new() }
+    }
+
     /// What is printed for it.
     pub fn message(&self) -> &str {
         &self.message
@@ -28,7 +34,9 @@ impl Failure {
 
     /// Prints why the command stopped, and hands back the code to exit with.
     pub fn report(self) -> ExitCode {
-        eprintln!("{}", self.message);
+        if !self.message.is_empty() {
+            eprintln!("{}", self.message);
+        }
         ExitCode::from(self.code)
     }
 }

@@ -16,11 +16,11 @@ use std::path::PathBuf;
 use std::{env, fs, process};
 
 /// A directory named for `test`, removed when dropped: where a test keeps its vault, its keys, and its credentials.
-struct Dir(PathBuf);
+pub(in crate::secrets) struct Dir(PathBuf);
 
 impl Dir {
     /// An empty directory for `test`.
-    fn new(test: &str) -> Self {
+    pub(in crate::secrets) fn new(test: &str) -> Self {
         let root = env::temp_dir().join(format!("aethereal-secrets-{}-{test}", process::id()));
         let _ = fs::remove_dir_all(&root);
         assert!(fs::create_dir_all(&root).is_ok(), "the test's directory is made");
@@ -29,12 +29,12 @@ impl Dir {
     }
 
     /// The path of `name` within it.
-    fn path(&self, name: &str) -> PathBuf {
+    pub(in crate::secrets) fn path(&self, name: &str) -> PathBuf {
         self.0.join(name)
     }
 
     /// The path of `name` within it, as settings name a path.
-    fn named(&self, name: &str) -> String {
+    pub(in crate::secrets) fn named(&self, name: &str) -> String {
         self.path(name).display().to_string()
     }
 
@@ -81,7 +81,7 @@ fn set_mode(path: &Path, mode: u32) {
 fn set_mode(_: &Path, _: u32) {}
 
 /// The name `text` spells.
-fn name(text: &str) -> SecretName {
+pub(in crate::secrets) fn name(text: &str) -> SecretName {
     let Ok(name) = SecretName::new(text) else {
         panic!("`{text}` is a name");
     };
@@ -90,7 +90,7 @@ fn name(text: &str) -> SecretName {
 }
 
 /// The scope `text` spells.
-fn scope(text: &str) -> SecretScope {
+pub(in crate::secrets) fn scope(text: &str) -> SecretScope {
     let Ok(scope) = SecretScope::new(text) else {
         panic!("`{text}` is a scope");
     };
@@ -125,7 +125,7 @@ fn key(byte: u8) -> MasterKey {
 }
 
 /// The store `settings` describe, which opens.
-fn opened(settings: &SecretsBootSettings) -> NativeSecretStore {
+pub(in crate::secrets) fn opened(settings: &SecretsBootSettings) -> NativeSecretStore {
     match NativeSecretStore::open(settings) {
         Ok(store) => store,
         Err(why) => panic!("the store opens: {why}"),
@@ -134,7 +134,11 @@ fn opened(settings: &SecretsBootSettings) -> NativeSecretStore {
 
 /// What `store` lends of the secret `name` for a use in `scope`: a copy of the bytes the closure saw, the test's own.
 #[allow(clippy::disallowed_methods, reason = "a test reads back the secret it kept")]
-fn used(store: &NativeSecretStore, name: &SecretName, scope: &SecretScope) -> Result<Vec<u8>, SecretError> {
+pub(in crate::secrets) fn used(
+    store: &NativeSecretStore,
+    name: &SecretName,
+    scope: &SecretScope,
+) -> Result<Vec<u8>, SecretError> {
     let mut seen = None;
     store.use_secret(name, scope, &mut |bytes| seen = Some(bytes.to_vec()))?;
     let Some(seen) = seen else {
@@ -165,7 +169,7 @@ fn put(
 }
 
 /// The bytes of the file at `path`.
-fn bytes_of(path: &Path) -> Vec<u8> {
+pub(in crate::secrets) fn bytes_of(path: &Path) -> Vec<u8> {
     let Ok(bytes) = fs::read(path) else {
         panic!("{} is read", path.display());
     };
@@ -226,6 +230,43 @@ fn a_master_key_is_read_as_its_bytes_or_its_hexadecimal_digits_alone() {
     let spaced = format!(" {hex}");
     for bad in [short, &hex.as_bytes()[..62], odd.as_bytes(), two_ends.as_bytes(), spaced.as_bytes(), b""] {
         assert!(MasterKey::parse(bad).is_none(), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_new_master_key_is_its_owners_alone_never_replaced_unforced_and_reads_back() {
+    // Catches a new key written with the umask's mode, readable to every user of the machine; one written over a key
+    // already there without leave, losing the only key a vault opens with; a forced write that keeps the old key; a
+    // key spelled other than `MasterKey::read` reads it; and a key's directory not made.
+    let dir = Dir::new("new-key");
+    let path = dir.path("keys/master.key");
+    let made = MasterKey::write_new(&path, false);
+    let first = bytes_of(&path);
+    let unforced = MasterKey::write_new(&path, false);
+    let kept = bytes_of(&path);
+    let forced = MasterKey::write_new(&path, true);
+    let second = bytes_of(&path);
+
+    assert!(made.is_ok(), "{made:?}");
+    assert!(matches!(unforced, Err(SecretsUnopened::Occupied { .. })), "{unforced:?}");
+    assert!(forced.is_ok(), "{forced:?}");
+    assert_eq!(kept, first, "a refused write leaves the key there as it was");
+    assert_ne!(second, first, "a forced write makes a new key");
+    for spelled in [&first, &second] {
+        let lowercase_digits = spelled[..64].iter().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+        assert!(spelled.len() == 65 && lowercase_digits && spelled[64] == b'\n', "{spelled:?}");
+    }
+    let read = MasterKey::read(&path);
+    assert!(
+        read.as_ref().is_ok_and(|key| MasterKey::parse(&second).is_some_and(|parsed| parsed.bytes() == key.bytes()))
+    );
+    assert!(!dir.path("keys/master.key.tmp").exists(), "a forced write leaves no sibling behind");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let key_mode = fs::metadata(&path).map(|metadata| metadata.permissions().mode() & 0o777).ok();
+        assert_eq!(key_mode, Some(0o600));
     }
 }
 

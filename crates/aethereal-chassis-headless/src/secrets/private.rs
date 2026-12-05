@@ -3,9 +3,10 @@
 //! `Files`, whose namespaces any actor may read.
 
 use super::SecretsUnopened;
+use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
 /// Opens the file at `path` to read, refused when its group or others may read or write it.
@@ -108,3 +109,25 @@ fn owned(file: &File, path: &Path) -> Result<(), SecretsUnopened> {
 const fn owned(_: &File, _: &Path) -> Result<(), SecretsUnopened> {
     Ok(())
 }
+
+/// The path of the file beside `path` named as it is with `suffix` after: none when `path` names no file.
+pub(super) fn beside(path: &Path, suffix: &str) -> Option<PathBuf> {
+    let mut name = OsString::from(path.file_name()?);
+    name.push(suffix);
+
+    Some(path.with_file_name(name))
+}
+
+/// Syncs the directory holding `path`, so a rename into it outlives a crash: on Unix, where a directory opens to be
+/// synced.
+#[cfg(unix)]
+#[allow(clippy::disallowed_methods, reason = "the host keeps its own vault, never through `Files` (ADR-0067)")]
+pub(super) fn sync_directory(path: &Path) {
+    if let Some(directory) = path.parent().filter(|directory| !directory.as_os_str().is_empty()) {
+        let _ = File::open(directory).and_then(|directory| directory.sync_all());
+    }
+}
+
+/// A host whose directories do not open to be synced makes a rename as durable as it makes it.
+#[cfg(not(unix))]
+pub(super) const fn sync_directory(_: &Path) {}

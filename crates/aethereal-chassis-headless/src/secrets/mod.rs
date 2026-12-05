@@ -5,9 +5,13 @@
 //! its policy into each seal, and is held by one store at a time through a lock on a companion file. The master key is
 //! read from the service manager's credentials or a file its owner alone may read ([`kek`]); with none, the store still
 //! opens, keeping secrets in memory and serving those loaded from outside ([`external`]), and refuses persistent ones.
+//!
+//! The host's owner provisions the vault from a shell with the `aethereal-secrets` tool ([`admin`]), which opens it
+//! through the same store.
 
 #![forbid(unsafe_code)]
 
+mod admin;
 mod bootstrap;
 mod external;
 mod kek;
@@ -18,6 +22,7 @@ mod tests;
 mod unopened;
 mod vault;
 
+pub use admin::{SecretTyping, SecretsAdminFailure, run_secrets_admin};
 pub use bootstrap::{ExternalSecretSettings, SecretsBootSettings};
 pub use kek::MasterKey;
 pub use unopened::SecretsUnopened;
