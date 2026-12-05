@@ -374,4 +374,70 @@ mod tests {
             assert!(!run.is_suspended());
         }
     }
+
+    #[test]
+    fn read_batch_fetches_mixed_kinds_in_one_round_and_skips_round_trip_when_empty() {
+        use crate::{FaultError, ProgramName, Pure, ReadBatch, ReadError};
+        use aethereal_data::Plain;
+
+        #[derive(Debug, Clone, PartialEq, Eq, Plain)]
+        #[kind(name = "test.program.mixed_input")]
+        struct MixedInput {
+            header: Ref<Doubled>,
+            extras: Vec<Ref<Number>>,
+        }
+
+        #[derive(Default)]
+        struct MixedReader;
+
+        impl Program for MixedReader {
+            const NAME: ProgramName = ProgramName::new("mixed-reader");
+            type Mode = Pure;
+            type Input = MixedInput;
+            type Result = Doubled;
+
+            async fn run(&self, input: &MixedInput, env: &mut Env) -> Result<Doubled, FaultError> {
+                let empty = env.read_batch(ReadBatch::new()).await;
+                let _ = empty;
+
+                let mut batch = ReadBatch::new();
+                let header_slot = batch.add(input.header);
+                let extras_slice = batch.add_all(&input.extras);
+                let mut fetched = env.read_batch(batch).await;
+
+                let header = fetched.take(header_slot)?;
+                let mut total = header.value;
+                for item in fetched.take_all(extras_slice) {
+                    match item {
+                        Ok(num) => total = total.saturating_add(num.value),
+                        Err(ReadError::Missing(_)) => total = total.saturating_add(1_000),
+                        Err(other) => return Err(other.into()),
+                    }
+                }
+
+                Ok(Doubled { value: total })
+            }
+        }
+
+        let header = staged(&Doubled { value: 20 });
+        let num_a = staged(&Number { value: 3 });
+        let num_missing = staged(&Number { value: 99 });
+        let input_val = MixedInput { header, extras: vec![num_a, num_missing] };
+        let input_ref = staged(&input_val).erase();
+
+        let mut run = Run::new();
+        let Step::Read(targets) = run.start::<MixedReader>(input_ref, &bytes(&input_val)) else {
+            panic!("empty batch skips round trip and mixed batch yields one Step::Read");
+        };
+        assert_eq!(targets, [header.erase(), num_a.erase(), num_missing.erase()]);
+
+        let Step::Done { result, batch } = run.resume(ResumeInput::Artifacts(vec![
+            Some(bytes(&Doubled { value: 20 })),
+            Some(bytes(&Number { value: 3 })),
+            None,
+        ])) else {
+            panic!("run finishes in one round trip");
+        };
+        assert_eq!(staged_value::<Doubled>(&batch, result), Some(Doubled { value: 1_023 }));
+    }
 }

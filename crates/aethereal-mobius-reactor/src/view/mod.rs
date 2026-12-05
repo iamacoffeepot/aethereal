@@ -6,11 +6,11 @@ mod run;
 pub use run::ViewRun;
 
 use crate::ViewName;
-use crate::exchange::{Shared, read_through};
+use crate::exchange::{Shared, read_batch_through, read_through};
 use crate::wire::ViewFoldResume;
 use aethereal_data::{Bare, Decode, Encode, Kind, KindKey};
 use aethereal_mobius_journal::{Entry, ErasedRef, Journaled, Ref};
-use aethereal_mobius_program::{FaultError, ReadError};
+use aethereal_mobius_program::{FaultError, FetchedBatch, ReadBatch, ReadError};
 use alloc::vec::Vec;
 use core::future::Future;
 
@@ -110,6 +110,13 @@ impl ViewEnv {
         let read = self.read_all(&[reference]);
 
         async move { read.await.into_iter().next().unwrap_or(Err(ReadError::Unanswered)) }
+    }
+
+    /// Reads every artifact in `batch` (possibly of different kinds) in one round trip.
+    ///
+    /// An empty batch returns immediately without a round trip.
+    pub fn read_batch(&mut self, batch: ReadBatch) -> impl Future<Output = FetchedBatch> + use<'_> {
+        read_batch_through(&self.exchange, batch, |refs| refs, |ViewFoldResume::Artifacts(artifacts)| Some(artifacts))
     }
 
     /// Reads the artifacts `refs` name, in one round trip, and answers with each in their order.

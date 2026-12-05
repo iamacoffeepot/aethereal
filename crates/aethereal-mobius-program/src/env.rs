@@ -2,7 +2,7 @@
 //! §7).
 
 use crate::run::{Ask, Exchange, Wants};
-use crate::{FaultError, ProgramMode, Pure, ResumeInput, Step};
+use crate::{FaultError, FetchedBatch, ProgramMode, Pure, ReadBatch, ResumeInput, Step};
 use aethereal_data::{Budget, Decode, DecodeError, Encode, EncodeError, Kind, Reader};
 use aethereal_mobius_journal::framing::BYTES_PER_WRITTEN;
 use aethereal_mobius_journal::{Batch, ErasedRef, Journaled, Ref};
@@ -91,6 +91,28 @@ impl<M: ProgramMode> Env<M> {
         let read = self.read_all(&[reference]);
 
         async move { read.await.into_iter().next().unwrap_or(Err(ReadError::Unanswered)) }
+    }
+
+    /// Reads every artifact in `batch` (possibly of different kinds) in one round trip.
+    ///
+    /// An empty batch returns immediately without a round trip. The read holds the environment until it is answered,
+    /// so a run has one read out at a time.
+    pub fn read_batch(&mut self, batch: ReadBatch) -> impl Future<Output = FetchedBatch> + use<'_, M> {
+        let refs = batch.into_refs();
+        let expected = refs.len();
+        let ask = (!refs.is_empty()).then(|| self.ask(Wants::Read(refs)));
+
+        async move {
+            let artifacts = match ask {
+                Some(ask) => match ask.await {
+                    ResumeInput::Artifacts(artifacts) => Some(artifacts),
+                    ResumeInput::EffectReply(_) => None,
+                },
+                None => Some(Vec::new()),
+            };
+
+            FetchedBatch::from_answered(expected, artifacts)
+        }
     }
 
     /// Reads the artifacts `refs` name, in one round trip, and answers with each in their order.

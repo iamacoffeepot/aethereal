@@ -1,11 +1,11 @@
 //! `ReactorEnv`: what a reaction reads, queries, stages, and emits through (ADR-0065, §4).
 
 use crate::View;
-use crate::exchange::{Ask, Shared, from_bare, read_through, to_bare};
+use crate::exchange::{Ask, Shared, from_bare, read_batch_through, read_through, to_bare};
 use crate::wire::{ReactorResume, ReactorStep, ViewQueryCall, ViewQueryReply};
 use aethereal_data::{Bare, Decode, DecodeError, Encode, EncodeError, Kind, KindId, KindKey};
 use aethereal_mobius_journal::{Batch, Blob, Cause, ErasedRef, Head, Journaled, Ref, Seq};
-use aethereal_mobius_program::{FaultError, Program, ProgramRef, ReadError, Requested};
+use aethereal_mobius_program::{FaultError, FetchedBatch, Program, ProgramRef, ReadBatch, ReadError, Requested};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::error::Error;
@@ -55,6 +55,16 @@ impl ReactorEnv {
         let read = self.read_all(&[reference]);
 
         async move { read.await.into_iter().next().unwrap_or(Err(ReadError::Unanswered)) }
+    }
+
+    /// Reads every artifact in `batch` (possibly of different kinds) in one round trip.
+    ///
+    /// An empty batch returns immediately without a round trip.
+    pub fn read_batch(&mut self, batch: ReadBatch) -> impl Future<Output = FetchedBatch> + use<'_> {
+        read_batch_through(&self.exchange, batch, ReactorAsk::Read, |resume| match resume {
+            ReactorResume::Artifacts(artifacts) => Some(artifacts),
+            ReactorResume::Answers(_) => None,
+        })
     }
 
     /// Reads the artifacts `refs` name, in one round trip, and answers with each in their order.
