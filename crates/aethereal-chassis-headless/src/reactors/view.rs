@@ -2,7 +2,7 @@
 //! runner owns as a [`ViewInstance`] between its folds and queries (ADR-0065, §6).
 
 use super::bundle::{VIEW, VIEW_FOLD, VIEW_INIT, VIEW_QUERY, VIEW_RESUME, Views, compile_views};
-use crate::wasm::{Allocation, Boundary, Halt, HaltReason, Modules, Unstarted, engine, memory_bound};
+use crate::wasm::{Allocation, Boundary, Halt, HaltReason, Modules, Unstarted, engine, memory_bound, wasm_stack_bound};
 use aethereal_data::Digest;
 use aethereal_mobius_journal::{Entry, Seq};
 use aethereal_mobius_program::FaultError;
@@ -36,7 +36,8 @@ impl WasmViewExecutor {
     /// [`Unstarted`] when wasmtime cannot make the engine.
     pub fn new(settings: &ReactorSettings) -> Result<Self, Unstarted> {
         let most_memory_bytes = memory_bound(settings.view_memory_limit_bytes);
-        let engine = engine(VIEW, most_memory_bytes, Allocation::OnDemand)?;
+        let max_wasm_stack_bytes = wasm_stack_bound(settings.max_wasm_stack_bytes);
+        let engine = engine(VIEW, most_memory_bytes, max_wasm_stack_bytes, Allocation::OnDemand)?;
         let most_bundles = usize::try_from(settings.most_compiled_bundles).ok().and_then(NonZeroUsize::new);
 
         Ok(Self { engine, modules: Modules::new(most_bundles.unwrap_or(NonZeroUsize::MIN)), most_memory_bytes })

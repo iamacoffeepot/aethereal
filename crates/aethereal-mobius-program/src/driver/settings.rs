@@ -23,6 +23,12 @@ pub struct DriverSettings {
     /// The most bytes a run's linear memory grows to.
     #[flag]
     pub memory_limit_bytes: u64,
+    /// The most bytes a run's WebAssembly call stack grows to. Its host's alone.
+    #[flag]
+    pub max_wasm_stack_bytes: u64,
+    /// The most elements a pooled run's WebAssembly table holds. Its host's alone.
+    #[flag]
+    pub max_table_elements: u32,
     /// The most bundles the host's executor keeps compiled. Its host's alone.
     #[flag]
     pub most_compiled_bundles: u32,
@@ -38,6 +44,8 @@ impl Default for DriverSettings {
             most_suspended_runs: 64,
             fuel_per_run: 10_000_000_000,
             memory_limit_bytes: 256 << 20,
+            max_wasm_stack_bytes: 512 << 10,
+            max_table_elements: 65_536,
             most_compiled_bundles: 32,
             most_fault_detail_bytes: 4096,
         }
@@ -62,6 +70,12 @@ impl DriverSettings {
         }
         if self.memory_limit_bytes == 0 {
             return Err(Unfit::Zero("memory_limit_bytes"));
+        }
+        if self.max_wasm_stack_bytes == 0 {
+            return Err(Unfit::Zero("max_wasm_stack_bytes"));
+        }
+        if self.max_table_elements == 0 {
+            return Err(Unfit::Zero("max_table_elements"));
         }
         if self.most_compiled_bundles == 0 {
             return Err(Unfit::Zero("most_compiled_bundles"));
@@ -128,6 +142,8 @@ mod tests {
         assert_eq!(zero(|settings| settings.most_suspended_runs = 0), Err(Unfit::Zero("most_suspended_runs")));
         assert_eq!(zero(|settings| settings.fuel_per_run = 0), Err(Unfit::Zero("fuel_per_run")));
         assert_eq!(zero(|settings| settings.memory_limit_bytes = 0), Err(Unfit::Zero("memory_limit_bytes")));
+        assert_eq!(zero(|settings| settings.max_wasm_stack_bytes = 0), Err(Unfit::Zero("max_wasm_stack_bytes")));
+        assert_eq!(zero(|settings| settings.max_table_elements = 0), Err(Unfit::Zero("max_table_elements")));
         assert_eq!(zero(|settings| settings.most_compiled_bundles = 0), Err(Unfit::Zero("most_compiled_bundles")));
         assert!(zero(|settings| settings.most_fault_detail_bytes = 0).is_ok());
     }

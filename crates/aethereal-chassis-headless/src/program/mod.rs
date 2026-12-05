@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod tests;
 
-use crate::{Exit, Headless, Poller, Runners};
+use crate::{Exit, Headless, Poller, Runners, WorkerStack};
 use aethereal_actor::{Service, Services};
 use aethereal_data::Plain;
 use aethereal_pace::Clockwork;
@@ -41,6 +41,7 @@ pub struct Serving {
     services: Services,
     poller: Arc<Poller>,
     clockwork: Clockwork,
+    worker_stack: WorkerStack,
 }
 
 impl Serving {
@@ -51,7 +52,12 @@ impl Serving {
     /// Panics when the host cannot make its poller.
     #[must_use]
     pub fn new() -> Self {
-        Self { services: Services::none(), poller: Arc::new(Poller::new()), clockwork: Clockwork::unlisted() }
+        Self {
+            services: Services::none(),
+            poller: Arc::new(Poller::new()),
+            clockwork: Clockwork::unlisted(),
+            worker_stack: WorkerStack::Default,
+        }
     }
 
     /// The poller the runners will sleep in, as the service that tells a job when a socket is ready (ADR-0033).
@@ -70,11 +76,22 @@ impl Serving {
         self.clockwork = clockwork;
     }
 
+    /// Raises the worker and job thread stack requirement to the stricter of the current value and `worker_stack`.
+    pub const fn serve_worker_stack(&mut self, worker_stack: WorkerStack) {
+        self.worker_stack = self.worker_stack.max_with(worker_stack);
+    }
+
+    /// The worker stack sizing requested by the program's bootstrapped roots.
+    #[must_use]
+    pub const fn worker_stack(&self) -> WorkerStack {
+        self.worker_stack
+    }
+
     /// The runners on the cores an engine on `workers` workers leaves free, their jobs reaching the services served,
     /// their thread for waiting sleeping in the poller.
     #[must_use]
     pub fn runners(self, workers: NonZeroUsize) -> Runners {
-        Runners::beside(workers, Arc::new(self.services), self.poller)
+        Runners::beside_with_stack(workers, Arc::new(self.services), self.poller, self.worker_stack.min_bytes())
     }
 }
 
@@ -117,6 +134,12 @@ impl Serves<Clockwork> for Headless {
     }
 }
 
+impl Serves<WorkerStack> for Headless {
+    fn serve(serving: &mut Serving, worker_stack: WorkerStack) {
+        serving.serve_worker_stack(worker_stack);
+    }
+}
+
 impl Builds for Headless {
     /// Bootstraps the program, blocking this thread on each root's bootstrap, then makes its runners with what its
     /// roots served, on the cores its workers leave free (ADR-0029): the host holding its engine on as many workers as
@@ -127,8 +150,9 @@ impl Builds for Headless {
         let (mut engine, mut serving) = pollster::block_on(settled.bootstrap(Serving::new()))?;
         // Handed on as the runners are made: the runners take what the roots served their jobs, the host the clock.
         let clockwork = mem::take(&mut serving.clockwork);
+        let worker_stack = serving.worker_stack();
         engine.set_jobs(Arc::new(serving.runners(workers)));
 
-        Ok(Self::new(engine, workers).with_clockwork(clockwork))
+        Ok(Self::with_worker_stack(engine, workers, worker_stack).with_clockwork(clockwork))
     }
 }

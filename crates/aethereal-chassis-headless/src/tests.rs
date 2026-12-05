@@ -140,7 +140,7 @@ fn a_worker_the_plan_keeps_awake_is_not_parked_by_a_step_split_among_fewer() {
     // every worker it may be.
     let mut engine = engine(0).0.rehearsal();
     let clock = Monotonic::new();
-    let mut pool = Pool::new(four, &clock);
+    let mut pool = Pool::new(four, &clock, WorkerStack::Default);
     let all = Workers { active: 4, max: 4, wake_nanos: 0, split: SplitCost::NONE };
     let two = Workers { active: 2, max: 2, ..all };
     step(&mut engine, &mut pool, clock, WallClock::Fixed(WallTime::ZERO), all);
@@ -151,4 +151,23 @@ fn a_worker_the_plan_keeps_awake_is_not_parked_by_a_step_split_among_fewer() {
     let fewer = step(&mut engine, &mut pool, clock, WallClock::Fixed(WallTime::ZERO), two);
     assert_eq!(fewer.sharing, 2);
     assert_eq!(pool.measured().parks, parks);
+}
+
+#[test]
+fn sized_worker_stack_runs_single_and_multi_worker_steps_off_the_calling_thread() {
+    // Catches `WorkerStack::Sized` miscounting active/max workers or failing to dispatch `alone`, `lend`, and `fold`
+    // onto dedicated sized worker threads.
+    let Some(two) = NonZeroUsize::new(2) else {
+        panic!("two is not zero");
+    };
+    let mut engine = engine(0).0.rehearsal();
+    let clock = Monotonic::new();
+    let mut pool = Pool::new(two, &clock, WorkerStack::Sized(4 << 20));
+    let one = Workers { active: 1, max: 1, wake_nanos: 0, split: SplitCost::NONE };
+    let both = Workers { active: 2, max: 2, ..one };
+    let whole = step(&mut engine, &mut pool, clock, WallClock::Fixed(WallTime::ZERO), one);
+    assert_eq!(whole.sharing, 1);
+    let spread = step(&mut engine, &mut pool, clock, WallClock::Fixed(WallTime::ZERO), both);
+    assert_eq!(spread.sharing, 2);
+    pool.park();
 }

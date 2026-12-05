@@ -40,6 +40,12 @@ pub struct ReactorSettings {
     /// The most bytes a reaction's linear memory grows to.
     #[flag]
     pub reactor_memory_limit_bytes: u64,
+    /// The most bytes a view's or reaction's WebAssembly call stack grows to. Its host's alone.
+    #[flag]
+    pub max_wasm_stack_bytes: u64,
+    /// The most elements a pooled reaction's WebAssembly table holds. Its host's alone.
+    #[flag]
+    pub max_table_elements: u32,
     /// The most bundles the host's executors keep compiled. Its host's alone.
     #[flag]
     pub most_compiled_bundles: u32,
@@ -60,6 +66,8 @@ impl Default for ReactorSettings {
             view_memory_limit_bytes: 64 << 20,
             reactor_fuel_limit: 1_000_000_000,
             reactor_memory_limit_bytes: 64 << 20,
+            max_wasm_stack_bytes: 512 << 10,
+            max_table_elements: 65_536,
             most_compiled_bundles: 32,
             most_fault_detail_bytes: 4096,
         }
@@ -84,6 +92,8 @@ impl ReactorSettings {
             ("view_memory_limit_bytes", self.view_memory_limit_bytes),
             ("reactor_fuel_limit", self.reactor_fuel_limit),
             ("reactor_memory_limit_bytes", self.reactor_memory_limit_bytes),
+            ("max_wasm_stack_bytes", self.max_wasm_stack_bytes),
+            ("max_table_elements", u64::from(self.max_table_elements)),
             ("most_compiled_bundles", u64::from(self.most_compiled_bundles)),
         ];
         if let Some((bound, _)) = bounds.iter().find(|(_, value)| *value == 0) {
@@ -196,6 +206,8 @@ mod tests {
             Err(Unfit::Zero("view_catchup_batch_size"))
         );
         assert_eq!(changed(|settings| settings.reactor_fuel_limit = 0), Err(Unfit::Zero("reactor_fuel_limit")));
+        assert_eq!(changed(|settings| settings.max_wasm_stack_bytes = 0), Err(Unfit::Zero("max_wasm_stack_bytes")));
+        assert_eq!(changed(|settings| settings.max_table_elements = 0), Err(Unfit::Zero("max_table_elements")));
         assert_eq!(changed(|settings| settings.most_compiled_bundles = 0), Err(Unfit::Zero("most_compiled_bundles")));
         assert!(changed(|settings| settings.most_causal_depth = 0).is_ok());
         assert!(changed(|settings| settings.most_fault_detail_bytes = 0).is_ok());
