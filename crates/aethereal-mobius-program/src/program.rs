@@ -2,7 +2,7 @@
 
 use crate::{Env, ProgramMode, ProgramName, ReadError};
 use aethereal_data::{Decode, Encode, EncodeError, Kind};
-use aethereal_mobius_journal::Journaled;
+use aethereal_mobius_journal::{Journaled, StageErasedError};
 use alloc::string::{String, ToString};
 use core::error::Error;
 use core::fmt;
@@ -77,6 +77,12 @@ impl From<ReadError> for FaultError {
 
 impl From<EncodeError> for FaultError {
     fn from(error: EncodeError) -> Self {
+        Self::new(error.to_string())
+    }
+}
+
+impl From<StageErasedError> for FaultError {
+    fn from(error: StageErasedError) -> Self {
         Self::new(error.to_string())
     }
 }

@@ -69,7 +69,7 @@ pub use manifest::{
 pub use mode::{ProgramMode, Pure, Sampled};
 pub use name::{ProgramName, ProgramNameError};
 pub use program::{FaultError, Program};
-pub use read_batch::{FetchedBatch, ReadBatch, ReadSlice, ReadSlot};
+pub use read_batch::{ErasedReadSlice, ErasedReadSlot, FetchedBatch, ReadBatch, ReadSlice, ReadSlot};
 pub use run::Run;
 pub use section::Declared;
 pub use verify::{OutputError, verify_output};

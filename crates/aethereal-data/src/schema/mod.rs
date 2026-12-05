@@ -6,6 +6,7 @@ mod protocol;
 mod same_layout;
 #[cfg(test)]
 mod tests;
+mod validate;
 
 pub use named_fields::{FieldBytes, NamedFields, NamedSchema, NamedValue};
 pub use nodes::{FieldNode, FieldsNode, SchemaFault, SchemaNode, SchemaNodes, VariantNode};
@@ -38,6 +39,18 @@ pub enum Integer {
     I64,
 }
 
+impl Integer {
+    /// The bytes an integer of this width takes (ADR-0002).
+    pub(crate) const fn bytes(self) -> u64 {
+        match self {
+            Self::U8 | Self::I8 => 1,
+            Self::U16 | Self::I16 => 2,
+            Self::U32 | Self::I32 => 4,
+            Self::U64 | Self::I64 => 8,
+        }
+    }
+}
+
 /// A float width in the schema vocabulary (ADR-0003).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 pub enum Float {
@@ -45,6 +58,16 @@ pub enum Float {
     F32,
     /// A 64-bit float.
     F64,
+}
+
+impl Float {
+    /// The bytes a float of this width takes (ADR-0002).
+    pub(crate) const fn bytes(self) -> u64 {
+        match self {
+            Self::F32 => 4,
+            Self::F64 => 8,
+        }
+    }
 }
 
 /// A shape in the schema vocabulary (ADR-0003).

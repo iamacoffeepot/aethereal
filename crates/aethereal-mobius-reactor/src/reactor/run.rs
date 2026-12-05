@@ -148,10 +148,11 @@ impl Default for ReactorRun {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::samples::{Echo, Nosy, Note, Notes, Posted, Tally, Totaled, Totals, entry, plain, staged};
-    use crate::{View, ViewQueryCall, ViewQueryReply, verify_reaction_output};
-    use aethereal_data::{Kind, KindId};
-    use aethereal_mobius_journal::{Cause, Seq, StagedEvent};
+    use crate::samples::{Echo, Nosy, Note, Notes, Posted, Tally, Totaled, Totals, decoded, entry, plain, staged};
+    use crate::{ReactorName, ReadBatch, View, ViewName, ViewQueryCall, ViewQueryReply, verify_reaction_output};
+    use aethereal_data::{Kind, KindId, KindKey};
+    use aethereal_mobius_journal::{Blob, Cause, KindSchema, Ref, Seq, StagedArtifact, StagedEvent};
+    use aethereal_mobius_program::{FaultError, ProgramRef, ReadError, Requested, Transition, decode};
     use alloc::vec;
     use alloc::vec::Vec;
 
@@ -306,5 +307,234 @@ mod tests {
         assert_eq!(batch.events().len(), 1);
         let expected_note = staged(&Note { text: 111 });
         assert!(batch.artifacts().iter().any(|art| art.reference() == expected_note.erase()));
+    }
+
+    /// A side of a square: the input of [`Square`], a program no reactor below is built with.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, aethereal_data::Plain)]
+    #[kind(name = "test.reactor.side")]
+    struct Side {
+        length: u32,
+    }
+
+    /// A square's area: the result of [`Square`].
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, aethereal_data::Plain)]
+    #[kind(name = "test.reactor.area")]
+    struct Area {
+        size: u64,
+    }
+
+    /// Squares a side: the program the reactors below ask for and read the run of, by its reference alone.
+    #[derive(Default)]
+    struct Square;
+
+    impl aethereal_mobius_program::Program for Square {
+        const NAME: aethereal_mobius_program::ProgramName = aethereal_mobius_program::ProgramName::new("square");
+        type Mode = aethereal_mobius_program::Pure;
+        type Input = Side;
+        type Result = Area;
+
+        async fn run(&self, input: &Side, _: &mut aethereal_mobius_program::Env) -> Result<Area, FaultError> {
+            Ok(Area { size: u64::from(input.length) * u64::from(input.length) })
+        }
+    }
+
+    /// An event asking for a run of `program` on a value of the kind `schema` describes, whose plain bytes are
+    /// `payload`: all a reactor needs to stage a program's input it was not built with.
+    #[derive(Debug, Clone, PartialEq, Eq, aethereal_data::Plain)]
+    #[kind(name = "test.reactor.commission")]
+    struct Commission {
+        program: ProgramRef,
+        schema: KindSchema,
+        payload: Vec<u8>,
+    }
+
+    /// An event of what a run's input and result, and its bundle, read as: their plain bytes.
+    #[derive(Debug, Clone, PartialEq, Eq, aethereal_data::Plain)]
+    #[kind(name = "test.reactor.collected")]
+    struct Collected {
+        bundle: Blob,
+        input: Vec<u8>,
+        result: Vec<u8>,
+    }
+
+    /// On each commission, stages its input from its bytes and schema and asks for the run on it.
+    #[derive(Default)]
+    struct Commissioner;
+
+    impl Reactor for Commissioner {
+        const NAME: ReactorName = ReactorName::new("commissioner");
+        const SUBSCRIBES: &'static [KindKey] = &[Commission::KEY];
+        const READS: &'static [ViewName] = &[];
+
+        async fn react(&self, entry: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+            let Commission { program, schema, payload } = decoded::<Commission>(entry)?;
+            let input = env.stage_erased(schema, payload, Vec::new())?;
+
+            Ok(env.request_erased(program, input)?)
+        }
+    }
+
+    /// On each commission, stages its input from its bytes and schema, and asks for nothing.
+    #[derive(Default)]
+    struct Hoarder;
+
+    impl Reactor for Hoarder {
+        const NAME: ReactorName = ReactorName::new("hoarder");
+        const SUBSCRIBES: &'static [KindKey] = &[Commission::KEY];
+        const READS: &'static [ViewName] = &[];
+
+        async fn react(&self, entry: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+            let Commission { schema, payload, .. } = decoded::<Commission>(entry)?;
+            env.stage_erased(schema, payload, Vec::new())?;
+
+            Ok(())
+        }
+    }
+
+    /// On each run, reads its result's bytes, then its bundle, typed, and its input's bytes in one round, and emits
+    /// what it read.
+    #[derive(Default)]
+    struct Collector;
+
+    impl Reactor for Collector {
+        const NAME: ReactorName = ReactorName::new("collector");
+        const SUBSCRIBES: &'static [KindKey] = &[Transition::KEY];
+        const READS: &'static [ViewName] = &[];
+
+        async fn react(&self, entry: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+            let Transition { program, input, result } = decoded::<Transition>(entry)?;
+            let result = env.read_erased(result).await?;
+            let mut batch = ReadBatch::new();
+            let bundle = batch.add(program.bundle);
+            let input = batch.add_erased(input);
+            let mut fetched = env.read_batch(batch).await;
+            let collected = Collected { bundle: fetched.take(bundle)?, input: fetched.take_erased(input)?, result };
+
+            Ok(env.emit(&collected)?)
+        }
+    }
+
+    /// The commission of a run of [`Square`] of the bundle `bundle` on `side`, as the entry at `seq`.
+    fn commissioned(seq: u64, bundle: Ref<Blob>, side: Side) -> Entry {
+        let commission = Commission {
+            program: ProgramRef::of::<Square>(bundle),
+            schema: KindSchema::of::<Side>(),
+            payload: plain(&side),
+        };
+        entry(seq, &commission, Cause::Seed)
+    }
+
+    #[test]
+    fn a_reaction_stages_and_requests_a_programs_input_it_was_not_built_with_as_a_typed_one_would() {
+        // Catches an erased input staged under another digest or kind than the program's typed input, so the driver
+        // reads another artifact or refuses it as not its input, and a request that does not cite what it staged, so the
+        // host refuses the reaction as staging an orphan.
+        let bundle = staged(&Blob(vec![0, 1, 2]));
+        let side = Side { length: 3 };
+        let mut run = ReactorRun::new();
+        let ReactorStep::Done { batch } = run.start::<Commissioner>(commissioned(5, bundle, side)) else {
+            panic!("a reaction that reads nothing finishes at once");
+        };
+
+        let input = staged(&side);
+        assert_eq!(batch.artifacts().iter().map(StagedArtifact::reference).collect::<Vec<_>>(), [input.erase()]);
+        assert_eq!(batch.artifacts()[0].payload(), plain(&side));
+        let requested = Requested::for_program::<Square>(bundle, input);
+        let event = &batch.events()[0];
+        assert_eq!((event.kind_key(), event.payload()), (Requested::KEY, plain(&requested).as_slice()));
+        assert_eq!(requested.input_for::<Square>(), Some(input));
+        assert_eq!(verify_reaction_output(&batch, Seq::new(5), 1), Ok(()));
+    }
+
+    #[test]
+    fn an_erased_input_no_event_cites_is_an_orphan_and_bytes_not_of_their_kind_fail_the_reaction() {
+        // Catches an erased staging the host's check of what a reaction staged does not see, and bytes that are not of
+        // the schema they are staged with kept for the journal to refuse the whole reaction's batch.
+        let bundle = staged(&Blob(vec![0, 1, 2]));
+        let side = Side { length: 3 };
+        let mut run = ReactorRun::new();
+        let ReactorStep::Done { batch } = run.start::<Hoarder>(commissioned(5, bundle, side)) else {
+            panic!("a reaction that reads nothing finishes at once");
+        };
+        assert_eq!(
+            verify_reaction_output(&batch, Seq::new(5), 1),
+            Err(crate::ReactionOutputError::OrphanStaged { orphan: staged(&side).erase() })
+        );
+
+        let mut truncated = commissioned(6, bundle, side);
+        let mut commission = decode::<Commission>(&truncated.payload).unwrap_or_else(|_| panic!("it reads"));
+        commission.payload.pop();
+        truncated.payload = plain(&commission);
+        assert!(matches!(run.start::<Commissioner>(truncated), ReactorStep::Fault(_)));
+    }
+
+    #[test]
+    fn a_reaction_reads_a_runs_result_and_input_as_bytes_beside_a_typed_read_in_one_round() {
+        // Catches an erased read that asks for another artifact, decodes or alters the bytes it hands back, or takes a
+        // round trip of its own beside the typed read it was batched with.
+        let bundle_blob = Blob(vec![0, 1, 2]);
+        let bundle = staged(&bundle_blob);
+        let (side, area) = (Side { length: 3 }, Area { size: 9 });
+        let transition = Transition {
+            program: ProgramRef::of::<Square>(bundle),
+            input: staged(&side).erase(),
+            result: staged(&area).erase(),
+        };
+        let mut run = ReactorRun::new();
+
+        assert_eq!(
+            run.start::<Collector>(entry(8, &transition, Cause::Seed)),
+            ReactorStep::Read(vec![transition.result])
+        );
+        assert_eq!(
+            run.resume(ReactorResume::Artifacts(vec![Some(plain(&area))])),
+            ReactorStep::Read(vec![bundle.erase(), transition.input])
+        );
+        let ReactorStep::Done { batch } =
+            run.resume(ReactorResume::Artifacts(vec![Some(plain(&bundle_blob)), Some(plain(&side))]))
+        else {
+            panic!("the reaction finishes once its reads are answered");
+        };
+        let collected = Collected { bundle: bundle_blob, input: plain(&side), result: plain(&area) };
+        assert_eq!(batch.events()[0].payload(), plain(&collected));
+        assert_eq!(verify_reaction_output(&batch, Seq::new(8), 1), Ok(()));
+    }
+
+    #[test]
+    fn an_erased_read_of_nothing_asks_nothing_and_one_of_a_missing_artifact_names_it() {
+        // Catches an empty erased read that yields a round trip its host must answer, and a missing artifact read as
+        // empty bytes rather than named as missing: the reaction fails on any other answer.
+        #[derive(Default)]
+        struct Missing;
+
+        impl Reactor for Missing {
+            const NAME: ReactorName = ReactorName::new("missing");
+            const SUBSCRIBES: &'static [KindKey] = &[Transition::KEY];
+            const READS: &'static [ViewName] = &[];
+
+            async fn react(&self, entry: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+                let transition = decoded::<Transition>(entry)?;
+                let nothing = env.read_all_erased(&[]).await.is_empty();
+                let named = env.read_erased(transition.result).await == Err(ReadError::Missing(transition.result));
+                if !(nothing && named) {
+                    return Err(FaultError::new("the reads answered something else"));
+                }
+
+                Ok(())
+            }
+        }
+
+        let bundle = staged(&Blob(vec![0]));
+        let transition = Transition {
+            program: ProgramRef::of::<Square>(bundle),
+            input: staged(&Side { length: 1 }).erase(),
+            result: staged(&Area { size: 1 }).erase(),
+        };
+        let mut run = ReactorRun::new();
+        assert_eq!(
+            run.start::<Missing>(entry(2, &transition, Cause::Seed)),
+            ReactorStep::Read(vec![transition.result])
+        );
+        assert!(matches!(run.resume(ReactorResume::Artifacts(vec![None])), ReactorStep::Done { .. }));
     }
 }

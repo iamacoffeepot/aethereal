@@ -55,7 +55,7 @@ pub use actor::{
     Stage, StagePayload, Staged, Stored, Unkept, Unopened, Vault, VaultAppending, VaultDescribing, VaultFetching,
     VaultKeeping, VaultOpening, VaultPaging,
 };
-pub use batch::{Batch, StagedArtifact, StagedEvent};
+pub use batch::{Batch, StageErasedError, StagedArtifact, StagedEvent};
 pub use boundary::{Citations, Cite, Journaled};
 pub use entry::{Cause, Entry, KindSchema, Seq};
 pub use fold::{Caused, Causes, FoldError, HeadBinding, Heads};

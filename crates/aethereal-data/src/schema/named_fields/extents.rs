@@ -1,7 +1,7 @@
 //! Where each value in bytes ends, found by walking the schema they were written with (ADR-0002).
 
 use crate::plain::{read_array, read_count, read_selector, take_bytes};
-use crate::{DecodeError, FieldsNode, Float, Integer, SchemaFault, SchemaNode, SchemaNodes};
+use crate::{DecodeError, FieldsNode, SchemaFault, SchemaNode, SchemaNodes};
 use alloc::vec::Vec;
 
 /// How many bytes a value of a node's layout takes.
@@ -202,9 +202,8 @@ fn sizes(schema: &SchemaNodes) -> Vec<Size> {
 fn size_of(node: &SchemaNode, earlier: &[Size]) -> Size {
     match node {
         SchemaNode::Boolean => Size::Fixed(1),
-        SchemaNode::Integer(kind) => Size::Fixed(integer_bytes(*kind)),
-        SchemaNode::Float(Float::F32) => Size::Fixed(4),
-        SchemaNode::Float(Float::F64) => Size::Fixed(8),
+        SchemaNode::Integer(kind) => Size::Fixed(kind.bytes()),
+        SchemaNode::Float(kind) => Size::Fixed(kind.bytes()),
         SchemaNode::String
         | SchemaNode::Bytes
         | SchemaNode::Json
@@ -238,15 +237,5 @@ const fn add(first: Size, second: Size) -> Size {
     match (first, second) {
         (Size::Fixed(first), Size::Fixed(second)) => Size::Fixed(first.saturating_add(second)),
         _ => Size::Varies,
-    }
-}
-
-/// The bytes an integer of `kind` takes (ADR-0002).
-const fn integer_bytes(kind: Integer) -> u64 {
-    match kind {
-        Integer::U8 | Integer::I8 => 1,
-        Integer::U16 | Integer::I16 => 2,
-        Integer::U32 | Integer::I32 => 4,
-        Integer::U64 | Integer::I64 => 8,
     }
 }

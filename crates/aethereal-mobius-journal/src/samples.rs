@@ -1,6 +1,6 @@
 //! Kinds and values the tests share.
 
-use crate::{Blob, Cause, Entry, Journaled, Ref, Text};
+use crate::{Blob, Cause, Entry, ErasedRef, Journaled, KindSchema, Ref, Text};
 use aethereal_data::{Digest, Encode, Kind, KindId, Plain, Writer};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -51,10 +51,7 @@ pub fn reference<K>(label: &[u8]) -> Ref<K> {
 
 /// The entry at `seq` of `event`, caused by `cause`, as the journal records it.
 pub fn entry<K: Kind + Encode<Journaled>>(seq: u64, event: &K, cause: Cause) -> Entry {
-    let mut citations = Vec::new();
-    let mut out = Writer::<Journaled>::new(crate::Citations::new(&mut citations));
-    assert_eq!(event.encode(&mut out), Ok(()));
-    let payload = out.into_bytes();
+    let (payload, citations) = journaled(event);
     Entry {
         seq: crate::Seq::new(seq),
         kind_key: K::KEY,
@@ -64,4 +61,18 @@ pub fn entry<K: Kind + Encode<Journaled>>(seq: u64, event: &K, cause: Cause) -> 
         payload,
         citations,
     }
+}
+
+/// `value`'s plain bytes written at [`Journaled`], and what it cites, in the order it cites them.
+fn journaled<K: Encode<Journaled>>(value: &K) -> (Vec<u8>, Vec<ErasedRef>) {
+    let mut citations = Vec::new();
+    let mut out = Writer::<Journaled>::new(crate::Citations::new(&mut citations));
+    assert_eq!(value.encode(&mut out), Ok(()));
+    (out.into_bytes(), citations)
+}
+
+/// `value`'s kind's schema, its plain bytes, and what it cites: what a writer without its Rust type stages it from.
+pub fn erased<K: Kind + Encode<Journaled>>(value: &K) -> (KindSchema, Vec<u8>, Vec<ErasedRef>) {
+    let (payload, citations) = journaled(value);
+    (KindSchema::of::<K>(), payload, citations)
 }
