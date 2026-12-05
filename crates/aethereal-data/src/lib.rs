@@ -58,14 +58,12 @@ pub use json::{
 pub use key::Key;
 pub use kind::{IntoKinds, Kind, KindId, KindKey, KindName};
 pub use path::{
-    ActorId, ActorKey, ActorPath, Instanced, InvalidActorPath, KeyName, Keyed, PathSegment, PathTooDeep, Singleton,
-    Then, TypedKey,
+    ActorId, ActorKey, ActorPath, Instanced, KeyName, Keyed, PathSegment, PathTooDeep, Singleton, Then, TypedKey,
 };
 pub use plain::{Plain, from_bytes, read_text, to_bytes};
 pub use schema::{
-    AnswerKey, Answered, DEPTH_LIMIT, Field, FieldBytes, FieldNode, FieldType, Fields, FieldsNode, Float, Integer,
-    KindDescription, NamedFields, NamedSchema, NamedValue, ProtocolSet, RustType, Schema, SchemaFault, SchemaNode,
-    SchemaNodes, Shape, TypeName, Variant, VariantFields, VariantNode, VariantType,
+    AnswerKey, Answered, DEPTH_LIMIT, Field, FieldBytes, FieldNode, Fields, FieldsNode, Float, Integer, NamedFields,
+    NamedSchema, NamedValue, ProtocolSet, Schema, SchemaFault, SchemaNode, SchemaNodes, Shape, Variant, VariantNode,
 };
 pub use shared_str::Str;
 

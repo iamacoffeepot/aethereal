@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "The TLS capability: a root that dials TCP and runs a client TLS session over each connection, its handshake off-step and its records in-turn, through a host's connector, with no cryptography of its own (ADR-0067)"
+description = "The TLS capability: a root that dials TCP and runs a client TLS session over each connection, its handshake off-step and its records in-turn, through a host's connector, with no cryptography of its own (ADR-0066)"
 
 [features]
 # A connector whose sessions speak a scripted record format in the clear, and a wire actor that stands in for a dialed

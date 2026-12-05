@@ -353,7 +353,6 @@ impl<const N: usize> Hash for FixedStr<N> {
 
 impl<const N: usize> Schema for FixedStr<N> {
     const SHAPE: Shape = Shape::String;
-    const RUST_TYPE: crate::RustType = crate::RustType::FixedStr { max_bytes: N };
 }
 
 impl<B: Boundary, const N: usize> Encode<B> for FixedStr<N> {

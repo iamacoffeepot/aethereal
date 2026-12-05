@@ -8,7 +8,7 @@ use std::io::{ErrorKind, Read as _, Write as _};
 /// The most bytes of plaintext moved out of `rustls` in one read.
 const PLAINTEXT_READ_BYTES: usize = 16 * 1024;
 
-/// A client TLS session over `rustls`, owned by its connection as a resource (ADR-0010, ADR-0067).
+/// A client TLS session over `rustls`, owned by its connection as a resource (ADR-0010, ADR-0066).
 ///
 /// `rustls` holds at most 16 KiB of plaintext a peer sent unread, and reads no more ciphertext past it, so a chunk of
 /// ciphertext larger than that is fed whole by moving the plaintext it opens here, behind what `rustls` holds, to be

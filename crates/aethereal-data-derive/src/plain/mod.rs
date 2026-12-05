@@ -36,8 +36,6 @@ impl Derive {
 pub struct Codec {
     /// The expression of `Schema::SHAPE`.
     pub shape: TokenStream2,
-    /// The expression of `Schema::RUST_TYPE`.
-    pub rust_type: TokenStream2,
     /// The body of `encode`, ending in its result.
     pub encode: TokenStream2,
     /// The body of `decode`, ending in its result.
@@ -104,7 +102,7 @@ pub fn impls(
     let (decode_impl, _, decode_where) = decode_generics.split_for_impl();
     let (plain_impl, _, plain_where) = plain_generics.split_for_impl();
     let (element_impl, _, element_where) = over_boundary.split_for_impl();
-    let Codec { shape, rust_type, encode, decode } = codec;
+    let Codec { shape, encode, decode } = codec;
     let plain = match derive {
         Derive::Plain => quote! {
             #[automatically_derived]
@@ -118,7 +116,6 @@ pub fn impls(
         #[automatically_derived]
         impl #schema_impl ::aethereal_data::Schema for #name #ty_generics #schema_where {
             const SHAPE: ::aethereal_data::Shape = #shape;
-            const RUST_TYPE: ::aethereal_data::RustType = #rust_type;
         }
 
         #[automatically_derived]
@@ -192,17 +189,6 @@ pub fn shape_field(name: &str, field_type: &Type) -> TokenStream2 {
         ::aethereal_data::Field {
             name: #name,
             shape: #shape,
-        }
-    }
-}
-
-/// One `FieldType` entry naming `field_type`'s concrete Rust type.
-pub fn rust_type_field(name: &str, field_type: &Type) -> TokenStream2 {
-    let rust_type = quote_spanned! { field_type.span() => &<#field_type as ::aethereal_data::Schema>::RUST_TYPE };
-    quote! {
-        ::aethereal_data::FieldType {
-            name: #name,
-            rust_type: #rust_type,
         }
     }
 }

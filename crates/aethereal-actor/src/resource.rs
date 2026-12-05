@@ -79,19 +79,11 @@ impl<R: Resource> fmt::Debug for Given<R> {
 /// A handle is its ticket in bytes.
 impl<R: Resource> Schema for Handle<R> {
     const SHAPE: Shape = Shape::Struct { name: "Handle", fields: &[Field { name: "ticket", shape: u64::SHAPE }] };
-    const RUST_TYPE: aethereal_data::RustType = aethereal_data::RustType::Named {
-        type_name: aethereal_data::TypeName::of::<Self>(),
-        target: Some(aethereal_data::TypeName::of::<R>()),
-    };
 }
 
 /// A given resource is its ticket in bytes.
 impl<R: Resource> Schema for Given<R> {
     const SHAPE: Shape = Shape::Struct { name: "Given", fields: &[Field { name: "ticket", shape: u64::SHAPE }] };
-    const RUST_TYPE: aethereal_data::RustType = aethereal_data::RustType::Named {
-        type_name: aethereal_data::TypeName::of::<Self>(),
-        target: Some(aethereal_data::TypeName::of::<R>()),
-    };
 }
 
 /// An actor's state holds its handles as their tickets. What a ticket read back names is checked where it is used.

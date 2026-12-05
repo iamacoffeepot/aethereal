@@ -39,8 +39,6 @@ impl<T> DerefMut for Ephemeral<T> {
 /// Nothing is written, so its shape is the empty tuple's.
 impl<T> Schema for Ephemeral<T> {
     const SHAPE: Shape = Shape::Tuple { elements: &[] };
-    const RUST_TYPE: crate::RustType =
-        crate::RustType::Named { type_name: crate::TypeName::of::<Self>(), target: Some(crate::TypeName::of::<T>()) };
 }
 
 impl<T, B: Boundary> Encode<B> for Ephemeral<T> {

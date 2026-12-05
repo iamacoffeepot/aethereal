@@ -1,4 +1,4 @@
-//! A TLS connection: a client session over one dialed TCP connection, which it alone reads (ADR-0067). It runs its
+//! A TLS connection: a client session over one dialed TCP connection, which it alone reads (ADR-0066). It runs its
 //! handshake off the step, a job at a time, and once open seals and opens each record in its own turn, serving the
 //! plaintext it reads as a [`Reading`] stream and taking writes as [`Writing`], exactly as a dialed TCP connection
 //! does, so its holder cannot tell the two apart but by what they carry.
@@ -120,7 +120,7 @@ struct Sealed {
 }
 
 /// A TLS connection beneath the root, keyed by the root's count: read through a [`Reading`] stream, written with
-/// [`Write`], finished with [`Finish`], hung up with [`Shut`], as a dialed TCP connection is (ADR-0067). The root
+/// [`Write`], finished with [`Finish`], hung up with [`Shut`], as a dialed TCP connection is (ADR-0066). The root
 /// hands it out only once its handshake has succeeded.
 #[derive(Bound)]
 #[kind(name = "aether.tls.dialed")]

@@ -26,7 +26,6 @@ macro_rules! tuple {
     ($(($t:ident $v:ident)),+) => {
         impl<$($t: Schema),+> Schema for ($($t,)+) {
             const SHAPE: Shape = Shape::Tuple { elements: &[$($t::SHAPE),+] };
-            const RUST_TYPE: crate::RustType = crate::RustType::Tuple(&[$(&$t::RUST_TYPE),+]);
         }
 
         impl<B: Boundary, $($t: Encode<B>),+> Encode<B> for ($($t,)+) {

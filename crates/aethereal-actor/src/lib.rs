@@ -90,10 +90,9 @@ pub use compile::{CodeCompiled, CompileCode};
 #[cfg(feature = "std")]
 pub use controller::{Controller, Requests};
 pub use declared::{
-    ActorDescription, AnsweredAlike, At, ByName, CarriedBy, Carries, Conforms, Covers, Declared, Depends, DependsOn,
-    Down, Each, Handled, HandledBy, HandledList, Handler, HandlerKinds, Handles, Kinds, Last, Listed, Listing, Lists,
-    Many, One, Others, Pick, Protocol, ProtocolDescription, Reached, Received, Receives, Role, RootIs, RootsHold,
-    Spawns, StateSchema, Through, TypeList, Untaken, Whole,
+    AnsweredAlike, At, ByName, CarriedBy, Carries, Conforms, Covers, Declared, Depends, DependsOn, Down, Each, Handled,
+    HandledBy, HandledList, Handler, Handles, Kinds, Last, Listed, Listing, Lists, Many, One, Others, Pick, Protocol,
+    Reached, Received, Receives, Role, RootIs, RootsHold, Spawns, StateSchema, Through, TypeList, Untaken, Whole,
 };
 pub use due::Due;
 pub use effect::{BlobType, Code, Effect, Level, Line, Mailed, Seen, Tie, Tied, What};
@@ -159,9 +158,9 @@ pub use tuning::{ReadTuning, Tunable, Tune, Tuned, Tunes, Tuning};
 #[cfg(feature = "std")]
 pub use turn::Origin;
 pub use turn::{
-    Above, Asked, Beginning, Broke, Buffers, Chain, Closing, Dependent, Doing, DynamicBeginning, DynamicEnding,
-    DynamicTurn, Ending, FalseRely, FalseSend, FalseStage, FalseWatch, Forged, Garbled, Hosted, Leaves, Lives, Logger,
-    Mailing, Refused, Request, Spawn, Stood, StoodUp, Toward, Trapped, Turn, Turning, Unspawned, Vantage, Why,
+    Above, Asked, Beginning, Broke, Buffers, Chain, Closing, Dependent, Doing, Ending, FalseRely, FalseSend,
+    FalseStage, FalseWatch, Forged, Garbled, Hosted, Leaves, Lives, Logger, Mailing, Refused, Request, Spawn, Stood,
+    StoodUp, Toward, Trapped, Turn, Turning, Unspawned, Vantage, Why,
 };
 #[cfg(feature = "std")]
 pub use upgrade::{Broken, Check, Moving, Staged, Unstaged};

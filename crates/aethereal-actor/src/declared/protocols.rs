@@ -1,10 +1,10 @@
 //! What a reference typed by a protocol is proven to reach: the protocols, a type that conforms to one, and a protocol
 //! that covers another (ADR-0016).
 
-use super::{Handled, HandlerKinds, Handles, Lists};
+use super::{Handled, Handles, Lists};
 use crate::answering::{Answering, Answers};
 use crate::{Proving, Relying};
-use aethereal_data::{AnswerKey, Answered, Kind, KindDescription, KindId, KindKey, TypeName};
+use aethereal_data::{AnswerKey, Answered, Kind, KindId, KindKey};
 
 /// A named protocol: a list of the kinds it takes, and what each is answered with, one [`Carries`] for each, as an
 /// actor lists what it handles and writes one handler for each (ADR-0016).
@@ -75,25 +75,6 @@ pub trait CarriedBy<P> {
     /// Each kind, in order, with what `P` carries it as answered with, by id: what a proof for `P` relies on its
     /// target for (ADR-0054).
     const RELYING: &'static [Relying];
-    /// Full compile-time descriptions of each kind `P` carries and its optional answer kind (ADR-0066).
-    const DESCRIBED: &'static [HandlerKinds];
-}
-
-/// Full compile-time description of a named [`Protocol`] for compilers and tools (ADR-0066).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProtocolDescription {
-    /// Full Rust type name of the protocol marker struct.
-    pub type_name: TypeName,
-    /// Described kinds of every message and optional answer the protocol carries.
-    pub handlers: &'static [HandlerKinds],
-}
-
-impl ProtocolDescription {
-    /// Builds the description of the named protocol `P` at compile time.
-    #[must_use]
-    pub const fn of<P: Protocol>() -> Self {
-        Self { type_name: TypeName::of::<P>(), handlers: <P::Kinds as CarriedBy<P>>::DESCRIBED }
-    }
 }
 
 /// A protocol a [`ProtocolRef`](crate::ProtocolRef) reaches an actor by: a tuple of kinds, which are all tells, or a
@@ -126,7 +107,6 @@ impl Listed for () {
 impl<P> CarriedBy<P> for () {
     const ANSWERED: &'static [Answered] = &[];
     const RELYING: &'static [Relying] = &[];
-    const DESCRIBED: &'static [HandlerKinds] = &[];
 }
 
 /// A tuple of up to 64 kinds, as a protocol lists them, `()` for none: what a [`Listed`] protocol names its kinds by,
@@ -137,14 +117,11 @@ pub trait Kinds {
     /// The keys of the kinds, in order: what a reference's layout names them by, so a kind may hold a reference to a
     /// protocol that takes it (ADR-0006, ADR-0016).
     const KEYS: &'static [KindKey];
-    /// Full compile-time descriptions of the kinds, in order (ADR-0066).
-    const DESCRIBED: &'static [KindDescription];
 }
 
 impl Kinds for () {
     const KINDS: &'static [KindId] = &[];
     const KEYS: &'static [KindKey] = &[];
-    const DESCRIBED: &'static [KindDescription] = &[];
 }
 
 /// An actor of this type takes every kind of the protocol `P`: an [`ActorRef`](crate::ActorRef) to one is made a
@@ -277,7 +254,6 @@ macro_rules! protocols {
         impl<$($kind: Kind),*> Kinds for ($($kind,)*) {
             const KINDS: &'static [KindId] = &[$(KindId::of::<$kind>()),*];
             const KEYS: &'static [KindKey] = &[$($kind::KEY),*];
-            const DESCRIBED: &'static [KindDescription] = &[$(KindDescription::of::<$kind>()),*];
         }
 
         impl<$($kind: Kind),*> Listed for ($($kind,)*) {
@@ -295,10 +271,6 @@ macro_rules! protocols {
                 KindId::of::<$kind>(),
                 <<P as Carries<$kind>>::Answers as Kinds>::KINDS,
             )),*];
-            const DESCRIBED: &'static [HandlerKinds] = &[$(HandlerKinds {
-                mail: Some(KindDescription::of::<$kind>()),
-                answer: <<P as Carries<$kind>>::Answers as Answers>::DESCRIPTION,
-            }),*];
         }
     )*};
 }
