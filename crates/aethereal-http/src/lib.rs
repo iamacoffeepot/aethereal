@@ -8,7 +8,9 @@
 //! An actor asks the root to [`Connect`] to a server, over TCP, over TLS, or to a Unix socket, and is answered with a
 //! [`Client`] beneath the root, on one connection. Asked a [`Fetch`], the client writes the request and answers with the response
 //! whole; opened a [`Receiving`] stream, it streams the response as it arrives, paced by its asker's credit, or hands
-//! over the connection once it switches protocols. Every limit on a response is checked before it goes further.
+//! over the connection once it switches protocols. Every limit on a response is checked before it goes further. A
+//! request over TLS may be sent with a secret the host's store lends for it alone, named by a [`SecretAuth`], and its
+//! response is scrubbed of the secret before it goes further (ADR-0067).
 //!
 //! The root needs nothing of its host but `Tcp`, so it is bootstrapped for every host. It finds `Tls` at its path for
 //! a connect over TLS, and answers `Unavailable` in a program that has none, so it holds no cryptography of its own.
@@ -31,7 +33,7 @@ pub mod stack;
 pub use client::{
     Client, ClientConfig, ClientLimits, Connect, Connected, Failure, Fetch, Fetched, Finished, Follow, HOST_NAME_BYTES,
     HostName, Http, HttpSettings, Limit, Outgoing, PROTOCOL_NAME_BYTES, Peer, ProtocolName, Reaching, ReachingTls,
-    ReachingUnix, Received, Receiving, Reply, ReplyHead, Requesting, Switch, Unreached, Unwritable,
+    ReachingUnix, Received, Receiving, Reply, ReplyHead, Requesting, SecretAuth, Switch, Unreached, Unwritable,
 };
 pub use http1::fit::{BlobBytesTooLow, ReadLimitTooLow};
 pub use http1::{HEADER_NAME_BYTES, Header, HeaderName, Method, Status};

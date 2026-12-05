@@ -2,14 +2,17 @@
 //! server the test plays with scripted records (ADR-0036, ADR-0066).
 
 use crate::{
-    Client, Connect, Connected, Failure, Fetch, Fetched, Finished, Follow, Http, HttpSettings, Method, Outgoing, Peer,
-    Received, Receiving, Switch, Unreached,
+    Client, Connect, Connected, Failure, Fetch, Fetched, Finished, Follow, Header, Http, HttpSettings, Method,
+    Outgoing, Peer, Received, Receiving, SecretAuth, Switch, Unreached, Unwritable, base64,
 };
 use aethereal_actor::{
     Actor, ActorRef, Answered, Beginning, Declared, Fault, Number, Part, ProtocolRef, Root, Services, Streamed,
     Streams, Table, Taken, Turn, actor,
 };
-use aethereal_data::{ActorPath, Bound, PathSegment, Plain, bounded, text};
+use aethereal_data::{ActorPath, Bound, PathSegment, Plain, Str, bounded, text};
+use aethereal_secrets::{
+    MemorySecretStore, SecretError, SecretInput, SecretName, SecretPolicy, SecretRetention, SecretScope, SecretStore,
+};
 use aethereal_substrate::harness::{Asked, Bench, Harness, Requested, Steps, Unheard};
 use aethereal_substrate::{Engine, Inline, Jobs};
 use aethereal_tcp::{Connect as TcpConnect, SocketAddress, Tcp, TcpConfig};
@@ -18,12 +21,13 @@ use aethereal_tls::{Carried, Tls, TlsConfig, TlsConnector, TlsFailure, TlsSettin
 use core::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 
-/// What a test's follower is made from: the client it asks, and the request it follows.
+/// What a test's follower is made from: the client it asks, the request it follows, and the secret it is sent with.
 #[derive(Bound)]
 #[kind(name = "aether.test.http.follower_config")]
 struct FollowerConfig {
     client: ProtocolRef<Streamed<Receiving>>,
     request: Outgoing,
+    auth: Option<SecretAuth>,
 }
 
 /// Where a test's follower's stream stands.
@@ -40,6 +44,8 @@ struct Follower {
     streams: Streams<Receiving, ()>,
     status: u16,
     body: Vec<u8>,
+    /// How many parts of the body it took.
+    parts: u32,
     followed: Followed,
 }
 
@@ -47,10 +53,10 @@ struct Follower {
 impl Follower {
     fn begin(config: FollowerConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let mut streams = Streams::new(NonZeroU32::MIN);
-        let follow = Follow { request: config.request, switch: Switch::Stay };
+        let follow = Follow { request: config.request, switch: Switch::Stay, auth: config.auth };
         streams.open(turn, config.client, follow, ())?;
 
-        Ok(Self { streams, status: 0, body: Vec::new(), followed: Followed::Following })
+        Ok(Self { streams, status: 0, body: Vec::new(), parts: 0, followed: Followed::Following })
     }
 
     #[tell]
@@ -60,7 +66,10 @@ impl Follower {
         };
         match value {
             Received::Head(head) => self.status = head.status,
-            Received::Bytes(bytes) => self.body.extend_from_slice(turn.read(&bytes)),
+            Received::Bytes(bytes) => {
+                self.parts += 1;
+                self.body.extend_from_slice(turn.read(&bytes));
+            }
             Received::Switched { .. } => {}
         }
 
@@ -104,8 +113,21 @@ enum Runs {
 }
 
 impl Rig {
+    /// A rig whose host serves no store of secrets.
     fn new(runs: Runs) -> Result<Self, Unheard> {
-        let services = Services::none().with::<dyn TlsConnector>(Arc::new(ScriptedConnector::new()));
+        Self::of(runs, Services::none())
+    }
+
+    /// A rig running `Tls`, whose host serves `store` as its store of secrets.
+    fn with_store(store: MemorySecretStore) -> Result<Self, Unheard> {
+        let store: Arc<dyn SecretStore> = Arc::new(store);
+
+        Self::of(Runs::Tls, Services::none().with::<dyn SecretStore>(store))
+    }
+
+    /// A rig whose host serves `services`, and a scripted TLS connector.
+    fn of(runs: Runs, services: Services) -> Result<Self, Unheard> {
+        let services = services.with::<dyn TlsConnector>(Arc::new(ScriptedConnector::new()));
         let jobs: Arc<dyn Jobs> = Arc::new(Inline::new(Arc::new(services)));
         let tcp = TcpConfig {
             interface: bounded!("127.0.0.1"),
@@ -156,9 +178,18 @@ impl Rig {
         Ok((client, wire))
     }
 
-    /// The records written to `wire` since last read, settled first.
-    fn written(&mut self, wire: ActorRef<Wire>) -> Result<Vec<Record>, Unheard> {
+    /// Settles the engine across a job: a job run inline finishes as it is handed out, at the end of a step, and its
+    /// answer is brought in at the next, which `settle` does not run, as nothing waits in any stream between them
+    /// (`Engine::is_idle`). Each job the client runs is answered before it runs another, so settling once more brings
+    /// its answer in and runs all that follows from it, up to the next job.
+    fn settle_jobs(&mut self) {
         self.harness.settle();
+        self.harness.settle();
+    }
+
+    /// The records written to `wire` since last read, settled first, across a job.
+    fn written(&mut self, wire: ActorRef<Wire>) -> Result<Vec<Record>, Unheard> {
+        self.settle_jobs();
         let written = self.harness.state(wire)?.written().to_vec();
         let records =
             Record::decode_all(&written[self.read..]).unwrap_or_else(|_| panic!("whole records were written"));
@@ -181,11 +212,11 @@ impl Rig {
         Ok(String::from_utf8_lossy(&sent).into_owned())
     }
 
-    /// Delivers `records` over `wire` as one chunk, and settles.
+    /// Delivers `records` over `wire` as one chunk, and settles, across a job.
     fn deliver(&mut self, wire: ActorRef<Wire>, records: &[Record]) -> Result<(), Unheard> {
         let bytes = self.harness.put(Record::encode_all(records))?;
         self.harness.tell(wire, &Deliver { bytes })?;
-        self.harness.settle();
+        self.settle_jobs();
 
         Ok(())
     }
@@ -222,7 +253,7 @@ fn a_fetch_over_tls_names_its_host_without_the_default_port() -> Result<(), Unhe
         let (client, wire) = rig.client(port)?;
         let request = rig.get("/v1/models")?;
 
-        let fetched = rig.harness.ask(client, &Fetch { request })?;
+        let fetched = rig.harness.ask(client, &Fetch::new(request))?;
 
         let sent = rig.sent(wire)?;
         assert!(sent.starts_with(&format!("GET /v1/models HTTP/1.1\r\nhost: {host}\r\n")), "{sent}");
@@ -243,7 +274,7 @@ fn a_response_over_tls_streams_as_it_arrives_and_the_connection_is_kept_for_the_
     let mut rig = Rig::new(Runs::Tls)?;
     let (client, wire) = rig.client(443)?;
     let request = rig.get("/stream")?;
-    rig.harness.add_root::<Follower>(&0, FollowerConfig { client: client.protocol(), request })?;
+    rig.harness.add_root::<Follower>(&0, FollowerConfig { client: client.protocol(), request, auth: None })?;
     let follower = keyed::<Follower>(&mut rig.harness, 0);
     assert!(rig.sent(wire)?.starts_with("GET /stream HTTP/1.1\r\n"));
 
@@ -255,7 +286,7 @@ fn a_response_over_tls_streams_as_it_arrives_and_the_connection_is_kept_for_the_
     assert_eq!((&state.body[..], &state.followed), (&b"hello world"[..], &Followed::Ended(Finished::Whole)));
 
     let request = rig.get("/again")?;
-    let fetched = rig.harness.ask(client, &Fetch { request })?;
+    let fetched = rig.harness.ask(client, &Fetch::new(request))?;
     assert!(rig.sent(wire)?.starts_with("GET /again HTTP/1.1\r\n"), "the second request goes on the same connection");
     rig.reply(wire, "HTTP/1.1 204 No Content\r\n\r\n")?;
     let Answered::Yes(Fetched::Whole(reply)) = rig.harness.answer(fetched)? else {
@@ -293,6 +324,266 @@ fn a_connect_over_tls_in_a_program_without_tls_is_answered_unavailable() -> Resu
     assert_eq!(rig.harness.answer(asked)?, Answered::Yes(Connected::Unavailable));
     rig.harness.settle();
     assert_eq!(rig.harness.rest(), Vec::new(), "nothing was dialed");
+
+    Ok(())
+}
+
+/// The secret the tests send: long enough to be scrubbed, and holding bytes a URL encodes, so its raw, Base64, and
+/// percent-encoded forms all differ.
+const SECRET: &[u8] = b"sk-ant/test+key=42";
+
+/// The secret `text` names.
+fn named(text: &str) -> SecretName {
+    let Ok(name) = SecretName::new(text) else {
+        panic!("the name conforms");
+    };
+
+    name
+}
+
+/// The name the tests' store keeps their secret under.
+fn api_key() -> SecretName {
+    named("anthropic/api-key")
+}
+
+/// The scope `text` names.
+fn scope(text: &str) -> SecretScope {
+    let Ok(scope) = SecretScope::new(text) else {
+        panic!("the scope conforms");
+    };
+
+    scope
+}
+
+/// A store keeping `secret` as [`api_key`], allowed in `scopes`.
+fn store(secret: &[u8], scopes: &[&str]) -> MemorySecretStore {
+    let store = MemorySecretStore::new();
+    let Ok(input) = SecretInput::new(secret.to_vec()) else {
+        panic!("a secret has bytes");
+    };
+    let policy =
+        SecretPolicy { allowed_scopes: scopes.iter().map(|text| scope(text)).collect(), description: Str::empty() };
+    let kept = store.put(api_key(), input, policy, SecretRetention::Ephemeral);
+    assert!(kept.is_ok(), "the store keeps the secret");
+
+    store
+}
+
+/// What `secret` reads as in standard Base64, padded.
+fn in_base64(secret: &[u8]) -> String {
+    let mut encoded = String::new();
+    base64::encode(secret, &mut encoded);
+
+    encoded
+}
+
+impl Rig {
+    /// Fetches `request` on `client`, sent with `auth`, and answers what the fetch came to, the server answering
+    /// nothing: for a fetch refused before anything is sent.
+    fn refused(&mut self, client: ActorRef<Client>, request: Outgoing, auth: SecretAuth) -> Result<Fetched, Unheard> {
+        let fetched = self.harness.ask(client, &Fetch::authenticated(request, auth))?;
+        let Answered::Yes(fetched) = self.harness.answer(fetched)? else {
+            panic!("the fetch was answered");
+        };
+
+        Ok(fetched)
+    }
+}
+
+#[test]
+fn a_secret_is_sent_in_the_header_it_names_over_tls_in_the_scope_of_the_server_dialed() -> Result<(), Unheard> {
+    // Catches a secret written without its prefix or in another header, a head left unended or ended twice so the
+    // server reads a body that is not there, a scope that names the default port or leaves out another, so a policy
+    // naming the server as `https:<host>` never matches, and a response to an authenticated request not read.
+    let auths = [
+        (SecretAuth::header(api_key(), bounded!("x-api-key")), "x-api-key: sk-ant/test+key=42\r\n"),
+        (SecretAuth::bearer(api_key()), "authorization: Bearer sk-ant/test+key=42\r\n"),
+    ];
+    for (port, scoped) in [(443, "https:example.test"), (8443, "https:example.test:8443")] {
+        for (auth, line) in &auths {
+            let mut rig = Rig::with_store(store(SECRET, &[scoped]))?;
+            let (client, wire) = rig.client(port)?;
+            let request = rig.get("/v1/messages")?;
+
+            let fetched = rig.harness.ask(client, &Fetch::authenticated(request, auth.clone()))?;
+
+            let sent = rig.sent(wire)?;
+            assert!(sent.starts_with("GET /v1/messages HTTP/1.1\r\nhost: example.test"), "{sent}");
+            assert!(sent.ends_with(&format!("\r\n{line}\r\n")), "{sent}");
+            assert_eq!(sent.matches("\r\n\r\n").count(), 1, "one head ends once: {sent}");
+            rig.reply(wire, "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")?;
+            let Answered::Yes(Fetched::Whole(reply)) = rig.harness.answer(fetched)? else {
+                panic!("the fetch was answered whole");
+            };
+            assert_eq!((reply.status, rig.harness.read(&reply.body)), (200, Some(&b"ok"[..])));
+        }
+    }
+
+    Ok(())
+}
+
+#[test]
+fn a_secret_is_sent_as_basic_credentials_in_base64() -> Result<(), Unheard> {
+    // Catches credentials written without the username or its `:`, or with the secret unencoded.
+    let mut rig = Rig::with_store(store(SECRET, &["https:example.test"]))?;
+    let (client, wire) = rig.client(443)?;
+    let request = rig.get("/v2/")?;
+
+    let _fetched =
+        rig.harness.ask(client, &Fetch::authenticated(request, SecretAuth::basic(text!("bot"), api_key())))?;
+
+    let sent = rig.sent(wire)?;
+    let line = format!("\r\nauthorization: Basic {}\r\n\r\n", in_base64(b"bot:sk-ant/test+key=42"));
+    assert!(sent.ends_with(&line), "{sent}");
+
+    Ok(())
+}
+
+#[test]
+fn a_secret_the_store_does_not_lend_sends_nothing_and_says_why() -> Result<(), Unheard> {
+    // Catches a request sent without its secret when the store refuses it, so the server sees an anonymous request;
+    // a secret lent toward a host or port its policy does not name; and a refusal that leaves the client busy.
+    let scoped = || store(SECRET, &["https:example.test"]);
+    let cases = [
+        (Some(scoped()), 443, SecretAuth::bearer(named("other")), SecretError::NotFound),
+        (
+            Some(store(SECRET, &["https:api.anthropic.com"])),
+            443,
+            SecretAuth::bearer(api_key()),
+            SecretError::ScopeDenied,
+        ),
+        (Some(scoped()), 8443, SecretAuth::bearer(api_key()), SecretError::ScopeDenied),
+        (
+            Some(store(b"sk-ant/smuggled\r\nhost: elsewhere", &["https:example.test"])),
+            443,
+            SecretAuth::bearer(api_key()),
+            SecretError::Invalid,
+        ),
+        (None, 443, SecretAuth::bearer(api_key()), SecretError::Unavailable),
+    ];
+    for (store, port, auth, why) in cases {
+        let mut rig = match store {
+            Some(store) => Rig::with_store(store)?,
+            None => Rig::new(Runs::Tls)?,
+        };
+        let (client, wire) = rig.client(port)?;
+        let request = rig.get("/v1/messages")?;
+
+        let fetched = rig.refused(client, request, auth)?;
+
+        assert!(matches!(fetched, Fetched::Failed(Failure::Auth(failed)) if failed == why), "{why:?}: {fetched:?}");
+        assert_eq!(rig.sent(wire)?, "", "nothing was sent");
+        let request = rig.get("/again")?;
+        let _again = rig.harness.ask(client, &Fetch::new(request))?;
+        assert!(rig.sent(wire)?.starts_with("GET /again HTTP/1.1\r\n"), "the client takes the next request");
+    }
+
+    Ok(())
+}
+
+#[test]
+fn a_request_whose_secret_would_write_what_it_did_not_mean_is_refused_before_the_store_is_asked() -> Result<(), Unheard>
+{
+    // Catches a second header of the secret's name the server could read in place of it, in a case the client does not
+    // check; a secret written in a header the client frames the request with; a prefix or username that writes a
+    // header of its own or ends the credentials early; and any of these checked only after the store lends the
+    // secret: the rig serves no store, so a check made late fails as unavailable instead.
+    let shadowed = [Header::new(bounded!("AUTHORIZATION"), text!("Bearer mine"))];
+    let cases = [
+        (&shadowed[..], SecretAuth::bearer(api_key()), bounded!("authorization")),
+        (&[], SecretAuth::header(api_key(), bounded!("Content-Length")), bounded!("Content-Length")),
+        (&[], SecretAuth::header(api_key(), bounded!("x api key")), bounded!("x api key")),
+        (
+            &[],
+            SecretAuth::Header {
+                secret: api_key(),
+                header: bounded!("authorization"),
+                prefix: text!("x\r\nhost: y\r\n"),
+            },
+            bounded!("authorization"),
+        ),
+        (&[], SecretAuth::basic(text!("bot:admin"), api_key()), bounded!("authorization")),
+    ];
+    for (headers, auth, name) in cases {
+        let mut rig = Rig::new(Runs::Tls)?;
+        let (client, wire) = rig.client(443)?;
+        let mut request = rig.get("/v1/messages")?;
+        request.headers = headers.to_vec();
+
+        let fetched = rig.refused(client, request, auth)?;
+
+        let why = Unwritable::Header { name };
+        assert!(matches!(&fetched, Fetched::Failed(Failure::Unwritable(failed)) if *failed == why), "{fetched:?}");
+        assert_eq!(rig.sent(wire)?, "", "nothing was sent");
+    }
+
+    Ok(())
+}
+
+#[test]
+fn a_secret_echoed_in_a_response_is_scrubbed_in_every_form_and_a_compressed_body_is_left_whole() -> Result<(), Unheard>
+{
+    // Catches a response to an authenticated request answered unscrubbed, so a server that echoes the key in an error
+    // hands it to the asker; a form of it, Base64 or percent-encoded, left in; a compressed body scrubbed, which
+    // corrupts it and catches nothing; and a client left waiting on the scrub, so the next request is refused busy.
+    let mut rig = Rig::with_store(store(SECRET, &["https:example.test"]))?;
+    let (client, wire) = rig.client(443)?;
+    let echoed =
+        format!("bad key {} b64={} url={}", "sk-ant/test+key=42", in_base64(SECRET), "sk-ant%2Ftest%2Bkey%3D42");
+    let gzipped = "\u{1f}\u{8b}sk-ant/test+key=42";
+    let responses = [
+        (
+            format!("HTTP/1.1 401 Unauthorized\r\ncontent-length: {}\r\n\r\n{echoed}", echoed.len()),
+            "bad key [REDACTED] b64=[REDACTED] url=[REDACTED]",
+        ),
+        (
+            format!("HTTP/1.1 200 OK\r\ncontent-encoding: gzip\r\ncontent-length: {}\r\n\r\n{gzipped}", gzipped.len()),
+            gzipped,
+        ),
+    ];
+    for (response, body) in responses {
+        let request = rig.get("/v1/messages")?;
+        let fetched = rig.harness.ask(client, &Fetch::authenticated(request, SecretAuth::bearer(api_key())))?;
+        let _head = rig.sent(wire)?;
+
+        rig.reply(wire, &response)?;
+
+        let Answered::Yes(Fetched::Whole(reply)) = rig.harness.answer(fetched)? else {
+            panic!("the fetch was answered whole");
+        };
+        assert_eq!(rig.harness.read(&reply.body), Some(body.as_bytes()));
+    }
+
+    Ok(())
+}
+
+#[test]
+fn a_streamed_response_to_an_authenticated_request_is_scrubbed_part_by_part_in_order() -> Result<(), Unheard> {
+    // Catches a stream's request sent without its secret, a part sent on before it is scrubbed, parts reordered or
+    // lost while one is scrubbed, and a stream whose end is lost when its last part is scrubbed.
+    let mut rig = Rig::with_store(store(SECRET, &["https:example.test"]))?;
+    let (client, wire) = rig.client(443)?;
+    let request = rig.get("/v1/messages")?;
+    let auth = Some(SecretAuth::bearer(api_key()));
+    rig.harness.add_root::<Follower>(&0, FollowerConfig { client: client.protocol(), request, auth })?;
+    let follower = keyed::<Follower>(&mut rig.harness, 0);
+    let sent = rig.sent(wire)?;
+    assert!(sent.ends_with("\r\nauthorization: Bearer sk-ant/test+key=42\r\n\r\n"), "{sent}");
+
+    rig.reply(wire, "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n19\r\ndata: sk-ant/test+key=42\n\r\n")?;
+    let state = rig.harness.state(follower)?;
+    assert_eq!(
+        (state.status, &state.body[..], &state.followed),
+        (200, &b"data: [REDACTED]\n"[..], &Followed::Following)
+    );
+    rig.reply(wire, "6\r\ndone\n\n\r\n0\r\n\r\n")?;
+
+    let state = rig.harness.state(follower)?;
+    assert_eq!(
+        (&state.body[..], &state.followed),
+        (&b"data: [REDACTED]\ndone\n\n"[..], &Followed::Ended(Finished::Whole))
+    );
+    assert_eq!(state.parts, 2);
 
     Ok(())
 }

@@ -6,12 +6,13 @@
 
 use aethereal_actor::{ActorRef, Answered, Fault, Number, Part, Streams, Turn, actor};
 use aethereal_chassis_headless::waiting::{self, BUDGET};
-use aethereal_chassis_headless::{Headless, TlsBootSettings};
+use aethereal_chassis_headless::{ExternalSecretSettings, Headless, SecretsBootSettings, TlsBootSettings};
 use aethereal_data::{Bound, Plain, Str, bounded};
 use aethereal_http::{
-    Client, Connect, Connected, Fetch, Fetched, Finished, Follow, Http, HttpSettings, Method, Outgoing, Peer, Received,
-    Receiving, Reply, Switch, Unreached,
+    Client, Connect, Connected, Failure, Fetch, Fetched, Finished, Follow, Http, HttpSettings, Method, Outgoing, Peer,
+    Received, Receiving, Reply, SecretAuth, Switch, Unreached,
 };
+use aethereal_secrets::{SecretError, SecretName, Secrets};
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Unbuilt};
 use aethereal_tcp::{Finish, Framing, HungUp, Read, Reading, Tcp, Write, Writing, Wrote};
@@ -23,7 +24,7 @@ use rcgen::{
 use rustls::crypto::{SupportedKxGroup, aws_lc_rs};
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::version::TLS13;
-use rustls::{AlertDescription, Error as TlsError, NamedGroup, ServerConfig, ServerConnection};
+use rustls::{AlertDescription, Error as TlsError, NamedGroup, ProtocolVersion, ServerConfig, ServerConnection};
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::num::NonZeroU32;
@@ -107,6 +108,21 @@ impl Roots {
     fn path(&self) -> String {
         self.0.join("roots.pem").display().to_string()
     }
+
+    /// A file beside the roots holding `secret`, its owner's alone, as a host keeps a secret it loads from outside:
+    /// its path, as the settings name it.
+    fn secret(&self, name: &str, secret: &[u8]) -> String {
+        let path = self.0.join(name);
+        assert!(fs::write(&path, secret).is_ok(), "the test writes its secret");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let private = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+            assert!(private.is_ok(), "the test keeps its secret its own");
+        }
+
+        path.display().to_string()
+    }
 }
 
 impl Drop for Roots {
@@ -118,6 +134,10 @@ impl Drop for Roots {
 /// What a follower is told to do.
 #[derive(Bound)]
 #[kind(name = "aether.test.tls.order")]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a test's order is mail, sent a few times a test, and holds the request it streams inline as mail carries it"
+)]
 enum Order {
     /// Open a stream of `follow` on `client`, holding back the credit of each part it takes: a reader that has fallen
     /// behind.
@@ -538,7 +558,7 @@ fn fetch(
     response: &[u8],
 ) -> Result<(String, Answered<Fetched>), Unheard> {
     let request = outgoing(harness, Method::Get, path, b"")?;
-    let fetching = harness.ask(client, &Fetch { request })?;
+    let fetching = harness.ask(client, &Fetch::new(request))?;
     let head = request_head(harness, server);
     server.send(response);
 
@@ -603,7 +623,7 @@ fn a_chunked_stream_over_https_arrives_as_it_is_sent_paced_by_its_reader_and_the
 
     let request = outgoing(&mut harness, Method::Get, "/events", b"")?;
     let follower = harness.root::<Follower>();
-    harness.tell(follower, &Order::Follow { client, follow: Follow { request, switch: Switch::Stay } })?;
+    harness.tell(follower, &Order::Follow { client, follow: Follow::new(request, Switch::Stay) })?;
     let head = request_head(&mut harness, &mut server);
     assert!(head.starts_with("GET /events HTTP/1.1\r\n"), "{head}");
     server.send(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nb\r\ndata: one\n\n\r\n");
@@ -850,6 +870,87 @@ fn without_tls_an_https_connect_is_unavailable_and_plain_http_still_connects() -
     assert_eq!(harness.answer(secure)?, Answered::Yes(Connected::Unavailable));
     let plain = harness.ask(http, &Connect { peer: Peer::Tcp { host: bounded!("127.0.0.1"), port } })?;
     assert!(matches!(harness.answer(plain)?, Answered::Yes(Connected::Open { .. })), "plain HTTP connects");
+
+    Ok(())
+}
+
+/// The secret the server at the loopback port is reached with.
+const LOOPBACK_SECRET: &[u8] = b"sk-loopback-0123456789";
+
+/// The secret `text` names.
+fn named(text: &str) -> SecretName {
+    let Ok(name) = SecretName::new(text) else {
+        panic!("the name conforms");
+    };
+
+    name
+}
+
+/// A secret loaded from the file at `file` as `name`, allowed in `scope` alone.
+fn external(name: &str, file: String, scope: String) -> ExternalSecretSettings {
+    ExternalSecretSettings {
+        name: String::from(name),
+        file: Some(file),
+        credential: None,
+        allowed_scopes: vec![scope],
+        description: String::new(),
+    }
+}
+
+#[test]
+fn an_https_fetch_sends_its_secret_over_tls_1_3_scrubs_it_from_the_reply_and_none_out_of_its_scope()
+-> Result<(), Unheard> {
+    // Catches a secret the native store lends that never reaches the header over a real TLS session, or reaches it
+    // over a session older than TLS 1.3; a server's error that echoes the key handed back unscrubbed; a scope named
+    // otherwise than the store's policy names the loopback server, `https:localhost:<port>`, so no secret is ever
+    // lent; and a secret scoped to another host sent to this one, or the refused request half written.
+    let authority = Authority::new("Aethereal Test Authority");
+    let roots = Roots::of("secret", &authority);
+    let (listener, port) = listening();
+    let local = roots.secret("local.key", LOOPBACK_SECRET);
+    let elsewhere = roots.secret("anthropic.key", b"sk-ant-elsewhere-0123");
+    let secrets = SecretsBootSettings {
+        external: vec![
+            external("local/api-key", local, format!("https:localhost:{port}")),
+            external("anthropic/api-key", elsewhere, String::from("https:api.anthropic.com")),
+        ],
+        ..SecretsBootSettings::default()
+    };
+    let http = HttpSettings::default();
+    let tls = TlsBootSettings { limits: TlsSettings::default(), extra_roots: Some(roots.path()) };
+    let program = Headless::program()
+        .with_engine(engine(&http))
+        .root::<Tcp>()
+        .root_with::<Tls>(tls)
+        .root_with::<Http>(http)
+        .root_with::<Secrets>(secrets);
+    let mut harness = Harness::of(program)?;
+    let (client, mut server) = https(&mut harness, &listener, port, authority.serving("localhost", Dates::Current))?;
+    assert_eq!(server.session.protocol_version(), Some(ProtocolVersion::TLSv1_3));
+
+    let request = outgoing(&mut harness, Method::Get, "/v1/messages", b"")?;
+    let fetching = harness.ask(client, &Fetch::authenticated(request, SecretAuth::bearer(named("local/api-key"))))?;
+    let head = request_head(&mut harness, &mut server);
+    assert!(head.ends_with("\r\nauthorization: Bearer sk-loopback-0123456789\r\n\r\n"), "{head}");
+    let echoed = b"{\"error\":\"invalid x-api-key: sk-loopback-0123456789\"}";
+    let mut response = format!("HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\n\r\n", echoed.len()).into_bytes();
+    response.extend_from_slice(echoed);
+    server.send(&response);
+    let Answered::Yes(Fetched::Whole(Reply { status, body, .. })) = harness.answer(fetching)? else {
+        panic!("the response is read whole");
+    };
+    assert_eq!(status, 401);
+    assert_eq!(harness.read(&body), Some(b"{\"error\":\"invalid x-api-key: [REDACTED]\"}".as_slice()));
+
+    let request = outgoing(&mut harness, Method::Get, "/v1/messages", b"")?;
+    let auth = SecretAuth::header(named("anthropic/api-key"), bounded!("x-api-key"));
+    let denied = harness.ask(client, &Fetch::authenticated(request, auth))?;
+    let denied = harness.answer(denied)?;
+    assert!(matches!(denied, Answered::Yes(Fetched::Failed(Failure::Auth(SecretError::ScopeDenied)))), "{denied:?}");
+    let (head, plain) = fetch(&mut harness, &mut server, client, "/plain", b"HTTP/1.1 204 No Content\r\n\r\n")?;
+    assert!(head.starts_with("GET /plain HTTP/1.1\r\n"), "only the next request was written: {head}");
+    assert!(!head.contains("x-api-key"), "{head}");
+    assert!(matches!(plain, Answered::Yes(Fetched::Whole(Reply { status: 204, .. }))), "{plain:?}");
 
     Ok(())
 }
