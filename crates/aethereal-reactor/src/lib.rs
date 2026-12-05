@@ -53,13 +53,13 @@ pub use fold::{Cursors, FoldError};
 #[cfg(feature = "host")]
 pub use host::{
     Advance, Appending, Asking, Deploy, DescribeReactorBundle, DescribeViewBundle, Fetching, FetchingView, FoldView,
-    Folded, FoldingView, Heading, InstanceQueried, LiveFold, LiveView, OpenView, Opened, OpenedView, OpeningView,
-    PagingLog, PagingView, QueryInstance, QueryView, QueryingView, Reacted, Reacting, ReactionLimits, ReactionResumed,
-    ReactorBundleDescribed, ReactorConfig, ReactorExecutionStep, ReactorExecutor, ReactorNeed, ReactorSettings,
-    Reactors, Replied, ResumeReaction, ResumeViewFold, Retire, StartReaction, SuspendedReaction, SuspendedReactor,
-    SuspendedViewFold, Swap, Unfit, Unfolded, Unheaded, Unput, ViewBundleDescribed, ViewConfig, ViewExecutor,
-    ViewFaulted, ViewFolded, ViewInstance, ViewLimits, ViewQueried, ViewReached, ViewRunner, ViewRunnerConfig,
-    ViewSwapped, ViewWarmed,
+    Folded, FoldingView, Heading, InstanceQueried, LiveFold, LiveQuery, LiveView, OpenView, Opened, OpenedView,
+    OpeningView, PagingLog, PagingView, QueryInstance, QueryView, QueryingView, Reacted, Reacting, ReactionLimits,
+    ReactionResumed, ReactorBundleDescribed, ReactorConfig, ReactorExecutionStep, ReactorExecutor, ReactorNeed,
+    ReactorSettings, Reactors, Replied, ResumeReaction, ResumeViewFold, Retire, StartReaction, SuspendedReaction,
+    SuspendedReactor, SuspendedViewFold, Swap, Unfit, Unfolded, Unheaded, Unput, ViewBundleDescribed, ViewConfig,
+    ViewExecutor, ViewFaulted, ViewFolded, ViewInstance, ViewLimits, ViewQueried, ViewReached, ViewRunner,
+    ViewRunnerConfig, ViewSwapped, ViewWarmed,
 };
 pub use manifest::{
     ManifestError, REACTOR_SECTION_NAME, ReactorBundleManifest, ReactorManifest, VIEW_SECTION_NAME, ViewBundleManifest,

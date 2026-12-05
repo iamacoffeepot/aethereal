@@ -6,7 +6,7 @@
 //! as a blob, cut to its bound inside the job, so no detail is too long for the mail that carries it.
 
 use super::executor::{
-    OpenedView, ReactionLimits, ReactorExecutionStep, ReactorExecutor, ReactorNeed, SuspendedReaction,
+    LiveQuery, OpenedView, ReactionLimits, ReactorExecutionStep, ReactorExecutor, ReactorNeed, SuspendedReaction,
     SuspendedViewFold, ViewExecutor, ViewFolded, ViewInstance, ViewLimits,
 };
 use crate::ViewQueryReply;
@@ -82,12 +82,15 @@ pub struct QueryInstance {
     pub most_fault_detail_bytes: u32,
 }
 
-/// The answers to a [`QueryInstance`], in its order, and the instance, home again.
+/// What a [`QueryInstance`] came to, as mail carries it.
 #[derive(Bound)]
 #[kind(name = "aether.reactor.instance_queried")]
-pub struct InstanceQueried {
-    pub view: Given<ViewInstance>,
-    pub replies: Vec<Replied>,
+pub enum InstanceQueried {
+    /// Every query is answered, in its order: the instance, home again.
+    Done { view: Given<ViewInstance>, replies: Vec<Replied> },
+    /// A query halted the view, after those `answered`, in their order: the instance, whose state may be half-changed,
+    /// is dropped with the job, and its detail's UTF-8 bytes travel as a blob, cut to its bound.
+    Faulted { answered: Vec<Replied>, reason: ViewFaultReason, detail: Bytes },
 }
 
 /// A view's answer to one query, as mail carries it: a [`ViewQueryReply`] whose bytes travel as blobs.
@@ -212,14 +215,21 @@ impl Job for QueryInstance {
     type Done = InstanceQueried;
 
     async fn run(self, job: &mut Running) -> Result<InstanceQueried, Fault> {
+        let most = self.most_fault_detail_bytes;
         let mut view = job.take(self.view)?;
         let mut replies = Vec::with_capacity(self.queries.len());
         for query in &self.queries {
-            let reply = view.query(job.read(query));
-            replies.push(replied(reply, self.most_fault_detail_bytes, job));
+            match view.query(job.read(query)) {
+                LiveQuery::Reply(reply) => replies.push(replied(reply, most, job)),
+                // The queries after the one that halted are never put to a view whose state may be half-changed.
+                LiveQuery::Fault { reason, detail } => {
+                    let detail = job.put(cut(&detail, most));
+                    return Ok(InstanceQueried::Faulted { answered: replies, reason, detail });
+                }
+            }
         }
 
-        Ok(InstanceQueried { view: job.hand(view), replies })
+        Ok(InstanceQueried::Done { view: job.hand(view), replies })
     }
 }
 

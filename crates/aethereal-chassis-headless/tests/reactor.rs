@@ -10,8 +10,8 @@ use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{Bare, Budget, Decode, Encode, Kind, KindId, KindKey, Reader, Writer, from_bytes, to_bytes};
 use aethereal_guest_reactor::{Doubler, Echo, Hog, Loop, Looper, Nosy, Order, Orphan, Panicker, Ping, Pong, Spinner};
 use aethereal_guest_view::{
-    Bump, HOARD_BYTES, Hoarding, LEDGER, Ledger, Panicking, Poke, Scale, Scaled, ScaledSum, Spinning, Summarized,
-    Summary, Total, Totalled,
+    Bump, HOARD_BYTES, Hoarding, LEDGER, Ledger, Panicking, Poke, Scale, Scaled, ScaledSum, Shattering, Spinning,
+    Summarized, Summary, Total, Totalled,
 };
 use aethereal_journal::framing::BYTES_PER_WRITTEN;
 use aethereal_journal::{
@@ -325,7 +325,13 @@ fn query<Q: Encode<Bare>, A: Kind + Decode<Bare>>(
     let Answered::Yes(queried) = harness.answer(asked)? else {
         panic!("every query is answered");
     };
-    let reply = match queried {
+
+    Ok(reply(harness, queried))
+}
+
+/// What a view answered, `queried`, read as a [`Reply`] of `A`.
+fn reply<A: Kind + Decode<Bare>>(harness: &mut Harness<Headless>, queried: ViewQueried) -> Reply<A> {
+    match queried {
         ViewQueried::Answer { kind_key, kind_id, payload } if (kind_key, kind_id) == (A::KEY, KindId::of::<A>()) => {
             let bytes = harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
             Reply::Answer(from_bare(&bytes))
@@ -334,9 +340,7 @@ fn query<Q: Encode<Bare>, A: Kind + Decode<Bare>>(
         ViewQueried::Fault { .. } => Reply::Refused,
         ViewQueried::NotDeployed => Reply::NotDeployed,
         ViewQueried::Faulted => Reply::Faulted,
-    };
-
-    Ok(reply)
+    }
 }
 
 /// The runner of the view `name`, beneath the reactors' root.
@@ -597,6 +601,125 @@ fn each_way_a_view_or_a_reaction_fails_in_its_module_is_recorded_as_its_own() ->
     Ok(())
 }
 
+#[test]
+fn a_burst_of_queries_at_a_view_is_answered_whole_and_leaves_it_serving() -> Result<(), Unheard> {
+    // Catches a runner that hands its view every query waiting in one round: past a few hundred, the round's answer is
+    // more than one piece of mail may carry, comes back unread, and fails a healthy view with its queries.
+    const BURST: usize = 2000;
+    let dir = Dir::new("burst");
+    let mut harness = engine(&dir, settings())?;
+    Deployment::default().view(LEDGER, views()).commit(&mut harness)?;
+    seed(&mut harness, &[Bump { by: 3 }])?;
+    assert_eq!(answered(&mut harness, LEDGER, &Total, &Totalled { total: 3, doubled: 0 })?, totalled(3, 0));
+
+    let runner = runner(&mut harness, LEDGER);
+    let mut asked = Vec::with_capacity(BURST);
+    for _ in 0..BURST {
+        let query = harness.put(bare(&Total))?;
+        asked.push(harness.ask(runner, &QueryView { view: LEDGER, query })?);
+    }
+    let mut replies = Vec::with_capacity(BURST);
+    for answered in harness.answers(asked)? {
+        let Answered::Yes(queried) = answered else {
+            panic!("every query is answered");
+        };
+        replies.push(reply::<Totalled>(&mut harness, queried));
+    }
+
+    let answers = replies.iter().filter(|&reply| *reply == totalled(3, 0)).count();
+    assert_eq!(answers, BURST, "{:?}", replies.iter().find(|&reply| *reply != totalled(3, 0)));
+    assert_eq!(query::<Total, Totalled>(&mut harness, Asked::Runner, LEDGER, &Total)?, totalled(3, 0));
+    assert_eq!(values::<ViewFault>(&log(&mut harness)?), vec![]);
+
+    Ok(())
+}
+
+/// Asks the ledger's runner one query, without waiting for its answer, and answers with the largest total of `seen`
+/// and of the ledger's answers that have arrived since this was last asked.
+fn stream_once(harness: &mut Harness<Headless>, seen: u64) -> Result<u64, Unheard> {
+    let runner = runner(harness, LEDGER);
+    let query = harness.put(bare(&Total))?;
+    let _unread = harness.ask(runner, &QueryView { view: LEDGER, query })?;
+    let mut seen = seen;
+    for arrival in harness.arrived() {
+        if let Some(ViewQueried::Answer { payload, .. }) = arrival.read::<ViewQueried>()? {
+            let bytes = harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
+            seen = seen.max(from_bare::<Totalled>(&bytes).total);
+        }
+    }
+
+    Ok(seen)
+}
+
+#[test]
+fn a_view_catching_up_while_a_query_comes_every_step_reaches_the_log_s_end() -> Result<(), Unheard> {
+    // Catches a runner that always starts a round of the queries waiting before its next batch: with a query coming
+    // during every round it never folds again, and its answers stay where it stood as the log moved on.
+    const BUMPS: u64 = 200;
+    let dir = Dir::new("stream");
+    let mut harness = engine(&dir, ReactorSettings { view_catchup_batch_size: 4, ..settings() })?;
+    Deployment::default().view(LEDGER, views()).commit(&mut harness)?;
+    assert_eq!(answered(&mut harness, LEDGER, &Total, &Totalled { total: 0, doubled: 0 })?, totalled(0, 0));
+    let bumps = vec![Bump { by: 1 }; usize::try_from(BUMPS).unwrap_or(usize::MAX)];
+    for chunk in bumps.chunks(50) {
+        seed(&mut harness, chunk)?;
+    }
+
+    let mut seen = 0;
+    let mut streamed = Ok(());
+    waiting::until(BUDGET, || {
+        harness.step();
+        match stream_once(&mut harness, seen) {
+            Ok(total) => seen = total,
+            Err(unheard) => streamed = Err(unheard),
+        }
+
+        let is_caught_up = seen == BUMPS;
+        let is_broken = streamed.is_err();
+        is_caught_up || is_broken
+    });
+
+    streamed?;
+    assert_eq!(seen, BUMPS);
+    assert_eq!(values::<ViewFault>(&log(&mut harness)?), vec![]);
+
+    Ok(())
+}
+
+#[test]
+fn a_view_whose_query_traps_fails_at_once_without_waiting_for_another_fold() -> Result<(), Unheard> {
+    // Catches a query's trap read as the view's own refusal, which keeps an instance the trap may have half-changed
+    // serving, and a failure recorded only once a later fold meets it, which a log that has stopped moving never
+    // brings: nothing is committed after the deployment but the fault.
+    let dir = Dir::new("query-trap");
+    let mut harness = engine(&dir, settings())?;
+    let moved = Deployment::default().view(Shattering::NAME, views()).commit(&mut harness)?;
+
+    // Asked until the root has deployed the view: the first query it forwards to it traps it.
+    let mut first = Ok(Reply::NotDeployed);
+    waiting::until(BUDGET, || {
+        harness.step();
+        first = query::<Scale, Scaled>(&mut harness, Asked::Root, Shattering::NAME, &Scale);
+
+        !matches!(first, Ok(Reply::NotDeployed))
+    });
+    assert_eq!(first?, Reply::Faulted);
+
+    let entries = logged(&mut harness, |entries| !values::<ViewFault>(entries).is_empty())?;
+    let faults = values::<ViewFault>(&entries);
+    let [fault] = faults.as_slice() else {
+        panic!("one fault, not {faults:?}");
+    };
+    assert_eq!((fault.view, fault.reason), (Shattering::NAME, ViewFaultReason::Trapped));
+    let after: Vec<KindKey> = entries.iter().filter(|entry| entry.seq > moved).map(|entry| entry.kind_key).collect();
+    assert_eq!(after, vec![ViewFault::KEY]);
+    for at in [Asked::Runner, Asked::Root] {
+        assert_eq!(query::<Scale, Scaled>(&mut harness, at, Shattering::NAME, &Scale)?, Reply::Faulted);
+    }
+
+    Ok(())
+}
+
 /// The views a hand-built view module declares: what lets its manifest read, so the module is refused for itself.
 const VIEWS: &[&DeclaredView] = &[&DeclaredView::of::<Ledger>()];
 const VIEW_ROOM: usize = view::room(VIEWS);
@@ -694,6 +817,7 @@ fn a_bundle_is_described_from_its_section_as_its_views_or_reactors_declare() -> 
             ViewManifest::of::<Spinning>(),
             ViewManifest::of::<Hoarding>(),
             ViewManifest::of::<Panicking>(),
+            ViewManifest::of::<Shattering>(),
         ],
     };
     assert_eq!(described, declared);

@@ -5,6 +5,7 @@
 mod barrier;
 mod deploy;
 mod faults;
+mod rounds;
 mod views;
 mod warmup;
 
@@ -187,6 +188,46 @@ impl View for Broken {
 
     fn query(&self, _: &Total) -> Result<Totalled, FaultError> {
         Ok(Totalled { total: 0 })
+    }
+}
+
+/// A query of the brittle view: one it answers, or one that breaks it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor.probe")]
+pub enum Probe {
+    /// Read its sum.
+    Read,
+    /// Break it.
+    Crack,
+}
+
+/// The view whose refusal of a query the executor makes a halt, as a trap in its module would be.
+const BRITTLE: ViewName = ViewName::new("brittle");
+
+/// Sums each bump, and refuses a [`Probe::Crack`]: its executor halts on that refusal.
+#[derive(Default)]
+pub struct Brittle {
+    total: u64,
+}
+
+impl View for Brittle {
+    const NAME: ViewName = BRITTLE;
+    const SUBSCRIBES: &'static [KindKey] = &[Bump::KEY];
+
+    type Query = Probe;
+    type Answer = Totalled;
+
+    async fn fold(&mut self, entry: &Entry, _: &mut ViewEnv) -> Result<(), FaultError> {
+        let Bump { by } = decoded::<Bump>(entry)?;
+        self.total += u64::from(by);
+        Ok(())
+    }
+
+    fn query(&self, probe: &Probe) -> Result<Totalled, FaultError> {
+        match probe {
+            Probe::Read => Ok(Totalled { total: self.total }),
+            Probe::Crack => Err(FaultError::new("cracked")),
+        }
     }
 }
 
@@ -454,6 +495,7 @@ view_bundle!(views_one: Sum<1>, Tally);
 view_bundle!(views_two: Sum<10>, Tally);
 view_bundle!(views_three: Sum<100>, Tally);
 view_bundle!(views_broken: Broken, Tally);
+view_bundle!(views_brittle: Brittle);
 reactor_bundle!(reactors_one:
     Watch<0>, Other<1>, Busy, Looper, Nosy, Haunted, Greedy, Orphan, Forger, Verbose, Exhausted<STARVED>,
     Exhausted<BLOATED>, Exhausted<TRAPPED>);
@@ -470,7 +512,7 @@ struct Replaying {
 impl Replaying {
     /// Executors knowing every bundle of the tests.
     fn new() -> Self {
-        let views = [views_one(), views_two(), views_three(), views_broken()]
+        let views = [views_one(), views_two(), views_three(), views_broken(), views_brittle()]
             .into_iter()
             .map(|bundle| (bundle.reference().digest(), bundle.declared))
             .collect();
@@ -534,8 +576,16 @@ impl LiveView for Replayed {
         self.call(Call::Resume(input))
     }
 
-    fn query(&mut self, query: &[u8]) -> ViewQueryReply {
-        self.rebuilt().query(query)
+    fn query(&mut self, query: &[u8]) -> LiveQuery {
+        let reply = self.rebuilt().query(query);
+
+        // The brittle view's refusal stands for a trap in its module: the call halts.
+        match reply {
+            ViewQueryReply::Fault(detail) if self.declared.name() == BRITTLE => {
+                LiveQuery::Fault { reason: ViewFaultReason::Trapped, detail }
+            }
+            reply => LiveQuery::Reply(reply),
+        }
     }
 
     fn snapshot(&mut self) -> Option<Vec<u8>> {

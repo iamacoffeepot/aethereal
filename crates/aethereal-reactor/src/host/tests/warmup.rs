@@ -125,3 +125,63 @@ fn a_new_version_swaps_in_at_its_pinned_cutover_while_the_log_keeps_moving() -> 
 
     Ok(())
 }
+
+/// Commits `deployment` and steps until the root has seated the runner of the view `name`, and no further: the step
+/// the root spawned it on, and told it to deploy, before that mail reaches it.
+fn deploy_until_seated(
+    harness: &mut Harness<Desk>,
+    deployment: &Deployment<'_>,
+    name: ViewName,
+) -> Result<(), Unheard> {
+    commit(harness, &deployment.batch().0)?;
+    let path = aethereal_actor::path::<ViewRunner>(name);
+    loop {
+        harness.step();
+        let engine = Steps::engine(harness.host());
+        if engine.table().found(path.names(), KindId::of::<ViewRunner>()).is_some() {
+            return Ok(());
+        }
+
+        // A job run inline finishes into the next step, so only a step that leaves nothing to run and hands out no
+        // job is the end of the deployment's work.
+        let is_idle = engine.is_idle();
+        let has_jobbed = !engine.take_jobbed().is_empty();
+        assert!(!is_idle || has_jobbed, "the root spawns the runner of {name}");
+    }
+}
+
+#[test]
+fn a_query_asked_of_a_runner_just_spawned_waits_for_the_version_it_is_told_to_deploy() -> Result<(), Unheard> {
+    // Catches a runner that answers a query asked directly in the step between its spawn and the deployment reaching
+    // it as not deployed, which a caller asking as soon as the runner appears reads as the view missing.
+    let mut harness = fresh()?;
+    seed(&mut harness, &[Bump { by: 4 }])?;
+    deploy_until_seated(&mut harness, &Deployment::default().view(SUM, &views_one()), SUM)?;
+
+    let asked = asking_direct(&mut harness, SUM, &Total)?;
+
+    assert_eq!(total_of(&mut harness, asked)?, Some(4));
+
+    Ok(())
+}
+
+#[test]
+fn a_query_held_from_a_runner_s_spawn_is_answered_not_deployed_when_the_view_is_retired_before_it_serves()
+-> Result<(), Unheard> {
+    // Catches a runner that keeps a query it held from its spawn waiting for ever once its view is retired before any
+    // version served, or answers it as though the view had failed.
+    let memory = Arc::new(Memory::default());
+    let jobs = holding_opens(&memory);
+    let mut harness = running(Arc::clone(&jobs), ReactorSettings::default())?;
+    deploy_until_seated(&mut harness, &Deployment::default().view(SUM, &views_one()), SUM)?;
+    let asked = asking_direct(&mut harness, SUM, &Total)?;
+
+    deploy(&mut harness, &Deployment::default())?;
+
+    assert_eq!(queried(&mut harness, asked)?, ViewQueried::NotDeployed);
+    jobs.let_go_all();
+    settle(&mut harness);
+    assert_eq!(view_faults(&mut harness)?, []);
+
+    Ok(())
+}

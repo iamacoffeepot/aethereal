@@ -36,6 +36,21 @@ pub enum LiveFold {
     },
 }
 
+/// What a view's query came to, as its executor's instance answers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LiveQuery {
+    /// The view's reply: its answer, or its own refusal of the query, after which it is as sound as before.
+    Reply(ViewQueryReply),
+    /// The call halted in its module: trapped, out of fuel, or out of memory. Its state may be half-changed, so the
+    /// view folds and answers nothing more.
+    Fault {
+        /// Why.
+        reason: ViewFaultReason,
+        /// What failed.
+        detail: String,
+    },
+}
+
 /// A view's state as its executor keeps it, in a store of its own: the one value behind both [`ViewInstance`] and
 /// [`SuspendedViewFold`], which say which of its calls may be made (ADR-0065).
 pub trait LiveView: Send + 'static {
@@ -46,7 +61,7 @@ pub trait LiveView: Send + 'static {
     fn resume(&mut self, input: ViewFoldResume) -> LiveFold;
 
     /// Answers the query whose bare bytes are `query`.
-    fn query(&mut self, query: &[u8]) -> ViewQueryReply;
+    fn query(&mut self, query: &[u8]) -> LiveQuery;
 
     /// The view's state as bytes it restores from, when it keeps snapshots.
     fn snapshot(&mut self) -> Option<Vec<u8>>;
@@ -79,8 +94,9 @@ impl ViewInstance {
         ViewFolded::of(self.0, fold)
     }
 
-    /// Answers the query whose bare bytes are `query`.
-    pub fn query(&mut self, query: &[u8]) -> ViewQueryReply {
+    /// Answers the query whose bare bytes are `query`: a [`LiveQuery::Fault`] leaves the instance unfit to call again,
+    /// so it is dropped rather than queried or folded on.
+    pub fn query(&mut self, query: &[u8]) -> LiveQuery {
         self.0.query(query)
     }
 

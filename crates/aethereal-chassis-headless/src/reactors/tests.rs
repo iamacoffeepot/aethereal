@@ -11,10 +11,10 @@ use aethereal_journal::{Batch, Cause, Entry, Journaled, Seq};
 use aethereal_program::decode;
 use aethereal_reactor::section::{reactor, view};
 use aethereal_reactor::{
-    DeclaredReactor, DeclaredView, OpenedView, REACTOR_SECTION_NAME, ReactionLimits, Reactor, ReactorExecutionStep,
-    ReactorExecutor, ReactorFaultReason, ReactorName, ReactorNeed, ReactorResume, ReactorSettings, ReactorStart,
-    VIEW_SECTION_NAME, View, ViewExecutor, ViewFaultReason, ViewFolded, ViewInstance, ViewLimits, ViewName,
-    ViewQueryCall, ViewQueryReply,
+    DeclaredReactor, DeclaredView, LiveQuery, OpenedView, REACTOR_SECTION_NAME, ReactionLimits, Reactor,
+    ReactorExecutionStep, ReactorExecutor, ReactorFaultReason, ReactorName, ReactorNeed, ReactorResume,
+    ReactorSettings, ReactorStart, VIEW_SECTION_NAME, View, ViewExecutor, ViewFaultReason, ViewFolded, ViewInstance,
+    ViewLimits, ViewName, ViewQueryCall, ViewQueryReply,
 };
 use std::{fs, iter};
 
@@ -97,7 +97,7 @@ fn open(executor: &WasmViewExecutor, wasm: &[u8], name: ViewName, limits: ViewLi
 
 /// What the ledger `view` answers its query.
 fn totalled(view: &mut ViewInstance) -> Totalled {
-    let ViewQueryReply::Answer { kind_key, kind_id, payload } = view.query(&bare(&Total)) else {
+    let LiveQuery::Reply(ViewQueryReply::Answer { kind_key, kind_id, payload }) = view.query(&bare(&Total)) else {
         panic!("the ledger answers");
     };
     assert_eq!((kind_key, kind_id), (Totalled::KEY, KindId::of::<Totalled>()));

@@ -1,6 +1,6 @@
 //! A bundle of views the headless chassis's tests run under its view executor: a ledger that folds bumps and the
 //! results of the program a reactor requests, a sum that changes with its version, and one view for each way a view
-//! fails, burning its fuel, outgrowing its memory, and trapping (ADR-0065).
+//! fails, burning its fuel, outgrowing its memory, and trapping as it folds or as it answers (ADR-0065).
 //!
 //! Built with the cfg `reactor_v2`, it is the views' second version: the ledger answers another query, of other kinds,
 //! and the sum is scaled by ten.
@@ -246,5 +246,25 @@ impl View for Panicking {
     }
 }
 
+/// Folds nothing, and panics on each query.
+#[derive(Default)]
+pub struct Shattering;
+
+impl View for Shattering {
+    const NAME: ViewName = ViewName::new("shattering");
+    const SUBSCRIBES: &'static [KindKey] = &[Poke::KEY];
+
+    type Query = Scale;
+    type Answer = Scaled;
+
+    async fn fold(&mut self, _: &Entry, _: &mut ViewEnv) -> Result<(), FaultError> {
+        Ok(())
+    }
+
+    fn query(&self, _: &Scale) -> Result<Scaled, FaultError> {
+        panic!("shattered")
+    }
+}
+
 #[cfg(feature = "bundle")]
-aethereal_reactor::views!(Ledger, ScaledSum, Spinning, Hoarding, Panicking);
+aethereal_reactor::views!(Ledger, ScaledSum, Spinning, Hoarding, Panicking, Shattering);
