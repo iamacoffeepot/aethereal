@@ -20,6 +20,7 @@ aethereal-pace = { path = "../aethereal-pace" }
 aethereal-process = { path = "../aethereal-process" }
 aethereal-program = { path = "../aethereal-program" }
 aethereal-reactor = { path = "../aethereal-reactor" }
+aethereal-secrets = { path = "../aethereal-secrets" }
 aethereal-sessions = { path = "../aethereal-sessions" }
 aethereal-store = { path = "../aethereal-store" }
 aethereal-substrate = { path = "../aethereal-substrate" }
@@ -33,6 +34,9 @@ core_affinity = "0.8.3"
 crossbeam-queue = { workspace = true }
 # Blocks on a program's bootstrap, which is a future (ADR-0029).
 pollster = { workspace = true }
+# The secrets the native store opens, and the keys it opens them with, are wiped as they are dropped (ADR-0067). With
+# `alloc` alone it adds no crate, as `aethereal-secrets` takes it so.
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 
 # The native guest host (ADR-0015); a browser runs guests with its own WebAssembly.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -46,6 +50,9 @@ rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 # Checks a server's chain against the platform's trust store and its policies, with the extra roots a program names.
 rustls-platform-verifier = "0.7.1"
+# The secrets vault's AES-256-GCM and its randomness (ADR-0067): the crate `rustls` already builds above, taken with the
+# features it takes, so no other C is compiled.
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 
 # Cores and the poller on Linux (epoll); the poller on macOS (kqueue); process groups and their signals on both.
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))'.dependencies]

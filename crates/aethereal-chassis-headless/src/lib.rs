@@ -30,6 +30,8 @@ mod reactors;
 mod rehearsal;
 mod resident;
 mod running;
+#[cfg(not(target_arch = "wasm32"))]
+mod secrets;
 mod sessions;
 mod store;
 mod tcp;
@@ -67,6 +69,8 @@ pub use processes::ProcessGroups;
 pub use program::{RunningSettings, Serving};
 pub use resident::resident;
 pub use running::{Exit, Timer};
+#[cfg(not(target_arch = "wasm32"))]
+pub use secrets::{ExternalSecretSettings, MasterKey, NativeSecretStore, SecretsBootSettings, SecretsUnopened};
 pub use sessions::CredentialFile;
 pub use store::StoreDirectory;
 pub use tcp::Dialers;

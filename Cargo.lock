@@ -141,12 +141,14 @@ dependencies = [
  "aethereal-process",
  "aethereal-program",
  "aethereal-reactor",
+ "aethereal-secrets",
  "aethereal-sessions",
  "aethereal-store",
  "aethereal-substrate",
  "aethereal-tcp",
  "aethereal-tls",
  "aethereal-tools",
+ "aws-lc-rs",
  "blake3",
  "clap",
  "core_affinity",
@@ -159,6 +161,7 @@ dependencies = [
  "rustls-platform-verifier",
  "wasmparser 0.254.2",
  "wasmtime",
+ "zeroize",
 ]
 
 [[package]]
