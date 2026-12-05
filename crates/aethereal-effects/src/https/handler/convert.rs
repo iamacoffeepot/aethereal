@@ -1,10 +1,12 @@
 //! A program's HTTPS request read as the client's, every field checked before anything is dialed, and what the client
 //! answers read back as the program's outcome, naming what failed and never a secret's bytes.
 
-use crate::{Connected, Failure, Header, HeaderName, HostName, Method, Outgoing, Peer, Reply, SecretAuth, Unwritable};
+use crate::https::{HttpsAuth, HttpsAuthError, HttpsError, HttpsHeader, HttpsMethod, HttpsReply, HttpsRequest};
 use aethereal_actor::{Answered, Bytes, Unanswered};
 use aethereal_data::{Str, text};
-use aethereal_program::{HttpsAuth, HttpsAuthError, HttpsError, HttpsHeader, HttpsMethod, HttpsReply, HttpsRequest};
+use aethereal_http::{
+    Connected, Failure, Header, HeaderName, HostName, Method, Outgoing, Peer, Reply, SecretAuth, Unwritable,
+};
 use aethereal_secrets::{SecretError, SecretName};
 
 /// A request whose fields each read as the client's: all but its body, which the turn puts.

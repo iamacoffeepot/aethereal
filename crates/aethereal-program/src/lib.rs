@@ -5,7 +5,8 @@
 //! [`ProgramRef`], its bundle's `.wasm` bytes as a [`Blob`](aethereal_journal::Blob) and its [`ProgramName`] in it,
 //! and declares its mode as a type, [`Pure`] or [`Sampled`], written into its manifest as a [`Mode`]: a pure program's
 //! result is reused for the same program and input, and only a sampled one calls on [`Effect`]s: the driver's clock
-//! among them, and [`HttpsRequest`], a fetch over TLS sent with a secret the host lends and the program never sees.
+//! among them, and those a handler the host registers serves, each declared by the crate that bridges it to a
+//! capability, never by this one.
 //! Each run is recorded in the journal as a [`Requested`] entry and at most one terminal entry it caused: a
 //! [`Transition`], a [`Memoized`] reuse, or a [`Fault`]. The pure folds [`Memo`] and [`Pending`] read those entries
 //! back, from `&Entry` alone.
@@ -36,7 +37,6 @@ mod env;
 mod event;
 mod fold;
 pub mod guest;
-mod https;
 mod manifest;
 mod mode;
 mod name;
@@ -62,9 +62,6 @@ pub use effect::{
 pub use env::{Env, ReadError, decode};
 pub use event::{Fault, FaultReason, Memoized, Mode, ProgramRef, Requested, Transition};
 pub use fold::{FoldError, Memo, Pending};
-pub use https::{
-    HTTPS_PORT, HttpsAuth, HttpsAuthError, HttpsError, HttpsHeader, HttpsMethod, HttpsOutcome, HttpsReply, HttpsRequest,
-};
 pub use manifest::{
     BundleManifest, ManifestError, ProgramManifest, SECTION_NAME, WasmError, read_manifest, read_wasm_section,
 };

@@ -1,13 +1,13 @@
 //! What drives the handler as a host does: programs that ask for an HTTPS request, the bundle that declares them, and
 //! an executor that runs them natively, so each effect reaches the handler relayed by the driver itself (ADR-0064).
 
+use crate::https::{HttpsEnv, HttpsOutcome, HttpsRequest};
 use aethereal_data::{Digest, Kind, KindId};
 use aethereal_journal::Blob;
 use aethereal_program::section::{self, Declared};
 use aethereal_program::{
     BundleCode, CompiledBundle, EffectCall, Env, ExecutionLimits, ExecutionStep, Executor, FaultError, FaultReason,
-    HttpsOutcome, HttpsRequest, Program, ProgramName, ResumeInput, Run, SECTION_NAME, Sampled, StartRequest, Step,
-    Suspended, SuspendedRun,
+    Program, ProgramName, ResumeInput, Run, SECTION_NAME, Sampled, StartRequest, Step, Suspended, SuspendedRun,
 };
 
 /// Fetches the request it is handed, and makes what it came to.
@@ -22,7 +22,7 @@ impl Program for Fetch {
     type Result = HttpsOutcome;
 
     async fn run(&self, request: &HttpsRequest, env: &mut Env<Sampled>) -> Result<HttpsOutcome, FaultError> {
-        Ok(env.effect::<HttpsRequest>(request).await?)
+        Ok(env.https_fetch(request).await?)
     }
 }
 

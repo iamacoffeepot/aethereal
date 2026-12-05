@@ -4,10 +4,9 @@
 //! never sees (ADR-0064, ADR-0067).
 
 use aethereal_data::{Plain, Str};
+use aethereal_effects::https::{HttpsAuth, HttpsEnv, HttpsMethod, HttpsOutcome, HttpsRequest};
 use aethereal_journal::Ref;
-use aethereal_program::{
-    Env, FaultError, HttpsAuth, HttpsMethod, HttpsOutcome, HttpsRequest, Program, ProgramName, Pure, Sampled,
-};
+use aethereal_program::{Env, FaultError, Program, ProgramName, Pure, Sampled};
 use core::hint::black_box;
 
 /// A program's input: one number.

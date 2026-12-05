@@ -13,6 +13,9 @@ harness = ["aethereal-substrate/harness"]
 [dependencies]
 aethereal-actor = { path = "../aethereal-actor" }
 aethereal-data = { path = "../aethereal-data" }
+# The effects' contracts alone: the bundle of programs the build script builds asks the HTTPS effect, so a change to
+# them rebuilds the chassis, its dependents' builds included (ADR-0064).
+aethereal-effects = { path = "../aethereal-effects" }
 aethereal-files = { path = "../aethereal-files" }
 aethereal-journal = { path = "../aethereal-journal" }
 aethereal-link = { path = "../aethereal-link" }
@@ -68,10 +71,11 @@ aethereal-guest-program = { path = "guests/program" }
 aethereal-guest-reactor = { path = "guests/reactor" }
 aethereal-guest-view = { path = "guests/view" }
 aethereal-chassis-headless = { path = ".", features = ["harness"] }
+# The handler of programs' HTTPS effect runs beside the driver in the TLS tests (ADR-0064, ADR-0067).
+aethereal-effects = { path = "../aethereal-effects", features = ["https"] }
 aethereal-files = { path = "../aethereal-files", features = ["tools"] }
 aethereal-git = { path = "../aethereal-git" }
-# The handler of programs' HTTPS effect runs beside the driver in the TLS tests (ADR-0064, ADR-0067).
-aethereal-http = { path = "../aethereal-http", features = ["driver"] }
+aethereal-http = { path = "../aethereal-http" }
 aethereal-library = { path = "../aethereal-library", features = ["tools"] }
 aethereal-link = { path = "../aethereal-link", features = ["tools"] }
 aethereal-mcp = { path = "../aethereal-mcp" }

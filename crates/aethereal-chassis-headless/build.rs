@@ -26,6 +26,7 @@ fn main() {
     // The bundle of programs the executor's tests run (ADR-0064): programs, not guests, importing nothing.
     let programs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("guests/program/Cargo.toml");
     println!("cargo::rerun-if-changed=guests/program");
+    println!("cargo::rerun-if-changed=../aethereal-effects/src");
     println!("cargo::rerun-if-changed=../aethereal-journal/src");
     println!("cargo::rerun-if-changed=../aethereal-program/src");
     let bundle = build(&programs, &out.join("programs"), "", "aethereal_guest_program");
