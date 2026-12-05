@@ -20,8 +20,10 @@ use aethereal_mobius_program::{
 };
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Host};
+use core::num::NonZeroU32;
+use core::str;
 use std::path::PathBuf;
-use std::{env, fs, process};
+use std::{env, fs, process, thread};
 
 /// A directory for one test, named for it, removed when dropped: the journal is kept beneath `journal/`.
 struct Dir(PathBuf);
@@ -457,4 +459,116 @@ fn a_restarted_engine_reuses_a_pure_result_its_journal_kept() -> Result<(), Unhe
     assert_eq!(artifact::<Doubled>(&mut harness, result)?, Doubled { value: 10 });
 
     Ok(())
+}
+
+/// A program bundle declaring `double` whose `aethereal_start` recurses `depth` frames (spilling 8 `i64` values per
+/// frame) and then executes `unreachable`. Completing all `depth` frames therefore traps with `unreachable`, whereas
+/// exhausting the WebAssembly stack traps with `call stack exhausted`.
+fn recursive_program(depth: usize) -> Vec<u8> {
+    let vector = |items: &[Vec<u8>]| [leb(items.len()), items.concat()].concat();
+    let name = |text: &str| [leb(text.len()), text.as_bytes().to_vec()].concat();
+    let types = vector(&[vec![0x60, 1, 0x7f, 1, 0x7f], vec![0x60, 1, 0x7f, 1, 0x7e]]);
+    // func 0: aethereal_alloc (i32)->i32, func 1: recurse (i32)->i32, func 2: aethereal_start (i32)->i64,
+    // func 3: aethereal_resume (i32)->i64
+    let functions = vector(&[vec![0], vec![0], vec![1], vec![1]]);
+    let exports = vector(&[
+        [name("memory"), vec![2, 0]].concat(),
+        [name("aethereal_alloc"), vec![0, 0]].concat(),
+        [name("aethereal_start"), vec![0, 2]].concat(),
+        [name("aethereal_resume"), vec![0, 3]].concat(),
+    ]);
+    // aethereal_alloc: returns offset 0 in the 1-page memory.
+    let alloc_body = vec![0, 0x41, 0, 0x0b];
+    // recurse(n): if n == 0 return 0; else spill 8 i64s, call recurse(n - 1), sum and return.
+    let mut recurse_body = vec![1, 1, 0x7f, 0x20, 0, 0x45, 0x04, 0x40, 0x41, 0, 0x0f, 0x0b];
+    for offset in 0..8u8 {
+        recurse_body.extend([0x20, 0, 0xad, 0x42, offset, 0x7c]);
+    }
+    recurse_body.extend([0x20, 0, 0x41, 1, 0x6b, 0x10, 1, 0x21, 1]);
+    recurse_body.extend([0x7c; 7]);
+    recurse_body.extend([0xa7, 0x20, 1, 0x6a, 0x0b]);
+    // Encode `depth` as signed LEB128 for `i32.const` (unsigned LEB128 would sign-extend values whose top 7-bit
+    // chunk has bit 6 set, turning e.g. 10,000 into a negative number).
+    let mut sleb = Vec::new();
+    let mut remaining = i32::try_from(depth).unwrap_or(i32::MAX);
+    loop {
+        let byte = u8::try_from(remaining & 0x7f).unwrap_or(0);
+        remaining >>= 7;
+        let done = (remaining == 0 && byte & 0x40 == 0) || (remaining == -1 && byte & 0x40 != 0);
+        if done {
+            sleb.push(byte);
+            break;
+        }
+        sleb.push(byte | 0x80);
+    }
+    // aethereal_start: call recurse(depth), drop result, then trap with unreachable.
+    let mut start_body = vec![0, 0x41];
+    start_body.extend(sleb);
+    start_body.extend([0x10, 1, 0x1a, 0x00, 0x0b]);
+    let resume_body = vec![0, 0x42, 0, 0x0b];
+    let bodies = vector(&[
+        [leb(alloc_body.len()), alloc_body].concat(),
+        [leb(recurse_body.len()), recurse_body].concat(),
+        [leb(start_body.len()), start_body].concat(),
+        [leb(resume_body.len()), resume_body].concat(),
+    ]);
+    let section_name = SECTION_NAME.as_bytes();
+    let custom = wasm_section(0, &[leb(section_name.len()), section_name.to_vec(), MANIFEST.to_vec()].concat());
+
+    [
+        b"\0asm\x01\0\0\0".to_vec(),
+        wasm_section(1, &types),
+        wasm_section(3, &functions),
+        wasm_section(5, &[1, 0, 1]),
+        wasm_section(7, &exports),
+        wasm_section(10, &bodies),
+        custom,
+    ]
+    .concat()
+}
+
+#[test]
+fn raised_max_wasm_stack_runs_and_traps_cleanly_from_a_two_mib_calling_thread() -> Result<(), Unheard> {
+    // Catches Worker 0 running on a 2 MiB calling thread and aborting on its OS guard page instead of trapping
+    // cleanly when `DriverSettings::max_wasm_stack_bytes` is raised above 512 KiB.
+    let handle = thread::Builder::new().name(String::from("two-mib-caller")).stack_size(2 << 20).spawn(
+        || -> Result<(), Unheard> {
+            let dir = Dir::new("raised-stack");
+            let driver = DriverSettings { max_wasm_stack_bytes: 4 << 20, fuel_per_run: 100_000_000, ..settings() };
+            let sized = EngineSettings { workers: NonZeroU32::MIN, ..EngineSettings::default() };
+            let mut harness = engine_on(&dir, driver, sized)?;
+
+            // 30,000 frames (~800+ KiB) exceeds the 512 KiB default stack, so reaching `unreachable` proves the raised
+            // 4 MiB stack limit is active end-to-end.
+            let (deep_bundle, numbers) = seed(&mut harness, recursive_program(30_000), &[1])?;
+            let Called::Fault { reason, detail, .. } = call::<Double>(&mut harness, deep_bundle, numbers[0])? else {
+                panic!("deep recursive test module traps at unreachable");
+            };
+            assert_eq!(reason, FaultReason::Trapped);
+            let deep_text = harness.read(detail.as_bytes()).and_then(|bytes| str::from_utf8(bytes).ok()).unwrap_or("");
+            assert!(deep_text.contains("unreachable"), "expected unreachable after deep recursion, got: {deep_text}");
+
+            // 250,000 frames (~8+ MiB) exceeds both the 4 MiB Wasm stack limit and the calling thread's 2 MiB OS stack,
+            // so returning `FaultReason::Trapped` ("call stack exhausted") proves Worker 0 runs on its sized stack.
+            let (overflow_bundle, numbers) = seed(&mut harness, recursive_program(250_000), &[2])?;
+            let Called::Fault { reason, detail, .. } = call::<Double>(&mut harness, overflow_bundle, numbers[0])?
+            else {
+                panic!("overflow recursive test module traps on stack exhaustion");
+            };
+            assert_eq!(reason, FaultReason::Trapped);
+            let overflow_text =
+                harness.read(detail.as_bytes()).and_then(|bytes| str::from_utf8(bytes).ok()).unwrap_or("");
+            assert!(overflow_text.contains("call stack exhausted"), "expected stack exhaustion, got: {overflow_text}");
+
+            Ok(())
+        },
+    );
+    let Ok(handle) = handle else {
+        panic!("2 MiB test thread spawns");
+    };
+    let Ok(result) = handle.join() else {
+        panic!("2 MiB test thread did not panic");
+    };
+
+    result
 }

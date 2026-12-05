@@ -4,7 +4,7 @@
 
 use super::bundle::compile;
 use super::run::{Entry, WasmRun};
-use crate::wasm::{Allocation, Modules, Unstarted, engine, memory_bound};
+use crate::wasm::{Allocation, Modules, Unstarted, engine, memory_bound, wasm_stack_bound};
 use aethereal_data::Digest;
 use aethereal_mobius_program::{
     CompiledProgramBundle, DriverSettings, ExecutionLimits, ExecutionStep, Executor, ProgramBundleCode, StartRequest,
@@ -50,11 +50,14 @@ impl WasmExecutor {
     /// [`Unstarted`] when Wasmtime cannot make the engine.
     pub fn new(settings: &DriverSettings) -> Result<Self, Unstarted> {
         let most_memory_bytes = memory_bound(settings.memory_limit_bytes);
+        let max_wasm_stack_bytes = wasm_stack_bound(settings.max_wasm_stack_bytes);
+        let table_elements = usize::try_from(settings.max_table_elements).unwrap_or(usize::MAX);
         let slots = settings
             .most_concurrent_runs
             .saturating_mul(SLOTS_PER_RUN)
             .saturating_add(settings.most_suspended_runs.saturating_mul(SLOTS_PER_SUSPENDED_RUN));
-        let engine = engine("program", most_memory_bytes, Allocation::Pooled { slots })?;
+        let engine =
+            engine("program", most_memory_bytes, max_wasm_stack_bytes, Allocation::Pooled { slots, table_elements })?;
         let most_bundles = usize::try_from(settings.most_compiled_bundles).ok().and_then(NonZeroUsize::new);
 
         Ok(Self { engine, modules: Modules::new(most_bundles.unwrap_or(NonZeroUsize::MIN)), most_memory_bytes })

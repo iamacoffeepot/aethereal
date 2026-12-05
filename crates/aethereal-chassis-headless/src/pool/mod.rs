@@ -13,15 +13,64 @@ use std::panic;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::vec::Drain;
-use worker::{Lent, Order, Reply, Report, Waiting};
+use worker::{AloneSlot, Lent, Order, Reply, Report, Waiting};
 
-/// The threads besides the stepping thread that run a step's shares.
+/// What OS stack size the host's worker and job threads use (ADR-0064, ADR-0065).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WorkerStack {
+    /// The platform's default thread stack: the stepping thread runs the first share itself.
+    #[default]
+    Default,
+    /// At least `bytes` on every worker thread, including a dedicated thread for the first share so a caller on a
+    /// smaller stack never hits its OS guard page before Wasmtime traps.
+    Sized(usize),
+}
+
+impl WorkerStack {
+    /// The stricter of `self` and `other`.
+    #[must_use]
+    pub const fn max_with(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Default, right) => right,
+            (left, Self::Default) => left,
+            (Self::Sized(left), Self::Sized(right)) => {
+                if left >= right {
+                    Self::Sized(left)
+                } else {
+                    Self::Sized(right)
+                }
+            }
+        }
+    }
+
+    /// The requested stack size in bytes, or `0` when using the platform default.
+    #[must_use]
+    pub const fn min_bytes(self) -> usize {
+        match self {
+            Self::Default => 0,
+            Self::Sized(bytes) => bytes,
+        }
+    }
+}
+
+/// Where the first share of a step (and single-worker `alone` steps) executes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FirstShare {
+    /// Inline on the stepping thread (zero extra thread at the default 512 KiB Wasm stack).
+    CallingThread,
+    /// On worker 0 of the crew, which has an explicitly sized OS stack.
+    DedicatedWorker,
+}
+
+/// The threads that run a step's shares.
 ///
-/// The stepping thread runs the first share itself, so a pool of one worker
-/// has no thread of its own. Workers `0..spinning` spin between steps; the
-/// rest are parked.
+/// Under [`WorkerStack::Default`], the stepping thread runs the first share itself, so a pool of one worker has no
+/// thread of its own. Under [`WorkerStack::Sized`], all `workers` shares run on sized worker threads so a caller on a
+/// 2 MiB thread never overflows its OS stack when running deep WebAssembly stacks. Workers `0..spinning` spin between
+/// steps; the rest are parked.
 pub struct Pool {
     crew: Crew,
+    first_share: FirstShare,
     /// What the workers left from running a step, kept from one step to the next for its room.
     done: Vec<Done>,
     /// The folds the workers folded, kept likewise.
@@ -67,27 +116,59 @@ struct Crew {
 const WAKES_MEASURED: usize = 16;
 
 impl Pool {
-    /// A pool of `workers` workers, the stepping thread among them, all parked, with the cost of a wake measured.
+    /// A pool of `workers` workers configured with `stack`, all parked, with the cost of a wake measured.
     ///
-    /// The calling thread is the stepping thread: it is kept to the first workers' group of cores, off those the
-    /// other workers are pinned to, until the pool is dropped.
-    pub fn new(workers: NonZeroUsize, clock: &Monotonic) -> Self {
+    /// Under [`WorkerStack::Default`], the calling thread is the stepping thread and runs the first share itself;
+    /// under [`WorkerStack::Sized`], all `workers` shares run on dedicated threads with the requested stack size.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the host cannot spawn a sized worker thread.
+    pub fn new(workers: NonZeroUsize, clock: &Monotonic, stack: WorkerStack) -> Self {
         let cores = Arc::new(Cores::of_host());
         let kept = cores.keep_stepping(workers.get());
-        let board = Arc::new(Board::new(workers.get() - 1));
-        let threads = (1..workers.get())
-            .map(|number| {
-                let cores = Arc::clone(&cores);
-                let board = Arc::clone(&board);
-                #[allow(clippy::disallowed_methods)] // The native host owns the real threads (ADR-0001).
-                thread::spawn(move || {
-                    cores.pin(number);
-                    worker::work(&board, number - 1);
-                })
-            })
-            .collect();
+        let (first_share, board, threads) = match stack {
+            WorkerStack::Default => {
+                let board = Arc::new(Board::new(workers.get() - 1));
+                let threads = (1..workers.get())
+                    .map(|number| {
+                        let cores = Arc::clone(&cores);
+                        let board = Arc::clone(&board);
+                        #[allow(clippy::disallowed_methods)] // The native host owns the real threads (ADR-0001).
+                        thread::spawn(move || {
+                            cores.pin(number);
+                            worker::work(&board, number - 1);
+                        })
+                    })
+                    .collect();
+
+                (FirstShare::CallingThread, board, threads)
+            }
+            WorkerStack::Sized(stack_bytes) => {
+                let board = Arc::new(Board::new(workers.get()));
+                let threads = (0..workers.get())
+                    .map(|number| {
+                        let cores = Arc::clone(&cores);
+                        let board = Arc::clone(&board);
+                        let name = format!("aethereal-worker-{number}");
+                        #[allow(clippy::disallowed_methods)] // The native host owns the real threads (ADR-0001).
+                        let spawned = thread::Builder::new().name(name).stack_size(stack_bytes).spawn(move || {
+                            cores.pin(number);
+                            worker::work(&board, number);
+                        });
+                        let Ok(thread) = spawned else {
+                            panic!("the host makes worker thread {number} with a {stack_bytes}-byte stack");
+                        };
+                        thread
+                    })
+                    .collect();
+
+                (FirstShare::DedicatedWorker, board, threads)
+            }
+        };
         let mut pool = Self {
             crew: Crew { threads, board, heard: 0, answers: Vec::new() },
+            first_share,
             done: Vec::new(),
             folded: Vec::new(),
             spinning: 0,
@@ -102,7 +183,19 @@ impl Pool {
 
     /// The workers as a step's plan sees them, a split among them costing `split`.
     pub const fn workers<'a>(&self, split: SplitCost<'a>) -> Workers<'a> {
-        Workers { active: self.spinning + 1, max: self.crew.threads.len() + 1, wake_nanos: self.wake_nanos, split }
+        let (active, max) = match self.first_share {
+            FirstShare::CallingThread => (self.spinning + 1, self.crew.threads.len() + 1),
+            FirstShare::DedicatedWorker => {
+                let active = if self.spinning == 0 {
+                    1
+                } else {
+                    self.spinning
+                };
+                (active, self.crew.threads.len())
+            }
+        };
+
+        Workers { active, max, wake_nanos: self.wake_nanos, split }
     }
 
     /// What the steps run so far cost.
@@ -128,7 +221,11 @@ impl Pool {
         shares: Vec<Share>,
     ) -> Drain<'_, Done> {
         let start = clock.nanos();
-        let running = shares.len().saturating_sub(1).min(self.crew.threads.len());
+        let needed = match self.first_share {
+            FirstShare::CallingThread => shares.len().saturating_sub(1),
+            FirstShare::DedicatedWorker => shares.len(),
+        };
+        let running = needed.min(self.crew.threads.len());
         let parked = delta.min(0).unsigned_abs();
         let kept = self.spinning.saturating_sub(parked).max(running);
         for spinning in kept..self.spinning {
@@ -138,45 +235,98 @@ impl Pool {
         self.measured.parks += u64::try_from(self.spinning.saturating_sub(kept)).unwrap_or(0);
         self.spinning = kept;
 
-        let busy = spread(
-            &mut self.crew,
-            clock,
-            self.wake_nanos,
-            shares,
-            |share| Order::Run { lend: Lent::run(reading, clock, share), then: Waiting::Spin },
-            |share| worker::perform(reading, clock, share),
-            |reply| match reply {
-                Reply::Done(done, report) => Some((done, report)),
-                _ => None,
-            },
-            &mut self.done,
-        );
+        let busy = match self.first_share {
+            FirstShare::CallingThread => spread(
+                &mut self.crew,
+                clock,
+                self.wake_nanos,
+                shares,
+                |share| Order::Run { lend: Lent::run(reading, clock, share), then: Waiting::Spin },
+                |share| worker::perform(reading, clock, share),
+                |reply| match reply {
+                    Reply::Done(done, report) => Some((done, report)),
+                    _ => None,
+                },
+                &mut self.done,
+            ),
+            FirstShare::DedicatedWorker => spread_workers(
+                &mut self.crew,
+                clock,
+                self.wake_nanos,
+                shares,
+                |share| Order::Run { lend: Lent::run(reading, clock, share), then: Waiting::Spin },
+                |reply| match reply {
+                    Reply::Done(done, report) => Some((done, report)),
+                    _ => None,
+                },
+                &mut self.done,
+            ),
+        };
         self.measure(clock.nanos().saturating_sub(start), busy);
 
         self.done.drain(..)
     }
 
-    /// Runs a step planned for one worker on this thread, by `run`, and answers with what it left. None of the
-    /// workers runs a share of it: those the plan parks, by `delta` when it is below zero, are parked, and the rest
-    /// spin through it, for the steps after it.
-    pub fn alone<T>(&mut self, clock: Monotonic, delta: isize, run: impl FnOnce() -> T) -> T {
+    /// Runs a step planned for one worker, by `run`, and answers with what it left: inline on this thread under
+    /// [`WorkerStack::Default`], or on worker 0's sized stack under [`WorkerStack::Sized`]. Excess spinning workers
+    /// are parked according to `delta`.
+    ///
+    /// # Panics
+    ///
+    /// Panics with `run`'s own panic.
+    pub fn alone<T: Send>(&mut self, clock: Monotonic, delta: isize, run: impl FnOnce() -> T + Send) -> T {
         let start = clock.nanos();
-        let parked = delta.min(0).unsigned_abs().min(self.spinning);
-        let kept = self.spinning - parked;
-        for spinning in kept..self.spinning {
-            self.crew.post(spinning, Order::Park);
-        }
-        self.measured.parks += u64::try_from(parked).unwrap_or(0);
-        self.spinning = kept;
-        let left = run();
-        let nanos = clock.nanos().saturating_sub(start);
-        self.measure(nanos, Busy { shares: 1, nanos });
+        match self.first_share {
+            FirstShare::CallingThread => {
+                let parked = delta.min(0).unsigned_abs().min(self.spinning);
+                let kept = self.spinning - parked;
+                for spinning in kept..self.spinning {
+                    self.crew.post(spinning, Order::Park);
+                }
+                self.measured.parks += u64::try_from(parked).unwrap_or(0);
+                self.spinning = kept;
+                let left = run();
+                let nanos = clock.nanos().saturating_sub(start);
+                self.measure(nanos, Busy { shares: 1, nanos });
 
-        left
+                left
+            }
+            FirstShare::DedicatedWorker => {
+                let parked = delta.min(0).unsigned_abs();
+                let kept = self.spinning.saturating_sub(parked).max(1);
+                for spinning in kept..self.spinning {
+                    self.crew.post(spinning, Order::Park);
+                }
+                self.measured.wakes += u64::try_from(kept.saturating_sub(self.spinning)).unwrap_or(0);
+                self.measured.parks += u64::try_from(self.spinning.saturating_sub(kept)).unwrap_or(0);
+                self.spinning = kept;
+
+                let mut slot = AloneSlot::new(run);
+                // SAFETY: we wait for worker 0's answer below before touching or dropping `slot`.
+                let call = unsafe { slot.lend() };
+                self.crew.post(0, Order::Alone { call, clock, then: Waiting::Spin });
+                self.crew.wait(1, clock, self.wake_nanos);
+
+                let mut busy_nanos = 0;
+                for reply in self.crew.answers.drain(..) {
+                    match reply {
+                        Reply::AloneDone(report) => busy_nanos = report.busy_nanos,
+                        Reply::Panicked(payload) => panic::resume_unwind(payload),
+                        _ => {}
+                    }
+                }
+                // SAFETY: worker 0 replied `Reply::AloneDone` without panicking, initializing `slot.out`.
+                let left = unsafe { slot.into_output() };
+                let nanos = clock.nanos().saturating_sub(start);
+                self.measure(nanos, Busy { shares: 1, nanos: busy_nanos });
+
+                left
+            }
+        }
     }
 
-    /// Folds a step's folds: the first on this thread, each other on a worker that ran a share of the step and
-    /// spins after it, and answers with them folded.
+    /// Folds a step's folds: the first on this thread (or worker 0 when sized), each other on a worker that ran a
+    /// share of the step and spins after it, and answers with them folded.
     ///
     /// The workers read `folding` while they fold, so this returns only once every one of them has answered.
     ///
@@ -184,19 +334,37 @@ impl Pool {
     ///
     /// Panics with a fold's own panic, once every worker has answered.
     pub fn fold(&mut self, folding: &Folding<'_>, clock: Monotonic, folds: Vec<Fold>) -> Drain<'_, Fold> {
-        spread(
-            &mut self.crew,
-            clock,
-            self.wake_nanos,
-            folds,
-            |share| Order::Fold { lend: Lent::fold(folding, clock, share) },
-            |share| worker::fold(folding, clock, share),
-            |reply| match reply {
-                Reply::Folded(fold, report) => Some((fold, report)),
-                _ => None,
-            },
-            &mut self.folded,
-        );
+        match self.first_share {
+            FirstShare::CallingThread => {
+                spread(
+                    &mut self.crew,
+                    clock,
+                    self.wake_nanos,
+                    folds,
+                    |share| Order::Fold { lend: Lent::fold(folding, clock, share) },
+                    |share| worker::fold(folding, clock, share),
+                    |reply| match reply {
+                        Reply::Folded(fold, report) => Some((fold, report)),
+                        _ => None,
+                    },
+                    &mut self.folded,
+                );
+            }
+            FirstShare::DedicatedWorker => {
+                spread_workers(
+                    &mut self.crew,
+                    clock,
+                    self.wake_nanos,
+                    folds,
+                    |share| Order::Fold { lend: Lent::fold(folding, clock, share) },
+                    |reply| match reply {
+                        Reply::Folded(fold, report) => Some((fold, report)),
+                        _ => None,
+                    },
+                    &mut self.folded,
+                );
+            }
+        }
 
         self.folded.drain(..)
     }
@@ -298,6 +466,47 @@ fn spread<S, D>(
         }
     }
     // Every worker lent what it reads answers before it goes.
+    crew.wait(sent, clock, spin_nanos);
+    for reply in crew.answers.drain(..) {
+        match reply {
+            Reply::Panicked(payload) => panicked.push(payload),
+            reply => {
+                if let Some((left, report)) = answer(reply) {
+                    done.push(left);
+                    busy.shares += 1;
+                    busy.nanos += report.busy_nanos;
+                }
+            }
+        }
+    }
+
+    if let Some(payload) = panicked.into_iter().next() {
+        panic::resume_unwind(payload);
+    }
+
+    busy
+}
+
+/// Hands every share in `shares` to the sized workers of `crew` without running any share on the calling thread,
+/// waits for all answers, and resumes the first panic if any worker panicked.
+fn spread_workers<S, D>(
+    crew: &mut Crew,
+    clock: Monotonic,
+    spin_nanos: u64,
+    shares: Vec<S>,
+    order: impl Fn(S) -> Order,
+    answer: impl Fn(Reply) -> Option<(D, Report)>,
+    done: &mut Vec<D>,
+) -> Busy {
+    let workers = crew.threads.len();
+    let mut sent = 0;
+    for (index, share) in shares.into_iter().enumerate() {
+        crew.post(index % workers, order(share));
+        sent += 1;
+    }
+
+    let mut busy = Busy::default();
+    let mut panicked = Vec::new();
     crew.wait(sent, clock, spin_nanos);
     for reply in crew.answers.drain(..) {
         match reply {

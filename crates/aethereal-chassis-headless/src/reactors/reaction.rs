@@ -3,7 +3,7 @@
 //! as a [`SuspendedReaction`] (ADR-0065, §6).
 
 use super::bundle::{REACT_RESUME, REACT_START, REACTOR, Reactors, compile_reactors};
-use crate::wasm::{Allocation, Boundary, Halt, HaltReason, Modules, Unstarted, engine, memory_bound};
+use crate::wasm::{Allocation, Boundary, Halt, HaltReason, Modules, Unstarted, engine, memory_bound, wasm_stack_bound};
 use aethereal_data::{Digest, Plain};
 use aethereal_mobius_reactor::{
     CompiledReactorBundle, ReactionLimits, ReactorBundleCode, ReactorExecutionStep, ReactorExecutor,
@@ -40,8 +40,11 @@ impl WasmReactorExecutor {
     /// [`Unstarted`] when wasmtime cannot make the engine, as when the host refuses the pool its memory.
     pub fn new(settings: &ReactorSettings) -> Result<Self, Unstarted> {
         let most_memory_bytes = memory_bound(settings.reactor_memory_limit_bytes);
+        let max_wasm_stack_bytes = wasm_stack_bound(settings.max_wasm_stack_bytes);
+        let table_elements = usize::try_from(settings.max_table_elements).unwrap_or(usize::MAX);
         let slots = settings.most_concurrent_reactions.saturating_mul(SLOTS_PER_REACTION);
-        let engine = engine(REACTOR, most_memory_bytes, Allocation::Pooled { slots })?;
+        let engine =
+            engine(REACTOR, most_memory_bytes, max_wasm_stack_bytes, Allocation::Pooled { slots, table_elements })?;
         let most_bundles = usize::try_from(settings.most_compiled_bundles).ok().and_then(NonZeroUsize::new);
 
         Ok(Self { engine, modules: Modules::new(most_bundles.unwrap_or(NonZeroUsize::MIN)), most_memory_bytes })

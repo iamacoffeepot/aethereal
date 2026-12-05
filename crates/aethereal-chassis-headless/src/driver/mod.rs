@@ -10,6 +10,7 @@ mod tests;
 pub use executor::WasmExecutor;
 
 use crate::Headless;
+use crate::wasm::worker_stack;
 use aethereal_actor::Service;
 use aethereal_mobius_program::{Driver, DriverSettings, Executor};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
@@ -30,6 +31,7 @@ impl Bootstrap<Headless> for Driver {
     ) -> Result<(), Unbuilt> {
         let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
         let executor = WasmExecutor::new(&settings).map_err(|unstarted| Unbuilt::Unopened(Box::new(unstarted)))?;
+        cx.serve(worker_stack(settings.max_wasm_stack_bytes));
         cx.serve(Service::<dyn Executor>::of(Arc::new(executor)));
         cx.begin(&(), config)?;
 

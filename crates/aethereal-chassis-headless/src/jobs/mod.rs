@@ -17,6 +17,10 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
+/// Minimum stack size for compute job threads so Cranelift compilation on large WebAssembly modules does not
+/// overflow Rust's 2 MiB default thread stack.
+const MIN_JOB_STACK_BYTES: usize = 8 << 20;
+
 /// The native host's job runners: `threads` threads for computing, each taking the next computation handed out and
 /// running it with [`Inline`], and one thread for waiting, sleeping in a poller over every job that waits for a clock
 /// or a socket, so a job that waits never sits on a computing thread where it could only keep a computation waiting
@@ -49,8 +53,27 @@ impl Runners {
     /// Panics when the host cannot make a thread.
     #[must_use]
     pub fn polling(threads: NonZeroUsize, services: Arc<Services>, poller: Arc<Poller>) -> Self {
+        Self::polling_with_stack(threads, services, poller, MIN_JOB_STACK_BYTES)
+    }
+
+    /// Runners on `threads` threads of their own, each given at least `stack_size_bytes` bytes of OS stack, their jobs
+    /// reaching the host's `services` (ADR-0034), the thread for waiting sleeping in `poller`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the host cannot make a thread.
+    #[must_use]
+    pub fn polling_with_stack(
+        threads: NonZeroUsize,
+        services: Arc<Services>,
+        poller: Arc<Poller>,
+        stack_size_bytes: usize,
+    ) -> Self {
         let inline = Inline::new(Arc::clone(&services));
-        let pool = BlockingPool::new("aethereal-job", threads, move |(id, of, job)| inline.start(id, of, job));
+        let stack_bytes = stack_size_bytes.max(MIN_JOB_STACK_BYTES);
+        let pool = BlockingPool::with_stack("aethereal-job", threads, stack_bytes, move |(id, of, job)| {
+            inline.start(id, of, job);
+        });
         let (io, waiting) = Io::new(Monotonic::new(), services, poller);
 
         Self { pool, io, io_threads: vec![waiting] }
@@ -64,10 +87,26 @@ impl Runners {
     /// Panics when the host cannot make a thread.
     #[must_use]
     pub fn beside(workers: NonZeroUsize, services: Arc<Services>, poller: Arc<Poller>) -> Self {
+        Self::beside_with_stack(workers, services, poller, MIN_JOB_STACK_BYTES)
+    }
+
+    /// Runners on the cores an engine run on `workers` workers leaves free, one at the least, each compute thread
+    /// given at least `stack_size_bytes` bytes of OS stack.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the host cannot make a thread.
+    #[must_use]
+    pub fn beside_with_stack(
+        workers: NonZeroUsize,
+        services: Arc<Services>,
+        poller: Arc<Poller>,
+        stack_size_bytes: usize,
+    ) -> Self {
         let cores = thread::available_parallelism().map_or(1, NonZeroUsize::get);
         let free = NonZeroUsize::new(cores.saturating_sub(workers.get())).unwrap_or(NonZeroUsize::MIN);
 
-        Self::polling(free, services, poller)
+        Self::polling_with_stack(free, services, poller, stack_size_bytes)
     }
 }
 

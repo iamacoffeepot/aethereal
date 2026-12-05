@@ -63,7 +63,7 @@ use aethereal_pace::Clockwork;
 #[cfg(feature = "harness")]
 use aethereal_substrate::harness::{Budget, Steps};
 use aethereal_substrate::{Clock, Engine, Split, SplitCost, Workers};
-pub use pool::Measured;
+pub use pool::{Measured, WorkerStack};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))]
 pub use processes::ProcessGroups;
 pub use program::{RunningSettings, Serving};
@@ -107,10 +107,16 @@ impl Headless {
     /// them does, are measured here. The engine's figures read the program's memory as the operating system reports
     /// it (ADR-0053).
     #[must_use]
-    pub fn new(mut engine: Engine, workers: NonZeroUsize) -> Self {
+    pub fn new(engine: Engine, workers: NonZeroUsize) -> Self {
+        Self::with_worker_stack(engine, workers, WorkerStack::Default)
+    }
+
+    /// `engine` run on at most `workers` workers configured with `worker_stack`.
+    #[must_use]
+    pub fn with_worker_stack(mut engine: Engine, workers: NonZeroUsize, worker_stack: WorkerStack) -> Self {
         engine.set_process(resident);
         let clock = Monotonic::new();
-        let mut pool = Pool::new(workers, &clock);
+        let mut pool = Pool::new(workers, &clock, worker_stack);
         let split = rehearsal::split_cost(&engine, &mut pool, clock);
 
         Self { engine, pool, clock, wall_clock: WallClock::System, split, clockwork: Clockwork::unlisted() }

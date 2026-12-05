@@ -4,6 +4,7 @@ use super::slot::Board;
 use crate::Monotonic;
 use aethereal_substrate::{Clock, Done, Fold, Folding, Reading, Share};
 use std::any::Any;
+use std::mem::{ManuallyDrop, MaybeUninit};
 use std::panic::{self, AssertUnwindSafe};
 
 /// What the stepping thread tells a worker.
@@ -15,6 +16,8 @@ use std::panic::{self, AssertUnwindSafe};
 pub(super) enum Order {
     /// Run a part of the step, then wait for the next order as `then` says.
     Run { lend: Lent<Reading<'static>, Share>, then: Waiting },
+    /// Run a whole single-worker step on worker 0's sized stack, then wait as `then` says.
+    Alone { call: LentCall, clock: Monotonic, then: Waiting },
     /// Fold some parts of the views at the end of the step, then spin for the next order.
     Fold { lend: Lent<Folding<'static>, Fold> },
     /// Wait parked for the next order.
@@ -43,12 +46,64 @@ pub(super) enum Waiting {
 pub(super) enum Reply {
     /// Its part of the step ran, left this, and cost it this.
     Done(Done, Report),
+    /// Its single-worker step finished and wrote its result into the caller's slot.
+    AloneDone(Report),
     /// Its parts of the views were folded, and cost it this.
     Folded(Fold, Report),
     /// Its part of the step panicked with this.
     Panicked(Box<dyn Any + Send>),
     /// It was pinged.
     Pong,
+}
+
+/// A borrowed one-shot closure run on worker 0 while the stepping thread blocks until it answers.
+pub(super) struct LentCall {
+    invoke: unsafe fn(*mut ()),
+    data: *mut (),
+}
+
+// SAFETY: `AloneSlot::lend` requires `F: Send` and `T: Send`, and `Pool::alone` blocks until worker 0 answers, so
+// the stack-allocated closure and output slot stay live and exclusively accessed by worker 0 until the reply arrives.
+unsafe impl Send for LentCall {}
+
+/// Stack-allocated closure and uninitialized output slot lent to worker 0 for one `Pool::alone` step.
+pub(super) struct AloneSlot<F, T> {
+    run: ManuallyDrop<F>,
+    out: MaybeUninit<T>,
+}
+
+impl<F: FnOnce() -> T + Send, T: Send> AloneSlot<F, T> {
+    /// Prepares `run` to execute on worker 0.
+    pub(super) const fn new(run: F) -> Self {
+        Self { run: ManuallyDrop::new(run), out: MaybeUninit::uninit() }
+    }
+
+    /// Lends this stack slot to worker 0.
+    ///
+    /// # Safety
+    ///
+    /// The caller must wait for worker 0's reply before moving, reading, or dropping `self`.
+    pub(super) unsafe fn lend(&mut self) -> LentCall {
+        unsafe fn call<F: FnOnce() -> T, T>(ptr: *mut ()) {
+            // SAFETY: `ptr` points to a live `AloneSlot<F, T>` owned exclusively by this worker until it answers.
+            let slot = unsafe { &mut *ptr.cast::<AloneSlot<F, T>>() };
+            // SAFETY: `call` runs at most once per `AloneSlot`, taking `run` out before dropping `slot`.
+            let run = unsafe { ManuallyDrop::take(&mut slot.run) };
+            slot.out.write(run());
+        }
+
+        LentCall { invoke: call::<F, T>, data: (&raw mut *self).cast::<()>() }
+    }
+
+    /// Reads the output written by worker 0 after `Reply::AloneDone`.
+    ///
+    /// # Safety
+    ///
+    /// Must only be called after worker 0 replied `Reply::AloneDone` without panicking.
+    pub(super) unsafe fn into_output(self) -> T {
+        // SAFETY: worker 0 initialized `self.out` before replying `Reply::AloneDone`.
+        unsafe { self.out.assume_init() }
+    }
 }
 
 /// How long a worker's share of a step kept it busy, in nanoseconds.
@@ -113,6 +168,17 @@ pub(super) fn work(board: &Board, worker: usize) {
                 let ran = panic::catch_unwind(AssertUnwindSafe(|| perform(reading, clock, share)));
 
                 ran.map_or_else(Reply::Panicked, |(done, report)| Reply::Done(done, report))
+            }
+            Order::Alone { call, clock, then } => {
+                waiting = then;
+                let start = clock.nanos();
+                let ran = panic::catch_unwind(AssertUnwindSafe(|| {
+                    // SAFETY: `Pool::alone` does not return until this worker answers, keeping `call.data` live.
+                    unsafe { (call.invoke)(call.data) };
+                }));
+                let report = Report { busy_nanos: clock.nanos().saturating_sub(start) };
+
+                ran.map_or_else(Reply::Panicked, |()| Reply::AloneDone(report))
             }
             Order::Fold { lend } => {
                 waiting = Waiting::Spin;

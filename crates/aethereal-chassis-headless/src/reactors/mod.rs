@@ -12,6 +12,7 @@ pub use reaction::WasmReactorExecutor;
 pub use view::WasmViewExecutor;
 
 use crate::Headless;
+use crate::wasm::worker_stack;
 use aethereal_actor::Service;
 use aethereal_mobius_reactor::{ReactorExecutor, ReactorSettings, Reactors, ViewExecutor};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
@@ -34,6 +35,7 @@ impl Bootstrap<Headless> for Reactors {
         let views = WasmViewExecutor::new(&settings).map_err(|unstarted| Unbuilt::Unopened(Box::new(unstarted)))?;
         let reactors =
             WasmReactorExecutor::new(&settings).map_err(|unstarted| Unbuilt::Unopened(Box::new(unstarted)))?;
+        cx.serve(worker_stack(settings.max_wasm_stack_bytes));
         cx.serve(Service::<dyn ViewExecutor>::of(Arc::new(views)));
         cx.serve(Service::<dyn ReactorExecutor>::of(Arc::new(reactors)));
         cx.begin(&(), config)?;
