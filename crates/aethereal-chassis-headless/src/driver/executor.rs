@@ -1,5 +1,5 @@
 //! The native executor: compiles program bundles once with Wasmtime (sharing compiled modules via singleflight cache)
-//! and hands out [`BundleCode`] handles that each [`ProgramRun`](aethereal_mobius_program::ProgramRun) actor instantiates
+//! and hands out [`ProgramBundleCode`] handles that each [`ProgramRun`](aethereal_mobius_program::ProgramRun) actor instantiates
 //! directly on its own worker thread from Wasmtime's pooling allocator (ADR-0064).
 
 use super::bundle::compile;
@@ -7,7 +7,7 @@ use super::run::{Entry, WasmRun};
 use crate::wasm::{Allocation, Modules, Unstarted, engine, memory_bound};
 use aethereal_data::Digest;
 use aethereal_mobius_program::{
-    BundleCode, CompiledBundle, DriverSettings, ExecutionLimits, ExecutionStep, Executor, StartRequest,
+    CompiledProgramBundle, DriverSettings, ExecutionLimits, ExecutionStep, Executor, ProgramBundleCode, StartRequest,
 };
 use std::num::NonZeroUsize;
 use wasmtime::{Engine, Module};
@@ -22,7 +22,7 @@ struct WasmBundle {
     most_memory_bytes: usize,
 }
 
-impl CompiledBundle for WasmBundle {
+impl CompiledProgramBundle for WasmBundle {
     fn start(&self, request: StartRequest, limits: ExecutionLimits) -> ExecutionStep {
         let run = match WasmRun::new(&self.engine, &self.module, limits, self.most_memory_bytes) {
             Ok(run) => run,
@@ -62,10 +62,10 @@ impl WasmExecutor {
 }
 
 impl Executor for WasmExecutor {
-    fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<BundleCode, String> {
+    fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<ProgramBundleCode, String> {
         let module = self.modules.compiled(bundle_digest, bundle_wasm, |wasm| compile(&self.engine, wasm))?;
 
-        Ok(BundleCode::new(WasmBundle {
+        Ok(ProgramBundleCode::new(WasmBundle {
             engine: self.engine.clone(),
             module,
             most_memory_bytes: self.most_memory_bytes,

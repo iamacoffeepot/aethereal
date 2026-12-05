@@ -52,14 +52,15 @@ pub use event::{
 pub use fold::{Cursors, FoldError};
 #[cfg(feature = "host")]
 pub use host::{
-    Advance, Appending, Asking, AskingView, CompileReactorBundle, CompiledReactorBundle, Compiling, Deploy,
-    DescribeReactorBundle, DescribeViewBundle, Fetching, FetchingView, Heading, InPlaceReactionStep, LiveFold,
-    LiveQuery, LiveView, OpenView, Opened, OpenedView, OpeningView, Outcome, PagingLog, PagingView, QueryView,
-    Reaction, ReactionConfig, ReactionFinished, ReactionLimits, ReactorBundleCode, ReactorBundleCompiled,
-    ReactorBundleDescribed, ReactorConfig, ReactorExecutionStep, ReactorExecutor, ReactorNeed, ReactorSettings,
-    Reactors, ReadingArtifact, Retire, StartReaction, SuspendedReaction, SuspendedReactor, Swap, Unfit, Unfolded,
-    Unheaded, Unput, ViewBundleDescribed, ViewConfig, ViewExecutor, ViewFailed, ViewFaulted, ViewInstance, ViewLimits,
-    ViewQueried, ViewReached, ViewRunner, ViewRunnerConfig, ViewSwapped, ViewWarmed,
+    Advance, Appending, Asking, AskingView, CompileReactorBundle, CompileViewBundle, CompiledReactorBundle,
+    CompiledViewBundle, Compiling, CompilingView, Deploy, DescribeReactorBundle, DescribeViewBundle, Fetching,
+    FetchingView, Heading, InPlaceReactionStep, LiveFold, LiveQuery, LiveView, OpenedView, Outcome, PagingLog,
+    PagingView, QueryView, Reaction, ReactionConfig, ReactionFinished, ReactionLimits, ReactorBundleCode,
+    ReactorBundleCompiled, ReactorBundleDescribed, ReactorConfig, ReactorExecutionStep, ReactorExecutor, ReactorNeed,
+    ReactorSettings, Reactors, ReadingArtifact, Retire, StartReaction, SuspendedReaction, SuspendedReactor, Swap,
+    Unfit, Unfolded, Unheaded, Unput, ViewBundleCode, ViewBundleCompiled, ViewBundleDescribed, ViewConfig,
+    ViewExecutor, ViewFailed, ViewFaulted, ViewInstance, ViewLimits, ViewQueried, ViewReached, ViewRunner,
+    ViewRunnerConfig, ViewSwapped, ViewWarmed,
 };
 pub use manifest::{
     ManifestError, REACTOR_SECTION_NAME, ReactorBundleManifest, ReactorManifest, VIEW_SECTION_NAME, ViewBundleManifest,

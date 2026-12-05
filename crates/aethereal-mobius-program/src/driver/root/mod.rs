@@ -7,8 +7,8 @@ mod run;
 
 pub use run::{CancelRun, ProgramRun, RunConfig, RunFetching, RunFinished, RunLimits, RunRelaying, RunSleeping};
 
-use super::executor::BundleCode;
-use super::jobs::{Compiled, Compiling};
+use super::executor::ProgramBundleCode;
+use super::jobs::{Compiling, ProgramBundleCompiled};
 use super::mail::{BundleDescribed, Call, Called, DescribeBundle, EffectHandler, RegisterCapability};
 use super::settings::DriverConfig;
 use crate::{BundleManifest, ClockNow, ClockUntil, FaultReason, Memo, Mode, Pending, Requested};
@@ -47,7 +47,7 @@ pub struct Driver {
     pub(super) active: BTreeMap<Seq, ActiveRun>,
     /// Registered effect handlers, snapshotted into each spawned [`ProgramRun`].
     pub(super) capabilities: BTreeMap<KindId, ProtocolRef<EffectHandler>>,
-    /// Cached bundle manifests and compiled [`BundleCode`] handles by digest.
+    /// Cached bundle manifests and compiled [`ProgramBundleCode`] handles by digest.
     pub(super) bundles: BTreeMap<Digest, Bundle>,
     /// Serialized journal append queue and in-flight append lane.
     pub(super) commits: VecDeque<Commit>,
@@ -122,7 +122,7 @@ pub(super) enum Bundle {
     /// Manifest parsed, not yet compiled (only `DescribeBundle` was asked so far).
     Described { manifest: BundleManifest, wasm: Bytes },
     /// Compiled and ready to share into [`ProgramRun`] children.
-    Ready { manifest: BundleManifest, code: Handle<BundleCode> },
+    Ready { manifest: BundleManifest, code: Handle<ProgramBundleCode> },
     /// Bundle blob is not valid WebAssembly or its manifest does not read.
     Invalid { detail: Str },
     /// Manifest read, but compilation failed (or the host serves no executor).
@@ -400,7 +400,7 @@ impl Driver {
     #[answer]
     fn compiled(
         &mut self,
-        (answered, Compiling { digest }): (Answered<Compiled>, Compiling),
+        (answered, Compiling { digest }): (Answered<ProgramBundleCompiled>, Compiling),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         self.bundle_compiled(digest, answered, turn)?;

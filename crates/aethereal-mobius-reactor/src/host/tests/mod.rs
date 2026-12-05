@@ -597,14 +597,27 @@ impl LiveView for Replayed {
     }
 }
 
-impl ViewExecutor for Replaying {
-    fn open(&self, bundle_digest: Digest, _: &[u8], name: ViewName, _: ViewLimits) -> OpenedView {
-        let declared = self.views.get(&bundle_digest).and_then(|views| views.iter().find(|view| view.name() == name));
-        let Some(&declared) = declared else {
+struct ReplayingViews {
+    views: &'static [&'static DeclaredView],
+}
+
+impl CompiledViewBundle for ReplayingViews {
+    fn open(&self, name: ViewName, _: ViewLimits) -> OpenedView {
+        let Some(&declared) = self.views.iter().find(|view| view.name() == name) else {
             return OpenedView::Fault { reason: ViewFaultReason::UnknownView, detail: String::from("no such view") };
         };
 
         OpenedView::Ready(ViewInstance::new(Replayed { declared, calls: Vec::new() }))
+    }
+}
+
+impl ViewExecutor for Replaying {
+    fn compile(&self, bundle_digest: Digest, _: &[u8]) -> Result<ViewBundleCode, String> {
+        let Some(&views) = self.views.get(&bundle_digest) else {
+            return Err(String::from("unknown view bundle"));
+        };
+
+        Ok(ViewBundleCode::new(ReplayingViews { views }))
     }
 }
 
@@ -723,7 +736,7 @@ impl Jobs for Holding {
 
 /// A runner holding back every view's opening until the test lets it go.
 fn holding_opens(memory: &Arc<Memory>) -> Arc<Holding> {
-    Arc::new(Holding::over(memory, vec![KindId::of::<OpenView>()]))
+    Arc::new(Holding::over(memory, vec![KindId::of::<CompileViewBundle>()]))
 }
 
 /// Bounds no test reaches but those that test them.

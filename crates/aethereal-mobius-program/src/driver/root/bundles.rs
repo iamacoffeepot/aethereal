@@ -4,7 +4,7 @@ use super::{
     ActiveRun, Bundle, Commit, Declares, Driver, Fetching, Outcome, Phase, ProgramRun, RunConfig, RunLimits, Unput,
     pack,
 };
-use crate::driver::jobs::{CompileBundle, Compiled, Compiling};
+use crate::driver::jobs::{CompileProgramBundle, Compiling, ProgramBundleCompiled};
 use crate::driver::mail::BundleDescribed;
 use crate::{BundleManifest, FaultReason, Memoized, Mode, Requested, unpack};
 use aethereal_actor::{Answered, Bytes, Fault, Held, Spawn, Turn, path};
@@ -211,7 +211,7 @@ impl Driver {
     fn submit_compile(&self, digest: Digest, wasm: Bytes, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let most_fault_detail_bytes = self.config.most_fault_detail_bytes;
         turn.run(
-            &CompileBundle { bundle_digest: digest, bundle_wasm: wasm, most_fault_detail_bytes },
+            &CompileProgramBundle { bundle_digest: digest, bundle_wasm: wasm, most_fault_detail_bytes },
             &Compiling { digest },
         )?;
 
@@ -221,14 +221,14 @@ impl Driver {
     pub(super) fn bundle_compiled(
         &mut self,
         digest: Digest,
-        answered: Answered<Compiled>,
+        answered: Answered<ProgramBundleCompiled>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let Some(Bundle::Compiling { manifest, runs }) = self.bundles.remove(&digest) else {
             return Ok(());
         };
         match answered {
-            Answered::Yes(Compiled::Ready { code }) => {
+            Answered::Yes(ProgramBundleCompiled::Ready { code }) => {
                 let code = turn.take(code)?;
                 self.bundles.insert(digest, Bundle::Ready { manifest: manifest.clone(), code });
                 for request in runs {
@@ -236,7 +236,7 @@ impl Driver {
                 }
                 Ok(())
             }
-            Answered::Yes(Compiled::Fault { reason, detail }) => {
+            Answered::Yes(ProgramBundleCompiled::Fault { reason, detail }) => {
                 let text = String::from_utf8_lossy(turn.read(&detail)).into_owned();
                 let stored = Str::from_owned(text.clone());
                 self.bundles.insert(digest, Bundle::Uncompiled { manifest, reason, detail: stored });

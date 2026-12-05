@@ -3,7 +3,7 @@
 //! funneling through [`Driver`], and closes once it hands its terminal batch back to [`Driver`].
 
 use super::{Declares, Driver, Outcome, Unput, is_clock, pack};
-use crate::driver::executor::{BundleCode, ExecutionLimits, ExecutionStep, InPlaceStep, SuspendedRun};
+use crate::driver::executor::{ExecutionLimits, ExecutionStep, InPlaceStep, ProgramBundleCode, SuspendedRun};
 use crate::driver::mail::{EffectHandled, EffectHandler, HandleEffect};
 use crate::{
     ClockNow, ClockTime, ClockUntil, EffectCall, EffectResult, FaultReason, Mode, Requested, ResumeInput, StartRequest,
@@ -36,7 +36,7 @@ pub struct RunConfig {
     pub requested: Requested,
     pub declared: Declares,
     pub limits: RunLimits,
-    pub bundle: Given<BundleCode>,
+    pub bundle: Given<ProgramBundleCode>,
     pub capabilities: BTreeMap<KindId, ProtocolRef<EffectHandler>>,
 }
 
@@ -128,7 +128,7 @@ pub struct ProgramRun {
     declared: Declares,
     limits: RunLimits,
     capabilities: BTreeMap<KindId, ProtocolRef<EffectHandler>>,
-    bundle: Handle<BundleCode>,
+    bundle: Handle<ProgramBundleCode>,
     state: RunState,
 }
 

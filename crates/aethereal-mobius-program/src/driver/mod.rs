@@ -10,9 +10,10 @@ mod settings;
 mod tests;
 
 pub use executor::{
-    BundleCode, CompiledBundle, ExecutionLimits, ExecutionStep, Executor, InPlaceStep, Suspended, SuspendedRun,
+    CompiledProgramBundle, ExecutionLimits, ExecutionStep, Executor, InPlaceStep, ProgramBundleCode, Suspended,
+    SuspendedRun,
 };
-pub use jobs::{CompileBundle, Compiled, Compiling};
+pub use jobs::{CompileProgramBundle, Compiling, ProgramBundleCompiled};
 pub use mail::{
     BundleDescribed, Call, Called, DescribeBundle, EffectHandled, EffectHandler, HandleEffect, RegisterCapability,
 };

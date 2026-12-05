@@ -50,11 +50,11 @@ mod wire;
 
 #[cfg(feature = "driver")]
 pub use driver::{
-    Appending, BundleCode, BundleDescribed, Call, Called, CancelRun, CompileBundle, Compiled, CompiledBundle,
-    Compiling, DescribeBundle, Driver, DriverConfig, DriverSettings, EffectHandled, EffectHandler, ExecutionLimits,
-    ExecutionStep, Executor, Fetching, HandleEffect, Heading, InPlaceStep, PagingLog, ProgramRun, RegisterCapability,
-    RunConfig, RunFetching, RunFinished, RunRelaying, RunSleeping, Suspended, SuspendedRun, Unfit, Unfolded, Unheaded,
-    Unput,
+    Appending, BundleDescribed, Call, Called, CancelRun, CompileProgramBundle, CompiledProgramBundle, Compiling,
+    DescribeBundle, Driver, DriverConfig, DriverSettings, EffectHandled, EffectHandler, ExecutionLimits, ExecutionStep,
+    Executor, Fetching, HandleEffect, Heading, InPlaceStep, PagingLog, ProgramBundleCode, ProgramBundleCompiled,
+    ProgramRun, RegisterCapability, RunConfig, RunFetching, RunFinished, RunRelaying, RunSleeping, Suspended,
+    SuspendedRun, Unfit, Unfolded, Unheaded, Unput,
 };
 pub use effect::{
     ClockNow, ClockTime, ClockUntil, Effect, EffectDecodeError, EffectError, decode_effect_request, encode_effect_reply,

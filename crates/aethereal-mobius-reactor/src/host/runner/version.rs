@@ -2,10 +2,10 @@
 //! the runner's worker thread (reading cited artifacts from the journal), and inline query answering (ADR-0065, §6).
 
 use super::{
-    FetchingView, OpeningView, Order, PagingView, Read, Role, Slot, Stage, Told, Version, ViewRunner, Waiting,
+    CompilingView, FetchingView, Order, PagingView, Read, Role, Slot, Stage, Told, Version, ViewRunner, Waiting,
 };
-use crate::host::executor::{LiveFold, LiveQuery, ViewInstance};
-use crate::host::jobs::{OpenView, Opened, unpack};
+use crate::host::executor::{LiveFold, LiveQuery, OpenedView, ViewInstance, ViewLimits};
+use crate::host::jobs::{CompileViewBundle, ViewBundleCompiled, unpack};
 use crate::host::mail::{Deploy, ViewQueried};
 use crate::{ViewFaultReason, ViewFoldResume, ViewQueryReply};
 use aethereal_actor::{Answered, Fault, Handle, Turn, path};
@@ -40,22 +40,19 @@ impl ViewRunner {
 
         let generation = self.next;
         self.next += 1;
-        let open = OpenView {
+        let compile = CompileViewBundle {
             bundle_digest: deploy.view.bundle.digest(),
             bundle_wasm: deploy.wasm,
-            name: self.config.name,
-            fuel_per_call: self.config.view.fuel_limit,
-            memory_limit_bytes: self.config.view.memory_limit_bytes,
             most_fault_detail_bytes: self.config.view.most_fault_detail_bytes,
         };
-        turn.run(&open, &OpeningView { generation })?;
+        turn.run(&compile, &CompilingView { generation })?;
         self.warming = Slot::Held(Box::new(Version {
             view: deploy.view,
             subscribes: deploy.subscribes,
             generation,
             at: Seq::ZERO,
             initial_target: self.target,
-            stage: Stage::Opening,
+            stage: Stage::Compiling,
             warmed: Told::No,
         }));
 
@@ -154,32 +151,45 @@ impl ViewRunner {
         Ok(())
     }
 
-    /// The version `generation`'s one-time opening on the compute runner was answered.
-    pub(super) fn opened_view(
+    /// The version `generation`'s one-time bundle compilation on the compute runner was answered: opens the view
+    /// directly on this worker thread and releases the temporary bundle handle immediately.
+    pub(super) fn compiled_view(
         &mut self,
         generation: u64,
-        answered: Answered<Opened>,
+        answered: Answered<ViewBundleCompiled>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let Some(role) = self.role(generation) else {
             return Ok(());
         };
         match answered {
-            Answered::Yes(Opened::Ready { view }) => {
-                let instance = turn.take(view)?;
-                if let Some(version) = self.slot(role) {
-                    version.stage = Stage::Idle { instance };
-                } else {
-                    let _ = turn.give(instance)?;
+            Answered::Yes(ViewBundleCompiled::Ready { code }) => {
+                let code = turn.take(code)?;
+                let limits = ViewLimits {
+                    fuel_per_call: self.config.view.fuel_limit,
+                    memory_limit_bytes: usize::try_from(self.config.view.memory_limit_bytes).unwrap_or(usize::MAX),
+                };
+                let opened = turn.resource(&code)?.open(self.config.name, limits);
+                let _ = turn.give(code)?;
+                match opened {
+                    OpenedView::Ready(instance) => {
+                        let instance = turn.keep(instance)?;
+                        if let Some(version) = self.slot(role) {
+                            version.stage = Stage::Idle { instance };
+                        } else {
+                            let _ = turn.give(instance)?;
+                        }
+                        Ok(())
+                    }
+                    OpenedView::Fault { reason, detail } => self.fault(role, reason, Seq::ZERO, &detail, turn),
                 }
-                Ok(())
             }
-            Answered::Yes(Opened::Fault { reason, detail }) => {
+            Answered::Yes(ViewBundleCompiled::Fault { reason, detail }) => {
                 let detail = String::from_utf8_lossy(turn.read(&detail)).into_owned();
                 self.fault(role, reason, Seq::ZERO, &detail, turn)
             }
             Answered::No(_) => {
-                self.fault(role, ViewFaultReason::Failed, Seq::ZERO, "the view's opening did not finish", turn)
+                self.fault(role, ViewFaultReason::Failed, Seq::ZERO, "the view bundle did not compile", turn)
             }
         }
     }

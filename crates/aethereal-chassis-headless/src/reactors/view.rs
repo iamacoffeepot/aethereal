@@ -7,8 +7,8 @@ use aethereal_data::Digest;
 use aethereal_mobius_journal::{Entry, Seq};
 use aethereal_mobius_program::FaultError;
 use aethereal_mobius_reactor::{
-    LiveFold, LiveQuery, LiveView, OpenedView, ReactorSettings, ViewExecutor, ViewFaultReason, ViewFoldResume,
-    ViewFoldStep, ViewInstance, ViewLimits, ViewName, ViewOpened,
+    CompiledViewBundle, LiveFold, LiveQuery, LiveView, OpenedView, ReactorSettings, ViewBundleCode, ViewExecutor,
+    ViewFaultReason, ViewFoldResume, ViewFoldStep, ViewInstance, ViewLimits, ViewName, ViewOpened,
 };
 use std::num::NonZeroUsize;
 use wasmtime::{Engine, TypedFunc};
@@ -43,22 +43,36 @@ impl WasmViewExecutor {
     }
 }
 
-impl ViewExecutor for WasmViewExecutor {
-    fn open(&self, bundle_digest: Digest, bundle_wasm: &[u8], name: ViewName, limits: ViewLimits) -> OpenedView {
-        let views = match self.modules.compiled(bundle_digest, bundle_wasm, |wasm| compile_views(&self.engine, wasm)) {
-            Ok(views) => views,
-            Err(detail) => return OpenedView::Fault { reason: ViewFaultReason::BundleInvalid, detail },
-        };
-        if !views.declares(&name) {
+struct CompiledViews {
+    engine: Engine,
+    views: Views,
+    most_memory_bytes: usize,
+}
+
+impl CompiledViewBundle for CompiledViews {
+    fn open(&self, name: ViewName, limits: ViewLimits) -> OpenedView {
+        if !self.views.declares(&name) {
             let detail = format!("the bundle declares no view {name}");
             return OpenedView::Fault { reason: ViewFaultReason::UnknownView, detail };
         }
 
         let most_memory_bytes = limits.memory_limit_bytes.min(self.most_memory_bytes);
-        match WasmView::open(&self.engine, &views, name, limits.fuel_per_call, most_memory_bytes) {
+        match WasmView::open(&self.engine, &self.views, name, limits.fuel_per_call, most_memory_bytes) {
             Ok(view) => OpenedView::Ready(ViewInstance::new(view)),
             Err((reason, detail)) => OpenedView::Fault { reason, detail },
         }
+    }
+}
+
+impl ViewExecutor for WasmViewExecutor {
+    fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<ViewBundleCode, String> {
+        let views = self.modules.compiled(bundle_digest, bundle_wasm, |wasm| compile_views(&self.engine, wasm))?;
+
+        Ok(ViewBundleCode::new(CompiledViews {
+            engine: self.engine.clone(),
+            views,
+            most_memory_bytes: self.most_memory_bytes,
+        }))
     }
 }
 

@@ -5,7 +5,7 @@
 mod version;
 
 use super::executor::ViewInstance;
-use super::jobs::Opened;
+use super::jobs::ViewBundleCompiled;
 use super::mail::{
     Advance, Deploy, QueryView, Retire, Swap, ViewFaulted, ViewQueried, ViewReached, ViewSwapped, ViewWarmed,
 };
@@ -142,8 +142,8 @@ enum Told {
 /// Where a version's instance stands.
 #[derive(Bound)]
 enum Stage {
-    /// It is being opened on the compute runner.
-    Opening,
+    /// Its bundle is compiling on the compute runner.
+    Compiling,
     /// It is home, with nothing in flight.
     Idle { instance: Handle<ViewInstance> },
     /// It is home while a page of the log is read for it.
@@ -169,10 +169,10 @@ enum Role {
     Warming,
 }
 
-/// What a runner keeps for the opening of the version `generation`.
+/// What a runner keeps for the bundle compilation of the version `generation`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "mobius.reactor.opening_view")]
-pub struct OpeningView {
+#[kind(name = "mobius.reactor.compiling_view")]
+pub struct CompilingView {
     pub generation: u64,
 }
 
@@ -277,12 +277,12 @@ impl ViewRunner {
     }
 
     #[answer]
-    fn opened(
+    fn compiled(
         &mut self,
-        (answered, OpeningView { generation }): (Answered<Opened>, OpeningView),
+        (answered, CompilingView { generation }): (Answered<ViewBundleCompiled>, CompilingView),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.opened_view(generation, answered, turn)?;
+        self.compiled_view(generation, answered, turn)?;
 
         self.pump(turn)
     }
@@ -332,7 +332,7 @@ impl Version {
         match self.stage {
             Stage::Reading { through, .. } => through,
             Stage::Paging { .. } => target,
-            Stage::Idle { .. } | Stage::Opening | Stage::Faulted => self.at,
+            Stage::Idle { .. } | Stage::Compiling | Stage::Faulted => self.at,
         }
     }
 
@@ -420,7 +420,7 @@ impl ViewRunner {
             Slot::Held(live) => match live.stage {
                 Stage::Faulted => true,
                 Stage::Idle { .. } => live.at == self.target,
-                Stage::Opening | Stage::Paging { .. } | Stage::Reading { .. } => false,
+                Stage::Compiling | Stage::Paging { .. } | Stage::Reading { .. } => false,
             },
             Slot::Empty => matches!(self.warming, Slot::Empty),
         };
@@ -565,7 +565,7 @@ fn drop_stage(stage: Stage, turn: &mut Turn<'_, ViewRunner>) -> Result<(), Fault
         Stage::Idle { instance } | Stage::Paging { instance } | Stage::Reading { instance, .. } => {
             let _ = turn.give(instance)?;
         }
-        Stage::Opening | Stage::Faulted => {}
+        Stage::Compiling | Stage::Faulted => {}
     }
 
     Ok(())
