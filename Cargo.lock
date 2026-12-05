@@ -397,8 +397,14 @@ dependencies = [
 name = "aethereal-mobius-tree"
 version = "0.1.0"
 dependencies = [
+ "aethereal-actor",
  "aethereal-data",
+ "aethereal-http",
  "aethereal-mobius-journal",
+ "aethereal-secrets",
+ "aethereal-substrate",
+ "aethereal-tcp",
+ "aethereal-tls",
  "miniz_oxide 0.9.1",
  "unicode-normalization",
 ]

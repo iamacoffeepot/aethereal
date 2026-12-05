@@ -14,10 +14,28 @@ aethereal-mobius-journal = { path = "../aethereal-mobius-journal", default-featu
 unicode-normalization = { version = "0.1", default-features = false }
 # zlib inflate and deflate of pack entries at the Git edge, without `std` (ADR-0068).
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"], optional = true }
+# The outbound Smart HTTP client (ADR-0068, §5): fetches and pushes are actors, over the HTTP capability's client, whose
+# connections are shut through the TCP capability's mail.
+aethereal-actor = { path = "../aethereal-actor", optional = true }
+aethereal-http = { path = "../aethereal-http", optional = true }
+aethereal-tcp = { path = "../aethereal-tcp", optional = true }
 
 [features]
 # The Git edge (ADR-0068): Git's object formats and hashing, in pure Rust, apart from the journal's own types.
 git = ["dep:miniz_oxide"]
+# Fetching from and pushing to Git remotes over Smart HTTP (ADR-0068, §5): the `git::remote` actors, over the HTTP
+# capability and the journal's root. Off by default, so a program guest builds the Git edge without the actor runtime.
+git-http = ["git", "dep:aethereal-actor", "dep:aethereal-http", "dep:aethereal-tcp", "aethereal-mobius-journal/actor"]
+
+[dev-dependencies]
+# The remote's tests run it beside the journal over a vault in memory (ADR-0063).
+aethereal-mobius-journal = { path = "../aethereal-mobius-journal", features = ["memory"] }
+# The remote's tests lend the client a secret from a store in memory (ADR-0067).
+aethereal-secrets = { path = "../aethereal-secrets", features = ["memory"] }
+# The remote's tests run the roots on a bare engine, carrying TLS connections over wires whose server the test plays
+# with scripted records, as the HTTP client's tests do (ADR-0036, ADR-0066).
+aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
+aethereal-tls = { path = "../aethereal-tls", features = ["scripted"] }
 
 [lints]
 workspace = true

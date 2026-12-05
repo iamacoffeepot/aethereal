@@ -31,4 +31,13 @@ impl Node {
             Self::File(_) | Self::Executable(_) | Self::Symlink(_) => None,
         }
     }
+
+    /// The contents of a file or an executable: none for any other node.
+    #[must_use]
+    pub const fn blob(&self) -> Option<Ref<Blob>> {
+        match self {
+            Self::File(blob) | Self::Executable(blob) => Some(*blob),
+            Self::Symlink(_) | Self::Directory(_) => None,
+        }
+    }
 }

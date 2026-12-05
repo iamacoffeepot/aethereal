@@ -8,11 +8,15 @@
 //! [`Commit`](crate::Commit). What cannot be read is a [`GitObjectError`].
 //!
 //! [`pack`] reads and writes the packs Git sends objects in, and imports them into and exports them from a store.
-//! [`wire`] frames the requests and parses the responses of Git's Smart HTTP protocol that carry them.
+//! [`wire`] frames the requests and parses the responses of Git's Smart HTTP protocol that carry them. With the
+//! `git-http` feature, `remote` fetches from and pushes to a Git remote over it, through the HTTP capability's client
+//! and the journal.
 
 mod object;
 mod oid;
 pub mod pack;
+#[cfg(feature = "git-http")]
+pub mod remote;
 mod sha1;
 pub mod wire;
 
