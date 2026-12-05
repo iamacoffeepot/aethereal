@@ -32,6 +32,7 @@ use aethereal_substrate::harness::{Asked, Harness, Jobbed, Steps, Unheard, desk}
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, Jobs, Taken, Unbuilt};
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
+use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -496,8 +497,31 @@ view_bundle!(views_two: Sum<10>, Tally);
 view_bundle!(views_three: Sum<100>, Tally);
 view_bundle!(views_broken: Broken, Tally);
 view_bundle!(views_brittle: Brittle);
+/// Reads every note cited by a [`Posted`] event in one `read_all` round and emits their sum as [`Pong`].
+#[derive(Default)]
+struct SumNotes;
+
+impl Reactor for SumNotes {
+    const NAME: ReactorName = ReactorName::new("sum-notes");
+    const SUBSCRIBES: &'static [KindKey] = &[Posted::KEY];
+    const READS: &'static [ViewName] = &[];
+
+    async fn react(&self, entry: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+        let posted = decode::<Posted>(&entry.payload).map_err(|error| FaultError::new(format!("{error}")))?;
+        let notes = env.read(posted.notes).await?;
+        let mut sum = 0_u64;
+        let count = u32::try_from(notes.notes.len()).unwrap_or(u32::MAX);
+        for read in env.read_all(&notes.notes).await {
+            let note = read?;
+            sum = sum.saturating_add(u64::from(note.text));
+        }
+
+        Ok(env.emit(&Pong { value: count, seen: sum })?)
+    }
+}
+
 reactor_bundle!(reactors_one:
-    Watch<0>, Other<1>, Busy, Looper, Nosy, Haunted, Greedy, Orphan, Forger, Verbose, Exhausted<STARVED>,
+    Watch<0>, Other<1>, Busy, Looper, Nosy, Haunted, Greedy, Orphan, Forger, Verbose, SumNotes, Exhausted<STARVED>,
     Exhausted<BLOATED>, Exhausted<TRAPPED>);
 reactor_bundle!(reactors_two: Watch<1000>, Other<2>);
 
@@ -707,6 +731,14 @@ impl Holding {
     /// How many jobs it holds.
     fn count(&self) -> usize {
         self.held().len()
+    }
+
+    /// Finishes every held job as lost so the engine answers its asker `Unanswered::Faulted`.
+    fn fail_all(&self) {
+        let jobs: Vec<_> = self.held().drain(..).collect();
+        for (_, _, taken) in jobs {
+            taken.finish.done(Err(aethereal_actor::Fault::from(aethereal_actor::Unreadable::Malformed)));
+        }
     }
 
     /// Runs every job it holds, in the order handed, and holds none from then on.

@@ -115,13 +115,16 @@ pub struct Reaction {
     stage: Stage,
 }
 
+/// Maximum concurrent `Journal::ReadArtifact` asks a single reaction keeps in flight during one read round.
+const MOST_INFLIGHT_READS: u32 = 64;
+
 /// Where a [`Reaction`] stands.
 #[derive(Bound)]
 enum Stage {
     /// Spawned and waiting for [`StartReaction`] on its own partition.
     Ready { code: Handle<ReactorBundleCode>, entry: Bytes },
     /// Waiting for artifact reads in the current round.
-    Reading { run: Handle<SuspendedReaction>, targets: Vec<ErasedRef>, slots: Vec<Slot> },
+    Reading { run: Handle<SuspendedReaction>, targets: Vec<ErasedRef>, slots: Vec<Slot>, next_ask: u32, remaining: u32 },
     /// Waiting for view queries in the current round.
     Querying { run: Handle<SuspendedReaction>, queried_views: Vec<ViewName>, answers: Vec<Answer> },
     /// Finished or stopping; every resource handle has been released.
@@ -238,25 +241,26 @@ impl Reaction {
         (answered, ReadingArtifact { index }): (Answered<ArtifactRead>, ReadingArtifact),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let read = match answered {
-            Answered::Yes(read) => read,
-            Answered::No(_) => ArtifactRead::Failed,
-        };
-        let Stage::Reading { targets, slots, .. } = &mut self.stage else {
+        let Stage::Reading { targets, slots, next_ask, remaining, .. } = &mut self.stage else {
             return Ok(());
         };
         let index = usize::try_from(index).unwrap_or(usize::MAX);
-        let (Some(target), Some(slot)) = (targets.get(index), slots.get_mut(index)) else {
+        let (Some(target), Some(slot)) = (targets.get(index).copied(), slots.get_mut(index)) else {
             return Ok(());
         };
-        *slot = match read {
-            ArtifactRead::Found { kind_key, kind_id, payload }
+        let resolved = match answered {
+            Answered::Yes(ArtifactRead::Found { kind_key, kind_id, payload })
                 if kind_key == target.kind_key() && kind_id == target.kind_id() =>
             {
                 Slot::Found(payload)
             }
-            ArtifactRead::Found { .. } | ArtifactRead::Missing => Slot::Missing,
-            ArtifactRead::Corrupt | ArtifactRead::Failed => {
+            Answered::Yes(ArtifactRead::Found { .. } | ArtifactRead::Missing) => Slot::Missing,
+            Answered::Yes(ArtifactRead::Corrupt) => {
+                let stage = mem::replace(&mut self.stage, Stage::Done);
+                release(stage, turn)?;
+                return self.finish_fault(ReactorFaultReason::Failed, "an artifact the reaction read is corrupt", turn);
+            }
+            Answered::Yes(ArtifactRead::Failed) => {
                 let stage = mem::replace(&mut self.stage, Stage::Done);
                 release(stage, turn)?;
                 return self.finish_fault(
@@ -265,7 +269,23 @@ impl Reaction {
                     turn,
                 );
             }
+            Answered::No(why) => {
+                let stage = mem::replace(&mut self.stage, Stage::Done);
+                release(stage, turn)?;
+                let detail = format!("an artifact the reaction read could not be read: {why:?}");
+                return self.finish_fault(ReactorFaultReason::Failed, &detail, turn);
+            }
         };
+        if matches!(slot, Slot::Waiting) {
+            *slot = resolved;
+            *remaining = remaining.saturating_sub(1);
+        }
+        if let Some(next_target) = usize::try_from(*next_ask).ok().and_then(|pos| targets.get(pos).copied()) {
+            let ask_index = *next_ask;
+            *next_ask = next_ask.saturating_add(1);
+            turn.to(path::<Journal>(()))
+                .ask(&ReadArtifact { digest: next_target.digest() }, &ReadingArtifact { index: ask_index })?;
+        }
 
         self.resume_when_answered(turn)
     }
@@ -285,7 +305,7 @@ impl Reaction {
                 ViewAnswer::Answer { kind_key, kind_id, payload }
             }
             Answered::Yes(ViewQueried::Fault { detail }) => ViewAnswer::Fault { detail },
-            Answered::Yes(ViewQueried::NotDeployed | ViewQueried::Faulted) | Answered::No(_) => {
+            Answered::Yes(ViewQueried::NotDeployed | ViewQueried::Faulted) => {
                 let stage = mem::replace(&mut self.stage, Stage::Done);
                 release(stage, turn)?;
                 return self.finish_fault(
@@ -293,6 +313,12 @@ impl Reaction {
                     "a view the reactor queries did not answer",
                     turn,
                 );
+            }
+            Answered::No(why) => {
+                let stage = mem::replace(&mut self.stage, Stage::Done);
+                release(stage, turn)?;
+                let detail = format!("a view the reactor queries did not answer: {why:?}");
+                return self.finish_fault(ReactorFaultReason::ViewUnavailable, &detail, turn);
             }
         };
         let Stage::Querying { answers, .. } = &mut self.stage else {
@@ -311,7 +337,7 @@ impl Reaction {
     /// Resumes the suspended reaction in place once every read or query of its round has answered.
     fn resume_when_answered(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let is_answered = match &self.stage {
-            Stage::Reading { slots, .. } => slots.iter().all(|slot| !matches!(slot, Slot::Waiting)),
+            Stage::Reading { remaining, .. } => *remaining == 0,
             Stage::Querying { answers, .. } => answers.iter().all(|answer| !matches!(answer, Answer::Waiting)),
             Stage::Ready { .. } | Stage::Done => false,
         };
@@ -407,13 +433,22 @@ impl Reaction {
 
             match need {
                 ReactorNeed::Read(targets) => {
-                    for (index, target) in targets.iter().enumerate() {
-                        let index = u32::try_from(index).unwrap_or(u32::MAX);
+                    let Ok(total) = u32::try_from(targets.len()) else {
+                        let _ = turn.give(run)?;
+                        return self.finish_fault(
+                            ReactorFaultReason::Failed,
+                            "the reaction asked to read too many artifacts",
+                            turn,
+                        );
+                    };
+                    let initial = total.min(MOST_INFLIGHT_READS);
+                    for index in 0..initial {
+                        let target = targets[usize::try_from(index).unwrap_or(usize::MAX)];
                         turn.to(path::<Journal>(()))
                             .ask(&ReadArtifact { digest: target.digest() }, &ReadingArtifact { index })?;
                     }
                     let slots = targets.iter().map(|_| Slot::Waiting).collect();
-                    self.stage = Stage::Reading { run, targets, slots };
+                    self.stage = Stage::Reading { run, targets, slots, next_ask: initial, remaining: total };
                     return Ok(());
                 }
                 ReactorNeed::Query(calls) => {

@@ -94,3 +94,67 @@ fn a_query_that_halts_its_view_fails_it_at_once_answering_the_queries_before_it(
 
     Ok(())
 }
+
+#[test]
+fn a_view_and_reactor_reading_more_than_64_artifacts_pipeline_reads_in_order() -> Result<(), Unheard> {
+    // Catches a read window in `ViewRunner` or `Reaction` that drops targets past `MOST_INFLIGHT_READS`, mis-indexes
+    // pipelined replies, or stalls before resuming.
+    let memory = Arc::new(Memory::default());
+    let mut harness = over(&memory, ReactorSettings::default())?;
+    deploy(
+        &mut harness,
+        &Deployment::default().view(Tally::NAME, &views_one()).reactor(SumNotes::NAME, &reactors_one()),
+    )?;
+
+    let mut batch = Batch::new();
+    let mut refs = Vec::new();
+    for text in 1_u32..=150 {
+        let Ok(note_ref) = batch.stage(&Note { text }) else {
+            panic!("note stages");
+        };
+        refs.push(note_ref);
+    }
+    let Ok(notes_ref) = batch.stage(&Notes { notes: refs }) else {
+        panic!("notes list stages");
+    };
+    assert_eq!(batch.event(&Posted { notes: notes_ref }, Cause::Seed), Ok(()));
+    commit(&mut harness, &batch)?;
+    settle(&mut harness);
+
+    let expected_sum: u32 = (1_u32..=150).sum();
+    let asked = asking_direct(&mut harness, Tally::NAME, &Totals)?;
+    settle(&mut harness);
+    assert_eq!(answered::<Totaled>(&mut harness, asked)?, Some(Totaled { total: expected_sum, posts: 1 }));
+    assert_eq!(pongs(&mut harness)?, [Pong { value: 150, seen: u64::from(expected_sum) }]);
+
+    Ok(())
+}
+
+#[test]
+fn an_unanswered_compile_job_preserves_its_reason_in_view_and_reactor_faults() -> Result<(), Unheard> {
+    // Catches `ViewRunner` or `Reactors` discarding `Unanswered` behind a generic string when a compile job does not
+    // finish.
+    let memory = Arc::new(Memory::default());
+    let jobs =
+        Arc::new(Holding::over(&memory, vec![KindId::of::<CompileViewBundle>(), KindId::of::<CompileReactorBundle>()]));
+    let mut harness = running(Arc::clone(&jobs), ReactorSettings::default())?;
+    deploy(&mut harness, &Deployment::default().view(SUM, &views_one()).reactor(Other::<1>::NAME, &reactors_one()))?;
+    seed(&mut harness, &[Ping { value: 1 }])?;
+    settle(&mut harness);
+    assert_eq!(jobs.count(), 2);
+    jobs.fail_all();
+    harness.step();
+    settle(&mut harness);
+
+    let v_faults = view_faults(&mut harness)?;
+    assert_eq!(v_faults.len(), 1, "{v_faults:?}");
+    assert_eq!(v_faults[0].reason, ViewFaultReason::Failed);
+    assert!(v_faults[0].detail.contains("Faulted"), "expected Unanswered::Faulted, got {:?}", v_faults[0].detail);
+
+    let r_faults = reactor_faults(&mut harness)?;
+    assert_eq!(r_faults.len(), 1, "{r_faults:?}");
+    assert_eq!(r_faults[0].reason, ReactorFaultReason::Failed);
+    assert!(r_faults[0].detail.contains("Faulted"), "expected Unanswered::Faulted, got {:?}", r_faults[0].detail);
+
+    Ok(())
+}

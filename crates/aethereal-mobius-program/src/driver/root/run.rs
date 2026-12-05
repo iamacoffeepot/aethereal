@@ -74,6 +74,9 @@ pub struct RunSleeping;
 #[kind(name = "mobius.program.run_relaying")]
 pub struct RunRelaying;
 
+/// Maximum concurrent `Journal::ReadArtifact` asks a single run keeps in flight during one `Step::Read` round.
+const MOST_INFLIGHT_READS: u32 = 64;
+
 /// One slot of an in-flight `Step::Read` fan-out.
 #[derive(Bound)]
 enum ReadSlot {
@@ -88,7 +91,7 @@ enum RunState {
     /// Waiting on `Journal::ReadArtifact` for the invocation's input.
     LoadingInput,
     /// Waiting on fanned-out `Journal::ReadArtifact` replies from `Step::Read`.
-    Reading { run: Handle<SuspendedRun>, targets: Vec<ErasedRef>, slots: Vec<ReadSlot> },
+    Reading { run: Handle<SuspendedRun>, targets: Vec<ErasedRef>, slots: Vec<ReadSlot>, next_ask: u32, remaining: u32 },
     /// Waiting on `Sleep` (`Runner::Io`) until `deadline_millis`.
     Sleeping { run: Handle<SuspendedRun>, deadline_millis: u64 },
     /// Waiting on a direct `EffectHandler` ask.
@@ -166,13 +169,9 @@ impl ProgramRun {
         (answered, fetching): (Answered<ArtifactRead>, RunFetching),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let read = match answered {
-            Answered::Yes(read) => read,
-            Answered::No(_) => ArtifactRead::Failed,
-        };
         match fetching {
-            RunFetching::Input => self.input_read(read, turn),
-            RunFetching::Read { index } => self.artifact_read(index, read, turn),
+            RunFetching::Input => self.input_read(answered, turn),
+            RunFetching::Read { index } => self.artifact_read(index, answered, turn),
         }
     }
 
@@ -232,25 +231,32 @@ impl ProgramRun {
 }
 
 impl ProgramRun {
-    fn input_read(&mut self, read: ArtifactRead, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn input_read(&mut self, answered: Answered<ArtifactRead>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if !matches!(self.state, RunState::LoadingInput) {
             return Ok(());
         }
         let input = self.requested.input;
-        let payload = match read {
-            ArtifactRead::Found { kind_key, kind_id, payload }
+        let payload = match answered {
+            Answered::Yes(ArtifactRead::Found { kind_key, kind_id, payload })
                 if kind_key == input.kind_key() && kind_id == input.kind_id() =>
             {
                 payload
             }
-            ArtifactRead::Found { .. } => {
+            Answered::Yes(ArtifactRead::Found { .. }) => {
                 return self.finish_fault(FaultReason::InputType, "the input is kept as another kind", turn);
             }
-            ArtifactRead::Missing => {
+            Answered::Yes(ArtifactRead::Missing) => {
                 return self.finish_fault(FaultReason::InputMissing, "the journal keeps no such input", turn);
             }
-            ArtifactRead::Corrupt | ArtifactRead::Failed => {
+            Answered::Yes(ArtifactRead::Corrupt) => {
+                return self.finish_fault(FaultReason::Failed, "the input is corrupt", turn);
+            }
+            Answered::Yes(ArtifactRead::Failed) => {
                 return self.finish_fault(FaultReason::Failed, "the input could not be read", turn);
+            }
+            Answered::No(why) => {
+                let detail = format!("the input could not be read: {why:?}");
+                return self.finish_fault(FaultReason::Failed, &detail, turn);
             }
         };
 
@@ -282,8 +288,13 @@ impl ProgramRun {
         }
     }
 
-    fn artifact_read(&mut self, index: u32, read: ArtifactRead, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let RunState::Reading { targets, slots, .. } = &mut self.state else {
+    fn artifact_read(
+        &mut self,
+        index: u32,
+        answered: Answered<ArtifactRead>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let RunState::Reading { targets, slots, next_ask, remaining, .. } = &mut self.state else {
             return Ok(());
         };
         let slot_index = usize::try_from(index).unwrap_or(usize::MAX);
@@ -294,21 +305,40 @@ impl ProgramRun {
             return Ok(());
         };
 
-        match read {
-            ArtifactRead::Found { kind_key, kind_id, payload }
+        let resolved = match answered {
+            Answered::Yes(ArtifactRead::Found { kind_key, kind_id, payload })
                 if kind_key == target.kind_key() && kind_id == target.kind_id() =>
             {
-                *slot = ReadSlot::Found(payload);
+                ReadSlot::Found(payload)
             }
-            ArtifactRead::Found { .. } | ArtifactRead::Missing => *slot = ReadSlot::Missing,
-            ArtifactRead::Corrupt | ArtifactRead::Failed => {
+            Answered::Yes(ArtifactRead::Found { .. } | ArtifactRead::Missing) => ReadSlot::Missing,
+            Answered::Yes(ArtifactRead::Corrupt) => {
+                self.drop_run(turn)?;
+                return self.finish_fault(FaultReason::Failed, "an artifact the run reads is corrupt", turn);
+            }
+            Answered::Yes(ArtifactRead::Failed) => {
                 self.drop_run(turn)?;
                 return self.finish_fault(FaultReason::Failed, "an artifact the run reads could not be read", turn);
             }
+            Answered::No(why) => {
+                self.drop_run(turn)?;
+                let detail = format!("an artifact the run reads could not be read: {why:?}");
+                return self.finish_fault(FaultReason::Failed, &detail, turn);
+            }
+        };
+        if matches!(slot, ReadSlot::Waiting) {
+            *slot = resolved;
+            *remaining = remaining.saturating_sub(1);
         }
 
-        let is_ready = slots.iter().all(|slot| !matches!(slot, ReadSlot::Waiting));
-        if !is_ready {
+        if let Some(next_target) = usize::try_from(*next_ask).ok().and_then(|pos| targets.get(pos).copied()) {
+            let ask_index = *next_ask;
+            *next_ask = next_ask.saturating_add(1);
+            turn.to(path::<Journal>(()))
+                .ask(&ReadArtifact { digest: next_target.digest() }, &RunFetching::Read { index: ask_index })?;
+        }
+
+        if *remaining > 0 {
             return Ok(());
         }
 
@@ -375,14 +405,18 @@ impl ProgramRun {
         if targets.is_empty() {
             return self.resume_and_drive(run, ResumeInput::Artifacts(Vec::new()), turn);
         }
-        let mut slots = Vec::with_capacity(targets.len());
-        for (index, target) in targets.iter().enumerate() {
-            let index = u32::try_from(index).unwrap_or(u32::MAX);
+        let Ok(total) = u32::try_from(targets.len()) else {
+            let _dropped = turn.give(run)?;
+            return self.finish_fault(FaultReason::Failed, "the run asked to read too many artifacts", turn);
+        };
+        let initial = total.min(MOST_INFLIGHT_READS);
+        for index in 0..initial {
+            let target = targets[usize::try_from(index).unwrap_or(usize::MAX)];
             turn.to(path::<Journal>(()))
                 .ask(&ReadArtifact { digest: target.digest() }, &RunFetching::Read { index })?;
-            slots.push(ReadSlot::Waiting);
         }
-        self.state = RunState::Reading { run, targets, slots };
+        let slots = targets.iter().map(|_| ReadSlot::Waiting).collect();
+        self.state = RunState::Reading { run, targets, slots, next_ask: initial, remaining: total };
 
         Ok(())
     }

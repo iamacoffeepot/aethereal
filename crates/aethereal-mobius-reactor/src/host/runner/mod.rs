@@ -149,7 +149,14 @@ enum Stage {
     /// It is home while a page of the log is read for it.
     Paging { instance: Handle<ViewInstance> },
     /// Its fold of a batch up to `through` waits for its reads of `targets`, each answered into its slot.
-    Reading { instance: Handle<ViewInstance>, through: Seq, targets: Vec<ErasedRef>, slots: Vec<Read> },
+    Reading {
+        instance: Handle<ViewInstance>,
+        through: Seq,
+        targets: Vec<ErasedRef>,
+        slots: Vec<Read>,
+        next_ask: u32,
+        remaining: u32,
+    },
     /// It failed, and holds nothing.
     Faulted,
 }
@@ -304,11 +311,7 @@ impl ViewRunner {
         (answered, FetchingView { generation, index }): (Answered<ArtifactRead>, FetchingView),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let read = match answered {
-            Answered::Yes(read) => read,
-            Answered::No(_) => ArtifactRead::Failed,
-        };
-        self.artifact_read(generation, index, read, turn)?;
+        self.artifact_read(generation, index, answered, turn)?;
 
         self.pump(turn)
     }

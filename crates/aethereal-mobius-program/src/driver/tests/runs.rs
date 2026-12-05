@@ -311,3 +311,43 @@ fn a_faults_detail_is_cut_to_its_bound_on_a_character_boundary() -> Result<(), U
 
     Ok(())
 }
+
+#[test]
+fn a_run_reading_more_than_64_artifacts_pipelines_reads_in_order() -> Result<(), Unheard> {
+    // Catches a read window that drops targets past `MOST_INFLIGHT_READS`, mis-indexes pipelined replies, or hangs
+    // before resuming the run.
+    let mut harness = fresh()?;
+    let values: Vec<u32> = (1_u32..=150).collect();
+    let (batch, refs) = summing(&values);
+    commit(&mut harness, &batch)?;
+    settle(&mut harness);
+
+    let entries = log(&mut harness)?;
+    let expected: u32 = values.iter().copied().sum::<u32>() + 1;
+    let expected_ref = sum_ref(expected, refs);
+    let [(_, cause, transition)] = transitions(&entries).try_into().unwrap_or_else(|all| panic!("{all:?}"));
+    assert_eq!(cause, Cause::Entry(Seq::new(1)));
+    assert_eq!(transition.result, expected_ref.erase());
+
+    Ok(())
+}
+
+#[test]
+fn an_unanswered_compile_job_preserves_its_reason_in_the_fault_detail() -> Result<(), Unheard> {
+    // Catches a driver fault that discards `Unanswered` behind a generic string when a compile job fails to answer.
+    let runner =
+        Arc::new(Holding::over(Shared::over(&Arc::new(Memory::default())), vec![KindId::of::<CompileProgramBundle>()]));
+    let mut harness = running(Arc::clone(&runner), DriverSettings::default())?;
+    commit(&mut harness, &requesting::<Double>(&bundle(), 7).0)?;
+    settle(&mut harness);
+    assert_eq!(runner.count(), 1);
+    runner.fail_all();
+    harness.step();
+    settle(&mut harness);
+
+    let fault = the_fault(&log(&mut harness)?, 1);
+    assert_eq!(fault.reason, FaultReason::Failed);
+    assert!(fault.detail.contains("Faulted"), "expected Unanswered::Faulted in detail, got {:?}", fault.detail);
+
+    Ok(())
+}
