@@ -1,7 +1,7 @@
 //! The guards' tests: which senders the library's guards that compare seats admit, which case of a derived guard a
 //! sender is handed as, and where dispatch hands what a guard refuses.
 
-use super::{Checks, Itself, Parent, Sender};
+use super::{Checks, Itself, NativeActor, Parent, Sender};
 use crate::{
     Above, ActorRef, Asked, Chain, ChildOf, Declared, Due, Effect, ErasedActorRef, Fault, Guard, Instances, Item,
     Keeps, Level, Mail, MailId, Runs, SeatNumber, Seated, SenderType, SentAs, StateSchema, Table, Tie, Turn, Turning,
@@ -383,4 +383,46 @@ fn a_guard_of_listed_native_types_admits_only_the_programs_own_actor_of_one() {
     assert!(by_guest.was_refused());
     assert!(by_outside.was_refused());
     assert!(by_engine.was_refused());
+}
+
+/// A strongroom in a hall, which takes an unseal only from a native hall, named as a type.
+#[derive(Plain)]
+#[kind(name = "aether.test.strongroom")]
+struct Strongroom;
+
+#[actor(key = u64, parent = Hall)]
+impl Strongroom {
+    fn begin(strongroom: Self) -> Result<Self, Fault> {
+        Ok(strongroom)
+    }
+
+    #[tell]
+    fn unseal(&mut self, _: Unseal, turn: &mut Turn<'_, Self, NativeActor<Hall>>) -> Result<(), Fault> {
+        let hall = turn.from().id();
+        turn.log(Level::Info, format_args!("unsealed by {}", hall.bits()));
+
+        Ok(())
+    }
+}
+
+#[test]
+fn native_actor_admits_only_the_programs_own_actor_of_its_type() {
+    // Catches `NativeActor` checked as `ActorRef` is, by the type's id alone, which admits a guest whose section names
+    // the hall's id, or the outside stamped with it; and one that admits another native type, or mail the engine sent.
+    let unseal = KindId::of::<Unseal>();
+    let id = KindId::of::<Hall>();
+    let outside = Box::leak(Box::new(Declared::taking_every_kind(Hall::NAME, id, StateSchema::of::<Hall>(), id)));
+
+    let native = handed_as(Strongroom, unseal, HALL, SentAs::Actor(Declared::of::<Hall>()));
+    let other_type = handed_as(Strongroom, unseal, SIBLING, SentAs::Actor(Declared::of::<Door>()));
+    let by_guest = handed_as(Strongroom, unseal, OTHER_HALL, SentAs::Actor(hall_by_guest()));
+    let by_outside = handed_as(Strongroom, unseal, OTHER_HALL, SentAs::Actor(outside));
+    let by_engine = handed_as(Strongroom, unseal, HALL, SentAs::Engine);
+
+    assert_eq!(native.lines, ["unsealed by 1"]);
+    assert!(!native.was_refused());
+    for refused in [other_type, by_guest, by_outside, by_engine] {
+        assert!(refused.was_refused());
+        assert!(refused.lines.iter().all(|line| line.starts_with("refused aether.test.unseal")), "{:?}", refused.lines);
+    }
 }

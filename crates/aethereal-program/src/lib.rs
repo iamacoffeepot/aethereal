@@ -55,7 +55,9 @@ pub use driver::{
     RegisterCapability, Relaying, ResumeRun, Resumed, Sleeping, StartRun, Stepped, Stepping, Suspended, SuspendedRun,
     Unfit, Unfolded, Unheaded, Unput,
 };
-pub use effect::{ClockNow, ClockTime, ClockUntil, Effect, EffectError};
+pub use effect::{
+    ClockNow, ClockTime, ClockUntil, Effect, EffectDecodeError, EffectError, decode_effect_request, encode_effect_reply,
+};
 pub use env::{Env, ReadError, decode};
 pub use event::{Fault, FaultReason, Memoized, Mode, ProgramRef, Requested, Transition};
 pub use fold::{FoldError, Memo, Pending};
