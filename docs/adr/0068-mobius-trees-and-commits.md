@@ -86,7 +86,7 @@ pub struct Commit {
 
 ### 4. Pure `#![no_std]` tree and history operations
 
-`aethereal-mobius-tree` provides pure `#![no_std]` algorithms parameterized over minimal read/stage traits (`TreeStore` / `CommitStore`) so host actors, CLIs, and WASM `Programs` share one implementation without coupling to `Journal` mail or native I/O:
+`aethereal-mobius-tree` provides pure `#![no_std]` algorithms parameterized over minimal read/stage traits (`TreeRead` / `TreeWrite` / `CommitRead`) so host actors, CLIs, and WASM `Programs` share one implementation without coupling to `Journal` mail or native I/O:
 
 - **Tree navigation and mutation:** `lookup(root, path)`, `list(root, dir)` (canonical sorted order), and path-copying spine updates (`write`, `remove`, `move`) that allocate only the ancestor `Tree` nodes along the changed path and preserve unchanged subtree digests.
 - **Structural tree diff:** `diff(from, to)` skips subtrees with equal `Ref<Tree>` digests in O(1) and emits canonical path-ordered changes (`Added`, `Modified`, `Removed`).
@@ -123,5 +123,5 @@ The Journal holds **no Git types, OIDs, or sync events**. All Git translation li
 
 ## Implementation plan
 
-1. **Phase 1 (`aethereal-mobius-tree` core, `#![no_std]`):** `Name`, `TreePath`, `SymlinkTarget`, `Node`, `Tree`, `Commit`, `TreeStore`/`CommitStore` traits, pure lookup/list/write/remove/move, structural `diff`, and commit ancestry/`merge_base`, verified on native and `wasm32-unknown-unknown`.
+1. **Phase 1 (`aethereal-mobius-tree` core, `#![no_std]`):** `Name`, `TreePath`, `SymlinkTarget`, `Node`, `Tree`, `Commit`, `TreeRead`/`TreeWrite`/`CommitRead` traits, pure lookup/list/write/remove/move, structural `diff`, and commit ancestry/`merge_base`, verified on native and `wasm32-unknown-unknown`.
 2. **Phase 2 (`aethereal_mobius_tree::git`, `feature = "git"`):** pure Git plumbing parsers/formatters + native import (`ls-tree`/`cat-file`), bare-repo commit/branch export (`hash-object`/`mktree`/`commit-tree`/`update-ref`), and checkout diff export, tested end-to-end against real `git` + in-memory `Journal`, plus a thin CLI entry point.
