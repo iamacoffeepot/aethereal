@@ -6,9 +6,12 @@
 //! with one of the four [`GitMode`]s a [`Node`](crate::Node) maps to; a commit's body is a [`GitCommit`] of
 //! [`GitSignature`]s ([`encode_commit`], [`decode_commit`]), converted to and from a Mobius
 //! [`Commit`](crate::Commit). What cannot be read is a [`GitObjectError`].
+//!
+//! [`pack`] reads and writes the packs Git sends objects in, and imports them into and exports them from a store.
 
 mod object;
 mod oid;
+pub mod pack;
 mod sha1;
 
 pub use object::{
