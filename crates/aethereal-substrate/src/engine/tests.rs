@@ -2788,3 +2788,139 @@ fn a_turn_is_handed_its_parent_typed_by_where_its_type_stands() {
     let cell = child_id(root_of::<Cell>(), &PathSegment::new(Cell::NAME, &()));
     assert!(state::<Cell>(&engine, cell).has_parent);
 }
+
+mod adaptive_aside {
+    use super::*;
+    use aethereal_actor::WallTime;
+    use std::collections::BTreeSet;
+
+    /// A burst of `count` children to spawn, keyed from `start`.
+    #[derive(Plain)]
+    #[kind(name = "aether.test.burst")]
+    struct Burst {
+        start: u64,
+        count: u64,
+    }
+
+    /// A quiet leaf spawned by [`BurstRoot`].
+    #[derive(Plain)]
+    #[kind(name = "aether.test.burst_leaf")]
+    struct BurstLeaf;
+
+    #[actor(key = u64, parent = BurstRoot)]
+    impl BurstLeaf {
+        fn begin(_: Self) -> Result<Self, Fault> {
+            Ok(Self)
+        }
+    }
+
+    /// A root that spawns two back-to-back bursts of 24 [`BurstLeaf`] children across two steps.
+    #[derive(Plain)]
+    #[kind(name = "aether.test.burst_root")]
+    struct BurstRoot;
+
+    #[actor(spawns(BurstLeaf))]
+    impl BurstRoot {
+        fn begin(_: Self, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            turn.to(turn.me()).send(&Burst { start: 0, count: 24 })?;
+
+            Ok(Self)
+        }
+
+        #[tell]
+        fn burst(&mut self, Burst { start, count }: Burst, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            for key in start..start + count {
+                let _ = turn.spawn::<BurstLeaf>(&key, BurstLeaf);
+            }
+            if start == 0 {
+                turn.to(turn.me()).send(&Burst { start: 100, count })?;
+            }
+
+            Ok(())
+        }
+    }
+
+    /// Builds an 8-part engine with a single [`BurstRoot`].
+    fn burst_engine() -> Engine {
+        let parts = NonZeroUsize::new(8).unwrap_or(NonZeroUsize::MIN);
+        let Ok(setup) = Engine::new(parts, 1024, 1 << 20, 1 << 20, 0).add_root::<BurstRoot>(&(), BurstRoot) else {
+            panic!("burst root begins");
+        };
+
+        setup.ready()
+    }
+
+    /// Runs one step of `engine` with `workers` (whole when 1, split shares otherwise).
+    fn run_burst_step(engine: &mut Engine, workers: Workers) {
+        match engine.plan(workers, Time::ZERO, WallTime::ZERO).into_split() {
+            Split::Whole(whole) => {
+                let left = engine.run_whole(whole, &Stopped);
+                engine.apply_whole(left);
+            }
+            Split::Shares(shares) => {
+                let reading = engine.reading();
+                let done = shares.into_iter().map(|share| reading.run(share, &Stopped)).collect();
+                engine.apply(done);
+            }
+        }
+    }
+
+    /// Seat of [`BurstLeaf`] keyed by `key` beneath [`BurstRoot`].
+    fn burst_leaf_seat(engine: &Engine, key: u64) -> Option<SeatNumber> {
+        let id = child_id(root_of::<BurstRoot>(), &PathSegment::new(BurstLeaf::NAME, &key));
+
+        engine.table().seat(id)
+    }
+
+    #[test]
+    fn a_burst_spawning_part_adapts_its_aside_stash_while_quiet_parts_stay_at_default() {
+        // Catches a part whose cross-part aside stash stays stuck at ASIDE on burst spawns, or grows on parts that
+        // never overflowed.
+        let mut engine = burst_engine();
+        let Some(root_seat) = engine.table().seat(root_of::<BurstRoot>()) else {
+            panic!("burst root seated");
+        };
+        let root_part = engine.part(root_seat);
+
+        // Step 1: first burst of 24 children overflows the initial ASIDE = 8 stash and grows root_part's target to 32.
+        run_burst_step(&mut engine, Workers::ONE);
+        assert!(engine.aside[root_part] >= 24, "adapted aside target: {}", engine.aside[root_part]);
+        for part in 0..engine.aside.len() {
+            if part != root_part {
+                assert_eq!(engine.aside[part], ASIDE, "quiet part {part} stays at default ASIDE");
+            }
+        }
+
+        // Step 2: second burst of 24 children fits completely inside the adapted aside stash with zero overflow and
+        // spreads across the other parts.
+        run_burst_step(&mut engine, Workers::ONE);
+        assert_eq!(engine.seats[root_part].overflow(), 0);
+        let mut parts_used = BTreeSet::new();
+        for key in 100_u64..124 {
+            let Some(seat) = burst_leaf_seat(&engine, key) else {
+                panic!("child {key} seated");
+            };
+            parts_used.insert(engine.part(seat));
+        }
+        assert!(parts_used.len() >= 4, "children spread across parts: {parts_used:?}");
+    }
+
+    #[test]
+    fn adaptive_aside_seats_the_same_children_across_one_or_multiple_workers() {
+        // Catches adaptive aside tuning that diverges between single-worker apply_whole and multi-worker gather/put,
+        // violating ADR-0013 worker-count determinism.
+        let mut one = burst_engine();
+        let mut four = burst_engine();
+        let four_workers = Workers { active: 4, max: 4, wake_nanos: 0, split: SplitCost::NONE };
+
+        for _ in 0..2 {
+            run_burst_step(&mut one, Workers::ONE);
+            run_burst_step(&mut four, four_workers);
+        }
+
+        assert_eq!(one.aside, four.aside);
+        for key in (0_u64..24).chain(100_u64..124) {
+            assert_eq!(burst_leaf_seat(&one, key), burst_leaf_seat(&four, key), "child {key} seat matches");
+        }
+    }
+}

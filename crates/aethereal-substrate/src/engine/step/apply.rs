@@ -6,7 +6,7 @@ use super::super::buffers;
 use super::super::fold::{self, Fold, Folding};
 use super::super::gift;
 use super::super::plan::Whole;
-use super::super::{Done, Engine, Parcel, Seating, parity, part};
+use super::super::{Done, Engine, MOST_ASIDE, Parcel, Seating, parity, part};
 use crate::{BySeat, Context, Part, log};
 use aethereal_actor::{Above, Effect, Keeping, Runs, SeatNumber, Seated, Seats, SentAs, Stood, Table, pins};
 use aethereal_data::ActorPath;
@@ -23,8 +23,10 @@ impl Engine {
     /// Panics when a turn makes an actor under an id the table already holds (ADR-0008).
     pub fn apply_whole(&mut self, whole: Whole) {
         let Whole { arena, puts, lists } = whole;
-        for (part, _) in &self.packing.parts {
-            self.stats.measure(*part, &self.instances[*part]);
+        for index in 0..self.packing.parts.len() {
+            let part = self.packing.parts[index].0;
+            self.stats.measure(part, &self.instances[part]);
+            self.tune_aside(part);
         }
         self.take_in(lists, arena, puts);
         self.sweep_blobs();
@@ -250,6 +252,18 @@ impl Engine {
         self.stats.measure(part, &instances);
         self.instances[part] = instances;
         self.seats[part] = seats;
+        self.tune_aside(part);
+    }
+
+    /// Grows part `part`'s cross-part seat stash when its turns exhausted it during the step, capped at [`MOST_ASIDE`].
+    /// Depends only on `part`'s own spawn overflow, so placement stays identical across any worker count (ADR-0013).
+    fn tune_aside(&mut self, part: usize) {
+        let overflow = self.seats[part].overflow();
+        if overflow == 0 {
+            return;
+        }
+        let needed = self.aside[part].saturating_add(overflow);
+        self.aside[part] = needed.next_power_of_two().min(MOST_ASIDE);
     }
 
     /// Folds one turn's effects, emitted in `context`, into every view but the streams, and seats the children

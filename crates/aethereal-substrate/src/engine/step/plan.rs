@@ -8,7 +8,7 @@ use super::super::gift::Gifts;
 use super::super::outside;
 use super::super::plan::{self, Plan, Share, Split, Whole, Workers};
 use super::super::route::{Lists, Routes};
-use super::super::{ASIDE, Engine, Parcel, ROOTS, Reading, Room, SLICE_SPLITS, Seating, parity};
+use super::super::{Engine, Parcel, ROOTS, Reading, Room, SLICE_SPLITS, Seating, parity};
 use crate::watch::Notice;
 use crate::{BySeat, Clock, Part};
 use aethereal_actor::{Arena, Asked, Puts, Seats, Time, WallTime, pins};
@@ -327,7 +327,8 @@ impl Engine {
         let others = parts - 1;
         let mut offset = 0;
         let mut misses = 0;
-        while self.seats[part].aside() < ASIDE && misses < others {
+        let target = self.aside[part];
+        while self.seats[part].aside() < target && misses < others {
             offset = offset % others + 1;
             let other = (part + offset) % parts;
             if self.seated[other] < full {
