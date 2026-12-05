@@ -847,11 +847,6 @@ fn settle(harness: &mut Harness<Desk>) -> Vec<KindId> {
     }
 }
 
-/// How many of `jobs` are of `J`.
-fn count<J: Kind>(jobs: &[KindId]) -> usize {
-    jobs.iter().filter(|&&kind| kind == KindId::of::<J>()).count()
-}
-
 /// What to deploy: each view and reactor, by its name, from its bundle.
 #[derive(Default)]
 struct Deployment<'a> {

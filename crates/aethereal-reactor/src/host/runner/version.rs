@@ -1,16 +1,14 @@
-//! A version's way through its runner: its opening, its reads of the log, its folds and the reads between them, and
-//! its rounds of queries (ADR-0065, §6).
+//! A version's way through its runner: one-time opening on the compute runner, paged reads of the log folded inline on
+//! the runner's worker thread (reading cited artifacts from the journal), and inline query answering (ADR-0065, §6).
 
 use super::{
-    FetchingView, FoldingView, MOST_QUERIES_PER_ROUND, NextTurn, OpeningView, Order, PagingView, QueryingView, Read,
-    Role, Slot, Stage, Told, Version, ViewRunner, Waiting,
+    FetchingView, OpeningView, Order, PagingView, Read, Role, Slot, Stage, Told, Version, ViewRunner, Waiting,
 };
-use crate::ViewFaultReason;
-use crate::host::jobs::unpack;
-use crate::host::jobs::{FoldView, Folded, InstanceQueried, OpenView, Opened, QueryInstance, Replied, ResumeViewFold};
+use crate::host::executor::{LiveFold, LiveQuery, ViewInstance};
+use crate::host::jobs::{OpenView, Opened, unpack};
 use crate::host::mail::{Deploy, ViewQueried};
-use aethereal_actor::{Answered, Fault, Held, Turn, path};
-use aethereal_data::to_bytes;
+use crate::{ViewFaultReason, ViewFoldResume, ViewQueryReply};
+use aethereal_actor::{Answered, Fault, Handle, Turn, path};
 use aethereal_journal::{ArtifactRead, EntriesRead, Entry, Journal, ReadArtifact, ReadEntries, Seq};
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -64,66 +62,79 @@ impl ViewRunner {
         Ok(())
     }
 
-    /// Starts the work the version `role` names is free for, once it is home: a round of the queries waiting, for the
-    /// one serving, and otherwise a read of the log on towards its reach.
+    /// Runs the work the version `role` names is free for, once it is idle: for the serving version, answers any
+    /// waiting queries inline first, then pages the next batch of the log if behind its reach.
     pub(super) fn work(&mut self, role: Role, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if role == Role::Live && !self.queries.is_empty() {
+            self.drain_queries(turn)?;
+        }
+
         let target = self.reach();
-        let has_queries = role == Role::Live && !self.queries.is_empty();
         let Some(version) = self.slot(role) else {
             return Ok(());
         };
         let Stage::Idle { .. } = version.stage else {
             return Ok(());
         };
-        let is_caught_up = version.at >= target;
-
-        // A version serving with nothing to fold owes no batch: the next turn is the queries'.
-        let is_live = role == Role::Live;
-        if is_live && is_caught_up {
-            self.next_turn = NextTurn::Queries;
-        }
-
-        // Queries go ahead of the next batch, so a view catching up answers between its batches; but while it is behind
-        // a batch goes between any two rounds, so queries that keep coming never keep it from reaching its target.
-        let is_queries_turn = self.next_turn == NextTurn::Queries;
-        if has_queries && (is_caught_up || is_queries_turn) {
-            if !is_caught_up {
-                self.next_turn = NextTurn::Fold;
-            }
-            return self.query_round(turn);
-        }
-
-        if is_caught_up {
+        if version.at >= target {
             return Ok(());
         }
+
         self.page(role, turn)
     }
 
-    /// Hands the version serving, home, a round of the queries waiting: the first [`MOST_QUERIES_PER_ROUND`] of them,
-    /// in the order asked, the rest waiting for the rounds after.
-    fn query_round(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let most = self.config.view.most_fault_detail_bytes;
+    /// Answers every queued query directly in place against the idle serving instance. A query that halts the module
+    /// drops the instance, answers that query and all remaining queued queries `Faulted`, and fails the version
+    /// immediately.
+    fn drain_queries(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let most = usize::try_from(self.config.view.most_fault_detail_bytes).unwrap_or(usize::MAX);
         let Slot::Held(version) = &mut self.live else {
             return Ok(());
         };
         let Stage::Idle { .. } = version.stage else {
             return Ok(());
         };
-        let Stage::Idle { instance } = mem::replace(&mut version.stage, Stage::Faulted) else {
+        let at = version.at;
+        let Stage::Idle { mut instance } = mem::replace(&mut version.stage, Stage::Faulted) else {
             return Ok(());
         };
-        let count = self.queries.len().min(MOST_QUERIES_PER_ROUND);
-        let (held, queries): (Vec<_>, Vec<_>) =
-            self.queries.drain(..count).map(|Waiting { held, query }| (held, query)).unzip();
-        version.stage = Stage::Querying { held };
-        let generation = version.generation;
-        let view = turn.give(instance)?;
-        turn.run(&QueryInstance { view, queries, most_fault_detail_bytes: most }, &QueryingView { generation })?;
+
+        while let Some(Waiting { held, query }) = self.queries.pop_front() {
+            let query_bytes = turn.read(&query).to_vec();
+            let reply = turn.open(&mut instance)?.query(&query_bytes);
+            match reply {
+                LiveQuery::Reply(ViewQueryReply::Answer { kind_key, kind_id, payload }) => {
+                    let queried = turn.put(payload).map_or(ViewQueried::Faulted, |payload| ViewQueried::Answer {
+                        kind_key,
+                        kind_id,
+                        payload,
+                    });
+                    turn.answer(held, &queried)?;
+                }
+                LiveQuery::Reply(ViewQueryReply::Fault(detail)) => {
+                    let cut = String::from(&detail[..detail.floor_char_boundary(most)]);
+                    let queried =
+                        turn.put_utf8_owned(cut).map_or(ViewQueried::Faulted, |detail| ViewQueried::Fault { detail });
+                    turn.answer(held, &queried)?;
+                }
+                LiveQuery::Fault { reason, detail } => {
+                    let _ = turn.give(instance)?;
+                    turn.answer(held, &ViewQueried::Faulted)?;
+                    return self.fault(Role::Live, reason, at, &detail, turn);
+                }
+            }
+        }
+
+        if let Slot::Held(version) = &mut self.live {
+            version.stage = Stage::Idle { instance };
+        } else {
+            let _ = turn.give(instance)?;
+        }
 
         Ok(())
     }
 
-    /// Asks the journal for the next page of the log for the version `role` names, home, from where it has folded to.
+    /// Asks the journal for the next page of the log for the version `role` names, idle, from where it has folded to.
     fn page(&mut self, role: Role, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let limit = self.config.view.catchup_batch_size;
         let Some(version) = self.slot(role) else {
@@ -143,15 +154,7 @@ impl ViewRunner {
         Ok(())
     }
 
-    /// The version `role` names has folded a batch, or passed a page with nothing to fold: when it is the one serving,
-    /// the queries waiting go next.
-    fn batch_folded(&mut self, role: Role) {
-        if role == Role::Live {
-            self.next_turn = NextTurn::Queries;
-        }
-    }
-
-    /// The version `generation`'s opening was answered.
+    /// The version `generation`'s one-time opening on the compute runner was answered.
     pub(super) fn opened_view(
         &mut self,
         generation: u64,
@@ -166,6 +169,8 @@ impl ViewRunner {
                 let instance = turn.take(view)?;
                 if let Some(version) = self.slot(role) {
                     version.stage = Stage::Idle { instance };
+                } else {
+                    let _ = turn.give(instance)?;
                 }
                 Ok(())
             }
@@ -179,8 +184,8 @@ impl ViewRunner {
         }
     }
 
-    /// A page of the log was read for the version `generation`: the entries up to its reach of the kinds it
-    /// subscribes to are folded, and when there are none it has folded through the page at once.
+    /// A page of the log was read for the version `generation`: the entries up to its reach of the kinds it subscribes
+    /// to are folded directly in place on this worker thread.
     pub(super) fn page_read(
         &mut self,
         generation: u64,
@@ -188,7 +193,6 @@ impl ViewRunner {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let target = self.reach();
-        let most = self.config.view.most_fault_detail_bytes;
         let Some(role) = self.role(generation) else {
             return Ok(());
         };
@@ -218,7 +222,7 @@ impl ViewRunner {
                 turn,
             );
         };
-        let Stage::Paging { instance } = mem::replace(&mut version.stage, Stage::Faulted) else {
+        let Stage::Paging { mut instance } = mem::replace(&mut version.stage, Stage::Faulted) else {
             return Ok(());
         };
 
@@ -228,65 +232,60 @@ impl ViewRunner {
         if matching.is_empty() {
             version.at = through;
             version.stage = Stage::Idle { instance };
-            self.batch_folded(role);
             return Ok(());
         }
 
-        let Ok(entries) = turn.put(to_bytes(&matching)?) else {
-            version.stage = Stage::Idle { instance };
-            let at = version.at;
-            let detail = "the batch is larger than the engine's budget for blobs";
-            return self.fault(role, ViewFaultReason::Failed, at, detail, turn);
-        };
-        version.stage = Stage::Folding { through };
-        let view = turn.give(instance)?;
-        turn.run(&FoldView { view, entries, most_fault_detail_bytes: most }, &FoldingView { generation })?;
-
-        Ok(())
+        let folded = turn.open(&mut instance)?.fold_batch(matching);
+        self.apply_fold(role, instance, through, folded, turn)
     }
 
-    /// A fold of the version `generation`, or its resumption, took a step.
-    pub(super) fn fold_stepped(
+    /// Applies the outcome of an in-place fold or resumption, fanning out artifact reads directly to [`Journal`] when
+    /// needed and resuming inline if a read round is empty.
+    fn apply_fold(
         &mut self,
-        generation: u64,
-        answered: Answered<Folded>,
+        role: Role,
+        mut instance: Handle<ViewInstance>,
+        through: Seq,
+        mut folded: LiveFold,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(role) = self.role(generation) else {
-            return Ok(());
-        };
-        let Some(version) = self.slot(role) else {
-            return Ok(());
-        };
-        let (Stage::Folding { through } | Stage::Resuming { through }) = version.stage else {
-            return Ok(());
-        };
-        let at = version.at;
-
-        match answered {
-            Answered::Yes(Folded::Done { view }) => {
-                let instance = turn.take(view)?;
-                version.at = through;
-                version.stage = Stage::Idle { instance };
-                self.batch_folded(role);
-                Ok(())
-            }
-            Answered::Yes(Folded::NeedRead { fold, targets }) => {
-                let fold = turn.take(fold)?;
-                for (index, target) in targets.iter().enumerate() {
-                    let index = u32::try_from(index).unwrap_or(u32::MAX);
-                    turn.to(path::<Journal>(()))
-                        .ask(&ReadArtifact { digest: target.digest() }, &FetchingView { generation, index })?;
+        loop {
+            match folded {
+                LiveFold::Done => {
+                    if let Some(version) = self.slot(role) {
+                        version.at = through;
+                        version.stage = Stage::Idle { instance };
+                    } else {
+                        let _ = turn.give(instance)?;
+                    }
+                    return Ok(());
                 }
-                let slots = targets.iter().map(|_| Read::Waiting).collect();
-                version.stage = Stage::Reading { fold, through, targets, slots };
-                self.resume_when_read(role, turn)
+                LiveFold::Read(targets) if targets.is_empty() => {
+                    folded = turn.open(&mut instance)?.resume(ViewFoldResume::Artifacts(Vec::new()));
+                }
+                LiveFold::Read(targets) => {
+                    let Some(generation) = self.slot(role).map(|version| version.generation) else {
+                        let _ = turn.give(instance)?;
+                        return Ok(());
+                    };
+                    for (index, target) in targets.iter().enumerate() {
+                        let index = u32::try_from(index).unwrap_or(u32::MAX);
+                        turn.to(path::<Journal>(()))
+                            .ask(&ReadArtifact { digest: target.digest() }, &FetchingView { generation, index })?;
+                    }
+                    let slots = targets.iter().map(|_| Read::Waiting).collect();
+                    if let Some(version) = self.slot(role) {
+                        version.stage = Stage::Reading { instance, through, targets, slots };
+                    } else {
+                        let _ = turn.give(instance)?;
+                    }
+                    return Ok(());
+                }
+                LiveFold::Fault { reason, entry, detail } => {
+                    let _ = turn.give(instance)?;
+                    return self.fault(role, reason, entry, &detail, turn);
+                }
             }
-            Answered::Yes(Folded::Fault { reason, entry, detail }) => {
-                let detail = String::from_utf8_lossy(turn.read(&detail)).into_owned();
-                self.fault(role, reason, entry, &detail, turn)
-            }
-            Answered::No(_) => self.fault(role, ViewFaultReason::Failed, at, "the view's fold did not finish", turn),
         }
     }
 
@@ -336,101 +335,31 @@ impl ViewRunner {
         self.resume_when_read(role, turn)
     }
 
-    /// Resumes the fold of the version `role` names once every read of its round is answered.
+    /// Resumes the fold of the version `role` names in place once every read of its round is answered.
     fn resume_when_read(&mut self, role: Role, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let most = self.config.view.most_fault_detail_bytes;
         let Some(version) = self.slot(role) else {
             return Ok(());
         };
-        let Stage::Reading { slots, through, .. } = &version.stage else {
+        let Stage::Reading { slots, .. } = &version.stage else {
             return Ok(());
         };
         if slots.iter().any(|slot| matches!(slot, Read::Waiting)) {
             return Ok(());
         }
 
-        let through = *through;
-        let Stage::Reading { fold, slots, .. } = mem::replace(&mut version.stage, Stage::Resuming { through }) else {
+        let Stage::Reading { mut instance, through, slots, .. } = mem::replace(&mut version.stage, Stage::Faulted)
+        else {
             return Ok(());
         };
         let artifacts = slots
             .into_iter()
             .map(|slot| match slot {
-                Read::Found(payload) => Some(payload),
+                Read::Found(payload) => Some(turn.read(&payload).to_vec()),
                 Read::Missing | Read::Waiting => None,
             })
             .collect();
-        let generation = version.generation;
-        let fold = turn.give(fold)?;
-        turn.run(&ResumeViewFold { fold, artifacts, most_fault_detail_bytes: most }, &FoldingView { generation })?;
+        let folded = turn.open(&mut instance)?.resume(ViewFoldResume::Artifacts(artifacts));
 
-        Ok(())
+        self.apply_fold(role, instance, through, folded, turn)
     }
-
-    /// A round of queries of the version `generation` was answered: each query is answered in its order, and the
-    /// instance is home again. When a query halted the view, those before it are answered, it and those after it are
-    /// answered that the view faulted, and the version fails at once, its instance dropped with the job.
-    pub(super) fn answered(
-        &mut self,
-        generation: u64,
-        answered: Answered<InstanceQueried>,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Some(role) = self.role(generation) else {
-            return Ok(());
-        };
-        let Some(version) = self.slot(role) else {
-            return Ok(());
-        };
-        let at = version.at;
-        let Stage::Querying { .. } = version.stage else {
-            return Ok(());
-        };
-        let Answered::Yes(queried) = answered else {
-            return self.fault(role, ViewFaultReason::Failed, at, "the view's queries did not finish", turn);
-        };
-
-        match queried {
-            InstanceQueried::Done { view, replies } => {
-                let instance = turn.take(view)?;
-                let Stage::Querying { held } = mem::replace(&mut version.stage, Stage::Idle { instance }) else {
-                    return Ok(());
-                };
-                answer_round(held, replies, turn)
-            }
-            InstanceQueried::Faulted { answered, reason, detail } => {
-                // Faulted before the version fails, so its failure does not answer this round's queries again.
-                let Stage::Querying { held } = mem::replace(&mut version.stage, Stage::Faulted) else {
-                    return Ok(());
-                };
-                answer_round(held, answered, turn)?;
-                let detail = String::from_utf8_lossy(turn.read(&detail)).into_owned();
-                self.fault(role, reason, at, &detail, turn)
-            }
-        }
-    }
-}
-
-/// Answers each query `held` holds with its reply in `replies`, in order: one past the replies, whose round halted
-/// before it was answered, that the view faulted.
-fn answer_round(
-    held: Vec<Held<ViewQueried>>,
-    replies: Vec<Replied>,
-    turn: &mut Turn<'_, ViewRunner>,
-) -> Result<(), Fault> {
-    let mut replies = replies.into_iter();
-    for held in held {
-        let queried = match replies.next() {
-            Some(Replied::Answer { kind_key, kind_id, payload }) => ViewQueried::Answer { kind_key, kind_id, payload },
-            Some(Replied::Fault { detail }) => {
-                let detail = String::from_utf8_lossy(turn.read(&detail)).into_owned();
-                turn.put_utf8_owned(detail)
-                    .map_or_else(|_| ViewQueried::Faulted, |detail| ViewQueried::Fault { detail })
-            }
-            None => ViewQueried::Faulted,
-        };
-        turn.answer(held, &queried)?;
-    }
-
-    Ok(())
 }

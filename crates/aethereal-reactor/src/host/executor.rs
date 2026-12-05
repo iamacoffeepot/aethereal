@@ -1,10 +1,11 @@
 //! The host's executors, where views' and reactors' modules are compiled and run: services the host serves their jobs
 //! (ADR-0034, ADR-0065, §6).
 //!
-//! A view's instance and a fold suspended between its steps are owned as resources by the view's runner and stepped on
-//! the compute runner. A reactor bundle is compiled once on the compute runner into a shareable [`ReactorBundleCode`]
-//! resource, and each reaction runs as its own child actor directly on the engine's worker threads, owning its
-//! isolated store as a [`SuspendedReaction`] resource between reads and queries.
+//! Each view opens once on the compute runner into a [`ViewInstance`] resource owned by its [`ViewRunner`](crate::ViewRunner),
+//! which folds batches and answers queries directly in place on its worker thread. Each reactor bundle compiles once on
+//! the compute runner into a shareable [`ReactorBundleCode`] resource, and each reaction runs as its own child actor
+//! directly on the engine's worker threads, owning its isolated store as a [`SuspendedReaction`] resource between reads
+//! and queries.
 
 use crate::{
     ReactorFaultReason, ReactorResume, ReactorStart, ReactorStep, ViewFaultReason, ViewFoldResume, ViewName,
@@ -53,8 +54,7 @@ pub enum LiveQuery {
     },
 }
 
-/// A view's state as its executor keeps it, in a store of its own: the one value behind both [`ViewInstance`] and
-/// [`SuspendedViewFold`], which say which of its calls may be made (ADR-0065).
+/// A view's state as its executor keeps it, in a store of its own (ADR-0065).
 pub trait LiveView: Send + 'static {
     /// Folds the entries `entries`, those of the kinds the view subscribes to, in order.
     fn fold_batch(&mut self, entries: Vec<Entry>) -> LiveFold;
@@ -76,9 +76,9 @@ pub trait LiveView: Send + 'static {
     fn restore(&mut self, bytes: &[u8]) -> Result<(), FaultError>;
 }
 
-/// A view's instance, owned as a resource, between its folds: it folds a batch, answers queries, and snapshots and
-/// restores its state (ADR-0065). Let go anywhere, by its runner or with a job that does not hand it back, it is
-/// dropped, and with it its store.
+/// A view's instance, owned as a resource by its [`ViewRunner`](crate::ViewRunner): it folds batches, resumes reads,
+/// answers queries, and snapshots and restores its state directly on its runner's worker thread (ADR-0010, ADR-0065).
+/// Let go anywhere, it is dropped, and with it its store.
 pub struct ViewInstance(Box<dyn LiveView>);
 
 impl ViewInstance {
@@ -87,17 +87,22 @@ impl ViewInstance {
         Self(Box::new(view))
     }
 
-    /// Folds the entries `entries`, and answers with what that came to: the instance again once it is done, or the
-    /// fold suspended at its read, which owns the view until it is resumed.
+    /// Folds the entries `entries` in place: a [`LiveFold::Fault`] leaves the instance unfit to call again, so its
+    /// runner drops it immediately.
     #[must_use]
-    pub fn fold_batch(mut self, entries: Vec<Entry>) -> ViewFolded {
-        let fold = self.0.fold_batch(entries);
+    pub fn fold_batch(&mut self, entries: Vec<Entry>) -> LiveFold {
+        self.0.fold_batch(entries)
+    }
 
-        ViewFolded::of(self.0, fold)
+    /// Resumes a fold suspended at a read in place with `input`: a [`LiveFold::Fault`] leaves the instance unfit to
+    /// call again, so its runner drops it immediately.
+    #[must_use]
+    pub fn resume(&mut self, input: ViewFoldResume) -> LiveFold {
+        self.0.resume(input)
     }
 
     /// Answers the query whose bare bytes are `query`: a [`LiveQuery::Fault`] leaves the instance unfit to call again,
-    /// so it is dropped rather than queried or folded on.
+    /// so its runner drops it immediately.
     pub fn query(&mut self, query: &[u8]) -> LiveQuery {
         self.0.query(query)
     }
@@ -125,66 +130,10 @@ impl fmt::Debug for ViewInstance {
     }
 }
 
-/// A view's fold suspended at a read, owned as a resource: it owns the view, part-way through its batch, until it is
-/// resumed with the read's answer, so nothing queries state no fold finished (ADR-0010, ADR-0065).
-pub struct SuspendedViewFold(Box<dyn LiveView>);
-
-impl SuspendedViewFold {
-    /// Resumes the fold with `input`, the answer to its read, and answers with what that came to.
-    #[must_use]
-    pub fn resume(mut self, input: ViewFoldResume) -> ViewFolded {
-        let fold = self.0.resume(input);
-
-        ViewFolded::of(self.0, fold)
-    }
-}
-
-impl Resource for SuspendedViewFold {}
-
-impl fmt::Debug for SuspendedViewFold {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SuspendedViewFold")
-    }
-}
-
-/// What a fold of a batch, or its resumption, came to (ADR-0065).
-#[derive(Debug)]
-pub enum ViewFolded {
-    /// Every entry of the batch is folded: the instance, to fold or query again.
-    Done(ViewInstance),
-    /// The fold waits for these artifacts.
-    NeedRead {
-        /// The fold, suspended, owning the view.
-        fold: SuspendedViewFold,
-        /// The artifacts it reads.
-        targets: Vec<ErasedRef>,
-    },
-    /// The fold failed at `entry`. The view, whose state is no longer the fold of its entries, is dropped with it.
-    Fault {
-        /// Why.
-        reason: ViewFaultReason,
-        /// The entry it failed at.
-        entry: Seq,
-        /// What failed.
-        detail: String,
-    },
-}
-
-impl ViewFolded {
-    /// What `fold` makes of the view `view` it came from.
-    fn of(view: Box<dyn LiveView>, fold: LiveFold) -> Self {
-        match fold {
-            LiveFold::Read(targets) => Self::NeedRead { fold: SuspendedViewFold(view), targets },
-            LiveFold::Done => Self::Done(ViewInstance(view)),
-            LiveFold::Fault { reason, entry, detail } => Self::Fault { reason, entry, detail },
-        }
-    }
-}
-
 /// What a view may use: the fuel each call burns, and the memory its module may grow to (ADR-0065).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ViewLimits {
-    /// The fuel each call is given: a fold of a batch with its resumptions, or a round of queries.
+    /// The fuel each call is given: a fold of a batch with its resumptions, or a query.
     pub fuel_per_call: u64,
     /// The most bytes the view's linear memory grows to.
     pub memory_limit_bytes: usize,
@@ -208,8 +157,8 @@ pub enum OpenedView {
 /// with no import, within its [`ViewLimits`] (ADR-0065): natively, a WebAssembly runtime. A host serves it into the
 /// services its runners hand every job (ADR-0034); one that serves none opens no view.
 ///
-/// It is called from jobs on the compute runner, never from a step. A view it opens it answers as a [`ViewInstance`],
-/// which the view's runner owns from then on.
+/// It is called once per deployed view version from [`OpenView`](crate::OpenView) on the compute runner. A view it
+/// opens it answers as a [`ViewInstance`], which the view's runner owns and steps directly on its worker thread.
 pub trait ViewExecutor: Send + Sync + 'static {
     /// Opens the view `name` of the bundle `bundle_wasm`, whose digest is `bundle_digest`, within `limits`. The
     /// executor may keep what it compiles of the bundle by its digest.

@@ -1,25 +1,18 @@
-//! The jobs views' runners and the reactors' root make: each an executor's work, run on the compute runner (ADR-0018,
-//! ADR-0065, §6).
+//! The one-time compilation jobs views' runners and the reactors' root make on the compute runner (ADR-0018, ADR-0065,
+//! §6).
 //!
-//! A view's instance and a fold suspended at its read travel as resources between its runner and the compute runner.
-//! Reactor bundles compile once on the compute runner into a shareable [`ReactorBundleCode`] resource; individual
-//! reactions then execute on actor worker threads without compute jobs. A fault's detail travels as a blob, cut to its
-//! bound inside the job, so no detail is too long for the mail that carries it.
+//! Each deployed view version opens once via [`OpenView`] into a [`ViewInstance`] resource, and each reactor bundle
+//! compiles once via [`CompileReactorBundle`] into a shareable [`ReactorBundleCode`] resource. All steady-state view
+//! folds, view queries, and reaction steps execute directly on actor worker threads without compute jobs.
 
-use super::executor::{
-    LiveQuery, OpenedView, ReactorBundleCode, ReactorExecutor, SuspendedViewFold, ViewExecutor, ViewFolded,
-    ViewInstance, ViewLimits,
-};
-use crate::ViewQueryReply;
-use crate::{ReactorFaultReason, ViewFaultReason, ViewFoldResume, ViewName};
+use super::executor::{OpenedView, ReactorBundleCode, ReactorExecutor, ViewExecutor, ViewInstance, ViewLimits};
+use crate::{ReactorFaultReason, ViewFaultReason, ViewName};
 use aethereal_actor::{Bytes, Fault, Given, Job, Runner, Running};
-use aethereal_data::{Bound, Budget, DecodeError, Digest, KindId, KindKey, Plain, from_bytes};
+use aethereal_data::{Bound, Budget, DecodeError, Digest, Plain, from_bytes};
 use aethereal_journal::framing::BYTES_PER_WRITTEN;
-use aethereal_journal::{Entry, ErasedRef, Seq};
-use alloc::format;
 use alloc::vec::Vec;
 
-/// Opens the view `name` of the bundle `bundle_wasm`, whose digest is `bundle_digest`.
+/// Opens the view `name` of the bundle `bundle_wasm`, whose digest is `bundle_digest`, once on the compute runner.
 #[derive(Bound)]
 #[kind(name = "aether.reactor.open_view")]
 pub struct OpenView {
@@ -40,67 +33,6 @@ pub enum Opened {
     Ready { view: Given<ViewInstance> },
     /// It was not opened: its detail's UTF-8 bytes as a blob, cut to its bound.
     Fault { reason: ViewFaultReason, detail: Bytes },
-}
-
-/// Folds the entries `entries`, plain bytes of a `Vec<Entry>`, into the view `view`.
-#[derive(Bound)]
-#[kind(name = "aether.reactor.fold_view")]
-pub struct FoldView {
-    pub view: Given<ViewInstance>,
-    pub entries: Bytes,
-    pub most_fault_detail_bytes: u32,
-}
-
-/// Resumes the fold `fold` with the plain bytes of each artifact it read, in its order: none for one the journal
-/// lacks.
-#[derive(Bound)]
-#[kind(name = "aether.reactor.resume_view_fold")]
-pub struct ResumeViewFold {
-    pub fold: Given<SuspendedViewFold>,
-    pub artifacts: Vec<Option<Bytes>>,
-    pub most_fault_detail_bytes: u32,
-}
-
-/// What a fold, or its resumption, came to, as mail carries it.
-#[derive(Bound)]
-#[kind(name = "aether.reactor.view_folded")]
-pub enum Folded {
-    /// The batch is folded: the instance, home again.
-    Done { view: Given<ViewInstance> },
-    /// The fold waits for these artifacts.
-    NeedRead { fold: Given<SuspendedViewFold>, targets: Vec<ErasedRef> },
-    /// The fold failed at `entry`: its detail's UTF-8 bytes as a blob, cut to its bound.
-    Fault { reason: ViewFaultReason, entry: Seq, detail: Bytes },
-}
-
-/// Answers each of `queries`, the bare bytes of a query each, in order, from the view `view`.
-#[derive(Bound)]
-#[kind(name = "aether.reactor.query_instance")]
-pub struct QueryInstance {
-    pub view: Given<ViewInstance>,
-    pub queries: Vec<Bytes>,
-    pub most_fault_detail_bytes: u32,
-}
-
-/// What a [`QueryInstance`] came to, as mail carries it.
-#[derive(Bound)]
-#[kind(name = "aether.reactor.instance_queried")]
-pub enum InstanceQueried {
-    /// Every query is answered, in its order: the instance, home again.
-    Done { view: Given<ViewInstance>, replies: Vec<Replied> },
-    /// A query halted the view, after those `answered`, in their order: the instance, whose state may be half-changed,
-    /// is dropped with the job, and its detail's UTF-8 bytes travel as a blob, cut to its bound.
-    Faulted { answered: Vec<Replied>, reason: ViewFaultReason, detail: Bytes },
-}
-
-/// A view's answer to one query, as mail carries it: a [`ViewQueryReply`] whose bytes travel as blobs.
-#[derive(Debug, Clone, PartialEq, Eq, Bound)]
-#[kind(name = "aether.reactor.replied")]
-pub enum Replied {
-    /// The answer, of this kind, its bare bytes.
-    Answer { kind_key: KindKey, kind_id: KindId, payload: Bytes },
-    /// The view refused the query: its detail's UTF-8 bytes, cut to its bound.
-    Fault { detail: Bytes },
 }
 
 /// Compiles the reactor bundle `bundle_wasm`, whose digest is `bundle_digest`, once on the compute runner.
@@ -149,64 +81,6 @@ impl Job for OpenView {
     }
 }
 
-impl Job for FoldView {
-    const RUNNER: Runner = Runner::Compute;
-    type Done = Folded;
-
-    async fn run(self, job: &mut Running) -> Result<Folded, Fault> {
-        let view = job.take(self.view)?;
-        let folded = match unpack::<Vec<Entry>>(job.read(&self.entries)) {
-            Ok(entries) => view.fold_batch(entries),
-            // Entries that do not read drop the view here, with the job.
-            Err(error) => ViewFolded::Fault {
-                reason: ViewFaultReason::Failed,
-                entry: Seq::ZERO,
-                detail: format!("the batch does not read: {error}"),
-            },
-        };
-
-        Ok(folded_mail(folded, self.most_fault_detail_bytes, job))
-    }
-}
-
-/// It resumes the fold it was given directly: the fold is what its executor left, and needs nothing else of it.
-impl Job for ResumeViewFold {
-    const RUNNER: Runner = Runner::Compute;
-    type Done = Folded;
-
-    async fn run(self, job: &mut Running) -> Result<Folded, Fault> {
-        let fold = job.take(self.fold)?;
-        let artifacts =
-            self.artifacts.iter().map(|artifact| artifact.as_ref().map(|bytes| job.read(bytes).to_vec())).collect();
-        let folded = fold.resume(ViewFoldResume::Artifacts(artifacts));
-
-        Ok(folded_mail(folded, self.most_fault_detail_bytes, job))
-    }
-}
-
-impl Job for QueryInstance {
-    const RUNNER: Runner = Runner::Compute;
-    type Done = InstanceQueried;
-
-    async fn run(self, job: &mut Running) -> Result<InstanceQueried, Fault> {
-        let most = self.most_fault_detail_bytes;
-        let mut view = job.take(self.view)?;
-        let mut replies = Vec::with_capacity(self.queries.len());
-        for query in &self.queries {
-            match view.query(job.read(query)) {
-                LiveQuery::Reply(reply) => replies.push(replied(reply, most, job)),
-                // The queries after the one that halted are never put to a view whose state may be half-changed.
-                LiveQuery::Fault { reason, detail } => {
-                    let detail = job.put(cut(&detail, most));
-                    return Ok(InstanceQueried::Faulted { answered: replies, reason, detail });
-                }
-            }
-        }
-
-        Ok(InstanceQueried::Done { view: job.hand(view), replies })
-    }
-}
-
 impl Job for CompileReactorBundle {
     const RUNNER: Runner = Runner::Compute;
     type Done = ReactorBundleCompiled;
@@ -226,27 +100,6 @@ impl Job for CompileReactorBundle {
         };
 
         Ok(compiled)
-    }
-}
-
-/// `folded` as mail carries it, its resources handed and a fault's detail cut to `most` bytes.
-fn folded_mail(folded: ViewFolded, most: u32, job: &mut Running) -> Folded {
-    match folded {
-        ViewFolded::Done(view) => Folded::Done { view: job.hand(view) },
-        ViewFolded::NeedRead { fold, targets } => Folded::NeedRead { fold: job.hand(fold), targets },
-        ViewFolded::Fault { reason, entry, detail } => {
-            Folded::Fault { reason, entry, detail: job.put(cut(&detail, most)) }
-        }
-    }
-}
-
-/// `reply` as mail carries it, a fault's detail cut to `most` bytes.
-fn replied(reply: ViewQueryReply, most: u32, job: &mut Running) -> Replied {
-    match reply {
-        ViewQueryReply::Answer { kind_key, kind_id, payload } => {
-            Replied::Answer { kind_key, kind_id, payload: job.put(payload) }
-        }
-        ViewQueryReply::Fault(detail) => Replied::Fault { detail: job.put(cut(&detail, most)) },
     }
 }
 
