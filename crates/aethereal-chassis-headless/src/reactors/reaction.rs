@@ -5,7 +5,7 @@
 use super::bundle::{REACT_RESUME, REACT_START, REACTOR, Reactors, compile_reactors};
 use crate::wasm::{Allocation, Boundary, Halt, HaltReason, Modules, Unstarted, engine, memory_bound};
 use aethereal_data::{Digest, Plain};
-use aethereal_reactor::{
+use aethereal_mobius_reactor::{
     CompiledReactorBundle, ReactionLimits, ReactorBundleCode, ReactorExecutionStep, ReactorExecutor,
     ReactorFaultReason, ReactorResume, ReactorSettings, ReactorStart, ReactorStep, SuspendedReaction, SuspendedReactor,
 };

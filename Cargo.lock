@@ -126,7 +126,6 @@ dependencies = [
  "aethereal-actor",
  "aethereal-chassis-headless",
  "aethereal-data",
- "aethereal-effects",
  "aethereal-files",
  "aethereal-git",
  "aethereal-guest-echo",
@@ -134,14 +133,15 @@ dependencies = [
  "aethereal-guest-reactor",
  "aethereal-guest-view",
  "aethereal-http",
- "aethereal-journal",
  "aethereal-library",
  "aethereal-link",
  "aethereal-mcp",
+ "aethereal-mobius-effects",
+ "aethereal-mobius-journal",
+ "aethereal-mobius-program",
+ "aethereal-mobius-reactor",
  "aethereal-pace",
  "aethereal-process",
- "aethereal-program",
- "aethereal-reactor",
  "aethereal-secrets",
  "aethereal-sessions",
  "aethereal-store",
@@ -180,21 +180,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "aethereal-effects"
-version = "0.1.0"
-dependencies = [
- "aethereal-actor",
- "aethereal-data",
- "aethereal-http",
- "aethereal-journal",
- "aethereal-program",
- "aethereal-secrets",
- "aethereal-substrate",
- "aethereal-tcp",
- "aethereal-tls",
 ]
 
 [[package]]
@@ -237,9 +222,9 @@ name = "aethereal-guest-program"
 version = "0.0.0"
 dependencies = [
  "aethereal-data",
- "aethereal-effects",
- "aethereal-journal",
- "aethereal-program",
+ "aethereal-mobius-effects",
+ "aethereal-mobius-journal",
+ "aethereal-mobius-program",
 ]
 
 [[package]]
@@ -249,9 +234,9 @@ dependencies = [
  "aethereal-data",
  "aethereal-guest-program",
  "aethereal-guest-view",
- "aethereal-journal",
- "aethereal-program",
- "aethereal-reactor",
+ "aethereal-mobius-journal",
+ "aethereal-mobius-program",
+ "aethereal-mobius-reactor",
 ]
 
 [[package]]
@@ -260,9 +245,9 @@ version = "0.0.0"
 dependencies = [
  "aethereal-data",
  "aethereal-guest-program",
- "aethereal-journal",
- "aethereal-program",
- "aethereal-reactor",
+ "aethereal-mobius-journal",
+ "aethereal-mobius-program",
+ "aethereal-mobius-reactor",
 ]
 
 [[package]]
@@ -296,15 +281,6 @@ dependencies = [
  "aethereal-substrate",
  "aethereal-tcp",
  "aethereal-tools",
-]
-
-[[package]]
-name = "aethereal-journal"
-version = "0.1.0"
-dependencies = [
- "aethereal-actor",
- "aethereal-data",
- "aethereal-substrate",
 ]
 
 [[package]]
@@ -373,6 +349,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "aethereal-mobius-effects"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-data",
+ "aethereal-http",
+ "aethereal-mobius-journal",
+ "aethereal-mobius-program",
+ "aethereal-secrets",
+ "aethereal-substrate",
+ "aethereal-tcp",
+ "aethereal-tls",
+]
+
+[[package]]
+name = "aethereal-mobius-journal"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-data",
+ "aethereal-substrate",
+]
+
+[[package]]
+name = "aethereal-mobius-program"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-data",
+ "aethereal-mobius-journal",
+ "aethereal-substrate",
+]
+
+[[package]]
+name = "aethereal-mobius-reactor"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-data",
+ "aethereal-mobius-journal",
+ "aethereal-mobius-program",
+ "aethereal-substrate",
+]
+
+[[package]]
 name = "aethereal-overlay"
 version = "0.1.0"
 dependencies = [
@@ -414,27 +435,6 @@ dependencies = [
  "aethereal-actor",
  "aethereal-data",
  "aethereal-tcp",
-]
-
-[[package]]
-name = "aethereal-program"
-version = "0.1.0"
-dependencies = [
- "aethereal-actor",
- "aethereal-data",
- "aethereal-journal",
- "aethereal-substrate",
-]
-
-[[package]]
-name = "aethereal-reactor"
-version = "0.1.0"
-dependencies = [
- "aethereal-actor",
- "aethereal-data",
- "aethereal-journal",
- "aethereal-program",
- "aethereal-substrate",
 ]
 
 [[package]]

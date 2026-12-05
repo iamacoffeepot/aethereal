@@ -5,9 +5,9 @@ use super::WasmExecutor;
 use crate::wasm::handmade::{self, Function};
 use aethereal_data::{Budget, Digest, Encode, Kind, Plain, from_bytes, to_bytes};
 use aethereal_guest_program::{Double, Doubled, Number, Numbers, Report, Sum, SumRefs};
-use aethereal_journal::{Batch, ErasedRef, Journaled, Ref};
-use aethereal_program::section::{self, Declared};
-use aethereal_program::{
+use aethereal_mobius_journal::{Batch, ErasedRef, Journaled, Ref};
+use aethereal_mobius_program::section::{self, Declared};
+use aethereal_mobius_program::{
     DriverSettings, ExecutionLimits, ExecutionStep, Executor, FaultReason, Program, ResumeInput, SECTION_NAME,
     StartRequest,
 };

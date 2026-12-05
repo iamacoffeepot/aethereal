@@ -6,7 +6,7 @@ use super::blobs::Blobs;
 use super::tables::{DATABASE, head, number, plain, sql};
 use crate::blocking::Deliver;
 use aethereal_data::{Digest, KindId, KindName, SchemaNodes, to_bytes};
-use aethereal_journal::{Cause, Entry, EntryPage, ErasedRef, Found, KindSchema, Seq, Stored, Unkept};
+use aethereal_mobius_journal::{Cause, Entry, EntryPage, ErasedRef, Found, KindSchema, Seq, Stored, Unkept};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

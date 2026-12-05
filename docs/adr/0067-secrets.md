@@ -219,7 +219,7 @@ pub struct DeleteSecret { pub name: SecretName }
 
 - **No `ReadSecret` handler:** No actor — native or guest — can send mail asking `Secrets` for secret bytes.
 - **Off-step `Runner::Io` execution:** Every `Secrets` handler delegates to a `Runner::Io` job calling `job.service::<dyn SecretStore>()`, holding zero secret bytes in `Secrets`'s actor state.
-- **In-memory test backend (`memory` feature):** `MemorySecretStore` (behind `#[cfg(feature = "memory")]`, mirroring `aethereal-journal/memory`) implements `SecretStore` with zero crypto or disk I/O for millisecond `aethereal-substrate` harness tests.
+- **In-memory test backend (`memory` feature):** `MemorySecretStore` (behind `#[cfg(feature = "memory")]`, mirroring `aethereal-mobius-journal/memory`) implements `SecretStore` with zero crypto or disk I/O for millisecond `aethereal-substrate` harness tests.
 
 ### 4. Native backend (`crates/aethereal-chassis-headless/src/secrets/`)
 

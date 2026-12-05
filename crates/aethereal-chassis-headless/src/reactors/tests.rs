@@ -6,11 +6,11 @@ use crate::wasm::handmade::{self, Function};
 use aethereal_data::{Bare, Budget, Decode, Digest, Encode, Kind, KindId, Reader, Writer};
 use aethereal_guest_reactor::{Echo, Ping, Pong};
 use aethereal_guest_view::{Bump, Hoarding, LEDGER, Ledger, Panicking, Poke, Spinning, Total, Totalled};
-use aethereal_journal::framing::BYTES_PER_WRITTEN;
-use aethereal_journal::{Batch, Cause, Entry, Journaled, Seq};
-use aethereal_program::decode;
-use aethereal_reactor::section::{reactor, view};
-use aethereal_reactor::{
+use aethereal_mobius_journal::framing::BYTES_PER_WRITTEN;
+use aethereal_mobius_journal::{Batch, Cause, Entry, Journaled, Seq};
+use aethereal_mobius_program::decode;
+use aethereal_mobius_reactor::section::{reactor, view};
+use aethereal_mobius_reactor::{
     DeclaredReactor, DeclaredView, LiveFold, LiveQuery, OpenedView, REACTOR_SECTION_NAME, ReactionLimits, Reactor,
     ReactorExecutionStep, ReactorExecutor, ReactorFaultReason, ReactorName, ReactorNeed, ReactorResume,
     ReactorSettings, ReactorStart, VIEW_SECTION_NAME, View, ViewExecutor, ViewFaultReason, ViewInstance, ViewLimits,

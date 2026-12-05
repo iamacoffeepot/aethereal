@@ -4,9 +4,9 @@
 //! never sees (ADR-0064, ADR-0067).
 
 use aethereal_data::{Plain, Str};
-use aethereal_effects::https::{HttpsAuth, HttpsEnv, HttpsMethod, HttpsOutcome, HttpsRequest};
-use aethereal_journal::Ref;
-use aethereal_program::{Env, FaultError, Program, ProgramName, Pure, Sampled};
+use aethereal_mobius_effects::https::{HttpsAuth, HttpsEnv, HttpsMethod, HttpsOutcome, HttpsRequest};
+use aethereal_mobius_journal::Ref;
+use aethereal_mobius_program::{Env, FaultError, Program, ProgramName, Pure, Sampled};
 use core::hint::black_box;
 
 /// A program's input: one number.
@@ -279,4 +279,15 @@ impl Program for HttpsProbe {
 }
 
 #[cfg(feature = "bundle")]
-aethereal_program::bundle!(Double, SumRefs, Orphan, Spin, Oom, PanicTrap, SampledEcho, Verbose, ClockEcho, HttpsProbe);
+aethereal_mobius_program::bundle!(
+    Double,
+    SumRefs,
+    Orphan,
+    Spin,
+    Oom,
+    PanicTrap,
+    SampledEcho,
+    Verbose,
+    ClockEcho,
+    HttpsProbe
+);

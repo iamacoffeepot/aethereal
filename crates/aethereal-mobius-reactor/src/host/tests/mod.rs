@@ -1,0 +1,1035 @@
+//! The reactors' root and its views' runners, on a desk whose jobs run inline over the journal's in-memory vault and
+//! executors that replay each view and reaction through the guest's own runners, but those the test holds back to let
+//! go in its own time (ADR-0036, ADR-0065).
+
+mod barrier;
+mod deploy;
+mod faults;
+mod rounds;
+mod views;
+mod warmup;
+
+use super::*;
+use crate::exchange::{from_bare, to_bare};
+use crate::samples::{Note, Notes, Posted, Tally, Totaled, Totals, module, staged};
+use crate::section::reactor::DeclaredReactor;
+use crate::section::view::DeclaredView;
+use crate::section::{reactor, view};
+use crate::{
+    REACTOR_SECTION_NAME, Reactor, ReactorEnv, ReactorFault, ReactorFaultReason, ReactorName, ReactorRef,
+    ReactorResume, ReactorRun, ReactorSet, ReactorStart, VIEW_SECTION_NAME, View, ViewEnv, ViewFault, ViewFaultReason,
+    ViewFoldResume, ViewFoldStep, ViewName, ViewQueryReply, ViewRef, ViewRun,
+};
+use aethereal_actor::{ActorRef, Answered, JobId, JobType, Service, Services, Table};
+use aethereal_data::{Bare, Budget, Decode, Digest, Encode, Kind, KindId, KindKey, Plain, from_bytes, to_bytes};
+use aethereal_mobius_journal::memory::Memory;
+use aethereal_mobius_journal::{
+    Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, Head, Journal, JournalSettings, Journaled, ReadEntries,
+    Ref, Seq, Symbol, Vault,
+};
+use aethereal_mobius_program::{FaultError, ProgramName, ProgramRef, decode};
+use aethereal_substrate::harness::{Asked, Harness, Jobbed, Steps, Unheard, desk};
+use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, Jobs, Taken, Unbuilt};
+use alloc::boxed::Box;
+use alloc::collections::{BTreeMap, VecDeque};
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+desk!(
+    /// A desk that keeps nothing: its jobs are run by the runner the test sets on its engine.
+    struct Desk(());
+);
+
+/// The journal begun as a host begins it, its vault served by the runner the test sets.
+impl Bootstrap<Desk> for Journal {
+    const SECTION: &'static str = "journal";
+    type Settings = JournalSettings;
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap(
+        settings: JournalSettings,
+        (): (),
+        cx: &mut Bootstrapping<'_, Desk, Self>,
+    ) -> Result<(), Unbuilt> {
+        cx.begin(&(), settings.config())?;
+
+        Ok(())
+    }
+}
+
+/// The reactors' root begun as a host begins it, its executors served by the runner the test sets.
+impl Bootstrap<Desk> for Reactors {
+    const SECTION: &'static str = "reactors";
+    type Settings = ReactorSettings;
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap(
+        settings: ReactorSettings,
+        (): (),
+        cx: &mut Bootstrapping<'_, Desk, Self>,
+    ) -> Result<(), Unbuilt> {
+        let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
+        cx.begin(&(), config)?;
+
+        Ok(())
+    }
+}
+
+/// A number added to a sum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor.bump")]
+pub struct Bump {
+    pub by: u32,
+}
+
+/// A number a reactor answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor.ping")]
+pub struct Ping {
+    pub value: u32,
+}
+
+/// A reactor's answer to a [`Ping`]: its number, and the sum it saw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor.pong")]
+pub struct Pong {
+    pub value: u32,
+    pub seen: u64,
+}
+
+/// A reactor's word that it ran, in its version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor.ack")]
+pub struct Ack {
+    pub version: u32,
+}
+
+/// An order to act on the notes `notes`, requesting a program of `bundle`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor.order")]
+pub struct Order {
+    pub bundle: Ref<Blob>,
+    pub notes: Ref<Notes>,
+}
+
+/// A sum's query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor.total")]
+pub struct Total;
+
+/// A sum's answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor.totalled")]
+pub struct Totalled {
+    pub total: u64,
+}
+
+/// The view every version of the sum is.
+const SUM: ViewName = ViewName::new("sum");
+
+/// Folds each bump, times `SCALE`: each version of the sum scales by its own, so an answer says which version gave it.
+#[derive(Default)]
+pub struct Sum<const SCALE: u64> {
+    total: u64,
+}
+
+impl<const SCALE: u64> View for Sum<SCALE> {
+    const NAME: ViewName = SUM;
+    // A bundle is its bytes: each version says what it does, so no two versions' bundles are one.
+    const DOC: &'static str = match SCALE {
+        1 => "Sums every bump.",
+        10 => "Sums every bump, times ten.",
+        _ => "Sums every bump, times a hundred.",
+    };
+    const SUBSCRIBES: &'static [KindKey] = &[Bump::KEY];
+
+    type Query = Total;
+    type Answer = Totalled;
+
+    async fn fold(&mut self, entry: &Entry, _: &mut ViewEnv) -> Result<(), FaultError> {
+        let Bump { by } = decoded::<Bump>(entry)?;
+        self.total += u64::from(by) * SCALE;
+        Ok(())
+    }
+
+    fn query(&self, _: &Total) -> Result<Totalled, FaultError> {
+        Ok(Totalled { total: self.total })
+    }
+}
+
+/// The bytes of the detail a long fault gives: more than a turn reads into one piece of mail, and fewer than a fault's
+/// detail keeps by default.
+const VERBOSE_BYTES: usize = 2500;
+
+/// A detail of `VERBOSE_BYTES`, in two-byte characters.
+fn verbose_detail() -> String {
+    "é".repeat(VERBOSE_BYTES / "é".len())
+}
+
+/// A sum that fails on its first bump, saying why at length.
+#[derive(Default)]
+pub struct Broken;
+
+impl View for Broken {
+    const NAME: ViewName = SUM;
+    const DOC: &'static str = "Fails on every bump.";
+    const SUBSCRIBES: &'static [KindKey] = &[Bump::KEY];
+
+    type Query = Total;
+    type Answer = Totalled;
+
+    async fn fold(&mut self, _: &Entry, _: &mut ViewEnv) -> Result<(), FaultError> {
+        Err(FaultError::new(verbose_detail()))
+    }
+
+    fn query(&self, _: &Total) -> Result<Totalled, FaultError> {
+        Ok(Totalled { total: 0 })
+    }
+}
+
+/// A query of the brittle view: one it answers, or one that breaks it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor.probe")]
+pub enum Probe {
+    /// Read its sum.
+    Read,
+    /// Break it.
+    Crack,
+}
+
+/// The view whose refusal of a query the executor makes a halt, as a trap in its module would be.
+const BRITTLE: ViewName = ViewName::new("brittle");
+
+/// Sums each bump, and refuses a [`Probe::Crack`]: its executor halts on that refusal.
+#[derive(Default)]
+pub struct Brittle {
+    total: u64,
+}
+
+impl View for Brittle {
+    const NAME: ViewName = BRITTLE;
+    const SUBSCRIBES: &'static [KindKey] = &[Bump::KEY];
+
+    type Query = Probe;
+    type Answer = Totalled;
+
+    async fn fold(&mut self, entry: &Entry, _: &mut ViewEnv) -> Result<(), FaultError> {
+        let Bump { by } = decoded::<Bump>(entry)?;
+        self.total += u64::from(by);
+        Ok(())
+    }
+
+    fn query(&self, probe: &Probe) -> Result<Totalled, FaultError> {
+        match probe {
+            Probe::Read => Ok(Totalled { total: self.total }),
+            Probe::Crack => Err(FaultError::new("cracked")),
+        }
+    }
+}
+
+/// A view no bundle deploys: what a reactor queries that reads a view not there.
+#[derive(Default)]
+pub struct Ghost;
+
+impl View for Ghost {
+    const NAME: ViewName = ViewName::new("ghost");
+    const SUBSCRIBES: &'static [KindKey] = &[];
+
+    type Query = Total;
+    type Answer = Totalled;
+
+    async fn fold(&mut self, _: &Entry, _: &mut ViewEnv) -> Result<(), FaultError> {
+        Ok(())
+    }
+
+    fn query(&self, _: &Total) -> Result<Totalled, FaultError> {
+        Ok(Totalled { total: 0 })
+    }
+}
+
+/// Answers each ping with the sum it sees, plus `OFFSET`: each version adds its own, so a pong says which version made
+/// it, and from which version of the sum.
+#[derive(Default)]
+pub struct Watch<const OFFSET: u64>;
+
+impl<const OFFSET: u64> Reactor for Watch<OFFSET> {
+    const NAME: ReactorName = ReactorName::new("watch");
+    const SUBSCRIBES: &'static [KindKey] = &[Ping::KEY];
+    const READS: &'static [ViewName] = &[SUM];
+
+    async fn react(&self, entry: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+        let Ping { value } = decoded::<Ping>(entry)?;
+        let Totalled { total } = env.query::<Sum<1>>(&Total).await?;
+        Ok(env.emit(&Pong { value, seen: total + OFFSET })?)
+    }
+}
+
+/// Acknowledges each ping in its version, reading no view.
+#[derive(Default)]
+pub struct Other<const VERSION: u32>;
+
+impl<const VERSION: u32> Reactor for Other<VERSION> {
+    const NAME: ReactorName = ReactorName::new("other");
+    const SUBSCRIBES: &'static [KindKey] = &[Ping::KEY];
+    const READS: &'static [ViewName] = &[];
+
+    async fn react(&self, _: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+        Ok(env.emit(&Ack { version: VERSION })?)
+    }
+}
+
+/// The symbol of the head the busy reactor moves.
+const LAST: Symbol = Symbol::new("busy/last");
+
+/// Acts on each order: reads its notes, asks both views, and stages a note of their sum, which it emits a pong of,
+/// requests a program on, and moves a head to.
+#[derive(Default)]
+pub struct Busy;
+
+impl Reactor for Busy {
+    const NAME: ReactorName = ReactorName::new("busy");
+    const SUBSCRIBES: &'static [KindKey] = &[Order::KEY];
+    const READS: &'static [ViewName] = &[Tally::NAME, SUM];
+
+    async fn react(&self, entry: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+        let Order { bundle, notes } = decoded::<Order>(entry)?;
+        let notes = env.read(notes).await?;
+        let tallied = env.query::<Tally>(&Totals).await?;
+        let Totalled { total } = env.query::<Sum<1>>(&Total).await?;
+        let seen = u64::from(tallied.total) + total;
+        let count = u32::try_from(notes.notes.len()).unwrap_or(u32::MAX);
+        let note = env.stage(&Note { text: count })?;
+        env.emit(&Pong { value: count, seen })?;
+        env.request_erased(ProgramRef { bundle, name: ProgramName::new("double") }, note.erase())?;
+        Ok(env.move_head(Head::new(LAST), note)?)
+    }
+}
+
+/// Answers each ping with another, one greater, which it answers again: a loop.
+#[derive(Default)]
+pub struct Looper;
+
+impl Reactor for Looper {
+    const NAME: ReactorName = ReactorName::new("loop");
+    const SUBSCRIBES: &'static [KindKey] = &[Ping::KEY];
+    const READS: &'static [ViewName] = &[];
+
+    async fn react(&self, entry: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+        let Ping { value } = decoded::<Ping>(entry)?;
+        Ok(env.emit(&Ping { value: value + 1 })?)
+    }
+}
+
+/// Queries the sum, which its manifest does not read.
+#[derive(Default)]
+pub struct Nosy;
+
+impl Reactor for Nosy {
+    const NAME: ReactorName = ReactorName::new("nosy");
+    const SUBSCRIBES: &'static [KindKey] = &[Ping::KEY];
+    const READS: &'static [ViewName] = &[];
+
+    async fn react(&self, _: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+        env.query::<Sum<1>>(&Total).await?;
+        Ok(())
+    }
+}
+
+/// Queries a view it reads that is not deployed.
+#[derive(Default)]
+pub struct Haunted;
+
+impl Reactor for Haunted {
+    const NAME: ReactorName = ReactorName::new("haunted");
+    const SUBSCRIBES: &'static [KindKey] = &[Ping::KEY];
+    const READS: &'static [ViewName] = &[Ghost::NAME];
+
+    async fn react(&self, _: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+        env.query::<Ghost>(&Total).await?;
+        Ok(())
+    }
+}
+
+/// Emits three acknowledgements.
+#[derive(Default)]
+pub struct Greedy;
+
+impl Reactor for Greedy {
+    const NAME: ReactorName = ReactorName::new("greedy");
+    const SUBSCRIBES: &'static [KindKey] = &[Ping::KEY];
+    const READS: &'static [ViewName] = &[];
+
+    async fn react(&self, _: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+        for version in 0..3 {
+            env.emit(&Ack { version })?;
+        }
+        Ok(())
+    }
+}
+
+/// Stages a note no event cites.
+#[derive(Default)]
+pub struct Orphan;
+
+impl Reactor for Orphan {
+    const NAME: ReactorName = ReactorName::new("orphan");
+    const SUBSCRIBES: &'static [KindKey] = &[Ping::KEY];
+    const READS: &'static [ViewName] = &[];
+
+    async fn react(&self, _: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+        env.stage(&Note { text: 1 })?;
+        Ok(env.emit(&Ack { version: 0 })?)
+    }
+}
+
+/// Emits an advance, which only its host records.
+#[derive(Default)]
+pub struct Forger;
+
+impl Reactor for Forger {
+    const NAME: ReactorName = ReactorName::new("forger");
+    const SUBSCRIBES: &'static [KindKey] = &[Ping::KEY];
+    const READS: &'static [ViewName] = &[];
+
+    async fn react(&self, entry: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+        Ok(env.emit(&crate::ReactorAdvanced { reactor: Self::NAME, through: entry.seq })?)
+    }
+}
+
+/// Fails, saying why at length.
+#[derive(Default)]
+pub struct Verbose;
+
+impl Reactor for Verbose {
+    const NAME: ReactorName = ReactorName::new("verbose");
+    const SUBSCRIBES: &'static [KindKey] = &[Ping::KEY];
+    const READS: &'static [ViewName] = &[];
+
+    async fn react(&self, _: &Entry, _: &mut ReactorEnv) -> Result<(), FaultError> {
+        Err(FaultError::new(verbose_detail()))
+    }
+}
+
+/// Declared to the root as any reactor is: its reaction is the executor's, which runs out of the resource its name
+/// says, `R`.
+#[derive(Default)]
+pub struct Exhausted<const R: u8>;
+
+/// The reactors whose reactions the executor fails, by the reason each stands for.
+const STARVED: u8 = 0;
+const BLOATED: u8 = 1;
+const TRAPPED: u8 = 2;
+
+impl<const R: u8> Reactor for Exhausted<R> {
+    const NAME: ReactorName = match R {
+        STARVED => ReactorName::new("starved"),
+        BLOATED => ReactorName::new("bloated"),
+        _ => ReactorName::new("trapped"),
+    };
+    const SUBSCRIBES: &'static [KindKey] = &[Ping::KEY];
+    const READS: &'static [ViewName] = &[];
+
+    async fn react(&self, _: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+        Ok(env.emit(&Ack { version: 0 })?)
+    }
+}
+
+/// The reason the executor fails the reaction of the reactor `name` with, when it is one it fails.
+fn exhausted(name: ReactorName) -> Option<ReactorFaultReason> {
+    match name.as_str() {
+        "starved" => Some(ReactorFaultReason::OutOfFuel),
+        "bloated" => Some(ReactorFaultReason::OutOfMemory),
+        "trapped" => Some(ReactorFaultReason::Trapped),
+        _ => None,
+    }
+}
+
+/// The event `K` of `entry`.
+fn decoded<K: Kind + Decode<Journaled>>(entry: &Entry) -> Result<K, FaultError> {
+    decode(&entry.payload).map_err(|error| FaultError::new(alloc::format!("{error}")))
+}
+
+/// A bundle's blob, and the views or reactors its code holds, as an executor runs them.
+pub struct Bundle<D: 'static> {
+    pub blob: Blob,
+    pub declared: &'static [&'static D],
+}
+
+impl<D> Bundle<D> {
+    /// The reference to its blob, as a batch stages it.
+    pub fn reference(&self) -> Ref<Blob> {
+        staged(&self.blob)
+    }
+}
+
+/// A function answering the view bundle of `$view`s.
+macro_rules! view_bundle {
+    ($name:ident: $($view:ty),+) => {
+        pub fn $name() -> Bundle<DeclaredView> {
+            const VIEWS: &[&DeclaredView] = &[$(&DeclaredView::of::<$view>()),+];
+            const ROOM: usize = view::room(VIEWS);
+            const LEN: usize = view::len::<ROOM>(VIEWS);
+            const SECTION: [u8; LEN] = view::bytes::<LEN, ROOM>(VIEWS);
+            Bundle { blob: Blob(module(VIEW_SECTION_NAME, &SECTION)), declared: VIEWS }
+        }
+    };
+}
+
+/// A function answering the reactor bundle of `$reactor`s.
+macro_rules! reactor_bundle {
+    ($name:ident: $($reactor:ty),+) => {
+        pub fn $name() -> Bundle<DeclaredReactor> {
+            const REACTORS: &[&DeclaredReactor] = &[$(&DeclaredReactor::of::<$reactor>()),+];
+            const LEN: usize = reactor::len(REACTORS);
+            const SECTION: [u8; LEN] = reactor::bytes::<LEN>(REACTORS);
+            Bundle { blob: Blob(module(REACTOR_SECTION_NAME, &SECTION)), declared: REACTORS }
+        }
+    };
+}
+
+view_bundle!(views_one: Sum<1>, Tally);
+view_bundle!(views_two: Sum<10>, Tally);
+view_bundle!(views_three: Sum<100>, Tally);
+view_bundle!(views_broken: Broken, Tally);
+view_bundle!(views_brittle: Brittle);
+reactor_bundle!(reactors_one:
+    Watch<0>, Other<1>, Busy, Looper, Nosy, Haunted, Greedy, Orphan, Forger, Verbose, Exhausted<STARVED>,
+    Exhausted<BLOATED>, Exhausted<TRAPPED>);
+reactor_bundle!(reactors_two: Watch<1000>, Other<2>);
+
+/// Executors that know the tests' bundles by their digests, and replay each view and reaction through the guest's own
+/// runners, a fresh one at each call: a guest's runner is held on one thread, and a view or a suspended reaction
+/// travels between threads. What they know is fixed as they are made, so they hold no lock.
+struct Replaying {
+    views: BTreeMap<Digest, &'static [&'static DeclaredView]>,
+    reactors: BTreeMap<Digest, &'static [&'static DeclaredReactor]>,
+}
+
+impl Replaying {
+    /// Executors knowing every bundle of the tests.
+    fn new() -> Self {
+        let views = [views_one(), views_two(), views_three(), views_broken(), views_brittle()]
+            .into_iter()
+            .map(|bundle| (bundle.reference().digest(), bundle.declared))
+            .collect();
+        let reactors = [reactors_one(), reactors_two()]
+            .into_iter()
+            .map(|bundle| (bundle.reference().digest(), bundle.declared))
+            .collect();
+
+        Self { views, reactors }
+    }
+}
+
+/// A view as each call has left it: what it was folded with and resumed with, replayed through a fresh runner.
+struct Replayed {
+    declared: &'static DeclaredView,
+    calls: Vec<Call>,
+}
+
+/// One call that changed a view.
+enum Call {
+    Fold(Vec<Entry>),
+    Resume(ViewFoldResume),
+}
+
+impl Replayed {
+    /// The view, as its calls so far left it.
+    fn rebuilt(&self) -> ViewRun {
+        let mut run = self.declared.open();
+        for call in &self.calls {
+            let _ = match call {
+                Call::Fold(entries) => run.fold_batch(entries.clone()),
+                Call::Resume(input) => run.resume(input.clone()),
+            };
+        }
+        run
+    }
+
+    /// The view's step on `call`, which it then keeps.
+    fn call(&mut self, call: Call) -> LiveFold {
+        let mut run = self.rebuilt();
+        let step = match &call {
+            Call::Fold(entries) => run.fold_batch(entries.clone()),
+            Call::Resume(input) => run.resume(input.clone()),
+        };
+        self.calls.push(call);
+
+        match step {
+            ViewFoldStep::Read(targets) => LiveFold::Read(targets),
+            ViewFoldStep::Done => LiveFold::Done,
+            ViewFoldStep::Fault { entry, detail } => LiveFold::Fault { reason: ViewFaultReason::Failed, entry, detail },
+        }
+    }
+}
+
+impl LiveView for Replayed {
+    fn fold_batch(&mut self, entries: Vec<Entry>) -> LiveFold {
+        self.call(Call::Fold(entries))
+    }
+
+    fn resume(&mut self, input: ViewFoldResume) -> LiveFold {
+        self.call(Call::Resume(input))
+    }
+
+    fn query(&mut self, query: &[u8]) -> LiveQuery {
+        let reply = self.rebuilt().query(query);
+
+        // The brittle view's refusal stands for a trap in its module: the call halts.
+        match reply {
+            ViewQueryReply::Fault(detail) if self.declared.name() == BRITTLE => {
+                LiveQuery::Fault { reason: ViewFaultReason::Trapped, detail }
+            }
+            reply => LiveQuery::Reply(reply),
+        }
+    }
+
+    fn snapshot(&mut self) -> Option<Vec<u8>> {
+        self.rebuilt().snapshot()
+    }
+
+    fn restore(&mut self, bytes: &[u8]) -> Result<(), FaultError> {
+        self.rebuilt().restore(bytes)
+    }
+}
+
+impl ViewExecutor for Replaying {
+    fn open(&self, bundle_digest: Digest, _: &[u8], name: ViewName, _: ViewLimits) -> OpenedView {
+        let declared = self.views.get(&bundle_digest).and_then(|views| views.iter().find(|view| view.name() == name));
+        let Some(&declared) = declared else {
+            return OpenedView::Fault { reason: ViewFaultReason::UnknownView, detail: String::from("no such view") };
+        };
+
+        OpenedView::Ready(ViewInstance::new(Replayed { declared, calls: Vec::new() }))
+    }
+}
+
+/// A suspended reaction: what it was started on, and each answer it was resumed with since.
+struct Replay {
+    declared: &'static DeclaredReactor,
+    entry: Entry,
+    answers: Vec<ReactorResume>,
+}
+
+impl Replay {
+    /// Replays the reaction, and answers with its step, suspending it again when it waits.
+    fn step(self) -> ReactorExecutionStep {
+        let mut run = ReactorRun::new();
+        let mut step = self.declared.start(&mut run, self.entry.clone());
+        for answer in &self.answers {
+            step = run.resume(answer.clone());
+        }
+
+        ReactorExecutionStep::of_guest(step, move || SuspendedReaction::new(self))
+    }
+}
+
+impl SuspendedReactor for Replay {
+    fn resume(mut self: Box<Self>, input: &ReactorResume) -> ReactorExecutionStep {
+        self.answers.push(input.clone());
+        self.step()
+    }
+}
+
+struct ReplayingBundle {
+    reactors: &'static [&'static DeclaredReactor],
+}
+
+impl CompiledReactorBundle for ReplayingBundle {
+    fn start(&self, request: ReactorStart, _: ReactionLimits) -> ReactorExecutionStep {
+        if let Some(reason) = exhausted(request.name) {
+            return ReactorExecutionStep::Fault { reason, detail: verbose_detail() };
+        }
+        let declared = self.reactors.iter().find(|reactor| reactor.name() == request.name);
+        let Some(&declared) = declared else {
+            return ReactorExecutionStep::Fault {
+                reason: ReactorFaultReason::UnknownReactor,
+                detail: String::from("no such reactor"),
+            };
+        };
+
+        Replay { declared, entry: request.entry, answers: Vec::new() }.step()
+    }
+}
+
+impl ReactorExecutor for Replaying {
+    fn compile(&self, bundle_digest: Digest, _: &[u8]) -> Result<ReactorBundleCode, String> {
+        let reactors = self.reactors.get(&bundle_digest).copied().unwrap_or(&[]);
+
+        Ok(ReactorBundleCode::new(ReplayingBundle { reactors }))
+    }
+}
+
+/// Runs every job inline as it is handed out, over a vault and the [`Replaying`] executors, but those of the kinds it
+/// holds, which it keeps in the order handed until the test lets them go. A runner is handed jobs through `&self`, so
+/// what it holds is behind a lock of its own; how many it holds is reported only as the seam itself is the subject.
+struct Holding {
+    inline: Inline,
+    holds: Vec<KindId>,
+    held: Mutex<VecDeque<(JobId, JobType, Taken)>>,
+}
+
+impl Holding {
+    /// Runs jobs over `memory`, holding those of `holds`' kinds.
+    fn over(memory: &Arc<Memory>, holds: Vec<KindId>) -> Self {
+        let executors = Arc::new(Replaying::new());
+        let services = Service::<dyn Vault>::of(Arc::clone(memory) as Arc<dyn Vault>).added_to(
+            Service::<dyn ViewExecutor>::of(Arc::clone(&executors) as Arc<dyn ViewExecutor>).added_to(
+                Service::<dyn ReactorExecutor>::of(executors as Arc<dyn ReactorExecutor>).added_to(Services::none()),
+            ),
+        );
+
+        Self { inline: Inline::new(Arc::new(services)), holds, held: Mutex::default() }
+    }
+
+    /// What it holds, whatever a thread that panicked holding it left.
+    fn held(&self) -> MutexGuard<'_, VecDeque<(JobId, JobType, Taken)>> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// How many jobs it holds.
+    fn count(&self) -> usize {
+        self.held().len()
+    }
+
+    /// Runs every job it holds, in the order handed, and holds none from then on.
+    fn let_go_all(&self) {
+        let held: Vec<_> = self.held().drain(..).collect();
+        for (id, of, job) in held {
+            self.inline.start(id, of, job);
+        }
+    }
+}
+
+impl Jobs for Holding {
+    fn start(&self, id: JobId, of: JobType, job: Taken) {
+        if !self.holds.contains(&of.kind()) {
+            self.inline.start(id, of, job);
+            return;
+        }
+        self.held().push_back((id, of, job));
+    }
+
+    fn stop(&self, _: JobId) {}
+
+    fn most(&self) -> usize {
+        usize::MAX
+    }
+}
+
+/// A runner holding back every view's opening until the test lets it go.
+fn holding_opens(memory: &Arc<Memory>) -> Arc<Holding> {
+    Arc::new(Holding::over(memory, vec![KindId::of::<OpenView>()]))
+}
+
+/// Bounds no test reaches but those that test them.
+fn roomy() -> JournalSettings {
+    JournalSettings {
+        most_artifact_bytes: 1 << 16,
+        most_batch_events: 64,
+        most_read_entries: 64,
+        ..JournalSettings::default()
+    }
+}
+
+/// A harness running the journal and the reactors with `settings` over `runner`, recording its jobs.
+fn running(runner: Arc<Holding>, settings: ReactorSettings) -> Result<Harness<Desk>, Unheard> {
+    let program = Desk::program().with_cycle::<()>().root_with::<Journal>(roomy()).root_with::<Reactors>(settings);
+    let mut harness = Harness::of(program)?;
+    Steps::engine(harness.host()).set_jobs(runner);
+    Steps::engine(harness.host()).record_jobs();
+
+    Ok(harness)
+}
+
+/// A harness running the journal and the reactors over `memory`, holding nothing back.
+fn over(memory: &Arc<Memory>, settings: ReactorSettings) -> Result<Harness<Desk>, Unheard> {
+    running(Arc::new(Holding::over(memory, Vec::new())), settings)
+}
+
+/// A harness running the journal and the reactors over a fresh vault, holding nothing back.
+fn fresh() -> Result<Harness<Desk>, Unheard> {
+    over(&Arc::new(Memory::default()), ReactorSettings::default())
+}
+
+/// Appends `batch` at the head as it is, which commits.
+fn commit(harness: &mut Harness<Desk>, batch: &Batch) -> Result<(), Unheard> {
+    let journal = harness.root::<Journal>();
+    let expect_head = log(harness)?.last().map_or(Seq::ZERO, |entry| entry.seq);
+    let batch = harness.put(to_bytes(batch)?)?;
+    let asked = harness.ask(journal, &Append { expect_head, batch })?;
+    let Answered::Yes(appended) = harness.answer(asked)? else {
+        panic!("the journal answers every append");
+    };
+    assert!(matches!(appended, Appended::Committed { .. }), "the batch commits, not {appended:?}");
+
+    Ok(())
+}
+
+/// Appends a batch of the seeded events `events`, and settles.
+fn seed<K: Kind + Encode<Journaled>>(harness: &mut Harness<Desk>, events: &[K]) -> Result<(), Unheard> {
+    let mut batch = Batch::new();
+    for event in events {
+        assert_eq!(batch.event(event, Cause::Seed), Ok(()));
+    }
+    commit(harness, &batch)?;
+    settle(harness);
+
+    Ok(())
+}
+
+/// Every entry of the log.
+fn log(harness: &mut Harness<Desk>) -> Result<Vec<Entry>, Unheard> {
+    let journal = harness.root::<Journal>();
+    let mut entries: Vec<Entry> = Vec::new();
+    loop {
+        let since = entries.last().map_or(Seq::ZERO, |entry| entry.seq);
+        let asked = harness.ask(journal, &ReadEntries { since, limit: 64 })?;
+        let Answered::Yes(EntriesRead::Read { entries: page, .. }) = harness.answer(asked)? else {
+            panic!("the journal reads its log");
+        };
+        let bytes = harness.read(&page).map(<[u8]>::to_vec).unwrap_or_default();
+        let page = from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(1 << 20))?;
+        if page.is_empty() {
+            return Ok(entries);
+        }
+        entries.extend(page);
+    }
+}
+
+/// The events of `K` in `entries`, each with its position and cause.
+fn events<K: Kind + Decode<Journaled>>(entries: &[Entry]) -> Vec<(Seq, Cause, K)> {
+    entries
+        .iter()
+        .filter(|entry| entry.kind_key == K::KEY)
+        .filter_map(|entry| Some((entry.seq, entry.cause, decode::<K>(&entry.payload).ok()?)))
+        .collect()
+}
+
+/// The pongs in the log, by their numbers and what they saw.
+fn pongs(harness: &mut Harness<Desk>) -> Result<Vec<Pong>, Unheard> {
+    Ok(events::<Pong>(&log(harness)?).into_iter().map(|(_, _, pong)| pong).collect())
+}
+
+/// The reactors' faults in the log.
+fn reactor_faults(harness: &mut Harness<Desk>) -> Result<Vec<ReactorFault>, Unheard> {
+    Ok(events::<ReactorFault>(&log(harness)?).into_iter().map(|(_, _, fault)| fault).collect())
+}
+
+/// The views' faults in the log.
+fn view_faults(harness: &mut Harness<Desk>) -> Result<Vec<ViewFault>, Unheard> {
+    Ok(events::<ViewFault>(&log(harness)?).into_iter().map(|(_, _, fault)| fault).collect())
+}
+
+/// Steps until nothing is left to run, and answers with the kind of each job the engine handed out since this was last
+/// asked. A job run inline finishes into the engine's feed, which only the next step brings: so it settles again
+/// until a settle hands out no job.
+fn settle(harness: &mut Harness<Desk>) -> Vec<KindId> {
+    let mut started = Vec::new();
+    loop {
+        harness.settle();
+        let jobbed: Vec<KindId> = Steps::engine(harness.host())
+            .take_jobbed()
+            .into_iter()
+            .filter_map(|jobbed| match jobbed {
+                Jobbed::Started { kind, .. } => Some(kind),
+                Jobbed::Stopped(_) => None,
+            })
+            .collect();
+        if jobbed.is_empty() {
+            return started;
+        }
+        started.extend(jobbed);
+    }
+}
+
+/// What to deploy: each view and reactor, by its name, from its bundle.
+#[derive(Default)]
+struct Deployment<'a> {
+    views: Vec<(ViewName, &'a Bundle<DeclaredView>)>,
+    reactors: Vec<(ReactorName, &'a Bundle<DeclaredReactor>)>,
+}
+
+impl<'a> Deployment<'a> {
+    /// It, with the view `name` of `bundle`.
+    fn view(mut self, name: ViewName, bundle: &'a Bundle<DeclaredView>) -> Self {
+        self.views.push((name, bundle));
+        self
+    }
+
+    /// It, with the reactor `name` of `bundle`.
+    fn reactor(mut self, name: ReactorName, bundle: &'a Bundle<DeclaredReactor>) -> Self {
+        self.reactors.push((name, bundle));
+        self
+    }
+
+    /// Its set, and a batch staging its bundles and the set and moving the deployment's head to it.
+    fn batch(&self) -> (Batch, Ref<ReactorSet>) {
+        let mut batch = Batch::new();
+        let mut set = ReactorSet::default();
+        for (name, bundle) in &self.views {
+            let Ok(bundle) = batch.stage(&bundle.blob) else {
+                panic!("a bundle stages");
+            };
+            set.views.insert(*name, ViewRef { bundle, name: *name });
+        }
+        for (name, bundle) in &self.reactors {
+            let Ok(bundle) = batch.stage(&bundle.blob) else {
+                panic!("a bundle stages");
+            };
+            set.reactors.insert(*name, ReactorRef { bundle, name: *name });
+        }
+        let Ok(set) = batch.stage(&set) else {
+            panic!("a set stages");
+        };
+        assert_eq!(batch.event(&active().move_to(set).into_event(), Cause::Seed), Ok(()));
+
+        (batch, set)
+    }
+}
+
+/// The head the tests deploy through: the settings' default.
+fn active() -> Head<ReactorSet> {
+    Head::new(Symbol::new("reactors/active"))
+}
+
+/// Deploys `deployment`, and settles: answers with its set.
+fn deploy(harness: &mut Harness<Desk>, deployment: &Deployment<'_>) -> Result<Ref<ReactorSet>, Unheard> {
+    let (batch, set) = deployment.batch();
+    commit(harness, &batch)?;
+    settle(harness);
+
+    Ok(set)
+}
+
+/// Moves the deployment's head back to `set`, and settles.
+fn roll_back(harness: &mut Harness<Desk>, set: Ref<ReactorSet>) -> Result<(), Unheard> {
+    let mut batch = Batch::new();
+    assert_eq!(batch.event(&active().move_to(set).into_event(), Cause::Seed), Ok(()));
+    commit(harness, &batch)?;
+    settle(harness);
+
+    Ok(())
+}
+
+/// Asks the reactors' root the query `query` of the view `view`, its answer read later.
+fn asking<Q: Encode<Bare>>(
+    harness: &mut Harness<Desk>,
+    view: ViewName,
+    query: &Q,
+) -> Result<Asked<ViewQueried>, Unheard> {
+    let reactors = harness.root::<Reactors>();
+    let query = harness.put(bare(query))?;
+    harness.ask(reactors, &QueryView { view, query })
+}
+
+/// Asks the runner of the view `view` the query `query` directly at `/reactors/view/<view>`, its answer read later.
+fn asking_direct<Q: Encode<Bare>>(
+    harness: &mut Harness<Desk>,
+    view: ViewName,
+    query: &Q,
+) -> Result<Asked<ViewQueried>, Unheard> {
+    let runner = runner(harness, view);
+    let query = harness.put(bare(query))?;
+    harness.ask(runner, &QueryView { view, query })
+}
+
+/// What the reactors' root answers the query `query` of the view `view`: none when it is not deployed.
+fn ask<Q: Encode<Bare>, A: Kind + Decode<Bare>>(
+    harness: &mut Harness<Desk>,
+    view: ViewName,
+    query: &Q,
+) -> Result<Option<A>, Unheard> {
+    let asked = asking(harness, view, query)?;
+    answered(harness, asked)
+}
+
+/// What the runner of the view `view` answers the query `query` asked directly at `/reactors/view/<view>`.
+fn ask_direct<Q: Encode<Bare>, A: Kind + Decode<Bare>>(
+    harness: &mut Harness<Desk>,
+    view: ViewName,
+    query: &Q,
+) -> Result<Option<A>, Unheard> {
+    let asked = asking_direct(harness, view, query)?;
+    answered(harness, asked)
+}
+
+/// What the reactors' root answers a query of the sum's total.
+fn total(harness: &mut Harness<Desk>) -> Result<Option<u64>, Unheard> {
+    Ok(ask::<Total, Totalled>(harness, SUM, &Total)?.map(|totalled| totalled.total))
+}
+
+/// The sum's total a query of it asked as `asked` was given.
+fn total_of(harness: &mut Harness<Desk>, asked: Asked<ViewQueried>) -> Result<Option<u64>, Unheard> {
+    Ok(answered::<Totalled>(harness, asked)?.map(|totalled| totalled.total))
+}
+
+/// What a query asked as `asked` was answered, as it came.
+fn queried(harness: &mut Harness<Desk>, asked: Asked<ViewQueried>) -> Result<ViewQueried, Unheard> {
+    let Answered::Yes(queried) = harness.answer(asked)? else {
+        panic!("every query is answered");
+    };
+    Ok(queried)
+}
+
+/// The answer a query asked as `asked` was given, read as an `A`, or none when its view is not deployed.
+fn answered<A: Kind + Decode<Bare>>(
+    harness: &mut Harness<Desk>,
+    asked: Asked<ViewQueried>,
+) -> Result<Option<A>, Unheard> {
+    match queried(harness, asked)? {
+        ViewQueried::Answer { kind_key, kind_id, payload } => {
+            assert_eq!((kind_key, kind_id), (A::KEY, KindId::of::<A>()));
+            let bytes = harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
+            let Ok(answer) = from_bare::<A>(&bytes) else {
+                panic!("the answer reads");
+            };
+            Ok(Some(answer))
+        }
+        ViewQueried::Fault { .. } => panic!("the views refuse no query"),
+        ViewQueried::Faulted => panic!("the view asked has not failed"),
+        ViewQueried::NotDeployed => Ok(None),
+    }
+}
+
+/// The runner of the view `name`, beneath the reactors' root.
+fn runner(harness: &mut Harness<Desk>, name: ViewName) -> ActorRef<ViewRunner> {
+    let path = aethereal_actor::path::<ViewRunner>(name);
+    let found = Steps::engine(harness.host()).table().found(path.names(), KindId::of::<ViewRunner>());
+    let Some(seated) = found else {
+        panic!("the view {name} has a runner");
+    };
+
+    ActorRef::found(seated)
+}
+
+/// `value`'s bare bytes: a view's query as it crosses into its module.
+fn bare<T: Encode<Bare>>(value: &T) -> Vec<u8> {
+    let Ok(bytes) = to_bare(value) else {
+        panic!("a query encodes");
+    };
+    bytes
+}
+
+/// A batch seeding the notes `texts` as a list a posted entry cites.
+fn posting(texts: &[u32]) -> Batch {
+    let mut batch = Batch::new();
+    let notes: Vec<Ref<Note>> = texts
+        .iter()
+        .map(|&text| {
+            let Ok(note) = batch.stage(&Note { text }) else {
+                panic!("a note stages");
+            };
+            note
+        })
+        .collect();
+    let Ok(notes) = batch.stage(&Notes { notes }) else {
+        panic!("notes stage");
+    };
+    assert_eq!(batch.event(&Posted { notes }, Cause::Seed), Ok(()));
+    batch
+}

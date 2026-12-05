@@ -1,12 +1,12 @@
 //! The native executor: compiles program bundles once with Wasmtime (sharing compiled modules via singleflight cache)
-//! and hands out [`BundleCode`] handles that each [`ProgramRun`](aethereal_program::ProgramRun) actor instantiates
+//! and hands out [`BundleCode`] handles that each [`ProgramRun`](aethereal_mobius_program::ProgramRun) actor instantiates
 //! directly on its own worker thread from Wasmtime's pooling allocator (ADR-0064).
 
 use super::bundle::compile;
 use super::run::{Entry, WasmRun};
 use crate::wasm::{Allocation, Modules, Unstarted, engine, memory_bound};
 use aethereal_data::Digest;
-use aethereal_program::{
+use aethereal_mobius_program::{
     BundleCode, CompiledBundle, DriverSettings, ExecutionLimits, ExecutionStep, Executor, StartRequest,
 };
 use std::num::NonZeroUsize;
@@ -34,7 +34,7 @@ impl CompiledBundle for WasmBundle {
 }
 
 /// The native executor (ADR-0064): compiles and caches Wasmtime modules once, and sizes the pooling allocator for
-/// concurrent and suspended [`ProgramRun`](aethereal_program::ProgramRun) actors.
+/// concurrent and suspended [`ProgramRun`](aethereal_mobius_program::ProgramRun) actors.
 pub struct WasmExecutor {
     engine: Engine,
     modules: Modules<Module>,

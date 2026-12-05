@@ -4,9 +4,9 @@
 use super::bundle::{VIEW, VIEW_FOLD, VIEW_INIT, VIEW_QUERY, VIEW_RESUME, Views, compile_views};
 use crate::wasm::{Allocation, Boundary, Halt, HaltReason, Modules, Unstarted, engine, memory_bound};
 use aethereal_data::Digest;
-use aethereal_journal::{Entry, Seq};
-use aethereal_program::FaultError;
-use aethereal_reactor::{
+use aethereal_mobius_journal::{Entry, Seq};
+use aethereal_mobius_program::FaultError;
+use aethereal_mobius_reactor::{
     LiveFold, LiveQuery, LiveView, OpenedView, ReactorSettings, ViewExecutor, ViewFaultReason, ViewFoldResume,
     ViewFoldStep, ViewInstance, ViewLimits, ViewName, ViewOpened,
 };

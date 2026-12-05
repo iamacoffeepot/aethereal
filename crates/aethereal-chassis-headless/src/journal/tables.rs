@@ -2,7 +2,7 @@
 //! values are held in them (ADR-0063).
 
 use aethereal_data::{Budget, Plain, from_bytes};
-use aethereal_journal::{Seq, Unkept};
+use aethereal_mobius_journal::{Seq, Unkept};
 use rusqlite::Connection;
 
 /// The file whose lock the writer holds while the journal is open, so a second refuses the same directory.

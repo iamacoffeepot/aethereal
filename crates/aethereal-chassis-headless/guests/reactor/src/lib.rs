@@ -13,9 +13,9 @@ extern crate alloc;
 use aethereal_data::{Kind, KindKey, Plain};
 use aethereal_guest_program::{Double, Number};
 use aethereal_guest_view::{HOARD_BYTES, LEDGER, Ledger, Poke, decoded};
-use aethereal_journal::{Blob, Entry, Ref};
-use aethereal_program::FaultError;
-use aethereal_reactor::{Reactor, ReactorEnv, ReactorName, ViewName};
+use aethereal_mobius_journal::{Blob, Entry, Ref};
+use aethereal_mobius_program::FaultError;
+use aethereal_mobius_reactor::{Reactor, ReactorEnv, ReactorName, ViewName};
 use alloc::vec;
 use core::hint::black_box;
 
@@ -209,4 +209,4 @@ impl Reactor for Nosy {
 }
 
 #[cfg(feature = "bundle")]
-aethereal_reactor::reactors!(Doubler, Echo, Looper, Spinner, Hog, Panicker, Orphan, Nosy);
+aethereal_mobius_reactor::reactors!(Doubler, Echo, Looper, Spinner, Hog, Panicker, Orphan, Nosy);

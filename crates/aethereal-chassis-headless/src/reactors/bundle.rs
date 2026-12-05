@@ -2,7 +2,7 @@
 //! imports nothing and exports its memory and the functions its views or reactions are driven through (ADR-0065, §5).
 
 use crate::wasm::{Export, check, refused};
-use aethereal_reactor::{
+use aethereal_mobius_reactor::{
     ReactorBundleManifest, ReactorName, ViewBundleManifest, ViewName, read_reactor_manifest, read_view_manifest,
 };
 use std::sync::Arc;

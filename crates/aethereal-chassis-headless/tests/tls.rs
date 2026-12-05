@@ -11,17 +11,17 @@ use aethereal_actor::{ActorRef, Answered, Fault, Number, Part, Streams, Turn, ac
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_chassis_headless::{ExternalSecretSettings, Headless, SecretsBootSettings, TlsBootSettings};
 use aethereal_data::{Bound, Budget, Plain, Str, bounded, from_bytes, to_bytes};
-use aethereal_effects::https::{HttpsAuthError, HttpsEffects, HttpsError, HttpsOutcome};
 use aethereal_guest_program::{HttpsProbe, Probe, Probed};
 use aethereal_http::{
     Client, Connect, Connected, Failure, Fetch, Fetched, Finished, Follow, Http, HttpSettings, Method, Outgoing, Peer,
     Received, Receiving, Reply, SecretAuth, Switch, Unreached,
 };
-use aethereal_journal::{
+use aethereal_mobius_effects::https::{HttpsAuthError, HttpsEffects, HttpsError, HttpsOutcome};
+use aethereal_mobius_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, ErasedRef, GetHead, HeadIs, Journal,
     JournalSettings, ReadArtifact, ReadEntries, Seq,
 };
-use aethereal_program::{Call, Called, Driver, DriverSettings, ProgramRef};
+use aethereal_mobius_program::{Call, Called, Driver, DriverSettings, ProgramRef};
 use aethereal_secrets::{SecretError, SecretName, Secrets};
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Unbuilt};

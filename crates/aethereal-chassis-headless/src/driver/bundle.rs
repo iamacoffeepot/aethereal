@@ -2,7 +2,7 @@
 //! and exports its memory and the three functions a run is driven through (ADR-0064, §5).
 
 use crate::wasm::{Export, check, refused};
-use aethereal_program::read_manifest;
+use aethereal_mobius_program::read_manifest;
 use wasmtime::{Engine, Module};
 
 /// What a program module is called, in what its host says of it.

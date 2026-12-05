@@ -2,7 +2,7 @@
 #![allow(clippy::disallowed_methods, reason = "the native host's journal owns its directory on disk (ADR-0063)")]
 
 use aethereal_data::Digest;
-use aethereal_journal::Unkept;
+use aethereal_mobius_journal::Unkept;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
