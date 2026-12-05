@@ -13,7 +13,7 @@ pub use view::WasmViewExecutor;
 
 use crate::Headless;
 use aethereal_actor::Service;
-use aethereal_reactor::{ReactorExecutor, ReactorSettings, Reactors, ViewExecutor};
+use aethereal_mobius_reactor::{ReactorExecutor, ReactorSettings, Reactors, ViewExecutor};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
 use std::sync::Arc;
 

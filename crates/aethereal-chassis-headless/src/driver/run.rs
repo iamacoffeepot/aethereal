@@ -4,7 +4,9 @@
 use super::bundle::{RESUME, START, WHAT};
 use crate::wasm::{Boundary, Halt, HaltReason};
 use aethereal_data::Plain;
-use aethereal_program::{ExecutionLimits, ExecutionStep, FaultReason, ResumeInput, Step, Suspended, SuspendedRun};
+use aethereal_mobius_program::{
+    ExecutionLimits, ExecutionStep, FaultReason, ResumeInput, Step, Suspended, SuspendedRun,
+};
 use wasmtime::{Engine, Module, TypedFunc};
 
 /// Which export a step calls.

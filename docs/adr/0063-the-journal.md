@@ -23,14 +23,14 @@ What is already decided and leaned on here:
 
 ## Decision
 
-**A new capability crate, `aethereal-journal`, provides one append-only, single-writer ledger of typed events, content-addressed artifacts, self-describing schemas, and mutable typed heads (`Head<K>`), backed by a native host service (`Vault`) storing a SQLite WAL database beside a disk `blobs/` directory. Every citation—including head moves—is collected automatically through a `Journaled` encoding boundary and verified atomically on append, with zero special-cased event shapes in the journal. One hub hosts one mono-project journal; subprojects and domains live as separate `Head` namespaces within it.**
+**A new capability crate, `aethereal-mobius-journal`, provides one append-only, single-writer ledger of typed events, content-addressed artifacts, self-describing schemas, and mutable typed heads (`Head<K>`), backed by a native host service (`Vault`) storing a SQLite WAL database beside a disk `blobs/` directory. Every citation—including head moves—is collected automatically through a `Journaled` encoding boundary and verified atomically on append, with zero special-cased event shapes in the journal. One hub hosts one mono-project journal; subprojects and domains live as separate `Head` namespaces within it.**
 
 ### 1. Crate scope and domain neutrality
 
-- **`aethereal-journal` is one `#![no_std]` + `alloc` capability crate** (with `std` enabled for the actor root and host service trait as sibling capability crates do), building cleanly for `wasm32-unknown-unknown` as both host and guest.
+- **`aethereal-mobius-journal` is one `#![no_std]` + `alloc` capability crate** (with `std` enabled for the actor root and host service trait as sibling capability crates do), building cleanly for `wasm32-unknown-unknown` as both host and guest.
 - **It owns only ledger primitives:** `Ref<K>`, `ErasedRef`, `Journaled`/`Cite`, `Blob`, `Text`, `Symbol`, `Head<K>`, `Move<K>`, `HeadMoved`, `Seq`, `Cause`, `Entry`, `Batch`, pure `Heads` and `Causes` folds, the `Journal` singleton root actor, its jobs, and the `Vault` host service trait.
 - **It knows nothing of higher layers:** directory trees, workspace runs, programs, reactors, and execution receipts live in their own crates and use `Journal` as a plain client.
-- **No direct file or SQLite I/O lives in `aethereal-journal`.** The native implementation lives in `aethereal-chassis-headless` behind `Vault` (ADR-0034), paralleling `Store` and `Stockroom` (ADR-0039). `Store` remains separate and untouched for now.
+- **No direct file or SQLite I/O lives in `aethereal-mobius-journal`.** The native implementation lives in `aethereal-chassis-headless` behind `Vault` (ADR-0034), paralleling `Store` and `Stockroom` (ADR-0039). `Store` remains separate and untouched for now.
 
 ### 2. Artifact framing, `Ref<K>`, `ErasedRef`, and the `Journaled` boundary
 
@@ -83,7 +83,7 @@ impl Cite for aethereal_actor::WithinWriter<'_> { fn cite(&mut self, _: ErasedRe
 ```
 
   Both `Ref<K>` and `ErasedRef` implement `Encode<B> where for<'a> B::WriterOffers<'a>: Cite` and call `out.offers().cite(...)` during encoding. Because `#[derive(Plain)]` generates `Encode<B>` generic over `B: Boundary`, every `Ref<K>` and `ErasedRef` at any nesting depth (`Vec`, `Option`, `BTreeMap`, `Box`, structs, enums) reports itself automatically at `Journaled`—with **zero changes to `aethereal-data` or `aethereal-actor`**.
-- **Leaf artifact kinds (`Blob`, `Text`):** `Vec<u8>` and `String` are `Plain` but not `Kind`, and `aethereal_actor::Bytes` / `Utf8` are ephemeral in-RAM engine handles (ADR-0014, ADR-0062). `aethereal-journal` defines two thin `#[kind]` types—`Blob` (`aether.journal.blob`) and `Text` (`aether.journal.text`)—so raw bytes and UTF-8 text can be cited as `Ref<Blob>` and `Ref<Text>`. Across `Journal` actor mail, raw payloads still travel zero-copy as `Bytes` and `Utf8`.
+- **Leaf artifact kinds (`Blob`, `Text`):** `Vec<u8>` and `String` are `Plain` but not `Kind`, and `aethereal_actor::Bytes` / `Utf8` are ephemeral in-RAM engine handles (ADR-0014, ADR-0062). `aethereal-mobius-journal` defines two thin `#[kind]` types—`Blob` (`aether.mobius.journal.blob`) and `Text` (`aether.mobius.journal.text`)—so raw bytes and UTF-8 text can be cited as `Ref<Blob>` and `Ref<Text>`. Across `Journal` actor mail, raw payloads still travel zero-copy as `Bytes` and `Utf8`.
 
 ### 3. Symbols and mutable heads
 
@@ -102,7 +102,7 @@ pub struct Head<K> {
 pub struct Move<K> { /* private fields */ }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.journal.head_moved")]
+#[kind(name = "aether.mobius.journal.head_moved")]
 pub struct HeadMoved {
     pub symbol: Symbol,
     pub to: ErasedRef,
@@ -216,13 +216,13 @@ Journal          singleton root, asked at path::<Journal>(()); native hosts only
   - Zero changes to `aethereal-data` or `aethereal-actor` beyond the unified `Digest` type.
   - Zero special-cased event decoding in `Journal::append`; `HeadMoved` and future receipt kinds validate through `Cite` identically.
   - Historical entries stay self-describing forever and heads survive struct field evolution without forcing `v1`/`v2` kind-name churn.
-  - `aethereal-journal` compiles for `wasm32-unknown-unknown` (host and guest) and tests cleanly in memory via an in-memory `Vault` fake.
+  - `aethereal-mobius-journal` compiles for `wasm32-unknown-unknown` (host and guest) and tests cleanly in memory via an in-memory `Vault` fake.
 - **Negative / Costs:**
   - `aethereal-chassis-headless` gains a native `rusqlite` dependency (behind `#[cfg(not(target_arch = "wasm32"))]`, beside `wasmtime` and `libc`).
   - `Journal` is a native-host-only root (like `Store` and `Processes`); browser and desktop apps access the hub's journal over `aethereal-link`.
-  - `aethereal-store` and `aethereal-journal` coexist temporarily until engine launching and guest module placement migrate onto `Journal` (or `Store` is retired).
+  - `aethereal-store` and `aethereal-mobius-journal` coexist temporarily until engine launching and guest module placement migrate onto `Journal` (or `Store` is retired).
 - **Follow-on work:**
-  1. Implement `aethereal-journal` vocabulary, `Journaled` boundary, pure folds (`Heads`, `Causes`), `Journal` root actor, `Vault` trait, and in-memory harness tests.
+  1. Implement `aethereal-mobius-journal` vocabulary, `Journaled` boundary, pure folds (`Heads`, `Causes`), `Journal` root actor, `Vault` trait, and in-memory harness tests.
   2. Implement the native SQLite + disk `blobs/` `Vault` in `aethereal-chassis-headless`.
   3. Build higher layers on top of `Journal` in their own ADRs: airgapped `Workspace` execution over `Tree`s, `Driver`/`Programs`/`Reactors`, and `aethereal-link` view/head subscriptions.
 

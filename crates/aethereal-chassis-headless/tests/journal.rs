@@ -7,7 +7,7 @@ use aethereal_chassis_headless::Headless;
 use aethereal_data::{
     Budget, Digest, Encode, FieldBytes, Kind, KindId, NamedFields, NamedSchema, Plain, Schema, from_bytes, to_bytes,
 };
-use aethereal_journal::{
+use aethereal_mobius_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, Causes, EntriesRead, Entry, GetHead, Head, HeadBinding, HeadIs,
     Heads, Journal, JournalSettings, Journaled, KindSchema, ReadArtifact, ReadEntries, ReadSchema, Ref, SchemaRead,
     Seq, Stage, StagePayload, Staged, Symbol, Text, framing,
@@ -56,7 +56,7 @@ struct Dir(PathBuf);
 impl Dir {
     /// An empty directory for `test`.
     fn new(test: &str) -> Self {
-        let root = env::temp_dir().join(format!("aethereal-journal-{}-{test}", process::id()));
+        let root = env::temp_dir().join(format!("aethereal-mobius-journal-{}-{test}", process::id()));
         let _ = fs::remove_dir_all(&root);
 
         Self(root)

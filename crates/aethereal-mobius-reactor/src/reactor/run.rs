@@ -1,0 +1,235 @@
+//! The reactor's poll runner: one reaction, polled on one thread, suspended at each read or query and resumed with its
+//! answer (ADR-0065, §4–§5).
+
+use super::env::ReactorAsk;
+use crate::exchange::{Exchange, Shared, shared, take};
+use crate::wire::{ReactorResume, ReactorStep};
+use crate::{Reactor, ReactorEnv};
+use aethereal_mobius_journal::Entry;
+use alloc::boxed::Box;
+use alloc::rc::Rc;
+use alloc::string::String;
+use core::future::Future;
+use core::pin::Pin;
+use core::task::{Context, Poll, Waker};
+
+/// One reaction: suspended at a read or a query, or none (ADR-0065).
+///
+/// ```rust
+/// use aethereal_data::{Kind, KindId, KindKey, Plain, to_bytes};
+/// use aethereal_mobius_journal::{Cause, Entry, Seq};
+/// use aethereal_mobius_program::FaultError;
+/// use aethereal_mobius_reactor::{Reactor, ReactorEnv, ReactorName, ReactorRun, ReactorStep, ViewName};
+///
+/// #[derive(Plain)]
+/// #[kind(name = "example.run.ping")]
+/// struct Ping;
+///
+/// #[derive(Plain)]
+/// #[kind(name = "example.run.pong")]
+/// struct Pong;
+///
+/// #[derive(Default)]
+/// struct Answer;
+///
+/// impl Reactor for Answer {
+///     const NAME: ReactorName = ReactorName::new("answer");
+///     const SUBSCRIBES: &'static [KindKey] = &[Ping::KEY];
+///     const READS: &'static [ViewName] = &[];
+///
+///     async fn react(&self, _: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+///         Ok(env.emit(&Pong)?)
+///     }
+/// }
+///
+/// let ping = Entry {
+///     seq: Seq::new(7),
+///     kind_key: Ping::KEY,
+///     kind_id: KindId::of::<Ping>(),
+///     cause: Cause::Seed,
+///     recorded_at_millis: 0,
+///     payload: to_bytes(&Ping).unwrap(),
+///     citations: Vec::new(),
+/// };
+/// let mut run = ReactorRun::new();
+/// let ReactorStep::Done { batch } = run.start::<Answer>(ping) else {
+///     panic!("a reactor that reads nothing finishes at once");
+/// };
+/// assert_eq!(batch.events()[0].cause(), Cause::Entry(Seq::new(7)));
+/// ```
+pub struct ReactorRun {
+    state: State,
+}
+
+/// Where a reaction stands.
+enum State {
+    /// No reaction is suspended: none began, or the last one ended.
+    Idle,
+    /// A reaction waits to be resumed.
+    Suspended {
+        /// The reaction's future, which owns its entry and environment.
+        future: Pin<Box<dyn Future<Output = ReactorStep>>>,
+        /// What it shares with its environment.
+        exchange: Shared<ReactorAsk, ReactorResume>,
+    },
+}
+
+impl ReactorRun {
+    /// No reaction.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { state: State::Idle }
+    }
+
+    /// Whether a reaction waits to be resumed.
+    #[must_use]
+    pub const fn is_suspended(&self) -> bool {
+        matches!(self.state, State::Suspended { .. })
+    }
+
+    /// Starts `R` reacting to `entry`, in place of any reaction suspended, and polls it once: it yields its first
+    /// step. An entry of a kind `R` does not subscribe to is refused before it runs.
+    pub fn start<R: Reactor + 'static>(&mut self, entry: Entry) -> ReactorStep {
+        self.state = State::Idle;
+        if !R::SUBSCRIBES.contains(&entry.kind_key) {
+            return ReactorStep::Fault(String::from("the reactor does not subscribe to the entry's kind"));
+        }
+
+        let exchange = shared();
+        let mut env = ReactorEnv::new(entry.seq, Rc::clone(&exchange));
+        let future = Box::pin(async move {
+            let outcome = R::default().react(&entry, &mut env).await;
+            env.finish(outcome)
+        });
+        self.state = State::Suspended { future, exchange };
+
+        self.drive()
+    }
+
+    /// Resumes the suspended reaction with `input`, the answer to the step it yielded last, and polls it once: it
+    /// yields its next step.
+    pub fn resume(&mut self, input: ReactorResume) -> ReactorStep {
+        let State::Suspended { exchange, .. } = &self.state else {
+            return ReactorStep::Fault(String::from("no reaction is suspended to resume"));
+        };
+        *exchange.borrow_mut() = Exchange::Answered(input);
+
+        self.drive()
+    }
+
+    /// Polls the suspended reaction once, and answers with the step it yields: what it asks for when it waits, or how
+    /// it ended, after which no reaction is suspended.
+    fn drive(&mut self) -> ReactorStep {
+        let State::Suspended { future, exchange } = &mut self.state else {
+            return ReactorStep::Fault(String::from("no reaction is suspended to poll"));
+        };
+        let polled = future.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        let step = match (polled, take(exchange)) {
+            (Poll::Pending, Exchange::Asking(ReactorAsk::Read(targets))) => return ReactorStep::Read(targets),
+            (Poll::Pending, Exchange::Asking(ReactorAsk::Query(calls))) => return ReactorStep::Query(calls),
+            (Poll::Ready(step), _) => step,
+            // A reaction that waits on what it did not ask its environment for waits for ever: nothing else resumes it.
+            (Poll::Pending, _) => ReactorStep::Fault(String::from(
+                "the reactor awaited something other than its environment's reads and queries",
+            )),
+        };
+        self.state = State::Idle;
+
+        step
+    }
+}
+
+impl Default for ReactorRun {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::samples::{Echo, Nosy, Note, Notes, Posted, Tally, Totaled, Totals, entry, plain, staged};
+    use crate::{View, ViewQueryCall, ViewQueryReply, verify_reaction_output};
+    use aethereal_data::{Kind, KindId};
+    use aethereal_mobius_journal::{Cause, Seq, StagedEvent};
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    /// The entry at `seq` posting a list of one note of 1, and the list.
+    fn posted(seq: u64) -> (Entry, Notes) {
+        let list = Notes { notes: vec![staged(&Note { text: 1 })] };
+        (entry(seq, &Posted { notes: staged(&list) }, Cause::Seed), list)
+    }
+
+    /// The reply answering `totaled`.
+    fn answered(totaled: Totaled) -> ViewQueryReply {
+        ViewQueryReply::Answer { kind_key: Totaled::KEY, kind_id: KindId::of::<Totaled>(), payload: plain(&totaled) }
+    }
+
+    /// The step `Echo` yields reacting to the entry at `seq` once its read is answered: its query.
+    fn queried(run: &mut ReactorRun, seq: u64) -> ReactorStep {
+        let (post, list) = posted(seq);
+        assert_eq!(run.start::<Echo>(post), ReactorStep::Read(vec![staged(&list).erase()]));
+        run.resume(ReactorResume::Artifacts(vec![Some(plain(&list))]))
+    }
+
+    #[test]
+    fn a_reaction_suspends_at_its_read_and_its_query_and_finishes_with_what_it_emitted() {
+        // Catches a query asked of another view or in another kind, an answer not handed to the query that asked, and
+        // an emitted event not caused by the entry reacted to, which its host would refuse.
+        let mut run = ReactorRun::new();
+        let call = ViewQueryCall {
+            view: Tally::NAME,
+            kind_key: Totals::KEY,
+            kind_id: KindId::of::<Totals>(),
+            payload: plain(&Totals),
+        };
+        assert_eq!(queried(&mut run, 4), ReactorStep::Query(vec![call]));
+        let ReactorStep::Done { batch } =
+            run.resume(ReactorResume::Answers(vec![answered(Totaled { total: 6, posts: 3 })]))
+        else {
+            panic!("the reaction finishes once its query is answered");
+        };
+        assert!(!run.is_suspended());
+        assert_eq!(batch.artifacts()[0].payload(), plain(&Note { text: 6 }));
+        assert_eq!(batch.events().iter().map(StagedEvent::cause).collect::<Vec<_>>(), [Cause::Entry(Seq::new(4))]);
+        assert_eq!(verify_reaction_output(&batch, Seq::new(4), 1), Ok(()));
+    }
+
+    #[test]
+    fn an_answer_of_another_kind_a_view_fault_or_a_read_answer_fails_the_reaction() {
+        // Catches an answer read as the view's whatever kind it is of, a view's fault taken for an answer, and a query
+        // that takes a read's answer as its own.
+        let wrong_kind = ViewQueryReply::Answer {
+            kind_key: Totals::KEY,
+            kind_id: KindId::of::<Totaled>(),
+            payload: plain(&Totaled { total: 0, posts: 0 }),
+        };
+        let answers = [
+            ReactorResume::Answers(vec![wrong_kind]),
+            ReactorResume::Answers(vec![ViewQueryReply::Fault(String::from("tally faulted"))]),
+            ReactorResume::Answers(vec![]),
+            ReactorResume::Artifacts(vec![]),
+        ];
+        for answer in answers {
+            let mut run = ReactorRun::new();
+            assert!(matches!(queried(&mut run, 4), ReactorStep::Query(_)));
+            assert!(matches!(run.resume(answer.clone()), ReactorStep::Fault(_)), "{answer:?}");
+            assert!(!run.is_suspended());
+        }
+    }
+
+    #[test]
+    fn an_undeclared_query_goes_out_to_the_host_and_an_unsubscribed_entry_is_refused() {
+        // Catches a query refused inside the module, which its host would record as `Failed` rather than the
+        // `UndeclaredView` it records from the manifest's reads, and a reaction started on an entry of a kind it does
+        // not react to.
+        let mut run = ReactorRun::new();
+        let (post, _) = posted(2);
+        assert!(matches!(run.start::<Nosy>(post), ReactorStep::Query(calls) if calls[0].view == Tally::NAME));
+        let note = entry(3, &Note { text: 1 }, Cause::Seed);
+        assert!(matches!(run.start::<Echo>(note), ReactorStep::Fault(_)));
+        assert!(!run.is_suspended());
+        assert!(matches!(run.resume(ReactorResume::Answers(vec![])), ReactorStep::Fault(_)));
+    }
+}

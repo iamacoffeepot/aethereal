@@ -15,14 +15,14 @@ aethereal-actor = { path = "../aethereal-actor" }
 aethereal-data = { path = "../aethereal-data" }
 # The effects' contracts alone: the bundle of programs the build script builds asks the HTTPS effect, so a change to
 # them rebuilds the chassis, its dependents' builds included (ADR-0064).
-aethereal-effects = { path = "../aethereal-effects" }
+aethereal-mobius-effects = { path = "../aethereal-mobius-effects" }
 aethereal-files = { path = "../aethereal-files" }
-aethereal-journal = { path = "../aethereal-journal" }
+aethereal-mobius-journal = { path = "../aethereal-mobius-journal" }
 aethereal-link = { path = "../aethereal-link" }
 aethereal-pace = { path = "../aethereal-pace" }
 aethereal-process = { path = "../aethereal-process" }
-aethereal-program = { path = "../aethereal-program" }
-aethereal-reactor = { path = "../aethereal-reactor" }
+aethereal-mobius-program = { path = "../aethereal-mobius-program" }
+aethereal-mobius-reactor = { path = "../aethereal-mobius-reactor" }
 aethereal-secrets = { path = "../aethereal-secrets" }
 aethereal-sessions = { path = "../aethereal-sessions" }
 aethereal-store = { path = "../aethereal-store" }
@@ -72,7 +72,7 @@ aethereal-guest-reactor = { path = "guests/reactor" }
 aethereal-guest-view = { path = "guests/view" }
 aethereal-chassis-headless = { path = ".", features = ["harness"] }
 # The handler of programs' HTTPS effect runs beside the driver in the TLS tests (ADR-0064, ADR-0067).
-aethereal-effects = { path = "../aethereal-effects", features = ["https"] }
+aethereal-mobius-effects = { path = "../aethereal-mobius-effects", features = ["https"] }
 aethereal-files = { path = "../aethereal-files", features = ["tools"] }
 aethereal-git = { path = "../aethereal-git" }
 aethereal-http = { path = "../aethereal-http" }

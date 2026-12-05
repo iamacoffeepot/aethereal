@@ -12,7 +12,7 @@ use crate::Headless;
 use crate::blocking::{BlockingPool, Oneshot};
 use aethereal_actor::Service;
 use aethereal_data::{Digest, KindId};
-use aethereal_journal::{
+use aethereal_mobius_journal::{
     Journal, JournalSettings, KindSchema, Seq, StagedArtifact, StagedEvent, Unkept, Vault, VaultAppending,
     VaultDescribing, VaultFetching, VaultKeeping, VaultOpening, VaultPaging,
 };
@@ -65,14 +65,14 @@ impl JournalDirectory {
         let readers = {
             let (root, opened) = (root.clone(), Arc::clone(&opened));
             BlockingPool::with_state(
-                "aethereal-journal-reader",
+                "aethereal-mobius-journal-reader",
                 READERS,
                 move || Reader::new(&root, Arc::clone(&opened)),
                 Reader::run,
             )
         };
         let writer = BlockingPool::with_state(
-            "aethereal-journal-writer",
+            "aethereal-mobius-journal-writer",
             NonZeroUsize::MIN,
             move || Writer::new(root.clone(), Arc::clone(&opened)),
             Writer::run,

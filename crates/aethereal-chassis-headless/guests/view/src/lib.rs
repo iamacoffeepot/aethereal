@@ -11,9 +11,9 @@ extern crate alloc;
 
 use aethereal_data::{Decode, Kind, KindKey, Plain};
 use aethereal_guest_program::{Double, Doubled};
-use aethereal_journal::{Entry, Journaled};
-use aethereal_program::{FaultError, Transition, decode};
-use aethereal_reactor::{View, ViewEnv, ViewName};
+use aethereal_mobius_journal::{Entry, Journaled};
+use aethereal_mobius_program::{FaultError, Transition, decode};
+use aethereal_mobius_reactor::{View, ViewEnv, ViewName};
 use alloc::format;
 use alloc::vec;
 use core::hint::black_box;
@@ -267,4 +267,4 @@ impl View for Shattering {
 }
 
 #[cfg(feature = "bundle")]
-aethereal_reactor::views!(Ledger, ScaledSum, Spinning, Hoarding, Panicking, Shattering);
+aethereal_mobius_reactor::views!(Ledger, ScaledSum, Spinning, Hoarding, Panicking, Shattering);

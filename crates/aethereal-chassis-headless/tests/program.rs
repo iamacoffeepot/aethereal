@@ -10,11 +10,11 @@ use aethereal_guest_program::{
     ClockEcho, Clocked, Double, Doubled, Echoed, HttpsProbe, Number, Numbers, OOM_BYTES_PER_UNIT, Oom, Orphan,
     PanicTrap, Report, SampledEcho, Spin, Sum, SumRefs, VERBOSE_BYTES, Verbose, verbose_detail,
 };
-use aethereal_journal::{
+use aethereal_mobius_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, ErasedRef, GetHead, HeadIs, Journal,
     JournalSettings, KindSchema, ReadArtifact, ReadEntries, ReadSchema, Ref, SchemaRead, Seq,
 };
-use aethereal_program::{
+use aethereal_mobius_program::{
     BundleDescribed, BundleManifest, Call, Called, DescribeBundle, Driver, DriverSettings, Fault, FaultReason,
     Memoized, Program, ProgramManifest, ProgramRef, SECTION_NAME, Transition, read_manifest, section,
 };
@@ -29,7 +29,7 @@ struct Dir(PathBuf);
 impl Dir {
     /// An empty directory for `test`.
     fn new(test: &str) -> Self {
-        let root = env::temp_dir().join(format!("aethereal-program-{}-{test}", process::id()));
+        let root = env::temp_dir().join(format!("aethereal-mobius-program-{}-{test}", process::id()));
         let _ = fs::remove_dir_all(&root);
 
         Self(root)

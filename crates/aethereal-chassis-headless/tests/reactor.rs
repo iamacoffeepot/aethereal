@@ -13,14 +13,14 @@ use aethereal_guest_view::{
     Bump, HOARD_BYTES, Hoarding, LEDGER, Ledger, Panicking, Poke, Scale, Scaled, ScaledSum, Shattering, Spinning,
     Summarized, Summary, Total, Totalled,
 };
-use aethereal_journal::framing::BYTES_PER_WRITTEN;
-use aethereal_journal::{
+use aethereal_mobius_journal::framing::BYTES_PER_WRITTEN;
+use aethereal_mobius_journal::{
     Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, GetHead, Head, HeadIs, Journal, JournalSettings,
     Journaled, ReadEntries, Ref, Seq, Symbol,
 };
-use aethereal_program::{Driver, DriverSettings, Requested, Transition, decode};
-use aethereal_reactor::section::{reactor, view};
-use aethereal_reactor::{
+use aethereal_mobius_program::{Driver, DriverSettings, Requested, Transition, decode};
+use aethereal_mobius_reactor::section::{reactor, view};
+use aethereal_mobius_reactor::{
     DeclaredReactor, DeclaredView, DescribeReactorBundle, DescribeViewBundle, QueryView, REACTOR_SECTION_NAME, Reactor,
     ReactorAdvanced, ReactorBundleDescribed, ReactorBundleManifest, ReactorFault, ReactorFaultReason, ReactorManifest,
     ReactorName, ReactorRef, ReactorSet, ReactorSettings, Reactors, VIEW_SECTION_NAME, View, ViewBundleDescribed,
@@ -38,7 +38,7 @@ struct Dir(PathBuf);
 impl Dir {
     /// An empty directory for `test`.
     fn new(test: &str) -> Self {
-        let root = env::temp_dir().join(format!("aethereal-reactor-{}-{test}", process::id()));
+        let root = env::temp_dir().join(format!("aethereal-mobius-reactor-{}-{test}", process::id()));
         let _ = fs::remove_dir_all(&root);
 
         Self(root)

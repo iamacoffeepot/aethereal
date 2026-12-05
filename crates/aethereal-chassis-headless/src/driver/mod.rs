@@ -11,7 +11,7 @@ pub use executor::WasmExecutor;
 
 use crate::Headless;
 use aethereal_actor::Service;
-use aethereal_program::{Driver, DriverSettings, Executor};
+use aethereal_mobius_program::{Driver, DriverSettings, Executor};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
 use std::sync::Arc;
 

@@ -1,0 +1,203 @@
+//! The reactors' settings (ADR-0028, ADR-0065).
+
+use crate::ReactorSet;
+use aethereal_data::Plain;
+use aethereal_mobius_journal::{Head, Symbol};
+use alloc::string::String;
+use core::error::Error;
+use core::fmt;
+
+/// The reactors' section, `reactors`: the head their deployment is read from, their bounds, and those of their host's
+/// executors (ADR-0065).
+#[derive(Plain, Debug, Clone, PartialEq, Eq)]
+#[kind(name = "aether.mobius.reactor.reactor_settings")]
+#[settings]
+pub struct ReactorSettings {
+    /// The symbol of the `Head<ReactorSet>` whose moves deploy views and reactors.
+    #[flag]
+    pub reactor_set_symbol: String,
+    /// The most reactions in flight at once, for one entry.
+    #[flag]
+    pub most_concurrent_reactions: u32,
+    /// The most events one reaction emits.
+    #[flag]
+    pub most_intents_per_reaction: u32,
+    /// The most causes an entry a reactor reacts to stands behind: a reaction to one deeper is refused as a loop.
+    #[flag]
+    pub most_causal_depth: u32,
+    /// The most entries a view reads, and folds, in one call.
+    #[flag]
+    pub view_catchup_batch_size: u32,
+    /// The fuel a view is given for each call: a fold of a batch, or a round of queries.
+    #[flag]
+    pub view_fuel_limit: u64,
+    /// The most bytes a view's linear memory grows to.
+    #[flag]
+    pub view_memory_limit_bytes: u64,
+    /// The fuel each reaction is given, across all its steps.
+    #[flag]
+    pub reactor_fuel_limit: u64,
+    /// The most bytes a reaction's linear memory grows to.
+    #[flag]
+    pub reactor_memory_limit_bytes: u64,
+    /// The most bundles the host's executors keep compiled. Its host's alone.
+    #[flag]
+    pub most_compiled_bundles: u32,
+    /// The most bytes a fault's detail keeps: a longer one is cut on a character's boundary.
+    #[flag]
+    pub most_fault_detail_bytes: u32,
+}
+
+impl Default for ReactorSettings {
+    fn default() -> Self {
+        Self {
+            reactor_set_symbol: String::from("reactors/active"),
+            most_concurrent_reactions: 8,
+            most_intents_per_reaction: 32,
+            most_causal_depth: 16,
+            view_catchup_batch_size: 256,
+            view_fuel_limit: 1_000_000_000,
+            view_memory_limit_bytes: 64 << 20,
+            reactor_fuel_limit: 1_000_000_000,
+            reactor_memory_limit_bytes: 64 << 20,
+            most_compiled_bundles: 32,
+            most_fault_detail_bytes: 4096,
+        }
+    }
+}
+
+impl ReactorSettings {
+    /// What the root is made from: the settings that are its, and not its host's.
+    ///
+    /// # Errors
+    ///
+    /// [`Unfit`] naming the symbol when it is not one, or the first bound that is zero, which nothing could run within.
+    pub fn config(&self) -> Result<ReactorConfig, Unfit> {
+        let Ok(symbol) = Symbol::parse(&self.reactor_set_symbol) else {
+            return Err(Unfit::Symbol);
+        };
+        let bounds = [
+            ("most_concurrent_reactions", u64::from(self.most_concurrent_reactions)),
+            ("most_intents_per_reaction", u64::from(self.most_intents_per_reaction)),
+            ("view_catchup_batch_size", u64::from(self.view_catchup_batch_size)),
+            ("view_fuel_limit", self.view_fuel_limit),
+            ("view_memory_limit_bytes", self.view_memory_limit_bytes),
+            ("reactor_fuel_limit", self.reactor_fuel_limit),
+            ("reactor_memory_limit_bytes", self.reactor_memory_limit_bytes),
+            ("most_compiled_bundles", u64::from(self.most_compiled_bundles)),
+        ];
+        if let Some((bound, _)) = bounds.iter().find(|(_, value)| *value == 0) {
+            return Err(Unfit::Zero(bound));
+        }
+
+        Ok(ReactorConfig {
+            reactor_set_symbol: symbol,
+            most_concurrent_reactions: self.most_concurrent_reactions,
+            most_intents_per_reaction: self.most_intents_per_reaction,
+            most_causal_depth: self.most_causal_depth,
+            view: ViewConfig {
+                catchup_batch_size: self.view_catchup_batch_size,
+                fuel_limit: self.view_fuel_limit,
+                memory_limit_bytes: self.view_memory_limit_bytes,
+                most_fault_detail_bytes: self.most_fault_detail_bytes,
+            },
+            reactor_fuel_limit: self.reactor_fuel_limit,
+            reactor_memory_limit_bytes: self.reactor_memory_limit_bytes,
+            most_fault_detail_bytes: self.most_fault_detail_bytes,
+        })
+    }
+}
+
+/// What the reactors' root is made from: the head it deploys from, its bounds, and those it runs each reaction and
+/// view within. How many bundles its executors keep compiled is its host's.
+#[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
+#[kind(name = "aether.mobius.reactor.reactor_config")]
+pub struct ReactorConfig {
+    /// The symbol of the head whose moves deploy views and reactors.
+    pub reactor_set_symbol: Symbol,
+    /// The most reactions in flight at once, for one entry.
+    pub most_concurrent_reactions: u32,
+    /// The most events one reaction emits.
+    pub most_intents_per_reaction: u32,
+    /// The most causes an entry a reactor reacts to stands behind.
+    pub most_causal_depth: u32,
+    /// What each view's runner is made from.
+    pub view: ViewConfig,
+    /// The fuel each reaction is given.
+    pub reactor_fuel_limit: u64,
+    /// The most bytes a reaction's linear memory grows to.
+    pub reactor_memory_limit_bytes: u64,
+    /// The most bytes a fault's detail keeps.
+    pub most_fault_detail_bytes: u32,
+}
+
+impl ReactorConfig {
+    /// The head whose moves deploy views and reactors.
+    #[must_use]
+    pub const fn reactor_set(&self) -> Head<ReactorSet> {
+        Head::new(self.reactor_set_symbol)
+    }
+}
+
+/// What a view's runner runs its view within: its batches, its fuel and memory, and its faults' details.
+#[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
+#[kind(name = "aether.mobius.reactor.view_config")]
+pub struct ViewConfig {
+    /// The most entries it reads, and folds, in one call.
+    pub catchup_batch_size: u32,
+    /// The fuel its view is given for each call.
+    pub fuel_limit: u64,
+    /// The most bytes its view's linear memory grows to.
+    pub memory_limit_bytes: u64,
+    /// The most bytes a fault's detail keeps.
+    pub most_fault_detail_bytes: u32,
+}
+
+/// Settings no reactors' root runs within (ADR-0065).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unfit {
+    /// `reactor_set_symbol` is not a head's symbol.
+    Symbol,
+    /// The bound named is zero.
+    Zero(&'static str),
+}
+
+impl fmt::Display for Unfit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Symbol => f.write_str("the reactors' `reactor_set_symbol` is not a head's symbol"),
+            Self::Zero(bound) => write!(f, "the reactors' `{bound}` is zero, which nothing runs within"),
+        }
+    }
+}
+
+impl Error for Unfit {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_zero_bound_or_a_misspelt_symbol_is_refused_and_the_depth_and_detail_may_be_zero() {
+        // Catches a check that lets a root begin that can run nothing, one that reads a symbol no head can have, or one
+        // that refuses a depth of zero (no reaction to a reaction) or a fault detail kept empty, choices a host may make.
+        let changed = |change: fn(&mut ReactorSettings)| {
+            let mut settings = ReactorSettings::default();
+            change(&mut settings);
+            settings.config()
+        };
+        assert_eq!(changed(|settings| settings.reactor_set_symbol = String::from("Not A Symbol")), Err(Unfit::Symbol));
+        assert_eq!(
+            changed(|settings| settings.most_concurrent_reactions = 0),
+            Err(Unfit::Zero("most_concurrent_reactions"))
+        );
+        assert_eq!(
+            changed(|settings| settings.view_catchup_batch_size = 0),
+            Err(Unfit::Zero("view_catchup_batch_size"))
+        );
+        assert_eq!(changed(|settings| settings.reactor_fuel_limit = 0), Err(Unfit::Zero("reactor_fuel_limit")));
+        assert_eq!(changed(|settings| settings.most_compiled_bundles = 0), Err(Unfit::Zero("most_compiled_bundles")));
+        assert!(changed(|settings| settings.most_causal_depth = 0).is_ok());
+        assert!(changed(|settings| settings.most_fault_detail_bytes = 0).is_ok());
+    }
+}
