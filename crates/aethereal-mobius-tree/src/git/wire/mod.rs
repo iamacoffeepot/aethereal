@@ -23,6 +23,8 @@ pub use receive_pack::{
     ReceivePackRequest, RefStatus, RefUpdate, ReportStatus, UnpackStatus, encode_receive_pack_request,
     parse_receive_pack_response,
 };
+#[cfg(feature = "git-http")]
+pub(crate) use refs::check_ref_name;
 pub use refs::{AdvertisedRef, Capabilities, RefAdvertisement, parse_ref_advertisement};
 pub use service::Service;
 pub use upload_pack::{

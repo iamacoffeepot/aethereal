@@ -15,7 +15,9 @@
 //! commit history. [`MemoryStore`] keeps all three in memory.
 //!
 //! The `git` feature adds the `git` module: Git's object names and formats in pure Rust, the edge where trees and
-//! commits are read from and written to Git, holding every Git type so the core holds none.
+//! commits are read from and written to Git, holding every Git type so the core holds none. The `git-http` feature
+//! adds `git::remote`, the actors that fetch from and push to Git remotes over Smart HTTP, through the HTTP
+//! capability's client and the journal.
 
 #![no_std]
 #![forbid(unsafe_code)]

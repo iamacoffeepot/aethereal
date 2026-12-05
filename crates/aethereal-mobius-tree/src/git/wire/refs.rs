@@ -204,7 +204,7 @@ fn parse_ref_line(line: &str) -> Result<(GitOid, &str), WireError> {
 }
 
 /// Refuses a ref name that is empty, or holds a NUL, whitespace, or control byte, which would break its line.
-pub(super) fn check_ref_name(name: &str) -> Result<(), WireError> {
+pub fn check_ref_name(name: &str) -> Result<(), WireError> {
     let breaks_line = |byte: &u8| byte.is_ascii_whitespace() || byte.is_ascii_control();
     if name.is_empty() || name.as_bytes().iter().any(breaks_line) {
         return Err(WireError::InvalidRefName { ref_name: Str::copy_str(name) });

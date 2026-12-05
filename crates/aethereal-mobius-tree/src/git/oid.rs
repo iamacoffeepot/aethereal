@@ -2,6 +2,7 @@
 
 use super::object::ObjectHeader;
 use super::sha1::{DIGEST_BYTES, Sha1};
+use aethereal_data::Plain;
 use core::error::Error;
 use core::fmt;
 use core::str::from_utf8;
@@ -13,7 +14,8 @@ pub const HEX_LENGTH: usize = DIGEST_BYTES * 2;
 
 /// The name of a Git object: the SHA-1 digest of its framed bytes, `"<kind> <length>\0<body>"` (ADR-0068).
 ///
-/// It is written as its 40 lowercase hexadecimal digits, and ordered as its bytes are.
+/// It is written as its 40 lowercase hexadecimal digits, and ordered as its bytes are, and crosses mail as its 20 raw
+/// bytes.
 ///
 /// ```
 /// use aethereal_mobius_tree::git::{GitOid, ObjectKind};
@@ -22,7 +24,7 @@ pub const HEX_LENGTH: usize = DIGEST_BYTES * 2;
 /// assert_eq!(oid.to_string(), "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
 /// assert_eq!(GitOid::parse_hex("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"), Ok(oid));
 /// ```
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
 pub struct GitOid([u8; DIGEST_BYTES]);
 
 impl GitOid {
