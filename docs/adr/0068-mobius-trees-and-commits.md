@@ -2,6 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-05
+- **Amended:** 2026-12-05 — §5 and the implementation plan replace host `git` subprocess plumbing with standalone pure-Rust Git object, packfile v2, and Smart HTTP import/export codecs so Mobius has zero dependency on an external `git` binary being installed.
 
 ## Context
 
@@ -13,7 +14,7 @@ Mobius — the Journal, View, Reactor, and Program system — needs:
 
 1. **Content-addressed directory trees** inside the Journal that `#![no_std]` programs, views, reactors, and future container workspaces can read, diff, and transform purely by `Ref<Tree>` without host paths, mutable working directories, or Git internals.
 2. **A minimal, first-principles commit model** so lines of work can branch, merge, revert, reset/amend, and carry human or agent intent — tuned for `Journal` rather than retrofitting Git's object format, SHA-1 hashing, packfiles, or `.git/index` into Mobius.
-3. **Git compatibility at the edge** so source trees and Mobius revisions can be imported from and exported to standard Git repositories (including bare repositories served by `aethereal-git` and upstream GitHub remotes), letting existing developer tools (`git`, editors, pull requests) operate over Mobius work without forcing Git concepts into the Journal.
+3. **Standalone Git import/export at the edge — with zero dependency on an installed `git` binary** — so Mobius can import trees/commits from and export them to Git remotes (such as GitHub over `aethereal-http` + `Peer::Tls` + `SecretAuth`, ADR-0066/0067) on any host, container, or `wasm32` target without spawning subprocesses or coupling Git concepts into the Journal.
 
 All text types in `Plain` kinds follow ADR-0062 (`Str` and `BoundedStr<N>` in `aethereal-data`), keeping short strings inline without heap allocation and allowing every type in the model to cross both `Journal` and `Actors` boundaries.
 
@@ -21,10 +22,10 @@ All text types in `Plain` kinds follow ADR-0062 (`Str` and `BoundedStr<N>` in `a
 
 ### 1. Crate naming and layout: `aethereal-mobius-tree`
 
-Mobius subsystems use the `aethereal-mobius-{library}` naming convention. This ADR introduces one crate, **`crates/aethereal-mobius-tree`**, split along the same `#![no_std]` / host feature seam as `aethereal-mobius-journal`, `aethereal-mobius-program`, and `aethereal-mobius-reactor`:
+Mobius subsystems use the `aethereal-mobius-{library}` naming convention. This ADR introduces one crate, **`crates/aethereal-mobius-tree`**, split along the same `#![no_std]` / optional feature seam as `aethereal-mobius-journal`, `aethereal-mobius-program`, and `aethereal-mobius-reactor`:
 
-- **Core (`default-features = false`, `#![no_std]`, `#![forbid(unsafe_code)]`):** depends only on `aethereal-data`, `aethereal-mobius-journal` (`default-features = false`), and `unicode-normalization` (`default-features = false`). Holds `Name`, `TreePath`, `SymlinkTarget`, `Node`, `Tree`, `Commit`, pure tree operations, structural tree diff, and commit ancestry / merge-base. Compiles for native hosts, `wasm32-unknown-unknown` browser hosts (ADR-0001), and `wasm32` program/reactor guests.
-- **`git` edge module (`feature = "git"`):** lives inside `aethereal-mobius-tree` as `aethereal_mobius_tree::git`. Pure Git plumbing parsers and formatters build on every target (including `wasm32-unknown-unknown`); native OS `git` subprocess execution and checkout materialization are gated to native targets. `aethereal-git` (ADR-0057) remains untouched and uncoupled from Mobius.
+- **Core (`default-features = false`, `#![no_std]`, `#![forbid(unsafe_code)]`):** depends only on `aethereal-data`, `aethereal-mobius-journal` (`default-features = false`), and `unicode-normalization` (`default-features = false`). Holds `Name`, `TreePath`, `SymlinkTarget`, `Node`, `Tree`, `Commit`, store traits (`BlobRead` / `BlobWrite`, `TreeRead` / `TreeWrite`, `CommitRead` / `CommitWrite`, `MemoryStore`), pure tree operations, structural tree diff, and commit ancestry / merge-base. Compiles for native hosts, `wasm32-unknown-unknown` browser hosts (ADR-0001), and `wasm32` program/reactor guests.
+- **`git` edge module (`feature = "git"`):** lives inside `aethereal-mobius-tree` as `aethereal_mobius_tree::git`. Implemented 100% in pure Rust (`#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`, using `miniz_oxide` for zlib inflate/deflate) with **zero external `git` binary dependency** and full `wasm32-unknown-unknown` compatibility. `aethereal-git` (ADR-0057) remains untouched and uncoupled from Mobius.
 
 ### 2. Content-addressed directory trees (`mobius.tree`)
 
@@ -86,42 +87,58 @@ pub struct Commit {
 
 ### 4. Pure `#![no_std]` tree and history operations
 
-`aethereal-mobius-tree` provides pure `#![no_std]` algorithms parameterized over minimal read/stage traits (`TreeRead` / `TreeWrite` / `CommitRead`) so host actors, CLIs, and WASM `Programs` share one implementation without coupling to `Journal` mail or native I/O:
+`aethereal-mobius-tree` provides pure `#![no_std]` algorithms parameterized over minimal read/write store traits (`BlobRead` / `BlobWrite`, `TreeRead` / `TreeWrite`, `CommitRead` / `CommitWrite`, plus `MemoryStore`) so host actors, CLIs, and WASM `Programs` share one implementation without coupling to `Journal` mail or native I/O:
 
-- **Tree navigation and mutation:** `lookup(root, path)`, `list(root, dir)` (canonical sorted order), and path-copying spine updates (`write`, `remove`, `move`) that allocate only the ancestor `Tree` nodes along the changed path and preserve unchanged subtree digests.
+- **Tree navigation and mutation:** `lookup(root, path)`, `list(root, dir)` (canonical sorted order), and path-copying spine updates (`write`, `remove`, `move_entry`) that allocate only the ancestor `Tree` nodes along the changed path and preserve unchanged subtree digests.
 - **Structural tree diff:** `diff(from, to)` skips subtrees with equal `Ref<Tree>` digests in O(1) and emits canonical path-ordered changes (`Added`, `Modified`, `Removed`).
-- **Commit history and merge-base:** ancestor traversal and lowest common ancestor (`merge_base(a, b)`) over `Commit::parents` for 3-way merges and branch range selection (`base..tip`).
+- **Commit history and merge-base:** ancestor traversal (`is_ancestor`), lowest common ancestor (`merge_base(a, b)`), and topological range ordering (`commit_range(base, tip)`) over `Commit::parents`.
 
-### 5. Git compatibility at the edge (`aethereal_mobius_tree::git`)
+### 5. Standalone pure-Rust Git import and export (`aethereal_mobius_tree::git`)
 
-The Journal holds **no Git types, OIDs, or sync events**. All Git translation lives at the boundary in `aethereal_mobius_tree::git` (`feature = "git"`), delegating packfiles and object storage to Git's own plumbing:
+The Journal holds **no Git types, OIDs, or sync events**. All Git translation lives at the boundary in `aethereal_mobius_tree::git` (`feature = "git"`), implemented **entirely in pure Rust with zero dependency on an installed `git` binary**:
 
-- **Import (`git → Journal`):**
-  - Lists tracked entries of a resolved revision via `git ls-tree -r -t -z` and streams file contents through one `git cat-file --batch`. Untracked files, build outputs, and ignored files are excluded by construction.
-  - Maps `100644` → `Node::File`, `100755` → `Node::Executable`, `120000` → `Node::Symlink`, `040000` → `Node::Directory`, and refuses any other mode (including `160000` gitlinks) or invalid `Name`/`SymlinkTarget` naming the offending path.
-  - Stages leaf `Blob`s via `Journal::Stage` and builds `Tree` nodes bottom-up in canonical order, returning `Ref<Tree>` (and optionally creating a `Commit` from the Git commit's message and author and moving a `Head<Commit>`).
-- **Export (`Journal → git`):**
-  - **Commit/branch export (bare-repo safe, no working tree required):** given a target Git repository, an optional Git parent OID, a Mobius `Tree` or `Commit` range (`base..tip`), and a target ref, writes blobs, trees, and commits directly through `git hash-object -w --stdin`, `git mktree -z`, `git commit-tree`, and `git update-ref`, populating Git author/committer metadata from `Commit::author`, `Commit::message`, and `Entry::recorded_at_millis` (with sensible defaults when `author` is `None`). Because no working tree is needed, this writes directly into bare repositories (including the repository served by `aethereal-git`) as well as normal checkouts.
-  - **Working-tree diff export:** diffs `from: Ref<Tree>` against `to: Ref<Tree>` and applies `A`/`M`/`D` (including execute bits and symlinks) into a local checkout directory.
+1. **Git object codec (`git::object`, `#![no_std]` + `alloc`):**
+   - Pure-Rust FIPS 180-4 SHA-1 (`#![forbid(unsafe_code)]`) and `GitOid([u8; 20])` with strict hex parsing and formatting.
+   - Canonical Git `blob`, `tree` (binary `<octal-mode> <name>\0<20-byte-oid>` sorted in Git's tree order where directories sort with a virtual trailing `/`), and `commit` (UTF-8 headers + message) encoding, decoding, and exact Git SHA-1 hashing (`sha1("<type> <len>\0<body>")`).
+   - Bidirectional mapping to Mobius `Node`, `Tree`, `Blob`, and `Commit`: maps `100644` → `Node::File`, `100755` → `Node::Executable`, `120000` → `Node::Symlink`, `40000` → `Node::Directory`, and refuses `160000` gitlinks, unsupported modes, or invalid `Name`/`SymlinkTarget` naming the offending path.
+2. **Packfile v2 codec (`git::pack`, `#![no_std]` + `alloc`, `miniz_oxide`):**
+   - **Decode:** parses `PACK` v2 streams, inflates `OBJ_COMMIT`, `OBJ_TREE`, `OBJ_BLOB`, and `OBJ_TAG`, applies Git's `OFS_DELTA` and `REF_DELTA` copy/insert delta reconstruction, verifies the trailing 20-byte SHA-1 pack checksum, and imports a target commit and its full tree into any `BlobWrite + TreeWrite + CommitWrite` store.
+   - **Encode:** writes valid `PACK` v2 streams with zlib-compressed `blob`, `tree`, and `commit` objects and trailing SHA-1 checksum from a Mobius `Tree` or `Commit` range (`commit_range(base, tip)`), preserving mainline-first merge parent order and deduplicating shared objects across the pack.
+3. **Smart HTTP wire framing (`git::wire`, `#![no_std]` + `alloc`):**
+   - `pkt-line` encoder/decoder (`0000` flush, `0001` delim, 4-hex length framing) and `side-band-64k` channel demultiplexer (pack data, progress, error).
+   - `info/refs?service=git-upload-pack` and `info/refs?service=git-receive-pack` ref-advertisement parser.
+   - `git-upload-pack` request builder (`want`, optional `deepen 1` shallow fetch, `have`, `done`) and response parser (ACK/NAK + side-band pack extraction).
+   - `git-receive-pack` request builder (`<old_oid> <new_oid> <ref>\0report-status` + pack bytes) and `report-status` response parser (`unpack ok`, `ok`/`ng` per ref).
+4. **Outbound Smart HTTP client (`fetch` / `push` over `aethereal-http`):**
+   - Uses `aethereal-http` + `Peer::Tls` + `SecretAuth` (ADR-0066, ADR-0067) to import commits/trees from and push Mobius commit ranges to remote Git HTTPS servers (such as GitHub) asynchronously through actor mail — zero subprocesses, zero local `.git` repository, and zero blocking I/O.
+   - Inbound Git Smart HTTP server support over `Journal` is explicitly out of scope for this ADR and deferred to a later decision.
 
 ## Consequences
 
 - **One clean primitive for Mobius:** `Tree` and the 4-field `Commit` become the shared vocabulary for future `aethereal-mobius-tar` / `aethereal-mobius-workspace` (Docker runs over `Ref<Tree>`) and Mobius LLM `tree.*` `Programs`, with zero Git complexity inside the core.
+- **Standalone with zero external binary dependencies:** Mobius imports from and exports to Git remotes on any host, minimal container, or `wasm32` target without requiring `git` to be installed and without blocking subprocesses.
 - **`Journal` invariants do the heavy lifting:** citation integrity (`Ref<Blob>`, `Ref<Tree>`, `Ref<Commit>`), acyclicity, reflog history (`HeadMoved`), atomic branch CAS (`Append { expect_head }`), timestamps (`recorded_at_millis`), causal lineage (`Cause`), and reactive wakeups (`Listen` / `Advanced`) all come straight from ADR-0063 with zero changes to `aethereal-mobius-journal`.
 - **Intentional non-goals for v1:**
   - Historical Git author/committer timestamps, timezone offsets, GPG signatures, and lossless Git SHA-1 round-tripping are intentionally omitted from `Commit`; exported Git commits receive fresh Git OIDs rooted on the caller's chosen Git parent.
-  - Files exceeding `JournalSettings::most_artifact_bytes` (64 MiB default) and Git submodules (`160000`) are refused cleanly at import.
-  - Branch deletion/archival and automated background Git mirroring are deferred until a Mobius reactor needs them; both layer cleanly on top without changing `Tree` or `Commit`.
-- **New dependency:** `unicode-normalization` (MIT / Apache-2.0, `default-features = false`, `#![no_std]`) in `aethereal-mobius-tree` for NFC validation of `Name`.
+  - Git Smart HTTP server (`git-upload-pack` / `git-receive-pack` serving out of `Journal`) is deferred to a later ADR.
+  - Git submodules (`160000`) are refused cleanly at import.
+- **Dependencies:** `unicode-normalization` (MIT / Apache-2.0, `default-features = false`) in core; `miniz_oxide` (MIT / Apache-2.0 / Zlib, already in `Cargo.lock`, `default-features = false`) under `feature = "git"`.
 
 ## Alternatives considered
 
-- **Full Git object database inside the Journal (lossless SHA-1, packfile v2 codec, Smart HTTP server over Journal):** eliminates the bare disk repository in `aethereal-git`, but drags Git's 2005 internals (SHA-1, `OFS_DELTA`/`REF_DELTA` packfiles, raw non-UTF-8 paths, `extra_headers`, `gpgsig`, gitlinks, and an OID reverse index) into Mobius's core before Mobius has Docker workspaces or LLM tools. Can still be layered later if needed without invalidating `Tree`.
+- **Shelling out to an installed `git` binary (`ls-tree`, `cat-file`, `hash-object`, `mktree`, `commit-tree`, `update-ref`):** creates an ambient runtime dependency on an external binary (fails wherever `git` is not installed), requires blocking subprocess I/O outside actor turns, and needs a local `.git` repository on disk.
+- **Pulling in `gix-*` crates:** brings a large dependency tree and transitive build cost for functionality we only need a focused import/export subset of.
+- **Full Git object database inside the Journal (lossless SHA-1, Smart HTTP server over Journal):** drags Git's internal quirks (`extra_headers`, `gpgsig`, non-UTF-8 paths, gitlinks, OID reverse index) into Mobius's core types.
 - **Trees only, with no `Commit` type (`Head<Tree>` + companion `Committed` event using `parents: Vec<Seq>` or `merged: Vec<Ref<Tree>>`):** `Ref<Tree>` cannot disambiguate reverts, empty commits, or forks; `Seq` is unchecked by `Journal::Append` and not portable across Journals; and pairing two events per commit duplicates what `Head<Commit>` gives natively in one event.
 - **Putting the Mobius Git bridge inside `aethereal-git`:** couples the standalone Smart HTTP hub capability (ADR-0057) to Mobius and `Journal`, and forces Mobius tools to pull in `aethereal-http`, `aethereal-tcp`, and `aethereal-tools`.
 - **Using `String` instead of `Str` / `BoundedStr<N>`:** violates ADR-0062's `Actors` mail boundary rule and forfeits zero-allocation inline storage for short filenames, paths, and author strings in WASM guests.
 
 ## Implementation plan
 
-1. **Phase 1 (`aethereal-mobius-tree` core, `#![no_std]`):** `Name`, `TreePath`, `SymlinkTarget`, `Node`, `Tree`, `Commit`, `TreeRead`/`TreeWrite`/`CommitRead` traits, pure lookup/list/write/remove/move, structural `diff`, and commit ancestry/`merge_base`, verified on native and `wasm32-unknown-unknown`.
-2. **Phase 2 (`aethereal_mobius_tree::git`, `feature = "git"`):** pure Git plumbing parsers/formatters + native import (`ls-tree`/`cat-file`), bare-repo commit/branch export (`hash-object`/`mktree`/`commit-tree`/`update-ref`), and checkout diff export, tested end-to-end against real `git` + in-memory `Journal`, plus a thin CLI entry point.
+Chunked into focused, reviewable PRs:
+
+1. **Phase 1 (`aethereal-mobius-tree` core, `#![no_std]` — landed in #894):** `Name`, `TreePath`, `SymlinkTarget`, `Node`, `Tree`, `Commit`, `TreeRead`/`TreeWrite`/`CommitRead`, `MemoryStore`, pure lookup/list/write/remove/move, structural `diff`, and commit ancestry/`merge_base`/`commit_range`.
+2. **Phase 2a (Store traits + pure-Rust Git object codec):** `BlobRead`/`BlobWrite`/`CommitWrite` on `store/` & `MemoryStore`, plus `aethereal_mobius_tree::git::object` (pure-Rust SHA-1, `GitOid`, canonical Git `blob`/`tree`/`commit` encode/decode and Mobius conversions).
+3. **Phase 2b (Pure-Rust Packfile v2 codec):** `aethereal_mobius_tree::git::pack` using `miniz_oxide` — packfile v2 decode (`OFS_DELTA` + `REF_DELTA` + SHA-1 checksum), packfile v2 encode, and `import_pack` / `export_pack` against Mobius stores.
+4. **Phase 2c (Pure-Rust Smart HTTP framing):** `aethereal_mobius_tree::git::wire` — `pkt-line`, `side-band-64k` demux, `info/refs` parser, `git-upload-pack` (including shallow `deepen 1`), and `git-receive-pack` + `report-status`.
+5. **Phase 2d (Outbound Smart HTTP `fetch` / `push` over `aethereal-http`):** async actor/client connecting `git::wire` + `git::pack` + `git::object` to `aethereal-http` + `Peer::Tls` + `SecretAuth` (ADR-0066/0067) with end-to-end loopback tests.
