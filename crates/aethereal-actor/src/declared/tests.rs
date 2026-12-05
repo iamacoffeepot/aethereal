@@ -374,3 +374,25 @@ fn a_section_written_in_a_constant_reads_back_as_what_its_types_declare() {
     assert_eq!(leaked, TYPES);
     assert_eq!(states(&leaked), states(TYPES));
 }
+
+#[test]
+fn only_a_type_the_program_declares_is_native_not_a_guests_of_its_id_nor_the_outside() {
+    // Catches `is_native` read as "not a guest's", which calls the outside native, and a guest's section that names a
+    // native type read back as native, which lets a guest stand for a type the program builds in (ADR-0015, ADR-0036).
+    const TYPES: &[&Declared] = &[Declared::of::<Keeper>()];
+    const ROOM: usize = section::room(TYPES);
+    const LEN: usize = section::len::<ROOM>(TYPES);
+    const BYTES: [u8; LEN] = section::bytes::<LEN, ROOM>(TYPES);
+
+    let Ok(made) = section::read(&BYTES, &mut aethereal_data::Budget::new(1 << 16)) else {
+        panic!("a section that names a native type reads back");
+    };
+    let by_guest: Vec<&Declared> = made.iter().map(section::Made::leak).collect();
+    let id = KindId::of::<Keeper>();
+    let outside = Declared::taking_every_kind(Keeper::NAME, id, StateSchema::of::<Keeper>(), id);
+
+    assert!(Declared::of::<Keeper>().is_native());
+    assert_eq!(by_guest[0].id(), id, "the guest's section names the native type's id");
+    assert!(!by_guest[0].is_native());
+    assert!(!outside.is_native());
+}

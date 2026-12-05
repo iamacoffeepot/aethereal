@@ -1,12 +1,13 @@
 //! The guards' tests: which senders the library's guards that compare seats admit, which case of a derived guard a
 //! sender is handed as, and where dispatch hands what a guard refuses.
 
-use super::{Itself, Parent};
+use super::{Checks, Itself, Parent, Sender};
 use crate::{
-    Above, ActorRef, Asked, Chain, ChildOf, Declared, Due, Effect, Fault, Guard, Instances, Item, Keeps, Level, Mail,
-    MailId, Runs, SeatNumber, Seated, SenderType, SentAs, Table, Tie, Turn, Turning, Unreadable, What, actor,
+    Above, ActorRef, Asked, Chain, ChildOf, Declared, Due, Effect, ErasedActorRef, Fault, Guard, Instances, Item,
+    Keeps, Level, Mail, MailId, Runs, SeatNumber, Seated, SenderType, SentAs, StateSchema, Table, Tie, Turn, Turning,
+    Unreadable, What, actor, section,
 };
-use aethereal_data::{ActorId, ActorPath, KindId, PathSegment, Plain};
+use aethereal_data::{ActorId, ActorPath, Budget, Kind, KindId, PathSegment, Plain};
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec;
@@ -158,10 +159,23 @@ fn handed(kind: KindId, from: Seated) -> Handed {
 /// the table, and a door beside it. The mail is stamped as sent by the type `from` is of here, or by none for an actor
 /// not here.
 fn handed_to<A: ChildOf>(actor: A, kind: KindId, from: Seated) -> Handed {
+    let sent_as = tabled::<A>().declared(from.id).map_or(SentAs::Engine, SentAs::Actor);
+
+    handed_as(actor, kind, from, sent_as)
+}
+
+/// Every actor here, in a table: the halls, the actor of type `A` seated where the door is, and a door beside it.
+fn tabled<A: ChildOf>() -> Typed {
     let hall = Declared::of::<Hall>();
-    let door = Declared::of::<Door>();
-    let table = Typed(vec![(HALL, hall), (OTHER_HALL, hall), (DOOR, Declared::of::<A>()), (SIBLING, door)]);
-    let sent_as = table.declared(from.id).map_or(SentAs::Engine, SentAs::Actor);
+
+    Typed(vec![(HALL, hall), (OTHER_HALL, hall), (DOOR, Declared::of::<A>()), (SIBLING, Declared::of::<Door>())])
+}
+
+/// What `actor`, seated where the door is, beneath `HALL`, did with mail of `kind` from `from`, stamped as sent by
+/// `sent_as`, with every actor here in the table.
+fn handed_as<A: ChildOf>(actor: A, kind: KindId, from: Seated, sent_as: SentAs) -> Handed {
+    let hall = Declared::of::<Hall>();
+    let table = tabled::<A>();
     let mut asked = Asked::new();
     let mut actor: Box<dyn Runs> = Box::new(actor);
     let mut instances = Instances::default();
@@ -288,4 +302,85 @@ fn a_refused_method_takes_what_its_kinds_guard_refused() {
     assert_eq!(own.lines, ["knocked"]);
     assert_eq!(other.lines, ["knock refused"]);
     assert!(!other.was_refused());
+}
+
+/// Mail a vault takes only from a native actor of a type it lists as its admins.
+#[derive(Plain)]
+#[kind(name = "aether.test.unseal")]
+struct Unseal;
+
+/// A vault in a hall, which holds the types of its admins as data, read when it is run: no type parameter names them.
+#[derive(Plain)]
+#[kind(name = "aether.test.vault")]
+struct Vault {
+    admins: Vec<KindId>,
+}
+
+/// Who may unseal a vault: a native actor of a type the vault lists, whatever the type is.
+struct Admins;
+
+impl Guard<Vault> for Admins {
+    type Sent = ErasedActorRef;
+}
+
+impl<K> Checks<Vault, K> for Admins {
+    fn admits(vault: &Vault, _: &K, sender: &Sender<'_>) -> Option<ErasedActorRef> {
+        let is_admin = vault.admins.iter().any(|&admin| sender.is_native_actor(admin));
+
+        is_admin.then(|| sender.reference())
+    }
+}
+
+#[actor(key = u64, parent = Hall)]
+impl Vault {
+    fn begin(vault: Self) -> Result<Self, Fault> {
+        Ok(vault)
+    }
+
+    #[tell]
+    fn unseal(&mut self, _: Unseal, turn: &mut Turn<'_, Self, Admins>) -> Result<(), Fault> {
+        turn.log(Level::Info, "unsealed");
+
+        Ok(())
+    }
+}
+
+/// The hall's type as a guest's section names it, read back by its host as a guest's: its name and state's layout, so
+/// its id, are the native hall's (ADR-0006, ADR-0015).
+fn hall_by_guest() -> &'static Declared {
+    const TYPES: &[&Declared] = &[Declared::of::<Hall>()];
+    const ROOM: usize = section::room(TYPES);
+    const LEN: usize = section::len::<ROOM>(TYPES);
+    const BYTES: [u8; LEN] = section::bytes::<LEN, ROOM>(TYPES);
+
+    let Ok(made) = section::read(&BYTES, &mut Budget::new(1 << 16)) else {
+        panic!("a section that names a native type reads back");
+    };
+
+    made[0].leak()
+}
+
+#[test]
+fn a_guard_of_listed_native_types_admits_only_the_programs_own_actor_of_one() {
+    // Catches a guard read at run time that compares the type's id alone, as `actor` does, which admits a guest whose
+    // section names a listed native type, its id the same, or the outside stamped with that id; and one that admits a
+    // native type it does not list, or mail the engine sent.
+    let vault = || Vault { admins: vec![KindId::of::<Hall>()] };
+    let unseal = KindId::of::<Unseal>();
+    let forged = hall_by_guest();
+    let id = KindId::of::<Hall>();
+    let outside = Box::leak(Box::new(Declared::taking_every_kind(Hall::NAME, id, StateSchema::of::<Hall>(), id)));
+
+    let native = handed_as(vault(), unseal, HALL, SentAs::Actor(Declared::of::<Hall>()));
+    let unlisted = handed_as(vault(), unseal, SIBLING, SentAs::Actor(Declared::of::<Door>()));
+    let by_guest = handed_as(vault(), unseal, OTHER_HALL, SentAs::Actor(forged));
+    let by_outside = handed_as(vault(), unseal, OTHER_HALL, SentAs::Actor(outside));
+    let by_engine = handed_as(vault(), unseal, HALL, SentAs::Engine);
+
+    assert!(SentAs::Actor(forged).is(id), "the guest's stamp names the hall's id");
+    assert_eq!(native.lines, ["unsealed"]);
+    assert!(unlisted.was_refused());
+    assert!(by_guest.was_refused());
+    assert!(by_outside.was_refused());
+    assert!(by_engine.was_refused());
 }

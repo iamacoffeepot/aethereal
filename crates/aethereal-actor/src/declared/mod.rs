@@ -281,6 +281,14 @@ impl Declared {
         matches!(self.takes, Takes::ListedByGuest)
     }
 
+    /// Whether the program's own code declares the type, built into it: not a guest's section, which the host stamps
+    /// as the guest's whatever type it names, nor the outside (ADR-0015, ADR-0036). A guest's section may name a
+    /// native type's name and state, and so its id (ADR-0006), but never this.
+    #[must_use]
+    pub const fn is_native(&self) -> bool {
+        matches!(self.takes, Takes::Listed)
+    }
+
     /// Whether the type takes mail of `kind`: it lists the kind, or it falls back.
     #[must_use]
     pub fn takes(&self, kind: KindId) -> bool {
