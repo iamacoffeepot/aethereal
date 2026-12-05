@@ -12,10 +12,12 @@ aethereal-data = { path = "../aethereal-data" }
 aethereal-mobius-journal = { path = "../aethereal-mobius-journal", default-features = false }
 # NFC checks of entry names, without `std` (ADR-0068).
 unicode-normalization = { version = "0.1", default-features = false }
+# zlib inflate and deflate of pack entries at the Git edge, without `std` (ADR-0068).
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"], optional = true }
 
 [features]
 # The Git edge (ADR-0068): Git's object formats and hashing, in pure Rust, apart from the journal's own types.
-git = []
+git = ["dep:miniz_oxide"]
 
 [lints]
 workspace = true
