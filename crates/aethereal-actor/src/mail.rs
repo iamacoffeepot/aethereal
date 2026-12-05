@@ -44,6 +44,16 @@ impl SentAs {
         }
     }
 
+    /// Whether it is of the actor type whose id is `actor_type`, as the program's own code declares it
+    /// ([`Declared::is_native`]): never a guest's type, though its section names the same id, nor the outside's.
+    #[must_use]
+    pub fn is_native_actor(self, actor_type: KindId) -> bool {
+        match self {
+            Self::Actor(declared) => declared.is_native() && declared.id() == actor_type,
+            Self::Engine => false,
+        }
+    }
+
     /// Whether its type lists every one of `kinds`, as a cast reads it (ADR-0016).
     #[must_use]
     pub fn lists_all(self, kinds: &[KindId]) -> bool {

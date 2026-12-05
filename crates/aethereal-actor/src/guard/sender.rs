@@ -66,6 +66,21 @@ impl SenderType {
         }
     }
 
+    /// Whether it is the actor type whose id is `actor_type`, as the program's own code declares it
+    /// ([`SentAs::is_native_actor`]).
+    ///
+    /// A guest's stamp held by its host is never: a guest has no call to ask its host this, so a guest's guard that
+    /// admits only native senders admits none, refusing rather than admitting what it cannot tell apart from a guest
+    /// that names a native type's id.
+    #[must_use]
+    pub fn is_native_actor(self, actor_type: KindId) -> bool {
+        match self {
+            Self::Stamped(sent_as) => sent_as.is_native_actor(actor_type),
+            #[cfg(feature = "guest")]
+            Self::Hosted { .. } => false,
+        }
+    }
+
     /// The engine's stamp, when it is one: none for a stamp only a guest's host holds, which a guest asks it about
     /// (ADR-0015).
     #[must_use]
@@ -99,6 +114,19 @@ impl<'t> Sender<'t> {
     #[must_use]
     pub const fn reference(&self) -> ErasedActorRef {
         ErasedActorRef::new(self.source)
+    }
+
+    /// Whether it sent the mail as an actor of the type whose id is `actor_type`, as the program's own code declares
+    /// it: the check of a guard whose types are read at run time, such as a list of the types it admits.
+    ///
+    /// A type's id is made from its name and its state's layout (ADR-0006), so a guest's section may name the id of a
+    /// type the program builds in, and [`Self::actor`] admits it as that type. This never does: it admits only a type
+    /// the program declares, never a guest's, which its host stamps as one when it reads the guest's section, nor the
+    /// outside (ADR-0036), nor the engine. A guest's own guard reads it as never, as [`SenderType::is_native_actor`]
+    /// says.
+    #[must_use]
+    pub fn is_native_actor(&self, actor_type: KindId) -> bool {
+        self.sent_as.is_native_actor(actor_type)
     }
 
     /// It, when it sent the mail as an actor of type `T`.
