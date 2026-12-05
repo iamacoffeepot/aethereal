@@ -5,7 +5,7 @@ use alloc::string::String;
 
 /// The journal's section, `journal`: where its host keeps it, and its bounds (ADR-0063).
 #[derive(Plain, Debug, Clone, PartialEq, Eq)]
-#[kind(name = "aether.mobius.journal.settings")]
+#[kind(name = "mobius.journal.settings")]
 #[settings]
 pub struct JournalSettings {
     /// The directory the journal is kept in: relative to where the program runs, or absolute. Its host's alone.
@@ -47,7 +47,7 @@ impl JournalSettings {
 
 /// What the journal's root is made from: its bounds. Where it is kept is its host's.
 #[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
-#[kind(name = "aether.mobius.journal.config")]
+#[kind(name = "mobius.journal.config")]
 pub struct JournalConfig {
     /// The most bytes one artifact's plain bytes hold, staged or appended.
     pub most_artifact_bytes: u64,

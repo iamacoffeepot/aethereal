@@ -1,4 +1,4 @@
-//! The `aethereal.mobius.programs` section, written in a constant from the programs a bundle lists: the plain bytes of its
+//! The `mobius.programs` section, written in a constant from the programs a bundle lists: the plain bytes of its
 //! [`BundleManifest`](crate::BundleManifest), each kind's schema written by `aethereal-data`'s constant writer
 //! (ADR-0064, §5).
 //!

@@ -120,7 +120,7 @@ impl<K: Kind> Move<K> {
 /// It is an event like any other: its `to` cites the artifact as it is written, so appending it needs nothing the
 /// journal does not do for every event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.journal.head_moved")]
+#[kind(name = "mobius.journal.head_moved")]
 pub struct HeadMoved {
     /// The head's name.
     pub symbol: Symbol,
@@ -155,6 +155,6 @@ mod tests {
     fn head_moved_kind_is_pinned() {
         // Catches a change to the event's name or layout, which orphans every head already recorded.
         // Tripwire: `HeadMoved`'s kind id, which every recorded head move is stored under (ADR-0063).
-        assert_eq!(KindId::of::<HeadMoved>().plain_bytes(), [25, 138, 152, 169, 151, 131, 224, 77]);
+        assert_eq!(KindId::of::<HeadMoved>().plain_bytes(), [220, 227, 87, 113, 237, 132, 115, 109]);
     }
 }

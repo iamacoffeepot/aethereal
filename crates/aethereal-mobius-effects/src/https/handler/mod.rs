@@ -26,19 +26,19 @@ use std::collections::BTreeMap;
 
 /// What [`HttpsEffects`] is made from: nothing, as what bounds a fetch is the client's settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.effects.https.effects_config")]
+#[kind(name = "mobius.effects.https.effects_config")]
 pub struct HttpsEffectsConfig;
 
 /// What the handler keeps for a connect it asked of `Http`: which effect it serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.effects.https.dialing")]
+#[kind(name = "mobius.effects.https.dialing")]
 pub struct HttpsDialing {
     number: u64,
 }
 
 /// What the handler keeps for a fetch it asked of a client: which effect it serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.effects.https.fetching")]
+#[kind(name = "mobius.effects.https.fetching")]
 pub struct HttpsFetching {
     number: u64,
 }
@@ -64,7 +64,7 @@ enum Serving {
 /// what its own request came to. An effect whose request would not write is answered so before anything is dialed;
 /// one whose connection or fetch fails, or whose client ends before it answers, is answered with why.
 #[derive(Bound)]
-#[kind(name = "aether.mobius.effects.https.effects")]
+#[kind(name = "mobius.effects.https.effects")]
 pub struct HttpsEffects {
     /// Each effect being served, by its number.
     serving: BTreeMap<u64, Serving>,

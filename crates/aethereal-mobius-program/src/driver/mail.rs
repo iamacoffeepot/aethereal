@@ -11,7 +11,7 @@ use aethereal_mobius_journal::{Blob, Cause, ErasedRef, Ref, Seq};
 /// Run `program` on `input`: asked of [`Driver`](crate::Driver), which appends the [`Requested`](crate::Requested)
 /// entry, caused by `cause`, and answers a [`Called`] once the entry that ends it commits.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.call")]
+#[kind(name = "mobius.program.call")]
 pub struct Call {
     /// The program to run.
     pub program: ProgramRef,
@@ -23,7 +23,7 @@ pub struct Call {
 
 /// How a [`Call`] ended: as the terminal entry of its request, committed at `seq`.
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
-#[kind(name = "aether.mobius.program.called")]
+#[kind(name = "mobius.program.called")]
 pub enum Called {
     /// The program ran, and made `result`.
     Transition {
@@ -55,9 +55,9 @@ pub enum Called {
 }
 
 /// What the bundle `bundle` declares: asked of [`Driver`](crate::Driver), and answered a [`BundleDescribed`], read from
-/// its `aethereal.mobius.programs` section without running it.
+/// its `mobius.programs` section without running it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.describe_bundle")]
+#[kind(name = "mobius.program.describe_bundle")]
 pub struct DescribeBundle {
     /// The bundle's `.wasm` bytes.
     pub bundle: Ref<Blob>,
@@ -65,7 +65,7 @@ pub struct DescribeBundle {
 
 /// What became of a [`DescribeBundle`].
 #[derive(Bound)]
-#[kind(name = "aether.mobius.program.bundle_described")]
+#[kind(name = "mobius.program.bundle_described")]
 pub enum BundleDescribed {
     /// The bundle's [`BundleManifest`](crate::BundleManifest), packed as plain data.
     Found {
@@ -92,7 +92,7 @@ pub struct EffectHandler;
 /// [`Driver`](crate::Driver), which watches the handler and forgets it once it ends. A later registration of the kind
 /// takes the place of an earlier one; the driver's own clock's kinds are its own, and are not taken.
 #[derive(Debug, Clone, Copy, Bound)]
-#[kind(name = "aether.mobius.program.register_capability")]
+#[kind(name = "mobius.program.register_capability")]
 pub struct RegisterCapability {
     /// The id of the request kind it serves.
     pub kind_id: KindId,
@@ -103,7 +103,7 @@ pub struct RegisterCapability {
 /// An effect a sampled run asks for, relayed to the handler registered for its kind: the run is held suspended until
 /// the handler answers.
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
-#[kind(name = "aether.mobius.program.handle_effect")]
+#[kind(name = "mobius.program.handle_effect")]
 pub struct HandleEffect {
     /// The [`EffectCall`](crate::EffectCall), packed as plain data: its request's kind and plain bytes.
     pub call: Bytes,
@@ -111,7 +111,7 @@ pub struct HandleEffect {
 
 /// How a handler answered a [`HandleEffect`].
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
-#[kind(name = "aether.mobius.program.effect_handled")]
+#[kind(name = "mobius.program.effect_handled")]
 pub enum EffectHandled {
     /// It served the effect: the run is resumed with this reply.
     Replied {

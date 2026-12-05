@@ -9,7 +9,7 @@ mod tests;
 
 /// Where the open request bar rests in the window.
 #[derive(Plain, Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[kind(name = "aether.bloomery.placement")]
+#[kind(name = "bloomery.placement")]
 pub enum Placement {
     /// Inert opening state: centered in the calm ground beneath the cherry blossom emblem, with nothing on the board
     /// yet to uncover.
@@ -22,7 +22,7 @@ pub enum Placement {
 
 /// Whether the desk's bar is open, or folded away to its pill in the corner.
 #[derive(Plain, Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[kind(name = "aether.bloomery.visibility")]
+#[kind(name = "bloomery.visibility")]
 pub enum Visibility {
     /// The request bar is shown (centered while inert, docked near the foot once active).
     #[default]
@@ -33,7 +33,7 @@ pub enum Visibility {
 
 /// What the desk is doing for the person at it.
 #[derive(Plain, Debug, Clone, PartialEq, Eq, Default)]
-#[kind(name = "aether.bloomery.activity")]
+#[kind(name = "bloomery.activity")]
 pub enum Activity {
     /// Nothing asked: the bar waits for a request.
     #[default]
@@ -54,7 +54,7 @@ pub enum Submission {
 
 /// What the desk shows and holds: where it rests, whether it is open, what it is waiting on, and the line being typed.
 #[derive(Plain, Debug, Clone, PartialEq, Eq, Default)]
-#[kind(name = "aether.bloomery.desk_state")]
+#[kind(name = "bloomery.desk_state")]
 pub struct DeskState {
     placement: Placement,
     visibility: Visibility,

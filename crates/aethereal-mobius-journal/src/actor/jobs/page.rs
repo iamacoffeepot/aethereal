@@ -8,7 +8,7 @@ use aethereal_data::{Plain, to_bytes};
 /// Reads at most `limit` entries after `since` from the host's vault, and puts them as a blob. Private to this crate,
 /// so `limit` is always within the journal's `most_read_entries`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.journal.page")]
+#[kind(name = "mobius.journal.page")]
 pub struct Page {
     pub since: Seq,
     pub limit: u32,
@@ -16,7 +16,7 @@ pub struct Page {
 
 /// What the journal keeps for a read of the log it runs: which request it was run for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.journal.paging")]
+#[kind(name = "mobius.journal.paging")]
 pub struct Paging {
     pub number: u64,
 }

@@ -33,7 +33,7 @@ mod tests;
 
 /// Who authored one turn in the conversation column above the composer bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.bloomery.chat_role")]
+#[kind(name = "bloomery.chat_role")]
 pub enum ChatRole {
     User,
     Partner,
@@ -41,7 +41,7 @@ pub enum ChatRole {
 
 /// One persisted turn in the scrollable conversation column above the bar.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.bloomery.chat_message")]
+#[kind(name = "bloomery.chat_message")]
 pub struct ChatMessage {
     pub id: u64,
     pub role: ChatRole,
@@ -125,7 +125,7 @@ const TIP_DELAY: Duration = Duration::from_millis(320);
 
 /// The desk: its screen, Bloom's palette, what it shows and holds, active paint/picker/inspect markup, and program time.
 #[derive(Bound, Portability)]
-#[kind(name = "aether.bloomery.desk")]
+#[kind(name = "bloomery.desk")]
 pub struct Desk {
     pub(crate) ui: Screen,
     palette: Palette,

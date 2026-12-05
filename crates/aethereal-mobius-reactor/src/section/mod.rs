@@ -1,4 +1,4 @@
-//! The `aethereal.mobius.views` and `aethereal.mobius.reactors` sections, written in a constant from the views or reactors a bundle
+//! The `mobius.views` and `mobius.reactors` sections, written in a constant from the views or reactors a bundle
 //! lists: the plain bytes of its [`ViewBundleManifest`](crate::ViewBundleManifest) or
 //! [`ReactorBundleManifest`](crate::ReactorBundleManifest), each kind's schema written by `aethereal-data`'s constant
 //! writer (ADR-0065, §5).

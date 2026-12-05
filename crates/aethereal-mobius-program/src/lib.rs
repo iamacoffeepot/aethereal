@@ -75,7 +75,7 @@ pub use wire::{EffectCall, EffectResult, ResumeInput, StartRequest, Step, unpack
 
 /// Lists the programs a bundle's module holds, checking as it builds that no two share a name (ADR-0064).
 ///
-/// Built for WebAssembly, it writes the `aethereal.mobius.programs` section declaring each, and the three exports a host runs
+/// Built for WebAssembly, it writes the `mobius.programs` section declaring each, and the three exports a host runs
 /// them through: `aethereal_alloc`, `aethereal_start`, and `aethereal_resume`, which need the crate's `guest` feature.
 /// Built for anything else, it writes nothing more, so a native caller names the programs' kinds and runs them
 /// directly.
@@ -158,7 +158,7 @@ macro_rules! bundle {
             const PROGRAMS: &[&$crate::Declared] = &[$(&$crate::Declared::of::<$program>()),+];
             const ROOM: usize = $crate::section::room(PROGRAMS);
             const LEN: usize = $crate::section::len::<ROOM>(PROGRAMS);
-            #[unsafe(link_section = "aethereal.mobius.programs")]
+            #[unsafe(link_section = "mobius.programs")]
             #[used]
             static SECTION: [u8; LEN] = $crate::section::bytes::<LEN, ROOM>(PROGRAMS);
 

@@ -21,7 +21,7 @@ use core::time::Duration;
 
 /// Limits carried into a [`ProgramRun`] child actor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.run_limits")]
+#[kind(name = "mobius.program.run_limits")]
 pub struct RunLimits {
     pub fuel_per_run: u64,
     pub memory_limit_bytes: u64,
@@ -30,7 +30,7 @@ pub struct RunLimits {
 
 /// Configuration for one [`ProgramRun`] invocation actor.
 #[derive(Bound)]
-#[kind(name = "aether.mobius.program.run_config")]
+#[kind(name = "mobius.program.run_config")]
 pub struct RunConfig {
     pub request: Seq,
     pub requested: Requested,
@@ -42,7 +42,7 @@ pub struct RunConfig {
 
 /// Sent by a finished [`ProgramRun`] back to [`Driver`] with its packed terminal journal batch.
 #[derive(Bound)]
-#[kind(name = "aether.mobius.program.run_finished")]
+#[kind(name = "mobius.program.run_finished")]
 pub struct RunFinished {
     pub request: Seq,
     pub batch: Bytes,
@@ -51,12 +51,12 @@ pub struct RunFinished {
 
 /// Sent by [`Driver`] on shutdown to cancel an active [`ProgramRun`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.cancel_run")]
+#[kind(name = "mobius.program.cancel_run")]
 pub struct CancelRun;
 
 /// Context for artifact reads issued by a [`ProgramRun`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.run_fetching")]
+#[kind(name = "mobius.program.run_fetching")]
 pub enum RunFetching {
     /// Reading the program's initial input artifact.
     Input,
@@ -66,12 +66,12 @@ pub enum RunFetching {
 
 /// Context for a `ClockUntil` sleep timer issued by a [`ProgramRun`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.run_sleeping")]
+#[kind(name = "mobius.program.run_sleeping")]
 pub struct RunSleeping;
 
 /// Context for a capability effect ask issued by a [`ProgramRun`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.run_relaying")]
+#[kind(name = "mobius.program.run_relaying")]
 pub struct RunRelaying;
 
 /// One slot of an in-flight `Step::Read` fan-out.
@@ -121,7 +121,7 @@ fn classify_effect(call: &EffectCall) -> EffectAsk {
 
 /// An instanced child actor representing one program invocation, running directly on actor worker threads.
 #[derive(Bound)]
-#[kind(name = "aether.mobius.program.run")]
+#[kind(name = "mobius.program.run")]
 pub struct ProgramRun {
     request: Seq,
     requested: Requested,

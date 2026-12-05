@@ -77,7 +77,7 @@ pub use wire::{
 
 /// Lists the views a bundle's module holds, checking as it builds that no two share a name (ADR-0065).
 ///
-/// Built for WebAssembly, it writes the `aethereal.mobius.views` section declaring each, and the exports a host runs them
+/// Built for WebAssembly, it writes the `mobius.views` section declaring each, and the exports a host runs them
 /// through: `aethereal_alloc`, `aethereal_view_init`, `aethereal_view_fold`, `aethereal_view_resume`, and
 /// `aethereal_view_query`, which need the crate's `guest` feature. Built for anything else, it writes nothing more, so a
 /// native caller names the views' kinds and runs them directly. A module holds views or reactors or programs, never
@@ -190,7 +190,7 @@ macro_rules! views {
             const VIEWS: &[&$crate::DeclaredView] = &[$(&$crate::DeclaredView::of::<$view>()),+];
             const ROOM: usize = $crate::section::view::room(VIEWS);
             const LEN: usize = $crate::section::view::len::<ROOM>(VIEWS);
-            #[unsafe(link_section = "aethereal.mobius.views")]
+            #[unsafe(link_section = "mobius.views")]
             #[used]
             static SECTION: [u8; LEN] = $crate::section::view::bytes::<LEN, ROOM>(VIEWS);
 
@@ -201,7 +201,7 @@ macro_rules! views {
 
 /// Lists the reactors a bundle's module holds, checking as it builds that no two share a name (ADR-0065).
 ///
-/// Built for WebAssembly, it writes the `aethereal.mobius.reactors` section declaring each, and the exports a host runs them
+/// Built for WebAssembly, it writes the `mobius.reactors` section declaring each, and the exports a host runs them
 /// through: `aethereal_alloc`, `aethereal_react_start`, and `aethereal_react_resume`, which need the crate's `guest`
 /// feature. Built for anything else, it writes nothing more, so a native caller names the reactors' kinds and runs them
 /// directly. A module holds views or reactors or programs, never two of them: each writes its own `aethereal_alloc`.
@@ -288,7 +288,7 @@ macro_rules! reactors {
         const _: () = {
             const REACTORS: &[&$crate::DeclaredReactor] = &[$(&$crate::DeclaredReactor::of::<$reactor>()),+];
             const LEN: usize = $crate::section::reactor::len(REACTORS);
-            #[unsafe(link_section = "aethereal.mobius.reactors")]
+            #[unsafe(link_section = "mobius.reactors")]
             #[used]
             static SECTION: [u8; LEN] = $crate::section::reactor::bytes::<LEN>(REACTORS);
 

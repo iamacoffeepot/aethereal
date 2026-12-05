@@ -10,10 +10,10 @@ use alloc::vec::Vec;
 
 /// Raw bytes, as an artifact (ADR-0063).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.journal.blob")]
+#[kind(name = "mobius.journal.blob")]
 pub struct Blob(pub Vec<u8>);
 
 /// UTF-8 text, as an artifact (ADR-0063).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.journal.text")]
+#[kind(name = "mobius.journal.text")]
 pub struct Text(pub String);

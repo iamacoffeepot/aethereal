@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 
 /// Opens the view `name` of the bundle `bundle_wasm`, whose digest is `bundle_digest`, once on the compute runner.
 #[derive(Bound)]
-#[kind(name = "aether.mobius.reactor.open_view")]
+#[kind(name = "mobius.reactor.open_view")]
 pub struct OpenView {
     pub bundle_digest: Digest,
     pub bundle_wasm: Bytes,
@@ -27,7 +27,7 @@ pub struct OpenView {
 
 /// What opening a view came to, as mail carries it.
 #[derive(Bound)]
-#[kind(name = "aether.mobius.reactor.view_opened")]
+#[kind(name = "mobius.reactor.view_opened")]
 pub enum Opened {
     /// The view, as it begins.
     Ready { view: Given<ViewInstance> },
@@ -37,7 +37,7 @@ pub enum Opened {
 
 /// Compiles the reactor bundle `bundle_wasm`, whose digest is `bundle_digest`, once on the compute runner.
 #[derive(Bound)]
-#[kind(name = "aether.mobius.reactor.compile_reactor_bundle")]
+#[kind(name = "mobius.reactor.compile_reactor_bundle")]
 pub struct CompileReactorBundle {
     pub bundle_digest: Digest,
     pub bundle_wasm: Bytes,
@@ -46,7 +46,7 @@ pub struct CompileReactorBundle {
 
 /// What compiling a reactor bundle came to, as mail carries it.
 #[derive(Bound)]
-#[kind(name = "aether.mobius.reactor.reactor_bundle_compiled")]
+#[kind(name = "mobius.reactor.reactor_bundle_compiled")]
 pub enum ReactorBundleCompiled {
     /// The compiled bundle, shareable across every reaction of this bundle.
     Ready { code: Given<ReactorBundleCode> },

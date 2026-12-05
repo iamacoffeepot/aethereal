@@ -9,7 +9,7 @@ use alloc::string::String;
 /// Keeps `payload` as a [`Blob`] or a [`Text`] in the host's vault. Private to this crate, so the kind an artifact is
 /// kept as is always the one its payload is written in.
 #[derive(Bound)]
-#[kind(name = "aether.mobius.journal.keep")]
+#[kind(name = "mobius.journal.keep")]
 pub struct Keep {
     pub payload: StagePayload,
     /// When it is kept, by the host's wall clock.
@@ -20,7 +20,7 @@ pub struct Keep {
 
 /// What the journal keeps for a staging it runs: which request it was run for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.journal.keeping")]
+#[kind(name = "mobius.journal.keeping")]
 pub struct Keeping {
     pub number: u64,
 }

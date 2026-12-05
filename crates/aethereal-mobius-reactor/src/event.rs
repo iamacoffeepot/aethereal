@@ -15,7 +15,7 @@ use alloc::string::String;
 /// One view inside a compiled bundle, by content: the bundle's `.wasm` bytes as a blob, and the view's name in it
 /// (ADR-0065).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
-#[kind(name = "aether.mobius.reactor.view_ref")]
+#[kind(name = "mobius.reactor.view_ref")]
 pub struct ViewRef {
     /// The bundle's `.wasm` bytes.
     pub bundle: Ref<Blob>,
@@ -29,7 +29,7 @@ impl Key for ViewRef {}
 /// One reactor inside a compiled bundle, by content: the bundle's `.wasm` bytes as a blob, and the reactor's name in
 /// it (ADR-0065).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
-#[kind(name = "aether.mobius.reactor.reactor_ref")]
+#[kind(name = "mobius.reactor.reactor_ref")]
 pub struct ReactorRef {
     /// The bundle's `.wasm` bytes.
     pub bundle: Ref<Blob>,
@@ -44,7 +44,7 @@ impl Key for ReactorRef {}
 ///
 /// A `Head<ReactorSet>` points at the one in force, so a deployment changes with a `HeadMoved`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.set")]
+#[kind(name = "mobius.reactor.set")]
 pub struct ReactorSet {
     /// The views, by the name each is deployed under.
     pub views: BTreeMap<ViewName, ViewRef>,
@@ -55,7 +55,7 @@ pub struct ReactorSet {
 /// `reactor` finished reacting to the entry at `through`: committed in the same batch as what it emitted, so a reaction
 /// is recorded once with its intents or not at all (ADR-0065).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.advanced")]
+#[kind(name = "mobius.reactor.advanced")]
 pub struct ReactorAdvanced {
     /// The reactor.
     pub reactor: ReactorName,
@@ -65,7 +65,7 @@ pub struct ReactorAdvanced {
 
 /// `reactor` failed to react to the entry at `entry` (ADR-0065).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.fault")]
+#[kind(name = "mobius.reactor.fault")]
 pub struct ReactorFault {
     /// The reactor.
     pub reactor: ReactorName,
@@ -79,12 +79,12 @@ pub struct ReactorFault {
 
 /// Why a reaction failed (ADR-0065).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.fault_reason")]
+#[kind(name = "mobius.reactor.fault_reason")]
 pub enum ReactorFaultReason {
     /// The bundle's blob is not in the journal.
     BundleMissing,
     /// The bundle is not a reactor module: it does not compile, imports something, lacks an export, or its
-    /// `aethereal.mobius.reactors` section does not read.
+    /// `mobius.reactors` section does not read.
     BundleInvalid,
     /// The bundle declares no reactor of the name.
     UnknownReactor,
@@ -110,7 +110,7 @@ pub enum ReactorFaultReason {
 
 /// `view` failed to fold the entry at `entry` (ADR-0065).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.view_fault")]
+#[kind(name = "mobius.reactor.view_fault")]
 pub struct ViewFault {
     /// The view.
     pub view: ViewName,
@@ -124,12 +124,12 @@ pub struct ViewFault {
 
 /// Why a view's fold failed (ADR-0065).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.view_fault_reason")]
+#[kind(name = "mobius.reactor.view_fault_reason")]
 pub enum ViewFaultReason {
     /// The bundle's blob is not in the journal.
     BundleMissing,
     /// The bundle is not a view module: it does not compile, imports something, lacks an export, or its
-    /// `aethereal.mobius.views` section does not read.
+    /// `mobius.views` section does not read.
     BundleInvalid,
     /// The bundle declares no view of the name.
     UnknownView,

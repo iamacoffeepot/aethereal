@@ -6,7 +6,7 @@ use core::fmt;
 
 /// The driver's section, `driver`: its bounds, and those of its host's executor (ADR-0064).
 #[derive(Plain, Debug, Clone, PartialEq, Eq)]
-#[kind(name = "aether.mobius.program.driver_settings")]
+#[kind(name = "mobius.program.driver_settings")]
 #[settings]
 pub struct DriverSettings {
     /// The most runs in flight at once, computing or reading: requests past it wait their turn, in the order they were
@@ -80,7 +80,7 @@ impl DriverSettings {
 /// What the driver's root is made from: its bounds, and those it runs each program within. How many bundles its
 /// executor keeps compiled is its host's.
 #[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
-#[kind(name = "aether.mobius.program.driver_config")]
+#[kind(name = "mobius.program.driver_config")]
 pub struct DriverConfig {
     /// The most runs in flight at once.
     pub most_concurrent_runs: u32,

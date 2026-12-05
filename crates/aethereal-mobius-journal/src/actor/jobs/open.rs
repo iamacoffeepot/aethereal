@@ -6,17 +6,17 @@ use aethereal_data::Plain;
 
 /// Opens the host's vault and reads the log's head. Private to this crate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.journal.open")]
+#[kind(name = "mobius.journal.open")]
 pub struct Open;
 
 /// What the journal keeps for the opening it runs: nothing, as it runs one, as it begins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.journal.opening")]
+#[kind(name = "mobius.journal.opening")]
 pub struct Opening;
 
 /// What became of an [`Open`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.journal.opened")]
+#[kind(name = "mobius.journal.opened")]
 pub enum Opened {
     /// The vault is open, and its log's head is `head`.
     Open {

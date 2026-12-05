@@ -130,7 +130,7 @@ mod tests {
         // Catches a change to the kind id an artifact is framed with, or to the hash of its framed bytes.
         // Tripwire: the address of the blob of bytes 1, 2, 3, the name of its file in every journal on disk (ADR-0063).
         let framed = frame_value(&Blob(vec![1, 2, 3])).unwrap_or_default();
-        assert_eq!(Digest::of(&framed).to_string(), "f77155ce3f740c8b21728fc2e049e3f742be7a47c75c637769ad8712b59e236e");
+        assert_eq!(Digest::of(&framed).to_string(), "f845f83c5a4742c07d5e676db6b3de85e6ec71095c66a0cdb0542ba438f40ee0");
     }
 
     #[test]

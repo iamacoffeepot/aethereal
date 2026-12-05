@@ -1,5 +1,5 @@
-//! A bundle's manifest: what each view or reactor in a compiled `.wasm` declares, read from its `aethereal.mobius.views` or
-//! `aethereal.mobius.reactors` section without compiling or instantiating it (ADR-0065, §5).
+//! A bundle's manifest: what each view or reactor in a compiled `.wasm` declares, read from its `mobius.views` or
+//! `mobius.reactors` section without compiling or instantiating it (ADR-0065, §5).
 
 use crate::{Reactor, ReactorName, View, ViewName};
 use aethereal_data::{Budget, DecodeError, KindKey, Plain, from_bytes};
@@ -13,10 +13,10 @@ use core::error::Error;
 use core::fmt;
 
 /// The name of the custom section a view bundle's manifest is written in.
-pub const VIEW_SECTION_NAME: &str = "aethereal.mobius.views";
+pub const VIEW_SECTION_NAME: &str = "mobius.views";
 
 /// The name of the custom section a reactor bundle's manifest is written in.
-pub const REACTOR_SECTION_NAME: &str = "aethereal.mobius.reactors";
+pub const REACTOR_SECTION_NAME: &str = "mobius.reactors";
 
 /// What a view bundle declares: each view it holds (ADR-0065).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -99,7 +99,7 @@ impl ReactorManifest {
     }
 }
 
-/// The manifest the `.wasm` bytes `wasm` declare in their `aethereal.mobius.views` section: refused when the bytes are not a
+/// The manifest the `.wasm` bytes `wasm` declare in their `mobius.views` section: refused when the bytes are not a
 /// module, the section is missing or does not read, a kind's description does not describe the kind it names, or two
 /// views share a name (ADR-0065).
 ///
@@ -127,7 +127,7 @@ pub fn read_view_manifest(wasm: &[u8]) -> Result<ViewBundleManifest, ManifestErr
     Ok(manifest)
 }
 
-/// The manifest the `.wasm` bytes `wasm` declare in their `aethereal.mobius.reactors` section: refused when the bytes are not
+/// The manifest the `.wasm` bytes `wasm` declare in their `mobius.reactors` section: refused when the bytes are not
 /// a module, the section is missing or does not read, or two reactors share a name (ADR-0065).
 ///
 /// # Errors

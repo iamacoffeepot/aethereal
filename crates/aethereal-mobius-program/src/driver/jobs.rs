@@ -9,7 +9,7 @@ use aethereal_data::{Bound, Digest, Plain};
 
 /// Compiles `bundle_wasm` (whose digest is `bundle_digest`) once on the compute runner.
 #[derive(Bound)]
-#[kind(name = "aether.mobius.program.compile_bundle")]
+#[kind(name = "mobius.program.compile_bundle")]
 pub struct CompileBundle {
     pub bundle_digest: Digest,
     pub bundle_wasm: Bytes,
@@ -18,7 +18,7 @@ pub struct CompileBundle {
 
 /// What compiling a bundle came to, as mail carries it.
 #[derive(Bound)]
-#[kind(name = "aether.mobius.program.bundle_compiled")]
+#[kind(name = "mobius.program.bundle_compiled")]
 pub enum Compiled {
     /// Compiled and ready to share into [`ProgramRun`](crate::ProgramRun) children.
     Ready { code: Given<BundleCode> },
@@ -28,7 +28,7 @@ pub enum Compiled {
 
 /// What the driver keeps while a bundle compiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.compiling")]
+#[kind(name = "mobius.program.compiling")]
 pub struct Compiling {
     pub digest: Digest,
 }

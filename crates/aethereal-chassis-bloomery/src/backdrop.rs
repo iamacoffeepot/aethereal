@@ -208,7 +208,7 @@ impl Widget for AsciiWaveField {
 
 /// Whether the backdrop is in focus (inert lobby, clearly sculpted waves) or defocused behind an active board widget.
 #[derive(aethereal_data::Plain, Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[kind(name = "aether.bloomery.backdrop_focus")]
+#[kind(name = "bloomery.backdrop_focus")]
 pub enum BackdropFocus {
     /// Inert lobby state: waves read clearly as sculpted woodblock ASCII art.
     #[default]
@@ -219,7 +219,7 @@ pub enum BackdropFocus {
 
 /// The back-layer screen filling the window with Bloomery's rolling Ukiyo-e ASCII ocean waves.
 #[derive(Bound, Portability)]
-#[kind(name = "aether.bloomery.void_backdrop")]
+#[kind(name = "bloomery.void_backdrop")]
 pub struct VoidBackdrop {
     pub(crate) ui: Screen,
     palette: Palette,

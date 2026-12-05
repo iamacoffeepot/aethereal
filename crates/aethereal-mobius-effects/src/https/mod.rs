@@ -27,7 +27,7 @@ pub const HTTPS_PORT: u16 = 443;
 
 /// A request's method (RFC 9110 §9): those a host's client writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.effects.https.method")]
+#[kind(name = "mobius.effects.https.method")]
 pub enum HttpsMethod {
     Get,
     Head,
@@ -40,7 +40,7 @@ pub enum HttpsMethod {
 
 /// One header of a request or a response.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.effects.https.header")]
+#[kind(name = "mobius.effects.https.header")]
 pub struct HttpsHeader {
     /// Its name: a token, lowercased in a response.
     pub name: Str,
@@ -59,7 +59,7 @@ impl HttpsHeader {
 /// The secret a request is sent with, by its name in the host's store, and how it is written: never its bytes, which
 /// the host lends for the one request, in the scope of the server dialed over TLS (ADR-0067, §5).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.effects.https.auth")]
+#[kind(name = "mobius.effects.https.auth")]
 pub enum HttpsAuth {
     /// The header `header`, its value `prefix` then the secret: `x-api-key: <secret>` with no prefix, and
     /// `authorization: Bearer <secret>` with `Bearer `.
@@ -106,7 +106,7 @@ impl HttpsAuth {
 /// and reads its response whole within its own limits. The host writes `Host`, `Content-Length`, and `Connection`
 /// itself, and refuses a request that names one of them.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.effects.https.request")]
+#[kind(name = "mobius.effects.https.request")]
 pub struct HttpsRequest {
     /// The server's name, which its certificate must name, or an address written out.
     pub host: Str,
@@ -175,7 +175,7 @@ impl HttpsRequest {
 
 /// A response the host read whole.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.effects.https.reply")]
+#[kind(name = "mobius.effects.https.reply")]
 pub struct HttpsReply {
     /// Its status code, whichever it is.
     pub status: u16,
@@ -188,7 +188,7 @@ pub struct HttpsReply {
 /// Why the host's store did not lend the secret a request was to be sent with, or did not scrub it from the response:
 /// nothing was sent, or nothing of the response is handed back (ADR-0067).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.effects.https.auth_error")]
+#[kind(name = "mobius.effects.https.auth_error")]
 pub enum HttpsAuthError {
     /// The host serves no store, or its store holds no key to open secrets with.
     Unavailable,
@@ -204,7 +204,7 @@ pub enum HttpsAuthError {
 
 /// Why a request was answered with no response. Each says what failed, and never holds a secret's bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.effects.https.error")]
+#[kind(name = "mobius.effects.https.error")]
 pub enum HttpsError {
     /// The request would not write, and nothing was sent: its host, a header, its target, or the name of its secret.
     InvalidRequest {
@@ -241,7 +241,7 @@ impl Error for HttpsError {}
 
 /// What an [`HttpsRequest`] came to: the response whole, or why there is none.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.effects.https.outcome")]
+#[kind(name = "mobius.effects.https.outcome")]
 pub enum HttpsOutcome {
     /// The response, whichever its status.
     Ok(HttpsReply),
