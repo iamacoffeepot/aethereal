@@ -83,7 +83,7 @@ impl Cite for aethereal_actor::WithinWriter<'_> { fn cite(&mut self, _: ErasedRe
 ```
 
   Both `Ref<K>` and `ErasedRef` implement `Encode<B> where for<'a> B::WriterOffers<'a>: Cite` and call `out.offers().cite(...)` during encoding. Because `#[derive(Plain)]` generates `Encode<B>` generic over `B: Boundary`, every `Ref<K>` and `ErasedRef` at any nesting depth (`Vec`, `Option`, `BTreeMap`, `Box`, structs, enums) reports itself automatically at `Journaled`—with **zero changes to `aethereal-data` or `aethereal-actor`**.
-- **Leaf artifact kinds (`Blob`, `Text`):** `Vec<u8>` and `String` are `Plain` but not `Kind`, and `aethereal_actor::Bytes` / `Utf8` are ephemeral in-RAM engine handles (ADR-0014, ADR-0062). `aethereal-mobius-journal` defines two thin `#[kind]` types—`Blob` (`aether.mobius.journal.blob`) and `Text` (`aether.mobius.journal.text`)—so raw bytes and UTF-8 text can be cited as `Ref<Blob>` and `Ref<Text>`. Across `Journal` actor mail, raw payloads still travel zero-copy as `Bytes` and `Utf8`.
+- **Leaf artifact kinds (`Blob`, `Text`):** `Vec<u8>` and `String` are `Plain` but not `Kind`, and `aethereal_actor::Bytes` / `Utf8` are ephemeral in-RAM engine handles (ADR-0014, ADR-0062). `aethereal-mobius-journal` defines two thin `#[kind]` types—`Blob` (`mobius.journal.blob`) and `Text` (`mobius.journal.text`)—so raw bytes and UTF-8 text can be cited as `Ref<Blob>` and `Ref<Text>`. Across `Journal` actor mail, raw payloads still travel zero-copy as `Bytes` and `Utf8`.
 
 ### 3. Symbols and mutable heads
 
@@ -102,7 +102,7 @@ pub struct Head<K> {
 pub struct Move<K> { /* private fields */ }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.journal.head_moved")]
+#[kind(name = "mobius.journal.head_moved")]
 pub struct HeadMoved {
     pub symbol: Symbol,
     pub to: ErasedRef,

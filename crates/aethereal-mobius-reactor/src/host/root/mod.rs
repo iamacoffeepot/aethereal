@@ -72,7 +72,7 @@ use depths::Depths;
 /// reached it, so a view is not answered missing, or from part of the log, only because the root has yet to deploy it
 /// again or move it on.
 #[derive(Bound)]
-#[kind(name = "aether.mobius.reactor.reactors")]
+#[kind(name = "mobius.reactor.reactors")]
 pub struct Reactors {
     config: ReactorConfig,
     phase: Phase,
@@ -373,7 +373,7 @@ enum Commit {
 
 /// Whether a reaction's commit holds what it emitted, or its fault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.reaction_outcome")]
+#[kind(name = "mobius.reactor.reaction_outcome")]
 pub enum Outcome {
     Output,
     Fault,
@@ -388,13 +388,13 @@ enum Lane {
 
 /// Why the root stopped: the journal did not answer it the log's head.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.unheaded")]
+#[kind(name = "mobius.reactor.unheaded")]
 pub struct Unheaded;
 
 /// Why the root stopped: the log after `seq` could not be read, or its next entry does not fold, which a root that
 /// carried on past it would leave out of what it knows of every reactor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.unfolded")]
+#[kind(name = "mobius.reactor.unfolded")]
 pub struct Unfolded {
     /// The position of the last entry folded.
     pub seq: Seq,
@@ -402,27 +402,27 @@ pub struct Unfolded {
 
 /// Why the root stopped: a batch it made to commit did not fit the engine's budget for blobs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.unput")]
+#[kind(name = "mobius.reactor.unput")]
 pub struct Unput;
 
 /// What the root keeps for its ask of the log's head.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.heading")]
+#[kind(name = "mobius.reactor.heading")]
 pub struct Heading;
 
 /// What the root keeps for its read of the log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.paging")]
+#[kind(name = "mobius.reactor.paging")]
 pub struct PagingLog;
 
 /// What the root keeps for its append.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.appending")]
+#[kind(name = "mobius.reactor.appending")]
 pub struct Appending;
 
 /// What the root keeps for a one-time reactor bundle compilation job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.compiling")]
+#[kind(name = "mobius.reactor.compiling")]
 pub struct Compiling {
     /// The digest of the reactor bundle being compiled.
     pub digest: Digest,
@@ -430,7 +430,7 @@ pub struct Compiling {
 
 /// What the root keeps for a query it forwards to a view's runner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.asking")]
+#[kind(name = "mobius.reactor.asking")]
 pub enum Asking {
     /// The query `number` it forwards.
     Forward { number: u64 },
@@ -438,7 +438,7 @@ pub enum Asking {
 
 /// What the root keeps for a read of an artifact: what it read it for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.fetching")]
+#[kind(name = "mobius.reactor.fetching")]
 pub enum Fetching {
     /// The deployment the entry at `seq` moved the head to.
     Set { seq: Seq },

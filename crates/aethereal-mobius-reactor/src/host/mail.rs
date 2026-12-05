@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 /// `/reactors/view/<view>`, which answers on its own partition, or of [`Reactors`](crate::Reactors), which forwards it
 /// there. Answered a [`ViewQueried`].
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
-#[kind(name = "aether.mobius.reactor.query_view")]
+#[kind(name = "mobius.reactor.query_view")]
 pub struct QueryView {
     /// The view asked.
     pub view: ViewName,
@@ -24,7 +24,7 @@ pub struct QueryView {
 
 /// What became of a [`QueryView`].
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
-#[kind(name = "aether.mobius.reactor.view_queried")]
+#[kind(name = "mobius.reactor.view_queried")]
 pub enum ViewQueried {
     /// The view's answer, of this kind, its bare bytes.
     Answer {
@@ -47,9 +47,9 @@ pub enum ViewQueried {
 }
 
 /// What the view bundle `bundle` declares: asked of [`Reactors`](crate::Reactors), and answered a
-/// [`ViewBundleDescribed`], read from its `aethereal.mobius.views` section without running it.
+/// [`ViewBundleDescribed`], read from its `mobius.views` section without running it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.describe_view_bundle")]
+#[kind(name = "mobius.reactor.describe_view_bundle")]
 pub struct DescribeViewBundle {
     /// The bundle's `.wasm` bytes.
     pub bundle: Ref<Blob>,
@@ -57,7 +57,7 @@ pub struct DescribeViewBundle {
 
 /// What became of a [`DescribeViewBundle`].
 #[derive(Bound)]
-#[kind(name = "aether.mobius.reactor.view_bundle_described")]
+#[kind(name = "mobius.reactor.view_bundle_described")]
 pub enum ViewBundleDescribed {
     /// The bundle's [`ViewBundleManifest`](crate::ViewBundleManifest), packed as plain data.
     Found {
@@ -76,9 +76,9 @@ pub enum ViewBundleDescribed {
 }
 
 /// What the reactor bundle `bundle` declares: asked of [`Reactors`](crate::Reactors), and answered a
-/// [`ReactorBundleDescribed`], read from its `aethereal.mobius.reactors` section without running it.
+/// [`ReactorBundleDescribed`], read from its `mobius.reactors` section without running it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.describe_reactor_bundle")]
+#[kind(name = "mobius.reactor.describe_reactor_bundle")]
 pub struct DescribeReactorBundle {
     /// The bundle's `.wasm` bytes.
     pub bundle: Ref<Blob>,
@@ -86,7 +86,7 @@ pub struct DescribeReactorBundle {
 
 /// What became of a [`DescribeReactorBundle`].
 #[derive(Bound)]
-#[kind(name = "aether.mobius.reactor.reactor_bundle_described")]
+#[kind(name = "mobius.reactor.reactor_bundle_described")]
 pub enum ReactorBundleDescribed {
     /// The bundle's [`ReactorBundleManifest`](crate::ReactorBundleManifest), packed as plain data.
     Found {
@@ -109,7 +109,7 @@ pub enum ReactorBundleDescribed {
 /// root's barrier as it deployed it, however far the root has moved its barrier since; one serving another warms it
 /// beside that one, from the log's start, until the root tells it to [`Swap`].
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
-#[kind(name = "aether.mobius.reactor.deploy")]
+#[kind(name = "mobius.reactor.deploy")]
 pub struct Deploy {
     /// The view.
     pub view: ViewRef,
@@ -125,12 +125,12 @@ pub struct Deploy {
 /// Let go of every version of the view: told by the root to a runner whose view is no longer deployed. The runner stays,
 /// answering every query [`ViewQueried::NotDeployed`], so the view can be deployed again under its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.retire")]
+#[kind(name = "mobius.reactor.retire")]
 pub struct Retire;
 
 /// Fold up to the entry at `to`, and no further: told by the root to each runner as it moves its barrier on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.advance")]
+#[kind(name = "mobius.reactor.advance")]
 pub struct Advance {
     /// The furthest entry the view folds.
     pub to: Seq,
@@ -140,7 +140,7 @@ pub struct Advance {
 /// between reactions, to a runner that said it was [`ViewWarmed`]. The runner pins that entry, the cutover, as the
 /// order comes, the furthest either version is already bound to reach, and folds neither past it until they swap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.swap")]
+#[kind(name = "mobius.reactor.swap")]
 pub struct Swap {
     /// The view to swap in.
     pub view: ViewRef,
@@ -149,7 +149,7 @@ pub struct Swap {
 /// The view `name` serves a state folded up to `seq`: told by its runner to the root once it reaches its target, or as
 /// soon as it has nothing that will.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.view_reached")]
+#[kind(name = "mobius.reactor.view_reached")]
 pub struct ViewReached {
     /// The view.
     pub name: ViewName,
@@ -160,7 +160,7 @@ pub struct ViewReached {
 /// The view `view`, warming beside the one serving under `name`, has folded as far as the one serving: told by its
 /// runner to the root, which answers [`Swap`] when no reaction is under way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.view_warmed")]
+#[kind(name = "mobius.reactor.view_warmed")]
 pub struct ViewWarmed {
     /// The view's name.
     pub name: ViewName,
@@ -171,7 +171,7 @@ pub struct ViewWarmed {
 /// The view `view` serves under `name` from the entry `seq` on, the one before it let go: told by its runner to the
 /// root.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.view_swapped")]
+#[kind(name = "mobius.reactor.view_swapped")]
 pub struct ViewSwapped {
     /// The view's name.
     pub name: ViewName,
@@ -185,7 +185,7 @@ pub struct ViewSwapped {
 /// [`ViewFault`](crate::ViewFault). A view serving answers [`ViewQueried::Faulted`] unless a version warms to
 /// replace it; one warming beside one serving is let go, and the one serving stays.
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
-#[kind(name = "aether.mobius.reactor.view_faulted")]
+#[kind(name = "mobius.reactor.view_faulted")]
 pub struct ViewFaulted {
     /// The view's name.
     pub name: ViewName,

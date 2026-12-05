@@ -1,4 +1,4 @@
-//! The `aethereal.mobius.reactors` section, and what each reactor a bundle lists declares as it is built (ADR-0065, §5).
+//! The `mobius.reactors` section, and what each reactor a bundle lists declares as it is built (ADR-0065, §5).
 
 use super::keys;
 use crate::{Reactor, ReactorName, ReactorRun, ReactorStep, ViewName};

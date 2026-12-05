@@ -10,7 +10,7 @@ use core::fmt;
 /// The reactors' section, `reactors`: the head their deployment is read from, their bounds, and those of their host's
 /// executors (ADR-0065).
 #[derive(Plain, Debug, Clone, PartialEq, Eq)]
-#[kind(name = "aether.mobius.reactor.reactor_settings")]
+#[kind(name = "mobius.reactor.reactor_settings")]
 #[settings]
 pub struct ReactorSettings {
     /// The symbol of the `Head<ReactorSet>` whose moves deploy views and reactors.
@@ -111,7 +111,7 @@ impl ReactorSettings {
 /// What the reactors' root is made from: the head it deploys from, its bounds, and those it runs each reaction and
 /// view within. How many bundles its executors keep compiled is its host's.
 #[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
-#[kind(name = "aether.mobius.reactor.reactor_config")]
+#[kind(name = "mobius.reactor.reactor_config")]
 pub struct ReactorConfig {
     /// The symbol of the head whose moves deploy views and reactors.
     pub reactor_set_symbol: Symbol,
@@ -141,7 +141,7 @@ impl ReactorConfig {
 
 /// What a view's runner runs its view within: its batches, its fuel and memory, and its faults' details.
 #[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
-#[kind(name = "aether.mobius.reactor.view_config")]
+#[kind(name = "mobius.reactor.view_config")]
 pub struct ViewConfig {
     /// The most entries it reads, and folds, in one call.
     pub catchup_batch_size: u32,

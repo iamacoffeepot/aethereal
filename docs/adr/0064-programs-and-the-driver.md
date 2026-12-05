@@ -21,7 +21,7 @@ What is already decided and leaned on here:
 
 ## Decision
 
-**A new crate, `aethereal-mobius-program`, defines content-addressed, typed WebAssembly computations (`Program`s), the singleton root coordinator (`Driver`), and per-invocation child actors (`ProgramRun`) that step isolated Wasmtime instances directly on the engine's actor worker threads. Only one-time bundle compilation runs off-step on `Runner::Compute` through the host `Executor` service (`CompileBundle` → `BundleCode`). Program modules themselves remain stateless, zero-import WASM with a three-export resumable ABI and a compile-time `aethereal.mobius.programs` manifest section. Every invocation is requested and finalized in `Journal` (`Requested` → `Transition` | `Memoized` | `Fault`), with deterministic `Pure` runs memoized by `(ProgramRef, input)` and `Sampled` runs reserved for mediated host capabilities.**
+**A new crate, `aethereal-mobius-program`, defines content-addressed, typed WebAssembly computations (`Program`s), the singleton root coordinator (`Driver`), and per-invocation child actors (`ProgramRun`) that step isolated Wasmtime instances directly on the engine's actor worker threads. Only one-time bundle compilation runs off-step on `Runner::Compute` through the host `Executor` service (`CompileBundle` → `BundleCode`). Program modules themselves remain stateless, zero-import WASM with a three-export resumable ABI and a compile-time `mobius.programs` manifest section. Every invocation is requested and finalized in `Journal` (`Requested` → `Transition` | `Memoized` | `Fault`), with deterministic `Pure` runs memoized by `(ProgramRef, input)` and `Sampled` runs reserved for mediated host capabilities.**
 
 ### 1. Crate layout and zero-dependency guest path
 
@@ -44,7 +44,7 @@ pub struct ProgramName(FixedStr<64>);
 
 /// Content-addressed identity of one program inside a compiled `.wasm` bundle.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
-#[kind(name = "aether.mobius.program.ref")]
+#[kind(name = "mobius.program.ref")]
 pub struct ProgramRef {
     pub bundle: Ref<Blob>,
     pub name: ProgramName,
@@ -52,7 +52,7 @@ pub struct ProgramRef {
 
 /// Determinism contract of a program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.mode")]
+#[kind(name = "mobius.program.mode")]
 pub enum Mode {
     /// Deterministic over `(ProgramRef, input)` and the immutable artifacts it reads; memoizable.
     Pure,
@@ -66,7 +66,7 @@ Every execution lifecycle is recorded as Journal events:
 ```rust
 /// Request to execute `program` on `input`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.requested")]
+#[kind(name = "mobius.program.requested")]
 pub struct Requested {
     pub program: ProgramRef,
     pub input: ErasedRef,
@@ -74,7 +74,7 @@ pub struct Requested {
 
 /// Successful execution of a `Requested` entry (`Cause::Entry(request_seq)`).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.transition")]
+#[kind(name = "mobius.program.transition")]
 pub struct Transition {
     pub program: ProgramRef,
     pub input: ErasedRef,
@@ -83,7 +83,7 @@ pub struct Transition {
 
 /// Memoized completion of a `Pure` `Requested` entry (`Cause::Entry(request_seq)`).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.memoized")]
+#[kind(name = "mobius.program.memoized")]
 pub struct Memoized {
     pub program: ProgramRef,
     pub input: ErasedRef,
@@ -94,7 +94,7 @@ pub struct Memoized {
 
 /// Failed execution of a `Requested` entry (`Cause::Entry(request_seq)`).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.fault")]
+#[kind(name = "mobius.program.fault")]
 pub struct Fault {
     pub program: ProgramRef,
     pub input: ErasedRef,
@@ -103,7 +103,7 @@ pub struct Fault {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.fault_reason")]
+#[kind(name = "mobius.program.fault_reason")]
 pub enum FaultReason {
     BundleMissing,
     BundleInvalid,
@@ -165,13 +165,13 @@ pub trait Program: Default {
   3. Every artifact in `batch.artifacts()` is reachable from `result` through `StagedArtifact::citations()` — unreachable staged artifacts fail with `FaultReason::OrphanStaged`.
   4. `Driver` appends `Transition { program, input, result }` (`Cause::Entry(request_seq)`) to that same `Batch` and sends it to `Journal::Append`, where `Journal` independently re-verifies every digest, framing, citation, and schema.
 
-### 5. Standalone WASM Program ABI and `aethereal.mobius.programs` section
+### 5. Standalone WASM Program ABI and `mobius.programs` section
 
 `aethereal_mobius_program::bundle!(ProgA, ProgB, ...)` emits nothing on non-`wasm` targets (so native tests and callers can import the crate's `Input`/`Result` types directly). On `target_family = "wasm"`, it emits:
 
 1. **Zero host imports.** A program `.wasm` cannot invoke WASI, syscalls, clocks, or actor host calls.
-2. **One custom section (`aethereal.mobius.programs`)** containing the `Plain`-encoded `BundleManifest` (`Vec<ProgramManifest>` with `name`, `mode`, `doc`, `input` and `result` `KindName`/`KindKey`/`KindId`/`SchemaNodes`), generated at compile time using a `const fn` `SchemaNodes` writer (shared with `aethereal-data`).
-   - A ~35-line pure-Rust `#![no_std]` WASM custom-section scanner in `aethereal-mobius-program` extracts `aethereal.mobius.programs` directly from raw `.wasm` bytes without compiling or instantiating WASM.
+2. **One custom section (`mobius.programs`)** containing the `Plain`-encoded `BundleManifest` (`Vec<ProgramManifest>` with `name`, `mode`, `doc`, `input` and `result` `KindName`/`KindKey`/`KindId`/`SchemaNodes`), generated at compile time using a `const fn` `SchemaNodes` writer (shared with `aethereal-data`).
+   - A ~35-line pure-Rust `#![no_std]` WASM custom-section scanner in `aethereal-mobius-program` extracts `mobius.programs` directly from raw `.wasm` bytes without compiling or instantiating WASM.
 3. **Three function exports plus linear `memory`:**
    - `aethereal_alloc(len: u32) -> u32`: resizes the run's single reusable guest inbox buffer and returns its pointer.
    - `aethereal_start(len: u32) -> u64`: decodes `StartRequest` (`name`, `input_ref`, `input_bytes`) from inbox, constructs the program's future, polls it once with a minimal no-op waker, writes the encoded `Step` into the guest outbox, and returns packed `((out_ptr as u64) << 32) | (out_len as u64)`.
@@ -224,7 +224,7 @@ impl Resource for SuspendedRun {}
 
 Native Wasmtime implementation in `aethereal-chassis-headless`:
 - Dedicated `wasmtime::Engine` configured with `consume_fuel(true)` and Wasmtime's pooling instance allocator (`PoolingAllocationConfig`, sized from `most_concurrent_runs`, `most_suspended_runs`, and `memory_limit_bytes`) so per-run `Store` creation resets linear memory in microseconds without `mmap`/`munmap` churn under bursty `Pure` workloads. The pool holds two slots per run in flight, as a run the driver lets go is dropped only as its turn ends or its job's answer lands, and one per suspended run, as the driver resumes an answered run ahead of any new request (§7). Each memory reserves only `memory_limit_bytes`, so the pool's address-space reservation is its slot count times that bound.
-- Rejects any WASM module that declares host imports or lacks `memory` / `aethereal_alloc` / `aethereal_start` / `aethereal_resume` / valid `aethereal.mobius.programs`.
+- Rejects any WASM module that declares host imports or lacks `memory` / `aethereal_alloc` / `aethereal_start` / `aethereal_resume` / valid `mobius.programs`.
 - Compiles each `.wasm` blob once and caches the `Module` in an LRU bounded by `most_compiled_bundles`, keyed by `Digest`, compiling outside the cache's lock and dropping an evicted module outside it.
 - Each run executes in its own fresh Wasmtime `Store` with a `ResourceLimiter` (`memory_limit_bytes`) and fuel budget (`fuel_per_run`). Between yields (`NeedRead` / `NeedEffect`), the `Send` `Store` travels inside the `SuspendedRun` the driver owns, with **zero OS thread held**; dropping it returns its instance to the pool.
 
@@ -274,7 +274,7 @@ impl Env<Sampled> {
 
 #### The driver's own `Clock`
 
-`ClockNow` (`aether.mobius.program.clock.now`) and `ClockUntil { deadline_millis }` (`aether.mobius.program.clock.until`), each answered with `ClockTime { millis }` (`aether.mobius.program.clock.time`), are served by `Driver` itself and cannot be registered by another actor.
+`ClockNow` (`mobius.program.clock.now`) and `ClockUntil { deadline_millis }` (`mobius.program.clock.until`), each answered with `ClockTime { millis }` (`mobius.program.clock.time`), are served by `Driver` itself and cannot be registered by another actor.
 
 - `ClockNow` answers `turn.wall_time()` at once.
 - `ClockUntil` answers at once when the wall time has reached the deadline. Otherwise the run is held suspended and the driver runs `aethereal_actor::Sleep { until: turn.now() + (deadline − wall) }` on `Runner::Io`. When `Slept` arrives it reads the wall time again: if the wall clock still lags the deadline, it sleeps again for what is left, so a run is never answered a time short of its deadline.
@@ -313,7 +313,7 @@ The dependency graph points one way: `aethereal-mobius-effects` → (`aethereal-
 
 #### Outbound HTTPS (ADR-0066, ADR-0067 §5)
 
-`HttpsRequest` (`aether.mobius.effects.https.request`), answered with `HttpsOutcome` (`Ok(HttpsReply)` or `Err(HttpsError)`, since `Result` is not a kind), is the first effect served by a handler other than the driver. Its contract is plain data in `aethereal-mobius-effects`'s `https` module, so a module asks for it with `env.https_fetch(&request)` (the `HttpsEnv` trait) and depends on nothing of the host's; a request names its secret only by its name in the host's store (`HttpsAuth::bearer`, `header`, `basic`), never by its bytes.
+`HttpsRequest` (`mobius.effects.https.request`), answered with `HttpsOutcome` (`Ok(HttpsReply)` or `Err(HttpsError)`, since `Result` is not a kind), is the first effect served by a handler other than the driver. Its contract is plain data in `aethereal-mobius-effects`'s `https` module, so a module asks for it with `env.https_fetch(&request)` (the `HttpsEnv` trait) and depends on nothing of the host's; a request names its secret only by its name in the host's store (`HttpsAuth::bearer`, `header`, `basic`), never by its bytes.
 
 - `aethereal-mobius-effects`'s `HttpsEffects` (behind its `https` feature, which adds `aethereal-http`, `aethereal-secrets`, `aethereal-tcp`, the actor runtime, and the driver) is a singleton root that depends on `Http` and `Driver` and registers for the request's kind as it begins.
 - It checks every field of a request (host, header names, secret name, target, and the headers the client would refuse, by the client's own `Outgoing::writable`) before anything is dialed, and answers a request that would not write `InvalidRequest`.

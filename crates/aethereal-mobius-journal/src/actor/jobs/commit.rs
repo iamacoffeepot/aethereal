@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 /// Checks the batch packed in `batch` and appends it after `expect_head` through the host's vault. Private to this
 /// crate, so every append is checked, and one at a time.
 #[derive(Bound)]
-#[kind(name = "aether.mobius.journal.commit")]
+#[kind(name = "mobius.journal.commit")]
 pub struct Commit {
     pub expect_head: Seq,
     pub batch: Bytes,
@@ -22,7 +22,7 @@ pub struct Commit {
 
 /// What the journal keeps for the append it runs: nothing, as it runs one at a time and keeps its asker in its lane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.journal.committing")]
+#[kind(name = "mobius.journal.committing")]
 pub struct Committing;
 
 impl Job for Commit {

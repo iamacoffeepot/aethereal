@@ -32,7 +32,7 @@ pub(super) fn is_clock(kind_id: KindId) -> bool {
 
 /// The driver: the singleton root that coordinates program invocations at `path::<Driver>(())` (ADR-0064).
 #[derive(Bound)]
-#[kind(name = "aether.mobius.program.driver")]
+#[kind(name = "mobius.program.driver")]
 pub struct Driver {
     pub(super) config: DriverConfig,
     pub(super) phase: Phase,
@@ -105,7 +105,7 @@ pub(super) enum Paging {
 
 /// What a program's manifest declares for output verification and effect permissions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.declares")]
+#[kind(name = "mobius.program.declares")]
 pub struct Declares {
     pub kind_key: KindKey,
     pub kind_id: KindId,
@@ -139,7 +139,7 @@ pub(super) enum Commit {
 
 /// Terminal outcome of one invocation, carried from [`ProgramRun`] to [`Driver`].
 #[derive(Bound)]
-#[kind(name = "aether.mobius.program.outcome")]
+#[kind(name = "mobius.program.outcome")]
 pub enum Outcome {
     Transition { result: ErasedRef },
     Memoized { result: ErasedRef, of: Seq },
@@ -164,39 +164,39 @@ pub(super) enum Lane {
 
 /// Why the driver stopped: the journal did not answer its head.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.unheaded")]
+#[kind(name = "mobius.program.unheaded")]
 pub struct Unheaded;
 
 /// Why the driver stopped: the log could not be read or folded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.unfolded")]
+#[kind(name = "mobius.program.unfolded")]
 pub struct Unfolded {
     pub seq: Seq,
 }
 
 /// Why the driver stopped: a batch did not fit the engine's blob budget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.unput")]
+#[kind(name = "mobius.program.unput")]
 pub struct Unput;
 
 /// Context for the driver's initial `GetHead` ask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.heading")]
+#[kind(name = "mobius.program.heading")]
 pub struct Heading;
 
 /// Context for the driver's `ReadEntries` paging ask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.paging")]
+#[kind(name = "mobius.program.paging")]
 pub struct PagingLog;
 
 /// Context for the driver's `Append` ask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.appending")]
+#[kind(name = "mobius.program.appending")]
 pub struct Appending;
 
 /// Context for the driver's bundle blob read ask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.fetching")]
+#[kind(name = "mobius.program.fetching")]
 pub enum Fetching {
     Bundle { digest: Digest },
 }

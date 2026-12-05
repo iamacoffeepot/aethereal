@@ -18,7 +18,7 @@ use alloc::string::String;
 ///
 /// A change to the bundle's code is a change of its digest, so a reference to a program names the exact code it runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
-#[kind(name = "aether.mobius.program.ref")]
+#[kind(name = "mobius.program.ref")]
 pub struct ProgramRef {
     /// The bundle's `.wasm` bytes.
     pub bundle: Ref<Blob>,
@@ -48,7 +48,7 @@ fn typed_for<P: Program, K: Kind>(program: &ProgramRef, reference: ErasedRef) ->
 
 /// A program's determinism contract (ADR-0064).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.mode")]
+#[kind(name = "mobius.program.mode")]
 pub enum Mode {
     /// Deterministic over its program, its input, and the immutable artifacts it reads: its result is reused for the
     /// same program and input.
@@ -59,7 +59,7 @@ pub enum Mode {
 
 /// A request to run `program` on `input` (ADR-0064).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.requested")]
+#[kind(name = "mobius.program.requested")]
 pub struct Requested {
     /// The program to run.
     pub program: ProgramRef,
@@ -83,7 +83,7 @@ impl Requested {
 
 /// A run of a [`Requested`] entry that finished, caused by it (ADR-0064).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.transition")]
+#[kind(name = "mobius.program.transition")]
 pub struct Transition {
     /// The program that ran.
     pub program: ProgramRef,
@@ -109,7 +109,7 @@ impl Transition {
 
 /// A [`Requested`] entry of a pure program answered by an earlier run's result, caused by it (ADR-0064).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.memoized")]
+#[kind(name = "mobius.program.memoized")]
 pub struct Memoized {
     /// The program asked for.
     pub program: ProgramRef,
@@ -137,7 +137,7 @@ impl Memoized {
 
 /// A run of a [`Requested`] entry that failed, caused by it (ADR-0064).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.fault")]
+#[kind(name = "mobius.program.fault")]
 pub struct Fault {
     /// The program asked for.
     pub program: ProgramRef,
@@ -159,12 +159,12 @@ impl Fault {
 
 /// Why a run failed (ADR-0064).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.fault_reason")]
+#[kind(name = "mobius.program.fault_reason")]
 pub enum FaultReason {
     /// The bundle's blob is not in the journal.
     BundleMissing,
     /// The bundle is not a program module: it does not compile, imports something, lacks an export, or its
-    /// `aethereal.mobius.programs` section does not read.
+    /// `mobius.programs` section does not read.
     BundleInvalid,
     /// The bundle declares no program of the name.
     UnknownProgram,

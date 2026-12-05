@@ -26,7 +26,7 @@ use core::mem;
 
 /// Configuration handed to a spawned [`Reaction`] child actor.
 #[derive(Bound)]
-#[kind(name = "aether.mobius.reactor.reaction_config")]
+#[kind(name = "mobius.reactor.reaction_config")]
 pub struct ReactionConfig {
     /// The root's unique number for this reaction.
     pub number: u64,
@@ -57,13 +57,13 @@ pub struct ReactionConfig {
 /// Starts a spawned [`Reaction`] on its own worker partition so bursts fan out across workers instead of running
 /// inside [`Reactors`]'s dispatch turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.start_reaction")]
+#[kind(name = "mobius.reactor.start_reaction")]
 pub struct StartReaction;
 
 /// Tells a running [`Reaction`] that the serving version of `view` failed, so any query waiting on it faults as
 /// unavailable rather than waiting for a replacement that swaps in only between reactions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.view_failed")]
+#[kind(name = "mobius.reactor.view_failed")]
 pub struct ViewFailed {
     /// The view whose serving version failed.
     pub view: ViewName,
@@ -72,7 +72,7 @@ pub struct ViewFailed {
 /// Told by a [`Reaction`] child to [`Reactors`] once its verified batch or fault batch is packed and ready to
 /// commit, right before the child closes.
 #[derive(Bound)]
-#[kind(name = "aether.mobius.reactor.reaction_finished")]
+#[kind(name = "mobius.reactor.reaction_finished")]
 pub struct ReactionFinished {
     /// The root's unique number for this reaction.
     pub number: u64,
@@ -84,7 +84,7 @@ pub struct ReactionFinished {
 
 /// What a [`Reaction`] keeps for a read of an artifact in its current round.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.reading_artifact")]
+#[kind(name = "mobius.reactor.reading_artifact")]
 pub struct ReadingArtifact {
     /// Position of the read within the current round.
     pub index: u32,
@@ -92,7 +92,7 @@ pub struct ReadingArtifact {
 
 /// What a [`Reaction`] keeps for a query of a view in its current round.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.asking_view")]
+#[kind(name = "mobius.reactor.asking_view")]
 pub struct AskingView {
     /// Position of the query within the current round.
     pub index: u32,
@@ -100,7 +100,7 @@ pub struct AskingView {
 
 /// One reaction's isolated child actor, keyed by its unique `u64` number beneath [`Reactors`] (ADR-0065).
 #[derive(Bound)]
-#[kind(name = "aether.mobius.reactor.reaction")]
+#[kind(name = "mobius.reactor.reaction")]
 pub struct Reaction {
     number: u64,
     reactor: ReactorName,

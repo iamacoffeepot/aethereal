@@ -62,7 +62,7 @@ pub fn brush_disc() -> Pixels {
 
 /// Active interaction mode on the desk's markup & introspection canvas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
-#[kind(name = "aether.bloomery.tool_mode")]
+#[kind(name = "bloomery.tool_mode")]
 pub enum ToolMode {
     /// Normal pointer pass-through to the workspace board.
     #[default]
@@ -96,7 +96,7 @@ impl ToolMode {
 
 /// One vector markup stroke drawn on the canvas in logical pixels.
 #[derive(Debug, Clone, PartialEq, Plain)]
-#[kind(name = "aether.bloomery.stroke")]
+#[kind(name = "bloomery.stroke")]
 pub enum Stroke {
     Pen { ink: u8, points: Vec<Vec2> },
     Arrow { ink: u8, start: Vec2, end: Vec2 },
@@ -105,7 +105,7 @@ pub enum Stroke {
 
 /// One spatial pin or inspected element reference attached to the current draft.
 #[derive(Debug, Clone, PartialEq, Plain)]
-#[kind(name = "aether.bloomery.pick_pin")]
+#[kind(name = "bloomery.pick_pin")]
 pub struct PickPin {
     pub id: u32,
     pub label: Str,
@@ -114,7 +114,7 @@ pub struct PickPin {
 
 /// Per-widget pointer tracking state for [`MarkupCanvas`].
 #[derive(Debug, Clone, Copy, PartialEq, Default, Plain)]
-#[kind(name = "aether.bloomery.canvas_state")]
+#[kind(name = "bloomery.canvas_state")]
 pub enum CanvasState {
     #[default]
     Idle,
@@ -128,7 +128,7 @@ pub enum CanvasState {
 
 /// Six flex-grid docking anchors where the composer bar & chat column can snap cleanly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
-#[kind(name = "aether.bloomery.dock_anchor")]
+#[kind(name = "bloomery.dock_anchor")]
 pub enum DockAnchor {
     #[default]
     BottomCenter,
@@ -236,7 +236,7 @@ pub fn dock_gutters(vw: f32, vh: f32) -> (f32, f32, f32) {
 
 /// Interactive hover/drag state for [`GripHandle`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
-#[kind(name = "aether.bloomery.grip_state")]
+#[kind(name = "bloomery.grip_state")]
 pub enum GripState {
     #[default]
     Idle,
@@ -341,7 +341,7 @@ impl<E: Event> Widget for GripHandle<E> {
 
 /// Pointer interaction state for [`PillDrag`] (click restores the full bar; dragging >= 6px moves the minimized stamp).
 #[derive(Debug, Clone, Copy, PartialEq, Default, Plain)]
-#[kind(name = "aether.bloomery.pill_drag_state")]
+#[kind(name = "bloomery.pill_drag_state")]
 pub enum PillDragState {
     #[default]
     Idle,
@@ -674,7 +674,7 @@ impl<E: Event> Widget for InspectOverlay<E> {
                 let r = 18.0 * scale;
                 let box_rect = Rect2 { min: Vec2::new(p.x - r, p.y - r), max: Vec2::new(p.x + r, p.y + r) };
                 let label = text!(
-                    ":void/{region}:  AsciiWaveField  actor=aether.bloomery.void_backdrop  pos=({:.0},{:.0})",
+                    ":void/{region}:  AsciiWaveField  actor=bloomery.void_backdrop  pos=({:.0},{:.0})",
                     at.x,
                     at.y
                 );

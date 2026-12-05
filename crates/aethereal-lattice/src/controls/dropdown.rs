@@ -18,7 +18,7 @@ pub struct Chosen(pub u32);
 
 /// A button that opens a menu of options and hands up the one pressed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
-#[kind(name = "aether.lattice.dropdown")]
+#[kind(name = "lattice.dropdown")]
 pub struct Dropdown;
 
 /// The options a [`Dropdown`] chooses among, in order, each its label, which its menu shares (ADR-0062).

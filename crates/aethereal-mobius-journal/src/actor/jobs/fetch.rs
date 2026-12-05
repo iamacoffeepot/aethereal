@@ -9,14 +9,14 @@ use aethereal_data::{Digest, Plain};
 /// vault recorded, and puts its payload as a blob. Private to this crate, so every artifact read is checked: a vault's
 /// disk that rots, or a file changed behind it, is answered corrupt, never read as the artifact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.journal.fetch")]
+#[kind(name = "mobius.journal.fetch")]
 pub struct Fetch {
     pub digest: Digest,
 }
 
 /// What the journal keeps for a read of an artifact it runs: which request it was run for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.journal.fetching")]
+#[kind(name = "mobius.journal.fetching")]
 pub struct Fetching {
     pub number: u64,
 }

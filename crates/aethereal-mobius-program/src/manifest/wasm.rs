@@ -107,9 +107,9 @@ mod tests {
             section(1, &[0x60, 0, 0], 1),
             custom("aethereal", b"prefix"),
             section(10, &large, 3),
-            custom("aethereal.mobius.programs", &large),
+            custom("mobius.programs", &large),
         ]);
-        assert_eq!(read_wasm_section(&wasm, "aethereal.mobius.programs"), Ok(Some(large.as_slice())));
+        assert_eq!(read_wasm_section(&wasm, "mobius.programs"), Ok(Some(large.as_slice())));
         assert_eq!(read_wasm_section(&wasm, "aethereal.absent"), Ok(None));
     }
 
@@ -117,15 +117,15 @@ mod tests {
     fn bytes_that_are_not_a_whole_module_are_refused() {
         // Catches a scanner that reads past its bytes, takes another format's bytes, or picks one of two sections a
         // module bears under the name, so what it reads depends on which.
-        let whole = module(&[custom("aethereal.mobius.programs", b"manifest")]);
+        let whole = module(&[custom("mobius.programs", b"manifest")]);
         let cut = &whole[..whole.len() - 1];
-        let twice = module(&[custom("aethereal.mobius.programs", b"one"), custom("aethereal.mobius.programs", b"two")]);
+        let twice = module(&[custom("mobius.programs", b"one"), custom("mobius.programs", b"two")]);
         let mut versioned = whole.clone();
         versioned[4] = 2;
         let overlong = [PREAMBLE.to_vec(), vec![CUSTOM, 0x80, 0x80, 0x80, 0x80, 0x10]].concat();
-        assert_eq!(read_wasm_section(cut, "aethereal.mobius.programs"), Err(WasmError::Truncated));
-        assert_eq!(read_wasm_section(&twice, "aethereal.mobius.programs"), Err(WasmError::Repeated));
-        assert_eq!(read_wasm_section(&versioned, "aethereal.mobius.programs"), Err(WasmError::NotWasm));
-        assert_eq!(read_wasm_section(&overlong, "aethereal.mobius.programs"), Err(WasmError::Overlong));
+        assert_eq!(read_wasm_section(cut, "mobius.programs"), Err(WasmError::Truncated));
+        assert_eq!(read_wasm_section(&twice, "mobius.programs"), Err(WasmError::Repeated));
+        assert_eq!(read_wasm_section(&versioned, "mobius.programs"), Err(WasmError::NotWasm));
+        assert_eq!(read_wasm_section(&overlong, "mobius.programs"), Err(WasmError::Overlong));
     }
 }

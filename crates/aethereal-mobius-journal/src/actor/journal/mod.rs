@@ -26,7 +26,7 @@ use core::mem;
 /// time, in the order asked, so an append built against the head another moves is refused as stale rather than raced;
 /// stagings and reads run beside it, and the head is answered from what it holds.
 #[derive(Bound)]
-#[kind(name = "aether.mobius.journal")]
+#[kind(name = "mobius.journal")]
 pub struct Journal {
     config: JournalConfig,
     phase: Phase,
@@ -35,7 +35,7 @@ pub struct Journal {
 
 /// Why the journal failed: it could not open its vault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.journal.unopened")]
+#[kind(name = "mobius.journal.unopened")]
 pub struct Unopened;
 
 /// Where the journal is in beginning.

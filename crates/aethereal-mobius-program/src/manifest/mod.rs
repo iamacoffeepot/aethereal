@@ -1,4 +1,4 @@
-//! A bundle's manifest: what each program in a compiled `.wasm` declares, read from its `aethereal.mobius.programs` section
+//! A bundle's manifest: what each program in a compiled `.wasm` declares, read from its `mobius.programs` section
 //! without compiling or instantiating it (ADR-0064, §5).
 
 mod wasm;
@@ -16,7 +16,7 @@ use core::error::Error;
 use core::fmt;
 
 /// The name of the custom section a bundle's manifest is written in.
-pub const SECTION_NAME: &str = "aethereal.mobius.programs";
+pub const SECTION_NAME: &str = "mobius.programs";
 
 /// What a bundle declares: each program it holds (ADR-0064).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -63,7 +63,7 @@ impl ProgramManifest {
     }
 }
 
-/// The manifest the `.wasm` bytes `wasm` declare in their `aethereal.mobius.programs` section: refused when the bytes are not
+/// The manifest the `.wasm` bytes `wasm` declare in their `mobius.programs` section: refused when the bytes are not
 /// a module, the section is missing or does not read, a kind's description does not describe the kind it names, or two
 /// programs share a name (ADR-0064).
 ///
@@ -99,7 +99,7 @@ pub fn read_manifest(wasm: &[u8]) -> Result<BundleManifest, ManifestError> {
 pub enum ManifestError {
     /// The bytes are not a module, or its sections do not read.
     Wasm(WasmError),
-    /// The module has no `aethereal.mobius.programs` section.
+    /// The module has no `mobius.programs` section.
     Missing,
     /// The section does not read as a manifest.
     Undecodable(DecodeError),

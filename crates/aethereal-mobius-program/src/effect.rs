@@ -196,13 +196,13 @@ impl From<EffectError> for FaultError {
 
 /// Asks the driver's clock for the host's wall time: answered with a [`ClockTime`] at once (ADR-0064, §7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.clock.now")]
+#[kind(name = "mobius.program.clock.now")]
 pub struct ClockNow;
 
 /// Asks the driver's clock to wake the run once the host's wall time is at least `deadline_millis`: answered with a
 /// [`ClockTime`] as it wakes (ADR-0064, §7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.clock.until")]
+#[kind(name = "mobius.program.clock.until")]
 pub struct ClockUntil {
     /// The wall time to wake at, in milliseconds since the Unix epoch.
     pub deadline_millis: u64,
@@ -210,7 +210,7 @@ pub struct ClockUntil {
 
 /// The host's wall time as the driver's clock read it, in milliseconds since the Unix epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.program.clock.time")]
+#[kind(name = "mobius.program.clock.time")]
 pub struct ClockTime {
     /// Milliseconds since the Unix epoch.
     pub millis: u64,

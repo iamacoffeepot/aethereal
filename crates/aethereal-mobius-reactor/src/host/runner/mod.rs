@@ -24,7 +24,7 @@ use core::mem;
 
 /// What a view's runner is made from: its view's name, and what it runs its view within.
 #[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
-#[kind(name = "aether.mobius.reactor.view_runner_config")]
+#[kind(name = "mobius.reactor.view_runner_config")]
 pub struct ViewRunnerConfig {
     /// The view's name, its key beneath the root.
     pub name: ViewName,
@@ -48,7 +48,7 @@ pub struct ViewRunnerConfig {
 /// When the root says to [`Swap`], it pins the cutover, the furthest entry either is already bound to reach, folds both
 /// up to it and no further, and swaps the new one in at it, letting the old go, in one turn.
 #[derive(Bound)]
-#[kind(name = "aether.mobius.reactor.view_runner")]
+#[kind(name = "mobius.reactor.view_runner")]
 pub struct ViewRunner {
     config: ViewRunnerConfig,
     /// The furthest entry the root has told it to fold.
@@ -171,21 +171,21 @@ enum Role {
 
 /// What a runner keeps for the opening of the version `generation`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.opening_view")]
+#[kind(name = "mobius.reactor.opening_view")]
 pub struct OpeningView {
     pub generation: u64,
 }
 
 /// What a runner keeps for a read of the log for the version `generation`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.paging_view")]
+#[kind(name = "mobius.reactor.paging_view")]
 pub struct PagingView {
     pub generation: u64,
 }
 
 /// What a runner keeps for the `index`th read of the round of a fold of the version `generation`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.reactor.fetching_view")]
+#[kind(name = "mobius.reactor.fetching_view")]
 pub struct FetchingView {
     pub generation: u64,
     pub index: u32,

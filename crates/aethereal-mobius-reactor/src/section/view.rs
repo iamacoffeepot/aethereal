@@ -1,4 +1,4 @@
-//! The `aethereal.mobius.views` section, and what each view a bundle lists declares as it is built (ADR-0065, §5).
+//! The `mobius.views` section, and what each view a bundle lists declares as it is built (ADR-0065, §5).
 
 use super::{Described, described, keys};
 use crate::{View, ViewName, ViewRun};

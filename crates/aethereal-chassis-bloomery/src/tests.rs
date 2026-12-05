@@ -105,13 +105,13 @@ impl Bootstrap<Bench> for Renderer {
 
 /// Test-only native root hosting `VoidBackdrop` and `Desk` directly so tests can inspect their Rust state.
 #[derive(Bound)]
-#[kind(name = "aether.bloomery.test_host_config")]
+#[kind(name = "bloomery.test_host_config")]
 struct TestHostConfig {
     window: InitialWindow,
 }
 
 #[derive(Bound)]
-#[kind(name = "aether.bloomery.test_host")]
+#[kind(name = "bloomery.test_host")]
 struct TestHost {
     void: ActorRef<VoidBackdrop>,
     desk: ActorRef<Desk>,
@@ -266,6 +266,6 @@ fn bundled_default_pins_match_expected_layers_and_carry_wasm_bytes() {
     assert_eq!(Desk::PIN, PinName::new("desk"));
     assert_eq!(Desk::LAYER, PinLayer::Top);
     assert_eq!(Desk::WASM, VoidBackdrop::WASM, "both default pins share one bundled guest module");
-    assert_eq!(VoidBackdrop::NAME, aethereal_data::KindName::new("aether.bloomery.void_backdrop"));
-    assert_eq!(Desk::NAME, aethereal_data::KindName::new("aether.bloomery.desk"));
+    assert_eq!(VoidBackdrop::NAME, aethereal_data::KindName::new("bloomery.void_backdrop"));
+    assert_eq!(Desk::NAME, aethereal_data::KindName::new("bloomery.desk"));
 }

@@ -10,12 +10,12 @@ use aethereal_data::{Bound, Digest, KindId, KindKey, Plain};
 /// What the log's head is: asked of [`Journal`](crate::Journal), and answered a [`HeadIs`] from what it holds, with no
 /// work of its host's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.journal.get_head")]
+#[kind(name = "mobius.journal.get_head")]
 pub struct GetHead;
 
 /// The log's head: the position of its last entry, `Seq::ZERO` when it holds none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.journal.head_is")]
+#[kind(name = "mobius.journal.head_is")]
 pub struct HeadIs {
     /// The position of the last entry.
     pub head: Seq,
@@ -25,7 +25,7 @@ pub struct HeadIs {
 /// answered a [`Staged`]. Raw bytes are kept as a [`Blob`](crate::Blob) and text as a [`Text`](crate::Text): leaves,
 /// which cite nothing, so what is kept here never holds a citation no append checked.
 #[derive(Bound)]
-#[kind(name = "aether.mobius.journal.stage")]
+#[kind(name = "mobius.journal.stage")]
 pub struct Stage {
     /// What to keep.
     pub payload: StagePayload,
@@ -33,7 +33,7 @@ pub struct Stage {
 
 /// What a [`Stage`] keeps.
 #[derive(Bound)]
-#[kind(name = "aether.mobius.journal.stage_payload")]
+#[kind(name = "mobius.journal.stage_payload")]
 pub enum StagePayload {
     /// Raw bytes, kept as a [`Blob`](crate::Blob).
     Bytes(Bytes),
@@ -43,7 +43,7 @@ pub enum StagePayload {
 
 /// What became of a [`Stage`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.journal.staged")]
+#[kind(name = "mobius.journal.staged")]
 pub enum Staged {
     /// The artifact is kept: cite it as [`reference`](Self::Stored::reference) names it, typed with
     /// [`ErasedRef::typed`].
@@ -63,7 +63,7 @@ pub enum Staged {
 /// `expect_head`: asked of [`Journal`](crate::Journal), and answered an [`Appended`]. Appends are done one at a time, in
 /// the order asked, each whole or not at all.
 #[derive(Bound)]
-#[kind(name = "aether.mobius.journal.append")]
+#[kind(name = "mobius.journal.append")]
 pub struct Append {
     /// The log's head the batch was built against: the append is refused when it has moved.
     pub expect_head: Seq,
@@ -73,7 +73,7 @@ pub struct Append {
 
 /// What became of an [`Append`]: committed whole, or refused whole with nothing kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.journal.appended")]
+#[kind(name = "mobius.journal.appended")]
 pub enum Appended {
     /// Every event is an entry, from `first` to `head`, and every artifact is kept.
     Committed {
@@ -117,7 +117,7 @@ pub enum Appended {
 /// Read at most `limit` entries after `since`: asked of [`Journal`](crate::Journal), and answered an [`EntriesRead`].
 /// The journal reads at most its `most_read_entries`, whatever `limit` is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.journal.read_entries")]
+#[kind(name = "mobius.journal.read_entries")]
 pub struct ReadEntries {
     /// The position after which the entries begin: `Seq::ZERO` for the first.
     pub since: Seq,
@@ -127,7 +127,7 @@ pub struct ReadEntries {
 
 /// What became of a [`ReadEntries`].
 #[derive(Bound)]
-#[kind(name = "aether.mobius.journal.entries_read")]
+#[kind(name = "mobius.journal.entries_read")]
 pub enum EntriesRead {
     /// The entries read, in order, a `Vec<Entry>` packed as plain data: none past the head.
     Read {
@@ -142,7 +142,7 @@ pub enum EntriesRead {
 
 /// Read the artifact `digest` names: asked of [`Journal`](crate::Journal), and answered an [`ArtifactRead`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.journal.read_artifact")]
+#[kind(name = "mobius.journal.read_artifact")]
 pub struct ReadArtifact {
     /// The digest of its framed bytes.
     pub digest: Digest,
@@ -150,7 +150,7 @@ pub struct ReadArtifact {
 
 /// What became of a [`ReadArtifact`].
 #[derive(Bound)]
-#[kind(name = "aether.mobius.journal.artifact_read")]
+#[kind(name = "mobius.journal.artifact_read")]
 pub enum ArtifactRead {
     /// The artifact, its bytes checked against its digest and its kind as they were read.
     Found {
@@ -172,7 +172,7 @@ pub enum ArtifactRead {
 /// Read the schema of the kind `kind_id`: asked of [`Journal`](crate::Journal), and answered a [`SchemaRead`], with
 /// which bytes written in a layout no type in the program has any longer are read by their fields' names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.journal.read_schema")]
+#[kind(name = "mobius.journal.read_schema")]
 pub struct ReadSchema {
     /// The kind's id.
     pub kind_id: KindId,
@@ -180,7 +180,7 @@ pub struct ReadSchema {
 
 /// What became of a [`ReadSchema`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.journal.schema_read")]
+#[kind(name = "mobius.journal.schema_read")]
 pub enum SchemaRead {
     /// The kind's name and schema.
     Found(KindSchema),
@@ -193,12 +193,12 @@ pub enum SchemaRead {
 /// Send me an [`Advanced`] each time the log moves on: told to [`Journal`](crate::Journal) by an actor that takes
 /// `Advanced`, which it watches, letting it go once it ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.journal.listen")]
+#[kind(name = "mobius.journal.listen")]
 pub struct Listen;
 
 /// The log has moved on: an append committed, and `head` is its head now. Told to each actor that sent a [`Listen`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.mobius.journal.advanced")]
+#[kind(name = "mobius.journal.advanced")]
 pub struct Advanced {
     /// The log's head.
     pub head: Seq,
