@@ -44,13 +44,31 @@ use wasmtime::{InstancePre, Module};
 
 /// What runs guests' code with wasmtime: one compiler, for every blob, and the blobs it has compiled, by their ids,
 /// as the engine's [`Guests`] (ADR-0015).
-#[derive(Default)]
 pub struct Runtime {
     engine: wasmtime::Engine,
     codes: Arc<Codes>,
     /// Each code compiled, by its bytes' hash, so the same code put again, into this engine or another, is compiled
     /// once. Locked, as one runtime may serve several engines, each of which puts code between its own steps.
     compiled: RwLock<Compiles>,
+}
+
+/// The Wasmtime configuration shared by actor guests: disables GC infrastructure and proposals enabled by Cargo's
+/// `gc` feature (used only by Mobius executors for WebAssembly exception handling).
+fn guest_config() -> wasmtime::Config {
+    let mut config = wasmtime::Config::new();
+    config.wasm_exceptions(false).wasm_gc(false).wasm_function_references(false).gc_support(false);
+
+    config
+}
+
+impl Default for Runtime {
+    fn default() -> Self {
+        let Ok(engine) = wasmtime::Engine::new(&guest_config()) else {
+            panic!("the actor guest runtime engine starts");
+        };
+
+        Self { engine, codes: Arc::default(), compiled: RwLock::default() }
+    }
 }
 
 /// The code a runtime has compiled and still holds, by its bytes' hash, and how many codes it has compiled.
@@ -124,7 +142,7 @@ impl Runtime {
     /// Panics when the runtime cannot be made so.
     #[must_use]
     pub fn profiled() -> Self {
-        let mut config = wasmtime::Config::new();
+        let mut config = guest_config();
         config.profiler(wasmtime::ProfilingStrategy::PerfMap);
         let Ok(engine) = wasmtime::Engine::new(&config) else {
             panic!("a runtime that names its code to a profiler is made");
