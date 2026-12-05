@@ -1,0 +1,19 @@
+//! The Git edge (ADR-0068): Git's object names and formats, in pure Rust, apart from the journal's own types.
+//!
+//! Nothing here runs `git` or touches a disk. [`Sha1`] is FIPS 180-4 SHA-1, and [`GitOid`] the name Git gives an
+//! object of an [`ObjectKind`]: the digest of its framed bytes ([`frame_object`], [`unframe_object`]). A tree's body
+//! is a list of [`GitTreeEntry`] in Git's tree order ([`encode_tree`], [`decode_tree`], [`git_tree_name_cmp`]), each
+//! with one of the four [`GitMode`]s a [`Node`](crate::Node) maps to; a commit's body is a [`GitCommit`] of
+//! [`GitSignature`]s ([`encode_commit`], [`decode_commit`]), converted to and from a Mobius
+//! [`Commit`](crate::Commit). What cannot be read is a [`GitObjectError`].
+
+mod object;
+mod oid;
+mod sha1;
+
+pub use object::{
+    GitCommit, GitMode, GitObjectError, GitSignature, GitTreeEntry, decode_commit, decode_tree, encode_commit,
+    encode_tree, frame_object, git_tree_name_cmp, unframe_object,
+};
+pub use oid::{GitOid, GitOidError, HEX_LENGTH, ObjectKind};
+pub use sha1::{DIGEST_BYTES, Sha1};
