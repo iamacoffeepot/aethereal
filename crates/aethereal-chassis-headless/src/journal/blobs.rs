@@ -2,7 +2,8 @@
 #![allow(clippy::disallowed_methods, reason = "the native host's journal owns its directory on disk (ADR-0063)")]
 
 use aethereal_data::Digest;
-use aethereal_mobius_journal::Unkept;
+use aethereal_mobius_journal::{JournalSync, Unkept};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -19,17 +20,21 @@ const PART: &str = ".part";
 pub struct Blobs {
     /// `<root>/blobs`.
     directory: PathBuf,
+    /// Durability mode for newly written artifact files.
+    sync: JournalSync,
+    /// Shard prefixes already created on disk by this writer, avoiding redundant `mkdir` syscalls.
+    shards: HashSet<[u8; 2]>,
 }
 
 impl Blobs {
     /// The artifacts' directory beneath `root`, for a reader: made by the writer, as it opens the journal.
     pub fn beneath(root: &Path) -> Self {
-        Self { directory: root.join(BLOBS) }
+        Self { directory: root.join(BLOBS), sync: JournalSync::Normal, shards: HashSet::new() }
     }
 
     /// The artifacts' directory beneath `root`, made if it is not there, for the writer.
-    pub fn make(root: &Path) -> io::Result<Self> {
-        let blobs = Self::beneath(root);
+    pub fn make(root: &Path, sync: JournalSync) -> io::Result<Self> {
+        let blobs = Self { directory: root.join(BLOBS), sync, shards: HashSet::new() };
         fs::create_dir_all(&blobs.directory)?;
 
         Ok(blobs)
@@ -42,29 +47,41 @@ impl Blobs {
         self.directory.join(shard).join(hex)
     }
 
-    /// Writes `framed`, the bytes `digest` names, unless the file is already there: to a part beside it, synced,
-    /// then renamed into place and the directory synced, so a crash leaves the whole file or none. Only the writer's
-    /// one thread writes, so the part is named for the file alone, and one a crash left is written over.
-    pub fn write(&self, digest: Digest, framed: &[u8]) -> Result<(), Unkept> {
-        let file = self.file(digest);
+    /// Writes `framed`, the bytes `digest` names, unless the file is already there: to a part beside it, renamed into
+    /// place atomically (and synced with its directory under [`JournalSync::Full`]). Only the writer's one thread
+    /// writes, so the part is named for the file alone, and one a crash left is written over.
+    pub fn write(&mut self, digest: Digest, framed: &[u8]) -> Result<(), Unkept> {
+        let hex = digest.to_string();
+        let shard_str = hex.get(..SHARD_DIGITS).unwrap_or_default();
+        let shard_dir = self.directory.join(shard_str);
+        let file = shard_dir.join(&hex);
         if file.try_exists().map_err(|_| Unkept)? {
             return Ok(());
         }
 
-        let shard = file.parent().ok_or(Unkept)?;
-        self.make_shard(shard).map_err(|_| Unkept)?;
-        let part = shard.join(format!("{digest}{PART}"));
-        let placed = write_part(&part, framed).and_then(|()| fs::rename(&part, &file));
+        let shard_key: [u8; 2] = shard_str.as_bytes().try_into().unwrap_or([0, 0]);
+        if self.shards.insert(shard_key) && self.make_shard(&shard_dir).is_err() {
+            self.shards.remove(&shard_key);
+            return Err(Unkept);
+        }
+        let part = shard_dir.join(format!("{hex}{PART}"));
+        let placed = write_part(&part, framed, self.sync).and_then(|()| fs::rename(&part, &file));
         if placed.is_err() {
             let _ = fs::remove_file(&part);
         }
-        placed.and_then(|()| sync_dir(shard)).map_err(|_| Unkept)
+        let synced = match self.sync {
+            JournalSync::Normal => placed,
+            JournalSync::Full => placed.and_then(|()| sync_dir(&shard_dir)),
+        };
+
+        synced.map_err(|_| Unkept)
     }
 
-    /// Makes `shard` unless it is there, syncing the directory it is in once made.
+    /// Makes `shard` unless it is there, syncing the directory it is in once made under [`JournalSync::Full`].
     fn make_shard(&self, shard: &Path) -> io::Result<()> {
         match fs::create_dir(shard) {
-            Ok(()) => sync_dir(&self.directory),
+            Ok(()) if self.sync == JournalSync::Full => sync_dir(&self.directory),
+            Ok(()) => Ok(()),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
             Err(error) => Err(error),
         }
@@ -82,12 +99,15 @@ impl Blobs {
     }
 }
 
-/// Writes `bytes` to `part`, over what a crash left there, and syncs it to the disk.
-fn write_part(part: &Path, bytes: &[u8]) -> io::Result<()> {
+/// Writes `bytes` to `part`, over what a crash left there, syncing it to disk under [`JournalSync::Full`].
+fn write_part(part: &Path, bytes: &[u8], sync: JournalSync) -> io::Result<()> {
     let mut written = File::create(part)?;
     written.write_all(bytes)?;
+    if sync == JournalSync::Full {
+        written.sync_all()?;
+    }
 
-    written.sync_all()
+    Ok(())
 }
 
 /// Syncs `directory`, so a file made or renamed in it outlasts a crash.

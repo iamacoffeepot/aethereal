@@ -42,6 +42,7 @@ impl Dir {
             most_artifact_bytes: 1 << 24,
             most_batch_events: 64,
             most_read_entries: 64,
+            ..JournalSettings::default()
         }
     }
 }

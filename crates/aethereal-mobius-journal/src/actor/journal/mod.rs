@@ -4,14 +4,15 @@
 mod tests;
 
 use crate::actor::jobs::{
-    Commit, Committing, Describe, Describing, Fetch, Fetching, Keep, Keeping, Open, Opened, Opening, Page, Paging,
+    Commit, Committed, Committing, Describe, Describing, Fetch, Fetching, Keep, Keeping, Open, Opened, Opening, Page,
+    Paging,
 };
 use crate::{
-    Advanced, Append, Appended, ArtifactRead, EntriesRead, GetHead, HeadIs, JournalConfig, Listen, ReadArtifact,
-    ReadEntries, ReadSchema, SchemaRead, Seq, Stage, StagePayload, Staged,
+    Advanced, Append, Appended, ArtifactRead, EntriesRead, Entry, GetHead, HeadIs, JournalConfig, Listen, ReadArtifact,
+    ReadEntries, ReadSchema, SchemaRead, Seq, Stage, StagePayload, Staged, framing,
 };
 use aethereal_actor::{Answered, Beginning, Bytes, Ended, Fault, Held, Later, Level, Speaks, Subscribers, Turn, actor};
-use aethereal_data::{Bound, Digest, KindId, Plain};
+use aethereal_data::{Bound, Budget, Digest, KindId, Plain, from_bytes, to_bytes};
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
@@ -75,11 +76,86 @@ enum Lane {
     Appending { held: Held<Appended> },
 }
 
+/// The most entries kept in the journal's in-memory tail cache.
+const MOST_TAIL_ENTRIES: usize = 4_096;
+/// The most payload bytes kept in the journal's in-memory tail cache.
+const MOST_TAIL_BYTES: u64 = 8 << 20;
+
+/// Contiguous suffix of recently committed entries ending at the ledger's head, so live `ReadEntries` calls resolve
+/// inline on the journal actor without touching `Runner::Io` or `SQLite`.
+#[derive(Bound)]
+struct TailCache {
+    entries: VecDeque<Entry>,
+    bytes: u64,
+}
+
+impl TailCache {
+    const fn new() -> Self {
+        Self { entries: VecDeque::new(), bytes: 0 }
+    }
+
+    fn entry_bytes(entry: &Entry) -> u64 {
+        let payload = u64::try_from(entry.payload.len()).unwrap_or(u64::MAX);
+        let citations = u64::try_from(entry.citations.len()).unwrap_or(u64::MAX).saturating_mul(48);
+        payload.saturating_add(citations).saturating_add(64)
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+    }
+
+    fn push_committed(&mut self, committed: Vec<Entry>) {
+        let Some(first) = committed.first().map(|entry| entry.seq.value()) else {
+            return;
+        };
+        let contiguous = self.entries.back().is_none_or(|back| back.seq.value().saturating_add(1) == first);
+        if !contiguous {
+            self.clear();
+        }
+        for entry in committed {
+            let size = Self::entry_bytes(&entry);
+            if size > MOST_TAIL_BYTES {
+                self.clear();
+                return;
+            }
+            self.bytes = self.bytes.saturating_add(size);
+            self.entries.push_back(entry);
+        }
+        while self.entries.len() > MOST_TAIL_ENTRIES || self.bytes > MOST_TAIL_BYTES {
+            let Some(dropped) = self.entries.pop_front() else {
+                break;
+            };
+            self.bytes = self.bytes.saturating_sub(Self::entry_bytes(&dropped));
+        }
+    }
+
+    fn slice(&self, since: Seq, limit: u32, head: Seq) -> Option<Vec<Entry>> {
+        if self.entries.back()?.seq != head {
+            return None;
+        }
+        let first = self.entries.front()?.seq.value();
+        let wanted = since.value().checked_add(1)?;
+        if wanted < first {
+            return None;
+        }
+        let start = usize::try_from(wanted - first).ok()?;
+        let take = usize::try_from(limit).unwrap_or(usize::MAX);
+        if start >= self.entries.len() {
+            return Some(Vec::new());
+        }
+        let end = start.saturating_add(take).min(self.entries.len());
+        Some(self.entries.range(start..end).cloned().collect())
+    }
+}
+
 /// The journal once its vault is open.
 #[derive(Bound)]
 struct Ledger {
     /// The log's head, as the last append it committed left it.
     head: Seq,
+    /// Contiguous suffix of recently committed entries ending at `head`.
+    tail: TailCache,
     lane: Lane,
     /// The appends waiting for the lane, in the order asked.
     queue: VecDeque<Waiting>,
@@ -100,6 +176,7 @@ impl Ledger {
     const fn at(head: Seq) -> Self {
         Self {
             head,
+            tail: TailCache::new(),
             lane: Lane::Idle,
             queue: VecDeque::new(),
             stagings: BTreeMap::new(),
@@ -124,8 +201,24 @@ impl Ledger {
             Ask::Stage { held, payload } => self.stage(held, payload, config, turn)?,
             Ask::Append { held, expect_head, batch } => self.queue.push_back(Waiting { held, expect_head, batch }),
             Ask::ReadEntries { held, read } => {
-                let number = self.number();
                 let limit = read.limit.min(config.most_read_entries);
+                if read.since >= self.head || limit == 0 {
+                    let reply = to_bytes(&Vec::<Entry>::new())
+                        .ok()
+                        .and_then(|raw| turn.put(raw).ok())
+                        .map_or(EntriesRead::Failed, |entries| EntriesRead::Read { entries, head: self.head });
+                    turn.answer(held, &reply)?;
+                    return Ok(());
+                }
+                if let Some(entries) = self.tail.slice(read.since, limit, self.head) {
+                    let reply = to_bytes(&entries)
+                        .ok()
+                        .and_then(|raw| turn.put(raw).ok())
+                        .map_or(EntriesRead::Failed, |entries| EntriesRead::Read { entries, head: self.head });
+                    turn.answer(held, &reply)?;
+                    return Ok(());
+                }
+                let number = self.number();
                 turn.run(&Page { since: read.since, limit }, &Paging { number })?;
                 self.pages.insert(number, held);
             }
@@ -332,7 +425,7 @@ impl Journal {
     #[answer]
     fn committed(
         &mut self,
-        (answered, Committing): (Answered<Appended>, Committing),
+        (answered, Committing): (Answered<Committed>, Committing),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let config = self.config;
@@ -343,13 +436,25 @@ impl Journal {
             return Ok(());
         };
         let appended = match answered {
-            Answered::Yes(appended) => appended,
+            Answered::Yes(Committed::Committed { first, head, entries }) => {
+                if let Some(entries) = entries {
+                    let raw = turn.read(&entries);
+                    let mut budget = Budget::new(raw.len().saturating_mul(framing::BYTES_PER_WRITTEN));
+                    if let Ok(decoded) = from_bytes::<Vec<Entry>>(raw, &mut budget) {
+                        open.tail.push_committed(decoded);
+                    } else {
+                        open.tail.clear();
+                    }
+                } else {
+                    open.tail.clear();
+                }
+                open.head = head;
+                turn.to(&self.listeners).send(&Advanced { head })?;
+                Appended::Committed { first, head }
+            }
+            Answered::Yes(Committed::Other(appended)) => appended,
             Answered::No(_) => Appended::Failed,
         };
-        if let Appended::Committed { head, .. } = appended {
-            open.head = head;
-            turn.to(&self.listeners).send(&Advanced { head })?;
-        }
         turn.answer(held, &appended)?;
 
         open.pump(config, turn)

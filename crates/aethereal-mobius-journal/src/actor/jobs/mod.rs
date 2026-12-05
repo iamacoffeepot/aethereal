@@ -8,7 +8,7 @@ mod keep;
 mod open;
 mod page;
 
-pub use commit::{Commit, Committing};
+pub use commit::{Commit, Committed, Committing};
 pub use describe::{Describe, Describing};
 pub use fetch::{Fetch, Fetching};
 pub use keep::{Keep, Keeping};

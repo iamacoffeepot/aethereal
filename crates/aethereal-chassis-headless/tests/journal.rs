@@ -9,8 +9,8 @@ use aethereal_data::{
 };
 use aethereal_mobius_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, Causes, EntriesRead, Entry, GetHead, Head, HeadBinding, HeadIs,
-    Heads, Journal, JournalSettings, Journaled, KindSchema, ReadArtifact, ReadEntries, ReadSchema, Ref, SchemaRead,
-    Seq, Stage, StagePayload, Staged, Symbol, Text, framing,
+    Heads, Journal, JournalSettings, JournalSync, Journaled, KindSchema, ReadArtifact, ReadEntries, ReadSchema, Ref,
+    SchemaRead, Seq, Stage, StagePayload, Staged, Symbol, Text, framing,
 };
 use aethereal_substrate::Host;
 use aethereal_substrate::harness::{Harness, Unheard};
@@ -69,6 +69,7 @@ impl Dir {
             most_artifact_bytes: 1 << 16,
             most_batch_events: 64,
             most_read_entries: 64,
+            ..JournalSettings::default()
         }
     }
 
@@ -370,22 +371,35 @@ fn a_refused_append_leaves_nothing_on_disk_across_a_restart() -> Result<(), Unhe
 #[test]
 fn an_artifact_changed_or_gone_on_disk_is_read_corrupt() -> Result<(), Unheard> {
     // Catches a vault whose bytes are trusted as they are read back, so a byte rotted on disk is read as the
-    // artifact, and one whose file vanished from beneath its record is read as missing, as one never kept.
+    // artifact, and one whose file vanished from beneath its record is read as missing, as one never kept. Also checks
+    // that small artifacts stay inline in SQLite without creating a file under `blobs/`, while artifacts above the
+    // inline limit spill to `blobs/`.
     let dir = Dir::new("corrupt");
     let mut harness = journal(&dir)?;
-    let (batch, report, blob) = reported(b"bytes");
-    assert!(matches!(append(&mut harness, Seq::ZERO, &batch)?, Appended::Committed { .. }));
-    assert_eq!(artifact(&mut harness, blob.digest())?, found(&Blob(b"bytes".to_vec())));
+    let (small_batch, small_report, small_blob) = reported(b"bytes");
+    assert!(matches!(append(&mut harness, Seq::ZERO, &small_batch)?, Appended::Committed { .. }));
+    assert_eq!(artifact(&mut harness, small_blob.digest())?, found(&Blob(b"bytes".to_vec())));
+    assert!(!dir.blob(small_blob.digest()).exists(), "small blobs live inline in sqlite");
+    assert!(!dir.blob(small_report.digest()).exists(), "small reports live inline in sqlite");
 
-    let file = dir.blob(blob.digest());
+    let large_a = vec![0xabu8; 10 << 10];
+    let large_b = vec![0xcdu8; 10 << 10];
+    let (batch_a, _, ref_a) = reported(&large_a);
+    let (batch_b, _, ref_b) = reported(&large_b);
+    assert!(matches!(append(&mut harness, Seq::new(1), &batch_a)?, Appended::Committed { .. }));
+    assert!(matches!(append(&mut harness, Seq::new(2), &batch_b)?, Appended::Committed { .. }));
+    assert_eq!(artifact(&mut harness, ref_a.digest())?, found(&Blob(large_a)));
+    assert_eq!(artifact(&mut harness, ref_b.digest())?, found(&Blob(large_b)));
+
+    let file = dir.blob(ref_a.digest());
     let mut rotted = fs::read(&file).unwrap_or_default();
     let last = rotted.len() - 1;
     rotted[last] ^= 1;
     assert!(fs::write(&file, rotted).is_ok(), "the blob is changed behind the journal");
-    assert!(fs::remove_file(dir.blob(report.digest())).is_ok(), "the report is removed behind the journal");
+    assert!(fs::remove_file(dir.blob(ref_b.digest())).is_ok(), "the second blob is removed behind the journal");
 
-    assert_eq!(artifact(&mut harness, blob.digest())?, Fetched::Corrupt);
-    assert_eq!(artifact(&mut harness, report.digest())?, Fetched::Corrupt);
+    assert_eq!(artifact(&mut harness, ref_a.digest())?, Fetched::Corrupt);
+    assert_eq!(artifact(&mut harness, ref_b.digest())?, Fetched::Corrupt);
 
     Ok(())
 }
@@ -466,6 +480,72 @@ fn an_artifact_of_an_old_layout_is_read_by_its_recorded_schema_after_a_restart()
     assert_eq!(heads.get(&head), HeadBinding::Current(now));
     assert_eq!(artifact(&mut harness, now.digest())?, found(&CountWide { value: 41, extra: 0 }));
     assert_eq!(schema(&mut harness, KindId::of::<CountWide>())?, SchemaRead::Found(KindSchema::of::<CountWide>()));
+
+    Ok(())
+}
+
+#[test]
+fn an_inline_artifact_changed_or_deleted_in_sqlite_is_read_corrupt() -> Result<(), Unheard> {
+    // Catches an inline `artifact_blobs` row whose bytes are trusted without digest verification, or whose missing row
+    // is reported as `Missing` instead of `Corrupt` when the `artifacts` record still exists.
+    let dir = Dir::new("inline-corrupt");
+    let mut harness = journal(&dir)?;
+    let (batch, report, blob) = reported(b"small-inline-bytes");
+    assert!(matches!(append(&mut harness, Seq::ZERO, &batch)?, Appended::Committed { .. }));
+    assert!(!dir.blob(blob.digest()).exists(), "small blob is kept inline");
+    assert!(!dir.blob(report.digest()).exists(), "small report is kept inline");
+    drop(harness);
+
+    let connection = rusqlite::Connection::open(dir.0.join("journal").join("journal.sqlite"))
+        .expect("journal sqlite opens for tamper check");
+    let mut bytes: Vec<u8> = connection
+        .query_row("SELECT data FROM artifact_blobs WHERE digest = ?1", [&blob.digest().bytes()[..]], |row| row.get(0))
+        .expect("inline blob row exists");
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    connection
+        .execute(
+            "UPDATE artifact_blobs SET data = ?1 WHERE digest = ?2",
+            rusqlite::params![bytes, &blob.digest().bytes()[..]],
+        )
+        .expect("inline blob row updated");
+    connection
+        .execute("DELETE FROM artifact_blobs WHERE digest = ?1", [&report.digest().bytes()[..]])
+        .expect("inline report row deleted");
+    drop(connection);
+
+    let mut harness = journal(&dir)?;
+    assert_eq!(artifact(&mut harness, blob.digest())?, Fetched::Corrupt);
+    assert_eq!(artifact(&mut harness, report.digest())?, Fetched::Corrupt);
+
+    Ok(())
+}
+
+#[test]
+fn journal_sync_full_commits_small_and_large_artifacts_and_reopens() -> Result<(), Unheard> {
+    // Catches a `JournalSync::Full` configuration that fails to open, skips syncing spilled blobs, or loses entries
+    // across reopen.
+    let dir = Dir::new("sync-full");
+    let mut settings = dir.settings();
+    settings.sync = JournalSync::Full;
+
+    let large = vec![0x5au8; 10 << 10];
+    let (small_batch, small_report, small_blob) = reported(b"strict-small");
+    let (large_batch, large_report, large_blob) = reported(&large);
+
+    let mut harness = Harness::of(Headless::program().root_with::<Journal>(settings.clone()))?;
+    assert!(matches!(append(&mut harness, Seq::ZERO, &small_batch)?, Appended::Committed { .. }));
+    assert!(matches!(append(&mut harness, Seq::new(1), &large_batch)?, Appended::Committed { .. }));
+    assert!(!dir.blob(small_blob.digest()).exists(), "small blob stays inline under Full sync");
+    assert!(dir.blob(large_blob.digest()).exists(), "large blob spills to blobs/ under Full sync");
+    drop(harness);
+
+    let mut harness = Harness::of(Headless::program().root_with::<Journal>(settings))?;
+    assert_eq!(head(&mut harness)?, Seq::new(2));
+    assert_eq!(artifact(&mut harness, small_blob.digest())?, found(&Blob(b"strict-small".to_vec())));
+    assert_eq!(artifact(&mut harness, large_blob.digest())?, found(&Blob(large)));
+    assert!(matches!(artifact(&mut harness, small_report.digest())?, Fetched::Found { .. }));
+    assert!(matches!(artifact(&mut harness, large_report.digest())?, Fetched::Found { .. }));
 
     Ok(())
 }

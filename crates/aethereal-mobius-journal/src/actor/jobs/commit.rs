@@ -3,7 +3,7 @@
 use crate::Decision as Decided;
 use crate::{Appended, Batch, JournalConfig, KindSchema, Seq, StagedArtifact, StagedEvent, Vault, framing};
 use aethereal_actor::{Bytes, Fault, Job, Runner, Running};
-use aethereal_data::{Bound, Budget, KindId, KindKey, Plain, from_bytes};
+use aethereal_data::{Bound, Budget, KindId, KindKey, Plain, from_bytes, to_bytes};
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
@@ -25,29 +25,52 @@ pub struct Commit {
 #[kind(name = "mobius.journal.committing")]
 pub struct Committing;
 
+/// What a [`Commit`] job hands back to [`Journal`](crate::Journal): the public [`Appended`] answer plus, when
+/// committed, the encoded committed entries so the journal can serve recent reads inline from its tail cache.
+#[derive(Bound)]
+#[kind(name = "mobius.journal.committed")]
+pub enum Committed {
+    /// Committed through `head`, with the plain-encoded `Vec<Entry>` if it fit the blob budget.
+    Committed { first: Seq, head: Seq, entries: Option<Bytes> },
+    /// Refused or failed.
+    Other(Appended),
+}
+
 impl Job for Commit {
-    type Done = Appended;
+    type Done = Committed;
     const RUNNER: Runner = Runner::Io;
 
-    async fn run(self, job: &mut Running) -> Result<Appended, Fault> {
+    async fn run(self, job: &mut Running) -> Result<Committed, Fault> {
         let Some(vault) = job.service::<dyn Vault>() else {
-            return Ok(Appended::Failed);
+            return Ok(Committed::Other(Appended::Failed));
         };
         let Checked { events, artifacts, schemas } = match check(job.read(&self.batch), self.config) {
             Ok(checked) => checked,
-            Err(refused) => return Ok(refused),
+            Err(refused) => return Ok(Committed::Other(refused)),
         };
+        let staged_events = events.clone();
         let decided = vault.append(self.expect_head, self.recorded_at_millis, events, artifacts, schemas).await;
-        let appended = match decided {
-            Ok(Decided::Committed { first, head }) => Appended::Committed { first, head },
-            Ok(Decided::HeadMoved { actual }) => Appended::HeadMoved { actual },
-            Ok(Decided::DanglingRef { target }) => Appended::DanglingRef { target },
-            Ok(Decided::KindMismatch { target, actual }) => Appended::KindMismatch { target, actual },
-            Ok(Decided::InvalidCause { seq }) => Appended::InvalidCause { seq },
-            Err(_) => Appended::Failed,
+        let outcome = match decided {
+            Ok(Decided::Committed { first, head }) => {
+                let mut seq = first;
+                let mut committed = Vec::with_capacity(staged_events.len());
+                for event in staged_events {
+                    committed.push(event.into_entry(seq, self.recorded_at_millis));
+                    if let Some(next) = seq.next() {
+                        seq = next;
+                    }
+                }
+                let entries = to_bytes(&committed).ok().map(|raw| job.put(raw));
+                Committed::Committed { first, head, entries }
+            }
+            Ok(Decided::HeadMoved { actual }) => Committed::Other(Appended::HeadMoved { actual }),
+            Ok(Decided::DanglingRef { target }) => Committed::Other(Appended::DanglingRef { target }),
+            Ok(Decided::KindMismatch { target, actual }) => Committed::Other(Appended::KindMismatch { target, actual }),
+            Ok(Decided::InvalidCause { seq }) => Committed::Other(Appended::InvalidCause { seq }),
+            Err(_) => Committed::Other(Appended::Failed),
         };
 
-        Ok(appended)
+        Ok(outcome)
     }
 }
 

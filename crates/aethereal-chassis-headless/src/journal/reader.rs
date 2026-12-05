@@ -8,6 +8,7 @@ use crate::blocking::Deliver;
 use aethereal_data::{Digest, KindId, KindName, SchemaNodes, to_bytes};
 use aethereal_mobius_journal::{Cause, Entry, EntryPage, ErasedRef, Found, KindSchema, Seq, Stored, Unkept};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -66,6 +67,11 @@ impl Reader {
         if matches!(self.state, ReaderState::Unopened) {
             let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
             let connection = Connection::open_with_flags(&self.database, flags).map_err(|_| Unkept)?;
+            connection
+                .execute_batch(
+                    "PRAGMA temp_store = MEMORY; PRAGMA cache_size = -8192; PRAGMA mmap_size = 268435456; PRAGMA busy_timeout = 5000;",
+                )
+                .map_err(|_| Unkept)?;
             self.state = ReaderState::Open(connection);
         }
         let ReaderState::Open(connection) = &mut self.state else {
@@ -76,22 +82,31 @@ impl Reader {
         read(&reading)
     }
 
-    /// Reads the artifact `digest` names: its record, then its file's bytes as they are.
+    /// Reads the artifact `digest` names: its record and bytes (inline from `artifact_blobs` for small artifacts, or
+    /// from its file under `blobs/` for larger ones).
     fn artifact(&mut self, digest: Digest) -> Result<Found<Stored>, Unkept> {
-        let kinds = self.read(|reading| {
-            reading
-                .query_row("SELECT kind_key, kind_id FROM artifacts WHERE digest = ?1", [&digest.bytes()[..]], |row| {
-                    Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
+        let record = self.read(|reading| {
+            let mut statement = reading
+                .prepare_cached(
+                    "SELECT a.kind_key, a.kind_id, b.data                      FROM artifacts a                      LEFT JOIN artifact_blobs b ON b.digest = a.digest                      WHERE a.digest = ?1",
+                )
+                .map_err(|_| Unkept)?;
+            statement
+                .query_row([&digest.bytes()[..]], |row| {
+                    Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?, row.get::<_, Option<Vec<u8>>>(2)?))
                 })
                 .optional()
                 .map_err(|_| Unkept)
         })?;
-        let Some((kind_key, kind_id)) = kinds else {
+        let Some((kind_key, kind_id, inline)) = record else {
             return Ok(Found::Missing);
         };
 
-        let stored =
-            Stored { kind_key: plain(&kind_key)?, kind_id: plain(&kind_id)?, framed: self.blobs.read(digest)? };
+        let framed = match inline {
+            Some(bytes) => bytes,
+            None => self.blobs.read(digest)?,
+        };
+        let stored = Stored { kind_key: plain(&kind_key)?, kind_id: plain(&kind_id)?, framed };
         Ok(Found::Found(stored))
     }
 }
@@ -100,9 +115,8 @@ impl Reader {
 fn entries(reading: &Transaction<'_>, since: Seq, limit: u32) -> Result<EntryPage, Unkept> {
     let head = head(reading)?;
     let mut statement = reading
-        .prepare(
-            "SELECT seq, kind_key, kind_id, cause_seq, recorded_at_millis, payload FROM entries \
-             WHERE seq > ?1 ORDER BY seq LIMIT ?2",
+        .prepare_cached(
+            "SELECT seq, kind_key, kind_id, cause_seq, recorded_at_millis, payload FROM entries WHERE seq > ?1 ORDER BY seq LIMIT ?2",
         )
         .map_err(|_| Unkept)?;
     let rows = statement
@@ -117,10 +131,20 @@ fn entries(reading: &Transaction<'_>, since: Seq, limit: u32) -> Result<EntryPag
             })
         })
         .map_err(|_| Unkept)?;
-    let mut entries = Vec::new();
+    let mut entry_rows = Vec::new();
     for row in rows {
-        let row = row.map_err(|_| Unkept)?;
-        let citations = citations(reading, row.seq)?;
+        entry_rows.push(row.map_err(|_| Unkept)?);
+    }
+    if entry_rows.is_empty() {
+        return Ok(EntryPage { entries: Vec::new(), head });
+    }
+
+    let first_seq = entry_rows[0].seq;
+    let last_seq = entry_rows[entry_rows.len() - 1].seq;
+    let mut cited_by_seq = citations_range(reading, first_seq, last_seq)?;
+    let mut entries = Vec::with_capacity(entry_rows.len());
+    for row in entry_rows {
+        let citations = cited_by_seq.remove(&row.seq).unwrap_or_default();
         entries.push(row.entry(citations)?);
     }
 
@@ -129,12 +153,13 @@ fn entries(reading: &Transaction<'_>, since: Seq, limit: u32) -> Result<EntryPag
 
 /// The schema of the kind `kind_id`, as `reading` sees it: refused when what is kept does not describe it.
 fn schema(reading: &Transaction<'_>, kind_id: KindId) -> Result<Found<KindSchema>, Unkept> {
-    let row = reading
-        .query_row(
-            "SELECT kind_key, kind_name, schema_bytes FROM schemas WHERE kind_id = ?1",
-            [&kind_id.plain_bytes()[..]],
-            |row| Ok(SchemaRow { kind_key: row.get(0)?, kind_name: row.get(1)?, schema_bytes: row.get(2)? }),
-        )
+    let mut statement = reading
+        .prepare_cached("SELECT kind_key, kind_name, schema_bytes FROM schemas WHERE kind_id = ?1")
+        .map_err(|_| Unkept)?;
+    let row = statement
+        .query_row([&kind_id.plain_bytes()[..]], |row| {
+            Ok(SchemaRow { kind_key: row.get(0)?, kind_name: row.get(1)?, schema_bytes: row.get(2)? })
+        })
         .optional()
         .map_err(|_| Unkept)?;
     let Some(row) = row else {
@@ -149,21 +174,33 @@ fn schema(reading: &Transaction<'_>, kind_id: KindId) -> Result<Found<KindSchema
     Ok(Found::Found(schema))
 }
 
-/// The citations of the entry at `seq`, in their order.
-fn citations(reading: &Transaction<'_>, seq: i64) -> Result<Vec<ErasedRef>, Unkept> {
+/// The citations of all entries in `first_seq..=last_seq`, grouped by `seq` in ordinal order.
+fn citations_range(
+    reading: &Transaction<'_>,
+    first_seq: i64,
+    last_seq: i64,
+) -> Result<BTreeMap<i64, Vec<ErasedRef>>, Unkept> {
     let mut statement = reading
-        .prepare("SELECT kind_key, kind_id, digest FROM entry_citations WHERE seq = ?1 ORDER BY ordinal")
+        .prepare_cached(
+            "SELECT seq, kind_key, kind_id, digest FROM entry_citations WHERE seq >= ?1 AND seq <= ?2 ORDER BY seq, ordinal",
+        )
         .map_err(|_| Unkept)?;
     let rows = statement
-        .query_map([seq], |row| {
-            let mut bytes: Vec<u8> = row.get(0)?;
-            bytes.extend(row.get::<_, Vec<u8>>(1)?);
+        .query_map(params![first_seq, last_seq], |row| {
+            let seq: i64 = row.get(0)?;
+            let mut bytes: Vec<u8> = row.get(1)?;
             bytes.extend(row.get::<_, Vec<u8>>(2)?);
-            Ok(bytes)
+            bytes.extend(row.get::<_, Vec<u8>>(3)?);
+            Ok((seq, bytes))
         })
         .map_err(|_| Unkept)?;
+    let mut by_seq: BTreeMap<i64, Vec<ErasedRef>> = BTreeMap::new();
+    for row in rows {
+        let (seq, bytes) = row.map_err(|_| Unkept)?;
+        by_seq.entry(seq).or_default().push(plain(&bytes)?);
+    }
 
-    rows.map(|bytes| plain(&bytes.map_err(|_| Unkept)?)).collect()
+    Ok(by_seq)
 }
 
 /// An entry as its row holds it.

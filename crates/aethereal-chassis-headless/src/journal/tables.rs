@@ -11,6 +11,9 @@ pub const LOCK: &str = "journal.lock";
 pub const DATABASE: &str = "journal.sqlite";
 /// The bytes a decode of a stored value may allocate, for each byte it reads: what the journal's own checks allow.
 const BYTES_PER_STORED: usize = 16;
+/// Framed artifacts up to this size are stored inline in `artifact_blobs` inside the database; larger artifacts spill
+/// to content-addressed files under `blobs/`.
+pub const INLINE_BLOB_LIMIT_BYTES: usize = 8 << 10;
 /// The tables and indexes of the database, made unless they are there.
 pub const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS entries (
@@ -39,6 +42,10 @@ pub const TABLES: &str = "
         size_bytes INTEGER NOT NULL,
         recorded_at_millis INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS artifact_blobs (
+        digest BLOB PRIMARY KEY,
+        data BLOB NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS schemas (
         kind_id BLOB PRIMARY KEY,
         kind_key BLOB NOT NULL,
@@ -49,8 +56,8 @@ pub const TABLES: &str = "
 
 /// The log's head: the last entry's position, or zero for an empty log.
 pub fn head(connection: &Connection) -> Result<Seq, Unkept> {
-    let last: i64 =
-        connection.query_row("SELECT COALESCE(MAX(seq), 0) FROM entries", [], |row| row.get(0)).map_err(|_| Unkept)?;
+    let mut statement = connection.prepare_cached("SELECT COALESCE(MAX(seq), 0) FROM entries").map_err(|_| Unkept)?;
+    let last: i64 = statement.query_row([], |row| row.get(0)).map_err(|_| Unkept)?;
 
     Ok(Seq::new(number(last)?))
 }
