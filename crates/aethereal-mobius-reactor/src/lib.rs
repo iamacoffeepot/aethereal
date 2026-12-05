@@ -46,7 +46,7 @@ mod verify;
 mod view;
 mod wire;
 
-pub use aethereal_mobius_program::{FetchedBatch, ReadBatch, ReadSlice, ReadSlot};
+pub use aethereal_mobius_program::{ErasedReadSlice, ErasedReadSlot, FetchedBatch, ReadBatch, ReadSlice, ReadSlot};
 pub use event::{
     ReactorAdvanced, ReactorFault, ReactorFaultReason, ReactorRef, ReactorSet, ViewFault, ViewFaultReason, ViewRef,
 };

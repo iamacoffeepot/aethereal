@@ -115,7 +115,8 @@ impl<K: Kind> Key for Ref<K> {}
 /// bytes (ADR-0063). 48 bytes on the wire.
 ///
 /// The key groups artifacts and heads by the kind's name across changes to its layout, and the id checks the exact
-/// layout. It is made only by [`Ref::erase`], or read back from bytes one was written to.
+/// layout. It is made only by [`Ref::erase`], by a [`Batch`](crate::Batch) staging bytes it checked against their
+/// kind's schema, or read back from bytes one was written to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ErasedRef {
     kind_key: KindKey,
@@ -124,6 +125,12 @@ pub struct ErasedRef {
 }
 
 impl ErasedRef {
+    /// The reference to the artifact of the kind keyed `kind_key` and of id `kind_id` whose framed bytes have the
+    /// digest `digest`: made only where the digest was computed from such bytes.
+    pub(crate) const fn from_parts(kind_key: KindKey, kind_id: KindId, digest: Digest) -> Self {
+        Self { kind_key, kind_id, digest }
+    }
+
     /// The key of the artifact's kind: its name's, for a named kind.
     #[must_use]
     pub const fn kind_key(&self) -> KindKey {

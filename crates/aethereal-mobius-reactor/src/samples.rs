@@ -115,7 +115,7 @@ impl Reactor for Nosy {
 }
 
 /// The `K` `entry` holds, as a view or a reactor reads its own entry.
-fn decoded<K: Kind + Decode<Journaled>>(entry: &Entry) -> Result<K, FaultError> {
+pub fn decoded<K: Kind + Decode<Journaled>>(entry: &Entry) -> Result<K, FaultError> {
     decode(&entry.payload).map_err(|error| FaultError::new(format!("{error}")))
 }
 

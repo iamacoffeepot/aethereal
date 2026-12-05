@@ -15,7 +15,7 @@ mod key;
 pub mod layout;
 pub mod reader;
 #[cfg(test)]
-mod rows;
+pub mod rows;
 mod schema;
 mod text;
 mod to_json;

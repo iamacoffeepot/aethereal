@@ -6,13 +6,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// One pinned value in three forms.
-pub(super) struct Row {
+pub struct Row {
     /// The value's schema.
-    pub(super) schema: SchemaNodes,
+    pub schema: SchemaNodes,
     /// The value's bytes, written by hand.
-    pub(super) bytes: Vec<u8>,
+    pub bytes: Vec<u8>,
     /// The value's JSON, written by hand.
-    pub(super) json: String,
+    pub json: String,
 }
 
 #[derive(Plain)]
@@ -58,7 +58,7 @@ struct World {
 }
 
 /// Every form pinned once, proved in both directions.
-pub(super) fn rows() -> Vec<Row> {
+pub fn rows() -> Vec<Row> {
     let mut all = scalar_rows();
     all.extend(option_rows());
     all.extend(sequence_rows());

@@ -4,10 +4,10 @@
 use super::*;
 use crate::actor::jobs::{Commit, Open, Page};
 use crate::actor::memory::{Broken, Memory};
-use crate::samples::{Count, CountWide, Report, reference};
+use crate::samples::{Count, CountWide, Report, erased, reference};
 use crate::{
-    Batch, Blob, Cause, Causes, Entry, Head, HeadBinding, Heads, JournalSettings, Ref, Stored, Symbol, Text, Vault,
-    framing,
+    Batch, Blob, Cause, Causes, Entry, ErasedRef, Head, HeadBinding, Heads, JournalSettings, KindSchema, Ref, Stored,
+    Symbol, Text, Vault, framing,
 };
 use aethereal_actor::{JobId, JobType, Service, Services, WallTime, path};
 use aethereal_data::{Budget, Encode, FieldBytes, Kind, NamedFields, NamedSchema, Plain, Schema, from_bytes, to_bytes};
@@ -320,6 +320,57 @@ fn a_refused_append_keeps_nothing() -> Result<(), Unheard> {
     Ok(())
 }
 
+/// A batch that stages a report erased, from `report`'s bytes and kind's schema but citing `citations`, and moves the
+/// head `latest` to it: the reference returned beside it.
+fn erased_report(report: &Report, citations: Vec<ErasedRef>) -> (Batch, ErasedRef) {
+    let mut batch = Batch::new();
+    let (schema, payload, _) = erased(report);
+    let Ok(staged) = batch.stage_erased(schema, payload, citations) else {
+        panic!("the report is one of its kind");
+    };
+    let Some(typed) = staged.typed::<Report>() else {
+        panic!("the report is staged as its kind");
+    };
+    assert_eq!(batch.event(&Head::<Report>::new(LATEST).move_to(typed).into_event(), Cause::Seed), Ok(()));
+
+    (batch, staged)
+}
+
+#[test]
+fn an_erased_artifact_commits_and_its_citations_are_held_as_a_typed_ones_are() -> Result<(), Unheard> {
+    // Catches an erased artifact the journal refuses, or keeps under another digest or kind than its typed value's, and
+    // its citations let through unchecked: one of nothing kept, or of another kind than what is kept.
+    let mut harness = over(Memory::default(), roomy())?;
+    let (kept, _, blob) = reported(b"kept");
+    assert!(matches!(append(&mut harness, Seq::ZERO, &kept)?, Appended::Committed { .. }));
+
+    let dangling = reference::<Blob>(b"nowhere");
+    let mistyped = Ref::<Text>::from_digest(blob.digest());
+    let refusals = [
+        (vec![dangling.erase()], Appended::DanglingRef { target: dangling.erase() }),
+        (
+            vec![blob.erase(), mistyped.erase()],
+            Appended::KindMismatch { target: mistyped.erase(), actual: KindId::of::<Blob>() },
+        ),
+    ];
+    for (citations, refused) in refusals {
+        let (batch, staged) = erased_report(&Report { blob, notes: Vec::new() }, citations);
+        assert_eq!(append(&mut harness, Seq::new(1), &batch)?, refused);
+        assert_eq!(artifact(&mut harness, staged.digest())?, Fetched::Missing);
+    }
+
+    let report = Report { blob, notes: Vec::new() };
+    let (batch, staged) = erased_report(&report, vec![blob.erase()]);
+    assert!(matches!(append(&mut harness, Seq::new(1), &batch)?, Appended::Committed { .. }));
+    assert_eq!(
+        staged.typed::<Report>().map(|typed| typed.digest()),
+        Some(framing::address(KindId::of::<Report>(), &to_bytes(&report)?))
+    );
+    assert_eq!(artifact(&mut harness, staged.digest())?, found(&report));
+
+    Ok(())
+}
+
 #[test]
 fn an_append_that_cites_its_own_cause_in_the_log_commits() -> Result<(), Unheard> {
     // Catches a cause check off by one at the head expected, which refuses the entry the batch was built after.
@@ -599,7 +650,7 @@ fn an_artifact_of_an_old_layout_is_read_by_its_recorded_schema() -> Result<(), U
     let SchemaRead::Found(recorded) = schema(&mut harness, kind_id)? else {
         panic!("the old layout's schema is kept");
     };
-    assert_eq!(recorded, crate::KindSchema::of::<Count>());
+    assert_eq!(recorded, KindSchema::of::<Count>());
     let named = NamedSchema::of(&recorded.schema);
     let Ok(fields) = NamedFields::of(&named, &payload) else {
         panic!("the old bytes are read by their schema");

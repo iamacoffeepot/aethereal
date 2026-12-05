@@ -184,9 +184,11 @@ pub trait Reactor: Default {
 ```
 
 - **`ReactorEnv` wraps `aethereal_mobius_journal::Batch` directly:**
-  - `env.read<K>(ref).await` / `env.read_all<K>(&refs).await` / `env.read_batch(batch).await` — lazy batched journal artifact reads (single kind or typed mixed-kind `ReadBatch` → `FetchedBatch` in one round-trip; plain bytes already verified by `Journal`).
+  - `env.read<K>(ref).await` / `env.read_all<K>(&refs).await` / `env.read_batch(batch).await` — lazy batched journal artifact reads (single kind or mixed-kind `ReadBatch` → `FetchedBatch` in one round-trip, typed and erased slots mixed; plain bytes already verified by `Journal`).
+  - `env.read_erased(erased_ref).await` / `env.read_all_erased(&erased_refs).await` — the plain bytes of artifacts of kinds the reactor was not built with (such as a `Transition`'s `result`), as `Result<Vec<u8>, ReadError>`, over the same `ReactorStep::Read` round trip: the host and the wire are those of a typed read.
   - `env.query<V: View>(&query).await` / `env.query_all<V>(&queries).await` — typed queries against any view listed in `READS`. `READS` is enforced in one place, by the host, from the bundle's manifest: every query leaves the module as a `ReactorStep::Query`, and one naming an undeclared view faults the reaction with `ReactorFaultReason::UndeclaredView`, for modules built with this crate or not.
   - `env.stage<K>(&value)` — stages an artifact into the reaction's `Batch` (e.g., an `Input` artifact for a program run).
+  - `env.stage_erased(schema, payload, citations)` — stages an artifact of a kind the reactor was not built with from its `KindSchema` and plain bytes, checked by `Batch::stage_erased` (ADR-0063), so a reactor can stage the input of another bundle's program for `request_erased` without that program's Rust `Input` type. It is held to `verify_reaction_output` as any staged artifact is: one no emitted event reaches is `OrphanStaged`.
   - `env.request<P: Program>(bundle, input_ref)` / `env.request_erased(program_ref, input)` — appends a `Requested` event into `Batch`.
   - `env.move_head<K>(head, target)` — appends a `HeadMoved` event into `Batch`.
   - `env.emit<K>(&event)` — appends a domain event into `Batch`.

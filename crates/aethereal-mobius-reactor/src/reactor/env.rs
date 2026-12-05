@@ -4,7 +4,9 @@ use crate::View;
 use crate::exchange::{Ask, Shared, from_bare, read_batch_through, read_through, to_bare};
 use crate::wire::{ReactorResume, ReactorStep, ViewQueryCall, ViewQueryReply};
 use aethereal_data::{Bare, Decode, DecodeError, Encode, EncodeError, Kind, KindId, KindKey};
-use aethereal_mobius_journal::{Batch, Blob, Cause, ErasedRef, Head, Journaled, Ref, Seq};
+use aethereal_mobius_journal::{
+    Batch, Blob, Cause, ErasedRef, Head, Journaled, KindSchema, Ref, Seq, StageErasedError,
+};
 use aethereal_mobius_program::{FaultError, FetchedBatch, Program, ProgramRef, ReadBatch, ReadError, Requested};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -26,7 +28,14 @@ pub enum ReactorAsk {
 ///
 /// A read or a query is a round trip: its future yields a [`ReactorStep::Read`] or a [`ReactorStep::Query`] out of the
 /// reaction, and is answered when the reaction is resumed. Each takes the environment mutably, so a reaction has at
-/// most one out at a time; [`read_all`](Self::read_all) and [`query_all`](Self::query_all) ask many in one.
+/// most one out at a time; [`read_all`](Self::read_all) and [`query_all`](Self::query_all) ask many in one, and
+/// [`read_batch`](Self::read_batch) reads artifacts of many kinds in one.
+///
+/// A reaction may handle artifacts whose Rust types it was not built with, as a reactor that runs another bundle's
+/// programs does: it stages one from its plain bytes and its kind's schema with [`stage_erased`](Self::stage_erased),
+/// checked as the batch checks it, asks for a run on it with [`request_erased`](Self::request_erased), and reads one
+/// back as its plain bytes with [`read_erased`](Self::read_erased), [`read_all_erased`](Self::read_all_erased), or the
+/// erased slots of a [`ReadBatch`], over the same round trip a typed read takes.
 ///
 /// Every event it emits is caused by the entry it reacts to, `Cause::Entry(source_seq)`, which its host checks again
 /// with [`verify_reaction_output`](crate::verify_reaction_output) before committing it.
@@ -78,6 +87,28 @@ impl ReactorEnv {
         })
     }
 
+    /// Reads the plain bytes of the artifact `reference` names, as the journal keeps them: for an artifact of a kind the
+    /// reactor was not built with.
+    pub fn read_erased(&mut self, reference: ErasedRef) -> impl Future<Output = Result<Vec<u8>, ReadError>> + use<'_> {
+        let read = self.read_all_erased(&[reference]);
+
+        async move { read.await.into_iter().next().unwrap_or(Err(ReadError::Unanswered)) }
+    }
+
+    /// Reads the plain bytes of the artifacts `refs` name, in one round trip, and answers with each in their order.
+    ///
+    /// Nothing to read is answered at once, without a round trip.
+    pub fn read_all_erased(
+        &mut self,
+        refs: &[ErasedRef],
+    ) -> impl Future<Output = Vec<Result<Vec<u8>, ReadError>>> + use<'_> {
+        let mut batch = ReadBatch::new();
+        let slice = batch.add_all_erased(refs);
+        let read = self.read_batch(batch);
+
+        async move { read.await.take_all_erased(slice) }
+    }
+
     /// Asks the view `V` `query`, and answers with its answer, as of the entry the reaction reacts to.
     ///
     /// The view must be one the reactor declares in its [`READS`](crate::Reactor::READS): its host fails the reaction
@@ -105,6 +136,19 @@ impl ReactorEnv {
     /// event reaches fails the reaction.
     pub fn stage<K: Kind + Encode<Journaled>>(&mut self, value: &K) -> Result<Ref<K>, EncodeError> {
         self.batch.stage(value)
+    }
+
+    /// Stages `payload`, the plain bytes of a value of the kind `schema` describes, as an artifact citing `citations`,
+    /// and answers with the reference to it, for an event it emits to cite: one no event reaches fails the reaction.
+    /// What a reaction stages of a kind it was not built with, as the input of a program it asks for with
+    /// [`request_erased`](Self::request_erased); the batch checks it as [`Batch::stage_erased`] does.
+    pub fn stage_erased(
+        &mut self,
+        schema: KindSchema,
+        payload: Vec<u8>,
+        citations: Vec<ErasedRef>,
+    ) -> Result<ErasedRef, StageErasedError> {
+        self.batch.stage_erased(schema, payload, citations)
     }
 
     /// Emits a [`Requested`] run of the program `P` of the bundle `bundle` on `input`.

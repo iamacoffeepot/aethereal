@@ -1,15 +1,23 @@
 //! `Batch`: events and artifacts written at the journal boundary, ready to append together (ADR-0063).
 
 use crate::{Cause, Citations, Entry, ErasedRef, Journaled, KindSchema, Ref, Seq, framing};
-use aethereal_data::{Encode, EncodeError, Kind, KindId, KindKey, Plain, Writer};
+use aethereal_data::{Budget, DecodeError, Encode, EncodeError, Kind, KindId, KindKey, Plain, Writer};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
+use core::error::Error;
+use core::fmt;
 
-/// Events and artifacts to append in one transaction, each written from its Rust type (ADR-0063).
+/// Events and artifacts to append in one transaction, each written from its Rust type or checked against its kind's
+/// schema (ADR-0063).
 ///
-/// Every value is written across [`Journaled`] once, which gives its bytes and every artifact it cites together; its
-/// kind's key, id, name, and schema come from the same type, and each kind's schema is kept once however many values
-/// of it the batch holds. There is no way to add bytes or a digest the batch did not write itself.
+/// A value staged or emitted from its Rust type, by [`stage`](Self::stage) or [`event`](Self::event), is written across
+/// [`Journaled`] once, which gives its bytes and every artifact it cites together; its kind's key, id, name, and schema
+/// come from the same type. An artifact whose Rust type the writer was not built with is staged by
+/// [`stage_erased`](Self::stage_erased) from its plain bytes, its kind's [`KindSchema`], and what it cites: the schema
+/// must describe the kind it names and agree with any the batch already keeps for that kind, and the bytes must hold
+/// exactly one value of it, or the batch is left as it was. Either way each kind's schema is kept once however many
+/// values of it the batch holds, and every digest is the batch's own, computed from the bytes it keeps: there is no way
+/// to add a digest, or bytes not of their kind's layout.
 ///
 /// It is plain data, so it travels to the journal packed in one blob: what arrives there is checked again, as bytes
 /// from anywhere are, before anything of it is kept.
@@ -33,6 +41,48 @@ impl Batch {
         let reference = Ref::from_digest(framing::address(KindId::of::<K>(), &payload));
         self.artifacts.push(StagedArtifact { reference: reference.erase(), payload, citations });
         self.describe::<K>();
+        Ok(reference)
+    }
+
+    /// Adds `payload`, the plain bytes of a value of the kind `schema` describes, as an artifact citing `citations`, and
+    /// returns the reference to it: an event or artifact added after it may cite it. What a writer stages that holds
+    /// the kind's schema and bytes but not its Rust type, as a reactor staging the input of a program it was not built
+    /// with does (ADR-0065).
+    ///
+    /// The batch computes the artifact's digest itself, from its kind's id and `payload`, so an artifact staged here is
+    /// named exactly as one staged from its Rust type with the same bytes is. `citations` are what the bytes cite, in the
+    /// order they hold them, as the writer states them: the schema does not tell an artifact's reference from other
+    /// bytes, so the journal holds them to what it holds them to for any artifact, that each is kept and of the kind it
+    /// is cited as, when it appends the batch.
+    ///
+    /// # Errors
+    ///
+    /// The schema is not consistent with the kind it names, another schema is kept for its kind, or `payload` is not
+    /// exactly one value of it; the batch is left as it was.
+    pub fn stage_erased(
+        &mut self,
+        schema: KindSchema,
+        payload: Vec<u8>,
+        citations: Vec<ErasedRef>,
+    ) -> Result<ErasedRef, StageErasedError> {
+        if !schema.is_consistent() {
+            return Err(StageErasedError::InconsistentSchema { kind_id: schema.kind_id });
+        }
+
+        let conflicts = self.schemas.get(&schema.kind_id).is_some_and(|kept| *kept != schema);
+        if conflicts {
+            return Err(StageErasedError::ConflictingSchema { kind_id: schema.kind_id });
+        }
+
+        // A step for each value the bytes hold, and every value takes a byte but those of a run stepped over at once,
+        // which the same factor a read of them is budgeted by covers.
+        let mut budget = Budget::new(payload.len().saturating_add(1).saturating_mul(framing::BYTES_PER_WRITTEN));
+        schema.schema.validate_bytes(&payload, &mut budget).map_err(StageErasedError::Payload)?;
+
+        let reference =
+            ErasedRef::from_parts(schema.kind_key, schema.kind_id, framing::address(schema.kind_id, &payload));
+        self.artifacts.push(StagedArtifact { reference, payload, citations });
+        self.schemas.entry(schema.kind_id).or_insert(schema);
         Ok(reference)
     }
 
@@ -80,6 +130,47 @@ fn journaled<K: Encode<Journaled>>(value: &K) -> Result<(Vec<u8>, Vec<ErasedRef>
     value.encode(&mut out)?;
     let payload = out.into_bytes();
     Ok((payload, citations))
+}
+
+/// Why [`Batch::stage_erased`] refused an artifact (ADR-0063).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StageErasedError {
+    /// The schema does not describe the kind it names: its id is not the one its name and schema make, or its key is
+    /// neither its name's nor its id's.
+    InconsistentSchema {
+        /// The id it names.
+        kind_id: KindId,
+    },
+    /// The batch keeps another schema for the kind the schema names.
+    ConflictingSchema {
+        /// The id it names.
+        kind_id: KindId,
+    },
+    /// The payload is not exactly one value of the schema.
+    Payload(DecodeError),
+}
+
+impl fmt::Display for StageErasedError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InconsistentSchema { kind_id } => {
+                write!(f, "the schema does not describe the kind {:02x?} it names", kind_id.plain_bytes())
+            }
+            Self::ConflictingSchema { kind_id } => {
+                write!(f, "the batch keeps another schema for the kind {:02x?}", kind_id.plain_bytes())
+            }
+            Self::Payload(error) => write!(f, "the payload is not a value of its kind: {error}"),
+        }
+    }
+}
+
+impl Error for StageErasedError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Payload(error) => Some(error),
+            Self::InconsistentSchema { .. } | Self::ConflictingSchema { .. } => None,
+        }
+    }
 }
 
 /// An artifact a [`Batch`] holds: its reference, its plain payload, and what it cites (ADR-0063).
@@ -172,7 +263,7 @@ impl StagedEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::samples::{Count, Report};
+    use crate::samples::{Count, Report, erased};
     use crate::{Blob, Head, HeadMoved, Symbol, Text, framing};
     use aethereal_data::{Digest, Kind, to_bytes};
     use alloc::string::String;
@@ -257,5 +348,80 @@ mod tests {
         assert_eq!(described, expected);
         let blob = batch.schemas().find(|schema| schema.kind_id == KindId::of::<Blob>());
         assert_eq!(blob.map(|schema| (schema.kind_key, &schema.name)), Some((Blob::KEY, &Blob::NAME)));
+    }
+
+    #[test]
+    fn an_erased_artifact_is_staged_as_its_typed_value_is() {
+        // Catches an erased artifact named by another digest, framed with another kind's id, kept with other citations
+        // or another schema, than staging its value from its Rust type gives, so the two name two artifacts.
+        let Ok(Built { batch: typed, .. }) = built() else {
+            panic!("the batch is built");
+        };
+        let mut batch = Batch::new();
+        let staged: Vec<ErasedRef> = typed
+            .artifacts()
+            .iter()
+            .zip([erased(&Blob(vec![1, 2, 3])), erased(&Text(String::from("hello")))])
+            .map(|(artifact, (schema, payload, citations))| {
+                assert_eq!(batch.stage_erased(schema, payload, citations), Ok(artifact.reference()));
+                artifact.reference()
+            })
+            .collect();
+        let (blob, text) = (staged[0].typed::<Blob>(), staged[1].typed::<Text>());
+        let (Some(blob), Some(text)) = (blob, text) else {
+            panic!("the erased references are of their kinds");
+        };
+        let (schema, payload, citations) = erased(&Report { blob, notes: vec![text, text] });
+        assert_eq!(batch.stage_erased(schema, payload, citations), Ok(typed.artifacts()[2].reference()));
+
+        let framed: Vec<Vec<u8>> = batch.artifacts().iter().map(StagedArtifact::framed).collect();
+        let expected: Vec<Vec<u8>> = typed.artifacts().iter().map(StagedArtifact::framed).collect();
+        assert_eq!(framed, expected);
+        assert_eq!(batch.artifacts(), typed.artifacts());
+        let kinds = [KindId::of::<Blob>(), KindId::of::<Text>(), KindId::of::<Report>()];
+        let kept: Vec<&KindSchema> = batch.schemas().collect();
+        let described: Vec<&KindSchema> = typed.schemas().filter(|schema| kinds.contains(&schema.kind_id)).collect();
+        assert_eq!(kept, described);
+    }
+
+    #[test]
+    fn a_refused_erased_artifact_leaves_the_batch_as_it_was() {
+        // Catches a schema kept that does not describe its kind or contradicts the one kept for it, bytes kept that do
+        // not read as their kind, and a refusal that keeps part of what it refused.
+        use crate::samples::Tally;
+        let Ok(Built { mut batch, .. }) = built() else {
+            panic!("the batch is built");
+        };
+        let before = batch.clone();
+        let (schema, payload, _) = erased(&Count { value: 3 });
+        let renamed = KindSchema { name: Tally::NAME, ..schema.clone() };
+        let by_id = KindSchema { kind_key: KindKey::id(schema.kind_id), ..schema.clone() };
+        let refusals = [
+            (renamed, payload.clone(), StageErasedError::InconsistentSchema { kind_id: schema.kind_id }),
+            (by_id, payload.clone(), StageErasedError::ConflictingSchema { kind_id: schema.kind_id }),
+            (schema.clone(), payload[..3].to_vec(), StageErasedError::Payload(DecodeError::UnexpectedEnd)),
+            (
+                schema,
+                [payload.as_slice(), &[0]].concat(),
+                StageErasedError::Payload(DecodeError::TrailingBytes { count: 1 }),
+            ),
+        ];
+        for (schema, payload, refused) in refusals {
+            assert_eq!(batch.stage_erased(schema, payload, Vec::new()), Err(refused));
+            assert_eq!(batch, before);
+        }
+    }
+
+    #[test]
+    fn a_kind_keyed_by_its_id_stages_once_described_so() {
+        // Catches a consistent schema refused for the key it is described with when the batch keeps none for its kind,
+        // so only a kind keyed by its name could be staged erased.
+        let (schema, payload, _) = erased(&Count { value: 3 });
+        let by_id = KindSchema { kind_key: KindKey::id(schema.kind_id), ..schema };
+        let mut batch = Batch::new();
+        let staged = batch.stage_erased(by_id.clone(), payload.clone(), Vec::new());
+        assert_eq!(staged.map(|reference| reference.kind_key()), Ok(by_id.kind_key));
+        assert!(batch.stage_erased(by_id, payload, Vec::new()).is_ok());
+        assert_eq!(batch.schemas().count(), 1);
     }
 }
