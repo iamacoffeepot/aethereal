@@ -3,11 +3,6 @@
 
 use super::*;
 
-/// A runner holding back every view's opening until the test lets it go.
-fn holding_opens(memory: &Arc<Memory>) -> Arc<Holding> {
-    Arc::new(Holding::over(memory, vec![KindId::of::<OpenView>()]))
-}
-
 #[test]
 fn a_reactor_added_reacts_only_after_the_entry_that_added_it_and_an_upgrade_keeps_its_place() -> Result<(), Unheard> {
     // Catches a reactor added that reacts to the log before it, which would replay every side effect it makes, and

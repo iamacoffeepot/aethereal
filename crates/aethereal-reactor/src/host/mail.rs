@@ -40,8 +40,10 @@ pub enum ViewQueried {
         /// Why, as text in a blob.
         detail: Utf8,
     },
-    /// No view of that name is deployed and answering: none is, it has yet to fold up to the log, or it faulted.
-    Unavailable,
+    /// No view of that name is deployed: none ever was, it was retired, or the program is stopping.
+    NotDeployed,
+    /// The view is deployed, but its version failed and no version warms to replace it.
+    Faulted,
 }
 
 /// What the view bundle `bundle` declares: asked of [`Reactors`](crate::Reactors), and answered a
@@ -103,8 +105,9 @@ pub enum ReactorBundleDescribed {
 }
 
 /// Run the view `view`, which folds the kinds `subscribes`, from the bundle whose `.wasm` bytes are `wasm`: told by
-/// the root to a view's runner. A runner with no view serving makes it its view once it has folded up to its target; one
-/// serving another warms it beside that one, from the log's start, until the root tells it to [`Swap`].
+/// the root to a view's runner. A runner with no view serving makes it its view once it has folded up to `target`, the
+/// root's barrier as it deployed it, however far the root has moved its barrier since; one serving another warms it
+/// beside that one, from the log's start, until the root tells it to [`Swap`].
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "aether.reactor.deploy")]
 pub struct Deploy {
@@ -114,10 +117,13 @@ pub struct Deploy {
     pub subscribes: Vec<KindKey>,
     /// Its bundle's `.wasm` bytes.
     pub wasm: Bytes,
+    /// The entry it folds up to before it serves in place of none: the root's barrier as it deploys, and never further,
+    /// so a view deployed again by a restart's replay is not folded past an entry a reaction has yet to run on.
+    pub target: Seq,
 }
 
 /// Let go of every version of the view: told by the root to a runner whose view is no longer deployed. The runner stays,
-/// answering every query [`ViewQueried::Unavailable`], so the view can be deployed again under its name.
+/// answering every query [`ViewQueried::NotDeployed`], so the view can be deployed again under its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.reactor.retire")]
 pub struct Retire;
@@ -131,7 +137,8 @@ pub struct Advance {
 }
 
 /// Swap in the warmed view `view` once it and the view serving have folded up to the same entry: told by the root,
-/// between reactions, to a runner that said it was [`ViewWarmed`].
+/// between reactions, to a runner that said it was [`ViewWarmed`]. The runner pins that entry, the cutover, as the
+/// order comes, the furthest either version is already bound to reach, and folds neither past it until they swap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.reactor.swap")]
 pub struct Swap {
@@ -150,7 +157,7 @@ pub struct ViewReached {
     pub seq: Seq,
 }
 
-/// The view `view`, warming beside the one serving under `name`, has folded up to the runner's target: told by its
+/// The view `view`, warming beside the one serving under `name`, has folded as far as the one serving: told by its
 /// runner to the root, which answers [`Swap`] when no reaction is under way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.reactor.view_warmed")]
@@ -175,8 +182,8 @@ pub struct ViewSwapped {
 }
 
 /// The view `view` under `name` failed at the entry `entry`: told by its runner to the root, which records it as a
-/// [`ViewFault`](crate::ViewFault). A view serving answers nothing more; one warming is let go, and the one serving
-/// stays.
+/// [`ViewFault`](crate::ViewFault). A view serving answers [`ViewQueried::Faulted`] unless a version warms to
+/// replace it; one warming beside one serving is let go, and the one serving stays.
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "aether.reactor.view_faulted")]
 pub struct ViewFaulted {

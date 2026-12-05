@@ -273,8 +273,10 @@ enum Reply<A> {
     Other(KindKey),
     /// It refused the query.
     Refused,
-    /// No view of that name answers.
-    Unavailable,
+    /// No view of that name is deployed.
+    NotDeployed,
+    /// The view's version failed, and none warms to replace it.
+    Faulted,
 }
 
 /// `value`'s bare bytes: a query as it crosses into a view's module.
@@ -330,7 +332,8 @@ fn query<Q: Encode<Bare>, A: Kind + Decode<Bare>>(
         }
         ViewQueried::Answer { kind_key, .. } => Reply::Other(kind_key),
         ViewQueried::Fault { .. } => Reply::Refused,
-        ViewQueried::Unavailable => Reply::Unavailable,
+        ViewQueried::NotDeployed => Reply::NotDeployed,
+        ViewQueried::Faulted => Reply::Faulted,
     };
 
     Ok(reply)
@@ -355,7 +358,7 @@ fn answered<Q: Encode<Bare>, A: Kind + Decode<Bare> + PartialEq>(
     asked: &Q,
     expected: &A,
 ) -> Result<Reply<A>, Unheard> {
-    let mut reply = Ok(Reply::Unavailable);
+    let mut reply = Ok(Reply::NotDeployed);
     waiting::until(BUDGET, || {
         harness.step();
         reply = query::<Q, A>(harness, Asked::Root, view, asked);
@@ -430,9 +433,12 @@ fn a_view_upgraded_keeps_answering_from_its_first_version_until_its_second_swaps
     let Some(swapped) = seen.iter().position(|reply| matches!(reply, Ok(Reply::Answer(Scaled { total: 70 })))) else {
         panic!("the second version swaps in, not {seen:?}");
     };
-    let (before, after) = seen.split_at(swapped);
-    assert!(before.iter().all(|reply| matches!(reply, Ok(Reply::Answer(Scaled { total: 7 })))), "{before:?}");
-    assert!(after.iter().all(|reply| matches!(reply, Ok(Reply::Answer(Scaled { total: 70 })))), "{after:?}");
+    assert!(seen[..swapped].iter().all(|reply| matches!(reply, Ok(Reply::Answer(Scaled { total: 7 })))), "{seen:?}");
+    // The wait ends at the first answer from the second version: the first must not answer again after it, to the
+    // root or at its runner.
+    for at in [Asked::Root, Asked::Runner, Asked::Root] {
+        assert_eq!(query::<Scale, Scaled>(&mut harness, at, scaled, &Scale)?, Reply::Answer(Scaled { total: 70 }));
+    }
 
     seed(&mut harness, &[Bump { by: 1 }])?;
     assert_eq!(answered(&mut harness, scaled, &Scale, &Scaled { total: 80 })?, Reply::Answer(Scaled { total: 80 }));
@@ -496,7 +502,9 @@ fn a_restarted_engine_folds_its_views_again_and_reacts_to_nothing_twice() -> Res
     drop(harness);
 
     let mut harness = engine(&dir, settings())?;
-    assert_eq!(answered(&mut harness, LEDGER, &Total, &Totalled { total: 7, doubled: 14 })?, totalled(7, 14));
+    // Asked as the engine begins: the root holds it until its replay has deployed the view again, which serves once it
+    // has folded the whole log on disk.
+    assert_eq!(query::<Total, Totalled>(&mut harness, Asked::Root, LEDGER, &Total)?, totalled(7, 14));
     // A ping after the restart: once it is answered, the root has passed every entry before it.
     let ping = seed(&mut harness, &[Ping { value: 2 }])?;
     let after = logged(&mut harness, |entries| values::<Pong>(entries).len() >= 2)?;
@@ -583,7 +591,7 @@ fn each_way_a_view_or_a_reaction_fails_in_its_module_is_recorded_as_its_own() ->
         (Panicking::NAME, (poke, ViewFaultReason::Trapped)),
     ]);
     assert_eq!(views, expected);
-    assert_eq!(query::<Scale, Scaled>(&mut harness, Asked::Root, Spinning::NAME, &Scale)?, Reply::Unavailable);
+    assert_eq!(query::<Scale, Scaled>(&mut harness, Asked::Root, Spinning::NAME, &Scale)?, Reply::Faulted);
     assert_eq!(query::<Total, Totalled>(&mut harness, Asked::Root, LEDGER, &Total)?, totalled(0, 0));
 
     Ok(())

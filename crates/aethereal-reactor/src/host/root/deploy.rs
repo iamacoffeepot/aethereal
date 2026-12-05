@@ -283,7 +283,9 @@ impl Reactors {
         }
     }
 
-    /// Tells the runner of the view `name` to run `view`, spawning it when the view has none.
+    /// Tells the runner of the view `name` to run `view`, spawning it when the view has none: pinned to serve in place of
+    /// none once it has folded up to the barrier, and never past it, so a reaction the replay of a restart runs to an
+    /// entry its reactor had not committed sees the view at that entry.
     fn deploy_view(
         &mut self,
         name: ViewName,
@@ -313,7 +315,7 @@ impl Reactors {
         let Some(slot) = self.views.get_mut(&name) else {
             return Ok(());
         };
-        turn.to(slot.runner).send(&Deploy { view, subscribes, wasm })?;
+        turn.to(slot.runner).send(&Deploy { view, subscribes, wasm, target: self.barrier })?;
         turn.to(slot.runner).send(&Advance { to: self.barrier })?;
         slot.deployed = Deployment::Active(view);
         slot.warm = if slot.live == Serving::View(view) {
@@ -454,6 +456,7 @@ impl Reactors {
         // A version serving that failed serves nothing: deployed again, it warms as any new version does.
         if slot.live == Serving::View(faulted.view) {
             slot.live = Serving::Nothing;
+            return self.abandon_queries(faulted.name, turn);
         }
         let was_warming = matches!(slot.warm, Warm::Warming(warm) | Warm::Warmed(warm) | Warm::Swapping(warm) if warm == faulted.view);
         if !was_warming {

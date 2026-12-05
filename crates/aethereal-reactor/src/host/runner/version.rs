@@ -19,8 +19,11 @@ use core::mem;
 
 impl ViewRunner {
     /// The root deployed `deploy`: nothing when it is the version warming; the version warming let go when it is the
-    /// one serving, which was rolled back to; and otherwise opened to warm, in place of any warming.
+    /// one serving, which was rolled back to; and otherwise opened to warm, in place of any warming. The target moves
+    /// on to the deployment's pin, which a version warming with none serving folds up to before it serves.
     pub(super) fn deployed(&mut self, deploy: Deploy, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.target = self.target.max(deploy.target);
+
         if let Slot::Held(warming) = &self.warming
             && warming.view == deploy.view
         {
@@ -53,6 +56,7 @@ impl ViewRunner {
             subscribes: deploy.subscribes,
             generation,
             at: Seq::ZERO,
+            initial_target: self.target,
             stage: Stage::Opening,
             warmed: Told::No,
         }));
@@ -61,9 +65,9 @@ impl ViewRunner {
     }
 
     /// Starts the work the version `role` names is free for: a round of the queries waiting, for the one serving, and
-    /// otherwise a read of the log on towards its target.
+    /// otherwise a read of the log on towards its reach.
     pub(super) fn work(&mut self, role: Role, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let target = self.target;
+        let target = self.reach();
         let limit = self.config.view.catchup_batch_size;
         let most = self.config.view.most_fault_detail_bytes;
         let (slot, queries) = match role {
@@ -131,7 +135,7 @@ impl ViewRunner {
         }
     }
 
-    /// A page of the log was read for the version `generation`: the entries up to the target of the kinds it
+    /// A page of the log was read for the version `generation`: the entries up to its reach of the kinds it
     /// subscribes to are folded, and when there are none it has folded through the page at once.
     pub(super) fn page_read(
         &mut self,
@@ -139,7 +143,7 @@ impl ViewRunner {
         answered: Answered<EntriesRead>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let target = self.target;
+        let target = self.reach();
         let most = self.config.view.most_fault_detail_bytes;
         let Some(role) = self.role(generation) else {
             return Ok(());
@@ -352,9 +356,9 @@ impl ViewRunner {
                 Some(Replied::Fault { detail }) => {
                     let detail = String::from_utf8_lossy(turn.read(&detail)).into_owned();
                     turn.put_utf8_owned(detail)
-                        .map_or_else(|_| ViewQueried::Unavailable, |detail| ViewQueried::Fault { detail })
+                        .map_or_else(|_| ViewQueried::Faulted, |detail| ViewQueried::Fault { detail })
                 }
-                None => ViewQueried::Unavailable,
+                None => ViewQueried::Faulted,
             };
             turn.answer(held, &queried)?;
         }

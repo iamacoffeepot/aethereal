@@ -6,6 +6,7 @@ mod barrier;
 mod deploy;
 mod faults;
 mod views;
+mod warmup;
 
 use super::*;
 use crate::exchange::{from_bare, to_bare};
@@ -661,6 +662,11 @@ impl Jobs for Holding {
     }
 }
 
+/// A runner holding back every view's opening until the test lets it go.
+fn holding_opens(memory: &Arc<Memory>) -> Arc<Holding> {
+    Arc::new(Holding::over(memory, vec![KindId::of::<OpenView>()]))
+}
+
 /// Bounds no test reaches but those that test them.
 fn roomy() -> JournalSettings {
     JournalSettings {
@@ -856,15 +862,35 @@ fn roll_back(harness: &mut Harness<Desk>, set: Ref<ReactorSet>) -> Result<(), Un
     Ok(())
 }
 
-/// What the reactors' root answers the query `query` of the view `view`: none when it is unavailable.
+/// Asks the reactors' root the query `query` of the view `view`, its answer read later.
+fn asking<Q: Encode<Bare>>(
+    harness: &mut Harness<Desk>,
+    view: ViewName,
+    query: &Q,
+) -> Result<Asked<ViewQueried>, Unheard> {
+    let reactors = harness.root::<Reactors>();
+    let query = harness.put(bare(query))?;
+    harness.ask(reactors, &QueryView { view, query })
+}
+
+/// Asks the runner of the view `view` the query `query` directly at `/reactors/view/<view>`, its answer read later.
+fn asking_direct<Q: Encode<Bare>>(
+    harness: &mut Harness<Desk>,
+    view: ViewName,
+    query: &Q,
+) -> Result<Asked<ViewQueried>, Unheard> {
+    let runner = runner(harness, view);
+    let query = harness.put(bare(query))?;
+    harness.ask(runner, &QueryView { view, query })
+}
+
+/// What the reactors' root answers the query `query` of the view `view`: none when it is not deployed.
 fn ask<Q: Encode<Bare>, A: Kind + Decode<Bare>>(
     harness: &mut Harness<Desk>,
     view: ViewName,
     query: &Q,
 ) -> Result<Option<A>, Unheard> {
-    let reactors = harness.root::<Reactors>();
-    let query = harness.put(bare(query))?;
-    let asked = harness.ask(reactors, &QueryView { view, query })?;
+    let asked = asking(harness, view, query)?;
     answered(harness, asked)
 }
 
@@ -874,9 +900,7 @@ fn ask_direct<Q: Encode<Bare>, A: Kind + Decode<Bare>>(
     view: ViewName,
     query: &Q,
 ) -> Result<Option<A>, Unheard> {
-    let runner = runner(harness, view);
-    let query = harness.put(bare(query))?;
-    let asked = harness.ask(runner, &QueryView { view, query })?;
+    let asked = asking_direct(harness, view, query)?;
     answered(harness, asked)
 }
 
@@ -885,15 +909,25 @@ fn total(harness: &mut Harness<Desk>) -> Result<Option<u64>, Unheard> {
     Ok(ask::<Total, Totalled>(harness, SUM, &Total)?.map(|totalled| totalled.total))
 }
 
-/// The answer a query asked as `asked` was given, read as an `A`, or none when it was unavailable.
+/// The sum's total a query of it asked as `asked` was given.
+fn total_of(harness: &mut Harness<Desk>, asked: Asked<ViewQueried>) -> Result<Option<u64>, Unheard> {
+    Ok(answered::<Totalled>(harness, asked)?.map(|totalled| totalled.total))
+}
+
+/// What a query asked as `asked` was answered, as it came.
+fn queried(harness: &mut Harness<Desk>, asked: Asked<ViewQueried>) -> Result<ViewQueried, Unheard> {
+    let Answered::Yes(queried) = harness.answer(asked)? else {
+        panic!("every query is answered");
+    };
+    Ok(queried)
+}
+
+/// The answer a query asked as `asked` was given, read as an `A`, or none when its view is not deployed.
 fn answered<A: Kind + Decode<Bare>>(
     harness: &mut Harness<Desk>,
     asked: Asked<ViewQueried>,
 ) -> Result<Option<A>, Unheard> {
-    let Answered::Yes(queried) = harness.answer(asked)? else {
-        panic!("every query is answered");
-    };
-    match queried {
+    match queried(harness, asked)? {
         ViewQueried::Answer { kind_key, kind_id, payload } => {
             assert_eq!((kind_key, kind_id), (A::KEY, KindId::of::<A>()));
             let bytes = harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
@@ -903,7 +937,8 @@ fn answered<A: Kind + Decode<Bare>>(
             Ok(Some(answer))
         }
         ViewQueried::Fault { .. } => panic!("the views refuse no query"),
-        ViewQueried::Unavailable => Ok(None),
+        ViewQueried::Faulted => panic!("the view asked has not failed"),
+        ViewQueried::NotDeployed => Ok(None),
     }
 }
 

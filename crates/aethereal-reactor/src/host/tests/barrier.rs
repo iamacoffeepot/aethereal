@@ -106,3 +106,32 @@ fn a_restart_rebuilds_the_views_and_reacts_to_nothing_twice() -> Result<(), Unhe
 
     Ok(())
 }
+
+#[test]
+fn a_restart_reacts_to_an_entry_left_unreacted_at_its_snapshot_while_a_query_waits_for_the_whole_log()
+-> Result<(), Unheard> {
+    // Catches a restarted root whose replay folds a view past an entry its reactor had not committed a reaction to
+    // before the crash, so the reaction sees a later entry's bump; and one that answers a query asked as it begins
+    // before its replay has deployed the view again, as not deployed, or before the view has folded the log on disk.
+    let memory = Arc::new(Memory::default());
+    let (views, reactors) = (views_one(), reactors_one());
+    {
+        let holding_reactions = Arc::new(Holding::over(&memory, vec![KindId::of::<StartReaction>()]));
+        let mut harness = running(holding_reactions, ReactorSettings::default())?;
+        deploy(&mut harness, &Deployment::default().view(SUM, &views).reactor(Watch::<0>::NAME, &reactors))?;
+        seed(&mut harness, &[Bump { by: 2 }])?;
+        // The reaction to the ping never runs before the crash, and the bump after it is committed all the same.
+        seed(&mut harness, &[Ping { value: 1 }])?;
+        seed(&mut harness, &[Bump { by: 3 }])?;
+        assert_eq!(pongs(&mut harness)?, []);
+    }
+
+    let mut harness = over(&memory, ReactorSettings::default())?;
+    let asked = asking(&mut harness, SUM, &Total)?;
+
+    assert_eq!(total_of(&mut harness, asked)?, Some(5));
+    settle(&mut harness);
+    assert_eq!(pongs(&mut harness)?, [Pong { value: 1, seen: 2 }]);
+
+    Ok(())
+}
