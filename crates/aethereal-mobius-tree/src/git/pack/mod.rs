@@ -17,7 +17,7 @@ mod encode;
 mod entry;
 mod error;
 #[cfg(test)]
-mod fixture;
+pub(crate) mod fixture;
 mod inflate;
 mod limits;
 

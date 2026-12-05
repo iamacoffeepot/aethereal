@@ -8,11 +8,13 @@
 //! [`Commit`](crate::Commit). What cannot be read is a [`GitObjectError`].
 //!
 //! [`pack`] reads and writes the packs Git sends objects in, and imports them into and exports them from a store.
+//! [`wire`] frames the requests and parses the responses of Git's Smart HTTP protocol that carry them.
 
 mod object;
 mod oid;
 pub mod pack;
 mod sha1;
+pub mod wire;
 
 pub use object::{
     GitCommit, GitMode, GitObjectError, GitSignature, GitTreeEntry, decode_commit, decode_tree, encode_commit,
