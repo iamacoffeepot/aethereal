@@ -56,7 +56,7 @@ pub const TABLES: &str = "
 
 /// The log's head: the last entry's position, or zero for an empty log.
 pub fn head(connection: &Connection) -> Result<Seq, Unkept> {
-    let mut statement = connection.prepare("SELECT COALESCE(MAX(seq), 0) FROM entries").map_err(|_| Unkept)?;
+    let mut statement = connection.prepare_cached("SELECT COALESCE(MAX(seq), 0) FROM entries").map_err(|_| Unkept)?;
     let last: i64 = statement.query_row([], |row| row.get(0)).map_err(|_| Unkept)?;
 
     Ok(Seq::new(number(last)?))

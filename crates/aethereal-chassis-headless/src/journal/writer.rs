@@ -47,7 +47,7 @@ enum WriterState {
     /// Not opened yet, or its opening was refused.
     Closed,
     /// Open: dropped, so its database closed and its lock let go, as the writer's thread stops.
-    Open(OpenWriter),
+    Open(Box<OpenWriter>),
 }
 
 /// The journal, open for writing.
@@ -92,7 +92,7 @@ impl Writer {
 
         let open = OpenWriter::open(&self.root, self.sync)?;
         let current_head = open.head;
-        self.state = WriterState::Open(open);
+        self.state = WriterState::Open(Box::new(open));
         self.opened.store(true, Ordering::Release);
 
         Ok(current_head)
@@ -292,7 +292,9 @@ fn record_appended(
 fn keep_schema(keeping: &Transaction<'_>, schema: &KindSchema) -> Result<(), Unkept> {
     let schema_bytes = to_bytes(&schema.schema).map_err(|_| Unkept)?;
     let mut statement = keeping
-        .prepare("INSERT OR IGNORE INTO schemas (kind_id, kind_key, kind_name, schema_bytes) VALUES (?1, ?2, ?3, ?4)")
+        .prepare_cached(
+            "INSERT OR IGNORE INTO schemas (kind_id, kind_key, kind_name, schema_bytes) VALUES (?1, ?2, ?3, ?4)",
+        )
         .map_err(|_| Unkept)?;
     statement
         .execute(params![
@@ -317,7 +319,7 @@ fn keep_artifact(
 ) -> Result<bool, Unkept> {
     let size_bytes = i64::try_from(size_bytes).map_err(|_| Unkept)?;
     let mut statement = keeping
-        .prepare(
+        .prepare_cached(
             "INSERT OR IGNORE INTO artifacts (digest, kind_key, kind_id, size_bytes, recorded_at_millis) VALUES (?1, ?2, ?3, ?4, ?5)",
         )
         .map_err(|_| Unkept)?;
@@ -336,8 +338,9 @@ fn keep_artifact(
 
 /// Keeps the framed bytes of a small artifact inline in `artifact_blobs`.
 fn keep_inline_blob(keeping: &Transaction<'_>, digest: Digest, framed: &[u8]) -> Result<(), Unkept> {
-    let mut statement =
-        keeping.prepare("INSERT OR IGNORE INTO artifact_blobs (digest, data) VALUES (?1, ?2)").map_err(|_| Unkept)?;
+    let mut statement = keeping
+        .prepare_cached("INSERT OR IGNORE INTO artifact_blobs (digest, data) VALUES (?1, ?2)")
+        .map_err(|_| Unkept)?;
     statement.execute(params![&digest.bytes()[..], framed]).map_err(|_| Unkept)?;
 
     Ok(())
@@ -358,7 +361,8 @@ fn unheld(
     if cited.peek().is_none() {
         return Ok(None);
     }
-    let mut statement = checking.prepare("SELECT kind_id FROM artifacts WHERE digest = ?1").map_err(|_| Unkept)?;
+    let mut statement =
+        checking.prepare_cached("SELECT kind_id FROM artifacts WHERE digest = ?1").map_err(|_| Unkept)?;
     for &target in cited {
         let kept = statement
             .query_row([&target.digest().bytes()[..]], |row| row.get::<_, Vec<u8>>(0))
@@ -393,7 +397,7 @@ fn keep_entry(keeping: &Transaction<'_>, entry: &Entry) -> Result<(), Unkept> {
         Cause::Entry(cause) => Some(sql(cause.value())?),
     };
     let mut inserting = keeping
-        .prepare(
+        .prepare_cached(
             "INSERT INTO entries (seq, kind_key, kind_id, cause_seq, recorded_at_millis, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         )
         .map_err(|_| Unkept)?;
@@ -411,7 +415,9 @@ fn keep_entry(keeping: &Transaction<'_>, entry: &Entry) -> Result<(), Unkept> {
         return Ok(());
     }
     let mut citing = keeping
-        .prepare("INSERT INTO entry_citations (seq, ordinal, kind_key, kind_id, digest) VALUES (?1, ?2, ?3, ?4, ?5)")
+        .prepare_cached(
+            "INSERT INTO entry_citations (seq, ordinal, kind_key, kind_id, digest) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )
         .map_err(|_| Unkept)?;
     for (ordinal, cited) in entry.citations.iter().enumerate() {
         let ordinal = i64::try_from(ordinal).map_err(|_| Unkept)?;

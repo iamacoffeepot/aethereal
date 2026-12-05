@@ -87,7 +87,7 @@ impl Reader {
     fn artifact(&mut self, digest: Digest) -> Result<Found<Stored>, Unkept> {
         let record = self.read(|reading| {
             let mut statement = reading
-                .prepare(
+                .prepare_cached(
                     "SELECT a.kind_key, a.kind_id, b.data                      FROM artifacts a                      LEFT JOIN artifact_blobs b ON b.digest = a.digest                      WHERE a.digest = ?1",
                 )
                 .map_err(|_| Unkept)?;
@@ -115,7 +115,7 @@ impl Reader {
 fn entries(reading: &Transaction<'_>, since: Seq, limit: u32) -> Result<EntryPage, Unkept> {
     let head = head(reading)?;
     let mut statement = reading
-        .prepare(
+        .prepare_cached(
             "SELECT seq, kind_key, kind_id, cause_seq, recorded_at_millis, payload FROM entries WHERE seq > ?1 ORDER BY seq LIMIT ?2",
         )
         .map_err(|_| Unkept)?;
@@ -154,7 +154,7 @@ fn entries(reading: &Transaction<'_>, since: Seq, limit: u32) -> Result<EntryPag
 /// The schema of the kind `kind_id`, as `reading` sees it: refused when what is kept does not describe it.
 fn schema(reading: &Transaction<'_>, kind_id: KindId) -> Result<Found<KindSchema>, Unkept> {
     let mut statement = reading
-        .prepare("SELECT kind_key, kind_name, schema_bytes FROM schemas WHERE kind_id = ?1")
+        .prepare_cached("SELECT kind_key, kind_name, schema_bytes FROM schemas WHERE kind_id = ?1")
         .map_err(|_| Unkept)?;
     let row = statement
         .query_row([&kind_id.plain_bytes()[..]], |row| {
@@ -181,7 +181,7 @@ fn citations_range(
     last_seq: i64,
 ) -> Result<BTreeMap<i64, Vec<ErasedRef>>, Unkept> {
     let mut statement = reading
-        .prepare(
+        .prepare_cached(
             "SELECT seq, kind_key, kind_id, digest FROM entry_citations WHERE seq >= ?1 AND seq <= ?2 ORDER BY seq, ordinal",
         )
         .map_err(|_| Unkept)?;
