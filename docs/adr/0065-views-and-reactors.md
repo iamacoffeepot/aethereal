@@ -184,7 +184,7 @@ pub trait Reactor: Default {
 ```
 
 - **`ReactorEnv` wraps `aethereal_mobius_journal::Batch` directly:**
-  - `env.read<K>(ref).await` / `env.read_all<K>(&refs).await` — lazy batched journal artifact reads (plain bytes, already verified by `Journal`).
+  - `env.read<K>(ref).await` / `env.read_all<K>(&refs).await` / `env.read_batch(batch).await` — lazy batched journal artifact reads (single kind or typed mixed-kind `ReadBatch` → `FetchedBatch` in one round-trip; plain bytes already verified by `Journal`).
   - `env.query<V: View>(&query).await` / `env.query_all<V>(&queries).await` — typed queries against any view listed in `READS`. `READS` is enforced in one place, by the host, from the bundle's manifest: every query leaves the module as a `ReactorStep::Query`, and one naming an undeclared view faults the reaction with `ReactorFaultReason::UndeclaredView`, for modules built with this crate or not.
   - `env.stage<K>(&value)` — stages an artifact into the reaction's `Batch` (e.g., an `Input` artifact for a program run).
   - `env.request<P: Program>(bundle, input_ref)` / `env.request_erased(program_ref, input)` — appends a `Requested` event into `Batch`.

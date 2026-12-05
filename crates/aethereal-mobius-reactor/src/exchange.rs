@@ -7,7 +7,7 @@
 use aethereal_data::{Bare, Budget, Decode, DecodeError, Encode, EncodeError, Kind, Reader, Writer};
 use aethereal_mobius_journal::framing::BYTES_PER_WRITTEN;
 use aethereal_mobius_journal::{ErasedRef, Journaled, Ref};
-use aethereal_mobius_program::{ReadError, decode};
+use aethereal_mobius_program::{FetchedBatch, ReadBatch, ReadError, decode};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -109,6 +109,29 @@ pub fn read_through<K: Kind + Decode<Journaled>, A: Unpin, R>(
         };
 
         read_answered(refs, answered)
+    }
+}
+
+/// Reads every artifact in `batch` (possibly of different kinds) in one round trip through `exchange`: `asks` makes
+/// what the round trip posts of their references, and `artifacts` takes the plain bytes handed in out of its answer,
+/// none when it is answered with something else. An empty batch answers at once without a round trip.
+pub fn read_batch_through<A: Unpin, R>(
+    exchange: &Shared<A, R>,
+    batch: ReadBatch,
+    asks: fn(Vec<ErasedRef>) -> A,
+    artifacts: fn(R) -> Option<Artifacts>,
+) -> impl Future<Output = FetchedBatch> + use<A, R> {
+    let refs = batch.into_refs();
+    let expected = refs.len();
+    let ask = (!refs.is_empty()).then(|| Ask::new(exchange, asks(refs)));
+
+    async move {
+        let answered = match ask {
+            Some(ask) => artifacts(ask.await),
+            None => Some(Vec::new()),
+        };
+
+        FetchedBatch::from_answered(expected, answered)
     }
 }
 

@@ -349,4 +349,88 @@ mod tests {
         assert!(matches!(run.resume(ViewFoldResume::Artifacts(vec![Some(plain(&list))])), ViewFoldStep::Read(_)));
         assert!(matches!(run.resume(handed(&[1])), ViewFoldStep::Fault { entry, .. } if entry == Seq::new(5)));
     }
+
+    #[test]
+    fn view_read_batch_fetches_mixed_kinds_in_one_round_and_skips_empty() {
+        use crate::{ReadBatch, ViewEnv, ViewName};
+        use aethereal_data::{Kind, KindKey, Plain};
+        use aethereal_mobius_journal::{Cause, Entry, Ref};
+        use aethereal_mobius_program::{FaultError, ReadError, decode};
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+        #[kind(name = "test.view.mixed_tag")]
+        struct Tag {
+            weight: u32,
+        }
+
+        #[derive(Debug, Clone, PartialEq, Eq, Plain)]
+        #[kind(name = "test.view.mixed_posted")]
+        struct MixedPosted {
+            tag: Ref<Tag>,
+            notes: Vec<Ref<Note>>,
+        }
+
+        #[derive(Default)]
+        struct MixedView(u32);
+
+        impl View for MixedView {
+            const NAME: ViewName = ViewName::new("mixed-view");
+            const SUBSCRIBES: &'static [KindKey] = &[MixedPosted::KEY];
+            type Query = Totals;
+            type Answer = Totaled;
+
+            async fn fold(&mut self, entry: &Entry, env: &mut ViewEnv) -> Result<(), FaultError> {
+                let _ = env.read_batch(ReadBatch::new()).await;
+                let ev = decode::<MixedPosted>(&entry.payload).map_err(|_| FaultError::new("bad event"))?;
+                let mut batch = ReadBatch::new();
+                let tag_slot = batch.add(ev.tag);
+                let notes_slice = batch.add_all(&ev.notes);
+                let mut fetched = env.read_batch(batch).await;
+                let tag = fetched.take(tag_slot)?;
+                for item in fetched.take_all(notes_slice) {
+                    match item {
+                        Ok(note) => self.0 = self.0.saturating_add(note.text.saturating_mul(tag.weight)),
+                        Err(ReadError::Missing(_)) => {}
+                        Err(other) => return Err(other.into()),
+                    }
+                }
+                Ok(())
+            }
+
+            fn query(&self, _: &Totals) -> Result<Totaled, FaultError> {
+                Ok(Totaled { total: self.0, posts: 1 })
+            }
+        }
+
+        let tag_val = Tag { weight: 10 };
+        let note_a = Note { text: 4 };
+        let note_missing = Note { text: 7 };
+        let tag_ref = staged(&tag_val);
+        let note_a_ref = staged(&note_a);
+        let note_missing_ref = staged(&note_missing);
+        let ev = MixedPosted { tag: tag_ref, notes: vec![note_a_ref, note_missing_ref] };
+        let entry = Entry {
+            seq: Seq::new(1),
+            kind_key: MixedPosted::KEY,
+            kind_id: KindId::of::<MixedPosted>(),
+            cause: Cause::Seed,
+            recorded_at_millis: 0,
+            payload: plain(&ev),
+            citations: vec![tag_ref.erase(), note_a_ref.erase(), note_missing_ref.erase()],
+        };
+
+        let mut run = ViewRun::new::<MixedView>();
+        let ViewFoldStep::Read(targets) = run.fold_batch(vec![entry]) else {
+            panic!("mixed batch yields one ViewFoldStep::Read");
+        };
+        assert_eq!(targets, [tag_ref.erase(), note_a_ref.erase(), note_missing_ref.erase()]);
+        assert_eq!(
+            run.resume(ViewFoldResume::Artifacts(vec![Some(plain(&tag_val)), Some(plain(&note_a)), None])),
+            ViewFoldStep::Done
+        );
+        let ViewQueryReply::Answer { payload, .. } = totals(&run) else {
+            panic!("view answers after fold");
+        };
+        assert_eq!(from_bare::<Totaled>(&payload), Ok(Totaled { total: 40, posts: 1 }));
+    }
 }
