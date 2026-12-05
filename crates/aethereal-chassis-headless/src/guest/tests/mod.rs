@@ -118,3 +118,15 @@ fn lines(engine: &Engine, id: ActorId) -> Vec<String> {
 
     lines.collect()
 }
+
+#[test]
+fn actor_guest_runtime_keeps_wasm_exceptions_and_gc_disabled() {
+    // Catches Cargo's `gc` feature silently enabling `wasm_exceptions` or `wasm_gc` on the actor guest runtime.
+    let runtime = Runtime::default();
+    // Minimal module declaring an exception tag section (id 13): (type 0: ()->(), tag 0: attr 0 type 0).
+    let exception_wasm = [b"\0asm\x01\0\0\0".as_slice(), &[1, 4, 1, 0x60, 0, 0], &[13, 3, 1, 0x00, 0x00]].concat();
+    assert!(
+        matches!(Guests::compile(&runtime, &exception_wasm), Err(Unfit::Uncompiled(_))),
+        "actor guest runtime must reject wasm_exceptions modules"
+    );
+}
