@@ -2,7 +2,7 @@
 //! in its own time (ADR-0036, ADR-0063).
 
 use super::*;
-use crate::actor::jobs::{Commit, Open};
+use crate::actor::jobs::{Commit, Open, Page};
 use crate::actor::memory::{Broken, Memory};
 use crate::samples::{Count, CountWide, Report, reference};
 use crate::{
@@ -666,6 +666,72 @@ fn listeners_are_told_each_commit_and_nothing_else() -> Result<(), Unheard> {
     harness.settle();
 
     assert_eq!(harness.state(listener)?.heads, [Seq::new(1), Seq::new(2)]);
+
+    Ok(())
+}
+
+#[test]
+fn tail_cache_serves_live_reads_inline_and_falls_back_for_cold_history() -> Result<(), Unheard> {
+    // Catches a tail cache that still spawns `Page` jobs for live followers, or returns truncated history instead of
+    // falling back to the vault when `since` predates the cached tail window.
+    let holding = Arc::new(Holding::over(Memory::default(), vec![KindId::of::<Page>()]));
+    let mut harness = running(Arc::clone(&holding), roomy())?;
+
+    for value in 1..=3 {
+        let expect_head = Seq::new(u64::from(value) - 1);
+        assert!(matches!(append(&mut harness, expect_head, &counted(value, Cause::Seed))?, Appended::Committed { .. }));
+    }
+
+    let (all, head) = entries(&mut harness, Seq::ZERO, 8)?;
+    assert_eq!(head, Seq::new(3));
+    assert_eq!(all.iter().map(|entry| entry.seq.value()).collect::<Vec<_>>(), [1, 2, 3]);
+    let (mid, head) = entries(&mut harness, Seq::new(1), 1)?;
+    assert_eq!(head, Seq::new(3));
+    assert_eq!(mid.iter().map(|entry| entry.seq.value()).collect::<Vec<_>>(), [2]);
+    let (at_head, head) = entries(&mut harness, Seq::new(3), 8)?;
+    assert_eq!(head, Seq::new(3));
+    assert!(at_head.is_empty());
+    assert_eq!(holding.count(), 0, "live reads and at-head reads never dispatch a Page job");
+    drop(harness);
+
+    // Reopen over a vault pre-populated with entries 1..=3: tail cache starts empty at head 3.
+    let holding = Arc::new(Holding::over(Memory::holding(all), vec![KindId::of::<Page>()]));
+    let mut harness = running(Arc::clone(&holding), roomy())?;
+
+    let (at_head, head) = entries(&mut harness, Seq::new(3), 8)?;
+    assert_eq!(head, Seq::new(3));
+    assert!(at_head.is_empty());
+    assert_eq!(holding.count(), 0, "at-head reads answer inline even when tail cache is empty");
+
+    let journal = harness.root::<Journal>();
+    let cold_ask = harness.ask(journal, &ReadEntries { since: Seq::ZERO, limit: 8 })?;
+    harness.settle();
+    assert_eq!(holding.count(), 1, "cold historical read dispatches a Page job");
+    holding.let_go_first();
+    let Answered::Yes(EntriesRead::Read { entries: cold_bytes, head }) = harness.answer(cold_ask)? else {
+        panic!("cold read answers after Page completes");
+    };
+    let cold = from_bytes::<Vec<Entry>>(harness.read(&cold_bytes).unwrap_or_default(), &mut Budget::new(1 << 20))?;
+    assert_eq!(head, Seq::new(3));
+    assert_eq!(cold.iter().map(|entry| entry.seq.value()).collect::<Vec<_>>(), [1, 2, 3]);
+
+    // Appending entry 4 warms [4..=4]: live read from 3 hits cache, older read from 2 falls back to Page.
+    assert!(matches!(append(&mut harness, Seq::new(3), &counted(4, Cause::Seed))?, Appended::Committed { .. }));
+    let (live, head) = entries(&mut harness, Seq::new(3), 8)?;
+    assert_eq!(head, Seq::new(4));
+    assert_eq!(live.iter().map(|entry| entry.seq.value()).collect::<Vec<_>>(), [4]);
+    assert_eq!(holding.count(), 0, "newly committed entry is served from tail cache");
+
+    let older_ask = harness.ask(journal, &ReadEntries { since: Seq::new(2), limit: 8 })?;
+    harness.settle();
+    assert_eq!(holding.count(), 1, "read predating the cached window falls back to Page");
+    holding.let_go_first();
+    let Answered::Yes(EntriesRead::Read { entries: older_bytes, head }) = harness.answer(older_ask)? else {
+        panic!("older read answers after Page completes");
+    };
+    let older = from_bytes::<Vec<Entry>>(harness.read(&older_bytes).unwrap_or_default(), &mut Budget::new(1 << 20))?;
+    assert_eq!(head, Seq::new(4));
+    assert_eq!(older.iter().map(|entry| entry.seq.value()).collect::<Vec<_>>(), [3, 4]);
 
     Ok(())
 }

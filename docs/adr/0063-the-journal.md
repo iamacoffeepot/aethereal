@@ -182,30 +182,33 @@ Journal          singleton root, asked at path::<Journal>(()); native hosts only
   - `GetHead` → `HeadIs { head: Seq }` *(answered immediately from the root's cached head, zero I/O)*
   - `Stage { payload: StagePayload }` (where `StagePayload` is `Bytes(Bytes)` or `Utf8(Utf8)`) → `Staged::{Stored { reference: ErasedRef, fresh }, TooLarge, Failed}`. Raw bytes are kept as a `Blob` and text as a `Text`: **a staged artifact is always a leaf**, because a payload staged as raw bytes is never walked through `Journaled`, so one of a kind that holds references would be kept with citations no append verified. An artifact that cites travels inline in an `Append`'s batch. **`Vault` prepends `kind_id.plain_bytes()` and computes `Digest::of(framed)`**—callers never supply a pre-framed digest, so forged prefixes are impossible. The answer's `ErasedRef` is typed back with `ErasedRef::typed::<K>()`, which checks its key and id.
   - `Append { expect_head: Seq, batch: Bytes }` → `Appended::{Committed { first, head }, HeadMoved { actual }, DanglingRef { target }, KindMismatch { target, actual }, InvalidCause { seq }, TooLarge, Malformed, Failed}`. The batch is checked before the vault sees it: `TooLarge` past `most_batch_events` or an artifact past `most_artifact_bytes` (bounds first); `Malformed` when its bytes do not decode as a `Batch`, it holds no event, an artifact's digest is not the address of its own framed bytes, or a kind it writes has no `KindSchema` in it whose `KindId::from_description` and key match. On `Committed`, the root updates its cached head and tells every listener (`Subscribers`) `Advanced { head: Seq }`—no polling loop.
-  - `ReadEntries { since: Seq, limit: u32 }` → `EntriesRead::{Read { entries: Bytes, head: Seq }, Failed}`, reading at most `min(limit, most_read_entries)` entries.
+  - `ReadEntries { since: Seq, limit: u32 }` → `EntriesRead::{Read { entries: Bytes, head: Seq }, Failed}`, reading at most `min(limit, most_read_entries)` entries. The root keeps a bounded contiguous in-memory tail cache (up to 4,096 recent entries / 8 MiB) populated on commit so live followers (`ReadEntries` within the cached tail or at `head`) answer inline on the actor turn without dispatching a `Page` job; cold historical reads fall back to `Vault::read_entries`.
   - `ReadArtifact { digest: Digest }` → `ArtifactRead::{Found { kind_key, kind_id, payload: Bytes }, Missing, Corrupt, Failed}`. **The journal's job re-verifies `Digest::of(file_bytes) == digest` and the leading 8-byte `KindId` with `framing::verify` on every read**, whatever `Vault` serves it, returning `Corrupt` on tampering or bit-rot.
   - `ReadSchema { kind_id: KindId }` → `SchemaRead::{Found(KindSchema), Missing, Failed}` (`KindName` and `SchemaNodes` cross mail as they are).
   - `Listen` (told, guarded `Speaks<(Advanced,)>`) adds the sender to the listeners, watched so it leaves when it ends.
-- **Settings (`JournalSettings`, ADR-0028):** `root` (directory path, the host's alone), `most_artifact_bytes` (an artifact's plain bytes, staged or appended), `most_batch_events`, `most_read_entries`; the root is made from `JournalConfig`, the three bounds.
+- **Settings (`JournalSettings`, ADR-0028):** `root` (directory path, the host's alone), `sync` (`JournalSync::{Normal, Full}`, defaulting to `Normal`), `most_artifact_bytes` (an artifact's plain bytes, staged or appended), `most_batch_events`, `most_read_entries`; the root is made from `JournalConfig`, the three bounds.
 - **`Vault` (ADR-0034):** `open`, `stage`, `append`, `read_entries`, `read_artifact`, and `read_schema`, each a boxed `Send` future; `append` checks `expect_head`, then citations, then causes, in that order, and commits or refuses whole. Every append is run by one `Commit` job at a time, and the reads and stagings by jobs beside it.
 - **Native on-disk layout (`aethereal-chassis-headless`):**
 
 ```text
 <root>/
   journal.lock           # exclusive advisory lock (refuses a second writer on the same root)
-  journal.sqlite         # SQLite WAL, synchronous = FULL
-  blobs/<2-hex>/<64-hex> # [8-byte KindId][Plain payload], temp file + sync_all + atomic rename
+  journal.sqlite         # SQLite WAL, synchronous = NORMAL (default) or FULL (`JournalSync::Full`)
+  blobs/<2-hex>/<64-hex> # [8-byte KindId][Plain payload] for framed artifacts > 8 KiB
 ```
 
   SQLite tables:
   - `entries(seq INTEGER PRIMARY KEY, kind_key BLOB NOT NULL, kind_id BLOB NOT NULL, cause_seq INTEGER, recorded_at_millis INTEGER NOT NULL, payload BLOB NOT NULL)` with indexes on `(kind_key, seq)`, `(kind_id, seq)`, and `(cause_seq, seq)`.
   - `entry_citations(seq INTEGER NOT NULL, ordinal INTEGER NOT NULL, kind_key BLOB NOT NULL, kind_id BLOB NOT NULL, digest BLOB NOT NULL, PRIMARY KEY (seq, ordinal))`.
   - `artifacts(digest BLOB PRIMARY KEY, kind_key BLOB NOT NULL, kind_id BLOB NOT NULL, size_bytes INTEGER NOT NULL, recorded_at_millis INTEGER NOT NULL)`.
+  - `artifact_blobs(digest BLOB PRIMARY KEY, data BLOB NOT NULL)` storing framed bytes inline for artifacts `<= 8 KiB` so small artifacts commit inside the single SQLite transaction without per-artifact file creation, rename, or extra directory fsyncs.
   - `schemas(kind_id BLOB PRIMARY KEY, kind_key BLOB NOT NULL, kind_name TEXT NOT NULL, schema_bytes BLOB NOT NULL)`.
 
-- **Write ordering and crash atomicity:**
-  1. Write any new artifact files into `<root>/blobs/` (temp sibling + `sync_all` + atomic `rename`; no-op if the digest file already exists).
-  2. Inside one `BEGIN IMMEDIATE` SQLite transaction: verify `COALESCE(MAX(seq), 0) == expect_head` (else roll back and return `HeadMoved { actual }`); `INSERT OR IGNORE` unseen `schemas` and newly written `artifacts`; verify every `Cite`d `ErasedRef` exists in `artifacts` with matching `kind_id` (`DanglingRef` / `KindMismatch`); verify every `Cause::Entry(s)` satisfies `1 <= s <= expect_head` (`InvalidCause`); insert `entries` and `entry_citations`; `COMMIT`.
+- **Write ordering, durability modes, and crash atomicity:**
+  1. For any artifact whose framed size exceeds `8 KiB`, write its file into `<root>/blobs/` (temp sibling + atomic `rename`, with per-file `sync_all` and parent directory sync under `JournalSync::Full`; no-op if the digest file already exists). Small artifacts (`<= 8 KiB`) skip the filesystem entirely and are inserted into `artifact_blobs` inside step 2.
+  2. Inside one `BEGIN IMMEDIATE` SQLite transaction: verify `head == expect_head` (else roll back and return `HeadMoved { actual }`); `INSERT OR IGNORE` unseen `schemas`, `artifacts`, and inline `artifact_blobs`; verify every `Cite`d `ErasedRef` exists in `artifacts` with matching `kind_id` (`DanglingRef` / `KindMismatch`); verify every `Cause::Entry(s)` satisfies `1 <= s <= expect_head` (`InvalidCause`); insert `entries` and `entry_citations`; `COMMIT`.
+  - Reads join `artifacts` with `LEFT JOIN artifact_blobs` and fall back to `<root>/blobs/` whenever `data IS NULL`, keeping pre-existing disk-only blobs readable without migration and running `framing::verify` identically on both tiers.
+  - Under `JournalSync::Normal` (the default), WAL commits survive process crashes without per-commit `fdatasync` stalls; under `JournalSync::Full`, SQLite WAL commits and spilled blob files fsync before returning for power-loss durability.
   - Any rollback leaves SQLite untouched; an unreferenced immutable blob file left in `blobs/` is harmless and idempotent on retry.
 - **Append-only by design:** the journal never deletes, rewrites, compacts, or prunes entries or blobs in this ADR. If retention GC is ever added later, live `Heads` and `entry_citations` already define the exact reachable set.
 
@@ -221,6 +224,7 @@ Journal          singleton root, asked at path::<Journal>(()); native hosts only
   - `aethereal-chassis-headless` gains a native `rusqlite` dependency (behind `#[cfg(not(target_arch = "wasm32"))]`, beside `wasmtime` and `libc`).
   - `Journal` is a native-host-only root (like `Store` and `Processes`); browser and desktop apps access the hub's journal over `aethereal-link`.
   - `aethereal-store` and `aethereal-mobius-journal` coexist temporarily until engine launching and guest module placement migrate onto `Journal` (or `Store` is retired).
+  - **Two-tier artifact storage tradeoff:** artifacts `<= 8 KiB` live inside `journal.sqlite` (`artifact_blobs`) rather than as standalone files under `blobs/`, so inspecting raw artifacts directly on disk must check both `artifact_blobs` and `blobs/`. This is accepted for the ~4× (`Full`) to ~20× (`Normal`) reduction in small-artifact append latency.
 - **Follow-on work:**
   1. Implement `aethereal-mobius-journal` vocabulary, `Journaled` boundary, pure folds (`Heads`, `Causes`), `Journal` root actor, `Vault` trait, and in-memory harness tests.
   2. Implement the native SQLite + disk `blobs/` `Vault` in `aethereal-chassis-headless`.

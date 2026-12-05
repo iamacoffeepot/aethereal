@@ -57,6 +57,7 @@ impl JournalDirectory {
     #[must_use]
     pub fn new(settings: &JournalSettings) -> Self {
         let root = PathBuf::from(&settings.root);
+        let sync = settings.sync;
         // Whether the writer has opened the journal. An atomic, as it crosses from the writer's thread to the readers'
         // and no mail connects them: the writer stores it `Release` once it holds the lock and has set up WAL and the
         // tables, and a reader loads it `Acquire` before it opens a connection, so a read asked before the journal is
@@ -74,7 +75,7 @@ impl JournalDirectory {
         let writer = BlockingPool::with_state(
             "aethereal-mobius-journal-writer",
             NonZeroUsize::MIN,
-            move || Writer::new(root.clone(), Arc::clone(&opened)),
+            move || Writer::new(root.clone(), sync, Arc::clone(&opened)),
             Writer::run,
         );
 

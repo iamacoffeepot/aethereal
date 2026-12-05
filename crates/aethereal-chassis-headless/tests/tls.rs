@@ -1042,6 +1042,7 @@ fn a_wasm_program_fetches_over_https_with_a_secret_it_never_sees_and_none_out_of
         most_artifact_bytes: 1 << 24,
         most_batch_events: 64,
         most_read_entries: 64,
+        ..JournalSettings::default()
     };
     let driver = DriverSettings { most_concurrent_runs: 2, memory_limit_bytes: 16 << 20, ..DriverSettings::default() };
     let http = HttpSettings::default();

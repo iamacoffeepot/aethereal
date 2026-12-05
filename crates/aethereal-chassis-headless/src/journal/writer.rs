@@ -3,13 +3,14 @@
 #![allow(clippy::disallowed_methods, reason = "the native host's journal owns its directory on disk (ADR-0063)")]
 
 use super::blobs::Blobs;
-use super::tables::{DATABASE, LOCK, TABLES, head, plain, sql};
+use super::tables::{DATABASE, INLINE_BLOB_LIMIT_BYTES, LOCK, TABLES, head, plain, sql};
 use crate::blocking::Deliver;
 use aethereal_data::{Digest, KindId, KindKey, to_bytes};
 use aethereal_mobius_journal::{
-    Cause, Decision, Entry, Kept, KindSchema, Seq, StagedArtifact, StagedEvent, Unkept, framing,
+    Cause, Decision, Entry, JournalSync, Kept, KindSchema, Seq, StagedArtifact, StagedEvent, Unkept, framing,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -36,6 +37,7 @@ pub enum WriteWork {
 /// whether it holds the journal open.
 pub struct Writer {
     root: PathBuf,
+    sync: JournalSync,
     opened: Arc<AtomicBool>,
     state: WriterState,
 }
@@ -54,12 +56,16 @@ struct OpenWriter {
     _lock: File,
     connection: Connection,
     blobs: Blobs,
+    /// The log's committed head, owned exclusively by this single writer thread.
+    head: Seq,
+    /// Kind ids already persisted in `schemas`, avoiding redundant serialization and `INSERT OR IGNORE` per append.
+    known_schemas: HashSet<KindId>,
 }
 
 impl Writer {
     /// The writer of the journal in `root`, closed, that sets `opened` once it has opened it.
-    pub fn new(root: PathBuf, opened: Arc<AtomicBool>) -> Self {
-        Self { root, opened, state: WriterState::Closed }
+    pub fn new(root: PathBuf, sync: JournalSync, opened: Arc<AtomicBool>) -> Self {
+        Self { root, sync, opened, state: WriterState::Closed }
     }
 
     /// Does `work`, and delivers what came of it.
@@ -81,15 +87,15 @@ impl Writer {
     /// Opens the journal unless it is open, answering the log's head, and lets the readers in once it is.
     fn open(&mut self) -> Result<Seq, Unkept> {
         if let WriterState::Open(open) = &self.state {
-            return head(&open.connection);
+            return Ok(open.head);
         }
 
-        let open = OpenWriter::open(&self.root)?;
-        let head = head(&open.connection)?;
+        let open = OpenWriter::open(&self.root, self.sync)?;
+        let current_head = open.head;
         self.state = WriterState::Open(open);
         self.opened.store(true, Ordering::Release);
 
-        Ok(head)
+        Ok(current_head)
     }
 
     /// The journal, open: refused before it is.
@@ -103,12 +109,12 @@ impl Writer {
 
 impl OpenWriter {
     /// Opens the journal in `root`, making what is not there: refused while another holds its lock.
-    fn open(root: &Path) -> Result<Self, Unkept> {
+    fn open(root: &Path, sync: JournalSync) -> Result<Self, Unkept> {
         fs::create_dir_all(root).map_err(|_| Unkept)?;
         let lock = File::options().read(true).write(true).create(true).truncate(false).open(root.join(LOCK));
         let lock = lock.map_err(|_| Unkept)?;
         lock.try_lock().map_err(|_| Unkept)?;
-        let blobs = Blobs::make(root).map_err(|_| Unkept)?;
+        let blobs = Blobs::make(root, sync).map_err(|_| Unkept)?;
         let connection = Connection::open(root.join(DATABASE)).map_err(|_| Unkept)?;
         let mode: String =
             connection.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0)).map_err(|_| Unkept)?;
@@ -116,25 +122,49 @@ impl OpenWriter {
             return Err(Unkept);
         }
 
-        connection.execute_batch("PRAGMA synchronous = FULL;").map_err(|_| Unkept)?;
+        let sync_pragma = match sync {
+            JournalSync::Normal => "PRAGMA synchronous = NORMAL;",
+            JournalSync::Full => "PRAGMA synchronous = FULL;",
+        };
+        connection
+            .execute_batch(&format!(
+                "{sync_pragma} PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16384; PRAGMA mmap_size = 268435456; PRAGMA busy_timeout = 5000;"
+            ))
+            .map_err(|_| Unkept)?;
         connection.execute_batch(TABLES).map_err(|_| Unkept)?;
+        let current_head = head(&connection)?;
+        let known_schemas = load_known_schemas(&connection)?;
 
-        Ok(Self { _lock: lock, connection, blobs })
+        Ok(Self { _lock: lock, connection, blobs, head: current_head, known_schemas })
     }
 
     /// Keeps the artifact of the kind `schema` describes whose plain bytes are `payload`, and the schema unless it
-    /// has it: its file first, then its record, answered fresh when the record is new.
+    /// has it: small artifacts are stored inline in the database transaction, larger ones are written to `blobs/` first,
+    /// answered fresh when the record is new.
     fn stage(&mut self, schema: &KindSchema, payload: &[u8], recorded_at_millis: u64) -> Result<Kept, Unkept> {
         let framed = framing::frame(schema.kind_id, payload);
         let digest = Digest::of(&framed);
-        self.blobs.write(digest, &framed)?;
-        let fresh = record_staged(&mut self.connection, schema, digest, framed.len(), recorded_at_millis)?;
+        let inline = if framed.len() <= INLINE_BLOB_LIMIT_BYTES {
+            Some(framed.as_slice())
+        } else {
+            self.blobs.write(digest, &framed)?;
+            None
+        };
+        let fresh = record_staged(
+            &mut self.connection,
+            &mut self.known_schemas,
+            schema,
+            digest,
+            framed.len(),
+            inline,
+            recorded_at_millis,
+        )?;
 
         Ok(Kept { digest, fresh })
     }
 
-    /// Appends `events` after `expect_head` with `artifacts` and `schemas`: the artifacts' files first, then the one
-    /// transaction that records them with the entries.
+    /// Appends `events` after `expect_head` with `artifacts` and `schemas`: large artifacts' files first, then the one
+    /// transaction that records them (and inline small artifacts) with the entries.
     fn append(
         &mut self,
         expect_head: Seq,
@@ -143,36 +173,80 @@ impl OpenWriter {
         artifacts: &[StagedArtifact],
         schemas: &[KindSchema],
     ) -> Result<Decision, Unkept> {
+        if self.head.value() != expect_head.value() {
+            return Ok(Decision::HeadMoved { actual: self.head });
+        }
         for artifact in artifacts {
-            self.blobs.write(artifact.reference().digest(), &artifact.framed())?;
+            let size_bytes = framing::PREFIX_BYTES + artifact.payload().len();
+            if size_bytes > INLINE_BLOB_LIMIT_BYTES {
+                self.blobs.write(artifact.reference().digest(), &artifact.framed())?;
+            }
         }
 
-        record_appended(&mut self.connection, expect_head, recorded_at_millis, events, artifacts, schemas)
+        let decision = record_appended(
+            &mut self.connection,
+            &mut self.known_schemas,
+            expect_head,
+            recorded_at_millis,
+            events,
+            artifacts,
+            schemas,
+        )?;
+        if let Decision::Committed { head: next_head, .. } = decision {
+            self.head = next_head;
+        }
+
+        Ok(decision)
     }
+}
+
+/// Loads all already-recorded `KindId`s from `schemas` once when opening the writer.
+fn load_known_schemas(connection: &Connection) -> Result<HashSet<KindId>, Unkept> {
+    let mut statement = connection.prepare("SELECT kind_id FROM schemas").map_err(|_| Unkept)?;
+    let rows = statement.query_map([], |row| row.get::<_, Vec<u8>>(0)).map_err(|_| Unkept)?;
+    let mut known = HashSet::new();
+    for row in rows {
+        let bytes = row.map_err(|_| Unkept)?;
+        known.insert(plain::<KindId>(&bytes)?);
+    }
+
+    Ok(known)
 }
 
 /// Records the artifact `digest` names, `size_bytes` of the kind `schema` describes, whose file is written, and the
 /// schema unless it is kept, through `writer`: answers whether the artifact was not kept before.
 fn record_staged(
     writer: &mut Connection,
+    known_schemas: &mut HashSet<KindId>,
     schema: &KindSchema,
     digest: Digest,
     size_bytes: usize,
+    inline: Option<&[u8]>,
     recorded_at_millis: u64,
 ) -> Result<bool, Unkept> {
     let staging = writer.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| Unkept)?;
-    keep_schema(&staging, schema)?;
+    let new_schema = !known_schemas.contains(&schema.kind_id);
+    if new_schema {
+        keep_schema(&staging, schema)?;
+    }
     let fresh = keep_artifact(&staging, digest, schema.kind_key, schema.kind_id, size_bytes, recorded_at_millis)?;
+    if fresh && let Some(bytes) = inline {
+        keep_inline_blob(&staging, digest, bytes)?;
+    }
     staging.commit().map_err(|_| Unkept)?;
+    if new_schema {
+        known_schemas.insert(schema.kind_id);
+    }
 
     Ok(fresh)
 }
 
 /// Records `events` after `expect_head` with `artifacts` and `schemas`, whose files are written, through `writer`: one
-/// transaction that checks the head, keeps the schemas and the artifacts' records, checks the citations and the
-/// causes, and keeps the entries, committed whole or rolled back whole as it is dropped.
+/// transaction that keeps unseen schemas and the artifacts' records, checks the citations and the causes, and keeps
+/// the entries, committed whole or rolled back whole as it is dropped.
 fn record_appended(
     writer: &mut Connection,
+    known_schemas: &mut HashSet<KindId>,
     expect_head: Seq,
     recorded_at_millis: u64,
     events: Vec<StagedEvent>,
@@ -180,19 +254,21 @@ fn record_appended(
     schemas: &[KindSchema],
 ) -> Result<Decision, Unkept> {
     let appending = writer.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| Unkept)?;
-    let actual = head(&appending)?;
-    if actual.value() != expect_head.value() {
-        return Ok(Decision::HeadMoved { actual });
-    }
-
+    let mut added_schemas = Vec::new();
     for schema in schemas {
-        keep_schema(&appending, schema)?;
+        if !known_schemas.contains(&schema.kind_id) {
+            keep_schema(&appending, schema)?;
+            added_schemas.push(schema.kind_id);
+        }
     }
     for artifact in artifacts {
         let reference = artifact.reference();
         let size_bytes = framing::PREFIX_BYTES + artifact.payload().len();
         let (kind_key, kind_id) = (reference.kind_key(), reference.kind_id());
-        keep_artifact(&appending, reference.digest(), kind_key, kind_id, size_bytes, recorded_at_millis)?;
+        let fresh = keep_artifact(&appending, reference.digest(), kind_key, kind_id, size_bytes, recorded_at_millis)?;
+        if fresh && size_bytes <= INLINE_BLOB_LIMIT_BYTES {
+            keep_inline_blob(&appending, reference.digest(), &artifact.framed())?;
+        }
     }
 
     let refused = unheld(&appending, &events, artifacts)?.or_else(|| uncaused(&events, expect_head));
@@ -206,6 +282,7 @@ fn record_appended(
         keep_entry(&appending, &event.into_entry(head, recorded_at_millis))?;
     }
     appending.commit().map_err(|_| Unkept)?;
+    known_schemas.extend(added_schemas);
     let first = expect_head.next().ok_or(Unkept)?;
 
     Ok(Decision::Committed { first, head })
@@ -214,16 +291,16 @@ fn record_appended(
 /// Keeps `schema` unless one of its kind is kept.
 fn keep_schema(keeping: &Transaction<'_>, schema: &KindSchema) -> Result<(), Unkept> {
     let schema_bytes = to_bytes(&schema.schema).map_err(|_| Unkept)?;
-    keeping
-        .execute(
-            "INSERT OR IGNORE INTO schemas (kind_id, kind_key, kind_name, schema_bytes) VALUES (?1, ?2, ?3, ?4)",
-            params![
-                &schema.kind_id.plain_bytes()[..],
-                &schema.kind_key.plain_bytes()[..],
-                schema.name.as_str(),
-                schema_bytes
-            ],
-        )
+    let mut statement = keeping
+        .prepare("INSERT OR IGNORE INTO schemas (kind_id, kind_key, kind_name, schema_bytes) VALUES (?1, ?2, ?3, ?4)")
+        .map_err(|_| Unkept)?;
+    statement
+        .execute(params![
+            &schema.kind_id.plain_bytes()[..],
+            &schema.kind_key.plain_bytes()[..],
+            schema.name.as_str(),
+            schema_bytes
+        ])
         .map_err(|_| Unkept)?;
 
     Ok(())
@@ -239,21 +316,31 @@ fn keep_artifact(
     recorded_at_millis: u64,
 ) -> Result<bool, Unkept> {
     let size_bytes = i64::try_from(size_bytes).map_err(|_| Unkept)?;
-    let inserted = keeping
-        .execute(
-            "INSERT OR IGNORE INTO artifacts (digest, kind_key, kind_id, size_bytes, recorded_at_millis) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                &digest.bytes()[..],
-                &kind_key.plain_bytes()[..],
-                &kind_id.plain_bytes()[..],
-                size_bytes,
-                sql(recorded_at_millis)?
-            ],
+    let mut statement = keeping
+        .prepare(
+            "INSERT OR IGNORE INTO artifacts (digest, kind_key, kind_id, size_bytes, recorded_at_millis) VALUES (?1, ?2, ?3, ?4, ?5)",
         )
+        .map_err(|_| Unkept)?;
+    let inserted = statement
+        .execute(params![
+            &digest.bytes()[..],
+            &kind_key.plain_bytes()[..],
+            &kind_id.plain_bytes()[..],
+            size_bytes,
+            sql(recorded_at_millis)?
+        ])
         .map_err(|_| Unkept)?;
 
     Ok(inserted == 1)
+}
+
+/// Keeps the framed bytes of a small artifact inline in `artifact_blobs`.
+fn keep_inline_blob(keeping: &Transaction<'_>, digest: Digest, framed: &[u8]) -> Result<(), Unkept> {
+    let mut statement =
+        keeping.prepare("INSERT OR IGNORE INTO artifact_blobs (digest, data) VALUES (?1, ?2)").map_err(|_| Unkept)?;
+    statement.execute(params![&digest.bytes()[..], framed]).map_err(|_| Unkept)?;
+
+    Ok(())
 }
 
 /// The first citation of `events`, then of `artifacts`, whose artifact is not kept, or is kept as another kind. The
@@ -263,8 +350,14 @@ fn unheld(
     events: &[StagedEvent],
     artifacts: &[StagedArtifact],
 ) -> Result<Option<Decision>, Unkept> {
-    let cited =
-        events.iter().flat_map(StagedEvent::citations).chain(artifacts.iter().flat_map(StagedArtifact::citations));
+    let mut cited = events
+        .iter()
+        .flat_map(StagedEvent::citations)
+        .chain(artifacts.iter().flat_map(StagedArtifact::citations))
+        .peekable();
+    if cited.peek().is_none() {
+        return Ok(None);
+    }
     let mut statement = checking.prepare("SELECT kind_id FROM artifacts WHERE digest = ?1").map_err(|_| Unkept)?;
     for &target in cited {
         let kept = statement
@@ -299,20 +392,24 @@ fn keep_entry(keeping: &Transaction<'_>, entry: &Entry) -> Result<(), Unkept> {
         Cause::Seed => None,
         Cause::Entry(cause) => Some(sql(cause.value())?),
     };
-    keeping
-        .execute(
-            "INSERT INTO entries (seq, kind_key, kind_id, cause_seq, recorded_at_millis, payload) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                seq,
-                &entry.kind_key.plain_bytes()[..],
-                &entry.kind_id.plain_bytes()[..],
-                cause_seq,
-                sql(entry.recorded_at_millis)?,
-                &entry.payload[..]
-            ],
+    let mut inserting = keeping
+        .prepare(
+            "INSERT INTO entries (seq, kind_key, kind_id, cause_seq, recorded_at_millis, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         )
         .map_err(|_| Unkept)?;
+    inserting
+        .execute(params![
+            seq,
+            &entry.kind_key.plain_bytes()[..],
+            &entry.kind_id.plain_bytes()[..],
+            cause_seq,
+            sql(entry.recorded_at_millis)?,
+            &entry.payload[..]
+        ])
+        .map_err(|_| Unkept)?;
+    if entry.citations.is_empty() {
+        return Ok(());
+    }
     let mut citing = keeping
         .prepare("INSERT INTO entry_citations (seq, ordinal, kind_key, kind_id, digest) VALUES (?1, ?2, ?3, ?4, ?5)")
         .map_err(|_| Unkept)?;

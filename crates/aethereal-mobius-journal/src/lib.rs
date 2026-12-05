@@ -51,8 +51,8 @@ pub use actor::memory;
 #[cfg(feature = "actor")]
 pub use actor::{
     Advanced, Append, Appended, ArtifactRead, Decision, EntriesRead, EntryPage, Found, GetHead, HeadIs, Journal,
-    JournalConfig, JournalSettings, Kept, Listen, ReadArtifact, ReadEntries, ReadSchema, SchemaRead, Stage,
-    StagePayload, Staged, Stored, Unkept, Unopened, Vault, VaultAppending, VaultDescribing, VaultFetching,
+    JournalConfig, JournalSettings, JournalSync, Kept, Listen, ReadArtifact, ReadEntries, ReadSchema, SchemaRead,
+    Stage, StagePayload, Staged, Stored, Unkept, Unopened, Vault, VaultAppending, VaultDescribing, VaultFetching,
     VaultKeeping, VaultOpening, VaultPaging,
 };
 pub use batch::{Batch, StagedArtifact, StagedEvent};

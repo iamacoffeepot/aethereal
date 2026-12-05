@@ -3,6 +3,19 @@
 use aethereal_data::Plain;
 use alloc::string::String;
 
+/// How aggressively the native vault syncs commits to disk (ADR-0063).
+#[derive(Plain, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[kind(name = "mobius.journal.sync")]
+pub enum JournalSync {
+    /// WAL `PRAGMA synchronous = NORMAL`: full ACID and process-crash durability with zero DB corruption on power
+    /// loss, syncing to storage on WAL checkpoints rather than every commit.
+    #[default]
+    Normal,
+    /// WAL `PRAGMA synchronous = FULL` plus per-blob `sync_all` and directory syncs: every acknowledged commit
+    /// survives sudden OS power loss at the cost of physical fsync latency per commit.
+    Full,
+}
+
 /// The journal's section, `journal`: where its host keeps it, and its bounds (ADR-0063).
 #[derive(Plain, Debug, Clone, PartialEq, Eq)]
 #[kind(name = "mobius.journal.settings")]
@@ -20,6 +33,9 @@ pub struct JournalSettings {
     /// The most entries one read of the log answers with.
     #[flag]
     pub most_read_entries: u32,
+    /// Durability mode for the native vault: `normal` (WAL checkpoint sync, default) or `full` (per-commit fsync).
+    #[flag]
+    pub sync: JournalSync,
 }
 
 impl Default for JournalSettings {
@@ -29,6 +45,7 @@ impl Default for JournalSettings {
             most_artifact_bytes: 64 << 20,
             most_batch_events: 1024,
             most_read_entries: 1024,
+            sync: JournalSync::Normal,
         }
     }
 }
