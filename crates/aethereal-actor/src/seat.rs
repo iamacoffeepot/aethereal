@@ -69,6 +69,8 @@ pub struct Seats {
     room: usize,
     /// The seats in other parts set aside for the children past its room, taken last first.
     aside: Vec<SeatNumber>,
+    /// How many children fell back to this part's own seats in this step after its `aside` ran empty.
+    overflow: usize,
     /// Who gives the seats: the part, or the host of a guest, whose seats are its part's (ADR-0015).
     giver: Giver,
 }
@@ -89,13 +91,29 @@ impl Seats {
     /// no room until a step gives it some.
     #[must_use]
     pub fn of_part(first: u64, stride: u64) -> Self {
-        Self { free: Vec::new(), next: vec![first], stride, room: 0, aside: Vec::new(), giver: Giver::Part }
+        Self {
+            free: Vec::new(),
+            next: vec![first],
+            stride,
+            room: 0,
+            aside: Vec::new(),
+            overflow: 0,
+            giver: Giver::Part,
+        }
     }
 
     /// No free seat, and new numbers from zero, with room for every child: the seats of an engine kept in one part.
     #[must_use]
     pub fn one_part() -> Self {
-        Self { free: Vec::new(), next: vec![0], stride: 1, room: usize::MAX, aside: Vec::new(), giver: Giver::Part }
+        Self {
+            free: Vec::new(),
+            next: vec![0],
+            stride: 1,
+            room: usize::MAX,
+            aside: Vec::new(),
+            overflow: 0,
+            giver: Giver::Part,
+        }
     }
 
     /// Seats a guest's host gives, from the seats of the part its actor sits in: `take` asks it for one, and
@@ -119,9 +137,17 @@ impl Seats {
         seat.number() % stride == self.next[0] % stride
     }
 
-    /// Gives the part room for `room` children in its own seats, for the step beginning.
+    /// Gives the part room for `room` children in its own seats, for the step beginning, clearing the previous step's
+    /// overflow count.
     pub const fn make_room(&mut self, room: usize) {
         self.room = room;
+        self.overflow = 0;
+    }
+
+    /// How many children fell back to this part's own seats in the step after its `aside` ran empty.
+    #[must_use]
+    pub const fn overflow(&self) -> usize {
+        self.overflow
     }
 
     /// Sets `seat`, in another part, aside for a child past the part's room.
@@ -200,6 +226,7 @@ impl Seats {
             return seat;
         }
         let Some(next) = self.next.iter_mut().skip(1).min() else {
+            self.overflow += 1;
             return self.own();
         };
         let seat = SeatNumber(*next);

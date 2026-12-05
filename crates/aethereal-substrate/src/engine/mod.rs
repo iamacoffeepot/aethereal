@@ -126,6 +126,9 @@ pub struct Engine {
     /// The seats each part gives the children its turns spawn: its own free seats and new numbers, and those set
     /// aside for it in other parts (ADR-0013).
     seats: Vec<Seats>,
+    /// How many seats in other parts each part keeps set aside: starts at [`ASIDE`] and grows up to [`MOST_ASIDE`]
+    /// when a step's spawns exhaust it.
+    aside: Vec<usize>,
     /// How many actors sit in each part.
     seated: Vec<usize>,
     /// How many actors sit in all the parts.
@@ -447,6 +450,7 @@ impl Engine {
             guests: Arc::new(NoGuests),
             links: Arc::default(),
             seats: (0..parts.get()).map(|part| Seats::of_part(new_seat(part), new_seat(parts.get()))).collect(),
+            aside: vec![ASIDE; parts.get()],
             seated: vec![0; parts.get()],
             actors_seated: 0,
             expected: vec![0; parts.get()],
@@ -712,6 +716,9 @@ pub const MOST_FLUSH_STEPS: NonZeroU32 = NonZeroU32::MIN.saturating_add(63);
 
 /// How many seats in other parts a part is given in each step it runs, for its children past its room.
 const ASIDE: usize = 8;
+
+/// The most seats in other parts one part keeps set aside after adapting to burst spawns.
+const MOST_ASIDE: usize = 256;
 
 /// How many requests' room an actor's table of the requests it holds, or waits on, keeps once it is emptied: as many
 /// as a busy actor keeps out at once (each `savina` asker keeps 64), in a few kilobytes, so an actor that holds no
