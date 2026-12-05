@@ -1,0 +1,25 @@
+[package]
+name = "aethereal-secrets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The secrets capability: names, scopes, and policies of secrets, the host's store that lends their bytes only inside a closure, and the root that lists them and takes writes from listed native admins, with no cryptography of its own (ADR-0067)"
+
+[dependencies]
+aethereal-actor = { path = "../aethereal-actor" }
+aethereal-data = { path = "../aethereal-data" }
+# Secret bytes are wiped as they are dropped. With `alloc` alone it adds no crate, and builds for wasm32.
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
+
+[features]
+# A store that keeps secrets in memory, for the tests of crates that run the root over one: in this crate's own tests
+# too.
+memory = []
+
+[dev-dependencies]
+# The tests run the root on a bare engine whose jobs run inline over an in-memory store (ADR-0036).
+aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
+
+[lints]
+workspace = true

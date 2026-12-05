@@ -7,6 +7,9 @@
 # ADR-0032: an actor reads and writes files only through `Files`, which checks what it is asked and runs the work as a
 # job on the host. The `std::fs` calls below compile for every target, and a wasm32 host has no file system for them.
 #
+# ADR-0067: a secret's bytes leave the host's store only inside the closure `use_secret` lends them to. Each call is a
+# boundary where they go on to a service outside, so each is written only where it has been reviewed.
+#
 # A host crate that owns the real clock, the real threads, or the real disk, and a tool, build script, example, or test
 # that runs outside the engine, carries a scoped `#[allow(clippy::disallowed_methods, reason = "...")]`.
 disallowed-methods = [
@@ -37,4 +40,5 @@ disallowed-methods = [
     { path = "std::fs::File::create_new", reason = "file I/O goes through Files (ADR-0032); if Files cannot do it, add the verb there" },
     { path = "std::fs::File::options", reason = "file I/O goes through Files (ADR-0032); if Files cannot do it, add the verb there" },
     { path = "std::fs::OpenOptions::new", reason = "file I/O goes through Files (ADR-0032); if Files cannot do it, add the verb there" },
+    { path = "aethereal_secrets::SecretStore::use_secret", reason = "raw secret bytes may only be borrowed at audited outbound capability boundaries (ADR-0067)" },
 ]
