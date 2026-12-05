@@ -12,11 +12,11 @@ mod convert;
 mod tests;
 
 use crate::{Client, Connect, Connected, Fetch, Fetched, Http, Outgoing, SecretAuth};
-use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Held, Turn, actor, path};
-use aethereal_data::{Bound, Kind, KindId, Plain, to_bytes};
+use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Guard, Held, NativeActor, Turn, actor, path};
+use aethereal_data::{Bound, KindId, Plain};
 use aethereal_program::{
-    Driver, EffectCall, EffectHandled, EffectResult, HandleEffect, HttpsOutcome, HttpsRequest, RegisterCapability,
-    unpack,
+    Driver, EffectDecodeError, EffectHandled, HandleEffect, HttpsOutcome, HttpsRequest, RegisterCapability,
+    decode_effect_request, encode_effect_reply,
 };
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_tcp::Shut;
@@ -95,23 +95,21 @@ impl HttpsEffects {
         Ok(Self { serving: BTreeMap::new(), next: 0 })
     }
 
-    /// An effect the driver relays: a request it checks whole and then dials for, or refuses.
+    /// An effect the driver relays: a request it checks whole and then dials for, or refuses. Only the program's own
+    /// driver is admitted: a guest that names the driver's type, or any other actor, would otherwise have the host's
+    /// secrets sent where it asks.
     #[request]
     fn handle_effect(
         &mut self,
         effect: HandleEffect,
-        turn: &mut Turn<'_, Self>,
+        turn: &mut Turn<'_, Self, NativeActor<Driver>>,
     ) -> Result<aethereal_actor::Reply<EffectHandled>, Fault> {
-        let Ok(call) = unpack::<EffectCall>(turn.read(&effect.call)) else {
-            return Ok(Self::failed("the effect's call does not read", turn));
-        };
-        let is_key = call.kind_key == HttpsRequest::KEY;
-        let is_id = call.kind_id == KindId::of::<HttpsRequest>();
-        if !(is_key && is_id) {
-            return Ok(Self::denied("the effect is not an HTTPS request", turn));
-        }
-        let Ok(request) = unpack::<HttpsRequest>(&call.payload) else {
-            return Ok(Self::failed("the HTTPS request does not read", turn));
+        let request = match decode_effect_request::<HttpsRequest>(turn.read(&effect.call)) {
+            Ok(request) => request,
+            Err(EffectDecodeError::WrongKind { .. }) => {
+                return Ok(Self::denied("the effect is not an HTTPS request", turn));
+            }
+            Err(EffectDecodeError::Unreadable(_)) => return Ok(Self::failed("the effect's call does not read", turn)),
         };
 
         let checked = match convert::request(&request) {
@@ -196,9 +194,9 @@ impl HttpsEffects {
     }
 
     /// Answers the effect asked in this turn with `outcome`.
-    fn replied(
+    fn replied<G: Guard<Self>>(
         outcome: &HttpsOutcome,
-        turn: &mut Turn<'_, Self>,
+        turn: &mut Turn<'_, Self, G>,
     ) -> Result<aethereal_actor::Reply<EffectHandled>, Fault> {
         let Some(handled) = Self::handled(outcome, turn)? else {
             return Ok(Self::let_go(turn));
@@ -208,13 +206,11 @@ impl HttpsEffects {
     }
 
     /// The driver's answer that hands the run `outcome`: none when the engine has no room for it.
-    fn handled(outcome: &HttpsOutcome, turn: &mut Turn<'_, Self>) -> Result<Option<EffectHandled>, Fault> {
-        let result = EffectResult {
-            kind_key: HttpsOutcome::KEY,
-            kind_id: KindId::of::<HttpsOutcome>(),
-            payload: to_bytes(outcome)?,
-        };
-        let Ok(reply) = turn.put(to_bytes(&result)?) else {
+    fn handled<G: Guard<Self>>(
+        outcome: &HttpsOutcome,
+        turn: &mut Turn<'_, Self, G>,
+    ) -> Result<Option<EffectHandled>, Fault> {
+        let Ok(reply) = turn.put(encode_effect_reply::<HttpsRequest>(outcome)?) else {
             return Ok(None);
         };
 
@@ -222,7 +218,7 @@ impl HttpsEffects {
     }
 
     /// Refuses the effect asked in this turn, as `detail` says: the run fails as a disallowed effect.
-    fn denied(detail: &str, turn: &mut Turn<'_, Self>) -> aethereal_actor::Reply<EffectHandled> {
+    fn denied<G: Guard<Self>>(detail: &str, turn: &mut Turn<'_, Self, G>) -> aethereal_actor::Reply<EffectHandled> {
         let Ok(detail) = turn.put_utf8_owned(String::from(detail)) else {
             return Self::let_go(turn);
         };
@@ -231,7 +227,7 @@ impl HttpsEffects {
     }
 
     /// Fails the effect asked in this turn, as `detail` says: the run fails.
-    fn failed(detail: &str, turn: &mut Turn<'_, Self>) -> aethereal_actor::Reply<EffectHandled> {
+    fn failed<G: Guard<Self>>(detail: &str, turn: &mut Turn<'_, Self, G>) -> aethereal_actor::Reply<EffectHandled> {
         let Ok(detail) = turn.put_utf8_owned(String::from(detail)) else {
             return Self::let_go(turn);
         };
@@ -241,7 +237,7 @@ impl HttpsEffects {
 
     /// Lets the effect asked in this turn go unanswered, as the engine has no room for what would answer it: the
     /// driver fails its run, as it does a run whose handler did not answer.
-    fn let_go(turn: &mut Turn<'_, Self>) -> aethereal_actor::Reply<EffectHandled> {
+    fn let_go<G: Guard<Self>>(turn: &mut Turn<'_, Self, G>) -> aethereal_actor::Reply<EffectHandled> {
         let (held, later) = turn.hold();
         drop(held);
 

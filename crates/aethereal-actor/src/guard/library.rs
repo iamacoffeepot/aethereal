@@ -25,6 +25,11 @@ pub struct Child<T>(PhantomData<fn() -> T>);
 /// form of a subscription, handed the subscriber as the reference it keeps.
 pub struct Speaks<P>(PhantomData<fn() -> P>);
 
+/// An actor of type `T` as the program's own code declares it: never a guest that names `T`'s id, the outside, or the
+/// engine, as [`Sender::native_actor`] says. A send names it as it does [`ActorRef<T>`], which it hands on, so a native
+/// send of a type the handler does not admit stops at its call (ADR-0059).
+pub struct NativeActor<T>(PhantomData<fn() -> T>);
+
 impl<A> Guard<A> for Anyone {
     type Sent = ErasedActorRef;
 }
@@ -73,6 +78,16 @@ impl<A, P: Listed + 'static> Guard<A> for Speaks<P> {
 impl<A, K, P: Listed + 'static> Checks<A, K> for Speaks<P> {
     fn admits(_: &A, _: &K, sender: &Sender<'_>) -> Option<ProtocolRef<P>> {
         ProtocolRef::<P>::from_sender(sender)
+    }
+}
+
+impl<A, T: Actor> Guard<A> for NativeActor<T> {
+    type Sent = ActorRef<T>;
+}
+
+impl<A, K, T: Actor> Checks<A, K> for NativeActor<T> {
+    fn admits(_: &A, _: &K, sender: &Sender<'_>) -> Option<ActorRef<T>> {
+        sender.native_actor::<T>()
     }
 }
 

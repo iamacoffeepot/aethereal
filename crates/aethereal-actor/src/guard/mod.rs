@@ -17,7 +17,7 @@ mod sender;
 mod tests;
 
 pub use call::{Admits, CasesSentBy, SentBy};
-pub use library::{Anyone, Child, Itself, Parent, Speaks};
+pub use library::{Anyone, Child, Itself, NativeActor, Parent, Speaks};
 pub use sender::{Sender, SenderType};
 
 use aethereal_data::KindId;

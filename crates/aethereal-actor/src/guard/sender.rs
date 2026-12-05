@@ -135,6 +135,17 @@ impl<'t> Sender<'t> {
         self.sent_as.is(KindId::of::<T>()).then(|| ActorRef::new(self.source))
     }
 
+    /// It, when it sent the mail as an actor of type `T` as the program's own code declares it: the check of
+    /// [`NativeActor`](super::NativeActor).
+    ///
+    /// Where [`Self::actor`] compares the type's id alone, this admits only what [`Self::is_native_actor`] does: never
+    /// a guest whose section declares `T`'s name and state's layout, so its id, nor the outside stamped with that id
+    /// (ADR-0036), nor mail the engine sent. A guest's own guard answers it `None` for every sender.
+    #[must_use]
+    pub fn native_actor<T: Actor>(&self) -> Option<ActorRef<T>> {
+        self.is_native_actor(KindId::of::<T>()).then(|| ActorRef::new(self.source))
+    }
+
     /// It, when the type it sent the mail as keeps every kind of `P`, with the answer `P` carries for it, as a cast
     /// reads it (ADR-0016). A proof that answers relies on the sender for what `P` takes, as a cast does (ADR-0054).
     #[must_use]

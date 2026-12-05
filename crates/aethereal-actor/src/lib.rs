@@ -101,7 +101,9 @@ pub use fault::{Fault, Unreadable, Unwritable};
 #[cfg(feature = "std")]
 #[cfg(feature = "std")]
 pub use group::unkept;
-pub use guard::{Admits, Anyone, Checks, Guard, Itself, Sender, SenderType, SenderTypes, Sent, SentBy, Speaks};
+pub use guard::{
+    Admits, Anyone, Checks, Guard, Itself, NativeActor, Sender, SenderType, SenderTypes, Sent, SentBy, Speaks,
+};
 pub use guests::{Birth, CompiledCode, Defers, Guests, Link, Links, NoDefers, NoGuests, Unfit};
 pub use guests::{Config, config_bytes};
 #[cfg(feature = "std")]
