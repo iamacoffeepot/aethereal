@@ -1,25 +1,25 @@
-//! The reactor executor: reactor modules compiled once and kept, and each reaction run in an instance of its own,
-//! handed to the root to own between its steps as a [`SuspendedReaction`] (ADR-0065, §6).
+//! The reactor executor: reactor modules compiled once on the compute runner into a shareable [`ReactorBundleCode`],
+//! and each reaction instantiated directly on actor worker threads in an isolated store owned between reads and queries
+//! as a [`SuspendedReaction`] (ADR-0065, §6).
 
 use super::bundle::{REACT_RESUME, REACT_START, REACTOR, Reactors, compile_reactors};
 use crate::wasm::{Allocation, Boundary, Halt, HaltReason, Modules, Unstarted, engine, memory_bound};
 use aethereal_data::{Digest, Plain};
 use aethereal_reactor::{
-    ReactionLimits, ReactorExecutionStep, ReactorExecutor, ReactorFaultReason, ReactorResume, ReactorSettings,
-    ReactorStart, ReactorStep, SuspendedReaction, SuspendedReactor,
+    CompiledReactorBundle, ReactionLimits, ReactorBundleCode, ReactorExecutionStep, ReactorExecutor,
+    ReactorFaultReason, ReactorResume, ReactorSettings, ReactorStart, ReactorStep, SuspendedReaction, SuspendedReactor,
 };
 use std::num::NonZeroUsize;
 use wasmtime::{Engine, TypedFunc};
 
 /// The instances, memories, and tables the pool holds for each reaction the root keeps in flight: a suspended reaction
-/// the root lets go is dropped as its turn ends, or with the answer of a job it no longer waits on, which may come
-/// after the root's next reaction starts.
+/// a child actor lets go is dropped as its turn ends, which may overlap briefly with the next reaction starting.
 const SLOTS_PER_REACTION: u32 = 2;
 
 /// The native executor of reactors (ADR-0065): a wasmtime engine of its own that burns fuel and takes each reaction's
 /// instance from a pool, and the reactor modules it compiled, kept by their bundle's digest with the manifest each
-/// declares. A reaction it suspends it hands back as a [`SuspendedReaction`], its store with it, which the root owns:
-/// the executor keeps no reaction.
+/// declares. Each compiled bundle is handed out as a shareable [`ReactorBundleCode`] resource so reaction child actors
+/// instantiate and step their isolated stores directly on worker threads.
 pub struct WasmReactorExecutor {
     engine: Engine,
     /// The reactor modules compiled, by their bundle's digest.
@@ -31,7 +31,7 @@ pub struct WasmReactorExecutor {
 
 impl WasmReactorExecutor {
     /// An executor sized from `settings`: a pool of instances for `most_concurrent_reactions` reactions in flight, the
-    /// most the root runs or holds suspended at once, each memory of at most `reactor_memory_limit_bytes`, and room for
+    /// most the root runs at once, each memory of at most `reactor_memory_limit_bytes`, and room for
     /// `most_compiled_bundles` modules. Each memory reserves only what it may grow to, so the pool's reservation is its
     /// slots times `reactor_memory_limit_bytes`.
     ///
@@ -49,31 +49,41 @@ impl WasmReactorExecutor {
 }
 
 impl ReactorExecutor for WasmReactorExecutor {
-    fn start(
-        &self,
-        bundle_digest: Digest,
-        bundle_wasm: &[u8],
-        request: ReactorStart,
-        limits: ReactionLimits,
-    ) -> ReactorExecutionStep {
-        let compiled = self.modules.compiled(bundle_digest, bundle_wasm, |wasm| compile_reactors(&self.engine, wasm));
-        let reactors = match compiled {
-            Ok(reactors) => reactors,
-            Err(detail) => return ReactorExecutionStep::Fault { reason: ReactorFaultReason::BundleInvalid, detail },
-        };
-        if !reactors.declares(&request.name) {
+    fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<ReactorBundleCode, String> {
+        let reactors =
+            self.modules.compiled(bundle_digest, bundle_wasm, |wasm| compile_reactors(&self.engine, wasm))?;
+
+        Ok(ReactorBundleCode::new(WasmReactorBundle {
+            engine: self.engine.clone(),
+            reactors,
+            most_memory_bytes: self.most_memory_bytes,
+        }))
+    }
+}
+
+/// A compiled reactor bundle paired with its engine and memory bound, ready to instantiate reactions on worker threads.
+struct WasmReactorBundle {
+    engine: Engine,
+    reactors: Reactors,
+    most_memory_bytes: usize,
+}
+
+impl CompiledReactorBundle for WasmReactorBundle {
+    fn start(&self, request: ReactorStart, limits: ReactionLimits) -> ReactorExecutionStep {
+        if !self.reactors.declares(&request.name) {
             let detail = format!("the bundle declares no reactor {}", request.name);
             return ReactorExecutionStep::Fault { reason: ReactorFaultReason::UnknownReactor, detail };
         }
 
         // The reaction's fuel is given once, for all its steps.
         let most_memory_bytes = limits.memory_limit_bytes.min(self.most_memory_bytes);
-        let made = Boundary::new(&self.engine, reactors.module(), REACTOR, most_memory_bytes, limits.fuel_per_reaction)
-            .and_then(|mut boundary| {
-                let start = boundary.export(REACT_START)?;
-                let resume = boundary.export(REACT_RESUME)?;
-                Ok((start, WasmReaction { boundary, resume }))
-            });
+        let made =
+            Boundary::new(&self.engine, self.reactors.module(), REACTOR, most_memory_bytes, limits.fuel_per_reaction)
+                .and_then(|mut boundary| {
+                    let start = boundary.export(REACT_START)?;
+                    let resume = boundary.export(REACT_RESUME)?;
+                    Ok((start, WasmReaction { boundary, resume }))
+                });
         match made {
             Ok((start, reaction)) => reaction.advance(&start, &request),
             Err(halt) => fault(halt),
@@ -81,8 +91,8 @@ impl ReactorExecutor for WasmReactorExecutor {
     }
 }
 
-/// A reaction, suspended between its steps or about to take one: its instance, owned while it waits by the root, as a
-/// [`SuspendedReaction`] holding no thread, and dropped with it when the root lets it go.
+/// A reaction, suspended between its steps or about to take one: its instance, owned while it waits by its child actor
+/// as a [`SuspendedReaction`] holding no thread, and dropped immediately on completion or cancellation.
 struct WasmReaction {
     boundary: Boundary,
     resume: TypedFunc<u32, u64>,

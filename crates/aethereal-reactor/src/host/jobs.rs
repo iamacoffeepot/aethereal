@@ -1,22 +1,22 @@
-//! The jobs only views' runners and the reactors' root make: each an executor's work, run on the compute runner, so no
-//! step waits on a view or a reaction (ADR-0018, ADR-0065, §6).
+//! The jobs views' runners and the reactors' root make: each an executor's work, run on the compute runner (ADR-0018,
+//! ADR-0065, §6).
 //!
-//! A view's instance, a fold suspended at its read, and a suspended reaction travel as resources: a job hands each to
-//! its actor in its answer, and the actor gives it to the job that steps it next (ADR-0010). A fault's detail travels
-//! as a blob, cut to its bound inside the job, so no detail is too long for the mail that carries it.
+//! A view's instance and a fold suspended at its read travel as resources between its runner and the compute runner.
+//! Reactor bundles compile once on the compute runner into a shareable [`ReactorBundleCode`] resource; individual
+//! reactions then execute on actor worker threads without compute jobs. A fault's detail travels as a blob, cut to its
+//! bound inside the job, so no detail is too long for the mail that carries it.
 
 use super::executor::{
-    LiveQuery, OpenedView, ReactionLimits, ReactorExecutionStep, ReactorExecutor, ReactorNeed, SuspendedReaction,
-    SuspendedViewFold, ViewExecutor, ViewFolded, ViewInstance, ViewLimits,
+    LiveQuery, OpenedView, ReactorBundleCode, ReactorExecutor, SuspendedViewFold, ViewExecutor, ViewFolded,
+    ViewInstance, ViewLimits,
 };
 use crate::ViewQueryReply;
-use crate::{ReactorFaultReason, ReactorResume, ReactorStart, ViewFaultReason, ViewFoldResume, ViewName};
+use crate::{ReactorFaultReason, ViewFaultReason, ViewFoldResume, ViewName};
 use aethereal_actor::{Bytes, Fault, Given, Job, Runner, Running};
-use aethereal_data::{Bound, Budget, DecodeError, Digest, KindId, KindKey, Plain, from_bytes, to_bytes};
+use aethereal_data::{Bound, Budget, DecodeError, Digest, KindId, KindKey, Plain, from_bytes};
 use aethereal_journal::framing::BYTES_PER_WRITTEN;
 use aethereal_journal::{Entry, ErasedRef, Seq};
 use alloc::format;
-use alloc::string::String;
 use alloc::vec::Vec;
 
 /// Opens the view `name` of the bundle `bundle_wasm`, whose digest is `bundle_digest`.
@@ -103,48 +103,22 @@ pub enum Replied {
     Fault { detail: Bytes },
 }
 
-/// Starts a reaction of the reactor `start` names, plain bytes of a [`ReactorStart`], of the bundle `bundle_wasm`.
+/// Compiles the reactor bundle `bundle_wasm`, whose digest is `bundle_digest`, once on the compute runner.
 #[derive(Bound)]
-#[kind(name = "aether.reactor.start_reaction")]
-pub struct StartReaction {
+#[kind(name = "aether.reactor.compile_reactor_bundle")]
+pub struct CompileReactorBundle {
     pub bundle_digest: Digest,
     pub bundle_wasm: Bytes,
-    pub start: Bytes,
-    pub fuel_per_reaction: u64,
-    pub memory_limit_bytes: u64,
     pub most_fault_detail_bytes: u32,
 }
 
-/// Resumes the suspended reaction `run` with the answer to the step it yielded last.
+/// What compiling a reactor bundle came to, as mail carries it.
 #[derive(Bound)]
-#[kind(name = "aether.reactor.resume_reaction")]
-pub struct ResumeReaction {
-    pub run: Given<SuspendedReaction>,
-    pub input: ReactionResumed,
-    pub most_fault_detail_bytes: u32,
-}
-
-/// What a suspended reaction is resumed with, as mail carries it: a [`ReactorResume`] whose bytes travel as blobs.
-#[derive(Bound)]
-#[kind(name = "aether.reactor.reaction_resumed")]
-pub enum ReactionResumed {
-    /// The plain bytes of each artifact it read, in its order: none for one the journal lacks.
-    Artifacts(Vec<Option<Bytes>>),
-    /// Each view's answer to its queries, in its order.
-    Answers(Vec<Replied>),
-}
-
-/// What a step of a reaction came to, as mail carries it.
-#[derive(Bound)]
-#[kind(name = "aether.reactor.reacted")]
-pub enum Reacted {
-    /// The reaction finished: its [`Batch`](aethereal_journal::Batch) packed as plain data.
-    Done { batch: Bytes },
-    /// The reaction waits for these artifacts.
-    NeedRead { run: Given<SuspendedReaction>, targets: Vec<ErasedRef> },
-    /// The reaction waits for the answers to its queries: a `Vec<ViewQueryCall>` packed as plain data.
-    NeedQuery { run: Given<SuspendedReaction>, calls: Bytes },
-    /// The reaction failed: its detail's UTF-8 bytes as a blob, cut to its bound.
+#[kind(name = "aether.reactor.reactor_bundle_compiled")]
+pub enum ReactorBundleCompiled {
+    /// The compiled bundle, shareable across every reaction of this bundle.
+    Ready { code: Given<ReactorBundleCode> },
+    /// The bundle did not compile, or the host serves no reactor executor: its detail's UTF-8 bytes, cut to its bound.
     Fault { reason: ReactorFaultReason, detail: Bytes },
 }
 
@@ -233,62 +207,25 @@ impl Job for QueryInstance {
     }
 }
 
-impl Job for StartReaction {
+impl Job for CompileReactorBundle {
     const RUNNER: Runner = Runner::Compute;
-    type Done = Reacted;
+    type Done = ReactorBundleCompiled;
 
-    async fn run(self, job: &mut Running) -> Result<Reacted, Fault> {
+    async fn run(self, job: &mut Running) -> Result<ReactorBundleCompiled, Fault> {
         let most = self.most_fault_detail_bytes;
         let Some(executor) = job.service::<dyn ReactorExecutor>() else {
-            return Ok(failed(ReactorFaultReason::Failed, "the host serves no reactor executor", most, job));
+            let detail = cut("the host serves no reactor executor", most);
+            return Ok(ReactorBundleCompiled::Fault { reason: ReactorFaultReason::Failed, detail: job.put(detail) });
         };
-        let request = match unpack::<ReactorStart>(job.read(&self.start)) {
-            Ok(request) => request,
-            Err(error) => {
-                let detail = format!("the reaction's start does not read: {error}");
-                return Ok(failed(ReactorFaultReason::Failed, &detail, most, job));
-            }
+        let compiled = match executor.compile(self.bundle_digest, job.read(&self.bundle_wasm)) {
+            Ok(code) => ReactorBundleCompiled::Ready { code: job.hand(code) },
+            Err(detail) => ReactorBundleCompiled::Fault {
+                reason: ReactorFaultReason::BundleInvalid,
+                detail: job.put(cut(&detail, most)),
+            },
         };
-        let limits = ReactionLimits {
-            fuel_per_reaction: self.fuel_per_reaction,
-            memory_limit_bytes: usize::try_from(self.memory_limit_bytes).unwrap_or(usize::MAX),
-        };
-        let step = executor.start(self.bundle_digest, job.read(&self.bundle_wasm), request, limits);
 
-        Ok(reacted(step, most, job))
-    }
-}
-
-/// It resumes the reaction it was given directly: the reaction is what its executor left, and needs nothing else of it.
-impl Job for ResumeReaction {
-    const RUNNER: Runner = Runner::Compute;
-    type Done = Reacted;
-
-    async fn run(self, job: &mut Running) -> Result<Reacted, Fault> {
-        let suspended = job.take(self.run)?;
-        let input = match &self.input {
-            ReactionResumed::Artifacts(artifacts) => ReactorResume::Artifacts(
-                artifacts.iter().map(|artifact| artifact.as_ref().map(|bytes| job.read(bytes).to_vec())).collect(),
-            ),
-            ReactionResumed::Answers(answers) => ReactorResume::Answers(
-                answers
-                    .iter()
-                    .map(|answer| match answer {
-                        Replied::Answer { kind_key, kind_id, payload } => ViewQueryReply::Answer {
-                            kind_key: *kind_key,
-                            kind_id: *kind_id,
-                            payload: job.read(payload).to_vec(),
-                        },
-                        Replied::Fault { detail } => {
-                            ViewQueryReply::Fault(String::from_utf8_lossy(job.read(detail)).into_owned())
-                        }
-                    })
-                    .collect(),
-            ),
-        };
-        let step = suspended.resume(&input);
-
-        Ok(reacted(step, self.most_fault_detail_bytes, job))
+        Ok(compiled)
     }
 }
 
@@ -311,32 +248,6 @@ fn replied(reply: ViewQueryReply, most: u32, job: &mut Running) -> Replied {
         }
         ViewQueryReply::Fault(detail) => Replied::Fault { detail: job.put(cut(&detail, most)) },
     }
-}
-
-/// `step` as mail carries it, its bytes put as blobs, its suspended reaction handed, and a fault's detail cut to
-/// `most` bytes.
-fn reacted(step: ReactorExecutionStep, most: u32, job: &mut Running) -> Reacted {
-    let written = match step {
-        ReactorExecutionStep::Suspended { need: ReactorNeed::Read(targets), run } => {
-            return Reacted::NeedRead { run: job.hand(run), targets };
-        }
-        ReactorExecutionStep::Suspended { need: ReactorNeed::Query(calls), run } => {
-            // A reaction whose queries do not encode is dropped here, with the job.
-            to_bytes(&calls).map(|calls| Reacted::NeedQuery { run: job.hand(run), calls: job.put(calls) })
-        }
-        ReactorExecutionStep::Done { batch } => to_bytes(&batch).map(|batch| Reacted::Done { batch: job.put(batch) }),
-        ReactorExecutionStep::Fault { reason, detail } => return failed(reason, &detail, most, job),
-    };
-
-    written.unwrap_or_else(|error| {
-        let detail = format!("the reaction's output does not encode: {error}");
-        failed(ReactorFaultReason::Failed, &detail, most, job)
-    })
-}
-
-/// The step of a reaction that failed for `reason`, its `detail` cut to `most` bytes and put as a blob.
-fn failed(reason: ReactorFaultReason, detail: &str, most: u32, job: &mut Running) -> Reacted {
-    Reacted::Fault { reason, detail: job.put(cut(detail, most)) }
 }
 
 /// `detail`'s UTF-8 bytes, cut to `most` bytes on a character's boundary, so no detail is longer than its bound.

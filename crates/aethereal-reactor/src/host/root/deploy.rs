@@ -2,8 +2,8 @@
 //! view's runner told what to run, each reactor's versions, and what the runners say back (ADR-0065, §6).
 
 use super::{
-    Bundle, Commit, Cutover, Deployed, Deploying, Deployment, Fetching, Form, Reactors, ReactorsDeclared, Serving,
-    Step, Trouble, Unput, Version, ViewSlot, ViewsDeclared, Waiter, Warm,
+    Bundle, Commit, Compiled, Cutover, Deployed, Deploying, Deployment, Fetching, Form, Reactors, ReactorsDeclared,
+    Serving, Step, Trouble, Unput, Version, ViewSlot, ViewsDeclared, Waiter, Warm,
 };
 use crate::host::jobs::unpack;
 use crate::host::mail::{
@@ -256,7 +256,7 @@ impl Reactors {
         }
         self.deployed.retain(|name, _| set.reactors.contains_key(name));
 
-        self.prune();
+        self.prune(turn)?;
 
         Ok(())
     }
@@ -401,8 +401,9 @@ impl Reactors {
         }
     }
 
-    /// Keeps only the bundles a view or reactor deployed runs from, and those being read.
-    fn prune(&mut self) {
+    /// Keeps only the bundles a view or reactor deployed runs from, and those being read or compiling, releasing any
+    /// pruned compiled reactor bundle handles.
+    fn prune(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let views = self.views.values().filter_map(ViewSlot::active).map(|view| view.bundle.digest());
         let reactors = self.deployed.values().flat_map(|deployed| {
             let next = match &deployed.cutover {
@@ -413,6 +414,21 @@ impl Reactors {
         });
         let kept: BTreeSet<Digest> = views.chain(reactors).collect();
         self.bundles.retain(|digest, bundle| matches!(bundle, Bundle::Loading { .. }) || kept.contains(digest));
+        let drop_digests: Vec<Digest> = self
+            .compiled
+            .iter()
+            .filter_map(|(&digest, compiled)| match compiled {
+                Compiled::Ready(_) if !kept.contains(&digest) => Some(digest),
+                Compiled::Compiling { .. } | Compiled::Ready(_) => None,
+            })
+            .collect();
+        for digest in drop_digests {
+            if let Some(Compiled::Ready(code)) = self.compiled.remove(&digest) {
+                let _ = turn.give(code)?;
+            }
+        }
+
+        Ok(())
     }
 
     /// A runner swapped in a new version: it serves, and each reactor that waited on it alone takes over in its new

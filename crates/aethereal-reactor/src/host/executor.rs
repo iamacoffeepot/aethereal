@@ -1,9 +1,10 @@
 //! The host's executors, where views' and reactors' modules are compiled and run: services the host serves their jobs
 //! (ADR-0034, ADR-0065, §6).
 //!
-//! A view's instance and a reaction suspended between its steps are each owned as a resource (ADR-0010, ADR-0018): a
-//! job that steps one hands it to its actor, which holds it, with no thread held, until it gives it to the job that
-//! steps it next. The executors keep no view and no reaction, only what they compiled.
+//! A view's instance and a fold suspended between its steps are owned as resources by the view's runner and stepped on
+//! the compute runner. A reactor bundle is compiled once on the compute runner into a shareable [`ReactorBundleCode`]
+//! resource, and each reaction runs as its own child actor directly on the engine's worker threads, owning its
+//! isolated store as a [`SuspendedReaction`] resource between reads and queries.
 
 use crate::{
     ReactorFaultReason, ReactorResume, ReactorStart, ReactorStep, ViewFaultReason, ViewFoldResume, ViewName,
@@ -15,8 +16,9 @@ use aethereal_journal::{Batch, Entry, ErasedRef, Seq};
 use aethereal_program::FaultError;
 use alloc::boxed::Box;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::fmt;
+use core::{fmt, mem};
 
 /// What a view's fold of a batch, or its resumption, came to, as its executor's instance answers it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -221,21 +223,75 @@ pub trait SuspendedReactor: Send + 'static {
     fn resume(self: Box<Self>, input: &ReactorResume) -> ReactorExecutionStep;
 }
 
-/// A reaction suspended between its steps, owned as a resource (ADR-0010, ADR-0018): a job that steps it hands it to
-/// the root, which holds it, with no thread held, until it gives it to the job that resumes it. Let go anywhere, it is
-/// dropped, and with it all the reaction holds.
-pub struct SuspendedReaction(Box<dyn SuspendedReactor>);
+/// What an in-place resumption of a [`SuspendedReaction`] came to.
+#[derive(Debug)]
+pub enum InPlaceReactionStep {
+    /// The reaction finished with what it staged and emitted in `batch`: it is over, its store dropped.
+    Done {
+        /// What it staged and emitted.
+        batch: Batch,
+    },
+    /// The reaction failed: it is over, its store dropped.
+    Fault {
+        /// Why.
+        reason: ReactorFaultReason,
+        /// What failed.
+        detail: String,
+    },
+    /// The reaction waits: its store stays inside the [`SuspendedReaction`] until resumed or dropped.
+    Suspended {
+        /// What for.
+        need: ReactorNeed,
+    },
+}
+
+/// Whether a [`SuspendedReaction`] still holds its live store or has already finished.
+enum Stored {
+    Live(Box<dyn SuspendedReactor>),
+    Finished,
+}
+
+/// A reaction suspended between its steps, owned as a resource (ADR-0010, ADR-0065): its child actor holds it, with no
+/// thread held, between reads and queries, and resumes it directly in place on its worker thread. Let go anywhere, it
+/// is dropped, and with it all the reaction holds.
+pub struct SuspendedReaction(Stored);
 
 impl SuspendedReaction {
     /// The reaction `inner` is.
     pub fn new(inner: impl SuspendedReactor) -> Self {
-        Self(Box::new(inner))
+        Self(Stored::Live(Box::new(inner)))
     }
 
     /// Resumes the reaction with `input`, the answer to the step it yielded last, and answers with its next step.
     #[must_use]
     pub fn resume(self, input: &ReactorResume) -> ReactorExecutionStep {
-        self.0.resume(input)
+        match self.0 {
+            Stored::Live(inner) => inner.resume(input),
+            Stored::Finished => ReactorExecutionStep::Fault {
+                reason: ReactorFaultReason::Failed,
+                detail: String::from("the reaction was resumed after it finished"),
+            },
+        }
+    }
+
+    /// Resumes the reaction in place with `input`: when it yields again, its updated store stays inside `self`; when it
+    /// finishes or fails, the inner store is dropped immediately before returning.
+    #[must_use]
+    pub fn resume_in_place(&mut self, input: &ReactorResume) -> InPlaceReactionStep {
+        let Stored::Live(inner) = mem::replace(&mut self.0, Stored::Finished) else {
+            return InPlaceReactionStep::Fault {
+                reason: ReactorFaultReason::Failed,
+                detail: String::from("the reaction was resumed after it finished"),
+            };
+        };
+        match inner.resume(input) {
+            ReactorExecutionStep::Done { batch } => InPlaceReactionStep::Done { batch },
+            ReactorExecutionStep::Fault { reason, detail } => InPlaceReactionStep::Fault { reason, detail },
+            ReactorExecutionStep::Suspended { need, run } => {
+                self.0 = run.0;
+                InPlaceReactionStep::Suspended { need }
+            }
+        }
     }
 }
 
@@ -302,22 +358,48 @@ pub struct ReactionLimits {
     pub memory_limit_bytes: usize,
 }
 
-/// The host's executor of reactors, where a reactor bundle's `.wasm` is compiled and each reaction run in a store of
-/// its own, with no import, within its [`ReactionLimits`] (ADR-0065): natively, a WebAssembly runtime. A host serves it
-/// into the services its runners hand every job (ADR-0034); one that serves none runs no reaction.
-///
-/// It is called from jobs on the compute runner, never from a step. A reaction it suspends at a read or a query it
-/// answers as a [`SuspendedReaction`], which the root owns from then on: the executor keeps no reaction, only what it
-/// compiled.
+/// A compiled reactor bundle, ready to instantiate isolated reactions directly on actor worker threads (ADR-0065).
+pub trait CompiledReactorBundle: Send + Sync + 'static {
+    /// Starts the reaction `request` asks for in an isolated store within `limits`, and answers with its first step.
+    fn start(&self, request: ReactorStart, limits: ReactionLimits) -> ReactorExecutionStep;
+}
+
+/// A shareable handle to a compiled reactor bundle, owned as an actor [`Resource`] (ADR-0010, ADR-0065): compiled once
+/// on the compute runner, cached by the root, and shared cheaply into each spawned reaction child actor.
+#[derive(Clone)]
+pub struct ReactorBundleCode(Arc<dyn CompiledReactorBundle>);
+
+impl ReactorBundleCode {
+    /// Wraps `bundle` as a shareable resource.
+    pub fn new(bundle: impl CompiledReactorBundle) -> Self {
+        Self(Arc::new(bundle))
+    }
+
+    /// Starts the reaction `request` asks for in an isolated store within `limits`, and answers with its first step.
+    #[must_use]
+    pub fn start(&self, request: ReactorStart, limits: ReactionLimits) -> ReactorExecutionStep {
+        self.0.start(request, limits)
+    }
+}
+
+impl Resource for ReactorBundleCode {}
+
+impl fmt::Debug for ReactorBundleCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ReactorBundleCode")
+    }
+}
+
+/// The host's executor of reactors, where a reactor bundle's `.wasm` is compiled once on the compute runner into a
+/// shareable [`ReactorBundleCode`], which each reaction actor instantiates in a store of its own within its
+/// [`ReactionLimits`] (ADR-0065): natively, a WebAssembly runtime. A host serves it into the services its runners hand
+/// every job (ADR-0034); one that serves none compiles no reactor bundle.
 pub trait ReactorExecutor: Send + Sync + 'static {
-    /// Starts the reaction `request` asks for, of a reactor in the bundle `bundle_wasm`, whose digest is
-    /// `bundle_digest`, within `limits`, and answers with its first step. The executor may keep what it compiles of the
-    /// bundle by its digest.
-    fn start(
-        &self,
-        bundle_digest: Digest,
-        bundle_wasm: &[u8],
-        request: ReactorStart,
-        limits: ReactionLimits,
-    ) -> ReactorExecutionStep;
+    /// Compiles the reactor bundle `bundle_wasm`, whose digest is `bundle_digest`, returning a shareable
+    /// [`ReactorBundleCode`]. The executor may keep what it compiles of the bundle by its digest.
+    ///
+    /// # Errors
+    ///
+    /// Why the bundle could not be compiled.
+    fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<ReactorBundleCode, String>;
 }
