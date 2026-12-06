@@ -3,6 +3,7 @@
 - **Status:** Proposed
 - **Date:** 2026-12-05
 - **Amended:** 2026-12-05 — §5 and the implementation plan replace host `git` subprocess plumbing with standalone pure-Rust Git object, packfile v2, and Smart HTTP import/export codecs so Mobius has zero dependency on an external `git` binary being installed.
+- **Amended:** 2026-12-06 — §6 adds the `programs` feature: `ReadFile`, `ListTree`, `EditFile`, and `DiffTrees` as pure Mobius programs over the §4 operations.
 
 ## Context
 
@@ -25,6 +26,7 @@ All text types in `Plain` kinds follow ADR-0062 (`Str` and `BoundedStr<N>` in `a
 Mobius subsystems use the `aethereal-mobius-{library}` naming convention. This ADR introduces one crate, **`crates/aethereal-mobius-tree`**, split along the same `#![no_std]` / optional feature seam as `aethereal-mobius-journal`, `aethereal-mobius-program`, and `aethereal-mobius-reactor`:
 
 - **Core (`default-features = false`, `#![no_std]`, `#![forbid(unsafe_code)]`):** depends only on `aethereal-data`, `aethereal-mobius-journal` (`default-features = false`), and `unicode-normalization` (`default-features = false`). Holds `Name`, `TreePath`, `SymlinkTarget`, `Node`, `Tree`, `Commit`, store traits (`BlobRead` / `BlobWrite`, `TreeRead` / `TreeWrite`, `CommitRead` / `CommitWrite`, `MemoryStore`), pure tree operations, structural tree diff, and commit ancestry / merge-base. Compiles for native hosts, `wasm32-unknown-unknown` browser hosts (ADR-0001), and `wasm32` program/reactor guests.
+- **Tree programs (`feature = "programs"`, §6):** `aethereal_mobius_tree::programs`, adding only `aethereal-mobius-program` (`default-features = false`, without the driver), so the programs stay `#![no_std]` and build into `wasm32` program bundles.
 - **`git` edge module (`feature = "git"`):** lives inside `aethereal-mobius-tree` as `aethereal_mobius_tree::git`. Implemented 100% in pure Rust (`#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`, using `miniz_oxide` for zlib inflate/deflate) with **zero external `git` binary dependency** and full `wasm32-unknown-unknown` compatibility. `aethereal-git` (ADR-0057) remains untouched and uncoupled from Mobius.
 
 ### 2. Content-addressed directory trees (`mobius.tree`)
@@ -116,16 +118,33 @@ The Journal holds **no Git types, OIDs, or sync events**. All Git translation li
    - A push reads the tip's history (and the base's, so `commit_range` excludes it) with `ReadArtifact`, then the trees and blobs of the commits it sends, each digest once, exports `base..tip` as one pack, and, unless forced, refuses before sending anything when the remote's ref names other than `git_base_oid` (or exists when there is no base). It posts one `RefUpdate` with `report-status` and reads the report's `unpack` and the ref's `ok` / `ng`.
    - Inbound Git Smart HTTP server support over `Journal` is explicitly out of scope for this ADR and deferred to a later decision.
 
+### 6. Tree programs (`aethereal_mobius_tree::programs`)
+
+The §4 operations are what an LLM session's tools (ADR-0069) and a reactor's requests most often need, so the crate offers them as first-class **pure Mobius programs** (ADR-0064) behind the opt-in `programs` feature, rather than each caller wrapping them by hand:
+
+| Program | Name | Input (`mobius.tree.program.*`) | Result |
+|---|---|---|---|
+| `ReadFile` | `mobius.tree.read_file` | `ReadFileInput { tree: Ref<Tree>, path: TreePath }` | `ReadFileOutput { blob: Ref<Blob>, bytes: u64, content: Str }` |
+| `ListTree` | `mobius.tree.list_tree` | `ListTreeInput { tree: Ref<Tree>, path: Option<TreePath>, recursive: bool }` | `ListTreeOutput { entries: Vec<ListedEntry { path: TreePath, node: Node }> }` |
+| `EditFile` | `mobius.tree.edit_file` | `EditFileInput { tree: Ref<Tree>, path: TreePath, edit: FileEdit }`, `FileEdit` one of `Write { content }`, `Replace { old, new, replace_all }`, `Delete` | `EditFileOutput { new_tree: Ref<Tree>, bytes_written: u64 }` |
+| `DiffTrees` | `mobius.tree.diff_trees` | `DiffTreesInput { base: Ref<Tree>, target: Ref<Tree> }` | `DiffTreesOutput { changes: Vec<TreeChange> }` |
+
+- **Shaped for sessions:** every input is a struct whose tree is a `Ref<Tree>` field, so a session binds it to a slot (`bind_input(field!(EditFileInput::tree), &workspace)`) and the model gives only the rest; `EditFileOutput::new_tree` binds back to the same slot (`bind_output(field!(EditFileOutput::new_tree), &workspace)`). Paths are `TreePath`, which the model writes as a string and the decode checks; text is `Str`. Each program's `DOC` is the tool's description.
+- **One implementation:** a program reads the directories its operation walks through its `Env` into a store of what it fetched, then runs the §4 operation itself (`lookup`, `list`, `write`, `remove`, `diff`) over it. `ListTree` (recursive) and `DiffTrees` read a level of their walk in one round trip, and `DiffTrees` never reads a subtree both trees hold by one reference. `TreeChange` is plain data, so a diff's result holds it as it is.
+- **Results cite what the journal holds:** `EditFile` stages the file's blob and each directory its spine made new, so `new_tree` is whole in the journal and every other subtree keeps its reference; an edit that leaves the file as it was makes no tree new and stages nothing more. A rewritten file keeps whether it is executable.
+- **Failure is a fault:** nothing at a path, a directory or a symbolic link where a file is asked for (or a file where a directory is), contents that are not UTF-8, and a `Replace` whose `old` text is empty, absent, or ambiguous without `replace_all` fail the run with a `FaultError` naming the path and the reason, which a session tells its model as the tool's error. `EditFile` never writes over or deletes a directory.
+- **Pure:** each is `type Mode = Pure`, so the driver reuses a result for the same program and input (`Memoized`) instead of running it again.
+
 ## Consequences
 
-- **One clean primitive for Mobius:** `Tree` and the 4-field `Commit` become the shared vocabulary for future `aethereal-mobius-tar` / `aethereal-mobius-workspace` (Docker runs over `Ref<Tree>`) and Mobius LLM `tree.*` `Programs`, with zero Git complexity inside the core.
+- **One clean primitive for Mobius:** `Tree` and the 4-field `Commit` become the shared vocabulary for future `aethereal-mobius-tar` / `aethereal-mobius-workspace` (Docker runs over `Ref<Tree>`) and the Mobius LLM tree tools, which `ReadFile`, `ListTree`, `EditFile`, and `DiffTrees` (§6) provide as pure programs, with zero Git complexity inside the core.
 - **Standalone with zero external binary dependencies:** Mobius imports from and exports to Git remotes on any host, minimal container, or `wasm32` target without requiring `git` to be installed and without blocking subprocesses.
 - **`Journal` invariants do the heavy lifting:** citation integrity (`Ref<Blob>`, `Ref<Tree>`, `Ref<Commit>`), acyclicity, reflog history (`HeadMoved`), atomic branch CAS (`Append { expect_head }`), timestamps (`recorded_at_millis`), causal lineage (`Cause`), and reactive wakeups (`Listen` / `Advanced`) all come straight from ADR-0063 with zero changes to `aethereal-mobius-journal`.
 - **Intentional non-goals for v1:**
   - Historical Git author/committer timestamps, timezone offsets, GPG signatures, and lossless Git SHA-1 round-tripping are intentionally omitted from `Commit`; exported Git commits receive fresh Git OIDs rooted on the caller's chosen Git parent.
   - Git Smart HTTP server (`git-upload-pack` / `git-receive-pack` serving out of `Journal`) is deferred to a later ADR.
   - Git submodules (`160000`) are refused cleanly at import.
-- **Dependencies:** `unicode-normalization` (MIT / Apache-2.0, `default-features = false`) in core; `miniz_oxide` (MIT / Apache-2.0 / Zlib, already in `Cargo.lock`, `default-features = false`) under `feature = "git"`.
+- **Dependencies:** `aethereal-mobius-program` (`default-features = false`) under `feature = "programs"`; `unicode-normalization` (MIT / Apache-2.0, `default-features = false`) in core; `miniz_oxide` (MIT / Apache-2.0 / Zlib, already in `Cargo.lock`, `default-features = false`) under `feature = "git"`.
 
 ## Alternatives considered
 
@@ -145,3 +164,4 @@ Chunked into focused, reviewable PRs:
 3. **Phase 2b (Pure-Rust Packfile v2 codec):** `aethereal_mobius_tree::git::pack` using `miniz_oxide` — packfile v2 decode (`OFS_DELTA` + `REF_DELTA` + SHA-1 checksum), packfile v2 encode, and `import_pack` / `export_pack` against Mobius stores.
 4. **Phase 2c (Pure-Rust Smart HTTP framing):** `aethereal_mobius_tree::git::wire` — `pkt-line`, `side-band-64k` demux, `info/refs` parser, `git-upload-pack` (including shallow `deepen 1`), and `git-receive-pack` + `report-status`.
 5. **Phase 2d (Outbound Smart HTTP `fetch` / `push` over `aethereal-http`):** `aethereal_mobius_tree::git::remote` under the `git-http` feature — the `GitRemote` root with its `FetchRun` and `PushRun` children, connecting `git::wire` + `git::pack` + `git::object` to `aethereal-http` + `Peer::Tls` + `SecretAuth` (ADR-0066/0067) and the journal, with end-to-end tests over scripted TLS wires whose Smart HTTP server the test plays.
+6. **Phase 3 (Tree programs):** `aethereal_mobius_tree::programs` under the `programs` feature — `ReadFile`, `ListTree`, `EditFile`, and `DiffTrees` as pure programs over the §4 operations, with tests over `Run` and end to end on the driver beside the journal.

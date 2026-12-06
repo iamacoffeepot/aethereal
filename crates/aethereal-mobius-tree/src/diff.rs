@@ -1,6 +1,7 @@
 //! `diff`: what changed between two trees (ADR-0068).
 
 use crate::{Name, Node, Tree, TreeError, TreePath, TreeRead};
+use aethereal_data::Plain;
 use aethereal_mobius_journal::Ref;
 use alloc::collections::btree_map;
 use alloc::vec::Vec;
@@ -11,7 +12,9 @@ use core::iter::Peekable;
 type Entries = Peekable<btree_map::IntoIter<Name, Node>>;
 
 /// One change between two trees, at a path (ADR-0068).
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// It is plain data, so a program's result holds a diff's changes as they are.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
 pub enum TreeChange {
     /// An entry only the newer tree holds.
     Added {
@@ -204,7 +207,7 @@ fn expand<S: TreeRead>(
 }
 
 /// The path of the entry `name` in the directory at `path`, or in the root for none.
-fn child<E>(path: Option<&TreePath>, name: &Name) -> Result<TreePath, TreeError<E>> {
+pub fn child<E>(path: Option<&TreePath>, name: &Name) -> Result<TreePath, TreeError<E>> {
     let Some(path) = path else {
         return Ok(TreePath::from_name(name.clone()));
     };
