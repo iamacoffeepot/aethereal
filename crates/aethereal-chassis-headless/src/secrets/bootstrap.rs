@@ -6,7 +6,7 @@ use crate::Headless;
 use aethereal_actor::Service;
 use aethereal_data::Plain;
 use aethereal_secrets::{SecretStore, Secrets, SecretsConfig};
-use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
+use aethereal_substrate::{Bootstrap, Bootstrapping, Serves, Unbuilt};
 use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -101,15 +101,7 @@ impl SecretsBootSettings {
     }
 }
 
-/// The secrets root on the native host: the [`NativeSecretStore`] its settings describe, opened as the host starts and
-/// served to the host's jobs as the [`SecretStore`] (ADR-0034), and the root begun at `path::<Secrets>(())`. It
-/// refuses to start when the store does not open, as [`SecretsUnopened`] says.
-///
-/// It begins the root with [`SecretsConfig::default`], which lists no admins, so no actor changes a secret over mail:
-/// the host provisions secrets itself, through its vault, its credentials, and its files. Admins are native actor
-/// types a program lists in code, `SecretsConfig::default().with_admin::<Settings>()`, and settings cannot carry them;
-/// a program that admits them begins the root with that config beside a store it serves from
-/// [`NativeSecretStore::open`].
+/// The secrets root on the headless host, as [`bootstrap_secrets`] stands it up on every native host (ADR-0067).
 impl Bootstrap<Headless> for Secrets {
     const SECTION: &'static str = "secrets";
     type Settings = SecretsBootSettings;
@@ -121,10 +113,34 @@ impl Bootstrap<Headless> for Secrets {
         (): (),
         cx: &mut Bootstrapping<'_, Headless, Self>,
     ) -> Result<(), Unbuilt> {
-        let store = NativeSecretStore::open(&settings).map_err(|why| Unbuilt::Unopened(Box::new(why)))?;
-        cx.serve(Service::<dyn SecretStore>::of(Arc::new(store)));
-        cx.begin(&(), SecretsConfig::default())?;
-
-        Ok(())
+        bootstrap_secrets(&settings, cx)
     }
+}
+
+/// The secrets root's bootstrap on a native host, whichever it is: the [`NativeSecretStore`] its settings describe,
+/// opened as the host starts and served to the host's jobs as the [`SecretStore`] (ADR-0034), and the root begun at
+/// `path::<Secrets>(())`. The headless host's bootstrap is this, and the desktop's.
+///
+/// It begins the root with [`SecretsConfig::default`], which lists no admins, so no actor changes a secret over mail:
+/// the host provisions secrets itself, through its vault, its credentials, and its files. Admins are native actor
+/// types a program lists in code, `SecretsConfig::default().with_admin::<Settings>()`, and settings cannot carry them;
+/// a program that admits them begins the root with that config beside a store it serves from
+/// [`NativeSecretStore::open`].
+///
+/// # Errors
+///
+/// [`Unbuilt::Unopened`] when the store does not open, as [`SecretsUnopened`] says, and [`Unbuilt::Refused`] when the
+/// root was refused as it began.
+pub fn bootstrap_secrets<H>(
+    settings: &SecretsBootSettings,
+    cx: &mut Bootstrapping<'_, H, Secrets>,
+) -> Result<(), Unbuilt>
+where
+    H: Serves<Service<dyn SecretStore>>,
+{
+    let store = NativeSecretStore::open(settings).map_err(|why| Unbuilt::Unopened(Box::new(why)))?;
+    cx.serve(Service::<dyn SecretStore>::of(Arc::new(store)));
+    cx.begin(&(), SecretsConfig::default())?;
+
+    Ok(())
 }

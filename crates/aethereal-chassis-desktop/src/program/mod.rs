@@ -1,13 +1,21 @@
 //! The desktop as a program's host: its own section, the screen its roots bootstrap on, the ends it serves, and the
 //! window root and the renderer bootstrapped on it (ADR-0029).
 
+mod driver;
 mod files;
+mod journal;
 mod link;
 mod processes;
+mod reactors;
 mod renderer;
+mod secrets;
 mod store;
 mod tcp;
+mod tls;
 mod windows;
+
+#[cfg(test)]
+mod tests;
 
 pub use renderer::RendererSettings;
 pub use windows::{WindowSettings, WindowsSettings};
@@ -16,7 +24,7 @@ use crate::gpu::Screen;
 use crate::running::{Desktop, Failed};
 use crate::serving::Drawing;
 use aethereal_actor::Service;
-use aethereal_chassis_headless::Exit;
+use aethereal_chassis_headless::{Exit, WorkerStack};
 use aethereal_data::Plain;
 use aethereal_pace::Clockwork;
 use aethereal_substrate::{Host, Serves, Settled};
@@ -78,6 +86,13 @@ impl Serves<Clockwork> for Desktop {
 impl Serves<Drawing> for Desktop {
     fn serve(screen: &mut Screen<'_>, drawing: Drawing) {
         screen.serve_drawing(drawing);
+    }
+}
+
+/// The stack a root running WebAssembly asks of the workers and the runners' jobs (ADR-0064).
+impl Serves<WorkerStack> for Desktop {
+    fn serve(screen: &mut Screen<'_>, worker_stack: WorkerStack) {
+        screen.serve_worker_stack(worker_stack);
     }
 }
 

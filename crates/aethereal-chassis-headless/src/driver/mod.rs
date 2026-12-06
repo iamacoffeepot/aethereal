@@ -9,15 +9,14 @@ mod tests;
 
 pub use executor::WasmExecutor;
 
-use crate::Headless;
 use crate::wasm::worker_stack;
+use crate::{Headless, WorkerStack};
 use aethereal_actor::Service;
 use aethereal_mobius_program::{Driver, DriverSettings, Executor};
-use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
+use aethereal_substrate::{Bootstrap, Bootstrapping, Serves, Unbuilt};
 use std::sync::Arc;
 
-/// The driver on the native host: its runs executed by a [`WasmExecutor`] made from its settings, served to the host
-/// for its runners (ADR-0064).
+/// The driver on the headless host, as [`bootstrap_driver`] stands it up on every native host (ADR-0064).
 impl Bootstrap<Headless> for Driver {
     const SECTION: &'static str = "driver";
     type Settings = DriverSettings;
@@ -29,12 +28,27 @@ impl Bootstrap<Headless> for Driver {
         (): (),
         cx: &mut Bootstrapping<'_, Headless, Self>,
     ) -> Result<(), Unbuilt> {
-        let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
-        let executor = WasmExecutor::new(&settings).map_err(|unstarted| Unbuilt::Unopened(Box::new(unstarted)))?;
-        cx.serve(worker_stack(settings.max_wasm_stack_bytes));
-        cx.serve(Service::<dyn Executor>::of(Arc::new(executor)));
-        cx.begin(&(), config)?;
-
-        Ok(())
+        bootstrap_driver(&settings, cx)
     }
+}
+
+/// The driver's bootstrap on a native host, whichever it is: its runs executed by a [`WasmExecutor`] made from its
+/// settings, served to the host for its runners, which it asks for stacks deep enough for the WebAssembly stack its
+/// settings allow, and the root begun (ADR-0029, ADR-0064). The headless host's bootstrap is this, and the desktop's.
+///
+/// # Errors
+///
+/// [`Unbuilt::Failed`] when its settings do not fit, [`Unbuilt::Unopened`] when its executor's engine did not start,
+/// and [`Unbuilt::Refused`] when the root was refused as it began.
+pub fn bootstrap_driver<H>(settings: &DriverSettings, cx: &mut Bootstrapping<'_, H, Driver>) -> Result<(), Unbuilt>
+where
+    H: Serves<WorkerStack> + Serves<Service<dyn Executor>>,
+{
+    let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
+    let executor = WasmExecutor::new(settings).map_err(|unstarted| Unbuilt::Unopened(Box::new(unstarted)))?;
+    cx.serve(worker_stack(settings.max_wasm_stack_bytes));
+    cx.serve(Service::<dyn Executor>::of(Arc::new(executor)));
+    cx.begin(&(), config)?;
+
+    Ok(())
 }

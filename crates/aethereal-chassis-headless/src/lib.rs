@@ -47,14 +47,14 @@ pub mod waiting;
 
 pub use clock::{Monotonic, WallClock};
 #[cfg(not(target_arch = "wasm32"))]
-pub use driver::WasmExecutor;
+pub use driver::{WasmExecutor, bootstrap_driver};
 pub use files::{Directories, FileRoots};
 pub use jobs::{Poller, Runners};
 #[cfg(not(target_arch = "wasm32"))]
-pub use journal::JournalDirectory;
+pub use journal::{JournalDirectory, bootstrap_journal};
 pub use link::{NoRandomness, SystemRandomness};
 #[cfg(not(target_arch = "wasm32"))]
-pub use reactors::{ViewSnapshotDirectory, WasmReactorExecutor, WasmViewExecutor};
+pub use reactors::{ViewSnapshotDirectory, WasmReactorExecutor, WasmViewExecutor, bootstrap_reactors};
 #[cfg(not(target_arch = "wasm32"))]
 pub use wasm::Unstarted;
 
@@ -72,13 +72,13 @@ pub use running::{Exit, Timer};
 #[cfg(not(target_arch = "wasm32"))]
 pub use secrets::{
     ExternalSecretSettings, MasterKey, NativeSecretStore, SecretTyping, SecretsAdminFailure, SecretsBootSettings,
-    SecretsUnopened, run_secrets_admin,
+    SecretsUnopened, bootstrap_secrets, run_secrets_admin,
 };
 pub use sessions::CredentialFile;
 pub use store::StoreDirectory;
 pub use tcp::Dialers;
 #[cfg(not(target_arch = "wasm32"))]
-pub use tls::{RustlsConnector, RustlsStream, TlsBootSettings, Untrusted};
+pub use tls::{RustlsConnector, RustlsStream, TlsBootSettings, Untrusted, bootstrap_tls};
 
 #[cfg(feature = "harness")]
 use core::time::Duration;

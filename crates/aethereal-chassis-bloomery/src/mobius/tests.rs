@@ -1,0 +1,156 @@
+#![allow(clippy::disallowed_methods, reason = "a test makes and reads back its directory, outside the engine")]
+
+use super::{MOST_LOOP_ITERATIONS, Mobius, MobiusSettings, Platform};
+use aethereal_actor::Answered;
+use aethereal_chassis_headless::Headless;
+use aethereal_data::{Plain, to_bytes};
+use aethereal_http::HttpSettings;
+use aethereal_mobius_effects::https::HttpsEffects;
+use aethereal_mobius_journal::{Append, Appended, Batch, Cause, GetHead, HeadIs, Journal, Seq};
+use aethereal_mobius_program::Driver;
+use aethereal_mobius_reactor::Reactors;
+use aethereal_substrate::harness::{Harness, Unheard};
+use aethereal_substrate::{EngineSettings, Host};
+use aethereal_tcp::Tcp;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::{env, fs, iter, process};
+
+/// An environment of `vars` alone, as [`Platform::data_directory`] reads one.
+fn environment<'vars>(vars: &'vars [(&str, &str)]) -> impl Fn(&str) -> Option<OsString> + 'vars {
+    move |name| vars.iter().find(|(set, _)| *set == name).map(|(_, value)| OsString::from(value))
+}
+
+#[test]
+fn each_platform_keeps_bloomery_where_its_convention_says() {
+    // Catches a platform reading another's variable, or joining the wrong directory beneath the one it reads.
+    let home = [("HOME", "/home/someone"), ("APPDATA", "/roaming"), ("XDG_DATA_HOME", "/data")];
+
+    assert_eq!(
+        Platform::MacOs.data_directory(environment(&home)),
+        Some(PathBuf::from("/home/someone/Library/Application Support/Bloomery"))
+    );
+    assert_eq!(Platform::Windows.data_directory(environment(&home)), Some(PathBuf::from("/roaming/Bloomery")));
+    assert_eq!(Platform::Unix.data_directory(environment(&home)), Some(PathBuf::from("/data/bloomery")));
+}
+
+#[test]
+fn a_unix_data_home_unset_empty_or_relative_falls_back_to_the_home_directory() {
+    // Catches an empty or relative `XDG_DATA_HOME` taken as set, which the XDG specification says to ignore: an empty
+    // one would keep the journal in the directory Bloomery happened to start in.
+    let fallback = Some(PathBuf::from("/home/someone/.local/share/bloomery"));
+
+    for data_home in [None, Some(""), Some("relative/data")] {
+        let vars: Vec<(&str, &str)> =
+            iter::once(("HOME", "/home/someone")).chain(data_home.map(|data| ("XDG_DATA_HOME", data))).collect();
+        assert_eq!(Platform::Unix.data_directory(environment(&vars)), fallback, "XDG_DATA_HOME={data_home:?}");
+    }
+}
+
+#[test]
+fn a_platform_whose_variables_are_missing_or_empty_names_no_data_directory() {
+    // Catches an empty `HOME` or `APPDATA` joined into a path relative to wherever Bloomery started.
+    for platform in [Platform::MacOs, Platform::Windows, Platform::Unix] {
+        assert_eq!(platform.data_directory(environment(&[])), None, "{platform:?} with nothing set");
+        let empty = [("HOME", ""), ("APPDATA", ""), ("XDG_DATA_HOME", "")];
+        assert_eq!(platform.data_directory(environment(&empty)), None, "{platform:?} with everything empty");
+    }
+}
+
+#[test]
+fn the_journal_and_the_view_snapshots_are_kept_apart_beneath_the_data_directory() {
+    // Catches the snapshots written into the journal's own directory, or either one kept outside the data directory,
+    // and the loop limit Bloomery raises left at the reactors' default.
+    let settings = MobiusSettings::kept_in(Path::new("/data/bloomery"));
+
+    assert_eq!(Path::new(&settings.journal.root), Path::new("/data/bloomery/journal"));
+    assert_eq!(Path::new(&settings.reactors.view_snapshot_dir), Path::new("/data/bloomery/snapshots"));
+    assert_eq!(settings.reactors.most_loop_iterations, MOST_LOOP_ITERATIONS);
+}
+
+#[test]
+fn a_program_embedding_mobius_names_each_flag_once() {
+    // Catches two of the embedded roots' settings suggesting one flag, as the driver's and the reactors' do, unrenamed:
+    // Bloomery would then refuse every command line before it opened its window.
+    let program = Headless::program().root::<Tcp>().with_mobius(MobiusSettings::kept_in(Path::new("/data")));
+    let flags = program.flag_table();
+
+    let Ok(flags) = flags else {
+        panic!("the program's flags are read: {flags:?}");
+    };
+    assert!(flags.long("journal-root").is_some(), "the journal's directory is set by --journal-root");
+    assert!(flags.long("root").is_none(), "no bare --root is left beside the journal's");
+}
+
+/// A directory for one test, named for it, removed when dropped.
+struct Dir(PathBuf);
+
+impl Dir {
+    /// An empty directory for `test`.
+    fn new(test: &str) -> Self {
+        let root = env::temp_dir().join(format!("aethereal-bloomery-{}-{test}", process::id()));
+        let _ = fs::remove_dir_all(&root);
+
+        Self(root)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// An event a person's request might leave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.bloomery.asked")]
+struct Asked {
+    request: u32,
+}
+
+/// Bloomery's embedded roots over the TCP capability, on the headless host, keeping everything in `dir`, with no hub:
+/// built and started.
+fn embedded(dir: &Dir) -> Result<Harness<Headless>, Unheard> {
+    let http = HttpSettings::default();
+    let engine = EngineSettings {
+        read_limit: http.most_read_bytes().try_into().unwrap_or(u32::MAX),
+        blob_bytes: http.most_blob_bytes().try_into().unwrap_or(u64::MAX),
+        ..EngineSettings::default()
+    };
+
+    Harness::of(Headless::program().with_engine(engine).root::<Tcp>().with_mobius(MobiusSettings::kept_in(&dir.0)))
+}
+
+/// The journal's head, as it answers it.
+fn head(harness: &mut Harness<Headless>) -> Result<Seq, Unheard> {
+    let journal = harness.root::<Journal>();
+    let asked = harness.ask(journal, &GetHead)?;
+    let Answered::Yes(HeadIs { head }) = harness.answer(asked)? else {
+        panic!("the journal answers its head");
+    };
+
+    Ok(head)
+}
+
+#[test]
+fn bloomery_s_embedded_mobius_starts_with_no_hub_and_keeps_its_journal_across_a_restart() -> Result<(), Unheard> {
+    // Catches an embedded root that cannot bootstrap on its own (one needing a hub, a root listed before what it
+    // depends on, or an engine too small for HTTP), the driver, the reactors, or the HTTPS effects left unseated, and
+    // a journal that does not keep what it committed in the directory its settings name.
+    let dir = Dir::new("restart");
+    let mut harness = embedded(&dir)?;
+    let _ = (harness.root::<Driver>(), harness.root::<Reactors>(), harness.root::<HttpsEffects>());
+    let mut batch = Batch::new();
+    batch.event(&Asked { request: 1 }, Cause::Seed)?;
+    let journal = harness.root::<Journal>();
+    let bytes = harness.put(to_bytes(&batch)?)?;
+    let asked = harness.ask(journal, &Append { expect_head: Seq::ZERO, batch: bytes })?;
+    assert_eq!(harness.answer(asked)?, Answered::Yes(Appended::Committed { first: Seq::new(1), head: Seq::new(1) }));
+    drop(harness);
+
+    let mut harness = embedded(&dir)?;
+    assert_eq!(head(&mut harness)?, Seq::new(1), "the committed event is read back after the restart");
+    assert!(dir.0.join("journal").is_dir(), "the journal is kept beneath the data directory");
+
+    Ok(())
+}

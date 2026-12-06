@@ -7,7 +7,7 @@ use crate::moding;
 use crate::presenting::Unoffered;
 use crate::serving::Drawing;
 use aethereal_actor::Service;
-use aethereal_chassis_headless::Serving;
+use aethereal_chassis_headless::{Serving, WorkerStack};
 use aethereal_data::Str;
 use aethereal_pace::Clockwork;
 use aethereal_render::Gpu;
@@ -173,6 +173,12 @@ impl<'a> Screen<'a> {
     /// The poller the host's runners will sleep in, as the service that tells a job when a socket is ready (ADR-0033).
     pub(crate) fn readiness(&self) -> Service<dyn Readiness> {
         self.runners.readiness()
+    }
+
+    /// Raises the stack the host's workers and runners' jobs are made with to the stricter of what was asked before and
+    /// `worker_stack`, as a root running WebAssembly asks (ADR-0029, ADR-0064).
+    pub(crate) const fn serve_worker_stack(&mut self, worker_stack: WorkerStack) {
+        self.runners.serve_worker_stack(worker_stack);
     }
 
     /// Keeps a service a root's bootstrap served, for the runners the host makes (ADR-0034).
