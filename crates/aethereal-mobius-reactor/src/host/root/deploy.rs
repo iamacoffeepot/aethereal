@@ -268,8 +268,9 @@ impl Reactors {
         self.apply(seq, &set, &troubles, &config_troubles, turn)
     }
 
-    /// Makes the deployment `set`, which the entry at `seq` moved the head to: its views first, so a reactor upgraded
-    /// with a view it reads waits for that view.
+    /// Makes the deployment `set`, which the entry at `seq` moved the head to: refused whole when a reactor it deploys
+    /// reads a view it does not name; otherwise its views first, so a reactor upgraded with a view it reads waits for
+    /// that view, then its reactors, and last the views it removes, each let go once no version reacting reads it.
     fn apply(
         &mut self,
         seq: Seq,
@@ -278,25 +279,22 @@ impl Reactors {
         config_troubles: &BTreeMap<Digest, Trouble>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
+        let dangling = self.dangling_reads(set);
+        if !dangling.is_empty() {
+            return self.refuse(seq, dangling, turn);
+        }
+
         for (name, view) in &set.views {
-            let current = self.views.get(name).and_then(ViewSlot::active);
-            if current == Some(*view) {
+            // A version retiring that the set names again runs on, deployed once more, with nothing to warm.
+            if let Some(slot) = self.views.get_mut(name)
+                && slot.active() == Some(*view)
+            {
+                slot.deployed = Deployment::Active(*view);
                 continue;
             }
             match self.view_bundle(view, troubles) {
                 Ok((subscribes, wasm)) => self.deploy_view(*name, *view, subscribes, wasm, turn)?,
                 Err((reason, detail)) => self.record_view_fault(*name, seq, reason, detail, turn)?,
-            }
-        }
-        for (name, slot) in &mut self.views {
-            let is_active = slot.active().is_some();
-            if is_active && !set.views.contains_key(name) {
-                turn.to(slot.runner).send(&Retire)?;
-                slot.deployed = Deployment::Retired;
-                slot.live = Serving::Nothing;
-                slot.warm = Warm::Settled;
-                // Deployed again, it folds from the log's start: nothing it reached before stands.
-                slot.reached = Seq::ZERO;
             }
         }
 
@@ -306,7 +304,88 @@ impl Reactors {
         }
         self.deployed.retain(|name, _| set.reactors.contains_key(name));
 
-        self.prune(turn)?;
+        // The reactors are deployed first, so a view removed is kept only for a version that still reacts: one
+        // upgraded at once no longer reads it, and one waiting for a view to swap in still does.
+        for (name, slot) in &mut self.views {
+            if let Deployment::Active(view) = slot.deployed
+                && !set.views.contains_key(name)
+            {
+                slot.deployed = Deployment::Retiring(view);
+            }
+        }
+        self.retire_unread(turn)?;
+
+        self.prune(turn)
+    }
+
+    /// Each reactor `set` deploys whose manifest reads a view `set` does not name, with the views it misses. A reactor
+    /// whose bundle cannot be read, or does not declare it, declares no reads, and is deployed broken as before.
+    fn dangling_reads(&self, set: &ReactorSet) -> BTreeMap<ReactorName, Vec<ViewName>> {
+        set.reactors
+            .iter()
+            .filter_map(|(name, reference)| {
+                let Some(Bundle::Known { reactors: ReactorsDeclared::Read(manifest), .. }) =
+                    self.bundles.get(&reference.bundle.digest())
+                else {
+                    return None;
+                };
+                let missing: Vec<ViewName> = manifest
+                    .reactor(&reference.name)?
+                    .reads
+                    .iter()
+                    .filter(|view| !set.views.contains_key(view))
+                    .copied()
+                    .collect();
+
+                (!missing.is_empty()).then_some((*name, missing))
+            })
+            .collect()
+    }
+
+    /// Refuses the set the entry at `seq` moved the head to, every view and reactor of the deployment before it
+    /// standing as it was: each reactor `dangling` names is recorded as faulted, its views unavailable, with an advance
+    /// through `seq`, unless it was recorded before a restart. The advance moves no reactor still reacting past an
+    /// entry it has yet to react to: every entry up to `seq` is behind the barrier.
+    fn refuse(
+        &mut self,
+        seq: Seq,
+        dangling: BTreeMap<ReactorName, Vec<ViewName>>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        for (reactor, missing) in dangling {
+            let missing = missing.iter().map(ViewName::as_str).collect::<Vec<_>>().join(", ");
+            turn.log(
+                Level::Error,
+                format_args!(
+                    "the deployment at entry {} is refused: the reactor {reactor} reads views it does not deploy: {missing}",
+                    seq.value()
+                ),
+            );
+            let detail = text!("the set does not deploy the views the reactor reads: {missing}");
+            self.record_broken(seq, reactor, ReactorFaultReason::ViewUnavailable, detail, turn)?;
+        }
+
+        // Only the bundles and configs read for the set refused are let go.
+        self.prune(turn)
+    }
+
+    /// Lets go each view retiring that no reactor's version reacting reads: its runner drops every version, and it
+    /// folds again from the log's start if it is deployed again.
+    fn retire_unread(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let read: BTreeSet<ViewName> =
+            self.deployed.values().flat_map(|deployed| deployed.live.reads().iter().copied()).collect();
+        for (name, slot) in &mut self.views {
+            let is_retiring = slot.is_retiring();
+            let is_read = read.contains(name);
+            if is_retiring && !is_read {
+                turn.to(slot.runner).send(&Retire)?;
+                slot.deployed = Deployment::Retired;
+                slot.live = Serving::Nothing;
+                slot.warm = Warm::Settled;
+                // Deployed again, it folds from the log's start: nothing it reached before stands.
+                slot.reached = Seq::ZERO;
+            }
+        }
 
         Ok(())
     }
@@ -505,8 +584,8 @@ impl Reactors {
         Err((ReactorFaultReason::Failed, text!("the config artifact could not be read")))
     }
 
-    /// Keeps only the bundles and static config artifacts a view or reactor deployed runs from, and those being read
-    /// or compiling, releasing any pruned compiled reactor bundle handles.
+    /// Keeps only the bundles and static config artifacts a view running (retiring too) or a reactor deployed runs
+    /// from, and those being read or compiling, releasing any pruned compiled reactor bundle handles.
     fn prune(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let views = self.views.values().filter_map(ViewSlot::active).map(|view| view.bundle.digest());
         let reactors = self.deployed.values().flat_map(|deployed| {
@@ -549,10 +628,15 @@ impl Reactors {
     }
 
     /// A runner swapped in a new version: it serves, and each reactor that waited on it alone takes over in its new
-    /// version, at the same entry.
-    pub(super) fn swapped(&mut self, ViewSwapped { name, view, seq }: ViewSwapped) {
+    /// version, at the same entry. A view retiring that only the old versions read is let go then, with the bundles
+    /// they ran from.
+    pub(super) fn swapped(
+        &mut self,
+        ViewSwapped { name, view, seq }: ViewSwapped,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
         let Some(slot) = self.views.get_mut(&name) else {
-            return;
+            return Ok(());
         };
         slot.live = Serving::View(view);
         slot.reached = slot.reached.max(seq);
@@ -562,6 +646,7 @@ impl Reactors {
             slot.warm = Warm::Settled;
         }
 
+        let mut changed_over = false;
         for deployed in self.deployed.values_mut() {
             let Cutover::Waiting { views, .. } = &mut deployed.cutover else {
                 continue;
@@ -574,11 +659,20 @@ impl Reactors {
                 continue;
             };
             deployed.live = *next;
+            changed_over = true;
         }
+
+        let is_retiring = self.views.values().any(ViewSlot::is_retiring);
+        if changed_over && is_retiring {
+            self.retire_unread(turn)?;
+            self.prune(turn)?;
+        }
+
+        Ok(())
     }
 
     /// A runner's version failed: the fault is recorded, and when it was warming, each reactor that waited on it keeps
-    /// its old version, paired with the view's that still serves.
+    /// its old version, paired with the view's that still serves, and with any view retiring that it reads.
     pub(super) fn view_failed(&mut self, faulted: &ViewFaulted, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let detail = Str::copy_str(turn.read_utf8(&faulted.detail));
         self.record_view_fault(faulted.name, faulted.entry, faulted.reason, detail, turn)?;

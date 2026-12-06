@@ -2,7 +2,7 @@
 //! is reached by every view the reactions to it read before they run, and nothing moves past it until they are
 //! committed (ADR-0065, §6).
 
-use super::{Deployment, Fetching, Form, Paging, PagingLog, Phase, Reactors, Startup, Step, Unfolded, Warm};
+use super::{Fetching, Form, Paging, PagingLog, Phase, Reactors, Startup, Step, Unfolded, Warm};
 use crate::host::jobs::unpack;
 use crate::host::mail::{Advance, Swap};
 use crate::{ReactorName, ReactorSet, matches_subscriptions};
@@ -163,7 +163,8 @@ impl Reactors {
             .collect()
     }
 
-    /// Tells every view deployed to fold up to `to`.
+    /// Tells every view running to fold up to `to`: those retiring too, so a reactor's old version that still reads
+    /// one sees it at the entry it reacts to.
     fn advance_views(&mut self, to: Seq, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         for slot in self.views.values().filter(|slot| slot.active().is_some()) {
             turn.to(slot.runner).send(&Advance { to })?;
@@ -205,7 +206,7 @@ impl Reactors {
             .flat_map(|deployed| deployed.live.reads().iter().copied())
             .collect();
         let unreached = reads.iter().filter_map(|name| self.views.get(name)).any(|slot| {
-            let is_active = matches!(slot.deployed, Deployment::Active(_));
+            let is_active = slot.active().is_some();
             let is_behind = slot.reached < entry.seq;
 
             is_active && is_behind

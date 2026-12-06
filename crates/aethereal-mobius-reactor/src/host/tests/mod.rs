@@ -5,6 +5,7 @@
 mod barrier;
 mod deploy;
 mod faults;
+mod reads;
 mod rounds;
 mod snapshots;
 mod views;
@@ -232,7 +233,55 @@ impl View for Brittle {
     }
 }
 
-/// A view no bundle deploys: what a reactor queries that reads a view not there.
+/// The view a reactor moves to off the sum.
+const MOVED: ViewName = ViewName::new("moved");
+
+/// Sums each bump, times a thousand, under its own name: an answer says it came from it, not the sum.
+#[derive(Default)]
+pub struct Moved {
+    total: u64,
+}
+
+impl View for Moved {
+    const NAME: ViewName = MOVED;
+
+    type Subscribes = (Event<Bump>,);
+    type Query = Total;
+    type Answer = Totalled;
+
+    async fn fold(&mut self, entry: &Entry, _: &mut ViewEnv) -> Result<(), FaultError> {
+        let Bump { by } = decoded::<Bump>(entry)?;
+        self.total += u64::from(by) * 1000;
+        Ok(())
+    }
+
+    fn query(&self, _: &Total) -> Result<Totalled, FaultError> {
+        Ok(Totalled { total: self.total })
+    }
+}
+
+/// The moved view, failing on its first bump.
+#[derive(Default)]
+pub struct Shattered;
+
+impl View for Shattered {
+    const NAME: ViewName = MOVED;
+    const DOC: &'static str = "Fails on every bump, as the moved view.";
+
+    type Subscribes = (Event<Bump>,);
+    type Query = Total;
+    type Answer = Totalled;
+
+    async fn fold(&mut self, _: &Entry, _: &mut ViewEnv) -> Result<(), FaultError> {
+        Err(FaultError::new(text!("shattered")))
+    }
+
+    fn query(&self, _: &Total) -> Result<Totalled, FaultError> {
+        Ok(Totalled { total: 0 })
+    }
+}
+
+/// A view no bundle declares: what a reactor queries that reads a view its set names but that does not run.
 #[derive(Default)]
 pub struct Ghost;
 
@@ -286,6 +335,45 @@ impl<const VERSION: u32> Reactor for Other<VERSION> {
 
     async fn react(&self, _: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
         Ok(env.emit(&Ack { version: VERSION })?)
+    }
+}
+
+/// Answers each ping with the sum it sees: the first version of the mover, reading the sum.
+#[derive(Default)]
+pub struct MoverOne;
+
+impl Reactor for MoverOne {
+    const NAME: ReactorName = ReactorName::new("mover");
+
+    type Subscribes = (Event<Ping>,);
+    type Reads = (Sum<1>,);
+    type Emits = (Event<Pong>,);
+    type Config = ();
+
+    async fn react(&self, entry: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
+        let Ping { value } = decoded::<Ping>(entry)?;
+        let Totalled { total } = env.query::<Sum<1>>(&Total).await?;
+        Ok(env.emit(&Pong { value, seen: total })?)
+    }
+}
+
+/// Answers each ping with the moved view's sum: the second version of the mover, reading the moved view in place of
+/// the sum.
+#[derive(Default)]
+pub struct MoverTwo;
+
+impl Reactor for MoverTwo {
+    const NAME: ReactorName = ReactorName::new("mover");
+
+    type Subscribes = (Event<Ping>,);
+    type Reads = (Moved,);
+    type Emits = (Event<Pong>,);
+    type Config = ();
+
+    async fn react(&self, entry: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
+        let Ping { value } = decoded::<Ping>(entry)?;
+        let Totalled { total } = env.query::<Moved>(&Total).await?;
+        Ok(env.emit(&Pong { value, seen: total })?)
     }
 }
 
@@ -584,6 +672,8 @@ view_bundle!(views_two: Sum<10>, Tally);
 view_bundle!(views_three: Sum<100>, Tally);
 view_bundle!(views_broken: Broken, Tally);
 view_bundle!(views_brittle: Brittle);
+view_bundle!(views_moved: Moved);
+view_bundle!(views_shattered: Shattered);
 /// Reads every note cited by a [`Posted`] event in one `read_all` round and emits their sum as [`Pong`].
 #[derive(Default)]
 struct SumNotes;
@@ -684,8 +774,8 @@ impl Reactor for Fanout {
 reactor_bundle!(reactors_one:
     Watch<0>, Other<1>, Busy, Looper, Nosy, Haunted, Greedy, Orphan, Forger, Smuggler, Biased, Verbose, SumNotes,
     Relay0, Relay1, Relay2, Relay3, Relay4, MutualA, MutualB, Fanout,
-    Exhausted<STARVED>, Exhausted<BLOATED>, Exhausted<TRAPPED>);
-reactor_bundle!(reactors_two: Watch<1000>, Other<2>);
+    Exhausted<STARVED>, Exhausted<BLOATED>, Exhausted<TRAPPED>, MoverOne);
+reactor_bundle!(reactors_two: Watch<1000>, Other<2>, MoverTwo);
 
 /// Executors that know the tests' bundles by their digests, and replay each view and reaction through the guest's own
 /// runners, a fresh one at each call: a guest's runner is held on one thread, and a view or a suspended reaction
@@ -698,10 +788,18 @@ struct Replaying {
 impl Replaying {
     /// Executors knowing every bundle of the tests.
     fn new() -> Self {
-        let views = [views_one(), views_two(), views_three(), views_broken(), views_brittle()]
-            .into_iter()
-            .map(|bundle| (bundle.reference().digest(), bundle.declared))
-            .collect();
+        let views = [
+            views_one(),
+            views_two(),
+            views_three(),
+            views_broken(),
+            views_brittle(),
+            views_moved(),
+            views_shattered(),
+        ]
+        .into_iter()
+        .map(|bundle| (bundle.reference().digest(), bundle.declared))
+        .collect();
         let reactors = [reactors_one(), reactors_two()]
             .into_iter()
             .map(|bundle| (bundle.reference().digest(), bundle.declared))
