@@ -2,8 +2,6 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-05
-- **Amended:** 2026-12-05 — §5 and the implementation plan replace host `git` subprocess plumbing with standalone pure-Rust Git object, packfile v2, and Smart HTTP import/export codecs so Mobius has zero dependency on an external `git` binary being installed.
-- **Amended:** 2026-12-06 — §6 adds the `programs` feature: `ReadFile`, `ListTree`, `EditFile`, and `DiffTrees` as pure Mobius programs over the §4 operations.
 
 ## Context
 
