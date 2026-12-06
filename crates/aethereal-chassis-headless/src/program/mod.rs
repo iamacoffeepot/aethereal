@@ -66,6 +66,13 @@ impl Serving {
         Service::of(Arc::clone(&self.poller) as Arc<dyn Readiness>)
     }
 
+    /// The poller the runners will sleep in, shared, for a service of another capability that waits through it: the
+    /// process capability's launcher waits on its programs' pipes there (ADR-0040).
+    #[must_use]
+    pub fn poller(&self) -> Arc<dyn Readiness> {
+        Arc::clone(&self.poller) as Arc<dyn Readiness>
+    }
+
     /// Keeps `service`, which a root's bootstrap served.
     pub fn serve<S: ?Sized + Send + Sync + 'static>(&mut self, service: Service<S>) {
         self.services = service.added_to(mem::take(&mut self.services));

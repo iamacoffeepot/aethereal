@@ -6,7 +6,7 @@ use crate::{Call, GitSettings};
 use aethereal_actor::ProtocolRef;
 use aethereal_data::{Str, text};
 use aethereal_http::stack::Request;
-use aethereal_process::{Environment, Exits, Start, Stdio, Variable};
+use aethereal_process::{Environment, Exits, Start, Stderr, Stdio, Variable};
 
 /// The `PATH` every program is given: where a git named by its name alone is found, and the programs its hook runs.
 /// git finds its own programs, `git-upload-pack` and the rest, where it was built to.
@@ -32,9 +32,11 @@ pub fn init(settings: &GitSettings, starter: ProtocolRef<Exits>) -> Start {
     Start {
         program: settings.program.clone(),
         args,
+        working_dir: None,
         environment: Environment::Only(configured(settings)),
         stdin: Stdio::Closed,
         stdout: Stdio::Closed,
+        stderr: Stderr::Captured,
         starter,
     }
 }
@@ -48,9 +50,11 @@ pub fn check(settings: &GitSettings, starter: ProtocolRef<Exits>) -> Start {
     Start {
         program: Str::from_static(SHELL),
         args,
+        working_dir: None,
         environment: Environment::Only(Vec::new()),
         stdin: Stdio::Closed,
         stdout: Stdio::Closed,
+        stderr: Stderr::Captured,
         starter,
     }
 }
@@ -89,9 +93,11 @@ pub fn backend<A, C>(
     Start {
         program: settings.program.clone(),
         args: vec![text!("http-backend")],
+        working_dir: None,
         environment: Environment::Only(environment),
         stdin: Stdio::Connected,
         stdout: Stdio::Connected,
+        stderr: Stderr::Captured,
         starter,
     }
 }

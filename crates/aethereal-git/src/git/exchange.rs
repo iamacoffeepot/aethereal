@@ -216,13 +216,13 @@ impl Git {
             return Ok(());
         };
         let (process, pipe) = match answered {
-            Answered::Yes(Started::Running { process, pipe: Piped::Connected(pipe) }) => (*process, *pipe),
-            &Answered::Yes(Started::Running { process, pipe: Piped::Closed }) => {
+            Answered::Yes(Started::Running { process, pipe: Piped::Connected(pipe), .. }) => (*process, *pipe),
+            &Answered::Yes(Started::Running { process, pipe: Piped::Closed, .. }) => {
                 turn.to(process).send(&Stop)?;
                 self.exchanges.insert(exchange, Exchange::Stopping { process });
                 return Ok(turn.answer(held, &Response::empty(Status::BadGateway))?);
             }
-            Answered::Yes(Started::Refused) | Answered::No(_) => {
+            Answered::Yes(Started::Refused(_)) | Answered::No(_) => {
                 turn.log(Level::Warn, format_args!("exchange {exchange}'s program did not start: {answered:?}"));
                 return Ok(turn.answer(held, &Response::empty(Status::BadGateway))?);
             }
