@@ -261,6 +261,7 @@ struct Deployed {
 #[derive(Bound)]
 struct Version {
     reference: ReactorRef,
+    loop_budget: u32,
     form: Form,
 }
 
