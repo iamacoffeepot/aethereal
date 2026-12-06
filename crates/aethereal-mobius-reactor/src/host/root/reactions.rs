@@ -49,6 +49,7 @@ impl Reactors {
             return Ok(());
         };
         let reference = deployed.live.reference;
+        let loop_budget = deployed.live.loop_budget;
         let reads = manifest.reads.clone();
         let emits = manifest.emits.clone();
         let config = config.clone();
@@ -57,10 +58,9 @@ impl Reactors {
             .insert(number, ActiveReaction { reactor, seq, reads: reads.clone(), state: ActiveState::Compiling });
 
         let iterations = self.depths.reentries(seq, reactor);
-        if iterations > self.config.most_loop_iterations {
+        if iterations > loop_budget {
             let detail = format!(
-                "the reactor {reactor} already ran {iterations} times on this causal chain, past the {} loop limit",
-                self.config.most_loop_iterations
+                "the reactor {reactor} already ran {iterations} times on this causal chain, past the {loop_budget} loop limit"
             );
             return self.fault(number, ReactorFaultReason::LoopLimit, &detail, turn);
         }

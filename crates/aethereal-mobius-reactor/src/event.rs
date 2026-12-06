@@ -66,6 +66,9 @@ pub struct ReactorSet {
     pub views: BTreeMap<ViewName, ViewRef>,
     /// The reactors, by the name each is deployed under.
     pub reactors: BTreeMap<ReactorName, ReactorRef>,
+    /// Explicit per-reactor loop re-entry budgets overriding the host's default `most_loop_iterations`.
+    /// Required by [`validate_reactor_set`](crate::validate_reactor_set) for any cycle in the static topology.
+    pub loop_budgets: BTreeMap<ReactorName, u32>,
 }
 
 /// `reactor` finished reacting to the entry at `through`: committed in the same batch as what it emitted, so a reaction

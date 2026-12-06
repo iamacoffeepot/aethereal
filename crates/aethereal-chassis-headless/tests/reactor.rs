@@ -971,3 +971,90 @@ fn artifact_subscription_and_static_config_work_end_to_end_across_transition_and
 
     Ok(())
 }
+
+#[test]
+fn reactor_set_plan_validates_real_wasm_bundles_commits_atomically_and_rolls_back() -> Result<(), Unheard> {
+    // Catches `ReactorSetPlan` accepting torn real-WASM deployments (missing read views or unbudgeted cycles), failing
+    // to extract `Request<P>` -> `Artifact<P::Result>` edges from compiled manifests, or failing to apply and roll back
+    // atomically via `Head<ReactorSet>`.
+    use aethereal_guest_program::Doubled;
+    use aethereal_mobius_reactor::{EdgeKind, ReactorSetPlan, SetError, TopologyEdge, ViewFeedEdge, rollback_batch};
+
+    let head = Head::<ReactorSet>::new(Symbol::new("reactors/active"));
+
+    // 1. Missing read view & unbudgeted cycle are rejected statically before touching any journal.
+    let mut broken = ReactorSetPlan::new();
+    let prog_blob = broken.stage_program_bundle(programs()).unwrap_or_else(|e| panic!("program stages: {e}"));
+    let view_blob = broken.stage_view_bundle(views()).unwrap_or_else(|e| panic!("view stages: {e}"));
+    let reactor_blob = broken.stage_reactor_bundle(reactors()).unwrap_or_else(|e| panic!("reactor stages: {e}"));
+    broken
+        .reactor(Doubler::NAME, ReactorRef::of::<Doubler>(reactor_blob))
+        .reactor(Looper::NAME, ReactorRef::of::<Looper>(reactor_blob));
+    let Err(errors) = broken.validate() else {
+        panic!("expected broken plan to fail validation");
+    };
+    assert!(errors.contains(&SetError::MissingReadView { reactor: Doubler::NAME, view: Ledger::NAME }));
+    assert!(errors.contains(&SetError::UnbudgetedCycle { cycle: vec![Looper::NAME] }));
+
+    // 2. Complete valid plan (programs + views + configured BonusEcho + budgeted Looper) validates cleanly.
+    let mut plan = ReactorSetPlan::new();
+    let _prog_blob = plan.stage_program_bundle(programs()).unwrap_or_else(|e| panic!("program stages: {e}"));
+    let view_blob_v1 = plan.stage_view_bundle(views()).unwrap_or_else(|e| panic!("view stages: {e}"));
+    let reactor_blob_v1 = plan.stage_reactor_bundle(reactors()).unwrap_or_else(|e| panic!("reactor stages: {e}"));
+    let bonus = plan.stage_config(&Bonus { extra: 7 }).unwrap_or_else(|e| panic!("config stages: {e}"));
+    plan.view(Ledger::NAME, ViewRef { bundle: view_blob_v1, name: Ledger::NAME })
+        .reactor(Doubler::NAME, ReactorRef::of::<Doubler>(reactor_blob_v1))
+        .reactor(BonusEcho::NAME, ReactorRef::of::<BonusEcho>(reactor_blob_v1).with_config(bonus))
+        .reactor(Looper::NAME, ReactorRef::of::<Looper>(reactor_blob_v1))
+        .loop_budget(Looper::NAME, 2);
+
+    let validated = plan.validate().unwrap_or_else(|e| panic!("valid plan should pass: {e:?}"));
+    assert_eq!(
+        validated.topology().edges,
+        vec![
+            TopologyEdge { from: Doubler::NAME, to: BonusEcho::NAME, via: EdgeKind::Artifact(Doubled::KEY) },
+            TopologyEdge { from: Looper::NAME, to: Looper::NAME, via: EdgeKind::Event(Loop::KEY) },
+        ]
+    );
+    assert!(validated.topology().view_feeds.contains(&ViewFeedEdge {
+        from: Doubler::NAME,
+        to: Ledger::NAME,
+        via: EdgeKind::Artifact(Doubled::KEY),
+    }));
+    assert_eq!(validated.topology().cycles, vec![vec![Looper::NAME]]);
+
+    // 3. Apply atomically in one Batch on a real Wasmtime engine, verify execution, then upgrade & roll back.
+    let dir = Dir::new("atomic-plan");
+    let mut harness = engine(&dir, settings())?;
+    let (commit_v1, set_v1) =
+        validated.into_batch(head, Cause::Seed).unwrap_or_else(|e| panic!("commit batch builds: {e}"));
+    commit(&mut harness, &commit_v1)?;
+
+    // Verify budgeted Looper stops at 2 iterations (Loop 0..=3) while host default is 16.
+    seed(&mut harness, &[Loop { value: 0 }])?;
+    let entries = logged(&mut harness, |entries| !values::<ReactorFault>(entries).is_empty())?;
+    let looped: Vec<u32> = events::<Loop>(&entries).into_iter().map(|(.., l)| l.value).collect();
+    assert_eq!(looped, vec![0, 1, 2, 3]);
+
+    // Deploy an empty v2 ReactorSet, then roll back atomically to v1 with `rollback_batch`.
+    let empty_v2 = ReactorSetPlan::new().validate().unwrap_or_else(|e| panic!("empty set validates: {e:?}"));
+    let (commit_v2, _) = empty_v2.into_batch(head, Cause::Seed).unwrap_or_else(|e| panic!("empty batch: {e}"));
+    commit(&mut harness, &commit_v2)?;
+    let rollback = rollback_batch(head, set_v1, Cause::Seed).unwrap_or_else(|e| panic!("rollback batch: {e}"));
+    commit(&mut harness, &rollback)?;
+
+    // After rollback to v1, Doubler + BonusEcho work end-to-end on Order -> Double -> Doubled -> Pong(10 + 7 = 17).
+    let mut order_batch = Batch::new();
+    order_batch.event(&Bump { by: 5 }, Cause::Seed).unwrap_or_else(|e| panic!("bump encodes: {e}"));
+    order_batch.event(&Order { programs: prog_blob }, Cause::Seed).unwrap_or_else(|e| panic!("order encodes: {e}"));
+    commit(&mut harness, &order_batch)?;
+    let entries = logged(&mut harness, |entries| !values::<Pong>(entries).is_empty())?;
+    let pongs: Vec<Pong> = values::<Pong>(&entries);
+    assert!(
+        pongs.iter().any(|p| p.value == 10 && p.seen == 17),
+        "expected BonusEcho Pong(value=10, seen=17), got {pongs:?}"
+    );
+
+    let _ = view_blob;
+    Ok(())
+}

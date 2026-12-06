@@ -268,3 +268,30 @@ fn wide_fanout_commits_in_one_batch_under_default_settings() -> Result<(), Unhea
 
     Ok(())
 }
+
+#[test]
+fn explicit_loop_budget_on_reactor_set_overrides_host_default_both_up_and_down() -> Result<(), Unheard> {
+    // Catches `ReactorSet::loop_budgets` being ignored by the host or failing to update on a live deployment change.
+    let reactors = reactors_one();
+    let settings = ReactorSettings { most_loop_iterations: 2, most_causal_depth: 32, ..ReactorSettings::default() };
+    let mut harness = over(&Arc::new(Memory::default()), settings)?;
+
+    // Override upward: host default is 2, explicit budget is 5 -> emits Ping 1..=6 before stopping.
+    deploy(&mut harness, &Deployment::default().reactor(Looper::NAME, &reactors).loop_budget(Looper::NAME, 5))?;
+    seed(&mut harness, &[Ping { value: 0 }])?;
+    let entries = log(&mut harness)?;
+    let pings: Vec<u32> = events::<Ping>(&entries).into_iter().map(|(.., p)| p.value).collect();
+    assert_eq!(pings, vec![0, 1, 2, 3, 4, 5, 6]);
+    assert_eq!(reactor_faults(&mut harness)?.len(), 1);
+
+    // Override downward on the same reactor: explicit budget 1 -> emits Ping 11, 12 before stopping.
+    deploy(&mut harness, &Deployment::default().reactor(Looper::NAME, &reactors).loop_budget(Looper::NAME, 1))?;
+    seed(&mut harness, &[Ping { value: 10 }])?;
+    let entries = log(&mut harness)?;
+    let second_run: Vec<u32> =
+        events::<Ping>(&entries).into_iter().map(|(.., p)| p.value).filter(|&v| v >= 10).collect();
+    assert_eq!(second_run, vec![10, 11, 12]);
+    assert_eq!(reactor_faults(&mut harness)?.len(), 2);
+
+    Ok(())
+}

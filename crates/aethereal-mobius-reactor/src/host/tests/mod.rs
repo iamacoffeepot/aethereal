@@ -1096,6 +1096,7 @@ fn settle(harness: &mut Harness<Desk>) -> Vec<KindId> {
 struct Deployment<'a> {
     views: Vec<(ViewName, &'a Bundle<DeclaredView>)>,
     reactors: Vec<(ReactorName, &'a Bundle<DeclaredReactor>, Option<aethereal_mobius_journal::ErasedRef>)>,
+    loop_budgets: Vec<(ReactorName, u32)>,
 }
 
 impl<'a> Deployment<'a> {
@@ -1122,6 +1123,12 @@ impl<'a> Deployment<'a> {
         self
     }
 
+    /// Sets an explicit per-reactor loop re-entry budget in `ReactorSet::loop_budgets`.
+    fn loop_budget(mut self, name: ReactorName, iterations: u32) -> Self {
+        self.loop_budgets.push((name, iterations));
+        self
+    }
+
     /// Its set, and a batch staging its bundles and the set and moving the deployment's head to it.
     fn batch(&self) -> (Batch, Ref<ReactorSet>) {
         let mut batch = Batch::new();
@@ -1137,6 +1144,9 @@ impl<'a> Deployment<'a> {
                 panic!("a bundle stages");
             };
             set.reactors.insert(*name, ReactorRef { bundle, name: *name, config: *config });
+        }
+        for &(name, budget) in &self.loop_budgets {
+            set.loop_budgets.insert(name, budget);
         }
         let Ok(set) = batch.stage(&set) else {
             panic!("a set stages");

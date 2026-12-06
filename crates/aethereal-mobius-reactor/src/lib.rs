@@ -45,6 +45,7 @@ mod reactor;
 #[cfg(test)]
 mod samples;
 pub mod section;
+mod set;
 mod verify;
 mod view;
 mod wire;
@@ -80,6 +81,10 @@ pub use name::{NameError, ReactorName, ViewName};
 pub use reactor::{Queries, QueryError, Reactor, ReactorEnv, ReactorRun, Requests};
 pub use section::reactor::DeclaredReactor;
 pub use section::view::DeclaredView;
+pub use set::{
+    EdgeKind, PlanStageError, ReactorSetPlan, ResolvedSet, SetError, Topology, TopologyEdge, ValidatedReactorSet,
+    ViewFeedEdge, rollback_batch, validate_reactor_set,
+};
 pub use verify::{ReactionOutputError, verify_reaction_output};
 pub use view::{View, ViewEnv, ViewRun};
 pub use wire::{

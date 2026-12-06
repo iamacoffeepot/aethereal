@@ -302,7 +302,8 @@ impl Reactors {
         }
 
         for (name, reference) in &set.reactors {
-            self.deploy_reactor(seq, *name, *reference, troubles, config_troubles, turn)?;
+            let loop_budget = set.loop_budgets.get(name).copied().unwrap_or(self.config.most_loop_iterations);
+            self.deploy_reactor(seq, *name, *reference, loop_budget, troubles, config_troubles, turn)?;
         }
         self.deployed.retain(|name, _| set.reactors.contains_key(name));
 
@@ -379,11 +380,13 @@ impl Reactors {
 
     /// Deploys the reactor `name` as `reference`: added, it reacts after `seq`; upgraded, its new version takes over
     /// at once, unless a view either version reads warms, when it waits for that view to swap in.
+    #[allow(clippy::too_many_arguments)]
     fn deploy_reactor(
         &mut self,
         seq: Seq,
         name: ReactorName,
         reference: ReactorRef,
+        loop_budget: u32,
         troubles: &BTreeMap<Digest, Trouble>,
         config_troubles: &BTreeMap<Digest, Trouble>,
         turn: &mut Turn<'_, Self>,
@@ -395,18 +398,19 @@ impl Reactors {
                 Form::Broken
             }
         };
-        let version = Version { reference, form };
+        let version = Version { reference, loop_budget, form };
 
         let Some(deployed) = self.deployed.get_mut(&name) else {
             self.deployed.insert(name, Deployed { live: version, cutover: Cutover::Settled, activated: seq });
             return Ok(());
         };
-        if deployed.live.reference == reference {
+        if deployed.live.reference == reference && deployed.live.loop_budget == loop_budget {
             deployed.cutover = Cutover::Settled;
             return Ok(());
         }
         if let Cutover::Waiting { next, .. } = &deployed.cutover
             && next.reference == reference
+            && next.loop_budget == loop_budget
         {
             return Ok(());
         }
