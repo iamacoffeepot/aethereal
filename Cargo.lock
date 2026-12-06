@@ -376,10 +376,14 @@ dependencies = [
 name = "aethereal-mobius-llm"
 version = "0.1.0"
 dependencies = [
+ "aethereal-actor",
  "aethereal-data",
  "aethereal-mobius-effects",
  "aethereal-mobius-journal",
  "aethereal-mobius-program",
+ "aethereal-mobius-reactor",
+ "aethereal-mobius-tree",
+ "aethereal-substrate",
 ]
 
 [[package]]

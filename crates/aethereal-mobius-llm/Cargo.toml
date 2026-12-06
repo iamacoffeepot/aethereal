@@ -15,6 +15,19 @@ aethereal-mobius-journal = { path = "../aethereal-mobius-journal", default-featu
 aethereal-mobius-program = { path = "../aethereal-mobius-program", default-features = false }
 # The outbound HTTPS auth descriptor a provider turn names its secret by, as the effect's contract alone (ADR-0067).
 aethereal-mobius-effects = { path = "../aethereal-mobius-effects", default-features = false }
+# The view and reactor vocabulary alone, without the host that runs them: the session's view and reactor are guests
+# (ADR-0065).
+aethereal-mobius-reactor = { path = "../aethereal-mobius-reactor", default-features = false }
+
+[dev-dependencies]
+# The sessions end to end: the journal over its in-memory vault, the driver running the provider and tool programs,
+# the reactors' root running the session's view and reactor, and the trees the tools edit, on a harness's engine.
+aethereal-actor = { path = "../aethereal-actor" }
+aethereal-mobius-journal = { path = "../aethereal-mobius-journal", features = ["memory"] }
+aethereal-mobius-program = { path = "../aethereal-mobius-program" }
+aethereal-mobius-reactor = { path = "../aethereal-mobius-reactor" }
+aethereal-mobius-tree = { path = "../aethereal-mobius-tree" }
+aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
 
 [lints]
 workspace = true
