@@ -4,7 +4,8 @@
 use crate::Cause;
 use crate::{
     Decision, Entry, EntryPage, ErasedRef, Found, Kept, KindSchema, Seq, StagedArtifact, StagedEvent, Stored, Unkept,
-    Vault, VaultAppending, VaultDescribing, VaultFetching, VaultKeeping, VaultOpening, VaultPaging, framing,
+    Vault, VaultAppending, VaultDescribing, VaultFetching, VaultKeeping, VaultOpening, VaultPaging, VaultTracing,
+    framing,
 };
 use aethereal_data::{Digest, KindId};
 use std::boxed::Box;
@@ -13,11 +14,13 @@ use std::future;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::vec::Vec;
 
-/// What a [`Memory`] keeps: the log, each artifact by its digest, and each schema by its kind's id.
+/// What a [`Memory`] keeps: the log, each artifact by its digest, what each artifact that cites any cites, in order, by
+/// its digest, and each schema by its kind's id.
 #[derive(Default)]
 struct Holdings {
     entries: Vec<Entry>,
     artifacts: BTreeMap<Digest, Stored>,
+    citations: BTreeMap<Digest, Vec<ErasedRef>>,
     schemas: BTreeMap<KindId, KindSchema>,
 }
 
@@ -126,9 +129,18 @@ impl Vault for Memory {
         }
         for artifact in &artifacts {
             let reference: ErasedRef = artifact.reference();
+
+            // One kept before, by a staging or an append, is named by the same bytes, so cites the same: kept as it was.
+            if kept.artifacts.contains_key(&reference.digest()) {
+                continue;
+            }
+
             let framed = artifact.framed();
             let stored = Stored { kind_key: reference.kind_key(), kind_id: reference.kind_id(), framed };
-            kept.artifacts.entry(reference.digest()).or_insert(stored);
+            kept.artifacts.insert(reference.digest(), stored);
+            if !artifact.citations().is_empty() {
+                kept.citations.insert(reference.digest(), artifact.citations().to_vec());
+            }
         }
         let first = Seq::new(expect_head.value() + 1);
         for (offset, event) in events.into_iter().enumerate() {
@@ -153,6 +165,18 @@ impl Vault for Memory {
 
     fn read_artifact(&self, digest: Digest) -> VaultFetching<'_> {
         let found = self.kept().artifacts.get(&digest).cloned().map_or(Found::Missing, Found::Found);
+
+        Box::pin(future::ready(Ok(found)))
+    }
+
+    fn read_artifact_citations(&self, digest: Digest) -> VaultTracing<'_> {
+        let kept = self.kept();
+        let found = if kept.artifacts.contains_key(&digest) {
+            Found::Found(kept.citations.get(&digest).cloned().unwrap_or_default())
+        } else {
+            Found::Missing
+        };
+        drop(kept);
 
         Box::pin(future::ready(Ok(found)))
     }
@@ -192,6 +216,10 @@ impl Vault for Broken {
     }
 
     fn read_artifact(&self, _: Digest) -> VaultFetching<'_> {
+        Box::pin(future::ready(Err(Unkept)))
+    }
+
+    fn read_artifact_citations(&self, _: Digest) -> VaultTracing<'_> {
         Box::pin(future::ready(Err(Unkept)))
     }
 

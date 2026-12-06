@@ -1,6 +1,8 @@
 //! The journal's root, on a desk whose jobs run inline over an in-memory vault, but those the test holds back to let go
 //! in its own time (ADR-0036, ADR-0063).
 
+mod citations;
+
 use super::*;
 use crate::actor::jobs::{Commit, Open, Page};
 use crate::actor::memory::{Broken, Memory};

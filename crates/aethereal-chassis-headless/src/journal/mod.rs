@@ -14,7 +14,7 @@ use aethereal_actor::Service;
 use aethereal_data::{Digest, KindId};
 use aethereal_mobius_journal::{
     Journal, JournalSettings, KindSchema, Seq, StagedArtifact, StagedEvent, Unkept, Vault, VaultAppending,
-    VaultDescribing, VaultFetching, VaultKeeping, VaultOpening, VaultPaging,
+    VaultDescribing, VaultFetching, VaultKeeping, VaultOpening, VaultPaging, VaultTracing,
 };
 use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
 use reader::{ReadWork, Reader};
@@ -33,8 +33,9 @@ const READERS: NonZeroUsize = match NonZeroUsize::new(4) {
 };
 
 /// The native host's vault (ADR-0063): the journal's directory, `journal.lock`, locked while the vault is open so a
-/// second refuses the directory, `journal.sqlite`, the log, the artifacts' records, and the kinds' schemas in WAL
-/// mode synced in full, and `blobs/<2-hex>/<64-hex>`, each artifact's framed bytes named by their digest.
+/// second refuses the directory, `journal.sqlite`, the log, the artifacts' records and what each cites, and the kinds'
+/// schemas in WAL mode synced in full, and `blobs/<2-hex>/<64-hex>`, each artifact's framed bytes named by their
+/// digest.
 ///
 /// Each thread owns what it works with. One writer thread holds the lock, the one connection that writes, and the
 /// artifacts it writes, and opens, stages, and appends in the order asked, as `SQLite` writes one transaction at a
@@ -125,6 +126,12 @@ impl Vault for JournalDirectory {
     fn read_artifact(&self, digest: Digest) -> VaultFetching<'_> {
         let (done, asked) = Oneshot::pair();
         self.readers.submit(ReadWork::Artifact { digest, done });
+        answered(asked)
+    }
+
+    fn read_artifact_citations(&self, digest: Digest) -> VaultTracing<'_> {
+        let (done, asked) = Oneshot::pair();
+        self.readers.submit(ReadWork::Citations { digest, done });
         answered(asked)
     }
 

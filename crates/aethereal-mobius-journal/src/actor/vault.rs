@@ -94,10 +94,12 @@ pub type VaultAppending<'a> = Pin<Box<dyn Future<Output = Result<Decision, Unkep
 pub type VaultPaging<'a> = Pin<Box<dyn Future<Output = Result<EntryPage, Unkept>> + Send + 'a>>;
 /// A read of one artifact, as the vault does it.
 pub type VaultFetching<'a> = Pin<Box<dyn Future<Output = Result<Found<Stored>, Unkept>> + Send + 'a>>;
+/// A read of what one artifact cites, as the vault does it.
+pub type VaultTracing<'a> = Pin<Box<dyn Future<Output = Result<Found<Vec<ErasedRef>>, Unkept>> + Send + 'a>>;
 /// A read of one kind's schema, as the vault does it.
 pub type VaultDescribing<'a> = Pin<Box<dyn Future<Output = Result<Found<KindSchema>, Unkept>> + Send + 'a>>;
 
-/// The host's vault, where the journal keeps its log of entries, its artifacts, and the schema of every kind either is
+/// The host's vault, where the journal keeps its log of entries, its artifacts and what each cites, and the schema of every kind either is
 /// written as (ADR-0063): a database beside a directory of artifacts natively. A host serves it into the services its
 /// runners hand every job (ADR-0034); one that serves none bootstraps no journal.
 ///
@@ -117,7 +119,9 @@ pub trait Vault: Send + Sync + 'static {
     /// `schemas` either is written as, in one transaction: refused whole, nothing kept, when the log's head is not
     /// `expect_head`, when an entry or artifact cites one neither kept nor in `artifacts` or kept as another kind, or
     /// when an entry's cause is not an entry from 1 to `expect_head`; checked in that order. Each artifact is kept as
-    /// [`stage`](Self::stage) keeps it.
+    /// [`stage`](Self::stage) keeps it, with its citations in the order it holds them: an artifact already kept, by a
+    /// staging or an append before, is kept as it was, citations and all, as its digest names the same bytes and so the
+    /// same citations.
     fn append(
         &self,
         expect_head: Seq,
@@ -132,6 +136,10 @@ pub trait Vault: Send + Sync + 'static {
 
     /// Reads the artifact `digest` names, as it holds it.
     fn read_artifact(&self, digest: Digest) -> VaultFetching<'_>;
+
+    /// Reads what the artifact `digest` names cites, in the order its bytes hold the references: none for a leaf or one
+    /// [`stage`](Self::stage) kept, and missing when it keeps no artifact of that digest.
+    fn read_artifact_citations(&self, digest: Digest) -> VaultTracing<'_>;
 
     /// Reads the schema of the kind `kind_id`.
     fn read_schema(&self, kind_id: KindId) -> VaultDescribing<'_>;

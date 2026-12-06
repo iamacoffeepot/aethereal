@@ -2,7 +2,9 @@
 #![allow(clippy::disallowed_methods, reason = "a test makes and reads back its directory, outside the engine")]
 
 use super::*;
-use aethereal_mobius_journal::Unkept;
+use aethereal_data::{Plain, to_bytes};
+use aethereal_mobius_journal::{Batch, Blob, Cause, Decision, ErasedRef, Found, Ref, Text, Unkept};
+use std::error::Error;
 use std::{env, fs, process};
 
 #[test]
@@ -25,4 +27,134 @@ fn a_read_before_the_vault_opens_is_refused_and_makes_nothing() {
     assert!(!made_early, "nothing is made before the vault opens");
     assert_eq!(opened, Ok(Seq::ZERO));
     assert_eq!(read, Ok((Vec::new(), Seq::ZERO)));
+}
+
+/// An artifact citing a blob and texts, typed, and one erased reference.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "test.native_vault.shelf")]
+struct Shelf {
+    blob: Ref<Blob>,
+    notes: Vec<Ref<Text>>,
+    erased: ErasedRef,
+}
+
+/// An artifact citing a shelf, which cites in turn, and a blob.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "test.native_vault.library")]
+struct Library {
+    shelf: Ref<Shelf>,
+    blob: Ref<Blob>,
+}
+
+/// A graph two hops deep, a library citing a shelf citing blobs and texts, appended in one batch with one event: the
+/// shelf staged erased, from its bytes, schema, and citations, and the library from its Rust type.
+struct Graph {
+    batch: Batch,
+    library: ErasedRef,
+    shelf: ErasedRef,
+    leaf: ErasedRef,
+    library_cites: Vec<ErasedRef>,
+    shelf_cites: Vec<ErasedRef>,
+}
+
+impl Graph {
+    fn new() -> Result<Self, Box<dyn Error>> {
+        let mut batch = Batch::new();
+        let blob = batch.stage(&Blob(vec![1, 2, 3]))?;
+        let other = batch.stage(&Blob(vec![4]))?;
+        let notes = vec![batch.stage(&Text(String::from("b")))?, batch.stage(&Text(String::from("a")))?];
+        let shelf_cites = vec![blob.erase(), notes[0].erase(), notes[1].erase(), other.erase()];
+        let shelf = to_bytes(&Shelf { blob, notes, erased: other.erase() })?;
+        let shelf = batch.stage_erased(KindSchema::of::<Shelf>(), shelf, shelf_cites.clone())?;
+        let typed = shelf.typed::<Shelf>().ok_or("the shelf is staged as its kind")?;
+        let library = batch.stage(&Library { shelf: typed, blob: other })?;
+        batch.event(&Blob(vec![0]), Cause::Seed)?;
+
+        Ok(Self {
+            batch,
+            library: library.erase(),
+            shelf,
+            leaf: blob.erase(),
+            library_cites: vec![shelf, other.erase()],
+            shelf_cites,
+        })
+    }
+}
+
+/// What `vault` appends of `batch` after `expect_head`.
+fn append(vault: &JournalDirectory, expect_head: Seq, batch: Batch) -> Result<Decision, Unkept> {
+    let (artifacts, events, schemas) = batch.into_parts();
+    pollster::block_on(vault.append(expect_head, 0, events, artifacts, schemas))
+}
+
+/// What `vault` reads of what the artifact `reference` names cites.
+fn cites(vault: &JournalDirectory, reference: ErasedRef) -> Result<Found<Vec<ErasedRef>>, Unkept> {
+    pollster::block_on(vault.read_artifact_citations(reference.digest()))
+}
+
+#[test]
+fn an_artifact_graph_cites_in_order_after_the_vault_reopens() -> Result<(), Box<dyn Error>> {
+    // Catches citations not written to disk with their artifact, read back out of their order or as another
+    // artifact's, a staged leaf read as missing rather than citing nothing, and an unknown digest read as citing
+    // nothing.
+    let root = env::temp_dir().join(format!("aethereal-mobius-journal-{}-citations", process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let settings = JournalSettings { root: root.display().to_string(), ..JournalSettings::default() };
+    let graph = Graph::new()?;
+    let text = to_bytes(&Text(String::from("staged")))?;
+    let (library, shelf, leaf) = (graph.library, graph.shelf, graph.leaf);
+
+    let vault = JournalDirectory::new(&settings);
+    let opened = pollster::block_on(vault.open());
+    let appended = append(&vault, Seq::ZERO, graph.batch);
+    let staged = pollster::block_on(vault.stage(KindSchema::of::<Text>(), text, 0));
+    drop(vault);
+    let vault = JournalDirectory::new(&settings);
+    let reopened = pollster::block_on(vault.open());
+    let read = [cites(&vault, library), cites(&vault, shelf), cites(&vault, leaf)];
+    let staged_read = staged.map(|kept| pollster::block_on(vault.read_artifact_citations(kept.digest)));
+    let unknown = pollster::block_on(vault.read_artifact_citations(Digest::of(b"never")));
+    drop(vault);
+    let _ = fs::remove_dir_all(&root);
+
+    assert_eq!(opened, Ok(Seq::ZERO));
+    assert_eq!(appended, Ok(Decision::Committed { first: Seq::new(1), head: Seq::new(1) }));
+    assert_eq!(reopened, Ok(Seq::new(1)));
+    assert_eq!(
+        read,
+        [Ok(Found::Found(graph.library_cites)), Ok(Found::Found(graph.shelf_cites)), Ok(Found::Found(Vec::new()))]
+    );
+    assert_eq!(staged_read, Ok(Ok(Found::Found(Vec::new()))));
+    assert_eq!(unknown, Ok(Found::Missing));
+
+    Ok(())
+}
+
+#[test]
+fn an_artifact_appended_again_keeps_its_citations_once() -> Result<(), Box<dyn Error>> {
+    // Catches a second append of an artifact already kept that writes its citations again, refused by their key so
+    // the append fails, or kept doubled so they read back twice.
+    let root = env::temp_dir().join(format!("aethereal-mobius-journal-{}-citations-again", process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let settings = JournalSettings { root: root.display().to_string(), ..JournalSettings::default() };
+    let (first, again) = (Graph::new()?, Graph::new()?);
+
+    let vault = JournalDirectory::new(&settings);
+    let opened = pollster::block_on(vault.open());
+    let appended = [append(&vault, Seq::ZERO, first.batch), append(&vault, Seq::new(1), again.batch)];
+    let read = [cites(&vault, first.library), cites(&vault, first.shelf)];
+    drop(vault);
+    let _ = fs::remove_dir_all(&root);
+
+    assert_eq!(opened, Ok(Seq::ZERO));
+    assert_eq!(
+        appended,
+        [
+            Ok(Decision::Committed { first: Seq::new(1), head: Seq::new(1) }),
+            Ok(Decision::Committed { first: Seq::new(2), head: Seq::new(2) })
+        ]
+    );
+    assert_eq!(read, [Ok(Found::Found(first.library_cites)), Ok(Found::Found(first.shelf_cites))]);
+
+    Ok(())
 }
