@@ -18,6 +18,10 @@
 //! commits are read from and written to Git, holding every Git type so the core holds none. The `git-http` feature
 //! adds `git::remote`, the actors that fetch from and push to Git remotes over Smart HTTP, through the HTTP
 //! capability's client and the journal.
+//!
+//! The `programs` feature adds the `programs` module: `ReadFile`, `ListTree`, `EditFile`, and `DiffTrees`, the
+//! operations above as pure Mobius programs (ADR-0064), which a session offers its model as tools and the driver runs
+//! and memoizes, reading each tree through the program's environment.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -35,6 +39,8 @@ pub mod git;
 mod history;
 mod navigate;
 mod node;
+#[cfg(feature = "programs")]
+pub mod programs;
 #[cfg(test)]
 mod samples;
 mod spine;

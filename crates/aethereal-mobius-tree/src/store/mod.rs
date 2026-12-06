@@ -5,6 +5,8 @@
 
 mod memory;
 
+#[cfg(feature = "programs")]
+pub use memory::reference_of;
 pub use memory::{MemoryError, MemoryStore};
 
 use crate::{Commit, Tree};

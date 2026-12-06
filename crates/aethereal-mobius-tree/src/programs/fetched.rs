@@ -1,0 +1,105 @@
+//! `Fetched`: the trees a run has read through its environment, as the store the tree operations run over, and the
+//! trees they wrote, to stage.
+
+use crate::store::reference_of;
+use crate::{MemoryError, Node, Tree, TreePath, TreeRead, TreeWrite};
+use aethereal_mobius_journal::Ref;
+use aethereal_mobius_program::{Env, FaultError};
+use alloc::collections::BTreeMap;
+use alloc::collections::btree_map::Entry;
+use alloc::vec::Vec;
+
+/// The trees a run has read, by reference, and those an operation over them wrote that the journal does not hold.
+///
+/// An operation reads only what was fetched ahead of it: a read of any other tree fails, as
+/// [`MemoryError::Missing`].
+#[derive(Debug, Default)]
+pub struct Fetched {
+    trees: BTreeMap<Ref<Tree>, Tree>,
+    written: Vec<Tree>,
+}
+
+impl Fetched {
+    /// Nothing read yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The tree `tree`, read through `env` unless it was already.
+    pub async fn fetch(&mut self, env: &mut Env, tree: Ref<Tree>) -> Result<&Tree, FaultError> {
+        let fetched = match self.trees.entry(tree) {
+            Entry::Occupied(occupied) => occupied.into_mut(),
+            Entry::Vacant(vacant) => vacant.insert(env.read(tree).await?),
+        };
+
+        Ok(fetched)
+    }
+
+    /// Reads each of `trees` not read already through `env`, all in one round trip.
+    pub async fn fetch_all(
+        &mut self,
+        env: &mut Env,
+        trees: impl IntoIterator<Item = Ref<Tree>>,
+    ) -> Result<(), FaultError> {
+        let mut unread: Vec<Ref<Tree>> = trees.into_iter().filter(|tree| !self.trees.contains_key(tree)).collect();
+        unread.sort_unstable();
+        unread.dedup();
+        if unread.is_empty() {
+            return Ok(());
+        }
+
+        let read = env.read_all(&unread).await;
+        for (reference, tree) in unread.into_iter().zip(read) {
+            self.trees.insert(reference, tree?);
+        }
+
+        Ok(())
+    }
+
+    /// Reads `root`, and each directory `path` walks through from it as far as the tree holds them: the directory the
+    /// path ends at among them, when it is one.
+    pub async fn fetch_path(
+        &mut self,
+        env: &mut Env,
+        root: Ref<Tree>,
+        path: Option<&TreePath>,
+    ) -> Result<(), FaultError> {
+        let mut names = path.into_iter().flat_map(TreePath::names);
+        let mut next = Some(root);
+        while let Some(tree) = next {
+            let fetched = self.fetch(env, tree).await?;
+            next = names.next().and_then(|name| fetched.get(&name).and_then(Node::directory));
+        }
+
+        Ok(())
+    }
+
+    /// Stages every tree written that the journal did not hold, from the first written, for a result to cite.
+    pub fn stage_written(self, env: &mut Env) -> Result<(), FaultError> {
+        for tree in &self.written {
+            env.stage(tree)?;
+        }
+
+        Ok(())
+    }
+}
+
+impl TreeRead for Fetched {
+    type Error = MemoryError;
+
+    fn read_tree(&self, tree: Ref<Tree>) -> Result<Tree, MemoryError> {
+        self.trees.get(&tree).cloned().ok_or_else(|| MemoryError::Missing { digest: tree.digest() })
+    }
+}
+
+impl TreeWrite for Fetched {
+    fn write_tree(&mut self, tree: &Tree) -> Result<Ref<Tree>, MemoryError> {
+        let reference = reference_of(tree)?;
+        if let Entry::Vacant(vacant) = self.trees.entry(reference) {
+            vacant.insert(tree.clone());
+            self.written.push(tree.clone());
+        }
+
+        Ok(reference)
+    }
+}

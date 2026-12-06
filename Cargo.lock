@@ -432,6 +432,7 @@ dependencies = [
  "aethereal-data",
  "aethereal-http",
  "aethereal-mobius-journal",
+ "aethereal-mobius-program",
  "aethereal-secrets",
  "aethereal-substrate",
  "aethereal-tcp",

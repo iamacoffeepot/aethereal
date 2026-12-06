@@ -19,6 +19,8 @@ miniz_oxide = { version = "0.9", default-features = false, features = ["with-all
 aethereal-actor = { path = "../aethereal-actor", optional = true }
 aethereal-http = { path = "../aethereal-http", optional = true }
 aethereal-tcp = { path = "../aethereal-tcp", optional = true }
+# The tree programs (ADR-0068, §6): the program vocabulary alone, without the driver, so they build into a guest.
+aethereal-mobius-program = { path = "../aethereal-mobius-program", default-features = false, optional = true }
 
 [features]
 # The Git edge (ADR-0068): Git's object formats and hashing, in pure Rust, apart from the journal's own types.
@@ -26,8 +28,14 @@ git = ["dep:miniz_oxide"]
 # Fetching from and pushing to Git remotes over Smart HTTP (ADR-0068, §5): the `git::remote` actors, over the HTTP
 # capability and the journal's root. Off by default, so a program guest builds the Git edge without the actor runtime.
 git-http = ["git", "dep:aethereal-actor", "dep:aethereal-http", "dep:aethereal-tcp", "aethereal-mobius-journal/actor"]
+# The tree programs (ADR-0068, §6): reading, listing, editing, and diffing trees as pure programs, offered to sessions
+# and run by the driver. Off by default, so the core depends on the journal's vocabulary alone.
+programs = ["dep:aethereal-mobius-program"]
 
 [dev-dependencies]
+# The programs' tests run them on the driver beside the journal, over a vault in memory (ADR-0064).
+aethereal-actor = { path = "../aethereal-actor" }
+aethereal-mobius-program = { path = "../aethereal-mobius-program" }
 # The remote's tests run it beside the journal over a vault in memory (ADR-0063).
 aethereal-mobius-journal = { path = "../aethereal-mobius-journal", features = ["memory"] }
 # The remote's tests lend the client a secret from a store in memory (ADR-0067).

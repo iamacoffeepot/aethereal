@@ -31,7 +31,7 @@ impl MemoryStore {
 ///
 /// The journal makes a reference only as a batch stages a value, so one is staged into a batch of its own and the
 /// batch let go.
-fn reference_of<K: Kind + Encode<Journaled>>(value: &K) -> Result<Ref<K>, MemoryError> {
+pub fn reference_of<K: Kind + Encode<Journaled>>(value: &K) -> Result<Ref<K>, MemoryError> {
     Batch::new().stage(value).map_err(MemoryError::Encode)
 }
 
