@@ -1,0 +1,47 @@
+//! Mobius LLM sessions (ADR-0069): a model runs inside Mobius and calls any program as a tool, through the program's
+//! own manifest, without the program knowing it is called by a model.
+//!
+//! The crate's core, `no_std` with `alloc`, holds:
+//!
+//! - The validated identifiers [`SessionId`], [`ToolName`], [`SlotName`], and [`FieldName`].
+//! - The uniform provider [`contract`]: every provider is a program taking an [`LlmTurnInput`] and making an
+//!   [`LlmTurnResult`], with reasoning, caching, sampling, tool choice, media attachments, and normalized token usage.
+//! - [`SlotDecl`], [`OutputBinding`], and [`ToolOffer`]: a program offered as a tool, its reference fields bound to a
+//!   session's typed slots.
+//! - The session's journal [`event`]s.
+//! - The [`codec`] between an offer, its program's manifest, and the model: offers checked against manifests, tool
+//!   declarations, the model's arguments encoded as the program's input, and the program's result decoded for the
+//!   model and the slots.
+//! - The dataflow scheduler [`plan_waves`], which runs tool calls that read the same slots together and orders those
+//!   that write them.
+
+#![no_std]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+#[cfg(test)]
+extern crate std;
+
+pub mod codec;
+pub mod contract;
+pub mod event;
+mod ids;
+#[cfg(test)]
+mod samples;
+mod schedule;
+mod tool;
+
+pub use contract::content::{ContentBlock, MediaRef, MediaType, Message, Role};
+pub use contract::settings::{
+    CachePolicy, ProviderEndpoint, ReasoningEffort, SamplingConfig, ThinkingConfig, ToolChoice, ToolDeclaration,
+};
+pub use contract::turn::{LlmTurnInput, LlmTurnResult};
+pub use contract::usage::{StopReason, TokenUsage};
+pub use event::control::{SessionCancelled, SessionCompacted, SessionOpened, SessionRetryRequested, UserPrompted};
+pub use event::progress::{
+    LlmTurnDispatched, LlmTurnReceived, PauseReason, SessionFaulted, SessionPaused, ToolCallDispatch, ToolCallSettled,
+    ToolWaveDispatched, TurnCompleted, TurnStopReason,
+};
+pub use ids::{FieldName, IdError, SessionId, SlotName, ToolName};
+pub use schedule::{ScheduledCall, Wave, plan_waves};
+pub use tool::{OutputBinding, SlotDecl, ToolOffer};

@@ -9,7 +9,7 @@ use super::reader;
 use super::tree::{Tree, Value};
 use super::{JsonError, JsonFault, JsonForm, JsonStep, compact, float, hex, integer, key};
 use crate::plain::{write_count, write_text};
-use crate::{Budget, Float, Integer, SchemaNode, SchemaNodes};
+use crate::{Budget, DecodeError, Float, Integer, SchemaFault, SchemaNode, SchemaNodes};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -33,6 +33,23 @@ pub fn from_value(schema: &SchemaNodes, tree: &Tree<'_>, value: &Value<'_>) -> R
     let walk = Walk { tree };
     let mut out = Vec::new();
     walk.value(At::root(schema), value, &mut out)?;
+    Ok(out)
+}
+
+/// The bytes of `value`, a part of `tree`, for the node at `node` of `schema`, walked from there as from a root: a value
+/// nested inside another, read on its own to be placed where the other's bytes hold it, as a writer assembling a
+/// struct field by field does (ADR-0007). The reverse of [`to_json_at`](super::to_json_at).
+pub fn from_value_at(
+    schema: &SchemaNodes,
+    node: u32,
+    tree: &Tree<'_>,
+    value: &Value<'_>,
+) -> Result<Vec<u8>, JsonError> {
+    let at =
+        At::rooted(schema, node).ok_or(DecodeError::InvalidSchema { node, fault: SchemaFault::ForwardReference })?;
+    let walk = Walk { tree };
+    let mut out = Vec::new();
+    walk.value(at, value, &mut out)?;
     Ok(out)
 }
 

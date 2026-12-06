@@ -373,6 +373,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aethereal-mobius-llm"
+version = "0.1.0"
+dependencies = [
+ "aethereal-data",
+ "aethereal-mobius-effects",
+ "aethereal-mobius-journal",
+ "aethereal-mobius-program",
+]
+
+[[package]]
 name = "aethereal-mobius-program"
 version = "0.1.0"
 dependencies = [

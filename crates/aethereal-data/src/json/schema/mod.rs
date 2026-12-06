@@ -6,7 +6,7 @@ mod tests;
 use super::key::{self, KeyShape};
 use super::layout::{At, Layout};
 use super::{JsonError, escape, integer};
-use crate::{Budget, FieldNode, Integer, SchemaNode, SchemaNodes, VariantNode};
+use crate::{Budget, DecodeError, FieldNode, Integer, SchemaFault, SchemaNode, SchemaNodes, VariantNode};
 use alloc::string::{String, ToString};
 
 /// The digits of an unsigned integer, as ADR-0007 writes them.
@@ -40,6 +40,25 @@ struct Walk<'budget> {
 pub fn json_schema(schema: &SchemaNodes, budget: &mut Budget) -> Result<String, JsonError> {
     let mut walk = Walk { out: String::new(), budget, paid: 0 };
     walk.value(At::root(schema))?;
+    walk.settle()?;
+
+    Ok(walk.out)
+}
+
+/// The JSON Schema of the node at `node` of `schema`, walked from there as from a root: what [`from_value_at`] reads for
+/// a value nested inside another, as a writer describing a struct's fields one by one does (ADR-0037). The text written
+/// is charged to `budget`.
+///
+/// [`from_value_at`]: super::from_value_at
+///
+/// # Errors
+///
+/// [`DecodeError::InvalidSchema`] when `schema` has no node at `node`, and otherwise as [`json_schema`].
+pub fn json_schema_at(schema: &SchemaNodes, node: u32, budget: &mut Budget) -> Result<String, JsonError> {
+    let at =
+        At::rooted(schema, node).ok_or(DecodeError::InvalidSchema { node, fault: SchemaFault::ForwardReference })?;
+    let mut walk = Walk { out: String::new(), budget, paid: 0 };
+    walk.value(at)?;
     walk.settle()?;
 
     Ok(walk.out)

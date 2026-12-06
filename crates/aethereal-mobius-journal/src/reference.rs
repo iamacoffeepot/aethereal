@@ -130,8 +130,9 @@ impl<K: Kind> Key for Ref<K> {}
 /// bytes (ADR-0063). 48 bytes on the wire.
 ///
 /// The key groups artifacts and heads by the kind's name across changes to its layout, and the id checks the exact
-/// layout. It is made only by [`Ref::erase`], by a [`Batch`](crate::Batch) staging bytes it checked against their
-/// kind's schema, or read back from bytes one was written to.
+/// layout. It is made by [`Ref::erase`], by a [`Batch`](crate::Batch) staging bytes it checked against their kind's
+/// schema, by [`ErasedRef::from_parts`] from a kind and a digest a reader holds apart, or read back from bytes one was
+/// written to. However it was made, the journal holds it to what it names wherever it is cited (ADR-0063).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ErasedRef {
     kind_key: KindKey,
@@ -141,8 +142,17 @@ pub struct ErasedRef {
 
 impl ErasedRef {
     /// The reference to the artifact of the kind keyed `kind_key` and of id `kind_id` whose framed bytes have the
-    /// digest `digest`: made only where the digest was computed from such bytes.
-    pub(crate) const fn from_parts(kind_key: KindKey, kind_id: KindId, digest: Digest) -> Self {
+    /// digest `digest`, its kind written beside a digest held apart from it: as the digest a `Ref<K>` field was read
+    /// back as, paired with the kind a reader without `K`'s Rust type knows it to be, such as the kind a session slot
+    /// declares (ADR-0069).
+    ///
+    /// Nothing here checks that such an artifact exists, or is of that kind: a reference names what it names, as one
+    /// read back from bytes does. The journal checks it wherever it is cited: [`Batch::stage_erased`](crate::Batch)
+    /// holds an artifact's citations to the references its bytes hold, and an append refuses a citation of an
+    /// artifact that is not kept, or is kept as another kind (ADR-0063). [`ErasedRef::typed`] checks the key and id
+    /// before a reader takes it as a `Ref<K>`.
+    #[must_use]
+    pub const fn from_parts(kind_key: KindKey, kind_id: KindId, digest: Digest) -> Self {
         Self { kind_key, kind_id, digest }
     }
 
