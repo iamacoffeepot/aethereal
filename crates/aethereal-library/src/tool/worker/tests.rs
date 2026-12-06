@@ -1,6 +1,7 @@
 //! The library's tools' tests: their sheets, and what `upgrades` reads from what the engine records of the moves.
 
-use super::{BehindGuest, GuestStanding, GuestWaits, HeadRecord, LibraryTool, Upgrading};
+use super::LibraryTool;
+use crate::{BehindGuest, GuestStanding, GuestWaits, HeadRecord, Upgrading};
 use aethereal_actor::{ActorName, Behind, HeadMoves, Standing, Standings, WaitsOn};
 use aethereal_data::{ActorPath, KindName, PathSegment, Str, text};
 use aethereal_tools::{CommandLine, FlagsFault, Tool};

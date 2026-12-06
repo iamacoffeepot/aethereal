@@ -8,20 +8,23 @@
 //! as one group, moving the heads of the kinds they make.
 //!
 //! The `tools` feature's `publish` asks the library to publish for an agent, and answers at once; its `upgrades` reads,
-//! when the agent asks, who has moved onto each kind's head and who has not.
+//! when the agent asks, who has moved onto each kind's head and who has not. What each takes and answers, and its
+//! [`ToolSpec`](aethereal_tools::ToolSpec), is plain data built with no feature; the library's bootstrap on a host is
+//! the `host` feature's.
 
+#[cfg(feature = "host")]
 mod bootstrap;
 mod defaults;
 mod library;
 mod publish;
-#[cfg(feature = "tools")]
 mod tool;
 
 pub use defaults::{Defaulted, Defaults};
 pub use library::{Library, LibraryConfig};
 pub use publish::{Holder, Made, ModulesPublished, PublishModules, Unloaded};
-#[cfg(feature = "tools")]
 pub use tool::{
-    BehindGuest, Calling, GuestStanding, GuestWaits, HeadRecord, HolderRecord, LibraryTool, LibraryToolConfig,
-    ModuleRecord, Publish, PublishRecord, ReadUpgrades, Upgrading,
+    BehindGuest, GuestStanding, GuestWaits, HeadRecord, HolderRecord, ModuleRecord, Publish, PublishRecord,
+    ReadUpgrades, Upgrading,
 };
+#[cfg(feature = "tools")]
+pub use tool::{Calling, LibraryTool, LibraryToolConfig};
