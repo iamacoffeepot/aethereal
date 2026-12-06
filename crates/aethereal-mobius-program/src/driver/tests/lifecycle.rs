@@ -94,3 +94,48 @@ fn an_append_that_loses_the_race_for_the_head_is_made_again_after_it() -> Result
 
     Ok(())
 }
+
+#[test]
+fn recovery_chunks_and_adapts_when_open_requests_exceed_journal_batch_limit() -> Result<(), Unheard> {
+    // Catches `Driver::recover` packing every open request into one batch and silently abandoning recovery when the
+    // journal refuses it with `Appended::TooLarge`, stranding open `Requested` entries forever.
+    let memory = Arc::new(Memory::default());
+    let mut seed = Batch::new();
+    let Ok(bundle_ref) = seed.stage(&bundle()) else {
+        panic!("the bundle stages");
+    };
+    let mut inputs = Vec::new();
+    for value in 1..=10u32 {
+        let Ok(input) = seed.stage(&Number { value }) else {
+            panic!("a number stages");
+        };
+        inputs.push(input);
+        assert_eq!(seed.event(&Requested::for_program::<Double>(bundle_ref, input), Cause::Seed), Ok(()));
+    }
+    commit(&mut journal_alone(&memory)?, &seed)?;
+
+    // Restart with a journal whose `most_batch_events` is smaller than both the 10 open requests and the default
+    // recovery chunk size so `Driver` must adaptively split and commit multiple recovery batches before entering Ready.
+    let tight_journal = JournalSettings { most_batch_events: 3, ..roomy() };
+    let program = Desk::program()
+        .with_cycle::<()>()
+        .root_with::<Journal>(tight_journal)
+        .root_with::<Driver>(DriverSettings::default());
+    let mut harness = Harness::of(program)?;
+    harness.set_wall_time(NOW);
+    Steps::engine(harness.host()).set_jobs(Arc::new(Holding::over(Shared::over(&memory), Vec::new())));
+
+    let called = call(&mut harness, ProgramRef::of::<Double>(bundle_ref), inputs[0].erase())?;
+
+    let entries = log(&mut harness)?;
+    let interrupted = faults(&entries);
+    assert_eq!(interrupted.len(), 10);
+    for (index, (_, cause, fault)) in interrupted.iter().enumerate() {
+        let expected_seq = Seq::new(u64::try_from(index + 1).unwrap_or(0));
+        assert_eq!(*cause, Cause::Entry(expected_seq));
+        assert_eq!(fault.reason, FaultReason::Interrupted);
+    }
+    assert!(matches!(called, Called::Transition { seq, .. } if seq > interrupted[9].0), "{called:?}");
+
+    Ok(())
+}

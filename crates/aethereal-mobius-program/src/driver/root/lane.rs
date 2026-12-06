@@ -1,11 +1,15 @@
 //! The driver's log follower, startup recovery, and serialized journal append lane (ADR-0064).
 
-use super::{Appending, Asked, Commit, Driver, Lane, Outcome, Paging, PagingLog, Phase, Startup, Unfolded, pack};
+use super::{
+    Appending, Asked, Commit, Driver, Lane, Outcome, Paging, PagingLog, Phase, RecoveringRequest, Startup, Unfolded,
+    pack,
+};
 use crate::driver::mail::{Call, Called};
 use crate::{FaultReason, Requested, unpack};
 use aethereal_actor::{Bytes, Fault, Held, Level, Turn, path};
 use aethereal_data::{Kind, to_bytes};
 use aethereal_mobius_journal::{Append, Appended, Batch, Cause, Entry, Journal, ReadEntries, Seq};
+use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -13,6 +17,9 @@ use core::mem;
 
 /// The most entries the driver asks for in one read of the log.
 const PAGE_ENTRIES: u32 = 256;
+
+/// Initial event count per startup recovery batch; halved automatically if the journal enforces a smaller limit.
+const RECOVERY_CHUNK_EVENTS: u32 = 32;
 
 impl Driver {
     pub(super) fn follow(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -62,33 +69,54 @@ impl Driver {
     }
 
     fn recover(&mut self, startup: Seq, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let mut batch = Batch::new();
-        for (request, requested) in self.pending.iter().filter(|&(seq, _)| seq <= startup) {
-            let fault = crate::Fault {
-                program: requested.program,
-                input: requested.input,
-                reason: FaultReason::Interrupted,
-                detail: String::from("the run was left unfinished as the engine stopped"),
-            };
-            batch.event(&fault, Cause::Entry(request))?;
-        }
+        let remaining: VecDeque<RecoveringRequest> = self
+            .pending
+            .iter()
+            .filter(|&(seq, _)| seq <= startup)
+            .map(|(seq, requested)| RecoveringRequest { seq, requested: requested.clone() })
+            .collect();
 
-        if batch.events().is_empty() {
+        if remaining.is_empty() {
             return self.ready(turn);
         }
 
-        let batch = pack(&batch, turn)?;
-        self.commits.push_back(Commit::Recovery { batch });
         if let Phase::CatchingUp { calls } = &mut self.phase {
-            self.phase = Phase::Recovering { calls: mem::take(calls) };
+            self.phase = Phase::Recovering { calls: mem::take(calls), remaining, chunk_size: RECOVERY_CHUNK_EVENTS };
         }
+
+        self.enqueue_recovery_chunk(turn)
+    }
+
+    fn enqueue_recovery_chunk(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Phase::Recovering { remaining, chunk_size, .. } = &mut self.phase else {
+            return Ok(());
+        };
+        if remaining.is_empty() {
+            return self.ready(turn);
+        }
+
+        let count = usize::try_from(*chunk_size).unwrap_or(usize::MAX).max(1).min(remaining.len());
+        let entries: Vec<RecoveringRequest> = remaining.drain(..count).collect();
+        let mut batch = Batch::new();
+        for entry in &entries {
+            let fault = crate::Fault {
+                program: entry.requested.program,
+                input: entry.requested.input,
+                reason: FaultReason::Interrupted,
+                detail: String::from("the run was left unfinished as the engine stopped"),
+            };
+            batch.event(&fault, Cause::Entry(entry.seq))?;
+        }
+
+        let batch = pack(&batch, turn)?;
+        self.commits.push_back(Commit::Recovery { entries, batch });
 
         Ok(())
     }
 
     fn ready(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let calls = match mem::replace(&mut self.phase, Phase::Ready) {
-            Phase::CatchingUp { calls } | Phase::Recovering { calls } => calls,
+            Phase::CatchingUp { calls } | Phase::Recovering { calls, .. } => calls,
             Phase::Ready => Vec::new(),
             Phase::Stopping => {
                 self.phase = Phase::Stopping;
@@ -125,7 +153,7 @@ impl Driver {
             return Ok(());
         };
         let batch = match &commit {
-            Commit::Request { batch, .. } | Commit::Terminal { batch, .. } | Commit::Recovery { batch } => {
+            Commit::Request { batch, .. } | Commit::Terminal { batch, .. } | Commit::Recovery { batch, .. } => {
                 batch.clone()
             }
         };
@@ -166,7 +194,7 @@ impl Driver {
                 self.answer_waiters(request, &outcome.called(first), turn)?;
             }
             Commit::Recovery { .. } => {
-                self.ready(turn)?;
+                self.enqueue_recovery_chunk(turn)?;
             }
         }
 
@@ -188,9 +216,19 @@ impl Driver {
                 self.active.remove(&request);
                 self.answer_waiters(request, &Called::Unavailable, turn)?;
             }
-            Commit::Recovery { .. } => {
-                turn.log(Level::Error, format_args!("the journal refused the driver's recovery: {refused:?}"));
-                self.ready(turn)?;
+            Commit::Recovery { entries, .. } => {
+                let is_oversized = matches!(refused, Appended::TooLarge);
+                if is_oversized && entries.len() > 1 {
+                    if let Phase::Recovering { remaining, chunk_size, .. } = &mut self.phase {
+                        *chunk_size = u32::try_from(entries.len() / 2).unwrap_or(u32::MAX).max(1);
+                        for entry in entries.into_iter().rev() {
+                            remaining.push_front(entry);
+                        }
+                    }
+                } else {
+                    turn.log(Level::Error, format_args!("the journal refused the driver's recovery: {refused:?}"));
+                }
+                self.enqueue_recovery_chunk(turn)?;
             }
         }
 

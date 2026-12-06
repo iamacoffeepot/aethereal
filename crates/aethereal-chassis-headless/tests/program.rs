@@ -16,7 +16,7 @@ use aethereal_mobius_journal::{
 };
 use aethereal_mobius_program::{
     BundleDescribed, BundleManifest, Call, Called, DescribeBundle, Driver, DriverSettings, Fault, FaultReason,
-    Memoized, Program, ProgramManifest, ProgramRef, SECTION_NAME, Transition, read_manifest, section,
+    Memoized, Program, ProgramManifest, ProgramRef, Requested, SECTION_NAME, Transition, read_manifest, section,
 };
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Host};
@@ -571,4 +571,50 @@ fn raised_max_wasm_stack_runs_and_traps_cleanly_from_a_two_mib_calling_thread() 
     };
 
     result
+}
+
+#[test]
+fn a_restarted_headless_engine_marks_an_in_flight_request_interrupted_on_disk() -> Result<(), Unheard> {
+    // Catches a headless SQLite restart failing to record `FaultReason::Interrupted` for a `Requested` entry left
+    // in flight when the previous engine dropped mid-run.
+    let dir = Dir::new("restart-interrupted");
+    let (bundle, slow_input, fast_input) = {
+        let mut harness = engine(&dir, settings())?;
+        let (bundle, numbers) = seed(&mut harness, wasm(), &[60_000, 7])?;
+        let driver = harness.root::<Driver>();
+        let _in_flight = harness.ask(
+            driver,
+            &Call { program: ProgramRef::of::<ClockEcho>(bundle), input: numbers[0].erase(), cause: Cause::Seed },
+        )?;
+        // Step until the `Requested` entry commits to the SQLite ledger on disk, then drop the engine mid-run.
+        while events::<Requested>(&log(&mut harness)?).is_empty() {
+            harness.step();
+        }
+        (bundle, numbers[0], numbers[1])
+    };
+
+    let mut restarted = engine(&dir, settings())?;
+    let called = call::<Double>(&mut restarted, bundle, fast_input)?;
+    let Called::Transition { seq: transition_seq, result } = called else {
+        panic!("new call completes after startup recovery, got {called:?}");
+    };
+    assert_eq!(artifact::<Doubled>(&mut restarted, result)?, Doubled { value: 14 });
+
+    let entries = log(&mut restarted)?;
+    let requests = events::<Requested>(&entries);
+    let Some(slow_request_seq) =
+        requests.iter().find_map(|(seq, _, req)| (req.input == slow_input.erase()).then_some(*seq))
+    else {
+        panic!("in-flight request persisted before restart");
+    };
+    let interrupted: Vec<_> = events::<Fault>(&entries)
+        .into_iter()
+        .filter(|(_, cause, fault)| {
+            *cause == Cause::Entry(slow_request_seq) && fault.reason == FaultReason::Interrupted
+        })
+        .collect();
+    assert_eq!(interrupted.len(), 1, "expected exactly one Interrupted fault for the abandoned request");
+    assert!(interrupted[0].0 < transition_seq, "recovery must commit before post-restart calls run");
+
+    Ok(())
 }
