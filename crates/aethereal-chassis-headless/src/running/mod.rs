@@ -69,6 +69,11 @@ impl Wake for Unpark {
     }
 }
 
+/// A waker that unparks the calling thread whenever the engine receives external work or a job finishes.
+pub fn unpark_current() -> Waker {
+    Waker::from(Arc::new(Unpark(thread::current())))
+}
+
 /// Whether the program has been asked to stop, as the host keeps it.
 #[derive(Clone, Copy)]
 enum Stopping {
@@ -101,7 +106,7 @@ impl Headless {
     pub fn run(mut self, every: Duration, stop_within: Duration) -> Exit {
         let every = nanos(every);
         let stop_within = nanos(stop_within);
-        self.engine.set_wake(Waker::from(Arc::new(Unpark(thread::current()))));
+        self.engine.set_wake(unpark_current());
         self.engine.start();
         let mut timer = Timer::new(self.clock.nanos(), every);
         let mut stopping = Stopping::Not;
