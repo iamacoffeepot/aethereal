@@ -1,12 +1,14 @@
 //! The engine's end of the link: the root that dials its hub once, hands the hub the whole set of the engine's tools
 //! after each change, asks the engine's tools for each call the hub sends, and ends its program when the link ends
-//! (ADR-0038, ADR-0040, ADR-0053).
+//! (ADR-0038, ADR-0040, ADR-0053). An optional link started with no token links to no hub, and ends nothing.
 
 mod chat;
 mod settings;
+#[cfg(test)]
+mod tests;
 
 pub use chat::{Listen, Listening, SessionGrant};
-pub use settings::{LinkConfig, LinkSettings, NoToken, Unlinkable};
+pub use settings::{LinkConfig, LinkSettings, LinkStart, NoToken, Unlinkable};
 
 use chat::Shown;
 
@@ -49,8 +51,10 @@ pub struct Calling {
 /// Where the root is in reaching its hub.
 #[derive(Debug, Bound)]
 enum Line {
-    /// Its one dial is out.
-    Dialing,
+    /// Linked to no hub, as an optional link started with no token is for good: it dialed nothing, and writes nothing.
+    Dormant,
+    /// Its one dial is out, to the hub `config` names, whose `Hello` it writes once connected.
+    Dialing { config: LinkConfig },
     /// Connected: the connection, and the number of the stream it is read through.
     Open { connection: ActorRef<Dialed>, reader: Number },
     /// The dial came to nothing, or the connection ended: the root has asked its program to stop, and writes nothing.
@@ -62,7 +66,7 @@ impl Line {
     fn is_read_by(&self, number: Number) -> bool {
         match self {
             Self::Open { reader, .. } => *reader == number,
-            Self::Dialing | Self::Ended => false,
+            Self::Dormant | Self::Dialing { .. } | Self::Ended => false,
         }
     }
 }
@@ -90,6 +94,10 @@ const MOST_QUEUED_WRITES: usize = 64;
 /// frame is read, and its answer written back as [`Up::Called`]: a call not answered by then is written back refused
 /// (ADR-0041). A tool's offer never waits on the hub.
 ///
+/// An optional link started with no token ([`LinkStart::Dormant`]) is a standalone application's, which runs whole
+/// with no hub: it dials nothing, subscribes to nothing, drops what it would write, and never ends its program, which
+/// runs until it stops by its own means. An optional link given a token is any engine's link.
+///
 /// No engine outlives its link: when the dial comes to nothing, the connection ends, a frame from the hub does not
 /// read, or the hub refuses the engine, the root asks its program to stop (`turn.quit`, ADR-0020). Its token is spent,
 /// and a hub that restarted holds none of its own to take, so it could never link again.
@@ -104,7 +112,8 @@ const MOST_QUEUED_WRITES: usize = 64;
 #[derive(Bound)]
 #[kind(name = "aether.link")]
 pub struct Link {
-    config: LinkConfig,
+    /// The most bytes of a frame, each way.
+    most_bytes: u32,
     set: Set,
     line: Line,
     reading: Streams<Reading, ()>,
@@ -127,7 +136,7 @@ pub struct Link {
 }
 
 /// It stands up on every host, and refuses to where a frame it would read could not be read, or where its settings
-/// hold no token.
+/// hold no token and the link is not optional, or a token of the wrong length.
 impl<H: Host> Bootstrap<H> for Link {
     const SECTION: &'static str = "link";
     type Settings = LinkSettings;
@@ -136,9 +145,9 @@ impl<H: Host> Bootstrap<H> for Link {
 
     async fn bootstrap(settings: LinkSettings, (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
         limits::check("link", cx.read_limit(), cx.blob_bytes(), settings.most_bytes)?;
-        let config = settings.config().map_err(|why| Unbuilt::Failed(Box::new(why)))?;
+        let start = settings.start().map_err(|why| Unbuilt::Failed(Box::new(why)))?;
 
-        cx.begin(&(), config)?;
+        cx.begin(&(), start)?;
 
         Ok(())
     }
@@ -146,15 +155,21 @@ impl<H: Host> Bootstrap<H> for Link {
 
 #[actor(depends(Tools, Tcp))]
 impl Link {
-    /// Subscribes to the engine's tools, and dials its hub.
-    fn begin(config: LinkConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        turn.to(path::<Tools>(())).send(&Subscribe)?;
-        turn.to(path::<Tcp>(())).ask(&connect(&config), &Connecting)?;
+    /// Subscribes to the engine's tools, and dials its hub: or, linked to no hub, does neither.
+    fn begin(start: LinkStart, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let (most_bytes, line) = match start {
+            LinkStart::Dormant { most_bytes } => (most_bytes, Line::Dormant),
+            LinkStart::Dial(config) => {
+                turn.to(path::<Tools>(())).send(&Subscribe)?;
+                turn.to(path::<Tcp>(())).ask(&connect(&config), &Connecting)?;
+                (config.most_bytes, Line::Dialing { config })
+            }
+        };
 
         Ok(Self {
-            config,
+            most_bytes,
             set: Set::Unheard,
-            line: Line::Dialing,
+            line,
             reading: Streams::new(READING_WINDOW),
             calls: BTreeMap::new(),
             next: 0,
@@ -177,13 +192,22 @@ impl Link {
     }
 
     /// Connected, it reads the connection and writes `Hello`, with its token, and the set; otherwise the link has
-    /// ended.
+    /// ended. Only a dial out is answered.
     #[answer]
     fn connected(
         &mut self,
         (answered, Connecting): (Answered<Connected>, Connecting),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
+        let Line::Dialing { config } = &self.line else {
+            return Ok(());
+        };
+        let hello = Up::Hello {
+            revision: REVISION,
+            name: config.name.clone(),
+            token: config.token,
+            build: config.build.clone(),
+        };
         let Answered::Yes(Connected::Open { connection, .. }) = answered else {
             turn.log(Level::Warn, format_args!("the hub was not reached: {answered:?}"));
             self.end_link(turn);
@@ -191,12 +215,6 @@ impl Link {
         };
         let reader = self.reading.open(turn, connection.protocol(), Read, ())?;
         self.line = Line::Open { connection, reader };
-        let hello = Up::Hello {
-            revision: REVISION,
-            name: self.config.name.clone(),
-            token: self.config.token,
-            build: self.config.build.clone(),
-        };
         self.write(turn, to_bytes(&hello)?)?;
 
         self.write_sheets(turn)
@@ -212,7 +230,7 @@ impl Link {
         if !self.line.is_read_by(number) {
             return Ok(());
         }
-        let down = match frames::read::<Down>(turn.read(&value.bytes), self.config.most_bytes) {
+        let down = match frames::read::<Down>(turn.read(&value.bytes), self.most_bytes) {
             Ok(down) => down,
             Err(why) => {
                 turn.log(Level::Warn, format_args!("a frame from the hub did not read: {why:?}"));
@@ -383,7 +401,7 @@ impl Link {
     /// fit in one.
     fn answer(&mut self, turn: &mut Turn<'_, Self>, call: u64, called: Called) -> Result<(), Fault> {
         let called = Outcome::of(called, turn);
-        let written = frames::written(&Up::Called { call, called }, self.config.most_bytes)?;
+        let written = frames::written(&Up::Called { call, called }, self.most_bytes)?;
         let bytes = match written {
             Written::Fits(bytes) => bytes,
             Written::TooLarge => {
@@ -402,7 +420,7 @@ impl Link {
             return Ok(());
         };
         let up = Up::Sheets { revision: *revision, tools: tools.clone() };
-        let written = frames::written(&up, self.config.most_bytes)?;
+        let written = frames::written(&up, self.most_bytes)?;
         let Written::Fits(bytes) = written else {
             turn.log(Level::Error, "the engine's tools do not fit in a frame, and were not written");
             return Ok(());

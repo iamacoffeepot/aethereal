@@ -143,7 +143,7 @@ impl Link {
     /// What the engine's owner did, written up as its frame when the link is open: the hub takes it only from a trusted
     /// engine. A frame too large for the link is not written, and logged.
     pub(super) fn handle_chat(&mut self, chat: Chat, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let written = frames::written(&Up::from(chat), self.config.most_bytes)?;
+        let written = frames::written(&Up::from(chat), self.most_bytes)?;
         let Written::Fits(bytes) = written else {
             turn.log(Level::Warn, "a chat frame is too large for the link, and was not written");
             return Ok(());
@@ -159,7 +159,7 @@ impl Link {
             SessionGrant::Grant { session } => Up::Grant { session },
             SessionGrant::Revoke { session } => Up::Revoke { session },
         };
-        let written = frames::written(&frame, self.config.most_bytes)?;
+        let written = frames::written(&frame, self.most_bytes)?;
         let Written::Fits(bytes) = written else {
             turn.log(Level::Warn, "a grant frame is too large for the link, and was not written");
             return Ok(());
@@ -217,7 +217,7 @@ impl Link {
     ) -> Result<(), Fault> {
         let wire = TicketActionWire::of(action, turn);
         let up = Up::Ticket(Box::new(wire));
-        match frames::written(&up, self.config.most_bytes)? {
+        match frames::written(&up, self.most_bytes)? {
             Written::Fits(bytes) => self.write(turn, bytes),
             Written::TooLarge => {
                 turn.log(Level::Warn, "a note frame past the link's size limit was not written");
