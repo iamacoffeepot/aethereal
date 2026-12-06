@@ -9,12 +9,12 @@
 #[cfg(test)]
 mod tests;
 
+use crate::handling;
 use crate::tools::{CallToolRequest, ListToolsRequest, ToolDescriptor, ToolOutcome, ToolsListed};
-use aethereal_actor::{Answered, Beginning, Fault, Guard, Held, NativeActor, Refused, Turn, Utf8, actor, path};
+use aethereal_actor::{Answered, Beginning, Fault, Held, NativeActor, Turn, actor, path};
 use aethereal_data::{Bound, KindId, Plain};
 use aethereal_mobius_program::{
-    Driver, Effect, EffectDecodeError, EffectHandled, HandleEffect, ProgramRun, RegisterCapability,
-    decode_effect_request, encode_effect_reply,
+    Driver, EffectDecodeError, EffectHandled, HandleEffect, ProgramRun, RegisterCapability, decode_effect_request,
 };
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, Subscribe, ToolSheet, Tools};
@@ -119,9 +119,11 @@ impl ToolsEffects {
         let asked = match Asked::read(turn.read(&effect.call)) {
             Ok(asked) => asked,
             Err(EffectDecodeError::WrongKind { .. }) => {
-                return Ok(Self::denied("the effect is neither a listing nor a call of the engine's tools", turn));
+                return Ok(handling::denied("the effect is neither a listing nor a call of the engine's tools", turn));
             }
-            Err(EffectDecodeError::Unreadable(_)) => return Ok(Self::failed("the effect's call does not read", turn)),
+            Err(EffectDecodeError::Unreadable(_)) => {
+                return Ok(handling::failed("the effect's call does not read", turn));
+            }
         };
         let number = self.next;
         self.next += 1;
@@ -131,7 +133,7 @@ impl ToolsEffects {
             }
             Asked::Call(CallToolRequest { tool, revision, input }) => {
                 let Ok(input) = turn.put(input) else {
-                    return Ok(Self::failed("the engine had no room to hold the call's input", turn));
+                    return Ok(handling::failed("the engine had no room to hold the call's input", turn));
                 };
                 let revision = revision.unwrap_or(self.revision);
                 let call = CallTool { tool, revision, input, caller: Caller::Owner };
@@ -155,11 +157,11 @@ impl ToolsEffects {
             return Ok(());
         };
         let Answered::Yes(Sheets { revision, tools }) = answered else {
-            return Self::fail(held, "the engine's tools did not answer the listing", turn);
+            return handling::fail(held, "the engine's tools did not answer the listing", turn);
         };
         let listed = ToolsListed { revision, tools: tools.into_iter().map(descriptor).collect() };
 
-        Self::answer::<ListToolsRequest>(held, &listed, turn)
+        handling::answer::<ListToolsRequest, _>(held, &listed, turn)
     }
 
     /// `Tools` answered a call: the effect is answered with what the call came to, its blobs read out, or failed when
@@ -177,72 +179,10 @@ impl ToolsEffects {
             Answered::Yes(Called::Output(output)) => ToolOutcome::Output(turn.read(&output).to_vec()),
             Answered::Yes(Called::Image { png, text }) => ToolOutcome::Image { png: turn.read(&png).to_vec(), text },
             Answered::Yes(Called::Refused(why)) => ToolOutcome::Refused(why),
-            Answered::No(_) => return Self::fail(held, "the engine's tools did not answer the call", turn),
+            Answered::No(_) => return handling::fail(held, "the engine's tools did not answer the call", turn),
         };
 
-        Self::answer::<CallToolRequest>(held, &outcome, turn)
-    }
-}
-
-impl ToolsEffects {
-    /// Answers the effect `held`, of `E`, with `reply`.
-    fn answer<E: Effect>(held: Held<EffectHandled>, reply: &E::Reply, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Ok(reply) = turn.put(encode_effect_reply::<E>(reply)?) else {
-            // The engine had no room for the reply: the effect is let go, which the driver reads as unanswered.
-            drop(held);
-            return Ok(());
-        };
-        turn.answer(held, &EffectHandled::Replied { reply })?;
-
-        Ok(())
-    }
-
-    /// Fails the effect `held`, as `detail` says: the run fails.
-    fn fail(held: Held<EffectHandled>, detail: &str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Ok(detail) = Self::put_detail(detail, turn) else {
-            // The engine had no room for the detail: the effect is let go, which the driver reads as unanswered.
-            drop(held);
-            return Ok(());
-        };
-        turn.answer(held, &EffectHandled::Failed { detail })?;
-
-        Ok(())
-    }
-
-    /// Refuses the effect asked in this turn, as `detail` says: the run fails as a disallowed effect.
-    fn denied<G: Guard<Self>>(detail: &str, turn: &mut Turn<'_, Self, G>) -> aethereal_actor::Reply<EffectHandled> {
-        let Ok(detail) = Self::put_detail(detail, turn) else {
-            return Self::let_go(turn);
-        };
-
-        aethereal_actor::Reply::Now(EffectHandled::Denied { detail })
-    }
-
-    /// Fails the effect asked in this turn, as `detail` says: the run fails.
-    fn failed<G: Guard<Self>>(detail: &str, turn: &mut Turn<'_, Self, G>) -> aethereal_actor::Reply<EffectHandled> {
-        let Ok(detail) = Self::put_detail(detail, turn) else {
-            return Self::let_go(turn);
-        };
-
-        aethereal_actor::Reply::Now(EffectHandled::Failed { detail })
-    }
-
-    /// `detail` put as a [`Utf8`] blob, written once into a buffer of the actor's pool.
-    fn put_detail<G: Guard<Self>>(detail: &str, turn: &mut Turn<'_, Self, G>) -> Result<Utf8, Refused> {
-        let (doing, pool) = turn.split();
-        let mut buffer = pool.utf8(detail.len());
-        buffer.push_str(detail);
-
-        doing.put_utf8(buffer)
-    }
-
-    /// Lets the effect asked in this turn go unanswered, as the engine has no room for what would answer it: the
-    /// driver fails its run, as it does a run whose handler did not answer.
-    fn let_go<G: Guard<Self>>(turn: &mut Turn<'_, Self, G>) -> aethereal_actor::Reply<EffectHandled> {
-        let (held, later) = turn.hold();
-        drop(held);
-
-        aethereal_actor::Reply::Later(later)
+        handling::answer::<CallToolRequest, _>(held, &outcome, turn)
     }
 }
 

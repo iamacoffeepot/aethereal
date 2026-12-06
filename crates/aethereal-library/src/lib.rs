@@ -5,23 +5,27 @@
 //! every kind each module makes. A system that owns guests ships its modules in its own code and asks the library to
 //! hold them with [`Defaults`]: a default is published only for a kind that has no head, so it never replaces code
 //! in `Code`, or code published since. While the program runs, [`PublishModules`] publishes modules of `Code` again,
-//! as one group, moving the heads of the kinds they make.
+//! as one group, moving the heads of the kinds they make, and [`PublishBytes`] publishes modules sent as blobs the same
+//! way, for an asker that holds them elsewhere than `Code`.
 //!
 //! The `tools` feature's `publish` asks the library to publish for an agent, and answers at once; its `upgrades` reads,
 //! when the agent asks, who has moved onto each kind's head and who has not. What each takes and answers, and its
 //! [`ToolSpec`](aethereal_tools::ToolSpec), is plain data built with no feature; the library's bootstrap on a host is
-//! the `host` feature's.
+//! the `host` feature's. The `harness` feature's guests' code of native modules is for a test of what publishes, with no
+//! runtime of guests.
 
 #[cfg(feature = "host")]
 mod bootstrap;
 mod defaults;
+#[cfg(feature = "harness")]
+pub mod harness;
 mod library;
 mod publish;
 mod tool;
 
 pub use defaults::{Defaulted, Defaults};
 pub use library::{Library, LibraryConfig};
-pub use publish::{Holder, Made, ModulesPublished, PublishModules, Unloaded};
+pub use publish::{BytesPublished, Holder, Made, MadeModule, ModulesPublished, PublishBytes, PublishModules, Unloaded};
 pub use tool::{
     BehindGuest, GuestStanding, GuestWaits, HeadRecord, HolderRecord, ModuleRecord, Publish, PublishRecord,
     ReadUpgrades, Upgrading,

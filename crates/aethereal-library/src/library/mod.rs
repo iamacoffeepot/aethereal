@@ -4,8 +4,10 @@
 mod defaults;
 mod publish;
 mod start;
+#[cfg(test)]
+mod tests;
 
-use crate::{Defaulted, Defaults, ModulesPublished, PublishModules};
+use crate::{BytesPublished, Defaulted, Defaults, ModulesPublished, PublishBytes, PublishModules};
 use aethereal_actor::{
     Answered, Beginning, Bytes, CodeCompiled, CompiledCode, Fault, Given, Handle, Held, JobId, Publisher, Refused,
     Reply, Turn, actor, path,
@@ -29,7 +31,8 @@ pub struct LibraryConfig {
 /// listing or a read that fails each stop the program as it starts, logged naming the modules, as a refused tool offer
 /// does: the code a program runs is fixed where it is built, so each is a program built wrong. Once `Code` is published
 /// it is open: it takes [`Defaults`], for the kinds that have no head, and publishes modules of `Code` again, as one
-/// group, for a [`PublishModules`], compiling every module off the step thread before committing and publishing.
+/// group, for a [`PublishModules`], or modules sent as blobs, for a [`PublishBytes`], compiling every module off the
+/// step thread before committing and publishing.
 #[derive(Bound)]
 #[kind(name = "aether.library")]
 pub struct Library {
@@ -39,8 +42,8 @@ pub struct Library {
     stage: Stage,
     /// Defaults currently compiling, and those queued behind them in arrival order, once `Code` is published.
     defaulting: Defaulting,
-    /// The publishes asked of it while it is open, each by the number of the read it asked for it.
-    fetching: BTreeMap<u64, Fetching>,
+    /// The publishes asked of it while it is open, each by the number it gave it.
+    publishing: BTreeMap<u64, Publishing>,
     /// The number of the next read or compile batch it asks for.
     next: u64,
 }
@@ -112,18 +115,26 @@ struct CompilingDefaults {
     compiled: BTreeMap<u32, Handle<CompiledCode>>,
 }
 
-/// A publish asked while the library is open: held while the modules at `paths` in `Code` are read and compiled.
+/// A publish asked while the library is open: held while its modules are read, for modules of `Code`, then compiled.
 #[derive(Bound)]
-struct Fetching {
-    held: Held<ModulesPublished>,
-    paths: Vec<FilePath>,
-    phase: FetchPhase,
+struct Publishing {
+    answering: Answering,
+    phase: PublishPhase,
+}
+
+/// What a publish asked while open was asked as, and so how it is answered.
+#[derive(Bound)]
+enum Answering {
+    /// A [`PublishModules`]: the modules at `paths` in `Code`, each read before any is compiled.
+    Paths { held: Held<ModulesPublished>, paths: Vec<FilePath> },
+    /// A [`PublishBytes`]: the modules sent, compiled at once.
+    Bytes { held: Held<BytesPublished> },
 }
 
 /// Where a publish asked while open stands: reading its modules from `Files`, then compiling them off the step thread.
 #[derive(Bound)]
-enum FetchPhase {
-    /// Reading the modules at `paths`: the ones read so far, each by its place in `paths`.
+enum PublishPhase {
+    /// Reading the modules at the paths of a [`PublishModules`]: the ones read so far, each by its place in them.
     Reading(BTreeMap<u32, Bytes>),
     /// Compiling every module of `modules` off the step thread before committing and publishing the group.
     Compiling { modules: Vec<Bytes>, jobs: BTreeMap<u32, JobId>, compiled: BTreeMap<u32, Handle<CompiledCode>> },
@@ -159,7 +170,8 @@ pub enum CompilingModule {
     Starting { place: u32 },
     /// To publish as defaults under `number`: the module at `place` in its modules.
     Defaulting { number: u64, place: u32 },
-    /// To publish while open, for the publish asked under `number`: the module at `place` in its paths.
+    /// To publish while open, for the publish asked under `number`: the module at `place` in its paths, or in the
+    /// modules sent.
     Publishing { number: u64, place: u32 },
 }
 
@@ -175,7 +187,7 @@ impl Library {
             heads: BTreeSet::new(),
             stage: Stage::Listing(Vec::new()),
             defaulting: Defaulting::Idle,
-            fetching: BTreeMap::new(),
+            publishing: BTreeMap::new(),
             next: 0,
         })
     }
@@ -233,6 +245,17 @@ impl Library {
         turn: &mut Turn<'_, Self>,
     ) -> Result<Reply<ModulesPublished>, Fault> {
         self.handle_publish_modules(publish_modules, turn)
+    }
+
+    /// Compiles the modules sent, once `Code` is published: answered once each is compiled and published, or one is
+    /// refused.
+    #[request]
+    fn publish_bytes(
+        &mut self,
+        publish_bytes: PublishBytes,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<BytesPublished>, Fault> {
+        self.handle_publish_bytes(publish_bytes, turn)
     }
 }
 

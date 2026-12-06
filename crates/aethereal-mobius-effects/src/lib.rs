@@ -11,14 +11,23 @@
 //!   `https` feature, its handler, `HttpsEffects`, serves it over the HTTP capability's client (ADR-0067, §5).
 //! - [`tools`]: listing the tools the engine holds, and calling one. Behind the `tools` feature, its handler,
 //!   `ToolsEffects`, serves them over the engine's `Tools` root (ADR-0053).
+//! - [`library`]: publishing guest modules the journal keeps as one group, the head of every kind each makes. Behind the
+//!   `library` feature, its handler, `LibraryEffects`, reads each from the journal and serves the publish over the
+//!   engine's `Library` root (ADR-0054).
 //!
 //! Without a handler's feature the crate is its contracts alone, `no_std`, so a program's module depends on it with
-//! nothing of the host: no capability, no store of secrets, and no actor runtime.
+//! nothing of the host: no capability, no store of secrets, and no actor runtime. Every handler answers the driver
+//! the same way, through one module of the crate's own.
 
-#![cfg_attr(not(any(feature = "https", feature = "tools")), no_std)]
+#![cfg_attr(not(any(feature = "https", feature = "tools", feature = "library")), no_std)]
 #![forbid(unsafe_code)]
 
 extern crate alloc;
 
+#[cfg(all(test, any(feature = "https", feature = "tools", feature = "library")))]
+mod driving;
+#[cfg(any(feature = "https", feature = "tools", feature = "library"))]
+mod handling;
 pub mod https;
+pub mod library;
 pub mod tools;

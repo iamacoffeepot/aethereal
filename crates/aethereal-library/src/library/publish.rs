@@ -1,17 +1,34 @@
-//! Modules of `Code` published again while the program runs, as one group: each read, compiled off the step thread,
-//! committed once every module has compiled, and the group published as the head of every kind its modules make
-//! (ADR-0054).
+//! Modules published while the program runs, as one group: modules of `Code` each read, or modules sent as blobs, then
+//! every one compiled off the step thread, committed once all have compiled, and the group published as the head of
+//! every kind its modules make (ADR-0054). Both asks share every step after the read, and differ only in how a module
+//! is named and how what became of the group is answered.
 
-use super::{CompilingModule, FetchPhase, Fetching, Library, ReadingModule, Stage};
-use crate::{Holder, Made, ModulesPublished, PublishModules, Unloaded};
+use super::{Answering, CompilingModule, Library, PublishPhase, Publishing, ReadingModule, Stage};
+use crate::{BytesPublished, Holder, Made, MadeModule, ModulesPublished, PublishBytes, PublishModules, Unloaded};
 use aethereal_actor::{
     Answered, Bytes, CodeCompiled, CompileCode, CompiledCode, Dependent, Fault, Handle, Level, Refused, Reply, Turn,
     path,
 };
-use aethereal_data::{FilePath, to_bytes};
+use aethereal_data::{EncodeError, KindName, to_bytes};
 use aethereal_files::{FileRead, Files, Namespace, ReadFile};
 use std::collections::BTreeMap;
 use std::mem;
+
+/// What became of a group the library compiled, before it is answered as it was asked.
+enum Grouped {
+    /// Published under `publish`: `made` is what each module makes, written as the ask answers it, in a blob.
+    Published { publish: u64, modules: Vec<Bytes>, made: Bytes },
+    /// The module at `place` is no module this engine runs.
+    Unfit { place: u32 },
+    /// The module at `place` makes no actor type.
+    MakesNothing { place: u32 },
+    /// Two of the modules make the kind of this name.
+    Twice { kind: KindName },
+    /// Live actors outside the group rely on guests it moves for kinds it drops: a `Vec<Holder>`, in a blob.
+    Dependents { holders: Bytes },
+    /// The engine refused the publish, or a blob of the answer.
+    Refused,
+}
 
 impl Library {
     /// Reads the modules, once `Code` is published: answered once each is read, compiled, and published, or one is not.
@@ -33,9 +50,46 @@ impl Library {
             let read = ReadFile { namespace: Namespace::Code, path: module.clone() };
             turn.to(path::<Files>(())).ask(&read, &ReadingModule::Publishing { number, place })?;
         }
-        self.fetching.insert(number, Fetching { held, paths, phase: FetchPhase::Reading(BTreeMap::new()) });
+        let publishing =
+            Publishing { answering: Answering::Paths { held, paths }, phase: PublishPhase::Reading(BTreeMap::new()) };
+        self.publishing.insert(number, publishing);
 
         Ok(Reply::Later(later))
+    }
+
+    /// Compiles the modules sent, once `Code` is published: answered once each is compiled and published, or one is
+    /// not. Nothing is read, so they go straight to the compiles a [`PublishModules`] runs once its reads are in.
+    pub(super) fn handle_publish_bytes(
+        &mut self,
+        PublishBytes { modules }: PublishBytes,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<BytesPublished>, Fault> {
+        let is_open = matches!(self.stage, Stage::Open);
+        if !is_open {
+            return Ok(Reply::Now(BytesPublished::Unopened));
+        }
+        if modules.is_empty() {
+            return Ok(Reply::Now(BytesPublished::Nothing));
+        }
+        let (held, later) = turn.hold();
+        let number = self.next_number();
+        let phase = Self::compile_all(number, modules, turn)?;
+        self.publishing.insert(number, Publishing { answering: Answering::Bytes { held }, phase });
+
+        Ok(Reply::Later(later))
+    }
+
+    /// Runs a compile job for every module of `modules`, for the publish asked under `number`: the phase it then
+    /// stands in.
+    fn compile_all(number: u64, modules: Vec<Bytes>, turn: &mut Turn<'_, Self>) -> Result<PublishPhase, Fault> {
+        let mut jobs = BTreeMap::new();
+        for (place, module) in (0..).zip(&modules) {
+            let job =
+                turn.run(&CompileCode { code: module.clone() }, &CompilingModule::Publishing { number, place })?;
+            jobs.insert(place, job);
+        }
+
+        Ok(PublishPhase::Compiling { modules, jobs, compiled: BTreeMap::new() })
     }
 }
 
@@ -50,34 +104,31 @@ impl Library {
         answered: Answered<FileRead>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(fetching) = self.fetching.get_mut(&number) else {
+        let Some(publishing) = self.publishing.get_mut(&number) else {
             return Ok(());
         };
-        let FetchPhase::Reading(read) = &mut fetching.phase else {
+        let (Answering::Paths { paths, .. }, PublishPhase::Reading(read)) =
+            (&publishing.answering, &mut publishing.phase)
+        else {
             return Ok(());
         };
         let why = match answered {
             Answered::Yes(FileRead::Read { bytes }) => {
                 read.insert(place, bytes);
-                let is_read = read.len() == fetching.paths.len();
+                let is_read = read.len() == paths.len();
                 if !is_read {
                     return Ok(());
                 }
                 let modules: Vec<Bytes> = mem::take(read).into_values().collect();
-                let mut jobs = BTreeMap::new();
-                for (place, module) in (0..).zip(&modules) {
-                    let job = turn
-                        .run(&CompileCode { code: module.clone() }, &CompilingModule::Publishing { number, place })?;
-                    jobs.insert(place, job);
-                }
-                fetching.phase = FetchPhase::Compiling { modules, jobs, compiled: BTreeMap::new() };
+                publishing.phase = Self::compile_all(number, modules, turn)?;
                 return Ok(());
             }
             Answered::Yes(FileRead::Missing) => Unloaded::Missing,
             Answered::Yes(FileRead::Unavailable) => Unloaded::Unavailable,
             Answered::Yes(FileRead::Failed) | Answered::No(_) => Unloaded::Unread,
         };
-        let Some(Fetching { held, paths, .. }) = self.fetching.remove(&number) else {
+        let Some(Publishing { answering: Answering::Paths { held, paths }, .. }) = self.publishing.remove(&number)
+        else {
             return Ok(());
         };
         let Some(path) = usize::try_from(place).ok().and_then(|at| paths.get(at)) else {
@@ -98,10 +149,10 @@ impl Library {
         answered: Answered<CodeCompiled>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(fetching) = self.fetching.get_mut(&number) else {
+        let Some(publishing) = self.publishing.get_mut(&number) else {
             return Ok(());
         };
-        let FetchPhase::Compiling { modules, jobs, compiled } = &mut fetching.phase else {
+        let PublishPhase::Compiling { modules, jobs, compiled } = &mut publishing.phase else {
             return Ok(());
         };
         jobs.remove(&place);
@@ -113,104 +164,185 @@ impl Library {
                 if !is_compiled {
                     return Ok(());
                 }
-                let Some(Fetching { held, paths, phase: FetchPhase::Compiling { modules, compiled, .. } }) =
-                    self.fetching.remove(&number)
+                let Some(Publishing { answering, phase: PublishPhase::Compiling { modules, compiled, .. } }) =
+                    self.publishing.remove(&number)
                 else {
                     return Ok(());
                 };
-                let published = self.publish_group(&paths, modules, compiled, turn)?;
-                turn.answer(held, &published)?;
-                return Ok(());
+                let grouped = self.publish_group(&answering, modules, compiled, turn)?;
+                return Self::answer_group(answering, grouped, turn);
             }
             Answered::Yes(CodeCompiled::Unfit { why }) => format!("is no module this engine runs: {why:?}"),
             Answered::No(why) => format!("could not be compiled: {why:?}"),
         };
-        let Some(Fetching { held, paths, phase: FetchPhase::Compiling { jobs, compiled, .. } }) =
-            self.fetching.remove(&number)
+        let Some(Publishing { answering, phase: PublishPhase::Compiling { jobs, compiled, .. } }) =
+            self.publishing.remove(&number)
         else {
             return Ok(());
         };
         Self::cancel_and_discard(jobs, compiled, turn)?;
-        let Some(path) = usize::try_from(place).ok().and_then(|at| paths.get(at)) else {
-            return Ok(());
-        };
-        turn.log(Level::Error, format_args!("`{path}` in `Code` {why}"));
-        turn.answer(held, &ModulesPublished::Unloaded { path: path.clone(), why: Unloaded::Unfit })?;
+        turn.log(Level::Error, format_args!("{} {why}", answering.module(place)));
 
-        Ok(())
+        Self::answer_group(answering, Grouped::Unfit { place }, turn)
     }
 
-    /// Commits every compiled module of `modules`, the modules of `Code` at `paths`, and publishes them as one group,
-    /// the head of every kind each makes. Why the guests' host refused one, or the engine the publish, is logged as the
+    /// Commits every compiled module of `modules`, asked for as `answering` says, and publishes them as one group, the
+    /// head of every kind each makes. Why the guests' host refused one, or the engine the publish, is logged as the
     /// library's.
     ///
     /// # Errors
     ///
-    /// Why what the modules make, or the holders that refused them, did not encode, or a compiled handle was missing.
+    /// Why what the modules make, or the holders that refused them, did not encode.
     fn publish_group(
         &mut self,
-        paths: &[FilePath],
+        answering: &Answering,
         modules: Vec<Bytes>,
         mut compiled: BTreeMap<u32, Handle<CompiledCode>>,
         turn: &mut Turn<'_, Self>,
-    ) -> Result<ModulesPublished, Fault> {
+    ) -> Result<Grouped, Fault> {
         let mut made = Vec::with_capacity(modules.len());
-        for (place, (path, module)) in (0..).zip(paths.iter().zip(&modules)) {
+        for (place, module) in (0..).zip(&modules) {
             let Some(handle) = compiled.remove(&place) else {
                 Self::discard_all(compiled, turn)?;
-                return Ok(ModulesPublished::Unloaded { path: path.clone(), why: Unloaded::Unfit });
+                return Ok(Grouped::Unfit { place });
             };
             let kinds = match turn.commit_code(module, handle)? {
                 Ok(kinds) => kinds,
                 Err(unfit) => {
                     Self::discard_all(compiled, turn)?;
-                    turn.log(Level::Error, format_args!("`{path}` in `Code` is no module this engine runs: {unfit:?}"));
-                    return Ok(ModulesPublished::Unloaded { path: path.clone(), why: Unloaded::Unfit });
+                    let module = answering.module(place);
+                    turn.log(Level::Error, format_args!("{module} is no module this engine runs: {unfit:?}"));
+                    return Ok(Grouped::Unfit { place });
                 }
             };
             if kinds.is_empty() {
                 Self::discard_all(compiled, turn)?;
-                return Ok(ModulesPublished::Unloaded { path: path.clone(), why: Unloaded::MakesNothing });
+                return Ok(Grouped::MakesNothing { place });
             }
-            made.push(Made { path: path.clone(), kinds });
+            made.push(kinds);
         }
 
         // Put before the publish, so a group published is never answered as though it were not.
-        let Ok(made_bytes) = turn.put(to_bytes(&made)?) else {
-            turn.log(Level::Error, format_args!("the kinds {paths:?} make did not fit in the engine's blobs"));
-            return Ok(ModulesPublished::Refused);
+        let Ok(made_bytes) = turn.put(answering.made(&made)?) else {
+            turn.log(
+                Level::Error,
+                format_args!("the kinds {} make did not fit in the engine's blobs", answering.group()),
+            );
+            return Ok(Grouped::Refused);
         };
-        let kinds = made.into_iter().flat_map(|made| made.kinds);
-        let refused = match self.publish(&modules, kinds, turn) {
-            Ok(publish) => return Ok(ModulesPublished::Published { publish, modules, made: made_bytes }),
+        let refused = match self.publish(&modules, made.into_iter().flatten(), turn) {
+            Ok(publish) => return Ok(Grouped::Published { publish, modules, made: made_bytes }),
             Err(refused) => refused,
         };
-        turn.log(Level::Error, format_args!("{paths:?} were not published: {refused:?}"));
-        let published = match refused {
-            Refused::Twice(kind) => ModulesPublished::Twice { kind },
+        turn.log(Level::Error, format_args!("{} were not published: {refused:?}", answering.group()));
+        let grouped = match refused {
+            Refused::Twice(kind) => Grouped::Twice { kind },
             Refused::Dependents(dependents) => Self::dependents(dependents, turn)?,
-            _ => ModulesPublished::Refused,
+            _ => Grouped::Refused,
         };
 
-        Ok(published)
+        Ok(grouped)
     }
 
-    /// The answer to a group refused as `dependents` rely on guests it moves for kinds it drops: each named.
+    /// The group refused as `dependents` rely on guests it moves for kinds it drops: each named.
     ///
     /// # Errors
     ///
     /// Why the holders did not encode.
-    fn dependents(dependents: Vec<Dependent>, turn: &mut Turn<'_, Self>) -> Result<ModulesPublished, Fault> {
+    fn dependents(dependents: Vec<Dependent>, turn: &mut Turn<'_, Self>) -> Result<Grouped, Fault> {
         let holders: Vec<Holder> = dependents.into_iter().map(Holder::of).collect();
         let Ok(holders) = turn.put(to_bytes(&holders)?) else {
             turn.log(
                 Level::Error,
                 format_args!("the holders that refused the group did not fit in the engine's blobs"),
             );
-            return Ok(ModulesPublished::Refused);
+            return Ok(Grouped::Refused);
         };
 
-        Ok(ModulesPublished::Dependents { holders })
+        Ok(Grouped::Dependents { holders })
+    }
+
+    /// Answers the publish `answering` holds with what became of its group, `grouped`, as it was asked.
+    fn answer_group(answering: Answering, grouped: Grouped, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match answering {
+            Answering::Paths { held, paths } => {
+                let unloaded = |place: u32, why| {
+                    let path = usize::try_from(place).ok().and_then(|at| paths.get(at)).cloned()?;
+
+                    Some(ModulesPublished::Unloaded { path, why })
+                };
+                let published = match grouped {
+                    Grouped::Published { publish, modules, made } => {
+                        Some(ModulesPublished::Published { publish, modules, made })
+                    }
+                    Grouped::Unfit { place } => unloaded(place, Unloaded::Unfit),
+                    Grouped::MakesNothing { place } => unloaded(place, Unloaded::MakesNothing),
+                    Grouped::Twice { kind } => Some(ModulesPublished::Twice { kind }),
+                    Grouped::Dependents { holders } => Some(ModulesPublished::Dependents { holders }),
+                    Grouped::Refused => Some(ModulesPublished::Refused),
+                };
+                let Some(published) = published else {
+                    return Ok(());
+                };
+                turn.answer(held, &published)?;
+            }
+            Answering::Bytes { held } => {
+                let published = match grouped {
+                    Grouped::Published { publish, made, .. } => BytesPublished::Published { publish, made },
+                    Grouped::Unfit { place } => BytesPublished::Unfit { module: place },
+                    Grouped::MakesNothing { place } => BytesPublished::MakesNothing { module: place },
+                    Grouped::Twice { kind } => BytesPublished::Twice { kind },
+                    Grouped::Dependents { holders } => BytesPublished::Dependents { holders },
+                    Grouped::Refused => BytesPublished::Refused,
+                };
+                turn.answer(held, &published)?;
+            }
+        }
+
+        Ok(())
+    }
+}
+
+impl Answering {
+    /// The module at `place`, as the library's log names it.
+    fn module(&self, place: u32) -> String {
+        let path = match self {
+            Self::Paths { paths, .. } => usize::try_from(place).ok().and_then(|at| paths.get(at)),
+            Self::Bytes { .. } => None,
+        };
+
+        path.map_or_else(|| format!("module {place} sent"), |path| format!("`{path}` in `Code`"))
+    }
+
+    /// The group, as the library's log names it.
+    fn group(&self) -> String {
+        match self {
+            Self::Paths { paths, .. } => format!("{paths:?}"),
+            Self::Bytes { .. } => String::from("the modules sent"),
+        }
+    }
+
+    /// What each module of the group makes, `made`, in the order asked, written as the ask answers it.
+    ///
+    /// # Errors
+    ///
+    /// Why it did not encode.
+    fn made(&self, made: &[Vec<KindName>]) -> Result<Vec<u8>, EncodeError> {
+        match self {
+            Self::Paths { paths, .. } => {
+                let made: Vec<Made> = paths
+                    .iter()
+                    .zip(made)
+                    .map(|(path, kinds)| Made { path: path.clone(), kinds: kinds.clone() })
+                    .collect();
+                to_bytes(&made)
+            }
+            Self::Bytes { .. } => {
+                let made: Vec<MadeModule> =
+                    (0..).zip(made).map(|(module, kinds)| MadeModule { module, kinds: kinds.clone() }).collect();
+                to_bytes(&made)
+            }
+        }
     }
 }
 

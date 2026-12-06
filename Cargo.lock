@@ -324,6 +324,7 @@ dependencies = [
  "aethereal-actor",
  "aethereal-data",
  "aethereal-files",
+ "aethereal-library",
  "aethereal-substrate",
  "aethereal-tools",
 ]
@@ -367,7 +368,9 @@ version = "0.1.0"
 dependencies = [
  "aethereal-actor",
  "aethereal-data",
+ "aethereal-files",
  "aethereal-http",
+ "aethereal-library",
  "aethereal-mobius-journal",
  "aethereal-mobius-program",
  "aethereal-secrets",

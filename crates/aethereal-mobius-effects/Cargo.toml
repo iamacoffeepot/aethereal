@@ -21,11 +21,24 @@ https = [
 # The host's handler of the engine's tools, which serves listing and calling them over the engine's `Tools` root and
 # registers with the program driver (ADR-0064, §7). The contract needs only the tools' specs, `no_std`.
 tools = ["dep:aethereal-actor", "aethereal-mobius-program/driver", "dep:aethereal-substrate", "aethereal-tools/host"]
+# The host's handler of publishing guest modules, which reads each from the journal and serves the publish over the
+# engine's `Library` root, registering with the program driver (ADR-0054; ADR-0064, §7). The contract needs only the
+# journal's vocabulary, `no_std`.
+library = [
+    "dep:aethereal-actor",
+    "dep:aethereal-library",
+    "aethereal-mobius-journal/actor",
+    "aethereal-mobius-program/driver",
+    "dep:aethereal-substrate",
+]
 
 [dependencies]
 aethereal-actor = { path = "../aethereal-actor", optional = true }
 aethereal-data = { path = "../aethereal-data" }
 aethereal-http = { path = "../aethereal-http", optional = true }
+aethereal-library = { path = "../aethereal-library", optional = true }
+# The blobs a publish names, as references to the journal's artifacts, without its root unless a handler reads them.
+aethereal-mobius-journal = { path = "../aethereal-mobius-journal", default-features = false }
 # The effect trait and the environment a program asks through, without the driver unless a handler needs it.
 aethereal-mobius-program = { path = "../aethereal-mobius-program", default-features = false }
 aethereal-secrets = { path = "../aethereal-secrets", optional = true }
@@ -35,6 +48,9 @@ aethereal-tcp = { path = "../aethereal-tcp", optional = true }
 aethereal-tools = { path = "../aethereal-tools", default-features = false }
 
 [dev-dependencies]
+# The library's handler's tests publish native modules to the library, over the file capability (ADR-0054).
+aethereal-files = { path = "../aethereal-files" }
+aethereal-library = { path = "../aethereal-library", features = ["harness"] }
 # The handler's tests run the driver beside it, over a journal in memory (ADR-0063, ADR-0064).
 aethereal-mobius-journal = { path = "../aethereal-mobius-journal", features = ["memory"] }
 # The handler's tests lend the client secrets from a store in memory (ADR-0067).

@@ -37,7 +37,7 @@ aethereal-files = { path = "../aethereal-files" }
 aethereal-http = { path = "../aethereal-http" }
 aethereal-library = { path = "../aethereal-library", features = ["tools"] }
 aethereal-link = { path = "../aethereal-link" }
-aethereal-mobius-effects = { path = "../aethereal-mobius-effects", features = ["https", "tools"] }
+aethereal-mobius-effects = { path = "../aethereal-mobius-effects", features = ["https", "tools", "library"] }
 aethereal-mobius-journal = { path = "../aethereal-mobius-journal" }
 aethereal-mobius-program = { path = "../aethereal-mobius-program" }
 aethereal-mobius-reactor = { path = "../aethereal-mobius-reactor" }
