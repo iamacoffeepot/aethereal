@@ -2,7 +2,7 @@
 //! (ADR-0069, §6).
 
 use super::state::{SessionState, Terminal, ToolOutcome, WaveCall};
-use super::view::{InFlightRole, SessionAnswer, SessionQuery, SessionView, decoded, terminal};
+use super::view::{InFlightRole, SessionAnswer, SessionQuery, SessionView};
 use crate::codec::{decode_tool_result, encode_tool_input, tool_declarations, validate_offer};
 use crate::contract::content::ContentBlock;
 use crate::contract::turn::LlmTurnResult;
@@ -13,13 +13,15 @@ use crate::event::progress::{
     ToolWaveDispatched, TurnCompleted, TurnStopReason,
 };
 use crate::{SessionId, SlotName, ToolDeclaration, ToolName, ToolOffer};
-use aethereal_data::{Budget, Json, Kind, Str};
+use aethereal_data::{Budget, Json, Str};
 use aethereal_mobius_journal::{Blob, Cause, Entry, ErasedRef, Ref, Seq};
 use aethereal_mobius_program::{
     BundleManifest, Fault, FaultError, Memoized, ProgramManifest, ProgramRef, ReadBatch, ReadError, Transition,
     read_manifest,
 };
-use aethereal_mobius_reactor::{AnyRequest, Event, Queries, Reactor, ReactorEnv, ReactorName};
+use aethereal_mobius_reactor::{
+    AnyRequest, Event, OnReaction, Queries, Reactor, ReactorEnv, ReactorName, dispatch_reaction,
+};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -79,32 +81,57 @@ impl Reactor for SessionReactor {
     type Config = ();
 
     async fn react(&self, entry: &Entry, env: &mut SessionEnv) -> Result<(), FaultError> {
-        let key = entry.kind_key;
-        if key == UserPrompted::KEY {
-            let prompted = decoded::<UserPrompted>(entry)?;
-            return begin_turn(entry.seq, prompted.session, env).await;
-        }
-        if key == SessionRetryRequested::KEY {
-            let retry = decoded::<SessionRetryRequested>(entry)?;
-            return begin_turn(entry.seq, retry.session, env).await;
-        }
+        dispatch_reaction(self, entry, env).await
+    }
+}
 
-        let Cause::Entry(request) = entry.cause else {
-            return Ok(());
-        };
-        let answer = env.query::<SessionView>(&SessionQuery::ByRequest(request)).await?;
-        let SessionAnswer::Request { in_flight, session } = answer else {
-            return Ok(());
-        };
-        let outcome = terminal(entry)?;
-        let mut loop_ = Loop { state: session, at: entry.seq, env };
-        match in_flight.role {
-            InFlightRole::ProviderTurn { turn_index } if loop_.state.is_waiting_for(turn_index) => {
-                loop_.turn_answered(turn_index, outcome).await
-            }
-            InFlightRole::ToolCall { .. } => loop_.call_ended(request).await,
-            InFlightRole::ProviderTurn { .. } => Ok(()),
+impl OnReaction<Event<UserPrompted>> for SessionReactor {
+    async fn on(&self, entry: &Entry, prompted: UserPrompted, env: &mut SessionEnv) -> Result<(), FaultError> {
+        begin_turn(entry.seq, prompted.session, env).await
+    }
+}
+
+impl OnReaction<Event<SessionRetryRequested>> for SessionReactor {
+    async fn on(&self, entry: &Entry, retry: SessionRetryRequested, env: &mut SessionEnv) -> Result<(), FaultError> {
+        begin_turn(entry.seq, retry.session, env).await
+    }
+}
+
+impl OnReaction<Event<Transition>> for SessionReactor {
+    async fn on(&self, entry: &Entry, transition: Transition, env: &mut SessionEnv) -> Result<(), FaultError> {
+        run_ended(entry, transition.into(), env).await
+    }
+}
+
+impl OnReaction<Event<Memoized>> for SessionReactor {
+    async fn on(&self, entry: &Entry, memoized: Memoized, env: &mut SessionEnv) -> Result<(), FaultError> {
+        run_ended(entry, memoized.into(), env).await
+    }
+}
+
+impl OnReaction<Event<Fault>> for SessionReactor {
+    async fn on(&self, entry: &Entry, fault: Fault, env: &mut SessionEnv) -> Result<(), FaultError> {
+        run_ended(entry, fault.into(), env).await
+    }
+}
+
+/// Takes the end at `entry` of a run, as `outcome`, when a session requested it: the answer to the turn the session
+/// waits for, or the end of one of its tool calls.
+async fn run_ended(entry: &Entry, outcome: Terminal, env: &mut SessionEnv) -> Result<(), FaultError> {
+    let Cause::Entry(request) = entry.cause else {
+        return Ok(());
+    };
+    let answer = env.query::<SessionView>(&SessionQuery::ByRequest(request)).await?;
+    let SessionAnswer::Request { in_flight, session } = answer else {
+        return Ok(());
+    };
+    let mut loop_ = Loop { state: session, at: entry.seq, env };
+    match in_flight.role {
+        InFlightRole::ProviderTurn { turn_index } if loop_.state.is_waiting_for(turn_index) => {
+            loop_.turn_answered(turn_index, outcome).await
         }
+        InFlightRole::ToolCall { .. } => loop_.call_ended(request).await,
+        InFlightRole::ProviderTurn { .. } => Ok(()),
     }
 }
 

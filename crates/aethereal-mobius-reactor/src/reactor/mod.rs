@@ -22,19 +22,23 @@ use core::future::Future;
 /// queries is the state as of that entry. A reaction that returns a [`FaultError`] emits nothing, and its host records
 /// a [`ReactorFault`](crate::ReactorFault).
 ///
+/// Its [`react`](Reactor::react) is [`dispatch_reaction`](crate::dispatch_reaction), which hands each entry, decoded,
+/// to its [`OnReaction`](crate::OnReaction) handler of each item it subscribes to that the entry matches; a reactor
+/// missing a handler for an item it subscribes to fails to build.
+///
 /// ```rust
 /// use aethereal_data::Plain;
 /// use aethereal_mobius_journal::Entry;
 /// use aethereal_mobius_program::FaultError;
-/// use aethereal_mobius_reactor::{Event, Reactor, ReactorEnv, ReactorName};
+/// use aethereal_mobius_reactor::{Event, OnReaction, Reactor, ReactorEnv, ReactorName, dispatch_reaction};
 ///
 /// #[derive(Plain)]
 /// #[kind(name = "example.reactor.ping")]
-/// struct Ping;
+/// struct Ping(u32);
 ///
 /// #[derive(Plain)]
 /// #[kind(name = "example.reactor.pong")]
-/// struct Pong;
+/// struct Pong(u32);
 ///
 /// #[derive(Default)]
 /// struct Answer;
@@ -47,8 +51,19 @@ use core::future::Future;
 ///     type Emits = (Event<Pong>,);
 ///     type Config = ();
 ///
-///     async fn react(&self, _: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
-///         Ok(env.emit(&Pong)?)
+///     async fn react(&self, entry: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
+///         dispatch_reaction(self, entry, env).await
+///     }
+/// }
+///
+/// impl OnReaction<Event<Ping>> for Answer {
+///     async fn on(
+///         &self,
+///         _: &Entry,
+///         Ping(value): Ping,
+///         env: &mut ReactorEnv<Self::Reads, Self::Emits>,
+///     ) -> Result<(), FaultError> {
+///         Ok(env.emit(&Pong(value))?)
 ///     }
 /// }
 /// ```
@@ -72,7 +87,8 @@ pub trait Reactor: Default {
     /// for none.
     type Config: ConfigSpec;
 
-    /// Reacts to `entry`, reading, querying, staging, and emitting through `env`.
+    /// Reacts to `entry`, reading, querying, staging, and emitting through `env`: in most reactors, by handing it to
+    /// [`dispatch_reaction`](crate::dispatch_reaction).
     fn react(
         &self,
         entry: &Entry,
