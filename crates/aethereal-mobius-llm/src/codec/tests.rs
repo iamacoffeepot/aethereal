@@ -4,7 +4,7 @@
 use super::*;
 use crate::samples::{field, program, slot, tool};
 use crate::{OutputBinding, SlotDecl, SlotName, ToolOffer};
-use aethereal_data::{Budget, Json, Kind, KindId, Plain, Str, json_schema, to_json};
+use aethereal_data::{Budget, Json, Kind, KindId, Plain, Str, json_schema, text, to_json};
 use aethereal_mobius_journal::{Batch, Blob, ErasedRef, KindSchema, Ref, StagedArtifact};
 use aethereal_mobius_program::{Mode, ProgramManifest, ProgramName};
 use alloc::collections::BTreeMap;
@@ -116,7 +116,7 @@ fn blob(bytes: &[u8]) -> Ref<Blob> {
 
 /// A workspace holding `bytes` at `lib.rs`.
 fn workspace(bytes: &[u8]) -> Ref<Workspace> {
-    staged(&Workspace { files: BTreeMap::from([(Str::copy_str("lib.rs"), blob(bytes))]) }).0
+    staged(&Workspace { files: BTreeMap::from([(text!("lib.rs"), blob(bytes))]) }).0
 }
 
 /// The slots: `workspace` holding a workspace, `origin` holding a blob, and `result` empty for an edit's result.
@@ -166,8 +166,8 @@ fn an_encoded_input_stages_exactly_as_the_typed_input_does() {
     };
     let typed = EditInput {
         workspace: workspace_ref,
-        path: Str::copy_str("src/lib.rs"),
-        mode: EditMode::Append { separator: Str::copy_str("\n") },
+        path: text!("src/lib.rs"),
+        mode: EditMode::Append { separator: text!("\n") },
         origin,
         lines: Some(vec![1, 2, 40]),
         note: None,
@@ -247,8 +247,7 @@ fn a_declaration_hides_bound_fields_and_is_otherwise_the_input_schema() {
     assert_eq!(hidden.description, "Edits one file of a workspace.");
     assert_eq!(hidden.name, tool("edit_file"));
 
-    let unbound =
-        ToolOffer { input_bindings: BTreeMap::new(), description: Some(Str::copy_str("Edit.")), ..edit_offer(None) };
+    let unbound = ToolOffer { input_bindings: BTreeMap::new(), description: Some(text!("Edit.")), ..edit_offer(None) };
     let Ok(whole) = tool_declaration(&unbound, &manifest, &mut budget()) else {
         panic!("the editing tool declares");
     };
@@ -366,7 +365,7 @@ fn edit_result() -> (EditResult, ErasedRef, Vec<u8>) {
         workspace: workspace(b"fn main() { edited(); }"),
         changed: true,
         backup: blob(b"backup").erase(),
-        summary: Summary { lines_added: 3, warnings: vec![Str::copy_str("unused \"x\"")] },
+        summary: Summary { lines_added: 3, warnings: vec![text!("unused \"x\"")] },
     };
     let (reference, artifact) = staged(&result);
     (result, reference.erase(), artifact.payload().to_vec())
@@ -408,10 +407,7 @@ fn a_result_bound_whole_or_not_at_all_is_shown_as_ok_or_whole() {
     let bound = decode_tool_result(&whole, &manifest, reference, &bytes, &slots, 1024, &mut budget());
     assert_eq!(
         bound,
-        Ok(DecodedToolResult {
-            content: Str::copy_str("ok"),
-            slot_updates: BTreeMap::from([(slot("result"), reference)])
-        })
+        Ok(DecodedToolResult { content: text!("ok"), slot_updates: BTreeMap::from([(slot("result"), reference)]) })
     );
 
     let unbound = decode_tool_result(&edit_offer(None), &manifest, reference, &bytes, &slots, 1024, &mut budget());

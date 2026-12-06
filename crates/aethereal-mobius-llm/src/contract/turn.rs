@@ -80,7 +80,7 @@ pub enum LlmTurnResult {
 mod tests {
     use super::*;
     use crate::{ContentBlock, MediaRef, MediaType, Role};
-    use aethereal_data::Str;
+    use aethereal_data::{Str, text};
     use aethereal_mobius_journal::{Batch, Blob, Ref};
     use alloc::vec;
 
@@ -101,18 +101,18 @@ mod tests {
         let message = Message {
             role: Role::User,
             content: vec![
-                ContentBlock::Text(Str::copy_str("look")),
+                ContentBlock::Text(text!("look")),
                 ContentBlock::Media(MediaRef { media_type: MediaType::ImagePng, data: image }),
                 ContentBlock::ToolResult {
-                    tool_use_id: Str::copy_str("call_1"),
-                    content: Str::copy_str("ok"),
+                    tool_use_id: text!("call_1"),
+                    content: text!("ok"),
                     attachments: vec![MediaRef { media_type: MediaType::ApplicationPdf, data: report }],
                     is_error: false,
                 },
             ],
         };
         let input = LlmTurnInput {
-            model: Str::copy_str("model"),
+            model: text!("model"),
             system: Str::empty(),
             messages: vec![message],
             tools: vec![],

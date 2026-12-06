@@ -4,7 +4,7 @@ use crate::harness::{Engine, NOW};
 use crate::programs::{FanOut, Looper, OPEN_AT_MILLIS, Throttled};
 use crate::{Opening, completions, open, prompt, session_id, state, turn_inputs};
 use aethereal_actor::WallTime;
-use aethereal_data::Str;
+use aethereal_data::text;
 use aethereal_mobius_journal::{Batch, Cause};
 use aethereal_mobius_llm::{
     ContentBlock, LlmTurnDispatched, LlmTurnReceived, PauseReason, SessionCancelled, SessionPaused,
@@ -110,7 +110,7 @@ fn a_cancelled_session_runs_nothing_after_its_cancellation() -> Result<(), Unhea
     let mut batch = Batch::new();
     let files = [("a.txt", "alpha"), ("b.txt", "beta"), ("c.txt", "gamma")];
     let (opened, _) = Opening::of(&files).stage::<FanOut>("cancelled", &mut batch);
-    let cancelled = SessionCancelled { session: session_id("cancelled"), reason: Str::copy_str("changed my mind") };
+    let cancelled = SessionCancelled { session: session_id("cancelled"), reason: text!("changed my mind") };
     assert_eq!(batch.event(&opened, Cause::Seed), Ok(()));
     assert_eq!(batch.event(&prompt("cancelled", "Read the files."), Cause::Seed), Ok(()));
     assert_eq!(batch.event(&cancelled, Cause::Seed), Ok(()));

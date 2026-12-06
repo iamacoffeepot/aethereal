@@ -259,11 +259,11 @@ impl ToolRound {
 
     /// The result blocks answering every call, in the order the model wrote them: a call with no result is told
     /// `missing`, as an error.
-    fn result_blocks(&self, missing: &str) -> Vec<ContentBlock> {
+    fn result_blocks(&self, missing: &'static str) -> Vec<ContentBlock> {
         (0..)
             .zip(&self.uses)
             .map(|(index, call)| {
-                let missed = || ToolOutcome::error(Str::copy_str(missing));
+                let missed = || ToolOutcome::error(Str::from_static(missing));
                 self.results.get(&index).cloned().unwrap_or_else(missed).block(call.id.clone())
             })
             .collect()
@@ -445,17 +445,22 @@ impl SessionState {
         let Some(said) = self.prompt.last() else {
             return Str::empty();
         };
-        let texts: Vec<&str> = said
+        let texts: Vec<&Str> = said
             .message
             .content
             .iter()
             .filter_map(|block| match block {
-                ContentBlock::Text(text) => Some(text.as_str()),
+                ContentBlock::Text(text) => Some(text),
                 _ => None,
             })
             .collect();
 
-        Str::from_owned(texts.concat())
+        // One block's text is shared as it is; only several are joined into a new string.
+        if let [only] = texts.as_slice() {
+            return Str::clone(only);
+        }
+
+        Str::from_owned(texts.iter().map(|text| text.as_str()).collect())
     }
 
     /// The prompt's messages the next turn is sent: with the results of the turn's tools, in the order the model

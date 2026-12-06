@@ -378,12 +378,16 @@ version = "0.1.0"
 dependencies = [
  "aethereal-actor",
  "aethereal-data",
+ "aethereal-http",
  "aethereal-mobius-effects",
  "aethereal-mobius-journal",
  "aethereal-mobius-program",
  "aethereal-mobius-reactor",
  "aethereal-mobius-tree",
+ "aethereal-secrets",
  "aethereal-substrate",
+ "aethereal-tcp",
+ "aethereal-tls",
 ]
 
 [[package]]

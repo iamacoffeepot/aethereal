@@ -23,6 +23,14 @@ aethereal-mobius-reactor = { path = "../aethereal-mobius-reactor", default-featu
 # The sessions end to end: the journal over its in-memory vault, the driver running the provider and tool programs,
 # the reactors' root running the session's view and reactor, and the trees the tools edit, on a harness's engine.
 aethereal-actor = { path = "../aethereal-actor" }
+# The Anthropic provider end to end: the outbound HTTPS effect's handler over the HTTP client, `Tcp`, and `Tls`, its
+# connections carried over wires whose server the test plays with scripted records, its secret lent from a store in
+# memory (ADR-0036, ADR-0066, ADR-0067).
+aethereal-http = { path = "../aethereal-http" }
+aethereal-mobius-effects = { path = "../aethereal-mobius-effects", features = ["https"] }
+aethereal-secrets = { path = "../aethereal-secrets", features = ["memory"] }
+aethereal-tcp = { path = "../aethereal-tcp" }
+aethereal-tls = { path = "../aethereal-tls", features = ["scripted"] }
 aethereal-mobius-journal = { path = "../aethereal-mobius-journal", features = ["memory"] }
 aethereal-mobius-program = { path = "../aethereal-mobius-program" }
 aethereal-mobius-reactor = { path = "../aethereal-mobius-reactor" }
