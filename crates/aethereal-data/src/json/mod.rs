@@ -22,8 +22,7 @@ mod to_json;
 pub mod tree;
 
 pub use error::{JsonError, JsonFault, JsonForm, JsonPath, JsonStep, TextFault};
-pub use from_json::{from_json, from_value};
-pub use schema::{is_object, json_schema};
+pub use from_json::{from_json, from_value, from_value_at};
+pub use schema::{is_object, json_schema, json_schema_at};
 pub use text::Json;
-pub use to_json::to_json;
-pub use to_json::to_json_at;
+pub use to_json::{to_json, to_json_at};

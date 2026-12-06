@@ -52,7 +52,8 @@ pub struct Ref<K> {
     _kind: PhantomData<fn() -> K>,
 }
 
-/// Type-erased reference (48 bytes on wire), constructed only from `Ref::<K>::erase()`.
+/// Type-erased reference (48 bytes on wire): from `Ref::<K>::erase()`, `Batch::stage_erased`,
+/// or `ErasedRef::from_parts(kind_key, kind_id, digest)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ErasedRef {
     kind_key: KindKey, // name-only hash (ADR-0006): stable across layout edits
@@ -62,6 +63,7 @@ pub struct ErasedRef {
 ```
 
 - **Both are links in their schemas (ADR-0003):** `impl<K: Kind> Schema for Ref<K>` is `Shape::Link { written: &Digest::SHAPE, kind: Some(K::KEY) }`, and `ErasedRef`'s schema is `Shape::Link { written, kind: None }` around its three-field struct. Neither changes a byte: a `Ref<K>` is still its 32-byte digest and an `ErasedRef` its 48 bytes. What changes is what a schema says. A kind that holds a `Ref<Blob>` and one that holds a `Ref<Text>` in its place are two layouts and two `KindId`s (ADR-0006), where both were once laid out as a bare digest; and a reference is told from other bytes by a writer that has the schema alone, which is what lets `Batch::stage_erased` check citations (Section 4). The link names its target by `K::KEY`, never by `K`'s shape, so a named kind that holds references to its own kind (a commit to its parents, a tree to its subtrees) is a finite schema with an id; a kind keyed by its id cannot, as ADR-0006 states. Every kind that holds a `Ref<K>` or an `ErasedRef`, `HeadMoved` among them, took a new `KindId` when they became links, so heads and artifacts recorded under the old ids are not read under the new.
+- **`ErasedRef::from_parts` is public:** a reader without `K`'s Rust type that holds a digest apart from its kind (a `Ref<K>` field's digest read back by schema, paired with the kind a session slot declares, ADR-0069) names the artifact directly rather than forging the 48 bytes and decoding them. It grants nothing a decode of those bytes did not: no reference is trusted for what it claims, since `Batch::stage_erased` holds citations to the bytes that hold them, `Journal::append` refuses a citation of an artifact not kept or kept as another kind (`DanglingRef`, `KindMismatch`), and `ErasedRef::typed::<K>()` checks key and id before a reader takes it as a `Ref<K>`.
 - **Why `ErasedRef` carries both `kind_key` and `kind_id`:** `Journal::append` checks `kind_id` for exact layout integrity, while pure folds (`Heads`, views) have no SQLite access and need `kind_key` to group heads and records by logical `KindName` across layout evolutions (Section 5).
 - **The `Journaled` boundary collects every citation in one encode pass:**
 

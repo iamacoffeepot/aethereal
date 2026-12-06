@@ -410,3 +410,29 @@ fn repeated_set_elements_are_refused_with_path() {
     assert_eq!(error.fault(), JsonFault::RepeatedElement);
     assert_eq!(error.path().to_string(), "tags[2]");
 }
+
+#[test]
+fn a_nested_node_reads_as_its_own_value() {
+    // Catches a walk at a node that starts from the root instead, or one past the schema's nodes that reads anything.
+    use super::from_value_at;
+    use crate::json::reader;
+    use crate::{SchemaNode, to_bytes};
+    let schema = SchemaNodes::of(&<Player as Schema>::SHAPE);
+    let SchemaNode::Struct { fields, .. } = schema.root() else {
+        panic!("a player is a struct");
+    };
+    let Some(name) = fields.iter().find(|field| &*field.name == "name") else {
+        panic!("a player has a name");
+    };
+    let mut budget = Budget::new(1024);
+    let Ok(tree) = reader::read("\"ada\"", &mut budget) else {
+        panic!("a string is JSON");
+    };
+    let Ok(expected) = to_bytes(&Some(String::from("ada"))) else {
+        panic!("an option of a string encodes");
+    };
+    assert_eq!(from_value_at(&schema, name.shape, &tree, tree.root()), Ok(expected));
+    let past = from_value_at(&schema, schema.count(), &tree, tree.root()).map_err(|error| error.fault());
+    let is_refused = matches!(past, Err(JsonFault::Decode(DecodeError::InvalidSchema { .. })));
+    assert!(is_refused, "{past:?}");
+}

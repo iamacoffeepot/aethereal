@@ -430,3 +430,21 @@ fn set_schema_writes_unique_items_and_matches_from_json() {
     assert!(meets(&schema, "[\"b\",\"a\"]"));
     assert!(!meets(&schema, "[\"a\",\"a\"]"));
 }
+
+#[test]
+fn a_nested_node_is_described_as_its_own_shape() {
+    // Catches a walk at a node that describes the root instead, or one past the schema's nodes that writes anything.
+    use super::json_schema_at;
+    let schema = SchemaNodes::of(&<Player as Schema>::SHAPE);
+    let SchemaNode::Struct { fields, .. } = schema.root() else {
+        panic!("a player is a struct");
+    };
+    let Some(name) = fields.iter().find(|field| &*field.name == "name") else {
+        panic!("a player has a name");
+    };
+    let own = json_schema(&SchemaNodes::of(&<Option<String> as Schema>::SHAPE), &mut Budget::new(1024));
+    assert_eq!(json_schema_at(&schema, name.shape, &mut Budget::new(1024)), own);
+    let past = json_schema_at(&schema, schema.count(), &mut Budget::new(1024)).map_err(|error| error.fault());
+    let is_refused = matches!(past, Err(JsonFault::Decode(DecodeError::InvalidSchema { .. })));
+    assert!(is_refused, "{past:?}");
+}

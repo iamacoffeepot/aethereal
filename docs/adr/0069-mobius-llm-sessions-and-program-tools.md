@@ -28,7 +28,7 @@ The missing piece is **how an LLM runs inside Mobius and invokes arbitrary `Prog
 
 Introduce **`crates/aethereal-mobius-llm`**, `#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`, following the `aethereal-mobius-{library}` naming convention and `mobius.llm.*` wire namespace:
 
-- **Core (default, `#![no_std]` + `alloc`, zero actor/HTTP runtime dependencies):** depends only on `aethereal-data` (`feature = "json"`), `aethereal-mobius-journal` (`default-features = false`), `aethereal-mobius-program` (`default-features = false`), `aethereal-mobius-reactor` (`default-features = false`), and `aethereal-mobius-effects` (`default-features = false`, pure `#![no_std]` contracts for `HttpsAuth`). Contains:
+- **Core (default, `#![no_std]` + `alloc`, zero actor/HTTP runtime dependencies):** depends only on `aethereal-data` (`feature = "json"`), `aethereal-mobius-journal` (`default-features = false`), `aethereal-mobius-program` (`default-features = false`), `aethereal-mobius-effects` (`default-features = false`, pure `#![no_std]` contracts for `HttpsAuth`), and, from Phase 3 when `SessionReactor` enters, `aethereal-mobius-reactor` (`default-features = false`). Contains:
   - Vocabulary, provider contract (`LlmTurnInput` / `LlmTurnResult`), `ThinkingConfig`, `CachePolicy`, `ToolChoice`, `SamplingConfig`, `MediaRef`, normalized `TokenUsage`, `ToolOffer` / `SlotDecl` / `OutputBinding`, and session journal events.
   - The `ToolOffer` ↔ `ProgramManifest` validator, JSON Schema generator, tool input encoder, and tool result decoder.
   - The pure dataflow wave scheduler for tool calls.
@@ -335,26 +335,32 @@ pub struct ToolOffer {
 #### Schema & binding codec rules (using `Shape::Link` from ADR-0003)
 
 1. **Offer validation (`validate_offer(offer, manifest, slots)`):**
-   - `manifest.input.schema` must have a `SchemaNode::Struct` root (a struct with zero fields is valid for zero-argument tools).
-   - Every `(field, slot_name)` in `offer.input_bindings` must name a declared slot in `slots` AND a field in `manifest.input.schema` whose node is `SchemaNode::Link { kind: Some(expected_key), .. }` with `expected_key == slot.kind_key()` (or `kind: None` for an `ErasedRef` field). This proves at session-open time — before a single LLM turn runs — that bound input fields are genuinely artifact references of the right kind, not arbitrary `[u8; 32]` bytes.
+   - `manifest.input` and `manifest.result` must each be consistent (`KindSchema::is_consistent`).
+   - `manifest.input.schema` must have a `SchemaNode::Struct` root of named fields, or of none (`aethereal_data::is_object`), since a provider's tool takes a JSON object; a struct with zero fields is valid for zero-argument tools, and a positional struct would be written as a JSON array.
+   - Every `(field, slot_name)` in `offer.input_bindings` must name a declared slot in `slots` AND a field in `manifest.input.schema` whose node is `SchemaNode::Link { kind: Some(expected_key), .. }` with `expected_key == slot.kind_key()` (or `kind: None` for an `ErasedRef` field), laid out exactly as a `Ref<K>` (its 32-byte `Digest`) or an `ErasedRef` is (`SchemaNodes::same_layout_at`). This proves at session-open time — before a single LLM turn runs — that bound input fields are genuinely artifact references of the right kind, not arbitrary `[u8; 32]` bytes.
    - If `offer.output_binding` is `Some(OutputBinding::Root(slot_name))`, `manifest.result.kind_key == slot.kind_key()` and `manifest.result.kind_id == slot.kind_id()`.
-   - If `offer.output_binding` is `Some(OutputBinding::Fields(map))`, `manifest.result.schema` must have a `SchemaNode::Struct` root and every `(field, slot_name)` must name a field whose node is `SchemaNode::Link { kind: Some(expected_key), .. }` matching `slot.kind_key()` (or `kind: None` for an inline `ErasedRef`).
-2. **LLM tool declaration (`tool_declaration(offer, manifest)`):**
-   - Generates a deterministic JSON Schema object from `manifest.input.schema` via `aethereal-data::json`, omitting every field listed in `offer.input_bindings` from both `properties` and `required`.
+   - If `offer.output_binding` is `Some(OutputBinding::Fields(map))`, `manifest.result.schema` must have a struct root of named fields, every `(field, slot_name)` must name a field whose node is `SchemaNode::Link { kind: Some(expected_key), .. }` matching `slot.kind_key()` (or `kind: None` for an inline `ErasedRef`), laid out as above, and no two bound fields may fill one slot.
+2. **LLM tool declaration (`tool_declaration(offer, manifest, budget)` and `tool_declarations(offers, manifests, budget)`):**
+   - Generates a deterministic JSON Schema object from `manifest.input.schema`, each field's schema written by `aethereal-data`'s `json_schema_at`, in declared field order, each required but an `Option`, and `additionalProperties: false` — the object `json_schema` writes for the input — omitting every field listed in `offer.input_bindings` from both `properties` and `required`.
+   - `tool_declarations` returns the declarations sorted by `ToolName`, refusing two offers of one name.
    - The LLM never sees internal `Ref<Tree>` digests and cannot hallucinate or tamper with bound slot references.
-3. **Tool input encoding (`encode_tool_input(offer, manifest, llm_args, slots) -> Result<(Vec<u8>, Vec<ErasedRef>), ToolEncodeError>`):**
+3. **Tool input encoding (`encode_tool_input(offer, manifest, llm_args, slots, budget) -> Result<EncodedToolInput { payload, citations }, ToolEncodeError>`):**
+   - Refuses `llm_args` that are not a JSON object, or that hold a member naming no field or a bound field.
    - Walks the fields of `manifest.input.schema` in declared order:
      - For a bound field, looks up the current `ErasedRef` in `slots` (returning a structured error if the slot is currently `Empty`), writes its 32-byte `Digest` (for `Link { kind: Some(_) }`) or 48-byte `ErasedRef` (for `Link { kind: None }`), and appends the `ErasedRef` to `citations`.
-     - For an unbound field, decodes the field from `llm_args` JSON via `aethereal-data::json::from_value` (checking for unknown extra keys and missing required keys).
+     - For an unbound field, decodes the field from its `llm_args` member via `aethereal-data`'s `from_value_at` at the field's schema node; a missing `Option` reads as `None`, as `from_json` reads it, and any other missing field is refused.
+   - Refuses arguments whose bytes hold a link that is no bound slot's (an unbound `Ref<K>` written by the model as hex): the model can never cite an artifact itself.
    - Hands `(manifest.input, payload, citations)` straight to `ReactorEnv::stage_erased`, which independently validates `payload` and mechanically cross-checks `citations` against `SchemaNodes::validate_links` (ADR-0063).
-4. **Tool result decoding (`decode_tool_result(offer, manifest, result_ref, result_bytes, slots, max_tool_result_bytes) -> Result<DecodedToolResult, ToolDecodeError>`):**
+4. **Tool result decoding (`decode_tool_result(offer, manifest, result_ref, result_bytes, slots, max_tool_result_bytes, budget) -> Result<DecodedToolResult { content, slot_updates }, ToolDecodeError>`):**
+   - Refuses a `result_ref` not of `manifest.result`'s `(KindKey, KindId)`, or whose digest is not the framed address of `result_bytes`.
    - Extracts slot updates:
      - `OutputBinding::Root(slot)`: updates `slot` to `result_ref` directly (preserving its `KindKey`, `KindId`, and `Digest`).
-     - `OutputBinding::Fields(map)`: extracts each bound field's bytes via `SchemaNodes` named-field extents — pairing a 32-byte `Digest` with the slot's declared `(KindKey, KindId)` (for `Ref<K>`), or decoding the inline 48-byte `ErasedRef` and verifying its `(KindKey, KindId)` matches the slot — producing `Vec<(SlotName, ErasedRef)>`.
+     - `OutputBinding::Fields(map)`: extracts each bound field's bytes via `SchemaNodes` named-field extents — pairing a 32-byte `Digest` with the slot's declared `(KindKey, KindId)` (for `Ref<K>`), or decoding the inline 48-byte `ErasedRef` and verifying its `(KindKey, KindId)` matches the slot — producing `BTreeMap<SlotName, ErasedRef>`.
    - Formats the LLM-facing `ToolResult` content:
      - Bound output fields are **stripped** from the JSON returned to the LLM (symmetric with `input_bindings`, preventing raw 64-character hex digests from polluting conversation context).
      - If the entire root result was bound (`OutputBinding::Root`) or all struct fields were bound, the LLM receives `"ok"`.
-     - If the formatted text exceeds `max_tool_result_bytes`, it is deterministically truncated on a UTF-8 boundary with a `[truncated: N bytes omitted]` suffix while the full untruncated `Transition.result` artifact remains intact in `Journal`.
+     - With no output binding, the LLM receives the result's whole JSON.
+     - If the formatted text exceeds `max_tool_result_bytes`, it is deterministically cut to at most `max_tool_result_bytes` bytes on a UTF-8 boundary and a `[truncated: N bytes omitted]` suffix is appended, while the full untruncated `Transition.result` artifact remains intact in `Journal`.
 
 ### 5. Pure dataflow concurrency scheduler
 
@@ -369,6 +375,7 @@ Given the ordered list of `ToolUse` calls emitted in one LLM turn, a pure schedu
   - If an earlier call in the current wave touches `S`, the writer starts the next wave.
   - Any subsequent call touching `S` waits until the wave after the writer so it observes the updated `ErasedRef`.
 - Calls touching **disjoint slots** (or no slots) never block each other.
+- The plan is dataflow, not a cut of the call list: each call runs in the earliest wave its slots allow (after every earlier writer of a slot it reads, and, if it writes a slot, after every earlier reader or writer of it), so a call never waits on an earlier call on another slot. A call of a tool the session does not offer touches no slot and runs in the first wave, where it is answered as an immediate error.
 - `ToolResult` blocks are always assembled back in the LLM's original `ToolUse` order before invoking the next LLM turn, regardless of tool completion order.
 
 ### 6. Session persistence, events, `SessionView`, and `SessionReactor`
@@ -426,14 +433,14 @@ Prompt caching depends on byte-identical prefixes across turns. `aethereal-mobiu
 
 1. **Prefix stability by construction:**
    - `SessionOpened.system` and `SessionOpened.tools` are immutable for the session.
-   - `LlmTurnInput.tools` is always emitted in canonical sorted order by `ToolName`, with `BTreeMap`-ordered JSON Schema properties — never `HashMap` iteration order.
+   - `LlmTurnInput.tools` is always emitted in canonical sorted order by `ToolName`, with JSON Schema properties in the program's declared field order — never `HashMap` iteration order.
    - `SessionView.messages` is strictly append-only (dynamic state such as updated slots and tool outputs only appends at the tail; earlier messages and `system` are never rewritten except on explicit compaction).
 2. **Explicit retention policy (`CachePolicy`):**
    - `CachePolicy::Off` disables explicit cache directives.
    - `CachePolicy::ProviderDefault` uses the provider's default sliding prefix cache.
    - `CachePolicy::Retain { ttl_seconds }` requests retention of at least `ttl_seconds` seconds; each provider maps to its nearest supported tier (for example, Anthropic selects `5m` for `<= 300` and `1h` for `> 300` on static tools/system + trailing turn breakpoints; Gemini passes `ttl` seconds directly; OpenAI selects in-memory vs extended retention).
 3. **First-class cache hit rate monitoring:**
-   - Every `LlmTurnReceived` carries normalized `TokenUsage`, so total prompt tokens is always `uncached_input_tokens + cache_read_input_tokens + cache_creation_input_tokens` and per-turn cache hit ratio is `cache_read_input_tokens / total_input_tokens`.
+   - Every `LlmTurnReceived` carries normalized `TokenUsage`, so total prompt tokens is always `uncached_input_tokens + cache_read_input_tokens + cache_creation_input_tokens` (`TokenUsage::total_input_tokens`) and per-turn cache hit ratio is `cache_read_input_tokens / total_input_tokens`, read in integer thousandths by `TokenUsage::cache_hit_ratio_millis`.
    - `SessionView` (and any dedicated monitoring `View` or UI screen) computes cumulative and per-turn cache hit ratios directly from `LlmTurnReceived`.
    - A monitoring `Reactor` can subscribe to `LlmTurnReceived` and alert immediately whenever an active session's turn `k >= 2` drops unexpectedly to `cache_read_input_tokens == 0` (catching accidental prefix invalidation or TTL expiry).
 
@@ -475,7 +482,7 @@ Foundational prerequisites already merged on `main`:
 
 Remaining piecewise PRs:
 
-1. **Phase 2 — `aethereal-mobius-llm` core (`#![no_std]` + `alloc`):**
+1. **Phase 2 — `aethereal-mobius-llm` core (`#![no_std]` + `alloc`), with the shared helpers it needs in `aethereal-data` (`from_value_at` and `json_schema_at`, walking a nested schema node as `to_json_at` does, and `SchemaNodes::same_layout_at`, matching a nested node's layout against another schema):**
    - `mobius.llm.*` vocabulary, `LlmTurnInput` / `LlmTurnResult` (including `RateLimited`, `ContextLengthExceeded`, `Rejected`), `ThinkingConfig`, `CachePolicy`, `ToolChoice`, `SamplingConfig`, `MediaRef`, `ProviderEndpoint`, normalized `TokenUsage`, `SlotDecl`, `OutputBinding`, `ToolOffer`, session events.
    - `ToolOffer` ↔ `ProgramManifest` validator, canonical JSON Schema generator (stripping bound input fields), `encode_tool_input`, and `decode_tool_result` (extracting slot updates, stripping bound output fields, enforcing `max_tool_result_bytes`).
    - Pure `plan_waves` dataflow concurrency scheduler + exhaustive unit tests.

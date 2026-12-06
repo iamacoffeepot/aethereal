@@ -20,6 +20,21 @@ impl SchemaNodes {
 
         ours == theirs
     }
+
+    /// Whether the node at `index` is `other` once every name in both is removed (ADR-0006): whether a value nested
+    /// at `index`, such as a struct's field, is laid out as `other`'s values are. False for an index past the nodes.
+    ///
+    /// Each node is looked up once, as [`same_layout`](Self::same_layout) looks them up.
+    #[must_use]
+    pub fn same_layout_at(&self, index: u32, other: &Self) -> bool {
+        let mut classes = Classes::new(Protocols::Compared);
+        let mut ours = classes.earlier_classes(self);
+        let root = classes.class_of(nameless(self.root(), &ours, classes.protocols));
+        ours.push(root);
+        let theirs = classes.root_class(other);
+
+        ours.get(index as usize) == Some(&theirs)
+    }
 }
 
 /// The layout of each node of one schema but for the protocols its references name, against which other schemas are
@@ -302,6 +317,23 @@ mod tests {
         assert!(ours.same_layout(&ours));
         assert!(ours.same_layout(&theirs));
         assert!(!ours.same_layout(&different));
+    }
+
+    #[test]
+    fn a_nested_node_is_compared_with_the_root_of_another() {
+        // Catches a comparison that classes the other schema apart from this one, so equal layouts get unequal classes,
+        // one that compares this schema's root rather than the node asked for, and an index past the nodes that matches.
+        let segment = SchemaNodes::of(&Segment::SHAPE);
+        let SchemaNode::Struct { fields, .. } = segment.root() else {
+            panic!("a segment is a struct");
+        };
+        let Some(from) = fields.first() else {
+            panic!("a segment has fields");
+        };
+        assert!(segment.same_layout_at(from.shape, &SchemaNodes::of(&Dot::SHAPE)));
+        assert!(!segment.same_layout_at(from.shape, &SchemaNodes::of(&NoteOn::SHAPE)));
+        assert!(!segment.same_layout_at(from.shape, &segment));
+        assert!(!segment.same_layout_at(segment.count(), &SchemaNodes::of(&Dot::SHAPE)));
     }
 
     #[test]
