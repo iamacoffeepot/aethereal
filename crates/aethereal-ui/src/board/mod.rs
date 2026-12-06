@@ -14,5 +14,6 @@ pub use cork_board::{
     Offering,
 };
 pub use kinds::{
-    BoardControl, BoardReply, ListScreens, PinScreen, PinnedScreen, ReorderScreen, ScreenList, UnpinScreen,
+    BoardControl, BoardEvent, BoardReply, BoardSubscribe, ListScreens, PinScreen, PinnedScreen, ReorderScreen,
+    ScreenList, UnpinScreen,
 };

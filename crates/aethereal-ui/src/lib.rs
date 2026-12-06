@@ -151,7 +151,8 @@ pub use board::{
     Offering,
 };
 pub use board::{
-    BoardControl, BoardReply, ListScreens, PinScreen, PinnedScreen, ReorderScreen, ScreenList, UnpinScreen,
+    BoardControl, BoardEvent, BoardReply, BoardSubscribe, ListScreens, PinScreen, PinnedScreen, ReorderScreen,
+    ScreenList, UnpinScreen,
 };
 pub use child::{CallArea, Called, Resize, Tells, Unfocus};
 pub use drag::{

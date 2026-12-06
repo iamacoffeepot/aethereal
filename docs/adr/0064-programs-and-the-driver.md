@@ -346,6 +346,13 @@ The dependency graph points one way: `aethereal-mobius-effects` → (`aethereal-
 - `aethereal-mobius-effects`'s `LibraryEffects` (behind its `library` feature, which adds `aethereal-library`, the journal's `actor` feature, the actor runtime, and the driver) is a singleton root that depends on `Journal`, `Library`, and `Driver`, and registers for the request's kind as it begins.
 - It answers a request naming no module `Nothing` at once. Otherwise it asks `Journal` `ReadArtifact` for every module at once, checks each is a `Blob`, and puts its bytes as a blob of the engine; once all are read it asks `Library` `PublishBytes` (ADR-0054), and answers with what `Library` answered, the blobs of its answer read out. The first module that is no blob answers the effect, and the reads still to come are let go. Each effect is served by asks of its own, so effects of many runs are served at once; one `Library` leaves unanswered is failed, so no run is stranded.
 
+#### The host's lifecycle
+
+No program asks for it, but a reactor answers it: `aethereal-mobius-effects`'s `lifecycle` module holds what a host appends of its own life, plain data with no feature and no host dependency, so a reactor's module subscribes to `Event<Booted>` with nothing of the host. `Booted { started_millis }` (`mobius.lifecycle.booted`) is appended once per launch, with `Cause::Seed`, by a host chassis after its initial capabilities and runtime roots are ready, `started_millis` the host's wall time then, in milliseconds since the Unix epoch.
+
+- Bloomery's `Boot<D>` is that root: listed last, after the journal, the driver, the reactors, the library, the tools, every effects handler, and the corkboard `CorkBoard<D>`, it sends the board `BoardSubscribe` and waits for `BoardEvent::Ready`, which the board says only once `Library` has taken its defaults and they are pinned, or at once when it declares none. It then asks `Tools` `ListTools`, answered after every offer asked before it, so the toolbox's and the board's tools have settled, and appends one batch holding `Booted` to the journal, again at the head the journal names when it answers `HeadMoved`, as the driver does. It ignores every later `BoardEvent`, so a launch appends one `Booted`, and a relaunch over the same journal one more, which a reactor's cursor reacts to alone.
+- A refused or unanswered list or append is logged, and `Boot` appends nothing more that launch.
+
 #### Active run budget and shutdown
 
 Because each invocation is its own `ProgramRun` actor scheduled by the actor engine, a run sleeping on `ClockUntil` or awaiting an `EffectHandler` occupies no worker thread—only its seat and isolated Wasmtime store.

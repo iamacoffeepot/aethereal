@@ -9,12 +9,14 @@ use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{Bare, Budget, Decode, Encode, Kind, KindId, KindKey, Reader, Writer, from_bytes, to_bytes};
 use aethereal_guest_reactor::{
-    Bonus, BonusEcho, Doubler, Echo, Hog, Loop, Looper, Nosy, Order, Orphan, Panicker, Ping, Pong, Smuggler, Spinner,
+    Bonus, BonusEcho, Doubler, Echo, Greeted, Greeter, Hog, Loop, Looper, Nosy, Order, Orphan, Panicker, Ping, Pong,
+    Smuggler, Spinner,
 };
 use aethereal_guest_view::{
     Bump, HOARD_BYTES, Hoarding, LEDGER, Ledger, Panicking, Poke, Scale, Scaled, ScaledSum, Shattering, Spinning,
     Summarized, Summary, Total, Totalled,
 };
+use aethereal_mobius_effects::lifecycle::Booted;
 use aethereal_mobius_journal::framing::BYTES_PER_WRITTEN;
 use aethereal_mobius_journal::{
     Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, GetHead, Head, HeadIs, Journal, JournalSettings,
@@ -546,6 +548,34 @@ fn a_restarted_engine_folds_its_views_again_and_reacts_to_nothing_twice() -> Res
 }
 
 #[test]
+fn a_reactor_subscribed_to_booted_greets_each_boot_once_across_a_restart() -> Result<(), Unheard> {
+    // Catches a reactor's subscription to the host's `Booted` never matched, as one decoded under another kind would
+    // be, and a restarted engine greeting the boot it greeted before as well as its own.
+    let dir = Dir::new("booted");
+    let mut harness = engine(&dir, settings())?;
+    Deployment::default().reactor(Greeter::NAME, reactors()).commit(&mut harness)?;
+    let first = seed(&mut harness, &[Booted { started_millis: 1_000 }])?;
+    logged(&mut harness, |entries| !values::<Greeted>(entries).is_empty())?;
+    drop(harness);
+
+    let mut harness = engine(&dir, settings())?;
+    let second = seed(&mut harness, &[Booted { started_millis: 2_000 }])?;
+    let entries = logged(&mut harness, |entries| values::<Greeted>(entries).len() >= 2)?;
+
+    let greeted: Vec<u64> = values::<Greeted>(&entries).iter().map(|greeted| greeted.started_millis).collect();
+    assert_eq!(greeted, vec![1_000, 2_000]);
+    let advanced: Vec<Seq> = values::<ReactorAdvanced>(&entries)
+        .into_iter()
+        .filter(|advanced| advanced.reactor == Greeter::NAME)
+        .map(|advanced| advanced.through)
+        .collect();
+    assert_eq!(advanced, vec![first, second]);
+    assert_eq!(values::<ReactorFault>(&entries), vec![]);
+
+    Ok(())
+}
+
+#[test]
 fn a_reactor_that_answers_itself_is_stopped_at_the_loop_iteration_limit() -> Result<(), Unheard> {
     // Catches a self-looping WASM reactor running past `most_loop_iterations` even when `most_causal_depth` is high,
     // and one stopped short of the iterations its settings allow.
@@ -863,6 +893,7 @@ fn a_bundle_is_described_from_its_section_as_its_views_or_reactors_declare() -> 
             ReactorManifest::of::<Echo>(),
             ReactorManifest::of::<BonusEcho>(),
             ReactorManifest::of::<Looper>(),
+            ReactorManifest::of::<Greeter>(),
             ReactorManifest::of::<Spinner>(),
             ReactorManifest::of::<Hog>(),
             ReactorManifest::of::<Panicker>(),

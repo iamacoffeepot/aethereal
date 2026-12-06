@@ -1,5 +1,6 @@
 //! A bundle of reactors the headless chassis's tests run under its reactor executor: one that requests a program on
-//! what a view answers, one that answers pings from a view, one that loops, and one for each way a reaction fails,
+//! what a view answers, one that answers pings from a view, one that loops, one that greets each time its host boots,
+//! and one for each way a reaction fails,
 //! burning its fuel, outgrowing its memory, trapping, staging what it emits nothing to cite, and querying a view it
 //! does not declare (ADR-0065).
 //!
@@ -13,6 +14,7 @@ extern crate alloc;
 use aethereal_data::{Plain, text};
 use aethereal_guest_program::{Double, Doubled, Number};
 use aethereal_guest_view::{HOARD_BYTES, Ledger, Poke};
+use aethereal_mobius_effects::lifecycle::Booted;
 use aethereal_mobius_journal::{Blob, Entry, Ref};
 use aethereal_mobius_program::FaultError;
 use aethereal_mobius_reactor::{
@@ -220,6 +222,41 @@ impl OnReaction<Event<Loop>> for Looper {
     }
 }
 
+/// The greeter's answer to a [`Booted`]: the moment its host booted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor_guest.greeted")]
+pub struct Greeted {
+    pub started_millis: u64,
+}
+
+/// Greets each time its host boots.
+#[derive(Default)]
+pub struct Greeter;
+
+impl Reactor for Greeter {
+    const NAME: ReactorName = ReactorName::new("greeter");
+
+    type Subscribes = (Event<Booted>,);
+    type Reads = ();
+    type Emits = (Event<Greeted>,);
+    type Config = ();
+
+    async fn react(&self, entry: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
+        dispatch_reaction(self, entry, env).await
+    }
+}
+
+impl OnReaction<Event<Booted>> for Greeter {
+    async fn on(
+        &self,
+        _: &Entry,
+        Booted { started_millis }: Booted,
+        env: &mut ReactorEnv<Self::Reads, Self::Emits>,
+    ) -> Result<(), FaultError> {
+        Ok(env.emit(&Greeted { started_millis })?)
+    }
+}
+
 /// Loops for ever on each poke.
 #[derive(Default)]
 pub struct Spinner;
@@ -330,4 +367,6 @@ impl Reactor for Smuggler {
 }
 
 #[cfg(feature = "bundle")]
-aethereal_mobius_reactor::reactors!(Doubler, Echo, BonusEcho, Looper, Spinner, Hog, Panicker, Orphan, Nosy, Smuggler);
+aethereal_mobius_reactor::reactors!(
+    Doubler, Echo, BonusEcho, Looper, Greeter, Spinner, Hog, Panicker, Orphan, Nosy, Smuggler
+);

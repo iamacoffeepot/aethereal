@@ -1,5 +1,6 @@
-//! What actors and tools ask of the corkboard, `CorkBoard`, and what it answers: plain data, and each tool's spec,
-//! built without the `board` feature, so a program that only calls the board's tools names them here.
+//! What actors and tools ask of the corkboard, `CorkBoard`, what it answers, and what it tells its subscribers: plain
+//! data, and each tool's spec, built without the `board` feature, so a program that only calls the board's tools names
+//! them here.
 
 use crate::{PinLayer, PinName};
 use aethereal_actor::protocol;
@@ -81,6 +82,30 @@ pub struct PinnedScreen {
 #[kind(name = "aether.ui.screen_list")]
 pub struct ScreenList {
     pub screens: Vec<PinnedScreen>,
+}
+
+/// Asks `CorkBoard` to tell the sender each [`BoardEvent`]: where its defaults stand at once, then each change to what
+/// is pinned. The sender must handle [`BoardEvent`], and is let go as it ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.ui.board_subscribe")]
+pub struct BoardSubscribe;
+
+/// What `CorkBoard` tells each actor that sent it [`BoardSubscribe`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.ui.board_event")]
+pub enum BoardEvent {
+    /// Its bundled defaults are still being registered with the library and pinned.
+    Loading,
+    /// Its defaults have settled, or it declares none: every screen pinned, in draw order from bottom to top.
+    Ready { screens: Vec<PinnedScreen> },
+    /// A screen was pinned.
+    ScreenPinned(PinnedScreen),
+    /// A screen was unpinned through `unpin_screen`.
+    ScreenUnpinned { name: PinName, kind: KindName, layer: PinLayer },
+    /// A screen was moved to `index` within `layer`, its layer after the move.
+    ScreenReordered { name: PinName, layer: PinLayer, index: u32 },
+    /// A pinned screen ended on its own: closing itself, or `faulted` when a turn of its own failed or trapped.
+    ScreenEnded { name: PinName, kind: KindName, layer: PinLayer, faulted: bool },
 }
 
 /// What `CorkBoard` answers to [`PinScreen`], [`UnpinScreen`], and [`ReorderScreen`].

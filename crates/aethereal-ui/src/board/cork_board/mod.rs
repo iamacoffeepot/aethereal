@@ -2,7 +2,9 @@
 //! program's first window that spawns published guest screens by [`KindName`] under the [`Pinned`] protocol, passes
 //! each the full window [`Viewport`] via [`Area::WINDOW`] and [`Resize`], keeps them in layered draw order
 //! ([`PinLayer::Back`], [`PinLayer::Board`], [`PinLayer::Top`]), optionally publishes and pins bundled [`DefaultPins`]
-//! through `Library` on startup, and cleans up any that exit or trap.
+//! through `Library` on startup, and cleans up any that exit or trap. Any actor may send it [`BoardSubscribe`] to be
+//! told each [`BoardEvent`]: whether its defaults are still `Loading` or `Ready` at once, `Ready` again as they settle,
+//! and each screen pinned, unpinned, reordered, or ended after.
 //!
 //! ```text
 //! CorkBoard<(Bg, Overlay)> begin ──> Library::Defaults ──> Defaulted::Taken ──> auto-pin defaults in their layers
@@ -10,6 +12,7 @@
 //! window Event::Resized ──> Resize { viewport } to every pinned screen
 //! unpin_screen <name>   ──> Unpin to screen, removed from DrawList
 //! pinned screen ends    ──> #[ended] removes it from DrawList
+//! BoardSubscribe        ──> Loading or Ready { screens } at once ──> Ready once defaults settle, then each change
 //! ```
 mod defaults;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -19,9 +22,14 @@ mod tools;
 pub use defaults::{DefaultPins, DefaultSpec, Defaulting};
 pub use tools::{Answering, CorkBoardTools, CorkBoardToolsConfig};
 
-use super::{BoardControl, BoardReply, ListScreens, PinScreen, PinnedScreen, ReorderScreen, ScreenList, UnpinScreen};
+use super::{
+    BoardControl, BoardEvent, BoardReply, BoardSubscribe, ListScreens, PinScreen, PinnedScreen, ReorderScreen,
+    ScreenList, UnpinScreen,
+};
 use crate::{PinConfig, PinLayer, PinName, Pinned, Resize, Unpin, Viewport};
-use aethereal_actor::{Answered, Beginning, Ended, Fault, Level, ProtocolRef, Refused, Spawn, Turn, actor, path};
+use aethereal_actor::{
+    Answered, Beginning, Ended, Fault, How, Level, ProtocolRef, Refused, Spawn, Speaks, Subscribers, Turn, actor, path,
+};
 use aethereal_data::{
     Bound, Boundary, Decode, DecodeError, Encode, EncodeError, Field, Kind, KindName, Plain, Reader, Schema, Shape,
     Str, Writer, text,
@@ -47,6 +55,19 @@ pub struct CorkBoardConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.ui.cork_board_offering")]
 pub struct Offering;
+
+/// What [`CorkBoard`] tells each subscriber.
+type Hearing = (BoardEvent,);
+
+/// Where [`CorkBoard`]'s bundled defaults stand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.ui.cork_board_defaults")]
+enum DefaultsState {
+    /// Being registered with `Library`, and pinned once it takes them.
+    Loading,
+    /// Pinned, or none declared.
+    Ready,
+}
 
 /// One live screen pinned on [`CorkBoard`].
 #[derive(Debug, Bound)]
@@ -90,7 +111,9 @@ pub struct CorkBoard<D = ()> {
     viewport: Viewport,
     pins: Vec<Pin>,
     next: u64,
-    defaults: PhantomData<fn() -> D>,
+    defaults: DefaultsState,
+    subscribers: Subscribers<Hearing>,
+    listed: PhantomData<fn() -> D>,
 }
 
 impl<D> Schema for CorkBoard<D> {
@@ -101,6 +124,8 @@ impl<D> Schema for CorkBoard<D> {
             Field { name: "viewport", shape: Viewport::SHAPE },
             Field { name: "pins", shape: Vec::<Pin>::SHAPE },
             Field { name: "next", shape: u64::SHAPE },
+            Field { name: "defaults", shape: DefaultsState::SHAPE },
+            Field { name: "subscribers", shape: Subscribers::<Hearing>::SHAPE },
         ],
     };
 }
@@ -116,12 +141,16 @@ where
     Viewport: Encode<B>,
     Vec<Pin>: Encode<B>,
     u64: Encode<B>,
+    DefaultsState: Encode<B>,
+    Subscribers<Hearing>: Encode<B>,
 {
     fn encode(&self, out: &mut Writer<'_, B>) -> Result<(), EncodeError> {
         self.frame.encode(out)?;
         self.viewport.encode(out)?;
         self.pins.encode(out)?;
-        self.next.encode(out)
+        self.next.encode(out)?;
+        self.defaults.encode(out)?;
+        self.subscribers.encode(out)
     }
 }
 
@@ -131,6 +160,8 @@ where
     Viewport: Decode<B>,
     Vec<Pin>: Decode<B>,
     u64: Decode<B>,
+    DefaultsState: Decode<B>,
+    Subscribers<Hearing>: Decode<B>,
 {
     fn decode(input: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
         Ok(Self {
@@ -138,7 +169,9 @@ where
             viewport: Viewport::decode(input)?,
             pins: Vec::decode(input)?,
             next: u64::decode(input)?,
-            defaults: PhantomData,
+            defaults: DefaultsState::decode(input)?,
+            subscribers: Subscribers::decode(input)?,
+            listed: PhantomData,
         })
     }
 }
@@ -151,6 +184,14 @@ impl<D> CorkBoard<D> {
             .iter()
             .map(|pin| PinnedScreen { name: pin.name.clone(), kind: pin.kind.clone(), layer: pin.layer })
             .collect()
+    }
+
+    /// Where the board stands, as a subscriber is told it: `Ready` with every pinned screen, or `Loading`.
+    fn standing(&self) -> BoardEvent {
+        match self.defaults {
+            DefaultsState::Loading => BoardEvent::Loading,
+            DefaultsState::Ready => BoardEvent::Ready { screens: self.screens() },
+        }
     }
 
     /// The current window viewport tracked by the board.
@@ -183,9 +224,12 @@ impl<D: DefaultPins> CorkBoard<D> {
         let offer = Offer { tools: CorkBoardTools::sheets(), worker: CorkBoardTools::worker(worker) };
         turn.to(path::<Tools>(())).ask(&offer, &Offering)?;
         let specs = D::specs();
-        if !specs.is_empty() {
+        let defaults = if specs.is_empty() {
+            DefaultsState::Ready
+        } else {
             defaults::ask_library(&specs, turn)?;
-        }
+            DefaultsState::Loading
+        };
         turn.to(path::<Renderer>(())).send(&DrawList { entries: Vec::new() })?;
 
         Ok(Self {
@@ -193,7 +237,9 @@ impl<D: DefaultPins> CorkBoard<D> {
             viewport: Viewport::window(1, 1, 1.0),
             pins: Vec::new(),
             next: 0,
-            defaults: PhantomData,
+            defaults,
+            subscribers: Subscribers::new(),
+            listed: PhantomData,
         })
     }
 
@@ -232,7 +278,8 @@ impl<D: DefaultPins> CorkBoard<D> {
     }
 
     /// Once `Library` has taken the board's bundled defaults (after `Code`), pins each default screen in its declared
-    /// layer.
+    /// layer, and tells each subscriber the board is ready with them, each default pinned told only so. Defaults the
+    /// library did not take leave it loading.
     #[answer]
     fn defaulted(
         &mut self,
@@ -265,6 +312,22 @@ impl<D: DefaultPins> CorkBoard<D> {
         if changed {
             self.send_draw_list(turn)?;
         }
+        self.defaults = DefaultsState::Ready;
+        turn.to(&self.subscribers).send(&self.standing())?;
+
+        Ok(())
+    }
+
+    /// Holds the sender, and tells it where the board stands: nothing, when it is subscribed already, as it was told then
+    /// and is told each change after.
+    #[tell]
+    fn subscribe(&mut self, _: BoardSubscribe, turn: &mut Turn<'_, Self, Speaks<Hearing>>) -> Result<(), Fault> {
+        let subscriber = *turn.from();
+        let added = self.subscribers.subscribe(turn, subscriber);
+        if !added {
+            return Ok(());
+        }
+        turn.to(subscriber).send(&self.standing())?;
 
         Ok(())
     }
@@ -280,6 +343,7 @@ impl<D: DefaultPins> CorkBoard<D> {
         match self.spawn_pin(name, kind, layer, at, turn) {
             Ok(screen) => {
                 self.send_draw_list(turn)?;
+                turn.to(&self.subscribers).send(&BoardEvent::ScreenPinned(screen.clone()))?;
                 Ok(BoardReply::Pinned(screen))
             }
             Err(why) => Ok(BoardReply::Refused(why)),
@@ -292,9 +356,10 @@ impl<D: DefaultPins> CorkBoard<D> {
         let Some(index) = self.pins.iter().position(|pin| pin.name == unpin.name) else {
             return Ok(BoardReply::Refused(text!("no screen named `{}` is pinned", unpin.name)));
         };
-        let pin = self.pins.remove(index);
-        turn.to(pin.actor).send(&Unpin)?;
+        let Pin { name, kind, layer, actor, .. } = self.pins.remove(index);
+        turn.to(actor).send(&Unpin)?;
         self.send_draw_list(turn)?;
+        turn.to(&self.subscribers).send(&BoardEvent::ScreenUnpinned { name, kind, layer })?;
 
         Ok(BoardReply::Done)
     }
@@ -313,8 +378,14 @@ impl<D: DefaultPins> CorkBoard<D> {
         let range = self.layer_range(pin.layer);
         let len = range.end - range.start;
         let offset = usize::try_from(reorder.index).unwrap_or(usize::MAX).min(len);
+        let reordered = BoardEvent::ScreenReordered {
+            name: pin.name.clone(),
+            layer: pin.layer,
+            index: u32::try_from(offset).unwrap_or(u32::MAX),
+        };
         self.pins.insert(range.start + offset, pin);
         self.send_draw_list(turn)?;
+        turn.to(&self.subscribers).send(&reordered)?;
 
         Ok(BoardReply::Done)
     }
@@ -325,15 +396,20 @@ impl<D: DefaultPins> CorkBoard<D> {
         Ok(ScreenList { screens: self.screens() })
     }
 
-    /// A pinned screen ended on its own or trapped: drop it from the board and update the draw list.
+    /// A subscriber has ended, and is dropped; or a pinned screen ended on its own or trapped, and is dropped from the
+    /// board, the draw list updated, and each subscriber told.
     #[ended]
     fn ended(&mut self, ended: Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.subscribers.ended(&ended);
         let gone = ended.actor().id();
-        let before = self.pins.len();
-        self.pins.retain(|pin| pin.actor.id() != gone);
-        if self.pins.len() != before {
-            self.send_draw_list(turn)?;
-        }
+        let Some(index) = self.pins.iter().position(|pin| pin.actor.id() == gone) else {
+            return Ok(());
+        };
+        let Pin { name, kind, layer, .. } = self.pins.remove(index);
+        self.send_draw_list(turn)?;
+        // An ending whose cause the engine did not keep is counted closed, as the engine counts it.
+        let faulted = matches!(ended.how(), How::Failed(_));
+        turn.to(&self.subscribers).send(&BoardEvent::ScreenEnded { name, kind, layer, faulted })?;
 
         Ok(())
     }

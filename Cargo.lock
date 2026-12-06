@@ -247,6 +247,7 @@ dependencies = [
  "aethereal-data",
  "aethereal-guest-program",
  "aethereal-guest-view",
+ "aethereal-mobius-effects",
  "aethereal-mobius-journal",
  "aethereal-mobius-program",
  "aethereal-mobius-reactor",
