@@ -18,6 +18,9 @@ https = [
     "dep:aethereal-substrate",
     "dep:aethereal-tcp",
 ]
+# The host's handler of the engine's tools, which serves listing and calling them over the engine's `Tools` root and
+# registers with the program driver (ADR-0064, §7). The contract needs only the tools' specs, `no_std`.
+tools = ["dep:aethereal-actor", "aethereal-mobius-program/driver", "dep:aethereal-substrate", "aethereal-tools/host"]
 
 [dependencies]
 aethereal-actor = { path = "../aethereal-actor", optional = true }
@@ -28,6 +31,8 @@ aethereal-mobius-program = { path = "../aethereal-mobius-program", default-featu
 aethereal-secrets = { path = "../aethereal-secrets", optional = true }
 aethereal-substrate = { path = "../aethereal-substrate", optional = true }
 aethereal-tcp = { path = "../aethereal-tcp", optional = true }
+# Each tool's spec and what it answers with, without the workers and holders unless a handler needs them.
+aethereal-tools = { path = "../aethereal-tools", default-features = false }
 
 [dev-dependencies]
 # The handler's tests run the driver beside it, over a journal in memory (ADR-0063, ADR-0064).

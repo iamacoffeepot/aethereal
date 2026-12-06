@@ -54,7 +54,7 @@ pub use list_bound::{ListBoundFault, list_bound};
 pub use logs::{ActorLog, LogEntry, LogLevel, LoggedEntry, ReadLog, ReadRecent, RecentEntry, RecentLog};
 #[cfg(feature = "host")]
 pub use logs::{LogsTool, LogsToolConfig, spoken_name};
-pub use spec::{Done, Output, ToolImage, ToolOutput, ToolSpec};
+pub use spec::{Done, Output, ToolImage, ToolOutput, ToolReplyError, ToolSpec};
 pub use stats::{BacklogFigure, EngineFigures, GuestFigure, Meter, ProcessMemory, ReadEngineStats};
 #[cfg(feature = "host")]
 pub use stats::{EngineStatsTool, EngineStatsToolConfig};

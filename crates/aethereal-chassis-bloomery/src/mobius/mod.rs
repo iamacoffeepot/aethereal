@@ -1,15 +1,16 @@
-//! Mobius embedded in Bloomery: the journal, the program driver, the reactors, and the outbound HTTPS a program's
-//! effects reach, with the TLS, HTTP, and secrets capabilities beneath them, all running in Bloomery's own process,
-//! standing with no hub (ADR-0063, ADR-0064, ADR-0065, ADR-0066, ADR-0067).
+//! Mobius embedded in Bloomery: the journal, the program driver, the reactors, and the outbound HTTPS and the engine's
+//! own tools a program's effects reach, with the TLS, HTTP, and secrets capabilities beneath them, all running in
+//! Bloomery's own process, standing with no hub (ADR-0053, ADR-0063, ADR-0064, ADR-0065, ADR-0066, ADR-0067).
 //!
-//! A program lists them after its TCP capability, in the order each needs the last, the journal and the reactors
-//! from [`MobiusSettings`]:
+//! A program lists them after its tools and its TCP capability, in the order each needs the last, the journal and the
+//! reactors from [`MobiusSettings`]:
 //!
 //! ```text
 //! Tcp ─> Tls ─> Http ─┬──────────────────────────────> HttpsEffects
 //!        Secrets ─────┘                                ^
-//!        Journal ─> Driver ────────────────────────────┘
-//!                └─> Reactors
+//!        Journal ─> Driver ────────────────────────────┤
+//!                └─> Reactors                          v
+//! Tools ─────────────────────────────────────────────> ToolsEffects
 //! ```
 //!
 //! What they keep lives in Bloomery's data directory, the platform's per-user application data
