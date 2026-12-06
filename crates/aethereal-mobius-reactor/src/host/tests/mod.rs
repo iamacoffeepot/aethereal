@@ -611,8 +611,80 @@ impl Reactor for SumNotes {
     }
 }
 
+macro_rules! stage_event {
+    ($ty:ident, $name:literal) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+        #[kind(name = $name)]
+        struct $ty {
+            value: u32,
+        }
+    };
+}
+
+stage_event!(Step0, "test.reactors.step0");
+stage_event!(Step1, "test.reactors.step1");
+stage_event!(Step2, "test.reactors.step2");
+stage_event!(Step3, "test.reactors.step3");
+stage_event!(Step4, "test.reactors.step4");
+stage_event!(Step5, "test.reactors.step5");
+
+macro_rules! relay_reactor {
+    ($ty:ident, $name:literal, $in_ty:ty, $out_ty:ident) => {
+        #[derive(Default)]
+        struct $ty;
+
+        impl Reactor for $ty {
+            const NAME: ReactorName = ReactorName::new($name);
+
+            type Subscribes = (Event<$in_ty>,);
+            type Reads = ();
+            type Emits = (Event<$out_ty>,);
+            type Config = ();
+
+            async fn react(
+                &self,
+                entry: &Entry,
+                env: &mut ReactorEnv<Self::Reads, Self::Emits>,
+            ) -> Result<(), FaultError> {
+                let incoming = decode::<$in_ty>(&entry.payload).map_err(|error| FaultError::new(format!("{error}")))?;
+                Ok(env.emit(&$out_ty { value: incoming.value + 1 })?)
+            }
+        }
+    };
+}
+
+relay_reactor!(Relay0, "relay-0", Step0, Step1);
+relay_reactor!(Relay1, "relay-1", Step1, Step2);
+relay_reactor!(Relay2, "relay-2", Step2, Step3);
+relay_reactor!(Relay3, "relay-3", Step3, Step4);
+relay_reactor!(Relay4, "relay-4", Step4, Step5);
+relay_reactor!(MutualA, "mutual-a", Step0, Step1);
+relay_reactor!(MutualB, "mutual-b", Step1, Step0);
+
+/// Emits `ping.value` [`Ack`] intents in a single reaction batch, exercising wide fan-outs.
+#[derive(Default)]
+struct Fanout;
+
+impl Reactor for Fanout {
+    const NAME: ReactorName = ReactorName::new("fanout");
+
+    type Subscribes = (Event<Ping>,);
+    type Reads = ();
+    type Emits = (Event<Ack>,);
+    type Config = ();
+
+    async fn react(&self, entry: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
+        let ping = decode::<Ping>(&entry.payload).map_err(|error| FaultError::new(format!("{error}")))?;
+        for index in 0..ping.value {
+            env.emit(&Ack { version: index })?;
+        }
+        Ok(())
+    }
+}
+
 reactor_bundle!(reactors_one:
     Watch<0>, Other<1>, Busy, Looper, Nosy, Haunted, Greedy, Orphan, Forger, Smuggler, Biased, Verbose, SumNotes,
+    Relay0, Relay1, Relay2, Relay3, Relay4, MutualA, MutualB, Fanout,
     Exhausted<STARVED>, Exhausted<BLOATED>, Exhausted<TRAPPED>);
 reactor_bundle!(reactors_two: Watch<1000>, Other<2>);
 
@@ -902,7 +974,7 @@ fn holding_opens(memory: &Arc<Memory>) -> Arc<Holding> {
 fn roomy() -> JournalSettings {
     JournalSettings {
         most_artifact_bytes: 1 << 16,
-        most_batch_events: 64,
+        most_batch_events: 512,
         most_read_entries: 64,
         ..JournalSettings::default()
     }

@@ -172,3 +172,99 @@ fn static_config_mismatches_and_missing_configs_fault_at_deploy_time() -> Result
 
     Ok(())
 }
+
+#[test]
+fn acyclic_chain_runs_past_loop_iteration_limit_and_stops_only_at_causal_depth() -> Result<(), Unheard> {
+    // Catches conflating acyclic DAG depth with loop re-entry counts: a 5-stage acyclic chain of distinct reactors
+    // must complete when `most_loop_iterations` is tight (1), and fault only when `most_causal_depth` is exceeded.
+    let reactors = reactors_one();
+    let chain = Deployment::default()
+        .reactor(Relay0::NAME, &reactors)
+        .reactor(Relay1::NAME, &reactors)
+        .reactor(Relay2::NAME, &reactors)
+        .reactor(Relay3::NAME, &reactors)
+        .reactor(Relay4::NAME, &reactors);
+
+    // Tight loop limit (1), roomy DAG ceiling (16): all 5 stages finish cleanly with zero faults.
+    let settings = ReactorSettings { most_loop_iterations: 1, most_causal_depth: 16, ..ReactorSettings::default() };
+    let mut harness = over(&Arc::new(Memory::default()), settings)?;
+    deploy(&mut harness, &chain)?;
+    seed(&mut harness, &[Step0 { value: 0 }])?;
+
+    let entries = log(&mut harness)?;
+    let finals: Vec<u32> = events::<Step5>(&entries).into_iter().map(|(.., s)| s.value).collect();
+    assert_eq!(finals, vec![5]);
+    assert!(reactor_faults(&mut harness)?.is_empty());
+
+    // Roomy loop limit (16), tight DAG ceiling (3): stops before Relay4 reacts to depth-4 Step4.
+    let tight_dag = ReactorSettings { most_loop_iterations: 16, most_causal_depth: 3, ..ReactorSettings::default() };
+    let mut harness = over(&Arc::new(Memory::default()), tight_dag)?;
+    deploy(&mut harness, &chain)?;
+    seed(&mut harness, &[Step0 { value: 0 }])?;
+
+    let entries = log(&mut harness)?;
+    assert!(events::<Step5>(&entries).is_empty());
+    let faults = reactor_faults(&mut harness)?;
+    assert_eq!(
+        faults.iter().map(|f| (f.reactor, f.reason)).collect::<Vec<_>>(),
+        vec![(Relay4::NAME, ReactorFaultReason::LoopLimit)]
+    );
+
+    Ok(())
+}
+
+#[test]
+fn self_and_mutual_loops_stop_at_most_loop_iterations_below_causal_depth_ceiling() -> Result<(), Unheard> {
+    // Catches a self-loop or mutual A <-> B cycle running all the way to `most_causal_depth` (256) instead of stopping
+    // at `most_loop_iterations`.
+    let reactors = reactors_one();
+    let settings = ReactorSettings { most_loop_iterations: 2, most_causal_depth: 256, ..ReactorSettings::default() };
+
+    // Self-loop: Looper runs at reentries 0, 1, 2 (emitting Ping 1, 2, 3) and faults on Ping 3 (reentries 3 > 2).
+    let mut harness = over(&Arc::new(Memory::default()), settings.clone())?;
+    deploy(&mut harness, &Deployment::default().reactor(Looper::NAME, &reactors))?;
+    seed(&mut harness, &[Ping { value: 0 }])?;
+
+    let entries = log(&mut harness)?;
+    let pings: Vec<u32> = events::<Ping>(&entries).into_iter().map(|(.., p)| p.value).collect();
+    assert_eq!(pings, vec![0, 1, 2, 3]);
+    let faults = reactor_faults(&mut harness)?;
+    assert_eq!(
+        faults.iter().map(|f| (f.reactor, f.reason)).collect::<Vec<_>>(),
+        vec![(Looper::NAME, ReactorFaultReason::LoopLimit)]
+    );
+
+    // Mutual cycle A -> B -> A -> B: A runs at reentries 0, 1, 2 (depth 0, 2, 4), B runs at reentries 0, 1, 2 (depth
+    // 1, 3, 5), then A faults on depth-6 Step0 (reentries 3 > 2), long before causal depth 256.
+    let mut harness = over(&Arc::new(Memory::default()), settings)?;
+    let mutual = Deployment::default().reactor(MutualA::NAME, &reactors).reactor(MutualB::NAME, &reactors);
+    deploy(&mut harness, &mutual)?;
+    seed(&mut harness, &[Step0 { value: 0 }])?;
+
+    let entries = log(&mut harness)?;
+    let step0_values: Vec<u32> = events::<Step0>(&entries).into_iter().map(|(.., s)| s.value).collect();
+    assert_eq!(step0_values, vec![0, 2, 4, 6]);
+    let faults = reactor_faults(&mut harness)?;
+    assert_eq!(
+        faults.iter().map(|f| (f.reactor, f.reason)).collect::<Vec<_>>(),
+        vec![(MutualA::NAME, ReactorFaultReason::LoopLimit)]
+    );
+
+    Ok(())
+}
+
+#[test]
+fn wide_fanout_commits_in_one_batch_under_default_settings() -> Result<(), Unheard> {
+    // Catches default `most_intents_per_reaction` (raised from 32 to 256) failing on a wide fan-out without chunking.
+    let mut harness = fresh()?;
+    let reactors = reactors_one();
+    deploy(&mut harness, &Deployment::default().reactor(Fanout::NAME, &reactors))?;
+    seed(&mut harness, &[Ping { value: 64 }])?;
+
+    let entries = log(&mut harness)?;
+    let acks: Vec<u32> = events::<Ack>(&entries).into_iter().map(|(.., ack)| ack.version).collect();
+    assert_eq!(acks, (0..64).collect::<Vec<_>>());
+    assert!(reactor_faults(&mut harness)?.is_empty());
+
+    Ok(())
+}

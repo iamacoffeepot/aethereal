@@ -546,18 +546,19 @@ fn a_restarted_engine_folds_its_views_again_and_reacts_to_nothing_twice() -> Res
 }
 
 #[test]
-fn a_reactor_that_answers_itself_is_stopped_at_the_causal_depth() -> Result<(), Unheard> {
-    // Catches a loop of reactions run for ever, and one stopped short of the depth its settings allow.
-    let most_causal_depth = 3;
+fn a_reactor_that_answers_itself_is_stopped_at_the_loop_iteration_limit() -> Result<(), Unheard> {
+    // Catches a self-looping WASM reactor running past `most_loop_iterations` even when `most_causal_depth` is high,
+    // and one stopped short of the iterations its settings allow.
+    let most_loop_iterations = 3;
     let dir = Dir::new("loop-limit");
-    let mut harness = engine(&dir, ReactorSettings { most_causal_depth, ..settings() })?;
+    let mut harness = engine(&dir, ReactorSettings { most_loop_iterations, most_causal_depth: 256, ..settings() })?;
     Deployment::default().reactor(Looper::NAME, reactors()).commit(&mut harness)?;
     seed(&mut harness, &[Loop { value: 0 }])?;
 
     let entries = logged(&mut harness, |entries| !values::<ReactorFault>(entries).is_empty())?;
     let loops = events::<Loop>(&entries);
     let values_looped: Vec<u32> = loops.iter().map(|(.., looped)| looped.value).collect();
-    assert_eq!(values_looped, (0..=most_causal_depth + 1).collect::<Vec<_>>());
+    assert_eq!(values_looped, (0..=most_loop_iterations + 1).collect::<Vec<_>>());
     let faults = values::<ReactorFault>(&entries);
     let [fault] = faults.as_slice() else {
         panic!("one fault, not {faults:?}");

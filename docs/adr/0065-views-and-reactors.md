@@ -213,7 +213,10 @@ pub trait Reactor: Default {
   - `verify_reaction_output` enforces `batch.events().len() <= most_intents_per_reaction`, stamps/verifies `Cause::Entry(entry.seq)` on every emitted event, forbids reactors from forging the records only a host writes — `ReactorAdvanced` / `ReactorFault` / `ViewFault`, and the `Driver`-owned program outcomes `Transition` / `Memoized` / `Fault` — checks every emitted event, `Requested` program/input, and `HeadMoved` target kind against the reactor's declared `manifest.emits` (otherwise `ReactorFaultReason::UndeclaredEmission`), and verifies every staged artifact in `batch.artifacts()` is reachable from at least one emitted event's citations (otherwise `ReactorFaultReason::OrphanStaged`).
   - The host appends `ReactorAdvanced { reactor, through: entry.seq }` (`Cause::Entry(entry.seq)`) to that same `Batch` and commits atomically to `Journal::Append` (retrying on `Appended::HeadMoved`).
   - On restart, any `entry.seq <= cursors.get(reactor)` is skipped for reactions (while views rebuild normally), guaranteeing exactly-once intent emission across restarts.
-  - **Runaway-loop guardrail:** Before running a reactor on `entry`, the host checks the causal chain depth of `entry.seq` via `Causes`; if depth exceeds `most_causal_depth`, the host refuses the reaction and records `ReactorFaultReason::LoopLimit`.
+  - **Runaway-loop and depth guardrails:** Before running `reactor` on `entry`, the host checks two independent bounds folded from the journal's causal links and `ReactorAdvanced` / `ReactorFault` records:
+    1. **Per-reactor loop re-entry (`most_loop_iterations`, default `16`):** how many times `reactor` already produced an ancestor entry on `entry.seq`'s causal chain. Self-loops and mutual cycles stop promptly at `most_loop_iterations` while acyclic multi-stage DAGs are unaffected.
+    2. **Acyclic causal depth ceiling (`most_causal_depth`, default `256`):** total `Cause::Entry` hops from `Cause::Seed`.
+    Exceeding either bound refuses the reaction and records `ReactorFaultReason::LoopLimit`. Default `most_intents_per_reaction` is `256` (within `JournalSettings::most_batch_events = 1024`) so wide fan-outs commit in a single batch without self-event chunking.
 
 ### 5. Standalone WASM ABIs and custom sections
 
