@@ -1,7 +1,8 @@
 //! Kinds, views, reactors, and values the tests share.
 
 use crate::{
-    AnyRequest, Artifact, Event, MovesHead, Reactor, ReactorEnv, ReactorName, View, ViewEnv, ViewName, produced_ref,
+    AnyRequest, Artifact, Event, MovesHead, Queries, Reactor, ReactorEnv, ReactorName, View, ViewEnv, ViewName,
+    produced_ref,
 };
 use aethereal_data::{Decode, Encode, Kind, KindId, Plain, Writer, to_bytes};
 use aethereal_mobius_journal::{Batch, Cause, Citations, Entry, Journaled, Ref, Seq};
@@ -95,7 +96,7 @@ impl Reactor for Echo {
     async fn react(&self, entry: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
         let posted = decoded::<Posted>(entry)?;
         let notes = env.read(posted.notes).await?;
-        let totaled = env.query::<Tally, _>(&Totals).await?;
+        let totaled = env.query::<Tally>(&Totals).await?;
         let note = env.stage(&Note { text: totaled.total })?;
         let echoed = env.stage(&Notes { notes: [notes.notes, vec![note]].concat() })?;
 

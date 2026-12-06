@@ -4,7 +4,7 @@
 mod env;
 mod run;
 
-pub use env::{QueryError, ReactorEnv};
+pub use env::{Queries, QueryError, ReactorEnv, Requests};
 pub use run::ReactorRun;
 
 use crate::{ConfigSpec, EmissionSet, ReactorName, SubscriptionSet, ViewSet};

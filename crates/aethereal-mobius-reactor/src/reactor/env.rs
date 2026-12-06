@@ -37,7 +37,7 @@ pub enum ReactorAsk {
 /// use aethereal_data::Plain;
 /// use aethereal_mobius_journal::Entry;
 /// use aethereal_mobius_program::FaultError;
-/// use aethereal_mobius_reactor::{ReactorEnv, View, ViewEnv, ViewName};
+/// use aethereal_mobius_reactor::{Queries, ReactorEnv, View, ViewEnv, ViewName};
 ///
 /// #[derive(Plain)]
 /// #[kind(name = "example.env.q")]
@@ -55,7 +55,7 @@ pub enum ReactorAsk {
 /// }
 ///
 /// async fn undeclared_query(env: &mut ReactorEnv) -> Result<Q, FaultError> {
-///     Ok(env.query::<V, _>(&Q).await?)
+///     Ok(env.query::<V>(&Q).await?)
 /// }
 /// ```
 ///
@@ -77,7 +77,7 @@ pub enum ReactorAsk {
 /// use aethereal_data::Plain;
 /// use aethereal_mobius_journal::{Blob, Ref};
 /// use aethereal_mobius_program::{Env, FaultError, Program, ProgramName, Pure};
-/// use aethereal_mobius_reactor::ReactorEnv;
+/// use aethereal_mobius_reactor::{ReactorEnv, Requests};
 ///
 /// #[derive(Plain)]
 /// #[kind(name = "example.env.n")]
@@ -94,7 +94,7 @@ pub enum ReactorAsk {
 /// }
 ///
 /// fn undeclared_request(env: &mut ReactorEnv, b: Ref<Blob>, n: Ref<N>) -> Result<(), FaultError> {
-///     Ok(env.request::<P, _>(b, n)?)
+///     Ok(env.request::<P>(b, n)?)
 /// }
 /// ```
 ///
@@ -210,37 +210,6 @@ impl<Reads: ViewSet, Emits: EmissionSet, Config: ConfigSpec> ReactorEnv<Reads, E
         async move { read.await.take_all_erased(slice) }
     }
 
-    /// Asks the view `V` `query`, and answers with its answer, as of the entry the reaction reacts to.
-    ///
-    /// `V` must be listed in this reactor's [`Reads`](crate::Reactor::Reads) tuple; querying any other view fails to
-    /// build.
-    pub fn query<'env, V: View + 'env, I>(
-        &'env mut self,
-        query: &V::Query,
-    ) -> impl Future<Output = Result<V::Answer, QueryError>> + use<'env, V, Reads, Emits, Config, I>
-    where
-        Reads: ListsView<V, I>,
-    {
-        let calls = calls::<V>(iter::once(query));
-        let answers = self.answers::<V>(calls, 1);
-
-        async move { answers.await.into_iter().next().unwrap_or(Err(QueryError::Unanswered)) }
-    }
-
-    /// Asks the view `V` each of `queries`, in one round trip, and answers with each answer in their order.
-    ///
-    /// `V` must be listed in this reactor's [`Reads`](crate::Reactor::Reads) tuple.
-    pub fn query_all<'env, V: View + 'env, I>(
-        &'env mut self,
-        queries: &[V::Query],
-    ) -> impl Future<Output = Vec<Result<V::Answer, QueryError>>> + use<'env, V, Reads, Emits, Config, I>
-    where
-        Reads: ListsView<V, I>,
-    {
-        let calls = calls::<V>(queries.iter());
-        self.answers::<V>(calls, queries.len())
-    }
-
     /// Stages `value` as an artifact, and answers with the reference to it, for an event it emits to cite: one no
     /// event reaches fails the reaction.
     pub fn stage<K: Kind + Encode<Journaled>>(&mut self, value: &K) -> Result<Ref<K>, EncodeError> {
@@ -258,20 +227,6 @@ impl<Reads: ViewSet, Emits: EmissionSet, Config: ConfigSpec> ReactorEnv<Reads, E
         citations: Vec<ErasedRef>,
     ) -> Result<ErasedRef, StageErasedError> {
         self.batch.stage_erased(schema, payload, citations)
-    }
-
-    /// Emits a [`Requested`] run of the program `P` of the bundle `bundle` on `input`.
-    ///
-    /// `Request<P>` must be listed in this reactor's [`Emits`](crate::Reactor::Emits) tuple.
-    pub fn request<P: Program + 'static, I>(
-        &mut self,
-        bundle: Ref<Blob>,
-        input: Ref<P::Input>,
-    ) -> Result<(), EncodeError>
-    where
-        Emits: ListsEmission<Request<P>, I>,
-    {
-        self.batch.event(&Requested::for_program::<P>(bundle, input), Cause::Entry(self.source_seq))
     }
 
     /// Emits a [`Requested`] run of `program` on `input`, for a program whose kinds the reactor was not built with.
@@ -338,6 +293,97 @@ impl<Reads: ViewSet, Emits: EmissionSet, Config: ConfigSpec> ReactorEnv<Reads, E
 
             replies.iter().map(answer::<V::Answer>).collect()
         }
+    }
+}
+
+/// Queries a shared view declared in a reactor's [`Reads`](crate::Reactor::Reads) tuple at place `I`, which the
+/// compiler infers (ADR-0065).
+///
+/// A trait so `I` is inferred while the view type is named at the call site, `env.query::<MyView>(&q).await?`: bring
+/// it into scope with `use aethereal_mobius_reactor::Queries`.
+pub trait Queries<I> {
+    /// The views this environment may query.
+    type Reads: ViewSet;
+
+    /// Asks the view `V` `query`, and answers with its answer, as of the entry the reaction reacts to.
+    ///
+    /// `V` must be listed in this reactor's [`Reads`](crate::Reactor::Reads) tuple; querying any other view fails to
+    /// build.
+    fn query<'env, V: View + 'env>(
+        &'env mut self,
+        query: &V::Query,
+    ) -> impl Future<Output = Result<V::Answer, QueryError>> + use<'env, Self, V, I>
+    where
+        Self::Reads: ListsView<V, I>;
+
+    /// Asks the view `V` each of `queries`, in one round trip, and answers with each answer in their order.
+    ///
+    /// `V` must be listed in this reactor's [`Reads`](crate::Reactor::Reads) tuple.
+    fn query_all<'env, V: View + 'env>(
+        &'env mut self,
+        queries: &[V::Query],
+    ) -> impl Future<Output = Vec<Result<V::Answer, QueryError>>> + use<'env, Self, V, I>
+    where
+        Self::Reads: ListsView<V, I>;
+}
+
+impl<Reads: ViewSet, Emits: EmissionSet, Config: ConfigSpec, I> Queries<I> for ReactorEnv<Reads, Emits, Config> {
+    type Reads = Reads;
+
+    fn query<'env, V: View + 'env>(
+        &'env mut self,
+        query: &V::Query,
+    ) -> impl Future<Output = Result<V::Answer, QueryError>> + use<'env, Reads, Emits, Config, V, I>
+    where
+        Reads: ListsView<V, I>,
+    {
+        let calls = calls::<V>(iter::once(query));
+        let answers = self.answers::<V>(calls, 1);
+
+        async move { answers.await.into_iter().next().unwrap_or(Err(QueryError::Unanswered)) }
+    }
+
+    fn query_all<'env, V: View + 'env>(
+        &'env mut self,
+        queries: &[V::Query],
+    ) -> impl Future<Output = Vec<Result<V::Answer, QueryError>>> + use<'env, Reads, Emits, Config, V, I>
+    where
+        Reads: ListsView<V, I>,
+    {
+        let calls = calls::<V>(queries.iter());
+        self.answers::<V>(calls, queries.len())
+    }
+}
+
+/// Emits a typed [`Requested`] run declared in a reactor's [`Emits`](crate::Reactor::Emits) tuple at place `I`, which
+/// the compiler infers (ADR-0065).
+///
+/// A trait so `I` is inferred while the program type is named at the call site, `env.request::<MyProgram>(b, i)?`:
+/// bring it into scope with `use aethereal_mobius_reactor::Requests`.
+pub trait Requests<I> {
+    /// The emissions this environment may emit.
+    type Emits: EmissionSet;
+
+    /// Emits a [`Requested`] run of the program `P` of the bundle `bundle` on `input`.
+    ///
+    /// `Request<P>` must be listed in this reactor's [`Emits`](crate::Reactor::Emits) tuple.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`EncodeError`] if the request event fails to encode.
+    fn request<P: Program + 'static>(&mut self, bundle: Ref<Blob>, input: Ref<P::Input>) -> Result<(), EncodeError>
+    where
+        Self::Emits: ListsEmission<Request<P>, I>;
+}
+
+impl<Reads: ViewSet, Emits: EmissionSet, Config: ConfigSpec, I> Requests<I> for ReactorEnv<Reads, Emits, Config> {
+    type Emits = Emits;
+
+    fn request<P: Program + 'static>(&mut self, bundle: Ref<Blob>, input: Ref<P::Input>) -> Result<(), EncodeError>
+    where
+        Emits: ListsEmission<Request<P>, I>,
+    {
+        self.batch.event(&Requested::for_program::<P>(bundle, input), Cause::Entry(self.source_seq))
     }
 }
 

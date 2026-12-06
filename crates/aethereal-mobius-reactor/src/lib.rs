@@ -74,7 +74,7 @@ pub use manifest::{
     ViewManifest, read_reactor_manifest, read_view_manifest,
 };
 pub use name::{NameError, ReactorName, ViewName};
-pub use reactor::{QueryError, Reactor, ReactorEnv, ReactorRun};
+pub use reactor::{Queries, QueryError, Reactor, ReactorEnv, ReactorRun, Requests};
 pub use section::reactor::DeclaredReactor;
 pub use section::view::DeclaredView;
 pub use verify::{ReactionOutputError, verify_reaction_output};

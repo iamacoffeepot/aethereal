@@ -16,7 +16,8 @@ use aethereal_guest_view::{HOARD_BYTES, Ledger, Poke, decoded};
 use aethereal_mobius_journal::{Blob, Entry, Ref};
 use aethereal_mobius_program::FaultError;
 use aethereal_mobius_reactor::{
-    Artifact, ConfigSpec, EmissionSet, Event, ListsView, Reactor, ReactorEnv, ReactorName, Request, produced_ref,
+    Artifact, ConfigSpec, EmissionSet, Event, ListsView, Queries, Reactor, ReactorEnv, ReactorName, Request, Requests,
+    produced_ref,
 };
 use alloc::{format, vec};
 use core::hint::black_box;
@@ -68,7 +69,7 @@ pub const VERSION: u32 = 2;
 async fn total<R: ListsView<Ledger, I>, E: EmissionSet, C: ConfigSpec, I>(
     env: &mut ReactorEnv<R, E, C>,
 ) -> Result<u64, FaultError> {
-    let aethereal_guest_view::Totalled { total, .. } = env.query::<Ledger, I>(&aethereal_guest_view::Total).await?;
+    let aethereal_guest_view::Totalled { total, .. } = env.query::<Ledger>(&aethereal_guest_view::Total).await?;
     Ok(total)
 }
 
@@ -77,7 +78,7 @@ async fn total<R: ListsView<Ledger, I>, E: EmissionSet, C: ConfigSpec, I>(
 async fn total<R: ListsView<Ledger, I>, E: EmissionSet, C: ConfigSpec, I>(
     env: &mut ReactorEnv<R, E, C>,
 ) -> Result<u64, FaultError> {
-    let aethereal_guest_view::Summarized { total, .. } = env.query::<Ledger, I>(&aethereal_guest_view::Summary).await?;
+    let aethereal_guest_view::Summarized { total, .. } = env.query::<Ledger>(&aethereal_guest_view::Summary).await?;
     Ok(total)
 }
 
@@ -109,7 +110,7 @@ impl Reactor for Doubler {
         let Order { programs } = decoded::<Order>(entry)?;
         let value = u32::try_from(total(env).await?).unwrap_or(u32::MAX);
         let number = env.stage(&Number { value })?;
-        Ok(env.request::<Double, _>(programs, number)?)
+        Ok(env.request::<Double>(programs, number)?)
     }
 }
 

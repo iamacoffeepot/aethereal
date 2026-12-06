@@ -16,7 +16,7 @@ use crate::section::reactor::DeclaredReactor;
 use crate::section::view::DeclaredView;
 use crate::section::{reactor, view};
 use crate::{
-    AnyRequest, Artifact, Event, MovesHead, REACTOR_SECTION_NAME, Reactor, ReactorEnv, ReactorFault,
+    AnyRequest, Artifact, Event, MovesHead, Queries, REACTOR_SECTION_NAME, Reactor, ReactorEnv, ReactorFault,
     ReactorFaultReason, ReactorName, ReactorRef, ReactorResume, ReactorRun, ReactorSet, ReactorStart,
     VIEW_SECTION_NAME, View, ViewEnv, ViewFault, ViewFaultReason, ViewFoldResume, ViewFoldStep, ViewName,
     ViewQueryCall, ViewQueryReply, ViewRef, ViewRun, produced_ref,
@@ -268,7 +268,7 @@ impl<const OFFSET: u64> Reactor for Watch<OFFSET> {
 
     async fn react(&self, entry: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
         let Ping { value } = decoded::<Ping>(entry)?;
-        let Totalled { total } = env.query::<Sum<1>, _>(&Total).await?;
+        let Totalled { total } = env.query::<Sum<1>>(&Total).await?;
         Ok(env.emit(&Pong { value, seen: total + OFFSET })?)
     }
 }
@@ -309,8 +309,8 @@ impl Reactor for Busy {
     async fn react(&self, entry: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
         let Order { bundle, notes } = decoded::<Order>(entry)?;
         let notes = env.read(notes).await?;
-        let tallied = env.query::<Tally, _>(&Totals).await?;
-        let Totalled { total } = env.query::<Sum<1>, _>(&Total).await?;
+        let tallied = env.query::<Tally>(&Totals).await?;
+        let Totalled { total } = env.query::<Sum<1>>(&Total).await?;
         let seen = u64::from(tallied.total) + total;
         let count = u32::try_from(notes.notes.len()).unwrap_or(u32::MAX);
         let note = env.stage(&Note { text: count })?;
@@ -369,7 +369,7 @@ impl Reactor for Haunted {
     type Config = ();
 
     async fn react(&self, _: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
-        env.query::<Ghost, _>(&Total).await?;
+        env.query::<Ghost>(&Total).await?;
         Ok(())
     }
 }
