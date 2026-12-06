@@ -82,6 +82,9 @@ struct Binding {
 /// Every session's state, folded purely from the typed `mobius.llm.*` events and the requests, runs, reuses, and faults
 /// of programs (ADR-0069, §6): it reads no artifact, so it never meets a bundle or a tool's erased bytes.
 ///
+/// A session an external agent drives is folded from the same events: its prompts, the tool calls its host records
+/// settled, its turns completed, and its cancellation or fault. It makes no request, so none of its runs is bound.
+///
 /// A batch of the session's reactor holds the event that dispatches a provider turn or a tool wave before its
 /// requests, each caused by the entry it reacts to: so a request is bound to its session by its cause and its place
 /// among its batch's requests, whatever sessions run at once. The run a request comes to is bound to the request by its
@@ -116,10 +119,14 @@ impl SessionView {
             return;
         };
 
+        let Some(provider) = state.provider() else {
+            return;
+        };
+
         if state.turn_dispatched(entry.seq, dispatched) {
             let role = InFlightRole::ProviderTurn { turn_index: dispatched.turn_index };
             let in_flight = InFlight { session: dispatched.session.clone(), role };
-            let binding = Binding { in_flight, program: state.provider() };
+            let binding = Binding { in_flight, program: provider };
             self.bind(entry.cause, [binding]);
         }
     }
@@ -317,8 +324,8 @@ impl OnFold<Event<ToolWaveDispatched>> for SessionView {
 }
 
 impl OnFold<Event<ToolCallSettled>> for SessionView {
-    async fn on(&mut self, _: &Entry, settled: ToolCallSettled, _: &mut ViewEnv) -> Result<(), FaultError> {
-        let request = self.sessions.get_mut(&settled.session).and_then(|state| state.call_settled(&settled));
+    async fn on(&mut self, entry: &Entry, settled: ToolCallSettled, _: &mut ViewEnv) -> Result<(), FaultError> {
+        let request = self.sessions.get_mut(&settled.session).and_then(|state| state.call_settled(entry.seq, &settled));
         if let Some(request) = request {
             self.in_flight.remove(&request);
         }
@@ -327,8 +334,8 @@ impl OnFold<Event<ToolCallSettled>> for SessionView {
 }
 
 impl OnFold<Event<TurnCompleted>> for SessionView {
-    async fn on(&mut self, _: &Entry, completed: TurnCompleted, _: &mut ViewEnv) -> Result<(), FaultError> {
-        self.with(&completed.session, |state| state.turn_completed(&completed));
+    async fn on(&mut self, entry: &Entry, completed: TurnCompleted, _: &mut ViewEnv) -> Result<(), FaultError> {
+        self.with(&completed.session, |state| state.turn_completed(entry.seq, &completed));
         Ok(())
     }
 }

@@ -12,7 +12,7 @@ use crate::event::progress::{
     LlmTurnDispatched, LlmTurnReceived, PauseReason, SessionFaulted, SessionPaused, ToolCallDispatch, ToolCallSettled,
     ToolWaveDispatched, TurnCompleted, TurnStopReason,
 };
-use crate::{SessionId, SlotName, ToolDeclaration, ToolName, ToolOffer};
+use crate::{ProgramDriver, SessionId, SlotName, ToolDeclaration, ToolName, ToolOffer};
 use aethereal_data::{Budget, Json, Str, text};
 use aethereal_mobius_journal::{Blob, Cause, Entry, ErasedRef, Ref, Seq};
 use aethereal_mobius_program::{
@@ -29,10 +29,11 @@ use core::iter;
 /// The most bytes the codec writes and reads for one tool declaration, call, or result.
 const CODEC_BUDGET_BYTES: usize = 1 << 20;
 
-/// The session loop: on a prompt, or a retry of a paused session, it asks the session's provider for a turn; on the
-/// turn's answer it records the model's message and runs the tools it called, wave by wave, as [`plan_waves`] planned
-/// them; once the last wave's calls settle it asks the provider for the next turn with their results, until the model
-/// stops or the prompt takes the most turns the session allows (ADR-0069, §6).
+/// The session loop of every session a provider program drives: on a prompt, or a retry of a paused session, it asks
+/// the session's provider for a turn; on the turn's answer it records the model's message and runs the tools it called,
+/// wave by wave, as [`plan_waves`] planned them; once the last wave's calls settle it asks the provider for the next
+/// turn with their results, until the model stops or the prompt takes the most turns the session allows (ADR-0069, §6).
+/// A session an external agent drives is left to the agent's host: the reactor takes nothing of it.
 ///
 /// It is the one part of a session that reads bundles and erased tool artifacts: each reaction reads every tool's
 /// bundle and the results it decodes in one batch, checks every offer against its program's manifest, and declares the
@@ -123,7 +124,10 @@ async fn run_ended(entry: &Entry, outcome: Terminal, env: &mut SessionEnv) -> Re
     let SessionAnswer::Request { in_flight, session } = answer else {
         return Ok(());
     };
-    let mut loop_ = Loop { state: session, at: entry.seq, env };
+    let Some(driver) = session.program().cloned() else {
+        return Ok(());
+    };
+    let mut loop_ = Loop { state: session, driver, at: entry.seq, env };
     match in_flight.role {
         InFlightRole::ProviderTurn { turn_index } if loop_.state.is_waiting_for(turn_index) => {
             loop_.turn_answered(turn_index, outcome).await
@@ -138,11 +142,15 @@ async fn begin_turn(trigger: Seq, session: SessionId, env: &mut SessionEnv) -> R
     let SessionAnswer::Session(state) = env.query::<SessionView>(&SessionQuery::BySession(session)).await? else {
         return Ok(());
     };
+    // A session an external agent drives is its host's to run: only a provider loop is asked for turns here.
+    let Some(driver) = state.program().cloned() else {
+        return Ok(());
+    };
     if !state.is_dispatching_for(trigger) {
         return Ok(());
     }
 
-    let mut loop_ = Loop { state, at: trigger, env };
+    let mut loop_ = Loop { state, driver, at: trigger, env };
     let Some((toolbox, _)) = loop_.load(&[]).await? else {
         return Ok(());
     };
@@ -166,9 +174,10 @@ impl Toolbox {
 }
 
 /// One reaction's run of a session's loop: the session as the view answered it, with every event emitted since applied,
-/// and the environment it emits through.
+/// the provider loop driving it, and the environment it emits through.
 struct Loop<'env> {
     state: SessionState,
+    driver: ProgramDriver,
     at: Seq,
     env: &'env mut SessionEnv,
 }
@@ -233,11 +242,12 @@ impl Loop<'_> {
 
     /// Asks the provider for the next turn, sending the prompt with the results of the tools run since the last.
     fn dispatch_turn(&mut self, toolbox: &Toolbox) -> Result<(), FaultError> {
-        let input = self.state.turn_input(self.state.next_messages(), toolbox.declarations.clone());
+        let system = self.state.config().system.clone();
+        let input = self.driver.turn_input(system, self.state.next_messages(), toolbox.declarations.clone());
         let input = self.env.stage(&input)?;
         let dispatched = LlmTurnDispatched { session: self.session(), turn_index: self.state.turns_completed(), input };
         self.env.emit(&dispatched)?;
-        self.env.request_erased(self.state.provider(), input.erase())?;
+        self.env.request_erased(self.driver.provider, input.erase())?;
         self.state.turn_dispatched(self.at, &dispatched);
 
         Ok(())
@@ -347,7 +357,7 @@ impl Loop<'_> {
             if place == 0 {
                 self.env.emit(settled)?;
             }
-            self.state.call_settled(settled);
+            self.state.call_settled(self.at, settled);
         }
 
         if closes {
@@ -402,6 +412,7 @@ impl Loop<'_> {
         ToolCallSettled {
             session: self.session(),
             tool_use_id: call.tool_use_id.clone(),
+            tool_name: call.tool_name.clone(),
             content: outcome.content,
             attachments: outcome.attachments,
             is_error: outcome.is_error,
@@ -489,7 +500,7 @@ impl Loop<'_> {
             slots: self.state.filled_slots(),
         };
         self.env.emit(&completed)?;
-        self.state.turn_completed(&completed);
+        self.state.turn_completed(self.at, &completed);
 
         Ok(())
     }

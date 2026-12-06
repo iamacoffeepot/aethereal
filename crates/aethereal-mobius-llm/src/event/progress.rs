@@ -118,6 +118,8 @@ pub struct ToolCallSettled {
     pub session: SessionId,
     /// The model's identifier for the call.
     pub tool_use_id: Str,
+    /// The tool called.
+    pub tool_name: ToolName,
     /// What the model is shown.
     pub content: Str,
     /// Media the tool made.
