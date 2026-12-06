@@ -65,13 +65,15 @@ pub use fold::{Cursors, FoldError};
 pub use host::{
     Advance, Appending, Asking, AskingView, CompileReactorBundle, CompileViewBundle, CompiledReactorBundle,
     CompiledViewBundle, Compiling, CompilingView, Deploy, DescribeReactorBundle, DescribeViewBundle, Fetching,
-    FetchingView, Heading, InPlaceReactionStep, LiveFold, LiveQuery, LiveView, OpenedView, Outcome, PagingLog,
-    PagingView, QueryView, Reaction, ReactionConfig, ReactionFinished, ReactionLimits, ReactorBundleCode,
-    ReactorBundleCompiled, ReactorBundleDescribed, ReactorConfig, ReactorExecutionStep, ReactorExecutor, ReactorNeed,
-    ReactorSettings, Reactors, ReadingArtifact, Retire, StartReaction, SuspendedReaction, SuspendedReactor, Swap,
-    Unfit, Unfolded, Unheaded, Unput, ViewBundleCode, ViewBundleCompiled, ViewBundleDescribed, ViewConfig,
-    ViewExecutor, ViewFailed, ViewFaulted, ViewInstance, ViewLimits, ViewQueried, ViewReached, ViewRunner,
-    ViewRunnerConfig, ViewSwapped, ViewWarmed,
+    FetchingView, Heading, InPlaceReactionStep, LiveFold, LiveQuery, LiveSnapshot, LiveView, LoadViewSnapshot,
+    LoadingViewSnapshot, OpenedView, Outcome, PagingLog, PagingView, QueryView, Reaction, ReactionConfig,
+    ReactionFinished, ReactionLimits, ReactorBundleCode, ReactorBundleCompiled, ReactorBundleDescribed, ReactorConfig,
+    ReactorExecutionStep, ReactorExecutor, ReactorNeed, ReactorSettings, Reactors, ReadingArtifact, Retire,
+    SaveViewSnapshot, SavingViewSnapshot, SnapshotLoading, SnapshotSaving, StartReaction, StoredViewSnapshot,
+    SuspendedReaction, SuspendedReactor, Swap, Unfit, Unfolded, Unheaded, Unput, ViewBundleCode, ViewBundleCompiled,
+    ViewBundleDescribed, ViewConfig, ViewExecutor, ViewFailed, ViewFaulted, ViewInstance, ViewLimits, ViewQueried,
+    ViewReached, ViewRunner, ViewRunnerConfig, ViewSnapshotLoaded, ViewSnapshotSaved, ViewSnapshotStore, ViewSnapshots,
+    ViewSwapped, ViewWarmed, entry_fingerprint,
 };
 pub use manifest::{
     ManifestError, REACTOR_SECTION_NAME, ReactorBundleManifest, ReactorManifest, VIEW_SECTION_NAME, ViewBundleManifest,
@@ -89,13 +91,15 @@ pub use verify::{ReactionOutputError, verify_reaction_output};
 pub use view::{View, ViewEnv, ViewRun};
 pub use wire::{
     ReactorResume, ReactorStart, ReactorStep, ViewFoldResume, ViewFoldStep, ViewOpened, ViewQueryCall, ViewQueryReply,
+    ViewRestoreReply, ViewSnapshotReply,
 };
 
 /// Lists the views a bundle's module holds, checking as it builds that no two share a name (ADR-0065).
 ///
 /// Built for WebAssembly, it writes the `mobius.views` section declaring each, and the exports a host runs them
-/// through: `aethereal_alloc`, `aethereal_view_init`, `aethereal_view_fold`, `aethereal_view_resume`, and
-/// `aethereal_view_query`, which need the crate's `guest` feature. Built for anything else, it writes nothing more, so a
+/// through: `aethereal_alloc`, `aethereal_view_init`, `aethereal_view_fold`, `aethereal_view_resume`,
+/// `aethereal_view_query`, `aethereal_view_snapshot`, and `aethereal_view_restore`, which need the crate's `guest`
+/// feature. Built for anything else, it writes nothing more, so a
 /// native caller names the views' kinds and runs them directly. A module holds views or reactors or programs, never
 /// two of them: each writes its own `aethereal_alloc`.
 ///
@@ -352,6 +356,16 @@ macro_rules! __view_exports {
         #[unsafe(no_mangle)]
         pub extern "C" fn aethereal_view_query(len: u32) -> u64 {
             $crate::guest::view_query(len)
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn aethereal_view_snapshot() -> u64 {
+            $crate::guest::view_snapshot()
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn aethereal_view_restore(len: u32) -> u64 {
+            $crate::guest::view_restore(len)
         }
     };
 }

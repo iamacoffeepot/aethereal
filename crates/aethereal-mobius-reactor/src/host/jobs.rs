@@ -95,7 +95,7 @@ impl Job for CompileReactorBundle {
 }
 
 /// `detail`'s UTF-8 bytes, cut to `most` bytes on a character's boundary, so no detail is longer than its bound.
-fn cut(detail: &str, most: u32) -> Vec<u8> {
+pub(super) fn cut(detail: &str, most: u32) -> Vec<u8> {
     let most = usize::try_from(most).unwrap_or(usize::MAX);
 
     detail.as_bytes()[..detail.floor_char_boundary(most)].to_vec()

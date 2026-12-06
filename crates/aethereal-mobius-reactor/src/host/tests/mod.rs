@@ -6,6 +6,7 @@ mod barrier;
 mod deploy;
 mod faults;
 mod rounds;
+mod snapshots;
 mod views;
 mod warmup;
 
@@ -720,6 +721,7 @@ struct Replayed {
 
 /// One call that changed a view.
 enum Call {
+    Restore(Vec<u8>),
     Fold(Vec<Entry>),
     Resume(ViewFoldResume),
 }
@@ -729,10 +731,17 @@ impl Replayed {
     fn rebuilt(&self) -> ViewRun {
         let mut run = self.declared.open();
         for call in &self.calls {
-            let _ = match call {
-                Call::Fold(entries) => run.fold_batch(entries.clone()),
-                Call::Resume(input) => run.resume(input.clone()),
-            };
+            match call {
+                Call::Restore(bytes) => {
+                    let _ = run.restore(bytes);
+                }
+                Call::Fold(entries) => {
+                    let _ = run.fold_batch(entries.clone());
+                }
+                Call::Resume(input) => {
+                    let _ = run.resume(input.clone());
+                }
+            }
         }
         run
     }
@@ -741,6 +750,7 @@ impl Replayed {
     fn call(&mut self, call: Call) -> LiveFold {
         let mut run = self.rebuilt();
         let step = match &call {
+            Call::Restore(_) => ViewFoldStep::Done,
             Call::Fold(entries) => run.fold_batch(entries.clone()),
             Call::Resume(input) => run.resume(input.clone()),
         };
@@ -775,12 +785,15 @@ impl LiveView for Replayed {
         }
     }
 
-    fn snapshot(&mut self) -> Option<Vec<u8>> {
-        self.rebuilt().snapshot()
+    fn snapshot(&mut self) -> LiveSnapshot {
+        self.rebuilt().snapshot().map_or(LiveSnapshot::Unavailable, LiveSnapshot::Snapshot)
     }
 
     fn restore(&mut self, bytes: &[u8]) -> Result<(), FaultError> {
-        self.rebuilt().restore(bytes)
+        let mut run = self.rebuilt();
+        run.restore(bytes)?;
+        self.calls.push(Call::Restore(bytes.to_vec()));
+        Ok(())
     }
 }
 

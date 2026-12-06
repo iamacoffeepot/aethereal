@@ -1,18 +1,18 @@
 //! The view and reactor executors driven directly, as the reactors' jobs drive them, on the bundles the build script
 //! built and on modules built by hand that break the boundary (ADR-0065).
 
-use super::{WasmReactorExecutor, WasmViewExecutor};
+use super::{ViewSnapshotDirectory, WasmReactorExecutor, WasmViewExecutor};
 use crate::wasm::handmade::{self, Function};
 use aethereal_data::{Bare, Budget, Decode, Digest, Encode, Kind, KindId, Reader, Writer};
 use aethereal_guest_reactor::{Echo, Ping, Pong};
-use aethereal_guest_view::{Bump, Hoarding, LEDGER, Ledger, Panicking, Poke, Spinning, Total, Totalled};
+use aethereal_guest_view::{Bump, Hoarding, LEDGER, Ledger, Panicking, Poke, ScaledSum, Spinning, Total, Totalled};
 use aethereal_mobius_journal::framing::BYTES_PER_WRITTEN;
 use aethereal_mobius_journal::{Batch, Cause, Entry, Journaled, Seq};
 use aethereal_mobius_program::decode;
 use aethereal_mobius_reactor::section::{reactor, view};
 use aethereal_mobius_reactor::{
-    DeclaredReactor, DeclaredView, LiveFold, LiveQuery, OpenedView, REACTOR_SECTION_NAME, ReactionLimits, Reactor,
-    ReactorExecutionStep, ReactorExecutor, ReactorFaultReason, ReactorName, ReactorNeed, ReactorResume,
+    DeclaredReactor, DeclaredView, LiveFold, LiveQuery, LiveSnapshot, OpenedView, REACTOR_SECTION_NAME, ReactionLimits,
+    Reactor, ReactorExecutionStep, ReactorExecutor, ReactorFaultReason, ReactorName, ReactorNeed, ReactorResume,
     ReactorSettings, ReactorStart, VIEW_SECTION_NAME, View, ViewExecutor, ViewFaultReason, ViewInstance, ViewLimits,
     ViewName, ViewQueryCall, ViewQueryReply,
 };
@@ -119,7 +119,7 @@ fn a_view_opens_by_its_name_folds_and_answers_and_one_its_bundle_lacks_is_unknow
     assert_eq!(totalled(&mut ledger), Totalled { total: 0, doubled: 0 });
     assert_eq!(ledger.fold_batch(entries(1, &[Bump { by: 3 }, Bump { by: 4 }])), LiveFold::Done);
     assert_eq!(totalled(&mut ledger), Totalled { total: 7, doubled: 0 });
-    assert_eq!(ledger.snapshot(), None);
+    assert!(matches!(ledger.snapshot(), LiveSnapshot::Snapshot(_)));
 }
 
 /// Whether a ledger opened with `fuel` for each call opens and folds `batch`.
@@ -288,4 +288,113 @@ fn a_module_that_breaks_its_boundary_is_invalid_and_its_host_reads_nothing_past_
     let wasm = handmade::importing((REACTOR_SECTION_NAME, REACTOR_MANIFEST.as_slice()));
     let compiled = executor.compile(Digest::of(&wasm), &wasm);
     assert!(compiled.is_err(), "an importing reactor module does not compile");
+}
+
+#[test]
+fn wasm_view_snapshots_and_restores_across_fresh_instances() {
+    // Catches broken WASM snapshot/restore exports, failure to refuel, corrupt-restore acceptance, or views without
+    // snapshots failing instead of reporting unavailable.
+    let executor = view_executor();
+    let wasm = views();
+
+    // Ledger implements snapshot/restore: fold into instance A, capture snapshot, restore into fresh instance B.
+    let mut a = open(&executor, &wasm, LEDGER, VIEW_LIMITS);
+    let batch = entries(1, &[Bump { by: 13 }, Bump { by: 29 }]);
+    assert_eq!(a.fold_batch(batch), LiveFold::Done);
+    assert_eq!(totalled(&mut a), Totalled { total: 42, doubled: 0 });
+
+    let LiveSnapshot::Snapshot(bytes) = a.snapshot() else {
+        panic!("ledger should produce a snapshot across WASM");
+    };
+
+    let mut b = open(&executor, &wasm, LEDGER, VIEW_LIMITS);
+    assert_eq!(b.restore(&bytes), Ok(()));
+    assert_eq!(totalled(&mut b), Totalled { total: 42, doubled: 0 });
+
+    // Folding more entries after restore continues from the restored state.
+    assert_eq!(b.fold_batch(entries(3, &[Bump { by: 8 }])), LiveFold::Done);
+    assert_eq!(totalled(&mut b), Totalled { total: 50, doubled: 0 });
+
+    // Corrupt snapshot bytes are rejected cleanly.
+    let mut c = open(&executor, &wasm, LEDGER, VIEW_LIMITS);
+    assert!(c.restore(&[0xff, 0x00, 0x01]).is_err());
+
+    // ScaledSum does not override View::snapshot -> LiveSnapshot::Unavailable.
+    let mut scaled = open(&executor, &wasm, ScaledSum::NAME, VIEW_LIMITS);
+    assert_eq!(scaled.snapshot(), LiveSnapshot::Unavailable);
+}
+
+#[test]
+#[allow(clippy::disallowed_methods, reason = "test creates and removes its own temp directory")]
+fn view_snapshot_directory_persists_prunes_older_and_ignores_corrupt_files() {
+    use aethereal_mobius_journal::Blob;
+    use aethereal_mobius_reactor::{StoredViewSnapshot, ViewRef, ViewSnapshotStore};
+    use std::{env, process};
+
+    let root = env::temp_dir().join(format!("aethereal-view-snap-dir-{}", process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let store = ViewSnapshotDirectory::new(&root);
+    let mut batch = Batch::new();
+    let bundle = batch.stage(&Blob(b"bundle-v1".to_vec())).unwrap_or_else(|e| panic!("stage blob: {e}"));
+    let view = ViewRef { bundle, name: LEDGER };
+
+    let snap_4 =
+        StoredViewSnapshot { at_seq: Seq::new(4), entry_digest: Digest::of(b"entry-4"), bytes: vec![1, 2, 3, 4] };
+    let snap_8 =
+        StoredViewSnapshot { at_seq: Seq::new(8), entry_digest: Digest::of(b"entry-8"), bytes: vec![5, 6, 7, 8, 9] };
+
+    futures_lite_block(store.save(view, snap_4.clone())).unwrap_or_else(|e| panic!("save 4: {e}"));
+    let loaded = futures_lite_block(store.load(view, Seq::new(10), 1024)).unwrap_or_else(|e| panic!("load 4: {e}"));
+    assert_eq!(loaded, Some(snap_4));
+
+    // Saving seq 8 atomically replaces and prunes seq 4.
+    futures_lite_block(store.save(view, snap_8.clone())).unwrap_or_else(|e| panic!("save 8: {e}"));
+    let loaded = futures_lite_block(store.load(view, Seq::new(10), 1024)).unwrap_or_else(|e| panic!("load 8: {e}"));
+    assert_eq!(loaded, Some(snap_8));
+    assert_eq!(
+        futures_lite_block(store.load(view, Seq::new(7), 1024)).unwrap_or_else(|e| panic!("load <=7: {e}")),
+        None
+    );
+
+    // Payload exceeding most_bytes is skipped cleanly.
+    assert_eq!(
+        futures_lite_block(store.load(view, Seq::new(10), 4)).unwrap_or_else(|e| panic!("load small bound: {e}")),
+        None
+    );
+
+    // Corrupting the file on disk causes load to return Ok(None) cleanly rather than crashing.
+    let snap_path = store.view_dir(view).join("00000000000000000008.snap");
+    assert!(snap_path.exists());
+    fs::write(&snap_path, b"corrupted garbage bytes").unwrap_or_else(|e| panic!("corrupt write: {e}"));
+    assert_eq!(
+        futures_lite_block(store.load(view, Seq::new(10), 1024)).unwrap_or_else(|e| panic!("load corrupt: {e}")),
+        None
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Polls a future backed by a background thread until completion without pulling in an async runtime.
+fn futures_lite_block<F: Future>(future: F) -> F::Output {
+    use std::pin::pin;
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Wake, Waker};
+    use std::thread::{self, Thread};
+
+    struct Park(Thread);
+    impl Wake for Park {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    let waker = Waker::from(Arc::new(Park(thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let mut future = pin!(future);
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut cx) {
+            return output;
+        }
+        thread::park();
+    }
 }

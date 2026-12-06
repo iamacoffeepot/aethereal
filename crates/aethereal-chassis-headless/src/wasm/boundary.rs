@@ -104,6 +104,16 @@ impl Boundary {
         typed(&self.instance, &mut self.store, name)
     }
 
+    /// Optional `(u32) -> u64` export `name`: none when the module does not export it.
+    pub fn optional_export(&mut self, name: &str) -> Option<TypedFunc<u32, u64>> {
+        self.instance.get_typed_func(&mut self.store, name).ok()
+    }
+
+    /// Optional `() -> u64` export `name`: none when the module does not export it.
+    pub fn optional_export_unit(&mut self, name: &str) -> Option<TypedFunc<(), u64>> {
+        self.instance.get_typed_func(&mut self.store, name).ok()
+    }
+
     /// Gives the instance `fuel`, in place of what it has left.
     pub fn refuel(&mut self, fuel: u64) -> Result<(), Halt> {
         self.store.set_fuel(fuel).map_err(|error| Halt::new(HaltReason::Failed, format!("{error}")))
@@ -128,6 +138,16 @@ impl Boundary {
         let written = self.memory.write(&mut self.store, at, bytes);
         written.map_err(|_| self.unfollowed("its inbox lies outside its memory"))?;
         let packed = call(&mut self.store, export, len)?;
+
+        self.reply(packed)
+    }
+
+    /// Calls a zero-argument `export` that answers with a packed `S` reply.
+    pub fn call_unit<S: Plain>(&mut self, export: &TypedFunc<(), u64>) -> Result<S, Halt> {
+        self.store.data_mut().hit_memory_limit = false;
+        let packed = export
+            .call(&mut self.store, ())
+            .map_err(|error| halted(&self.store, &error, HaltReason::Trapped, "the module trapped"))?;
 
         self.reply(packed)
     }

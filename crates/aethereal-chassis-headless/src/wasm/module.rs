@@ -71,6 +71,38 @@ fn function(module: &Module, what: &str, export: Export) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks that if `module` exports `name`, it is a function of one `i32` answering a packed `i64`.
+pub fn check_optional_packed(module: &Module, what: &str, name: &str) -> Result<(), String> {
+    let Some(export) = module.get_export(name) else {
+        return Ok(());
+    };
+    let ExternType::Func(function) = export else {
+        return Err(format!("the bundle is not a {what} module: its `{name}` is not a function"));
+    };
+    if !takes_one_i32(&function, Answers::Packed) {
+        return Err(format!("the bundle is not a {what} module: its `{name}` is {function}"));
+    }
+
+    Ok(())
+}
+
+/// Checks that if `module` exports `name`, it is a function of zero parameters answering a packed `i64`.
+pub fn check_optional_unit(module: &Module, what: &str, name: &str) -> Result<(), String> {
+    let Some(export) = module.get_export(name) else {
+        return Ok(());
+    };
+    let ExternType::Func(function) = export else {
+        return Err(format!("the bundle is not a {what} module: its `{name}` is not a function"));
+    };
+    let results: Vec<ValType> = function.results().collect();
+    let valid = function.params().next().is_none() && matches!(results.as_slice(), [result] if result.is_i64());
+    if !valid {
+        return Err(format!("the bundle is not a {what} module: its `{name}` is {function}"));
+    }
+
+    Ok(())
+}
+
 /// Whether `function` takes one `i32` and answers one value of the type `answers` says.
 fn takes_one_i32(function: &FuncType, answers: Answers) -> bool {
     let params: Vec<ValType> = function.params().collect();

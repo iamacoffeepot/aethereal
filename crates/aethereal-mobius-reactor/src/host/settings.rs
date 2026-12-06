@@ -56,6 +56,15 @@ pub struct ReactorSettings {
     /// The most bytes a fault's detail keeps: a longer one is cut on a character's boundary.
     #[flag]
     pub most_fault_detail_bytes: u32,
+    /// The host-local directory where view snapshots are cached; empty disables disk persistence. Its host's alone.
+    #[flag]
+    pub view_snapshot_dir: String,
+    /// Entries a view folds between snapshot captures; zero disables view snapshotting.
+    #[flag]
+    pub view_snapshot_every_entries: u32,
+    /// The most bytes one view snapshot payload may hold.
+    #[flag]
+    pub most_view_snapshot_bytes: u64,
 }
 
 impl Default for ReactorSettings {
@@ -75,6 +84,9 @@ impl Default for ReactorSettings {
             max_table_elements: 65_536,
             most_compiled_bundles: 32,
             most_fault_detail_bytes: 4096,
+            view_snapshot_dir: String::new(),
+            view_snapshot_every_entries: 1024,
+            most_view_snapshot_bytes: 16 << 20,
         }
     }
 }
@@ -104,6 +116,17 @@ impl ReactorSettings {
         if let Some((bound, _)) = bounds.iter().find(|(_, value)| *value == 0) {
             return Err(Unfit::Zero(bound));
         }
+        let snapshots = if self.view_snapshot_every_entries == 0 {
+            ViewSnapshots::Disabled
+        } else {
+            if self.most_view_snapshot_bytes == 0 {
+                return Err(Unfit::Zero("most_view_snapshot_bytes"));
+            }
+            ViewSnapshots::Enabled {
+                every_entries: self.view_snapshot_every_entries,
+                most_bytes: self.most_view_snapshot_bytes,
+            }
+        };
 
         Ok(ReactorConfig {
             reactor_set_symbol: symbol,
@@ -116,6 +139,7 @@ impl ReactorSettings {
                 fuel_limit: self.view_fuel_limit,
                 memory_limit_bytes: self.view_memory_limit_bytes,
                 most_fault_detail_bytes: self.most_fault_detail_bytes,
+                snapshots,
             },
             reactor_fuel_limit: self.reactor_fuel_limit,
             reactor_memory_limit_bytes: self.reactor_memory_limit_bytes,
@@ -157,7 +181,23 @@ impl ReactorConfig {
     }
 }
 
-/// What a view's runner runs its view within: its batches, its fuel and memory, and its faults' details.
+/// Whether and how a view's runner captures and restores materialized snapshots (ADR-0065).
+#[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
+#[kind(name = "mobius.reactor.view_snapshots")]
+pub enum ViewSnapshots {
+    /// Snapshots are disabled; views always fold from `Seq::ZERO`.
+    Disabled,
+    /// Restores from the latest verified snapshot on open and captures a new snapshot after folding at least
+    /// `every_entries` entries (bounded to `most_bytes`).
+    Enabled {
+        /// Non-zero entry interval between snapshots.
+        every_entries: u32,
+        /// Non-zero maximum snapshot payload bytes accepted for saving or loading.
+        most_bytes: u64,
+    },
+}
+
+/// What a view's runner runs its view within: its batches, its fuel and memory, its snapshots, and its faults' details.
 #[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
 #[kind(name = "mobius.reactor.view_config")]
 pub struct ViewConfig {
@@ -169,6 +209,8 @@ pub struct ViewConfig {
     pub memory_limit_bytes: u64,
     /// The most bytes a fault's detail keeps.
     pub most_fault_detail_bytes: u32,
+    /// Snapshot capture and restore policy.
+    pub snapshots: ViewSnapshots,
 }
 
 /// Settings no reactors' root runs within (ADR-0065).
@@ -220,5 +262,16 @@ mod tests {
         assert!(changed(|settings| settings.most_loop_iterations = 0).is_ok());
         assert!(changed(|settings| settings.most_causal_depth = 0).is_ok());
         assert!(changed(|settings| settings.most_fault_detail_bytes = 0).is_ok());
+        assert_eq!(
+            changed(|settings| settings.most_view_snapshot_bytes = 0),
+            Err(Unfit::Zero("most_view_snapshot_bytes"))
+        );
+        assert!(
+            changed(|settings| {
+                settings.view_snapshot_every_entries = 0;
+                settings.most_view_snapshot_bytes = 0;
+            })
+            .is_ok()
+        );
     }
 }

@@ -1058,3 +1058,102 @@ fn reactor_set_plan_validates_real_wasm_bundles_commits_atomically_and_rolls_bac
     let _ = view_blob;
     Ok(())
 }
+
+#[test]
+fn view_snapshots_persist_across_engine_restarts_and_recover_from_disk_corruption() -> Result<(), Unheard> {
+    // Catches broken host bootstrap of ViewSnapshotDirectory, failure to persist real-WASM Ledger snapshots to disk,
+    // failure to restore cleanly across full Headless engine restarts, or failure to fall back to full replay when
+    // the on-disk snapshot file is corrupted.
+    let dir = Dir::new("view-snapshots-restart");
+    let snap_dir = dir.0.join("view_snapshots");
+    let snap_settings = || ReactorSettings {
+        view_snapshot_dir: snap_dir.display().to_string(),
+        view_snapshot_every_entries: 4,
+        view_catchup_batch_size: 4,
+        ..settings()
+    };
+
+    let ledger_wasm = views();
+    let mut probe = Batch::new();
+    let ledger_bundle = probe.stage(&Blob(ledger_wasm.clone()))?;
+    let ledger_snap_dir = snap_dir.join(ledger_bundle.digest().to_string()).join(Ledger::NAME.as_str());
+
+    let list_snaps = || -> Vec<PathBuf> {
+        fs::read_dir(&ledger_snap_dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("snap"))
+            .collect()
+    };
+
+    // Boot 1: deploy Ledger + Doubler, fold bumps and a program-backed Doubled result so a snapshot is written.
+    {
+        let mut harness = engine(&dir, snap_settings())?;
+        let programs_ref = keep(&mut harness, programs())?;
+        Deployment::default()
+            .view(Ledger::NAME, ledger_wasm)
+            .reactor(Doubler::NAME, reactors())
+            .commit(&mut harness)?;
+
+        seed(&mut harness, &[Bump { by: 3 }, Bump { by: 7 }, Bump { by: 10 }])?;
+        seed(&mut harness, &[Order { programs: programs_ref }])?;
+        let _ = logged(&mut harness, |entries| entries.iter().any(|entry| entry.kind_key == Transition::KEY))?;
+
+        let mut latest = None;
+        waiting::until(BUDGET, || {
+            let answer = query::<Total, Totalled>(&mut harness, Asked::Root, Ledger::NAME, &Total);
+            if let Ok(Reply::Answer(totalled)) = answer {
+                latest = Some(totalled);
+                if totalled == (Totalled { total: 20, doubled: 40 }) && !list_snaps().is_empty() {
+                    return true;
+                }
+            }
+            false
+        });
+        assert_eq!(latest, Some(Totalled { total: 20, doubled: 40 }));
+    }
+
+    // Confirm an on-disk snapshot file was created for Ledger under `<snap_dir>/<bundle_digest>/ledger/*.snap`.
+    let snap_files = list_snaps();
+    assert_eq!(snap_files.len(), 1, "expected 1 compacted snapshot file, found {snap_files:?}");
+
+    // Boot 2: fresh Headless engine pointing at the same journal and snapshot dir restores Ledger and folds new bumps.
+    {
+        let mut harness = engine(&dir, snap_settings())?;
+        assert_eq!(
+            query::<Total, Totalled>(&mut harness, Asked::Root, Ledger::NAME, &Total)?,
+            Reply::Answer(Totalled { total: 20, doubled: 40 })
+        );
+        seed(&mut harness, &[Bump { by: 5 }])?;
+        let mut latest = None;
+        waiting::until(BUDGET, || {
+            if let Ok(Reply::Answer(totalled)) =
+                query::<Total, Totalled>(&mut harness, Asked::Root, Ledger::NAME, &Total)
+            {
+                latest = Some(totalled);
+                if totalled == (Totalled { total: 25, doubled: 40 }) {
+                    return true;
+                }
+            }
+            false
+        });
+        assert_eq!(latest, Some(Totalled { total: 25, doubled: 40 }));
+    }
+
+    // Corrupt every snapshot file on disk; Boot 3 must fall back cleanly to full replay and return exact state.
+    for path in list_snaps() {
+        fs::write(&path, b"corrupt-snapshot-bytes").unwrap_or_else(|e| panic!("corrupt write: {e}"));
+    }
+    {
+        let mut harness = engine(&dir, snap_settings())?;
+        assert_eq!(
+            query::<Total, Totalled>(&mut harness, Asked::Root, Ledger::NAME, &Total)?,
+            Reply::Answer(Totalled { total: 25, doubled: 40 })
+        );
+    }
+
+    Ok(())
+}

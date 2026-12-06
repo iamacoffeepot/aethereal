@@ -20,7 +20,7 @@ use aethereal_mobius_reactor::section::reactor::DeclaredReactor;
 use aethereal_mobius_reactor::section::view::DeclaredView;
 use aethereal_mobius_reactor::section::{reactor, view};
 use aethereal_mobius_reactor::{
-    CompiledReactorBundle, CompiledViewBundle, LiveFold, LiveQuery, LiveView, OpenedView, QueryView,
+    CompiledReactorBundle, CompiledViewBundle, LiveFold, LiveQuery, LiveSnapshot, LiveView, OpenedView, QueryView,
     REACTOR_SECTION_NAME, ReactionLimits, Reactor, ReactorBundleCode, ReactorExecutionStep, ReactorExecutor,
     ReactorFaultReason, ReactorRef, ReactorResume, ReactorRun, ReactorSet, ReactorSettings, ReactorStart, Reactors,
     SubscriptionSet, SuspendedReaction, SuspendedReactor, VIEW_SECTION_NAME, View, ViewBundleCode, ViewExecutor,
@@ -285,8 +285,8 @@ impl LiveView for ViewReplay {
         LiveQuery::Reply(self.rebuilt().query(query))
     }
 
-    fn snapshot(&mut self) -> Option<Vec<u8>> {
-        self.rebuilt().snapshot()
+    fn snapshot(&mut self) -> LiveSnapshot {
+        self.rebuilt().snapshot().map_or(LiveSnapshot::Unavailable, LiveSnapshot::Snapshot)
     }
 
     fn restore(&mut self, bytes: &[u8]) -> Result<(), aethereal_mobius_program::FaultError> {

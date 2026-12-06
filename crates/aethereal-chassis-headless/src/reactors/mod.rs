@@ -4,17 +4,19 @@
 
 mod bundle;
 mod reaction;
+mod snapshot;
 #[cfg(test)]
 mod tests;
 mod view;
 
 pub use reaction::WasmReactorExecutor;
+pub use snapshot::ViewSnapshotDirectory;
 pub use view::WasmViewExecutor;
 
 use crate::Headless;
 use crate::wasm::worker_stack;
 use aethereal_actor::Service;
-use aethereal_mobius_reactor::{ReactorExecutor, ReactorSettings, Reactors, ViewExecutor};
+use aethereal_mobius_reactor::{ReactorExecutor, ReactorSettings, Reactors, ViewExecutor, ViewSnapshotStore};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
 use std::sync::Arc;
 
@@ -38,6 +40,10 @@ impl Bootstrap<Headless> for Reactors {
         cx.serve(worker_stack(settings.max_wasm_stack_bytes));
         cx.serve(Service::<dyn ViewExecutor>::of(Arc::new(views)));
         cx.serve(Service::<dyn ReactorExecutor>::of(Arc::new(reactors)));
+        if !settings.view_snapshot_dir.is_empty() {
+            let snapshots = ViewSnapshotDirectory::new(&settings.view_snapshot_dir);
+            cx.serve(Service::<dyn ViewSnapshotStore>::of(Arc::new(snapshots)));
+        }
         cx.begin(&(), config)?;
 
         Ok(())

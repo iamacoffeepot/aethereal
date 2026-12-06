@@ -75,6 +75,24 @@ pub enum ViewQueryReply {
     Fault(String),
 }
 
+/// What a view answers a snapshot request with (ADR-0065).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+pub enum ViewSnapshotReply {
+    /// The view does not keep snapshots, or is not at rest.
+    Unavailable,
+    /// The view's materialized state as opaque bytes it can later restore from.
+    Snapshot(Vec<u8>),
+}
+
+/// What a view answers a restore request with (ADR-0065).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+pub enum ViewRestoreReply {
+    /// The view restored its state from the snapshot bytes.
+    Restored,
+    /// The view refused or could not restore the snapshot bytes, and why.
+    Fault(String),
+}
+
 /// The start of a reaction: the reactor to run, by its name in the bundle, the entry it reacts to, and its
 /// pre-fetched static configuration bytes if any (ADR-0065).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]

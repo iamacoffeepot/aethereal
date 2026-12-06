@@ -9,13 +9,14 @@
 
 extern crate alloc;
 
-use aethereal_data::Plain;
+use aethereal_data::{Plain, to_bytes};
 use aethereal_guest_program::Doubled;
 use aethereal_mobius_journal::{Entry, Ref};
-use aethereal_mobius_program::FaultError;
+use aethereal_mobius_program::{FaultError, decode};
 use aethereal_mobius_reactor::{Artifact, Event, OnFold, View, ViewEnv, ViewName, dispatch_fold};
 use alloc::format;
 use alloc::vec;
+use alloc::vec::Vec;
 use core::hint::black_box;
 
 /// A number added to the ledger and the sum.
@@ -69,6 +70,15 @@ pub struct Scaled {
     pub total: u64,
 }
 
+/// Serialized snapshot payload for [`Ledger`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor_guest.ledger_snapshot")]
+struct LedgerSnapshot {
+    total: u64,
+    doubled: u32,
+    bumps: u32,
+}
+
 /// Folds each bump into its total, and each run of the program `double` into the number it doubled to, which it reads
 /// from the journal.
 #[derive(Default)]
@@ -76,6 +86,21 @@ pub struct Ledger {
     total: u64,
     doubled: u32,
     bumps: u32,
+}
+
+impl Ledger {
+    fn encode_snapshot(&self) -> Option<Vec<u8>> {
+        to_bytes(&LedgerSnapshot { total: self.total, doubled: self.doubled, bumps: self.bumps }).ok()
+    }
+
+    fn decode_snapshot(&mut self, bytes: &[u8]) -> Result<(), FaultError> {
+        let state: LedgerSnapshot =
+            decode(bytes).map_err(|error| FaultError::new(format!("corrupt ledger snapshot: {error}")))?;
+        self.total = state.total;
+        self.doubled = state.doubled;
+        self.bumps = state.bumps;
+        Ok(())
+    }
 }
 
 /// The ledger's name, in both versions.
@@ -114,6 +139,14 @@ impl View for Ledger {
     fn query(&self, _: &Total) -> Result<Totalled, FaultError> {
         Ok(Totalled { total: self.total, doubled: self.doubled })
     }
+
+    fn snapshot(&self) -> Option<Vec<u8>> {
+        self.encode_snapshot()
+    }
+
+    fn restore(&mut self, bytes: &[u8]) -> Result<(), FaultError> {
+        self.decode_snapshot(bytes)
+    }
 }
 
 #[cfg(reactor_v2)]
@@ -131,6 +164,14 @@ impl View for Ledger {
 
     fn query(&self, _: &Summary) -> Result<Summarized, FaultError> {
         Ok(Summarized { total: self.total, doubled: self.doubled, bumps: self.bumps })
+    }
+
+    fn snapshot(&self) -> Option<Vec<u8>> {
+        self.encode_snapshot()
+    }
+
+    fn restore(&mut self, bytes: &[u8]) -> Result<(), FaultError> {
+        self.decode_snapshot(bytes)
     }
 }
 

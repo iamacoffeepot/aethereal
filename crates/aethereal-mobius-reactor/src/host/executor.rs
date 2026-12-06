@@ -55,6 +55,23 @@ pub enum LiveQuery {
     },
 }
 
+/// What capturing a view's snapshot came to, as its executor's instance answers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LiveSnapshot {
+    /// The view's materialized state as opaque bytes it can restore from later.
+    Snapshot(Vec<u8>),
+    /// The view does not keep snapshots (or is not at rest): the instance stays healthy.
+    Unavailable,
+    /// The call halted in its module: trapped, out of fuel, or out of memory. Its state may be half-changed, so the
+    /// view folds and answers nothing more.
+    Fault {
+        /// Why.
+        reason: ViewFaultReason,
+        /// What failed.
+        detail: String,
+    },
+}
+
 /// A view's state as its executor keeps it, in a store of its own (ADR-0065).
 pub trait LiveView: Send + 'static {
     /// Folds the entries `entries`, those of the kinds the view subscribes to, in order.
@@ -66,8 +83,8 @@ pub trait LiveView: Send + 'static {
     /// Answers the query whose bare bytes are `query`.
     fn query(&mut self, query: &[u8]) -> LiveQuery;
 
-    /// The view's state as bytes it restores from, when it keeps snapshots.
-    fn snapshot(&mut self) -> Option<Vec<u8>>;
+    /// Captures the view's materialized state as bytes it can restore from later, when it keeps snapshots.
+    fn snapshot(&mut self) -> LiveSnapshot;
 
     /// Restores the view's state from `bytes`, a snapshot it made.
     ///
@@ -108,8 +125,10 @@ impl ViewInstance {
         self.0.query(query)
     }
 
-    /// The view's state as bytes it restores from, when it keeps snapshots.
-    pub fn snapshot(&mut self) -> Option<Vec<u8>> {
+    /// Captures the view's materialized state as bytes it can restore from later: a [`LiveSnapshot::Fault`] leaves
+    /// the instance unfit to call again, so its runner drops it immediately.
+    #[must_use]
+    pub fn snapshot(&mut self) -> LiveSnapshot {
         self.0.snapshot()
     }
 
