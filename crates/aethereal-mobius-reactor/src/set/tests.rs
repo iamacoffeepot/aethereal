@@ -1,10 +1,9 @@
 use super::*;
 use crate::samples::{Echo, Note, Notes, Posted, Tally, Totaled, Totals};
 use crate::{Artifact, Event, MovesHead, Queries, Reactor, ReactorEnv, Request, Requests, View, ViewEnv};
-use aethereal_data::{Kind, Plain};
+use aethereal_data::{Kind, Plain, Str};
 use aethereal_mobius_journal::{Entry, KindSchema, Symbol};
 use aethereal_mobius_program::{Env, FaultError, Mode, Program, ProgramManifest, Pure};
-use alloc::string::String;
 use alloc::vec;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -259,7 +258,7 @@ fn torn_reads_configs_and_program_contracts_are_rejected_statically() {
     for bundle in resolved.program_bundles.values_mut() {
         bundle.programs = vec![ProgramManifest {
             name: BuildProg::NAME,
-            doc: String::new(),
+            doc: Str::empty(),
             mode: Mode::Pure,
             input: KindSchema::of::<Order>(),
             result: KindSchema::of::<Done>(),

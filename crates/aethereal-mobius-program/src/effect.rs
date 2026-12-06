@@ -8,10 +8,10 @@
 use crate::run::Wants;
 use crate::{EffectCall, EffectResult, EffectSet, Env, FaultError, ListsEffect, ResumeInput, Sampled, unpack};
 use aethereal_data::{
-    Bare, Budget, Decode, DecodeError, Encode, EncodeError, Kind, KindId, KindKey, Plain, Reader, Writer, to_bytes,
+    Bare, Budget, Decode, DecodeError, Encode, EncodeError, Kind, KindId, KindKey, Plain, Reader, Writer, text,
+    to_bytes,
 };
 use aethereal_mobius_journal::framing::BYTES_PER_WRITTEN;
-use alloc::string::ToString;
 use alloc::vec::Vec;
 use core::error::Error;
 use core::fmt;
@@ -203,7 +203,7 @@ impl Error for EffectError {}
 
 impl From<EffectError> for FaultError {
     fn from(error: EffectError) -> Self {
-        Self::new(error.to_string())
+        Self::new(text!("{error}"))
     }
 }
 

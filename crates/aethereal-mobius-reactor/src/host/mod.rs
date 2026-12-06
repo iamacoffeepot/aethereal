@@ -11,6 +11,9 @@ mod snapshot;
 #[cfg(test)]
 mod tests;
 
+use aethereal_actor::{Actor, Refused, Turn, Utf8};
+use aethereal_data::Str;
+
 pub use executor::{
     CompiledReactorBundle, CompiledViewBundle, InPlaceReactionStep, LiveFold, LiveQuery, LiveSnapshot, LiveView,
     OpenedView, ReactionLimits, ReactorBundleCode, ReactorExecutionStep, ReactorExecutor, ReactorNeed,
@@ -33,3 +36,21 @@ pub use snapshot::{
     LoadViewSnapshot, SaveViewSnapshot, SnapshotLoading, SnapshotSaving, StoredViewSnapshot, ViewSnapshotLoaded,
     ViewSnapshotSaved, ViewSnapshotStore, entry_fingerprint,
 };
+
+/// `detail` cut to `most_bytes` on a character's boundary: a slice of the same text, so nothing is copied.
+fn cut(detail: Str, most_bytes: usize) -> Str {
+    if detail.len() <= most_bytes {
+        return detail;
+    }
+
+    detail.slice(0..detail.floor_char_boundary(most_bytes))
+}
+
+/// `text` put as a [`Utf8`] blob, written once into a buffer of the actor's pool.
+fn put_text<A: Actor>(text: &str, turn: &mut Turn<'_, A>) -> Result<Utf8, Refused> {
+    let (doing, pool) = turn.split();
+    let mut buffer = pool.utf8(text.len());
+    buffer.push_str(text);
+
+    doing.put_utf8(buffer)
+}

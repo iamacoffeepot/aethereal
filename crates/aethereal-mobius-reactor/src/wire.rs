@@ -7,9 +7,8 @@
 //! and checks each against the kinds a view's manifest declares.
 
 use crate::{ReactorName, ViewName};
-use aethereal_data::{KindId, KindKey, Plain};
+use aethereal_data::{KindId, KindKey, Plain, Str};
 use aethereal_mobius_journal::{Batch, Entry, ErasedRef, Seq};
-use alloc::string::String;
 use alloc::vec::Vec;
 
 /// What opening a view in a module answers (ADR-0065).
@@ -18,7 +17,7 @@ pub enum ViewOpened {
     /// The view is open, folded through nothing yet.
     Ready,
     /// It did not open, and why.
-    Fault(String),
+    Fault(Str),
 }
 
 /// What a view's fold of a batch of entries yields each time it is polled (ADR-0065).
@@ -34,7 +33,7 @@ pub enum ViewFoldStep {
         /// The position of the entry it failed on.
         entry: Seq,
         /// What failed.
-        detail: String,
+        detail: Str,
     },
 }
 
@@ -72,7 +71,7 @@ pub enum ViewQueryReply {
         payload: Vec<u8>,
     },
     /// It did not answer, and why.
-    Fault(String),
+    Fault(Str),
 }
 
 /// What a view answers a snapshot request with (ADR-0065).
@@ -90,7 +89,7 @@ pub enum ViewRestoreReply {
     /// The view restored its state from the snapshot bytes.
     Restored,
     /// The view refused or could not restore the snapshot bytes, and why.
-    Fault(String),
+    Fault(Str),
 }
 
 /// The start of a reaction: the reactor to run, by its name in the bundle, the entry it reacts to, and its
@@ -118,7 +117,7 @@ pub enum ReactorStep {
         batch: Batch,
     },
     /// It failed, and what failed.
-    Fault(String),
+    Fault(Str),
 }
 
 /// What a suspended reaction is resumed with (ADR-0065).

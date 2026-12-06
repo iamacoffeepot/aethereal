@@ -160,7 +160,7 @@ impl<M: ProgramMode> Env<M> {
         let staged = outcome.and_then(|result| Ok(self.batch.stage(&result)?));
         match staged {
             Ok(result) => Step::Done { result: result.erase(), batch: self.batch },
-            Err(error) => Step::Fault(error.detail().into()),
+            Err(error) => Step::Fault(error.detail().clone()),
         }
     }
 }

@@ -5,12 +5,11 @@ use crate::verify::is_reserved_event;
 use crate::{
     ConfigForm, Emission, EmissionSet, Reactor, ReactorName, Subscription, SubscriptionSet, View, ViewName, ViewSet,
 };
-use aethereal_data::{Budget, DecodeError, IntoKinds, Plain, from_bytes};
+use aethereal_data::{Budget, DecodeError, IntoKinds, Plain, Str, from_bytes};
 use aethereal_mobius_journal::KindSchema;
 use aethereal_mobius_journal::framing::BYTES_PER_WRITTEN;
 use aethereal_mobius_program::{WasmError, read_wasm_section};
 use alloc::collections::BTreeSet;
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::error::Error;
 use core::fmt;
@@ -43,7 +42,7 @@ pub struct ViewManifest {
     /// Its name in its bundle.
     pub name: ViewName,
     /// What it projects.
-    pub doc: String,
+    pub doc: Str,
     /// The event kinds and produced artifact kinds it folds.
     pub subscribes: Vec<Subscription>,
     /// The kind it is asked.
@@ -58,7 +57,7 @@ impl ViewManifest {
     pub fn of<V: View>() -> Self {
         Self {
             name: V::NAME,
-            doc: String::from(V::DOC),
+            doc: Str::from_static(V::DOC),
             subscribes: dedup(V::Subscribes::SUBSCRIPTIONS),
             query: KindSchema::of::<V::Query>(),
             answer: KindSchema::of::<V::Answer>(),
@@ -88,7 +87,7 @@ pub struct ReactorManifest {
     /// Its name in its bundle.
     pub name: ReactorName,
     /// What it does.
-    pub doc: String,
+    pub doc: Str,
     /// The event kinds and produced artifact kinds it reacts to.
     pub subscribes: Vec<Subscription>,
     /// The views it queries.
@@ -105,7 +104,7 @@ impl ReactorManifest {
     pub fn of<R: Reactor>() -> Self {
         Self {
             name: R::NAME,
-            doc: String::from(R::DOC),
+            doc: Str::from_static(R::DOC),
             subscribes: dedup(R::Subscribes::SUBSCRIPTIONS),
             reads: dedup(R::Reads::VIEWS),
             emits: dedup(R::Emits::EMISSIONS),

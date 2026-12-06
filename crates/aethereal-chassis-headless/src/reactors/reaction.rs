@@ -4,7 +4,7 @@
 
 use super::bundle::{REACT_RESUME, REACT_START, REACTOR, Reactors, compile_reactors};
 use crate::wasm::{Allocation, Boundary, Halt, HaltReason, Modules, Unstarted, engine, memory_bound, wasm_stack_bound};
-use aethereal_data::{Digest, Plain};
+use aethereal_data::{Digest, Plain, Str, text};
 use aethereal_mobius_reactor::{
     CompiledReactorBundle, ReactionLimits, ReactorBundleCode, ReactorExecutionStep, ReactorExecutor,
     ReactorFaultReason, ReactorResume, ReactorSettings, ReactorStart, ReactorStep, SuspendedReaction, SuspendedReactor,
@@ -52,7 +52,7 @@ impl WasmReactorExecutor {
 }
 
 impl ReactorExecutor for WasmReactorExecutor {
-    fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<ReactorBundleCode, String> {
+    fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<ReactorBundleCode, Str> {
         let reactors =
             self.modules.compiled(bundle_digest, bundle_wasm, |wasm| compile_reactors(&self.engine, wasm))?;
 
@@ -74,7 +74,7 @@ struct WasmReactorBundle {
 impl CompiledReactorBundle for WasmReactorBundle {
     fn start(&self, request: ReactorStart, limits: ReactionLimits) -> ReactorExecutionStep {
         if !self.reactors.declares(&request.name) {
-            let detail = format!("the bundle declares no reactor {}", request.name);
+            let detail = text!("the bundle declares no reactor {}", request.name);
             return ReactorExecutionStep::Fault { reason: ReactorFaultReason::UnknownReactor, detail };
         }
 

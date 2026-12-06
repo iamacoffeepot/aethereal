@@ -6,7 +6,7 @@ use crate::EffectResult;
 use crate::driver::mail::{EffectHandled, EffectHandler, HandleEffect, RegisterCapability};
 use crate::samples::Waited;
 use aethereal_actor::{Beginning, Fault, Held, Later, Sleep, Turn, Unanswered, actor};
-use aethereal_data::Bound;
+use aethereal_data::{Bound, text};
 use core::time::Duration;
 
 /// The wall time `NOW` moved on by `millis`.
@@ -185,8 +185,8 @@ fn an_effect_is_relayed_to_its_handler_and_the_run_ends_as_the_handler_answers()
 
     let entries = log(&mut harness)?;
     let fault = |request| fault_for(&entries, request).map(|fault| (fault.reason, fault.detail));
-    assert_eq!(fault(denied), Some((FaultReason::DisallowedEffect, String::from("not for this program"))));
-    assert_eq!(fault(failed), Some((FaultReason::Failed, String::from("the service is down"))));
+    assert_eq!(fault(denied), Some((FaultReason::DisallowedEffect, text!("not for this program"))));
+    assert_eq!(fault(failed), Some((FaultReason::Failed, text!("the service is down"))));
     assert_eq!(fault(unanswered).map(|(reason, _)| reason), Some(FaultReason::Failed));
 
     Ok(())

@@ -28,13 +28,12 @@ use aethereal_actor::guard::Child;
 use aethereal_actor::{
     ActorRef, Answered, Beginning, Bytes, Ended, Fault, Handle, Held, Later, Stop, Turn, actor, path,
 };
-use aethereal_data::{Bound, Digest, KindId, KindKey, Plain};
+use aethereal_data::{Bound, Digest, KindId, KindKey, Plain, Str};
 use aethereal_mobius_journal::{
     Advanced, Appended, ArtifactRead, EntriesRead, Entry, GetHead, HeadIs, Journal, Listen, Seq,
 };
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem;
 use depths::Depths;
@@ -338,14 +337,14 @@ struct PendingSpawn {
 #[derive(Bound)]
 enum ViewsDeclared {
     Read(ViewBundleManifest),
-    Invalid(String),
+    Invalid(Str),
 }
 
 /// What a bundle declares of reactors.
 #[derive(Bound)]
 enum ReactorsDeclared {
     Read(ReactorBundleManifest),
-    Invalid(String),
+    Invalid(Str),
 }
 
 /// What waits for a bundle.

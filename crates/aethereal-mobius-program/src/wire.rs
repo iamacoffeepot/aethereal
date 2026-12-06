@@ -6,10 +6,9 @@
 //! kind of the reference it asked by, and reads the bytes as that kind.
 
 use crate::ProgramName;
-use aethereal_data::{Budget, DecodeError, KindId, KindKey, Plain, from_bytes};
+use aethereal_data::{Budget, DecodeError, KindId, KindKey, Plain, Str, from_bytes};
 use aethereal_mobius_journal::framing::BYTES_PER_WRITTEN;
 use aethereal_mobius_journal::{Batch, ErasedRef};
-use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The start of a run: the program to run, by its name in the bundle, and its input (ADR-0064).
@@ -38,7 +37,7 @@ pub enum Step {
         batch: Batch,
     },
     /// It failed, and what failed.
-    Fault(String),
+    Fault(Str),
 }
 
 /// What a suspended run is resumed with (ADR-0064).

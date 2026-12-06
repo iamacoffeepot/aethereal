@@ -99,7 +99,7 @@ pub struct Fault {
     pub program: ProgramRef,
     pub input: ErasedRef,
     pub reason: FaultReason,
-    pub detail: String,
+    pub detail: Str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -124,7 +124,8 @@ pub enum FaultReason {
 Invariants:
 - Every `Transition`, `Memoized`, and `Fault` carries `Cause::Entry(request_seq)` pointing to its `Requested` entry.
 - Every `Requested` reaches at most one terminal entry (`Transition`, `Memoized`, or `Fault`), giving downstream readers, Reactors, and callers a uniform 1:1 completion model.
-- `Driver` truncates `Fault::detail` to `most_fault_detail_bytes` (on a UTF-8 char boundary) before appending.
+- `Driver` truncates `Fault::detail` to `most_fault_detail_bytes` (on a UTF-8 char boundary) before appending: a slice of the same `Str`, so the cut copies nothing.
+- Every text a journaled entry holds is a `Str`, never a `String`, as `Journaled` admits no `String` (ADR-0062 §5, ADR-0063): `Fault::detail`, a manifest's `doc` (`Str::from_static(P::DOC)`, which allocates nothing), and the detail a module's `Step::Fault` yields.
 
 ### 3. Pure folds (`Memo` and `Pending`)
 
@@ -159,6 +160,7 @@ pub trait Program: Default {
 - **Unified lazy `async fn run` with batched reads:** `Env::read<K>(&mut self, reference: Ref<K>)` yields `Step::Read(vec![reference.erase()])`, `Env::read_all<K>(&mut self, refs: &[Ref<K>])` yields `Step::Read(refs)` for one kind, and `Env::read_batch(&mut self, batch: ReadBatch)` yields `Step::Read(refs)` across arbitrary mixed kinds in a single round-trip (returning a `FetchedBatch` decoded via single-use `ReadSlot<K>` / `ReadSlice<K>` handles, or taken as the journal's plain bytes via single-use `ErasedReadSlot` / `ErasedReadSlice` handles from `ReadBatch::add_erased` / `add_all_erased`, for an artifact of a kind the reader was not built with, typed and erased slots mixed in one batch) so `Driver` fans reads out concurrently across `Journal`'s reader threads instead of paying N+1 step round-trips. Programs that need no extra reads simply never `.await` inside `run`.
 - **Direct `Batch` staging:** `Env` owns an `aethereal_mobius_journal::Batch`. `env.stage<K>(&mut self, value: &K) -> Result<Ref<K>, EncodeError>` calls `Batch::stage`, automatically computing the framed `Ref<K>`, collecting `Journaled` citations, and capturing `KindSchema` for guest-defined kinds that `Driver` was never compiled with.
 - **Domain errors vs. `FaultError`:** Domain outcomes that downstream workflows react to (e.g., `BuildOutcome::Failed(Diagnostics)`) belong in `Self::Result`. Returning `Err(FaultError)` signals an execution fault (`FaultReason::Failed`).
+- **`FaultError::new(detail: Str)` takes the detail as the `Str` it is kept as (ADR-0062):** a literal is `FaultError::new(text!("the number doubled overflows"))`, a constant, and a formatted detail `text!("the input does not read: {error}")`, inline with no heap allocation up to 30 bytes. It takes no `impl Into<String>`, so no detail is formatted into a `String` only to be copied again.
 - **Output verification (`verify_output`):** Before `Driver` commits `Step::Done { result, batch }`, it verifies:
   1. `batch.events().is_empty()` — programs cannot forge arbitrary Journal events.
   2. `result` is present in `batch.artifacts()` and matches the program's declared `Result` `(KindKey, KindId)`.
@@ -185,7 +187,7 @@ pub enum Step {
     Read(Vec<ErasedRef>),
     Effect(EffectCall),
     Done { result: ErasedRef, batch: Batch },
-    Fault(String),
+    Fault(Str),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -203,7 +205,7 @@ pub enum ResumeInput {
 
 - `start(bundle_digest, bundle_wasm: Option<&[u8]>, request: StartRequest, limits) -> ExecutionStep`
 
-`ExecutionStep` distinguishes `NeedBundle`, `NeedRead { run: SuspendedRun, targets }`, `NeedEffect { run: SuspendedRun, call }`, `Done { result, batch }`, `Fault { reason, detail }` (mapping Wasmtime fuel exhaustion → `OutOfFuel`, memory-limit hit → `OutOfMemory`, trap → `Trapped`, bad module/imports/exports/section or a module that breaks the boundary → `BundleInvalid`, a program's own `FaultError` → `Failed`).
+`ExecutionStep` distinguishes `NeedBundle`, `NeedRead { run: SuspendedRun, targets }`, `NeedEffect { run: SuspendedRun, call }`, `Done { result, batch }`, `Fault { reason, detail: Str }` (mapping Wasmtime fuel exhaustion → `OutOfFuel`, memory-limit hit → `OutOfMemory`, trap → `Trapped`, bad module/imports/exports/section or a module that breaks the boundary → `BundleInvalid`, a program's own `FaultError` → `Failed`).
 
 A run suspended between its steps is owned, not looked up: the executor keeps no run.
 

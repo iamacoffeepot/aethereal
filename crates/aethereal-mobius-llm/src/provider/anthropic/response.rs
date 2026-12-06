@@ -5,10 +5,9 @@ use super::ANTHROPIC_TAG;
 use super::error::{ApiError, retry_after_millis, unanswered};
 use super::wire::budget_for;
 use crate::{ContentBlock, LlmTurnResult, Message, Role, StopReason, TokenUsage, ToolName};
-use aethereal_data::{Json, JsonTree, JsonValue, Str, read_json};
+use aethereal_data::{Json, JsonTree, JsonValue, Str, read_json, text};
 use aethereal_mobius_effects::https::{HttpsOutcome, HttpsReply};
 use aethereal_mobius_program::FaultError;
-use alloc::format;
 use core::{fmt, str};
 
 /// What `outcome` comes to.
@@ -40,7 +39,7 @@ pub fn read(outcome: HttpsOutcome) -> Result<LlmTurnResult, FaultError> {
         }
         400 | 413 if error.is_context_overflow() => LlmTurnResult::ContextLengthExceeded { detail },
         400..=499 => LlmTurnResult::Rejected { status_code: status, detail },
-        _ => return Err(FaultError::new(format!("the Messages API answered with status {status}"))),
+        _ => return Err(FaultError::new(text!("the Messages API answered with status {status}"))),
     };
 
     Ok(result)
@@ -48,7 +47,7 @@ pub fn read(outcome: HttpsOutcome) -> Result<LlmTurnResult, FaultError> {
 
 /// The fault of a `200` whose body is not a message, saying why.
 fn malformed(why: impl fmt::Display) -> FaultError {
-    FaultError::new(format!("the Messages API answered with what is not a message: {why}"))
+    FaultError::new(text!("the Messages API answered with what is not a message: {why}"))
 }
 
 /// The model's turn a `200`'s `body` states: its message, its stop reason, and its usage.

@@ -10,18 +10,17 @@ use crate::host::mail::{
     Advance, Deploy, ReactorBundleDescribed, Retire, ViewBundleDescribed, ViewFaulted, ViewSwapped,
 };
 use crate::host::runner::{ViewRunner, ViewRunnerConfig};
+use crate::host::{cut, put_text};
 use crate::{
     ReactorAdvanced, ReactorFault, ReactorFaultReason, ReactorName, ReactorRef, ReactorSet, Subscription, ViewFault,
     ViewFaultReason, ViewName, ViewRef, read_reactor_manifest, read_view_manifest,
 };
 use aethereal_actor::{Bytes, Fault, Level, Spawn, Turn, path};
-use aethereal_data::{Digest, Kind, KindId, KindKey, to_bytes};
+use aethereal_data::{Digest, Kind, KindId, KindKey, Str, text, to_bytes};
 use aethereal_mobius_journal::{ArtifactRead, Batch, Blob, Cause, ErasedRef, Journal, KindSchema, ReadArtifact, Seq};
 use alloc::boxed::Box;
 use alloc::collections::btree_map::Entry as MapEntry;
 use alloc::collections::{BTreeMap, BTreeSet};
-use alloc::format;
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem;
 
@@ -69,16 +68,16 @@ impl Reactors {
                     Ok(Blob(wasm)) => {
                         let views = match read_view_manifest(&wasm) {
                             Ok(manifest) => ViewsDeclared::Read(manifest),
-                            Err(error) => ViewsDeclared::Invalid(format!("{error}")),
+                            Err(error) => ViewsDeclared::Invalid(text!("{error}")),
                         };
                         let reactors = match read_reactor_manifest(&wasm) {
                             Ok(manifest) => ReactorsDeclared::Read(manifest),
-                            Err(error) => ReactorsDeclared::Invalid(format!("{error}")),
+                            Err(error) => ReactorsDeclared::Invalid(text!("{error}")),
                         };
                         turn.put(wasm).ok().map(|wasm| Bundle::Known { wasm, views, reactors })
                     }
                     Err(error) => {
-                        let detail = format!("the bundle does not read: {error}");
+                        let detail = text!("the bundle does not read: {error}");
                         let views = ViewsDeclared::Invalid(detail.clone());
                         let reactors = ReactorsDeclared::Invalid(detail);
                         turn.put(Vec::new()).ok().map(|wasm| Bundle::Known { wasm, views, reactors })
@@ -128,8 +127,7 @@ impl Reactors {
                     (Some(Bundle::Known { views: ViewsDeclared::Read(manifest), .. }), _) => turn
                         .put(to_bytes(manifest)?)
                         .map_or(ViewBundleDescribed::Failed, |manifest| ViewBundleDescribed::Found { manifest }),
-                    (Some(Bundle::Known { views: ViewsDeclared::Invalid(detail), .. }), _) => turn
-                        .put_utf8_owned(detail.clone())
+                    (Some(Bundle::Known { views: ViewsDeclared::Invalid(detail), .. }), _) => put_text(detail, turn)
                         .map_or(ViewBundleDescribed::Failed, |detail| ViewBundleDescribed::Invalid { detail }),
                     (_, Resolved::Trouble(Trouble::Missing)) => ViewBundleDescribed::Missing,
                     _ => ViewBundleDescribed::Failed,
@@ -142,9 +140,10 @@ impl Reactors {
                     (Some(Bundle::Known { reactors: ReactorsDeclared::Read(manifest), .. }), _) => turn
                         .put(to_bytes(manifest)?)
                         .map_or(ReactorBundleDescribed::Failed, |manifest| ReactorBundleDescribed::Found { manifest }),
-                    (Some(Bundle::Known { reactors: ReactorsDeclared::Invalid(detail), .. }), _) => turn
-                        .put_utf8_owned(detail.clone())
-                        .map_or(ReactorBundleDescribed::Failed, |detail| ReactorBundleDescribed::Invalid { detail }),
+                    (Some(Bundle::Known { reactors: ReactorsDeclared::Invalid(detail), .. }), _) => {
+                        put_text(detail, turn)
+                            .map_or(ReactorBundleDescribed::Failed, |detail| ReactorBundleDescribed::Invalid { detail })
+                    }
                     (_, Resolved::Trouble(Trouble::Missing)) => ReactorBundleDescribed::Missing,
                     _ => ReactorBundleDescribed::Failed,
                 };
@@ -286,7 +285,7 @@ impl Reactors {
             }
             match self.view_bundle(view, troubles) {
                 Ok((subscribes, wasm)) => self.deploy_view(*name, *view, subscribes, wasm, turn)?,
-                Err((reason, detail)) => self.record_view_fault(*name, seq, reason, &detail, turn)?,
+                Err((reason, detail)) => self.record_view_fault(*name, seq, reason, detail, turn)?,
             }
         }
         for (name, slot) in &mut self.views {
@@ -317,20 +316,20 @@ impl Reactors {
         &self,
         view: &ViewRef,
         troubles: &BTreeMap<Digest, Trouble>,
-    ) -> Result<(Vec<Subscription>, Bytes), (ViewFaultReason, String)> {
+    ) -> Result<(Vec<Subscription>, Bytes), (ViewFaultReason, Str)> {
         let digest = view.bundle.digest();
         match (self.bundles.get(&digest), troubles.get(&digest)) {
             (Some(Bundle::Known { wasm, views: ViewsDeclared::Read(manifest), .. }), _) => manifest
                 .view(&view.name)
                 .map(|declared| (declared.subscribes.clone(), wasm.clone()))
-                .ok_or_else(|| (ViewFaultReason::UnknownView, String::from("the bundle declares no such view"))),
+                .ok_or_else(|| (ViewFaultReason::UnknownView, text!("the bundle declares no such view"))),
             (Some(Bundle::Known { views: ViewsDeclared::Invalid(detail), .. }), _) => {
                 Err((ViewFaultReason::BundleInvalid, detail.clone()))
             }
             (_, Some(Trouble::Missing)) => {
-                Err((ViewFaultReason::BundleMissing, String::from("the journal keeps no such bundle")))
+                Err((ViewFaultReason::BundleMissing, text!("the journal keeps no such bundle")))
             }
-            _ => Err((ViewFaultReason::Failed, String::from("the bundle could not be read"))),
+            _ => Err((ViewFaultReason::Failed, text!("the bundle could not be read"))),
         }
     }
 
@@ -350,8 +349,8 @@ impl Reactors {
             let runner = match turn.spawn::<ViewRunner>(&name, config) {
                 Ok(runner) => runner,
                 Err(refused) => {
-                    let detail = format!("the view's runner was not spawned: {refused:?}");
-                    return self.record_view_fault(name, self.barrier, ViewFaultReason::Failed, &detail, turn);
+                    let detail = text!("the view's runner was not spawned: {refused:?}");
+                    return self.record_view_fault(name, self.barrier, ViewFaultReason::Failed, detail, turn);
                 }
             };
             let slot = ViewSlot {
@@ -394,7 +393,7 @@ impl Reactors {
         let form = match self.reactor_form(&reference, troubles, config_troubles) {
             Ok(form) => form,
             Err((reason, detail)) => {
-                self.record_broken(seq, name, reason, &detail, turn)?;
+                self.record_broken(seq, name, reason, detail, turn)?;
                 Form::Broken
             }
         };
@@ -440,21 +439,20 @@ impl Reactors {
         reference: &ReactorRef,
         troubles: &BTreeMap<Digest, Trouble>,
         config_troubles: &BTreeMap<Digest, Trouble>,
-    ) -> Result<Form, (ReactorFaultReason, String)> {
+    ) -> Result<Form, (ReactorFaultReason, Str)> {
         let digest = reference.bundle.digest();
         let manifest = match (self.bundles.get(&digest), troubles.get(&digest)) {
-            (Some(Bundle::Known { reactors: ReactorsDeclared::Read(manifest), .. }), _) => {
-                manifest.reactor(&reference.name).cloned().ok_or_else(|| {
-                    (ReactorFaultReason::UnknownReactor, String::from("the bundle declares no such reactor"))
-                })?
-            }
+            (Some(Bundle::Known { reactors: ReactorsDeclared::Read(manifest), .. }), _) => manifest
+                .reactor(&reference.name)
+                .cloned()
+                .ok_or_else(|| (ReactorFaultReason::UnknownReactor, text!("the bundle declares no such reactor")))?,
             (Some(Bundle::Known { reactors: ReactorsDeclared::Invalid(detail), .. }), _) => {
                 return Err((ReactorFaultReason::BundleInvalid, detail.clone()));
             }
             (_, Some(Trouble::Missing)) => {
-                return Err((ReactorFaultReason::BundleMissing, String::from("the journal keeps no such bundle")));
+                return Err((ReactorFaultReason::BundleMissing, text!("the journal keeps no such bundle")));
             }
-            _ => return Err((ReactorFaultReason::Failed, String::from("the bundle could not be read"))),
+            _ => return Err((ReactorFaultReason::Failed, text!("the bundle could not be read"))),
         };
 
         let config = self.resolve_config(manifest.config.as_ref(), reference.config, config_troubles)?;
@@ -468,12 +466,12 @@ impl Reactors {
         expected: Option<&KindSchema>,
         bound: Option<ErasedRef>,
         config_troubles: &BTreeMap<Digest, Trouble>,
-    ) -> Result<Option<Bytes>, (ReactorFaultReason, String)> {
+    ) -> Result<Option<Bytes>, (ReactorFaultReason, Str)> {
         let Some(expected) = expected else {
             if bound.is_some() {
                 return Err((
                     ReactorFaultReason::ConfigInvalid,
-                    String::from("the reactor declares no config, but a config artifact was bound"),
+                    text!("the reactor declares no config, but a config artifact was bound"),
                 ));
             }
             return Ok(None);
@@ -481,13 +479,13 @@ impl Reactors {
         let Some(config_ref) = bound else {
             return Err((
                 ReactorFaultReason::ConfigMissing,
-                format!("the reactor requires a {} config artifact, but none was bound", expected.name),
+                text!("the reactor requires a {} config artifact, but none was bound", expected.name),
             ));
         };
         if !matches_schema(config_ref.kind_key(), config_ref.kind_id(), expected) {
             return Err((
                 ReactorFaultReason::ConfigInvalid,
-                format!("the bound config artifact is not a {}", expected.name),
+                text!("the bound config artifact is not a {}", expected.name),
             ));
         }
 
@@ -496,15 +494,15 @@ impl Reactors {
             if !matches_schema(*kind_key, *kind_id, expected) {
                 return Err((
                     ReactorFaultReason::ConfigInvalid,
-                    format!("the config artifact in the journal is not a {}", expected.name),
+                    text!("the config artifact in the journal is not a {}", expected.name),
                 ));
             }
             return Ok(Some(payload.clone()));
         }
         if matches!(config_troubles.get(&digest), Some(Trouble::Missing)) {
-            return Err((ReactorFaultReason::ConfigMissing, String::from("the journal keeps no such config artifact")));
+            return Err((ReactorFaultReason::ConfigMissing, text!("the journal keeps no such config artifact")));
         }
-        Err((ReactorFaultReason::Failed, String::from("the config artifact could not be read")))
+        Err((ReactorFaultReason::Failed, text!("the config artifact could not be read")))
     }
 
     /// Keeps only the bundles and static config artifacts a view or reactor deployed runs from, and those being read
@@ -582,8 +580,8 @@ impl Reactors {
     /// A runner's version failed: the fault is recorded, and when it was warming, each reactor that waited on it keeps
     /// its old version, paired with the view's that still serves.
     pub(super) fn view_failed(&mut self, faulted: &ViewFaulted, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let detail = String::from(turn.read_utf8(&faulted.detail));
-        self.record_view_fault(faulted.name, faulted.entry, faulted.reason, &detail, turn)?;
+        let detail = Str::copy_str(turn.read_utf8(&faulted.detail));
+        self.record_view_fault(faulted.name, faulted.entry, faulted.reason, detail, turn)?;
 
         let Some(slot) = self.views.get_mut(&faulted.name) else {
             return Ok(());
@@ -615,7 +613,7 @@ impl Reactors {
         view: ViewName,
         entry: Seq,
         reason: ViewFaultReason,
-        detail: &str,
+        detail: Str,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let detail = self.cut(detail);
@@ -637,7 +635,7 @@ impl Reactors {
         seq: Seq,
         reactor: ReactorName,
         reason: ReactorFaultReason,
-        detail: &str,
+        detail: Str,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         if self.cursors.get(&reactor).is_some_and(|through| through >= seq) {
@@ -661,10 +659,8 @@ impl Reactors {
     }
 
     /// `detail`, cut to `most_fault_detail_bytes` on a character's boundary.
-    pub(super) fn cut(&self, detail: &str) -> String {
-        let most = usize::try_from(self.config.most_fault_detail_bytes).unwrap_or(usize::MAX);
-
-        String::from(&detail[..detail.floor_char_boundary(most)])
+    pub(super) fn cut(&self, detail: Str) -> Str {
+        cut(detail, usize::try_from(self.config.most_fault_detail_bytes).unwrap_or(usize::MAX))
     }
 }
 

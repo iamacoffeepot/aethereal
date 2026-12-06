@@ -17,10 +17,11 @@ use core::marker::PhantomData;
 /// may share a symbol without meeting. It moves only to a reference of its own kind:
 ///
 /// ```
+/// use aethereal_data::text;
 /// use aethereal_mobius_journal::{Batch, Head, Symbol, Text};
 ///
 /// let mut batch = Batch::new();
-/// let Ok(text) = batch.stage(&Text(String::from("notes"))) else {
+/// let Ok(text) = batch.stage(&Text(text!("notes"))) else {
 ///     panic!("text is staged");
 /// };
 /// let moved = Head::<Text>::new(Symbol::new("notes")).move_to(text).into_event();

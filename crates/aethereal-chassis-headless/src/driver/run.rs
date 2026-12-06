@@ -3,7 +3,7 @@
 
 use super::bundle::{RESUME, START, WHAT};
 use crate::wasm::{Boundary, Halt, HaltReason};
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str};
 use aethereal_mobius_program::{
     ExecutionLimits, ExecutionStep, FaultReason, ResumeInput, Step, Suspended, SuspendedRun,
 };
@@ -34,7 +34,7 @@ impl WasmRun {
         module: &Module,
         limits: ExecutionLimits,
         most_memory_bytes: usize,
-    ) -> Result<Self, (FaultReason, String)> {
+    ) -> Result<Self, (FaultReason, Str)> {
         let most_memory_bytes = limits.memory_limit_bytes.min(most_memory_bytes);
         let made =
             Boundary::new(engine, module, WHAT, most_memory_bytes, limits.fuel_per_run).and_then(|mut boundary| {
@@ -74,7 +74,7 @@ impl Suspended for WasmRun {
 }
 
 /// A run's fault, for `halt`.
-fn fault(Halt { reason, detail }: Halt) -> (FaultReason, String) {
+fn fault(Halt { reason, detail }: Halt) -> (FaultReason, Str) {
     let reason = match reason {
         HaltReason::BundleInvalid => FaultReason::BundleInvalid,
         HaltReason::OutOfFuel => FaultReason::OutOfFuel,

@@ -4,6 +4,7 @@
 //! finishes, and closes (ADR-0065, §4, §6).
 
 use super::{Outcome, Reactors};
+use crate::host::cut;
 use crate::host::executor::{
     InPlaceReactionStep, ReactionLimits, ReactorBundleCode, ReactorExecutionStep, ReactorNeed, SuspendedReaction,
 };
@@ -16,11 +17,9 @@ use crate::{
 };
 use aethereal_actor::guard::Parent;
 use aethereal_actor::{ActorRef, Answered, Beginning, Bytes, Fault, Given, Handle, Stop, Turn, Utf8, actor, path};
-use aethereal_data::{Bound, KindId, KindKey, Plain, to_bytes};
+use aethereal_data::{Bound, KindId, KindKey, Plain, Str, text, to_bytes};
 use aethereal_mobius_journal::{ArtifactRead, Batch, Cause, Entry, ErasedRef, Journal, ReadArtifact, Seq};
 use alloc::collections::BTreeMap;
-use alloc::format;
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem;
 
@@ -191,7 +190,7 @@ impl Reaction {
         let Ok(entry) = unpack::<Entry>(turn.read(&entry)) else {
             let _ = turn.give(code)?;
             return turn.unguarded(|turn| {
-                self.finish_fault(ReactorFaultReason::Failed, "the reaction's entry does not read", turn)
+                self.finish_fault(ReactorFaultReason::Failed, text!("the reaction's entry does not read"), turn)
             });
         };
         let config = config.map(|bytes| turn.read(&bytes).to_vec());
@@ -204,7 +203,7 @@ impl Reaction {
 
         turn.unguarded(|turn| match step {
             ReactorExecutionStep::Done { batch } => self.finish_done(batch, turn),
-            ReactorExecutionStep::Fault { reason, detail } => self.finish_fault(reason, &detail, turn),
+            ReactorExecutionStep::Fault { reason, detail } => self.finish_fault(reason, detail, turn),
             ReactorExecutionStep::Suspended { need, run } => {
                 let run = turn.keep(run)?;
                 self.advance(run, need, turn)
@@ -227,7 +226,7 @@ impl Reaction {
         let stage = mem::replace(&mut self.stage, Stage::Done);
         turn.unguarded(|turn| {
             release(stage, turn)?;
-            self.finish_fault(ReactorFaultReason::ViewUnavailable, "a view the reactor queries failed", turn)
+            self.finish_fault(ReactorFaultReason::ViewUnavailable, text!("a view the reactor queries failed"), turn)
         })
     }
 
@@ -265,22 +264,26 @@ impl Reaction {
             Answered::Yes(ArtifactRead::Corrupt) => {
                 let stage = mem::replace(&mut self.stage, Stage::Done);
                 release(stage, turn)?;
-                return self.finish_fault(ReactorFaultReason::Failed, "an artifact the reaction read is corrupt", turn);
+                return self.finish_fault(
+                    ReactorFaultReason::Failed,
+                    text!("an artifact the reaction read is corrupt"),
+                    turn,
+                );
             }
             Answered::Yes(ArtifactRead::Failed) => {
                 let stage = mem::replace(&mut self.stage, Stage::Done);
                 release(stage, turn)?;
                 return self.finish_fault(
                     ReactorFaultReason::Failed,
-                    "an artifact the reaction read could not be read",
+                    text!("an artifact the reaction read could not be read"),
                     turn,
                 );
             }
             Answered::No(why) => {
                 let stage = mem::replace(&mut self.stage, Stage::Done);
                 release(stage, turn)?;
-                let detail = format!("an artifact the reaction read could not be read: {why:?}");
-                return self.finish_fault(ReactorFaultReason::Failed, &detail, turn);
+                let detail = text!("an artifact the reaction read could not be read: {why:?}");
+                return self.finish_fault(ReactorFaultReason::Failed, detail, turn);
             }
         };
         if matches!(slot, Slot::Waiting) {
@@ -317,15 +320,15 @@ impl Reaction {
                 release(stage, turn)?;
                 return self.finish_fault(
                     ReactorFaultReason::ViewUnavailable,
-                    "a view the reactor queries did not answer",
+                    text!("a view the reactor queries did not answer"),
                     turn,
                 );
             }
             Answered::No(why) => {
                 let stage = mem::replace(&mut self.stage, Stage::Done);
                 release(stage, turn)?;
-                let detail = format!("a view the reactor queries did not answer: {why:?}");
-                return self.finish_fault(ReactorFaultReason::ViewUnavailable, &detail, turn);
+                let detail = text!("a view the reactor queries did not answer: {why:?}");
+                return self.finish_fault(ReactorFaultReason::ViewUnavailable, detail, turn);
             }
         };
         let Stage::Querying { answers, .. } = &mut self.stage else {
@@ -371,7 +374,7 @@ impl Reaction {
                             Some(ViewQueryReply::Answer { kind_key, kind_id, payload: turn.read(&payload).to_vec() })
                         }
                         Answer::Got(ViewAnswer::Fault { detail }) => {
-                            Some(ViewQueryReply::Fault(String::from(turn.read_utf8(&detail))))
+                            Some(ViewQueryReply::Fault(Str::copy_str(turn.read_utf8(&detail))))
                         }
                         Answer::Waiting => None,
                     })
@@ -402,7 +405,7 @@ impl Reaction {
             }
             InPlaceReactionStep::Fault { reason, detail } => {
                 let _ = turn.give(run)?;
-                self.finish_fault(reason, &detail, turn)
+                self.finish_fault(reason, detail, turn)
             }
             InPlaceReactionStep::Suspended { need } => self.advance(run, need, turn),
         }
@@ -433,7 +436,7 @@ impl Reaction {
                     }
                     InPlaceReactionStep::Fault { reason, detail } => {
                         let _ = turn.give(run)?;
-                        return self.finish_fault(reason, &detail, turn);
+                        return self.finish_fault(reason, detail, turn);
                     }
                 }
             }
@@ -444,7 +447,7 @@ impl Reaction {
                         let _ = turn.give(run)?;
                         return self.finish_fault(
                             ReactorFaultReason::Failed,
-                            "the reaction asked to read too many artifacts",
+                            text!("the reaction asked to read too many artifacts"),
                             turn,
                         );
                     };
@@ -461,9 +464,9 @@ impl Reaction {
                 ReactorNeed::Query(calls) => {
                     if let Some(call) = calls.iter().find(|call| !self.reads.contains(&call.view)) {
                         let detail =
-                            format!("the reactor queries the view {}, which its manifest does not read", call.view);
+                            text!("the reactor queries the view {}, which its manifest does not read", call.view);
                         let _ = turn.give(run)?;
-                        return self.finish_fault(ReactorFaultReason::UndeclaredView, &detail, turn);
+                        return self.finish_fault(ReactorFaultReason::UndeclaredView, detail, turn);
                     }
                     let runners: Option<Vec<_>> =
                         calls.iter().map(|call| self.views.get(&call.view).copied()).collect();
@@ -471,7 +474,7 @@ impl Reaction {
                         let _ = turn.give(run)?;
                         return self.finish_fault(
                             ReactorFaultReason::ViewUnavailable,
-                            "a view the reactor queries is not deployed, or serves no version",
+                            text!("a view the reactor queries is not deployed, or serves no version"),
                             turn,
                         );
                     };
@@ -484,7 +487,7 @@ impl Reaction {
                             let _ = turn.give(run)?;
                             return self.finish_fault(
                                 ReactorFaultReason::Failed,
-                                "a query is larger than the engine's budget for blobs",
+                                text!("a query is larger than the engine's budget for blobs"),
                                 turn,
                             );
                         };
@@ -502,12 +505,12 @@ impl Reaction {
     fn finish_done(&mut self, mut batch: Batch, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let most = usize::try_from(self.most_intents).unwrap_or(usize::MAX);
         if let Err(error) = verify_reaction_output(&batch, self.seq, most, &self.emits) {
-            return self.finish_fault(error.reason(), &format!("{error}"), turn);
+            return self.finish_fault(error.reason(), text!("{error}"), turn);
         }
 
         batch.event(&ReactorAdvanced { reactor: self.reactor, through: self.seq }, Cause::Entry(self.seq))?;
         let Ok(batch) = turn.put(to_bytes(&batch)?) else {
-            let detail = "the reaction's output is larger than the engine's budget for blobs";
+            let detail = text!("the reaction's output is larger than the engine's budget for blobs");
             return self.finish_fault(ReactorFaultReason::Failed, detail, turn);
         };
         turn.to(turn.parent()).send(&ReactionFinished { number: self.number, batch, outcome: Outcome::Output })?;
@@ -521,11 +524,11 @@ impl Reaction {
     fn finish_fault(
         &mut self,
         reason: ReactorFaultReason,
-        detail: &str,
+        detail: Str,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let most = usize::try_from(self.most_fault_detail_bytes).unwrap_or(usize::MAX);
-        let detail = String::from(&detail[..detail.floor_char_boundary(most)]);
+        let detail = cut(detail, most);
         let mut batch = Batch::new();
         batch
             .event(&ReactorFault { reactor: self.reactor, entry: self.seq, reason, detail }, Cause::Entry(self.seq))?;

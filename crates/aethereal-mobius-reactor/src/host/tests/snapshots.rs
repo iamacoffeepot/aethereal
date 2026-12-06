@@ -2,7 +2,7 @@
 
 use super::*;
 use aethereal_actor::Services;
-use aethereal_data::Kind;
+use aethereal_data::{Kind, Str, text};
 use aethereal_mobius_journal::{Batch, Blob, Cause, Entry, Head, Ref, Seq, Symbol};
 use aethereal_mobius_program::{FaultError, decode};
 use alloc::collections::BTreeMap;
@@ -23,7 +23,7 @@ impl View for SnapSum {
     type Answer = Totalled;
 
     async fn fold(&mut self, entry: &Entry, _: &mut ViewEnv) -> Result<(), FaultError> {
-        let Bump { by } = decode::<Bump>(&entry.payload).map_err(|_| FaultError::new("bad bump"))?;
+        let Bump { by } = decode::<Bump>(&entry.payload).map_err(|_| FaultError::new(text!("bad bump")))?;
         self.total += u64::from(by);
         Ok(())
     }
@@ -37,7 +37,7 @@ impl View for SnapSum {
     }
 
     fn restore(&mut self, bytes: &[u8]) -> Result<(), FaultError> {
-        let raw: [u8; 8] = bytes.try_into().map_err(|_| FaultError::new("expected 8-byte total"))?;
+        let raw: [u8; 8] = bytes.try_into().map_err(|_| FaultError::new(text!("expected 8-byte total")))?;
         self.total = u64::from_le_bytes(raw);
         Ok(())
     }
@@ -141,7 +141,7 @@ impl LiveView for CountingView {
 
     fn snapshot(&mut self) -> LiveSnapshot {
         if self.trap_on_snapshot.load(Ordering::SeqCst) {
-            return LiveSnapshot::Fault { reason: ViewFaultReason::Trapped, detail: String::from("snapshot trapped") };
+            return LiveSnapshot::Fault { reason: ViewFaultReason::Trapped, detail: text!("snapshot trapped") };
         }
         self.inner.snapshot()
     }
@@ -154,7 +154,7 @@ impl LiveView for CountingView {
 impl CompiledViewBundle for CountingBundle {
     fn open(&self, name: ViewName, _: ViewLimits) -> OpenedView {
         if name != SNAP_SUM {
-            return OpenedView::Fault { reason: ViewFaultReason::UnknownView, detail: String::from("unknown view") };
+            return OpenedView::Fault { reason: ViewFaultReason::UnknownView, detail: text!("unknown view") };
         }
         OpenedView::Ready(ViewInstance::new(CountingView {
             inner: Replayed { declared: SNAP_SUM_DECLARED, calls: Vec::new() },
@@ -165,9 +165,9 @@ impl CompiledViewBundle for CountingBundle {
 }
 
 impl ViewExecutor for CountingExecutor {
-    fn compile(&self, bundle_digest: Digest, _: &[u8]) -> Result<ViewBundleCode, String> {
+    fn compile(&self, bundle_digest: Digest, _: &[u8]) -> Result<ViewBundleCode, Str> {
         if bundle_digest != self.bundle_digest {
-            return Err(String::from("unknown bundle"));
+            return Err(text!("unknown bundle"));
         }
         Ok(ViewBundleCode::new(CountingBundle {
             folded_entries: Arc::clone(&self.folded_entries),

@@ -3,7 +3,7 @@
 //! its fuel, its failures told apart (ADR-0064, §5, ADR-0065, §5).
 
 use super::module::{ALLOC, MEMORY};
-use aethereal_data::{Budget, Plain, from_bytes, to_bytes};
+use aethereal_data::{Budget, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_mobius_journal::framing::BYTES_PER_WRITTEN;
 use wasmtime::{Engine, Instance, Memory, Module, ResourceLimiter, Store, Trap, TypedFunc, WasmResults};
 
@@ -50,13 +50,13 @@ pub enum HaltReason {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Halt {
     pub reason: HaltReason,
-    pub detail: String,
+    pub detail: Str,
 }
 
 impl Halt {
     /// A halt for `reason`, saying `detail`.
-    pub fn new(reason: HaltReason, detail: impl Into<String>) -> Self {
-        Self { reason, detail: detail.into() }
+    pub const fn new(reason: HaltReason, detail: Str) -> Self {
+        Self { reason, detail }
     }
 }
 
@@ -84,14 +84,14 @@ impl Boundary {
     ) -> Result<Self, Halt> {
         let mut store = Store::new(engine, Limiter { most_memory_bytes, hit_memory_limit: false });
         store.limiter(|limiter| limiter);
-        store.set_fuel(fuel).map_err(|error| Halt::new(HaltReason::Failed, format!("{error}")))?;
+        store.set_fuel(fuel).map_err(|error| Halt::new(HaltReason::Failed, text!("{error}")))?;
         let instance = match Instance::new(&mut store, module, &[]) {
             Ok(instance) => instance,
             Err(error) => return Err(halted(&store, &error, HaltReason::Failed, "the module did not instantiate")),
         };
         // The module was checked to export each, of its shape, as it was compiled.
         let Some(memory) = instance.get_memory(&mut store, MEMORY) else {
-            return Err(Halt::new(HaltReason::BundleInvalid, format!("the module exports no `{MEMORY}`")));
+            return Err(Halt::new(HaltReason::BundleInvalid, text!("the module exports no `{MEMORY}`")));
         };
         let alloc = typed(&instance, &mut store, ALLOC)?;
 
@@ -116,13 +116,13 @@ impl Boundary {
 
     /// Gives the instance `fuel`, in place of what it has left.
     pub fn refuel(&mut self, fuel: u64) -> Result<(), Halt> {
-        self.store.set_fuel(fuel).map_err(|error| Halt::new(HaltReason::Failed, format!("{error}")))
+        self.store.set_fuel(fuel).map_err(|error| Halt::new(HaltReason::Failed, text!("{error}")))
     }
 
     /// Hands the module `input`'s plain bytes through `export`, and answers with the `S` it replies.
     pub fn exchange<T: Plain, S: Plain>(&mut self, export: &TypedFunc<u32, u64>, input: &T) -> Result<S, Halt> {
         let bytes = to_bytes(input)
-            .map_err(|error| Halt::new(HaltReason::Failed, format!("what is handed in does not encode: {error}")))?;
+            .map_err(|error| Halt::new(HaltReason::Failed, text!("what is handed in does not encode: {error}")))?;
 
         self.exchange_bytes(export, &bytes)
     }
@@ -132,7 +132,7 @@ impl Boundary {
         // A mark left by a call before, whose module met its refusal and carried on, is not this call's.
         self.store.data_mut().hit_memory_limit = false;
         let len = u32::try_from(bytes.len())
-            .map_err(|_| Halt::new(HaltReason::Failed, "what is handed in is larger than a module's memory"))?;
+            .map_err(|_| Halt::new(HaltReason::Failed, text!("what is handed in is larger than a module's memory")))?;
         let at = call(&mut self.store, &self.alloc, len)?;
         let at = usize::try_from(at).unwrap_or(usize::MAX);
         let written = self.memory.write(&mut self.store, at, bytes);
@@ -168,12 +168,12 @@ impl Boundary {
             .ok_or_else(|| self.unfollowed("its reply lies outside its memory"))?;
 
         from_bytes::<S>(bytes, &mut Budget::new(len.saturating_mul(BYTES_PER_WRITTEN)))
-            .map_err(|error| self.unfollowed(&format!("its reply does not read: {error}")))
+            .map_err(|error| self.unfollowed(&text!("its reply does not read: {error}")))
     }
 
     /// The halt of a module that does not follow the boundary: it is not a module of its kind, whatever it declared.
     fn unfollowed(&self, why: &str) -> Halt {
-        Halt::new(HaltReason::BundleInvalid, format!("the module does not follow the {} boundary: {why}", self.what))
+        Halt::new(HaltReason::BundleInvalid, text!("the module does not follow the {} boundary: {why}", self.what))
     }
 }
 
@@ -190,7 +190,7 @@ fn typed<R: WasmResults>(
 ) -> Result<TypedFunc<u32, R>, Halt> {
     instance
         .get_typed_func(store, name)
-        .map_err(|error| Halt::new(HaltReason::BundleInvalid, format!("the module's `{name}` does not type: {error}")))
+        .map_err(|error| Halt::new(HaltReason::BundleInvalid, text!("the module's `{name}` does not type: {error}")))
 }
 
 /// The halt of an instance whose store `store` failed with `error` as it `what`: out of memory when its limiter refused
@@ -204,5 +204,5 @@ fn halted(store: &Store<Limiter>, error: &wasmtime::Error, otherwise: HaltReason
         None => otherwise,
     };
 
-    Halt::new(reason, format!("{what}: {error}"))
+    Halt::new(reason, text!("{what}: {error}"))
 }

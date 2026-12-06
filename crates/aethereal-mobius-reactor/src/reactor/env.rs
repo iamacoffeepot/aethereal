@@ -6,12 +6,11 @@ use crate::wire::{ReactorResume, ReactorStep, ViewQueryCall, ViewQueryReply};
 use crate::{
     AnyRequest, ConfigForm, ConfigSpec, EmissionSet, Event, ListsEmission, ListsView, MovesHead, Request, View, ViewSet,
 };
-use aethereal_data::{Bare, Decode, DecodeError, Encode, EncodeError, Kind, KindId, KindKey};
+use aethereal_data::{Bare, Decode, DecodeError, Encode, EncodeError, Kind, KindId, KindKey, Str, text};
 use aethereal_mobius_journal::{
     Batch, Blob, Cause, ErasedRef, Head, Journaled, KindSchema, Ref, Seq, StageErasedError,
 };
 use aethereal_mobius_program::{FaultError, FetchedBatch, Program, ProgramRef, ReadBatch, ReadError, Requested};
-use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::error::Error;
 use core::fmt;
@@ -263,7 +262,7 @@ impl<Reads: ViewSet, Emits: EmissionSet, Config: ConfigSpec> ReactorEnv<Reads, E
     pub(crate) fn finish(self, outcome: Result<(), FaultError>) -> ReactorStep {
         match outcome {
             Ok(()) => ReactorStep::Done { batch: self.batch },
-            Err(error) => ReactorStep::Fault(error.detail().into()),
+            Err(error) => ReactorStep::Fault(error.detail().clone()),
         }
     }
 
@@ -421,7 +420,7 @@ pub enum QueryError {
     /// The query does not encode.
     Encode(EncodeError),
     /// The view did not answer, and why.
-    Faulted(String),
+    Faulted(Str),
     /// The answer is of another kind than the view's.
     AnswerKind {
         /// The key of the answer's kind.
@@ -451,6 +450,6 @@ impl Error for QueryError {}
 
 impl From<QueryError> for FaultError {
     fn from(error: QueryError) -> Self {
-        Self::new(error.to_string())
+        Self::new(text!("{error}"))
     }
 }

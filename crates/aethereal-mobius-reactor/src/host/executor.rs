@@ -13,11 +13,10 @@ use crate::{
     ViewQueryCall, ViewQueryReply,
 };
 use aethereal_actor::Resource;
-use aethereal_data::Digest;
+use aethereal_data::{Digest, Str, text};
 use aethereal_mobius_journal::{Batch, Entry, ErasedRef, Seq};
 use aethereal_mobius_program::FaultError;
 use alloc::boxed::Box;
-use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::{fmt, mem};
@@ -36,7 +35,7 @@ pub enum LiveFold {
         /// The entry it failed at.
         entry: Seq,
         /// What failed.
-        detail: String,
+        detail: Str,
     },
 }
 
@@ -51,7 +50,7 @@ pub enum LiveQuery {
         /// Why.
         reason: ViewFaultReason,
         /// What failed.
-        detail: String,
+        detail: Str,
     },
 }
 
@@ -68,7 +67,7 @@ pub enum LiveSnapshot {
         /// Why.
         reason: ViewFaultReason,
         /// What failed.
-        detail: String,
+        detail: Str,
     },
 }
 
@@ -169,7 +168,7 @@ pub enum OpenedView {
         /// Why.
         reason: ViewFaultReason,
         /// What failed.
-        detail: String,
+        detail: Str,
     },
 }
 
@@ -218,7 +217,7 @@ pub trait ViewExecutor: Send + Sync + 'static {
     /// # Errors
     ///
     /// Why the bundle could not be compiled.
-    fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<ViewBundleCode, String>;
+    fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<ViewBundleCode, Str>;
 }
 
 /// A reaction suspended between its steps, as its executor left it: resumed once, with the answer to the step it
@@ -241,7 +240,7 @@ pub enum InPlaceReactionStep {
         /// Why.
         reason: ReactorFaultReason,
         /// What failed.
-        detail: String,
+        detail: Str,
     },
     /// The reaction waits: its store stays inside the [`SuspendedReaction`] until resumed or dropped.
     Suspended {
@@ -274,7 +273,7 @@ impl SuspendedReaction {
             Stored::Live(inner) => inner.resume(input),
             Stored::Finished => ReactorExecutionStep::Fault {
                 reason: ReactorFaultReason::Failed,
-                detail: String::from("the reaction was resumed after it finished"),
+                detail: text!("the reaction was resumed after it finished"),
             },
         }
     }
@@ -286,7 +285,7 @@ impl SuspendedReaction {
         let Stored::Live(inner) = mem::replace(&mut self.0, Stored::Finished) else {
             return InPlaceReactionStep::Fault {
                 reason: ReactorFaultReason::Failed,
-                detail: String::from("the reaction was resumed after it finished"),
+                detail: text!("the reaction was resumed after it finished"),
             };
         };
         match inner.resume(input) {
@@ -330,7 +329,7 @@ pub enum ReactorExecutionStep {
         /// Why.
         reason: ReactorFaultReason,
         /// What failed.
-        detail: String,
+        detail: Str,
     },
     /// The reaction waits.
     Suspended {
@@ -406,5 +405,5 @@ pub trait ReactorExecutor: Send + Sync + 'static {
     /// # Errors
     ///
     /// Why the bundle could not be compiled.
-    fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<ReactorBundleCode, String>;
+    fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<ReactorBundleCode, Str>;
 }

@@ -12,11 +12,9 @@ use crate::wire::{
     ViewRestoreReply, ViewSnapshotReply,
 };
 use crate::{ReactorRun, ViewName, ViewRun};
-use aethereal_data::{Budget, Plain, from_bytes, to_bytes};
+use aethereal_data::{Budget, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_mobius_journal::framing::BYTES_PER_WRITTEN;
 use aethereal_mobius_journal::{Entry, Seq};
-use alloc::format;
-use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The buffers a module's host writes into and reads from.
@@ -38,14 +36,14 @@ impl Mailbox {
     }
 
     /// The inbox's first `len` bytes, or why it holds fewer.
-    fn received(&self, len: usize) -> Result<&[u8], String> {
-        self.inbox.get(..len).ok_or_else(|| format!("the inbox holds fewer than {len} bytes"))
+    fn received(&self, len: usize) -> Result<&[u8], Str> {
+        self.inbox.get(..len).ok_or_else(|| text!("the inbox holds fewer than {len} bytes"))
     }
 
     /// The `T` the inbox's first `len` bytes hold, or why they do not.
-    fn read<T: Plain>(&self, len: usize) -> Result<T, String> {
+    fn read<T: Plain>(&self, len: usize) -> Result<T, Str> {
         from_bytes(self.received(len)?, &mut Budget::new(len.saturating_mul(BYTES_PER_WRITTEN)))
-            .map_err(|error| format!("what was handed in does not read: {error}"))
+            .map_err(|error| text!("what was handed in does not read: {error}"))
     }
 
     /// The outbox, holding `value`'s plain bytes: empty when they do not encode, which its host refuses.
@@ -86,7 +84,7 @@ impl ViewGuest {
     pub fn init(&mut self, views: &[&DeclaredView], len: usize) -> &[u8] {
         let opened = self.mailbox.read::<ViewName>(len).and_then(|name| {
             let view = views.iter().find(|view| view.name() == name);
-            view.map(|view| view.open()).ok_or_else(|| format!("the bundle has no view {name}"))
+            view.map(|view| view.open()).ok_or_else(|| text!("the bundle has no view {name}"))
         });
         let reply = match opened {
             Ok(view) => {
@@ -129,7 +127,7 @@ impl ViewGuest {
         let reply = match (&self.view, self.mailbox.received(len)) {
             (Opened::View(view), Ok(query)) => view.query(query),
             (Opened::View(_), Err(detail)) => ViewQueryReply::Fault(detail),
-            (Opened::Unopened, _) => ViewQueryReply::Fault(String::from("no view is open")),
+            (Opened::Unopened, _) => ViewQueryReply::Fault(text!("no view is open")),
         };
 
         self.mailbox.answer(&reply)
@@ -150,7 +148,7 @@ impl ViewGuest {
     /// plain bytes of [`ViewRestoreReply`].
     pub fn restore(&mut self, len: usize) -> &[u8] {
         let Opened::View(view) = &mut self.view else {
-            return self.mailbox.answer(&ViewRestoreReply::Fault(String::from("no view is open")));
+            return self.mailbox.answer(&ViewRestoreReply::Fault(text!("no view is open")));
         };
         let bytes = match self.mailbox.received(len) {
             Ok(bytes) => bytes,
@@ -158,7 +156,7 @@ impl ViewGuest {
         };
         let reply = match view.restore(bytes) {
             Ok(()) => ViewRestoreReply::Restored,
-            Err(error) => ViewRestoreReply::Fault(String::from(error.detail())),
+            Err(error) => ViewRestoreReply::Fault(error.detail().clone()),
         };
 
         self.mailbox.answer(&reply)
@@ -173,7 +171,7 @@ impl Default for ViewGuest {
 
 /// The step that refuses a fold because no view is open.
 fn unopened() -> ViewFoldStep {
-    ViewFoldStep::Fault { entry: Seq::ZERO, detail: String::from("no view is open") }
+    ViewFoldStep::Fault { entry: Seq::ZERO, detail: text!("no view is open") }
 }
 
 /// A reactor module's state: its one reaction, and the buffers its host writes into and reads from (ADR-0065).
@@ -203,7 +201,7 @@ impl ReactorGuest {
                     None => reactor.start(&mut self.run, entry),
                     Some(bytes) => reactor.start_configured(&mut self.run, entry, &bytes),
                 },
-                None => ReactorStep::Fault(format!("the bundle has no reactor {name}")),
+                None => ReactorStep::Fault(text!("the bundle has no reactor {name}")),
             },
             Err(detail) => ReactorStep::Fault(detail),
         };
@@ -401,7 +399,7 @@ mod tests {
             type Answer = Totaled;
 
             async fn fold(&mut self, entry: &Entry, _: &mut ViewEnv) -> Result<(), FaultError> {
-                let note: Note = decode(&entry.payload).map_err(|_| FaultError::new("bad note"))?;
+                let note: Note = decode(&entry.payload).map_err(|_| FaultError::new(text!("bad note")))?;
                 self.0 += note.text;
                 Ok(())
             }
@@ -415,7 +413,7 @@ mod tests {
             }
 
             fn restore(&mut self, bytes: &[u8]) -> Result<(), FaultError> {
-                let raw: [u8; 4] = bytes.try_into().map_err(|_| FaultError::new("expected 4-byte counter"))?;
+                let raw: [u8; 4] = bytes.try_into().map_err(|_| FaultError::new(text!("expected 4-byte counter")))?;
                 self.0 = u32::from_le_bytes(raw);
                 Ok(())
             }

@@ -97,7 +97,7 @@ impl From<Memoized> for Terminal {
 
 impl From<Fault> for Terminal {
     fn from(fault: Fault) -> Self {
-        Self::Fault(Str::from_owned(fault.detail))
+        Self::Fault(fault.detail)
     }
 }
 

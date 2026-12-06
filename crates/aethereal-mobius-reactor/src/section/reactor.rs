@@ -5,10 +5,9 @@ use crate::{
     ConfigForm, Emission, EmissionSet, Reactor, ReactorName, ReactorRun, ReactorStep, Subscription, SubscriptionSet,
     ViewName, ViewSet,
 };
-use aethereal_data::IntoKinds;
 use aethereal_data::constant::{count, put, same_text, schema, text};
+use aethereal_data::{IntoKinds, text};
 use aethereal_mobius_journal::Entry;
-use alloc::string::String;
 
 /// How a declared reactor is configured and started.
 enum ReactorEntry {
@@ -58,7 +57,7 @@ impl DeclaredReactor {
     pub fn start(&self, run: &mut ReactorRun, entry: Entry) -> ReactorStep {
         match self.entry {
             ReactorEntry::Unconfigured(start) => start(run, entry),
-            ReactorEntry::Configured { .. } => ReactorStep::Fault(String::from("reactor config artifact is missing")),
+            ReactorEntry::Configured { .. } => ReactorStep::Fault(text!("reactor config artifact is missing")),
         }
     }
 
@@ -66,7 +65,7 @@ impl DeclaredReactor {
     /// its first step.
     pub fn start_configured(&self, run: &mut ReactorRun, entry: Entry, config: &[u8]) -> ReactorStep {
         match self.entry {
-            ReactorEntry::Unconfigured(_) => ReactorStep::Fault(String::from("this reactor declares no config")),
+            ReactorEntry::Unconfigured(_) => ReactorStep::Fault(text!("this reactor declares no config")),
             ReactorEntry::Configured { start, .. } => start(run, entry, config),
         }
     }

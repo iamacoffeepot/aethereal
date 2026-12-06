@@ -2,6 +2,7 @@
 //! imports nothing and exports its memory and the functions its views or reactions are driven through (ADR-0065, §5).
 
 use crate::wasm::{Export, check, check_optional_packed, check_optional_unit, refused};
+use aethereal_data::Str;
 use aethereal_mobius_reactor::{
     ReactorBundleManifest, ReactorName, ViewBundleManifest, ViewName, read_reactor_manifest, read_view_manifest,
 };
@@ -71,7 +72,7 @@ impl Reactors {
 
 /// The view module the bundle `wasm` compiles to with `engine`: refused, saying why, when its manifest does not read,
 /// it does not compile, it imports anything, or it lacks an export of the shape the boundary needs.
-pub fn compile_views(engine: &Engine, wasm: &[u8]) -> Result<Views, String> {
+pub fn compile_views(engine: &Engine, wasm: &[u8]) -> Result<Views, Str> {
     let manifest = read_view_manifest(wasm).map_err(|error| refused(VIEW, "its manifest does not read", error))?;
     let exports =
         [Export::packed(VIEW_INIT), Export::packed(VIEW_FOLD), Export::packed(VIEW_RESUME), Export::packed(VIEW_QUERY)];
@@ -84,7 +85,7 @@ pub fn compile_views(engine: &Engine, wasm: &[u8]) -> Result<Views, String> {
 
 /// The reactor module the bundle `wasm` compiles to with `engine`: refused, saying why, when its manifest does not
 /// read, it does not compile, it imports anything, or it lacks an export of the shape the boundary needs.
-pub fn compile_reactors(engine: &Engine, wasm: &[u8]) -> Result<Reactors, String> {
+pub fn compile_reactors(engine: &Engine, wasm: &[u8]) -> Result<Reactors, Str> {
     let manifest =
         read_reactor_manifest(wasm).map_err(|error| refused(REACTOR, "its manifest does not read", error))?;
     let module = check(engine, wasm, REACTOR, &[Export::packed(REACT_START), Export::packed(REACT_RESUME)])?;

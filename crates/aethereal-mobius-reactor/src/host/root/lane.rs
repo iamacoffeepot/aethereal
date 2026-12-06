@@ -3,8 +3,8 @@
 use super::{Appending, Commit, Lane, Outcome, Reactors};
 use crate::ReactorFaultReason;
 use aethereal_actor::{Fault, Level, Turn, path};
+use aethereal_data::text;
 use aethereal_mobius_journal::{Append, Appended, Journal};
-use alloc::format;
 use core::mem;
 
 impl Reactors {
@@ -45,8 +45,8 @@ impl Reactors {
             }
             // A reaction whose output the journal refuses fails, so the entry is not left unreacted to.
             (refused, Commit::Reaction { number, outcome: Outcome::Output, .. }) => {
-                let detail = format!("the journal refused the reaction's output: {refused:?}");
-                self.fault(number, ReactorFaultReason::Failed, &detail, turn)?;
+                let detail = text!("the journal refused the reaction's output: {refused:?}");
+                self.fault(number, ReactorFaultReason::Failed, detail, turn)?;
             }
             (refused, Commit::Reaction { number, outcome: Outcome::Fault, .. }) => {
                 turn.log(Level::Error, format_args!("the journal refused a reaction's fault: {refused:?}"));

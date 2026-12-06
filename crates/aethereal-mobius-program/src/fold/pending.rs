@@ -84,7 +84,7 @@ mod tests {
     use super::*;
     use crate::FaultReason;
     use crate::samples::{Number, entry, number, program};
-    use alloc::string::String;
+    use aethereal_data::text;
     use alloc::vec::Vec;
 
     /// The fold of `entries`, in order.
@@ -116,7 +116,7 @@ mod tests {
             entry(6, &Memoized { program, input, result, of: Seq::new(5) }, Cause::Entry(Seq::new(1))),
             entry(
                 7,
-                &Fault { program, input, reason: FaultReason::Trapped, detail: String::from("trap") },
+                &Fault { program, input, reason: FaultReason::Trapped, detail: text!("trap") },
                 Cause::Entry(Seq::new(4)),
             ),
         ]);

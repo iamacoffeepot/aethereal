@@ -10,7 +10,7 @@
 use aethereal_actor::{ActorRef, Answered, Fault, Number, Part, Streams, Turn, actor};
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_chassis_headless::{ExternalSecretSettings, Headless, SecretsBootSettings, TlsBootSettings};
-use aethereal_data::{Bound, Budget, Plain, Str, bounded, from_bytes, to_bytes};
+use aethereal_data::{Bound, Budget, Plain, Str, bounded, from_bytes, text, to_bytes};
 use aethereal_guest_program::{HttpsProbe, Probe, Probed};
 use aethereal_http::{
     Client, Connect, Connected, Failure, Fetch, Fetched, Finished, Follow, Http, HttpSettings, Method, Outgoing, Peer,
@@ -1057,7 +1057,7 @@ fn a_wasm_program_fetches_over_https_with_a_secret_it_never_sees_and_none_out_of
         .root_with::<Driver>(driver)
         .root::<HttpsEffects>();
     let mut harness = Harness::of(program)?;
-    let probe = Probe { port, secrets: vec![Str::copy_str("local/api-key"), Str::copy_str("anthropic/api-key")] };
+    let probe = Probe { port, secrets: vec![text!("local/api-key"), text!("anthropic/api-key")] };
     let mut batch = Batch::new();
     let bundle = batch.stage(&Blob(bundle_wasm()))?;
     let input = batch.stage(&probe)?;

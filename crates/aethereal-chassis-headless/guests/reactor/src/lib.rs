@@ -10,7 +10,7 @@
 
 extern crate alloc;
 
-use aethereal_data::Plain;
+use aethereal_data::{Plain, text};
 use aethereal_guest_program::{Double, Doubled, Number};
 use aethereal_guest_view::{HOARD_BYTES, Ledger, Poke};
 use aethereal_mobius_journal::{Blob, Entry, Ref};
@@ -19,7 +19,7 @@ use aethereal_mobius_reactor::{
     Artifact, ConfigSpec, EmissionSet, Event, ListsView, OnReaction, Queries, Reactor, ReactorEnv, ReactorName,
     Request, Requests, dispatch_reaction,
 };
-use alloc::{format, vec};
+use alloc::vec;
 use core::hint::black_box;
 
 /// An order to request the program `double` of the bundle `programs` on the ledger's total.
@@ -187,7 +187,7 @@ impl OnReaction<Artifact<Doubled>> for BonusEcho {
         doubled: Ref<Doubled>,
         env: &mut ReactorEnv<Self::Reads, Self::Emits, Self::Config>,
     ) -> Result<(), FaultError> {
-        let Doubled { value } = env.read(doubled).await.map_err(|error| FaultError::new(format!("{error}")))?;
+        let Doubled { value } = env.read(doubled).await.map_err(|error| FaultError::new(text!("{error}")))?;
         Ok(env.emit(&Pong { value, seen: u64::from(value) + env.config().extra, version: VERSION })?)
     }
 }

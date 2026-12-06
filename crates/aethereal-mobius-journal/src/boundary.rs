@@ -1,14 +1,80 @@
 //! `Journaled`: the boundary that collects what a value cites as it is encoded (ADR-0063).
 
 use crate::ErasedRef;
-use aethereal_data::{Boundary, Decode, DecodeError, Element, Encode, EncodeError, Reader, Writer, read_text};
-use alloc::string::String;
+use aethereal_data::{Boundary, Element};
 use alloc::vec::Vec;
 
 /// The boundary an event or artifact is written across into the journal (ADR-0063).
 ///
 /// Its writer holds the [`Citations`] of the value being written: every [`Ref`](crate::Ref) and
 /// [`ErasedRef`] the value holds, at any depth, cites itself there as it is written. Reading at it offers nothing.
+///
+/// A `String`, alone or in a collection, does not cross it, as it does not cross `Actors`: an event or an artifact is
+/// immutable once written, so its text is a [`Str`](aethereal_data::Str), a `BoundedStr`, or a `FixedStr` (ADR-0062).
+///
+/// ```compile_fail,E0277
+/// use aethereal_data::{Encode, Plain};
+/// use aethereal_mobius_journal::Journaled;
+///
+/// #[derive(Plain)]
+/// #[kind(name = "aether.doc.note")]
+/// struct Note {
+///     text: String,
+/// }
+///
+/// fn journal<K: Encode<Journaled>>() {}
+///
+/// journal::<Note>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use aethereal_data::{Decode, Plain};
+/// use aethereal_mobius_journal::Journaled;
+///
+/// #[derive(Plain)]
+/// #[kind(name = "aether.doc.notes")]
+/// struct Notes {
+///     lines: Vec<String>,
+/// }
+///
+/// fn journal<K: Decode<Journaled>>() {}
+///
+/// journal::<Notes>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use aethereal_data::{Encode, Plain};
+/// use aethereal_mobius_journal::Journaled;
+///
+/// #[derive(Plain)]
+/// #[kind(name = "aether.doc.owner")]
+/// struct Owner {
+///     name: Option<String>,
+/// }
+///
+/// fn journal<K: Encode<Journaled>>() {}
+///
+/// journal::<Owner>();
+/// ```
+///
+/// The same text as a [`Str`](aethereal_data::Str) crosses:
+///
+/// ```
+/// use aethereal_data::{Decode, Encode, Plain, Str};
+/// use aethereal_mobius_journal::Journaled;
+///
+/// #[derive(Plain)]
+/// #[kind(name = "aether.doc.note")]
+/// struct Note {
+///     text: Str,
+///     lines: Vec<Str>,
+///     owner: Option<Str>,
+/// }
+///
+/// fn journal<K: Encode<Journaled> + Decode<Journaled>>() {}
+///
+/// journal::<Note>();
+/// ```
 pub struct Journaled;
 
 impl Boundary for Journaled {
@@ -19,22 +85,6 @@ impl Boundary for Journaled {
 /// A byte vector crosses [`Journaled`]: a [`Blob`](crate::Blob) is the artifact of raw bytes, and its bytes are the
 /// journal's own to keep, not a blob of the engine's.
 impl Element<Journaled> for u8 {}
-
-/// A `String` crosses [`Journaled`]: an event's or an artifact's text is the journal's own to keep, as its bytes are,
-/// though it crosses nothing between actors (ADR-0062).
-impl Encode<Journaled> for String {
-    fn encode(&self, out: &mut Writer<'_, Journaled>) -> Result<(), EncodeError> {
-        self.as_str().encode(out)
-    }
-}
-
-impl Decode<Journaled> for String {
-    fn decode(input: &mut Reader<'_, Journaled>) -> Result<Self, DecodeError> {
-        read_text(input).map(Self::from)
-    }
-}
-
-impl Element<Journaled> for String {}
 
 /// What a writer offers a reference to an artifact being written: somewhere to report it (ADR-0063).
 ///

@@ -9,10 +9,9 @@ use super::{
 use crate::host::jobs::{CompileReactorBundle, ReactorBundleCompiled};
 use crate::{ReactorAdvanced, ReactorFault, ReactorFaultReason, ReactorName, ViewName};
 use aethereal_actor::{Answered, Ended, ErasedActorRef, Fault, Spawn, Turn};
-use aethereal_data::{Digest, to_bytes};
+use aethereal_data::{Digest, Str, text, to_bytes};
 use aethereal_mobius_journal::{Batch, Cause, Entry};
 use alloc::collections::BTreeMap;
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -59,19 +58,19 @@ impl Reactors {
 
         let iterations = self.depths.reentries(seq, reactor);
         if iterations > loop_budget {
-            let detail = format!(
+            let detail = text!(
                 "the reactor {reactor} already ran {iterations} times on this causal chain, past the {loop_budget} loop limit"
             );
-            return self.fault(number, ReactorFaultReason::LoopLimit, &detail, turn);
+            return self.fault(number, ReactorFaultReason::LoopLimit, detail, turn);
         }
 
         let depth = self.depths.depth(seq);
         if depth > self.config.most_causal_depth {
-            let detail = format!(
+            let detail = text!(
                 "the entry stands behind {depth} causes, past the {} causal depth limit",
                 self.config.most_causal_depth
             );
-            return self.fault(number, ReactorFaultReason::LoopLimit, &detail, turn);
+            return self.fault(number, ReactorFaultReason::LoopLimit, detail, turn);
         }
 
         let digest = reference.bundle.digest();
@@ -88,7 +87,7 @@ impl Reactors {
                     return self.fault(
                         number,
                         ReactorFaultReason::BundleMissing,
-                        "the reactor's bundle is not held",
+                        text!("the reactor's bundle is not held"),
                         turn,
                     );
                 };
@@ -121,9 +120,9 @@ impl Reactors {
         let compiled = match answered {
             Answered::Yes(compiled) => compiled,
             Answered::No(why) => {
-                let detail = format!("the compile job did not finish: {why:?}");
+                let detail = text!("the compile job did not finish: {why:?}");
                 for pending in waiting {
-                    self.fault(pending.number, ReactorFaultReason::Failed, &detail, turn)?;
+                    self.fault(pending.number, ReactorFaultReason::Failed, detail.clone(), turn)?;
                 }
                 return Ok(());
             }
@@ -139,9 +138,9 @@ impl Reactors {
                 Ok(())
             }
             ReactorBundleCompiled::Fault { reason, detail } => {
-                let detail = String::from_utf8_lossy(turn.read(&detail)).into_owned();
+                let detail = Str::copy_str(&String::from_utf8_lossy(turn.read(&detail)));
                 for pending in waiting {
-                    self.fault(pending.number, reason, &detail, turn)?;
+                    self.fault(pending.number, reason, detail.clone(), turn)?;
                 }
                 Ok(())
             }
@@ -160,7 +159,7 @@ impl Reactors {
             return self.fault(
                 pending.number,
                 ReactorFaultReason::BundleMissing,
-                "the compiled reactor bundle is not held",
+                text!("the compiled reactor bundle is not held"),
                 turn,
             );
         };
@@ -170,7 +169,7 @@ impl Reactors {
 
         let seq = pending.entry.seq;
         let Ok(entry) = turn.put(to_bytes(&pending.entry)?) else {
-            let detail = "the entry is larger than the engine's budget for blobs";
+            let detail = text!("the entry is larger than the engine's budget for blobs");
             return self.fault(pending.number, ReactorFaultReason::Failed, detail, turn);
         };
 
@@ -197,8 +196,8 @@ impl Reactors {
         let child = match turn.spawn::<Reaction>(&number, config) {
             Ok(child) => child,
             Err(refused) => {
-                let detail = format!("the reaction actor was not spawned: {refused:?}");
-                return self.fault(number, ReactorFaultReason::Failed, &detail, turn);
+                let detail = text!("the reaction actor was not spawned: {refused:?}");
+                return self.fault(number, ReactorFaultReason::Failed, detail, turn);
             }
         };
         turn.watch(child);
@@ -233,7 +232,7 @@ impl Reactors {
             ActiveState::Compiling | ActiveState::Running { .. } | ActiveState::Committing => None,
         });
         if let Some(number) = crashed {
-            self.fault(number, ReactorFaultReason::Failed, "the reaction ended before answering", turn)?;
+            self.fault(number, ReactorFaultReason::Failed, text!("the reaction ended before answering"), turn)?;
         }
 
         Ok(())
@@ -245,7 +244,7 @@ impl Reactors {
         &mut self,
         number: u64,
         reason: ReactorFaultReason,
-        detail: &str,
+        detail: Str,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let detail = self.cut(detail);

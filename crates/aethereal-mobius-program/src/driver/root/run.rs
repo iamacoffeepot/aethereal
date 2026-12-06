@@ -2,7 +2,7 @@
 //! Wasmtime store, executes WASM steps directly on its own actor worker thread, fans out reads and effects without
 //! funneling through [`Driver`], and closes once it hands its terminal batch back to [`Driver`].
 
-use super::{Declares, Driver, Outcome, Unput, is_clock, pack};
+use super::{Declares, Driver, Outcome, Unput, cut, is_clock, pack, put_detail};
 use crate::driver::executor::{ExecutionLimits, ExecutionStep, InPlaceStep, ProgramBundleCode, SuspendedRun};
 use crate::driver::mail::{EffectHandled, EffectHandler, HandleEffect};
 use crate::{
@@ -10,11 +10,9 @@ use crate::{
     Transition, unpack, verify_output,
 };
 use aethereal_actor::{Answered, Beginning, Bytes, Fault, Given, Handle, ProtocolRef, Sleep, Slept, Turn, actor, path};
-use aethereal_data::{Bound, Kind, KindId, Plain, to_bytes};
+use aethereal_data::{Bound, Kind, KindId, Plain, Str, text, to_bytes};
 use aethereal_mobius_journal::{ArtifactRead, Batch, Cause, ErasedRef, Journal, ReadArtifact, Seq};
 use alloc::collections::BTreeMap;
-use alloc::format;
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem;
 use core::time::Duration;
@@ -186,8 +184,8 @@ impl ProgramRun {
         };
         if let Answered::No(why) = answered {
             let _dropped = turn.give(run)?;
-            let detail = format!("the run's sleep did not end: {why:?}");
-            return self.finish_fault(FaultReason::Failed, &detail, turn);
+            let detail = text!("the run's sleep did not end: {why:?}");
+            return self.finish_fault(FaultReason::Failed, detail, turn);
         }
 
         let wall_millis = turn.wall_time().millis();
@@ -212,21 +210,21 @@ impl ProgramRun {
             Answered::Yes(EffectHandled::Replied { reply }) => {
                 let Ok(effect_result) = unpack::<EffectResult>(turn.read(&reply)) else {
                     let _dropped = turn.give(run)?;
-                    return self.finish_fault(FaultReason::Failed, "the effect's reply does not read", turn);
+                    return self.finish_fault(FaultReason::Failed, text!("the effect's reply does not read"), turn);
                 };
                 return self.resume_and_drive(run, ResumeInput::EffectReply(effect_result), turn);
             }
             Answered::Yes(EffectHandled::Denied { detail }) => {
-                (FaultReason::DisallowedEffect, String::from_utf8_lossy(turn.read(detail.as_bytes())).into_owned())
+                (FaultReason::DisallowedEffect, Str::copy_str(turn.read_utf8(&detail)))
             }
             Answered::Yes(EffectHandled::Failed { detail }) => {
-                (FaultReason::Failed, String::from_utf8_lossy(turn.read(detail.as_bytes())).into_owned())
+                (FaultReason::Failed, Str::copy_str(turn.read_utf8(&detail)))
             }
-            Answered::No(why) => (FaultReason::Failed, format!("the capability's handler did not answer: {why:?}")),
+            Answered::No(why) => (FaultReason::Failed, text!("the capability's handler did not answer: {why:?}")),
         };
         let _dropped = turn.give(run)?;
 
-        self.finish_fault(reason, &detail, turn)
+        self.finish_fault(reason, detail, turn)
     }
 }
 
@@ -243,20 +241,20 @@ impl ProgramRun {
                 payload
             }
             Answered::Yes(ArtifactRead::Found { .. }) => {
-                return self.finish_fault(FaultReason::InputType, "the input is kept as another kind", turn);
+                return self.finish_fault(FaultReason::InputType, text!("the input is kept as another kind"), turn);
             }
             Answered::Yes(ArtifactRead::Missing) => {
-                return self.finish_fault(FaultReason::InputMissing, "the journal keeps no such input", turn);
+                return self.finish_fault(FaultReason::InputMissing, text!("the journal keeps no such input"), turn);
             }
             Answered::Yes(ArtifactRead::Corrupt) => {
-                return self.finish_fault(FaultReason::Failed, "the input is corrupt", turn);
+                return self.finish_fault(FaultReason::Failed, text!("the input is corrupt"), turn);
             }
             Answered::Yes(ArtifactRead::Failed) => {
-                return self.finish_fault(FaultReason::Failed, "the input could not be read", turn);
+                return self.finish_fault(FaultReason::Failed, text!("the input could not be read"), turn);
             }
             Answered::No(why) => {
-                let detail = format!("the input could not be read: {why:?}");
-                return self.finish_fault(FaultReason::Failed, &detail, turn);
+                let detail = text!("the input could not be read: {why:?}");
+                return self.finish_fault(FaultReason::Failed, detail, turn);
             }
         };
 
@@ -281,9 +279,9 @@ impl ProgramRun {
                 self.handle_effect(run, &call, turn)
             }
             ExecutionStep::Done { result, batch } => self.finish_done(result, batch, turn),
-            ExecutionStep::Fault { reason, detail } => self.finish_fault(reason, &detail, turn),
+            ExecutionStep::Fault { reason, detail } => self.finish_fault(reason, detail, turn),
             ExecutionStep::NeedBundle => {
-                self.finish_fault(FaultReason::Failed, "the compiled bundle was unavailable", turn)
+                self.finish_fault(FaultReason::Failed, text!("the compiled bundle was unavailable"), turn)
             }
         }
     }
@@ -314,16 +312,20 @@ impl ProgramRun {
             Answered::Yes(ArtifactRead::Found { .. } | ArtifactRead::Missing) => ReadSlot::Missing,
             Answered::Yes(ArtifactRead::Corrupt) => {
                 self.drop_run(turn)?;
-                return self.finish_fault(FaultReason::Failed, "an artifact the run reads is corrupt", turn);
+                return self.finish_fault(FaultReason::Failed, text!("an artifact the run reads is corrupt"), turn);
             }
             Answered::Yes(ArtifactRead::Failed) => {
                 self.drop_run(turn)?;
-                return self.finish_fault(FaultReason::Failed, "an artifact the run reads could not be read", turn);
+                return self.finish_fault(
+                    FaultReason::Failed,
+                    text!("an artifact the run reads could not be read"),
+                    turn,
+                );
             }
             Answered::No(why) => {
                 self.drop_run(turn)?;
-                let detail = format!("an artifact the run reads could not be read: {why:?}");
-                return self.finish_fault(FaultReason::Failed, &detail, turn);
+                let detail = text!("an artifact the run reads could not be read: {why:?}");
+                return self.finish_fault(FaultReason::Failed, detail, turn);
             }
         };
         if matches!(slot, ReadSlot::Waiting) {
@@ -376,7 +378,7 @@ impl ProgramRun {
                 }
                 InPlaceStep::Fault { reason, detail } => {
                     let _dropped = turn.give(run)?;
-                    return self.finish_fault(reason, &detail, turn);
+                    return self.finish_fault(reason, detail, turn);
                 }
             }
         }
@@ -407,7 +409,7 @@ impl ProgramRun {
         }
         let Ok(total) = u32::try_from(targets.len()) else {
             let _dropped = turn.give(run)?;
-            return self.finish_fault(FaultReason::Failed, "the run asked to read too many artifacts", turn);
+            return self.finish_fault(FaultReason::Failed, text!("the run asked to read too many artifacts"), turn);
         };
         let initial = total.min(MOST_INFLIGHT_READS);
         for index in 0..initial {
@@ -429,12 +431,12 @@ impl ProgramRun {
     ) -> Result<(), Fault> {
         if self.declared.mode == Mode::Pure {
             let _dropped = turn.give(run)?;
-            return self.finish_fault(FaultReason::DisallowedEffect, "a pure program asked for an effect", turn);
+            return self.finish_fault(FaultReason::DisallowedEffect, text!("a pure program asked for an effect"), turn);
         }
         if !self.declared.effects.contains(&call.kind_key) {
             let _dropped = turn.give(run)?;
-            let detail = format!("the program did not declare the effect of kind {:?}", call.kind_key);
-            return self.finish_fault(FaultReason::DisallowedEffect, &detail, turn);
+            let detail = text!("the program did not declare the effect of kind {:?}", call.kind_key);
+            return self.finish_fault(FaultReason::DisallowedEffect, detail, turn);
         }
         match classify_effect(call) {
             EffectAsk::Now => {
@@ -452,8 +454,8 @@ impl ProgramRun {
             EffectAsk::Capability { kind_id } if !is_clock(kind_id) => {
                 let Some(&handler) = self.capabilities.get(&kind_id) else {
                     let _dropped = turn.give(run)?;
-                    let detail = format!("no capability serves the effect of kind {:?}", call.kind_key);
-                    return self.finish_fault(FaultReason::DisallowedEffect, &detail, turn);
+                    let detail = text!("no capability serves the effect of kind {:?}", call.kind_key);
+                    return self.finish_fault(FaultReason::DisallowedEffect, detail, turn);
                 };
                 let Ok(call_bytes) = turn.put(to_bytes(call)?) else {
                     let _dropped = turn.give(run)?;
@@ -465,12 +467,12 @@ impl ProgramRun {
             }
             EffectAsk::Capability { .. } => {
                 let _dropped = turn.give(run)?;
-                let detail = format!("no capability serves the effect of kind {:?}", call.kind_key);
-                self.finish_fault(FaultReason::DisallowedEffect, &detail, turn)
+                let detail = text!("no capability serves the effect of kind {:?}", call.kind_key);
+                self.finish_fault(FaultReason::DisallowedEffect, detail, turn)
             }
             EffectAsk::Unreadable => {
                 let _dropped = turn.give(run)?;
-                self.finish_fault(FaultReason::Failed, "the run's clock effect does not read", turn)
+                self.finish_fault(FaultReason::Failed, text!("the run's clock effect does not read"), turn)
             }
         }
     }
@@ -491,36 +493,27 @@ impl ProgramRun {
 
     fn finish_done(&mut self, result: ErasedRef, mut batch: Batch, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if let Err(error) = verify_output(result, &batch, self.declared.kind_key, self.declared.kind_id) {
-            let detail = format!("{error}");
-            return self.finish_fault(error.reason(), &detail, turn);
+            return self.finish_fault(error.reason(), text!("{error}"), turn);
         }
         let transition = Transition { program: self.requested.program, input: self.requested.input, result };
         batch.event(&transition, Cause::Entry(self.request))?;
         let Ok(batch) = turn.put(to_bytes(&batch)?) else {
             return self.finish_fault(
                 FaultReason::Failed,
-                "the run's output is larger than the engine's budget for blobs",
+                text!("the run's output is larger than the engine's budget for blobs"),
                 turn,
             );
         };
         self.send_finished(batch, Outcome::Transition { result }, turn)
     }
 
-    fn finish_fault(&mut self, reason: FaultReason, detail: &str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let limit = usize::try_from(self.limits.most_fault_detail_bytes).unwrap_or(usize::MAX);
-        let detail = &detail[..detail.floor_char_boundary(limit)];
-        let fault = crate::Fault {
-            program: self.requested.program,
-            input: self.requested.input,
-            reason,
-            detail: String::from(detail),
-        };
+    fn finish_fault(&mut self, reason: FaultReason, detail: Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let detail = cut(detail, self.limits.most_fault_detail_bytes);
+        let detail_utf8 = put_detail(&detail, turn)?;
+        let fault = crate::Fault { program: self.requested.program, input: self.requested.input, reason, detail };
         let mut batch = Batch::new();
         batch.event(&fault, Cause::Entry(self.request))?;
         let batch = pack(&batch, turn)?;
-        let Ok(detail_utf8) = turn.put_utf8_owned(String::from(detail)) else {
-            return Err(Fault::new(&Unput)?);
-        };
         self.send_finished(batch, Outcome::Fault { reason, detail: detail_utf8 }, turn)
     }
 

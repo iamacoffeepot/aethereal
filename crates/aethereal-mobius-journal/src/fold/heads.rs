@@ -122,8 +122,7 @@ mod tests {
     use super::*;
     use crate::samples::{Count, CountWide, Tally, entry, reference};
     use crate::{Cause, Symbol};
-    use aethereal_data::{DecodeError, to_bytes};
-    use alloc::string::String;
+    use aethereal_data::{DecodeError, text, to_bytes};
 
     /// The entry at `seq` that moves `head` to `target`.
     fn moved<K: Kind>(seq: u64, head: Head<K>, target: Ref<K>) -> Entry {
@@ -233,7 +232,7 @@ mod tests {
         let head = Head::<Count>::new(MAIN);
         let heads = folded(&[moved(1, head, reference::<Count>(b"first"))]);
         let mut spaced = moved(2, head, reference::<Count>(b"second"));
-        let bad = to_bytes(&String::from("ma n")).unwrap_or_default();
+        let bad = to_bytes(&text!("ma n")).unwrap_or_default();
         spaced.payload.splice(..bad.len(), bad);
         let mut refused = heads.clone();
         assert!(matches!(refused.apply(&spaced), Err(FoldError::MalformedHeadMoved { .. })));

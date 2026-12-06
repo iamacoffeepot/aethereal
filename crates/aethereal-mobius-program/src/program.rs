@@ -1,9 +1,8 @@
 //! `Program`: what an author implements, and how it says it failed (ADR-0064, §4).
 
 use crate::{Env, ProgramMode, ProgramName, ReadError};
-use aethereal_data::{Decode, Encode, EncodeError, Kind};
+use aethereal_data::{Decode, Encode, EncodeError, Kind, Str, text};
 use aethereal_mobius_journal::{Journaled, StageErasedError};
-use alloc::string::{String, ToString};
 use core::error::Error;
 use core::fmt;
 use core::future::Future;
@@ -44,19 +43,20 @@ pub trait Program: Default {
 /// What a read or a staging refuses converts into one, so a program passes it on with `?`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FaultError {
-    detail: String,
+    detail: Str,
 }
 
 impl FaultError {
-    /// A failure, described by `detail`.
+    /// A failure, described by `detail`: a literal is `text!("…")`, and a formatted detail `text!("… {why}")`, which
+    /// stays inline up to 30 bytes (ADR-0062).
     #[must_use]
-    pub fn new(detail: impl Into<String>) -> Self {
-        Self { detail: detail.into() }
+    pub const fn new(detail: Str) -> Self {
+        Self { detail }
     }
 
     /// What failed.
     #[must_use]
-    pub fn detail(&self) -> &str {
+    pub const fn detail(&self) -> &Str {
         &self.detail
     }
 }
@@ -71,18 +71,18 @@ impl Error for FaultError {}
 
 impl From<ReadError> for FaultError {
     fn from(error: ReadError) -> Self {
-        Self::new(error.to_string())
+        Self::new(text!("{error}"))
     }
 }
 
 impl From<EncodeError> for FaultError {
     fn from(error: EncodeError) -> Self {
-        Self::new(error.to_string())
+        Self::new(text!("{error}"))
     }
 }
 
 impl From<StageErasedError> for FaultError {
     fn from(error: StageErasedError) -> Self {
-        Self::new(error.to_string())
+        Self::new(text!("{error}"))
     }
 }

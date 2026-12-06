@@ -7,10 +7,9 @@
 //! or a [`ViewFault`]. None of the three is a reactor's to emit.
 
 use crate::{Reactor, ReactorName, ViewName};
-use aethereal_data::{Key, Kind, Plain};
+use aethereal_data::{Key, Kind, Plain, Str};
 use aethereal_mobius_journal::{Blob, ErasedRef, Ref, Seq};
 use alloc::collections::BTreeMap;
-use alloc::string::String;
 
 /// One view inside a compiled bundle, by content: the bundle's `.wasm` bytes as a blob, and the view's name in it
 /// (ADR-0065).
@@ -93,7 +92,7 @@ pub struct ReactorFault {
     /// Why it failed.
     pub reason: ReactorFaultReason,
     /// What failed, for a reader: cut to the host's bound on a character's boundary.
-    pub detail: String,
+    pub detail: Str,
 }
 
 /// Why a reaction failed (ADR-0065).
@@ -146,7 +145,7 @@ pub struct ViewFault {
     /// Why it failed.
     pub reason: ViewFaultReason,
     /// What failed, for a reader: cut to the host's bound on a character's boundary.
-    pub detail: String,
+    pub detail: Str,
 }
 
 /// Why a view's fold failed (ADR-0065).

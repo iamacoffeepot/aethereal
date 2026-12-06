@@ -3,7 +3,7 @@
 
 use super::{DeclarationError, field_named, object_fields};
 use crate::{ToolDeclaration, ToolOffer};
-use aethereal_data::{Budget, Json, SchemaNode, Str, json_schema_at, write_json_string};
+use aethereal_data::{Budget, Json, SchemaNode, json_schema_at, write_json_string};
 use aethereal_mobius_program::{ProgramManifest, ProgramRef};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
@@ -66,7 +66,7 @@ pub fn tool_declaration(
     .concat();
     let input_schema =
         Json::parse(text, budget).map_err(|error| DeclarationError::Schema { tool: tool.clone(), error })?;
-    let description = offer.description.clone().unwrap_or_else(|| Str::copy_str(&manifest.doc));
+    let description = offer.description.clone().unwrap_or_else(|| manifest.doc.clone());
 
     Ok(ToolDeclaration { name: tool.clone(), description, input_schema })
 }

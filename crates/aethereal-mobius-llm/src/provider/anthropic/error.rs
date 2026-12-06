@@ -43,7 +43,7 @@ impl Unsendable {
     pub fn into_result(self) -> Result<LlmTurnResult, FaultError> {
         let detail = text!("{self}");
         if self == Self::Unfetched {
-            return Err(FaultError::new(detail.as_str()));
+            return Err(FaultError::new(detail));
         }
 
         Ok(LlmTurnResult::Rejected { status_code: UNSENDABLE_STATUS, detail })
@@ -74,7 +74,7 @@ impl fmt::Display for Unsendable {
 pub fn unanswered(error: &HttpsError) -> Result<LlmTurnResult, FaultError> {
     let detail = text!("{error}");
     let result = match error {
-        HttpsError::InvalidRequest { .. } => return Err(FaultError::new(detail.as_str())),
+        HttpsError::InvalidRequest { .. } => return Err(FaultError::new(detail)),
         HttpsError::Unreached { .. } | HttpsError::Failed { .. } | HttpsError::Auth(HttpsAuthError::Io) => {
             LlmTurnResult::RateLimited { retry_after_millis: None, detail }
         }

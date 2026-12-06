@@ -6,11 +6,10 @@ mod wasm;
 pub use wasm::{WasmError, read_wasm_section};
 
 use crate::{Mode, Program, ProgramName};
-use aethereal_data::{Budget, DecodeError, KindKey, Plain, from_bytes};
+use aethereal_data::{Budget, DecodeError, KindKey, Plain, Str, from_bytes};
 use aethereal_mobius_journal::KindSchema;
 use aethereal_mobius_journal::framing::BYTES_PER_WRITTEN;
 use alloc::collections::BTreeSet;
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::error::Error;
 use core::fmt;
@@ -42,7 +41,7 @@ pub struct ProgramManifest {
     /// Its determinism contract.
     pub mode: Mode,
     /// What it does.
-    pub doc: String,
+    pub doc: Str,
     /// The kind it runs on.
     pub input: KindSchema,
     /// The kind it makes.
@@ -64,7 +63,7 @@ impl ProgramManifest {
         Self {
             name: P::NAME,
             mode: <P::Mode as crate::ProgramMode>::MODE,
-            doc: String::from(P::DOC),
+            doc: Str::from_static(P::DOC),
             input: KindSchema::of::<P::Input>(),
             result: KindSchema::of::<P::Result>(),
             effects,

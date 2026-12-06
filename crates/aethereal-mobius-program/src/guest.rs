@@ -8,10 +8,8 @@
 use crate::Program;
 use crate::section::Declared;
 use crate::{ResumeInput, Run, StartRequest, Step};
-use aethereal_data::{Budget, Plain, from_bytes, to_bytes};
+use aethereal_data::{Budget, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_mobius_journal::framing::BYTES_PER_WRITTEN;
-use alloc::format;
-use alloc::string::String;
 use alloc::vec::Vec;
 
 /// A program module's state: its one run, and the buffers its host writes into and reads from (ADR-0064).
@@ -40,7 +38,7 @@ impl Guest {
         let step = match self.read::<StartRequest>(len) {
             Ok(request) => match programs.iter().find(|program| program.name() == request.name) {
                 Some(program) => program.start(&mut self.run, request.input_ref, &request.input_bytes),
-                None => Step::Fault(format!("the bundle has no program {}", request.name)),
+                None => Step::Fault(text!("the bundle has no program {}", request.name)),
             },
             Err(detail) => Step::Fault(detail),
         };
@@ -60,11 +58,11 @@ impl Guest {
     }
 
     /// The `T` the inbox's first `len` bytes hold, or why they do not.
-    fn read<T: Plain>(&self, len: usize) -> Result<T, String> {
-        let bytes = self.inbox.get(..len).ok_or_else(|| format!("the inbox holds fewer than {len} bytes"))?;
+    fn read<T: Plain>(&self, len: usize) -> Result<T, Str> {
+        let bytes = self.inbox.get(..len).ok_or_else(|| text!("the inbox holds fewer than {len} bytes"))?;
 
         from_bytes(bytes, &mut Budget::new(len.saturating_mul(BYTES_PER_WRITTEN)))
-            .map_err(|error| format!("what was handed in does not read: {error}"))
+            .map_err(|error| text!("what was handed in does not read: {error}"))
     }
 
     /// The outbox, holding `step`'s plain bytes: empty when they do not encode, which its host refuses.

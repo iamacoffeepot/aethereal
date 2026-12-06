@@ -5,11 +5,10 @@ use super::env::ReactorAsk;
 use crate::exchange::{Exchange, Shared, shared, take};
 use crate::wire::{ReactorResume, ReactorStep};
 use crate::{ConfigForm, Reactor, ReactorEnv, SubscriptionSet, matches_subscriptions};
-use aethereal_data::{Decode, IntoKinds, Kind};
+use aethereal_data::{Decode, IntoKinds, Kind, text};
 use aethereal_mobius_journal::{Entry, Journaled};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
-use alloc::string::String;
 use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
@@ -110,7 +109,7 @@ impl ReactorRun {
     pub(crate) fn start_unconfigured_erased<R: Reactor + 'static>(&mut self, entry: Entry) -> ReactorStep {
         match <<R::Config as IntoKinds>::Kinds as ConfigForm>::decode_empty() {
             Ok(config) => self.start_inner::<R>(entry, config),
-            Err(error) => ReactorStep::Fault(error.detail().into()),
+            Err(error) => ReactorStep::Fault(error.detail().clone()),
         }
     }
 
@@ -118,7 +117,7 @@ impl ReactorRun {
     pub(crate) fn start_configured_erased<R: Reactor + 'static>(&mut self, entry: Entry, bytes: &[u8]) -> ReactorStep {
         match <<R::Config as IntoKinds>::Kinds as ConfigForm>::decode_bytes(bytes) {
             Ok(config) => self.start_inner::<R>(entry, config),
-            Err(error) => ReactorStep::Fault(error.detail().into()),
+            Err(error) => ReactorStep::Fault(error.detail().clone()),
         }
     }
 
@@ -130,7 +129,7 @@ impl ReactorRun {
     ) -> ReactorStep {
         self.state = State::Idle;
         if !matches_subscriptions(&entry, R::Subscribes::SUBSCRIPTIONS) {
-            return ReactorStep::Fault(String::from("the reactor does not subscribe to the entry's kind"));
+            return ReactorStep::Fault(text!("the reactor does not subscribe to the entry's kind"));
         }
 
         let exchange = shared();
@@ -148,7 +147,7 @@ impl ReactorRun {
     /// yields its next step.
     pub fn resume(&mut self, input: ReactorResume) -> ReactorStep {
         let State::Suspended { exchange, .. } = &self.state else {
-            return ReactorStep::Fault(String::from("no reaction is suspended to resume"));
+            return ReactorStep::Fault(text!("no reaction is suspended to resume"));
         };
         *exchange.borrow_mut() = Exchange::Answered(input);
 
@@ -159,7 +158,7 @@ impl ReactorRun {
     /// it ended, after which no reaction is suspended.
     fn drive(&mut self) -> ReactorStep {
         let State::Suspended { future, exchange } = &mut self.state else {
-            return ReactorStep::Fault(String::from("no reaction is suspended to poll"));
+            return ReactorStep::Fault(text!("no reaction is suspended to poll"));
         };
         let polled = future.as_mut().poll(&mut Context::from_waker(Waker::noop()));
         let step = match (polled, take(exchange)) {
@@ -167,8 +166,8 @@ impl ReactorRun {
             (Poll::Pending, Exchange::Asking(ReactorAsk::Query(calls))) => return ReactorStep::Query(calls),
             (Poll::Ready(step), _) => step,
             // A reaction that waits on what it did not ask its environment for waits for ever: nothing else resumes it.
-            (Poll::Pending, _) => ReactorStep::Fault(String::from(
-                "the reactor awaited something other than its environment's reads and queries",
+            (Poll::Pending, _) => ReactorStep::Fault(text!(
+                "the reactor awaited something other than its environment's reads and queries"
             )),
         };
         self.state = State::Idle;
@@ -249,7 +248,7 @@ mod tests {
         };
         let answers = [
             ReactorResume::Answers(vec![wrong_kind]),
-            ReactorResume::Answers(vec![ViewQueryReply::Fault(String::from("tally faulted"))]),
+            ReactorResume::Answers(vec![ViewQueryReply::Fault(text!("tally faulted"))]),
             ReactorResume::Answers(vec![]),
             ReactorResume::Artifacts(vec![]),
         ];
@@ -309,7 +308,7 @@ mod tests {
                 env: &mut ReactorEnv<Self::Reads, Self::Emits>,
             ) -> Result<(), FaultError> {
                 let _ = env.read_batch(ReadBatch::new()).await;
-                let ev = decode::<MixedTrigger>(&entry.payload).map_err(|_| FaultError::new("bad trigger"))?;
+                let ev = decode::<MixedTrigger>(&entry.payload).map_err(|_| FaultError::new(text!("bad trigger")))?;
                 let mut batch = ReadBatch::new();
                 let tag_slot = batch.add(ev.tag);
                 let notes_slice = batch.add_all(&ev.notes);
@@ -574,7 +573,7 @@ mod tests {
                 let nothing = env.read_all_erased(&[]).await.is_empty();
                 let named = env.read_erased(transition.result).await == Err(ReadError::Missing(transition.result));
                 if !(nothing && named) {
-                    return Err(FaultError::new("the reads answered something else"));
+                    return Err(FaultError::new(text!("the reads answered something else")));
                 }
 
                 Ok(())

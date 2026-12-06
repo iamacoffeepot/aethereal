@@ -9,9 +9,8 @@
 //! which check the event is of `P`, by its name, and each reference of `P`'s kind.
 
 use crate::{Program, ProgramName};
-use aethereal_data::{Key, Kind, Plain};
+use aethereal_data::{Key, Kind, Plain, Str};
 use aethereal_mobius_journal::{Blob, ErasedRef, Ref, Seq};
-use alloc::string::String;
 
 /// One program inside a compiled bundle, by content: the bundle's `.wasm` bytes as a blob, and the program's name in it
 /// (ADR-0064).
@@ -146,7 +145,7 @@ pub struct Fault {
     /// Why it failed.
     pub reason: FaultReason,
     /// What failed, for a reader: cut to the driver's bound on a character's boundary.
-    pub detail: String,
+    pub detail: Str,
 }
 
 impl Fault {
@@ -220,7 +219,7 @@ mod tests {
         let (input, result) = (two.erase(), four.erase());
         let transition = Transition { program, input, result };
         let memoized = Memoized { program, input, result, of: Seq::new(2) };
-        let fault = Fault { program, input, reason: FaultReason::Failed, detail: String::new() };
+        let fault = Fault { program, input, reason: FaultReason::Failed, detail: Str::empty() };
         let swapped = Transition { program, input: result, result: input };
         assert_eq!((transition.input_for::<Double>(), transition.result_for::<Double>()), (Some(two), Some(four)));
         assert_eq!((memoized.input_for::<Double>(), memoized.result_for::<Double>()), (Some(two), Some(four)));

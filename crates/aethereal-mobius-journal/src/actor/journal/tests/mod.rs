@@ -13,7 +13,8 @@ use crate::{
 };
 use aethereal_actor::{JobId, JobType, Service, Services, WallTime, path};
 use aethereal_data::{
-    Budget, Encode, EncodeError, FieldBytes, Kind, NamedFields, NamedSchema, Plain, Schema, from_bytes, to_bytes,
+    Budget, Encode, EncodeError, FieldBytes, Kind, NamedFields, NamedSchema, Plain, Schema, Str, from_bytes, text,
+    to_bytes,
 };
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, Jobs, Taken, Unbuilt};
@@ -204,7 +205,7 @@ fn stage(harness: &mut Harness<Desk>, payload: StagePayload) -> Result<Staged, U
 fn reported(bytes: &[u8]) -> (Batch, Ref<Report>, Ref<Blob>) {
     let mut batch = Batch::new();
     let staged = batch.stage(&Blob(bytes.to_vec())).and_then(|blob| {
-        let text = batch.stage(&Text(String::from("notes")))?;
+        let text = batch.stage(&Text(text!("notes")))?;
         let report = batch.stage(&Report { blob, notes: vec![text] })?;
         batch.event(&Head::<Report>::new(LATEST).move_to(report).into_event(), Cause::Seed)?;
 
@@ -273,7 +274,7 @@ fn an_append_commits_its_artifacts_and_entries_and_moves_the_head() -> Result<()
         artifact(&mut harness, report.digest())?,
         Fetched::Found {
             kind_id: KindId::of::<Report>(),
-            payload: to_bytes(&Report { blob, notes: vec![Ref::from_digest(text_digest("notes"))] })?
+            payload: to_bytes(&Report { blob, notes: vec![Ref::from_digest(text_digest(text!("notes")))] })?
         }
     );
 
@@ -281,8 +282,8 @@ fn an_append_commits_its_artifacts_and_entries_and_moves_the_head() -> Result<()
 }
 
 /// The digest of the text artifact of `text`.
-fn text_digest(text: &str) -> Digest {
-    framing::address(KindId::of::<Text>(), &to_bytes(&Text(String::from(text))).unwrap_or_default())
+fn text_digest(text: Str) -> Digest {
+    framing::address(KindId::of::<Text>(), &to_bytes(&Text(text)).unwrap_or_default())
 }
 
 #[test]
@@ -381,11 +382,8 @@ fn an_erased_artifact_commits_and_its_citations_are_held_as_a_typed_ones_are() -
 fn linking(erased_value: bool) -> Result<(Batch, Linked), EncodeError> {
     let mut batch = Batch::new();
     let (first, second) = (batch.stage(&Blob(vec![1]))?, batch.stage(&Blob(vec![2]))?);
-    let texts = [
-        batch.stage(&Text(String::from("one")))?,
-        batch.stage(&Text(String::from("two")))?,
-        batch.stage(&Text(String::from("three")))?,
-    ];
+    let texts =
+        [batch.stage(&Text(text!("one")))?, batch.stage(&Text(text!("two")))?, batch.stage(&Text(text!("three")))?];
     let count = batch.stage(&Count { value: 1 })?;
     let value = Linked {
         blob: first,
@@ -546,9 +544,9 @@ fn staged_bytes_and_text_are_kept_once_and_read_back() -> Result<(), Unheard> {
         blob.typed::<Blob>().map(|blob| blob.digest()),
         Some(framing::address(KindId::of::<Blob>(), &to_bytes(&Blob(b"raw".to_vec()))?))
     );
-    assert_eq!(note.typed::<Text>().map(|note| note.digest()), Some(text_digest("text")));
+    assert_eq!(note.typed::<Text>().map(|note| note.digest()), Some(text_digest(text!("text"))));
     assert_eq!(artifact(&mut harness, blob.digest())?, found(&Blob(b"raw".to_vec())));
-    assert_eq!(artifact(&mut harness, note.digest())?, found(&Text(String::from("text"))));
+    assert_eq!(artifact(&mut harness, note.digest())?, found(&Text(text!("text"))));
     assert_eq!(artifact(&mut harness, reference::<Blob>(b"never").digest())?, Fetched::Missing);
 
     Ok(())

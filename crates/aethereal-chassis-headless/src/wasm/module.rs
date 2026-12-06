@@ -1,6 +1,7 @@
 //! What makes a bundle's `.wasm` a module an executor runs: it compiles, imports nothing, and exports its memory and
 //! each function its boundary is driven through, of its shape (ADR-0064, §5, ADR-0065, §5).
 
+use aethereal_data::{Str, text};
 use std::fmt::Display;
 use wasmtime::{Engine, ExternType, FuncType, Module, ValType};
 
@@ -37,17 +38,17 @@ impl Export {
 /// The module the bundle `wasm` compiles to with `engine`, once it is checked to be a `what` module, exporting
 /// `exports`: refused, saying why, when it does not compile, it imports anything, or it lacks an export of the shape
 /// the boundary needs.
-pub fn check(engine: &Engine, wasm: &[u8], what: &str, exports: &[Export]) -> Result<Module, String> {
+pub fn check(engine: &Engine, wasm: &[u8], what: &str, exports: &[Export]) -> Result<Module, Str> {
     let module = Module::new(engine, wasm).map_err(|error| refused(what, "it does not compile", error))?;
     // A module reaches nothing but its inbox: an import would hand it something its host never vetted.
     if let Some(import) = module.imports().next() {
-        return Err(format!("the bundle is not a {what} module: it imports {}::{}", import.module(), import.name()));
+        return Err(text!("the bundle is not a {what} module: it imports {}::{}", import.module(), import.name()));
     }
 
     let memory = module.get_export(MEMORY);
     let is_memory = matches!(&memory, Some(ExternType::Memory(memory)) if !memory.is_64() && !memory.is_shared());
     if !is_memory {
-        return Err(format!("the bundle is not a {what} module: it exports no 32-bit unshared `{MEMORY}`"));
+        return Err(text!("the bundle is not a {what} module: it exports no 32-bit unshared `{MEMORY}`"));
     }
     function(&module, what, Export { name: ALLOC, answers: Answers::Address })?;
     for export in exports {
@@ -58,46 +59,46 @@ pub fn check(engine: &Engine, wasm: &[u8], what: &str, exports: &[Export]) -> Re
 }
 
 /// Checks that `module` exports `export` as a function of one `i32` answering what it says.
-fn function(module: &Module, what: &str, export: Export) -> Result<(), String> {
+fn function(module: &Module, what: &str, export: Export) -> Result<(), Str> {
     let name = export.name;
     let Some(ExternType::Func(function)) = module.get_export(name) else {
-        return Err(format!("the bundle is not a {what} module: it exports no function `{name}`"));
+        return Err(text!("the bundle is not a {what} module: it exports no function `{name}`"));
     };
 
     if !takes_one_i32(&function, export.answers) {
-        return Err(format!("the bundle is not a {what} module: its `{name}` is {function}"));
+        return Err(text!("the bundle is not a {what} module: its `{name}` is {function}"));
     }
 
     Ok(())
 }
 
 /// Checks that if `module` exports `name`, it is a function of one `i32` answering a packed `i64`.
-pub fn check_optional_packed(module: &Module, what: &str, name: &str) -> Result<(), String> {
+pub fn check_optional_packed(module: &Module, what: &str, name: &str) -> Result<(), Str> {
     let Some(export) = module.get_export(name) else {
         return Ok(());
     };
     let ExternType::Func(function) = export else {
-        return Err(format!("the bundle is not a {what} module: its `{name}` is not a function"));
+        return Err(text!("the bundle is not a {what} module: its `{name}` is not a function"));
     };
     if !takes_one_i32(&function, Answers::Packed) {
-        return Err(format!("the bundle is not a {what} module: its `{name}` is {function}"));
+        return Err(text!("the bundle is not a {what} module: its `{name}` is {function}"));
     }
 
     Ok(())
 }
 
 /// Checks that if `module` exports `name`, it is a function of zero parameters answering a packed `i64`.
-pub fn check_optional_unit(module: &Module, what: &str, name: &str) -> Result<(), String> {
+pub fn check_optional_unit(module: &Module, what: &str, name: &str) -> Result<(), Str> {
     let Some(export) = module.get_export(name) else {
         return Ok(());
     };
     let ExternType::Func(function) = export else {
-        return Err(format!("the bundle is not a {what} module: its `{name}` is not a function"));
+        return Err(text!("the bundle is not a {what} module: its `{name}` is not a function"));
     };
     let results: Vec<ValType> = function.results().collect();
     let valid = function.params().next().is_none() && matches!(results.as_slice(), [result] if result.is_i64());
     if !valid {
-        return Err(format!("the bundle is not a {what} module: its `{name}` is {function}"));
+        return Err(text!("the bundle is not a {what} module: its `{name}` is {function}"));
     }
 
     Ok(())
@@ -118,6 +119,6 @@ fn takes_one_i32(function: &FuncType, answers: Answers) -> bool {
 }
 
 /// Why a bundle is refused as a `what` module: `why`, for `error`.
-pub fn refused(what: &str, why: &str, error: impl Display) -> String {
-    format!("the bundle is not a {what} module: {why}: {error}")
+pub fn refused(what: &str, why: &str, error: impl Display) -> Str {
+    text!("the bundle is not a {what} module: {why}: {error}")
 }

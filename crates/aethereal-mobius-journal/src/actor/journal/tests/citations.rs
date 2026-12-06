@@ -50,11 +50,8 @@ impl Graph {
     fn staged(erased_value: bool) -> Result<(Batch, Self), EncodeError> {
         let mut batch = Batch::new();
         let (first, second) = (batch.stage(&Blob(vec![1]))?, batch.stage(&Blob(vec![2]))?);
-        let texts = [
-            batch.stage(&Text(String::from("one")))?,
-            batch.stage(&Text(String::from("two")))?,
-            batch.stage(&Text(String::from("three")))?,
-        ];
+        let texts =
+            [batch.stage(&Text(text!("one")))?, batch.stage(&Text(text!("two")))?, batch.stage(&Text(text!("three")))?];
         let report = Report { blob: second, notes: vec![texts[2], texts[0]] };
         let cited = batch.stage(&report)?;
         let linked = Linked {
