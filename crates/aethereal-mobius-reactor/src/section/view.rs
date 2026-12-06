@@ -1,8 +1,7 @@
 //! The `mobius.views` section, and what each view a bundle lists declares as it is built (ADR-0065, §5).
 
-use super::{Described, described, keys};
-use crate::{View, ViewName, ViewRun};
-use aethereal_data::KindKey;
+use super::{Described, described, subscriptions};
+use crate::{Subscription, SubscriptionSet, View, ViewName, ViewRun};
 use aethereal_data::constant::{count, same_text, schema, text};
 
 /// What one view declares, as its code is built: what its bundle's section is written from, and how it is opened
@@ -10,7 +9,7 @@ use aethereal_data::constant::{count, same_text, schema, text};
 pub struct DeclaredView {
     name: ViewName,
     doc: &'static str,
-    subscribes: &'static [KindKey],
+    subscribes: &'static [Subscription],
     query: Described,
     answer: Described,
     open: fn() -> ViewRun,
@@ -23,7 +22,7 @@ impl DeclaredView {
         Self {
             name: V::NAME,
             doc: V::DOC,
-            subscribes: V::SUBSCRIBES,
+            subscribes: V::Subscribes::SUBSCRIPTIONS,
             query: Described::of::<V::Query>(),
             answer: Described::of::<V::Answer>(),
             open: ViewRun::new::<V>,
@@ -117,7 +116,7 @@ const fn write<const ROOM: usize>(views: &[&DeclaredView], out: &mut [u8]) -> us
         let view = views[index];
         at = text(out, at, view.name.as_str());
         at = text(out, at, view.doc);
-        at = keys(out, at, view.subscribes);
+        at = subscriptions(out, at, view.subscribes);
         at = described::<ROOM>(out, at, &view.query);
         at = described::<ROOM>(out, at, &view.answer);
         index += 1;

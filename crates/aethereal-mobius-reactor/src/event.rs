@@ -6,9 +6,9 @@
 //! with a [`ReactorAdvanced`] in the same batch as its intents; a reaction or a fold that fails is a [`ReactorFault`]
 //! or a [`ViewFault`]. None of the three is a reactor's to emit.
 
-use crate::{ReactorName, ViewName};
-use aethereal_data::{Key, Plain};
-use aethereal_mobius_journal::{Blob, Ref, Seq};
+use crate::{Reactor, ReactorName, ViewName};
+use aethereal_data::{Key, Kind, Plain};
+use aethereal_mobius_journal::{Blob, ErasedRef, Ref, Seq};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 
@@ -26,8 +26,8 @@ pub struct ViewRef {
 /// A set of view references, or a map keyed by them, is written in the order of their bundle, then their name.
 impl Key for ViewRef {}
 
-/// One reactor inside a compiled bundle, by content: the bundle's `.wasm` bytes as a blob, and the reactor's name in
-/// it (ADR-0065).
+/// One reactor inside a compiled bundle, by content: the bundle's `.wasm` bytes as a blob, the reactor's name in it,
+/// and an optional static deployment configuration artifact pre-fetched once at deploy time (ADR-0065).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
 #[kind(name = "mobius.reactor.reactor_ref")]
 pub struct ReactorRef {
@@ -35,9 +35,25 @@ pub struct ReactorRef {
     pub bundle: Ref<Blob>,
     /// The reactor's name in its bundle.
     pub name: ReactorName,
+    /// Optional static deployment configuration artifact bound to this reactor deployment.
+    pub config: Option<ErasedRef>,
 }
 
-/// A set of reactor references, or a map keyed by them, is written in the order of their bundle, then their name.
+impl ReactorRef {
+    /// The reactor `R` inside `bundle`, with no static config bound.
+    #[must_use]
+    pub const fn of<R: Reactor>(bundle: Ref<Blob>) -> Self {
+        Self { bundle, name: R::NAME, config: None }
+    }
+
+    /// This reactor reference with `config` bound as its static deployment configuration artifact.
+    #[must_use]
+    pub const fn with_config<K: Kind>(self, config: Ref<K>) -> Self {
+        Self { config: Some(config.erase()), ..self }
+    }
+}
+
+/// A set of reactor references, or a map keyed by them, is written in the order of their bundle, name, then config.
 impl Key for ReactorRef {}
 
 /// The active deployment: each view and each reactor that runs, by the name it is deployed under (ADR-0065).
@@ -90,6 +106,14 @@ pub enum ReactorFaultReason {
     UnknownReactor,
     /// The reactor queried a view it does not declare it reads.
     UndeclaredView,
+    /// The reactor emitted an event, program request, or head move not declared in its manifest.
+    UndeclaredEmission,
+    /// The reactor declares a static config artifact that was not bound on its `ReactorRef` or is missing from the
+    /// journal.
+    ConfigMissing,
+    /// The static config artifact bound on `ReactorRef` does not match the reactor's declared config kind (or a config
+    /// was bound for a reactor that declares none).
+    ConfigInvalid,
     /// A view it reads is not deployed, or faulted.
     ViewUnavailable,
     /// The reactor staged an artifact no event it emitted reaches.

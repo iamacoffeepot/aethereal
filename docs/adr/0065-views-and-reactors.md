@@ -53,11 +53,12 @@ pub struct ViewRef {
     pub name: ViewName,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
 #[kind(name = "mobius.reactor.reactor_ref")]
 pub struct ReactorRef {
     pub bundle: Ref<Blob>,
     pub name: ReactorName,
+    pub config: Option<ErasedRef>,
 }
 
 /// Active deployment artifact pointed to by `Head<ReactorSet>` (default symbol `"reactors/active"`).
@@ -98,6 +99,9 @@ pub enum ReactorFaultReason {
     BundleInvalid,
     UnknownReactor,
     UndeclaredView,
+    UndeclaredEmission,
+    ConfigMissing,
+    ConfigInvalid,
     ViewUnavailable,
     OrphanStaged,
     IntentLimit,
@@ -138,8 +142,8 @@ A pure fold **`Cursors`** over `&Entry` tracks each reactor's latest committed `
 pub trait View: Default {
     const NAME: ViewName;
     const DOC: &'static str = "";
-    /// Event kinds folded by this view; host skips non-matching entries before crossing into WASM.
-    const SUBSCRIBES: &'static [KindKey];
+    /// Event kinds (`Event<E>`) and produced artifact kinds (`Artifact<A>`) folded by this view, as a plain Rust tuple.
+    type Subscribes: SubscriptionSet;
 
     type Query: Kind + Decode<Bare> + Encode<Bare>;
     type Answer: Kind + Encode<Bare> + Decode<Bare>;
@@ -174,27 +178,39 @@ pub trait View: Default {
 pub trait Reactor: Default {
     const NAME: ReactorName;
     const DOC: &'static str = "";
-    /// Event kinds that trigger this reactor.
-    const SUBSCRIBES: &'static [KindKey];
-    /// Shared views this reactor may query; guaranteed folded through `entry.seq` before `react` runs.
-    const READS: &'static [ViewName];
+    /// Event kinds (`Event<E>`) and produced artifact kinds (`Artifact<A>`, matching both `Transition` and `Memoized`)
+    /// that trigger this reactor, as a plain Rust tuple.
+    type Subscribes: SubscriptionSet;
+    /// Shared views this reactor may query, as a plain Rust tuple; guaranteed folded through `entry.seq` before `react` runs.
+    type Reads: ViewSet;
+    /// Events (`Event<K>`), program requests (`Request<P>` or `AnyRequest`), and head moves (`MovesHead<K>`) this
+    /// reactor may emit, as a plain Rust tuple.
+    type Emits: EmissionSet;
+    /// Static deployment configuration artifact bound on `ReactorRef::config` (or `()` for none), pre-fetched once at
+    /// deploy time and exposed through `env.config()`.
+    type Config: ConfigSpec;
 
-    fn react(&self, entry: &Entry, env: &mut ReactorEnv) -> impl Future<Output = Result<(), FaultError>>;
+    fn react(
+        &self,
+        entry: &Entry,
+        env: &mut ReactorEnv<Self::Reads, Self::Emits, Self::Config>,
+    ) -> impl Future<Output = Result<(), FaultError>>;
 }
 ```
 
 - **`ReactorEnv` wraps `aethereal_mobius_journal::Batch` directly:**
   - `env.read<K>(ref).await` / `env.read_all<K>(&refs).await` / `env.read_batch(batch).await` — lazy batched journal artifact reads (single kind or mixed-kind `ReadBatch` → `FetchedBatch` in one round-trip, typed and erased slots mixed; plain bytes already verified by `Journal`).
   - `env.read_erased(erased_ref).await` / `env.read_all_erased(&erased_refs).await` — the plain bytes of artifacts of kinds the reactor was not built with (such as a `Transition`'s `result`), as `Result<Vec<u8>, ReadError>`, over the same `ReactorStep::Read` round trip: the host and the wire are those of a typed read.
-  - `env.query<V: View>(&query).await` / `env.query_all<V>(&queries).await` — typed queries against any view listed in `READS`. `READS` is enforced in one place, by the host, from the bundle's manifest: every query leaves the module as a `ReactorStep::Query`, and one naming an undeclared view faults the reaction with `ReactorFaultReason::UndeclaredView`, for modules built with this crate or not.
+  - `env.config()` — borrows the pre-fetched, decoded static configuration artifact bound on `ReactorRef::config` (or `&()` when `Config = ()`) with zero view queries or per-reaction journal reads.
+  - `env.query::<V>(&query).await` / `env.query_all::<V>(&queries).await` (via `Queries<I>`) — typed queries gated at typecheck time by `Reads: ListsView<V, I>` and independently enforced at runtime by the host from the bundle's manifest (`ReactorFaultReason::UndeclaredView`).
   - `env.stage<K>(&value)` — stages an artifact into the reaction's `Batch` (e.g., an `Input` artifact for a program run).
   - `env.stage_erased(schema, payload, citations)` — stages an artifact of a kind the reactor was not built with from its `KindSchema` and plain bytes, checked by `Batch::stage_erased` (ADR-0063), so a reactor can stage the input of another bundle's program for `request_erased` without that program's Rust `Input` type. It is held to `verify_reaction_output` as any staged artifact is: one no emitted event reaches is `OrphanStaged`.
-  - `env.request<P: Program>(bundle, input_ref)` / `env.request_erased(program_ref, input)` — appends a `Requested` event into `Batch`.
-  - `env.move_head<K>(head, target)` — appends a `HeadMoved` event into `Batch`.
-  - `env.emit<K>(&event)` — appends a domain event into `Batch`.
+  - `env.request::<P>(bundle, input_ref)` (via `Requests<I>`) / `env.request_erased(program_ref, input)` — appends a `Requested` event into `Batch`, gated at typecheck time by `Emits: ListsEmission<Request<P>, I>` / `ListsEmission<AnyRequest, I>`.
+  - `env.move_head<K>(head, target)` — appends a `HeadMoved` event into `Batch`, gated at typecheck time by `Emits: ListsEmission<MovesHead<K>, I>`.
+  - `env.emit<K>(&event)` — appends a domain event into `Batch`, gated at typecheck time by `Emits: ListsEmission<Event<K>, I>`.
 - **Stateless & instant upgrades:** Reactors hold zero state across entries. Each matching entry runs as an isolated `Reaction` child actor directly on the engine's worker threads (sharing a `ReactorBundleCode` compiled once on `Runner::Compute`, reusing the same pooling/limiter model as `aethereal-mobius-program`) and drops its `Store` immediately on completion or fault—upgrading a reactor to v2 takes 0ms with no replay.
 - **Output verification & atomic exactly-once commit:**
-  - `verify_reaction_output` enforces `batch.events().len() <= most_intents_per_reaction`, stamps/verifies `Cause::Entry(entry.seq)` on every emitted event, forbids reactors from forging the records only a host writes — `ReactorAdvanced` / `ReactorFault` / `ViewFault`, and the `Driver`-owned program outcomes `Transition` / `Memoized` / `Fault`, which would close a request in `Pending` or poison `Memo` with a result no program made (a reactor emits `Requested`, `HeadMoved`, and domain events, never a run's outcome) — and verifies every staged artifact in `batch.artifacts()` is reachable from at least one emitted event's citations (otherwise `ReactorFaultReason::OrphanStaged`).
+  - `verify_reaction_output` enforces `batch.events().len() <= most_intents_per_reaction`, stamps/verifies `Cause::Entry(entry.seq)` on every emitted event, forbids reactors from forging the records only a host writes — `ReactorAdvanced` / `ReactorFault` / `ViewFault`, and the `Driver`-owned program outcomes `Transition` / `Memoized` / `Fault` — checks every emitted event, `Requested` program/input, and `HeadMoved` target kind against the reactor's declared `manifest.emits` (otherwise `ReactorFaultReason::UndeclaredEmission`), and verifies every staged artifact in `batch.artifacts()` is reachable from at least one emitted event's citations (otherwise `ReactorFaultReason::OrphanStaged`).
   - The host appends `ReactorAdvanced { reactor, through: entry.seq }` (`Cause::Entry(entry.seq)`) to that same `Batch` and commits atomically to `Journal::Append` (retrying on `Appended::HeadMoved`).
   - On restart, any `entry.seq <= cursors.get(reactor)` is skipped for reactions (while views rebuild normally), guaranteeing exactly-once intent emission across restarts.
   - **Runaway-loop guardrail:** Before running a reactor on `entry`, the host checks the causal chain depth of `entry.seq` via `Causes`; if depth exceeds `most_causal_depth`, the host refuses the reaction and records `ReactorFaultReason::LoopLimit`.

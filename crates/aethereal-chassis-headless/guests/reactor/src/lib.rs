@@ -10,13 +10,16 @@
 
 extern crate alloc;
 
-use aethereal_data::{Kind, KindKey, Plain};
-use aethereal_guest_program::{Double, Number};
-use aethereal_guest_view::{HOARD_BYTES, LEDGER, Ledger, Poke, decoded};
+use aethereal_data::Plain;
+use aethereal_guest_program::{Double, Doubled, Number};
+use aethereal_guest_view::{HOARD_BYTES, Ledger, Poke, decoded};
 use aethereal_mobius_journal::{Blob, Entry, Ref};
 use aethereal_mobius_program::FaultError;
-use aethereal_mobius_reactor::{Reactor, ReactorEnv, ReactorName, ViewName};
-use alloc::vec;
+use aethereal_mobius_reactor::{
+    Artifact, ConfigSpec, EmissionSet, Event, ListsView, Queries, Reactor, ReactorEnv, ReactorName, Request, Requests,
+    produced_ref,
+};
+use alloc::{format, vec};
 use core::hint::black_box;
 
 /// An order to request the program `double` of the bundle `programs` on the ledger's total.
@@ -63,16 +66,27 @@ pub const VERSION: u32 = 2;
 
 /// The ledger's total, as this version asks it.
 #[cfg(not(reactor_v2))]
-async fn total(env: &mut ReactorEnv) -> Result<u64, FaultError> {
+async fn total<R: ListsView<Ledger, I>, E: EmissionSet, C: ConfigSpec, I>(
+    env: &mut ReactorEnv<R, E, C>,
+) -> Result<u64, FaultError> {
     let aethereal_guest_view::Totalled { total, .. } = env.query::<Ledger>(&aethereal_guest_view::Total).await?;
     Ok(total)
 }
 
 /// The ledger's total, as this version asks it.
 #[cfg(reactor_v2)]
-async fn total(env: &mut ReactorEnv) -> Result<u64, FaultError> {
+async fn total<R: ListsView<Ledger, I>, E: EmissionSet, C: ConfigSpec, I>(
+    env: &mut ReactorEnv<R, E, C>,
+) -> Result<u64, FaultError> {
     let aethereal_guest_view::Summarized { total, .. } = env.query::<Ledger>(&aethereal_guest_view::Summary).await?;
     Ok(total)
+}
+
+/// Static configuration artifact for [`BonusEcho`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor_guest.bonus")]
+pub struct Bonus {
+    pub extra: u64,
 }
 
 /// On each order, stages the ledger's total as a number and requests the program `double` on it.
@@ -86,10 +100,13 @@ impl Reactor for Doubler {
     } else {
         "Doubles the total, asked again."
     };
-    const SUBSCRIBES: &'static [KindKey] = &[Order::KEY];
-    const READS: &'static [ViewName] = &[LEDGER];
 
-    async fn react(&self, entry: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+    type Subscribes = (Event<Order>,);
+    type Reads = (Ledger,);
+    type Emits = (Request<Double>,);
+    type Config = ();
+
+    async fn react(&self, entry: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
         let Order { programs } = decoded::<Order>(entry)?;
         let value = u32::try_from(total(env).await?).unwrap_or(u32::MAX);
         let number = env.stage(&Number { value })?;
@@ -108,13 +125,42 @@ impl Reactor for Echo {
     } else {
         "Echoes pings, asked again."
     };
-    const SUBSCRIBES: &'static [KindKey] = &[Ping::KEY];
-    const READS: &'static [ViewName] = &[LEDGER];
 
-    async fn react(&self, entry: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+    type Subscribes = (Event<Ping>,);
+    type Reads = (Ledger,);
+    type Emits = (Event<Pong>,);
+    type Config = ();
+
+    async fn react(&self, entry: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
         let Ping { value } = decoded::<Ping>(entry)?;
         let seen = total(env).await?;
         Ok(env.emit(&Pong { value, seen, version: VERSION })?)
+    }
+}
+
+/// Subscribes to produced [`Doubled`] artifacts (both `Transition` and `Memoized`) and emits a [`Pong`] adding its
+/// static [`Bonus::extra`] config.
+#[derive(Default)]
+pub struct BonusEcho;
+
+impl Reactor for BonusEcho {
+    const NAME: ReactorName = ReactorName::new("bonus-echo");
+
+    type Subscribes = (Artifact<Doubled>,);
+    type Reads = ();
+    type Emits = (Event<Pong>,);
+    type Config = Bonus;
+
+    async fn react(
+        &self,
+        entry: &Entry,
+        env: &mut ReactorEnv<Self::Reads, Self::Emits, Self::Config>,
+    ) -> Result<(), FaultError> {
+        let Some(doubled_ref) = produced_ref::<Doubled>(entry) else {
+            return Ok(());
+        };
+        let Doubled { value } = env.read(doubled_ref).await.map_err(|error| FaultError::new(format!("{error}")))?;
+        Ok(env.emit(&Pong { value, seen: u64::from(value) + env.config().extra, version: VERSION })?)
     }
 }
 
@@ -124,10 +170,13 @@ pub struct Looper;
 
 impl Reactor for Looper {
     const NAME: ReactorName = ReactorName::new("looper");
-    const SUBSCRIBES: &'static [KindKey] = &[Loop::KEY];
-    const READS: &'static [ViewName] = &[];
 
-    async fn react(&self, entry: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+    type Subscribes = (Event<Loop>,);
+    type Reads = ();
+    type Emits = (Event<Loop>,);
+    type Config = ();
+
+    async fn react(&self, entry: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
         let Loop { value } = decoded::<Loop>(entry)?;
         Ok(env.emit(&Loop { value: value + 1 })?)
     }
@@ -139,8 +188,11 @@ pub struct Spinner;
 
 impl Reactor for Spinner {
     const NAME: ReactorName = ReactorName::new("spinner");
-    const SUBSCRIBES: &'static [KindKey] = &[Poke::KEY];
-    const READS: &'static [ViewName] = &[];
+
+    type Subscribes = (Event<Poke>,);
+    type Reads = ();
+    type Emits = ();
+    type Config = ();
 
     async fn react(&self, _: &Entry, _: &mut ReactorEnv) -> Result<(), FaultError> {
         loop {
@@ -155,10 +207,13 @@ pub struct Hog;
 
 impl Reactor for Hog {
     const NAME: ReactorName = ReactorName::new("hog");
-    const SUBSCRIBES: &'static [KindKey] = &[Poke::KEY];
-    const READS: &'static [ViewName] = &[];
 
-    async fn react(&self, _: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+    type Subscribes = (Event<Poke>,);
+    type Reads = ();
+    type Emits = (Event<Loop>,);
+    type Config = ();
+
+    async fn react(&self, _: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
         let held = black_box(vec![1_u8; HOARD_BYTES]).len();
         Ok(env.emit(&Loop { value: u32::try_from(held).unwrap_or(u32::MAX) })?)
     }
@@ -170,8 +225,11 @@ pub struct Panicker;
 
 impl Reactor for Panicker {
     const NAME: ReactorName = ReactorName::new("panicker");
-    const SUBSCRIBES: &'static [KindKey] = &[Poke::KEY];
-    const READS: &'static [ViewName] = &[];
+
+    type Subscribes = (Event<Poke>,);
+    type Reads = ();
+    type Emits = ();
+    type Config = ();
 
     async fn react(&self, _: &Entry, _: &mut ReactorEnv) -> Result<(), FaultError> {
         panic!("boom")
@@ -184,29 +242,54 @@ pub struct Orphan;
 
 impl Reactor for Orphan {
     const NAME: ReactorName = ReactorName::new("orphan");
-    const SUBSCRIBES: &'static [KindKey] = &[Poke::KEY];
-    const READS: &'static [ViewName] = &[];
 
-    async fn react(&self, _: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+    type Subscribes = (Event<Poke>,);
+    type Reads = ();
+    type Emits = (Event<Ack>,);
+    type Config = ();
+
+    async fn react(&self, _: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
         env.stage(&Number { value: 1 })?;
         Ok(env.emit(&Ack)?)
     }
 }
 
-/// Queries the ledger on each poke, which it does not declare it reads.
+/// Queries the ledger on each poke: tests replace its manifest's `reads` with `[]` to verify host enforcement of
+/// `UndeclaredView` on real compiled `.wasm` modules.
 #[derive(Default)]
 pub struct Nosy;
 
 impl Reactor for Nosy {
     const NAME: ReactorName = ReactorName::new("nosy");
-    const SUBSCRIBES: &'static [KindKey] = &[Poke::KEY];
-    const READS: &'static [ViewName] = &[];
 
-    async fn react(&self, _: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+    type Subscribes = (Event<Poke>,);
+    type Reads = (Ledger,);
+    type Emits = ();
+    type Config = ();
+
+    async fn react(&self, _: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
         total(env).await?;
         Ok(())
     }
 }
 
+/// Emits an [`Ack`] on each poke: tests replace its manifest's `emits` with `[]` to verify host enforcement of
+/// `UndeclaredEmission` on real compiled `.wasm` modules.
+#[derive(Default)]
+pub struct Smuggler;
+
+impl Reactor for Smuggler {
+    const NAME: ReactorName = ReactorName::new("smuggler");
+
+    type Subscribes = (Event<Poke>,);
+    type Reads = ();
+    type Emits = (Event<Ack>,);
+    type Config = ();
+
+    async fn react(&self, _: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
+        Ok(env.emit(&Ack)?)
+    }
+}
+
 #[cfg(feature = "bundle")]
-aethereal_mobius_reactor::reactors!(Doubler, Echo, Looper, Spinner, Hog, Panicker, Orphan, Nosy);
+aethereal_mobius_reactor::reactors!(Doubler, Echo, BonusEcho, Looper, Spinner, Hog, Panicker, Orphan, Nosy, Smuggler);

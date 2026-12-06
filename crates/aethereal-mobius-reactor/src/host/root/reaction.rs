@@ -11,8 +11,8 @@ use crate::host::jobs::unpack;
 use crate::host::mail::{QueryView, ViewQueried};
 use crate::host::runner::ViewRunner;
 use crate::{
-    ReactorAdvanced, ReactorFault, ReactorFaultReason, ReactorName, ReactorRef, ReactorResume, ReactorStart, ViewName,
-    ViewQueryReply, verify_reaction_output,
+    Emission, ReactorAdvanced, ReactorFault, ReactorFaultReason, ReactorName, ReactorRef, ReactorResume, ReactorStart,
+    ViewName, ViewQueryReply, verify_reaction_output,
 };
 use aethereal_actor::guard::Parent;
 use aethereal_actor::{ActorRef, Answered, Beginning, Bytes, Fault, Given, Handle, Stop, Turn, Utf8, actor, path};
@@ -40,6 +40,10 @@ pub struct ReactionConfig {
     pub entry: Bytes,
     /// The views the reactor's manifest declares it reads.
     pub reads: Vec<ViewName>,
+    /// What the reactor's manifest declares it may emit.
+    pub emits: Vec<Emission>,
+    /// Pre-fetched plain bytes of the static config artifact bound on `ReactorRef::config`, if any.
+    pub config: Option<Bytes>,
     /// Each currently serving view's runner, keyed by view name.
     pub views: BTreeMap<ViewName, ActorRef<ViewRunner>>,
     /// The compiled bundle resource, shared across every reaction of this bundle.
@@ -107,6 +111,7 @@ pub struct Reaction {
     reference: ReactorRef,
     seq: Seq,
     reads: Vec<ViewName>,
+    emits: Vec<Emission>,
     views: BTreeMap<ViewName, ActorRef<ViewRunner>>,
     fuel_limit: u64,
     memory_limit_bytes: u64,
@@ -122,7 +127,7 @@ const MOST_INFLIGHT_READS: u32 = 64;
 #[derive(Bound)]
 enum Stage {
     /// Spawned and waiting for [`StartReaction`] on its own partition.
-    Ready { code: Handle<ReactorBundleCode>, entry: Bytes },
+    Ready { code: Handle<ReactorBundleCode>, entry: Bytes, config: Option<Bytes> },
     /// Waiting for artifact reads in the current round.
     Reading { run: Handle<SuspendedReaction>, targets: Vec<ErasedRef>, slots: Vec<Slot>, next_ask: u32, remaining: u32 },
     /// Waiting for view queries in the current round.
@@ -167,19 +172,20 @@ impl Reaction {
             reference: config.reference,
             seq: config.seq,
             reads: config.reads,
+            emits: config.emits,
             views: config.views,
             fuel_limit: config.fuel_per_reaction,
             memory_limit_bytes: config.memory_limit_bytes,
             most_intents: config.most_intents_per_reaction,
             most_fault_detail_bytes: config.most_fault_detail_bytes,
-            stage: Stage::Ready { code, entry: config.entry },
+            stage: Stage::Ready { code, entry: config.entry, config: config.config },
         })
     }
 
     /// Instantiates the reaction and runs its first WebAssembly step on this actor's own worker thread.
     #[tell]
     fn start(&mut self, _: StartReaction, turn: &mut Turn<'_, Self, Parent>) -> Result<(), Fault> {
-        let Stage::Ready { code, entry } = mem::replace(&mut self.stage, Stage::Done) else {
+        let Stage::Ready { code, entry, config } = mem::replace(&mut self.stage, Stage::Done) else {
             return Ok(());
         };
         let Ok(entry) = unpack::<Entry>(turn.read(&entry)) else {
@@ -188,11 +194,12 @@ impl Reaction {
                 self.finish_fault(ReactorFaultReason::Failed, "the reaction's entry does not read", turn)
             });
         };
+        let config = config.map(|bytes| turn.read(&bytes).to_vec());
         let limits = ReactionLimits {
             fuel_per_reaction: self.fuel_limit,
             memory_limit_bytes: usize::try_from(self.memory_limit_bytes).unwrap_or(usize::MAX),
         };
-        let step = turn.resource(&code)?.start(ReactorStart { name: self.reference.name, entry }, limits);
+        let step = turn.resource(&code)?.start(ReactorStart { name: self.reference.name, entry, config }, limits);
         let _ = turn.give(code)?;
 
         turn.unguarded(|turn| match step {
@@ -494,7 +501,7 @@ impl Reaction {
     /// Verifies `batch`, appends [`ReactorAdvanced`], reports [`ReactionFinished`] to [`Reactors`], and closes.
     fn finish_done(&mut self, mut batch: Batch, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let most = usize::try_from(self.most_intents).unwrap_or(usize::MAX);
-        if let Err(error) = verify_reaction_output(&batch, self.seq, most) {
+        if let Err(error) = verify_reaction_output(&batch, self.seq, most, &self.emits) {
             return self.finish_fault(error.reason(), &format!("{error}"), turn);
         }
 

@@ -8,7 +8,9 @@ use aethereal_actor::{ActorRef, Answered, Table};
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{Bare, Budget, Decode, Encode, Kind, KindId, KindKey, Reader, Writer, from_bytes, to_bytes};
-use aethereal_guest_reactor::{Doubler, Echo, Hog, Loop, Looper, Nosy, Order, Orphan, Panicker, Ping, Pong, Spinner};
+use aethereal_guest_reactor::{
+    Bonus, BonusEcho, Doubler, Echo, Hog, Loop, Looper, Nosy, Order, Orphan, Panicker, Ping, Pong, Smuggler, Spinner,
+};
 use aethereal_guest_view::{
     Bump, HOARD_BYTES, Hoarding, LEDGER, Ledger, Panicking, Poke, Scale, Scaled, ScaledSum, Shattering, Spinning,
     Summarized, Summary, Total, Totalled,
@@ -30,6 +32,7 @@ use aethereal_substrate::Host;
 use aethereal_substrate::harness::{Harness, Steps, Unheard};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::slice;
 use std::{env, fs, process};
 
 /// A directory for one test, named for it, removed when dropped: the journal is kept beneath `journal/`.
@@ -176,7 +179,7 @@ fn keep(harness: &mut Harness<Headless>, wasm: Vec<u8>) -> Result<Ref<Blob>, Unh
 #[derive(Default)]
 struct Deployment {
     views: Vec<(ViewName, Vec<u8>)>,
-    reactors: Vec<(ReactorName, Vec<u8>)>,
+    reactors: Vec<(ReactorName, Vec<u8>, Option<aethereal_mobius_journal::ErasedRef>)>,
 }
 
 impl Deployment {
@@ -186,9 +189,20 @@ impl Deployment {
         self
     }
 
-    /// It, with the reactor `name` of `wasm`.
+    /// It, with the reactor `name` of `wasm`, with no static config.
     fn reactor(mut self, name: ReactorName, wasm: Vec<u8>) -> Self {
-        self.reactors.push((name, wasm));
+        self.reactors.push((name, wasm, None));
+        self
+    }
+
+    /// It, with the reactor `name` of `wasm`, bound to static config `config`.
+    fn reactor_configured(
+        mut self,
+        name: ReactorName,
+        wasm: Vec<u8>,
+        config: aethereal_mobius_journal::ErasedRef,
+    ) -> Self {
+        self.reactors.push((name, wasm, Some(config)));
         self
     }
 
@@ -200,9 +214,9 @@ impl Deployment {
             let bundle = batch.stage(&Blob(wasm.clone()))?;
             set.views.insert(*name, ViewRef { bundle, name: *name });
         }
-        for (name, wasm) in &self.reactors {
+        for (name, wasm, config) in &self.reactors {
             let bundle = batch.stage(&Blob(wasm.clone()))?;
-            set.reactors.insert(*name, ReactorRef { bundle, name: *name });
+            set.reactors.insert(*name, ReactorRef { bundle, name: *name, config: *config });
         }
         let set = batch.stage(&set)?;
         batch.event(&Head::<ReactorSet>::new(Symbol::new("reactors/active")).move_to(set).into_event(), Cause::Seed)?;
@@ -567,14 +581,25 @@ fn each_way_a_view_or_a_reaction_fails_in_its_module_is_recorded_as_its_own() ->
     for name in [LEDGER, Spinning::NAME, Hoarding::NAME, Panicking::NAME] {
         deployment = deployment.view(name, views());
     }
-    for name in [Spinner::NAME, Hog::NAME, Panicker::NAME, Orphan::NAME, Nosy::NAME] {
+    let forged_reactors = rewrite_reactor_manifest(&reactors(), |manifest| {
+        if let Some(nosy) = manifest.reactors.iter_mut().find(|r| r.name == Nosy::NAME) {
+            nosy.reads.clear();
+        }
+        if let Some(smuggler) = manifest.reactors.iter_mut().find(|r| r.name == Smuggler::NAME) {
+            smuggler.emits.clear();
+        }
+    });
+    for name in [Spinner::NAME, Hog::NAME, Panicker::NAME, Orphan::NAME] {
         deployment = deployment.reactor(name, reactors());
+    }
+    for name in [Nosy::NAME, Smuggler::NAME] {
+        deployment = deployment.reactor(name, forged_reactors.clone());
     }
     deployment.commit(&mut harness)?;
     let poke = seed(&mut harness, &[Poke])?;
 
     let entries = logged(&mut harness, |entries| {
-        values::<ReactorFault>(entries).len() >= 5 && values::<ViewFault>(entries).len() >= 3
+        values::<ReactorFault>(entries).len() >= 6 && values::<ViewFault>(entries).len() >= 3
     })?;
     let reactors: BTreeMap<ReactorName, (Seq, ReactorFaultReason)> = values::<ReactorFault>(&entries)
         .into_iter()
@@ -586,6 +611,7 @@ fn each_way_a_view_or_a_reaction_fails_in_its_module_is_recorded_as_its_own() ->
         (Panicker::NAME, (poke, ReactorFaultReason::Trapped)),
         (Orphan::NAME, (poke, ReactorFaultReason::OrphanStaged)),
         (Nosy::NAME, (poke, ReactorFaultReason::UndeclaredView)),
+        (Smuggler::NAME, (poke, ReactorFaultReason::UndeclaredEmission)),
     ]);
     assert_eq!(reactors, expected);
     let views: BTreeMap<ViewName, (Seq, ViewFaultReason)> =
@@ -729,8 +755,9 @@ const VIEW_MANIFEST: [u8; VIEW_LEN] = view::bytes::<VIEW_LEN, VIEW_ROOM>(VIEWS);
 
 /// The reactors a hand-built reactor module declares.
 const REACTORS: &[&DeclaredReactor] = &[&DeclaredReactor::of::<Looper>()];
-const REACTOR_LEN: usize = reactor::len(REACTORS);
-const REACTOR_MANIFEST: [u8; REACTOR_LEN] = reactor::bytes::<REACTOR_LEN>(REACTORS);
+const REACTOR_ROOM: usize = reactor::room(REACTORS);
+const REACTOR_LEN: usize = reactor::len::<REACTOR_ROOM>(REACTORS);
+const REACTOR_MANIFEST: [u8; REACTOR_LEN] = reactor::bytes::<REACTOR_LEN, REACTOR_ROOM>(REACTORS);
 
 /// `value` in unsigned LEB128.
 fn leb(mut value: usize) -> Vec<u8> {
@@ -833,12 +860,14 @@ fn a_bundle_is_described_from_its_section_as_its_views_or_reactors_declare() -> 
         reactors: vec![
             ReactorManifest::of::<Doubler>(),
             ReactorManifest::of::<Echo>(),
+            ReactorManifest::of::<BonusEcho>(),
             ReactorManifest::of::<Looper>(),
             ReactorManifest::of::<Spinner>(),
             ReactorManifest::of::<Hog>(),
             ReactorManifest::of::<Panicker>(),
             ReactorManifest::of::<Orphan>(),
             ReactorManifest::of::<Nosy>(),
+            ReactorManifest::of::<Smuggler>(),
         ],
     };
     assert_eq!(described, declared);
@@ -847,6 +876,97 @@ fn a_bundle_is_described_from_its_section_as_its_views_or_reactors_declare() -> 
     assert!(matches!(harness.answer(asked)?, Answered::Yes(ReactorBundleDescribed::Invalid { .. })));
     let asked = harness.ask(root, &DescribeViewBundle { bundle: reactors })?;
     assert!(matches!(harness.answer(asked)?, Answered::Yes(ViewBundleDescribed::Invalid { .. })));
+
+    Ok(())
+}
+
+/// Decodes a u32 LEB128 from `bytes` starting at `*pos`, advancing `*pos`.
+fn read_leb(bytes: &[u8], pos: &mut usize) -> usize {
+    let mut value = 0_usize;
+    let mut shift = 0_u32;
+    loop {
+        let byte = bytes[*pos];
+        *pos += 1;
+        value |= usize::from(byte & 0x7f) << shift;
+        if (byte & 0x80) == 0 {
+            return value;
+        }
+        shift += 7;
+    }
+}
+
+/// Rewrites the `mobius.reactors` custom section of a compiled `.wasm` module using `mutate`, for testing runtime
+/// enforcement against forged manifests.
+fn rewrite_reactor_manifest(wasm: &[u8], mutate: impl FnOnce(&mut ReactorBundleManifest)) -> Vec<u8> {
+    let Ok(mut manifest) = aethereal_mobius_reactor::read_reactor_manifest(wasm) else {
+        panic!("reactor manifest reads");
+    };
+    mutate(&mut manifest);
+    let Ok(encoded) = to_bytes(&manifest) else {
+        panic!("forged manifest encodes");
+    };
+
+    let mut out = wasm[..8].to_vec();
+    let mut pos = 8;
+    while pos < wasm.len() {
+        let section_start = pos;
+        let id = wasm[pos];
+        pos += 1;
+        let size = read_leb(wasm, &mut pos);
+        let payload_start = pos;
+        let payload_end = payload_start + size;
+        pos = payload_end;
+
+        if id == 0 {
+            let mut name_pos = payload_start;
+            let name_len = read_leb(wasm, &mut name_pos);
+            let name = &wasm[name_pos..name_pos + name_len];
+            if name == REACTOR_SECTION_NAME.as_bytes() {
+                continue;
+            }
+        }
+        out.extend_from_slice(&wasm[section_start..payload_end]);
+    }
+
+    let name = REACTOR_SECTION_NAME.as_bytes();
+    let custom = wasm_section(0, &[leb(name.len()), name.to_vec(), encoded].concat());
+    out.extend_from_slice(&custom);
+    out
+}
+
+#[test]
+fn artifact_subscription_and_static_config_work_end_to_end_across_transition_and_memoized() -> Result<(), Unheard> {
+    // Catches real WASM guest `Artifact<Doubled>` subscriptions missing `Memoized` runs, or `Reactor::Config` failing
+    // to travel pre-fetched through `ReactorStart::config`.
+    let dir = Dir::new("artifact-config");
+    let mut harness = engine(&dir, settings())?;
+
+    let mut prep = Batch::new();
+    let prog_blob = prep.stage(&Blob(programs()))?;
+    let bonus_ref = prep.stage(&Bonus { extra: 42 })?;
+    let five = prep.stage(&aethereal_guest_program::Number { value: 5 })?;
+    prep.event(&Bump { by: 1 }, Cause::Seed)?;
+    commit(&mut harness, &prep)?;
+
+    Deployment::default()
+        .view(LEDGER, views())
+        .reactor_configured(BonusEcho::NAME, reactors(), bonus_ref.erase())
+        .commit(&mut harness)?;
+
+    // First run of pure `Double(5)` produces `Transition(Doubled(10))`.
+    let req = Requested::for_program::<aethereal_guest_program::Double>(prog_blob, five);
+    seed(&mut harness, slice::from_ref(&req))?;
+    let entries = logged(&mut harness, |entries| !values::<Pong>(entries).is_empty())?;
+    assert_eq!(values::<Pong>(&entries), vec![Pong { value: 10, seen: 52, version: 1 }]);
+
+    // Second run of pure `Double(5)` produces `Memoized(Doubled(10))` — BonusEcho must fire identically!
+    seed(&mut harness, slice::from_ref(&req))?;
+    let entries = logged(&mut harness, |entries| values::<Pong>(entries).len() >= 2)?;
+    assert_eq!(
+        values::<Pong>(&entries),
+        vec![Pong { value: 10, seen: 52, version: 1 }, Pong { value: 10, seen: 52, version: 1 }]
+    );
+    assert_eq!(values::<ReactorFault>(&entries), vec![]);
 
     Ok(())
 }

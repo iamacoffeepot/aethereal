@@ -44,11 +44,13 @@ impl Reactors {
         let Some(deployed) = self.deployed.get(&reactor) else {
             return Ok(());
         };
-        let Form::Ready { manifest } = &deployed.live.form else {
+        let Form::Ready { manifest, config } = &deployed.live.form else {
             return Ok(());
         };
         let reference = deployed.live.reference;
         let reads = manifest.reads.clone();
+        let emits = manifest.emits.clone();
+        let config = config.clone();
         let seq = entry.seq;
         self.reactions
             .insert(number, ActiveReaction { reactor, seq, reads: reads.clone(), state: ActiveState::Compiling });
@@ -63,7 +65,7 @@ impl Reactors {
         }
 
         let digest = reference.bundle.digest();
-        let pending = PendingSpawn { number, reactor, reference, entry, reads };
+        let pending = PendingSpawn { number, reactor, reference, entry, reads, emits, config };
 
         match self.compiled.get_mut(&digest) {
             Some(Compiled::Ready(_)) => self.spawn_reaction(digest, pending, turn),
@@ -173,6 +175,8 @@ impl Reactors {
             seq,
             entry,
             reads: pending.reads,
+            emits: pending.emits,
+            config: pending.config,
             views,
             code,
             fuel_per_reaction: self.config.reactor_fuel_limit,

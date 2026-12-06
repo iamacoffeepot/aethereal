@@ -9,11 +9,11 @@
 
 extern crate alloc;
 
-use aethereal_data::{Decode, Kind, KindKey, Plain};
-use aethereal_guest_program::{Double, Doubled};
+use aethereal_data::{Decode, Kind, Plain};
+use aethereal_guest_program::Doubled;
 use aethereal_mobius_journal::{Entry, Journaled};
-use aethereal_mobius_program::{FaultError, Transition, decode};
-use aethereal_mobius_reactor::{View, ViewEnv, ViewName};
+use aethereal_mobius_program::{FaultError, decode};
+use aethereal_mobius_reactor::{Artifact, Event, View, ViewEnv, ViewName, produced_ref};
 use alloc::format;
 use alloc::vec;
 use core::hint::black_box;
@@ -96,8 +96,7 @@ impl Ledger {
             return Ok(());
         }
 
-        let transition = decoded::<Transition>(entry)?;
-        if let Some(result) = transition.result_for::<Double>() {
+        if let Some(result) = produced_ref::<Doubled>(entry) {
             let Doubled { value } = env.read(result).await.map_err(|error| FaultError::new(format!("{error}")))?;
             self.doubled = value;
         }
@@ -110,8 +109,8 @@ impl Ledger {
 impl View for Ledger {
     const NAME: ViewName = LEDGER;
     const DOC: &'static str = "Sums bumps, and keeps what the program last doubled to.";
-    const SUBSCRIBES: &'static [KindKey] = &[Bump::KEY, Transition::KEY];
 
+    type Subscribes = (Event<Bump>, Artifact<Doubled>);
     type Query = Total;
     type Answer = Totalled;
 
@@ -128,8 +127,8 @@ impl View for Ledger {
 impl View for Ledger {
     const NAME: ViewName = LEDGER;
     const DOC: &'static str = "Sums bumps, counts them, and keeps what the program last doubled to.";
-    const SUBSCRIBES: &'static [KindKey] = &[Bump::KEY, Transition::KEY];
 
+    type Subscribes = (Event<Bump>, Artifact<Doubled>);
     type Query = Summary;
     type Answer = Summarized;
 
@@ -162,8 +161,7 @@ impl View for ScaledSum {
     } else {
         "Sums bumps, times ten."
     };
-    const SUBSCRIBES: &'static [KindKey] = &[Bump::KEY];
-
+    type Subscribes = (Event<Bump>,);
     type Query = Scale;
     type Answer = Scaled;
 
@@ -184,8 +182,8 @@ pub struct Spinning;
 
 impl View for Spinning {
     const NAME: ViewName = ViewName::new("spinning");
-    const SUBSCRIBES: &'static [KindKey] = &[Poke::KEY];
 
+    type Subscribes = (Event<Poke>,);
     type Query = Scale;
     type Answer = Scaled;
 
@@ -211,8 +209,8 @@ pub struct Hoarding {
 
 impl View for Hoarding {
     const NAME: ViewName = ViewName::new("hoarding");
-    const SUBSCRIBES: &'static [KindKey] = &[Poke::KEY];
 
+    type Subscribes = (Event<Poke>,);
     type Query = Scale;
     type Answer = Scaled;
 
@@ -232,8 +230,8 @@ pub struct Panicking;
 
 impl View for Panicking {
     const NAME: ViewName = ViewName::new("panicking");
-    const SUBSCRIBES: &'static [KindKey] = &[Poke::KEY];
 
+    type Subscribes = (Event<Poke>,);
     type Query = Scale;
     type Answer = Scaled;
 
@@ -252,8 +250,8 @@ pub struct Shattering;
 
 impl View for Shattering {
     const NAME: ViewName = ViewName::new("shattering");
-    const SUBSCRIBES: &'static [KindKey] = &[Poke::KEY];
 
+    type Subscribes = (Event<Poke>,);
     type Query = Scale;
     type Answer = Scaled;
 

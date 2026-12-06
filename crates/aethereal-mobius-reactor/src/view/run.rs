@@ -6,7 +6,7 @@
 
 use crate::exchange::{Exchange, Shared, from_bare, shared, take, to_bare};
 use crate::wire::{ViewFoldResume, ViewFoldStep, ViewQueryReply};
-use crate::{View, ViewEnv};
+use crate::{SubscriptionSet, View, ViewEnv, matches_subscriptions};
 use aethereal_data::{Kind, KindId, KindName};
 use aethereal_mobius_journal::{Entry, ErasedRef, Seq};
 use aethereal_mobius_program::FaultError;
@@ -24,10 +24,10 @@ use core::task::{Context, Poll, Waker};
 /// One view's state, and the fold that may be suspended in it (ADR-0065).
 ///
 /// ```rust
-/// use aethereal_data::{KindKey, Plain, to_bytes};
+/// use aethereal_data::{Plain, to_bytes};
 /// use aethereal_mobius_journal::{Cause, Entry, Seq};
 /// use aethereal_mobius_program::FaultError;
-/// use aethereal_mobius_reactor::{View, ViewEnv, ViewFoldStep, ViewName, ViewQueryReply, ViewRun};
+/// use aethereal_mobius_reactor::{Event, View, ViewEnv, ViewFoldStep, ViewName, ViewQueryReply, ViewRun};
 ///
 /// #[derive(Plain)]
 /// #[kind(name = "example.run.count")]
@@ -42,8 +42,8 @@ use core::task::{Context, Poll, Waker};
 ///
 /// impl View for Entries {
 ///     const NAME: ViewName = ViewName::new("entries");
-///     const SUBSCRIBES: &'static [KindKey] = &[Counted::KEY];
 ///
+///     type Subscribes = (Event<Counted>,);
 ///     type Query = Count;
 ///     type Answer = Counted;
 ///
@@ -228,7 +228,7 @@ impl<V: View + 'static> Materialized for Materializing<V> {
     fn fold_all(self: Box<Self>, entries: Vec<Entry>, mut env: ViewEnv, at: Rc<Cell<Seq>>) -> Folding {
         Box::pin(async move {
             let mut this = self;
-            let subscribed = entries.iter().filter(|entry| V::SUBSCRIBES.contains(&entry.kind_key));
+            let subscribed = entries.iter().filter(|entry| matches_subscriptions(entry, V::Subscribes::SUBSCRIPTIONS));
             for entry in subscribed {
                 at.set(entry.seq);
                 if let Err(error) = this.0.fold(entry, &mut env).await {
@@ -353,7 +353,7 @@ mod tests {
     #[test]
     fn view_read_batch_fetches_mixed_kinds_in_one_round_and_skips_empty() {
         use crate::{ReadBatch, ViewEnv, ViewName};
-        use aethereal_data::{Kind, KindKey, Plain};
+        use aethereal_data::{Kind, Plain};
         use aethereal_mobius_journal::{Cause, Entry, Ref};
         use aethereal_mobius_program::{FaultError, ReadError, decode};
 
@@ -375,7 +375,7 @@ mod tests {
 
         impl View for MixedView {
             const NAME: ViewName = ViewName::new("mixed-view");
-            const SUBSCRIBES: &'static [KindKey] = &[MixedPosted::KEY];
+            type Subscribes = (crate::Event<MixedPosted>,);
             type Query = Totals;
             type Answer = Totaled;
 

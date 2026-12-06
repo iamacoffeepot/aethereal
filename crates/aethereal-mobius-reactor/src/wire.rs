@@ -75,13 +75,16 @@ pub enum ViewQueryReply {
     Fault(String),
 }
 
-/// The start of a reaction: the reactor to run, by its name in the bundle, and the entry it reacts to (ADR-0065).
+/// The start of a reaction: the reactor to run, by its name in the bundle, the entry it reacts to, and its
+/// pre-fetched static configuration bytes if any (ADR-0065).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 pub struct ReactorStart {
     /// The reactor's name in its bundle.
     pub name: ReactorName,
     /// The entry it reacts to.
     pub entry: Entry,
+    /// Plain bytes of the static config artifact bound on `ReactorRef::config`, if any.
+    pub config: Option<Vec<u8>>,
 }
 
 /// What a reaction yields each time it is polled (ADR-0065).

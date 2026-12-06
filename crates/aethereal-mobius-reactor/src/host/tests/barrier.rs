@@ -2,6 +2,7 @@
 //! once, and is not run again after a restart.
 
 use super::*;
+use aethereal_data::KindKey;
 
 #[test]
 fn a_reaction_sees_each_view_at_its_entry_and_not_at_one_already_committed_after_it() -> Result<(), Unheard> {

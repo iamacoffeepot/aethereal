@@ -1,7 +1,10 @@
 //! Kinds, views, reactors, and values the tests share.
 
-use crate::{Reactor, ReactorEnv, ReactorName, View, ViewEnv, ViewName};
-use aethereal_data::{Decode, Encode, Kind, KindId, KindKey, Plain, Writer, to_bytes};
+use crate::{
+    AnyRequest, Artifact, Event, MovesHead, Queries, Reactor, ReactorEnv, ReactorName, View, ViewEnv, ViewName,
+    produced_ref,
+};
+use aethereal_data::{Decode, Encode, Kind, KindId, Plain, Writer, to_bytes};
 use aethereal_mobius_journal::{Batch, Cause, Citations, Entry, Journaled, Ref, Seq};
 use aethereal_mobius_program::{FaultError, decode};
 use alloc::format;
@@ -51,8 +54,8 @@ pub struct Tally {
 impl View for Tally {
     const NAME: ViewName = ViewName::new("tally");
     const DOC: &'static str = "Sums every note posted.";
-    const SUBSCRIBES: &'static [KindKey] = &[Posted::KEY];
 
+    type Subscribes = (Event<Posted>,);
     type Query = Totals;
     type Answer = Totaled;
 
@@ -84,10 +87,13 @@ pub struct Echo;
 impl Reactor for Echo {
     const NAME: ReactorName = ReactorName::new("echo");
     const DOC: &'static str = "Posts the total of every note so far.";
-    const SUBSCRIBES: &'static [KindKey] = &[Posted::KEY];
-    const READS: &'static [ViewName] = &[Tally::NAME];
 
-    async fn react(&self, entry: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+    type Subscribes = (Event<Posted>,);
+    type Reads = (Tally,);
+    type Emits = (Event<Posted>,);
+    type Config = ();
+
+    async fn react(&self, entry: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
         let posted = decoded::<Posted>(entry)?;
         let notes = env.read(posted.notes).await?;
         let totaled = env.query::<Tally>(&Totals).await?;
@@ -98,19 +104,31 @@ impl Reactor for Echo {
     }
 }
 
-/// Asks [`Tally`], which it does not declare it reads.
+/// Subscribes to produced [`Note`] artifacts, uses a [`Note`] static config, and declares multiple emission variants
+/// (used in manifest & section round-trip tests).
 #[derive(Default)]
-pub struct Nosy;
+pub struct Configured;
 
-impl Reactor for Nosy {
-    const NAME: ReactorName = ReactorName::new("nosy");
-    const SUBSCRIBES: &'static [KindKey] = &[Posted::KEY];
-    const READS: &'static [ViewName] = &[];
+impl Reactor for Configured {
+    const NAME: ReactorName = ReactorName::new("configured");
+    const DOC: &'static str = "Reacts to produced notes with a static note config.";
 
-    async fn react(&self, _: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
-        env.query::<Tally>(&Totals).await?;
+    type Subscribes = (Artifact<Note>,);
+    type Reads = ();
+    type Emits = (Event<Note>, AnyRequest, MovesHead<Note>);
+    type Config = Note;
 
-        Ok(())
+    async fn react(
+        &self,
+        entry: &Entry,
+        env: &mut ReactorEnv<Self::Reads, Self::Emits, Self::Config>,
+    ) -> Result<(), FaultError> {
+        let Some(note_ref) = produced_ref::<Note>(entry) else {
+            return Ok(());
+        };
+        let note = env.read(note_ref).await?;
+        let bias = env.config().text;
+        Ok(env.emit(&Note { text: note.text.saturating_add(bias) })?)
     }
 }
 
