@@ -60,7 +60,8 @@ use depths::Depths;
 /// sharing a bundle compiled once on the compute runner through the host's [`ReactorExecutor`](crate::ReactorExecutor).
 /// Each [`Reaction`] executes directly on the engine's worker threads, fanning out its reads directly to the journal
 /// and its queries directly to the views' runners, which answer from the state at that entry and no later. A reaction
-/// to an entry deeper in causes than `most_causal_depth` is refused as a loop, a query of a view its manifest does not
+/// to an entry whose causal chain re-enters the reactor more than `most_loop_iterations` times or runs deeper than
+/// `most_causal_depth` is refused as a loop, a query of a view its manifest does not
 /// read as undeclared, and one of a view that does not answer as unavailable. What a reaction emitted is checked with
 /// [`verify_reaction_output`](crate::verify_reaction_output) and committed in one batch with the reactor's
 /// [`ReactorAdvanced`](crate::ReactorAdvanced) through the entry; a reaction that fails commits its

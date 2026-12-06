@@ -36,7 +36,8 @@ impl Reactors {
         }
     }
 
-    /// Starts the reaction of `reactor` to `entry`: refused as a loop when the entry is deeper in causes than
+    /// Starts the reaction of `reactor` to `entry`: refused as a loop when `reactor` already appears on the entry's
+    /// causal chain more than `most_loop_iterations` times or when the entry is deeper in causes than
     /// `most_causal_depth`, otherwise compiling its bundle once if needed and spawning a [`Reaction`] child actor.
     fn start(&mut self, reactor: ReactorName, entry: Entry, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let number = self.next;
@@ -55,10 +56,19 @@ impl Reactors {
         self.reactions
             .insert(number, ActiveReaction { reactor, seq, reads: reads.clone(), state: ActiveState::Compiling });
 
+        let iterations = self.depths.reentries(seq, reactor);
+        if iterations > self.config.most_loop_iterations {
+            let detail = format!(
+                "the reactor {reactor} already ran {iterations} times on this causal chain, past the {} loop limit",
+                self.config.most_loop_iterations
+            );
+            return self.fault(number, ReactorFaultReason::LoopLimit, &detail, turn);
+        }
+
         let depth = self.depths.depth(seq);
         if depth > self.config.most_causal_depth {
             let detail = format!(
-                "the entry stands behind {depth} causes, past the {} a reaction may",
+                "the entry stands behind {depth} causes, past the {} causal depth limit",
                 self.config.most_causal_depth
             );
             return self.fault(number, ReactorFaultReason::LoopLimit, &detail, turn);

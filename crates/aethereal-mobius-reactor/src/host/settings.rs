@@ -22,7 +22,11 @@ pub struct ReactorSettings {
     /// The most events one reaction emits.
     #[flag]
     pub most_intents_per_reaction: u32,
-    /// The most causes an entry a reactor reacts to stands behind: a reaction to one deeper is refused as a loop.
+    /// The most times one reactor may already appear on an entry's causal chain before reacting again is refused as a
+    /// loop.
+    #[flag]
+    pub most_loop_iterations: u32,
+    /// The most causes an entry a reactor reacts to stands behind (acyclic causal DAG ceiling).
     #[flag]
     pub most_causal_depth: u32,
     /// The most entries a view reads, and folds, in one call.
@@ -59,8 +63,9 @@ impl Default for ReactorSettings {
         Self {
             reactor_set_symbol: String::from("reactors/active"),
             most_concurrent_reactions: 8,
-            most_intents_per_reaction: 32,
-            most_causal_depth: 16,
+            most_intents_per_reaction: 256,
+            most_loop_iterations: 16,
+            most_causal_depth: 256,
             view_catchup_batch_size: 256,
             view_fuel_limit: 1_000_000_000,
             view_memory_limit_bytes: 64 << 20,
@@ -104,6 +109,7 @@ impl ReactorSettings {
             reactor_set_symbol: symbol,
             most_concurrent_reactions: self.most_concurrent_reactions,
             most_intents_per_reaction: self.most_intents_per_reaction,
+            most_loop_iterations: self.most_loop_iterations,
             most_causal_depth: self.most_causal_depth,
             view: ViewConfig {
                 catchup_batch_size: self.view_catchup_batch_size,
@@ -129,7 +135,9 @@ pub struct ReactorConfig {
     pub most_concurrent_reactions: u32,
     /// The most events one reaction emits.
     pub most_intents_per_reaction: u32,
-    /// The most causes an entry a reactor reacts to stands behind.
+    /// The most times one reactor may already appear on an entry's causal chain.
+    pub most_loop_iterations: u32,
+    /// The most causes an entry a reactor reacts to stands behind (acyclic causal DAG ceiling).
     pub most_causal_depth: u32,
     /// What each view's runner is made from.
     pub view: ViewConfig,
@@ -209,6 +217,7 @@ mod tests {
         assert_eq!(changed(|settings| settings.max_wasm_stack_bytes = 0), Err(Unfit::Zero("max_wasm_stack_bytes")));
         assert_eq!(changed(|settings| settings.max_table_elements = 0), Err(Unfit::Zero("max_table_elements")));
         assert_eq!(changed(|settings| settings.most_compiled_bundles = 0), Err(Unfit::Zero("most_compiled_bundles")));
+        assert!(changed(|settings| settings.most_loop_iterations = 0).is_ok());
         assert!(changed(|settings| settings.most_causal_depth = 0).is_ok());
         assert!(changed(|settings| settings.most_fault_detail_bytes = 0).is_ok());
     }
