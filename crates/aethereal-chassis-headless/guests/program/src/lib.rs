@@ -6,7 +6,7 @@
 use aethereal_data::{Plain, Str};
 use aethereal_mobius_effects::https::{HttpsAuth, HttpsEnv, HttpsMethod, HttpsOutcome, HttpsRequest};
 use aethereal_mobius_journal::Ref;
-use aethereal_mobius_program::{Env, FaultError, Program, ProgramName, Pure, Sampled};
+use aethereal_mobius_program::{ClockNow, ClockUntil, Env, FaultError, Program, ProgramName, Pure, Sampled};
 use core::hint::black_box;
 
 /// A program's input: one number.
@@ -223,11 +223,11 @@ impl Program for ClockEcho {
     const NAME: ProgramName = ProgramName::new("clock-echo");
     const DOC: &'static str = "Reads the clock, and sleeps as many milliseconds past it as its number says.";
 
-    type Mode = Sampled;
+    type Mode = Sampled<(ClockNow, ClockUntil)>;
     type Input = Number;
     type Result = Clocked;
 
-    async fn run(&self, input: &Number, env: &mut Env<Sampled>) -> Result<Clocked, FaultError> {
+    async fn run(&self, input: &Number, env: &mut Env<Self::Mode>) -> Result<Clocked, FaultError> {
         let before = env.now().await?;
         let after = env.sleep_until(before.saturating_add(u64::from(input.value))).await?;
 
@@ -260,11 +260,11 @@ impl Program for HttpsProbe {
     const NAME: ProgramName = ProgramName::new("https-probe");
     const DOC: &'static str = "Fetches from localhost over HTTPS once for each secret it names, as a bearer token.";
 
-    type Mode = Sampled;
+    type Mode = Sampled<(HttpsRequest,)>;
     type Input = Probe;
     type Result = Probed;
 
-    async fn run(&self, input: &Probe, env: &mut Env<Sampled>) -> Result<Probed, FaultError> {
+    async fn run(&self, input: &Probe, env: &mut Env<Self::Mode>) -> Result<Probed, FaultError> {
         let mut outcomes = Vec::with_capacity(input.secrets.len());
         for secret in &input.secrets {
             let request =

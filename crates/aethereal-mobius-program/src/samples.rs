@@ -1,6 +1,6 @@
 //! Kinds, programs, and values the tests share.
 
-use crate::{Env, FaultError, Program, ProgramName, ProgramRef, Pure, Sampled};
+use crate::{ClockNow, ClockUntil, Env, FaultError, Program, ProgramName, ProgramRef, Pure, Sampled};
 use aethereal_data::{Budget, Encode, Kind, KindId, Plain, Writer, from_bytes, to_bytes};
 use aethereal_mobius_journal::{Batch, Blob, Cause, Citations, Entry, ErasedRef, Journaled, Ref, Seq};
 use alloc::vec;
@@ -106,11 +106,11 @@ pub struct Clocked;
 impl Program for Clocked {
     const NAME: ProgramName = ProgramName::new("clocked");
 
-    type Mode = Sampled;
+    type Mode = Sampled<(ClockNow, ClockUntil)>;
     type Input = Number;
     type Result = Waited;
 
-    async fn run(&self, input: &Number, env: &mut Env<Sampled>) -> Result<Waited, FaultError> {
+    async fn run(&self, input: &Number, env: &mut Env<Self::Mode>) -> Result<Waited, FaultError> {
         let asked = env.now().await?;
         let woke = env.sleep_until(asked.saturating_add(u64::from(input.value))).await?;
 

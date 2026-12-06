@@ -212,13 +212,47 @@ struct Pinger;
 impl Program for Pinger {
     const NAME: ProgramName = ProgramName::new("pinger");
 
+    type Mode = Sampled<(Ping,)>;
+    type Input = Number;
+    type Result = Doubled;
+
+    async fn run(&self, input: &Number, env: &mut Env<Self::Mode>) -> Result<Doubled, FaultError> {
+        let Pong { value } = env.effect::<Ping, _>(&Ping { value: input.value }).await?;
+        Ok(Doubled { value })
+    }
+}
+
+/// Declared sampled with no effects: its run is the executor's [`Act::UndeclaredClock`], which resumes in place and
+/// asks for [`ClockNow`], exercising both `try_inline_clock` and `handle_effect`.
+#[derive(Default)]
+struct UndeclaredClock;
+
+impl Program for UndeclaredClock {
+    const NAME: ProgramName = ProgramName::new("undeclared-clock");
+
     type Mode = Sampled;
     type Input = Number;
     type Result = Doubled;
 
-    async fn run(&self, input: &Number, env: &mut Env<Sampled>) -> Result<Doubled, FaultError> {
-        let Pong { value } = env.effect::<Ping>(&Ping { value: input.value }).await?;
-        Ok(Doubled { value })
+    async fn run(&self, input: &Number, _: &mut Env<Self::Mode>) -> Result<Doubled, FaultError> {
+        Ok(Doubled { value: input.value })
+    }
+}
+
+/// Declared sampled with only [`ClockNow`]: its run is the executor's [`Act::UndeclaredPing`], which asks for [`Ping`]
+/// even when a capability handler is registered for it.
+#[derive(Default)]
+struct UndeclaredPing;
+
+impl Program for UndeclaredPing {
+    const NAME: ProgramName = ProgramName::new("undeclared-ping");
+
+    type Mode = Sampled<(ClockNow,)>;
+    type Input = Number;
+    type Result = Doubled;
+
+    async fn run(&self, input: &Number, _: &mut Env<Self::Mode>) -> Result<Doubled, FaultError> {
+        Ok(Doubled { value: input.value })
     }
 }
 
@@ -250,6 +284,8 @@ const PROGRAMS: &[&Declared] = &[
     &Declared::of::<Smuggle>(),
     &Declared::of::<Clocked>(),
     &Declared::of::<Pinger>(),
+    &Declared::of::<UndeclaredClock>(),
+    &Declared::of::<UndeclaredPing>(),
 ];
 const ROOM: usize = section::room(PROGRAMS);
 const LEN: usize = section::len::<ROOM>(PROGRAMS);
@@ -282,6 +318,10 @@ enum Act {
     Effect,
     /// Asks for the clock's time, though declared pure.
     Smuggle,
+    /// Yields an empty read first so the driver enters `resume_and_drive`, then asks for `ClockNow` without declaring it.
+    UndeclaredClock,
+    /// Asks for `Ping` without declaring it in its manifest.
+    UndeclaredPing,
 }
 
 /// The executor's act for the program `name`.
@@ -290,6 +330,8 @@ fn act(name: ProgramName) -> Option<Act> {
         "forge" => Some(Act::Forge),
         "effect" => Some(Act::Effect),
         "smuggle" => Some(Act::Smuggle),
+        "undeclared-clock" => Some(Act::UndeclaredClock),
+        "undeclared-ping" => Some(Act::UndeclaredPing),
         _ => PROGRAMS.iter().find(|declared| declared.name() == name).map(|&declared| Act::Run(declared)),
     }
 }
@@ -335,6 +377,16 @@ impl Suspended for Replay {
     }
 }
 
+/// A run that asks for `ClockNow` on its first resume, exercising the inline clock fast path.
+struct AskClockOnResume;
+
+impl Suspended for AskClockOnResume {
+    fn resume(self: Box<Self>, _: ResumeInput) -> ExecutionStep {
+        let call = EffectCall { kind_key: ClockNow::KEY, kind_id: KindId::of::<ClockNow>(), payload: Vec::new() };
+        ExecutionStep::NeedEffect { run: SuspendedRun::new(Unanswerable), call }
+    }
+}
+
 /// A run suspended at an effect, which nothing answers.
 struct Unanswerable;
 
@@ -365,6 +417,16 @@ impl CompiledProgramBundle for ReplayingBundle {
             Act::Smuggle => {
                 let call =
                     EffectCall { kind_key: ClockNow::KEY, kind_id: KindId::of::<ClockNow>(), payload: Vec::new() };
+                ExecutionStep::NeedEffect { run: SuspendedRun::new(Unanswerable), call }
+            }
+            Act::UndeclaredClock => {
+                ExecutionStep::NeedRead { run: SuspendedRun::new(AskClockOnResume), targets: Vec::new() }
+            }
+            Act::UndeclaredPing => {
+                let Ok(payload) = to_bytes(&Ping { value: 1 }) else {
+                    panic!("a ping encodes");
+                };
+                let call = EffectCall { kind_key: Ping::KEY, kind_id: KindId::of::<Ping>(), payload };
                 ExecutionStep::NeedEffect { run: SuspendedRun::new(Unanswerable), call }
             }
         }

@@ -209,6 +209,27 @@ fn an_effect_nothing_serves_or_any_a_pure_program_asks_for_is_disallowed() -> Re
     Ok(())
 }
 
+#[test]
+fn a_sampled_program_calling_an_undeclared_clock_or_capability_effect_is_disallowed() -> Result<(), Unheard> {
+    // Catches `try_inline_clock` serving `ClockNow` before checking the program's declared effects, and a capability
+    // handler receiving a call that the program's manifest never declared.
+    let mut harness = fresh()?;
+    let driver = harness.root::<Driver>();
+    let handler = harness.protocol::<EffectHandler>();
+    harness.tell(driver, &RegisterCapability { kind_id: KindId::of::<Ping>(), handler })?;
+
+    let clock = request::<UndeclaredClock>(&mut harness, 1)?;
+    let ping = request::<UndeclaredPing>(&mut harness, 2)?;
+    settle(&mut harness);
+
+    let entries = log(&mut harness)?;
+    assert_eq!(fault_for(&entries, clock).map(|fault| fault.reason), Some(FaultReason::DisallowedEffect));
+    assert_eq!(fault_for(&entries, ping).map(|fault| fault.reason), Some(FaultReason::DisallowedEffect));
+    assert_eq!(harness.rest(), Vec::new(), "the registered Ping handler was never asked");
+
+    Ok(())
+}
+
 /// A handler that holds every effect it is handed, answering none, until it is told to [`Quit`].
 #[derive(Bound)]
 #[kind(name = "test.program.holder")]

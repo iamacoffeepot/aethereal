@@ -66,7 +66,7 @@ pub use fold::{FoldError, Memo, Pending};
 pub use manifest::{
     BundleManifest, ManifestError, ProgramManifest, SECTION_NAME, WasmError, read_manifest, read_wasm_section,
 };
-pub use mode::{ProgramMode, Pure, Sampled};
+pub use mode::{At, EffectSet, ListsEffect, ProgramMode, Pure, Sampled};
 pub use name::{ProgramName, ProgramNameError};
 pub use program::{FaultError, Program};
 pub use read_batch::{ErasedReadSlice, ErasedReadSlot, FetchedBatch, ReadBatch, ReadSlice, ReadSlot};

@@ -19,6 +19,7 @@ pub struct Declared {
     doc: &'static str,
     input: Described,
     result: Described,
+    effects: &'static [KindKey],
     start: fn(&mut Run, ErasedRef, &[u8]) -> Step,
 }
 
@@ -45,6 +46,7 @@ impl Declared {
             doc: P::DOC,
             input: Described::of::<P::Input>(),
             result: Described::of::<P::Result>(),
+            effects: <P::Mode as ProgramMode>::EFFECTS,
             start: Run::start::<P>,
         }
     }
@@ -134,8 +136,8 @@ pub const fn bytes<const N: usize, const ROOM: usize>(programs: &[&Declared]) ->
 }
 
 /// Writes the manifest of `programs` into `out` as far as it has room, and answers with how many bytes it takes: their
-/// count, then each one's name, mode, doc, input, and result, as a [`ProgramManifest`](crate::ProgramManifest) reads
-/// them.
+/// count, then each one's name, mode, doc, input, result, and deduplicated declared effect keys, as a
+/// [`ProgramManifest`](crate::ProgramManifest) reads them.
 const fn write<const ROOM: usize>(programs: &[&Declared], out: &mut [u8]) -> usize {
     let mut at = count(out, 0, programs.len());
     let mut index = 0;
@@ -150,6 +152,43 @@ const fn write<const ROOM: usize>(programs: &[&Declared], out: &mut [u8]) -> usi
         at = text(out, at, program.doc);
         at = described::<ROOM>(out, at, &program.input);
         at = described::<ROOM>(out, at, &program.result);
+        at = write_effects(out, at, program.effects);
+        index += 1;
+    }
+
+    at
+}
+
+/// Whether `target` appears in `effects[..end]`.
+const fn has_effect_before(effects: &[KindKey], end: usize, target: KindKey) -> bool {
+    let mut index = 0;
+    while index < end {
+        if effects[index].same(target) {
+            return true;
+        }
+        index += 1;
+    }
+
+    false
+}
+
+/// Writes the deduplicated request [`KindKey`]s of `effects` at `at` as a `Vec<KindKey>` reads them.
+const fn write_effects(out: &mut [u8], at: usize, effects: &[KindKey]) -> usize {
+    let mut unique = 0;
+    let mut index = 0;
+    while index < effects.len() {
+        if !has_effect_before(effects, index, effects[index]) {
+            unique += 1;
+        }
+        index += 1;
+    }
+
+    let mut at = count(out, at, unique);
+    let mut index = 0;
+    while index < effects.len() {
+        if !has_effect_before(effects, index, effects[index]) {
+            at = put(out, at, &effects[index].plain_bytes());
+        }
         index += 1;
     }
 

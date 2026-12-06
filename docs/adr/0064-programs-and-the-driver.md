@@ -146,7 +146,7 @@ pub trait Program: Default {
     const NAME: ProgramName;
     const DOC: &'static str = "";
 
-    type Mode: ProgramMode; // `Pure` or `Sampled`
+    type Mode: ProgramMode; // `Pure` or `Sampled<Effects>`
     type Input: Kind + Decode<Journaled>;
     type Result: Kind + Encode<Journaled>;
 
@@ -154,7 +154,7 @@ pub trait Program: Default {
 }
 ```
 
-- **The mode is a type:** `Pure` and `Sampled` are zero-sized markers implementing a sealed `ProgramMode { const MODE: Mode; }`, which writes the `Mode` into the manifest. `Env<M: ProgramMode = Pure>` reads and stages in every mode; only `Env<Sampled>` has effect methods (§7), so a pure program that asks for an effect does not compile.
+- **The mode and its effects are types:** `Pure` and `Sampled<E: EffectSet = ()>` are zero-sized markers implementing a sealed `ProgramMode { const MODE: Mode; const EFFECTS: &'static [KindKey]; }`, which writes both `Mode` and the deduplicated list of declared effect request `KindKey`s into the manifest (`ProgramManifest::effects`). `Env<M: ProgramMode = Pure>` reads and stages in every mode; only `Env<Sampled<E>>` has effect methods (§7), each gated by `E: ListsEffect<Ef, I>`, so a pure program calling any effect or a sampled program calling an undeclared effect fails to compile.
 
 - **Unified lazy `async fn run` with batched reads:** `Env::read<K>(&mut self, reference: Ref<K>)` yields `Step::Read(vec![reference.erase()])`, `Env::read_all<K>(&mut self, refs: &[Ref<K>])` yields `Step::Read(refs)` for one kind, and `Env::read_batch(&mut self, batch: ReadBatch)` yields `Step::Read(refs)` across arbitrary mixed kinds in a single round-trip (returning a `FetchedBatch` decoded via single-use `ReadSlot<K>` / `ReadSlice<K>` handles, or taken as the journal's plain bytes via single-use `ErasedReadSlot` / `ErasedReadSlice` handles from `ReadBatch::add_erased` / `add_all_erased`, for an artifact of a kind the reader was not built with, typed and erased slots mixed in one batch) so `Driver` fans reads out concurrently across `Journal`'s reader threads instead of paying N+1 step round-trips. Programs that need no extra reads simply never `.await` inside `run`.
 - **Direct `Batch` staging:** `Env` owns an `aethereal_mobius_journal::Batch`. `env.stage<K>(&mut self, value: &K) -> Result<Ref<K>, EncodeError>` calls `Batch::stage`, automatically computing the framed `Ref<K>`, collecting `Journaled` citations, and capturing `KindSchema` for guest-defined kinds that `Driver` was never compiled with.
@@ -170,7 +170,7 @@ pub trait Program: Default {
 `aethereal_mobius_program::bundle!(ProgA, ProgB, ...)` emits nothing on non-`wasm` targets (so native tests and callers can import the crate's `Input`/`Result` types directly). On `target_family = "wasm"`, it emits:
 
 1. **Zero host imports.** A program `.wasm` cannot invoke WASI, syscalls, clocks, or actor host calls.
-2. **One custom section (`mobius.programs`)** containing the `Plain`-encoded `BundleManifest` (`Vec<ProgramManifest>` with `name`, `mode`, `doc`, `input` and `result` `KindName`/`KindKey`/`KindId`/`SchemaNodes`), generated at compile time using a `const fn` `SchemaNodes` writer (shared with `aethereal-data`).
+2. **One custom section (`mobius.programs`)** containing the `Plain`-encoded `BundleManifest` (`Vec<ProgramManifest>` with `name`, `mode`, `doc`, `input` and `result` `KindName`/`KindKey`/`KindId`/`SchemaNodes`, and `effects: Vec<KindKey>`), generated at compile time using a `const fn` `SchemaNodes` writer (shared with `aethereal-data`). `read_manifest` rejects any `Mode::Pure` entry whose `effects` is non-empty (`ManifestError::Misstated`).
    - A ~35-line pure-Rust `#![no_std]` WASM custom-section scanner in `aethereal-mobius-program` extracts `mobius.programs` directly from raw `.wasm` bytes without compiling or instantiating WASM.
 3. **Three function exports plus linear `memory`:**
    - `aethereal_alloc(len: u32) -> u32`: resizes the run's single reusable guest inbox buffer and returns its pointer.
@@ -262,14 +262,22 @@ pub trait Effect {
     type Reply: Kind + Encode<Bare> + Decode<Bare>;
 }
 
-impl Env<Sampled> {
-    pub fn effect<E: Effect>(&mut self, request: &E::Request) -> impl Future<Output = Result<E::Reply, EffectError>>;
-    pub fn now(&mut self) -> impl Future<Output = Result<u64, EffectError>>; // wall time, Unix-epoch millis
-    pub fn sleep_until(&mut self, deadline_millis: u64) -> impl Future<Output = Result<u64, EffectError>>;
+impl<Effects: EffectSet> Env<Sampled<Effects>> {
+    pub fn effect<E: Effect, I>(&mut self, request: &E::Request) -> impl Future<Output = Result<E::Reply, EffectError>>
+    where
+        Effects: ListsEffect<E, I>;
+    pub fn now<I>(&mut self) -> impl Future<Output = Result<u64, EffectError>>
+    where
+        Effects: ListsEffect<ClockNow, I>; // wall time, Unix-epoch millis
+    pub fn sleep_until<I>(&mut self, deadline_millis: u64) -> impl Future<Output = Result<u64, EffectError>>
+    where
+        Effects: ListsEffect<ClockUntil, I>;
 }
 ```
 
 - `effect` encodes the request as an `EffectCall { kind_key, kind_id, payload }`, yields `Step::Effect`, and on `ResumeInput::EffectReply` checks the reply's `kind_key` **and** `kind_id` against `E::Reply` before decoding it. `EffectError` is `Encode`, `Decode`, `ReplyKind`, or `Unanswered`, and converts into `FaultError`.
+- Effect capability crates define extension traits gated by `ListsEffect` (e.g. `impl<E: ListsEffect<HttpsRequest, I>, I> HttpsEnv<I> for Env<Sampled<E>>`).
+- `ProgramRun` independently enforces `declared.effects.contains(&call.kind_key)` on both the inline clock fast path and the capability relay path, faulting undeclared calls with `FaultReason::DisallowedEffect` without invoking any handler.
 - Kinds cross by id, so a host serves effects whose kinds it was never built with.
 
 #### The driver's own `Clock`

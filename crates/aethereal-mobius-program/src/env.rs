@@ -47,13 +47,31 @@ use core::marker::PhantomData;
 /// }
 /// ```
 ///
-/// A sampled one does:
+/// A sampled program calling an effect it did not declare in `Sampled<Effects>` does not build either:
+///
+/// ```compile_fail,E0277
+/// use aethereal_mobius_program::{EffectError, Env, Sampled};
+///
+/// async fn undeclared_now(env: &mut Env<Sampled>) -> Result<u64, EffectError> {
+///     env.now().await
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use aethereal_mobius_program::{ClockNow, EffectError, Env, Sampled};
+///
+/// async fn undeclared_sleep(env: &mut Env<Sampled<(ClockNow,)>>) -> Result<u64, EffectError> {
+///     env.sleep_until(1_000).await
+/// }
+/// ```
+///
+/// A sampled program declaring the effects it calls builds:
 ///
 /// ```rust
-/// use aethereal_mobius_program::{ClockNow, ClockTime, EffectError, Env, Sampled};
+/// use aethereal_mobius_program::{ClockNow, ClockTime, ClockUntil, EffectError, Env, Sampled};
 ///
-/// async fn ask(env: &mut Env<Sampled>) -> Result<(ClockTime, u64), EffectError> {
-///     let time = env.effect::<ClockNow>(&ClockNow).await?;
+/// async fn ask(env: &mut Env<Sampled<(ClockNow, ClockUntil)>>) -> Result<(ClockTime, u64), EffectError> {
+///     let time = env.effect::<ClockNow, _>(&ClockNow).await?;
 ///     let woke = env.sleep_until(time.millis + 10).await?;
 ///     Ok((time, woke))
 /// }

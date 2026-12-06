@@ -1,21 +1,28 @@
 //! The manifest as a bundle's constant writes it, and as a host reads it back.
 
 use super::*;
-use crate::samples::{Double, Doubled, SumAll, custom, module};
+use crate::samples::{Clocked, Double, Doubled, SumAll, custom, module};
 use crate::section::{self, Declared};
-use aethereal_data::{KindId, to_bytes};
+use crate::{ClockNow, ClockUntil};
+use aethereal_data::{Kind, KindId, to_bytes};
 use alloc::vec;
 
-crate::bundle!(Double, SumAll);
+crate::bundle!(Double, SumAll, Clocked);
 
-const PROGRAMS: &[&Declared] = &[&Declared::of::<Double>(), &Declared::of::<SumAll>()];
+const PROGRAMS: &[&Declared] = &[&Declared::of::<Double>(), &Declared::of::<SumAll>(), &Declared::of::<Clocked>()];
 const ROOM: usize = section::room(PROGRAMS);
 const LEN: usize = section::len::<ROOM>(PROGRAMS);
 const SECTION: [u8; LEN] = section::bytes::<LEN, ROOM>(PROGRAMS);
 
 /// The manifest of the sample bundle, as a native caller makes it from the programs' types.
 fn manifest() -> BundleManifest {
-    BundleManifest { programs: vec![ProgramManifest::of::<Double>(), ProgramManifest::of::<SumAll>()] }
+    BundleManifest {
+        programs: vec![
+            ProgramManifest::of::<Double>(),
+            ProgramManifest::of::<SumAll>(),
+            ProgramManifest::of::<Clocked>(),
+        ],
+    }
 }
 
 /// A module whose section is the manifest `manifest` encodes to.
@@ -40,7 +47,12 @@ fn a_modules_manifest_reads_back_and_finds_each_program() {
         panic!("the section reads back");
     };
     assert_eq!(read, manifest());
+    assert_eq!(read.program(&Double::NAME).map(|program| program.effects.as_slice()), Some(&[][..]));
     assert_eq!(read.program(&SumAll::NAME).map(|program| program.mode), Some(Mode::Sampled));
+    assert_eq!(
+        read.program(&Clocked::NAME).map(|program| program.effects.as_slice()),
+        Some(&[ClockNow::KEY, ClockUntil::KEY][..])
+    );
     assert_eq!(read.program(&ProgramName::new("absent")), None);
 }
 
@@ -52,7 +64,10 @@ fn a_manifest_misstating_a_kind_or_naming_a_program_twice_is_refused() {
     misstated.programs[0].input.kind_id = KindId::of::<Doubled>();
     let mut repeated = manifest();
     repeated.programs[1].name = Double::NAME;
+    let mut pure_with_effect = manifest();
+    pure_with_effect.programs[0].effects.push(ClockNow::KEY);
     assert_eq!(read_manifest(&module_of(&misstated)), Err(ManifestError::Misstated { program: Double::NAME }));
+    assert_eq!(read_manifest(&module_of(&pure_with_effect)), Err(ManifestError::Misstated { program: Double::NAME }));
     assert_eq!(read_manifest(&module_of(&repeated)), Err(ManifestError::Repeated { program: Double::NAME }));
     assert_eq!(read_manifest(&module(&[])), Err(ManifestError::Missing));
 }
