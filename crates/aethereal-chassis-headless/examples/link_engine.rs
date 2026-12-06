@@ -2,14 +2,14 @@
 //! and `actor_logs`, which reads what its actors logged (ADR-0044). Its tools are held by `Tools`, and the link hands
 //! them to the hub (ADR-0053). It dials the hub once, as it starts, with the token the hub minted for it, and ends when its link ends (ADR-0040).
 //!
-//! Its flags are the link's (`--hub`, `--port`, `--hub-token`, `--name`, `--most-bytes`) and the files' (`--assets`,
-//! `--readers`); any field is also set by its section and name, `--set tools.most_tools=64`, and
-//! by the environment, `AETHEREAL_ENGINE_ASSETS=DIR`. `--hub-token` is required: an engine started without it fails
-//! as it begins.
+//! Its flags are the link's (`--link.hub`, `--link.port`, `--link.hub-token`, `--link.name`, `--link.most-bytes`)
+//! and the files' (`--files.assets`, `--files.readers`); any field is also set by its section and name, `--set
+//! tools.most_tools=64`, and by the environment, `AETHEREAL_ENGINE_FILES_ASSETS=DIR`. `--link.hub-token` is required:
+//! an engine started without it fails as it begins.
 //!
 //! With a hub from the `aethereal-hub` crate running, ask its `mint_token` tool for a token, which answers the
 //! arguments to start this engine with, then run `cargo run --release -p aethereal-chassis-headless --example
-//! link_engine -- <those arguments> --name scene --assets DIR`.
+//! link_engine -- <those arguments> --link.name scene --files.assets DIR`.
 
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::native::{Launched, NativeLayers};

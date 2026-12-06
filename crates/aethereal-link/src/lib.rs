@@ -4,9 +4,9 @@
 //! In an engine, the tools are held by [`Tools`], the [`Holder`] every engine lists, which any actor may [`Offer`]
 //! tools at its typed path, `path::<Tools>(())`, as it would `Mcp` in a hub (ADR-0053). [`Link`] subscribes to it,
 //! hands its hub each set it hears, and asks it for each call the hub sends. It dials its hub once, as it begins, with
-//! the [`Token`] its hub minted for it, its required setting `--hub-token`, and ends its program when the link ends:
-//! no engine outlives its link. A trusted engine's link carries chat as well (ADR-0057): an actor of the engine, the
-//! dev overlay's chat relay in an engine that lists one, [`Listen`]s to what the hub shows it of the sessions, and
+//! the [`Token`] its hub minted for it, its required setting `--link.hub-token`, and ends its program when the link
+//! ends: no engine outlives its link. A trusted engine's link carries chat as well (ADR-0057): an actor of the engine,
+//! the dev overlay's chat relay in an engine that lists one, [`Listen`]s to what the hub shows it of the sessions, and
 //! tells `Link` the sessions' `Chat` its owner did, which it writes up.
 //!
 //! In a hub, [`Engines`] listens for engines, mints the tokens they link with, and keeps an [`Engine`] beneath itself

@@ -19,7 +19,7 @@ use crate::{Bare, Decode, Encode, Kind};
 /// #[settings]
 /// struct EngineSettings {
 ///     /// The threads that run a step.
-///     #[flag(long = "workers", short = 'w')]
+///     #[flag(long = "workers")]
 ///     workers: u32,
 /// }
 ///
@@ -66,6 +66,21 @@ use crate::{Bare, Decode, Encode, Kind};
 ///     workers: u32,
 /// }
 /// ```
+///
+/// A setting suggests no short letter: its flag is named within its section, `--engine.workers`, so no two sections'
+/// flags collide, and a short letter is a top-level name only the program gives (ADR-0028).
+///
+/// ```compile_fail
+/// use aethereal_data::Plain;
+///
+/// #[derive(Plain, Default)]
+/// #[kind(name = "example.engine.settings")]
+/// #[settings]
+/// struct EngineSettings {
+///     #[flag(short = 'w')]
+///     workers: u32,
+/// }
+/// ```
 pub trait Settings: Kind + Encode<Bare> + Decode<Bare> + 'static {
     /// Each named field, in declared order, with its doc comment and the flag it suggests.
     const FIELDS: &'static [Declared];
@@ -106,7 +121,8 @@ pub enum Suggested {
         /// The flag's name, without the dashes.
         long: &'static str,
     },
-    /// A long flag and a short one, `--workers` and `-w`.
+    /// A long flag and a short one, `--full` and `-f`. Only a tool's input declares it; the derive refuses a short
+    /// letter on a settings kind.
     LongAndShort {
         /// The long flag's name, without the dashes.
         long: &'static str,

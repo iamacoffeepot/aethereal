@@ -59,7 +59,7 @@ pub struct LinkSettings {
     pub hub: String,                 // the hub's host
     pub port: u16,                   // the hub's link port
     pub name: String,                // what the hub shows the agent; not an identity
-    pub token: Vec<u8>,              // `--hub-token`, the token the hub minted for this engine; required (ADR-0040)
+    pub token: Vec<u8>,              // `--link.hub-token`, the token the hub minted for this engine; required (ADR-0040)
     pub most_bytes: u32,             // a frame's limit, each way
     pub build: String,               // reported in `Hello`; empty when the program reports none
     pub optional: bool,              // set by a standalone application's program, never a flag; `false` by default
@@ -169,4 +169,4 @@ Every engine links with a token the hub minted for it, spawned or started by han
 - **The token in a file or on stdin.** It keeps the token out of the process list. A token good for one `Hello` is worth nothing once used, so its arguments carry it.
 - **`call_tool`'s `input` as a JSON string.** It needs no new shape, but the agent would write JSON escaped inside JSON, and the hub would have to parse a string that its schema says nothing about.
 - **A standalone application lists no `Link`, and a linked build of it lists one.** Two programs for one application, and the one a person starts by hand could never be spawned or linked. One program with an optional link boots alone and links when it is given a token.
-- **`optional` as a flag** (`--hub-optional`). Any engine's command line could then make it outlive its hub, which ADR-0040 rules out. Whether an application runs whole without a hub is its program's to know, so its program says it.
+- **`optional` as a flag** (`--link.optional`). Any engine's command line could then make it outlive its hub, which ADR-0040 rules out. Whether an application runs whole without a hub is its program's to know, so its program says it.

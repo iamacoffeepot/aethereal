@@ -53,7 +53,7 @@ impl Overlay {
         self.push(path, value)
     }
 
-    /// Sets a switch's field on, as the flag alone does, or off, as `--no-<name>` does.
+    /// Sets a switch's field on, as the flag alone does, or off, as its negated name, `--engine.no-fused`, does.
     pub fn switch(&mut self, flag: &Flag, on: bool) -> Result<(), ConfigError> {
         let path = flag.steps();
         self.push(path, Ok(Json::Leaf(Leaf::Boolean(on))))

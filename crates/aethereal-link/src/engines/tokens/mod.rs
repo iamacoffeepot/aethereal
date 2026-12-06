@@ -28,9 +28,9 @@ pub struct MintFor {
     pub by: Caller,
 }
 
-/// A token minted for an engine started outside the hub, and exactly what to start that engine with: `--hub`, the
-/// host engines dial, `--port`, the port the hub listens on, and `--hub-token`, the token. It is good for one link,
-/// within the hub's `token_within_millis`.
+/// A token minted for an engine started outside the hub, and exactly what to start that engine with: `--link.hub`, the
+/// host engines dial, `--link.port`, the port the hub listens on, and `--link.hub-token`, the token. It is good for one
+/// link, within the hub's `token_within_millis`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.link.minted")]
 pub struct Minted {

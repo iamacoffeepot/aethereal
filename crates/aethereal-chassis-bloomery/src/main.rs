@@ -3,7 +3,7 @@
 //! requests take form as (`Board`), and the hotel desk (`Top`) (ADR-0054).
 //!
 //! It runs standalone: started with no hub flags, it opens and runs whole on its own, its link to a hub optional and
-//! dialing nothing (ADR-0038). Given `--hub-token`, it links to a hub as every engine does, and ends with its link:
+//! dialing nothing (ADR-0038). Given `--link.hub-token`, it links to a hub as every engine does, and ends with its link:
 //! spawn it through the hub's `spawn_engine`, so it links as a trusted engine with a `Code` directory of its own for
 //! `place_modules`, or start it by hand with the arguments the hub's `mint_token` answers. `--size 1280x720` sizes its
 //! window, `--mode` shows it so as it opens, and `--title` names it; `--help` lists every flag it reads.
@@ -11,28 +11,35 @@
 //! Mobius runs embedded in its own process, needing no hub ([`mobius`](aethereal_chassis_bloomery::mobius)): over its
 //! TCP capability, TLS, HTTP, and secrets, then the journal, the program driver, the reactors, and the outbound HTTPS
 //! effects. Its journal and view snapshots are kept in Bloomery's per-user data directory (on Linux
-//! `$XDG_DATA_HOME/bloomery`), which `--journal-root` and `--view-snapshot-dir` move; its secrets vault is kept only
-//! where `--vault-path` names one, sealed by the key `--kek-file` names. The driver's and the reactors' flags of the
-//! same names are prefixed with their sections, as `--driver-max-wasm-stack-bytes`.
+//! `$XDG_DATA_HOME/bloomery`), which `--journal.root` and `--reactors.view-snapshot-dir` move; its secrets vault is
+//! kept only where `--secrets.vault-path` names one, sealed by the key `--secrets.kek-file` names. Each root's flags are
+//! named within its section, as `--driver.max-wasm-stack-bytes` and `--reactors.max-wasm-stack-bytes` (ADR-0028).
 
 #![allow(clippy::print_stdout, clippy::print_stderr)] // A binary prints how it ended.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use aethereal_actor::{Prepare, Render, Sleep, Tick};
-    use aethereal_chassis_bloomery::mobius::{Mobius, MobiusSettings};
+    use aethereal_chassis_bloomery::mobius::MobiusSettings;
     use aethereal_chassis_bloomery::{Desk, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
     use aethereal_chassis_headless::Exit;
     use aethereal_chassis_headless::guest::Runtime;
     use aethereal_chassis_headless::native::{Launched, NativeLayers};
     use aethereal_files::Files;
+    use aethereal_http::Http;
     use aethereal_library::{Library, LibraryTool};
     use aethereal_link::{Link, LinkSettings};
+    use aethereal_mobius_effects::https::HttpsEffects;
+    use aethereal_mobius_journal::Journal;
+    use aethereal_mobius_program::Driver;
+    use aethereal_mobius_reactor::Reactors;
     use aethereal_pace::{PaceTool, Pacer};
     use aethereal_render::{CaptureTool, RecordTool, Renderer, StatsTool, TargetTool};
+    use aethereal_secrets::Secrets;
     use aethereal_substrate::{EngineSettings, Host};
     use aethereal_tcp::Tcp;
+    use aethereal_tls::Tls;
     use aethereal_tools::{LogsTool, Toolbox, Tools};
     use aethereal_ui::CorkBoard;
     use aethereal_window::{InputTool, Mode, ReadClipboard, WindowTool, Windows, WriteClipboard};
@@ -83,6 +90,7 @@ mod native {
             ..Default::default()
         };
         let window = WindowSettings { title: String::from(TITLE), size: [1280, 720], mode: Mode::Windowed };
+        let mobius = MobiusSettings::of_this_user();
 
         Ok(Desktop::program()
             .with_cycle::<(Tick, Prepare, Render)>()
@@ -96,7 +104,13 @@ mod native {
             .root::<Library>()
             .root::<Tools>()
             .root::<Tcp>()
-            .with_mobius(MobiusSettings::of_this_user())
+            .root::<Tls>()
+            .root::<Http>()
+            .root::<Secrets>()
+            .root_with::<Journal>(mobius.journal)
+            .root::<Driver>()
+            .root_with::<Reactors>(mobius.reactors)
+            .root::<HttpsEffects>()
             .root_with::<Link>(link)
             .root::<CorkBoard<(VoidBackdrop, Desk)>>()
             .root::<Toolbox<

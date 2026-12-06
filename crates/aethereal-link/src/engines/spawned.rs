@@ -11,7 +11,8 @@ use core::mem;
 use core::time::Duration;
 
 /// What a spawn is made from: the binary to launch, the arguments to start it with, the agent's then the link's own
-/// (`--hub`, `--port`, `--hub-token`), to which the spawn adds `--code`, and how long its program is given to link.
+/// (`--link.hub`, `--link.port`, `--link.hub-token`), to which the spawn adds `--files.code`, and how long its program
+/// is given to link.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.link.spawned_config")]
 pub struct SpawnedConfig {
@@ -70,11 +71,11 @@ enum Stage {
 }
 
 /// One engine the hub spawned, beneath `Engines`, keyed by `Engines`' count of spawns (ADR-0040). As it begins it asks
-/// the store to [`Launch`] its binary, so the build is held for as long as it lives, then tells `Engines` the build
-/// it [`Runs`], and asks `Processes` to [`Start`] the launch copy with its arguments, then `--code` naming the launch's
-/// `Code`, naming itself to be told how the program exited. A flag given twice takes the last, so the engine reads the
-/// `Code` the store made for it whatever the agent's arguments say. Once its engine has linked, `Engines` asks it to
-/// [`PlaceModules`] there, which it asks of the store under its launch.
+/// the store to [`Launch`] its binary, so the build is held for as long as it lives, then tells `Engines` the build it
+/// [`Runs`], and asks `Processes` to [`Start`] the launch copy with its arguments, then `--files.code` naming the
+/// launch's `Code`, naming itself to be told how the program exited. A flag given twice takes the last, so the engine
+/// reads the `Code` the store made for it whatever the agent's arguments say. Once its engine has linked, `Engines`
+/// asks it to [`PlaceModules`] there, which it asks of the store under its launch.
 ///
 /// It tells `Engines` the [`Spawn`] once, as soon as it is known: `Linked` when `Engines` tells it the engine's id,
 /// `Exited` when the program ends before that, `Unlinked` when it has not linked within `link_within_millis`, its
@@ -121,7 +122,7 @@ impl Spawned {
             }
         };
         self.stage = Stage::Booting { link_within_millis, launch };
-        args.extend([text!("--code"), code]);
+        args.extend([text!("--files.code"), code]);
         turn.to(turn.parent()).send(&Runs { hash })?;
         let start = Start {
             program,

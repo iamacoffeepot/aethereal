@@ -1,13 +1,13 @@
 //! A ring of triangles in a window, turning, following the pointer, and turning the other way while a key is held,
 //! with the frames it was handed timed.
 //!
-//! Run with `cargo run --release -p aethereal-chassis-desktop --example window -- --runs for:3`. With `--runs for:N`
-//! the program quits itself after N seconds, and prints the time between the frames it was handed, from one `Tick` to
-//! the next, as `key=value` in milliseconds: their mean, median, 99th percentile, and longest. With `--runs forever`,
-//! as without it, it runs until its window is closed or Escape is pressed. `--size 1280x720` sizes its window, and
-//! `--mode fullscreen` or `--mode maximized` shows it so as it opens. Each key, button, and turn of the wheel it hears
-//! is printed as it comes, and each resize and mode. `--help` lists every flag the program reads, each also read from
-//! its `WINDOW_` variable.
+//! Run with `cargo run --release -p aethereal-chassis-desktop --example window -- --scene.runs for:3`. With
+//! `--scene.runs for:N` the program quits itself after N seconds, and prints the time between the frames it was handed,
+//! from one `Tick` to the next, as `key=value` in milliseconds: their mean, median, 99th percentile, and longest. With
+//! `--scene.runs forever`, as without it, it runs until its window is closed or Escape is pressed. `--size 1280x720`
+//! sizes its window, and `--mode fullscreen` or `--mode maximized` shows it so as it opens. Each key, button, and turn
+//! of the wheel it hears is printed as it comes, and each resize and mode. `--help` lists every flag the program reads,
+//! each also read from its `WINDOW_` variable.
 
 #![allow(clippy::print_stdout, clippy::print_stderr)] // An example prints what it heard and how its frames were paced.
 

@@ -18,7 +18,7 @@ pub const RUNNING: &str = "running";
 #[settings]
 pub struct EngineSettings {
     /// The threads that run a step, the host's own among them.
-    #[flag(long = "workers", short = 'w')]
+    #[flag]
     pub workers: NonZeroU32,
     /// The parts the engine's views are kept in, rounded up to a power of two.
     #[flag]

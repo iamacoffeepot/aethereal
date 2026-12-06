@@ -13,21 +13,22 @@ cargo build --release -p aethereal-hub
 ./target/release/aethereal-hub --link-port 8892 --root store
 ```
 
-Every setting in `aethereal-hub` can be set by flag, by `--set <section>.<field>=<value>`, or by environment variable
-prefixed with `AETHEREAL_HUB_` (for example `AETHEREAL_HUB_LINK_PORT=8892`). Run `aethereal-hub --help` for the full
+Every setting in `aethereal-hub` can be set by flag, named within its section (`--engines.most-calls`) or by a bare
+name the hub gives it (`--link-port`, `--root`), by `--set <section>.<field>=<value>`, or by environment variable
+prefixed with `AETHEREAL_HUB_` (for example `AETHEREAL_HUB_LINK_PORT=8892`, `AETHEREAL_HUB_ENGINES_MOST_CALLS=8`). Run `aethereal-hub --help` for the full
 flag list.
 
 ## 2. Mint a token (or spawn from the store)
 
 Every engine must present a single-use 16-byte token in its `Up::Hello` frame (ADR-0040):
 
-- **Started by hand**: call the hub's `mint_token` MCP tool. It returns the exact `--hub`, `--port`, and `--hub-token`
-  arguments to pass to your engine (valid for `engines.token_within_millis`, 10 minutes by default, and consumed on the
+- **Started by hand**: call the hub's `mint_token` MCP tool. It returns the exact `--link.hub`, `--link.port`, and
+  `--link.hub-token` arguments to pass to your engine (valid for `engines.token_within_millis`, 10 minutes by default, and consumed on the
   first `Hello`).
 - **Spawned by the hub**: check the engine binary into the hub's store with `check_in`, then call `spawn_engine`. The
-  hub mints a token internally and passes it to the child process.
+  hub mints a token internally and passes it to the child process, with `--files.code` naming the engine's `Code`.
 
-An engine started without `--hub-token` fails during bootstrap (`NoToken`). When the link drops, `Link` ends the
+An engine started without `--link.hub-token` fails during bootstrap (`NoToken`). When the link drops, `Link` ends the
 program: no linked engine outlives its link.
 
 ## 3. Limits both sides must share
@@ -38,7 +39,7 @@ frame limit:
 
 | Setting | Hub flag / key | Engine flag / key | Rule |
 | --- | --- | --- | --- |
-| Frame limit | `--link-most-bytes` (`engines.most_bytes`, default 1 MiB) | `--most-bytes` (`link.most_bytes`, default 1 MiB) | Match both sides. Raise both (e.g. `16777216` for 16 MiB) when returning large PNGs from `capture_frame`. |
+| Frame limit | `--link-most-bytes` (`engines.most_bytes`, default 1 MiB) | `--link.most-bytes` (`link.most_bytes`, default 1 MiB) | Match both sides. Raise both (e.g. `16777216` for 16 MiB) when returning large PNGs from `capture_frame`. |
 | Turn read limit | `--set engine.read_limit=N` | `EngineSettings::read_limit` (`--set engine.read_limit=N`) | Must be `>= most_bytes` on both sides, or bootstrap fails with `ReadLimitTooLow`. |
 | Blob budget | `--set engine.blob_bytes=N` | `EngineSettings::blob_bytes` (`--set engine.blob_bytes=N`) | Must be `>= most_bytes` on both sides, or bootstrap fails with `BlobBytesTooLow`. |
 | Mail budget | `EngineSettings::mail_bytes` (16 MiB in `aethereal-hub`) | `EngineSettings::mail_bytes` | Large enough for queued mail and frames (e.g. `1 << 24`). |

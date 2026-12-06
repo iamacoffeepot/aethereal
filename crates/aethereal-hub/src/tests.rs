@@ -3,8 +3,8 @@ use aethereal_chassis_headless::native::{Invocation, Invoked, NativeLayers};
 
 #[test]
 fn the_hub_reads_its_sections_and_flags_with_no_two_of_one_name() {
-    // Catches a root listed here whose settings suggest a flag another listed root already suggests, left so: the hub
-    // would refuse to start, as it did when `Http` and `Docker` each suggested `--window`.
+    // Catches a bare name the hub gives one of its flags that another of its flags already has: the hub would refuse
+    // to start, as it did when `Http` and `Docker` each suggested `--window`, before sections named their flags.
     let invocation = Invocation::new([NAME], Vec::<(String, String)>::new());
 
     let read = hub().read(NAME, invocation);

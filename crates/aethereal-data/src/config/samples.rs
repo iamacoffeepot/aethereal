@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 #[settings]
 pub struct EngineSettings {
     /// The threads that run a step.
-    #[flag(long = "workers", short = 'w')]
+    #[flag(long = "workers")]
     pub workers: u32,
     /// The bytes one piece of mail may hold.
     pub mail_bytes: u64,

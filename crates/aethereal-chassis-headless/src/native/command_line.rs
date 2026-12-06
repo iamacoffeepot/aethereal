@@ -1,7 +1,7 @@
 //! The command line as a layer, read with `clap` from the program's flags, and the file it names (ADR-0028).
 
 use super::{COMMAND_LINE, FILE, NativeError, ProgramName};
-use aethereal_data::config::{Flag, FlagName, FlagTable, Form, Overlay, Parts};
+use aethereal_data::config::{Flag, FlagName, FlagTable, Overlay, Parts};
 use clap::error::ErrorKind;
 use clap::parser::ValueSource;
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
@@ -43,7 +43,7 @@ pub(super) enum Asked {
 enum Given<'matches> {
     /// A flag and the text given it.
     Value(&'matches Flag, &'matches str),
-    /// A switch, turned on by its flag or off by `--no-<name>`.
+    /// A switch, turned on by its flag or off by its negated name, `--engine.no-fused`.
     Switch(&'matches Flag, bool),
     /// `--set path=value`.
     Set(&'matches str),
@@ -131,18 +131,21 @@ fn command(name: &ProgramName, table: &FlagTable) -> Command {
 
     table.flags().iter().fold(command, |command, flag| {
         let help = format!("{} [env: {}]", flag.doc(), name.variable(flag));
-        let named = Arg::new(String::from(flag.long())).long(String::from(flag.long())).short(flag.short()).help(help);
-        let switch = flag.form() == &Form::Switch;
-        if !switch {
+        let named = Arg::new(String::from(flag.long()))
+            .long(String::from(flag.long()))
+            .short(flag.short())
+            .help(help)
+            .help_heading(flag.section());
+        let Some(negated) = flag.negated() else {
             return command.arg(named.action(ArgAction::Set).allow_negative_numbers(true));
-        }
+        };
 
-        let negated = format!("no-{}", flag.long());
         let off = Arg::new(negated.clone())
             .long(negated.clone())
             .action(ArgAction::SetTrue)
             .overrides_with(String::from(flag.long()))
-            .help(format!("Turns --{} off", flag.long()));
+            .help(format!("Turns --{} off", flag.long()))
+            .help_heading(flag.section());
         command.arg(named.action(ArgAction::SetTrue).overrides_with(negated)).arg(off)
     })
 }
@@ -151,9 +154,7 @@ fn command(name: &ProgramName, table: &FlagTable) -> Command {
 fn given<'matches>(table: &'matches FlagTable, matches: &'matches ArgMatches) -> Vec<Given<'matches>> {
     let mut given: Vec<(usize, Given<'matches>)> = Vec::new();
     for flag in table.flags() {
-        let switch = flag.form() == &Form::Switch;
-        if switch {
-            let negated = format!("no-{}", flag.long());
+        if let Some(negated) = flag.negated() {
             given.extend(typed(matches, flag.long()).map(|index| (index, Given::Switch(flag, true))));
             given.extend(typed(matches, &negated).map(|index| (index, Given::Switch(flag, false))));
             continue;

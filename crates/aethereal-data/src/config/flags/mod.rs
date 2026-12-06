@@ -1,4 +1,5 @@
-//! A program's flags: what each section's settings kind suggests, as the program changes it (ADR-0028).
+//! A program's flags: what each section's settings kind suggests, named within its section, as the program changes
+//! it (ADR-0028).
 
 mod table;
 
@@ -11,7 +12,8 @@ use super::place::Place;
 use super::{Field, FlagError, FlagName, Parts, Settings, Suggested};
 use crate::field::Within;
 use crate::{JsonPath, KindName};
-use alloc::string::{String, ToString};
+use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The field a change names, in each section read as its handle's settings kind.
@@ -66,6 +68,11 @@ enum Change {
 /// The flags each section's settings kind suggests for its fields, as the program renames, hides, and adds to them
 /// (ADR-0028).
 ///
+/// A suggested flag is named within its section, `--<section>.<name>`: `--engine.workers` for the `workers` the
+/// section `engine` suggests. Sections' names are one of each in a program, so no two sections' suggestions collide,
+/// and a section suggests no short letter. A name the program gives, by a rename or a flag of its own, is taken as it
+/// is written, bare (`--workers`, `-w`) or dotted, and is refused only when it collides or is no flag's name.
+///
 /// A handle names its field in each section read as its kind, so a change made through it applies to each.
 ///
 /// ```
@@ -77,14 +84,16 @@ enum Change {
 /// #[settings]
 /// struct EngineSettings {
 ///     /// The threads that run a step.
-///     #[flag(long = "workers", short = 'w')]
+///     #[flag(long = "workers")]
 ///     workers: u32,
 /// }
 ///
 /// let parts = Parts::new().with::<EngineSettings>("engine")?;
+/// let suggested = Flags::of(&parts).finish()?;
 /// let table = Flags::of(&parts).rename(EngineSettings::WORKERS, "threads").finish()?;
+/// assert!(suggested.long("engine.workers").is_some());
 /// assert!(table.long("threads").is_some());
-/// assert!(table.long("workers").is_none());
+/// assert!(table.long("engine.workers").is_none());
 /// # Ok::<(), Box<dyn core::error::Error>>(())
 /// ```
 pub struct Flags<'parts> {
@@ -99,7 +108,8 @@ impl<'parts> Flags<'parts> {
         Self { parts, changes: Vec::new() }
     }
 
-    /// The flag of `field` renamed `long`.
+    /// The flag of `field` renamed `long`, as it is written: `--workers` for `workers`, in place of the
+    /// `--engine.workers` its section suggests.
     #[must_use]
     pub fn rename<S: Settings, V>(mut self, field: Field<S, V>, long: &str) -> Self {
         let target = Target::of(self.parts, field);
@@ -123,9 +133,9 @@ impl<'parts> Flags<'parts> {
         self
     }
 
-    /// The table, refusing a field a settings kind declares filled by position, a change to a field of a settings
-    /// kind no section is read as, a rename or a hide of a field that has no flag, and two flags left of one name,
-    /// naming both fields.
+    /// The table, refusing a field a settings kind declares filled by position or with a short letter, a change to
+    /// a field of a settings kind no section is read as, a rename or a hide of a field that has no flag, a name no
+    /// one could type as a flag's, and two flags left of one name, naming both fields.
     ///
     /// # Errors
     ///
@@ -141,15 +151,15 @@ impl<'parts> Flags<'parts> {
         for (section, fields) in self.parts.declared() {
             for declared in fields {
                 let path = FieldPath::new(section, Within::Section, declared.name);
-                let (long, short) = match declared.flag {
+                let long = match declared.flag {
                     Suggested::NoFlag => continue,
-                    Suggested::Long { long } => (long, None),
-                    Suggested::LongAndShort { long, short } => (long, Some(short)),
+                    Suggested::Long { long } => long,
+                    Suggested::LongAndShort { .. } => return Err(FlagError::Short { field: path.path() }),
                     Suggested::Position => return Err(FlagError::Positional { field: path.path() }),
                 };
                 let form = form_of(&path);
-                let long = String::from(long);
-                flags.push(Flag { long, short, path, doc: declared.doc, form });
+                let long = format!("{section}.{long}");
+                flags.push(Flag { long, short: None, path, doc: declared.doc, form });
             }
         }
 
@@ -180,6 +190,7 @@ impl<'parts> Flags<'parts> {
             }
         }
 
+        refuse_malformed(&flags)?;
         refuse_collisions(&flags)?;
         Ok(FlagTable { flags })
     }
@@ -199,7 +210,33 @@ impl<'parts> Flags<'parts> {
     }
 }
 
-/// Refuses the first two flags of one name, a switch's `no-<name>` among the names, in the table's order.
+/// Refuses the first flag whose long name is not segments joined by `.`, each ASCII letters, digits, `-` and `_`
+/// beginning with a letter or digit, or whose short letter is not an ASCII letter or digit.
+fn refuse_malformed(flags: &[Flag]) -> Result<(), FlagError> {
+    for flag in flags {
+        let long = flag.long.split('.').all(is_segment);
+        if !long {
+            return Err(FlagError::Malformed { name: FlagName::Long(flag.long.clone()), field: flag.path() });
+        }
+        let Some(letter) = flag.short else {
+            continue;
+        };
+        if !letter.is_ascii_alphanumeric() {
+            return Err(FlagError::Malformed { name: FlagName::Short(letter), field: flag.path() });
+        }
+    }
+
+    Ok(())
+}
+
+/// Whether `segment` is one segment of a long name: ASCII letters, digits, `-` and `_`, a letter or digit first.
+fn is_segment(segment: &str) -> bool {
+    let begun = segment.starts_with(|first: char| first.is_ascii_alphanumeric());
+    let worded = segment.chars().all(|character| character.is_ascii_alphanumeric() || "-_".contains(character));
+    begun && worded
+}
+
+/// Refuses the first two flags of one name, a switch's negated name among the names, in the table's order.
 fn refuse_collisions(flags: &[Flag]) -> Result<(), FlagError> {
     let mut names: Vec<(FlagName, &Flag)> = Vec::new();
     for flag in flags {
@@ -207,9 +244,7 @@ fn refuse_collisions(flags: &[Flag]) -> Result<(), FlagError> {
         if let Some(letter) = flag.short {
             names.push((FlagName::Short(letter), flag));
         }
-        let switch = flag.is_switch();
-        if switch {
-            let negated = "no-".to_string() + &flag.long;
+        if let Some(negated) = flag.negated() {
             names.push((FlagName::Long(negated), flag));
         }
     }
@@ -247,47 +282,88 @@ mod tests {
     }
 
     #[test]
-    fn a_collision_is_refused_naming_both_fields_and_a_rename_clears_it() -> Outcome {
-        // Catches a table where one of two flags of one name silently wins, and a rename that leaves the old name.
+    fn a_suggested_flag_is_named_within_its_section_so_two_sections_do_not_collide() -> Outcome {
+        // Catches a suggestion left bare, which two sections suggesting one name, as the engine's and the pool's
+        // `workers` are, would collide on, and a suggestion given a short letter only the program gives.
         let parts = parts()?;
 
-        let left = Flags::of(&parts).finish().err();
-        let renamed = Flags::of(&parts).rename(PoolSettings::WORKERS, "pool-workers").finish()?;
+        let table = Flags::of(&parts).finish()?;
 
+        let set = |name: &str| match table.long(name) {
+            Some(Named::Flag(flag)) => Some((flag.path(), flag.section(), flag.short())),
+            _ => None,
+        };
+        assert_eq!(set("engine.workers"), Some((path("engine", "workers"), "engine", None)));
+        assert_eq!(set("pool.workers"), Some((path("pool", "workers"), "pool", None)));
+        assert_eq!(table.long("workers"), None);
+        assert_eq!(table.flags().len(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_the_program_gives_is_taken_as_written_and_refused_when_two_share_it() -> Outcome {
+        // Catches a renamed flag qualified by its section as a suggestion is, so a program could not give a bare
+        // `--workers`, and a table where one of two flags the program left of one name silently wins.
+        let parts = parts()?;
+
+        let renamed = Flags::of(&parts).rename(EngineSettings::WORKERS, "workers").finish()?;
+        let both = Flags::of(&parts)
+            .rename(EngineSettings::WORKERS, "workers")
+            .rename(PoolSettings::WORKERS, "workers")
+            .finish()
+            .err();
+
+        let engine =
+            renamed.long("workers").map(|named| matches!(named, Named::Flag(flag) if flag.section() == "engine"));
+        assert_eq!(engine, Some(true));
+        assert_eq!(renamed.long("engine.workers"), None);
         let name = FlagName::Long(String::from("workers"));
         let collision =
             FlagError::Collision { name, first: path("engine", "workers"), second: path("pool", "workers") };
-        assert_eq!(left, Some(collision));
-        let pool = renamed
-            .long("pool-workers")
-            .map(|named| matches!(named, Named::Flag(flag) if flag.path() == path("pool", "workers")));
-        assert_eq!(pool, Some(true));
-        let engine = renamed.short('w').map(|flag| (flag.path(), flag.doc()));
-        assert_eq!(engine, Some((path("engine", "workers"), "The threads that run a step.")));
+        assert_eq!(both, Some(collision));
         Ok(())
     }
 
     #[test]
     fn a_switch_negation_and_a_short_letter_collide_too() -> Outcome {
-        // Catches a collision check that compares only long names, missing `-w` twice and `--no-fused` beside a
-        // flag of that name.
+        // Catches a collision check that compares only long names, missing `-w` twice and `--engine.no-fused` beside
+        // a flag of that name.
         let parts = parts()?;
 
         let short =
-            Flags::of(&parts).hide(PoolSettings::WORKERS).flag("pool", 'w', PoolSettings::WORKERS).finish().err();
-        let negated =
-            Flags::of(&parts).hide(PoolSettings::WORKERS).flag("no-fused", 'n', PoolSettings::WORKERS).finish().err();
+            Flags::of(&parts).flag("threads", 'w', EngineSettings::WORKERS).flag("pool", 'w', PoolSettings::WORKERS);
+        let negated = Flags::of(&parts).flag("engine.no-fused", 'n', PoolSettings::WORKERS);
 
         let letter = FlagError::Collision {
             name: FlagName::Short('w'),
             first: path("engine", "workers"),
             second: path("pool", "workers"),
         };
-        let no_fused = FlagName::Long(String::from("no-fused"));
+        let no_fused = FlagName::Long(String::from("engine.no-fused"));
         let switch =
             FlagError::Collision { name: no_fused, first: path("engine", "fused"), second: path("pool", "workers") };
-        assert_eq!(short, Some(letter));
-        assert_eq!(negated, Some(switch));
+        assert_eq!(short.finish().err(), Some(letter));
+        assert_eq!(negated.finish().err(), Some(switch));
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_no_one_could_type_as_a_flag_is_refused() -> Outcome {
+        // Catches an empty segment, a dot at either end, a segment `clap` would read as another flag, or a short
+        // letter that is no letter, taken into the table, where the command line could never set its field.
+        let parts = parts()?;
+        let renamed = |long: &str| Flags::of(&parts).rename(PoolSettings::WORKERS, long).finish().err();
+
+        let lettered = Flags::of(&parts).flag("threads", '-', PoolSettings::WORKERS).finish().err();
+
+        for long in ["", ".workers", "pool.", "pool..workers", "-workers", "pool.-workers", "pool workers"] {
+            let malformed =
+                FlagError::Malformed { name: FlagName::Long(String::from(long)), field: path("pool", "workers") };
+            assert_eq!(renamed(long), Some(malformed), "{long:?}");
+        }
+        assert_eq!(renamed("pool.max_threads-2"), None);
+        let letter = FlagError::Malformed { name: FlagName::Short('-'), field: path("pool", "workers") };
+        assert_eq!(lettered, Some(letter));
         Ok(())
     }
 
@@ -306,12 +382,14 @@ mod tests {
     }
 
     #[test]
-    fn no_turns_a_switch_off() -> Outcome {
-        // Catches `--no-<name>` that names nothing, or sets the switch on.
+    fn no_before_a_switch_s_last_segment_turns_it_off() -> Outcome {
+        // Catches a negation that names nothing, sets the switch on, is put before the section instead of within it,
+        // or is offered for a flag that is no switch; and a renamed switch whose negation keeps the old name.
         let parts = Parts::new().with::<EngineSettings>("engine")?.with::<WindowsSettings>("windows")?;
         let table = Flags::of(&parts).finish()?;
-        let Some(Named::Negated(fused)) = table.long("no-fused") else {
-            return Err("no-fused names the switch, negated".into());
+        let renamed = Flags::of(&parts).rename(EngineSettings::FUSED, "fused").finish()?;
+        let Some(Named::Negated(fused)) = table.long("engine.no-fused") else {
+            return Err("engine.no-fused names the switch, negated".into());
         };
         let mut command_line = Overlay::new("command line");
         command_line.switch(fused, false)?;
@@ -321,7 +399,10 @@ mod tests {
 
         let fused = configuration.take::<EngineSettings>("engine")?.fused;
         assert!(!fused);
-        assert_eq!(table.long("no-workers"), None);
+        assert_eq!(table.long("no-engine.fused"), None);
+        assert_eq!(table.long("engine.no-workers"), None);
+        assert!(matches!(renamed.long("no-fused"), Some(Named::Negated(flag)) if flag.section() == "engine"));
+        assert_eq!(renamed.long("engine.no-fused"), None);
         Ok(())
     }
 
@@ -331,18 +412,14 @@ mod tests {
         // section's flag in place.
         let parts = parts()?.with::<PoolSettings>("spare")?;
 
-        let left = Flags::of(&parts).finish().err();
+        let renamed = Flags::of(&parts).rename(PoolSettings::WORKERS, "threads").finish().err();
         let hidden = Flags::of(&parts).hide(PoolSettings::WORKERS).finish()?;
 
-        let name = FlagName::Long(String::from("workers"));
-        let collision =
-            FlagError::Collision { name, first: path("engine", "workers"), second: path("pool", "workers") };
-        assert_eq!(left, Some(collision));
-        let workers = hidden
-            .long("workers")
-            .map(|named| matches!(named, Named::Flag(flag) if flag.path() == path("engine", "workers")));
-        assert_eq!(workers, Some(true));
-        assert_eq!(hidden.flags().len(), 2);
+        let name = FlagName::Long(String::from("threads"));
+        let collision = FlagError::Collision { name, first: path("pool", "workers"), second: path("spare", "workers") };
+        assert_eq!(renamed, Some(collision));
+        let left: Vec<&str> = hidden.flags().iter().map(Flag::long).collect();
+        assert_eq!(left, ["engine.workers", "engine.fused"]);
         Ok(())
     }
 
@@ -355,6 +432,7 @@ mod tests {
         let windows = WindowsSettings(Vec::from([first.clone(), second]));
         let parts = Parts::new().with_defaults("windows", &windows)?;
         let table = Flags::of(&parts).flag("size", 's', Window::SIZE.in_element::<WindowsSettings>(1)).finish()?;
+        let sized = table.long("size").map(|named| matches!(named, Named::Flag(flag) if flag.section() == "windows"));
         let Some(size) = table.short('s') else {
             return Err("the program's flag is in the table".into());
         };
@@ -370,6 +448,7 @@ mod tests {
             JsonStep::Field(String::from("size")),
         ]));
         assert_eq!(size.path(), path);
+        assert_eq!(sized, Some(true));
         assert_eq!(size.doc(), "The window's inner size.");
         let resized = Window { title: String::from("second"), size: [1280, 720] };
         let windows = configuration.take::<WindowsSettings>("windows")?;

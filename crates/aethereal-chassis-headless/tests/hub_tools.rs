@@ -698,8 +698,9 @@ fn an_engine_a_session_minted_a_token_for_links_untrusted_and_one_of_the_owner_s
 
 #[test]
 fn mint_token_answers_the_arguments_that_start_an_engine_that_links() -> Result<(), Unheard> {
-    // Catches arguments that name the wrong flag, the wrong port or host, or a token written in a form `--hub-token`
-    // does not read, and a token the tool answers that `Engines` does not hold: the engine would never be listed.
+    // Catches arguments that name the wrong flag, the wrong port or host, or a token written in a form
+    // `--link.hub-token` does not read, and a token the tool answers that `Engines` does not hold: the engine would
+    // never be listed.
     let dir = Dir::new("mint");
     let (mut hub, _, worker) = hub(&dir)?;
 

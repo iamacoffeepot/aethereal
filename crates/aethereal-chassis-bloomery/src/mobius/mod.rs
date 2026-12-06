@@ -2,7 +2,8 @@
 //! effects reach, with the TLS, HTTP, and secrets capabilities beneath them, all running in Bloomery's own process,
 //! standing with no hub (ADR-0063, ADR-0064, ADR-0065, ADR-0066, ADR-0067).
 //!
-//! [`Mobius::with_mobius`] lists them on a program after its TCP capability, in the order each needs the last:
+//! A program lists them after its TCP capability, in the order each needs the last, the journal and the reactors
+//! from [`MobiusSettings`]:
 //!
 //! ```text
 //! Tcp ─> Tls ─> Http ─┬──────────────────────────────> HttpsEffects
@@ -13,8 +14,10 @@
 //!
 //! What they keep lives in Bloomery's data directory, the platform's per-user application data
 //! ([`Platform::data_directory`]): the journal beneath `journal/`, view snapshots beneath `snapshots/`. A program's
-//! layers and flags set over these defaults like any other (`--journal-root`, `--view-snapshot-dir`, or
-//! `--set journal.root=…`).
+//! layers and flags set over these defaults like any other (`--journal.root`, `--reactors.view-snapshot-dir`, or
+//! `--set journal.root=…`). Each root's flags are named within its section, so the driver's and the reactors' flags
+//! of one name, `--driver.max-wasm-stack-bytes` and `--reactors.max-wasm-stack-bytes`, stand side by side unrenamed
+//! (ADR-0028).
 
 mod data;
 #[cfg(test)]
@@ -22,15 +25,8 @@ mod tests;
 
 pub use data::Platform;
 
-use aethereal_data::config::Flags;
-use aethereal_http::Http;
-use aethereal_mobius_effects::https::HttpsEffects;
-use aethereal_mobius_journal::{Journal, JournalSettings};
-use aethereal_mobius_program::{Driver, DriverSettings};
-use aethereal_mobius_reactor::{ReactorSettings, Reactors};
-use aethereal_secrets::Secrets;
-use aethereal_substrate::{Bootstrap, Host, Program};
-use aethereal_tls::Tls;
+use aethereal_mobius_journal::JournalSettings;
+use aethereal_mobius_reactor::ReactorSettings;
 use std::env;
 use std::path::Path;
 
@@ -38,9 +34,6 @@ use std::path::Path;
 /// loop: an application's reactors answer a person's requests, their effects, and what those bring back, so a chain
 /// comes round to the same reactor more often than the reactors' default allows.
 pub const MOST_LOOP_ITERATIONS: u32 = 128;
-
-/// The roots [`Mobius::with_mobius`] lists after a program's roots `R`, the last listed outermost.
-pub type WithMobius<R> = (HttpsEffects, (Reactors, (Driver, (Journal, (Secrets, (Http, (Tls, R)))))));
 
 /// The settings of the embedded roots whose defaults Bloomery sets: where the journal and the view snapshots are kept,
 /// and how deep a reaction chain loops.
@@ -90,57 +83,4 @@ impl MobiusSettings {
             },
         }
     }
-}
-
-/// A program Mobius can be embedded in.
-pub trait Mobius<H: Host, R, D> {
-    /// The program with the embedded roots listed after its own, in the order each needs the last: TLS, HTTP, secrets,
-    /// the journal, the driver, the reactors, and the outbound HTTPS effects. Every root but the journal and the
-    /// reactors starts from its settings' defaults; those two start from `settings`. The flags the driver's and the
-    /// reactors' settings both suggest are renamed for their sections ([`renamed`]).
-    ///
-    /// Its roots must already list the TCP capability, which TLS dials over.
-    fn with_mobius(self, settings: MobiusSettings) -> Program<H, WithMobius<R>, D>;
-}
-
-impl<H, R, D> Mobius<H, R, D> for Program<H, R, D>
-where
-    H: Host,
-    Tls: Bootstrap<H, Settings: Default>,
-    Http: Bootstrap<H, Settings: Default>,
-    Secrets: Bootstrap<H, Settings: Default>,
-    Journal: Bootstrap<H, Settings = JournalSettings>,
-    Driver: Bootstrap<H, Settings: Default>,
-    Reactors: Bootstrap<H, Settings = ReactorSettings>,
-    HttpsEffects: Bootstrap<H, Settings: Default>,
-{
-    fn with_mobius(self, settings: MobiusSettings) -> Program<H, WithMobius<R>, D> {
-        let MobiusSettings { journal, reactors } = settings;
-
-        self.root::<Tls>()
-            .root::<Http>()
-            .root::<Secrets>()
-            .root_with::<Journal>(journal)
-            .root::<Driver>()
-            .root_with::<Reactors>(reactors)
-            .root::<HttpsEffects>()
-            .flags(renamed)
-    }
-}
-
-/// `flags` with each flag the driver's and the reactors' settings both suggest renamed for its section, so neither
-/// collides with the other (`--driver-max-wasm-stack-bytes` and `--reactors-max-wasm-stack-bytes`, and so on), and the
-/// journal's `--root`, which names nothing beside Bloomery's other roots, renamed `--journal-root`.
-#[must_use]
-pub fn renamed(flags: Flags<'_>) -> Flags<'_> {
-    flags
-        .rename(JournalSettings::ROOT, "journal-root")
-        .rename(DriverSettings::MAX_WASM_STACK_BYTES, "driver-max-wasm-stack-bytes")
-        .rename(ReactorSettings::MAX_WASM_STACK_BYTES, "reactors-max-wasm-stack-bytes")
-        .rename(DriverSettings::MAX_TABLE_ELEMENTS, "driver-max-table-elements")
-        .rename(ReactorSettings::MAX_TABLE_ELEMENTS, "reactors-max-table-elements")
-        .rename(DriverSettings::MOST_COMPILED_BUNDLES, "driver-most-compiled-bundles")
-        .rename(ReactorSettings::MOST_COMPILED_BUNDLES, "reactors-most-compiled-bundles")
-        .rename(DriverSettings::MOST_FAULT_DETAIL_BYTES, "driver-most-fault-detail-bytes")
-        .rename(ReactorSettings::MOST_FAULT_DETAIL_BYTES, "reactors-most-fault-detail-bytes")
 }

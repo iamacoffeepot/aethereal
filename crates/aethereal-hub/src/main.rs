@@ -9,11 +9,11 @@
 //! commit it was built from and the link revision it speaks (ADR-0038). It runs no cycle: its sockets wake it as they
 //! are ready (ADR-0033).
 //!
-//! `Mcp` and `Engines` each suggest `--most-calls`, `Engines` and `Store` each suggest `--most-bytes`, and `Http` and
-//! `Docker` each suggest `--window`, so this program names them apart: `--mcp-most-calls` for MCP, `--link-port`,
-//! `--link-most-calls`, and `--link-most-bytes` for the engines' link, `--store-most-bytes` for the store, and
-//! `--docker-window` for Docker's streams. Any field is also set by its section and name, `--set
-//! engines.most_engines=8`, and by the environment, `AETHEREAL_HUB_LINK_PORT=8892`. The sessions are set in the
+//! Each section's flags are named within it, `--engines.most-calls` and `--docker.window`, so no two roots' collide
+//! (ADR-0028). The hub gives the ones it is run with bare names of its own: `--link-port` and `--link-most-bytes` for
+//! the engines' link, `--root` for the store's directory, `--save` and `--cache` for the files', and
+//! `--most-unsent-bytes` for TCP's. Any field is also set by its section and name, `--set engines.most_engines=8`, and
+//! by the environment, `AETHEREAL_HUB_LINK_PORT=8892` or `AETHEREAL_HUB_DOCKER_WINDOW=…`. The sessions are set in the
 //! section `sessions`, such as `--set sessions.credential=/srv/claude.env`, and Docker's socket in `docker`. The
 //! sessions keep their records and transcripts, and `Tickets` its tickets, through `Files`, in the directory `--save`
 //! names, and each session's home is a volume Docker keeps. The shared build cache `BuildCache` serves to `sccache`
@@ -50,18 +50,18 @@ mod stacks;
 mod tests;
 mod tickets;
 
-use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::native::{Launched, NativeLayers};
+use aethereal_chassis_headless::{FileRoots, Headless};
 use aethereal_files::Files;
 use aethereal_git::Git;
 use aethereal_http::{Http, HttpSettings};
 use aethereal_link::{ChatToSessions, EngineTools, Engines, EnginesSettings};
-use aethereal_mcp::{Mcp, McpSettings};
+use aethereal_mcp::Mcp;
 use aethereal_process::Processes;
-use aethereal_sessions::{Docker, DockerSettings, Sessions, SessionsTools};
+use aethereal_sessions::{Docker, Sessions, SessionsTools};
 use aethereal_store::{Store, StoreSettings, StoreTools};
 use aethereal_substrate::{EngineSettings, Host, Program};
-use aethereal_tcp::Tcp;
+use aethereal_tcp::{Tcp, TcpSettings};
 use aethereal_tools::{LogsTool, Toolbox};
 use cache::BuildCache;
 use describe::DescribeHubTool;
@@ -109,7 +109,7 @@ type Roots = (
     ),
 );
 
-/// The hub: its roots, the engine's settings they need, and its flags named apart.
+/// The hub: its roots, the engine's settings they need, and the flags it is run with given bare names of its own.
 fn hub() -> Program<Headless, Roots> {
     let http = HttpSettings::default();
     let engines = EnginesSettings::default();
@@ -140,12 +140,12 @@ fn hub() -> Program<Headless, Roots> {
         .root_with::<ContainerStack>(container)
         .flags(|flags| {
             flags
-                .rename(McpSettings::MOST_CALLS, "mcp-most-calls")
                 .rename(EnginesSettings::PORT, "link-port")
-                .rename(EnginesSettings::MOST_CALLS, "link-most-calls")
                 .rename(EnginesSettings::MOST_BYTES, "link-most-bytes")
-                .rename(StoreSettings::MOST_BYTES, "store-most-bytes")
-                .rename(DockerSettings::WINDOW, "docker-window")
+                .rename(StoreSettings::ROOT, "root")
+                .rename(FileRoots::SAVE, "save")
+                .rename(FileRoots::CACHE, "cache")
+                .rename(TcpSettings::MOST_UNSENT_BYTES, "most-unsent-bytes")
         })
 }
 

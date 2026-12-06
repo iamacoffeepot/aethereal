@@ -10,8 +10,8 @@ use core::fmt;
 /// (ADR-0038, ADR-0040). How many tools an engine holds is `Tools`'s setting (ADR-0053).
 ///
 /// The token has no default: the kind's `Default` holds no bytes, which is no token, so an engine started without
-/// `--hub-token` fails as it begins, naming the setting ([`NoToken`]). A standalone application that links to a hub
-/// only when it is given a token sets `optional`, and starts with none linked to no hub ([`LinkStart::Dormant`]).
+/// `--link.hub-token` fails as it begins, naming the setting ([`NoToken`]). A standalone application that links to a
+/// hub only when it is given a token sets `optional`, and starts with none linked to no hub ([`LinkStart::Dormant`]).
 #[derive(Plain, Debug, Clone, PartialEq, Eq)]
 #[kind(name = "aether.link.settings")]
 #[settings]
@@ -122,8 +122,8 @@ pub struct LinkConfig {
     pub build: Option<Str>,
 }
 
-/// Why `Link` did not start: its setting `token`, `--hub-token`, is not a token's 16 bytes. An engine links only with
-/// a token its hub minted (ADR-0040).
+/// Why `Link` did not start: its setting `token`, `--link.hub-token`, is not a token's 16 bytes. An engine links only
+/// with a token its hub minted (ADR-0040).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NoToken {
     /// The bytes the setting held.
@@ -135,8 +135,8 @@ impl fmt::Display for NoToken {
         let Self { bytes } = self;
         write!(
             f,
-            "`link`'s `token` (`--hub-token`) holds {bytes} bytes, and a token is 16: start the engine with the token \
-             its hub minted"
+            "`link`'s `token` (`--link.hub-token`) holds {bytes} bytes, and a token is 16: start the engine with the \
+             token its hub minted"
         )
     }
 }

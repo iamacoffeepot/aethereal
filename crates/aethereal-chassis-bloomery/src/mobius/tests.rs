@@ -1,19 +1,21 @@
 #![allow(clippy::disallowed_methods, reason = "a test makes and reads back its directory, outside the engine")]
 
-use super::{MOST_LOOP_ITERATIONS, Mobius, MobiusSettings, Platform};
+use super::{MOST_LOOP_ITERATIONS, MobiusSettings, Platform};
 use aethereal_actor::Answered;
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{Plain, to_bytes};
-use aethereal_http::HttpSettings;
+use aethereal_http::{Http, HttpSettings};
 use aethereal_link::{Link, LinkSettings};
 use aethereal_mobius_effects::https::HttpsEffects;
 use aethereal_mobius_journal::{Append, Appended, Batch, Cause, GetHead, HeadIs, Journal, Seq};
 use aethereal_mobius_program::Driver;
 use aethereal_mobius_reactor::Reactors;
+use aethereal_secrets::Secrets;
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Halted, Host, Lifecycle};
 use aethereal_tcp::Tcp;
+use aethereal_tls::Tls;
 use aethereal_tools::Tools;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -72,17 +74,27 @@ fn the_journal_and_the_view_snapshots_are_kept_apart_beneath_the_data_directory(
 }
 
 #[test]
-fn a_program_embedding_mobius_names_each_flag_once() {
-    // Catches two of the embedded roots' settings suggesting one flag, as the driver's and the reactors' do, unrenamed:
-    // Bloomery would then refuse every command line before it opened its window.
-    let program = Headless::program().root::<Tcp>().with_mobius(MobiusSettings::kept_in(Path::new("/data")));
+fn a_program_embedding_mobius_reads_its_flags_with_none_renamed() {
+    // Catches two of the embedded roots' settings suggesting one flag, as the driver's and the reactors' do, left to
+    // collide: Bloomery would then refuse every command line before it opened its window.
+    let mobius = MobiusSettings::kept_in(Path::new("/data"));
+    let program = Headless::program()
+        .root::<Tcp>()
+        .root::<Tls>()
+        .root::<Http>()
+        .root::<Secrets>()
+        .root_with::<Journal>(mobius.journal)
+        .root::<Driver>()
+        .root_with::<Reactors>(mobius.reactors)
+        .root::<HttpsEffects>();
     let flags = program.flag_table();
 
     let Ok(flags) = flags else {
         panic!("the program's flags are read: {flags:?}");
     };
-    assert!(flags.long("journal-root").is_some(), "the journal's directory is set by --journal-root");
-    assert!(flags.long("root").is_none(), "no bare --root is left beside the journal's");
+    for long in ["journal.root", "driver.max-wasm-stack-bytes", "reactors.max-wasm-stack-bytes", "secrets.vault-path"] {
+        assert!(flags.long(long).is_some(), "--{long} is a flag");
+    }
 }
 
 /// A directory for one test, named for it, removed when dropped.
@@ -125,7 +137,19 @@ fn engine() -> EngineSettings {
 /// Bloomery's embedded roots over the TCP capability, on the headless host, keeping everything in `dir`, with no hub:
 /// built and started.
 fn embedded(dir: &Dir) -> Result<Harness<Headless>, Unheard> {
-    Harness::of(Headless::program().with_engine(engine()).root::<Tcp>().with_mobius(MobiusSettings::kept_in(&dir.0)))
+    let mobius = MobiusSettings::kept_in(&dir.0);
+    let program = Headless::program()
+        .with_engine(engine())
+        .root::<Tcp>()
+        .root::<Tls>()
+        .root::<Http>()
+        .root::<Secrets>()
+        .root_with::<Journal>(mobius.journal)
+        .root::<Driver>()
+        .root_with::<Reactors>(mobius.reactors)
+        .root::<HttpsEffects>();
+
+    Harness::of(program)
 }
 
 /// Bloomery's roots that run with no window, in its order: its tools, the TCP capability, the embedded roots keeping
@@ -135,11 +159,18 @@ fn standalone(dir: &Dir) -> Result<Harness<Headless>, Unheard> {
     let link = LinkSettings { optional: true, ..LinkSettings::default() };
     let engine = engine();
     let engine = EngineSettings { read_limit: engine.read_limit.max(link.most_bytes), ..engine };
+    let mobius = MobiusSettings::kept_in(&dir.0);
     let program = Headless::program()
         .with_engine(engine)
         .root::<Tools>()
         .root::<Tcp>()
-        .with_mobius(MobiusSettings::kept_in(&dir.0))
+        .root::<Tls>()
+        .root::<Http>()
+        .root::<Secrets>()
+        .root_with::<Journal>(mobius.journal)
+        .root::<Driver>()
+        .root_with::<Reactors>(mobius.reactors)
+        .root::<HttpsEffects>()
         .root_with::<Link>(link);
 
     Harness::of(program)
@@ -193,9 +224,9 @@ fn bloomery_s_embedded_mobius_starts_with_no_hub_and_keeps_its_journal_across_a_
 
 #[test]
 fn bloomery_with_its_optional_link_runs_with_no_hub_token_and_stops_when_asked() -> Result<(), Unheard> {
-    // Catches Bloomery's stack refusing to start with no `--hub-token`, as a link that is not optional does, and an
-    // unlinked link that ends the program anyway, before the journal is asked or once it has committed; and a program
-    // that, so linked, does not stop when its host asks it to, as a window closing does.
+    // Catches Bloomery's stack refusing to start with no `--link.hub-token`, as a link that is not optional does, and
+    // an unlinked link that ends the program anyway, before the journal is asked or once it has committed; and a
+    // program that, so linked, does not stop when its host asks it to, as a window closing does.
     let dir = Dir::new("standalone");
     let mut harness = standalone(&dir)?;
     let committed = Answered::Yes(Appended::Committed { first: Seq::new(1), head: Seq::new(1) });

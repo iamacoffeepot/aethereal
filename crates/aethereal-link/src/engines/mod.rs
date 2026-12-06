@@ -539,16 +539,17 @@ impl Engines {
         Minted { token, args: self.link_args(token, port) }
     }
 
-    /// The arguments that link an engine to this hub at `port` with `token`: `--hub`, the host engines dial,
-    /// `--port`, and `--hub-token`. A token minted for an engine started outside the hub is answered with them, and a
+    /// The arguments that link an engine to this hub at `port` with `token`: `--link.hub`, the host engines dial,
+    /// `--link.port`, and `--link.hub-token`, the flags the `link` section suggests, so any program listing `Link`
+    /// reads them as they are. A token minted for an engine started outside the hub is answered with them, and a
     /// spawned engine is started with them after the agent's own.
     fn link_args(&self, token: Token, port: u16) -> Vec<Str> {
         vec![
-            text!("--hub"),
+            text!("--link.hub"),
             Str::copy_str(&self.settings.host),
-            text!("--port"),
+            text!("--link.port"),
             text!("{port}"),
-            text!("--hub-token"),
+            text!("--link.hub-token"),
             text!("{token}"),
         ]
     }
