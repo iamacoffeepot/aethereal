@@ -16,7 +16,7 @@ use aethereal_mobius_journal::{
     Journal, JournalSettings, KindSchema, Seq, StagedArtifact, StagedEvent, Unkept, Vault, VaultAppending,
     VaultDescribing, VaultFetching, VaultKeeping, VaultOpening, VaultPaging, VaultTracing,
 };
-use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
+use aethereal_substrate::{Bootstrap, Bootstrapping, Serves, Unbuilt};
 use reader::{ReadWork, Reader};
 use std::future::Future;
 use std::num::NonZeroUsize;
@@ -142,8 +142,7 @@ impl Vault for JournalDirectory {
     }
 }
 
-/// The journal on the native host: its vault the directory its settings name, served to the host for its runners
-/// (ADR-0063).
+/// The journal on the headless host, as [`bootstrap_journal`] stands it up on every native host (ADR-0063).
 impl Bootstrap<Headless> for Journal {
     const SECTION: &'static str = "journal";
     type Settings = JournalSettings;
@@ -155,9 +154,23 @@ impl Bootstrap<Headless> for Journal {
         (): (),
         cx: &mut Bootstrapping<'_, Headless, Self>,
     ) -> Result<(), Unbuilt> {
-        cx.serve(Service::<dyn Vault>::of(Arc::new(JournalDirectory::new(&settings))));
-        cx.begin(&(), settings.config())?;
-
-        Ok(())
+        bootstrap_journal(&settings, cx)
     }
+}
+
+/// The journal's bootstrap on a native host, whichever it is: its vault the [`JournalDirectory`] its settings name,
+/// served to the host for its runners, and the root begun (ADR-0029, ADR-0063). The headless host's bootstrap is this,
+/// and the desktop's.
+///
+/// # Errors
+///
+/// [`Unbuilt::Refused`] when the root was refused as it began.
+pub fn bootstrap_journal<H>(settings: &JournalSettings, cx: &mut Bootstrapping<'_, H, Journal>) -> Result<(), Unbuilt>
+where
+    H: Serves<Service<dyn Vault>>,
+{
+    cx.serve(Service::<dyn Vault>::of(Arc::new(JournalDirectory::new(settings))));
+    cx.begin(&(), settings.config())?;
+
+    Ok(())
 }

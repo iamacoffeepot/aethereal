@@ -13,15 +13,14 @@ pub use reaction::WasmReactorExecutor;
 pub use snapshot::ViewSnapshotDirectory;
 pub use view::WasmViewExecutor;
 
-use crate::Headless;
 use crate::wasm::worker_stack;
+use crate::{Headless, WorkerStack};
 use aethereal_actor::Service;
 use aethereal_mobius_reactor::{ReactorExecutor, ReactorSettings, Reactors, ViewExecutor, ViewSnapshotStore};
-use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
+use aethereal_substrate::{Bootstrap, Bootstrapping, Serves, Unbuilt};
 use std::sync::Arc;
 
-/// The reactors on the native host: their views opened by a [`WasmViewExecutor`] and their reactions run by a
-/// [`WasmReactorExecutor`], each made from their settings and served to the host for its runners (ADR-0065).
+/// The reactors on the headless host, as [`bootstrap_reactors`] stands them up on every native host (ADR-0065).
 impl Bootstrap<Headless> for Reactors {
     const SECTION: &'static str = "reactors";
     type Settings = ReactorSettings;
@@ -33,19 +32,38 @@ impl Bootstrap<Headless> for Reactors {
         (): (),
         cx: &mut Bootstrapping<'_, Headless, Self>,
     ) -> Result<(), Unbuilt> {
-        let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
-        let views = WasmViewExecutor::new(&settings).map_err(|unstarted| Unbuilt::Unopened(Box::new(unstarted)))?;
-        let reactors =
-            WasmReactorExecutor::new(&settings).map_err(|unstarted| Unbuilt::Unopened(Box::new(unstarted)))?;
-        cx.serve(worker_stack(settings.max_wasm_stack_bytes));
-        cx.serve(Service::<dyn ViewExecutor>::of(Arc::new(views)));
-        cx.serve(Service::<dyn ReactorExecutor>::of(Arc::new(reactors)));
-        if !settings.view_snapshot_dir.is_empty() {
-            let snapshots = ViewSnapshotDirectory::new(&settings.view_snapshot_dir);
-            cx.serve(Service::<dyn ViewSnapshotStore>::of(Arc::new(snapshots)));
-        }
-        cx.begin(&(), config)?;
-
-        Ok(())
+        bootstrap_reactors(&settings, cx)
     }
+}
+
+/// The reactors' bootstrap on a native host, whichever it is: their views opened by a [`WasmViewExecutor`] and their
+/// reactions run by a [`WasmReactorExecutor`], each made from their settings and served to the host for its runners,
+/// which it asks for stacks deep enough for the WebAssembly stack their settings allow; the views' snapshots kept in a
+/// [`ViewSnapshotDirectory`] when their settings name one; and the root begun (ADR-0029, ADR-0065). The headless
+/// host's bootstrap is this, and the desktop's.
+///
+/// # Errors
+///
+/// [`Unbuilt::Failed`] when their settings do not fit, [`Unbuilt::Unopened`] when an executor's engine did not start,
+/// and [`Unbuilt::Refused`] when the root was refused as it began.
+pub fn bootstrap_reactors<H>(settings: &ReactorSettings, cx: &mut Bootstrapping<'_, H, Reactors>) -> Result<(), Unbuilt>
+where
+    H: Serves<WorkerStack>
+        + Serves<Service<dyn ViewExecutor>>
+        + Serves<Service<dyn ReactorExecutor>>
+        + Serves<Service<dyn ViewSnapshotStore>>,
+{
+    let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
+    let views = WasmViewExecutor::new(settings).map_err(|unstarted| Unbuilt::Unopened(Box::new(unstarted)))?;
+    let reactors = WasmReactorExecutor::new(settings).map_err(|unstarted| Unbuilt::Unopened(Box::new(unstarted)))?;
+    cx.serve(worker_stack(settings.max_wasm_stack_bytes));
+    cx.serve(Service::<dyn ViewExecutor>::of(Arc::new(views)));
+    cx.serve(Service::<dyn ReactorExecutor>::of(Arc::new(reactors)));
+    if !settings.view_snapshot_dir.is_empty() {
+        let snapshots = ViewSnapshotDirectory::new(&settings.view_snapshot_dir);
+        cx.serve(Service::<dyn ViewSnapshotStore>::of(Arc::new(snapshots)));
+    }
+    cx.begin(&(), config)?;
+
+    Ok(())
 }

@@ -18,6 +18,8 @@
 
 mod backdrop;
 mod desk;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod mobius;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 

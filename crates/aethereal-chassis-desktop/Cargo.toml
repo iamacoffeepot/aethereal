@@ -14,12 +14,17 @@ aethereal-chassis-headless = { path = "../aethereal-chassis-headless" }
 aethereal-data = { path = "../aethereal-data" }
 aethereal-files = { path = "../aethereal-files" }
 aethereal-link = { path = "../aethereal-link" }
+aethereal-mobius-journal = { path = "../aethereal-mobius-journal" }
+aethereal-mobius-program = { path = "../aethereal-mobius-program" }
+aethereal-mobius-reactor = { path = "../aethereal-mobius-reactor" }
 aethereal-pace = { path = "../aethereal-pace" }
 aethereal-process = { path = "../aethereal-process" }
 aethereal-render = { path = "../aethereal-render" }
+aethereal-secrets = { path = "../aethereal-secrets" }
 aethereal-store = { path = "../aethereal-store" }
 aethereal-substrate = { path = "../aethereal-substrate" }
 aethereal-tcp = { path = "../aethereal-tcp" }
+aethereal-tls = { path = "../aethereal-tls" }
 aethereal-window = { path = "../aethereal-window" }
 pollster = { workspace = true }
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "dx12", "metal", "vulkan"] }
@@ -32,6 +37,7 @@ arboard = { version = "3.7.0", default-features = false }
 # the clock through the pacer (ADR-0045), `send_input`, `set_pace`, and `advance` (ADR-0046), and the window tools
 # (ADR-0047).
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+aethereal-http = { path = "../aethereal-http" }
 # The `linked_window` example places its lines of text at points and clips one to a box (ADR-0052).
 aethereal-math = { path = "../aethereal-math" }
 aethereal-pace = { path = "../aethereal-pace", features = ["tools"] }

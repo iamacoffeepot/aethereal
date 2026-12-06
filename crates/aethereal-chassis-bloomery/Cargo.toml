@@ -34,17 +34,25 @@ aethereal-window = { path = "../aethereal-window" }
 aethereal-chassis-desktop = { path = "../aethereal-chassis-desktop" }
 aethereal-chassis-headless = { path = "../aethereal-chassis-headless" }
 aethereal-files = { path = "../aethereal-files" }
+aethereal-http = { path = "../aethereal-http" }
 aethereal-library = { path = "../aethereal-library", features = ["tools"] }
 aethereal-link = { path = "../aethereal-link" }
+aethereal-mobius-effects = { path = "../aethereal-mobius-effects", features = ["https"] }
+aethereal-mobius-journal = { path = "../aethereal-mobius-journal" }
+aethereal-mobius-program = { path = "../aethereal-mobius-program" }
+aethereal-mobius-reactor = { path = "../aethereal-mobius-reactor" }
 aethereal-pace = { path = "../aethereal-pace", features = ["tools"] }
 aethereal-render = { path = "../aethereal-render", features = ["tools"] }
+aethereal-secrets = { path = "../aethereal-secrets" }
 aethereal-substrate = { path = "../aethereal-substrate" }
 aethereal-tcp = { path = "../aethereal-tcp" }
+aethereal-tls = { path = "../aethereal-tls" }
 aethereal-tools = { path = "../aethereal-tools" }
 aethereal-ui = { path = "../aethereal-ui", features = ["board"] }
 aethereal-window = { path = "../aethereal-window", features = ["tools"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+aethereal-chassis-headless = { path = "../aethereal-chassis-headless", features = ["harness"] }
 aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl", "noop"] }
 

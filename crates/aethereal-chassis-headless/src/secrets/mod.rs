@@ -23,7 +23,7 @@ mod unopened;
 mod vault;
 
 pub use admin::{SecretTyping, SecretsAdminFailure, run_secrets_admin};
-pub use bootstrap::{ExternalSecretSettings, SecretsBootSettings};
+pub use bootstrap::{ExternalSecretSettings, SecretsBootSettings, bootstrap_secrets};
 pub use kek::MasterKey;
 pub use unopened::SecretsUnopened;
 

@@ -5,12 +5,20 @@
 //! Spawn it through the hub's `spawn_engine`, so it links as a trusted engine with a `Code` directory of its own for
 //! `place_modules`; or start it by hand with the arguments the hub's `mint_token` answers. `--size 1280x720` sizes its
 //! window, `--mode` shows it so as it opens, and `--title` names it; `--help` lists every flag it reads.
+//!
+//! Mobius runs embedded in its own process, needing no hub ([`mobius`](aethereal_chassis_bloomery::mobius)): over its
+//! TCP capability, TLS, HTTP, and secrets, then the journal, the program driver, the reactors, and the outbound HTTPS
+//! effects. Its journal and view snapshots are kept in Bloomery's per-user data directory (on Linux
+//! `$XDG_DATA_HOME/bloomery`), which `--journal-root` and `--view-snapshot-dir` move; its secrets vault is kept only
+//! where `--vault-path` names one, sealed by the key `--kek-file` names. The driver's and the reactors' flags of the
+//! same names are prefixed with their sections, as `--driver-max-wasm-stack-bytes`.
 
 #![allow(clippy::print_stdout, clippy::print_stderr)] // A binary prints how it ended.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use aethereal_actor::{Prepare, Render, Sleep, Tick};
+    use aethereal_chassis_bloomery::mobius::{Mobius, MobiusSettings};
     use aethereal_chassis_bloomery::{Desk, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
     use aethereal_chassis_headless::Exit;
@@ -57,7 +65,8 @@ mod native {
     }
 
     /// Launches Bloomery: `CorkBoard<(VoidBackdrop, Desk)>` on the desktop chassis with guest WASM runtime, `Library`,
-    /// clipboard and sleep guest jobs, hub link, and the standard inspection and control tools.
+    /// clipboard and sleep guest jobs, Mobius embedded over TCP, a hub link, and the standard inspection and control
+    /// tools.
     fn run() -> Result<Launched<Exit>, Box<dyn Error>> {
         let workers = NonZeroU32::try_from(
             thread::available_parallelism().map_or(NonZeroUsize::MIN, |cores| cores.min(MOST_WORKERS)),
@@ -85,6 +94,7 @@ mod native {
             .root::<Library>()
             .root::<Tools>()
             .root::<Tcp>()
+            .with_mobius(MobiusSettings::of_this_user())
             .root_with::<Link>(link)
             .root::<CorkBoard<(VoidBackdrop, Desk)>>()
             .root::<Toolbox<

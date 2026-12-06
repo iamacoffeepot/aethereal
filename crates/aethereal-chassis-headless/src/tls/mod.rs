@@ -11,8 +11,8 @@ pub use stream::RustlsStream;
 use crate::Headless;
 use aethereal_actor::Service;
 use aethereal_data::Plain;
-use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
-use aethereal_tls::{Tls, TlsConfig, TlsConnector, TlsSettings};
+use aethereal_substrate::{Bootstrap, Bootstrapping, Serves, Unbuilt};
+use aethereal_tls::{Tls, TlsConnector, TlsSettings};
 use core::error::Error;
 use core::fmt::{self, Display, Formatter};
 use rustls::pki_types::CertificateDer;
@@ -68,9 +68,21 @@ impl Display for Untrusted {
 
 impl Error for Untrusted {}
 
-/// The TLS capability on the native host: its connector, built once as it starts over the platform's trust store and
-/// the extra roots its settings name, served into the services its runners hand every job (ADR-0034, ADR-0066). It
-/// refuses to start when those roots cannot be read, or no verifier can be built.
+impl TlsBootSettings {
+    /// The connector these settings describe: built over the platform's trust store and the extra roots they name, read
+    /// from their file now.
+    ///
+    /// # Errors
+    ///
+    /// [`Untrusted`] when the extra roots cannot be read, or no verifier can be built over them.
+    pub fn open_connector(&self) -> Result<RustlsConnector, Untrusted> {
+        let extra_roots = self.extra_roots.as_deref().map(read_roots).transpose()?.unwrap_or_default();
+
+        RustlsConnector::new(extra_roots)
+    }
+}
+
+/// The TLS capability on the headless host, as [`bootstrap_tls`] stands it up on every native host (ADR-0066).
 impl Bootstrap<Headless> for Tls {
     const SECTION: &'static str = "tls";
     type Settings = TlsBootSettings;
@@ -82,14 +94,28 @@ impl Bootstrap<Headless> for Tls {
         (): (),
         cx: &mut Bootstrapping<'_, Headless, Self>,
     ) -> Result<(), Unbuilt> {
-        let extra_roots = settings.extra_roots.as_deref().map(read_roots).transpose();
-        let extra_roots = extra_roots.map_err(|why| Unbuilt::Failed(Box::new(why)))?.unwrap_or_default();
-        let connector = RustlsConnector::new(extra_roots).map_err(|why| Unbuilt::Failed(Box::new(why)))?;
-        cx.serve(Service::<dyn TlsConnector>::of(Arc::new(connector)));
-        cx.begin(&(), TlsConfig::new(settings.limits))?;
-
-        Ok(())
+        bootstrap_tls(&settings, cx)
     }
+}
+
+/// The TLS capability's bootstrap on a native host, whichever it is: its connector, built once as it starts over the
+/// platform's trust store and the extra roots its settings name, served into the services the host's runners hand
+/// every job, and the root begun (ADR-0029, ADR-0034, ADR-0066). The headless host's bootstrap is this, and the
+/// desktop's.
+///
+/// # Errors
+///
+/// [`Unbuilt::Failed`] when the extra roots cannot be read, or no verifier can be built, as [`Untrusted`] says, and
+/// [`Unbuilt::Refused`] when the root was refused as it began.
+pub fn bootstrap_tls<H>(settings: &TlsBootSettings, cx: &mut Bootstrapping<'_, H, Tls>) -> Result<(), Unbuilt>
+where
+    H: Serves<Service<dyn TlsConnector>>,
+{
+    let connector = settings.open_connector().map_err(|why| Unbuilt::Failed(Box::new(why)))?;
+    cx.serve(Service::<dyn TlsConnector>::of(Arc::new(connector)));
+    cx.begin(&(), settings.limits.config())?;
+
+    Ok(())
 }
 
 /// Every certificate in the PEM file at `path`: at least one.
