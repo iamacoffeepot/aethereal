@@ -339,12 +339,19 @@ pub trait ConfigForm: sealed::ConfigFormSealed + 'static {
     #[must_use]
     fn schema() -> Option<KindSchema>;
 
-    /// Decodes the pre-fetched config artifact bytes handed in [`ReactorStart::config`](crate::ReactorStart::config).
+    /// Produces the empty configuration value for an unconfigured reactor.
     ///
     /// # Errors
     ///
-    /// Returns a [`FaultError`] when config is missing, unexpected, or undecodable.
-    fn decode_config(bytes: Option<&[u8]>) -> Result<Self::Value, FaultError>;
+    /// Returns a [`FaultError`] when this reactor requires a static config artifact.
+    fn decode_empty() -> Result<Self::Value, FaultError>;
+
+    /// Decodes the pre-fetched config artifact `bytes` for a configured reactor.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`FaultError`] when this reactor declares no config or `bytes` do not decode.
+    fn decode_bytes(bytes: &[u8]) -> Result<Self::Value, FaultError>;
 }
 
 impl ConfigForm for () {
@@ -355,11 +362,12 @@ impl ConfigForm for () {
         None
     }
 
-    fn decode_config(bytes: Option<&[u8]>) -> Result<(), FaultError> {
-        match bytes {
-            None => Ok(()),
-            Some(_) => Err(FaultError::new("this reactor declares no config")),
-        }
+    fn decode_empty() -> Result<(), FaultError> {
+        Ok(())
+    }
+
+    fn decode_bytes(_: &[u8]) -> Result<(), FaultError> {
+        Err(FaultError::new("this reactor declares no config"))
     }
 }
 
@@ -371,8 +379,11 @@ impl<K: Kind + Decode<Journaled> + 'static> ConfigForm for (K,) {
         Some(KindSchema::of::<K>())
     }
 
-    fn decode_config(bytes: Option<&[u8]>) -> Result<K, FaultError> {
-        let bytes = bytes.ok_or_else(|| FaultError::new("reactor config artifact is missing"))?;
+    fn decode_empty() -> Result<K, FaultError> {
+        Err(FaultError::new("reactor config artifact is missing"))
+    }
+
+    fn decode_bytes(bytes: &[u8]) -> Result<K, FaultError> {
         decode::<K>(bytes).map_err(|error| FaultError::new(format!("reactor config does not decode: {error}")))
     }
 }

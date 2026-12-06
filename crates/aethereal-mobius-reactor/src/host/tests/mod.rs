@@ -748,7 +748,10 @@ impl Replay {
     /// Replays the reaction, and answers with its step, suspending it again when it waits.
     fn step(self) -> ReactorExecutionStep {
         let mut run = ReactorRun::new();
-        let mut step = self.declared.start(&mut run, self.entry.clone(), self.config.as_deref());
+        let mut step = match self.config.as_deref() {
+            None => self.declared.start(&mut run, self.entry.clone()),
+            Some(bytes) => self.declared.start_configured(&mut run, self.entry.clone(), bytes),
+        };
         for answer in &self.answers {
             step = run.resume(answer.clone());
         }

@@ -5,8 +5,8 @@ use super::env::ReactorAsk;
 use crate::exchange::{Exchange, Shared, shared, take};
 use crate::wire::{ReactorResume, ReactorStep};
 use crate::{ConfigForm, Reactor, ReactorEnv, SubscriptionSet, matches_subscriptions};
-use aethereal_data::IntoKinds;
-use aethereal_mobius_journal::Entry;
+use aethereal_data::{Decode, IntoKinds, Kind};
+use aethereal_mobius_journal::{Entry, Journaled};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -56,7 +56,7 @@ use core::task::{Context, Poll, Waker};
 ///     citations: Vec::new(),
 /// };
 /// let mut run = ReactorRun::new();
-/// let ReactorStep::Done { batch } = run.start::<Answer>(ping, None) else {
+/// let ReactorStep::Done { batch } = run.start::<Answer>(ping) else {
 ///     panic!("a reactor that reads nothing finishes at once");
 /// };
 /// assert_eq!(batch.events()[0].cause(), Cause::Entry(Seq::new(7)));
@@ -91,21 +91,50 @@ impl ReactorRun {
         matches!(self.state, State::Suspended { .. })
     }
 
-    /// Starts `R` reacting to `entry` with its pre-fetched `config` bytes (when `R::Config` is not `()`), in place of
-    /// any reaction suspended, and polls it once: it yields its first step. An entry that does not match `R::Subscribes`
-    /// or a missing/invalid config is refused before it runs.
-    pub fn start<R: Reactor + 'static>(&mut self, entry: Entry, config: Option<&[u8]>) -> ReactorStep {
+    /// Starts an unconfigured reactor `R` reacting to `entry`, in place of any reaction suspended, and polls it once:
+    /// it yields its first step. An entry that does not match `R::Subscribes` is refused before it runs.
+    pub fn start<R: Reactor<Config = ()> + 'static>(&mut self, entry: Entry) -> ReactorStep {
+        self.start_inner::<R>(entry, ())
+    }
+
+    /// Starts a configured reactor `R` reacting to `entry` with `config`, in place of any reaction suspended, and polls
+    /// it once: it yields its first step. An entry that does not match `R::Subscribes` is refused before it runs.
+    pub fn start_with_config<R: Reactor + 'static>(&mut self, entry: Entry, config: R::Config) -> ReactorStep
+    where
+        R::Config: Kind + Decode<Journaled> + IntoKinds<Kinds = (R::Config,)>,
+    {
+        self.start_inner::<R>(entry, config)
+    }
+
+    /// Starts `R` with no static config bytes through a type-erased [`DeclaredReactor`](crate::DeclaredReactor).
+    pub(crate) fn start_unconfigured_erased<R: Reactor + 'static>(&mut self, entry: Entry) -> ReactorStep {
+        match <<R::Config as IntoKinds>::Kinds as ConfigForm>::decode_empty() {
+            Ok(config) => self.start_inner::<R>(entry, config),
+            Err(error) => ReactorStep::Fault(error.detail().into()),
+        }
+    }
+
+    /// Starts `R` with pre-fetched static config `bytes` through a type-erased [`DeclaredReactor`](crate::DeclaredReactor).
+    pub(crate) fn start_configured_erased<R: Reactor + 'static>(&mut self, entry: Entry, bytes: &[u8]) -> ReactorStep {
+        match <<R::Config as IntoKinds>::Kinds as ConfigForm>::decode_bytes(bytes) {
+            Ok(config) => self.start_inner::<R>(entry, config),
+            Err(error) => ReactorStep::Fault(error.detail().into()),
+        }
+    }
+
+    /// Runs `R` on `entry` with its already-decoded `config`.
+    fn start_inner<R: Reactor + 'static>(
+        &mut self,
+        entry: Entry,
+        config: <<R::Config as IntoKinds>::Kinds as ConfigForm>::Value,
+    ) -> ReactorStep {
         self.state = State::Idle;
         if !matches_subscriptions(&entry, R::Subscribes::SUBSCRIPTIONS) {
             return ReactorStep::Fault(String::from("the reactor does not subscribe to the entry's kind"));
         }
-        let decoded_config = match <<R::Config as IntoKinds>::Kinds as ConfigForm>::decode_config(config) {
-            Ok(config) => config,
-            Err(error) => return ReactorStep::Fault(error.detail().into()),
-        };
 
         let exchange = shared();
-        let mut env = ReactorEnv::<R::Reads, R::Emits, R::Config>::new(entry.seq, decoded_config, Rc::clone(&exchange));
+        let mut env = ReactorEnv::<R::Reads, R::Emits, R::Config>::new(entry.seq, config, Rc::clone(&exchange));
         let future = Box::pin(async move {
             let outcome = R::default().react(&entry, &mut env).await;
             env.finish(outcome)
@@ -182,7 +211,7 @@ mod tests {
     /// The step `Echo` yields reacting to the entry at `seq` once its read is answered: its query.
     fn queried(run: &mut ReactorRun, seq: u64) -> ReactorStep {
         let (post, list) = posted(seq);
-        assert_eq!(run.start::<Echo>(post, None), ReactorStep::Read(vec![staged(&list).erase()]));
+        assert_eq!(run.start::<Echo>(post), ReactorStep::Read(vec![staged(&list).erase()]));
         run.resume(ReactorResume::Artifacts(vec![Some(plain(&list))]))
     }
 
@@ -238,7 +267,7 @@ mod tests {
         // is suspended.
         let mut run = ReactorRun::new();
         let note = entry(3, &Note { text: 1 }, Cause::Seed);
-        assert!(matches!(run.start::<Echo>(note, None), ReactorStep::Fault(_)));
+        assert!(matches!(run.start::<Echo>(note), ReactorStep::Fault(_)));
         assert!(!run.is_suspended());
         assert!(matches!(run.resume(ReactorResume::Answers(vec![])), ReactorStep::Fault(_)));
     }
@@ -310,7 +339,7 @@ mod tests {
         let trigger = entry(3, &ev, Cause::Seed);
 
         let mut run = ReactorRun::new();
-        let ReactorStep::Read(targets) = run.start::<MixedReactor>(trigger, None) else {
+        let ReactorStep::Read(targets) = run.start::<MixedReactor>(trigger) else {
             panic!("mixed batch yields one ReactorStep::Read");
         };
         assert_eq!(targets, [tag_ref.erase(), note_a_ref.erase(), note_missing_ref.erase()]);
@@ -457,7 +486,7 @@ mod tests {
         let bundle = staged(&Blob(vec![0, 1, 2]));
         let side = Side { length: 3 };
         let mut run = ReactorRun::new();
-        let ReactorStep::Done { batch } = run.start::<Commissioner>(commissioned(5, bundle, side), None) else {
+        let ReactorStep::Done { batch } = run.start::<Commissioner>(commissioned(5, bundle, side)) else {
             panic!("a reaction that reads nothing finishes at once");
         };
 
@@ -478,7 +507,7 @@ mod tests {
         let bundle = staged(&Blob(vec![0, 1, 2]));
         let side = Side { length: 3 };
         let mut run = ReactorRun::new();
-        let ReactorStep::Done { batch } = run.start::<Hoarder>(commissioned(5, bundle, side), None) else {
+        let ReactorStep::Done { batch } = run.start::<Hoarder>(commissioned(5, bundle, side)) else {
             panic!("a reaction that reads nothing finishes at once");
         };
         assert_eq!(
@@ -490,7 +519,7 @@ mod tests {
         let mut commission = decode::<Commission>(&truncated.payload).unwrap_or_else(|_| panic!("it reads"));
         commission.payload.pop();
         truncated.payload = plain(&commission);
-        assert!(matches!(run.start::<Commissioner>(truncated, None), ReactorStep::Fault(_)));
+        assert!(matches!(run.start::<Commissioner>(truncated), ReactorStep::Fault(_)));
     }
 
     #[test]
@@ -508,7 +537,7 @@ mod tests {
         let mut run = ReactorRun::new();
 
         assert_eq!(
-            run.start::<Collector>(entry(8, &transition, Cause::Seed), None),
+            run.start::<Collector>(entry(8, &transition, Cause::Seed)),
             ReactorStep::Read(vec![transition.result])
         );
         assert_eq!(
@@ -560,7 +589,7 @@ mod tests {
         };
         let mut run = ReactorRun::new();
         assert_eq!(
-            run.start::<Missing>(entry(2, &transition, Cause::Seed), None),
+            run.start::<Missing>(entry(2, &transition, Cause::Seed)),
             ReactorStep::Read(vec![transition.result])
         );
         assert!(matches!(run.resume(ReactorResume::Artifacts(vec![None])), ReactorStep::Done { .. }));

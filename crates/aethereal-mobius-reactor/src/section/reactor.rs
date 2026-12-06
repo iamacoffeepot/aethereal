@@ -8,6 +8,15 @@ use crate::{
 use aethereal_data::IntoKinds;
 use aethereal_data::constant::{count, put, same_text, schema, text};
 use aethereal_mobius_journal::Entry;
+use alloc::string::String;
+
+/// How a declared reactor is configured and started.
+enum ReactorEntry {
+    /// Declares no static config; starts directly from the triggering entry.
+    Unconfigured(fn(&mut ReactorRun, Entry) -> ReactorStep),
+    /// Declares a static config artifact of `schema`; starts with its pre-fetched plain bytes.
+    Configured { schema: Described, start: fn(&mut ReactorRun, Entry, &[u8]) -> ReactorStep },
+}
 
 /// What one reactor declares, as its code is built: what its bundle's section is written from, and how a reaction of
 /// it is started (ADR-0065).
@@ -17,22 +26,25 @@ pub struct DeclaredReactor {
     subscribes: &'static [Subscription],
     reads: &'static [ViewName],
     emits: &'static [Emission],
-    config: Option<Described>,
-    start: fn(&mut ReactorRun, Entry, Option<&[u8]>) -> ReactorStep,
+    entry: ReactorEntry,
 }
 
 impl DeclaredReactor {
     /// What `R` declares.
     #[must_use]
     pub const fn of<R: Reactor + 'static>() -> Self {
+        let entry = match <<R::Config as IntoKinds>::Kinds as ConfigForm>::DESCRIBED {
+            None => ReactorEntry::Unconfigured(ReactorRun::start_unconfigured_erased::<R>),
+            Some(schema) => ReactorEntry::Configured { schema, start: ReactorRun::start_configured_erased::<R> },
+        };
+
         Self {
             name: R::NAME,
             doc: R::DOC,
             subscribes: R::Subscribes::SUBSCRIPTIONS,
             reads: R::Reads::VIEWS,
             emits: R::Emits::EMISSIONS,
-            config: <<R::Config as IntoKinds>::Kinds as ConfigForm>::DESCRIBED,
-            start: ReactorRun::start::<R>,
+            entry,
         }
     }
 
@@ -42,10 +54,21 @@ impl DeclaredReactor {
         self.name
     }
 
-    /// Starts the reactor reacting to `entry` with its pre-fetched `config` bytes in `run`, and answers with its first
-    /// step.
-    pub fn start(&self, run: &mut ReactorRun, entry: Entry, config: Option<&[u8]>) -> ReactorStep {
-        (self.start)(run, entry, config)
+    /// Starts an unconfigured reactor reacting to `entry` in `run`, and answers with its first step.
+    pub fn start(&self, run: &mut ReactorRun, entry: Entry) -> ReactorStep {
+        match self.entry {
+            ReactorEntry::Unconfigured(start) => start(run, entry),
+            ReactorEntry::Configured { .. } => ReactorStep::Fault(String::from("reactor config artifact is missing")),
+        }
+    }
+
+    /// Starts a configured reactor reacting to `entry` with its pre-fetched `config` bytes in `run`, and answers with
+    /// its first step.
+    pub fn start_configured(&self, run: &mut ReactorRun, entry: Entry, config: &[u8]) -> ReactorStep {
+        match self.entry {
+            ReactorEntry::Unconfigured(_) => ReactorStep::Fault(String::from("this reactor declares no config")),
+            ReactorEntry::Configured { start, .. } => start(run, entry, config),
+        }
     }
 }
 
@@ -74,7 +97,7 @@ pub const fn room(reactors: &[&DeclaredReactor]) -> usize {
     let mut most = 0;
     let mut index = 0;
     while index < reactors.len() {
-        if let Some(config) = &reactors[index].config {
+        if let ReactorEntry::Configured { schema: config, .. } = &reactors[index].entry {
             let shapes = schema::shapes(&config.shape);
             if shapes > most {
                 most = shapes;
@@ -124,9 +147,9 @@ const fn write<const ROOM: usize>(reactors: &[&DeclaredReactor], out: &mut [u8])
         at = subscriptions(out, at, reactor.subscribes);
         at = write_reads(out, at, reactor.reads);
         at = write_emissions(out, at, reactor.emits);
-        at = match &reactor.config {
-            None => put(out, at, &[0]),
-            Some(config) => {
+        at = match &reactor.entry {
+            ReactorEntry::Unconfigured(_) => put(out, at, &[0]),
+            ReactorEntry::Configured { schema: config, .. } => {
                 let at = put(out, at, &[1]);
                 described::<ROOM>(out, at, config)
             }

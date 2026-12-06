@@ -167,7 +167,10 @@ impl ReactorGuest {
     pub fn start(&mut self, reactors: &[&DeclaredReactor], len: usize) -> &[u8] {
         let step = match self.mailbox.read::<ReactorStart>(len) {
             Ok(ReactorStart { name, entry, config }) => match reactors.iter().find(|reactor| reactor.name() == name) {
-                Some(reactor) => reactor.start(&mut self.run, entry, config.as_deref()),
+                Some(reactor) => match config {
+                    None => reactor.start(&mut self.run, entry),
+                    Some(bytes) => reactor.start_configured(&mut self.run, entry, &bytes),
+                },
                 None => ReactorStep::Fault(format!("the bundle has no reactor {name}")),
             },
             Err(detail) => ReactorStep::Fault(detail),
