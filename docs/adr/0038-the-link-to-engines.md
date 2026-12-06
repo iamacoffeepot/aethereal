@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-02
+- **Amended:** 2026-12-06 — "A tool's spec is plain data its caller names": `ToolSpec`, and `aethereal-tools`'s default `host` feature, without which it is `no_std` over `aethereal-data` alone.
 
 ## Context
 
@@ -49,6 +50,42 @@ pub struct Toolbox<L, H> { /* .. */ }   // #[actor(spawns(L), depends(H))]: asks
 
 - `Mcp` is the hub's `Holder`, and `Tools` an engine's: a root every engine lists, linked or not (ADR-0053). `Link` is no `Holder`. A tool does not change: `ReadTool` is listed in a hub or an engine the same way.
 - The build check of ADR-0037 holds for either: a toolbox listed before its holder, or with none, does not build.
+
+### A tool's spec is plain data its caller names
+
+A tool's name, what it does, and the types it takes and answers are written once, beside those types, in the crate that owns the tool, and built with no feature:
+
+```rust
+// aethereal-tools, always built
+pub trait ToolSpec {
+    const NAME: &'static str;   // as a call names it
+    const DOC: &'static str;    // what the tool does, for the agent to read
+    type Input: Plain;
+    type Output: ToolOutput;    // any plain value, or a `ToolImage`
+}
+
+pub trait ToolOutput { fn output() -> Output; }        // Value(schema) for a plain value, Image for a `ToolImage`
+pub struct ToolImage { pub png: Vec<u8>, pub text: Str }   // not plain: it crosses as a call's image (ADR-0043)
+
+// aethereal-ui, always built
+impl ToolSpec for PinScreen {
+    const NAME: &'static str = "pin_screen";
+    const DOC: &'static str = "Pins a screen of `kind` onto the window under `name`, ..";
+    type Input = Self;
+    type Output = PinnedScreen;
+}
+
+// aethereal-ui, its worker, behind `board`
+fn sheets() -> Vec<ToolSheet> {
+    vec![ToolSheet::of_spec::<PinScreen>(), ToolSheet::json_spec::<ListScreens>(), ..]
+}
+match call.tool.as_str() { PinScreen::NAME => .., ListScreens::NAME => .., .. }
+```
+
+- **The spec is implemented by the tool's input,** so `<PinScreen as ToolSpec>::NAME` names the tool `PinScreen` asks for. A plain input also has `Kind::NAME`, so where both traits are in scope a caller writes the trait.
+- **`aethereal-tools` has a default `host` feature,** which brings `aethereal-actor` and `aethereal-substrate`, and with them every worker, holder, sheet, and command line. Without it the crate is `no_std` with `alloc` over `aethereal-data` alone: `ToolSpec`, `ToolOutput`, `ToolImage`, `Output`, `Done`, and the engine's own tools' inputs and outputs.
+- **A capability depends on `aethereal-tools` without its default features, always,** and its `tools` (or `board`) feature turns `host` on. Its tools' inputs, outputs, and specs build with no feature; its workers and their heavy dependencies stay behind it. A program that only calls a tool, such as a Mobius module built for `wasm32-unknown-unknown` with `std` and no host imports, names the tool's own types from the crate that owns it, and no crate exists only to hold them.
+- **A worker builds its sheet from the spec, and answers a call by its `NAME`,** so the name a caller sends and the name the worker answers to are one constant. A description that names what only the program knows as it runs, such as the roots `list_tuning` lists, is the spec's `DOC` and then the rest (`ToolSheet::json_spec_with_doc`). A description that names a worker's bound, such as `actor_logs`'s 100 entries, writes the number, and a test holds it to the constant.
 
 ### The engine's `Link`
 

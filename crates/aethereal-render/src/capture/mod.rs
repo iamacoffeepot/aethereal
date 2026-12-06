@@ -7,35 +7,19 @@ pub mod image;
 mod tests;
 
 use crate::Renderer;
-use crate::readback::Region;
 use crate::readback::{Pixels, ReadBack, ReadRefused, Readable};
+use crate::spec::{Capture, Crop};
 use crate::texture::TextureFormat;
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
 use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text};
 use aethereal_pace::{Pace, PaceRead, Pacer, ReadPace};
-use aethereal_tools::{Call, Called, Output, Tool, ToolSheet, Tooling};
+use aethereal_tools::{Call, Called, Tool, ToolSheet, Tooling};
 use aethereal_window::WindowId;
 use encode::{Encode, Encoded};
 use std::collections::BTreeMap;
 
 /// The most bytes reading an input may take: a window, a crop, and a size.
 const INPUT_BYTES: usize = 1024;
-
-/// What the agent asks `capture_frame` for: the next frame drawn onto `window`, cut by `crop`, its longer side at most
-/// `longest` pixels. The tool reads a field left out as its fallback, which the field's doc names.
-#[derive(Debug, Clone, Copy, Plain)]
-#[kind(name = "aether.render.capture")]
-pub struct Capture {
-    /// The window, by its number.
-    #[flag(position)]
-    pub window: WindowId,
-    /// What of the frame is sent: none for `whole`.
-    #[flag(short = 'c')]
-    pub crop: Option<Crop>,
-    /// The most pixels of the image's longer side: none for the frame's own size.
-    #[flag(short = 'l')]
-    pub longest: Option<u32>,
-}
 
 /// The crop of a capture or a clip that names `crop`: the whole frame when it names none.
 #[must_use]
@@ -53,27 +37,6 @@ pub const fn longest_or_frame(longest: Option<u32>) -> u32 {
     match longest {
         Some(longest) => longest,
         None => u32::MAX,
-    }
-}
-
-/// What of a frame is sent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.render.crop")]
-pub enum Crop {
-    /// All of it.
-    Whole,
-    /// The part `width` by `height` whose top left is at `x`, `y`, in the frame's pixels from its top left.
-    Region { x: u32, y: u32, width: u32, height: u32 },
-}
-
-impl Crop {
-    /// The region of a frame `width` by `height` this cuts.
-    #[must_use]
-    pub const fn region(self, frame_width: u32, frame_height: u32) -> Region {
-        match self {
-            Self::Whole => Region::whole(frame_width, frame_height),
-            Self::Region { x, y, width, height } => Region { x, y, width, height },
-        }
     }
 }
 
@@ -240,19 +203,7 @@ impl CaptureTool {
 
 impl Tool for CaptureTool {
     fn sheets() -> Vec<ToolSheet> {
-        vec![ToolSheet::of::<Capture>(
-            text!("capture_frame"),
-            text!(
-                "Captures the next frame drawn onto a window as a PNG image. The window is numbered from 0, and a line \
-             with the image gives the frame's size, the crop, and the image's size. Under a held clock it captures \
-             the last frame drawn, as no frame is drawn until the clock is advanced. `longest` bounds the image's \
-             longer side: a larger image is shrunk to keep its shape, and a smaller one is never enlarged; left out, \
-             the frame is sent at its own size. An image costs about width × height / 750 tokens, so a whole frame \
-             at 1024 is about a thousand. `crop` cuts a region of the frame, in its pixels from the top left, before \
-             shrinking: crop to look closely at part of a frame. Left out, the whole frame is sent."
-            ),
-            Output::Image,
-        )]
+        vec![ToolSheet::of_spec::<Capture>()]
     }
 
     fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {

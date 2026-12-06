@@ -14,7 +14,8 @@
 //! with the [`Hosting`] it kept.
 //!
 //! Any actor may also ask a window's actor to perform input, [`Perform`]: what a person does at the window, sent on
-//! as though its host had heard it (ADR-0046). The `tools` feature's `send_input` asks it for an agent.
+//! as though its host had heard it (ADR-0046). The `tools` feature's `send_input` asks it for an agent. What each tool
+//! takes and answers, and its [`ToolSpec`](aethereal_tools::ToolSpec), is plain data built with no feature.
 //!
 //! A window's pointer events also cascade through what was drawn under the pointer (ADR-0055): the renderer subscribes
 //! to each window's probes, [`SubscribeProbes`], is sent each pointer event's place, [`Probed`], and answers what each
@@ -38,7 +39,6 @@ mod host;
 mod keys;
 mod perform;
 mod pointing;
-#[cfg(feature = "tools")]
 mod tool;
 mod window;
 mod windows;
@@ -54,8 +54,9 @@ pub use host::{CursorUnmade, Hosting, InitialWindow, InitialWindows, MadeCursors
 pub use keys::{KeyEvent, KeyHearer, KeySet, Keyed, KeysEntry, KeysListed};
 pub use perform::{Input, MOST_INPUTS, MOST_NAME_BYTES, MOST_TEXT_BYTES, Perform, Performed, Unperformed};
 pub use pointing::{Hearer, Hearing, Over, Picked, Pinned, Pointed, PointerEvent, Probed, Reach, SubscribeProbes};
+pub use tool::SendInput;
 #[cfg(feature = "tools")]
-pub use tool::{InputTool, InputToolConfig, SendInput, WindowTool, WindowToolConfig};
+pub use tool::{InputTool, InputToolConfig, WindowTool, WindowToolConfig};
 pub use window::{Window, WindowConfig, WindowId};
 pub use windows::{
     AllowIme, CloseWindow, Closed, Closing, Heard, ImeAllowed, Initial, ListWindows, Listed, Logical, ModeSet,

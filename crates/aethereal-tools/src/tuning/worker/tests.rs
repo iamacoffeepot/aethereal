@@ -4,6 +4,7 @@
 use super::*;
 use crate::{Caller, CommandLine, FlagsFault};
 use aethereal_actor::tuning;
+use aethereal_data::ActorPath;
 use aethereal_substrate::Engine;
 use aethereal_substrate::harness::{Bench, Harness, Unheard};
 use std::num::NonZeroUsize;

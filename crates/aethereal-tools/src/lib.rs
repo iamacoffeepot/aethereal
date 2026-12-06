@@ -12,38 +12,62 @@
 //! its input, and its answer printed, by [`CommandLine`] and [`print_value`] (ADR-0053).
 //!
 //! The crate has no HTTP and no TCP, so a capability's `tools` feature brings in neither.
+//!
+//! What a tool is, its [`ToolSpec`], is plain data the crate builds with no feature: a tool's name, what it does, and
+//! the types it takes and answers. Without its default `host` feature the crate is that alone, `no_std` over
+//! `aethereal-data`, with the engine's own tools' inputs and outputs, so a program that only calls tools, such as a
+//! Mobius module, names them from the crate that owns them. Every worker, holder, and command line is `host`'s.
 
+#![cfg_attr(not(feature = "host"), no_std)]
+
+extern crate alloc;
+
+#[cfg(feature = "host")]
 mod command;
+#[cfg(feature = "host")]
 mod holder;
+#[cfg(feature = "host")]
 mod list_bound;
 mod logs;
+mod spec;
 mod stats;
+#[cfg(feature = "host")]
 mod table;
+#[cfg(feature = "host")]
 mod tool;
+#[cfg(feature = "host")]
 mod toolbox;
+#[cfg(feature = "host")]
 mod tooling;
+#[cfg(feature = "host")]
 mod tools;
 mod tuning;
 
+#[cfg(feature = "host")]
 pub use command::{
     CommandError, CommandLine, FlagsFault, Usage, first_sentence, help_listing, print_image, print_value, split_words,
 };
+#[cfg(feature = "host")]
 pub use holder::Holder;
+#[cfg(feature = "host")]
 pub use list_bound::{ListBoundFault, list_bound};
-pub use logs::{
-    ActorLog, LogEntry, LogLevel, LoggedEntry, LogsTool, LogsToolConfig, ReadLog, ReadRecent, RecentEntry, RecentLog,
-    spoken_name,
-};
-pub use stats::{
-    BacklogFigure, EngineFigures, EngineStatsTool, EngineStatsToolConfig, GuestFigure, Meter, ProcessMemory,
-    ReadEngineStats,
-};
+pub use logs::{ActorLog, LogEntry, LogLevel, LoggedEntry, ReadLog, ReadRecent, RecentEntry, RecentLog};
+#[cfg(feature = "host")]
+pub use logs::{LogsTool, LogsToolConfig, spoken_name};
+pub use spec::{Done, Output, ToolImage, ToolOutput, ToolSpec};
+pub use stats::{BacklogFigure, EngineFigures, GuestFigure, Meter, ProcessMemory, ReadEngineStats};
+#[cfg(feature = "host")]
+pub use stats::{EngineStatsTool, EngineStatsToolConfig};
+#[cfg(feature = "host")]
 pub use table::{HeldOutput, HeldTool, Table};
+#[cfg(feature = "host")]
 pub use tool::{Tool, ToolList};
+#[cfg(feature = "host")]
 pub use toolbox::{Offering, Toolbox, ToolboxConfig, Unlisted};
-pub use tooling::{Call, Called, Caller, Done, Offer, Offered, Output, ToolFlag, ToolSheet, Tooling, Typed, Withdraw};
+#[cfg(feature = "host")]
+pub use tooling::{Call, Called, Caller, Offer, Offered, ToolFlag, ToolSheet, Tooling, Typed, Withdraw};
+#[cfg(feature = "host")]
 pub use tools::{CallTool, Forwarding, ListTools, Sheets, Subscribe, Tools, ToolsSettings};
-pub use tuning::{
-    About, ActorTuning, FieldsSet, ListTuning, Listed, Reading, Setting, TunableList, TuneFields, TuningList,
-    TuningTool, TuningToolConfig,
-};
+pub use tuning::{About, ActorTuning, FieldsSet, ListTuning, Listed, TuneFields, TuningList};
+#[cfg(feature = "host")]
+pub use tuning::{Reading, Setting, TunableList, TuningTool, TuningToolConfig};

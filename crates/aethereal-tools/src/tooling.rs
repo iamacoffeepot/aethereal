@@ -1,6 +1,7 @@
 //! What crosses between a holder and a tool's worker (ADR-0037), and the command line a tool's sheet carries
 //! (ADR-0053).
 
+use crate::{Output, ToolOutput, ToolSpec};
 use aethereal_actor::{Bytes, ProtocolRef, Turn, protocol};
 use aethereal_data::config::{Declared, Flagged, Suggested};
 use aethereal_data::{Bound, Plain, Schema, SchemaNodes, Str, text};
@@ -60,11 +61,6 @@ impl Called {
     }
 }
 
-/// What a tool answers that has nothing to tell but that it was done.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.tools.done")]
-pub struct Done {}
-
 /// One tool as a worker offers it: its name, what it does, its input's schema and the flags its command line is typed
 /// with (ADR-0053), and what it answers with.
 ///
@@ -96,6 +92,26 @@ impl ToolSheet {
     #[must_use]
     pub fn json<I: Schema>(name: Str, description: Str, output: Output) -> Self {
         Self { name, description, input: SchemaNodes::of(&I::SHAPE), flags: Vec::new(), output }
+    }
+
+    /// The sheet of the tool `T`, from its [`ToolSpec`], typed with the flags its input's fields mark (ADR-0053).
+    #[must_use]
+    pub fn of_spec<T: ToolSpec<Input: Flagged>>() -> Self {
+        Self::of::<T::Input>(Str::from_static(T::NAME), Str::from_static(T::DOC), T::Output::output())
+    }
+
+    /// The sheet of the tool `T`, from its [`ToolSpec`], its input typed as one JSON word, or none for an input of no
+    /// fields.
+    #[must_use]
+    pub fn json_spec<T: ToolSpec>() -> Self {
+        Self::json_spec_with_doc::<T>(Str::from_static(T::DOC))
+    }
+
+    /// As [`ToolSheet::json_spec`], doing what `description` says: for a tool whose description names what is known
+    /// only as the program runs, its [`ToolSpec::DOC`] then the rest.
+    #[must_use]
+    pub fn json_spec_with_doc<T: ToolSpec>(description: Str) -> Self {
+        Self::json::<T::Input>(Str::from_static(T::NAME), description, T::Output::output())
     }
 }
 
@@ -136,18 +152,6 @@ pub enum Typed {
     Long { long: Str },
     /// As `--long`, or as `-short value`.
     LongAndShort { long: Str, short: char },
-}
-
-/// What a tool answers with (ADR-0043).
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.tools.output")]
-pub enum Output {
-    /// A value of the schema: [`Called::Output`].
-    Value(SchemaNodes),
-    /// An image: [`Called::Image`].
-    Image,
-    /// Either: a value of the schema or an image, as the hub's `call_tool` answers what an engine's tool answered.
-    ValueOrImage(SchemaNodes),
 }
 
 /// Tools to hold, all or none, and the worker each call of them is asked of.

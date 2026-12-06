@@ -24,7 +24,8 @@ host = [
 # The tools of this capability (ADR-0037, ADR-0043): types only, as a program lists what it serves and nothing is
 # spawned for it. `capture_frame` writes PNGs; `record_clip` also holds the clock and writes an H.264 MP4 as a file
 # (ADR-0045), its encoder built natively and never for a browser.
-tools = ["host", "dep:aethereal-tools", "dep:aethereal-pace", "dep:aethereal-files", "dep:openh264"]
+# What each tool takes and answers, and its spec, is built without it.
+tools = ["host", "aethereal-tools/host", "dep:aethereal-pace", "dep:aethereal-files", "dep:openh264"]
 
 # Writes PNGs of glyphs' distance fields, and of text drawn from them, for eyes to judge (ADR-0052).
 [[example]]
@@ -38,7 +39,8 @@ aethereal-files = { path = "../aethereal-files", optional = true }
 # The font module's outlines are in its vectors and boxes (ADR-0052).
 aethereal-math = { path = "../aethereal-math" }
 aethereal-pace = { path = "../aethereal-pace", optional = true }
-aethereal-tools = { path = "../aethereal-tools", optional = true }
+# Each tool's spec, with no worker: `no_std` plain data unless `tools` asks for the workers.
+aethereal-tools = { path = "../aethereal-tools", default-features = false }
 aethereal-window = { path = "../aethereal-window", default-features = false }
 # A colour emoji font's glyphs are PNGs, decoded as each is drawn (ADR-0052); `capture_frame` writes PNGs.
 png = { version = "=0.18.1", optional = true }

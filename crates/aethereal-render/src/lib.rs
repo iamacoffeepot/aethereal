@@ -27,6 +27,7 @@ pub mod readback;
 mod record;
 mod rendering;
 pub mod shape;
+mod spec;
 pub mod stats;
 #[cfg(feature = "tools")]
 mod stats_tool;
@@ -39,13 +40,16 @@ pub mod timing;
 pub mod uniforms;
 
 #[cfg(feature = "tools")]
-pub use capture::{Capture, CaptureTool, Crop};
+pub use capture::CaptureTool;
 #[cfg(feature = "host")]
 pub use host::{Gpu, RendererConfig, mapping, shaders, surface};
 #[cfg(feature = "tools")]
-pub use record::{Record, RecordTool, RecordToolConfig, Recorded};
+pub use record::{RecordTool, RecordToolConfig};
 pub use rendering::{Release, Renderer, Rendering};
+pub use spec::{
+    Capture, Crop, PassTimes, Pixel, ReadRenderStats, ReadTarget, Record, Recorded, RenderStats, TargetRead, Values,
+};
 #[cfg(feature = "tools")]
-pub use stats_tool::{PassTimes, ReadRenderStats, RenderStats, StatsTool, StatsToolConfig};
+pub use stats_tool::{StatsTool, StatsToolConfig};
 #[cfg(feature = "tools")]
-pub use target::{Pixel, ReadTarget, TargetRead, TargetTool, TargetToolConfig, Values};
+pub use target::{TargetTool, TargetToolConfig};

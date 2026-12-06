@@ -116,7 +116,6 @@
 #[cfg(test)]
 extern crate self as aethereal_ui;
 
-#[cfg(feature = "board")]
 mod board;
 mod child;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -148,8 +147,11 @@ pub use aethereal_data::{Str, text};
 pub use aethereal_ui_macros::{events, part, style, view, widget};
 #[cfg(feature = "board")]
 pub use board::{
-    Answering, BoardControl, BoardReply, CorkBoard, CorkBoardConfig, CorkBoardTools, CorkBoardToolsConfig, DefaultPins,
-    DefaultSpec, Defaulting, ListScreens, Offering, PinScreen, PinnedScreen, ReorderScreen, ScreenList, UnpinScreen,
+    Answering, CorkBoard, CorkBoardConfig, CorkBoardTools, CorkBoardToolsConfig, DefaultPins, DefaultSpec, Defaulting,
+    Offering,
+};
+pub use board::{
+    BoardControl, BoardReply, ListScreens, PinScreen, PinnedScreen, ReorderScreen, ScreenList, UnpinScreen,
 };
 pub use child::{CallArea, Called, Resize, Tells, Unfocus};
 pub use drag::{

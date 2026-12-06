@@ -6,12 +6,12 @@
 //! requests between steps and says when a held cycle is due and when it has finished. Only the program's time is
 //! held: a step's time, which deadlines and every job's timer run on, is the host's own.
 //!
-//! The `tools` feature's `set_pace` and `advance` ask the pacer for an agent (ADR-0046).
+//! The `tools` feature's `set_pace` and `advance` ask the pacer for an agent (ADR-0046). Each takes and answers the
+//! pacer's own mail, whose [`ToolSpec`](aethereal_tools::ToolSpec) is built with no feature.
 
 #[cfg(feature = "host")]
 mod host;
 mod pacer;
-#[cfg(feature = "tools")]
 mod tool;
 
 #[cfg(feature = "host")]

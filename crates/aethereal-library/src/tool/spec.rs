@@ -1,11 +1,21 @@
-//! What the library's tools answer: a publish, module by module, and what the engine records of the moves onto every
-//! kind's head, read when an agent asks (ADR-0054).
+//! What the library's tools take and answer: plain data, named by a program that calls them (ADR-0054).
 
-use crate::Holder;
-use aethereal_actor::{HeadMoves, Pool, Standing, Standings, WaitsOn};
 use aethereal_data::{FilePath, KindId, KindName, Plain, Str};
-use aethereal_tools::spoken_name;
-use core::fmt::Write as _;
+use aethereal_tools::ToolSpec;
+
+/// What `publish` is called with.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.library.publish")]
+pub struct Publish {
+    /// Each module's path in `Code`.
+    #[flag(position)]
+    pub paths: Vec<FilePath>,
+}
+
+/// What `upgrades` is called with: nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.library.read_upgrades")]
+pub struct ReadUpgrades {}
 
 /// What `publish` answers: the group published, or the holders that kept it from being published.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -39,17 +49,6 @@ pub struct HolderRecord {
     pub actor: Str,
     /// Each kind, sorted, it relies on a guest the group moves for, which the group drops.
     pub kinds: Vec<KindId>,
-}
-
-impl HolderRecord {
-    /// `holder` as the agent reads it, its path written in a buffer of `pool`'s.
-    pub(super) fn of(Holder { path, kinds }: Holder, pool: &mut Pool<'_>) -> Self {
-        let mut actor = pool.utf8(0);
-        // Writing into a buffer of the turn's copies the path once, into the `Str`, and gives the buffer back.
-        let _ = write!(actor, "{path}");
-
-        Self { actor: actor.into_str(), kinds }
-    }
 }
 
 /// What `upgrades` answers: every kind's head with what its publish has moved, and every publish's group that has not
@@ -114,51 +113,30 @@ pub enum GuestWaits {
     Ending,
 }
 
-impl Upgrading {
-    /// Every head `standings` shows, with what its publish has moved, and every group it shows that has not moved.
-    #[must_use]
-    pub fn of(standings: &Standings) -> Self {
-        let heads = standings.heads.iter().map(HeadRecord::of);
-        let guests = standings.behind.iter().map(|behind| BehindGuest {
-            actor: spoken_name(&behind.actor),
-            kind: behind.kind.clone(),
-            publish: behind.publish,
-            standing: GuestStanding::of(&behind.standing),
-        });
-
-        Self { heads: heads.collect(), guests: guests.collect() }
-    }
+/// `publish`.
+impl ToolSpec for Publish {
+    const NAME: &'static str = "publish";
+    const DOC: &'static str = "Publishes guest modules of `Code` as one group, the head of every kind each makes, \
+        moving the heads of kinds other modules made before, and answers at once: each module's hash and the kinds it \
+        makes, with the number of the publish; or, when live actors outside the group rely on guests it moves for \
+        kinds it drops, each of them with those kinds, and nothing is published: name their modules too. A module \
+        that is not read or not taken in as code refuses the whole group. The running guests of the group's kinds \
+        move onto it together, between steps, once each answers that it moves now: `upgrades` shows whether they \
+        have.";
+    type Input = Self;
+    type Output = PublishRecord;
 }
 
-impl HeadRecord {
-    /// `head` as the agent reads it.
-    fn of(head: &HeadMoves) -> Self {
-        let HeadMoves { kind, publish, moved, absent } = head;
-
-        let absent = absent.iter().map(|field| Str::copy_str(field));
-
-        Self { kind: kind.clone(), publish: *publish, moved: *moved, absent: absent.collect() }
-    }
-}
-
-impl GuestStanding {
-    /// `standing` as the agent reads it.
-    fn of(standing: &Standing) -> Self {
-        match standing {
-            Standing::Waiting { on, steps } => Self::Waiting { on: GuestWaits::of(*on), steps: *steps },
-            Standing::Parked { reason } => Self::Parked { reason: Str::copy_str(reason) },
-        }
-    }
-}
-
-impl GuestWaits {
-    /// `on` as the agent reads it.
-    const fn of(on: WaitsOn) -> Self {
-        match on {
-            WaitsOn::Later => Self::Later,
-            WaitsOn::Mail => Self::Mail,
-            WaitsOn::Ask => Self::Ask,
-            WaitsOn::Ending => Self::Ending,
-        }
-    }
+/// `upgrades`.
+impl ToolSpec for ReadUpgrades {
+    const NAME: &'static str = "upgrades";
+    const DOC: &'static str = "Shows every kind's head, with the number of the publish that made it, how many actors \
+        have moved onto it, and the fields their old states lacked; and every publish's group of running guests that \
+        has not moved onto its heads: waiting on a guest, with how many steps, as it answered `Later`, as mail its \
+        new code does not take as its old code does is on its way to it, as an ask of it waits on an answer its new \
+        code would not take, or as the ending of an actor it watched is on its way to it and its new code has no \
+        handler for endings; or parked with the guest that did not move and why. A parked group runs its old code \
+        until one of its heads moves again.";
+    type Input = Self;
+    type Output = Upgrading;
 }

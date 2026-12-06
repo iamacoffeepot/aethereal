@@ -1,13 +1,14 @@
-//! `list_windows`, `resize_window`, `move_window`, and `set_window_mode` (ADR-0047): the window root asked for an
-//! agent, so it names windows it has listed, and lays them out where the platform lets a program.
+//! The worker of `list_windows`, `resize_window`, `move_window`, and `set_window_mode` (ADR-0047), `WindowTool`: the
+//! window root asked for an agent, so it names windows it has listed, and lays them out where the platform lets a
+//! program.
 
 #[cfg(test)]
 mod tests;
 
 use crate::windows::{ListWindows, ModeSet, MoveWindow, Moved, ResizeWindow, Resized, SetMode, WindowList, Windows};
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
-use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, from_bytes, text, to_bytes};
-use aethereal_tools::{Call, Called, Output, Tool, ToolSheet, Tooling};
+use aethereal_data::{Bound, Budget, Plain, from_bytes, text, to_bytes};
+use aethereal_tools::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
 use std::collections::BTreeMap;
 
 /// The most bytes reading an input may take: a window, and a size, a place, or a mode.
@@ -49,32 +50,38 @@ impl WindowTool {
         let input = turn.read(&call.input);
         let mut budget = Budget::new(INPUT_BYTES);
         match call.tool.as_str() {
-            "list_windows" => {
+            ListWindows::NAME => {
                 let Ok(list) = from_bytes::<ListWindows>(input, &mut budget) else {
                     return Ok(untaken());
                 };
                 turn.to(path::<Windows>(())).ask(&list, &placing)?;
             }
-            "resize_window" => {
+            ResizeWindow::NAME => {
                 let Ok(resize) = from_bytes::<ResizeWindow>(input, &mut budget) else {
                     return Ok(untaken());
                 };
                 turn.to(path::<Windows>(())).ask(&resize, &placing)?;
             }
-            "move_window" => {
+            MoveWindow::NAME => {
                 let Ok(moving) = from_bytes::<MoveWindow>(input, &mut budget) else {
                     return Ok(untaken());
                 };
                 turn.to(path::<Windows>(())).ask(&moving, &placing)?;
             }
-            "set_window_mode" => {
+            SetMode::NAME => {
                 let Ok(set) = from_bytes::<SetMode>(input, &mut budget) else {
                     return Ok(untaken());
                 };
                 turn.to(path::<Windows>(())).ask(&set, &placing)?;
             }
             _ => {
-                let why = text!("this worker serves list_windows, resize_window, move_window, and set_window_mode");
+                let why = text!(
+                    "this worker serves {}, {}, {}, and {}",
+                    ListWindows::NAME,
+                    ResizeWindow::NAME,
+                    MoveWindow::NAME,
+                    SetMode::NAME
+                );
                 return Ok(Reply::Now(Called::Refused(why)));
             }
         }
@@ -125,42 +132,10 @@ impl WindowTool {
 impl Tool for WindowTool {
     fn sheets() -> Vec<ToolSheet> {
         vec![
-            ToolSheet::json::<ListWindows>(
-                text!("list_windows"),
-                text!(
-                    "Lists every open window, in the order of their ids. Each is listed with its id, which names it to \
-                 capture_frame, record_clip, send_input, and the tools here; its title; its surface, in its pixels, \
-                 and the screen's scale; the mode it is shown in; and whether it has the keyboard. A window still \
-                 opening is not listed."
-                ),
-                Output::Value(SchemaNodes::of(&WindowList::SHAPE)),
-            ),
-            ToolSheet::of::<ResizeWindow>(
-                text!("resize_window"),
-                text!(
-                    "Resizes a window shown windowed to `size` in logical pixels. It answers its surface as it is \
-                 drawn now; a windowing system that resizes later answers the size before. Refused for a window \
-                 maximized or fullscreen: set it windowed first."
-                ),
-                Output::Value(SchemaNodes::of(&Resized::SHAPE)),
-            ),
-            ToolSheet::of::<MoveWindow>(
-                text!("move_window"),
-                text!(
-                    "Moves a window shown windowed to `at`. `at` is where its frame's top left goes, in logical pixels \
-                 from the screen's top left. Refused on Wayland, whose compositor alone places windows, and in a \
-                 browser."
-                ),
-                Output::Value(SchemaNodes::of(&Moved::SHAPE)),
-            ),
-            ToolSheet::of::<SetMode>(
-                text!("set_window_mode"),
-                text!(
-                    "Shows a window `Windowed`, `Maximized`, or `Fullscreen`, and answers its surface as it is drawn \
-                 now. Refused in a browser."
-                ),
-                Output::Value(SchemaNodes::of(&ModeSet::SHAPE)),
-            ),
+            ToolSheet::json_spec::<ListWindows>(),
+            ToolSheet::of_spec::<ResizeWindow>(),
+            ToolSheet::of_spec::<MoveWindow>(),
+            ToolSheet::of_spec::<SetMode>(),
         ]
     }
 

@@ -1,10 +1,12 @@
-//! What actors and tools ask of [`CorkBoard`](super::CorkBoard), and what it answers.
+//! What actors and tools ask of the corkboard, `CorkBoard`, and what it answers: plain data, and each tool's spec,
+//! built without the `board` feature, so a program that only calls the board's tools names them here.
 
 use crate::{PinLayer, PinName};
 use aethereal_actor::protocol;
 use aethereal_data::{KindName, Plain, Str};
+use aethereal_tools::{Done, ToolSpec};
 
-/// The protocol [`CorkBoard`](super::CorkBoard) speaks to its tools worker and any other controller, regardless of its
+/// The protocol `CorkBoard` speaks to its tools worker and any other controller, regardless of its
 /// default-pin type parameter.
 #[protocol(
     PinScreen(answers = BoardReply),
@@ -81,11 +83,49 @@ pub struct ScreenList {
     pub screens: Vec<PinnedScreen>,
 }
 
-/// What [`CorkBoard`](super::CorkBoard) answers to [`PinScreen`], [`UnpinScreen`], and [`ReorderScreen`].
+/// What `CorkBoard` answers to [`PinScreen`], [`UnpinScreen`], and [`ReorderScreen`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.ui.board_reply")]
 pub enum BoardReply {
     Done,
     Pinned(PinnedScreen),
     Refused(Str),
+}
+
+/// `pin_screen`.
+impl ToolSpec for PinScreen {
+    const NAME: &'static str = "pin_screen";
+    const DOC: &'static str = "Pins a screen of `kind` onto the window under `name`, spawning it from the library's \
+        current head for `kind` with `PinConfig` under the `Pinned` protocol (`Resize`, `Unpin`). Each pinned screen \
+        receives the full window viewport and draws in its `layer` (`back`, `board`, or `top`; defaults to `board`), \
+        appended to the top of that layer when `at` is omitted.";
+    type Input = Self;
+    type Output = PinnedScreen;
+}
+
+/// `unpin_screen`.
+impl ToolSpec for UnpinScreen {
+    const NAME: &'static str = "unpin_screen";
+    const DOC: &'static str = "Unpins the screen named `name` from the board, sending it `Unpin` and removing it from \
+        the draw list.";
+    type Input = Self;
+    type Output = Done;
+}
+
+/// `reorder_screen`.
+impl ToolSpec for ReorderScreen {
+    const NAME: &'static str = "reorder_screen";
+    const DOC: &'static str = "Moves the pinned screen named `name` to `index` within its layer (or into `layer` when \
+        specified, clamped to the top of that layer) without respawning it.";
+    type Input = Self;
+    type Output = Done;
+}
+
+/// `list_screens`.
+impl ToolSpec for ListScreens {
+    const NAME: &'static str = "list_screens";
+    const DOC: &'static str = "Lists every screen currently pinned on the board, in draw order from bottom (`back`) \
+        to top (`top`), each with its `name`, `kind`, and `layer`.";
+    type Input = Self;
+    type Output = ScreenList;
 }

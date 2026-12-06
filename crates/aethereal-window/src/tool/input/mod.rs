@@ -1,29 +1,19 @@
-//! `send_input` (ADR-0046): input performed on a window for an agent, as a person at it would.
+//! The worker of `send_input` (ADR-0046), `InputTool`: input performed on a window for an agent, as a person at it
+//! would.
 
 #[cfg(test)]
 mod tests;
 
-use crate::perform::{Input, MOST_INPUTS, Perform, Performed, Unperformed, unperformable};
-use crate::window::{Window, WindowId};
+use super::SendInput;
+use crate::perform::{MOST_INPUTS, Perform, Performed, Unperformed, unperformable};
+use crate::window::Window;
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, Unanswered, actor, path};
-use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, from_bytes, text, to_bytes};
-use aethereal_tools::{Call, Called, Output, Tool, ToolSheet, Tooling};
+use aethereal_data::{Bound, Budget, Plain, from_bytes, text, to_bytes};
+use aethereal_tools::{Call, Called, Tool, ToolSheet, Tooling};
 use std::collections::BTreeMap;
 
 /// The most bytes reading an input may take: the most inputs, each given room for a key's names or the most text.
 const INPUT_BYTES: usize = MOST_INPUTS as usize * 512;
-
-/// What the agent asks `send_input` for: `inputs` performed on `window`, in order.
-#[derive(Debug, Clone, PartialEq, Plain)]
-#[kind(name = "aether.window.send_input")]
-pub struct SendInput {
-    /// The window, by its number.
-    #[flag(position)]
-    pub window: WindowId,
-    /// What is performed, in order: `text:<text>`, or a JSON array of inputs.
-    #[flag(position)]
-    pub inputs: Vec<Input>,
-}
 
 /// What the tool keeps for its ask of a window's actor to perform one input: which call it answers, and which input
 /// of the call's it was.
@@ -128,24 +118,7 @@ impl InputTool {
 
 impl Tool for InputTool {
     fn sheets() -> Vec<ToolSheet> {
-        vec![ToolSheet::of::<SendInput>(
-            text!("send_input"),
-            text!(
-                "Performs `inputs` on a window, in order, as a person at it would. They are pointer moves, button \
-             presses and releases, wheel turns, keys down and up, and text typed. A position is in the window's \
-             surface pixels from its top left; a key is named as the W3C UI Events name it, `code` its place \
-             (`KeyW`, `ShiftLeft`) and `key` what it means (`w`, `Shift`). The program cannot tell them from a \
-             person's. A click is PointerMoved, then PointerDown and PointerUp there. A performed KeyDown sends no \
-             Text with it: a key that types, as a person's does, is KeyDown, then Text of what it typed (`w`), then \
-             KeyUp, and a text field reads the Text. They are sent whether or not the window has the keyboard, the \
-             keys and Text to the actors that declare them, as a person's are. Every actor sent them has them before \
-             anything after the answer, so a key pressed, then the clock advanced, is down for the advance's first \
-             Tick; release it with KeyUp in a later call. At most 1024 inputs a call; a key's names at most 64 \
-             bytes each; a Text at most 256 bytes, not empty, and with no control character, as Enter, Backspace \
-             and Tab are keys. None is sent when any is refused."
-            ),
-            Output::Value(SchemaNodes::of(&Performed::SHAPE)),
-        )]
+        vec![ToolSheet::of_spec::<SendInput>()]
     }
 
     fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
