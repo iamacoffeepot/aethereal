@@ -1,7 +1,7 @@
 //! What makes a bundle's `.wasm` a view module or a reactor module the executors run: its manifest, and a module that
 //! imports nothing and exports its memory and the functions its views or reactions are driven through (ADR-0065, §5).
 
-use crate::wasm::{Export, check, refused};
+use crate::wasm::{Export, check, check_optional_packed, check_optional_unit, refused};
 use aethereal_mobius_reactor::{
     ReactorBundleManifest, ReactorName, ViewBundleManifest, ViewName, read_reactor_manifest, read_view_manifest,
 };
@@ -21,6 +21,11 @@ pub const VIEW_FOLD: &str = "aethereal_view_fold";
 pub const VIEW_RESUME: &str = "aethereal_view_resume";
 /// The export that answers the query in the inbox, and answers where its reply lies: `(u32) -> u64`.
 pub const VIEW_QUERY: &str = "aethereal_view_query";
+/// Optional export that captures the open view's snapshot, answering where its reply lies: `() -> u64`.
+pub const VIEW_SNAPSHOT: &str = "aethereal_view_snapshot";
+/// Optional export that restores the open view from snapshot bytes in the inbox, answering where its reply lies:
+/// `(u32) -> u64`.
+pub const VIEW_RESTORE: &str = "aethereal_view_restore";
 /// The export that starts a reaction from the inbox, and answers where its step lies: `(u32) -> u64`.
 pub const REACT_START: &str = "aethereal_react_start";
 /// The export that resumes a reaction from the inbox, and answers where its step lies: `(u32) -> u64`.
@@ -71,6 +76,8 @@ pub fn compile_views(engine: &Engine, wasm: &[u8]) -> Result<Views, String> {
     let exports =
         [Export::packed(VIEW_INIT), Export::packed(VIEW_FOLD), Export::packed(VIEW_RESUME), Export::packed(VIEW_QUERY)];
     let module = check(engine, wasm, VIEW, &exports)?;
+    check_optional_unit(&module, VIEW, VIEW_SNAPSHOT)?;
+    check_optional_packed(&module, VIEW, VIEW_RESTORE)?;
 
     Ok(Views { module, manifest: Arc::new(manifest) })
 }

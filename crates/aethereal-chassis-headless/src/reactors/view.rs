@@ -1,14 +1,17 @@
 //! The view executor: view modules compiled once and kept, and each view opened in an instance of its own, which its
 //! runner owns as a [`ViewInstance`] between its folds and queries (ADR-0065, §6).
 
-use super::bundle::{VIEW, VIEW_FOLD, VIEW_INIT, VIEW_QUERY, VIEW_RESUME, Views, compile_views};
+use super::bundle::{
+    VIEW, VIEW_FOLD, VIEW_INIT, VIEW_QUERY, VIEW_RESTORE, VIEW_RESUME, VIEW_SNAPSHOT, Views, compile_views,
+};
 use crate::wasm::{Allocation, Boundary, Halt, HaltReason, Modules, Unstarted, engine, memory_bound, wasm_stack_bound};
 use aethereal_data::Digest;
 use aethereal_mobius_journal::{Entry, Seq};
 use aethereal_mobius_program::FaultError;
 use aethereal_mobius_reactor::{
-    CompiledViewBundle, LiveFold, LiveQuery, LiveView, OpenedView, ReactorSettings, ViewBundleCode, ViewExecutor,
-    ViewFaultReason, ViewFoldResume, ViewFoldStep, ViewInstance, ViewLimits, ViewName, ViewOpened,
+    CompiledViewBundle, LiveFold, LiveQuery, LiveSnapshot, LiveView, OpenedView, ReactorSettings, ViewBundleCode,
+    ViewExecutor, ViewFaultReason, ViewFoldResume, ViewFoldStep, ViewInstance, ViewLimits, ViewName, ViewOpened,
+    ViewRestoreReply, ViewSnapshotReply,
 };
 use std::num::NonZeroUsize;
 use wasmtime::{Engine, TypedFunc};
@@ -77,12 +80,19 @@ impl ViewExecutor for WasmViewExecutor {
     }
 }
 
+/// Optional snapshot/restore exports exposed by a view module.
+enum SnapshotExports {
+    Absent,
+    Present { snapshot: TypedFunc<(), u64>, restore: TypedFunc<u32, u64> },
+}
+
 /// A view in its instance: kept by its runner between its calls, each given the fuel a call is.
 struct WasmView {
     boundary: Boundary,
     fold: TypedFunc<u32, u64>,
     resume: TypedFunc<u32, u64>,
     query: TypedFunc<u32, u64>,
+    snapshots: SnapshotExports,
     fuel_per_call: u64,
     /// The first entry of the batch it folds last: where a fold that halts is said to have failed, as the module cannot
     /// say which of its entries it halted on.
@@ -106,7 +116,8 @@ impl WasmView {
                 let fold = boundary.export(VIEW_FOLD)?;
                 let resume = boundary.export(VIEW_RESUME)?;
                 let query = boundary.export(VIEW_QUERY)?;
-                Ok((opened, Self { boundary, fold, resume, query, fuel_per_call, folding: Seq::ZERO }))
+                let snapshots = lookup_snapshots(&mut boundary);
+                Ok((opened, Self { boundary, fold, resume, query, snapshots, fuel_per_call, folding: Seq::ZERO }))
             });
 
         match opened {
@@ -167,14 +178,54 @@ impl LiveView for WasmView {
         }
     }
 
-    fn snapshot(&mut self) -> Option<Vec<u8>> {
-        // The view boundary has no export for a snapshot: a view's module is folded again from the log's start.
-        None
+    fn snapshot(&mut self) -> LiveSnapshot {
+        let SnapshotExports::Present { snapshot, .. } = &self.snapshots else {
+            return LiveSnapshot::Unavailable;
+        };
+        let export = snapshot.clone();
+        let reply = self
+            .boundary
+            .refuel(self.fuel_per_call)
+            .and_then(|()| self.boundary.call_unit::<ViewSnapshotReply>(&export));
+
+        match reply {
+            Ok(ViewSnapshotReply::Snapshot(bytes)) => LiveSnapshot::Snapshot(bytes),
+            Ok(ViewSnapshotReply::Unavailable) => LiveSnapshot::Unavailable,
+            Err(halt) => {
+                let (reason, detail) = reason(halt);
+                LiveSnapshot::Fault { reason, detail }
+            }
+        }
     }
 
-    fn restore(&mut self, _: &[u8]) -> Result<(), FaultError> {
-        Err(FaultError::new("a view module keeps no snapshot to restore from"))
+    fn restore(&mut self, bytes: &[u8]) -> Result<(), FaultError> {
+        let SnapshotExports::Present { restore, .. } = &self.snapshots else {
+            return Err(FaultError::new("the view module exports no snapshot restore entry point"));
+        };
+        let export = restore.clone();
+        let reply = self
+            .boundary
+            .refuel(self.fuel_per_call)
+            .and_then(|()| self.boundary.exchange_bytes::<ViewRestoreReply>(&export, bytes));
+
+        match reply {
+            Ok(ViewRestoreReply::Restored) => Ok(()),
+            Ok(ViewRestoreReply::Fault(detail)) => Err(FaultError::new(detail)),
+            Err(halt) => Err(FaultError::new(halt.detail)),
+        }
     }
+}
+
+/// Looks up the optional snapshot and restore exports on `boundary`.
+fn lookup_snapshots(boundary: &mut Boundary) -> SnapshotExports {
+    let Some(snapshot) = boundary.optional_export_unit(VIEW_SNAPSHOT) else {
+        return SnapshotExports::Absent;
+    };
+    let Some(restore) = boundary.optional_export(VIEW_RESTORE) else {
+        return SnapshotExports::Absent;
+    };
+
+    SnapshotExports::Present { snapshot, restore }
 }
 
 /// A view's fault, for `halt`.

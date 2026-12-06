@@ -7,7 +7,10 @@
 
 use crate::section::reactor::DeclaredReactor;
 use crate::section::view::DeclaredView;
-use crate::wire::{ReactorResume, ReactorStart, ReactorStep, ViewFoldResume, ViewFoldStep, ViewOpened, ViewQueryReply};
+use crate::wire::{
+    ReactorResume, ReactorStart, ReactorStep, ViewFoldResume, ViewFoldStep, ViewOpened, ViewQueryReply,
+    ViewRestoreReply, ViewSnapshotReply,
+};
 use crate::{ReactorRun, ViewName, ViewRun};
 use aethereal_data::{Budget, Plain, from_bytes, to_bytes};
 use aethereal_mobius_journal::framing::BYTES_PER_WRITTEN;
@@ -131,6 +134,35 @@ impl ViewGuest {
 
         self.mailbox.answer(&reply)
     }
+
+    /// Captures the open view's materialized state as opaque bytes, answering with the plain bytes of
+    /// [`ViewSnapshotReply`].
+    pub fn snapshot(&mut self) -> &[u8] {
+        let reply = match &self.view {
+            Opened::View(view) => view.snapshot().map_or(ViewSnapshotReply::Unavailable, ViewSnapshotReply::Snapshot),
+            Opened::Unopened => ViewSnapshotReply::Unavailable,
+        };
+
+        self.mailbox.answer(&reply)
+    }
+
+    /// Restores the open view's state from the raw snapshot bytes in the inbox's first `len` bytes, answering with the
+    /// plain bytes of [`ViewRestoreReply`].
+    pub fn restore(&mut self, len: usize) -> &[u8] {
+        let Opened::View(view) = &mut self.view else {
+            return self.mailbox.answer(&ViewRestoreReply::Fault(String::from("no view is open")));
+        };
+        let bytes = match self.mailbox.received(len) {
+            Ok(bytes) => bytes,
+            Err(detail) => return self.mailbox.answer(&ViewRestoreReply::Fault(detail)),
+        };
+        let reply = match view.restore(bytes) {
+            Ok(()) => ViewRestoreReply::Restored,
+            Err(error) => ViewRestoreReply::Fault(String::from(error.detail())),
+        };
+
+        self.mailbox.answer(&reply)
+    }
 }
 
 impl Default for ViewGuest {
@@ -243,6 +275,19 @@ mod kept {
         VIEW.with_borrow_mut(|guest| packed(guest.query(len as usize)))
     }
 
+    /// `aethereal_view_snapshot`: captures the open view's snapshot, and answers with where its reply lies.
+    #[must_use]
+    pub fn view_snapshot() -> u64 {
+        VIEW.with_borrow_mut(|guest| packed(guest.snapshot()))
+    }
+
+    /// `aethereal_view_restore`: restores the open view from the snapshot bytes in the inbox, and answers with where
+    /// its reply lies.
+    #[must_use]
+    pub fn view_restore(len: u32) -> u64 {
+        VIEW.with_borrow_mut(|guest| packed(guest.restore(len as usize)))
+    }
+
     /// `aethereal_alloc`, in a reactor module: the inbox, made `len` bytes long, by its address.
     #[must_use]
     pub fn reactor_alloc(len: u32) -> u32 {
@@ -264,7 +309,10 @@ mod kept {
 }
 
 #[cfg(feature = "guest")]
-pub use kept::{react_resume, react_start, reactor_alloc, view_alloc, view_fold, view_init, view_query, view_resume};
+pub use kept::{
+    react_resume, react_start, reactor_alloc, view_alloc, view_fold, view_init, view_query, view_restore, view_resume,
+    view_snapshot,
+};
 
 #[cfg(test)]
 mod tests {
@@ -332,5 +380,91 @@ mod tests {
         hand_in(guest.inbox(start.len()), &start);
         let step = read::<ReactorStep>(guest.start(REACTORS, start.len()));
         assert_eq!(step, ReactorStep::Read(vec![staged(&list).erase()]));
+    }
+
+    #[test]
+    fn a_view_guest_snapshots_and_restores_across_fresh_instances() {
+        // Catches broken snapshot/restore wire framing, unopened views accepting restores, or views without snapshots
+        // failing instead of reporting unavailable.
+        use crate::samples::Totaled;
+        use crate::{Event, ViewEnv};
+        use aethereal_mobius_journal::Entry;
+        use aethereal_mobius_program::{FaultError, decode};
+
+        #[derive(Default)]
+        struct Counter(u32);
+
+        impl View for Counter {
+            const NAME: ViewName = ViewName::new("counter");
+            type Subscribes = (Event<Note>,);
+            type Query = Totals;
+            type Answer = Totaled;
+
+            async fn fold(&mut self, entry: &Entry, _: &mut ViewEnv) -> Result<(), FaultError> {
+                let note: Note = decode(&entry.payload).map_err(|_| FaultError::new("bad note"))?;
+                self.0 += note.text;
+                Ok(())
+            }
+
+            fn query(&self, _: &Totals) -> Result<Totaled, FaultError> {
+                Ok(Totaled { total: self.0, posts: 1 })
+            }
+
+            fn snapshot(&self) -> Option<Vec<u8>> {
+                Some(self.0.to_le_bytes().to_vec())
+            }
+
+            fn restore(&mut self, bytes: &[u8]) -> Result<(), FaultError> {
+                let raw: [u8; 4] = bytes.try_into().map_err(|_| FaultError::new("expected 4-byte counter"))?;
+                self.0 = u32::from_le_bytes(raw);
+                Ok(())
+            }
+        }
+
+        const SNAP_VIEWS: &[&DeclaredView] = &[&DeclaredView::of::<Counter>(), &DeclaredView::of::<Tally>()];
+
+        // Unopened guest reports unavailable on snapshot and faults on restore.
+        let mut guest = ViewGuest::new();
+        assert_eq!(read::<ViewSnapshotReply>(guest.snapshot()), ViewSnapshotReply::Unavailable);
+        hand_in(guest.inbox(4), &42_u32.to_le_bytes());
+        assert!(matches!(read::<ViewRestoreReply>(guest.restore(4)), ViewRestoreReply::Fault(_)));
+
+        // Non-snapshotting view reports unavailable and refuses restore.
+        let tally_name = plain(&Tally::NAME);
+        hand_in(guest.inbox(tally_name.len()), &tally_name);
+        assert_eq!(read::<ViewOpened>(guest.init(SNAP_VIEWS, tally_name.len())), ViewOpened::Ready);
+        assert_eq!(read::<ViewSnapshotReply>(guest.snapshot()), ViewSnapshotReply::Unavailable);
+        hand_in(guest.inbox(4), &42_u32.to_le_bytes());
+        assert!(matches!(read::<ViewRestoreReply>(guest.restore(4)), ViewRestoreReply::Fault(_)));
+
+        // Snapshotting view captures state and restores cleanly into a fresh guest.
+        let name = plain(&Counter::NAME);
+        hand_in(guest.inbox(name.len()), &name);
+        assert_eq!(read::<ViewOpened>(guest.init(SNAP_VIEWS, name.len())), ViewOpened::Ready);
+        let entries =
+            plain(&vec![entry(1, &Note { text: 17 }, Cause::Seed), entry(2, &Note { text: 25 }, Cause::Seed)]);
+        hand_in(guest.inbox(entries.len()), &entries);
+        assert_eq!(read::<ViewFoldStep>(guest.fold(entries.len())), ViewFoldStep::Done);
+        let ViewSnapshotReply::Snapshot(bytes) = read::<ViewSnapshotReply>(guest.snapshot()) else {
+            panic!("counter should produce snapshot bytes");
+        };
+        assert_eq!(bytes, 42_u32.to_le_bytes());
+
+        let mut restored = ViewGuest::new();
+        hand_in(restored.inbox(name.len()), &name);
+        assert_eq!(read::<ViewOpened>(restored.init(SNAP_VIEWS, name.len())), ViewOpened::Ready);
+        hand_in(restored.inbox(bytes.len()), &bytes);
+        assert_eq!(read::<ViewRestoreReply>(restored.restore(bytes.len())), ViewRestoreReply::Restored);
+
+        let totals = plain(&Totals);
+        hand_in(restored.inbox(totals.len()), &totals);
+        let ViewQueryReply::Answer { payload, .. } = read::<ViewQueryReply>(restored.query(totals.len())) else {
+            panic!("restored view answers query");
+        };
+        assert_eq!(payload, plain(&Totaled { total: 42, posts: 1 }));
+
+        // Corrupt bytes return Fault.
+        hand_in(restored.inbox(2), &[1, 2]);
+        assert!(matches!(read::<ViewRestoreReply>(restored.restore(2)), ViewRestoreReply::Fault(_)));
     }
 }

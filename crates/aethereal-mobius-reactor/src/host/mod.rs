@@ -7,13 +7,14 @@ mod mail;
 mod root;
 mod runner;
 mod settings;
+mod snapshot;
 #[cfg(test)]
 mod tests;
 
 pub use executor::{
-    CompiledReactorBundle, CompiledViewBundle, InPlaceReactionStep, LiveFold, LiveQuery, LiveView, OpenedView,
-    ReactionLimits, ReactorBundleCode, ReactorExecutionStep, ReactorExecutor, ReactorNeed, SuspendedReaction,
-    SuspendedReactor, ViewBundleCode, ViewExecutor, ViewInstance, ViewLimits,
+    CompiledReactorBundle, CompiledViewBundle, InPlaceReactionStep, LiveFold, LiveQuery, LiveSnapshot, LiveView,
+    OpenedView, ReactionLimits, ReactorBundleCode, ReactorExecutionStep, ReactorExecutor, ReactorNeed,
+    SuspendedReaction, SuspendedReactor, ViewBundleCode, ViewExecutor, ViewInstance, ViewLimits,
 };
 pub use jobs::{CompileReactorBundle, CompileViewBundle, ReactorBundleCompiled, ViewBundleCompiled};
 pub use mail::{
@@ -24,5 +25,11 @@ pub use root::{
     Appending, Asking, AskingView, Compiling, Fetching, Heading, Outcome, PagingLog, Reaction, ReactionConfig,
     ReactionFinished, Reactors, ReadingArtifact, StartReaction, Unfolded, Unheaded, Unput, ViewFailed,
 };
-pub use runner::{CompilingView, FetchingView, PagingView, ViewRunner, ViewRunnerConfig};
-pub use settings::{ReactorConfig, ReactorSettings, Unfit, ViewConfig};
+pub use runner::{
+    CompilingView, FetchingView, LoadingViewSnapshot, PagingView, SavingViewSnapshot, ViewRunner, ViewRunnerConfig,
+};
+pub use settings::{ReactorConfig, ReactorSettings, Unfit, ViewConfig, ViewSnapshots};
+pub use snapshot::{
+    LoadViewSnapshot, SaveViewSnapshot, SnapshotLoading, SnapshotSaving, StoredViewSnapshot, ViewSnapshotLoaded,
+    ViewSnapshotSaved, ViewSnapshotStore, entry_fingerprint,
+};

@@ -18,4 +18,4 @@ mod module;
 pub use boundary::{Boundary, Halt, HaltReason};
 pub use cache::Modules;
 pub use engine::{Allocation, Unstarted, engine, memory_bound, wasm_stack_bound, worker_stack};
-pub use module::{Export, check, refused};
+pub use module::{Export, check, check_optional_packed, check_optional_unit, refused};

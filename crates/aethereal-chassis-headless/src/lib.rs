@@ -54,7 +54,7 @@ pub use jobs::{Poller, Runners};
 pub use journal::JournalDirectory;
 pub use link::{NoRandomness, SystemRandomness};
 #[cfg(not(target_arch = "wasm32"))]
-pub use reactors::{WasmReactorExecutor, WasmViewExecutor};
+pub use reactors::{ViewSnapshotDirectory, WasmReactorExecutor, WasmViewExecutor};
 #[cfg(not(target_arch = "wasm32"))]
 pub use wasm::Unstarted;
 

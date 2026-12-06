@@ -4,17 +4,18 @@
 
 mod version;
 
-use super::executor::ViewInstance;
+use super::executor::{ViewBundleCode, ViewInstance};
 use super::jobs::ViewBundleCompiled;
 use super::mail::{
     Advance, Deploy, QueryView, Retire, Swap, ViewFaulted, ViewQueried, ViewReached, ViewSwapped, ViewWarmed,
 };
 use super::root::Reactors;
 use super::settings::ViewConfig;
+use super::snapshot::{ViewSnapshotLoaded, ViewSnapshotSaved};
 use crate::{Subscription, ViewFaultReason, ViewName, ViewRef};
 use aethereal_actor::guard::Parent;
 use aethereal_actor::{Answered, Beginning, Bytes, Fault, Handle, Held, Later, Level, Turn, actor};
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Digest, Plain};
 use aethereal_mobius_journal::{ArtifactRead, EntriesRead, ErasedRef, Journal, Seq};
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
@@ -65,8 +66,21 @@ pub struct ViewRunner {
     queries: VecDeque<Waiting>,
     /// Whether the root has told it what to run yet.
     lifecycle: Lifecycle,
+    /// Whether the host has a snapshot store service available.
+    snapshot_store: SnapshotStoreState,
     /// The generation of the next version.
     next: u64,
+}
+
+/// Whether the host serves a [`ViewSnapshotStore`](crate::ViewSnapshotStore) for this runner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+enum SnapshotStoreState {
+    /// Not yet probed.
+    Unknown,
+    /// Confirmed present.
+    Available,
+    /// Host serves no snapshot store; skip future snapshot I/O.
+    Absent,
 }
 
 /// Whether the root has told a runner what to run: it spawns the runner and tells it to [`Deploy`] in one turn, but
@@ -130,6 +144,12 @@ struct Version {
     stage: Stage,
     /// Whether the root has been told it is warmed.
     warmed: Told,
+    /// The position of the last snapshot captured or restored for this version.
+    snapshot_at: Seq,
+    /// Whether this view version supports `View::snapshot`.
+    snapshot_support: SnapshotSupport,
+    /// Whether a background `SaveViewSnapshot` job is currently in flight for this version.
+    saving_snapshot: SavingSnapshot,
 }
 
 /// Whether the root has been told a version is warmed.
@@ -139,11 +159,30 @@ enum Told {
     Yes,
 }
 
+/// Whether a view version implements `View::snapshot`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+enum SnapshotSupport {
+    Unknown,
+    Supported,
+    Unavailable,
+}
+
+/// Whether a snapshot save job is currently in flight for a version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+enum SavingSnapshot {
+    Idle,
+    InFlight,
+}
+
 /// Where a version's instance stands.
 #[derive(Bound)]
 enum Stage {
     /// Its bundle is compiling on the compute runner.
     Compiling,
+    /// Its bundle is compiled and a stored snapshot is being looked up on `Runner::Io`.
+    LoadingSnapshot { code: Handle<ViewBundleCode> },
+    /// A stored snapshot was loaded and its journal entry fingerprint at `at_seq` is being verified.
+    VerifyingSnapshot { code: Handle<ViewBundleCode>, at_seq: Seq, entry_digest: Digest, bytes: Bytes },
     /// It is home, with nothing in flight.
     Idle { instance: Handle<ViewInstance> },
     /// It is home while a page of the log is read for it.
@@ -152,6 +191,7 @@ enum Stage {
     Reading {
         instance: Handle<ViewInstance>,
         through: Seq,
+        through_digest: Option<Digest>,
         targets: Vec<ErasedRef>,
         slots: Vec<Read>,
         next_ask: u32,
@@ -198,6 +238,20 @@ pub struct FetchingView {
     pub index: u32,
 }
 
+/// What a runner keeps while loading a stored snapshot for the version `generation`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "mobius.reactor.loading_view_snapshot")]
+pub struct LoadingViewSnapshot {
+    pub generation: u64,
+}
+
+/// What a runner keeps while persisting a captured snapshot for the version `generation`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "mobius.reactor.saving_view_snapshot")]
+pub struct SavingViewSnapshot {
+    pub generation: u64,
+}
+
 #[actor(parent = Reactors, key = ViewName, depends(Journal))]
 impl ViewRunner {
     /// Begins with no view: the root tells it to [`Deploy`] one.
@@ -211,6 +265,7 @@ impl ViewRunner {
             swap: Order::Unordered,
             queries: VecDeque::new(),
             lifecycle: Lifecycle::AwaitingDeploy,
+            snapshot_store: SnapshotStoreState::Unknown,
             next: 0,
         })
     }
@@ -300,7 +355,11 @@ impl ViewRunner {
         (answered, PagingView { generation }): (Answered<EntriesRead>, PagingView),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.page_read(generation, answered, turn)?;
+        if self.is_verifying_snapshot(generation) {
+            self.handle_snapshot_verified(generation, answered, turn)?;
+        } else {
+            self.page_read(generation, answered, turn)?;
+        }
 
         self.pump(turn)
     }
@@ -314,6 +373,28 @@ impl ViewRunner {
         self.artifact_read(generation, index, answered, turn)?;
 
         self.pump(turn)
+    }
+
+    #[answer]
+    fn snapshot_loaded(
+        &mut self,
+        (answered, LoadingViewSnapshot { generation }): (Answered<ViewSnapshotLoaded>, LoadingViewSnapshot),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_snapshot_loaded(generation, answered, turn)?;
+
+        self.pump(turn)
+    }
+
+    #[answer]
+    fn snapshot_saved(
+        &mut self,
+        (answered, SavingViewSnapshot { generation }): (Answered<ViewSnapshotSaved>, SavingViewSnapshot),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_snapshot_saved(generation, answered, turn);
+
+        Ok(())
     }
 }
 
@@ -335,7 +416,11 @@ impl Version {
         match self.stage {
             Stage::Reading { through, .. } => through,
             Stage::Paging { .. } => target,
-            Stage::Idle { .. } | Stage::Compiling | Stage::Faulted => self.at,
+            Stage::Idle { .. }
+            | Stage::Compiling
+            | Stage::LoadingSnapshot { .. }
+            | Stage::VerifyingSnapshot { .. }
+            | Stage::Faulted => self.at,
         }
     }
 
@@ -423,7 +508,11 @@ impl ViewRunner {
             Slot::Held(live) => match live.stage {
                 Stage::Faulted => true,
                 Stage::Idle { .. } => live.at == self.target,
-                Stage::Compiling | Stage::Paging { .. } | Stage::Reading { .. } => false,
+                Stage::Compiling
+                | Stage::LoadingSnapshot { .. }
+                | Stage::VerifyingSnapshot { .. }
+                | Stage::Paging { .. }
+                | Stage::Reading { .. } => false,
             },
             Slot::Empty => matches!(self.warming, Slot::Empty),
         };
@@ -567,6 +656,9 @@ fn drop_stage(stage: Stage, turn: &mut Turn<'_, ViewRunner>) -> Result<(), Fault
     match stage {
         Stage::Idle { instance } | Stage::Paging { instance } | Stage::Reading { instance, .. } => {
             let _ = turn.give(instance)?;
+        }
+        Stage::LoadingSnapshot { code } | Stage::VerifyingSnapshot { code, .. } => {
+            let _ = turn.give(code)?;
         }
         Stage::Compiling | Stage::Faulted => {}
     }
