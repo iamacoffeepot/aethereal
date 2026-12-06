@@ -235,7 +235,7 @@ Native Wasmtime implementation in `aethereal-chassis-headless`:
   - `most_suspended_runs` bounds the `Sampled` runs **held suspended** on an effect that waits: a `ClockUntil` sleep or a relayed capability (§7). They hold no place in flight, so runs that sleep or wait on a slow capability never starve `Pure` runs.
 - **Startup (`Phase::CatchingUp` → `Phase::Ready`):**
   1. Sends `Listen` to `Journal` and pages `ReadEntries` from `Seq::ZERO` to current head, folding into `Memo` and `Pending`.
-  2. For any entry still in `Pending` at head, appends one `Batch` of `Fault { reason: Interrupted }` (`Cause::Entry(req_seq)`), then enters `Phase::Ready`.
+  2. For any entries still in `Pending` at head, appends chunked `Batch`es of `Fault { reason: Interrupted }` (`Cause::Entry(req_seq)`) — adaptively halving the chunk size down to single-event batches if the journal rejects a chunk with `Appended::TooLarge` — and enters `Phase::Ready` once every open request has been recovered.
 - **Journal-driven dispatch:**
   - On `Advanced { head }`, pages new entries, updates `Memo` and `Pending`, and enqueues newly seen `Requested` entries (bounded by `most_concurrent_runs + most_suspended_runs` live runs, FIFO overflow queue).
   - For each dispatched `Requested`:

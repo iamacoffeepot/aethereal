@@ -77,10 +77,26 @@ impl ActiveRun {
     }
 }
 
+/// One open [`Requested`] left unfinished before startup, queued for chunked recovery as `Interrupted`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "mobius.program.recovering_request")]
+pub(super) struct RecoveringRequest {
+    pub(super) seq: Seq,
+    pub(super) requested: Requested,
+}
+
 #[derive(Bound)]
 pub(super) enum Phase {
-    CatchingUp { calls: Vec<Asked> },
-    Recovering { calls: Vec<Asked> },
+    CatchingUp {
+        calls: Vec<Asked>,
+    },
+    Recovering {
+        calls: Vec<Asked>,
+        /// Open requests from before startup not yet committed as `Interrupted`, in request order.
+        remaining: VecDeque<RecoveringRequest>,
+        /// Current batch size ceiling for recovery chunks; halved on `Appended::TooLarge`.
+        chunk_size: u32,
+    },
     Ready,
     Stopping,
 }
@@ -134,7 +150,7 @@ pub(super) enum Bundle {
 pub(super) enum Commit {
     Request { held: Held<Called>, batch: Bytes },
     Terminal { request: Seq, batch: Bytes, outcome: Outcome },
-    Recovery { batch: Bytes },
+    Recovery { entries: Vec<RecoveringRequest>, batch: Bytes },
 }
 
 /// Terminal outcome of one invocation, carried from [`ProgramRun`] to [`Driver`].
@@ -230,7 +246,7 @@ impl Driver {
     fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Later<Called>, Fault> {
         let (held, later) = turn.hold();
         match &mut self.phase {
-            Phase::CatchingUp { calls } | Phase::Recovering { calls } => calls.push(Asked { held, call }),
+            Phase::CatchingUp { calls } | Phase::Recovering { calls, .. } => calls.push(Asked { held, call }),
             Phase::Ready => {
                 self.request(held, &call, turn)?;
                 self.pump(turn)?;
@@ -316,7 +332,7 @@ impl Driver {
     #[on]
     fn stop(&mut self, _: Stop, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let calls = match mem::replace(&mut self.phase, Phase::Stopping) {
-            Phase::CatchingUp { calls } | Phase::Recovering { calls } => calls,
+            Phase::CatchingUp { calls } | Phase::Recovering { calls, .. } => calls,
             Phase::Ready | Phase::Stopping => Vec::new(),
         };
         for Asked { held, .. } in calls {
