@@ -14,6 +14,10 @@
 //!   model and the slots.
 //! - The dataflow scheduler [`plan_waves`], which runs tool calls that read the same slots together and orders those
 //!   that write them.
+//! - The [`session`] loop: [`SessionView`], every session's state folded from its events, and [`SessionReactor`], which
+//!   asks the provider for turns and runs the tools they call, wave by wave.
+//! - [`SessionBuilder`], which writes a session's opening from Rust, each slot typed by the kind it holds and each
+//!   binding of a program's field to a slot named by [`field!`] and checked by the compiler.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -22,6 +26,7 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+mod builder;
 pub mod codec;
 pub mod contract;
 pub mod event;
@@ -29,8 +34,10 @@ mod ids;
 #[cfg(test)]
 mod samples;
 mod schedule;
+pub mod session;
 mod tool;
 
+pub use builder::{BuilderError, FieldRef, OfferBuilder, SessionBuilder, Slot};
 pub use contract::content::{ContentBlock, MediaRef, MediaType, Message, Role};
 pub use contract::settings::{
     CachePolicy, ProviderEndpoint, ReasoningEffort, SamplingConfig, ThinkingConfig, ToolChoice, ToolDeclaration,
@@ -44,4 +51,8 @@ pub use event::progress::{
 };
 pub use ids::{FieldName, IdError, SessionId, SlotName, ToolName};
 pub use schedule::{ScheduledCall, Wave, plan_waves};
+pub use session::{
+    InFlight, InFlightRole, SessionAnswer, SessionMetrics, SessionQuery, SessionReactor, SessionState, SessionStatus,
+    SessionView,
+};
 pub use tool::{OutputBinding, SlotDecl, ToolOffer};

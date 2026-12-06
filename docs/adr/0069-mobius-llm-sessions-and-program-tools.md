@@ -33,6 +33,7 @@ Introduce **`crates/aethereal-mobius-llm`**, `#![no_std]` + `alloc`, `#![forbid(
   - The `ToolOffer` ↔ `ProgramManifest` validator, JSON Schema generator, tool input encoder, and tool result decoder.
   - The pure dataflow wave scheduler for tool calls.
   - The generic `SessionView`, cache-metrics fold, and `SessionReactor`.
+  - The typed Rust authoring seam `SessionBuilder` / `Slot<K>` / `FieldRef<Owner, T>` / `field!`, compiling to plain `SessionOpened` / `ToolOffer` / `SlotDecl`.
 - **Provider programs (opt-in feature modules or dedicated guest bundles):** concrete `Sampled` `Program` implementations translating `LlmTurnInput` / `LlmTurnResult` to vendor HTTPS APIs over `aethereal-mobius-effects::https` (starting with Anthropic Messages API in Phase 4). Core has zero dependency on any specific vendor.
 
 All text in `Plain` kinds uses `Str` and `BoundedStr<N>` (ADR-0062).
@@ -362,6 +363,27 @@ pub struct ToolOffer {
      - With no output binding, the LLM receives the result's whole JSON.
      - If the formatted text exceeds `max_tool_result_bytes`, it is deterministically cut to at most `max_tool_result_bytes` bytes on a UTF-8 boundary and a `[truncated: N bytes omitted]` suffix is appended, while the full untruncated `Transition.result` artifact remains intact in `Journal`.
 
+#### Typed authoring in Rust: `SessionBuilder`, `Slot<K>`, `FieldRef`, and `field!`
+
+`ToolOffer` and `SlotDecl` are plain data, so any caller (a reactor, an operator tool, a model) can write a session, and every session is checked against its bundles' manifests by `validate_offer` before its first turn. Rust code that links the tools' crates can do better: have the compiler prove each binding, with no `unsafe`, no procedural macro, and no `ErasedRef` in its hands.
+
+```rust
+let mut session = SessionBuilder::new(id, provider, model, system); // defaults for every other setting
+let workspace: Slot<Tree> = session.slot(SlotName::parse("workspace")?, tree)?;
+session
+    .offer::<EditFile>(ToolName::parse("edit_file")?, tools_bundle)?
+    .bind_input(field!(EditFileInput::workspace), &workspace)?
+    .bind_output(field!(Edited::workspace), &workspace)?;
+let opened: SessionOpened = session.build();
+```
+
+- `Slot<K>` is a slot's name and a `PhantomData<fn() -> K>`, made only by `SessionBuilder::slot::<K>(name, Ref<K>)` (a `SlotDecl::Filled`) or `empty_slot::<K>(name)` (a `SlotDecl::Empty { kind_key: K::KEY, kind_id: KindId::of::<K>() }`).
+- `FieldRef<Owner, T>` is a field's name and a `PhantomData<fn(&Owner) -> &T>`, made by `FieldRef::from_projector(name, fn(&Owner) -> &T)`. `field!(Owner::field)` writes `from_projector(stringify!(field), |owner: &Owner| &owner.field)`: the projector is never called, but that it compiles proves `Owner` has the field and gives its exact type `T`.
+- `OfferBuilder<'_, P: Program>` takes `bind_input<K>(FieldRef<P::Input, Ref<K>>, &Slot<K>)`, `bind_output<K>(FieldRef<P::Result, Ref<K>>, &Slot<K>)`, and `bind_output_root(&Slot<P::Result>)`. A field of another struct than the program's input or result, a field that is not a `Ref<K>`, and a slot of another kind than the field's reference do not compile (the crate's `compile_fail` doctests hold each).
+- What the types cannot see is refused as a `BuilderError`: a slot or tool name declared twice, an input field bound twice, a result bound twice (whole and by field, whole twice, a field twice, or two fields to one slot), and a slot the session does not declare of that kind (a `Slot<K>` of another builder).
+
+The builder adds no wire shape: what it builds is the `SessionOpened` any other author writes, checked by `validate_offer` at the first turn as every session is, since the bundles, not the Rust types the builder saw, are what run.
+
 ### 5. Pure dataflow concurrency scheduler
 
 Each `ToolOffer` statically declares its slot footprint:
@@ -409,23 +431,36 @@ Reactor progress & outcome events (emitted by `SessionReactor` atomically alongs
 
 #### State machine (`SessionView` + `SessionReactor`)
 
-`SessionView` is a **100% pure, typed fold** over the `mobius.llm.*` events above and `aethereal_mobius_program::Requested` (it never reads erased artifacts or `.wasm` bundles):
+`SessionView` (`mobius.llm.session`) is a **100% pure, typed fold** over the `mobius.llm.*` events above and `aethereal_mobius_program::{Requested, Transition, Memoized, Fault}`, its `Subscribes` an `Event<K>` of each (ADR-0065). It never reads an artifact, so never a `.wasm` bundle or a tool's erased bytes:
 
-- Tracks per-session configuration, transcript (`Vec<Message>`), cumulative and per-turn `TokenUsage`, current `slots`, active `Requested` `Seq` → `(SessionId, InFlightRole::{ProviderTurn, ToolCall})` map, remaining queued waves, collected `ToolResult` blocks for the active turn, pause/fault state, and turn count.
-- `SessionReactor` is the sole component that reads `.wasm` manifests and bridges erased tool payloads. It subscribes to `UserPrompted`, `SessionRetryRequested`, and `aethereal_mobius_program::{Transition, Memoized, Fault}`:
-  1. On `UserPrompted` (or `SessionRetryRequested` when paused): queries `SessionView`, reads all tool bundles in **one** `ReadBatch` (`Ref<Blob>`), validates offers against `ProgramManifest`s, generates canonical `ToolName`-sorted `Vec<ToolDeclaration>`, stages `LlmTurnInput` (typed `env.stage`), emits `LlmTurnDispatched` + `env.request_erased(provider, input.erase())` in one `Batch`.
-  2. On provider `Transition` / `Memoized`: reads `LlmTurnResult` (typed `env.read`):
-     - `RateLimited` / `ContextLengthExceeded`: emits `SessionPaused` (preserving the session for backoff retry or compaction).
-     - `Rejected`: emits `SessionFaulted`.
-     - `Completed`: emits `LlmTurnReceived`, and:
-       - If `ToolUse` blocks exist (and `turns < max_turns_per_prompt`): runs `plan_waves`, fetches tool bundles in one `ReadBatch`, encodes wave 0 inputs with `encode_tool_input`, stages each via `env.stage_erased`, and emits `ToolWaveDispatched` + `env.request_erased` for every valid call in wave 0 in one `Batch`. (If an individual tool call has an unknown `tool_name`, malformed JSON arguments, or an `Empty` bound slot, it is recorded in `immediate_errors` as `ToolResult { is_error: true }` without faulting the session so the LLM can self-correct; if every call errored immediately, the reactor dispatches the next LLM turn right away.)
-       - Otherwise emits `TurnCompleted`.
-  3. On tool `Transition` / `Memoized` / `Fault`:
-     - Ignores events whose request `Seq` is not tracked in `SessionView` (or belongs to a cancelled/faulted session).
-     - On `Fault`: emits `ToolCallSettled { is_error: true, content: fault.detail, attachments: empty, slot_updates: empty }` (recoverable — the LLM sees the error and can adjust).
-     - On `Transition` / `Memoized`: reads the tool bundle (`Ref<Blob>`) and `result` (`ErasedRef`) in **one** mixed `ReadBatch`, calls `decode_tool_result`, and emits `ToolCallSettled`.
-     - If this call settles the last pending call of the current wave: applies the wave's slot updates in the same reaction and either dispatches the next queued wave (`ToolWaveDispatched` + `Requested`s using the updated slots) or, if all waves for this turn are done, appends the ordered `ToolResult` user message, stages the next `LlmTurnInput`, and emits `LlmTurnDispatched` + provider `Requested`.
-  4. On provider `Fault`: emits `SessionFaulted`.
+- It keeps one `SessionState` per session: the configuration from `SessionOpened`, a `SessionStatus` (`Idle`, `Dispatching { turn_index, trigger }`, `WaitingProvider { turn_index }`, `RunningTools { turn_index, wave_index }`, `Paused(PauseReason)`, `Cancelled { reason }`, `Faulted { detail }`), the current `slots`, the prompt's messages (each with the entry that added it, so a compaction through an entry replaces exactly what it covers), the turn counts, cumulative and last-turn `TokenUsage`, and, while tools run, the turn's `ToolUse` calls, their `plan_waves` waves, each call of the running wave with its request and how its run ended, and the settled results keyed by the call's place in the turn.
+- **Binding requests to sessions.** A batch of the reactor emits the event that dispatches a provider turn or a tool wave before its requests, all caused by the entry it reacts to. The view queues one binding per request under that cause, and binds each `Requested` with the same cause, in batch order, to its `(SessionId, InFlightRole::{ProviderTurn, ToolCall})` (checking it requests the program bound), so sessions dispatching at once never cross. A run's terminal entry is bound to its request by its own cause in turn.
+- **Taking prompts.** A `UserPrompted` is taken only by an `Idle` session, and a `SessionRetryRequested` only by a `Paused` one: either moves it to `Dispatching { trigger }`, naming the one reaction, the reaction to that entry, that asks the provider for the turn. A second prompt before that reaction commits finds the session busy and is not taken; a prompt to a busy, paused, or ended session is ignored.
+- **Turn indexes** count answered turns from zero across the session: a retry asks for the same index again.
+- `SessionCompacted` is folded only while `Idle` or `Paused`, when no turn is half done.
+- It answers `SessionQuery` (`mobius.llm.session_query`: `BySession(SessionId)`, `ByRequest(Seq)`, `Metrics(SessionId)`) with `SessionAnswer` (`mobius.llm.session_answer`: the `SessionState`, the request's `InFlight` with its session's state, `SessionMetrics`, or `Unknown`).
+
+`SessionReactor` (`mobius.llm.session`) is the sole component that reads `.wasm` manifests and bridges erased tool payloads. Its typed contract (ADR-0065) is:
+
+- `Subscribes = (Event<UserPrompted>, Event<SessionRetryRequested>, Event<Transition>, Event<Memoized>, Event<Fault>)`. A run's end is matched as an event, not as an `Artifact<K>`, because a tool's result kind is chosen by each session's offers and a `Fault` produces no artifact; the reactor tells its own runs from others by asking the view who requested them.
+- `Reads = (SessionView,)`.
+- `Emits = (Event<LlmTurnDispatched>, Event<LlmTurnReceived>, Event<ToolWaveDispatched>, Event<ToolCallSettled>, Event<TurnCompleted>, Event<SessionPaused>, Event<SessionFaulted>, AnyRequest)`. Its requests are `AnyRequest`, through `request_erased`, because the provider and the tools are programs each session's `SessionOpened` names, never ones the reactor is built with.
+- `Config = ()`: everything a session needs it carries in its own events.
+
+Every reaction that needs the tools reads every tool bundle of the session (and any results it decodes) in **one** mixed `ReadBatch`, checks every offer with `validate_offer`, and declares the tools with `tool_declarations`, so every turn's prompt opens with the same text; a bundle that does not read or an offer that does not fit faults the session. The events a reaction emits it applies to the `SessionState` the view answered it, with the same fold, so what it decides next is what the view will hold.
+
+1. On `UserPrompted` / `SessionRetryRequested` whose entry is the session's `Dispatching` trigger: stages `LlmTurnInput` (typed `env.stage`), emits `LlmTurnDispatched` + `env.request_erased(provider, input.erase())` in one `Batch`.
+2. On the provider's `Transition` / `Memoized` for the turn awaited: reads `LlmTurnResult` (typed `env.read`):
+   - `RateLimited` / `ContextLengthExceeded`: emits `SessionPaused`.
+   - `Rejected`: emits `SessionFaulted`.
+   - `Completed`: emits `LlmTurnReceived`; with no `ToolUse` blocks emits `TurnCompleted` (`EndTurn`, `MaxTokens`, or `Refusal`); when the prompt has taken `max_turns_per_prompt` turns emits `TurnCompleted { stop_reason: MaxTurns }`; otherwise dispatches wave 0: each call encoded with `encode_tool_input`, staged with `env.stage_erased`, and requested, `ToolWaveDispatched` first, in one `Batch`. A call of an unknown tool, with arguments that do not fit, or of an `Empty` bound slot is an immediate `ToolResult { is_error: true }`; a wave whose every call was refused leaves nothing to wait for, so the next wave, or the next turn, is dispatched in the same batch.
+3. On a tool call's `Transition` / `Memoized` / `Fault` (ignored unless it ends a call of the running wave of a session neither cancelled nor faulted): a `Fault` settles as `ToolCallSettled { is_error: true, content: fault.detail }`; a result is decoded with `decode_tool_result` (a result that does not decode settles as a recoverable error), and the reaction emits the call's `ToolCallSettled`.
+   - **Closing a wave.** A view answers as of the entry reacted to. When two calls of a wave end before either is settled, the reaction to the second run's end cannot see the first call's `ToolCallSettled`, which is committed after that end. So the wave is closed by the reaction to the run that ends **last**: the only one whose view shows every call of the wave ended. It decodes every result of the wave not yet settled as of its entry, exactly as their own reactions do (decoding is pure, so the settlements are the same), applies their slot updates, and dispatches the next wave with the updated slots, or appends the `ToolResult` blocks in the model's `ToolUse` order as one user message and dispatches the next turn. Every other call's settlement is committed by its own reaction, before the closing one, so the view has folded all of them when it folds the next dispatch.
+4. On the provider's `Fault`: emits `SessionFaulted`.
+
+A turn that hits `max_turns_per_prompt` while calling tools leaves those calls unrun. Every provider requires each `ToolUse` to be answered, so the view answers them (`is_error: true`, "not run") at the head of the session's next prompt.
+
+A provider that can refuse for now must be a `Sampled` program, as every live provider is: a `Pure` one's result is reused for the same input, so retrying the same turn would be answered with the same refusal.
 
 ### 7. Prompt cache stability guarantees and cache hit rate monitoring
 
@@ -471,6 +506,7 @@ Live LLM providers are ordinary `Sampled` `Program`s taking `LlmTurnInput` and r
 - **Single-writer slot semantics:** within a wave, at most one call may write a given slot `S`, avoiding merge ambiguity on opaque artifact kinds; concurrent readers still parallelize freely.
 - **Resilient production operation:** transient rate limits (`RateLimited`) and context overflows (`ContextLengthExceeded`) pause cleanly for retry or compaction instead of crashing sessions; `max_tool_result_bytes` guards context windows; `CachePolicy` + prefix determinism preserve prompt cache hit rates.
 - **Provider agility:** swapping models, endpoints, credentials, or providers (including deterministic `Pure` mock providers in tests) only changes `SessionOpened`.
+- **Tradeoff — loop re-entries:** a prompt is one chain of causes from its `UserPrompted`, and `SessionReactor` reacts on it once to dispatch the first turn, once to each turn's answer, and once to close each tool wave, so the reactors' `most_loop_iterations` (16 by default) bounds what one prompt may take: a prompt whose turns each run one wave reaches the limit on its ninth turn's answer, which the host refuses as `LoopLimit`, leaving the session waiting on that turn. A host running sessions sets `most_loop_iterations` above `1 + turns × (waves per turn + 1)` for the `max_turns_per_prompt` its sessions allow. The acyclic `most_causal_depth` (256 by default) does not bind first: each such turn adds four `Cause::Entry` hops, a request and its run for the provider and for the wave.
 - **Tradeoff — struct-root inputs:** tools offered to an LLM must have a `SchemaNode::Struct` root input (most `Program`s already take an `*Input` struct; a single-primitive input would need a one-field wrapper struct if offered as a tool).
 
 ## Implementation Plan
@@ -486,8 +522,9 @@ Remaining piecewise PRs:
    - `mobius.llm.*` vocabulary, `LlmTurnInput` / `LlmTurnResult` (including `RateLimited`, `ContextLengthExceeded`, `Rejected`), `ThinkingConfig`, `CachePolicy`, `ToolChoice`, `SamplingConfig`, `MediaRef`, `ProviderEndpoint`, normalized `TokenUsage`, `SlotDecl`, `OutputBinding`, `ToolOffer`, session events.
    - `ToolOffer` ↔ `ProgramManifest` validator, canonical JSON Schema generator (stripping bound input fields), `encode_tool_input`, and `decode_tool_result` (extracting slot updates, stripping bound output fields, enforcing `max_tool_result_bytes`).
    - Pure `plan_waves` dataflow concurrency scheduler + exhaustive unit tests.
-2. **Phase 3 — `SessionView` and `SessionReactor`:**
-   - Pure `SessionView` fold (including cumulative/per-turn cache hit ratio tracking and pause/retry state) and `SessionReactor` over `ReactorEnv` + `ReadBatch`.
+2. **Phase 3 — `SessionView`, `SessionReactor`, and typed authoring:**
+   - The typed `SessionBuilder` / `Slot<K>` / `FieldRef` / `field!` authoring seam.
+   - Pure `SessionView` fold (including cumulative/per-turn cache hit ratio tracking and pause/retry state) and `SessionReactor` over `ReactorEnv` + `ReadBatch`, each declaring its typed `Subscribes` / `Reads` / `Emits` / `Config` contract (ADR-0065).
    - End-to-end tests over `Journal` + `Driver` + `Reactors` with a deterministic `Pure` mock LLM `Program` driving real `Pure` `aethereal-mobius-tree` tools (parallel read fan-out, write-slot wave barrier, multi-turn `UserPrompted`, recoverable tool `Fault` / bad-arg feedback, `RateLimited` pause + `SessionRetryRequested`, `max_turns_per_prompt`, cancellation, prefix stability across turns, and replay).
 3. **Phase 4 — Anthropic Messages API provider `Program`:**
    - `Sampled` `Program` implementing `LlmTurnInput -> LlmTurnResult` over `aethereal-mobius-effects::https` + `HttpsAuth`, including `ThinkingConfig`, `ContentBlock::Thinking` / `Media` / `Opaque` round-tripping, `ToolChoice`, `CachePolicy` `cache_control` breakpoint placement (`5m` / `1h`), `429`/`529`/context-overflow outcome mapping, normalized `TokenUsage` parsing, and loopback TLS 1.3 integration tests.
