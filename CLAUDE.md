@@ -6,7 +6,7 @@ Guidance for Claude Code working in this repository. The code wins where this fi
 
 Pre-1.0 Rust project (edition 2024). A game engine: a thin native or browser **chassis** (the `Host` trait) owns I/O, GPU, and audio and runs **actors**, which communicate only by **mail**. The repository is built one piece at a time, lowest layer first, and holds only what has entered so far — read the tree, do not assume a crate exists.
 
-Load-bearing design is recorded as ADRs in `docs/adr/NNNN-title.md` (start one from `docs/adr/TEMPLATE.md`). Read the cited ADR before changing what it governs.
+Load-bearing design is recorded as ADRs in `docs/adr/NNNN-title.md` (start one from `docs/adr/TEMPLATE.md`). Read the cited ADR before changing what it governs, and edit ADRs directly in place without adding `Amended:` header lines.
 
 ## Entry rules (ADR-0001)
 

@@ -2,7 +2,6 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-02
-- **Amended:** 2026-12-06 — "A tool's spec is plain data its caller names": `ToolSpec`, and `aethereal-tools`'s default `host` feature, without which it is `no_std` over `aethereal-data` alone.
 
 ## Context
 
