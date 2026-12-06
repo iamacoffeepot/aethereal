@@ -83,9 +83,10 @@ default-members = [
     "crates/aethereal-ui-macros",
     "crates/aethereal-window",
 ]
-# The guest and the bundles of programs, views, and reactors run by headless chassis tests (built for wasm32 apart
+# The guests and the bundles of programs, views, and reactors run by headless chassis tests (built for wasm32 apart
 # from the workspace by build.rs, and path dev-dependencies for their types), plus fuzz.
 exclude = [
+    "crates/aethereal-chassis-headless/guests/clerk",
     "crates/aethereal-chassis-headless/guests/echo",
     "crates/aethereal-chassis-headless/guests/program",
     "crates/aethereal-chassis-headless/guests/reactor",

@@ -1,0 +1,23 @@
+[package]
+name = "aethereal-guest-clerk"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "A guest the headless chassis's tests run beside the journal and the reactors: it keeps notes in the journal, hears the log move on, reads its notes back, and queries a view, all by actor mail (ADR-0015, ADR-0063, ADR-0065)"
+
+# Built by the chassis's build script for wasm32, apart from the workspace, which excludes it.
+
+[lib]
+# A cdylib for the blob, and an rlib so the host's tests can name its types.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+aethereal-actor = { path = "../../../aethereal-actor", features = ["guest"] }
+aethereal-data = { path = "../../../aethereal-data" }
+# The ledger the clerk bumps and queries, for its kinds alone.
+aethereal-guest-view = { path = "../view", default-features = false }
+# The journal's and the reactors' roots and mail, as any guest that sends at them builds them: whole, as a screen
+# builds the renderer's (ADR-0063, ADR-0065).
+aethereal-mobius-journal = { path = "../../../aethereal-mobius-journal" }
+aethereal-mobius-reactor = { path = "../../../aethereal-mobius-reactor" }

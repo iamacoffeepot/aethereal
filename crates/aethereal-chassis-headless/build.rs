@@ -23,6 +23,13 @@ fn main() {
     // builds, which rely on the guests the group moves (ADR-0054).
     let peer = build(&manifest, &out.join("guests-peer"), "--cfg echo_peer", "aethereal_guest_echo");
     println!("cargo::rustc-env=AETHEREAL_GUEST_ECHO_PEER={}", peer.display());
+    // A guest that sends at the journal and the reactors, built from their crates whole as any guest that depends on
+    // them is (ADR-0063, ADR-0065): beside the echo's, so the actor runtime they share compiles once.
+    let clerk = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("guests/clerk/Cargo.toml");
+    // The crates it is built from beyond the echo's are watched below, with the bundles built from them.
+    println!("cargo::rerun-if-changed=guests/clerk");
+    let clerk = build(&clerk, &out.join("guests"), "", "aethereal_guest_clerk");
+    println!("cargo::rustc-env=AETHEREAL_GUEST_CLERK={}", clerk.display());
     // The bundle of programs the executor's tests run (ADR-0064): programs, not guests, importing nothing.
     let programs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("guests/program/Cargo.toml");
     println!("cargo::rerun-if-changed=guests/program");

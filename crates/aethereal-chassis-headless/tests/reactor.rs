@@ -6,8 +6,10 @@
 
 use aethereal_actor::{ActorRef, Answered, Table};
 use aethereal_chassis_headless::Headless;
+use aethereal_chassis_headless::guest::Runtime;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{Bare, Budget, Decode, Encode, Kind, KindId, KindKey, Reader, Writer, from_bytes, to_bytes};
+use aethereal_guest_clerk::{Clerk, ClerkConfig, Consult, Consulted, Note, Noted, Recall, Recalled};
 use aethereal_guest_reactor::{
     Bonus, BonusEcho, Doubler, Echo, Hog, Loop, Looper, Nosy, Order, Orphan, Panicker, Ping, Pong, Smuggler, Spinner,
 };
@@ -33,6 +35,7 @@ use aethereal_substrate::harness::{Harness, Steps, Unheard};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::slice;
+use std::sync::Arc;
 use std::{env, fs, process};
 
 /// A directory for one test, named for it, removed when dropped: the journal is kept beneath `journal/`.
@@ -1154,6 +1157,107 @@ fn view_snapshots_persist_across_engine_restarts_and_recover_from_disk_corruptio
             Reply::Answer(Totalled { total: 25, doubled: 40 })
         );
     }
+
+    Ok(())
+}
+
+/// A program running guests, holding the journal, kept in `dir`, and the reactors, with the clerk guest a root beside
+/// them, built and started.
+fn clerk(dir: &Dir) -> Result<(Harness<Headless>, ActorRef<Clerk>), Unheard> {
+    let program = Headless::program()
+        .with_guests(Arc::new(Runtime::default()))
+        .root_with::<Journal>(dir.settings())
+        .root_with::<Reactors>(settings());
+    let mut harness = Harness::of(program)?;
+    let engine = harness.host().engine_mut();
+    let Ok(code) = engine.put_code(bundle(env!("AETHEREAL_GUEST_CLERK"))) else {
+        panic!("the clerk guest is fit to run");
+    };
+    engine.add_root_from::<Clerk>(&code, &(), &ClerkConfig)?;
+    let clerk = harness.root::<Clerk>();
+
+    Ok((harness, clerk))
+}
+
+/// What the clerk answers a [`Recall`]: its last note, read back from the log and the journal's artifact.
+fn recalled(harness: &mut Harness<Headless>, clerk: ActorRef<Clerk>) -> Result<Recalled, Unheard> {
+    let asked = harness.ask(clerk, &Recall)?;
+    let Answered::Yes(recalled) = harness.answer(asked)? else {
+        panic!("the clerk answers every recall");
+    };
+
+    Ok(recalled)
+}
+
+/// What the clerk answers a [`Consult`]: the ledger's total, asked of the reactors.
+fn consult(harness: &mut Harness<Headless>, clerk: ActorRef<Clerk>) -> Result<Consulted, Unheard> {
+    let asked = harness.ask(clerk, &Consult)?;
+    let Answered::Yes(consulted) = harness.answer(asked)? else {
+        panic!("the clerk answers every consult");
+    };
+
+    Ok(consulted)
+}
+
+/// What the clerk answers a [`Consult`] once the ledger it asks answers `expected`, the harness stepping the host until
+/// it does or the wait is spent: the view folds what the journal commits on its own runner.
+fn consulted(
+    harness: &mut Harness<Headless>,
+    clerk: ActorRef<Clerk>,
+    expected: Totalled,
+) -> Result<Consulted, Unheard> {
+    let mut consulted = Ok(Consulted::Unanswered);
+    waiting::until(BUDGET, || {
+        harness.step();
+        consulted = consult(harness, clerk);
+
+        consulted == Ok(Consulted::Answer(expected))
+    });
+
+    consulted
+}
+
+/// The clerk's note of `by` committed, as it answers once the journal has told it the log reached the append.
+fn noted(harness: &mut Harness<Headless>, clerk: ActorRef<Clerk>, by: u32) -> Result<(Seq, Seq), Unheard> {
+    let asked = harness.ask(clerk, &Note { by })?;
+    let Answered::Yes(noted) = harness.answer(asked)? else {
+        panic!("the clerk answers every note");
+    };
+    let Noted::Committed { first, head, heard } = noted else {
+        panic!("the journal commits the clerk's note, not {noted:?}");
+    };
+    assert_eq!(first.next(), Some(head), "the note's head move and its bump are two entries");
+    assert!(heard >= head, "the clerk is told the log reached its append before it answers");
+
+    Ok((first, head))
+}
+
+#[test]
+fn a_wasm_guest_that_depends_on_the_journal_and_the_reactors_appends_hears_reads_and_queries_by_mail()
+-> Result<(), Unheard> {
+    // Catches the journal's or the reactors' mail failing a guest built for wasm32 with their crates: a request or an
+    // answer that does not cross the guest's boundary, a blob the guest stages that its append cannot cite, a listener
+    // the journal does not tell of the guest's own append, a page of the log or an artifact that does not read back in
+    // the guest, or a view's answer that does not reach a guest through the reactors' root.
+    let dir = Dir::new("clerk");
+    let (mut harness, clerk) = clerk(&dir)?;
+    Deployment::default().view(LEDGER, views()).commit(&mut harness)?;
+
+    let (first, _) = noted(&mut harness, clerk, 5)?;
+    assert_eq!(recalled(&mut harness, clerk)?, Recalled::Note { by: 5 });
+    assert_eq!(
+        consulted(&mut harness, clerk, Totalled { total: 5, doubled: 0 })?,
+        Consulted::Answer(Totalled { total: 5, doubled: 0 })
+    );
+
+    let (second, _) = noted(&mut harness, clerk, 2)?;
+    assert!(second > first);
+    assert_eq!(recalled(&mut harness, clerk)?, Recalled::Note { by: 2 });
+    assert_eq!(
+        consulted(&mut harness, clerk, Totalled { total: 7, doubled: 0 })?,
+        Consulted::Answer(Totalled { total: 7, doubled: 0 })
+    );
+    assert_eq!(values::<Bump>(&log(&mut harness)?), [Bump { by: 5 }, Bump { by: 2 }]);
 
     Ok(())
 }

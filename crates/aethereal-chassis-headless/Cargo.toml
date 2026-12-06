@@ -64,6 +64,9 @@ aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-
 libc = "0.2.190"
 
 [dev-dependencies]
+# The guest the tests run beside the journal and the reactors, for its types: its blob is built for wasm32 by the build
+# script.
+aethereal-guest-clerk = { path = "guests/clerk" }
 # The guest the tests run, for its types: its blob is built for wasm32 by the build script.
 aethereal-guest-echo = { path = "guests/echo" }
 # The bundle of programs the tests run, for its kinds: its module is built for wasm32 by the build script.
