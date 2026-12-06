@@ -183,7 +183,8 @@ impl NumberForm {
             | SchemaNode::Struct { .. }
             | SchemaNode::Tuple { .. }
             | SchemaNode::Enum { .. }
-            | SchemaNode::Reference { .. } => None,
+            | SchemaNode::Reference { .. }
+            | SchemaNode::Link { .. } => None,
         }
     }
 
@@ -379,7 +380,8 @@ impl Form {
             | SchemaNode::Json
             | SchemaNode::Option(_)
             | SchemaNode::Map { .. }
-            | SchemaNode::Reference { .. } => Self::Json,
+            | SchemaNode::Reference { .. }
+            | SchemaNode::Link { .. } => Self::Json,
         }
     }
 

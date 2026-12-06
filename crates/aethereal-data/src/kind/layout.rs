@@ -1,8 +1,8 @@
 //! The layout hash over both forms of a schema (ADR-0006).
 
 use crate::{
-    Answered, Field, FieldNode, Fields, FieldsNode, Float, Fnv, Integer, ProtocolSet, SchemaNode, SchemaNodes, Shape,
-    Variant,
+    Answered, Field, FieldNode, Fields, FieldsNode, Float, Fnv, Integer, KindKey, ProtocolSet, SchemaNode, SchemaNodes,
+    Shape, Variant,
 };
 use alloc::vec::Vec;
 
@@ -22,6 +22,7 @@ const ENUM: u8 = 11;
 const JSON: u8 = 12;
 const REFERENCE: u8 = 13;
 const SET: u8 = 14;
+const LINK: u8 = 15;
 
 /// The tag byte of an integer width: `0` to `7` for `U8`, `U16`, `U32`, `U64`, `I8`, `I16`, `I32`, `I64`.
 pub const fn integer_code(kind: Integer) -> u8 {
@@ -67,6 +68,17 @@ pub const fn shape_layout(shape: &Shape) -> u64 {
         Shape::Reference { protocol, .. } => {
             fold_protocol(Fnv::new().byte(REFERENCE), ProtocolSet::of(protocol).entries()).finish()
         }
+        Shape::Link { written, kind } => fold_link(Fnv::new().byte(LINK).hash(shape_layout(written)), kind).finish(),
+    }
+}
+
+/// A link's kind folded onto `start` as ADR-0006 writes it: `0` for a link whose bytes name their kind, or `1` then the
+/// key of the kind it links to. The key stands for that kind without following its shape, so a kind that links to
+/// itself has a layout, and the recursion stays bounded by the type.
+const fn fold_link(start: Fnv, kind: Option<KindKey>) -> Fnv {
+    match kind {
+        None => start.byte(0),
+        Some(key) => start.byte(1).hash(key.bits()),
     }
 }
 
@@ -166,6 +178,9 @@ fn node_layout(node: &SchemaNode, earlier: &[u64]) -> u64 {
         }
         // A flat schema holds a protocol ascending by kind, each kind once (ADR-0016), so it is folded as it is held.
         SchemaNode::Reference { protocol, .. } => fold_protocol(Fnv::new().byte(REFERENCE), protocol).finish(),
+        SchemaNode::Link { written, kind } => {
+            fold_link(Fnv::new().byte(LINK).hash(hash_at(earlier, *written)), *kind).finish()
+        }
     }
 }
 

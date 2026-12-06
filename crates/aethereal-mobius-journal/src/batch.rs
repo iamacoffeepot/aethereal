@@ -14,8 +14,8 @@ use core::fmt;
 /// [`Journaled`] once, which gives its bytes and every artifact it cites together; its kind's key, id, name, and schema
 /// come from the same type. An artifact whose Rust type the writer was not built with is staged by
 /// [`stage_erased`](Self::stage_erased) from its plain bytes, its kind's [`KindSchema`], and what it cites: the schema
-/// must describe the kind it names and agree with any the batch already keeps for that kind, and the bytes must hold
-/// exactly one value of it, or the batch is left as it was. Either way each kind's schema is kept once however many
+/// must describe the kind it names and agree with any the batch already keeps for that kind, the bytes must hold
+/// exactly one value of it, and what it cites must be the references the bytes hold, or the batch is left as it was. Either way each kind's schema is kept once however many
 /// values of it the batch holds, and every digest is the batch's own, computed from the bytes it keeps: there is no way
 /// to add a digest, or bytes not of their kind's layout.
 ///
@@ -51,14 +51,16 @@ impl Batch {
     ///
     /// The batch computes the artifact's digest itself, from its kind's id and `payload`, so an artifact staged here is
     /// named exactly as one staged from its Rust type with the same bytes is. `citations` are what the bytes cite, in the
-    /// order they hold them, as the writer states them: the schema does not tell an artifact's reference from other
-    /// bytes, so the journal holds them to what it holds them to for any artifact, that each is kept and of the kind it
-    /// is cited as, when it appends the batch.
+    /// order they hold them, as staging the value from its Rust type cites them: the schema marks each reference as a
+    /// link (ADR-0003), so the batch walks `payload` by it and holds each citation to the reference at its place, a
+    /// [`Ref`] by its kind's key and digest and an [`ErasedRef`] whole, with none left over. That each cited artifact is
+    /// kept, and of the kind it is cited as, the journal checks when it appends the batch, as it does for any artifact.
     ///
     /// # Errors
     ///
-    /// The schema is not consistent with the kind it names, another schema is kept for its kind, or `payload` is not
-    /// exactly one value of it; the batch is left as it was.
+    /// The schema is not consistent with the kind it names, another schema is kept for its kind, `payload` is not
+    /// exactly one value of it, or `citations` are not the references it holds in the order it holds them; the batch is
+    /// left as it was.
     pub fn stage_erased(
         &mut self,
         schema: KindSchema,
@@ -77,7 +79,23 @@ impl Batch {
         // A step for each value the bytes hold, and every value takes a byte but those of a run stepped over at once,
         // which the same factor a read of them is budgeted by covers.
         let mut budget = Budget::new(payload.len().saturating_add(1).saturating_mul(framing::BYTES_PER_WRITTEN));
-        schema.schema.validate_bytes(&payload, &mut budget).map_err(StageErasedError::Payload)?;
+        let mut position = 0;
+        schema.schema.validate_links(&payload, &mut budget, |kind, written| {
+            let Some(citation) = citations.get(position) else {
+                return Err(StageErasedError::Citations { position });
+            };
+            if !citation.is_linked_as(kind, written) {
+                return Err(StageErasedError::Citations { position });
+            }
+            position += 1;
+
+            Ok(())
+        })?;
+
+        // A citation past the references the payload holds names an artifact it does not.
+        if position != citations.len() {
+            return Err(StageErasedError::Citations { position });
+        }
 
         let reference =
             ErasedRef::from_parts(schema.kind_key, schema.kind_id, framing::address(schema.kind_id, &payload));
@@ -148,6 +166,19 @@ pub enum StageErasedError {
     },
     /// The payload is not exactly one value of the schema.
     Payload(DecodeError),
+    /// The citations are not the references the payload holds, in the order it holds them.
+    Citations {
+        /// The first place, counted in references, where they part: a reference cited otherwise or not at all, or a
+        /// citation past every reference the payload holds.
+        position: usize,
+    },
+}
+
+/// A payload that is not one value of its schema.
+impl From<DecodeError> for StageErasedError {
+    fn from(error: DecodeError) -> Self {
+        Self::Payload(error)
+    }
 }
 
 impl fmt::Display for StageErasedError {
@@ -160,6 +191,9 @@ impl fmt::Display for StageErasedError {
                 write!(f, "the batch keeps another schema for the kind {:02x?}", kind_id.plain_bytes())
             }
             Self::Payload(error) => write!(f, "the payload is not a value of its kind: {error}"),
+            Self::Citations { position } => {
+                write!(f, "the citations are not the references the payload holds, from reference {position}")
+            }
         }
     }
 }
@@ -168,7 +202,7 @@ impl Error for StageErasedError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Payload(error) => Some(error),
-            Self::InconsistentSchema { .. } | Self::ConflictingSchema { .. } => None,
+            Self::InconsistentSchema { .. } | Self::ConflictingSchema { .. } | Self::Citations { .. } => None,
         }
     }
 }
@@ -263,9 +297,9 @@ impl StagedEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::samples::{Count, Report, erased};
+    use crate::samples::{Count, Linked, Report, erased, reference};
     use crate::{Blob, Head, HeadMoved, Symbol, Text, framing};
-    use aethereal_data::{Digest, Kind, to_bytes};
+    use aethereal_data::{Digest, Kind, Plain, to_bytes};
     use alloc::string::String;
     use alloc::vec;
 
@@ -423,5 +457,106 @@ mod tests {
         assert_eq!(staged.map(|reference| reference.kind_key()), Ok(by_id.kind_key));
         assert!(batch.stage_erased(by_id, payload, Vec::new()).is_ok());
         assert_eq!(batch.schemas().count(), 1);
+    }
+
+    /// The batch a value staged erased with `citations` instead of what it cites is refused from, unchanged, and the
+    /// refusal.
+    fn refused(value: &Linked, citations: Vec<ErasedRef>) -> Result<ErasedRef, StageErasedError> {
+        let Ok(Built { mut batch, .. }) = built() else {
+            panic!("the batch is built");
+        };
+        let before = batch.clone();
+        let (schema, payload, _) = erased(value);
+        let staged = batch.stage_erased(schema, payload, citations);
+        assert_eq!(batch, before);
+
+        staged
+    }
+
+    #[test]
+    fn citations_other_than_the_references_the_bytes_hold_are_refused() {
+        // Catches a citation list kept unchecked against the bytes: one short or long, out of their order, of another
+        // artifact, of another kind than a typed reference names, or another erased reference than the bytes hold,
+        // each of which the journal would keep as what the artifact cites.
+        use crate::samples::{CountWide, linked};
+        let value = linked();
+        let (_, _, cited) = erased(&value);
+        let last = cited.len() - 1;
+        let blob = value.blob;
+        let wrong_digest = reference::<Blob>(b"elsewhere").erase();
+        let wrong_kind = Ref::<Text>::from_digest(blob.digest()).erase();
+        let wrong_layout = Ref::<CountWide>::from_digest(value.erased.digest()).erase();
+        let replaced = |position: usize, citation: ErasedRef| {
+            let mut citations = cited.clone();
+            citations[position] = citation;
+            citations
+        };
+        let mut reordered = cited.clone();
+        reordered.swap(0, 1);
+        let refusals = [
+            (cited[..last].to_vec(), last),
+            ([cited.as_slice(), &[blob.erase()]].concat(), cited.len()),
+            (reordered, 0),
+            (replaced(0, wrong_digest), 0),
+            (replaced(0, wrong_kind), 0),
+            (replaced(last, wrong_layout), last),
+            (Vec::new(), 0),
+        ];
+        for (citations, position) in refusals {
+            assert_eq!(refused(&value, citations), Err(StageErasedError::Citations { position }));
+        }
+        let (schema, payload, _) = erased(&value);
+        assert_eq!(
+            Batch::new().stage_erased(schema, payload, cited).map(|staged| staged.kind_id()),
+            Ok(KindId::of::<Linked>())
+        );
+    }
+
+    #[test]
+    fn references_in_every_place_stage_erased_as_their_typed_value_does() {
+        // Catches a reference the batch's walk passes over or reads out of the order the typed value cites it in: in a
+        // fixed array, a sequence, an option, a set, a map's key or value, erased, or one to the kind that holds it.
+        use crate::samples::{Chain, linked};
+        let chain = Chain { parents: vec![reference(b"root"), reference(b"fork")], depth: 2 };
+        let mut typed = Batch::new();
+        let mut batch = Batch::new();
+        assert!(typed.stage(&linked()).is_ok());
+        assert!(typed.stage(&chain).is_ok());
+        for (schema, payload, citations) in [erased(&linked()), erased(&chain)] {
+            assert!(batch.stage_erased(schema, payload, citations).is_ok());
+        }
+        assert_eq!(batch, typed);
+    }
+
+    #[test]
+    fn a_kind_is_laid_out_with_the_kinds_its_references_name() {
+        // Catches a reference laid out as its digest alone, so a kind that holds a blob's reference and one that holds a
+        // text's in its place are one kind, and an artifact of either reads as the other.
+        #[derive(Plain)]
+        #[kind(name = "test.journal.pointing")]
+        struct AtBlob {
+            to: Ref<Blob>,
+        }
+        #[derive(Plain)]
+        #[kind(name = "test.journal.pointing")]
+        struct AtText {
+            to: Ref<Text>,
+        }
+        #[derive(Plain)]
+        #[kind(name = "test.journal.pointing")]
+        struct AtDigest {
+            to: Digest,
+        }
+        assert_ne!(KindId::of::<AtBlob>(), KindId::of::<AtText>());
+        assert_ne!(KindId::of::<AtBlob>(), KindId::of::<AtDigest>());
+    }
+
+    #[test]
+    fn a_kind_that_references_itself_is_described_consistently() {
+        // Catches a self-reference laid out otherwise where the journal reads it back from its description than where
+        // the program computed its id, so its schema is refused as describing another kind.
+        use crate::samples::Chain;
+        assert!(KindSchema::of::<Chain>().is_consistent());
+        assert!(KindSchema::of::<Linked>().is_consistent());
     }
 }

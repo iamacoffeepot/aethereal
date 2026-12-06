@@ -2,13 +2,26 @@
 
 use crate::boundary::Cite;
 use aethereal_data::{
-    Boundary, Decode, DecodeError, Digest, Element, Encode, EncodeError, Field, Key, Kind, KindId, KindKey, Plain,
-    Reader, Schema, Shape, Writer,
+    Boundary, Budget, Decode, DecodeError, Digest, Element, Encode, EncodeError, Field, Key, Kind, KindId, KindKey,
+    Plain, Reader, Schema, Shape, Writer, from_bytes,
 };
 use core::cmp::Ordering;
 use core::fmt;
 use core::hash::{Hash, Hasher};
 use core::marker::PhantomData;
+
+/// The bytes an erased reference is written as: its key, id, and digest.
+const ERASED_BYTES: usize = 48;
+
+/// What an erased reference is written as: its key, id, and digest, in that order.
+const ERASED_FIELDS: Shape = Shape::Struct {
+    name: "ErasedRef",
+    fields: &[
+        Field { name: "kind_key", shape: KindKey::SHAPE },
+        Field { name: "kind_id", shape: KindId::SHAPE },
+        Field { name: "digest", shape: Digest::SHAPE },
+    ],
+};
 
 /// A reference to a stored artifact of the kind `K`: the digest of its framed bytes (ADR-0063).
 ///
@@ -81,8 +94,10 @@ impl<K> Hash for Ref<K> {
     }
 }
 
-impl<K> Schema for Ref<K> {
-    const SHAPE: Shape = Digest::SHAPE;
+/// A link to a `K`, written as its digest: a kind that holds one is laid out with `K`'s key, so holding a reference to
+/// another kind is another layout, and a kind may hold references to itself, as its key does not follow its shape.
+impl<K: Kind> Schema for Ref<K> {
+    const SHAPE: Shape = Shape::Link { written: &Digest::SHAPE, kind: Some(K::KEY) };
 }
 
 /// Cites the artifact, then writes its digest.
@@ -149,6 +164,20 @@ impl ErasedRef {
         self.digest
     }
 
+    /// Whether it is the reference a link holds: the link to the kind keyed `kind` written as the digest `written`, or
+    /// for a link that names no kind, the erased reference `written` holds (ADR-0063). A link to a kind written as
+    /// other than a digest, or one naming no kind written as other than an erased reference, is no reference.
+    pub(crate) fn is_linked_as(&self, kind: Option<KindKey>, written: &[u8]) -> bool {
+        let Some(key) = kind else {
+            return from_bytes::<Self>(written, &mut Budget::new(ERASED_BYTES)) == Ok(*self);
+        };
+        let Ok(digest) = <[u8; 32]>::try_from(written) else {
+            return false;
+        };
+
+        self.kind_key == key && self.digest == Digest::from_bytes(digest)
+    }
+
     /// The reference typed as a `K`: none when the artifact is not one, in `K`'s layout.
     #[must_use]
     pub fn typed<K: Kind>(self) -> Option<Ref<K>> {
@@ -158,15 +187,9 @@ impl ErasedRef {
     }
 }
 
+/// A link that names its kind itself, written as its key, id, and digest.
 impl Schema for ErasedRef {
-    const SHAPE: Shape = Shape::Struct {
-        name: "ErasedRef",
-        fields: &[
-            Field { name: "kind_key", shape: KindKey::SHAPE },
-            Field { name: "kind_id", shape: KindId::SHAPE },
-            Field { name: "digest", shape: Digest::SHAPE },
-        ],
-    };
+    const SHAPE: Shape = Shape::Link { written: &ERASED_FIELDS, kind: None };
 }
 
 /// Cites the artifact, then writes its key, id, and digest.

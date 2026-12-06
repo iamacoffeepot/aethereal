@@ -2,7 +2,7 @@
 
 use crate::{Blob, Cause, Entry, ErasedRef, Journaled, KindSchema, Ref, Text};
 use aethereal_data::{Digest, Encode, Kind, KindId, Plain, Writer};
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 /// A kind of one `u32`.
@@ -42,6 +42,45 @@ pub struct Nested {
     pub counts: Vec<Option<Ref<Count>>>,
     pub tallies: BTreeMap<u32, Ref<Tally>>,
     pub moved: crate::HeadMoved,
+}
+
+/// References in every place a value holds one, typed and erased: fixed and counted, optional, a set's elements, and a
+/// map's keys and values, among bytes that are none, the erased reference last.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "test.journal.linked")]
+pub struct Linked {
+    pub blob: Ref<Blob>,
+    pub pair: [Ref<Text>; 2],
+    pub count: u32,
+    pub texts: Vec<Ref<Text>>,
+    pub maybe: Option<Ref<Blob>>,
+    pub absent: Option<Ref<Blob>>,
+    pub set: BTreeSet<Ref<Text>>,
+    pub map: BTreeMap<Ref<Blob>, Ref<Text>>,
+    pub erased: ErasedRef,
+}
+
+/// A value holding references in every place, to artifacts named by labels: none of them stored.
+pub fn linked() -> Linked {
+    Linked {
+        blob: reference(b"blob"),
+        pair: [reference(b"first"), reference(b"second")],
+        count: 7,
+        texts: alloc::vec![reference(b"third"), reference(b"first")],
+        maybe: Some(reference(b"maybe")),
+        absent: None,
+        set: BTreeSet::from([reference(b"one"), reference(b"two"), reference(b"three")]),
+        map: BTreeMap::from([(reference(b"key"), reference(b"value")), (reference(b"other"), reference(b"value"))]),
+        erased: reference::<Count>(b"count").erase(),
+    }
+}
+
+/// A kind that holds references to its own kind: its shape names its key, never its own shape, so it is laid out.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "test.journal.chain")]
+pub struct Chain {
+    pub parents: Vec<Ref<Self>>,
+    pub depth: u32,
 }
 
 /// A reference to a `K` whose digest is that of `label`: a reference a test names, to no stored artifact.

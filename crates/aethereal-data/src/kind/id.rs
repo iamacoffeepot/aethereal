@@ -61,8 +61,8 @@ impl KindId {
 #[cfg(test)]
 mod tests {
     use super::super::samples::{
-        Asking, Command, Echo, Holder, HolderOfWide, HolderOfWider, Ledger, NoteOff, NoteOn, Path, Renamed, Reselected,
-        Route, Wide, doubling,
+        Asking, BareTree, Command, Echo, Holder, HolderOfWide, HolderOfWider, Ledger, LinkingBare, LinkingNoteOn,
+        LinkingPath, LinkingUnkeyed, NoteOff, NoteOn, Path, Renamed, Reselected, Route, Tree, Wide, doubling,
     };
     use super::*;
     use crate::{SchemaNode, to_bytes};
@@ -140,5 +140,42 @@ mod tests {
         // its name, so one used at another layout leaves the referring kind as it was.
         assert_eq!(KindId::of::<HolderOfWide>(), KindId::of::<Holder>());
         assert_ne!(KindId::of::<HolderOfWider>(), KindId::of::<Holder>());
+    }
+
+    #[test]
+    fn pinned_link_ids_match() {
+        // Catches a changed link tag, or a link's kind folded otherwise: before what it is written as, without its
+        // marker, or a link that names no kind folded as one that does.
+        // Tripwire: ids computed from ADR-0006's text by a separate program.
+        assert_eq!(bits(KindId::of::<LinkingNoteOn>()), 0x7c82_cda3_5313_d8b0);
+        assert_eq!(bits(KindId::of::<LinkingUnkeyed>()), 0x7571_703a_13ac_9540);
+    }
+
+    #[test]
+    fn a_link_is_laid_out_with_the_kind_it_names() {
+        // Catches a link hashed as what it is written as alone, so two kinds that link to different kinds, or one that
+        // links and one that holds bare bytes, are one kind.
+        let ids = [
+            KindId::of::<LinkingNoteOn>(),
+            KindId::of::<LinkingPath>(),
+            KindId::of::<LinkingUnkeyed>(),
+            KindId::of::<LinkingBare>(),
+        ];
+        for (index, id) in ids.iter().enumerate() {
+            for other in ids.iter().skip(index + 1) {
+                assert_ne!(id, other);
+            }
+        }
+        assert_ne!(KindId::of::<Tree>(), KindId::of::<BareTree>());
+    }
+
+    #[test]
+    fn description_ids_equal_const_ids_for_links() {
+        // Catches `of` and `from_description` disagreeing on a link: its kind dropped from the flat node, or folded
+        // otherwise there, for a link that names a kind, one that names none, and one to the kind that holds it.
+        assert_eq!(described::<LinkingNoteOn>(), KindId::of::<LinkingNoteOn>());
+        assert_eq!(described::<LinkingPath>(), KindId::of::<LinkingPath>());
+        assert_eq!(described::<LinkingUnkeyed>(), KindId::of::<LinkingUnkeyed>());
+        assert_eq!(described::<Tree>(), KindId::of::<Tree>());
     }
 }

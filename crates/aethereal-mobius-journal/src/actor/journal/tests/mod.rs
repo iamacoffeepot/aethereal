@@ -4,13 +4,15 @@
 use super::*;
 use crate::actor::jobs::{Commit, Open, Page};
 use crate::actor::memory::{Broken, Memory};
-use crate::samples::{Count, CountWide, Report, erased, reference};
+use crate::samples::{Count, CountWide, Linked, Report, erased, reference};
 use crate::{
     Batch, Blob, Cause, Causes, Entry, ErasedRef, Head, HeadBinding, Heads, JournalSettings, KindSchema, Ref, Stored,
     Symbol, Text, Vault, framing,
 };
 use aethereal_actor::{JobId, JobType, Service, Services, WallTime, path};
-use aethereal_data::{Budget, Encode, FieldBytes, Kind, NamedFields, NamedSchema, Plain, Schema, from_bytes, to_bytes};
+use aethereal_data::{
+    Budget, Encode, EncodeError, FieldBytes, Kind, NamedFields, NamedSchema, Plain, Schema, from_bytes, to_bytes,
+};
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, Jobs, Taken, Unbuilt};
 use std::collections::VecDeque;
@@ -320,11 +322,11 @@ fn a_refused_append_keeps_nothing() -> Result<(), Unheard> {
     Ok(())
 }
 
-/// A batch that stages a report erased, from `report`'s bytes and kind's schema but citing `citations`, and moves the
-/// head `latest` to it: the reference returned beside it.
-fn erased_report(report: &Report, citations: Vec<ErasedRef>) -> (Batch, ErasedRef) {
+/// A batch that stages a report erased, from `report`'s bytes, kind's schema, and what it cites, and moves the head
+/// `latest` to it: the reference returned beside it.
+fn erased_report(report: &Report) -> (Batch, ErasedRef) {
     let mut batch = Batch::new();
-    let (schema, payload, _) = erased(report);
+    let (schema, payload, citations) = erased(report);
     let Ok(staged) = batch.stage_erased(schema, payload, citations) else {
         panic!("the report is one of its kind");
     };
@@ -339,7 +341,8 @@ fn erased_report(report: &Report, citations: Vec<ErasedRef>) -> (Batch, ErasedRe
 #[test]
 fn an_erased_artifact_commits_and_its_citations_are_held_as_a_typed_ones_are() -> Result<(), Unheard> {
     // Catches an erased artifact the journal refuses, or keeps under another digest or kind than its typed value's, and
-    // its citations let through unchecked: one of nothing kept, or of another kind than what is kept.
+    // its citations, which the batch held to its bytes, let through unchecked: one of nothing kept, or of another kind
+    // than what is kept.
     let mut harness = over(Memory::default(), roomy())?;
     let (kept, _, blob) = reported(b"kept");
     assert!(matches!(append(&mut harness, Seq::ZERO, &kept)?, Appended::Committed { .. }));
@@ -347,26 +350,79 @@ fn an_erased_artifact_commits_and_its_citations_are_held_as_a_typed_ones_are() -
     let dangling = reference::<Blob>(b"nowhere");
     let mistyped = Ref::<Text>::from_digest(blob.digest());
     let refusals = [
-        (vec![dangling.erase()], Appended::DanglingRef { target: dangling.erase() }),
+        (Report { blob: dangling, notes: Vec::new() }, Appended::DanglingRef { target: dangling.erase() }),
         (
-            vec![blob.erase(), mistyped.erase()],
+            Report { blob, notes: vec![mistyped] },
             Appended::KindMismatch { target: mistyped.erase(), actual: KindId::of::<Blob>() },
         ),
     ];
-    for (citations, refused) in refusals {
-        let (batch, staged) = erased_report(&Report { blob, notes: Vec::new() }, citations);
+    for (report, refused) in refusals {
+        let (batch, staged) = erased_report(&report);
         assert_eq!(append(&mut harness, Seq::new(1), &batch)?, refused);
         assert_eq!(artifact(&mut harness, staged.digest())?, Fetched::Missing);
     }
 
     let report = Report { blob, notes: Vec::new() };
-    let (batch, staged) = erased_report(&report, vec![blob.erase()]);
+    let (batch, staged) = erased_report(&report);
     assert!(matches!(append(&mut harness, Seq::new(1), &batch)?, Appended::Committed { .. }));
     assert_eq!(
         staged.typed::<Report>().map(|typed| typed.digest()),
         Some(framing::address(KindId::of::<Report>(), &to_bytes(&report)?))
     );
     assert_eq!(artifact(&mut harness, staged.digest())?, found(&report));
+
+    Ok(())
+}
+
+/// A batch that stages the artifacts a [`Linked`] cites, then the value holding them, from its Rust type or, when
+/// `erased_value`, from its bytes, schema, and citations, and records one event: the value beside it.
+fn linking(erased_value: bool) -> Result<(Batch, Linked), EncodeError> {
+    let mut batch = Batch::new();
+    let (first, second) = (batch.stage(&Blob(vec![1]))?, batch.stage(&Blob(vec![2]))?);
+    let texts = [
+        batch.stage(&Text(String::from("one")))?,
+        batch.stage(&Text(String::from("two")))?,
+        batch.stage(&Text(String::from("three")))?,
+    ];
+    let count = batch.stage(&Count { value: 1 })?;
+    let value = Linked {
+        blob: first,
+        pair: [texts[0], texts[1]],
+        count: 3,
+        texts: vec![texts[2], texts[0]],
+        maybe: Some(second),
+        absent: None,
+        set: texts.into_iter().collect(),
+        map: [(first, texts[1]), (second, texts[2])].into_iter().collect(),
+        erased: count.erase(),
+    };
+    if erased_value {
+        let (schema, payload, citations) = erased(&value);
+        let staged = batch.stage_erased(schema, payload, citations);
+        assert!(staged.is_ok(), "the value stages erased: {staged:?}");
+    } else {
+        batch.stage(&value)?;
+    }
+    batch.event(&Count { value: 2 }, Cause::Seed)?;
+
+    Ok((batch, value))
+}
+
+#[test]
+fn an_erased_artifact_holding_references_everywhere_commits_as_its_typed_value_does() -> Result<(), Unheard> {
+    // Catches a reference the batch's check passes over or holds out of order, so a value staged erased is refused or
+    // kept with other citations than its typed staging gives: in a fixed array, a sequence, an option, a set, a map's
+    // key or value, or erased, each kept and cited in one batch.
+    let (Ok((typed, value)), Ok((batch, _))) = (linking(false), linking(true)) else {
+        panic!("the batches are built");
+    };
+    assert_eq!(batch, typed);
+
+    let mut harness = over(Memory::default(), roomy())?;
+    let appended = append(&mut harness, Seq::ZERO, &batch)?;
+    assert!(matches!(appended, Appended::Committed { .. }), "{appended:?}");
+    let digest = framing::address(KindId::of::<Linked>(), &to_bytes(&value)?);
+    assert_eq!(artifact(&mut harness, digest)?, found(&value));
 
     Ok(())
 }

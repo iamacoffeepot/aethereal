@@ -1,7 +1,7 @@
 //! The constant writers checked against the codec that writes the same values at run time.
 
 use super::schema;
-use crate::{KindName, Plain, Schema, SchemaNodes, Shape, to_bytes};
+use crate::{Kind, KindName, Plain, Schema, SchemaNodes, Shape, to_bytes};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -38,8 +38,15 @@ struct Everything {
     again: Point,
 }
 
-/// Every shape a schema has, a JSON value among them, which no plain type here holds.
-const EVERYTHING: &Shape = &Shape::Tuple { elements: &[Everything::SHAPE, Shape::Json] };
+/// Every shape a schema has, a JSON value and links of each sort among them, which no plain type here holds.
+const EVERYTHING: &Shape = &Shape::Tuple {
+    elements: &[
+        Everything::SHAPE,
+        Shape::Json,
+        Shape::Link { written: &Point::SHAPE, kind: Some(Point::KEY) },
+        Shape::Link { written: &Point::SHAPE, kind: None },
+    ],
+};
 const ROOM: usize = schema::shapes(EVERYTHING);
 const LEN: usize = schema::write::<ROOM>(&mut [], 0, EVERYTHING);
 const WRITTEN: [u8; LEN] = {

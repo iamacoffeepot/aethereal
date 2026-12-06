@@ -154,7 +154,8 @@ mod tests {
     #[test]
     fn head_moved_kind_is_pinned() {
         // Catches a change to the event's name or layout, which orphans every head already recorded.
-        // Tripwire: `HeadMoved`'s kind id, which every recorded head move is stored under (ADR-0063).
-        assert_eq!(KindId::of::<HeadMoved>().plain_bytes(), [220, 227, 87, 113, 237, 132, 115, 109]);
+        // Tripwire: `HeadMoved`'s kind id, which every recorded head move is stored under, its erased reference laid
+        // out as a link that names no kind (ADR-0006, ADR-0063), computed from ADR-0006's text by a separate program.
+        assert_eq!(KindId::of::<HeadMoved>().plain_bytes(), [123, 98, 83, 223, 161, 52, 193, 204]);
     }
 }

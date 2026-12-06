@@ -10,7 +10,7 @@
 //! [`SchemaNodes::of`]: crate::SchemaNodes::of
 
 use super::{count, number, put, same_text, text};
-use crate::{Answered, Field, Fields, Float, Integer, ProtocolSet, Shape, Variant};
+use crate::{Answered, Field, Fields, Float, Integer, KindKey, ProtocolSet, Shape, Variant};
 
 // The selector of each case of `SchemaNode`, in the order it declares them (ADR-0003).
 const BOOLEAN: usize = 0;
@@ -28,6 +28,7 @@ const ENUM: usize = 11;
 const JSON: usize = 12;
 const REFERENCE: usize = 13;
 const SET: usize = 14;
+const LINK: usize = 15;
 
 // The selector of each case of `FieldsNode`.
 const NAMED: usize = 0;
@@ -43,7 +44,8 @@ pub const fn shapes(shape: &Shape) -> usize {
         | Shape::Sequence(inner)
         | Shape::Set(inner)
         | Shape::Array { element: inner, .. }
-        | Shape::Reference { written: inner, .. } => shapes(inner),
+        | Shape::Reference { written: inner, .. }
+        | Shape::Link { written: inner, .. } => shapes(inner),
         Shape::Map { key, value } => shapes(key) + shapes(value),
         Shape::Struct { fields, .. } => field_shapes(fields),
         Shape::Tuple { elements } => element_shapes(elements),
@@ -166,7 +168,8 @@ const fn children<const ROOM: usize>(out: &mut [u8], at: usize, shape: &Shape, n
         | Shape::Sequence(inner)
         | Shape::Set(inner)
         | Shape::Array { element: inner, .. }
-        | Shape::Reference { written: inner, .. } => intern(out, at, inner, nodes),
+        | Shape::Reference { written: inner, .. }
+        | Shape::Link { written: inner, .. } => intern(out, at, inner, nodes),
         Shape::Map { key, value } => {
             let at = intern(out, at, key, nodes);
 
@@ -308,6 +311,24 @@ const fn node<const ROOM: usize>(out: &mut [u8], at: usize, shape: &Shape, nodes
 
             protocol_node(out, at, protocol)
         }
+        Shape::Link { written, kind } => {
+            let at = count(out, at, LINK);
+            let at = count(out, at, nodes.index(written));
+
+            link_kind(out, at, kind)
+        }
+    }
+}
+
+/// Writes a link's kind as plain data writes an option (ADR-0002): `0`, or `1` then the key.
+const fn link_kind(out: &mut [u8], at: usize, kind: Option<KindKey>) -> usize {
+    match kind {
+        None => put(out, at, &[0]),
+        Some(key) => {
+            let at = put(out, at, &[1]);
+
+            put(out, at, &key.plain_bytes())
+        }
     }
 }
 
@@ -406,6 +427,18 @@ const fn same(one: &Shape, other: &Shape) -> bool {
             Shape::Reference { written, protocol },
             Shape::Reference { written: other_written, protocol: other_protocol },
         ) => same(written, other_written) && ProtocolSet::of(protocol).same(&ProtocolSet::of(other_protocol)),
+        (Shape::Link { written, kind }, Shape::Link { written: other_written, kind: other_kind }) => {
+            same_kind(kind, other_kind) && same(written, other_written)
+        }
+        _ => false,
+    }
+}
+
+/// Whether two links name one kind, or both name none.
+const fn same_kind(one: Option<KindKey>, other: Option<KindKey>) -> bool {
+    match (one, other) {
+        (Some(one), Some(other)) => one.same(other),
+        (None, None) => true,
         _ => false,
     }
 }
