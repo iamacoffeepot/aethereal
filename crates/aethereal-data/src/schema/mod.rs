@@ -12,7 +12,7 @@ pub use named_fields::{FieldBytes, NamedFields, NamedSchema, NamedValue};
 pub use nodes::{FieldNode, FieldsNode, SchemaFault, SchemaNode, SchemaNodes, VariantNode};
 pub use protocol::{AnswerKey, Answered, ProtocolSet};
 
-use crate::Plain;
+use crate::{KindKey, Plain};
 
 /// The deepest schema nesting a walk follows: the most nodes below the root any node may lie, which a schema that
 /// arrives as bytes is held to wherever it is walked down node by node (ADR-0007, ADR-0054).
@@ -133,6 +133,16 @@ pub enum Shape {
         /// The protocol it was proven to take: its kinds, each with what it is answered with, in any order.
         protocol: &'static [Answered],
     },
+    /// A link to content: written as `written` is, and laid out with the kind it names, so a value that holds one has
+    /// another layout when the kind it links to changes its key, while its bytes stay those of `written` (ADR-0003,
+    /// ADR-0063). Last, so the shapes before it keep their order in the vocabulary.
+    Link {
+        /// The shape its bytes are written as.
+        written: &'static Self,
+        /// The key of the kind it links to, named without following that kind's shape, so a kind may link to itself;
+        /// `None` for a link whose bytes name their kind themselves.
+        kind: Option<KindKey>,
+    },
 }
 
 impl Shape {
@@ -145,6 +155,7 @@ impl Shape {
         match *self {
             Self::Boolean | Self::Integer(_) | Self::Float(_) | Self::String | Self::Bytes | Self::Json => false,
             Self::Reference { .. } => true,
+            Self::Link { written, .. } => written.holds_reference(),
             Self::Option(inner) | Self::Sequence(inner) | Self::Set(inner) | Self::Array { element: inner, .. } => {
                 inner.holds_reference()
             }

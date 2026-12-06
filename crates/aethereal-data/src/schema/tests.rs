@@ -47,11 +47,13 @@ fn a_reference_is_found_however_deep_a_shape_holds_it() {
         Shape::Tuple { elements: &[NUMBER, REFERENCE] },
         NAMED,
         UNNAMED,
+        Shape::Link { written: &REFERENCE, kind: None },
     ];
     let plain = [
         Shape::Struct { name: "Plain", fields: &[Field { name: "n", shape: NUMBER }] },
         Shape::Option(&Shape::Sequence(&NUMBER)),
         NONE,
+        Shape::Link { written: &NUMBER, kind: None },
     ];
 
     assert!(holding.iter().all(Shape::holds_reference));

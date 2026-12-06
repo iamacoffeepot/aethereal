@@ -58,7 +58,7 @@ impl<'schema> At<'schema> {
                 SchemaNode::Option(_) | SchemaNode::Json => {
                     return Ok(true);
                 }
-                SchemaNode::Reference { written, .. } => {
+                SchemaNode::Reference { written, .. } | SchemaNode::Link { written, .. } => {
                     current = current.child(*written)?;
                 }
                 SchemaNode::Struct { fields, .. } => {

@@ -2,8 +2,8 @@
 
 use crate::plain::write_count;
 use crate::{
-    Answered, Boundary, Decode, DecodeError, Element, Encode, EncodeError, Field, Float, Integer, Plain, Reader,
-    Schema, Shape, Str, Writer,
+    Answered, Boundary, Decode, DecodeError, Element, Encode, EncodeError, Field, Float, Integer, KindKey, Plain,
+    Reader, Schema, Shape, Str, Writer,
 };
 use alloc::vec::Vec;
 use core::fmt;
@@ -55,6 +55,13 @@ pub enum SchemaNode {
     /// A set of unique key elements in strictly ascending key order (ADR-0002, ADR-0003). After `Reference`, so the
     /// variants before it keep their selectors.
     Set(u32),
+    /// A link to content: the node its bytes are written as, and the key of the kind it links to, or `None` for a link
+    /// whose bytes name their kind themselves (ADR-0003, ADR-0063). After `Set`, so the variants before it keep their
+    /// selectors.
+    Link {
+        written: u32,
+        kind: Option<KindKey>,
+    },
 }
 
 impl SchemaNode {
@@ -62,9 +69,11 @@ impl SchemaNode {
     fn children(&self) -> Vec<u32> {
         match self {
             Self::Boolean | Self::Integer(_) | Self::Float(_) | Self::String | Self::Bytes | Self::Json => Vec::new(),
-            Self::Option(child) | Self::Sequence(child) | Self::Set(child) | Self::Reference { written: child, .. } => {
-                Vec::from([*child])
-            }
+            Self::Option(child)
+            | Self::Sequence(child)
+            | Self::Set(child)
+            | Self::Reference { written: child, .. }
+            | Self::Link { written: child, .. } => Vec::from([*child]),
             Self::Array { element, .. } => Vec::from([*element]),
             Self::Map { key, value } => Vec::from([*key, *value]),
             Self::Struct { fields, .. } => fields.iter().map(|field| field.shape).collect(),
@@ -347,6 +356,10 @@ fn node_of(shape: &Shape, earlier: &mut Vec<SchemaNode>) -> SchemaNode {
             let child = intern(written, earlier);
             SchemaNode::Reference { written: child, protocol: super::protocol::protocol_node(protocol) }
         }
+        Shape::Link { written, kind } => {
+            let child = intern(written, earlier);
+            SchemaNode::Link { written: child, kind }
+        }
     }
 }
 
@@ -428,7 +441,8 @@ fn reject_bad_key(nodes: &[SchemaNode]) -> Result<(), DecodeError> {
             | SchemaNode::Struct { .. }
             | SchemaNode::Tuple { .. }
             | SchemaNode::Enum { .. }
-            | SchemaNode::Reference { .. } => continue,
+            | SchemaNode::Reference { .. }
+            | SchemaNode::Link { .. } => continue,
         };
         let key_ok = is_key_shape(nodes, key);
         if !key_ok {
@@ -442,8 +456,8 @@ fn reject_bad_key(nodes: &[SchemaNode]) -> Result<(), DecodeError> {
     Ok(())
 }
 
-/// Whether the node at `index` is a key shape: an integer, string, bytes,
-/// an array of `U8`, or a struct of exactly one key shape, following single-field structs by loop.
+/// Whether the node at `index` is a key shape: an integer, string, bytes, an array of `U8`, a struct of exactly one key
+/// shape, or a link written as a key shape, following single-field structs and links by loop.
 fn is_key_shape(nodes: &[SchemaNode], mut index: u32) -> bool {
     loop {
         let position = index as usize;
@@ -479,6 +493,7 @@ fn is_key_shape(nodes: &[SchemaNode], mut index: u32) -> bool {
                     return false;
                 }
             }
+            SchemaNode::Link { written, .. } => index = *written,
             SchemaNode::Boolean
             | SchemaNode::Float(_)
             | SchemaNode::Json
@@ -946,5 +961,37 @@ mod tests {
             let expected = SchemaNodes { earlier: vec![SchemaNode::Boolean], root };
             assert_eq!(back, Ok(expected));
         }
+    }
+
+    #[test]
+    fn links_survive_a_round_trip_and_may_be_keys() {
+        // Catches a link's kind lost on the way through bytes, or a decoder that refuses a set or map keyed by a link
+        // written as a key shape, which `of` makes for a set of links.
+        use crate::kind::samples::{LinkTo, Named, NoteOn, Path, Unkeyed};
+        use alloc::collections::BTreeSet;
+
+        let shapes = [
+            <BTreeMap<LinkTo<NoteOn>, Unkeyed<Named>> as Schema>::SHAPE,
+            <BTreeSet<LinkTo<Path>> as Schema>::SHAPE,
+            <(LinkTo<NoteOn>, LinkTo<Path>, Unkeyed<[u8; 4]>) as Schema>::SHAPE,
+        ];
+        for shape in shapes {
+            let flat = SchemaNodes::of(&shape);
+            let Ok(bytes) = to_bytes(&flat) else {
+                panic!("a flat schema encodes");
+            };
+            assert_eq!(from_bytes::<SchemaNodes>(&bytes, &mut Budget::new(4096)), Ok(flat));
+        }
+    }
+
+    #[test]
+    fn a_link_written_as_no_key_shape_is_no_key() {
+        // Catches a key check that takes any link for a key, whatever it is written as.
+        let nodes = vec![SchemaNode::Boolean, SchemaNode::Link { written: 0, kind: None }, SchemaNode::Set(1)];
+        let Ok(bytes) = to_bytes(&nodes) else {
+            panic!("nodes encode");
+        };
+        let refused = from_bytes::<SchemaNodes>(&bytes, &mut Budget::new(256));
+        assert_eq!(refused, Err(DecodeError::InvalidSchema { node: 2, fault: SchemaFault::KeyShape }));
     }
 }

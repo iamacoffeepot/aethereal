@@ -1,11 +1,12 @@
 //! Kinds the `kind` and `same_layout` tests share (ADR-0006).
 
 use crate::{
-    AnswerKey, Answered, Boundary, Budget, Decode, DecodeError, Encode, EncodeError, FieldNode, Kind, Plain, Reader,
-    Schema, SchemaNode, SchemaNodes, Shape, Str, Writer, from_bytes, to_bytes,
+    AnswerKey, Answered, Boundary, Budget, Decode, DecodeError, Element, Encode, EncodeError, FieldNode, Key, Kind,
+    KindKey, Plain, Reader, Schema, SchemaNode, SchemaNodes, Shape, Str, Writer, from_bytes, to_bytes,
 };
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
+use core::cmp::Ordering;
 use core::iter::once;
 use core::marker::PhantomData;
 
@@ -211,6 +212,139 @@ impl Takes for Asks {
 pub struct Asking {
     back: To<Asks>,
     n: u32,
+}
+
+/// A link to `K` written as four bytes: the shape a typed content link has, for the tests of a crate below the one that
+/// has it (ADR-0063).
+pub struct LinkTo<K>(pub [u8; 4], PhantomData<K>);
+
+impl<K> LinkTo<K> {
+    /// The link written as `bytes`.
+    pub const fn new(bytes: [u8; 4]) -> Self {
+        Self(bytes, PhantomData)
+    }
+}
+
+impl<K: Kind> Schema for LinkTo<K> {
+    const SHAPE: Shape = Shape::Link { written: &<[u8; 4]>::SHAPE, kind: Some(K::KEY) };
+}
+
+impl<B: Boundary, K> Encode<B> for LinkTo<K> {
+    fn encode(&self, out: &mut Writer<'_, B>) -> Result<(), EncodeError> {
+        self.0.encode(out)
+    }
+}
+
+impl<B: Boundary, K> Decode<B> for LinkTo<K> {
+    fn decode(input: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
+        <[u8; 4]>::decode(input).map(Self::new)
+    }
+}
+
+impl<K: Kind> Plain for LinkTo<K> {}
+
+impl<K: Kind> Key for LinkTo<K> {}
+
+impl<B: Boundary, K> Element<B> for LinkTo<K> {}
+
+impl<K> PartialEq for LinkTo<K> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl<K> Eq for LinkTo<K> {}
+
+impl<K> PartialOrd for LinkTo<K> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<K> Ord for LinkTo<K> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.cmp(&other.0)
+    }
+}
+
+/// A link written as `T`, whose bytes name the kind it links to themselves: the shape an erased content link has
+/// (ADR-0063).
+pub struct Unkeyed<T>(pub T);
+
+impl<T: Schema> Schema for Unkeyed<T> {
+    const SHAPE: Shape = Shape::Link { written: &T::SHAPE, kind: None };
+}
+
+impl<B: Boundary, T: Encode<B>> Encode<B> for Unkeyed<T> {
+    fn encode(&self, out: &mut Writer<'_, B>) -> Result<(), EncodeError> {
+        self.0.encode(out)
+    }
+}
+
+impl<B: Boundary, T: Decode<B>> Decode<B> for Unkeyed<T> {
+    fn decode(input: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
+        T::decode(input).map(Self)
+    }
+}
+
+impl<T: Plain> Plain for Unkeyed<T> {}
+
+impl<B: Boundary, T> Element<B> for Unkeyed<T> {}
+
+/// What an erased link is written as: the key of the kind it links to, then the four bytes of the link.
+#[derive(Plain)]
+pub struct Named {
+    /// The key of the kind it links to.
+    pub kind: KindKey,
+    /// The link's bytes.
+    pub bytes: [u8; 4],
+}
+
+/// Kinds that hold a link written as four bytes, which differ only in what the link names: one name, so their ids
+/// differ by their layouts alone.
+#[derive(Plain)]
+#[kind(name = "test.linking")]
+pub struct LinkingNoteOn {
+    to: LinkTo<NoteOn>,
+}
+
+/// `LinkingNoteOn` linking to `Path` instead.
+#[derive(Plain)]
+#[kind(name = "test.linking")]
+pub struct LinkingPath {
+    to: LinkTo<Path>,
+}
+
+/// `LinkingNoteOn` with a link that names no kind.
+#[derive(Plain)]
+#[kind(name = "test.linking")]
+pub struct LinkingUnkeyed {
+    to: Unkeyed<[u8; 4]>,
+}
+
+/// `LinkingNoteOn` with its link's four bytes held bare.
+#[derive(Plain)]
+#[kind(name = "test.linking")]
+pub struct LinkingBare {
+    to: [u8; 4],
+}
+
+/// A kind that links to itself, through a sequence and an option: its shape names its own key, never its own shape.
+#[derive(Plain)]
+#[kind(name = "test.tree")]
+pub struct Tree {
+    children: Vec<LinkTo<Self>>,
+    parent: Option<LinkTo<Self>>,
+    label: Str,
+}
+
+/// `Tree` with its links held bare.
+#[derive(Plain)]
+#[kind(name = "test.tree")]
+pub struct BareTree {
+    children: Vec<[u8; 4]>,
+    parent: Option<[u8; 4]>,
+    label: Str,
 }
 
 /// A flat schema of `depth` structs over `leaf`: each has two fields, and both name the level below.

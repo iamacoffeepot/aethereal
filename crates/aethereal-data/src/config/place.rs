@@ -60,7 +60,8 @@ impl<'schema> Place<'schema> {
             | SchemaNode::Array { .. }
             | SchemaNode::Tuple { .. }
             | SchemaNode::Enum { .. }
-            | SchemaNode::Reference { .. } => return Self::Opaque,
+            | SchemaNode::Reference { .. }
+            | SchemaNode::Link { .. } => return Self::Opaque,
         };
 
         Self::child(at, child)
@@ -91,7 +92,8 @@ impl<'schema> Place<'schema> {
             | SchemaNode::Option(_)
             | SchemaNode::Map { .. }
             | SchemaNode::Enum { .. }
-            | SchemaNode::Reference { .. } => return Self::Opaque,
+            | SchemaNode::Reference { .. }
+            | SchemaNode::Link { .. } => return Self::Opaque,
         };
         let Some(child) = child else {
             return Self::Opaque;
@@ -122,7 +124,8 @@ impl<'schema> Place<'schema> {
         at.child(index).map_or(Self::Opaque, |child| Self::Schema(child).settled())
     }
 
-    /// The place followed through a struct of one positional field and an option never written `null`.
+    /// The place followed through a struct of one positional field, an option never written `null`, and a link, which
+    /// JSON writes as what it is written as.
     fn settled(self) -> Self {
         let mut place = self;
         loop {
@@ -136,6 +139,7 @@ impl<'schema> Place<'schema> {
                     };
                     at.child(index)
                 }
+                SchemaNode::Link { written, .. } => at.child(*written),
                 SchemaNode::Option(index) => {
                     let Ok(child) = at.child(*index) else {
                         return Self::Opaque;

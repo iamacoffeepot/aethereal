@@ -40,7 +40,7 @@ pub(super) struct MapKey {
     pub(super) order: KeyOrder,
 }
 
-/// The key shape at `at`, following structs of one field by loop.
+/// The key shape at `at`, following structs of one field and links by loop.
 pub(super) fn shape(mut at: At<'_>) -> Result<KeyShape, JsonError> {
     loop {
         match at.node() {
@@ -80,6 +80,7 @@ pub(super) fn shape(mut at: At<'_>) -> Result<KeyShape, JsonError> {
                 let next = at.child(index)?;
                 at = next;
             }
+            SchemaNode::Link { written, .. } => at = at.child(*written)?,
             SchemaNode::Boolean
             | SchemaNode::Float(_)
             | SchemaNode::Json

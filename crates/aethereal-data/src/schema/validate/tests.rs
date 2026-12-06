@@ -2,9 +2,11 @@
 
 #[cfg(feature = "json")]
 use crate::json::rows::rows;
+use crate::kind::samples::{LinkTo, Named, NoteOn, Path, Unkeyed};
 use crate::schema::DEPTH_LIMIT;
 use crate::{
-    Budget, DecodeError, Integer, Plain, Schema, SchemaFault, SchemaNode, SchemaNodes, Shape, from_bytes, to_bytes,
+    Budget, DecodeError, Integer, Key, Kind, KindKey, Plain, Schema, SchemaFault, SchemaNode, SchemaNodes, Shape,
+    from_bytes, to_bytes,
 };
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
@@ -247,4 +249,171 @@ fn a_malformed_schema_never_reaches_the_walk() {
         from_bytes::<SchemaNodes>(&bytes_of(&bad_key), &mut Budget::new(1024)),
         Err(DecodeError::InvalidSchema { node: 1, fault: SchemaFault::KeyShape })
     );
+}
+
+/// A key that is a struct of one link.
+#[derive(Plain, Key)]
+struct Wrapped(LinkTo<NoteOn>);
+
+/// An enum whose variants hold links among other fields, named and not.
+#[derive(Plain)]
+enum Choosing {
+    Nothing,
+    Holding(u8, LinkTo<Path>),
+    Named { to: LinkTo<NoteOn> },
+}
+
+/// Links in every place a value can hold one, among values that hold none.
+#[derive(Plain)]
+struct Linking {
+    count: u32,
+    one: LinkTo<NoteOn>,
+    fixed: [LinkTo<Path>; 2],
+    many: Vec<LinkTo<NoteOn>>,
+    maybe: Option<LinkTo<Path>>,
+    absent: Option<LinkTo<Path>>,
+    set: BTreeSet<LinkTo<NoteOn>>,
+    map: BTreeMap<LinkTo<NoteOn>, LinkTo<Path>>,
+    keyed: BTreeMap<Wrapped, u8>,
+    choices: Vec<Choosing>,
+    erased: Unkeyed<Named>,
+    nested: Unkeyed<LinkTo<Path>>,
+    pair: (u8, LinkTo<Path>),
+}
+
+/// A link to `K` written as four bytes, each `byte`.
+const fn to<K>(byte: u8) -> LinkTo<K> {
+    LinkTo::new([byte; 4])
+}
+
+/// A value holding a link in every place, each written as other bytes.
+fn linking() -> Linking {
+    Linking {
+        count: 7,
+        one: to(1),
+        fixed: [to(2), to(3)],
+        many: vec![to(4), to(5)],
+        maybe: Some(to(6)),
+        absent: None,
+        set: BTreeSet::from([to(8), to(7)]),
+        map: BTreeMap::from([(to(10), to(11)), (to(9), to(12))]),
+        keyed: BTreeMap::from([(Wrapped(to(14)), 1), (Wrapped(to(13)), 2)]),
+        choices: vec![Choosing::Holding(0, to(15)), Choosing::Nothing, Choosing::Named { to: to(16) }],
+        erased: Unkeyed(Named { kind: Path::KEY, bytes: [17; 4] }),
+        nested: Unkeyed(to(18)),
+        pair: (0, to(19)),
+    }
+}
+
+/// One link as a walk hands it over: the kind it names and its bytes.
+type Visited = (Option<KindKey>, Vec<u8>);
+
+/// The link to `K` written as four bytes, each `byte`, as a walk hands it over.
+fn link<K: Kind>(byte: u8) -> Visited {
+    (Some(K::KEY), vec![byte; 4])
+}
+
+/// What checking `bytes` against `T`'s schema hands over, in order, or its refusal.
+fn links_of<T: Schema>(bytes: &[u8]) -> Result<Vec<Visited>, DecodeError> {
+    let mut seen = Vec::new();
+    SchemaNodes::of(&T::SHAPE).validate_links(bytes, &mut Budget::new(1 << 20), |kind, link| {
+        seen.push((kind, link.to_vec()));
+        Ok::<(), DecodeError>(())
+    })?;
+
+    Ok(seen)
+}
+
+#[test]
+fn every_link_is_handed_over_in_the_order_its_bytes_lie() {
+    // Catches a link passed over in a run stepped over at once by its width (an array, a struct, or a tuple of links,
+    // a sequence of them), a set's element or a map's key read without its link, a value read before its key, an
+    // option or a variant whose links are dropped, and a link that names its kind handed over with another's bytes.
+    let erased = bytes_of(&Named { kind: Path::KEY, bytes: [17; 4] });
+    let expected = vec![
+        link::<NoteOn>(1),
+        link::<Path>(2),
+        link::<Path>(3),
+        link::<NoteOn>(4),
+        link::<NoteOn>(5),
+        link::<Path>(6),
+        link::<NoteOn>(7),
+        link::<NoteOn>(8),
+        link::<NoteOn>(9),
+        link::<Path>(12),
+        link::<NoteOn>(10),
+        link::<Path>(11),
+        link::<NoteOn>(13),
+        link::<NoteOn>(14),
+        link::<Path>(15),
+        link::<NoteOn>(16),
+        (None, erased),
+        link::<Path>(18),
+        (None, vec![18; 4]),
+        link::<Path>(19),
+    ];
+    assert_eq!(links_of::<Linking>(&bytes_of(&linking())), Ok(expected));
+}
+
+#[test]
+fn links_alone_in_a_run_are_each_handed_over() {
+    // Catches the fixed-width step: a value of links alone is the run most likely to be stepped over at once.
+    assert_eq!(
+        links_of::<[LinkTo<NoteOn>; 3]>(&bytes_of(&[to::<NoteOn>(1), to(2), to(3)])),
+        Ok(vec![link::<NoteOn>(1), link::<NoteOn>(2), link::<NoteOn>(3)])
+    );
+    assert_eq!(
+        links_of::<Vec<LinkTo<Path>>>(&bytes_of(&vec![to::<Path>(1), to(2)])),
+        Ok(vec![link::<Path>(1), link::<Path>(2)])
+    );
+}
+
+#[test]
+fn links_are_checked_as_validate_bytes_checks_them() {
+    // Catches a walk that hands links over and accepts other bytes than the walk that steps over them, found by
+    // changing each byte of a value holding links in every place. A refusal's reason may differ: a run of links read
+    // one by one meets the end of its input where a run stepped over at once is refused its budget first.
+    let bytes = bytes_of(&linking());
+    for position in 0..bytes.len() {
+        for replacement in [0x00, 0x01, 0x02, 0x80, 0xff] {
+            let mut changed = bytes.clone();
+            changed[position] = replacement;
+            let checked = validated::<Linking>(&changed).is_ok();
+            assert_eq!(links_of::<Linking>(&changed).is_ok(), checked, "byte {position} as {replacement}");
+        }
+    }
+    let mut trailing = bytes;
+    trailing.push(0);
+    assert_eq!(links_of::<Linking>(&trailing), Err(DecodeError::TrailingBytes { count: 1 }));
+}
+
+#[test]
+fn a_link_refused_by_the_visitor_stops_the_walk() {
+    // Catches a walk that goes on past a link its visitor refused, or answers with a refusal of its own instead.
+    #[derive(Debug, PartialEq)]
+    enum Refusal {
+        Decode(DecodeError),
+        Link(u32),
+    }
+    impl From<DecodeError> for Refusal {
+        fn from(error: DecodeError) -> Self {
+            Self::Decode(error)
+        }
+    }
+
+    let bytes = bytes_of(&linking());
+    let schema = SchemaNodes::of(&Linking::SHAPE);
+    let mut seen = 0;
+    let refused = schema.validate_links(&bytes, &mut Budget::new(1 << 20), |_, _| {
+        seen += 1;
+        if seen == 3 {
+            Err(Refusal::Link(seen))
+        } else {
+            Ok(())
+        }
+    });
+    assert_eq!(refused, Err(Refusal::Link(3)));
+    assert_eq!(seen, 3);
+    let short = schema.validate_links(&bytes[..bytes.len() - 1], &mut Budget::new(1 << 20), |_, _| Ok(()));
+    assert_eq!(short, Err(Refusal::Decode(DecodeError::UnexpectedEnd)));
 }

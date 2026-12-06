@@ -1,6 +1,6 @@
 //! One table of values both walks are tested against.
 
-use crate::{Json, Key, Plain, Schema, SchemaNodes};
+use crate::{Json, Key, Kind, Plain, Schema, SchemaNodes};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -57,6 +57,17 @@ struct World {
     players: Vec<Player>,
 }
 
+/// The kind [`LINK`] links to.
+#[derive(Plain)]
+#[kind(name = "test.linked")]
+struct Linked;
+
+/// A link to a kind, written as two bytes.
+const LINK: crate::Shape = crate::Shape::Link { written: &<[u8; 2] as Schema>::SHAPE, kind: Some(Linked::KEY) };
+
+/// A link that names its kind itself, written as a struct of two positional fields.
+const ERASED: crate::Shape = crate::Shape::Link { written: &<Span as Schema>::SHAPE, kind: None };
+
 /// Every form pinned once, proved in both directions.
 pub fn rows() -> Vec<Row> {
     let mut all = scalar_rows();
@@ -66,6 +77,7 @@ pub fn rows() -> Vec<Row> {
     all.extend(struct_rows());
     all.extend(enum_rows());
     all.extend(json_rows());
+    all.extend(link_rows());
     all
 }
 
@@ -382,6 +394,28 @@ fn json_rows() -> Vec<Row> {
             schema: SchemaNodes::of(&<Option<Json> as Schema>::SHAPE),
             bytes: held_null,
             json: String::from("[null]"),
+        },
+    ]
+}
+
+/// Links, written as what they are written as, alone and as a set's elements and a map's keys and values.
+fn link_rows() -> Vec<Row> {
+    alloc::vec![
+        Row { schema: SchemaNodes::of(&LINK), bytes: alloc::vec![0x00, 0xff], json: String::from("\"00ff\"") },
+        Row {
+            schema: SchemaNodes::of(&ERASED),
+            bytes: alloc::vec![0x03, 0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00],
+            json: String::from("[3,9]"),
+        },
+        Row {
+            schema: SchemaNodes::of(&crate::Shape::Set(&LINK)),
+            bytes: alloc::vec![0x02, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0xff],
+            json: String::from("[\"0001\",\"00ff\"]"),
+        },
+        Row {
+            schema: SchemaNodes::of(&crate::Shape::Map { key: &LINK, value: &LINK }),
+            bytes: alloc::vec![0x01, 0x00, 0x00, 0x00, 0x00, 0xff, 0x01, 0x02],
+            json: String::from("{\"00ff\":\"0102\"}"),
         },
     ]
 }

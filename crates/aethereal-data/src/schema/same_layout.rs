@@ -2,7 +2,7 @@
 
 use crate::kind::layout::{float_code, integer_code};
 use crate::schema::nodes::node_index;
-use crate::{Answered, FieldsNode, SchemaNode, SchemaNodes};
+use crate::{Answered, FieldsNode, KindKey, SchemaNode, SchemaNodes};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
@@ -83,6 +83,12 @@ enum Nameless {
     Reference {
         written: u32,
         protocol: NamelessProtocol,
+    },
+    /// A link: the class of what it is written as, and the key of the kind it links to, which holds no names. Unlike a
+    /// reference's protocol it is never ignored: it says what the bytes are, not what code declared them.
+    Link {
+        written: u32,
+        kind: Option<KindKey>,
     },
 }
 
@@ -209,6 +215,7 @@ fn nameless(node: &SchemaNode, earlier: &[u32], protocols: Protocols) -> Nameles
 
             Nameless::Reference { written: class_at(earlier, *written), protocol }
         }
+        SchemaNode::Link { written, kind } => Nameless::Link { written: class_at(earlier, *written), kind: *kind },
     }
 }
 
@@ -236,7 +243,10 @@ fn class_at(earlier: &[u32], index: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kind::samples::{Command, NoteOn, Path, Point, Renamed, Reselected, Route, Spot, Wide, doubling};
+    use crate::kind::samples::{
+        Command, LinkingBare, LinkingNoteOn, LinkingPath, LinkingUnkeyed, NoteOn, Path, Point, Renamed, Reselected,
+        Route, Spot, Wide, doubling,
+    };
     use crate::{Plain, Schema};
 
     #[derive(Plain)]
@@ -292,5 +302,15 @@ mod tests {
         assert!(ours.same_layout(&ours));
         assert!(ours.same_layout(&theirs));
         assert!(!ours.same_layout(&different));
+    }
+
+    #[test]
+    fn links_share_a_layout_only_with_links_to_one_kind() {
+        // Catches a class that drops a link's kind, or one that classes a link as what it is written as.
+        let linking = SchemaNodes::of(&LinkingNoteOn::SHAPE);
+        assert!(linking.same_layout(&SchemaNodes::of(&LinkingNoteOn::SHAPE)));
+        assert!(!linking.same_layout(&SchemaNodes::of(&LinkingPath::SHAPE)));
+        assert!(!linking.same_layout(&SchemaNodes::of(&LinkingUnkeyed::SHAPE)));
+        assert!(!linking.same_layout(&SchemaNodes::of(&LinkingBare::SHAPE)));
     }
 }

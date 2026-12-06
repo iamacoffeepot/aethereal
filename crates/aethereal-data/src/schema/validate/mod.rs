@@ -6,7 +6,7 @@ mod tests;
 
 use super::DEPTH_LIMIT;
 use crate::plain::{read_array, read_count, read_selector, take_bytes};
-use crate::{Budget, DecodeError, FieldsNode, Integer, SchemaFault, SchemaNode, SchemaNodes};
+use crate::{Budget, DecodeError, FieldsNode, Integer, KindKey, SchemaFault, SchemaNode, SchemaNodes};
 use alloc::vec::Vec;
 use core::str::from_utf8;
 
@@ -33,11 +33,67 @@ impl SchemaNodes {
     /// spent, as [`DecodeError::BudgetExceeded`]; and a node past the schema's nodes or deeper than the walk follows,
     /// as [`DecodeError::InvalidSchema`].
     pub fn validate_bytes(&self, bytes: &[u8], budget: &mut Budget) -> Result<(), DecodeError> {
-        let spans = spans(self);
-        let mut walk = Walk { schema: self, spans: &spans, input: bytes, budget };
-        walk.value(self.count().saturating_sub(1))?;
-        walk.finish()
+        self.walk(bytes, budget, Links::Stepped, |_, _| Ok::<(), DecodeError>(()))
     }
+
+    /// Checks `bytes` as [`validate_bytes`](Self::validate_bytes) does, and hands `visit` each link to content the
+    /// value holds: the key of the kind it links to, or `None` for a link whose bytes name their kind, and the bytes it
+    /// is written as (ADR-0003, ADR-0063).
+    ///
+    /// Links are handed over in the order their bytes are read, so in the order they lie in `bytes`, wherever they lie:
+    /// in a struct, a tuple, an array, a sequence, an option, an enum's variant, a set's element, a map's key or value.
+    /// A run of values is stepped over at once by its width only when it holds no link, so none is passed over. A
+    /// link is handed over once its bytes are read, so a link written as a value that holds another link comes after
+    /// it; every link a set's element or a map's key is written as spans the key's bytes, innermost first.
+    ///
+    /// It is charged more of `budget` than [`validate_bytes`](Self::validate_bytes) is for the same bytes: each link is
+    /// a step of its own, and a run of values that holds one is walked value by value. The walk stops at the first
+    /// error `visit` answers with.
+    ///
+    /// # Errors
+    ///
+    /// What [`validate_bytes`](Self::validate_bytes) refuses the bytes with, as an `E`, or the first error `visit`
+    /// answers with.
+    pub fn validate_links<'input, E>(
+        &self,
+        bytes: &'input [u8],
+        budget: &mut Budget,
+        visit: impl FnMut(Option<KindKey>, &'input [u8]) -> Result<(), E>,
+    ) -> Result<(), E>
+    where
+        E: From<DecodeError>,
+    {
+        self.walk(bytes, budget, Links::Visited, visit)
+    }
+
+    /// Walks `bytes` by this schema from its root, handing `visit` each link as `links` says, and refuses anything left
+    /// over.
+    fn walk<'input, E>(
+        &self,
+        bytes: &'input [u8],
+        budget: &mut Budget,
+        links: Links,
+        visit: impl FnMut(Option<KindKey>, &'input [u8]) -> Result<(), E>,
+    ) -> Result<(), E>
+    where
+        E: From<DecodeError>,
+    {
+        let spans = spans(self, links);
+        let mut walk = Walk { schema: self, spans: &spans, input: bytes, budget, links, visit };
+        walk.value(self.count().saturating_sub(1))?;
+        walk.finish()?;
+
+        Ok(())
+    }
+}
+
+/// Whether a walk reads each link to hand it over, or steps over it as what it is written as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Links {
+    /// A link is stepped over as what it is written as, at once with its neighbours when its width allows.
+    Stepped,
+    /// A link is read on its own and handed over, so no run of values that holds one is stepped over at once.
+    Visited,
 }
 
 /// Whether the values of a node may be stepped over by their width alone.
@@ -93,6 +149,8 @@ enum Step<'input> {
     },
     /// `left` more elements of a set, each after `after` in key order.
     Elements {
+        /// The node of each element.
+        node: u32,
         /// The shape of each element.
         key: KeyShape,
         /// How many elements are still to come.
@@ -102,6 +160,8 @@ enum Step<'input> {
     },
     /// `left` more key and value pairs of a map, each key after `after` in key order.
     Pairs {
+        /// The node of each key.
+        node: u32,
         /// The shape of each key.
         key: KeyShape,
         /// The node of each value.
@@ -113,33 +173,58 @@ enum Step<'input> {
         /// The key before them.
         after: KeyOrder<'input>,
     },
+    /// The end of a link's bytes, which began at `start`: they are handed over, with the kind it links to.
+    Linked {
+        /// The key of the kind it links to, or `None` for a link whose bytes name their kind.
+        kind: Option<KindKey>,
+        /// The input as it stood where the link's bytes began.
+        start: &'input [u8],
+    },
 }
 
-/// A walk over bytes by a schema that checks each value as it steps over it.
-struct Walk<'schema, 'input, 'budget> {
+/// A walk over bytes by a schema that checks each value as it steps over it, and hands `visit` each link as `links`
+/// says.
+struct Walk<'schema, 'input, 'budget, Visit> {
     schema: &'schema SchemaNodes,
     spans: &'schema [Span],
     input: &'input [u8],
     budget: &'budget mut Budget,
+    links: Links,
+    visit: Visit,
 }
 
-impl<'schema, 'input> Walk<'schema, 'input, '_> {
+impl<'schema, 'input, Visit> Walk<'schema, 'input, '_, Visit> {
     /// Steps over one value of the node at `node`, the walk's root, and everything inside it.
-    fn value(&mut self, node: u32) -> Result<(), DecodeError> {
+    fn value<E>(&mut self, node: u32) -> Result<(), E>
+    where
+        E: From<DecodeError>,
+        Visit: FnMut(Option<KindKey>, &'input [u8]) -> Result<(), E>,
+    {
         let mut steps = Vec::from([Step::One { node, level: 0 }]);
         while let Some(step) = steps.pop() {
             self.budget.charge(1)?;
             match step {
                 Step::One { node, level } => self.one(node, level, &mut steps)?,
                 Step::Many { node, level, left } => self.many(node, level, left, &mut steps)?,
-                Step::Elements { key, left, after } => self.elements(key, left, after, &mut steps)?,
-                Step::Pairs { key, value, level, left, after } => {
-                    self.pairs(key, value, level, left, after, &mut steps)?;
+                Step::Elements { node, key, left, after } => self.elements(node, key, left, after, &mut steps)?,
+                Step::Pairs { node, key, value, level, left, after } => {
+                    self.pairs(node, key, value, level, left, after, &mut steps)?;
+                }
+                Step::Linked { kind, start } => {
+                    let bytes = self.read_since(start);
+                    (self.visit)(kind, bytes)?;
                 }
             }
         }
 
         Ok(())
+    }
+
+    /// The bytes read since the input stood at `start`.
+    fn read_since(&self, start: &'input [u8]) -> &'input [u8] {
+        let read = start.len().saturating_sub(self.input.len());
+
+        start.get(..read).unwrap_or_default()
     }
 
     /// Refuses bytes left over after the value.
@@ -199,20 +284,31 @@ impl<'schema, 'input> Walk<'schema, 'input, '_> {
                 let key = self.key_shape(*element, below)?;
                 let count = read_count(&mut self.input)?;
                 if let Some(left) = count.checked_sub(1) {
+                    let start = self.input;
                     let after = self.key(key)?;
-                    steps.push(Step::Elements { key, left, after });
+                    steps.push(Step::Elements { node: *element, key, left, after });
+                    self.key_links(*element, start, steps);
                 }
             }
-            SchemaNode::Map { key, value } => {
-                let key = self.key_shape(*key, below)?;
+            SchemaNode::Map { key: key_node, value } => {
+                let key = self.key_shape(*key_node, below)?;
                 let count = read_count(&mut self.input)?;
                 if let Some(left) = count.checked_sub(1) {
+                    let start = self.input;
                     let after = self.key(key)?;
-                    steps.push(Step::Pairs { key, value: *value, level: below, left, after });
+                    steps.push(Step::Pairs { node: *key_node, key, value: *value, level: below, left, after });
                     steps.push(Step::One { node: *value, level: below });
+                    self.key_links(*key_node, start, steps);
                 }
             }
             SchemaNode::Reference { written, .. } => steps.push(Step::One { node: *written, level: below }),
+            SchemaNode::Link { written, kind } => {
+                // The link's bytes are handed over once what it is written as is read, so its end marker goes under.
+                if self.links == Links::Visited {
+                    steps.push(Step::Linked { kind: *kind, start: self.input });
+                }
+                steps.push(Step::One { node: *written, level: below });
+            }
             SchemaNode::Struct { fields, .. } => {
                 steps.extend(fields.iter().rev().map(|field| Step::One { node: field.shape, level: below }));
             }
@@ -255,26 +351,32 @@ impl<'schema, 'input> Walk<'schema, 'input, '_> {
         Ok(())
     }
 
-    /// Checks the next of `left` elements of a set, each after `after` in key order, leaving the rest on `steps`.
+    /// Checks the next of `left` elements of a set of the node at `node`, each after `after` in key order, leaving the
+    /// rest on `steps`.
     fn elements(
         &mut self,
+        node: u32,
         key: KeyShape,
         left: u32,
         after: KeyOrder<'input>,
         steps: &mut Vec<Step<'input>>,
     ) -> Result<(), DecodeError> {
         if let Some(rest) = left.checked_sub(1) {
+            let start = self.input;
             let next = self.key_after(key, after)?;
-            steps.push(Step::Elements { key, left: rest, after: next });
+            steps.push(Step::Elements { node, key, left: rest, after: next });
+            self.key_links(node, start, steps);
         }
 
         Ok(())
     }
 
-    /// Checks the next key of `left` pairs of a map, each key after `after` in key order, leaving its value and the
-    /// rest on `steps`.
+    /// Checks the next key, of the node at `node`, of `left` pairs of a map, each key after `after` in key order,
+    /// leaving its value and the rest on `steps`.
+    #[expect(clippy::too_many_arguments, reason = "one argument per field of the step it continues")]
     fn pairs(
         &mut self,
+        node: u32,
         key: KeyShape,
         value: u32,
         level: u32,
@@ -283,12 +385,39 @@ impl<'schema, 'input> Walk<'schema, 'input, '_> {
         steps: &mut Vec<Step<'input>>,
     ) -> Result<(), DecodeError> {
         if let Some(rest) = left.checked_sub(1) {
+            let start = self.input;
             let next = self.key_after(key, after)?;
-            steps.push(Step::Pairs { key, value, level, left: rest, after: next });
+            steps.push(Step::Pairs { node, key, value, level, left: rest, after: next });
             steps.push(Step::One { node: value, level });
+            self.key_links(node, start, steps);
         }
 
         Ok(())
+    }
+
+    /// Leaves on `steps` the end of each link a key of the node at `node`, read from `start`, is written as, when links
+    /// are visited: every link on the way down to the key's shape spans the key's bytes, so the innermost is handed
+    /// over first. The way down was followed once by [`key_shape`](Self::key_shape), so it ends within the depth.
+    fn key_links(&self, mut node: u32, start: &'input [u8], steps: &mut Vec<Step<'input>>) {
+        if self.links == Links::Stepped {
+            return;
+        }
+
+        for _ in 0..=DEPTH_LIMIT {
+            match self.schema.node(node) {
+                Some(SchemaNode::Link { written, kind }) => {
+                    steps.push(Step::Linked { kind: *kind, start });
+                    node = *written;
+                }
+                Some(SchemaNode::Struct { fields, .. }) => {
+                    let [field] = fields.as_slice() else {
+                        return;
+                    };
+                    node = field.shape;
+                }
+                _ => return,
+            }
+        }
     }
 
     /// Reads the next key of `key`'s shape, refusing it unless it comes after `after` in key order.
@@ -315,7 +444,7 @@ impl<'schema, 'input> Walk<'schema, 'input, '_> {
         }
     }
 
-    /// The key shape of the node at `node`, `level` nodes below the root, following structs of one field.
+    /// The key shape of the node at `node`, `level` nodes below the root, following structs of one field and links.
     fn key_shape(&self, mut node: u32, mut level: u32) -> Result<KeyShape, DecodeError> {
         loop {
             if level > DEPTH_LIMIT {
@@ -340,6 +469,10 @@ impl<'schema, 'input> Walk<'schema, 'input, '_> {
                         return Err(not_key);
                     };
                     node = field.shape;
+                    level += 1;
+                }
+                SchemaNode::Link { written, .. } => {
+                    node = *written;
                     level += 1;
                 }
                 SchemaNode::Boolean
@@ -402,21 +535,23 @@ fn integer(kind: Integer, input: &mut &[u8]) -> Result<i128, DecodeError> {
     Ok(value)
 }
 
-/// Whether the values of each node of `schema` may be stepped over by their width, in stored order, the root last.
-fn spans(schema: &SchemaNodes) -> Vec<Span> {
+/// Whether the values of each node of `schema` may be stepped over by their width, in stored order, the root last: a
+/// link only when `links` are stepped over.
+fn spans(schema: &SchemaNodes, links: Links) -> Vec<Span> {
     let mut spans = Vec::new();
     for node in schema.earlier() {
-        let span = span_of(node, &spans);
+        let span = span_of(node, &spans, links);
         spans.push(span);
     }
-    let root = span_of(schema.root(), &spans);
+    let root = span_of(schema.root(), &spans, links);
     spans.push(root);
 
     spans
 }
 
-/// Whether the values of `node` may be stepped over by their width, given the span of every node before it.
-fn span_of(node: &SchemaNode, earlier: &[Span]) -> Span {
+/// Whether the values of `node` may be stepped over by their width, given the span of every node before it and whether
+/// links are stepped over.
+fn span_of(node: &SchemaNode, earlier: &[Span], links: Links) -> Span {
     match node {
         SchemaNode::Integer(kind) => Span::Any(kind.bytes()),
         SchemaNode::Float(kind) => Span::Any(kind.bytes()),
@@ -430,6 +565,10 @@ fn span_of(node: &SchemaNode, earlier: &[Span]) -> Span {
         | SchemaNode::Map { .. }
         | SchemaNode::Enum { .. } => Span::Read,
         SchemaNode::Reference { written, .. } => span_at(earlier, *written),
+        SchemaNode::Link { written, .. } => match links {
+            Links::Stepped => span_at(earlier, *written),
+            Links::Visited => Span::Read,
+        },
         SchemaNode::Array { element, length } => match span_at(earlier, *element) {
             Span::Any(each) => Span::Any(each.saturating_mul(u64::from(*length))),
             Span::Read if *length == 0 => Span::Any(0),
