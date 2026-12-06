@@ -311,13 +311,32 @@ pub fn validate_reactor_set(set: &ReactorSet, resolved: &ResolvedSet) -> Result<
     let mut view_manifests: BTreeMap<ViewName, &ViewManifest> = BTreeMap::new();
     let mut reactor_manifests: BTreeMap<ReactorName, &ReactorManifest> = BTreeMap::new();
 
+    let mut view_index: BTreeMap<(Digest, ViewName), &ViewManifest> = BTreeMap::new();
+    for (&digest, bundle) in &resolved.view_bundles {
+        for manifest in &bundle.views {
+            view_index.insert((digest, manifest.name), manifest);
+        }
+    }
+    let mut reactor_index: BTreeMap<(Digest, ReactorName), &ReactorManifest> = BTreeMap::new();
+    for (&digest, bundle) in &resolved.reactor_bundles {
+        for manifest in &bundle.reactors {
+            reactor_index.insert((digest, manifest.name), manifest);
+        }
+    }
+    let mut program_index: BTreeMap<ProgramName, Vec<(KindKey, KindKey)>> = BTreeMap::new();
+    for bundle in resolved.program_bundles.values() {
+        for program in &bundle.programs {
+            program_index.entry(program.name).or_default().push((program.input.kind_key, program.result.kind_key));
+        }
+    }
+
     for (&name, view_ref) in &set.views {
         let digest = view_ref.bundle.digest();
-        let Some(bundle) = resolved.view_bundles.get(&digest) else {
+        if !resolved.view_bundles.contains_key(&digest) {
             errors.push(SetError::MissingViewBundle { view: name, bundle: digest });
             continue;
-        };
-        let Some(manifest) = bundle.view(&view_ref.name) else {
+        }
+        let Some(&manifest) = view_index.get(&(digest, view_ref.name)) else {
             errors.push(SetError::UnknownView { view: name, declared: view_ref.name });
             continue;
         };
@@ -326,16 +345,16 @@ pub fn validate_reactor_set(set: &ReactorSet, resolved: &ResolvedSet) -> Result<
 
     for (&name, reactor_ref) in &set.reactors {
         let digest = reactor_ref.bundle.digest();
-        let Some(bundle) = resolved.reactor_bundles.get(&digest) else {
+        if !resolved.reactor_bundles.contains_key(&digest) {
             errors.push(SetError::MissingReactorBundle { reactor: name, bundle: digest });
             continue;
-        };
-        let Some(manifest) = bundle.reactor(&reactor_ref.name) else {
+        }
+        let Some(&manifest) = reactor_index.get(&(digest, reactor_ref.name)) else {
             errors.push(SetError::UnknownReactor { reactor: name, declared: reactor_ref.name });
             continue;
         };
         reactor_manifests.insert(name, manifest);
-        check_reactor_contracts(name, reactor_ref, manifest, set, resolved, &mut errors);
+        check_reactor_contracts(name, reactor_ref, manifest, set, resolved, &program_index, &mut errors);
     }
 
     for (&reactor, &budget) in &set.loop_budgets {
@@ -368,6 +387,7 @@ fn check_reactor_contracts(
     manifest: &ReactorManifest,
     set: &ReactorSet,
     resolved: &ResolvedSet,
+    program_index: &BTreeMap<ProgramName, Vec<(KindKey, KindKey)>>,
     errors: &mut Vec<SetError>,
 ) {
     for &view in &manifest.reads {
@@ -378,14 +398,14 @@ fn check_reactor_contracts(
 
     check_config_contract(name, reference.config, manifest, resolved, errors);
 
-    let check_programs = !resolved.program_bundles.is_empty();
+    let check_programs = !program_index.is_empty();
     for &emission in &manifest.emits {
         match emission {
             Emission::Event(kind_key) if is_reserved_event(kind_key) => {
                 errors.push(SetError::ReservedEmission { reactor: name, kind_key });
             }
             Emission::Request { program, input, result } if check_programs => {
-                check_program_request(name, program, input, result, resolved, errors);
+                check_program_request(name, program, input, result, program_index, errors);
             }
             Emission::Event(_) | Emission::Request { .. } | Emission::AnyRequest | Emission::Head(_) => {}
         }
@@ -443,27 +463,17 @@ fn check_program_request(
     program: ProgramName,
     declared_input: KindKey,
     declared_result: KindKey,
-    resolved: &ResolvedSet,
+    program_index: &BTreeMap<ProgramName, Vec<(KindKey, KindKey)>>,
     errors: &mut Vec<SetError>,
 ) {
-    let mut found_name = false;
-    for bundle in resolved.program_bundles.values() {
-        let Some(declared) = bundle.program(&program) else {
-            continue;
-        };
-        found_name = true;
-        let same_input = declared.input.kind_key == declared_input;
-        let same_result = declared.result.kind_key == declared_result;
-        if same_input && same_result {
-            return;
-        }
-    }
-
-    if found_name {
-        errors.push(SetError::ProgramContractMismatch { reactor, program, declared_input, declared_result });
-    } else {
+    let Some(signatures) = program_index.get(&program) else {
         errors.push(SetError::UnknownProgram { reactor, program });
+        return;
+    };
+    if signatures.contains(&(declared_input, declared_result)) {
+        return;
     }
+    errors.push(SetError::ProgramContractMismatch { reactor, program, declared_input, declared_result });
 }
 
 /// Derives directed reactor edges, view reads/feeds, and all cycles from resolved manifests.
@@ -471,55 +481,93 @@ fn build_topology(
     views: &BTreeMap<ViewName, &ViewManifest>,
     reactors: &BTreeMap<ReactorName, &ReactorManifest>,
 ) -> Topology {
-    let mut edges = Vec::new();
-    let mut reads = Vec::new();
-    let mut view_feeds = Vec::new();
+    // Both BTreeMaps yield keys in sorted order, so dense indices preserve lexicographic order for edges and reads.
+    let reactor_list: Vec<(ReactorName, &ReactorManifest)> = reactors.iter().map(|(&n, &m)| (n, m)).collect();
+    let view_list: Vec<(ViewName, &ViewManifest)> = views.iter().map(|(&n, &m)| (n, m)).collect();
+    let nodes: Vec<ReactorName> = reactor_list.iter().map(|(n, _)| *n).collect();
 
-    for (&from, from_manifest) in reactors {
-        for &view in &from_manifest.reads {
-            reads.push((from, view));
+    let mut reactor_subs: BTreeMap<Subscription, Vec<usize>> = BTreeMap::new();
+    for (idx, (_, manifest)) in reactor_list.iter().enumerate() {
+        for &sub in &manifest.subscribes {
+            reactor_subs.entry(sub).or_default().push(idx);
         }
-        for &emission in &from_manifest.emits {
-            for (&to, to_manifest) in reactors {
-                if let Some(via) = matching_edge(emission, &to_manifest.subscribes) {
-                    edges.push(TopologyEdge { from, to, via });
-                }
-            }
-            for (&view, view_manifest) in views {
-                if let Some(via) = matching_edge(emission, &view_manifest.subscribes) {
-                    view_feeds.push(ViewFeedEdge { from, to: view, via });
-                }
-            }
+    }
+    let mut view_subs: BTreeMap<Subscription, Vec<usize>> = BTreeMap::new();
+    for (idx, (_, manifest)) in view_list.iter().enumerate() {
+        for &sub in &manifest.subscribes {
+            view_subs.entry(sub).or_default().push(idx);
         }
     }
 
-    edges.sort();
-    edges.dedup();
-    reads.sort();
-    reads.dedup();
-    view_feeds.sort();
-    view_feeds.dedup();
+    let mut edges = Vec::new();
+    let mut reads = Vec::new();
+    let mut view_feeds = Vec::new();
+    let mut adj: Vec<Vec<usize>> = Vec::with_capacity(reactor_list.len());
+    let mut has_self_loop = alloc::vec![false; reactor_list.len()];
 
-    let nodes: Vec<ReactorName> = reactors.keys().copied().collect();
-    let cycles = find_cycles(&nodes, &edges);
+    let mut local_edges: Vec<(usize, EdgeKind)> = Vec::new();
+    let mut local_feeds: Vec<(usize, EdgeKind)> = Vec::new();
+    let mut local_reads: Vec<ViewName> = Vec::new();
+
+    for (u, &(from, from_manifest)) in reactor_list.iter().enumerate() {
+        local_reads.clear();
+        local_reads.extend_from_slice(&from_manifest.reads);
+        local_reads.sort();
+        local_reads.dedup();
+        reads.extend(local_reads.iter().map(|&view| (from, view)));
+
+        local_edges.clear();
+        local_feeds.clear();
+        for &emission in &from_manifest.emits {
+            let Some((sub, via)) = emission_subscription(emission) else {
+                continue;
+            };
+            if let Some(subscribers) = reactor_subs.get(&sub) {
+                local_edges.extend(subscribers.iter().map(|&v| (v, via)));
+            }
+            if let Some(subscribers) = view_subs.get(&sub) {
+                local_feeds.extend(subscribers.iter().map(|&v| (v, via)));
+            }
+        }
+
+        local_edges.sort();
+        local_edges.dedup();
+        let mut neighbors = Vec::new();
+        for &(v, via) in &local_edges {
+            if u == v {
+                has_self_loop[u] = true;
+            }
+            if neighbors.last() != Some(&v) {
+                neighbors.push(v);
+            }
+            edges.push(TopologyEdge { from, to: nodes[v], via });
+        }
+        adj.push(neighbors);
+
+        local_feeds.sort();
+        local_feeds.dedup();
+        for &(v, via) in &local_feeds {
+            view_feeds.push(ViewFeedEdge { from, to: view_list[v].0, via });
+        }
+    }
+
+    let cycles = find_cycles(&nodes, &adj, &has_self_loop);
 
     Topology { edges, reads, view_feeds, cycles }
 }
 
-/// Returns the [`EdgeKind`] connecting `emission` to `subscribes`, if any.
-fn matching_edge(emission: Emission, subscribes: &[Subscription]) -> Option<EdgeKind> {
+/// Maps an [`Emission`] to the [`Subscription`] it matches and its [`EdgeKind`].
+const fn emission_subscription(emission: Emission) -> Option<(Subscription, EdgeKind)> {
     match emission {
-        Emission::Event(key) => subscribes.contains(&Subscription::Event(key)).then_some(EdgeKind::Event(key)),
-        Emission::Request { result, .. } => {
-            subscribes.contains(&Subscription::Artifact(result)).then_some(EdgeKind::Artifact(result))
-        }
-        Emission::Head(key) => subscribes.contains(&Subscription::Event(HeadMoved::KEY)).then_some(EdgeKind::Head(key)),
+        Emission::Event(key) => Some((Subscription::Event(key), EdgeKind::Event(key))),
+        Emission::Request { result, .. } => Some((Subscription::Artifact(result), EdgeKind::Artifact(result))),
+        Emission::Head(key) => Some((Subscription::Event(HeadMoved::KEY), EdgeKind::Head(key))),
         Emission::AnyRequest => None,
     }
 }
 
 /// Iterative Tarjan's strongly connected components algorithm returning every cycle (SCC of size >= 2, or self-loop).
-fn find_cycles(nodes: &[ReactorName], edges: &[TopologyEdge]) -> Vec<Vec<ReactorName>> {
+fn find_cycles(nodes: &[ReactorName], adj: &[Vec<usize>], has_self_loop: &[bool]) -> Vec<Vec<ReactorName>> {
     const UNVISITED: usize = usize::MAX;
 
     struct Frame {
@@ -528,15 +576,6 @@ fn find_cycles(nodes: &[ReactorName], edges: &[TopologyEdge]) -> Vec<Vec<Reactor
     }
 
     let count = nodes.len();
-    let index_of: BTreeMap<ReactorName, usize> = nodes.iter().enumerate().map(|(i, &name)| (name, i)).collect();
-    let mut adj: Vec<Vec<usize>> = (0..count).map(|_| Vec::new()).collect();
-    for edge in edges {
-        if let (Some(&u), Some(&v)) = (index_of.get(&edge.from), index_of.get(&edge.to))
-            && !adj[u].contains(&v)
-        {
-            adj[u].push(v);
-        }
-    }
 
     let mut next_index = 0_usize;
     let mut visited = alloc::vec![UNVISITED; count];
@@ -588,7 +627,7 @@ fn find_cycles(nodes: &[ReactorName], edges: &[TopologyEdge]) -> Vec<Vec<Reactor
                         }
                     }
                     let is_multi = component.len() > 1;
-                    let is_self_loop = component.len() == 1 && adj[u].contains(&u);
+                    let is_self_loop = component.len() == 1 && has_self_loop[u];
                     if is_multi || is_self_loop {
                         let mut names: Vec<ReactorName> = component.into_iter().map(|i| nodes[i]).collect();
                         names.sort();
