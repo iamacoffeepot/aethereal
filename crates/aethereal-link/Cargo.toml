@@ -24,5 +24,9 @@ aethereal-substrate = { path = "../aethereal-substrate" }
 aethereal-tcp = { path = "../aethereal-tcp" }
 aethereal-tools = { path = "../aethereal-tools" }
 
+[dev-dependencies]
+# `Link`'s tests bootstrap it on a desk of their own, stepped by the harness (ADR-0036).
+aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
+
 [lints]
 workspace = true

@@ -61,6 +61,13 @@ pub struct LinkSettings {
     pub name: String,                // what the hub shows the agent; not an identity
     pub token: Vec<u8>,              // `--hub-token`, the token the hub minted for this engine; required (ADR-0040)
     pub most_bytes: u32,             // a frame's limit, each way
+    pub build: String,               // reported in `Hello`; empty when the program reports none
+    pub optional: bool,              // set by a standalone application's program, never a flag; `false` by default
+}
+
+pub enum LinkStart {                 // what `LinkSettings::start` reads the settings as, and `Link` begins with
+    Dormant { most_bytes: u32 },     // `optional` with no token: linked to no hub
+    Dial(LinkConfig),                // the hub to dial, the token read as one
 }
 ```
 
@@ -69,6 +76,7 @@ pub struct LinkSettings {
 - **Each set has a revision,** a count `Tools` keeps and raises with every change to what it holds. A `Call` names the revision of the set the hub converted it with, and `Tools` refuses a call of a revision it has changed since, saying the tools have changed, without asking the worker. So a tool replaced by one of another schema is never called with bytes written for the first, even where the new schema would read them.
 - **A call is asked of `Tools`** as `CallTool`, with the call's revision, within the call's time (ADR-0041), keyed by the call's number; `Tools` asks the worker that offered the tool, through its `ProtocolRef<Tooling>`, and its answer is written back as `Called`. A worker that ends first, or a call not answered in time, is answered `No`, which `Link` writes as refused. A `Called` that would not fit in a frame is written as refused saying so, so an answer too large refuses the call and ends nothing.
 - **`Link` ends its program when its connection ends,** when its dial is refused, or when the hub refuses its `Hello` (ADR-0040: `turn.quit`). Its token is spent, so it could never link again, and no engine outlives its link.
+- **A standalone application's link is optional.** An application that runs whole on its own, as Bloomery does with Mobius embedded, sets `LinkSettings::optional` in its program. Started with no token, its `Link` is dormant: it dials nothing, subscribes to nothing, drops what it would write, and never ends its program, which runs until it stops by its own means. Given a token, the token is read and dialed exactly as any engine's, so the hub's `spawn_engine` and `mint_token` link it unchanged, and it ends with its link. A token that is not 16 bytes is refused as it begins whether or not the link is optional: it was meant to link. `optional` is `false` by default and is no flag, so every engine of the hub's still refuses to start with no token, and no command line turns an engine into one that outlives its hub. The frame-limit check still holds of a dormant link, as the same program may be given a token.
 
 ### The hub's `Engines`
 
@@ -147,7 +155,7 @@ Every engine links with a token the hub minted for it, spawned or started by han
 - **A capability's `tools` feature gets lighter:** it depends on `aethereal-tools`, not on HTTP and TCP.
 - **The hub never needs an engine's kinds.** Schemas and bytes cross, and the hub converts JSON with the sheets it was sent.
 - **An agent calls an engine's tool by `call_tool`, not by its name.** It reads the schemas with `describe_engine` first. That is one call more than a tool listed by name, and it is what keeps the list fixed.
-- **Every engine ends when its link ends** (ADR-0040), and one started by hand is started again with a fresh token after its hub goes.
+- **Every engine ends when its link ends** (ADR-0040), and one started by hand is started again with a fresh token after its hub goes. A standalone application started with no token has no link to end with; one given a token is an engine like any other.
 - **A hung engine holds a call until the call's deadline** (ADR-0041). Nothing here pings.
 - **An answer too large refuses a call and ends nothing,** on either side, as each writer checks it against the frame limit. In-process, `Mcp` still has #357.
 - `Link` and `Engines` live in one crate, `aethereal-link`, as the two ends of one protocol. A program lists the end it is.
@@ -160,3 +168,5 @@ Every engine links with a token the hub minted for it, spawned or started by han
 - **Offers and withdrawals sent one at a time.** It needs an answer on the wire for each, and the hub's view drifts from the engine's when one is lost to a hang-up. The whole set is small, so it is sent whole.
 - **The token in a file or on stdin.** It keeps the token out of the process list. A token good for one `Hello` is worth nothing once used, so its arguments carry it.
 - **`call_tool`'s `input` as a JSON string.** It needs no new shape, but the agent would write JSON escaped inside JSON, and the hub would have to parse a string that its schema says nothing about.
+- **A standalone application lists no `Link`, and a linked build of it lists one.** Two programs for one application, and the one a person starts by hand could never be spawned or linked. One program with an optional link boots alone and links when it is given a token.
+- **`optional` as a flag** (`--hub-optional`). Any engine's command line could then make it outlive its hub, which ADR-0040 rules out. Whether an application runs whole without a hub is its program's to know, so its program says it.

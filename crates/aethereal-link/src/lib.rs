@@ -94,7 +94,8 @@ pub use frames::read as read_frame;
 pub use frames::{Down, Outcome, PORT, REVISION, Refusal, Up, Within};
 pub use limits::{BlobBytesTooLow, ReadLimitTooLow};
 pub use link::{
-    Calling, Connecting, Link, LinkConfig, LinkSettings, Listen, Listening, NoToken, Sending, SessionGrant, Unlinkable,
+    Calling, Connecting, Link, LinkConfig, LinkSettings, LinkStart, Listen, Listening, NoToken, Sending, SessionGrant,
+    Unlinkable,
 };
 pub use tickets::{
     ListenTickets, TicketAction, TicketActionWire, TicketComment, TicketContext, TicketEvent, TicketEventWire,

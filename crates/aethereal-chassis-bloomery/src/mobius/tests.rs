@@ -3,15 +3,18 @@
 use super::{MOST_LOOP_ITERATIONS, Mobius, MobiusSettings, Platform};
 use aethereal_actor::Answered;
 use aethereal_chassis_headless::Headless;
+use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{Plain, to_bytes};
 use aethereal_http::HttpSettings;
+use aethereal_link::{Link, LinkSettings};
 use aethereal_mobius_effects::https::HttpsEffects;
 use aethereal_mobius_journal::{Append, Appended, Batch, Cause, GetHead, HeadIs, Journal, Seq};
 use aethereal_mobius_program::Driver;
 use aethereal_mobius_reactor::Reactors;
 use aethereal_substrate::harness::{Harness, Unheard};
-use aethereal_substrate::{EngineSettings, Host};
+use aethereal_substrate::{EngineSettings, Halted, Host, Lifecycle};
 use aethereal_tcp::Tcp;
+use aethereal_tools::Tools;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::{env, fs, iter, process};
@@ -108,17 +111,54 @@ struct Asked {
     request: u32,
 }
 
-/// Bloomery's embedded roots over the TCP capability, on the headless host, keeping everything in `dir`, with no hub:
-/// built and started.
-fn embedded(dir: &Dir) -> Result<Harness<Headless>, Unheard> {
+/// An engine large enough for HTTP's reads and blobs.
+fn engine() -> EngineSettings {
     let http = HttpSettings::default();
-    let engine = EngineSettings {
+
+    EngineSettings {
         read_limit: http.most_read_bytes().try_into().unwrap_or(u32::MAX),
         blob_bytes: http.most_blob_bytes().try_into().unwrap_or(u64::MAX),
         ..EngineSettings::default()
-    };
+    }
+}
 
-    Harness::of(Headless::program().with_engine(engine).root::<Tcp>().with_mobius(MobiusSettings::kept_in(&dir.0)))
+/// Bloomery's embedded roots over the TCP capability, on the headless host, keeping everything in `dir`, with no hub:
+/// built and started.
+fn embedded(dir: &Dir) -> Result<Harness<Headless>, Unheard> {
+    Harness::of(Headless::program().with_engine(engine()).root::<Tcp>().with_mobius(MobiusSettings::kept_in(&dir.0)))
+}
+
+/// Bloomery's roots that run with no window, in its order: its tools, the TCP capability, the embedded roots keeping
+/// everything in `dir`, and its optional link, given no token, as Bloomery started by hand with no hub flags is: built
+/// and started, on an engine that reads a whole frame of the link, as Bloomery's does.
+fn standalone(dir: &Dir) -> Result<Harness<Headless>, Unheard> {
+    let link = LinkSettings { optional: true, ..LinkSettings::default() };
+    let engine = engine();
+    let engine = EngineSettings { read_limit: engine.read_limit.max(link.most_bytes), ..engine };
+    let program = Headless::program()
+        .with_engine(engine)
+        .root::<Tools>()
+        .root::<Tcp>()
+        .with_mobius(MobiusSettings::kept_in(&dir.0))
+        .root_with::<Link>(link);
+
+    Harness::of(program)
+}
+
+/// Commits the event a person's first request leaves to an empty journal, and answers whether it was.
+fn commit_first(harness: &mut Harness<Headless>) -> Result<Answered<Appended>, Unheard> {
+    let mut batch = Batch::new();
+    batch.event(&Asked { request: 1 }, Cause::Seed)?;
+    let journal = harness.root::<Journal>();
+    let bytes = harness.put(to_bytes(&batch)?)?;
+    let asked = harness.ask(journal, &Append { expect_head: Seq::ZERO, batch: bytes })?;
+
+    harness.answer(asked)
+}
+
+/// Where the program `harness` steps stands.
+fn lifecycle(harness: &mut Harness<Headless>) -> Lifecycle {
+    harness.host().engine().lifecycle()
 }
 
 /// The journal's head, as it answers it.
@@ -140,17 +180,39 @@ fn bloomery_s_embedded_mobius_starts_with_no_hub_and_keeps_its_journal_across_a_
     let dir = Dir::new("restart");
     let mut harness = embedded(&dir)?;
     let _ = (harness.root::<Driver>(), harness.root::<Reactors>(), harness.root::<HttpsEffects>());
-    let mut batch = Batch::new();
-    batch.event(&Asked { request: 1 }, Cause::Seed)?;
-    let journal = harness.root::<Journal>();
-    let bytes = harness.put(to_bytes(&batch)?)?;
-    let asked = harness.ask(journal, &Append { expect_head: Seq::ZERO, batch: bytes })?;
-    assert_eq!(harness.answer(asked)?, Answered::Yes(Appended::Committed { first: Seq::new(1), head: Seq::new(1) }));
+    let committed = Answered::Yes(Appended::Committed { first: Seq::new(1), head: Seq::new(1) });
+    assert_eq!(commit_first(&mut harness)?, committed);
     drop(harness);
 
     let mut harness = embedded(&dir)?;
     assert_eq!(head(&mut harness)?, Seq::new(1), "the committed event is read back after the restart");
     assert!(dir.0.join("journal").is_dir(), "the journal is kept beneath the data directory");
+
+    Ok(())
+}
+
+#[test]
+fn bloomery_with_its_optional_link_runs_with_no_hub_token_and_stops_when_asked() -> Result<(), Unheard> {
+    // Catches Bloomery's stack refusing to start with no `--hub-token`, as a link that is not optional does, and an
+    // unlinked link that ends the program anyway, before the journal is asked or once it has committed; and a program
+    // that, so linked, does not stop when its host asks it to, as a window closing does.
+    let dir = Dir::new("standalone");
+    let mut harness = standalone(&dir)?;
+    let committed = Answered::Yes(Appended::Committed { first: Seq::new(1), head: Seq::new(1) });
+
+    assert_eq!(commit_first(&mut harness)?, committed);
+    assert_eq!(lifecycle(&mut harness), Lifecycle::Running, "the program runs on with no hub");
+
+    harness.host().engine_mut().quit();
+    waiting::until(BUDGET, || {
+        harness.step();
+        lifecycle(&mut harness) == Lifecycle::Stopped(Halted::Quit)
+    });
+    assert_eq!(lifecycle(&mut harness), Lifecycle::Stopped(Halted::Quit), "the program stops when asked");
+    drop(harness);
+
+    let mut harness = embedded(&dir)?;
+    assert_eq!(head(&mut harness)?, Seq::new(1), "the committed event is kept once the program has stopped");
 
     Ok(())
 }
