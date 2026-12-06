@@ -2,10 +2,11 @@
 
 use crate::Headless;
 use crate::waiting::{self, BUDGET};
-use aethereal_actor::{Answered, Beginning, Fault, Job, Runner, Running, Tick, actor};
+use aethereal_actor::{Answered, Beginning, Fault, Held, Job, Later, Runner, Running, Sleep, Slept, Tick, Turn, actor};
 use aethereal_data::{Bound, Plain};
-use aethereal_substrate::harness::{Harness, Turned, Unheard};
+use aethereal_substrate::harness::{Budget, Harness, Turned, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
+use core::time::Duration;
 
 /// A job that answers with one more than `n`.
 #[derive(Plain)]
@@ -83,6 +84,83 @@ fn a_program_s_jobs_run_on_the_runners_its_host_makes() -> Result<(), Unheard> {
 
     let counted: Vec<Result<Counted, Unheard>> = turned.iter().map(Turned::read).collect();
     assert_eq!(counted, [Ok(Counted { n: 2 })]);
+
+    Ok(())
+}
+
+/// Request asking [`Sleeper`] to wait `millis` milliseconds on `Runner::Io` before answering.
+#[derive(Plain)]
+#[kind(name = "aether.test.nap")]
+struct Nap {
+    millis: u64,
+}
+
+/// Reply sent once [`Sleeper`] finishes sleeping.
+#[derive(Debug, PartialEq, Eq, Plain)]
+#[kind(name = "aether.test.napped")]
+struct Napped;
+
+/// Root actor that sleeps on `Runner::Io` before replying, exercising `Headless::park_idle` wakeup and wait budgets.
+/// Context carried across [`Sleeper`]'s `Sleep` job so it answers the waiting caller once woken.
+#[derive(Bound)]
+#[kind(name = "aether.test.waking")]
+struct Waking(Held<Napped>);
+
+#[derive(Bound)]
+#[kind(name = "aether.test.sleeper")]
+struct Sleeper;
+
+#[actor]
+impl Sleeper {
+    fn begin(_: NothingKept) -> Result<Self, Fault> {
+        Ok(Self)
+    }
+
+    #[request]
+    fn nap(&mut self, Nap { millis }: Nap, turn: &mut Turn<'_, Self>) -> Result<Later<Napped>, Fault> {
+        let (held, later) = turn.hold();
+        turn.run(&Sleep { until: turn.now() + Duration::from_millis(millis) }, &Waking(held))?;
+
+        Ok(later)
+    }
+
+    #[answer]
+    fn woke(&mut self, (_, Waking(held)): (Answered<Slept>, Waking), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.answer(held, &Napped)?;
+
+        Ok(())
+    }
+}
+
+impl<H: Host> Bootstrap<H> for Sleeper {
+    const SECTION: &'static str = "sleeper";
+    type Settings = ();
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
+        cx.begin(&(), NothingKept)?;
+
+        Ok(())
+    }
+}
+
+#[test]
+fn headless_harness_respects_configured_budget_and_wakes_from_idle_park() -> Result<(), Unheard> {
+    // Catches `Headless` hardcoding the 30-second budget or `park_idle` failing to wake when a `Runner::Io` job
+    // finishes under `Budget::Unlimited`.
+    let mut harness =
+        Harness::of(Headless::program().root::<Sleeper>())?.with_budget(Budget::Real(Duration::from_millis(20)));
+    let sleeper = harness.root::<Sleeper>();
+
+    // A short real-time budget refuses promptly instead of waiting 30 seconds.
+    let slow = harness.ask(sleeper, &Nap { millis: 200 })?;
+    assert!(matches!(harness.answer(slow), Err(Unheard::Spent { .. })));
+
+    // Under `Budget::Unlimited`, `park_idle` parks with zero stages and wakes as soon as the `Sleep` job completes.
+    harness.set_budget(Budget::Unlimited);
+    let quick = harness.ask(sleeper, &Nap { millis: 30 })?;
+    assert_eq!(harness.answer(quick)?, Answered::Yes(Napped));
 
     Ok(())
 }

@@ -32,11 +32,13 @@ pub enum Budget {
     Steps(u64),
     /// Real time: for a host whose own threads do work the test waits on.
     Real(Duration),
+    /// No timeout: waits until the expected arrival lands.
+    Unlimited,
 }
 
 /// A host a harness steps (ADR-0036).
 pub trait Steps {
-    /// How long a waiting verb goes on over this host.
+    /// How long a waiting verb goes on over this host by default.
     const BUDGET: Budget;
 
     /// The engine, between steps.
@@ -44,6 +46,12 @@ pub trait Steps {
 
     /// Brings in what is waiting, and runs one step.
     fn run_step(&mut self);
+
+    /// Waits while the engine is idle during a real-time or unlimited wait, for at most `remaining` (or until woken
+    /// when `None`). Defaults to yielding the current thread.
+    fn park_idle(&mut self, _remaining: Option<Duration>) {
+        thread::yield_now();
+    }
 }
 
 /// A clock that never moves, for an engine whose time the test moves.
@@ -258,6 +266,8 @@ pub struct Harness<H> {
     arrivals: Arc<SegQueue<Arrival>>,
     /// What arrived and no verb has taken, in the order it arrived.
     queue: VecDeque<Arrival>,
+    /// How long waiting verbs keep stepping before refusing; defaults to `H::BUDGET`.
+    budget: Budget,
 }
 
 impl Harness<Bench> {
@@ -322,7 +332,26 @@ impl<H: Steps> Harness<H> {
         let (outside, arrivals) = host.engine().seat_outside()?;
         host.engine().start();
 
-        Ok(Self { host, outside, arrivals, queue: VecDeque::new() })
+        Ok(Self { host, outside, arrivals, queue: VecDeque::new(), budget: H::BUDGET })
+    }
+
+    /// The current budget used by waiting verbs on this harness.
+    #[must_use]
+    pub const fn budget(&self) -> Budget {
+        self.budget
+    }
+
+    /// Overrides the budget used by subsequent waiting verbs on this harness.
+    pub const fn set_budget(&mut self, budget: Budget) {
+        self.budget = budget;
+    }
+
+    /// This harness configured with `budget` for its waiting verbs.
+    #[must_use]
+    pub const fn with_budget(mut self, budget: Budget) -> Self {
+        self.budget = budget;
+
+        self
     }
 
     /// The host, to reach what only it holds.
@@ -628,18 +657,25 @@ impl<H: Steps> Harness<H> {
             if let Some(at) = self.queue.iter().position(&is_it) {
                 return Ok(at);
             }
-            let is_spent = match H::BUDGET {
-                Budget::Steps(most) => spent.steps >= most,
-                Budget::Real(most) => spent.began.elapsed() >= most,
+            let remaining = match self.budget {
+                Budget::Steps(most) if spent.steps >= most => {
+                    return Err(Unheard::Spent { wanted, steps: spent.steps, waiting: self.queue.len() });
+                }
+                Budget::Steps(_) | Budget::Unlimited => None,
+                Budget::Real(most) => {
+                    let elapsed = spent.began.elapsed();
+                    if elapsed >= most {
+                        return Err(Unheard::Spent { wanted, steps: spent.steps, waiting: self.queue.len() });
+                    }
+                    Some(most.saturating_sub(elapsed))
+                }
             };
-            if is_spent {
-                return Err(Unheard::Spent { wanted, steps: spent.steps, waiting: self.queue.len() });
+            let waits_real_time = matches!(self.budget, Budget::Real(_) | Budget::Unlimited);
+            if waits_real_time && self.host.engine().is_idle() {
+                self.host.park_idle(remaining);
             }
             self.host.run_step();
             spent.steps += 1;
-            if matches!(H::BUDGET, Budget::Real(_)) {
-                thread::yield_now();
-            }
         }
     }
 

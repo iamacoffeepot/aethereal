@@ -1,6 +1,6 @@
 //! The outside asked of, asking, and hearing, over a bare engine (ADR-0036).
 
-use super::{Harness, Ran, Unheard};
+use super::{Budget, Harness, Ran, Unheard};
 use crate::Engine;
 use aethereal_actor::{Answered, Fault, Later, ProtocolRef, Turn, Unanswered, WallTime, actor, protocol};
 use aethereal_data::{Bound, Plain};
@@ -478,6 +478,29 @@ fn the_outside_passes_a_cast_as_it_takes_every_kind() -> Result<(), Unheard> {
     harness.tell(caster, &Note(9))?;
 
     assert_eq!(harness.heard::<Note>(), Ok(Note(9)));
+
+    Ok(())
+}
+
+#[test]
+fn a_harness_budget_can_be_overridden_at_runtime() -> Result<(), Unheard> {
+    // Catches `Harness::wait` reading `H::BUDGET` directly instead of the per-harness budget configured via
+    // `with_budget` / `set_budget`.
+    let mut harness = harness().with_budget(Budget::Steps(1));
+    assert_eq!(harness.budget(), Budget::Steps(1));
+    harness.add_root::<Passer>(&(), Passer { seen: Vec::new() })?;
+    let passer = harness.root::<Passer>();
+    harness.tell(passer, &Pass(5))?;
+
+    // Waiting for a `Note` that never arrives must stop after 1 step, not `Bench::BUDGET`.
+    assert!(matches!(harness.heard::<Note>(), Err(Unheard::Spent { steps: 1, .. })));
+
+    harness.set_budget(Budget::Unlimited);
+    assert_eq!(harness.budget(), Budget::Unlimited);
+    harness.add_root::<Caster>(&(), Caster)?;
+    let caster = harness.root::<Caster>();
+    harness.tell(caster, &Note(42))?;
+    assert_eq!(harness.heard::<Note>(), Ok(Note(42)));
 
     Ok(())
 }

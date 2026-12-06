@@ -84,6 +84,8 @@ pub use tls::{RustlsConnector, RustlsStream, TlsBootSettings, Untrusted};
 use core::time::Duration;
 use pool::Pool;
 use std::num::NonZeroUsize;
+#[cfg(feature = "harness")]
+use std::thread;
 
 /// An engine run on native workers.
 pub struct Headless {
@@ -196,6 +198,26 @@ impl Steps for Headless {
             self.pool.park();
         } else {
             self.step();
+        }
+    }
+
+    fn park_idle(&mut self, remaining: Option<Duration>) {
+        // When cycle stages are present, cap each park slice so cycle-driven actors keep ticking promptly.
+        const CYCLE_SLICE: Duration = Duration::from_millis(1);
+
+        self.engine.set_wake(running::unpark_current());
+        self.engine.bring();
+        if !self.engine.is_idle() {
+            return;
+        }
+        let limit = if self.engine.has_stages() {
+            Some(remaining.map_or(CYCLE_SLICE, |left| left.min(CYCLE_SLICE)))
+        } else {
+            remaining
+        };
+        match limit {
+            Some(duration) => thread::park_timeout(duration),
+            None => thread::park(),
         }
     }
 }
