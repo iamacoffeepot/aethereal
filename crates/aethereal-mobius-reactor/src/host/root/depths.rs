@@ -148,7 +148,8 @@ mod tests {
     use crate::{ReactorFaultReason, ReactorName};
     use aethereal_mobius_journal::Blob;
     use aethereal_mobius_program::{ProgramName, ProgramRef, Transition};
-    use alloc::string::String;
+
+    use aethereal_data::text;
 
     #[test]
     fn an_entry_is_one_deeper_than_its_cause_and_a_seed_is_at_the_top() {
@@ -218,7 +219,7 @@ mod tests {
                     reactor: gamma,
                     entry: Seq::new(7),
                     reason: ReactorFaultReason::Failed,
-                    detail: String::from("boom"),
+                    detail: text!("boom"),
                 },
                 Cause::Entry(Seq::new(7)),
             )),

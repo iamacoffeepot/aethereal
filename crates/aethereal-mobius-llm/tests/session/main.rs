@@ -136,8 +136,8 @@ fn open<P: Program>(engine: &mut Engine, name: &str, opening: &Opening) -> Resul
 }
 
 /// The user's prompt `content` to the session `name`.
-fn prompt(name: &str, content: &str) -> UserPrompted {
-    UserPrompted { session: session_id(name), content: Str::copy_str(content), attachments: Vec::new() }
+fn prompt(name: &str, content: &'static str) -> UserPrompted {
+    UserPrompted { session: session_id(name), content: Str::from_static(content), attachments: Vec::new() }
 }
 
 /// The session `name`'s state, as the live view answers it.

@@ -123,11 +123,8 @@ fn unwritable(why: &Unwritable) -> Str {
 
 /// The response `reply`, its body `body`, as the program reads it.
 pub(super) fn reply(reply: Reply, body: Vec<u8>) -> HttpsReply {
-    let headers = reply
-        .headers
-        .into_iter()
-        .map(|header| HttpsHeader::new(Str::copy_str(header.name.as_str()), header.value))
-        .collect();
+    let headers =
+        reply.headers.into_iter().map(|header| HttpsHeader::new(header.name.into_text(), header.value)).collect();
 
     HttpsReply { status: reply.status, headers, body }
 }

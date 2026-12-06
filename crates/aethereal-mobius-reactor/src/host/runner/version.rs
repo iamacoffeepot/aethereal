@@ -12,12 +12,12 @@ use crate::host::settings::ViewSnapshots;
 use crate::host::snapshot::{
     LoadViewSnapshot, SaveViewSnapshot, ViewSnapshotLoaded, ViewSnapshotSaved, entry_fingerprint,
 };
+use crate::host::{cut, put_text};
 use crate::{ViewFaultReason, ViewFoldResume, ViewQueryReply, matches_subscriptions};
 use aethereal_actor::{Answered, Fault, Handle, Level, Turn, path};
-use aethereal_data::Digest;
+use aethereal_data::{Digest, Str, text};
 use aethereal_mobius_journal::{ArtifactRead, EntriesRead, Entry, Journal, ReadArtifact, ReadEntries, Seq};
 use alloc::boxed::Box;
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem;
@@ -122,15 +122,15 @@ impl ViewRunner {
                     turn.answer(held, &queried)?;
                 }
                 LiveQuery::Reply(ViewQueryReply::Fault(detail)) => {
-                    let cut = String::from(&detail[..detail.floor_char_boundary(most)]);
+                    let kept = cut(detail, most);
                     let queried =
-                        turn.put_utf8_owned(cut).map_or(ViewQueried::Faulted, |detail| ViewQueried::Fault { detail });
+                        put_text(&kept, turn).map_or(ViewQueried::Faulted, |detail| ViewQueried::Fault { detail });
                     turn.answer(held, &queried)?;
                 }
                 LiveQuery::Fault { reason, detail } => {
                     let _ = turn.give(instance)?;
                     turn.answer(held, &ViewQueried::Faulted)?;
-                    return self.fault(Role::Live, reason, at, &detail, turn);
+                    return self.fault(Role::Live, reason, at, detail, turn);
                 }
             }
         }
@@ -188,7 +188,7 @@ impl ViewRunner {
                 }
                 Ok(())
             }
-            OpenedView::Fault { reason, detail } => self.fault(role, reason, Seq::ZERO, &detail, turn),
+            OpenedView::Fault { reason, detail } => self.fault(role, reason, Seq::ZERO, detail, turn),
         }
     }
 
@@ -232,12 +232,12 @@ impl ViewRunner {
                 Ok(())
             }
             Answered::Yes(ViewBundleCompiled::Fault { reason, detail }) => {
-                let detail = String::from_utf8_lossy(turn.read(&detail)).into_owned();
-                self.fault(role, reason, Seq::ZERO, &detail, turn)
+                let detail = Str::copy_str(&String::from_utf8_lossy(turn.read(&detail)));
+                self.fault(role, reason, Seq::ZERO, detail, turn)
             }
             Answered::No(why) => {
-                let detail = format!("the view bundle did not compile: {why:?}");
-                self.fault(role, ViewFaultReason::Failed, Seq::ZERO, &detail, turn)
+                let detail = text!("the view bundle did not compile: {why:?}");
+                self.fault(role, ViewFaultReason::Failed, Seq::ZERO, detail, turn)
             }
         }
     }
@@ -279,7 +279,7 @@ impl ViewRunner {
                 return self.open_fresh(role, code, turn);
             }
             Answered::Yes(ViewSnapshotLoaded::Failed { detail }) => {
-                let detail = String::from_utf8_lossy(turn.read(&detail)).into_owned();
+                let detail = Str::copy_str(&String::from_utf8_lossy(turn.read(&detail)));
                 turn.log(
                     Level::Warn,
                     format_args!("view {name} snapshot load failed ({detail}); replaying from start"),
@@ -374,7 +374,7 @@ impl ViewRunner {
             OpenedView::Ready(instance) => instance,
             OpenedView::Fault { reason, detail } => {
                 let _ = turn.give(code)?;
-                return self.fault(role, reason, Seq::ZERO, &detail, turn);
+                return self.fault(role, reason, Seq::ZERO, detail, turn);
             }
         };
         let restore_result = instance.restore(turn.read(&bytes));
@@ -426,7 +426,7 @@ impl ViewRunner {
                 self.snapshot_store = SnapshotStoreState::Absent;
             }
             Answered::Yes(ViewSnapshotSaved::Failed { detail }) => {
-                let detail = String::from_utf8_lossy(turn.read(&detail)).into_owned();
+                let detail = Str::copy_str(&String::from_utf8_lossy(turn.read(&detail)));
                 turn.log(Level::Warn, format_args!("view {name} snapshot save failed: {detail}"));
             }
             Answered::No(why) => {
@@ -449,10 +449,10 @@ impl ViewRunner {
         };
         let page = match answered {
             Answered::Yes(EntriesRead::Read { entries, .. }) => {
-                unpack::<Vec<Entry>>(turn.read(&entries)).map_err(|_| String::from("the log page could not be decoded"))
+                unpack::<Vec<Entry>>(turn.read(&entries)).map_err(|_| text!("the log page could not be decoded"))
             }
-            Answered::Yes(EntriesRead::Failed) => Err(String::from("the log could not be read")),
-            Answered::No(why) => Err(format!("the log could not be read: {why:?}")),
+            Answered::Yes(EntriesRead::Failed) => Err(text!("the log could not be read")),
+            Answered::No(why) => Err(text!("the log could not be read: {why:?}")),
         };
         let Some(version) = self.slot(role) else {
             return Ok(());
@@ -464,7 +464,7 @@ impl ViewRunner {
             Ok(page) => page,
             Err(detail) => {
                 let at = version.at;
-                return self.fault(role, ViewFaultReason::Failed, at, &detail, turn);
+                return self.fault(role, ViewFaultReason::Failed, at, detail, turn);
             }
         };
 
@@ -475,7 +475,7 @@ impl ViewRunner {
                 role,
                 ViewFaultReason::Failed,
                 at,
-                "the log ends before the entry it was told to reach",
+                text!("the log ends before the entry it was told to reach"),
                 turn,
             );
         };
@@ -587,7 +587,7 @@ impl ViewRunner {
             }
             LiveSnapshot::Fault { reason, detail } => {
                 let _ = turn.give(instance)?;
-                self.fault(role, reason, through, &detail, turn)
+                self.fault(role, reason, through, detail, turn)
             }
         }
     }
@@ -622,7 +622,7 @@ impl ViewRunner {
                             role,
                             ViewFaultReason::Failed,
                             at,
-                            "the view asked to read too many artifacts",
+                            text!("the view asked to read too many artifacts"),
                             turn,
                         );
                     };
@@ -650,7 +650,7 @@ impl ViewRunner {
                 }
                 LiveFold::Fault { reason, entry, detail } => {
                     let _ = turn.give(instance)?;
-                    return self.fault(role, reason, entry, &detail, turn);
+                    return self.fault(role, reason, entry, detail, turn);
                 }
             }
         }
@@ -689,20 +689,26 @@ impl ViewRunner {
             // What the journal failed to read is not what it lacks: the fold is not handed an answer it would not get
             // again.
             Answered::Yes(ArtifactRead::Corrupt) => {
-                return self.fault(role, ViewFaultReason::Failed, at, "an artifact the view read is corrupt", turn);
+                return self.fault(
+                    role,
+                    ViewFaultReason::Failed,
+                    at,
+                    text!("an artifact the view read is corrupt"),
+                    turn,
+                );
             }
             Answered::Yes(ArtifactRead::Failed) => {
                 return self.fault(
                     role,
                     ViewFaultReason::Failed,
                     at,
-                    "an artifact the view read could not be read",
+                    text!("an artifact the view read could not be read"),
                     turn,
                 );
             }
             Answered::No(why) => {
-                let detail = format!("an artifact the view read could not be read: {why:?}");
-                return self.fault(role, ViewFaultReason::Failed, at, &detail, turn);
+                let detail = text!("an artifact the view read could not be read: {why:?}");
+                return self.fault(role, ViewFaultReason::Failed, at, detail, turn);
             }
         };
         if matches!(slot, Read::Waiting) {

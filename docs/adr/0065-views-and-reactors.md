@@ -90,7 +90,7 @@ pub struct ReactorFault {
     pub reactor: ReactorName,
     pub entry: Seq,
     pub reason: ReactorFaultReason,
-    pub detail: String,
+    pub detail: Str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -119,7 +119,7 @@ pub struct ViewFault {
     pub view: ViewName,
     pub entry: Seq,
     pub reason: ViewFaultReason,
-    pub detail: String,
+    pub detail: Str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -162,7 +162,7 @@ pub trait View: Default {
     }
 
     fn restore(&mut self, _bytes: &[u8]) -> Result<(), FaultError> {
-        Err(FaultError::new("snapshots are not implemented for this view"))
+        Err(FaultError::new(text!("snapshots are not implemented for this view")))
     }
 }
 ```
@@ -273,7 +273,7 @@ Both view bundles and reactor bundles use zero host imports and reuse `aethereal
 - **Reactor bundle (`reactors!(ReactorA, ReactorB, ...)`):**
   - Custom section **`mobius.reactors`**: `Plain`-encoded `ReactorBundleManifest` (`name`, `doc`, `subscribes: Vec<KindKey>`, `reads: Vec<ViewName>`).
   - Exports: `memory`, `aethereal_alloc(u32) -> u32`, `aethereal_react_start(u32) -> u64`, `aethereal_react_resume(u32) -> u64`.
-  - Wire step enum: `ReactorStep::{Read(Vec<ErasedRef>), Query(Vec<ViewQueryCall>), Done { batch: Batch }, Fault(String)}`, resumed with `ReactorResume::{Artifacts(Vec<Option<Vec<u8>>>), Answers(Vec<ViewQueryReply>)}`.
+  - Wire step enum: `ReactorStep::{Read(Vec<ErasedRef>), Query(Vec<ViewQueryCall>), Done { batch: Batch }, Fault(Str)}`, resumed with `ReactorResume::{Artifacts(Vec<Option<Vec<u8>>>), Answers(Vec<ViewQueryReply>)}`.
 
 ### 6. Actor topology, `Resource` ownership, and two-phase consistency
 
@@ -311,9 +311,9 @@ Reactors (singleton root, depends = [Journal])
     - `DescribeViewBundle { bundle: Ref<Blob> } -> ViewBundleDescribed` and `DescribeReactorBundle { bundle: Ref<Blob> } -> ReactorBundleDescribed`.
     - All fault details crossing job/actor mail travel as `Bytes` / `Utf8` blobs, bounded to `most_fault_detail_bytes`.
 - **Host services (`ADR-0034`):**
-  - `ViewExecutor`: single-method trait `compile(&self, bundle_digest, bundle_wasm) -> Result<ViewBundleCode, String>` invoked once per deployed bundle on `Runner::Compute` (`CompileViewBundle`), returning a shareable `ViewBundleCode` (`Arc<dyn CompiledViewBundle>`) that `ViewRunner` opens on its worker thread into a `ViewInstance` (`Resource`) whose methods (`fold_batch`, `resume`, `query`, `snapshot`, `restore`) run directly in place. `WasmView` calls optional `aethereal_view_snapshot` and `aethereal_view_restore` exports under per-call fuel/memory limits, reporting module halts on `snapshot` as `LiveSnapshot::Fault` so a poisoned store is dropped rather than served.
+  - `ViewExecutor`: single-method trait `compile(&self, bundle_digest, bundle_wasm) -> Result<ViewBundleCode, Str>` invoked once per deployed bundle on `Runner::Compute` (`CompileViewBundle`), returning a shareable `ViewBundleCode` (`Arc<dyn CompiledViewBundle>`) that `ViewRunner` opens on its worker thread into a `ViewInstance` (`Resource`) whose methods (`fold_batch`, `resume`, `query`, `snapshot`, `restore`) run directly in place. `WasmView` calls optional `aethereal_view_snapshot` and `aethereal_view_restore` exports under per-call fuel/memory limits, reporting module halts on `snapshot` as `LiveSnapshot::Fault` so a poisoned store is dropped rather than served.
   - `ViewSnapshotStore`: optional host-local persistence service (`LoadViewSnapshot` / `SaveViewSnapshot` on `Runner::Io`), configured via `ReactorSettings` (`view_snapshot_dir`, `view_snapshot_every_entries`, `most_view_snapshot_bytes`) and backed natively by `ViewSnapshotDirectory` (atomic write-and-rename with automatic pruning of older snapshots per `ViewRef`).
-  - `ReactorExecutor`: single-method trait `compile(&self, bundle_digest, bundle_wasm) -> Result<ReactorBundleCode, String>` invoked once per bundle digest on `Runner::Compute`, returning a shareable `ReactorBundleCode` (`Arc<dyn CompiledReactorBundle>`) that `Reaction` actors instantiate directly on worker threads and resume in place via `SuspendedReaction::resume_in_place`.
+  - `ReactorExecutor`: single-method trait `compile(&self, bundle_digest, bundle_wasm) -> Result<ReactorBundleCode, Str>` invoked once per bundle digest on `Runner::Compute`, returning a shareable `ReactorBundleCode` (`Arc<dyn CompiledReactorBundle>`) that `Reaction` actors instantiate directly on worker threads and resume in place via `SuspendedReaction::resume_in_place`.
   - Native Wasmtime implementations in `aethereal-chassis-headless` hold only their `Engine`, `RwLock<ModuleCache>`, and memory bounds — zero run-table mutexes.
   - Each validates a bundle once, as it compiles it: its manifest reads, it imports nothing (`BundleInvalid` otherwise), and it exports `memory`, `aethereal_alloc`, and its kind's entry points of their shapes; the manifest is kept beside the compiled module, so a view or reactor name the bundle does not declare is refused as `UnknownView` / `UnknownReactor` before any instance is made. A store's `ResourceLimiter` marks a refused growth, so a module's allocator trapping on it is told apart as `OutOfMemory` from `OutOfFuel`, `Trapped`, and `Failed`.
   - A view's halt is reported where it happens, never kept in its instance to be met later: `fold_batch` and `resume` answer `LiveFold::Fault`, and `query` answers `LiveQuery::Fault`, each with the halt's reason.

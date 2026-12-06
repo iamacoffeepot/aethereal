@@ -16,12 +16,11 @@ use aethereal_actor::{
     ActorRef, Answered, Beginning, Bytes, Ended, Fault, Handle, Held, Later, Level, ProtocolRef, Stop, Turn, Utf8,
     actor, path,
 };
-use aethereal_data::{Bound, Digest, KindId, KindKey, Plain, Str, to_bytes};
+use aethereal_data::{Bound, Digest, KindId, KindKey, Plain, Str, text, to_bytes};
 use aethereal_mobius_journal::{
     Advanced, Appended, ArtifactRead, Batch, EntriesRead, ErasedRef, GetHead, HeadIs, Journal, Listen, Seq,
 };
 use alloc::collections::{BTreeMap, VecDeque};
-use alloc::format;
 use alloc::vec::Vec;
 use core::mem;
 
@@ -329,8 +328,8 @@ impl Driver {
             ActiveRun::Preparing { .. } | ActiveRun::Spawned { .. } | ActiveRun::Committing { .. } => None,
         });
         if let Some(request) = crashed {
-            let detail = format!("the program run actor ended unexpectedly: {:?}", ended.how());
-            self.fault_active(request, FaultReason::Failed, &detail, turn)?;
+            let detail = text!("the program run actor ended unexpectedly: {:?}", ended.how());
+            self.fault_active(request, FaultReason::Failed, detail, turn)?;
             self.pump(turn)?;
         }
 
@@ -431,6 +430,28 @@ impl Driver {
 
         self.pump(turn)
     }
+}
+
+/// `detail` cut to `most_bytes` on a character's boundary: a slice of the same text, so nothing is copied.
+pub(super) fn cut(detail: Str, most_bytes: u32) -> Str {
+    let limit = usize::try_from(most_bytes).unwrap_or(usize::MAX);
+    if detail.len() <= limit {
+        return detail;
+    }
+
+    detail.slice(0..detail.floor_char_boundary(limit))
+}
+
+/// `detail` put as a `Utf8` blob, written once into a buffer of the actor's pool.
+pub(super) fn put_detail<A: aethereal_actor::Actor>(detail: &str, turn: &mut Turn<'_, A>) -> Result<Utf8, Fault> {
+    let (doing, pool) = turn.split();
+    let mut buffer = pool.utf8(detail.len());
+    buffer.push_str(detail);
+    let Ok(utf8) = doing.put_utf8(buffer) else {
+        return Err(Fault::new(&Unput)?);
+    };
+
+    Ok(utf8)
 }
 
 /// Packs `batch` as plain bytes in a blob.

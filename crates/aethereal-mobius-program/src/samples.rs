@@ -1,7 +1,7 @@
 //! Kinds, programs, and values the tests share.
 
 use crate::{ClockNow, ClockUntil, Env, FaultError, Program, ProgramName, ProgramRef, Pure, Sampled};
-use aethereal_data::{Budget, Encode, Kind, KindId, Plain, Writer, from_bytes, to_bytes};
+use aethereal_data::{Budget, Encode, Kind, KindId, Plain, Writer, from_bytes, text, to_bytes};
 use aethereal_mobius_journal::{Batch, Blob, Cause, Citations, Entry, ErasedRef, Journaled, Ref, Seq};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -57,7 +57,7 @@ impl Program for Double {
     type Result = Doubled;
 
     async fn run(&self, input: &Number, _: &mut Env) -> Result<Doubled, FaultError> {
-        let value = input.value.checked_mul(2).ok_or_else(|| FaultError::new("the number doubled overflows"))?;
+        let value = input.value.checked_mul(2).ok_or_else(|| FaultError::new(text!("the number doubled overflows")))?;
         Ok(Doubled { value })
     }
 }

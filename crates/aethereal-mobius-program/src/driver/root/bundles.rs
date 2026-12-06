@@ -2,15 +2,14 @@
 
 use super::{
     ActiveRun, Bundle, Commit, Declares, Driver, Fetching, Outcome, Phase, ProgramRun, RunConfig, RunLimits, Unput,
-    pack,
+    cut, pack, put_detail,
 };
 use crate::driver::jobs::{CompileProgramBundle, Compiling, ProgramBundleCompiled};
 use crate::driver::mail::BundleDescribed;
 use crate::{BundleManifest, FaultReason, Memoized, Mode, Requested, unpack};
 use aethereal_actor::{Answered, Bytes, Fault, Held, Spawn, Turn, path};
-use aethereal_data::{Digest, KindId, Str, to_bytes};
+use aethereal_data::{Digest, KindId, Str, text, to_bytes};
 use aethereal_mobius_journal::{ArtifactRead, Batch, Blob, Cause, ErasedRef, Journal, ReadArtifact, Seq};
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -104,8 +103,8 @@ impl Driver {
         match action {
             Action::Wait => Ok(()),
             Action::Spawn { manifest } => self.launch_run(request, digest, &manifest, turn),
-            Action::Invalid(detail) => self.fault_active(request, FaultReason::BundleInvalid, &detail, turn),
-            Action::Uncompiled(reason, detail) => self.fault_active(request, reason, &detail, turn),
+            Action::Invalid(detail) => self.fault_active(request, FaultReason::BundleInvalid, detail, turn),
+            Action::Uncompiled(reason, detail) => self.fault_active(request, reason, detail, turn),
             Action::StartCompile { manifest, wasm } => {
                 if self.try_preflight_or_memo(request, &manifest, turn)? {
                     return Ok(());
@@ -146,9 +145,9 @@ impl Driver {
                             Ok(wasm_blob) => Parsed::Ok { manifest, wasm: wasm_blob },
                             Err(_) => return Err(Fault::new(&Unput)?),
                         },
-                        Err(error) => Parsed::Invalid(Str::from_owned(format!("{error}"))),
+                        Err(error) => Parsed::Invalid(text!("{error}")),
                     },
-                    Err(error) => Parsed::Invalid(Str::from_owned(format!("the bundle does not read: {error}"))),
+                    Err(error) => Parsed::Invalid(text!("the bundle does not read: {error}")),
                 }
             }
             ArtifactRead::Found { .. } | ArtifactRead::Missing => Parsed::Missing,
@@ -189,19 +188,24 @@ impl Driver {
             Parsed::Invalid(detail) => {
                 self.bundles.insert(digest, Bundle::Invalid { detail: detail.clone() });
                 for request in runs {
-                    self.fault_active(request, FaultReason::BundleInvalid, &detail, turn)?;
+                    self.fault_active(request, FaultReason::BundleInvalid, detail.clone(), turn)?;
                 }
                 Ok(())
             }
             Parsed::Missing => {
                 for request in runs {
-                    self.fault_active(request, FaultReason::BundleMissing, "the journal keeps no such bundle", turn)?;
+                    self.fault_active(
+                        request,
+                        FaultReason::BundleMissing,
+                        text!("the journal keeps no such bundle"),
+                        turn,
+                    )?;
                 }
                 Ok(())
             }
             Parsed::Failed => {
                 for request in runs {
-                    self.fault_active(request, FaultReason::Failed, "the bundle could not be read", turn)?;
+                    self.fault_active(request, FaultReason::Failed, text!("the bundle could not be read"), turn)?;
                 }
                 Ok(())
             }
@@ -237,18 +241,17 @@ impl Driver {
                 Ok(())
             }
             Answered::Yes(ProgramBundleCompiled::Fault { reason, detail }) => {
-                let text = String::from_utf8_lossy(turn.read(&detail)).into_owned();
-                let stored = Str::from_owned(text.clone());
-                self.bundles.insert(digest, Bundle::Uncompiled { manifest, reason, detail: stored });
+                let detail = Str::copy_str(&String::from_utf8_lossy(turn.read(&detail)));
+                self.bundles.insert(digest, Bundle::Uncompiled { manifest, reason, detail: detail.clone() });
                 for request in runs {
-                    self.fault_active(request, reason, &text, turn)?;
+                    self.fault_active(request, reason, detail.clone(), turn)?;
                 }
                 Ok(())
             }
             Answered::No(why) => {
-                let text = format!("compiling the bundle did not finish: {why:?}");
+                let text = text!("compiling the bundle did not finish: {why:?}");
                 for request in runs {
-                    self.fault_active(request, FaultReason::Failed, &text, turn)?;
+                    self.fault_active(request, FaultReason::Failed, text.clone(), turn)?;
                 }
                 Ok(())
             }
@@ -268,14 +271,19 @@ impl Driver {
         };
         let requested = active.requested().clone();
         let Some(declared) = manifest.program(&requested.program.name) else {
-            self.fault_active(request, FaultReason::UnknownProgram, "the bundle declares no such program", turn)?;
+            self.fault_active(
+                request,
+                FaultReason::UnknownProgram,
+                text!("the bundle declares no such program"),
+                turn,
+            )?;
             return Ok(true);
         };
         let is_input_key = requested.input.kind_key() == declared.input.kind_key;
         let is_input_id = requested.input.kind_id() == declared.input.kind_id;
         if !(is_input_key && is_input_id) {
-            let detail = format!("the input is not a {}", declared.input.name);
-            self.fault_active(request, FaultReason::InputType, &detail, turn)?;
+            let detail = text!("the input is not a {}", declared.input.name);
+            self.fault_active(request, FaultReason::InputType, detail, turn)?;
             return Ok(true);
         }
         if let (Mode::Pure, Some((of, result))) = (declared.mode, self.memo.get(&requested.program, requested.input)) {
@@ -335,8 +343,8 @@ impl Driver {
                 Ok(())
             }
             Err(refused) => {
-                let detail = format!("the program run actor could not spawn: {refused:?}");
-                self.fault_active(request, FaultReason::Failed, &detail, turn)
+                let detail = text!("the program run actor could not spawn: {refused:?}");
+                self.fault_active(request, FaultReason::Failed, detail, turn)
             }
         }
     }
@@ -363,23 +371,19 @@ impl Driver {
         &mut self,
         request: Seq,
         reason: FaultReason,
-        detail: &str,
+        detail: Str,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let Some(active) = self.active.get(&request) else {
             return Ok(());
         };
         let requested = active.requested().clone();
-        let limit = usize::try_from(self.config.most_fault_detail_bytes).unwrap_or(usize::MAX);
-        let detail = &detail[..detail.floor_char_boundary(limit)];
-        let fault =
-            crate::Fault { program: requested.program, input: requested.input, reason, detail: String::from(detail) };
+        let detail = cut(detail, self.config.most_fault_detail_bytes);
+        let detail_utf8 = put_detail(&detail, turn)?;
+        let fault = crate::Fault { program: requested.program, input: requested.input, reason, detail };
         let mut batch = Batch::new();
         batch.event(&fault, Cause::Entry(request))?;
         let batch = pack(&batch, turn)?;
-        let Ok(detail_utf8) = turn.put_utf8_owned(String::from(detail)) else {
-            return Err(Fault::new(&Unput)?);
-        };
         self.active.insert(request, ActiveRun::Committing { requested });
         self.commits.push_back(Commit::Terminal {
             request,

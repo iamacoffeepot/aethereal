@@ -10,7 +10,7 @@ use crate::https::{
     HttpsAuth, HttpsAuthError, HttpsError, HttpsHeader, HttpsMethod, HttpsOutcome, HttpsReply, HttpsRequest,
 };
 use aethereal_actor::{ActorRef, Answered, Services, Unanswered};
-use aethereal_data::{Budget, Kind, KindId, Plain, Str, from_bytes, to_bytes};
+use aethereal_data::{Budget, Kind, KindId, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_http::HOST_NAME_BYTES;
 use aethereal_mobius_journal::memory::Memory;
 use aethereal_mobius_journal::{
@@ -54,8 +54,8 @@ fn rig() -> Result<(Harness<Bench>, ActorRef<HttpsEffects>), Unheard> {
 }
 
 /// A `GET` of `path` on `example.test`.
-fn get(path: &str) -> HttpsRequest {
-    HttpsRequest::new(HttpsMethod::Get, Str::copy_str("example.test"), Str::copy_str(path))
+fn get(path: &'static str) -> HttpsRequest {
+    HttpsRequest::new(HttpsMethod::Get, text!("example.test"), Str::from_static(path))
 }
 
 /// Settles the engine until no step hands out a job: so each job run inline, and all that follows from its answer,
@@ -195,12 +195,12 @@ fn a_request_that_would_not_write_is_answered_invalid_and_nothing_is_dialed() ->
     // that is never sent; a header the client writes itself or a target it cannot passed on unchecked; and a secret's
     // name or a host past its bound taken as some other failure.
     let (mut harness, _) = rig()?;
-    let long_host = Str::copy_str(&"h".repeat(HOST_NAME_BYTES + 1));
+    let long_host = Str::from_owned("h".repeat(HOST_NAME_BYTES + 1));
     let unwritable = [
-        get("/v1").with_header(HttpsHeader::new(Str::copy_str("content-length"), Str::copy_str("0"))),
+        get("/v1").with_header(HttpsHeader::new(text!("content-length"), text!("0"))),
         get("v1"),
-        get("/v1").with_auth(HttpsAuth::bearer(Str::copy_str("not a name"))),
-        get("/v1").with_auth(HttpsAuth::basic(Str::copy_str("bot:admin"), Str::copy_str("anthropic/api-key"))),
+        get("/v1").with_auth(HttpsAuth::bearer(text!("not a name"))),
+        get("/v1").with_auth(HttpsAuth::basic(text!("bot:admin"), text!("anthropic/api-key"))),
         HttpsRequest { host: long_host, ..get("/v1") },
     ];
 
@@ -221,9 +221,8 @@ fn effects_at_once_are_each_fetched_over_tls_on_a_connection_of_their_own_and_an
     // responses come in another order than they were asked; a secret not sent, sent with the wrong request, or handed
     // back unscrubbed; and a connection left open once its one request is answered.
     let (mut harness, _) = rig()?;
-    let signed = get("/signed").with_auth(HttpsAuth::bearer(Str::copy_str("anthropic/api-key")));
-    let plain =
-        get("/plain").at_port(8443).with_header(HttpsHeader::new(Str::copy_str("accept"), Str::copy_str("text/plain")));
+    let signed = get("/signed").with_auth(HttpsAuth::bearer(text!("anthropic/api-key")));
+    let plain = get("/plain").at_port(8443).with_header(HttpsHeader::new(text!("accept"), text!("text/plain")));
     let signed_asked = ask(&mut harness, &signed)?;
     let (signed_wire, signed_dial) = carry(&mut harness, 0)?;
     let plain_asked = ask(&mut harness, &plain)?;
@@ -252,8 +251,8 @@ fn effects_at_once_are_each_fetched_over_tls_on_a_connection_of_their_own_and_an
     )?;
     deliver(&mut harness, signed_wire, &[Record::Data(signed_response.into_bytes())])?;
 
-    let plain_header = HttpsHeader::new(Str::copy_str("x-kind"), Str::copy_str("plain"));
-    let length = HttpsHeader::new(Str::copy_str("content-length"), Str::copy_str("5"));
+    let plain_header = HttpsHeader::new(text!("x-kind"), text!("plain"));
+    let length = HttpsHeader::new(text!("content-length"), text!("5"));
     let plain_reply = HttpsReply { status: 200, headers: vec![plain_header, length], body: b"plain".to_vec() };
     assert_eq!(outcome(&mut harness, plain_asked)?, HttpsOutcome::Ok(plain_reply));
     let HttpsOutcome::Ok(signed_reply) = outcome(&mut harness, signed_asked)? else {
@@ -284,8 +283,8 @@ fn an_effect_the_handler_cannot_serve_is_answered_with_why() -> Result<(), Unhea
     let outcome_rejected = outcome(&mut harness, rejected)?;
     assert!(matches!(outcome_rejected, HttpsOutcome::Err(HttpsError::Unreached { .. })), "{outcome_rejected:?}");
 
-    let elsewhere = HttpsRequest { host: Str::copy_str("elsewhere.test"), ..get("/v1") }
-        .with_auth(HttpsAuth::bearer(Str::copy_str("anthropic/api-key")));
+    let elsewhere = HttpsRequest { host: text!("elsewhere.test"), ..get("/v1") }
+        .with_auth(HttpsAuth::bearer(text!("anthropic/api-key")));
     let denied = ask(&mut harness, &elsewhere)?;
     let (wire, _) = carry(&mut harness, 1)?;
     deliver(&mut harness, wire, &[Record::ServerDone { alpn: String::from("http/1.1") }])?;
@@ -300,7 +299,7 @@ fn an_effect_mailed_by_any_but_the_driver_is_refused_and_nothing_is_dialed() -> 
     // Catches a handler that serves whoever mails it an effect, so an actor that is not the driver, or a guest that
     // names its type, has the host's secret sent to a server of its choosing without any program asking.
     let (mut harness, effects) = rig()?;
-    let request = get("/v1").with_auth(HttpsAuth::bearer(Str::copy_str("anthropic/api-key")));
+    let request = get("/v1").with_auth(HttpsAuth::bearer(text!("anthropic/api-key")));
     let call =
         EffectCall { kind_key: HttpsRequest::KEY, kind_id: KindId::of::<HttpsRequest>(), payload: to_bytes(&request)? };
     let effect = HandleEffect { call: harness.put(to_bytes(&call)?)? };

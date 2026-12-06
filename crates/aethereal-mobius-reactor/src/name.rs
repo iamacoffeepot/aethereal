@@ -240,12 +240,11 @@ impl Error for NameError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aethereal_data::{Budget, from_bytes, to_bytes};
-    use alloc::string::String;
+    use aethereal_data::{Budget, Str, from_bytes, to_bytes};
 
     /// `text` written as plain text, read back as a `T`.
     fn decoded<T: Plain>(text: &str) -> Result<T, DecodeError> {
-        let Ok(bytes) = to_bytes(&String::from(text)) else {
+        let Ok(bytes) = to_bytes(&Str::copy_str(text)) else {
             panic!("text encodes");
         };
         from_bytes(&bytes, &mut Budget::new(0))

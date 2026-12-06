@@ -7,10 +7,9 @@
 use super::jobs::cut;
 use crate::ViewRef;
 use aethereal_actor::{Bytes, Fault, Job, Runner, Running};
-use aethereal_data::{Bound, Digest, to_bytes};
+use aethereal_data::{Bound, Digest, Str, to_bytes};
 use aethereal_mobius_journal::{Entry, Seq};
 use alloc::boxed::Box;
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::future::Future;
 use core::pin::Pin;
@@ -27,10 +26,10 @@ pub struct StoredViewSnapshot {
 }
 
 /// Future returned by [`ViewSnapshotStore::load`].
-pub type SnapshotLoading<'a> = Pin<Box<dyn Future<Output = Result<Option<StoredViewSnapshot>, String>> + Send + 'a>>;
+pub type SnapshotLoading<'a> = Pin<Box<dyn Future<Output = Result<Option<StoredViewSnapshot>, Str>> + Send + 'a>>;
 
 /// Future returned by [`ViewSnapshotStore::save`].
-pub type SnapshotSaving<'a> = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
+pub type SnapshotSaving<'a> = Pin<Box<dyn Future<Output = Result<(), Str>> + Send + 'a>>;
 
 /// Host-local persistence for materialized view snapshots (ADR-0034, ADR-0065).
 ///

@@ -1,8 +1,7 @@
 //! Why an offer, a declaration, a call's arguments, or a call's result is refused (ADR-0069, §4).
 
 use crate::{FieldName, SlotName, ToolName};
-use aethereal_data::{DecodeError, EncodeError, JsonError, KindId, KindKey};
-use alloc::string::String;
+use aethereal_data::{DecodeError, EncodeError, JsonError, KindId, KindKey, Str};
 use core::error::Error;
 use core::fmt;
 
@@ -148,17 +147,17 @@ pub enum ToolEncodeError {
     /// The arguments hold a member that is no argument of the tool, or that the session fills itself.
     UnknownArgument {
         /// The member's name.
-        name: String,
+        name: Str,
     },
     /// The arguments leave out an argument the tool requires.
     MissingArgument {
         /// The field.
-        name: String,
+        name: Str,
     },
     /// An argument is not a value of its field.
     InvalidArgument {
         /// The field.
-        name: String,
+        name: Str,
         /// Why.
         error: JsonError,
     },

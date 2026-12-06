@@ -5,7 +5,8 @@
 use aethereal_actor::Answered;
 use aethereal_chassis_headless::Headless;
 use aethereal_data::{
-    Budget, Digest, Encode, FieldBytes, Kind, KindId, NamedFields, NamedSchema, Plain, Schema, from_bytes, to_bytes,
+    Budget, Digest, Encode, FieldBytes, Kind, KindId, NamedFields, NamedSchema, Plain, Schema, from_bytes, text,
+    to_bytes,
 };
 use aethereal_mobius_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, Causes, EntriesRead, Entry, GetHead, Head, HeadBinding, HeadIs,
@@ -199,7 +200,7 @@ fn reference<K: Kind>(digest: Digest) -> Ref<K> {
 fn reported(bytes: &[u8]) -> (Batch, Ref<Report>, Ref<Blob>) {
     let mut batch = Batch::new();
     let staged = batch.stage(&Blob(bytes.to_vec())).and_then(|blob| {
-        let text = batch.stage(&Text(String::from("notes")))?;
+        let text = batch.stage(&Text(text!("notes")))?;
         let report = batch.stage(&Report { blob, notes: vec![text] })?;
         batch.event(&Head::<Report>::new(LATEST).move_to(report).into_event(), Cause::Seed)?;
 
@@ -282,9 +283,9 @@ fn what_is_kept_is_read_back_after_a_restart() -> Result<(), Unheard> {
     assert_eq!(after[0].citations, [report.erase()]);
 
     assert_eq!(artifact(&mut harness, staged_blob.digest())?, found(&Blob(b"raw".to_vec())));
-    assert_eq!(artifact(&mut harness, staged_text.digest())?, found(&Text(String::from("text"))));
+    assert_eq!(artifact(&mut harness, staged_text.digest())?, found(&Text(text!("text"))));
     assert_eq!(artifact(&mut harness, blob.digest())?, found(&Blob(b"bytes".to_vec())));
-    let notes = framing::address(KindId::of::<Text>(), &to_bytes(&Text(String::from("notes")))?);
+    let notes = framing::address(KindId::of::<Text>(), &to_bytes(&Text(text!("notes")))?);
     assert_eq!(
         artifact(&mut harness, report.digest())?,
         found(&Report { blob, notes: vec![reference::<Text>(notes)] })

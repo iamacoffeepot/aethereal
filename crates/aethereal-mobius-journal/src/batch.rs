@@ -299,8 +299,7 @@ mod tests {
     use super::*;
     use crate::samples::{Count, Linked, Report, erased, reference};
     use crate::{Blob, Head, HeadMoved, Symbol, Text, framing};
-    use aethereal_data::{Digest, Kind, Plain, to_bytes};
-    use alloc::string::String;
+    use aethereal_data::{Digest, Kind, Plain, text, to_bytes};
     use alloc::vec;
 
     /// A built batch, with the references its staging returned.
@@ -315,7 +314,7 @@ mod tests {
     fn built() -> Result<Built, EncodeError> {
         let mut batch = Batch::new();
         let blob = batch.stage(&Blob(vec![1, 2, 3]))?;
-        let text = batch.stage(&Text(String::from("hello")))?;
+        let text = batch.stage(&Text(text!("hello")))?;
         let report = batch.stage(&Report { blob, notes: vec![text, text] })?;
         batch.event(&Head::<Report>::new(Symbol::new("latest")).move_to(report).into_event(), Cause::Seed)?;
         batch.event(&Count { value: 1 }, Cause::Entry(Seq::new(4)))?;
@@ -395,7 +394,7 @@ mod tests {
         let staged: Vec<ErasedRef> = typed
             .artifacts()
             .iter()
-            .zip([erased(&Blob(vec![1, 2, 3])), erased(&Text(String::from("hello")))])
+            .zip([erased(&Blob(vec![1, 2, 3])), erased(&Text(text!("hello")))])
             .map(|(artifact, (schema, payload, citations))| {
                 assert_eq!(batch.stage_erased(schema, payload, citations), Ok(artifact.reference()));
                 artifact.reference()

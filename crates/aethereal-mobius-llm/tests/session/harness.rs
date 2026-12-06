@@ -10,8 +10,8 @@
 use crate::programs::{anthropic_bundle, providers_bundle, tools_bundle};
 use aethereal_actor::{Actor, ActorRef, Answered, Declared as DeclaredActor, Root, Service, Services, Table, WallTime};
 use aethereal_data::{
-    ActorPath, Bare, Budget, Decode, Digest, Encode, Kind, KindId, PathSegment, Reader, Writer, bounded, from_bytes,
-    to_bytes,
+    ActorPath, Bare, Budget, Decode, Digest, Encode, Kind, KindId, PathSegment, Reader, Str, Writer, bounded,
+    from_bytes, text, to_bytes,
 };
 use aethereal_http::{Http, HttpSettings};
 use aethereal_mobius_effects::https::{HttpsEffects, HttpsEffectsConfig};
@@ -225,10 +225,7 @@ struct ProgramCode(&'static [&'static Declared]);
 impl CompiledProgramBundle for ProgramCode {
     fn start(&self, request: StartRequest, _: ExecutionLimits) -> ExecutionStep {
         let Some(&declared) = self.0.iter().find(|declared| declared.name() == request.name) else {
-            return ExecutionStep::Fault {
-                reason: FaultReason::UnknownProgram,
-                detail: String::from("no such program"),
-            };
+            return ExecutionStep::Fault { reason: FaultReason::UnknownProgram, detail: text!("no such program") };
         };
 
         ProgramReplay { declared, request, answers: Vec::new() }.step()
@@ -236,8 +233,8 @@ impl CompiledProgramBundle for ProgramCode {
 }
 
 impl Executor for Guests {
-    fn compile(&self, bundle_digest: Digest, _: &[u8]) -> Result<ProgramBundleCode, String> {
-        let programs = self.programs.get(&bundle_digest).ok_or_else(|| String::from("unknown program bundle"))?;
+    fn compile(&self, bundle_digest: Digest, _: &[u8]) -> Result<ProgramBundleCode, Str> {
+        let programs = self.programs.get(&bundle_digest).ok_or_else(|| text!("unknown program bundle"))?;
 
         Ok(ProgramBundleCode::new(ProgramCode(programs)))
     }
@@ -313,7 +310,7 @@ struct ViewCode(&'static DeclaredView);
 impl CompiledViewBundle for ViewCode {
     fn open(&self, name: ViewName, _: ViewLimits) -> OpenedView {
         if self.0.name() != name {
-            return OpenedView::Fault { reason: ViewFaultReason::UnknownView, detail: String::from("no such view") };
+            return OpenedView::Fault { reason: ViewFaultReason::UnknownView, detail: text!("no such view") };
         }
 
         OpenedView::Ready(ViewInstance::new(ViewReplay { declared: self.0, calls: Vec::new() }))
@@ -321,7 +318,7 @@ impl CompiledViewBundle for ViewCode {
 }
 
 impl ViewExecutor for Guests {
-    fn compile(&self, _: Digest, _: &[u8]) -> Result<ViewBundleCode, String> {
+    fn compile(&self, _: Digest, _: &[u8]) -> Result<ViewBundleCode, Str> {
         Ok(ViewBundleCode::new(ViewCode(self.view)))
     }
 }
@@ -361,7 +358,7 @@ impl CompiledReactorBundle for ReactorCode {
         if self.0.name() != request.name {
             return ReactorExecutionStep::Fault {
                 reason: ReactorFaultReason::UnknownReactor,
-                detail: String::from("no such reactor"),
+                detail: text!("no such reactor"),
             };
         }
 
@@ -370,7 +367,7 @@ impl CompiledReactorBundle for ReactorCode {
 }
 
 impl ReactorExecutor for Guests {
-    fn compile(&self, _: Digest, _: &[u8]) -> Result<ReactorBundleCode, String> {
+    fn compile(&self, _: Digest, _: &[u8]) -> Result<ReactorBundleCode, Str> {
         Ok(ReactorBundleCode::new(ReactorCode(self.reactor)))
     }
 }

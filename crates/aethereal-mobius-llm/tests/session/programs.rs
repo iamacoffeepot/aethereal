@@ -64,7 +64,7 @@ pub struct Listing {
 
 /// A failure of a tool, told as `detail`.
 fn failed(detail: impl Display) -> FaultError {
-    FaultError::new(detail.to_string())
+    FaultError::new(text!("{detail}"))
 }
 
 /// The path `text`.
@@ -192,16 +192,16 @@ fn answered(input: &LlmTurnInput, content: Vec<ContentBlock>, stop_reason: StopR
 }
 
 /// The text `text`, as a block.
-fn text(text: &str) -> ContentBlock {
-    ContentBlock::Text(Str::copy_str(text))
+fn text(text: Str) -> ContentBlock {
+    ContentBlock::Text(text)
 }
 
 /// A call `id` of the tool `name` on the JSON arguments `arguments`.
-pub fn call(id: &str, name: &str, arguments: &str) -> Result<ContentBlock, FaultError> {
+pub fn call(id: Str, name: &str, arguments: &str) -> Result<ContentBlock, FaultError> {
     let name = ToolName::parse(name).map_err(failed)?;
     let input = Json::parse(String::from(arguments), &mut Budget::new(1 << 12)).map_err(failed)?;
 
-    Ok(ContentBlock::ToolUse { id: Str::copy_str(id), name, input })
+    Ok(ContentBlock::ToolUse { id, name, input })
 }
 
 /// The results of the tools the last message of `input` answers, in its order: each one's text and whether it failed.
@@ -225,8 +225,8 @@ fn answered_turns(input: &LlmTurnInput) -> usize {
 }
 
 /// The texts of the results the last message of `input` answers, joined by `|`.
-fn joined(input: &LlmTurnInput) -> String {
-    results(input).into_iter().map(|(content, _)| content).collect::<Vec<_>>().join("|")
+fn joined(input: &LlmTurnInput) -> Str {
+    Str::from_owned(results(input).into_iter().map(|(content, _)| content).collect::<Vec<_>>().join("|"))
 }
 
 /// Reads `c.txt`, then `a.txt`, `b.txt`, and `c.txt` together, then answers with what it read.
@@ -242,17 +242,17 @@ impl Program for FanOut {
 
     async fn run(&self, input: &LlmTurnInput, _: &mut Env) -> Result<LlmTurnResult, FaultError> {
         let answer = match answered_turns(input) {
-            0 => answered(input, vec![call("read_c", "read_file", r#"{"path":"c.txt"}"#)?], StopReason::ToolUse),
+            0 => answered(input, vec![call(text!("read_c"), "read_file", r#"{"path":"c.txt"}"#)?], StopReason::ToolUse),
             1 => {
                 let reads = vec![
-                    text("Reading three files."),
-                    call("read_a", "read_file", r#"{"path":"a.txt"}"#)?,
-                    call("read_b", "read_file", r#"{"path":"b.txt"}"#)?,
-                    call("read_c_again", "read_file", r#"{"path":"c.txt"}"#)?,
+                    text(text!("Reading three files.")),
+                    call(text!("read_a"), "read_file", r#"{"path":"a.txt"}"#)?,
+                    call(text!("read_b"), "read_file", r#"{"path":"b.txt"}"#)?,
+                    call(text!("read_c_again"), "read_file", r#"{"path":"c.txt"}"#)?,
                 ];
                 answered(input, reads, StopReason::ToolUse)
             }
-            _ => answered(input, vec![text(&joined(input))], StopReason::EndTurn),
+            _ => answered(input, vec![text(joined(input))], StopReason::EndTurn),
         };
 
         Ok(answer)
@@ -272,13 +272,13 @@ impl Program for Editor {
 
     async fn run(&self, input: &LlmTurnInput, _: &mut Env) -> Result<LlmTurnResult, FaultError> {
         if answered_turns(input) > 0 {
-            return Ok(answered(input, vec![text(&joined(input))], StopReason::EndTurn));
+            return Ok(answered(input, vec![text(joined(input))], StopReason::EndTurn));
         }
 
         let calls = vec![
-            call("before", "read_file", r#"{"path":"notes.txt"}"#)?,
-            call("rewrite", "edit_file", r#"{"path":"notes.txt","text":"rewritten"}"#)?,
-            call("after", "read_file", r#"{"path":"notes.txt"}"#)?,
+            call(text!("before"), "read_file", r#"{"path":"notes.txt"}"#)?,
+            call(text!("rewrite"), "edit_file", r#"{"path":"notes.txt","text":"rewritten"}"#)?,
+            call(text!("after"), "read_file", r#"{"path":"notes.txt"}"#)?,
         ];
         Ok(answered(input, calls, StopReason::ToolUse))
     }
@@ -310,13 +310,13 @@ impl Program for Scribe {
             .collect();
         let is_prompt = input.messages.last().is_some_and(|last| results(input).is_empty() && last.role == Role::User);
         let Some(prompt) = prompts.last().filter(|_| is_prompt) else {
-            let told = format!("{} messages", input.messages.len());
-            return Ok(answered(input, vec![text(&told)], StopReason::EndTurn));
+            let told = text!("{} messages", input.messages.len());
+            return Ok(answered(input, vec![text(told)], StopReason::EndTurn));
         };
 
         let arguments = format!(r#"{{"path":"note-{}.txt","text":"{}"}}"#, prompts.len(), prompt.as_str());
-        let id = format!("write-{}", prompts.len());
-        Ok(answered(input, vec![call(&id, "edit_file", &arguments)?], StopReason::ToolUse))
+        let id = text!("write-{}", prompts.len());
+        Ok(answered(input, vec![call(id, "edit_file", &arguments)?], StopReason::ToolUse))
     }
 }
 
@@ -336,16 +336,16 @@ impl Program for Clumsy {
         let answer = match answered_turns(input) {
             0 => {
                 let calls = vec![
-                    call("unknown", "frobnicate", "{}")?,
-                    call("malformed", "read_file", r#"{"path":7}"#)?,
-                    call("missing", "read_file", r#"{"path":"missing.txt"}"#)?,
+                    call(text!("unknown"), "frobnicate", "{}")?,
+                    call(text!("malformed"), "read_file", r#"{"path":7}"#)?,
+                    call(text!("missing"), "read_file", r#"{"path":"missing.txt"}"#)?,
                 ];
                 answered(input, calls, StopReason::ToolUse)
             }
             1 if results(input).iter().all(|(_, is_error)| *is_error) => {
-                answered(input, vec![call("fixed", "read_file", r#"{"path":"a.txt"}"#)?], StopReason::ToolUse)
+                answered(input, vec![call(text!("fixed"), "read_file", r#"{"path":"a.txt"}"#)?], StopReason::ToolUse)
             }
-            _ => answered(input, vec![text(&joined(input))], StopReason::EndTurn),
+            _ => answered(input, vec![text(joined(input))], StopReason::EndTurn),
         };
 
         Ok(answer)
@@ -374,7 +374,7 @@ impl Program for Throttled {
             return Ok(LlmTurnResult::RateLimited { retry_after_millis: Some(OPEN_AT_MILLIS - now), detail });
         }
 
-        Ok(answered(input, vec![text("made it")], StopReason::EndTurn))
+        Ok(answered(input, vec![text(text!("made it"))], StopReason::EndTurn))
     }
 }
 
@@ -390,8 +390,8 @@ impl Program for Looper {
     type Result = LlmTurnResult;
 
     async fn run(&self, input: &LlmTurnInput, _: &mut Env) -> Result<LlmTurnResult, FaultError> {
-        let id = format!("list-{}", answered_turns(input));
-        Ok(answered(input, vec![call(&id, "list_tree", "{}")?], StopReason::ToolUse))
+        let id = text!("list-{}", answered_turns(input));
+        Ok(answered(input, vec![call(id, "list_tree", "{}")?], StopReason::ToolUse))
     }
 }
 

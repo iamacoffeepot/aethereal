@@ -7,11 +7,9 @@ use super::{
 use crate::driver::mail::{Call, Called};
 use crate::{FaultReason, Requested, unpack};
 use aethereal_actor::{Bytes, Fault, Held, Level, Turn, path};
-use aethereal_data::{Kind, to_bytes};
+use aethereal_data::{Kind, text, to_bytes};
 use aethereal_mobius_journal::{Append, Appended, Batch, Cause, Entry, Journal, ReadEntries, Seq};
 use alloc::collections::VecDeque;
-use alloc::format;
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem;
 
@@ -103,7 +101,7 @@ impl Driver {
                 program: entry.requested.program,
                 input: entry.requested.input,
                 reason: FaultReason::Interrupted,
-                detail: String::from("the run was left unfinished as the engine stopped"),
+                detail: text!("the run was left unfinished as the engine stopped"),
             };
             batch.event(&fault, Cause::Entry(entry.seq))?;
         }
@@ -208,8 +206,8 @@ impl Driver {
                 turn.answer(held, &Called::Unavailable)?;
             }
             Commit::Terminal { request, outcome: Outcome::Transition { .. } | Outcome::Memoized { .. }, .. } => {
-                let detail = format!("the journal refused the run's output: {refused:?}");
-                self.fault_active(request, FaultReason::Failed, &detail, turn)?;
+                let detail = text!("the journal refused the run's output: {refused:?}");
+                self.fault_active(request, FaultReason::Failed, detail, turn)?;
             }
             Commit::Terminal { request, outcome: Outcome::Fault { .. }, .. } => {
                 turn.log(Level::Error, format_args!("the journal refused a run's fault: {refused:?}"));

@@ -3,10 +3,9 @@
 
 use crate::{EffectCall, FaultReason, ResumeInput, StartRequest};
 use aethereal_actor::Resource;
-use aethereal_data::Digest;
+use aethereal_data::{Digest, Str, text};
 use aethereal_mobius_journal::{Batch, ErasedRef};
 use alloc::boxed::Box;
-use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::{fmt, mem};
@@ -41,7 +40,7 @@ impl SuspendedRun {
         let Stored::Live(inner) = mem::replace(&mut self.0, Stored::Finished) else {
             return ExecutionStep::Fault {
                 reason: FaultReason::Failed,
-                detail: String::from("a finished run cannot be resumed"),
+                detail: text!("a finished run cannot be resumed"),
             };
         };
 
@@ -55,7 +54,7 @@ impl SuspendedRun {
         let Stored::Live(inner) = mem::replace(&mut self.0, Stored::Finished) else {
             return InPlaceStep::Fault {
                 reason: FaultReason::Failed,
-                detail: String::from("a finished run cannot be resumed"),
+                detail: text!("a finished run cannot be resumed"),
             };
         };
         match inner.resume(input) {
@@ -71,7 +70,7 @@ impl SuspendedRun {
             ExecutionStep::Fault { reason, detail } => InPlaceStep::Fault { reason, detail },
             ExecutionStep::NeedBundle => InPlaceStep::Fault {
                 reason: FaultReason::Failed,
-                detail: String::from("a resumed run never needs its bundle"),
+                detail: text!("a resumed run never needs its bundle"),
             },
         }
     }
@@ -126,7 +125,7 @@ pub enum ExecutionStep {
         /// Why.
         reason: FaultReason,
         /// What failed.
-        detail: String,
+        detail: Str,
     },
 }
 
@@ -155,7 +154,7 @@ pub enum InPlaceStep {
         /// Why.
         reason: FaultReason,
         /// What failed.
-        detail: String,
+        detail: Str,
     },
 }
 
@@ -200,5 +199,5 @@ pub trait Executor: Send + Sync + 'static {
     /// # Errors
     ///
     /// A human-readable detail when the bundle is invalid or fails compilation.
-    fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<ProgramBundleCode, String>;
+    fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<ProgramBundleCode, Str>;
 }

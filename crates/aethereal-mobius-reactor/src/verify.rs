@@ -192,10 +192,10 @@ mod tests {
     use super::*;
     use crate::samples::{Note, Notes, Posted, staged};
     use crate::{ReactorName, ViewFaultReason, ViewName};
-    use aethereal_data::{Encode, EncodeError};
+    use aethereal_data::{Encode, EncodeError, Str};
     use aethereal_mobius_journal::{Blob, Head, Journaled, Ref, Symbol};
     use aethereal_mobius_program::{FaultReason, ProgramName, ProgramRef, Requested};
-    use alloc::string::String;
+
     use alloc::vec;
 
     const SOURCE: Seq = Seq::new(7);
@@ -269,8 +269,8 @@ mod tests {
 
         let reactor = ReactorName::new("review");
         let view = ViewName::new("tasks");
-        let fault = ReactorFault { reactor, entry: SOURCE, reason: ReactorFaultReason::Failed, detail: String::new() };
-        let view_fault = ViewFault { view, entry: SOURCE, reason: ViewFaultReason::Failed, detail: String::new() };
+        let fault = ReactorFault { reactor, entry: SOURCE, reason: ReactorFaultReason::Failed, detail: Str::empty() };
+        let view_fault = ViewFault { view, entry: SOURCE, reason: ViewFaultReason::Failed, detail: Str::empty() };
         let error = forged(&batch, &ReactorAdvanced { reactor, through: SOURCE }, &CHAINED_EMITS);
         assert_eq!(error, Err(ReactionOutputError::ReservedEvent { kind_key: ReactorAdvanced::KEY }));
         assert_eq!(error.map_err(|error| error.reason()), Err(ReactorFaultReason::Failed));
@@ -295,7 +295,7 @@ mod tests {
         let (input, result) = (note.erase(), staged(&Note { text: 2 }).erase());
         let transition = Transition { program, input, result };
         let memoized = Memoized { program, input, result, of: Seq::new(1) };
-        let fault = Fault { program, input, reason: FaultReason::Failed, detail: String::new() };
+        let fault = Fault { program, input, reason: FaultReason::Failed, detail: Str::empty() };
         assert_eq!(
             forged(&batch, &transition, &CHAINED_EMITS),
             Err(ReactionOutputError::ReservedEvent { kind_key: Transition::KEY })

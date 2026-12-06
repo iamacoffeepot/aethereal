@@ -134,7 +134,7 @@ The Journal holds **no Git types, OIDs, or sync events**. All Git translation li
 - **Full Git object database inside the Journal (lossless SHA-1, Smart HTTP server over Journal):** drags Git's internal quirks (`extra_headers`, `gpgsig`, non-UTF-8 paths, gitlinks, OID reverse index) into Mobius's core types.
 - **Trees only, with no `Commit` type (`Head<Tree>` + companion `Committed` event using `parents: Vec<Seq>` or `merged: Vec<Ref<Tree>>`):** `Ref<Tree>` cannot disambiguate reverts, empty commits, or forks; `Seq` is unchecked by `Journal::Append` and not portable across Journals; and pairing two events per commit duplicates what `Head<Commit>` gives natively in one event.
 - **Putting the Mobius Git bridge inside `aethereal-git`:** couples the standalone Smart HTTP hub capability (ADR-0057) to Mobius and `Journal`, and forces Mobius tools to pull in `aethereal-http`, `aethereal-tcp`, and `aethereal-tools`.
-- **Using `String` instead of `Str` / `BoundedStr<N>`:** violates ADR-0062's `Actors` mail boundary rule and forfeits zero-allocation inline storage for short filenames, paths, and author strings in WASM guests.
+- **Using `String` instead of `Str` / `BoundedStr<N>`:** violates ADR-0062's `Actors` and `Journaled` boundary rules, which refuse a `String` at compile time, and forfeits zero-allocation inline storage for short filenames, paths, and author strings in WASM guests.
 
 ## Implementation plan
 

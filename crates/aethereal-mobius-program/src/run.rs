@@ -7,12 +7,10 @@
 
 use crate::env::decode;
 use crate::{EffectCall, Env, Program, ResumeInput, Step};
-use aethereal_data::{Decode, Kind, KindName};
+use aethereal_data::{Decode, Kind, KindName, Str, text};
 use aethereal_mobius_journal::{ErasedRef, Journaled};
 use alloc::boxed::Box;
-use alloc::format;
 use alloc::rc::Rc;
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::future::Future;
@@ -23,14 +21,13 @@ use core::task::{Context, Poll, Waker};
 /// One program's run: suspended at a read, or none (ADR-0064).
 ///
 /// ```rust
-/// use aethereal_data::Plain;
-/// use aethereal_data::to_bytes;
+/// use aethereal_data::{Plain, Str, text, to_bytes};
 /// use aethereal_mobius_journal::Batch;
 /// use aethereal_mobius_program::{Env, FaultError, Program, ProgramName, Pure, Run, Step};
 ///
 /// #[derive(Debug, PartialEq, Plain)]
 /// #[kind(name = "example.program.word")]
-/// struct Word(String);
+/// struct Word(Str);
 ///
 /// #[derive(Default)]
 /// struct Shout;
@@ -42,11 +39,11 @@ use core::task::{Context, Poll, Waker};
 ///     type Result = Word;
 ///
 ///     async fn run(&self, input: &Word, _: &mut Env) -> Result<Word, FaultError> {
-///         Ok(Word(input.0.to_uppercase()))
+///         Ok(Word(input.0.clone().to_ascii_uppercase()))
 ///     }
 /// }
 ///
-/// let word = Word(String::from("hello"));
+/// let word = Word(text!("hello"));
 /// let input = Batch::new().stage(&word).unwrap().erase();
 /// let mut run = Run::new();
 /// let Step::Done { batch, .. } = run.start::<Shout>(input, &to_bytes(&word).unwrap()) else {
@@ -113,7 +110,7 @@ impl Run {
     /// its next step.
     pub fn resume(&mut self, input: ResumeInput) -> Step {
         let State::Suspended { exchange, .. } = &self.state else {
-            return Step::Fault(String::from("no run is suspended to resume"));
+            return Step::Fault(text!("no run is suspended to resume"));
         };
         *exchange.borrow_mut() = Exchange::Answered(input);
 
@@ -124,7 +121,7 @@ impl Run {
     /// ended, after which no run is suspended.
     fn drive(&mut self) -> Step {
         let State::Suspended { future, exchange } = &mut self.state else {
-            return Step::Fault(String::from("no run is suspended to poll"));
+            return Step::Fault(text!("no run is suspended to poll"));
         };
         let polled = future.as_mut().poll(&mut Context::from_waker(Waker::noop()));
         let asked = mem::replace(&mut *exchange.borrow_mut(), Exchange::Awaiting);
@@ -133,9 +130,9 @@ impl Run {
             (Poll::Pending, Exchange::Asking(Wants::Effect(call))) => return Step::Effect(call),
             (Poll::Ready(step), _) => step,
             // A run that waits on what it did not ask its environment for waits for ever: nothing else resumes it.
-            (Poll::Pending, _) => Step::Fault(String::from(
-                "the program awaited something other than its environment's reads and effects",
-            )),
+            (Poll::Pending, _) => {
+                Step::Fault(text!("the program awaited something other than its environment's reads and effects"))
+            }
         };
         self.state = State::Idle;
 
@@ -152,12 +149,12 @@ impl Default for Run {
 /// The input `K` that `payload`, the plain bytes handed in as the artifact `input_ref` names, holds: refused, saying
 /// why, when the reference is not to a `K`, by its kind's key and id, or the bytes do not read as one. The journal
 /// checked the bytes against the reference as it fetched them, so only the reference's kind is checked here.
-fn read_input<K: Kind + Decode<Journaled>>(input_ref: ErasedRef, payload: &[u8]) -> Result<K, String> {
+fn read_input<K: Kind + Decode<Journaled>>(input_ref: ErasedRef, payload: &[u8]) -> Result<K, Str> {
     if input_ref.typed::<K>().is_none() {
-        return Err(format!("the input is not a {}", KindName::of::<K>()));
+        return Err(text!("the input is not a {}", KindName::of::<K>()));
     }
 
-    decode(payload).map_err(|error| format!("the input does not read: {error}"))
+    decode(payload).map_err(|error| text!("the input does not read: {error}"))
 }
 
 /// What a round trip asks its run's host for.

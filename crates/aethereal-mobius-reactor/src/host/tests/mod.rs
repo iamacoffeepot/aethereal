@@ -23,7 +23,7 @@ use crate::{
     ViewQueryCall, ViewQueryReply, ViewRef, ViewRun, produced_ref,
 };
 use aethereal_actor::{ActorRef, Answered, JobId, JobType, Service, Services, Table};
-use aethereal_data::{Bare, Budget, Decode, Digest, Encode, Kind, KindId, Plain, from_bytes, to_bytes};
+use aethereal_data::{Bare, Budget, Decode, Digest, Encode, Kind, KindId, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_mobius_journal::memory::Memory;
 use aethereal_mobius_journal::{
     Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, Head, Journal, JournalSettings, Journaled, ReadEntries,
@@ -34,8 +34,6 @@ use aethereal_substrate::harness::{Asked, Harness, Jobbed, Steps, Unheard, desk}
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, Jobs, Taken, Unbuilt};
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
-use alloc::format;
-use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -169,8 +167,8 @@ impl<const SCALE: u64> View for Sum<SCALE> {
 const VERBOSE_BYTES: usize = 2500;
 
 /// A detail of `VERBOSE_BYTES`, in two-byte characters.
-fn verbose_detail() -> String {
-    "é".repeat(VERBOSE_BYTES / "é".len())
+fn verbose_detail() -> Str {
+    Str::from_owned("é".repeat(VERBOSE_BYTES / "é".len()))
 }
 
 /// A sum that fails on its first bump, saying why at length.
@@ -229,7 +227,7 @@ impl View for Brittle {
     fn query(&self, probe: &Probe) -> Result<Totalled, FaultError> {
         match probe {
             Probe::Read => Ok(Totalled { total: self.total }),
-            Probe::Crack => Err(FaultError::new("cracked")),
+            Probe::Crack => Err(FaultError::new(text!("cracked"))),
         }
     }
 }
@@ -539,7 +537,7 @@ fn exhausted(name: ReactorName) -> Option<ReactorFaultReason> {
 
 /// The event `K` of `entry`.
 fn decoded<K: Kind + Decode<Journaled>>(entry: &Entry) -> Result<K, FaultError> {
-    decode(&entry.payload).map_err(|error| FaultError::new(alloc::format!("{error}")))
+    decode(&entry.payload).map_err(|error| FaultError::new(text!("{error}")))
 }
 
 /// A bundle's blob, and the views or reactors its code holds, as an executor runs them.
@@ -599,7 +597,7 @@ impl Reactor for SumNotes {
     type Config = ();
 
     async fn react(&self, entry: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
-        let posted = decode::<Posted>(&entry.payload).map_err(|error| FaultError::new(format!("{error}")))?;
+        let posted = decode::<Posted>(&entry.payload).map_err(|error| FaultError::new(text!("{error}")))?;
         let notes = env.read(posted.notes).await?;
         let mut sum = 0_u64;
         let count = u32::try_from(notes.notes.len()).unwrap_or(u32::MAX);
@@ -647,7 +645,7 @@ macro_rules! relay_reactor {
                 entry: &Entry,
                 env: &mut ReactorEnv<Self::Reads, Self::Emits>,
             ) -> Result<(), FaultError> {
-                let incoming = decode::<$in_ty>(&entry.payload).map_err(|error| FaultError::new(format!("{error}")))?;
+                let incoming = decode::<$in_ty>(&entry.payload).map_err(|error| FaultError::new(text!("{error}")))?;
                 Ok(env.emit(&$out_ty { value: incoming.value + 1 })?)
             }
         }
@@ -675,7 +673,7 @@ impl Reactor for Fanout {
     type Config = ();
 
     async fn react(&self, entry: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
-        let ping = decode::<Ping>(&entry.payload).map_err(|error| FaultError::new(format!("{error}")))?;
+        let ping = decode::<Ping>(&entry.payload).map_err(|error| FaultError::new(text!("{error}")))?;
         for index in 0..ping.value {
             env.emit(&Ack { version: index })?;
         }
@@ -804,7 +802,7 @@ struct ReplayingViews {
 impl CompiledViewBundle for ReplayingViews {
     fn open(&self, name: ViewName, _: ViewLimits) -> OpenedView {
         let Some(&declared) = self.views.iter().find(|view| view.name() == name) else {
-            return OpenedView::Fault { reason: ViewFaultReason::UnknownView, detail: String::from("no such view") };
+            return OpenedView::Fault { reason: ViewFaultReason::UnknownView, detail: text!("no such view") };
         };
 
         OpenedView::Ready(ViewInstance::new(Replayed { declared, calls: Vec::new() }))
@@ -812,9 +810,9 @@ impl CompiledViewBundle for ReplayingViews {
 }
 
 impl ViewExecutor for Replaying {
-    fn compile(&self, bundle_digest: Digest, _: &[u8]) -> Result<ViewBundleCode, String> {
+    fn compile(&self, bundle_digest: Digest, _: &[u8]) -> Result<ViewBundleCode, Str> {
         let Some(&views) = self.views.get(&bundle_digest) else {
-            return Err(String::from("unknown view bundle"));
+            return Err(text!("unknown view bundle"));
         };
 
         Ok(ViewBundleCode::new(ReplayingViews { views }))
@@ -857,7 +855,7 @@ struct Unresumed;
 
 impl SuspendedReactor for Unresumed {
     fn resume(self: Box<Self>, _: &ReactorResume) -> ReactorExecutionStep {
-        ReactorExecutionStep::Fault { reason: ReactorFaultReason::Failed, detail: String::from("unexpected resume") }
+        ReactorExecutionStep::Fault { reason: ReactorFaultReason::Failed, detail: text!("unexpected resume") }
     }
 }
 
@@ -897,7 +895,7 @@ impl CompiledReactorBundle for ReplayingBundle {
         let Some(&declared) = declared else {
             return ReactorExecutionStep::Fault {
                 reason: ReactorFaultReason::UnknownReactor,
-                detail: String::from("no such reactor"),
+                detail: text!("no such reactor"),
             };
         };
 
@@ -906,7 +904,7 @@ impl CompiledReactorBundle for ReplayingBundle {
 }
 
 impl ReactorExecutor for Replaying {
-    fn compile(&self, bundle_digest: Digest, _: &[u8]) -> Result<ReactorBundleCode, String> {
+    fn compile(&self, bundle_digest: Digest, _: &[u8]) -> Result<ReactorBundleCode, Str> {
         let reactors = self.reactors.get(&bundle_digest).copied().unwrap_or(&[]);
 
         Ok(ReactorBundleCode::new(ReplayingBundle { reactors }))

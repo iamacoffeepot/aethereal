@@ -4,10 +4,9 @@ use crate::{
     AnyRequest, Artifact, Event, MovesHead, OnFold, OnReaction, Queries, Reactor, ReactorEnv, ReactorName, View,
     ViewEnv, ViewName, dispatch_fold, dispatch_reaction,
 };
-use aethereal_data::{Decode, Encode, Kind, KindId, Plain, Writer, to_bytes};
+use aethereal_data::{Decode, Encode, Kind, KindId, Plain, Writer, text, to_bytes};
 use aethereal_mobius_journal::{Batch, Cause, Citations, Entry, Journaled, Ref, Seq};
 use aethereal_mobius_program::{FaultError, decode};
-use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -74,7 +73,7 @@ impl OnFold<Event<Posted>> for Tally {
         for read in env.read_all(&notes.notes).await {
             let note = read?;
             if note.text == 0 {
-                return Err(FaultError::new("a note of nothing"));
+                return Err(FaultError::new(text!("a note of nothing")));
             }
             self.totaled.total = self.totaled.total.saturating_add(note.text);
         }
@@ -157,7 +156,7 @@ impl OnReaction<Artifact<Note>> for Configured {
 
 /// The `K` `entry` holds, as a view or a reactor reads its own entry.
 pub fn decoded<K: Kind + Decode<Journaled>>(entry: &Entry) -> Result<K, FaultError> {
-    decode(&entry.payload).map_err(|error| FaultError::new(format!("{error}")))
+    decode(&entry.payload).map_err(|error| FaultError::new(text!("{error}")))
 }
 
 /// The plain bytes of `value`.

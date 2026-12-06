@@ -167,13 +167,12 @@ impl Key for Symbol {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aethereal_data::{Budget, from_bytes, to_bytes};
-    use alloc::string::String;
+    use aethereal_data::{Budget, Str, from_bytes, to_bytes};
     use alloc::vec::Vec;
 
     /// `text` read back as a symbol from the bytes of the same text written as a string.
     fn decoded(text: &str) -> Result<Symbol, DecodeError> {
-        let bytes = to_bytes(&String::from(text)).unwrap_or_default();
+        let bytes = to_bytes(&Str::copy_str(text)).unwrap_or_default();
         from_bytes::<Symbol>(&bytes, &mut Budget::new(1024))
     }
 

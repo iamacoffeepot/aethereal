@@ -5,7 +5,7 @@ use super::bundle::{
     VIEW, VIEW_FOLD, VIEW_INIT, VIEW_QUERY, VIEW_RESTORE, VIEW_RESUME, VIEW_SNAPSHOT, Views, compile_views,
 };
 use crate::wasm::{Allocation, Boundary, Halt, HaltReason, Modules, Unstarted, engine, memory_bound, wasm_stack_bound};
-use aethereal_data::Digest;
+use aethereal_data::{Digest, Str, text};
 use aethereal_mobius_journal::{Entry, Seq};
 use aethereal_mobius_program::FaultError;
 use aethereal_mobius_reactor::{
@@ -56,7 +56,7 @@ struct CompiledViews {
 impl CompiledViewBundle for CompiledViews {
     fn open(&self, name: ViewName, limits: ViewLimits) -> OpenedView {
         if !self.views.declares(&name) {
-            let detail = format!("the bundle declares no view {name}");
+            let detail = text!("the bundle declares no view {name}");
             return OpenedView::Fault { reason: ViewFaultReason::UnknownView, detail };
         }
 
@@ -69,7 +69,7 @@ impl CompiledViewBundle for CompiledViews {
 }
 
 impl ViewExecutor for WasmViewExecutor {
-    fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<ViewBundleCode, String> {
+    fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<ViewBundleCode, Str> {
         let views = self.modules.compiled(bundle_digest, bundle_wasm, |wasm| compile_views(&self.engine, wasm))?;
 
         Ok(ViewBundleCode::new(CompiledViews {
@@ -108,7 +108,7 @@ impl WasmView {
         name: ViewName,
         fuel_per_call: u64,
         most_memory_bytes: usize,
-    ) -> Result<Self, (ViewFaultReason, String)> {
+    ) -> Result<Self, (ViewFaultReason, Str)> {
         let opened =
             Boundary::new(engine, views.module(), VIEW, most_memory_bytes, fuel_per_call).and_then(|mut boundary| {
                 let init = boundary.export(VIEW_INIT)?;
@@ -200,7 +200,7 @@ impl LiveView for WasmView {
 
     fn restore(&mut self, bytes: &[u8]) -> Result<(), FaultError> {
         let SnapshotExports::Present { restore, .. } = &self.snapshots else {
-            return Err(FaultError::new("the view module exports no snapshot restore entry point"));
+            return Err(FaultError::new(text!("the view module exports no snapshot restore entry point")));
         };
         let export = restore.clone();
         let reply = self
@@ -229,7 +229,7 @@ fn lookup_snapshots(boundary: &mut Boundary) -> SnapshotExports {
 }
 
 /// A view's fault, for `halt`.
-fn reason(Halt { reason, detail }: Halt) -> (ViewFaultReason, String) {
+fn reason(Halt { reason, detail }: Halt) -> (ViewFaultReason, Str) {
     let reason = match reason {
         HaltReason::BundleInvalid => ViewFaultReason::BundleInvalid,
         HaltReason::OutOfFuel => ViewFaultReason::OutOfFuel,

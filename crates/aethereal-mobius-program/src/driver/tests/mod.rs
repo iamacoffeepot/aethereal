@@ -13,7 +13,7 @@ use crate::{
     Pure, Requested, ResumeInput, Run, SECTION_NAME, Sampled, StartRequest, Step, Transition,
 };
 use aethereal_actor::{Answered, JobId, JobType, Service, Services, Time, Timer, WallTime};
-use aethereal_data::{Budget, Digest, Kind, KindId, Plain, from_bytes, to_bytes};
+use aethereal_data::{Budget, Digest, Kind, KindId, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_mobius_journal::memory::Memory;
 use aethereal_mobius_journal::{
     Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, ErasedRef, Found, Journal, JournalSettings, KindSchema,
@@ -109,7 +109,7 @@ impl Program for Failing {
     type Result = Doubled;
 
     async fn run(&self, _: &Number, _: &mut Env) -> Result<Doubled, FaultError> {
-        Err(FaultError::new(FAILING_DETAIL))
+        Err(FaultError::new(Str::from_static(FAILING_DETAIL)))
     }
 }
 
@@ -118,8 +118,8 @@ impl Program for Failing {
 const VERBOSE_BYTES: usize = 2500;
 
 /// The detail every run of [`Verbose`] fails with: two-byte characters, `VERBOSE_BYTES` of them.
-fn verbose_detail() -> String {
-    "é".repeat(VERBOSE_BYTES / "é".len())
+fn verbose_detail() -> Str {
+    Str::from_owned("é".repeat(VERBOSE_BYTES / "é".len()))
 }
 
 /// Fails, saying why at length.
@@ -392,7 +392,7 @@ struct Unanswerable;
 
 impl Suspended for Unanswerable {
     fn resume(self: Box<Self>, _: ResumeInput) -> ExecutionStep {
-        ExecutionStep::Fault { reason: FaultReason::Failed, detail: String::from("an effect is never answered") }
+        ExecutionStep::Fault { reason: FaultReason::Failed, detail: text!("an effect is never answered") }
     }
 }
 
@@ -402,10 +402,7 @@ struct ReplayingBundle;
 impl CompiledProgramBundle for ReplayingBundle {
     fn start(&self, request: StartRequest, _: ExecutionLimits) -> ExecutionStep {
         let Some(act) = act(request.name) else {
-            return ExecutionStep::Fault {
-                reason: FaultReason::UnknownProgram,
-                detail: String::from("no such program"),
-            };
+            return ExecutionStep::Fault { reason: FaultReason::UnknownProgram, detail: text!("no such program") };
         };
         match act {
             Act::Run(declared) => Replay { declared, request, answers: Vec::new() }.step(),
@@ -434,7 +431,7 @@ impl CompiledProgramBundle for ReplayingBundle {
 }
 
 impl Executor for Replaying {
-    fn compile(&self, bundle_digest: Digest, _: &[u8]) -> Result<ProgramBundleCode, String> {
+    fn compile(&self, bundle_digest: Digest, _: &[u8]) -> Result<ProgramBundleCode, Str> {
         let mut compiled = self.compiled.lock().unwrap_or_else(PoisonError::into_inner);
         if !compiled.contains(&bundle_digest) {
             compiled.push(bundle_digest);

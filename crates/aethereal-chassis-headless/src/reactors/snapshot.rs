@@ -8,7 +8,7 @@
 #![allow(clippy::disallowed_methods, reason = "host-local disk backing for ViewSnapshotStore (ADR-0034, ADR-0065)")]
 
 use crate::blocking::{BlockingPool, Errand};
-use aethereal_data::{Budget, Digest, Plain, from_bytes, to_bytes};
+use aethereal_data::{Budget, Digest, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_mobius_journal::Seq;
 use aethereal_mobius_journal::framing::BYTES_PER_WRITTEN;
 use aethereal_mobius_reactor::{SnapshotLoading, SnapshotSaving, StoredViewSnapshot, ViewRef, ViewSnapshotStore};
@@ -76,7 +76,7 @@ impl ViewSnapshotStore for ViewSnapshotDirectory {
         let root = self.root.clone();
         let loading = self.errands.ask(move || load_from_disk(&root, view, at_most_seq, most_bytes));
 
-        Box::pin(async move { loading.await.unwrap_or_else(|_| Err(String::from("snapshot worker stopped"))) })
+        Box::pin(async move { loading.await.unwrap_or_else(|_| Err(text!("snapshot worker stopped"))) })
     }
 
     fn save(&self, view: ViewRef, snapshot: StoredViewSnapshot) -> SnapshotSaving<'_> {
@@ -84,7 +84,7 @@ impl ViewSnapshotStore for ViewSnapshotDirectory {
         let temp_id = self.next_temp.fetch_add(1, Ordering::Relaxed);
         let saving = self.errands.ask(move || save_to_disk(&root, view, snapshot, temp_id));
 
-        Box::pin(async move { saving.await.unwrap_or_else(|_| Err(String::from("snapshot worker stopped"))) })
+        Box::pin(async move { saving.await.unwrap_or_else(|_| Err(text!("snapshot worker stopped"))) })
     }
 }
 
@@ -111,12 +111,12 @@ fn load_from_disk(
     view: ViewRef,
     at_most_seq: Seq,
     most_bytes: u64,
-) -> Result<Option<StoredViewSnapshot>, String> {
+) -> Result<Option<StoredViewSnapshot>, Str> {
     let dir = view_dir(root, view);
     let entries = match fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("could not read snapshot directory: {error}")),
+        Err(error) => return Err(text!("could not read snapshot directory: {error}")),
     };
 
     let mut candidates: Vec<(Seq, PathBuf)> = Vec::new();
@@ -167,12 +167,12 @@ fn load_from_disk(
 }
 
 /// Atomically writes `snapshot` for `view` and prunes older snapshots for the same `view`.
-fn save_to_disk(root: &Path, view: ViewRef, snapshot: StoredViewSnapshot, temp_id: u64) -> Result<(), String> {
+fn save_to_disk(root: &Path, view: ViewRef, snapshot: StoredViewSnapshot, temp_id: u64) -> Result<(), Str> {
     if snapshot.at_seq == Seq::ZERO {
         return Ok(());
     }
     let dir = view_dir(root, view);
-    fs::create_dir_all(&dir).map_err(|error| format!("could not create snapshot directory: {error}"))?;
+    fs::create_dir_all(&dir).map_err(|error| text!("could not create snapshot directory: {error}"))?;
 
     let envelope = SnapshotFile {
         version: SNAPSHOT_FORMAT_VERSION,
@@ -182,7 +182,7 @@ fn save_to_disk(root: &Path, view: ViewRef, snapshot: StoredViewSnapshot, temp_i
         payload_digest: Digest::of(&snapshot.bytes),
         bytes: snapshot.bytes,
     };
-    let encoded = to_bytes(&envelope).map_err(|error| format!("could not encode snapshot file: {error}"))?;
+    let encoded = to_bytes(&envelope).map_err(|error| text!("could not encode snapshot file: {error}"))?;
 
     let final_name = snapshot_filename(snapshot.at_seq);
     let temp_path = dir.join(format!("{final_name}.{temp_id}.tmp"));
@@ -196,12 +196,12 @@ fn save_to_disk(root: &Path, view: ViewRef, snapshot: StoredViewSnapshot, temp_i
     })();
     if let Err(error) = write_result {
         let _ = fs::remove_file(&temp_path);
-        return Err(format!("could not write snapshot file: {error}"));
+        return Err(text!("could not write snapshot file: {error}"));
     }
 
     if let Err(error) = fs::rename(&temp_path, &final_path) {
         let _ = fs::remove_file(&temp_path);
-        return Err(format!("could not commit snapshot file: {error}"));
+        return Err(text!("could not commit snapshot file: {error}"));
     }
 
     // Best-effort prune of older snapshots for this view version so disk usage stays bounded.

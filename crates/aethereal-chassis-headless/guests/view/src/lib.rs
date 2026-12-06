@@ -9,12 +9,11 @@
 
 extern crate alloc;
 
-use aethereal_data::{Plain, to_bytes};
+use aethereal_data::{Plain, text, to_bytes};
 use aethereal_guest_program::Doubled;
 use aethereal_mobius_journal::{Entry, Ref};
 use aethereal_mobius_program::{FaultError, decode};
 use aethereal_mobius_reactor::{Artifact, Event, OnFold, View, ViewEnv, ViewName, dispatch_fold};
-use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::hint::black_box;
@@ -95,7 +94,7 @@ impl Ledger {
 
     fn decode_snapshot(&mut self, bytes: &[u8]) -> Result<(), FaultError> {
         let state: LedgerSnapshot =
-            decode(bytes).map_err(|error| FaultError::new(format!("corrupt ledger snapshot: {error}")))?;
+            decode(bytes).map_err(|error| FaultError::new(text!("corrupt ledger snapshot: {error}")))?;
         self.total = state.total;
         self.doubled = state.doubled;
         self.bumps = state.bumps;
@@ -117,7 +116,7 @@ impl OnFold<Event<Bump>> for Ledger {
 /// Reads the result of a run of `double`, run now or reused.
 impl OnFold<Artifact<Doubled>> for Ledger {
     async fn on(&mut self, _: &Entry, result: Ref<Doubled>, env: &mut ViewEnv) -> Result<(), FaultError> {
-        let Doubled { value } = env.read(result).await.map_err(|error| FaultError::new(format!("{error}")))?;
+        let Doubled { value } = env.read(result).await.map_err(|error| FaultError::new(text!("{error}")))?;
         self.doubled = value;
         Ok(())
     }

@@ -3,7 +3,7 @@
 //! length, one that reads and sleeps on its driver's clock, and one that fetches over HTTPS with secrets it names and
 //! never sees (ADR-0064, ADR-0067).
 
-use aethereal_data::{Plain, Str};
+use aethereal_data::{Plain, Str, text};
 use aethereal_mobius_effects::https::{HttpsAuth, HttpsEnv, HttpsMethod, HttpsOutcome, HttpsRequest};
 use aethereal_mobius_journal::Ref;
 use aethereal_mobius_program::{ClockNow, ClockUntil, Env, FaultError, Program, ProgramName, Pure, Sampled};
@@ -65,7 +65,7 @@ impl Program for Double {
     type Result = Doubled;
 
     async fn run(&self, input: &Number, _: &mut Env) -> Result<Doubled, FaultError> {
-        let value = input.value.checked_mul(2).ok_or_else(|| FaultError::new("the number doubled overflows"))?;
+        let value = input.value.checked_mul(2).ok_or_else(|| FaultError::new(text!("the number doubled overflows")))?;
         Ok(Doubled { value })
     }
 }
@@ -171,8 +171,8 @@ pub const VERBOSE_BYTES: usize = 2500;
 
 /// The detail [`Verbose`] fails with: two-byte characters, [`VERBOSE_BYTES`] of them.
 #[must_use]
-pub fn verbose_detail() -> String {
-    "é".repeat(VERBOSE_BYTES / "é".len())
+pub fn verbose_detail() -> Str {
+    Str::from_owned("é".repeat(VERBOSE_BYTES / "é".len()))
 }
 
 /// Fails, saying why at length.
@@ -267,10 +267,9 @@ impl Program for HttpsProbe {
     async fn run(&self, input: &Probe, env: &mut Env<Self::Mode>) -> Result<Probed, FaultError> {
         let mut outcomes = Vec::with_capacity(input.secrets.len());
         for secret in &input.secrets {
-            let request =
-                HttpsRequest::new(HttpsMethod::Get, Str::copy_str("localhost"), Str::copy_str("/v1/messages"))
-                    .at_port(input.port)
-                    .with_auth(HttpsAuth::bearer(secret.clone()));
+            let request = HttpsRequest::new(HttpsMethod::Get, text!("localhost"), text!("/v1/messages"))
+                .at_port(input.port)
+                .with_auth(HttpsAuth::bearer(secret.clone()));
             outcomes.push(env.https_fetch(&request).await?);
         }
 

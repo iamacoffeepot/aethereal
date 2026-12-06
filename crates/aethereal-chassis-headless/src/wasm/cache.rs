@@ -1,7 +1,7 @@
 //! The modules an executor keeps compiled, by their bundle's digest: at most so many, the one used longest ago let go
 //! to make room (ADR-0064, ADR-0065).
 
-use aethereal_data::Digest;
+use aethereal_data::{Digest, Str};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::num::NonZeroUsize;
@@ -44,8 +44,8 @@ impl<C: Clone> Modules<C> {
         &self,
         digest: Digest,
         wasm: &[u8],
-        compile: impl FnOnce(&[u8]) -> Result<C, String>,
-    ) -> Result<C, String> {
+        compile: impl FnOnce(&[u8]) -> Result<C, Str>,
+    ) -> Result<C, Str> {
         loop {
             let kept = self.kept(&digest);
             if let Some(compiled) = kept {
@@ -90,8 +90,8 @@ impl<C: Clone> Modules<C> {
         &self,
         leading: Leading<'_, C>,
         wasm: &[u8],
-        compile: impl FnOnce(&[u8]) -> Result<C, String>,
-    ) -> Result<C, String> {
+        compile: impl FnOnce(&[u8]) -> Result<C, Str>,
+    ) -> Result<C, Str> {
         let answer = compile(wasm).map(|compiled| {
             // The write lock is let go at the end of the statement that takes it, so what is evicted drops outside it.
             let (kept, evicted) = self.write().insert(leading.digest, compiled);
@@ -156,7 +156,7 @@ enum Compile<C> {
 #[derive(Clone)]
 enum Ended<C> {
     /// Compiled and kept, or refused, saying why.
-    Answered(Result<C, String>),
+    Answered(Result<C, Str>),
     /// Its leader panicked: nothing was compiled, and a follower tries again.
     Panicked,
 }
@@ -194,7 +194,7 @@ struct Leading<'a, C: Clone> {
 
 impl<C: Clone> Leading<'_, C> {
     /// Ends the compile with `answer`, for every follower to share.
-    fn answer(self, answer: Result<C, String>) {
+    fn answer(self, answer: Result<C, Str>) {
         *self.slot.state() = Compile::Ended(Ended::Answered(answer));
     }
 }
@@ -275,6 +275,7 @@ impl<C: Clone> ModuleCache<C> {
 mod tests {
     use super::*;
     use crate::waiting::{self, BUDGET};
+    use aethereal_data::{Str, text};
     use std::panic::{self, AssertUnwindSafe};
     use std::thread::{self, ScopedJoinHandle};
     use wasmtime::{Engine, Module};
@@ -386,7 +387,7 @@ mod tests {
         // compile is refused, and a refusal kept, or a claim left behind, so that the bundle is never compiled again.
         let modules = Modules::new(ROOM);
         let digest = Digest::of(b"bundle");
-        let refusal = String::from("not a module");
+        let refusal = text!("not a module");
         let ran = thread::scope(|scope| {
             let jobs = (0..JOBS).map(|_| {
                 let modules = &modules;
@@ -423,7 +424,7 @@ mod tests {
             let leading = scope.spawn(move || {
                 let mut followed = false;
                 let unwound = panic::catch_unwind(AssertUnwindSafe(|| {
-                    modules.compiled(digest, b"bundle", |_| -> Result<usize, String> {
+                    modules.compiled(digest, b"bundle", |_| -> Result<usize, Str> {
                         waiting::until(BUDGET, || modules.followers(&digest) == Some(1));
                         followed = modules.followers(&digest) == Some(1);
                         panic!("the leader's compile panics");

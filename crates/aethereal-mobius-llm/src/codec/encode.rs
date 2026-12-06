@@ -2,11 +2,10 @@
 
 use super::{LinkForm, ToolEncodeError, object_fields, slot_link};
 use crate::{SlotDecl, SlotName, ToolOffer};
-use aethereal_data::{Budget, DecodeError, Json, JsonValue, SchemaNode, from_value_at, read_json, to_bytes};
+use aethereal_data::{Budget, DecodeError, Json, JsonValue, SchemaNode, Str, from_value_at, read_json, to_bytes};
 use aethereal_mobius_journal::ErasedRef;
 use aethereal_mobius_program::ProgramManifest;
 use alloc::collections::BTreeMap;
-use alloc::string::String;
 use alloc::vec::Vec;
 
 /// A program's input, written from a call's arguments and the session's slots: what `Batch::stage_erased` takes with
@@ -56,7 +55,7 @@ pub fn encode_tool_input(
         is_bound || !is_field
     });
     if let Some(member) = unknown {
-        return Err(ToolEncodeError::UnknownArgument { name: member.name.clone() });
+        return Err(ToolEncodeError::UnknownArgument { name: Str::copy_str(&member.name) });
     }
 
     let mut payload = Vec::new();
@@ -82,10 +81,10 @@ pub fn encode_tool_input(
                 payload.push(0);
                 continue;
             }
-            return Err(ToolEncodeError::MissingArgument { name: String::from(field.name.as_str()) });
+            return Err(ToolEncodeError::MissingArgument { name: field.name.clone() });
         };
         let bytes = from_value_at(schema, field.shape, &tree, value)
-            .map_err(|error| ToolEncodeError::InvalidArgument { name: String::from(field.name.as_str()), error })?;
+            .map_err(|error| ToolEncodeError::InvalidArgument { name: field.name.clone(), error })?;
         payload.extend(bytes);
     }
 

@@ -12,10 +12,9 @@
 use crate::section::Described;
 use crate::{Reactor, ReactorEnv, View, ViewEnv, ViewName};
 use aethereal_data::constant::same_text;
-use aethereal_data::{Decode, IntoKinds, Kind, KindId, KindKey, Plain};
+use aethereal_data::{Decode, IntoKinds, Kind, KindId, KindKey, Plain, text};
 use aethereal_mobius_journal::{Entry, ErasedRef, Journaled, KindSchema, Ref};
 use aethereal_mobius_program::{FaultError, Memoized, Program, ProgramName, Transition, decode};
-use alloc::format;
 use core::fmt;
 use core::future::Future;
 use core::marker::PhantomData;
@@ -282,12 +281,12 @@ impl<E: Kind + Decode<Journaled> + 'static> Deliverable for Event<E> {
             return None;
         }
         if entry.kind_id != KindId::of::<E>() {
-            return Some(Err(FaultError::new(format!("an entry of {} is of another layout", E::NAME))));
+            return Some(Err(FaultError::new(text!("an entry of {} is of another layout", E::NAME))));
         }
 
         Some(
             decode::<E>(&entry.payload)
-                .map_err(|error| FaultError::new(format!("an entry of {} does not read: {error}", E::NAME))),
+                .map_err(|error| FaultError::new(text!("an entry of {} does not read: {error}", E::NAME))),
         )
     }
 }
@@ -304,7 +303,7 @@ impl<A: Kind + 'static> Deliverable for Artifact<A> {
         Some(
             produced
                 .typed::<A>()
-                .ok_or_else(|| FaultError::new(format!("a produced artifact of {} is of another layout", A::NAME))),
+                .ok_or_else(|| FaultError::new(text!("a produced artifact of {} is of another layout", A::NAME))),
         )
     }
 }
@@ -419,7 +418,7 @@ impl ConfigForm for () {
     }
 
     fn decode_bytes(_: &[u8]) -> Result<(), FaultError> {
-        Err(FaultError::new("this reactor declares no config"))
+        Err(FaultError::new(text!("this reactor declares no config")))
     }
 }
 
@@ -432,11 +431,11 @@ impl<K: Kind + Decode<Journaled> + 'static> ConfigForm for (K,) {
     }
 
     fn decode_empty() -> Result<K, FaultError> {
-        Err(FaultError::new("reactor config artifact is missing"))
+        Err(FaultError::new(text!("reactor config artifact is missing")))
     }
 
     fn decode_bytes(bytes: &[u8]) -> Result<K, FaultError> {
-        decode::<K>(bytes).map_err(|error| FaultError::new(format!("reactor config does not decode: {error}")))
+        decode::<K>(bytes).map_err(|error| FaultError::new(text!("reactor config does not decode: {error}")))
     }
 }
 

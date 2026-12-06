@@ -15,7 +15,7 @@ mod handler;
 #[cfg(feature = "https")]
 pub use handler::{HttpsDialing, HttpsEffects, HttpsEffectsConfig, HttpsFetching};
 
-use aethereal_data::{Plain, Str};
+use aethereal_data::{Plain, Str, text};
 use aethereal_mobius_program::{Effect, EffectError, Env, ListsEffect, Sampled};
 use alloc::vec::Vec;
 use core::error::Error;
@@ -84,7 +84,7 @@ impl HttpsAuth {
     /// The secret named `secret` as a bearer token: `authorization: Bearer <secret>` (RFC 6750).
     #[must_use]
     pub fn bearer(secret: Str) -> Self {
-        Self::Header { secret, header: Str::copy_str("authorization"), prefix: Str::copy_str("Bearer ") }
+        Self::Header { secret, header: text!("authorization"), prefix: text!("Bearer ") }
     }
 
     /// The secret named `secret` as the whole value of the header `header`, as `x-api-key: <secret>`.

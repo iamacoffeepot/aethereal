@@ -2,7 +2,7 @@
 //! an executor that runs them natively, so each effect reaches the handler relayed by the driver itself (ADR-0064).
 
 use crate::https::{HttpsEnv, HttpsOutcome, HttpsRequest};
-use aethereal_data::{Digest, Kind, KindId};
+use aethereal_data::{Digest, Kind, KindId, Str, text};
 use aethereal_mobius_journal::Blob;
 use aethereal_mobius_program::section::{self, Declared};
 use aethereal_mobius_program::{
@@ -49,7 +49,7 @@ impl Program for Mislabel {
     type Result = HttpsOutcome;
 
     async fn run(&self, _: &HttpsRequest, _: &mut Env<Self::Mode>) -> Result<HttpsOutcome, FaultError> {
-        Err(FaultError::new("the executor runs it"))
+        Err(FaultError::new(text!("the executor runs it")))
     }
 }
 
@@ -123,7 +123,7 @@ struct Refused;
 
 impl Suspended for Refused {
     fn resume(self: Box<Self>, _: ResumeInput) -> ExecutionStep {
-        ExecutionStep::Fault { reason: FaultReason::Failed, detail: String::from("a refused effect was answered") }
+        ExecutionStep::Fault { reason: FaultReason::Failed, detail: text!("a refused effect was answered") }
     }
 }
 
@@ -145,7 +145,7 @@ impl CompiledProgramBundle for ReplayingBundle {
 }
 
 impl Executor for Replaying {
-    fn compile(&self, _: Digest, _: &[u8]) -> Result<ProgramBundleCode, String> {
+    fn compile(&self, _: Digest, _: &[u8]) -> Result<ProgramBundleCode, Str> {
         Ok(ProgramBundleCode::new(ReplayingBundle))
     }
 }

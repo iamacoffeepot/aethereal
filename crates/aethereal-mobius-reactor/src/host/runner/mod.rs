@@ -12,14 +12,14 @@ use super::mail::{
 use super::root::Reactors;
 use super::settings::ViewConfig;
 use super::snapshot::{ViewSnapshotLoaded, ViewSnapshotSaved};
+use crate::host::{cut, put_text};
 use crate::{Subscription, ViewFaultReason, ViewName, ViewRef};
 use aethereal_actor::guard::Parent;
 use aethereal_actor::{Answered, Beginning, Bytes, Fault, Handle, Held, Later, Level, Turn, actor};
-use aethereal_data::{Bound, Digest, Plain};
+use aethereal_data::{Bound, Digest, Plain, Str};
 use aethereal_mobius_journal::{ArtifactRead, EntriesRead, ErasedRef, Journal, Seq};
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem;
 
@@ -614,7 +614,7 @@ impl ViewRunner {
         role: Role,
         reason: ViewFaultReason,
         entry: Seq,
-        detail: &str,
+        detail: Str,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let name = self.config.name;
@@ -640,8 +640,8 @@ impl ViewRunner {
         }
 
         turn.log(Level::Warn, format_args!("the view {name} failed at entry {}: {detail}", entry.value()));
-        let cut = String::from(&detail[..detail.floor_char_boundary(most)]);
-        let Ok(detail) = turn.put_utf8_owned(cut) else {
+        let kept = cut(detail, most);
+        let Ok(detail) = put_text(&kept, turn) else {
             return Ok(());
         };
         let parent = turn.parent();

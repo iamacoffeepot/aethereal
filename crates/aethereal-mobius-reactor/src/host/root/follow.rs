@@ -7,7 +7,7 @@ use crate::host::jobs::unpack;
 use crate::host::mail::{Advance, Swap};
 use crate::{ReactorName, ReactorSet, matches_subscriptions};
 use aethereal_actor::{Answered, Fault, Level, Turn, path};
-use aethereal_data::{Kind, KindId};
+use aethereal_data::{Kind, KindId, text};
 use aethereal_mobius_journal::{EntriesRead, Entry, ErasedRef, HeadMoved, Journal, ReadArtifact, ReadEntries, Seq};
 use alloc::collections::{BTreeSet, VecDeque};
 use alloc::vec::Vec;
@@ -63,8 +63,8 @@ impl Reactors {
 
         for entry in entries {
             if entry.seq > self.cursors.cursor() {
-                let folded = self.cursors.apply(&entry).map_err(|error| alloc::format!("{error}"));
-                let folded = folded.and_then(|()| self.depths.apply(&entry).map_err(|error| alloc::format!("{error}")));
+                let folded = self.cursors.apply(&entry).map_err(|error| text!("{error}"));
+                let folded = folded.and_then(|()| self.depths.apply(&entry).map_err(|error| text!("{error}")));
                 if let Err(error) = folded {
                     turn.log(Level::Error, format_args!("the reactors cannot fold the log: {error}"));
                     return Err(Fault::new(&Unfolded { seq: self.cursors.cursor() })?);

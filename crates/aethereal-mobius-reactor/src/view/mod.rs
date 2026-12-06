@@ -8,7 +8,7 @@ pub use run::ViewRun;
 use crate::exchange::{Shared, read_batch_through, read_through};
 use crate::wire::ViewFoldResume;
 use crate::{SubscriptionSet, ViewName};
-use aethereal_data::{Bare, Decode, Encode, Kind};
+use aethereal_data::{Bare, Decode, Encode, Kind, text};
 use aethereal_mobius_journal::{Entry, ErasedRef, Journaled, Ref};
 use aethereal_mobius_program::{FaultError, FetchedBatch, ReadBatch, ReadError};
 use alloc::vec::Vec;
@@ -89,7 +89,7 @@ pub trait View: Default {
 
     /// Takes the state `bytes`, which its [`snapshot`](View::snapshot) wrote, in place of its own.
     fn restore(&mut self, _bytes: &[u8]) -> Result<(), FaultError> {
-        Err(FaultError::new("snapshots are not implemented for this view"))
+        Err(FaultError::new(text!("snapshots are not implemented for this view")))
     }
 }
 

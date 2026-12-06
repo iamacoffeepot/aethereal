@@ -75,7 +75,7 @@ fn manifest_of<I: Kind, R: Kind>() -> ProgramManifest {
     ProgramManifest {
         name: ProgramName::new("edit"),
         mode: Mode::Pure,
-        doc: String::from("Edits one file of a workspace."),
+        doc: text!("Edits one file of a workspace."),
         input: KindSchema::of::<I>(),
         result: KindSchema::of::<R>(),
         effects: Vec::new(),
@@ -208,11 +208,11 @@ fn arguments_the_model_may_not_give_are_refused() {
 
     assert_eq!(encode(&["{", valid, "}"].concat()), Ok(()));
     let bound = encode(&["{", valid, r#","workspace":"00""#, "}"].concat());
-    assert_eq!(bound, Err(ToolEncodeError::UnknownArgument { name: String::from("workspace") }));
+    assert_eq!(bound, Err(ToolEncodeError::UnknownArgument { name: text!("workspace") }));
     let unknown = encode(&["{", valid, r#","colour":1"#, "}"].concat());
-    assert_eq!(unknown, Err(ToolEncodeError::UnknownArgument { name: String::from("colour") }));
+    assert_eq!(unknown, Err(ToolEncodeError::UnknownArgument { name: text!("colour") }));
     let missing = encode(r#"{"path":"a","size":"1"}"#);
-    assert_eq!(missing, Err(ToolEncodeError::MissingArgument { name: String::from("mode") }));
+    assert_eq!(missing, Err(ToolEncodeError::MissingArgument { name: text!("mode") }));
     let invalid = encode(r#"{"path":"a","mode":"Rewrite","size":"1"}"#);
     let is_invalid = matches!(&invalid, Err(ToolEncodeError::InvalidArgument { name, .. }) if name == "mode");
     assert!(is_invalid, "{invalid:?}");

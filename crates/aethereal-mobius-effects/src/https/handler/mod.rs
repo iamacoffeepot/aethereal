@@ -12,7 +12,9 @@ mod convert;
 mod tests;
 
 use crate::https::{HttpsOutcome, HttpsRequest};
-use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Guard, Held, NativeActor, Turn, actor, path};
+use aethereal_actor::{
+    ActorRef, Answered, Beginning, Fault, Guard, Held, NativeActor, Refused, Turn, Utf8, actor, path,
+};
 use aethereal_data::{Bound, KindId, Plain};
 use aethereal_http::{Client, Connect, Connected, Fetch, Fetched, Http, Outgoing, SecretAuth};
 use aethereal_mobius_program::{
@@ -220,7 +222,7 @@ impl HttpsEffects {
 
     /// Refuses the effect asked in this turn, as `detail` says: the run fails as a disallowed effect.
     fn denied<G: Guard<Self>>(detail: &str, turn: &mut Turn<'_, Self, G>) -> aethereal_actor::Reply<EffectHandled> {
-        let Ok(detail) = turn.put_utf8_owned(String::from(detail)) else {
+        let Ok(detail) = Self::put_detail(detail, turn) else {
             return Self::let_go(turn);
         };
 
@@ -229,11 +231,20 @@ impl HttpsEffects {
 
     /// Fails the effect asked in this turn, as `detail` says: the run fails.
     fn failed<G: Guard<Self>>(detail: &str, turn: &mut Turn<'_, Self, G>) -> aethereal_actor::Reply<EffectHandled> {
-        let Ok(detail) = turn.put_utf8_owned(String::from(detail)) else {
+        let Ok(detail) = Self::put_detail(detail, turn) else {
             return Self::let_go(turn);
         };
 
         aethereal_actor::Reply::Now(EffectHandled::Failed { detail })
+    }
+
+    /// `detail` put as a [`Utf8`] blob, written once into a buffer of the actor's pool.
+    fn put_detail<G: Guard<Self>>(detail: &str, turn: &mut Turn<'_, Self, G>) -> Result<Utf8, Refused> {
+        let (doing, pool) = turn.split();
+        let mut buffer = pool.utf8(detail.len());
+        buffer.push_str(detail);
+
+        doing.put_utf8(buffer)
     }
 
     /// Lets the effect asked in this turn go unanswered, as the engine has no room for what would answer it: the

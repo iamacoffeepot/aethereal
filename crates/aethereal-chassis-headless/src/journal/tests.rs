@@ -2,7 +2,7 @@
 #![allow(clippy::disallowed_methods, reason = "a test makes and reads back its directory, outside the engine")]
 
 use super::*;
-use aethereal_data::{Plain, to_bytes};
+use aethereal_data::{Plain, text, to_bytes};
 use aethereal_mobius_journal::{Batch, Blob, Cause, Decision, ErasedRef, Found, Ref, Text, Unkept};
 use std::error::Error;
 use std::{env, fs, process};
@@ -62,7 +62,7 @@ impl Graph {
         let mut batch = Batch::new();
         let blob = batch.stage(&Blob(vec![1, 2, 3]))?;
         let other = batch.stage(&Blob(vec![4]))?;
-        let notes = vec![batch.stage(&Text(String::from("b")))?, batch.stage(&Text(String::from("a")))?];
+        let notes = vec![batch.stage(&Text(text!("b")))?, batch.stage(&Text(text!("a")))?];
         let shelf_cites = vec![blob.erase(), notes[0].erase(), notes[1].erase(), other.erase()];
         let shelf = to_bytes(&Shelf { blob, notes, erased: other.erase() })?;
         let shelf = batch.stage_erased(KindSchema::of::<Shelf>(), shelf, shelf_cites.clone())?;
@@ -101,7 +101,7 @@ fn an_artifact_graph_cites_in_order_after_the_vault_reopens() -> Result<(), Box<
     let _ = fs::remove_dir_all(&root);
     let settings = JournalSettings { root: root.display().to_string(), ..JournalSettings::default() };
     let graph = Graph::new()?;
-    let text = to_bytes(&Text(String::from("staged")))?;
+    let text = to_bytes(&Text(text!("staged")))?;
     let (library, shelf, leaf) = (graph.library, graph.shelf, graph.leaf);
 
     let vault = JournalDirectory::new(&settings);

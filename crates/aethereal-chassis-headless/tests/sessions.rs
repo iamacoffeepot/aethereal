@@ -1431,7 +1431,7 @@ fn a_container_that_ends_by_itself_leaves_its_session_lost_until_it_wakes_to_the
     // written after the line that woke it, on its stdin or in its transcript, so Claude carries on before it is told
     // its last turn and its tree may have been cut short.
     let mut daemon = Daemon::new("lost");
-    let settings = SessionsSettings { lost: Str::copy_str(LOST), ..daemon.sessions(4, 3600) };
+    let settings = SessionsSettings { lost: Str::from_static(LOST), ..daemon.sessions(4, 3600) };
     let mut harness = hub(&daemon, settings)?;
     let session = open(&mut harness, &mut daemon, "lost")?;
     let first = daemon.claude(0);
@@ -1467,7 +1467,7 @@ fn a_container_that_ends_by_itself_leaves_its_session_lost_until_it_wakes_to_the
     assert_eq!(
         said,
         [
-            Entry::Said { by: Speaker::Hub, text: Str::copy_str(LOST) },
+            Entry::Said { by: Speaker::Hub, text: Str::from_static(LOST) },
             Entry::Said { by: Speaker::Caller, text: text!("back again") },
         ]
     );
@@ -1612,7 +1612,7 @@ fn a_bootstrap_container_that_exits_with_any_other_code_is_a_failed_start_holdin
     // its lines dropped, written after the line that starts the next run, out of order, or noted again; and a start
     // that is tried again by itself.
     let mut daemon = Daemon::new("unbootstrapped");
-    let settings = SessionsSettings { lost: Str::copy_str(LOST), ..daemon.sessions(4, 3600) };
+    let settings = SessionsSettings { lost: Str::from_static(LOST), ..daemon.sessions(4, 3600) };
     let mut harness = hub(&daemon, settings)?;
     daemon.bootstraps = Bootstraps::Running;
     order(&mut harness, &Order::New(NewSession { name: text!("unbootstrapped"), effort: None }))?;
@@ -1684,7 +1684,7 @@ fn a_lost_session_whose_wake_fails_its_bootstrap_is_told_once_at_the_next_wake()
     // last turn may have been cut short; and the line written twice, as the session is still taken as lost and given
     // another.
     let mut daemon = Daemon::new("lost-unbootstrapped");
-    let settings = SessionsSettings { lost: Str::copy_str(LOST), ..daemon.sessions(4, 3600) };
+    let settings = SessionsSettings { lost: Str::from_static(LOST), ..daemon.sessions(4, 3600) };
     let mut harness = hub(&daemon, settings)?;
     let session = open(&mut harness, &mut daemon, "lost-unbootstrapped")?;
     let first = daemon.claude(0);
@@ -1705,7 +1705,7 @@ fn a_lost_session_whose_wake_fails_its_bootstrap_is_told_once_at_the_next_wake()
     until(&mut harness, &mut daemon, |_, daemon| daemon.claudes() == 2);
     let third = daemon.claude(1);
     let written = stdin(&mut harness, &mut daemon, &third, 3);
-    let lost = Entry::Said { by: Speaker::Hub, text: Str::copy_str(LOST) };
+    let lost = Entry::Said { by: Speaker::Hub, text: Str::from_static(LOST) };
 
     assert_eq!(written, [user_message(LOST), user_message("back again"), user_message("third time")]);
     assert_eq!(
@@ -1805,7 +1805,7 @@ fn a_claude_code_container_that_ends_by_itself_is_lost_whatever_its_code() -> Re
     // lost, so the owner is not told its last turn may have been cut short; the hub's line to it never written; and
     // the lines it read written again to its next container, so Claude answers them twice.
     let mut daemon = Daemon::new("printed");
-    let settings = SessionsSettings { lost: Str::copy_str(LOST), ..daemon.sessions(4, 3600) };
+    let settings = SessionsSettings { lost: Str::from_static(LOST), ..daemon.sessions(4, 3600) };
     let mut harness = hub(&daemon, settings)?;
     let session = open(&mut harness, &mut daemon, "printed")?;
     let first = daemon.claude(0);

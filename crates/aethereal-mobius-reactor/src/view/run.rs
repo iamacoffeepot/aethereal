@@ -7,13 +7,11 @@
 use crate::exchange::{Exchange, Shared, from_bare, shared, take, to_bare};
 use crate::wire::{ViewFoldResume, ViewFoldStep, ViewQueryReply};
 use crate::{SubscriptionSet, View, ViewEnv, matches_subscriptions};
-use aethereal_data::{Kind, KindId, KindName};
+use aethereal_data::{Kind, KindId, KindName, Str, text};
 use aethereal_mobius_journal::{Entry, ErasedRef, Seq};
 use aethereal_mobius_program::FaultError;
 use alloc::boxed::Box;
-use alloc::format;
 use alloc::rc::Rc;
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::Cell;
 use core::future::Future;
@@ -124,9 +122,9 @@ impl ViewRun {
             State::Ready(view) => view,
             folding @ State::Folding { .. } => {
                 self.state = folding;
-                return refused(Seq::ZERO, "a fold is suspended, so another does not start");
+                return refused(Seq::ZERO, text!("a fold is suspended, so another does not start"));
             }
-            State::Broken => return refused(Seq::ZERO, "the view faulted, so it folds nothing more"),
+            State::Broken => return refused(Seq::ZERO, text!("the view faulted, so it folds nothing more")),
         };
         let exchange = shared();
         let entry = Rc::new(Cell::new(Seq::ZERO));
@@ -140,7 +138,7 @@ impl ViewRun {
     /// its next step.
     pub fn resume(&mut self, input: ViewFoldResume) -> ViewFoldStep {
         let State::Folding { exchange, .. } = &self.state else {
-            return refused(Seq::ZERO, "no fold is suspended to resume");
+            return refused(Seq::ZERO, text!("no fold is suspended to resume"));
         };
         *exchange.borrow_mut() = Exchange::Answered(input);
 
@@ -153,8 +151,8 @@ impl ViewRun {
     pub fn query(&self, query: &[u8]) -> ViewQueryReply {
         match &self.state {
             State::Ready(view) => view.query(query),
-            State::Folding { .. } => ViewQueryReply::Fault(String::from("the view is part-way through a fold")),
-            State::Broken => ViewQueryReply::Fault(String::from("the view faulted, so it answers nothing")),
+            State::Folding { .. } => ViewQueryReply::Fault(text!("the view is part-way through a fold")),
+            State::Broken => ViewQueryReply::Fault(text!("the view faulted, so it answers nothing")),
         }
     }
 
@@ -172,8 +170,8 @@ impl ViewRun {
     pub fn restore(&mut self, bytes: &[u8]) -> Result<(), FaultError> {
         match &mut self.state {
             State::Ready(view) => view.restore(bytes),
-            State::Folding { .. } => Err(FaultError::new("the view is part-way through a fold")),
-            State::Broken => Err(FaultError::new("the view faulted, so it restores nothing")),
+            State::Folding { .. } => Err(FaultError::new(text!("the view is part-way through a fold"))),
+            State::Broken => Err(FaultError::new(text!("the view faulted, so it restores nothing"))),
         }
     }
 
@@ -181,7 +179,7 @@ impl ViewRun {
     /// ended, after which the view is at rest, or broken.
     fn drive(&mut self) -> ViewFoldStep {
         let State::Folding { future, exchange, entry } = &mut self.state else {
-            return refused(Seq::ZERO, "no fold is suspended to poll");
+            return refused(Seq::ZERO, text!("no fold is suspended to poll"));
         };
         let polled = future.as_mut().poll(&mut Context::from_waker(Waker::noop()));
         let at = entry.get();
@@ -189,10 +187,12 @@ impl ViewRun {
             (Poll::Pending, Exchange::Asking(targets)) => return ViewFoldStep::Read(targets),
             (Poll::Ready(Folded { view, outcome: Ok(()) }), _) => (State::Ready(view), ViewFoldStep::Done),
             (Poll::Ready(Folded { outcome: Err((entry, error)), .. }), _) => {
-                (State::Broken, ViewFoldStep::Fault { entry, detail: error.detail().into() })
+                (State::Broken, ViewFoldStep::Fault { entry, detail: error.detail().clone() })
             }
             // A fold that waits on what it did not ask its environment for waits for ever: nothing else resumes it.
-            (Poll::Pending, _) => (State::Broken, refused(at, "the view awaited something other than its reads")),
+            (Poll::Pending, _) => {
+                (State::Broken, refused(at, text!("the view awaited something other than its reads")))
+            }
         };
         self.state = state;
 
@@ -201,8 +201,8 @@ impl ViewRun {
 }
 
 /// The step that refuses a fold, on the entry at `entry`, saying why.
-fn refused(entry: Seq, detail: &str) -> ViewFoldStep {
-    ViewFoldStep::Fault { entry, detail: String::from(detail) }
+fn refused(entry: Seq, detail: Str) -> ViewFoldStep {
+    ViewFoldStep::Fault { entry, detail }
 }
 
 /// A view, its type erased: what its runner folds, queries, and snapshots through, by bytes.
@@ -242,9 +242,9 @@ impl<V: View + 'static> Materialized for Materializing<V> {
 
     fn query(&self, query: &[u8]) -> ViewQueryReply {
         let answer = from_bare::<V::Query>(query)
-            .map_err(|error| format!("the query is not a {}: {error}", KindName::of::<V::Query>()))
-            .and_then(|query| self.0.query(&query).map_err(|error| String::from(error.detail())))
-            .and_then(|answer| to_bare(&answer).map_err(|error| format!("the answer does not encode: {error}")));
+            .map_err(|error| text!("the query is not a {}: {error}", KindName::of::<V::Query>()))
+            .and_then(|query| self.0.query(&query).map_err(|error| error.detail().clone()))
+            .and_then(|answer| to_bare(&answer).map_err(|error| text!("the answer does not encode: {error}")));
         match answer {
             Ok(payload) => {
                 ViewQueryReply::Answer { kind_key: V::Answer::KEY, kind_id: KindId::of::<V::Answer>(), payload }
@@ -335,7 +335,7 @@ mod tests {
         assert!(matches!(run.resume(handed(&[4])), ViewFoldStep::Read(_)));
         assert!(matches!(run.resume(ViewFoldResume::Artifacts(vec![Some(plain(&bad))])), ViewFoldStep::Read(_)));
         let step = run.resume(handed(&[0]));
-        assert_eq!(step, ViewFoldStep::Fault { entry: Seq::new(2), detail: String::from("a note of nothing") });
+        assert_eq!(step, ViewFoldStep::Fault { entry: Seq::new(2), detail: text!("a note of nothing") });
         assert!(matches!(totals(&run), ViewQueryReply::Fault(_)));
         assert!(matches!(run.fold_batch(vec![posted(3, &good)]), ViewFoldStep::Fault { .. }));
     }
@@ -381,7 +381,7 @@ mod tests {
 
             async fn fold(&mut self, entry: &Entry, env: &mut ViewEnv) -> Result<(), FaultError> {
                 let _ = env.read_batch(ReadBatch::new()).await;
-                let ev = decode::<MixedPosted>(&entry.payload).map_err(|_| FaultError::new("bad event"))?;
+                let ev = decode::<MixedPosted>(&entry.payload).map_err(|_| FaultError::new(text!("bad event")))?;
                 let mut batch = ReadBatch::new();
                 let tag_slot = batch.add(ev.tag);
                 let notes_slice = batch.add_all(&ev.notes);

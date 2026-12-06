@@ -3,8 +3,7 @@
 use crate::actor::vault::Kept;
 use crate::{Blob, KindSchema, Ref, StagePayload, Staged, Text, Vault};
 use aethereal_actor::{Fault, Job, Runner, Running};
-use aethereal_data::{Bound, Kind, Plain, to_bytes};
-use alloc::string::String;
+use aethereal_data::{Bound, Kind, Plain, Str, to_bytes};
 
 /// Keeps `payload` as a [`Blob`] or a [`Text`] in the host's vault. Private to this crate, so the kind an artifact is
 /// kept as is always the one its payload is written in.
@@ -40,7 +39,7 @@ impl Job for Keep {
                 keep(vault, &Blob(job.read(bytes).to_vec()), recorded_at_millis, most_artifact_bytes).await
             }
             StagePayload::Utf8(text) => {
-                keep(vault, &Text(String::from(job.read_utf8(text))), recorded_at_millis, most_artifact_bytes).await
+                keep(vault, &Text(Str::copy_str(job.read_utf8(text))), recorded_at_millis, most_artifact_bytes).await
             }
         };
 

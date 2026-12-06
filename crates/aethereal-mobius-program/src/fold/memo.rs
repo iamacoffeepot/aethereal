@@ -68,8 +68,8 @@ mod tests {
     use super::*;
     use crate::samples::{Doubled, entry, number, program};
     use crate::{Fault, FaultReason, Memoized, Requested};
+    use aethereal_data::text;
     use aethereal_mobius_journal::Cause;
-    use alloc::string::String;
 
     /// A request of `program` on `input` at `seq`, then what answered it.
     fn requested(seq: u64, program: ProgramRef, input: ErasedRef) -> Entry {
@@ -116,8 +116,7 @@ mod tests {
         // Catches a memo that keeps a failed run, so it is never run again, or a reuse as a run of its own.
         let doubling = program("double");
         let two = number(2);
-        let fault =
-            Fault { program: doubling, input: two, reason: FaultReason::OutOfFuel, detail: String::from("fuel") };
+        let fault = Fault { program: doubling, input: two, reason: FaultReason::OutOfFuel, detail: text!("fuel") };
         let memoized = Memoized { program: doubling, input: two, result: number(4), of: Seq::new(1) };
         let memo = folded(&[
             requested(1, doubling, two),

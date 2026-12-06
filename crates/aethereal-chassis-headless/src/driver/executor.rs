@@ -5,7 +5,7 @@
 use super::bundle::compile;
 use super::run::{Entry, WasmRun};
 use crate::wasm::{Allocation, Modules, Unstarted, engine, memory_bound, wasm_stack_bound};
-use aethereal_data::Digest;
+use aethereal_data::{Digest, Str};
 use aethereal_mobius_program::{
     CompiledProgramBundle, DriverSettings, ExecutionLimits, ExecutionStep, Executor, ProgramBundleCode, StartRequest,
 };
@@ -65,7 +65,7 @@ impl WasmExecutor {
 }
 
 impl Executor for WasmExecutor {
-    fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<ProgramBundleCode, String> {
+    fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<ProgramBundleCode, Str> {
         let module = self.modules.compiled(bundle_digest, bundle_wasm, |wasm| compile(&self.engine, wasm))?;
 
         Ok(ProgramBundleCode::new(WasmBundle {
