@@ -1,11 +1,11 @@
-//! The validated, bounded identifiers of sessions, tools, slots, and fields (ADR-0069, §3).
+//! The validated, bounded identifiers of sessions, tools, slots, fields, and agent profiles (ADR-0069, §3).
 //!
 //! Each is a [`BoundedStr`] (ADR-0062), checked where it is made and where it is read, never repaired: text that does
 //! not conform is refused whole.
 
 use aethereal_data::{
-    Boundary, BoundedStr, Decode, DecodeError, Element, Encode, EncodeError, Key, Plain, Reader, Schema, Shape, Str,
-    Writer,
+    Boundary, BoundedStr, Decode, DecodeError, Element, Encode, EncodeError, Key, Kind, KindName, Plain, Reader,
+    Schema, Shape, Str, Writer,
 };
 use core::borrow::Borrow;
 use core::error::Error;
@@ -89,6 +89,12 @@ const fn is_tool_character(at: usize, character: char) -> bool {
     let is_tail = character.is_ascii_digit() || character == '-';
 
     is_word || (at > 0 && is_tail)
+}
+
+/// Whether `character` may stand in an agent profile's name: `[A-Za-z0-9_-]`, so the name is a key into the host's
+/// configuration and never a path, an option, or a command.
+const fn is_profile_character(_: usize, character: char) -> bool {
+    character.is_ascii_alphanumeric() || character == '_' || character == '-'
 }
 
 /// Writes an identifier: a [`BoundedStr`] of `$most` bytes whose every character `$allowed` admits.
@@ -222,6 +228,21 @@ identifier!(
     |_, character: char| !character.is_ascii_control()
 );
 
+identifier!(
+    /// The logical name of an external agent profile the host configures, such as `claude` or `agy`: 1 to 64 ASCII
+    /// bytes of `[A-Za-z0-9_-]` (ADR-0069). A session names the profile, and the host alone knows what it runs, so a
+    /// session written by a guest can choose among the agents the host allows, never name a path or a command.
+    AgentProfileName,
+    64,
+    is_profile_character
+);
+
+/// A kind of its own, so a guest's configuration or query can hold a profile's name as a value: keyed by its id, as
+/// every hand-written kind is.
+impl Kind for AgentProfileName {
+    const NAME: KindName = KindName::new("mobius.llm.agent_profile_name");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,6 +290,27 @@ mod tests {
         assert_eq!(FieldName::parse("a\u{7f}"), Err(IdError::Character { at: 1, character: '\u{7f}' }));
         assert!(FieldName::parse("a b").is_ok());
         assert!(SlotName::parse("w\u{f6}rkspace").is_ok());
+    }
+
+    #[test]
+    fn agent_profiles_are_plain_keys_never_paths_or_commands() {
+        // Catches a path's separator or dot, a shell's space or metacharacter, or non-ASCII text that looks like an
+        // allowed name let into a profile's name, which the host only ever looks up.
+        for text in ["claude", "agy", "Claude-Code_2", "-", "9"] {
+            assert!(AgentProfileName::parse(text).is_ok(), "{text:?}");
+        }
+        assert_eq!(AgentProfileName::parse("../bin"), Err(IdError::Character { at: 0, character: '.' }));
+        assert_eq!(AgentProfileName::parse("/usr/bin/sh"), Err(IdError::Character { at: 0, character: '/' }));
+        assert_eq!(AgentProfileName::parse("claude --yolo"), Err(IdError::Character { at: 6, character: ' ' }));
+        assert_eq!(AgentProfileName::parse("a;rm"), Err(IdError::Character { at: 1, character: ';' }));
+        assert_eq!(AgentProfileName::parse("cl\u{e1}ude"), Err(IdError::Character { at: 2, character: '\u{e1}' }));
+        assert_eq!(AgentProfileName::parse(""), Err(IdError::Empty));
+        assert_eq!(AgentProfileName::parse(&"a".repeat(65)), Err(IdError::TooLong { length: 65, most: 64 }));
+        let refused = DecodeError::Refused {
+            name: "AgentProfileName",
+            rule: IdError::Character { at: 0, character: '/' }.rule(),
+        };
+        assert_eq!(decoded::<AgentProfileName>("/bin/sh"), Err(refused));
     }
 
     #[test]

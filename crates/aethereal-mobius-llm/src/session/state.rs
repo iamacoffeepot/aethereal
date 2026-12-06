@@ -1,17 +1,20 @@
 //! One session's state, folded from its events (ADR-0069, §6): what [`SessionView`](super::SessionView) keeps of each
 //! session and answers with, and what [`SessionReactor`](super::SessionReactor) applies the events it emits to, so
 //! what it decides next is what the view will hold once they are committed.
+//!
+//! A session a provider program drives moves through its provider's turns and its tools' waves. One an external agent
+//! drives runs each prompt as one external turn, which its host records as tool calls settled and the turn completed;
+//! every other progress event is the provider loop's, and finds it in no phase that takes it.
 
 use crate::contract::content::{ContentBlock, MediaRef, Message, Role};
-use crate::contract::turn::LlmTurnInput;
 use crate::contract::usage::TokenUsage;
 use crate::event::control::{SessionCancelled, SessionCompacted, SessionOpened, UserPrompted};
 use crate::event::progress::{
     LlmTurnDispatched, LlmTurnReceived, PauseReason, SessionFaulted, SessionPaused, ToolCallSettled,
     ToolWaveDispatched, TurnCompleted,
 };
-use crate::{SlotDecl, SlotName, ToolDeclaration, ToolName, ToolOffer, plan_waves};
-use aethereal_data::{Json, Plain, Str};
+use crate::{ProgramDriver, SessionDriver, SlotDecl, SlotName, ToolName, ToolOffer, plan_waves};
+use aethereal_data::{Budget, Json, Plain, Str};
 use aethereal_mobius_journal::{ErasedRef, Seq};
 use aethereal_mobius_program::{Fault, Memoized, ProgramRef, Transition};
 use alloc::collections::BTreeMap;
@@ -23,6 +26,11 @@ const NOT_RUN: &str = "not run: the prompt reached the most turns the session al
 /// What a call is told that has no result when its turn's results are gathered, which a session's own events never
 /// leave: the message is whole either way.
 const NO_RESULT: &str = "the call has no result";
+/// The arguments an external agent's call is recorded with: the agent keeps its own, and its host records the call's
+/// result alone.
+const NO_ARGUMENTS: &str = "{}";
+/// The most bytes reading [`NO_ARGUMENTS`] holds.
+const NO_ARGUMENTS_BUDGET_BYTES: usize = 64;
 
 /// What a session is doing.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -48,6 +56,12 @@ pub enum SessionStatus {
         turn_index: u32,
         /// The wave running.
         wave_index: u32,
+    },
+    /// The prompt taken at `trigger` is with the external agent driving the session, whose host records its tool calls
+    /// and its end.
+    RunningExternal {
+        /// The prompt's entry.
+        trigger: Seq,
     },
     /// The provider refused for now: it waits for a retry or a compaction.
     Paused(PauseReason),
@@ -296,6 +310,7 @@ enum Phase {
     Dispatching { turn_index: u32, trigger: Seq },
     WaitingProvider { turn_index: u32 },
     RunningTools(ToolRound),
+    RunningExternal { trigger: Seq },
     Paused(PauseReason),
     Cancelled { reason: Str },
     Faulted { detail: Str },
@@ -376,6 +391,7 @@ impl SessionState {
             Phase::RunningTools(round) => {
                 SessionStatus::RunningTools { turn_index: round.turn_index, wave_index: round.wave_index }
             }
+            Phase::RunningExternal { trigger } => SessionStatus::RunningExternal { trigger: *trigger },
             Phase::Paused(reason) => SessionStatus::Paused(reason.clone()),
             Phase::Cancelled { reason } => SessionStatus::Cancelled { reason: reason.clone() },
             Phase::Faulted { detail } => SessionStatus::Faulted { detail: detail.clone() },
@@ -421,10 +437,14 @@ impl SessionState {
         self.turns_completed
     }
 
-    /// Whether the prompt has taken the most turns the session allows.
+    /// Whether the prompt has taken the most turns the session's provider loop allows: never, when an external agent
+    /// keeps its own loop.
     #[must_use]
     pub const fn is_out_of_turns(&self) -> bool {
-        self.turns_in_prompt >= self.opened.max_turns_per_prompt
+        match &self.opened.driver {
+            SessionDriver::Program(driver) => self.turns_in_prompt >= driver.max_turns_per_prompt,
+            SessionDriver::Acp(_) => false,
+        }
     }
 
     /// Whether the reaction to the entry at `trigger` is the one to ask the provider for a turn.
@@ -475,32 +495,16 @@ impl SessionState {
         messages
     }
 
-    /// The provider's input for the next turn: the session's settings, `messages`, and `tools`.
+    /// The provider loop driving it: none when an external agent does.
     #[must_use]
-    pub fn turn_input(&self, messages: Vec<Message>, tools: Vec<ToolDeclaration>) -> LlmTurnInput {
-        let opened = &self.opened;
-
-        LlmTurnInput {
-            model: opened.model.clone(),
-            system: opened.system.clone(),
-            messages,
-            tools,
-            tool_choice: opened.tool_choice.clone(),
-            output_schema: opened.output_schema.clone(),
-            max_tokens: opened.max_tokens,
-            thinking: opened.thinking,
-            cache_policy: opened.cache_policy,
-            sampling: opened.sampling.clone(),
-            endpoint: opened.endpoint.clone(),
-            auth: opened.auth.clone(),
-            provider_options: opened.provider_options.clone(),
-        }
+    pub const fn program(&self) -> Option<&ProgramDriver> {
+        self.opened.program()
     }
 
-    /// The provider program.
+    /// The provider program: none when an external agent drives the session.
     #[must_use]
-    pub const fn provider(&self) -> ProgramRef {
-        self.opened.provider
+    pub fn provider(&self) -> Option<ProgramRef> {
+        self.program().map(|driver| driver.provider)
     }
 
     /// The offer of the tool `name`.
@@ -527,7 +531,8 @@ impl SessionState {
     }
 
     /// Folds the prompt at `at`: taken only while idle, as the start of a prompt the reaction to `at` asks the provider
-    /// for; a prompt while the session is busy, paused, or ended is not taken. Answers whether it was.
+    /// for, or the external agent driving the session takes; a prompt while the session is busy, paused, or ended is
+    /// not taken. Answers whether it was.
     pub fn prompted(&mut self, at: Seq, prompted: &UserPrompted) -> bool {
         if self.phase != Phase::Idle {
             return false;
@@ -538,7 +543,10 @@ impl SessionState {
         content.extend(prompted.attachments.iter().copied().map(ContentBlock::Media));
         self.prompt.push(Said { at, message: Message { role: Role::User, content } });
         self.turns_in_prompt = 0;
-        self.phase = Phase::Dispatching { turn_index: self.turns_completed, trigger: at };
+        self.phase = match &self.opened.driver {
+            SessionDriver::Program(_) => Phase::Dispatching { turn_index: self.turns_completed, trigger: at },
+            SessionDriver::Acp(_) => Phase::RunningExternal { trigger: at },
+        };
 
         true
     }
@@ -676,8 +684,14 @@ impl SessionState {
     }
 
     /// Folds a call's settlement: its result kept for the model, and the slots it fills filled. Answers the entry the
-    /// call was requested at, when it was a call of the running wave.
-    pub fn call_settled(&mut self, settled: &ToolCallSettled) -> Option<Seq> {
+    /// call was requested at, when it was a call of the running wave. A call an external agent made, while its prompt
+    /// runs, is added to the transcript whole, the call and its result, as a provider's calls are.
+    pub fn call_settled(&mut self, at: Seq, settled: &ToolCallSettled) -> Option<Seq> {
+        if let Phase::RunningExternal { .. } = self.phase {
+            self.external_call_settled(at, settled);
+            return None;
+        }
+
         let Phase::RunningTools(round) = &mut self.phase else {
             return None;
         };
@@ -693,13 +707,36 @@ impl SessionState {
             is_error: settled.is_error,
         };
         round.results.insert(index, outcome);
-        for (name, reference) in &settled.slot_updates {
+        self.fill(&settled.slot_updates);
+
+        request
+    }
+
+    /// Folds the settlement at `at` of a call the external agent made: the call, as the agent's, and its result, as the
+    /// user's answer, added to the transcript, and the slots it fills filled.
+    fn external_call_settled(&mut self, at: Seq, settled: &ToolCallSettled) {
+        self.fill(&settled.slot_updates);
+        let Ok(input) = Json::parse(NO_ARGUMENTS, &mut Budget::new(NO_ARGUMENTS_BUDGET_BYTES)) else {
+            return;
+        };
+        let call = ContentBlock::ToolUse { id: settled.tool_use_id.clone(), name: settled.tool_name.clone(), input };
+        let result = ContentBlock::ToolResult {
+            tool_use_id: settled.tool_use_id.clone(),
+            content: settled.content.clone(),
+            attachments: settled.attachments.clone(),
+            is_error: settled.is_error,
+        };
+        self.prompt.push(Said { at, message: Message { role: Role::Assistant, content: Vec::from([call]) } });
+        self.prompt.push(Said { at, message: Message { role: Role::User, content: Vec::from([result]) } });
+    }
+
+    /// Fills each slot `updates` names that the session declares with what it names.
+    fn fill(&mut self, updates: &BTreeMap<SlotName, ErasedRef>) {
+        for (name, reference) in updates {
             if let Some(slot) = self.slots.get_mut(name) {
                 *slot = SlotDecl::Filled(*reference);
             }
         }
-
-        request
     }
 
     /// Folds the session's pause, while the provider was asked for a turn.
@@ -723,17 +760,30 @@ impl SessionState {
         }
     }
 
-    /// Folds the end of a prompt's turns: idle again, any call a turn limit left unrun answered as such at the head of
-    /// the next prompt, so every call in the prompt is answered.
-    pub fn turn_completed(&mut self, _: &TurnCompleted) {
-        if self.is_ended() {
-            return;
-        }
-
-        if let Phase::RunningTools(round) = &self.phase {
-            self.unanswered = round.result_blocks(NOT_RUN);
+    /// Folds the end at `at` of a prompt's turns: idle again, any call a turn limit left unrun answered as such at the
+    /// head of the next prompt, so every call in the prompt is answered. The end of an external agent's prompt is taken
+    /// only while it runs, as the agent's one turn: its last text added to the transcript, and its slots as they end.
+    pub fn turn_completed(&mut self, at: Seq, completed: &TurnCompleted) {
+        match &self.phase {
+            Phase::Cancelled { .. } | Phase::Faulted { .. } => return,
+            Phase::RunningExternal { .. } => self.external_turn_completed(at, completed),
+            Phase::RunningTools(round) => self.unanswered = round.result_blocks(NOT_RUN),
+            Phase::Idle | Phase::Dispatching { .. } | Phase::WaitingProvider { .. } | Phase::Paused(_) => {}
         }
         self.phase = Phase::Idle;
+    }
+
+    /// Folds the end at `at` of the external agent's turn: its text, when it wrote any, added as its message, its slots
+    /// filled as they end, and its turn counted.
+    fn external_turn_completed(&mut self, at: Seq, completed: &TurnCompleted) {
+        if !completed.assistant_text.is_empty() {
+            let content = Vec::from([ContentBlock::Text(completed.assistant_text.clone())]);
+            self.prompt.push(Said { at, message: Message { role: Role::Assistant, content } });
+        }
+        self.fill(&completed.slots);
+        self.turns_completed = self.turns_completed.saturating_add(1);
+        self.turns_in_prompt = self.turns_in_prompt.saturating_add(1);
+        self.last_turn = LastTurn::Received(None);
     }
 
     /// Folds a compaction: the messages added through `through_seq` replaced by the summary, while the session is idle
@@ -753,5 +803,119 @@ impl SessionState {
     #[must_use]
     pub const fn is_ended(&self) -> bool {
         matches!(self.phase, Phase::Cancelled { .. } | Phase::Faulted { .. })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::samples::{program, slot, tool};
+    use crate::{
+        AgentProfileName, LlmTurnResult, SessionBuilder, SessionId, StopReason, ToolCallDispatch, TurnStopReason,
+    };
+    use aethereal_data::{Encode, Kind, text};
+    use aethereal_mobius_journal::{Batch, Blob, Journaled, Ref};
+
+    /// The artifact a batch stages for `value`.
+    fn staged<K: Kind + Encode<Journaled>>(value: &K) -> Ref<K> {
+        let Ok(reference) = Batch::new().stage(value) else {
+            panic!("the value stages");
+        };
+        reference
+    }
+
+    /// A session `s` an external agent drives, with a `note` slot.
+    fn agent_session() -> SessionState {
+        let (Ok(id), Ok(agent)) = (SessionId::parse("s"), AgentProfileName::parse("claude")) else {
+            panic!("the session's identifier and the agent's profile are names");
+        };
+        let mut builder = SessionBuilder::acp(id, agent, Str::empty());
+        let Ok(_) = builder.slot(slot("note"), staged(&Blob(b"note".to_vec()))) else {
+            panic!("the slot is declared");
+        };
+        SessionState::opened(builder.build())
+    }
+
+    /// Folds into `state` every event of the provider loop, as the loop would emit them.
+    fn fold_provider_loop(state: &mut SessionState) {
+        let Ok(id) = SessionId::parse("s") else {
+            panic!("`s` is a session's identifier");
+        };
+        let provider = SessionBuilder::new(id.clone(), program(), text!("model"), Str::empty()).build();
+        let Some(driver) = provider.program() else {
+            panic!("a provider drives the session built with one");
+        };
+        let input = staged(&driver.turn_input(Str::empty(), Vec::new(), Vec::new()));
+        let Ok(arguments) = Json::parse("{}", &mut Budget::new(64)) else {
+            panic!("`{{}}` is JSON");
+        };
+        let call = ContentBlock::ToolUse { id: text!("call-1"), name: tool("edit"), input: arguments };
+        let assistant_message = Message { role: Role::Assistant, content: Vec::from([call]) };
+        let result = LlmTurnResult::Completed {
+            assistant_message: assistant_message.clone(),
+            stop_reason: StopReason::ToolUse,
+            usage: None,
+        };
+        let received = LlmTurnReceived {
+            session: id.clone(),
+            turn_index: 0,
+            result: staged(&result),
+            assistant_message,
+            stop_reason: StopReason::ToolUse,
+            usage: None,
+        };
+        let wave = ToolWaveDispatched {
+            session: id.clone(),
+            turn_index: 0,
+            wave_index: 0,
+            calls: Vec::from([ToolCallDispatch { tool_use_id: text!("call-1"), tool_name: tool("edit") }]),
+            immediate_errors: Vec::new(),
+        };
+        let reason = PauseReason::RateLimited { retry_after_millis: None, detail: Str::empty() };
+
+        assert!(!state.retry_requested(Seq::new(10)));
+        assert!(!state.turn_dispatched(Seq::new(11), &LlmTurnDispatched { session: id.clone(), turn_index: 0, input }));
+        assert!(!state.turn_received(Seq::new(12), &received));
+        state.paused(&SessionPaused { session: id, reason });
+        assert!(!state.wave_dispatched(&wave));
+        state.call_requested("call-1", Seq::new(13));
+        state.call_finished(Seq::new(13), Terminal::Fault(Str::empty()));
+        assert!(!state.is_dispatching_for(Seq::new(10)));
+    }
+
+    #[test]
+    fn an_agent_driven_session_takes_none_of_the_provider_loops_events() {
+        // Catches an agent-driven session moved into the provider loop by its events: a retry, a turn dispatched or
+        // received, a pause, or a wave, which would leave it waiting on a provider it has none of, or a model's message
+        // and its tokens added to a transcript only the agent's host writes.
+        let Ok(id) = SessionId::parse("s") else {
+            panic!("`s` is a session's identifier");
+        };
+        let prompted = UserPrompted { session: id.clone(), content: text!("go"), attachments: Vec::new() };
+        let mut idle = agent_session();
+        let mut running = agent_session();
+        assert!(running.prompted(Seq::new(1), &prompted));
+        let (idle_before, running_before) = (idle.clone(), running.clone());
+
+        fold_provider_loop(&mut running);
+        assert!(!running.prompted(Seq::new(14), &prompted), "a prompt while the agent runs is not taken");
+        assert_eq!(running, running_before, "the agent's prompt runs on untouched");
+        assert_eq!(running.status(), SessionStatus::RunningExternal { trigger: Seq::new(1) });
+
+        idle.turn_completed(
+            Seq::new(2),
+            &TurnCompleted {
+                session: id,
+                stop_reason: TurnStopReason::EndTurn,
+                assistant_text: text!("stray"),
+                slots: BTreeMap::new(),
+            },
+        );
+        assert_eq!(idle, idle_before, "an end with no prompt running ends nothing");
+        fold_provider_loop(&mut idle);
+        assert_eq!(idle, idle_before, "an idle agent's session waits on untouched");
+        assert!(idle.prompted(Seq::new(14), &prompted));
+        assert_eq!(idle.status(), SessionStatus::RunningExternal { trigger: Seq::new(14) });
+        assert_eq!((idle.metrics(), idle.messages().len()), (idle_before.metrics(), 1));
     }
 }

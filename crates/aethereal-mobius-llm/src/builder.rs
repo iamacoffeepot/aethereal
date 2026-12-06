@@ -1,6 +1,7 @@
 //! Authoring a session in Rust, checked by the compiler (ADR-0069, §4): a [`SessionBuilder`] declares typed slots and
 //! offers typed programs, each binding named by [`field!`](crate::field), and compiles down to the plain
-//! [`SessionOpened`], [`ToolOffer`], and [`SlotDecl`] a session is opened with.
+//! [`SessionOpened`], [`ToolOffer`], and [`SlotDecl`] a session is opened with. It is typed by the session's driver, so
+//! a provider's settings are set only on a session a provider drives, and an external agent's only on one it drives.
 //!
 //! A [`Slot<K>`] remembers the kind it holds, and a [`FieldRef<Owner, T>`] the struct it is a field of and the field's
 //! Rust type, so binding a field of another program, a field that is not a reference, or a slot of another kind does
@@ -9,7 +10,10 @@
 //! every session is, since its bundles are what run.
 
 use crate::contract::settings::{CachePolicy, ProviderEndpoint, SamplingConfig, ThinkingConfig, ToolChoice};
-use crate::{FieldName, IdError, OutputBinding, SessionId, SessionOpened, SlotDecl, SlotName, ToolName, ToolOffer};
+use crate::{
+    AcpDriver, AgentProfileName, FieldName, IdError, OutputBinding, ProgramDriver, SessionDriver, SessionId,
+    SessionOpened, SlotDecl, SlotName, ToolName, ToolOffer,
+};
 use aethereal_data::{Json, Kind, KindId, Str};
 use aethereal_mobius_effects::https::HttpsAuth;
 use aethereal_mobius_journal::{Blob, Ref};
@@ -196,8 +200,10 @@ impl fmt::Display for BuilderError {
 
 impl Error for BuilderError {}
 
-/// A session as Rust code writes it: its provider, model, and system prompt, its typed slots, and its typed tool
-/// offers, built into the [`SessionOpened`] that opens it.
+/// A session as Rust code writes it: its driver `D` and system prompt, its typed slots, and its typed tool offers,
+/// built into the [`SessionOpened`] that opens it. A session a provider program drives is begun with
+/// [`SessionBuilder::new`], one an external agent drives with [`SessionBuilder::acp`]; the slots and offers of both
+/// are written alike.
 ///
 /// ```rust
 /// use aethereal_data::{Plain, Str, text};
@@ -361,28 +367,67 @@ impl Error for BuilderError {}
 /// # Ok(())
 /// # }
 /// ```
+///
+/// A session an external agent drives is written the same way, from [`SessionBuilder::acp`]: its slots and offers are
+/// declared and bound as above, and it takes the agent's settings in place of a provider's.
+///
+/// ```rust
+/// use aethereal_data::text;
+/// use aethereal_mobius_llm::{AgentProfileName, SessionBuilder, SessionDriver, SessionId};
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let mut session = SessionBuilder::acp(
+///     SessionId::parse("review")?,
+///     AgentProfileName::parse("claude")?,
+///     text!("You review changes."),
+/// );
+/// session.model(text!("opus")).mode(text!("plan")).max_tool_result_bytes(4096);
+/// let opened = session.build();
+///
+/// let SessionDriver::Acp(driver) = &opened.driver else {
+///     panic!("an external agent drives the session");
+/// };
+/// assert_eq!(driver.agent.as_str(), "claude");
+/// assert_eq!(driver.mode.as_deref(), Some("plan"));
+/// assert_eq!(opened.max_tool_result_bytes, 4096);
+/// # Ok(())
+/// # }
+/// ```
+///
+/// A provider's settings do not compile on a session an external agent drives.
+///
+/// ```compile_fail
+/// # use aethereal_data::Str;
+/// # use aethereal_mobius_llm::{AgentProfileName, SessionBuilder, SessionId};
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let mut session = SessionBuilder::acp(SessionId::parse("s")?, AgentProfileName::parse("claude")?, Str::empty());
+/// // The agent keeps its own loop: no turn of it is asked for with a token limit.
+/// session.max_tokens(1024);
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Debug, Clone)]
-pub struct SessionBuilder {
-    opened: SessionOpened,
+pub struct SessionBuilder<D = ProgramDriver> {
+    session: SessionId,
+    driver: D,
+    system: Str,
+    tools: Vec<ToolOffer>,
+    slots: BTreeMap<SlotName, SlotDecl>,
+    max_tool_result_bytes: u32,
 }
 
-impl SessionBuilder {
+impl SessionBuilder<ProgramDriver> {
     /// A session `session` of `model` through `provider`, prompted by `system`, with no slots or tools, and the
     /// defaults: 4096 tokens a turn, 16 turns a prompt, 16384 bytes of a tool's result shown, no reasoning, the
     /// provider's default cache, its default sampling, the model's choice of tools, no output schema, and the
     /// provider's own endpoint, credentials, and options.
     #[must_use]
     pub const fn new(session: SessionId, provider: ProgramRef, model: Str, system: Str) -> Self {
-        let opened = SessionOpened {
-            session,
+        let driver = ProgramDriver {
             provider,
             model,
-            system,
-            tools: Vec::new(),
-            slots: BTreeMap::new(),
             max_tokens: DEFAULT_MAX_TOKENS,
             max_turns_per_prompt: DEFAULT_MAX_TURNS_PER_PROMPT,
-            max_tool_result_bytes: DEFAULT_MAX_TOOL_RESULT_BYTES,
             thinking: ThinkingConfig::Off,
             cache_policy: CachePolicy::ProviderDefault,
             sampling: SamplingConfig { temperature_millis: None, top_p_millis: None, stop_sequences: Vec::new() },
@@ -393,72 +438,117 @@ impl SessionBuilder {
             provider_options: None,
         };
 
-        Self { opened }
+        Self::driven(session, driver, system)
     }
 
     /// Sets the most tokens the model may write in one turn.
     pub const fn max_tokens(&mut self, max_tokens: u32) -> &mut Self {
-        self.opened.max_tokens = max_tokens;
+        self.driver.max_tokens = max_tokens;
         self
     }
 
     /// Sets the most turns one prompt may take.
     pub const fn max_turns_per_prompt(&mut self, max_turns_per_prompt: u32) -> &mut Self {
-        self.opened.max_turns_per_prompt = max_turns_per_prompt;
-        self
-    }
-
-    /// Sets the most bytes of a tool's result the model is shown.
-    pub const fn max_tool_result_bytes(&mut self, max_tool_result_bytes: u32) -> &mut Self {
-        self.opened.max_tool_result_bytes = max_tool_result_bytes;
+        self.driver.max_turns_per_prompt = max_turns_per_prompt;
         self
     }
 
     /// Sets how the model reasons.
     pub const fn thinking(&mut self, thinking: ThinkingConfig) -> &mut Self {
-        self.opened.thinking = thinking;
+        self.driver.thinking = thinking;
         self
     }
 
     /// Sets how long the provider is asked to keep the prompt's prefix cached.
     pub const fn cache_policy(&mut self, cache_policy: CachePolicy) -> &mut Self {
-        self.opened.cache_policy = cache_policy;
+        self.driver.cache_policy = cache_policy;
         self
     }
 
     /// Sets the sampling parameters.
     pub fn sampling(&mut self, sampling: SamplingConfig) -> &mut Self {
-        self.opened.sampling = sampling;
+        self.driver.sampling = sampling;
         self
     }
 
     /// Sets whether and which tools the model must call.
     pub fn tool_choice(&mut self, tool_choice: ToolChoice) -> &mut Self {
-        self.opened.tool_choice = tool_choice;
+        self.driver.tool_choice = tool_choice;
         self
     }
 
     /// Sets the JSON Schema the model's final answer is held to.
     pub fn output_schema(&mut self, output_schema: Json) -> &mut Self {
-        self.opened.output_schema = Some(output_schema);
+        self.driver.output_schema = Some(output_schema);
         self
     }
 
     /// Sets the endpoint overriding the provider's own.
     pub fn endpoint(&mut self, endpoint: ProviderEndpoint) -> &mut Self {
-        self.opened.endpoint = Some(endpoint);
+        self.driver.endpoint = Some(endpoint);
         self
     }
 
     /// Sets the secret the provider's requests are sent with, by name.
     pub fn auth(&mut self, auth: HttpsAuth) -> &mut Self {
-        self.opened.auth = Some(auth);
+        self.driver.auth = Some(auth);
         self
     }
 
     /// Sets options of the provider's own.
     pub fn provider_options(&mut self, provider_options: Json) -> &mut Self {
-        self.opened.provider_options = Some(provider_options);
+        self.driver.provider_options = Some(provider_options);
+        self
+    }
+}
+
+impl SessionBuilder<AcpDriver> {
+    /// A session `session` the external agent of the profile `agent` drives, prompted by `system`, with no slots or
+    /// tools, and the defaults: 16384 bytes of a tool's result shown, and the agent's own model and mode in a new
+    /// session of its own.
+    #[must_use]
+    pub const fn acp(session: SessionId, agent: AgentProfileName, system: Str) -> Self {
+        let driver = AcpDriver { agent, model: None, mode: None, external_session_id: None };
+
+        Self::driven(session, driver, system)
+    }
+
+    /// Sets the model the agent is asked to use.
+    pub fn model(&mut self, model: Str) -> &mut Self {
+        self.driver.model = Some(model);
+        self
+    }
+
+    /// Sets the mode the agent is asked to work in.
+    pub fn mode(&mut self, mode: Str) -> &mut Self {
+        self.driver.mode = Some(mode);
+        self
+    }
+
+    /// Resumes the agent's own session `external_session_id` rather than starting one.
+    pub fn resume(&mut self, external_session_id: Str) -> &mut Self {
+        self.driver.external_session_id = Some(external_session_id);
+        self
+    }
+}
+
+impl<D> SessionBuilder<D> {
+    /// A session `session` driven by `driver`, prompted by `system`, with no slots or tools, and the default bytes of
+    /// a tool's result shown.
+    const fn driven(session: SessionId, driver: D, system: Str) -> Self {
+        Self {
+            session,
+            driver,
+            system,
+            tools: Vec::new(),
+            slots: BTreeMap::new(),
+            max_tool_result_bytes: DEFAULT_MAX_TOOL_RESULT_BYTES,
+        }
+    }
+
+    /// Sets the most bytes of a tool's result the model is shown.
+    pub const fn max_tool_result_bytes(&mut self, max_tool_result_bytes: u32) -> &mut Self {
+        self.max_tool_result_bytes = max_tool_result_bytes;
         self
     }
 
@@ -491,12 +581,11 @@ impl SessionBuilder {
         tool_name: ToolName,
         bundle: Ref<Blob>,
     ) -> Result<OfferBuilder<'_, P>, BuilderError> {
-        let SessionOpened { tools, slots, .. } = &mut self.opened;
-        if tools.iter().any(|offer| offer.tool_name == tool_name) {
+        if self.tools.iter().any(|offer| offer.tool_name == tool_name) {
             return Err(BuilderError::RepeatedTool { tool: tool_name });
         }
 
-        let offer = tools.push_mut(ToolOffer {
+        let offer = self.tools.push_mut(ToolOffer {
             tool_name,
             description: None,
             program: ProgramRef::of::<P>(bundle),
@@ -504,21 +593,31 @@ impl SessionBuilder {
             output_binding: None,
         });
 
-        Ok(OfferBuilder { offer, slots, program: PhantomData })
+        Ok(OfferBuilder { offer, slots: &self.slots, program: PhantomData })
     }
 
     /// The session's opening, as built.
     #[must_use]
-    pub fn build(self) -> SessionOpened {
-        self.opened
+    pub fn build(self) -> SessionOpened
+    where
+        D: Into<SessionDriver>,
+    {
+        SessionOpened {
+            session: self.session,
+            driver: self.driver.into(),
+            system: self.system,
+            tools: self.tools,
+            slots: self.slots,
+            max_tool_result_bytes: self.max_tool_result_bytes,
+        }
     }
 
     /// Declares the slot `name` as `decl`, refusing a name declared already.
     fn declare<K>(&mut self, name: SlotName, decl: SlotDecl) -> Result<Slot<K>, BuilderError> {
-        if self.opened.slots.contains_key(&name) {
+        if self.slots.contains_key(&name) {
             return Err(BuilderError::RepeatedSlot { slot: name });
         }
-        self.opened.slots.insert(name.clone(), decl);
+        self.slots.insert(name.clone(), decl);
 
         Ok(Slot { name, holds: PhantomData })
     }
@@ -819,5 +918,53 @@ mod tests {
         assert_eq!(unknown, Some(BuilderError::ForeignSlot { tool: tool("file"), slot: slot("stranger") }));
         let mistyped = offer.bind_input(field!(FileInput::note), &shadow).err();
         assert_eq!(mistyped, Some(BuilderError::ForeignSlot { tool: tool("file"), slot: slot("folder") }));
+    }
+
+    /// Declares a filled `note` slot and an empty `folder` slot in `builder`, and offers [`File`] over both.
+    fn declare_and_offer<D>(builder: &mut SessionBuilder<D>) -> Result<(), BuilderError> {
+        let note = builder.slot(slot("note"), note_blob())?;
+        let folder = builder.empty_slot::<Folder>(slot("folder"))?;
+        builder
+            .offer::<File>(tool("file"), note_blob())?
+            .bind_input(field!(FileInput::note), &note)?
+            .bind_input(field!(FileInput::folder), &folder)?
+            .bind_output(field!(Filed::folder), &folder)?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn an_agent_driven_session_compiles_its_slots_and_offers_as_a_provider_driven_one() -> Result<(), BuilderError> {
+        // Catches a builder for an external agent that drops or rewrites the slots and offers, loses the bytes of a
+        // tool's result shown, leaves the agent's model, mode, or own session unset, or opens the session as one a
+        // provider drives, which the session's reactor would then run.
+        let Ok(agent) = AgentProfileName::parse("claude") else {
+            panic!("`claude` is an agent profile's name");
+        };
+        let Ok(id) = SessionId::parse("s") else {
+            panic!("`s` is a session's identifier");
+        };
+        let mut acp = SessionBuilder::acp(id.clone(), agent.clone(), text!("You file notes."));
+        acp.model(text!("opus")).mode(text!("plan")).resume(text!("external-7")).max_tool_result_bytes(512);
+        declare_and_offer(&mut acp)?;
+        let mut provided = SessionBuilder::new(id, program(), text!("model"), text!("You file notes."));
+        provided.max_tool_result_bytes(512);
+        declare_and_offer(&mut provided)?;
+        let (acp, provided) = (acp.build(), provided.build());
+
+        assert_eq!(acp.slots, provided.slots);
+        assert_eq!(acp.tools, provided.tools);
+        assert_eq!((acp.max_tool_result_bytes, &acp.system), (512, &provided.system));
+        let driver = AcpDriver {
+            agent,
+            model: Some(text!("opus")),
+            mode: Some(text!("plan")),
+            external_session_id: Some(text!("external-7")),
+        };
+        assert_eq!(acp.driver, SessionDriver::Acp(driver));
+        assert_eq!(acp.program(), None);
+        assert!(provided.program().is_some_and(|driver| driver.provider == program()));
+
+        Ok(())
     }
 }

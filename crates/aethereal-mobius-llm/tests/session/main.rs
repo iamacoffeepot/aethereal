@@ -2,6 +2,7 @@
 //! view and reactor deployed, scripted providers answering turns, and tools over trees run as the programs they are;
 //! and the Anthropic provider answering turns through the outbound HTTPS effect, its server played by the test.
 
+mod agents;
 mod anthropic;
 mod errors;
 mod harness;
@@ -92,7 +93,7 @@ impl Opening {
 }
 
 /// Offers the tree tools of `tools` in `builder`, each bound to the slot `workspace`, starting at `workspace`.
-fn offer_tools(builder: &mut SessionBuilder, tools: Ref<Blob>, workspace: Ref<Tree>) -> Result<(), BuilderError> {
+fn offer_tools<D>(builder: &mut SessionBuilder<D>, tools: Ref<Blob>, workspace: Ref<Tree>) -> Result<(), BuilderError> {
     let workspace = builder.slot(workspace_slot(), workspace)?;
     builder.offer::<ReadFile>(tool("read_file"), tools)?.bind_input(field!(ReadFileInput::workspace), &workspace)?;
     builder
