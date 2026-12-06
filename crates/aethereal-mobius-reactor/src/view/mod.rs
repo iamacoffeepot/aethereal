@@ -22,6 +22,10 @@ use core::future::Future;
 /// [`Default`]. A fold that fails leaves the view's state no longer the fold of its entries, so its host stops it and
 /// records a [`ViewFault`](crate::ViewFault).
 ///
+/// A view that subscribes to items folds through [`dispatch_fold`](crate::dispatch_fold), which hands each entry,
+/// decoded, to its [`OnFold`](crate::OnFold) handler of each item the entry matches; this one subscribes to nothing,
+/// and counts what it is handed.
+///
 /// ```rust
 /// use aethereal_data::Plain;
 /// use aethereal_mobius_journal::Entry;
@@ -70,7 +74,8 @@ pub trait View: Default {
     /// What it answers.
     type Answer: Kind + Encode<Bare> + Decode<Bare>;
 
-    /// Folds `entry`, one of the kinds it subscribes to, into its state, reading cited artifacts through `env`.
+    /// Folds `entry`, one of the kinds it subscribes to, into its state, reading cited artifacts through `env`: in most
+    /// views, by handing it to [`dispatch_fold`](crate::dispatch_fold).
     fn fold(&mut self, entry: &Entry, env: &mut ViewEnv) -> impl Future<Output = Result<(), FaultError>>;
 
     /// Answers `query` from its state as folded so far.

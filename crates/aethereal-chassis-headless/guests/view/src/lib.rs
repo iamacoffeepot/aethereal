@@ -9,11 +9,11 @@
 
 extern crate alloc;
 
-use aethereal_data::{Decode, Kind, Plain};
+use aethereal_data::Plain;
 use aethereal_guest_program::Doubled;
-use aethereal_mobius_journal::{Entry, Journaled};
-use aethereal_mobius_program::{FaultError, decode};
-use aethereal_mobius_reactor::{Artifact, Event, View, ViewEnv, ViewName, produced_ref};
+use aethereal_mobius_journal::{Entry, Ref};
+use aethereal_mobius_program::FaultError;
+use aethereal_mobius_reactor::{Artifact, Event, OnFold, View, ViewEnv, ViewName, dispatch_fold};
 use alloc::format;
 use alloc::vec;
 use core::hint::black_box;
@@ -69,11 +69,6 @@ pub struct Scaled {
     pub total: u64,
 }
 
-/// The event `K` `entry` holds.
-pub fn decoded<K: Kind + Decode<Journaled>>(entry: &Entry) -> Result<K, FaultError> {
-    decode(&entry.payload).map_err(|error| FaultError::new(format!("{error}")))
-}
-
 /// Folds each bump into its total, and each run of the program `double` into the number it doubled to, which it reads
 /// from the journal.
 #[derive(Default)]
@@ -86,21 +81,19 @@ pub struct Ledger {
 /// The ledger's name, in both versions.
 pub const LEDGER: ViewName = ViewName::new("ledger");
 
-impl Ledger {
-    /// Folds `entry`, a bump or a transition, reading the result of a run of `double`.
-    async fn fold_entry(&mut self, entry: &Entry, env: &mut ViewEnv) -> Result<(), FaultError> {
-        if entry.kind_key == Bump::KEY {
-            let Bump { by } = decoded::<Bump>(entry)?;
-            self.total += u64::from(by);
-            self.bumps += 1;
-            return Ok(());
-        }
+impl OnFold<Event<Bump>> for Ledger {
+    async fn on(&mut self, _: &Entry, Bump { by }: Bump, _: &mut ViewEnv) -> Result<(), FaultError> {
+        self.total += u64::from(by);
+        self.bumps += 1;
+        Ok(())
+    }
+}
 
-        if let Some(result) = produced_ref::<Doubled>(entry) {
-            let Doubled { value } = env.read(result).await.map_err(|error| FaultError::new(format!("{error}")))?;
-            self.doubled = value;
-        }
-
+/// Reads the result of a run of `double`, run now or reused.
+impl OnFold<Artifact<Doubled>> for Ledger {
+    async fn on(&mut self, _: &Entry, result: Ref<Doubled>, env: &mut ViewEnv) -> Result<(), FaultError> {
+        let Doubled { value } = env.read(result).await.map_err(|error| FaultError::new(format!("{error}")))?;
+        self.doubled = value;
         Ok(())
     }
 }
@@ -115,7 +108,7 @@ impl View for Ledger {
     type Answer = Totalled;
 
     async fn fold(&mut self, entry: &Entry, env: &mut ViewEnv) -> Result<(), FaultError> {
-        self.fold_entry(entry, env).await
+        dispatch_fold(self, entry, env).await
     }
 
     fn query(&self, _: &Total) -> Result<Totalled, FaultError> {
@@ -133,7 +126,7 @@ impl View for Ledger {
     type Answer = Summarized;
 
     async fn fold(&mut self, entry: &Entry, env: &mut ViewEnv) -> Result<(), FaultError> {
-        self.fold_entry(entry, env).await
+        dispatch_fold(self, entry, env).await
     }
 
     fn query(&self, _: &Summary) -> Result<Summarized, FaultError> {
@@ -165,14 +158,19 @@ impl View for ScaledSum {
     type Query = Scale;
     type Answer = Scaled;
 
-    async fn fold(&mut self, entry: &Entry, _: &mut ViewEnv) -> Result<(), FaultError> {
-        let Bump { by } = decoded::<Bump>(entry)?;
-        self.total += u64::from(by) * SCALE;
-        Ok(())
+    async fn fold(&mut self, entry: &Entry, env: &mut ViewEnv) -> Result<(), FaultError> {
+        dispatch_fold(self, entry, env).await
     }
 
     fn query(&self, _: &Scale) -> Result<Scaled, FaultError> {
         Ok(Scaled { total: self.total })
+    }
+}
+
+impl OnFold<Event<Bump>> for ScaledSum {
+    async fn on(&mut self, _: &Entry, Bump { by }: Bump, _: &mut ViewEnv) -> Result<(), FaultError> {
+        self.total += u64::from(by) * SCALE;
+        Ok(())
     }
 }
 

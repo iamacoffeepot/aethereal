@@ -8,7 +8,9 @@
 //! kinds it subscribes to, reading, querying the views it declares, staging, and emitting through its [`ReactorEnv`],
 //! into one batch its host checks with [`verify_reaction_output`] and commits with a [`ReactorAdvanced`]. The pure
 //! fold [`Cursors`] reads those back, from `&Entry` alone, so a restart reacts to nothing twice. A reaction or a fold
-//! that fails is recorded as a [`ReactorFault`] or a [`ViewFault`].
+//! that fails is recorded as a [`ReactorFault`] or a [`ViewFault`]. Each hands an entry, decoded, to its [`OnFold`] or
+//! [`OnReaction`] handler of each item it subscribes to through [`dispatch_fold`] or [`dispatch_reaction`], so neither
+//! matches kind keys by hand, and one missing a handler fails to build.
 //!
 //! An author lists a module's views once with [`views!`], or its reactors with [`reactors!`]. A [`ViewRun`] polls a
 //! view's folds on one thread, yielding a [`ViewFoldStep`] each time one waits for a read, and a [`ReactorRun`] polls a
@@ -49,8 +51,9 @@ mod wire;
 
 pub use aethereal_mobius_program::{ErasedReadSlice, ErasedReadSlot, FetchedBatch, ReadBatch, ReadSlice, ReadSlot};
 pub use contract::{
-    AnyRequest, Artifact, At, ConfigForm, ConfigSpec, Emission, EmissionItem, EmissionSet, Event, ListsEmission,
-    ListsView, MovesHead, Request, Subscription, SubscriptionItem, SubscriptionSet, ViewSet, matches_subscriptions,
+    AnyRequest, Artifact, At, ConfigForm, ConfigSpec, Deliverable, DispatchFold, DispatchReaction, Emission,
+    EmissionItem, EmissionSet, Event, ListsEmission, ListsView, MovesHead, OnFold, OnReaction, Request, Subscription,
+    SubscriptionItem, SubscriptionSet, ViewSet, dispatch_fold, dispatch_reaction, matches_subscriptions,
     produced_artifact, produced_ref,
 };
 pub use event::{

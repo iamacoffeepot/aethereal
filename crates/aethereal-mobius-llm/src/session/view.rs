@@ -8,12 +8,11 @@ use crate::event::progress::{
     TurnCompleted,
 };
 use crate::{SessionId, ToolName};
-use aethereal_data::{Decode, Kind, KindId, KindKey, Plain, Str};
-use aethereal_mobius_journal::{Cause, Entry, Journaled, Seq};
-use aethereal_mobius_program::{Fault, FaultError, Memoized, ProgramRef, Requested, Transition, decode};
-use aethereal_mobius_reactor::{Event, View, ViewEnv, ViewName};
+use aethereal_data::{Plain, Str};
+use aethereal_mobius_journal::{Cause, Entry, Seq};
+use aethereal_mobius_program::{Fault, FaultError, Memoized, ProgramRef, Requested, Transition};
+use aethereal_mobius_reactor::{Event, OnFold, View, ViewEnv, ViewName, dispatch_fold};
 use alloc::collections::{BTreeMap, VecDeque};
-use alloc::format;
 
 /// What a request of a session's reactor runs.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -111,85 +110,28 @@ impl SessionView {
         answer.unwrap_or(SessionAnswer::Unknown)
     }
 
-    /// Folds `entry`.
-    fn apply(&mut self, entry: &Entry) -> Result<(), FaultError> {
-        let at = entry.seq;
-        let key = entry.kind_key;
-        if key == SessionOpened::KEY {
-            let opened = decoded::<SessionOpened>(entry)?;
-            self.sessions.entry(opened.session.clone()).or_insert_with(|| SessionState::opened(opened));
-        } else if key == UserPrompted::KEY {
-            let prompted = decoded::<UserPrompted>(entry)?;
-            self.with(&prompted.session, |state| state.prompted(at, &prompted));
-        } else if key == SessionRetryRequested::KEY {
-            let retry = decoded::<SessionRetryRequested>(entry)?;
-            self.with(&retry.session, |state| state.retry_requested(at));
-        } else if key == SessionCancelled::KEY {
-            let cancelled = decoded::<SessionCancelled>(entry)?;
-            self.with(&cancelled.session, |state| state.cancelled(&cancelled));
-            self.forget(&cancelled.session, |_| true);
-        } else if key == SessionCompacted::KEY {
-            let compacted = decoded::<SessionCompacted>(entry)?;
-            self.with(&compacted.session, |state| state.compacted(&compacted));
-        } else if key == LlmTurnDispatched::KEY {
-            self.turn_dispatched(entry)?;
-        } else if key == LlmTurnReceived::KEY {
-            let received = decoded::<LlmTurnReceived>(entry)?;
-            self.with(&received.session, |state| state.turn_received(at, &received));
-            self.forget(&received.session, is_provider_turn);
-        } else if key == SessionPaused::KEY {
-            let paused = decoded::<SessionPaused>(entry)?;
-            self.with(&paused.session, |state| state.paused(&paused));
-            self.forget(&paused.session, is_provider_turn);
-        } else if key == SessionFaulted::KEY {
-            let faulted = decoded::<SessionFaulted>(entry)?;
-            self.with(&faulted.session, |state| state.faulted(&faulted));
-            self.forget(&faulted.session, |_| true);
-        } else if key == ToolWaveDispatched::KEY {
-            self.wave_dispatched(entry)?;
-        } else if key == ToolCallSettled::KEY {
-            let settled = decoded::<ToolCallSettled>(entry)?;
-            let request = self.sessions.get_mut(&settled.session).and_then(|state| state.call_settled(&settled));
-            if let Some(request) = request {
-                self.in_flight.remove(&request);
-            }
-        } else if key == TurnCompleted::KEY {
-            let completed = decoded::<TurnCompleted>(entry)?;
-            self.with(&completed.session, |state| state.turn_completed(&completed));
-        } else if key == Requested::KEY {
-            self.requested(entry)?;
-        } else if is_run_end(key) {
-            self.finished(entry)?;
-        }
-
-        Ok(())
-    }
-
-    /// Folds a provider turn's dispatch, its request bound to come next in its batch.
-    fn turn_dispatched(&mut self, entry: &Entry) -> Result<(), FaultError> {
-        let dispatched = decoded::<LlmTurnDispatched>(entry)?;
+    /// Folds a provider turn's dispatch at `entry`, its request bound to come next in its batch.
+    fn turn_dispatched(&mut self, entry: &Entry, dispatched: &LlmTurnDispatched) {
         let Some(state) = self.sessions.get_mut(&dispatched.session) else {
-            return Ok(());
+            return;
         };
 
-        if state.turn_dispatched(entry.seq, &dispatched) {
+        if state.turn_dispatched(entry.seq, dispatched) {
             let role = InFlightRole::ProviderTurn { turn_index: dispatched.turn_index };
             let in_flight = InFlight { session: dispatched.session.clone(), role };
             let binding = Binding { in_flight, program: state.provider() };
             self.bind(entry.cause, [binding]);
         }
-
-        Ok(())
     }
 
-    /// Folds a tool wave's dispatch, its calls' requests bound to come next in its batch, in its calls' order.
-    fn wave_dispatched(&mut self, entry: &Entry) -> Result<(), FaultError> {
-        let dispatched = decoded::<ToolWaveDispatched>(entry)?;
+    /// Folds a tool wave's dispatch at `entry`, its calls' requests bound to come next in its batch, in its calls'
+    /// order.
+    fn wave_dispatched(&mut self, entry: &Entry, dispatched: &ToolWaveDispatched) {
         let Some(state) = self.sessions.get_mut(&dispatched.session) else {
-            return Ok(());
+            return;
         };
 
-        if state.wave_dispatched(&dispatched) {
+        if state.wave_dispatched(dispatched) {
             let mut bindings = VecDeque::new();
             for call in &dispatched.calls {
                 let Some(offer) = state.offer(&call.tool_name) else {
@@ -202,26 +144,23 @@ impl SessionView {
             }
             self.bind(entry.cause, bindings);
         }
-
-        Ok(())
     }
 
-    /// Folds a request: the next its batch's reaction bound, when it requests the program bound.
-    fn requested(&mut self, entry: &Entry) -> Result<(), FaultError> {
+    /// Folds `requested` at `entry`: the next its batch's reaction bound, when it requests the program bound.
+    fn requested(&mut self, entry: &Entry, requested: &Requested) {
         let Cause::Entry(cause) = entry.cause else {
-            return Ok(());
+            return;
         };
         let Some(bindings) = self.binding.get_mut(&cause) else {
-            return Ok(());
+            return;
         };
-        let requested = decoded::<Requested>(entry)?;
         let is_bound = bindings.front().is_some_and(|binding| binding.program == requested.program);
         if !is_bound {
-            return Ok(());
+            return;
         }
 
         let Some(Binding { in_flight, .. }) = bindings.pop_front() else {
-            return Ok(());
+            return;
         };
         if bindings.is_empty() {
             self.binding.remove(&cause);
@@ -230,26 +169,21 @@ impl SessionView {
             self.with(&in_flight.session, |state| state.call_requested(tool_use_id, entry.seq));
         }
         self.in_flight.insert(entry.seq, in_flight);
-
-        Ok(())
     }
 
-    /// Folds the end of a run, when it ran a tool call a session requested.
-    fn finished(&mut self, entry: &Entry) -> Result<(), FaultError> {
+    /// Folds the end at `entry` of a run, as `outcome`, when it ran a tool call a session requested.
+    fn finished(&mut self, entry: &Entry, outcome: Terminal) {
         let Cause::Entry(request) = entry.cause else {
-            return Ok(());
+            return;
         };
         let Some(InFlight { session, role: InFlightRole::ToolCall { .. } }) = self.in_flight.get(&request) else {
-            return Ok(());
+            return;
         };
         let Some(state) = self.sessions.get_mut(session) else {
-            return Ok(());
+            return;
         };
 
-        let outcome = terminal(entry)?;
         state.call_finished(request, outcome);
-
-        Ok(())
     }
 
     /// Runs `change` on the state of `session`, when it is opened.
@@ -299,8 +233,8 @@ impl View for SessionView {
     type Query = SessionQuery;
     type Answer = SessionAnswer;
 
-    async fn fold(&mut self, entry: &Entry, _: &mut ViewEnv) -> Result<(), FaultError> {
-        self.apply(entry)
+    async fn fold(&mut self, entry: &Entry, env: &mut ViewEnv) -> Result<(), FaultError> {
+        dispatch_fold(self, entry, env).await
     }
 
     fn query(&self, query: &SessionQuery) -> Result<SessionAnswer, FaultError> {
@@ -308,36 +242,126 @@ impl View for SessionView {
     }
 }
 
-/// Whether `key` is the kind of an entry a run ends with: a transition, a reuse, or a fault.
-fn is_run_end(key: KindKey) -> bool {
-    [Transition::KEY, Memoized::KEY, Fault::KEY].contains(&key)
+impl OnFold<Event<SessionOpened>> for SessionView {
+    async fn on(&mut self, _: &Entry, opened: SessionOpened, _: &mut ViewEnv) -> Result<(), FaultError> {
+        self.sessions.entry(opened.session.clone()).or_insert_with(|| SessionState::opened(opened));
+        Ok(())
+    }
+}
+
+impl OnFold<Event<UserPrompted>> for SessionView {
+    async fn on(&mut self, entry: &Entry, prompted: UserPrompted, _: &mut ViewEnv) -> Result<(), FaultError> {
+        self.with(&prompted.session, |state| state.prompted(entry.seq, &prompted));
+        Ok(())
+    }
+}
+
+impl OnFold<Event<SessionRetryRequested>> for SessionView {
+    async fn on(&mut self, entry: &Entry, retry: SessionRetryRequested, _: &mut ViewEnv) -> Result<(), FaultError> {
+        self.with(&retry.session, |state| state.retry_requested(entry.seq));
+        Ok(())
+    }
+}
+
+impl OnFold<Event<SessionCancelled>> for SessionView {
+    async fn on(&mut self, _: &Entry, cancelled: SessionCancelled, _: &mut ViewEnv) -> Result<(), FaultError> {
+        self.with(&cancelled.session, |state| state.cancelled(&cancelled));
+        self.forget(&cancelled.session, |_| true);
+        Ok(())
+    }
+}
+
+impl OnFold<Event<SessionCompacted>> for SessionView {
+    async fn on(&mut self, _: &Entry, compacted: SessionCompacted, _: &mut ViewEnv) -> Result<(), FaultError> {
+        self.with(&compacted.session, |state| state.compacted(&compacted));
+        Ok(())
+    }
+}
+
+impl OnFold<Event<LlmTurnDispatched>> for SessionView {
+    async fn on(&mut self, entry: &Entry, dispatched: LlmTurnDispatched, _: &mut ViewEnv) -> Result<(), FaultError> {
+        self.turn_dispatched(entry, &dispatched);
+        Ok(())
+    }
+}
+
+impl OnFold<Event<LlmTurnReceived>> for SessionView {
+    async fn on(&mut self, entry: &Entry, received: LlmTurnReceived, _: &mut ViewEnv) -> Result<(), FaultError> {
+        self.with(&received.session, |state| state.turn_received(entry.seq, &received));
+        self.forget(&received.session, is_provider_turn);
+        Ok(())
+    }
+}
+
+impl OnFold<Event<SessionPaused>> for SessionView {
+    async fn on(&mut self, _: &Entry, paused: SessionPaused, _: &mut ViewEnv) -> Result<(), FaultError> {
+        self.with(&paused.session, |state| state.paused(&paused));
+        self.forget(&paused.session, is_provider_turn);
+        Ok(())
+    }
+}
+
+impl OnFold<Event<SessionFaulted>> for SessionView {
+    async fn on(&mut self, _: &Entry, faulted: SessionFaulted, _: &mut ViewEnv) -> Result<(), FaultError> {
+        self.with(&faulted.session, |state| state.faulted(&faulted));
+        self.forget(&faulted.session, |_| true);
+        Ok(())
+    }
+}
+
+impl OnFold<Event<ToolWaveDispatched>> for SessionView {
+    async fn on(&mut self, entry: &Entry, dispatched: ToolWaveDispatched, _: &mut ViewEnv) -> Result<(), FaultError> {
+        self.wave_dispatched(entry, &dispatched);
+        Ok(())
+    }
+}
+
+impl OnFold<Event<ToolCallSettled>> for SessionView {
+    async fn on(&mut self, _: &Entry, settled: ToolCallSettled, _: &mut ViewEnv) -> Result<(), FaultError> {
+        let request = self.sessions.get_mut(&settled.session).and_then(|state| state.call_settled(&settled));
+        if let Some(request) = request {
+            self.in_flight.remove(&request);
+        }
+        Ok(())
+    }
+}
+
+impl OnFold<Event<TurnCompleted>> for SessionView {
+    async fn on(&mut self, _: &Entry, completed: TurnCompleted, _: &mut ViewEnv) -> Result<(), FaultError> {
+        self.with(&completed.session, |state| state.turn_completed(&completed));
+        Ok(())
+    }
+}
+
+impl OnFold<Event<Requested>> for SessionView {
+    async fn on(&mut self, entry: &Entry, requested: Requested, _: &mut ViewEnv) -> Result<(), FaultError> {
+        self.requested(entry, &requested);
+        Ok(())
+    }
+}
+
+impl OnFold<Event<Transition>> for SessionView {
+    async fn on(&mut self, entry: &Entry, transition: Transition, _: &mut ViewEnv) -> Result<(), FaultError> {
+        self.finished(entry, transition.into());
+        Ok(())
+    }
+}
+
+impl OnFold<Event<Memoized>> for SessionView {
+    async fn on(&mut self, entry: &Entry, memoized: Memoized, _: &mut ViewEnv) -> Result<(), FaultError> {
+        self.finished(entry, memoized.into());
+        Ok(())
+    }
+}
+
+impl OnFold<Event<Fault>> for SessionView {
+    async fn on(&mut self, entry: &Entry, fault: Fault, _: &mut ViewEnv) -> Result<(), FaultError> {
+        self.finished(entry, fault.into());
+        Ok(())
+    }
 }
 
 /// Whether `role` is a provider turn's.
 const fn is_provider_turn(role: &InFlightRole) -> bool {
     matches!(role, InFlightRole::ProviderTurn { .. })
-}
-
-/// The event `K` of `entry`, which must be of `K`'s layout.
-pub(super) fn decoded<K: Kind + Decode<Journaled>>(entry: &Entry) -> Result<K, FaultError> {
-    if entry.kind_id != KindId::of::<K>() {
-        return Err(FaultError::new(format!("an entry of {} is of another layout", K::NAME)));
-    }
-
-    decode(&entry.payload).map_err(|error| FaultError::new(format!("an entry of {} does not read: {error}", K::NAME)))
-}
-
-/// How the run `entry` ends came out: a transition's or a reuse's result, or a fault's detail.
-pub(super) fn terminal(entry: &Entry) -> Result<Terminal, FaultError> {
-    let key = entry.kind_key;
-    if key == Transition::KEY {
-        return Ok(Terminal::Result(decoded::<Transition>(entry)?.result));
-    }
-    if key == Memoized::KEY {
-        return Ok(Terminal::Result(decoded::<Memoized>(entry)?.result));
-    }
-
-    let fault = decoded::<Fault>(entry)?;
-
-    Ok(Terminal::Fault(Str::from_owned(fault.detail)))
 }

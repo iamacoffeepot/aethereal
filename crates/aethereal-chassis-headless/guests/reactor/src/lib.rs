@@ -12,12 +12,12 @@ extern crate alloc;
 
 use aethereal_data::Plain;
 use aethereal_guest_program::{Double, Doubled, Number};
-use aethereal_guest_view::{HOARD_BYTES, Ledger, Poke, decoded};
+use aethereal_guest_view::{HOARD_BYTES, Ledger, Poke};
 use aethereal_mobius_journal::{Blob, Entry, Ref};
 use aethereal_mobius_program::FaultError;
 use aethereal_mobius_reactor::{
-    Artifact, ConfigSpec, EmissionSet, Event, ListsView, Queries, Reactor, ReactorEnv, ReactorName, Request, Requests,
-    produced_ref,
+    Artifact, ConfigSpec, EmissionSet, Event, ListsView, OnReaction, Queries, Reactor, ReactorEnv, ReactorName,
+    Request, Requests, dispatch_reaction,
 };
 use alloc::{format, vec};
 use core::hint::black_box;
@@ -107,7 +107,17 @@ impl Reactor for Doubler {
     type Config = ();
 
     async fn react(&self, entry: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
-        let Order { programs } = decoded::<Order>(entry)?;
+        dispatch_reaction(self, entry, env).await
+    }
+}
+
+impl OnReaction<Event<Order>> for Doubler {
+    async fn on(
+        &self,
+        _: &Entry,
+        Order { programs }: Order,
+        env: &mut ReactorEnv<Self::Reads, Self::Emits>,
+    ) -> Result<(), FaultError> {
         let value = u32::try_from(total(env).await?).unwrap_or(u32::MAX);
         let number = env.stage(&Number { value })?;
         Ok(env.request::<Double>(programs, number)?)
@@ -132,7 +142,17 @@ impl Reactor for Echo {
     type Config = ();
 
     async fn react(&self, entry: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
-        let Ping { value } = decoded::<Ping>(entry)?;
+        dispatch_reaction(self, entry, env).await
+    }
+}
+
+impl OnReaction<Event<Ping>> for Echo {
+    async fn on(
+        &self,
+        _: &Entry,
+        Ping { value }: Ping,
+        env: &mut ReactorEnv<Self::Reads, Self::Emits>,
+    ) -> Result<(), FaultError> {
         let seen = total(env).await?;
         Ok(env.emit(&Pong { value, seen, version: VERSION })?)
     }
@@ -156,10 +176,18 @@ impl Reactor for BonusEcho {
         entry: &Entry,
         env: &mut ReactorEnv<Self::Reads, Self::Emits, Self::Config>,
     ) -> Result<(), FaultError> {
-        let Some(doubled_ref) = produced_ref::<Doubled>(entry) else {
-            return Ok(());
-        };
-        let Doubled { value } = env.read(doubled_ref).await.map_err(|error| FaultError::new(format!("{error}")))?;
+        dispatch_reaction(self, entry, env).await
+    }
+}
+
+impl OnReaction<Artifact<Doubled>> for BonusEcho {
+    async fn on(
+        &self,
+        _: &Entry,
+        doubled: Ref<Doubled>,
+        env: &mut ReactorEnv<Self::Reads, Self::Emits, Self::Config>,
+    ) -> Result<(), FaultError> {
+        let Doubled { value } = env.read(doubled).await.map_err(|error| FaultError::new(format!("{error}")))?;
         Ok(env.emit(&Pong { value, seen: u64::from(value) + env.config().extra, version: VERSION })?)
     }
 }
@@ -177,7 +205,17 @@ impl Reactor for Looper {
     type Config = ();
 
     async fn react(&self, entry: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
-        let Loop { value } = decoded::<Loop>(entry)?;
+        dispatch_reaction(self, entry, env).await
+    }
+}
+
+impl OnReaction<Event<Loop>> for Looper {
+    async fn on(
+        &self,
+        _: &Entry,
+        Loop { value }: Loop,
+        env: &mut ReactorEnv<Self::Reads, Self::Emits>,
+    ) -> Result<(), FaultError> {
         Ok(env.emit(&Loop { value: value + 1 })?)
     }
 }

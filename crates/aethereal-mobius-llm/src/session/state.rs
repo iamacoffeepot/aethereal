@@ -13,7 +13,7 @@ use crate::event::progress::{
 use crate::{SlotDecl, SlotName, ToolDeclaration, ToolName, ToolOffer, plan_waves};
 use aethereal_data::{Json, Plain, Str};
 use aethereal_mobius_journal::{ErasedRef, Seq};
-use aethereal_mobius_program::ProgramRef;
+use aethereal_mobius_program::{Fault, Memoized, ProgramRef, Transition};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::mem;
@@ -81,6 +81,24 @@ pub enum Terminal {
     Result(ErasedRef),
     /// It failed, saying this.
     Fault(Str),
+}
+
+impl From<Transition> for Terminal {
+    fn from(transition: Transition) -> Self {
+        Self::Result(transition.result)
+    }
+}
+
+impl From<Memoized> for Terminal {
+    fn from(memoized: Memoized) -> Self {
+        Self::Result(memoized.result)
+    }
+}
+
+impl From<Fault> for Terminal {
+    fn from(fault: Fault) -> Self {
+        Self::Fault(Str::from_owned(fault.detail))
+    }
 }
 
 /// Where a call of the running wave stands.

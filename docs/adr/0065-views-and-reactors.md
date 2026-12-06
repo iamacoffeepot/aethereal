@@ -148,7 +148,8 @@ pub trait View: Default {
     type Query: Kind + Decode<Bare> + Encode<Bare>;
     type Answer: Kind + Encode<Bare> + Decode<Bare>;
 
-    /// Fold one matching entry into `&mut self` (may lazily read cited journal artifacts).
+    /// Fold one matching entry into `&mut self` (may lazily read cited journal artifacts): usually
+    /// `dispatch_fold(self, entry, env).await`, handing it to the view's `OnFold` handlers.
     fn fold(&mut self, entry: &Entry, env: &mut ViewEnv) -> impl Future<Output = Result<(), FaultError>>;
 
     /// Synchronous, read-only query over current materialized state.
@@ -165,6 +166,46 @@ pub trait View: Default {
 }
 ```
 
+- **Typed subscription dispatch:** A view or a reactor never matches an entry's kind key or decodes its payload by hand. Each `SubscriptionItem` is also `Deliverable`, naming what a matching entry hands its handler and producing it from `&Entry`:
+
+  ```rust
+  pub trait Deliverable: SubscriptionItem {
+      type Delivered;
+      /// `None` when `entry` does not match; a fault when it matches by key but not by layout, or does not decode.
+      fn deliver(entry: &Entry) -> Option<Result<Self::Delivered, FaultError>>;
+  }
+
+  #[diagnostic::on_unimplemented(/* names the missing `Event<K>` / `Artifact<K>` */)]
+  pub trait OnFold<Item: Deliverable>: View {
+      fn on(&mut self, entry: &Entry, value: Item::Delivered, env: &mut ViewEnv)
+          -> impl Future<Output = Result<(), FaultError>>;
+  }
+
+  #[diagnostic::on_unimplemented(/* names the missing `Event<K>` / `Artifact<K>` */)]
+  pub trait OnReaction<Item: Deliverable>: Reactor {
+      fn on(
+          &self,
+          entry: &Entry,
+          value: Item::Delivered,
+          env: &mut ReactorEnv<Self::Reads, Self::Emits, Self::Config>,
+      ) -> impl Future<Output = Result<(), FaultError>>;
+  }
+
+  pub async fn dispatch_fold<V: View>(view: &mut V, entry: &Entry, env: &mut ViewEnv) -> Result<(), FaultError>
+  where V::Subscribes: DispatchFold<V>;
+  pub async fn dispatch_reaction<R: Reactor>(
+      reactor: &R,
+      entry: &Entry,
+      env: &mut ReactorEnv<R::Reads, R::Emits, R::Config>,
+  ) -> Result<(), FaultError>
+  where R::Subscribes: DispatchReaction<R>;
+  ```
+
+  - `Event<E>` (for `E: Kind + Decode<Journaled>`) delivers `E`: it matches on `entry.kind_key == E::KEY`, faults when `entry.kind_id` is not `KindId::of::<E>()` (the same name in another layout), and decodes the payload, faulting when it does not decode.
+  - `Artifact<A>` delivers `Ref<A>`: it matches when `produced_artifact(entry)`, a `Transition`'s or a `Memoized`'s `result`, carries `A::KEY`, so a cache hit is delivered as a run is, and faults when `ErasedRef::typed::<A>()` refuses the result's layout.
+  - `DispatchFold<V>` / `DispatchReaction<R>` are implemented for `()` (delivering nothing) and every subscription tuple up to 16 items, by the same macro that writes the tuples' contracts, bounded on `V: OnFold<Ti>` / `R: OnReaction<Ti>` for every item. A view or a reactor that subscribes to an item without a handler for it fails to build, with an error naming that `Event<K>` or `Artifact<K>`; one that handles an item it does not subscribe to is never handed it.
+  - An entry is delivered to **every** item it matches, in the tuple's declared order, so subscribing to both `Event<Transition>` and `Artifact<A>` hands a run of an `A` to both deterministically. An entry no item matches is handed to none and dispatches to `Ok(())`. The first fault, a delivery's or a handler's, ends the dispatch and is the fold's or the reaction's fault.
+  - `fold` / `react` stay the traits' one required entry point, so a view or reactor that wants every entry raw (a wildcard counter, a test of the host's filtering) still writes its own.
 - **Memory discipline:** Views store compact indexes, counters, and `Ref<K>` digests—never raw file/blob bodies—and are hard-capped by Wasmtime's `ResourceLimiter` (`view_memory_limit_bytes`).
 - **Fast catch-up:**
   1. Host filters entries against `SUBSCRIBES` in native Rust before invoking WASM.
@@ -190,6 +231,7 @@ pub trait Reactor: Default {
     /// deploy time and exposed through `env.config()`.
     type Config: ConfigSpec;
 
+    /// Usually `dispatch_reaction(self, entry, env).await`, handing the entry to the reactor's `OnReaction` handlers.
     fn react(
         &self,
         entry: &Entry,
@@ -197,6 +239,8 @@ pub trait Reactor: Default {
     ) -> impl Future<Output = Result<(), FaultError>>;
 }
 ```
+
+- **Typed dispatch:** A reactor implements `OnReaction<Item>` for each item of `Subscribes` and reacts through `dispatch_reaction`, with the delivery, ordering, and build-time exhaustiveness of a view's `OnFold` (§3).
 
 - **`ReactorEnv` wraps `aethereal_mobius_journal::Batch` directly:**
   - `env.read<K>(ref).await` / `env.read_all<K>(&refs).await` / `env.read_batch(batch).await` — lazy batched journal artifact reads (single kind or mixed-kind `ReadBatch` → `FetchedBatch` in one round-trip, typed and erased slots mixed; plain bytes already verified by `Journal`).

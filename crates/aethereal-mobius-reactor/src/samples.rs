@@ -1,8 +1,8 @@
 //! Kinds, views, reactors, and values the tests share.
 
 use crate::{
-    AnyRequest, Artifact, Event, MovesHead, Queries, Reactor, ReactorEnv, ReactorName, View, ViewEnv, ViewName,
-    produced_ref,
+    AnyRequest, Artifact, Event, MovesHead, OnFold, OnReaction, Queries, Reactor, ReactorEnv, ReactorName, View,
+    ViewEnv, ViewName, dispatch_fold, dispatch_reaction,
 };
 use aethereal_data::{Decode, Encode, Kind, KindId, Plain, Writer, to_bytes};
 use aethereal_mobius_journal::{Batch, Cause, Citations, Entry, Journaled, Ref, Seq};
@@ -60,7 +60,16 @@ impl View for Tally {
     type Answer = Totaled;
 
     async fn fold(&mut self, entry: &Entry, env: &mut ViewEnv) -> Result<(), FaultError> {
-        let posted = decoded::<Posted>(entry)?;
+        dispatch_fold(self, entry, env).await
+    }
+
+    fn query(&self, _: &Totals) -> Result<Totaled, FaultError> {
+        Ok(self.totaled)
+    }
+}
+
+impl OnFold<Event<Posted>> for Tally {
+    async fn on(&mut self, _: &Entry, posted: Posted, env: &mut ViewEnv) -> Result<(), FaultError> {
         let notes = env.read(posted.notes).await?;
         for read in env.read_all(&notes.notes).await {
             let note = read?;
@@ -72,10 +81,6 @@ impl View for Tally {
         self.totaled.posts += 1;
 
         Ok(())
-    }
-
-    fn query(&self, _: &Totals) -> Result<Totaled, FaultError> {
-        Ok(self.totaled)
     }
 }
 
@@ -94,7 +99,17 @@ impl Reactor for Echo {
     type Config = ();
 
     async fn react(&self, entry: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
-        let posted = decoded::<Posted>(entry)?;
+        dispatch_reaction(self, entry, env).await
+    }
+}
+
+impl OnReaction<Event<Posted>> for Echo {
+    async fn on(
+        &self,
+        _: &Entry,
+        posted: Posted,
+        env: &mut ReactorEnv<Self::Reads, Self::Emits>,
+    ) -> Result<(), FaultError> {
         let notes = env.read(posted.notes).await?;
         let totaled = env.query::<Tally>(&Totals).await?;
         let note = env.stage(&Note { text: totaled.total })?;
@@ -123,10 +138,18 @@ impl Reactor for Configured {
         entry: &Entry,
         env: &mut ReactorEnv<Self::Reads, Self::Emits, Self::Config>,
     ) -> Result<(), FaultError> {
-        let Some(note_ref) = produced_ref::<Note>(entry) else {
-            return Ok(());
-        };
-        let note = env.read(note_ref).await?;
+        dispatch_reaction(self, entry, env).await
+    }
+}
+
+impl OnReaction<Artifact<Note>> for Configured {
+    async fn on(
+        &self,
+        _: &Entry,
+        note: Ref<Note>,
+        env: &mut ReactorEnv<Self::Reads, Self::Emits, Self::Config>,
+    ) -> Result<(), FaultError> {
+        let note = env.read(note).await?;
         let bias = env.config().text;
         Ok(env.emit(&Note { text: note.text.saturating_add(bias) })?)
     }
