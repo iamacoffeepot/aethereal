@@ -2,8 +2,8 @@
 //! view's runner told what to run, each reactor's versions, and what the runners say back (ADR-0065, §6).
 
 use super::{
-    Bundle, Commit, Compiled, Cutover, Deployed, Deploying, Deployment, Fetching, Form, Reactors, ReactorsDeclared,
-    Serving, Step, Trouble, Unput, Version, ViewSlot, ViewsDeclared, Waiter, Warm,
+    Bundle, Commit, Compiled, ConfigArtifact, Cutover, Deployed, Deploying, Deployment, Fetching, Form, Reactors,
+    ReactorsDeclared, Serving, Step, Trouble, Unput, Version, ViewSlot, ViewsDeclared, Waiter, Warm,
 };
 use crate::host::jobs::unpack;
 use crate::host::mail::{
@@ -11,13 +11,14 @@ use crate::host::mail::{
 };
 use crate::host::runner::{ViewRunner, ViewRunnerConfig};
 use crate::{
-    ReactorAdvanced, ReactorFault, ReactorFaultReason, ReactorName, ReactorRef, ReactorSet, ViewFault, ViewFaultReason,
-    ViewName, ViewRef, read_reactor_manifest, read_view_manifest,
+    ReactorAdvanced, ReactorFault, ReactorFaultReason, ReactorName, ReactorRef, ReactorSet, Subscription, ViewFault,
+    ViewFaultReason, ViewName, ViewRef, read_reactor_manifest, read_view_manifest,
 };
 use aethereal_actor::{Bytes, Fault, Level, Spawn, Turn, path};
-use aethereal_data::{Digest, Kind, KindId, KindKey, to_bytes};
+use aethereal_data::{Digest, Kind, KindId, to_bytes};
 use aethereal_mobius_journal::{ArtifactRead, Batch, Blob, Cause, Journal, ReadArtifact, Seq};
 use alloc::boxed::Box;
+use alloc::collections::btree_map::Entry as MapEntry;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
@@ -183,41 +184,89 @@ impl Reactors {
             .map(|view| view.bundle.digest())
             .chain(set.reactors.values().map(|reactor| reactor.bundle.digest()))
             .collect();
-        self.step = Step::Deploying { seq, stage: Deploying::Bundles { set, troubles: BTreeMap::new() } };
+        let config_digests: BTreeSet<Digest> =
+            set.reactors.values().filter_map(|reactor| reactor.config.map(|config| config.digest())).collect();
+        self.step = Step::Deploying {
+            seq,
+            stage: Deploying::Bundles { set, troubles: BTreeMap::new(), config_troubles: BTreeMap::new() },
+        };
         for digest in digests {
             if !matches!(self.bundles.get(&digest), Some(Bundle::Known { .. })) {
                 self.want_bundle(digest, Waiter::Deploy, turn)?;
+            }
+        }
+        for digest in config_digests {
+            if let MapEntry::Vacant(slot) = self.configs.entry(digest) {
+                turn.to(path::<Journal>(())).ask(&ReadArtifact { digest }, &Fetching::Config { digest })?;
+                slot.insert(ConfigArtifact::Loading);
             }
         }
 
         self.deploy_when_read(turn)
     }
 
-    /// Makes the deployment being read once every bundle its set names is known or could not be read.
+    /// The static reactor config artifact `digest` names was read: cached if found, or noted as troubled for the
+    /// deployment in flight.
+    pub(super) fn config_read(
+        &mut self,
+        digest: Digest,
+        read: ArtifactRead,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let resolved = match read {
+            ArtifactRead::Found { kind_key, kind_id, payload } => {
+                Ok(ConfigArtifact::Known { kind_key, kind_id, payload })
+            }
+            ArtifactRead::Missing => Err(Trouble::Missing),
+            ArtifactRead::Corrupt | ArtifactRead::Failed => Err(Trouble::Failed),
+        };
+        match resolved {
+            Ok(known) => {
+                self.configs.insert(digest, known);
+            }
+            Err(trouble) => {
+                self.configs.remove(&digest);
+                if let Step::Deploying { stage: Deploying::Bundles { config_troubles, .. }, .. } = &mut self.step {
+                    config_troubles.insert(digest, trouble);
+                }
+            }
+        }
+
+        self.deploy_when_read(turn)
+    }
+
+    /// Makes the deployment being read once every bundle and static config artifact its set names is known or could
+    /// not be read.
     fn deploy_when_read(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Step::Deploying { stage: Deploying::Bundles { set, troubles }, .. } = &self.step else {
+        let Step::Deploying { stage: Deploying::Bundles { set, troubles, config_troubles }, .. } = &self.step else {
             return Ok(());
         };
         let mut digests =
             set.views.values().map(|view| view.bundle.digest()).chain(set.reactors.values().map(|r| r.bundle.digest()));
-        let waiting = digests.any(|digest| {
+        let waiting_bundles = digests.any(|digest| {
             let is_known = matches!(self.bundles.get(&digest), Some(Bundle::Known { .. }));
             let is_troubled = troubles.contains_key(&digest);
 
             !(is_known || is_troubled)
         });
-        if waiting {
+        let waiting_configs = set.reactors.values().filter_map(|r| r.config.map(|c| c.digest())).any(|digest| {
+            let is_known = matches!(self.configs.get(&digest), Some(ConfigArtifact::Known { .. }));
+            let is_troubled = config_troubles.contains_key(&digest);
+
+            !(is_known || is_troubled)
+        });
+        if waiting_bundles || waiting_configs {
             return Ok(());
         }
 
-        let Step::Deploying { seq, stage: Deploying::Bundles { set, troubles } } =
+        let Step::Deploying { seq, stage: Deploying::Bundles { set, troubles, config_troubles } } =
             mem::replace(&mut self.step, Step::Idle)
         else {
             return Ok(());
         };
         self.barrier = seq;
 
-        self.apply(seq, &set, &troubles, turn)
+        self.apply(seq, &set, &troubles, &config_troubles, turn)
     }
 
     /// Makes the deployment `set`, which the entry at `seq` moved the head to: its views first, so a reactor upgraded
@@ -227,6 +276,7 @@ impl Reactors {
         seq: Seq,
         set: &ReactorSet,
         troubles: &BTreeMap<Digest, Trouble>,
+        config_troubles: &BTreeMap<Digest, Trouble>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         for (name, view) in &set.views {
@@ -252,7 +302,7 @@ impl Reactors {
         }
 
         for (name, reference) in &set.reactors {
-            self.deploy_reactor(seq, *name, *reference, troubles, turn)?;
+            self.deploy_reactor(seq, *name, *reference, troubles, config_troubles, turn)?;
         }
         self.deployed.retain(|name, _| set.reactors.contains_key(name));
 
@@ -261,12 +311,12 @@ impl Reactors {
         Ok(())
     }
 
-    /// The kinds the view `view` folds and its bundle's bytes, or why it cannot run.
+    /// What the view `view` subscribes to and its bundle's bytes, or why it cannot run.
     fn view_bundle(
         &self,
         view: &ViewRef,
         troubles: &BTreeMap<Digest, Trouble>,
-    ) -> Result<(Vec<KindKey>, Bytes), (ViewFaultReason, String)> {
+    ) -> Result<(Vec<Subscription>, Bytes), (ViewFaultReason, String)> {
         let digest = view.bundle.digest();
         match (self.bundles.get(&digest), troubles.get(&digest)) {
             (Some(Bundle::Known { wasm, views: ViewsDeclared::Read(manifest), .. }), _) => manifest
@@ -290,7 +340,7 @@ impl Reactors {
         &mut self,
         name: ViewName,
         view: ViewRef,
-        subscribes: Vec<KindKey>,
+        subscribes: Vec<Subscription>,
         wasm: Bytes,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
@@ -335,9 +385,10 @@ impl Reactors {
         name: ReactorName,
         reference: ReactorRef,
         troubles: &BTreeMap<Digest, Trouble>,
+        config_troubles: &BTreeMap<Digest, Trouble>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let form = match self.reactor_form(&reference, troubles) {
+        let form = match self.reactor_form(&reference, troubles, config_troubles) {
             Ok(form) => form,
             Err((reason, detail)) => {
                 self.record_broken(seq, name, reason, &detail, turn)?;
@@ -378,31 +429,85 @@ impl Reactors {
         Ok(())
     }
 
-    /// The reactor `reference` as its bundle declares it, or why it cannot run.
+    /// The reactor `reference` as its bundle declares it, with its static config validated and attached, or why it
+    /// cannot run.
     fn reactor_form(
         &self,
         reference: &ReactorRef,
         troubles: &BTreeMap<Digest, Trouble>,
+        config_troubles: &BTreeMap<Digest, Trouble>,
     ) -> Result<Form, (ReactorFaultReason, String)> {
         let digest = reference.bundle.digest();
-        match (self.bundles.get(&digest), troubles.get(&digest)) {
+        let manifest = match (self.bundles.get(&digest), troubles.get(&digest)) {
             (Some(Bundle::Known { reactors: ReactorsDeclared::Read(manifest), .. }), _) => {
-                manifest.reactor(&reference.name).map(|declared| Form::Ready { manifest: declared.clone() }).ok_or_else(
-                    || (ReactorFaultReason::UnknownReactor, String::from("the bundle declares no such reactor")),
-                )
+                manifest.reactor(&reference.name).cloned().ok_or_else(|| {
+                    (ReactorFaultReason::UnknownReactor, String::from("the bundle declares no such reactor"))
+                })?
             }
             (Some(Bundle::Known { reactors: ReactorsDeclared::Invalid(detail), .. }), _) => {
-                Err((ReactorFaultReason::BundleInvalid, detail.clone()))
+                return Err((ReactorFaultReason::BundleInvalid, detail.clone()));
             }
             (_, Some(Trouble::Missing)) => {
-                Err((ReactorFaultReason::BundleMissing, String::from("the journal keeps no such bundle")))
+                return Err((ReactorFaultReason::BundleMissing, String::from("the journal keeps no such bundle")));
             }
-            _ => Err((ReactorFaultReason::Failed, String::from("the bundle could not be read"))),
-        }
+            _ => return Err((ReactorFaultReason::Failed, String::from("the bundle could not be read"))),
+        };
+
+        let config = match (&manifest.config, reference.config) {
+            (None, None) => None,
+            (None, Some(_)) => {
+                return Err((
+                    ReactorFaultReason::ConfigInvalid,
+                    String::from("the reactor declares no config, but a config artifact was bound"),
+                ));
+            }
+            (Some(expected), None) => {
+                return Err((
+                    ReactorFaultReason::ConfigMissing,
+                    format!("the reactor requires a {} config artifact, but none was bound", expected.name),
+                ));
+            }
+            (Some(expected), Some(config_ref)) => {
+                if config_ref.kind_key() != expected.kind_key || config_ref.kind_id() != expected.kind_id {
+                    return Err((
+                        ReactorFaultReason::ConfigInvalid,
+                        format!("the bound config artifact is not a {}", expected.name),
+                    ));
+                }
+                let config_digest = config_ref.digest();
+                match (self.configs.get(&config_digest), config_troubles.get(&config_digest)) {
+                    (Some(ConfigArtifact::Known { kind_key, kind_id, payload }), _)
+                        if *kind_key == expected.kind_key && *kind_id == expected.kind_id =>
+                    {
+                        Some(payload.clone())
+                    }
+                    (Some(ConfigArtifact::Known { .. }), _) => {
+                        return Err((
+                            ReactorFaultReason::ConfigInvalid,
+                            format!("the config artifact in the journal is not a {}", expected.name),
+                        ));
+                    }
+                    (_, Some(Trouble::Missing)) => {
+                        return Err((
+                            ReactorFaultReason::ConfigMissing,
+                            String::from("the journal keeps no such config artifact"),
+                        ));
+                    }
+                    _ => {
+                        return Err((
+                            ReactorFaultReason::Failed,
+                            String::from("the config artifact could not be read"),
+                        ));
+                    }
+                }
+            }
+        };
+
+        Ok(Form::Ready { manifest: Box::new(manifest), config })
     }
 
-    /// Keeps only the bundles a view or reactor deployed runs from, and those being read or compiling, releasing any
-    /// pruned compiled reactor bundle handles.
+    /// Keeps only the bundles and static config artifacts a view or reactor deployed runs from, and those being read
+    /// or compiling, releasing any pruned compiled reactor bundle handles.
     fn prune(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let views = self.views.values().filter_map(ViewSlot::active).map(|view| view.bundle.digest());
         let reactors = self.deployed.values().flat_map(|deployed| {
@@ -414,6 +519,19 @@ impl Reactors {
         });
         let kept: BTreeSet<Digest> = views.chain(reactors).collect();
         self.bundles.retain(|digest, bundle| matches!(bundle, Bundle::Loading { .. }) || kept.contains(digest));
+        let kept_configs: BTreeSet<Digest> = self
+            .deployed
+            .values()
+            .flat_map(|deployed| {
+                let next = match &deployed.cutover {
+                    Cutover::Waiting { next, .. } => next.reference.config.map(|c| c.digest()),
+                    Cutover::Settled => None,
+                };
+                [deployed.live.reference.config.map(|c| c.digest()), next].into_iter().flatten()
+            })
+            .collect();
+        self.configs
+            .retain(|digest, artifact| matches!(artifact, ConfigArtifact::Loading) || kept_configs.contains(digest));
         let drop_digests: Vec<Digest> = self
             .compiled
             .iter()

@@ -11,10 +11,10 @@ use super::mail::{
 };
 use super::root::Reactors;
 use super::settings::ViewConfig;
-use crate::{ViewFaultReason, ViewName, ViewRef};
+use crate::{Subscription, ViewFaultReason, ViewName, ViewRef};
 use aethereal_actor::guard::Parent;
 use aethereal_actor::{Answered, Beginning, Bytes, Fault, Handle, Held, Later, Level, Turn, actor};
-use aethereal_data::{Bound, KindKey, Plain};
+use aethereal_data::{Bound, Plain};
 use aethereal_mobius_journal::{ArtifactRead, EntriesRead, ErasedRef, Journal, Seq};
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
@@ -120,7 +120,7 @@ struct Waiting {
 #[derive(Bound)]
 struct Version {
     view: ViewRef,
-    subscribes: Vec<KindKey>,
+    subscribes: Vec<Subscription>,
     /// Its own, so what a job or read of a version let go answers is told apart from what one of its successor does.
     generation: u64,
     /// The furthest entry it has folded.

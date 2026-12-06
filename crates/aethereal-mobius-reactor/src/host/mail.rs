@@ -4,7 +4,7 @@
 //! Every kind here crosses actor mail: bytes travel as a blob, [`Bytes`], and text of any length as a [`Utf8`], so a
 //! fault's detail of any length crosses (ADR-0042, ADR-0062).
 
-use crate::{ViewFaultReason, ViewName, ViewRef};
+use crate::{Subscription, ViewFaultReason, ViewName, ViewRef};
 use aethereal_actor::{Bytes, Utf8};
 use aethereal_data::{Bound, KindId, KindKey, Plain};
 use aethereal_mobius_journal::{Blob, Ref, Seq};
@@ -113,8 +113,8 @@ pub enum ReactorBundleDescribed {
 pub struct Deploy {
     /// The view.
     pub view: ViewRef,
-    /// The kinds its manifest says it folds.
-    pub subscribes: Vec<KindKey>,
+    /// What its manifest says it subscribes to.
+    pub subscribes: Vec<Subscription>,
     /// Its bundle's `.wasm` bytes.
     pub wasm: Bytes,
     /// The entry it folds up to before it serves in place of none: the root's barrier as it deploys, and never further,

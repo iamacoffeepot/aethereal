@@ -16,18 +16,19 @@ use crate::section::reactor::DeclaredReactor;
 use crate::section::view::DeclaredView;
 use crate::section::{reactor, view};
 use crate::{
-    REACTOR_SECTION_NAME, Reactor, ReactorEnv, ReactorFault, ReactorFaultReason, ReactorName, ReactorRef,
-    ReactorResume, ReactorRun, ReactorSet, ReactorStart, VIEW_SECTION_NAME, View, ViewEnv, ViewFault, ViewFaultReason,
-    ViewFoldResume, ViewFoldStep, ViewName, ViewQueryReply, ViewRef, ViewRun,
+    AnyRequest, Artifact, Event, MovesHead, REACTOR_SECTION_NAME, Reactor, ReactorEnv, ReactorFault,
+    ReactorFaultReason, ReactorName, ReactorRef, ReactorResume, ReactorRun, ReactorSet, ReactorStart,
+    VIEW_SECTION_NAME, View, ViewEnv, ViewFault, ViewFaultReason, ViewFoldResume, ViewFoldStep, ViewName,
+    ViewQueryCall, ViewQueryReply, ViewRef, ViewRun, produced_ref,
 };
 use aethereal_actor::{ActorRef, Answered, JobId, JobType, Service, Services, Table};
-use aethereal_data::{Bare, Budget, Decode, Digest, Encode, Kind, KindId, KindKey, Plain, from_bytes, to_bytes};
+use aethereal_data::{Bare, Budget, Decode, Digest, Encode, Kind, KindId, Plain, from_bytes, to_bytes};
 use aethereal_mobius_journal::memory::Memory;
 use aethereal_mobius_journal::{
     Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, Head, Journal, JournalSettings, Journaled, ReadEntries,
     Ref, Seq, Symbol, Vault,
 };
-use aethereal_mobius_program::{FaultError, ProgramName, ProgramRef, decode};
+use aethereal_mobius_program::{FaultError, Memoized, ProgramName, ProgramRef, Transition, decode};
 use aethereal_substrate::harness::{Asked, Harness, Jobbed, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, Jobs, Taken, Unbuilt};
 use alloc::boxed::Box;
@@ -146,8 +147,8 @@ impl<const SCALE: u64> View for Sum<SCALE> {
         10 => "Sums every bump, times ten.",
         _ => "Sums every bump, times a hundred.",
     };
-    const SUBSCRIBES: &'static [KindKey] = &[Bump::KEY];
 
+    type Subscribes = (Event<Bump>,);
     type Query = Total;
     type Answer = Totalled;
 
@@ -178,8 +179,8 @@ pub struct Broken;
 impl View for Broken {
     const NAME: ViewName = SUM;
     const DOC: &'static str = "Fails on every bump.";
-    const SUBSCRIBES: &'static [KindKey] = &[Bump::KEY];
 
+    type Subscribes = (Event<Bump>,);
     type Query = Total;
     type Answer = Totalled;
 
@@ -213,8 +214,8 @@ pub struct Brittle {
 
 impl View for Brittle {
     const NAME: ViewName = BRITTLE;
-    const SUBSCRIBES: &'static [KindKey] = &[Bump::KEY];
 
+    type Subscribes = (Event<Bump>,);
     type Query = Probe;
     type Answer = Totalled;
 
@@ -238,8 +239,8 @@ pub struct Ghost;
 
 impl View for Ghost {
     const NAME: ViewName = ViewName::new("ghost");
-    const SUBSCRIBES: &'static [KindKey] = &[];
 
+    type Subscribes = ();
     type Query = Total;
     type Answer = Totalled;
 
@@ -259,12 +260,15 @@ pub struct Watch<const OFFSET: u64>;
 
 impl<const OFFSET: u64> Reactor for Watch<OFFSET> {
     const NAME: ReactorName = ReactorName::new("watch");
-    const SUBSCRIBES: &'static [KindKey] = &[Ping::KEY];
-    const READS: &'static [ViewName] = &[SUM];
 
-    async fn react(&self, entry: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+    type Subscribes = (Event<Ping>,);
+    type Reads = (Sum<1>,);
+    type Emits = (Event<Pong>,);
+    type Config = ();
+
+    async fn react(&self, entry: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
         let Ping { value } = decoded::<Ping>(entry)?;
-        let Totalled { total } = env.query::<Sum<1>>(&Total).await?;
+        let Totalled { total } = env.query::<Sum<1>, _>(&Total).await?;
         Ok(env.emit(&Pong { value, seen: total + OFFSET })?)
     }
 }
@@ -275,10 +279,13 @@ pub struct Other<const VERSION: u32>;
 
 impl<const VERSION: u32> Reactor for Other<VERSION> {
     const NAME: ReactorName = ReactorName::new("other");
-    const SUBSCRIBES: &'static [KindKey] = &[Ping::KEY];
-    const READS: &'static [ViewName] = &[];
 
-    async fn react(&self, _: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+    type Subscribes = (Event<Ping>,);
+    type Reads = ();
+    type Emits = (Event<Ack>,);
+    type Config = ();
+
+    async fn react(&self, _: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
         Ok(env.emit(&Ack { version: VERSION })?)
     }
 }
@@ -293,14 +300,17 @@ pub struct Busy;
 
 impl Reactor for Busy {
     const NAME: ReactorName = ReactorName::new("busy");
-    const SUBSCRIBES: &'static [KindKey] = &[Order::KEY];
-    const READS: &'static [ViewName] = &[Tally::NAME, SUM];
 
-    async fn react(&self, entry: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+    type Subscribes = (Event<Order>,);
+    type Reads = (Tally, Sum<1>);
+    type Emits = (Event<Pong>, AnyRequest, MovesHead<Note>);
+    type Config = ();
+
+    async fn react(&self, entry: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
         let Order { bundle, notes } = decoded::<Order>(entry)?;
         let notes = env.read(notes).await?;
-        let tallied = env.query::<Tally>(&Totals).await?;
-        let Totalled { total } = env.query::<Sum<1>>(&Total).await?;
+        let tallied = env.query::<Tally, _>(&Totals).await?;
+        let Totalled { total } = env.query::<Sum<1>, _>(&Total).await?;
         let seen = u64::from(tallied.total) + total;
         let count = u32::try_from(notes.notes.len()).unwrap_or(u32::MAX);
         let note = env.stage(&Note { text: count })?;
@@ -316,26 +326,32 @@ pub struct Looper;
 
 impl Reactor for Looper {
     const NAME: ReactorName = ReactorName::new("loop");
-    const SUBSCRIBES: &'static [KindKey] = &[Ping::KEY];
-    const READS: &'static [ViewName] = &[];
 
-    async fn react(&self, entry: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+    type Subscribes = (Event<Ping>,);
+    type Reads = ();
+    type Emits = (Event<Ping>,);
+    type Config = ();
+
+    async fn react(&self, entry: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
         let Ping { value } = decoded::<Ping>(entry)?;
         Ok(env.emit(&Ping { value: value + 1 })?)
     }
 }
 
-/// Queries the sum, which its manifest does not read.
+/// Declared to the root with no reads: its reaction is the executor's, which queries `SUM` anyway to test host
+/// enforcement of `UndeclaredView`.
 #[derive(Default)]
 pub struct Nosy;
 
 impl Reactor for Nosy {
     const NAME: ReactorName = ReactorName::new("nosy");
-    const SUBSCRIBES: &'static [KindKey] = &[Ping::KEY];
-    const READS: &'static [ViewName] = &[];
 
-    async fn react(&self, _: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
-        env.query::<Sum<1>>(&Total).await?;
+    type Subscribes = (Event<Ping>,);
+    type Reads = ();
+    type Emits = ();
+    type Config = ();
+
+    async fn react(&self, _: &Entry, _: &mut ReactorEnv) -> Result<(), FaultError> {
         Ok(())
     }
 }
@@ -346,11 +362,14 @@ pub struct Haunted;
 
 impl Reactor for Haunted {
     const NAME: ReactorName = ReactorName::new("haunted");
-    const SUBSCRIBES: &'static [KindKey] = &[Ping::KEY];
-    const READS: &'static [ViewName] = &[Ghost::NAME];
 
-    async fn react(&self, _: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
-        env.query::<Ghost>(&Total).await?;
+    type Subscribes = (Event<Ping>,);
+    type Reads = (Ghost,);
+    type Emits = ();
+    type Config = ();
+
+    async fn react(&self, _: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
+        env.query::<Ghost, _>(&Total).await?;
         Ok(())
     }
 }
@@ -361,10 +380,13 @@ pub struct Greedy;
 
 impl Reactor for Greedy {
     const NAME: ReactorName = ReactorName::new("greedy");
-    const SUBSCRIBES: &'static [KindKey] = &[Ping::KEY];
-    const READS: &'static [ViewName] = &[];
 
-    async fn react(&self, _: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+    type Subscribes = (Event<Ping>,);
+    type Reads = ();
+    type Emits = (Event<Ack>,);
+    type Config = ();
+
+    async fn react(&self, _: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
         for version in 0..3 {
             env.emit(&Ack { version })?;
         }
@@ -378,26 +400,85 @@ pub struct Orphan;
 
 impl Reactor for Orphan {
     const NAME: ReactorName = ReactorName::new("orphan");
-    const SUBSCRIBES: &'static [KindKey] = &[Ping::KEY];
-    const READS: &'static [ViewName] = &[];
 
-    async fn react(&self, _: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+    type Subscribes = (Event<Ping>,);
+    type Reads = ();
+    type Emits = (Event<Ack>,);
+    type Config = ();
+
+    async fn react(&self, _: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
         env.stage(&Note { text: 1 })?;
         Ok(env.emit(&Ack { version: 0 })?)
     }
 }
 
-/// Emits an advance, which only its host records.
+/// Declared to the root with no emits: its reaction is the executor's, which forges a `ReactorAdvanced` to test host
+/// enforcement of `ReservedEvent`.
 #[derive(Default)]
 pub struct Forger;
 
 impl Reactor for Forger {
     const NAME: ReactorName = ReactorName::new("forger");
-    const SUBSCRIBES: &'static [KindKey] = &[Ping::KEY];
-    const READS: &'static [ViewName] = &[];
 
-    async fn react(&self, entry: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
-        Ok(env.emit(&crate::ReactorAdvanced { reactor: Self::NAME, through: entry.seq })?)
+    type Subscribes = (Event<Ping>,);
+    type Reads = ();
+    type Emits = ();
+    type Config = ();
+
+    async fn react(&self, _: &Entry, _: &mut ReactorEnv) -> Result<(), FaultError> {
+        Ok(())
+    }
+}
+
+/// Declared to the root with no emits: its reaction is the executor's, which emits an undeclared `Ack` to test host
+/// enforcement of `UndeclaredEmission`.
+#[derive(Default)]
+pub struct Smuggler;
+
+impl Reactor for Smuggler {
+    const NAME: ReactorName = ReactorName::new("smuggler");
+
+    type Subscribes = (Event<Ping>,);
+    type Reads = ();
+    type Emits = ();
+    type Config = ();
+
+    async fn react(&self, _: &Entry, _: &mut ReactorEnv) -> Result<(), FaultError> {
+        Ok(())
+    }
+}
+
+/// Static configuration artifact for [`Biased`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor.bias_config")]
+pub struct BiasConfig {
+    pub bias: u64,
+}
+
+/// Subscribes to produced [`Note`] artifacts (both `Transition` and `Memoized`) and emits a [`Pong`] whose `seen` is
+/// the note's text plus its pre-fetched [`BiasConfig::bias`].
+#[derive(Default)]
+pub struct Biased;
+
+impl Reactor for Biased {
+    const NAME: ReactorName = ReactorName::new("biased");
+
+    type Subscribes = (Artifact<Note>,);
+    type Reads = ();
+    type Emits = (Event<Pong>,);
+    type Config = BiasConfig;
+
+    async fn react(
+        &self,
+        entry: &Entry,
+        env: &mut ReactorEnv<Self::Reads, Self::Emits, Self::Config>,
+    ) -> Result<(), FaultError> {
+        let Some(note_ref) = produced_ref::<Note>(entry) else {
+            return Ok(());
+        };
+        let note = env.read(note_ref).await?;
+        let bias = env.config().bias;
+        Ok(env.emit(&Pong { value: note.text, seen: u64::from(note.text) + bias })?)
     }
 }
 
@@ -407,8 +488,11 @@ pub struct Verbose;
 
 impl Reactor for Verbose {
     const NAME: ReactorName = ReactorName::new("verbose");
-    const SUBSCRIBES: &'static [KindKey] = &[Ping::KEY];
-    const READS: &'static [ViewName] = &[];
+
+    type Subscribes = (Event<Ping>,);
+    type Reads = ();
+    type Emits = ();
+    type Config = ();
 
     async fn react(&self, _: &Entry, _: &mut ReactorEnv) -> Result<(), FaultError> {
         Err(FaultError::new(verbose_detail()))
@@ -431,10 +515,13 @@ impl<const R: u8> Reactor for Exhausted<R> {
         BLOATED => ReactorName::new("bloated"),
         _ => ReactorName::new("trapped"),
     };
-    const SUBSCRIBES: &'static [KindKey] = &[Ping::KEY];
-    const READS: &'static [ViewName] = &[];
 
-    async fn react(&self, _: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+    type Subscribes = (Event<Ping>,);
+    type Reads = ();
+    type Emits = (Event<Ack>,);
+    type Config = ();
+
+    async fn react(&self, _: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
         Ok(env.emit(&Ack { version: 0 })?)
     }
 }
@@ -485,8 +572,9 @@ macro_rules! reactor_bundle {
     ($name:ident: $($reactor:ty),+) => {
         pub fn $name() -> Bundle<DeclaredReactor> {
             const REACTORS: &[&DeclaredReactor] = &[$(&DeclaredReactor::of::<$reactor>()),+];
-            const LEN: usize = reactor::len(REACTORS);
-            const SECTION: [u8; LEN] = reactor::bytes::<LEN>(REACTORS);
+            const ROOM: usize = reactor::room(REACTORS);
+            const LEN: usize = reactor::len::<ROOM>(REACTORS);
+            const SECTION: [u8; LEN] = reactor::bytes::<LEN, ROOM>(REACTORS);
             Bundle { blob: Blob(module(REACTOR_SECTION_NAME, &SECTION)), declared: REACTORS }
         }
     };
@@ -503,10 +591,13 @@ struct SumNotes;
 
 impl Reactor for SumNotes {
     const NAME: ReactorName = ReactorName::new("sum-notes");
-    const SUBSCRIBES: &'static [KindKey] = &[Posted::KEY];
-    const READS: &'static [ViewName] = &[];
 
-    async fn react(&self, entry: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+    type Subscribes = (Event<Posted>,);
+    type Reads = ();
+    type Emits = (Event<Pong>,);
+    type Config = ();
+
+    async fn react(&self, entry: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
         let posted = decode::<Posted>(&entry.payload).map_err(|error| FaultError::new(format!("{error}")))?;
         let notes = env.read(posted.notes).await?;
         let mut sum = 0_u64;
@@ -521,8 +612,8 @@ impl Reactor for SumNotes {
 }
 
 reactor_bundle!(reactors_one:
-    Watch<0>, Other<1>, Busy, Looper, Nosy, Haunted, Greedy, Orphan, Forger, Verbose, SumNotes, Exhausted<STARVED>,
-    Exhausted<BLOATED>, Exhausted<TRAPPED>);
+    Watch<0>, Other<1>, Busy, Looper, Nosy, Haunted, Greedy, Orphan, Forger, Smuggler, Biased, Verbose, SumNotes,
+    Exhausted<STARVED>, Exhausted<BLOATED>, Exhausted<TRAPPED>);
 reactor_bundle!(reactors_two: Watch<1000>, Other<2>);
 
 /// Executors that know the tests' bundles by their digests, and replay each view and reaction through the guest's own
@@ -649,6 +740,7 @@ impl ViewExecutor for Replaying {
 struct Replay {
     declared: &'static DeclaredReactor,
     entry: Entry,
+    config: Option<Vec<u8>>,
     answers: Vec<ReactorResume>,
 }
 
@@ -656,7 +748,7 @@ impl Replay {
     /// Replays the reaction, and answers with its step, suspending it again when it waits.
     fn step(self) -> ReactorExecutionStep {
         let mut run = ReactorRun::new();
-        let mut step = self.declared.start(&mut run, self.entry.clone());
+        let mut step = self.declared.start(&mut run, self.entry.clone(), self.config.as_deref());
         for answer in &self.answers {
             step = run.resume(answer.clone());
         }
@@ -672,6 +764,15 @@ impl SuspendedReactor for Replay {
     }
 }
 
+/// A suspended reaction that is never resumed (used by forged-step tests).
+struct Unresumed;
+
+impl SuspendedReactor for Unresumed {
+    fn resume(self: Box<Self>, _: &ReactorResume) -> ReactorExecutionStep {
+        ReactorExecutionStep::Fault { reason: ReactorFaultReason::Failed, detail: String::from("unexpected resume") }
+    }
+}
+
 struct ReplayingBundle {
     reactors: &'static [&'static DeclaredReactor],
 }
@@ -681,6 +782,29 @@ impl CompiledReactorBundle for ReplayingBundle {
         if let Some(reason) = exhausted(request.name) {
             return ReactorExecutionStep::Fault { reason, detail: verbose_detail() };
         }
+        if request.name == Nosy::NAME {
+            let Ok(payload) = to_bare(&Total) else {
+                panic!("total encodes");
+            };
+            let call = ViewQueryCall { view: SUM, kind_key: Total::KEY, kind_id: KindId::of::<Total>(), payload };
+            return ReactorExecutionStep::Suspended {
+                need: ReactorNeed::Query(vec![call]),
+                run: SuspendedReaction::new(Unresumed),
+            };
+        }
+        if request.name == Forger::NAME {
+            let mut batch = Batch::new();
+            let _ = batch.event(
+                &crate::ReactorAdvanced { reactor: Forger::NAME, through: request.entry.seq },
+                Cause::Entry(request.entry.seq),
+            );
+            return ReactorExecutionStep::Done { batch };
+        }
+        if request.name == Smuggler::NAME {
+            let mut batch = Batch::new();
+            let _ = batch.event(&Ack { version: 0 }, Cause::Entry(request.entry.seq));
+            return ReactorExecutionStep::Done { batch };
+        }
         let declared = self.reactors.iter().find(|reactor| reactor.name() == request.name);
         let Some(&declared) = declared else {
             return ReactorExecutionStep::Fault {
@@ -689,7 +813,7 @@ impl CompiledReactorBundle for ReplayingBundle {
             };
         };
 
-        Replay { declared, entry: request.entry, answers: Vec::new() }.step()
+        Replay { declared, entry: request.entry, config: request.config, answers: Vec::new() }.step()
     }
 }
 
@@ -896,7 +1020,7 @@ fn settle(harness: &mut Harness<Desk>) -> Vec<KindId> {
 #[derive(Default)]
 struct Deployment<'a> {
     views: Vec<(ViewName, &'a Bundle<DeclaredView>)>,
-    reactors: Vec<(ReactorName, &'a Bundle<DeclaredReactor>)>,
+    reactors: Vec<(ReactorName, &'a Bundle<DeclaredReactor>, Option<aethereal_mobius_journal::ErasedRef>)>,
 }
 
 impl<'a> Deployment<'a> {
@@ -906,9 +1030,20 @@ impl<'a> Deployment<'a> {
         self
     }
 
-    /// It, with the reactor `name` of `bundle`.
+    /// It, with the reactor `name` of `bundle`, with no static config.
     fn reactor(mut self, name: ReactorName, bundle: &'a Bundle<DeclaredReactor>) -> Self {
-        self.reactors.push((name, bundle));
+        self.reactors.push((name, bundle, None));
+        self
+    }
+
+    /// It, with the reactor `name` of `bundle`, bound to static config `config`.
+    fn reactor_configured(
+        mut self,
+        name: ReactorName,
+        bundle: &'a Bundle<DeclaredReactor>,
+        config: aethereal_mobius_journal::ErasedRef,
+    ) -> Self {
+        self.reactors.push((name, bundle, Some(config)));
         self
     }
 
@@ -922,11 +1057,11 @@ impl<'a> Deployment<'a> {
             };
             set.views.insert(*name, ViewRef { bundle, name: *name });
         }
-        for (name, bundle) in &self.reactors {
+        for (name, bundle, config) in &self.reactors {
             let Ok(bundle) = batch.stage(&bundle.blob) else {
                 panic!("a bundle stages");
             };
-            set.reactors.insert(*name, ReactorRef { bundle, name: *name });
+            set.reactors.insert(*name, ReactorRef { bundle, name: *name, config: *config });
         }
         let Ok(set) = batch.stage(&set) else {
             panic!("a set stages");

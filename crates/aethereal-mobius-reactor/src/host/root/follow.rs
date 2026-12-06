@@ -5,7 +5,7 @@
 use super::{Deployment, Fetching, Form, Paging, PagingLog, Phase, Reactors, Startup, Step, Unfolded, Warm};
 use crate::host::jobs::unpack;
 use crate::host::mail::{Advance, Swap};
-use crate::{ReactorName, ReactorSet};
+use crate::{ReactorName, ReactorSet, matches_subscriptions};
 use aethereal_actor::{Answered, Fault, Level, Turn, path};
 use aethereal_data::{Kind, KindId};
 use aethereal_mobius_journal::{EntriesRead, Entry, ErasedRef, HeadMoved, Journal, ReadArtifact, ReadEntries, Seq};
@@ -150,11 +150,11 @@ impl Reactors {
         self.deployed
             .iter()
             .filter(|(name, deployed)| {
-                let Form::Ready { manifest } = &deployed.live.form else {
+                let Form::Ready { manifest, .. } = &deployed.live.form else {
                     return false;
                 };
                 let floor = self.cursors.get(name).unwrap_or(Seq::ZERO).max(deployed.activated);
-                let subscribes = manifest.subscribes.contains(&entry.kind_key);
+                let subscribes = matches_subscriptions(entry, &manifest.subscribes);
                 let unreacted = entry.seq > floor;
 
                 subscribes && unreacted

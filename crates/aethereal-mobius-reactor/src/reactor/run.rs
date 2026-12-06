@@ -4,7 +4,8 @@
 use super::env::ReactorAsk;
 use crate::exchange::{Exchange, Shared, shared, take};
 use crate::wire::{ReactorResume, ReactorStep};
-use crate::{Reactor, ReactorEnv};
+use crate::{ConfigForm, Reactor, ReactorEnv, SubscriptionSet, matches_subscriptions};
+use aethereal_data::IntoKinds;
 use aethereal_mobius_journal::Entry;
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -16,10 +17,10 @@ use core::task::{Context, Poll, Waker};
 /// One reaction: suspended at a read or a query, or none (ADR-0065).
 ///
 /// ```rust
-/// use aethereal_data::{Kind, KindId, KindKey, Plain, to_bytes};
+/// use aethereal_data::{Kind, KindId, Plain, to_bytes};
 /// use aethereal_mobius_journal::{Cause, Entry, Seq};
 /// use aethereal_mobius_program::FaultError;
-/// use aethereal_mobius_reactor::{Reactor, ReactorEnv, ReactorName, ReactorRun, ReactorStep, ViewName};
+/// use aethereal_mobius_reactor::{Event, Reactor, ReactorEnv, ReactorName, ReactorRun, ReactorStep};
 ///
 /// #[derive(Plain)]
 /// #[kind(name = "example.run.ping")]
@@ -34,10 +35,13 @@ use core::task::{Context, Poll, Waker};
 ///
 /// impl Reactor for Answer {
 ///     const NAME: ReactorName = ReactorName::new("answer");
-///     const SUBSCRIBES: &'static [KindKey] = &[Ping::KEY];
-///     const READS: &'static [ViewName] = &[];
 ///
-///     async fn react(&self, _: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+///     type Subscribes = (Event<Ping>,);
+///     type Reads = ();
+///     type Emits = (Event<Pong>,);
+///     type Config = ();
+///
+///     async fn react(&self, _: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
 ///         Ok(env.emit(&Pong)?)
 ///     }
 /// }
@@ -52,7 +56,7 @@ use core::task::{Context, Poll, Waker};
 ///     citations: Vec::new(),
 /// };
 /// let mut run = ReactorRun::new();
-/// let ReactorStep::Done { batch } = run.start::<Answer>(ping) else {
+/// let ReactorStep::Done { batch } = run.start::<Answer>(ping, None) else {
 ///     panic!("a reactor that reads nothing finishes at once");
 /// };
 /// assert_eq!(batch.events()[0].cause(), Cause::Entry(Seq::new(7)));
@@ -87,16 +91,21 @@ impl ReactorRun {
         matches!(self.state, State::Suspended { .. })
     }
 
-    /// Starts `R` reacting to `entry`, in place of any reaction suspended, and polls it once: it yields its first
-    /// step. An entry of a kind `R` does not subscribe to is refused before it runs.
-    pub fn start<R: Reactor + 'static>(&mut self, entry: Entry) -> ReactorStep {
+    /// Starts `R` reacting to `entry` with its pre-fetched `config` bytes (when `R::Config` is not `()`), in place of
+    /// any reaction suspended, and polls it once: it yields its first step. An entry that does not match `R::Subscribes`
+    /// or a missing/invalid config is refused before it runs.
+    pub fn start<R: Reactor + 'static>(&mut self, entry: Entry, config: Option<&[u8]>) -> ReactorStep {
         self.state = State::Idle;
-        if !R::SUBSCRIBES.contains(&entry.kind_key) {
+        if !matches_subscriptions(&entry, R::Subscribes::SUBSCRIPTIONS) {
             return ReactorStep::Fault(String::from("the reactor does not subscribe to the entry's kind"));
         }
+        let decoded_config = match <<R::Config as IntoKinds>::Kinds as ConfigForm>::decode_config(config) {
+            Ok(config) => config,
+            Err(error) => return ReactorStep::Fault(error.detail().into()),
+        };
 
         let exchange = shared();
-        let mut env = ReactorEnv::new(entry.seq, Rc::clone(&exchange));
+        let mut env = ReactorEnv::<R::Reads, R::Emits, R::Config>::new(entry.seq, decoded_config, Rc::clone(&exchange));
         let future = Box::pin(async move {
             let outcome = R::default().react(&entry, &mut env).await;
             env.finish(outcome)
@@ -148,9 +157,12 @@ impl Default for ReactorRun {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::samples::{Echo, Nosy, Note, Notes, Posted, Tally, Totaled, Totals, decoded, entry, plain, staged};
-    use crate::{ReactorName, ReadBatch, View, ViewName, ViewQueryCall, ViewQueryReply, verify_reaction_output};
-    use aethereal_data::{Kind, KindId, KindKey};
+    use crate::samples::{Echo, Note, Notes, Posted, Tally, Totaled, Totals, decoded, entry, plain, staged};
+    use crate::{
+        AnyRequest, EmissionSet, Event, ReactorName, ReadBatch, View, ViewQueryCall, ViewQueryReply,
+        verify_reaction_output,
+    };
+    use aethereal_data::{Kind, KindId};
     use aethereal_mobius_journal::{Blob, Cause, KindSchema, Ref, Seq, StagedArtifact, StagedEvent};
     use aethereal_mobius_program::{FaultError, ProgramRef, ReadError, Requested, Transition, decode};
     use alloc::vec;
@@ -170,7 +182,7 @@ mod tests {
     /// The step `Echo` yields reacting to the entry at `seq` once its read is answered: its query.
     fn queried(run: &mut ReactorRun, seq: u64) -> ReactorStep {
         let (post, list) = posted(seq);
-        assert_eq!(run.start::<Echo>(post), ReactorStep::Read(vec![staged(&list).erase()]));
+        assert_eq!(run.start::<Echo>(post, None), ReactorStep::Read(vec![staged(&list).erase()]));
         run.resume(ReactorResume::Artifacts(vec![Some(plain(&list))]))
     }
 
@@ -194,7 +206,7 @@ mod tests {
         assert!(!run.is_suspended());
         assert_eq!(batch.artifacts()[0].payload(), plain(&Note { text: 6 }));
         assert_eq!(batch.events().iter().map(StagedEvent::cause).collect::<Vec<_>>(), [Cause::Entry(Seq::new(4))]);
-        assert_eq!(verify_reaction_output(&batch, Seq::new(4), 1), Ok(()));
+        assert_eq!(verify_reaction_output(&batch, Seq::new(4), 1, <Echo as Reactor>::Emits::EMISSIONS), Ok(()));
     }
 
     #[test]
@@ -221,23 +233,20 @@ mod tests {
     }
 
     #[test]
-    fn an_undeclared_query_goes_out_to_the_host_and_an_unsubscribed_entry_is_refused() {
-        // Catches a query refused inside the module, which its host would record as `Failed` rather than the
-        // `UndeclaredView` it records from the manifest's reads, and a reaction started on an entry of a kind it does
-        // not react to.
+    fn an_unsubscribed_entry_or_resume_when_idle_is_refused() {
+        // Catches a reaction started on an entry that does not match its subscriptions, or a resume when no reaction
+        // is suspended.
         let mut run = ReactorRun::new();
-        let (post, _) = posted(2);
-        assert!(matches!(run.start::<Nosy>(post), ReactorStep::Query(calls) if calls[0].view == Tally::NAME));
         let note = entry(3, &Note { text: 1 }, Cause::Seed);
-        assert!(matches!(run.start::<Echo>(note), ReactorStep::Fault(_)));
+        assert!(matches!(run.start::<Echo>(note, None), ReactorStep::Fault(_)));
         assert!(!run.is_suspended());
         assert!(matches!(run.resume(ReactorResume::Answers(vec![])), ReactorStep::Fault(_)));
     }
 
     #[test]
     fn reactor_read_batch_fetches_mixed_kinds_in_one_round_and_skips_empty() {
-        use crate::{Reactor, ReactorEnv, ReactorName, ReadBatch, ViewName};
-        use aethereal_data::{Kind, KindKey, Plain};
+        use crate::{Event, Reactor, ReactorEnv, ReactorName, ReadBatch};
+        use aethereal_data::Plain;
         use aethereal_mobius_journal::{Cause, Entry, Ref};
         use aethereal_mobius_program::{FaultError, ReadError, decode};
 
@@ -259,10 +268,17 @@ mod tests {
 
         impl Reactor for MixedReactor {
             const NAME: ReactorName = ReactorName::new("mixed-reactor");
-            const SUBSCRIBES: &'static [KindKey] = &[MixedTrigger::KEY];
-            const READS: &'static [ViewName] = &[];
 
-            async fn react(&self, entry: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+            type Subscribes = (Event<MixedTrigger>,);
+            type Reads = ();
+            type Emits = (Event<Posted>,);
+            type Config = ();
+
+            async fn react(
+                &self,
+                entry: &Entry,
+                env: &mut ReactorEnv<Self::Reads, Self::Emits>,
+            ) -> Result<(), FaultError> {
                 let _ = env.read_batch(ReadBatch::new()).await;
                 let ev = decode::<MixedTrigger>(&entry.payload).map_err(|_| FaultError::new("bad trigger"))?;
                 let mut batch = ReadBatch::new();
@@ -294,7 +310,7 @@ mod tests {
         let trigger = entry(3, &ev, Cause::Seed);
 
         let mut run = ReactorRun::new();
-        let ReactorStep::Read(targets) = run.start::<MixedReactor>(trigger) else {
+        let ReactorStep::Read(targets) = run.start::<MixedReactor>(trigger, None) else {
             panic!("mixed batch yields one ReactorStep::Read");
         };
         assert_eq!(targets, [tag_ref.erase(), note_a_ref.erase(), note_missing_ref.erase()]);
@@ -363,10 +379,13 @@ mod tests {
 
     impl Reactor for Commissioner {
         const NAME: ReactorName = ReactorName::new("commissioner");
-        const SUBSCRIBES: &'static [KindKey] = &[Commission::KEY];
-        const READS: &'static [ViewName] = &[];
 
-        async fn react(&self, entry: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+        type Subscribes = (Event<Commission>,);
+        type Reads = ();
+        type Emits = (AnyRequest,);
+        type Config = ();
+
+        async fn react(&self, entry: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
             let Commission { program, schema, payload } = decoded::<Commission>(entry)?;
             let input = env.stage_erased(schema, payload, Vec::new())?;
 
@@ -380,8 +399,11 @@ mod tests {
 
     impl Reactor for Hoarder {
         const NAME: ReactorName = ReactorName::new("hoarder");
-        const SUBSCRIBES: &'static [KindKey] = &[Commission::KEY];
-        const READS: &'static [ViewName] = &[];
+
+        type Subscribes = (Event<Commission>,);
+        type Reads = ();
+        type Emits = ();
+        type Config = ();
 
         async fn react(&self, entry: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
             let Commission { schema, payload, .. } = decoded::<Commission>(entry)?;
@@ -398,10 +420,13 @@ mod tests {
 
     impl Reactor for Collector {
         const NAME: ReactorName = ReactorName::new("collector");
-        const SUBSCRIBES: &'static [KindKey] = &[Transition::KEY];
-        const READS: &'static [ViewName] = &[];
 
-        async fn react(&self, entry: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+        type Subscribes = (Event<Transition>,);
+        type Reads = ();
+        type Emits = (Event<Collected>,);
+        type Config = ();
+
+        async fn react(&self, entry: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
             let Transition { program, input, result } = decoded::<Transition>(entry)?;
             let result = env.read_erased(result).await?;
             let mut batch = ReadBatch::new();
@@ -432,7 +457,7 @@ mod tests {
         let bundle = staged(&Blob(vec![0, 1, 2]));
         let side = Side { length: 3 };
         let mut run = ReactorRun::new();
-        let ReactorStep::Done { batch } = run.start::<Commissioner>(commissioned(5, bundle, side)) else {
+        let ReactorStep::Done { batch } = run.start::<Commissioner>(commissioned(5, bundle, side), None) else {
             panic!("a reaction that reads nothing finishes at once");
         };
 
@@ -443,7 +468,7 @@ mod tests {
         let event = &batch.events()[0];
         assert_eq!((event.kind_key(), event.payload()), (Requested::KEY, plain(&requested).as_slice()));
         assert_eq!(requested.input_for::<Square>(), Some(input));
-        assert_eq!(verify_reaction_output(&batch, Seq::new(5), 1), Ok(()));
+        assert_eq!(verify_reaction_output(&batch, Seq::new(5), 1, <Commissioner as Reactor>::Emits::EMISSIONS), Ok(()));
     }
 
     #[test]
@@ -453,11 +478,11 @@ mod tests {
         let bundle = staged(&Blob(vec![0, 1, 2]));
         let side = Side { length: 3 };
         let mut run = ReactorRun::new();
-        let ReactorStep::Done { batch } = run.start::<Hoarder>(commissioned(5, bundle, side)) else {
+        let ReactorStep::Done { batch } = run.start::<Hoarder>(commissioned(5, bundle, side), None) else {
             panic!("a reaction that reads nothing finishes at once");
         };
         assert_eq!(
-            verify_reaction_output(&batch, Seq::new(5), 1),
+            verify_reaction_output(&batch, Seq::new(5), 1, <Hoarder as Reactor>::Emits::EMISSIONS),
             Err(crate::ReactionOutputError::OrphanStaged { orphan: staged(&side).erase() })
         );
 
@@ -465,7 +490,7 @@ mod tests {
         let mut commission = decode::<Commission>(&truncated.payload).unwrap_or_else(|_| panic!("it reads"));
         commission.payload.pop();
         truncated.payload = plain(&commission);
-        assert!(matches!(run.start::<Commissioner>(truncated), ReactorStep::Fault(_)));
+        assert!(matches!(run.start::<Commissioner>(truncated, None), ReactorStep::Fault(_)));
     }
 
     #[test]
@@ -483,7 +508,7 @@ mod tests {
         let mut run = ReactorRun::new();
 
         assert_eq!(
-            run.start::<Collector>(entry(8, &transition, Cause::Seed)),
+            run.start::<Collector>(entry(8, &transition, Cause::Seed), None),
             ReactorStep::Read(vec![transition.result])
         );
         assert_eq!(
@@ -497,7 +522,7 @@ mod tests {
         };
         let collected = Collected { bundle: bundle_blob, input: plain(&side), result: plain(&area) };
         assert_eq!(batch.events()[0].payload(), plain(&collected));
-        assert_eq!(verify_reaction_output(&batch, Seq::new(8), 1), Ok(()));
+        assert_eq!(verify_reaction_output(&batch, Seq::new(8), 1, <Collector as Reactor>::Emits::EMISSIONS), Ok(()));
     }
 
     #[test]
@@ -509,8 +534,11 @@ mod tests {
 
         impl Reactor for Missing {
             const NAME: ReactorName = ReactorName::new("missing");
-            const SUBSCRIBES: &'static [KindKey] = &[Transition::KEY];
-            const READS: &'static [ViewName] = &[];
+
+            type Subscribes = (Event<Transition>,);
+            type Reads = ();
+            type Emits = ();
+            type Config = ();
 
             async fn react(&self, entry: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
                 let transition = decoded::<Transition>(entry)?;
@@ -532,7 +560,7 @@ mod tests {
         };
         let mut run = ReactorRun::new();
         assert_eq!(
-            run.start::<Missing>(entry(2, &transition, Cause::Seed)),
+            run.start::<Missing>(entry(2, &transition, Cause::Seed), None),
             ReactorStep::Read(vec![transition.result])
         );
         assert!(matches!(run.resume(ReactorResume::Artifacts(vec![None])), ReactorStep::Done { .. }));

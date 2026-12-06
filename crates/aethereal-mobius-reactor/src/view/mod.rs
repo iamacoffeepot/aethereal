@@ -5,10 +5,10 @@ mod run;
 
 pub use run::ViewRun;
 
-use crate::ViewName;
 use crate::exchange::{Shared, read_batch_through, read_through};
 use crate::wire::ViewFoldResume;
-use aethereal_data::{Bare, Decode, Encode, Kind, KindKey};
+use crate::{SubscriptionSet, ViewName};
+use aethereal_data::{Bare, Decode, Encode, Kind};
 use aethereal_mobius_journal::{Entry, ErasedRef, Journaled, Ref};
 use aethereal_mobius_program::{FaultError, FetchedBatch, ReadBatch, ReadError};
 use alloc::vec::Vec;
@@ -23,7 +23,7 @@ use core::future::Future;
 /// records a [`ViewFault`](crate::ViewFault).
 ///
 /// ```rust
-/// use aethereal_data::{KindKey, Plain};
+/// use aethereal_data::Plain;
 /// use aethereal_mobius_journal::Entry;
 /// use aethereal_mobius_program::FaultError;
 /// use aethereal_mobius_reactor::{View, ViewEnv, ViewName};
@@ -41,8 +41,8 @@ use core::future::Future;
 ///
 /// impl View for Entries {
 ///     const NAME: ViewName = ViewName::new("entries");
-///     const SUBSCRIBES: &'static [KindKey] = &[];
 ///
+///     type Subscribes = ();
 ///     type Query = Count;
 ///     type Answer = Counted;
 ///
@@ -61,9 +61,10 @@ pub trait View: Default {
     const NAME: ViewName;
     /// What it projects, for a reader of its bundle's manifest.
     const DOC: &'static str = "";
-    /// The kinds of the events it folds: its host hands it no other.
-    const SUBSCRIBES: &'static [KindKey];
 
+    /// The event kinds and produced artifact kinds it folds as a plain Rust tuple — e.g.
+    /// `(Event<Bump>, Artifact<Doubled>)`. Its host hands it no other entries.
+    type Subscribes: SubscriptionSet;
     /// What it is asked.
     type Query: Kind + Decode<Bare> + Encode<Bare>;
     /// What it answers.

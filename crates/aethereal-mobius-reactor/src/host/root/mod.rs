@@ -21,13 +21,14 @@ use super::mail::{
 use super::runner::ViewRunner;
 use super::settings::ReactorConfig;
 use crate::{
-    Cursors, ReactorBundleManifest, ReactorManifest, ReactorName, ReactorRef, ViewBundleManifest, ViewName, ViewRef,
+    Cursors, Emission, ReactorBundleManifest, ReactorManifest, ReactorName, ReactorRef, ViewBundleManifest, ViewName,
+    ViewRef,
 };
 use aethereal_actor::guard::Child;
 use aethereal_actor::{
     ActorRef, Answered, Beginning, Bytes, Ended, Fault, Handle, Held, Later, Stop, Turn, actor, path,
 };
-use aethereal_data::{Bound, Digest, Plain};
+use aethereal_data::{Bound, Digest, KindId, KindKey, Plain};
 use aethereal_mobius_journal::{
     Advanced, Appended, ArtifactRead, EntriesRead, Entry, GetHead, HeadIs, Journal, Listen, Seq,
 };
@@ -100,6 +101,8 @@ pub struct Reactors {
     deployed: BTreeMap<ReactorName, Deployed>,
     /// What it knows of each bundle it has read, by its digest, while it is deployed or read.
     bundles: BTreeMap<Digest, Bundle>,
+    /// Pre-fetched static reactor configuration artifacts cached by digest, pruned alongside `bundles`.
+    configs: BTreeMap<Digest, ConfigArtifact>,
     /// Compiled reactor bundles cached by digest, pruned alongside `bundles`.
     compiled: BTreeMap<Digest, Compiled>,
     /// The reactions under way, each by its number.
@@ -167,8 +170,9 @@ enum Step {
 enum Deploying {
     /// The set is being read.
     Set,
-    /// The bundles the set names are being read, those that could not be noted in `troubles`.
-    Bundles { set: crate::ReactorSet, troubles: BTreeMap<Digest, Trouble> },
+    /// The bundles and static config artifacts the set names are being read, those that could not be noted in
+    /// `troubles` / `config_troubles`.
+    Bundles { set: crate::ReactorSet, troubles: BTreeMap<Digest, Trouble>, config_troubles: BTreeMap<Digest, Trouble> },
 }
 
 /// Why a bundle could not be read.
@@ -262,9 +266,9 @@ struct Version {
 /// What a version of a reactor is, as its bundle declares it.
 #[derive(Bound)]
 enum Form {
-    /// It reacts as its manifest declares.
-    Ready { manifest: ReactorManifest },
-    /// Its bundle could not be read, or does not declare it: it reacts to nothing.
+    /// It reacts as its manifest declares, with its pre-fetched static config artifact bytes (when configured).
+    Ready { manifest: Box<ReactorManifest>, config: Option<Bytes> },
+    /// Its bundle or static config could not be read, or does not match its manifest: it reacts to nothing.
     Broken,
 }
 
@@ -272,7 +276,7 @@ impl Version {
     /// The views it reads.
     fn reads(&self) -> &[ViewName] {
         match &self.form {
-            Form::Ready { manifest } => &manifest.reads,
+            Form::Ready { manifest, .. } => &manifest.reads,
             Form::Broken => &[],
         }
     }
@@ -298,6 +302,15 @@ enum Bundle {
     Known { wasm: Bytes, views: ViewsDeclared, reactors: ReactorsDeclared },
 }
 
+/// What the root knows of a static reactor configuration artifact.
+#[derive(Bound)]
+enum ConfigArtifact {
+    /// Its artifact is being read from the journal.
+    Loading,
+    /// Its kind and plain bytes, cached for every reaction of reactors binding this digest.
+    Known { kind_key: KindKey, kind_id: KindId, payload: Bytes },
+}
+
 /// Compilation state of a reactor bundle cached by digest.
 #[derive(Bound)]
 enum Compiled {
@@ -315,6 +328,8 @@ struct PendingSpawn {
     reference: ReactorRef,
     entry: Entry,
     reads: Vec<ViewName>,
+    emits: Vec<Emission>,
+    config: Option<Bytes>,
 }
 
 /// What a bundle declares of views.
@@ -444,6 +459,8 @@ pub enum Fetching {
     Set { seq: Seq },
     /// The bundle `digest` names.
     Bundle { digest: Digest },
+    /// The static reactor config artifact `digest` names.
+    Config { digest: Digest },
 }
 
 #[actor(depends(Journal), spawns(ViewRunner, Reaction))]
@@ -469,6 +486,7 @@ impl Reactors {
             views: BTreeMap::new(),
             deployed: BTreeMap::new(),
             bundles: BTreeMap::new(),
+            configs: BTreeMap::new(),
             compiled: BTreeMap::new(),
             reactions: BTreeMap::new(),
             forwards: BTreeMap::new(),
@@ -673,6 +691,7 @@ impl Reactors {
         match fetching {
             Fetching::Set { seq } => self.set_read(seq, read, turn)?,
             Fetching::Bundle { digest } => self.bundle_read(digest, read, turn)?,
+            Fetching::Config { digest } => self.config_read(digest, read, turn)?,
         }
 
         self.pump(turn)

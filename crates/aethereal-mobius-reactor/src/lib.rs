@@ -30,6 +30,7 @@ extern crate alloc;
 #[cfg(any(test, feature = "guest"))]
 extern crate std;
 
+mod contract;
 mod event;
 mod exchange;
 mod fold;
@@ -47,6 +48,11 @@ mod view;
 mod wire;
 
 pub use aethereal_mobius_program::{ErasedReadSlice, ErasedReadSlot, FetchedBatch, ReadBatch, ReadSlice, ReadSlot};
+pub use contract::{
+    AnyRequest, Artifact, At, ConfigForm, ConfigSpec, Emission, EmissionItem, EmissionSet, Event, ListsEmission,
+    ListsView, MovesHead, Request, Subscription, SubscriptionItem, SubscriptionSet, ViewSet, matches_subscriptions,
+    produced_artifact, produced_ref,
+};
 pub use event::{
     ReactorAdvanced, ReactorFault, ReactorFaultReason, ReactorRef, ReactorSet, ViewFault, ViewFaultReason, ViewRef,
 };
@@ -86,7 +92,7 @@ pub use wire::{
 /// two of them: each writes its own `aethereal_alloc`.
 ///
 /// ```rust
-/// use aethereal_data::{KindKey, Plain};
+/// use aethereal_data::Plain;
 /// use aethereal_mobius_journal::Entry;
 /// use aethereal_mobius_program::FaultError;
 /// use aethereal_mobius_reactor::{View, ViewEnv, ViewName};
@@ -103,9 +109,9 @@ pub use wire::{
 /// struct Entries(u64);
 ///
 /// impl View for Entries {
-///     const NAME: ViewName = ViewName::new("entries");
-///     const SUBSCRIBES: &'static [KindKey] = &[];
+///     const NAME: ViewName = ViewName::new("count");
 ///
+///     type Subscribes = ();
 ///     type Query = Count;
 ///     type Answer = Counted;
 ///
@@ -125,7 +131,7 @@ pub use wire::{
 /// Two views of one name stop the build.
 ///
 /// ```compile_fail
-/// use aethereal_data::{KindKey, Plain};
+/// use aethereal_data::Plain;
 /// use aethereal_mobius_journal::Entry;
 /// use aethereal_mobius_program::FaultError;
 /// use aethereal_mobius_reactor::{View, ViewEnv, ViewName};
@@ -143,8 +149,8 @@ pub use wire::{
 ///
 /// impl View for Entries {
 ///     const NAME: ViewName = ViewName::new("count");
-///     const SUBSCRIBES: &'static [KindKey] = &[];
 ///
+///     type Subscribes = ();
 ///     type Query = Count;
 ///     type Answer = Counted;
 ///
@@ -163,8 +169,8 @@ pub use wire::{
 ///
 /// impl View for Nothing {
 ///     const NAME: ViewName = ViewName::new("count");
-///     const SUBSCRIBES: &'static [KindKey] = &[];
 ///
+///     type Subscribes = ();
 ///     type Query = Count;
 ///     type Answer = Counted;
 ///
@@ -209,10 +215,10 @@ macro_rules! views {
 /// directly. A module holds views or reactors or programs, never two of them: each writes its own `aethereal_alloc`.
 ///
 /// ```rust
-/// use aethereal_data::{Kind, KindKey, Plain};
+/// use aethereal_data::Plain;
 /// use aethereal_mobius_journal::Entry;
 /// use aethereal_mobius_program::FaultError;
-/// use aethereal_mobius_reactor::{Reactor, ReactorEnv, ReactorName, ViewName};
+/// use aethereal_mobius_reactor::{Event, Reactor, ReactorEnv, ReactorName};
 ///
 /// #[derive(Plain)]
 /// #[kind(name = "example.reactors.ping")]
@@ -227,10 +233,13 @@ macro_rules! views {
 ///
 /// impl Reactor for Answer {
 ///     const NAME: ReactorName = ReactorName::new("answer");
-///     const SUBSCRIBES: &'static [KindKey] = &[Ping::KEY];
-///     const READS: &'static [ViewName] = &[ViewName::new("pings")];
 ///
-///     async fn react(&self, _: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+///     type Subscribes = (Event<Ping>,);
+///     type Reads = ();
+///     type Emits = (Event<Pong>,);
+///     type Config = ();
+///
+///     async fn react(&self, _: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
 ///         Ok(env.emit(&Pong)?)
 ///     }
 /// }
@@ -241,10 +250,10 @@ macro_rules! views {
 /// Two reactors of one name stop the build.
 ///
 /// ```compile_fail
-/// use aethereal_data::{Kind, KindKey, Plain};
+/// use aethereal_data::Plain;
 /// use aethereal_mobius_journal::Entry;
 /// use aethereal_mobius_program::FaultError;
-/// use aethereal_mobius_reactor::{Reactor, ReactorEnv, ReactorName, ViewName};
+/// use aethereal_mobius_reactor::{Event, Reactor, ReactorEnv, ReactorName};
 ///
 /// #[derive(Plain)]
 /// #[kind(name = "example.reactors.pong")]
@@ -255,10 +264,13 @@ macro_rules! views {
 ///
 /// impl Reactor for Answer {
 ///     const NAME: ReactorName = ReactorName::new("answer");
-///     const SUBSCRIBES: &'static [KindKey] = &[];
-///     const READS: &'static [ViewName] = &[];
 ///
-///     async fn react(&self, _: &Entry, env: &mut ReactorEnv) -> Result<(), FaultError> {
+///     type Subscribes = ();
+///     type Reads = ();
+///     type Emits = (Event<Pong>,);
+///     type Config = ();
+///
+///     async fn react(&self, _: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
 ///         Ok(env.emit(&Pong)?)
 ///     }
 /// }
@@ -268,8 +280,11 @@ macro_rules! views {
 ///
 /// impl Reactor for Ignore {
 ///     const NAME: ReactorName = ReactorName::new("answer");
-///     const SUBSCRIBES: &'static [KindKey] = &[];
-///     const READS: &'static [ViewName] = &[];
+///
+///     type Subscribes = ();
+///     type Reads = ();
+///     type Emits = ();
+///     type Config = ();
 ///
 ///     async fn react(&self, _: &Entry, _: &mut ReactorEnv) -> Result<(), FaultError> {
 ///         Ok(())
@@ -289,10 +304,11 @@ macro_rules! reactors {
         #[cfg(target_family = "wasm")]
         const _: () = {
             const REACTORS: &[&$crate::DeclaredReactor] = &[$(&$crate::DeclaredReactor::of::<$reactor>()),+];
-            const LEN: usize = $crate::section::reactor::len(REACTORS);
+            const ROOM: usize = $crate::section::reactor::room(REACTORS);
+            const LEN: usize = $crate::section::reactor::len::<ROOM>(REACTORS);
             #[unsafe(link_section = "mobius.reactors")]
             #[used]
-            static SECTION: [u8; LEN] = $crate::section::reactor::bytes::<LEN>(REACTORS);
+            static SECTION: [u8; LEN] = $crate::section::reactor::bytes::<LEN, ROOM>(REACTORS);
 
             $crate::__reactor_exports!(REACTORS);
         };

@@ -188,7 +188,7 @@ fn ping(name: ReactorName, value: u32) -> ReactorStart {
     let Some(entry) = entries(9, &[Ping { value }]).pop() else {
         panic!("a ping makes an entry");
     };
-    ReactorStart { name, entry }
+    ReactorStart { name, entry, config: None }
 }
 
 #[test]
@@ -260,8 +260,9 @@ const VIEW_MANIFEST: [u8; VIEW_LEN] = view::bytes::<VIEW_LEN, VIEW_ROOM>(VIEWS);
 
 /// The reactors a hand-built reactor module declares.
 const REACTORS: &[&DeclaredReactor] = &[&DeclaredReactor::of::<Echo>()];
-const REACTOR_LEN: usize = reactor::len(REACTORS);
-const REACTOR_MANIFEST: [u8; REACTOR_LEN] = reactor::bytes::<REACTOR_LEN>(REACTORS);
+const REACTOR_ROOM: usize = reactor::room(REACTORS);
+const REACTOR_LEN: usize = reactor::len::<REACTOR_ROOM>(REACTORS);
+const REACTOR_MANIFEST: [u8; REACTOR_LEN] = reactor::bytes::<REACTOR_LEN, REACTOR_ROOM>(REACTORS);
 
 #[test]
 fn a_module_that_breaks_its_boundary_is_invalid_and_its_host_reads_nothing_past_it() {

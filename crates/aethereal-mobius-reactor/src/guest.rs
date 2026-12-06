@@ -166,8 +166,8 @@ impl ReactorGuest {
     /// answers with the plain bytes of its first [`ReactorStep`].
     pub fn start(&mut self, reactors: &[&DeclaredReactor], len: usize) -> &[u8] {
         let step = match self.mailbox.read::<ReactorStart>(len) {
-            Ok(ReactorStart { name, entry }) => match reactors.iter().find(|reactor| reactor.name() == name) {
-                Some(reactor) => reactor.start(&mut self.run, entry),
+            Ok(ReactorStart { name, entry, config }) => match reactors.iter().find(|reactor| reactor.name() == name) {
+                Some(reactor) => reactor.start(&mut self.run, entry, config.as_deref()),
                 None => ReactorStep::Fault(format!("the bundle has no reactor {name}")),
             },
             Err(detail) => ReactorStep::Fault(detail),
@@ -322,10 +322,10 @@ mod tests {
         let mut guest = ReactorGuest::new();
         let list = Notes { notes: vec![staged(&Note { text: 1 })] };
         let post = entry(3, &Posted { notes: staged(&list) }, Cause::Seed);
-        let absent = plain(&ReactorStart { name: ReactorName::new("absent"), entry: post.clone() });
+        let absent = plain(&ReactorStart { name: ReactorName::new("absent"), entry: post.clone(), config: None });
         hand_in(guest.inbox(absent.len()), &absent);
         assert!(matches!(read::<ReactorStep>(guest.start(REACTORS, absent.len())), ReactorStep::Fault(_)));
-        let start = plain(&ReactorStart { name: Echo::NAME, entry: post });
+        let start = plain(&ReactorStart { name: Echo::NAME, entry: post, config: None });
         hand_in(guest.inbox(start.len()), &start);
         let step = read::<ReactorStep>(guest.start(REACTORS, start.len()));
         assert_eq!(step, ReactorStep::Read(vec![staged(&list).erase()]));

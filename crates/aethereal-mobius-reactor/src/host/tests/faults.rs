@@ -17,6 +17,7 @@ fn each_fault_is_recorded_with_an_advance_and_leaves_every_reactor_reacting() ->
         (Greedy::NAME, ReactorFaultReason::IntentLimit),
         (Orphan::NAME, ReactorFaultReason::OrphanStaged),
         (Forger::NAME, ReactorFaultReason::Failed),
+        (Smuggler::NAME, ReactorFaultReason::UndeclaredEmission),
         (Verbose::NAME, ReactorFaultReason::Failed),
         (Exhausted::<STARVED>::NAME, ReactorFaultReason::OutOfFuel),
         (Exhausted::<BLOATED>::NAME, ReactorFaultReason::OutOfMemory),
@@ -74,6 +75,100 @@ fn a_reactor_that_answers_itself_is_stopped_at_the_most_causal_depth() -> Result
     assert_eq!(pings, [0, 1, 2, 3]);
     let faults = reactor_faults(&mut harness)?;
     assert_eq!(faults.iter().map(|fault| fault.reason).collect::<Vec<_>>(), [ReactorFaultReason::LoopLimit]);
+
+    Ok(())
+}
+
+#[test]
+fn artifact_subscription_triggers_on_both_transition_and_memoized_with_prefetched_config() -> Result<(), Unheard> {
+    // Catches artifact-kind subscriptions missing `Memoized` runs (breaking cache-hit transparency), firing on
+    // unrelated produced artifact kinds, or failing to deliver pre-fetched static `ReactorRef::config` bytes.
+    let mut harness = fresh()?;
+    let reactors = reactors_one();
+    let cfg = BiasConfig { bias: 100 };
+    let mut stage_cfg = Batch::new();
+    let Ok(cfg_ref) = stage_cfg.stage(&cfg) else {
+        panic!("bias config stages");
+    };
+    let Ok(note_a) = stage_cfg.stage(&Note { text: 7 }) else {
+        panic!("note a stages");
+    };
+    let Ok(note_b) = stage_cfg.stage(&Note { text: 9 }) else {
+        panic!("note b stages");
+    };
+    let Ok(other_art) = stage_cfg.stage(&Notes { notes: vec![note_a] }) else {
+        panic!("notes artifact stages");
+    };
+    let Ok(prog_blob) = stage_cfg.stage(&Blob(b"prog".to_vec())) else {
+        panic!("prog blob stages");
+    };
+    assert_eq!(stage_cfg.event(&Bump { by: 1 }, Cause::Seed), Ok(()));
+    commit(&mut harness, &stage_cfg)?;
+    settle(&mut harness);
+
+    let deployment = Deployment::default().reactor_configured(Biased::NAME, &reactors, cfg_ref.erase());
+    deploy(&mut harness, &deployment)?;
+
+    let program = ProgramRef { bundle: prog_blob, name: ProgramName::new("make-note") };
+    let mut batch = Batch::new();
+    assert_eq!(
+        batch.event(&Transition { program, input: note_a.erase(), result: note_a.erase() }, Cause::Seed),
+        Ok(())
+    );
+    assert_eq!(
+        batch.event(&Transition { program, input: note_a.erase(), result: other_art.erase() }, Cause::Seed),
+        Ok(())
+    );
+    assert_eq!(
+        batch.event(&Memoized { program, input: note_b.erase(), result: note_b.erase(), of: Seq::new(1) }, Cause::Seed),
+        Ok(())
+    );
+    commit(&mut harness, &batch)?;
+    settle(&mut harness);
+
+    let entries = log(&mut harness)?;
+    let pongs: Vec<Pong> = events::<Pong>(&entries).into_iter().map(|(.., pong)| pong).collect();
+    assert_eq!(pongs, vec![Pong { value: 7, seen: 107 }, Pong { value: 9, seen: 109 }]);
+    assert!(events::<ReactorFault>(&entries).is_empty());
+
+    Ok(())
+}
+
+#[test]
+fn static_config_mismatches_and_missing_configs_fault_at_deploy_time() -> Result<(), Unheard> {
+    // Catches deploying a configured reactor without config, with a missing config digest, with a config of the wrong
+    // kind, or binding a config artifact to an unconfigured reactor.
+    let mut harness = fresh()?;
+    let reactors = reactors_one();
+    let mut seed_batch = Batch::new();
+    let Ok(wrong_kind) = seed_batch.stage(&Note { text: 5 }) else {
+        panic!("note stages");
+    };
+    let Ok(right_kind) = seed_batch.stage(&BiasConfig { bias: 1 }) else {
+        panic!("bias config stages");
+    };
+    assert_eq!(seed_batch.event(&Bump { by: 1 }, Cause::Seed), Ok(()));
+    commit(&mut harness, &seed_batch)?;
+    settle(&mut harness);
+
+    // 1. Configured reactor with no config bound -> ConfigMissing.
+    deploy(&mut harness, &Deployment::default().reactor(Biased::NAME, &reactors))?;
+    // 2. Configured reactor with wrong kind bound -> ConfigInvalid.
+    deploy(&mut harness, &Deployment::default().reactor_configured(Biased::NAME, &reactors, wrong_kind.erase()))?;
+    // 3. Unconfigured reactor with a config bound -> ConfigInvalid.
+    deploy(&mut harness, &Deployment::default().reactor_configured(Other::<1>::NAME, &reactors, right_kind.erase()))?;
+
+    let entries = log(&mut harness)?;
+    let faults: Vec<(ReactorName, ReactorFaultReason)> =
+        events::<ReactorFault>(&entries).into_iter().map(|(.., f)| (f.reactor, f.reason)).collect();
+    assert_eq!(
+        faults,
+        vec![
+            (Biased::NAME, ReactorFaultReason::ConfigMissing),
+            (Biased::NAME, ReactorFaultReason::ConfigInvalid),
+            (Other::<1>::NAME, ReactorFaultReason::ConfigInvalid),
+        ]
+    );
 
     Ok(())
 }

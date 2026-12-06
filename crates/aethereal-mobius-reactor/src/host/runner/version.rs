@@ -7,7 +7,7 @@ use super::{
 use crate::host::executor::{LiveFold, LiveQuery, OpenedView, ViewInstance, ViewLimits};
 use crate::host::jobs::{CompileViewBundle, ViewBundleCompiled, unpack};
 use crate::host::mail::{Deploy, ViewQueried};
-use crate::{ViewFaultReason, ViewFoldResume, ViewQueryReply};
+use crate::{ViewFaultReason, ViewFoldResume, ViewQueryReply, matches_subscriptions};
 use aethereal_actor::{Answered, Fault, Handle, Turn, path};
 use aethereal_mobius_journal::{ArtifactRead, EntriesRead, Entry, Journal, ReadArtifact, ReadEntries, Seq};
 use alloc::boxed::Box;
@@ -249,7 +249,7 @@ impl ViewRunner {
 
         // Entries of kinds the view does not fold never cross into its module.
         let matching: Vec<Entry> =
-            within.into_iter().filter(|entry| version.subscribes.contains(&entry.kind_key)).collect();
+            within.into_iter().filter(|entry| matches_subscriptions(entry, &version.subscribes)).collect();
         if matching.is_empty() {
             version.at = through;
             version.stage = Stage::Idle { instance };
