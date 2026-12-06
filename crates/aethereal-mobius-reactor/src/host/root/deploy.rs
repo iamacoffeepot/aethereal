@@ -15,8 +15,8 @@ use crate::{
     ViewFaultReason, ViewName, ViewRef, read_reactor_manifest, read_view_manifest,
 };
 use aethereal_actor::{Bytes, Fault, Level, Spawn, Turn, path};
-use aethereal_data::{Digest, Kind, KindId, to_bytes};
-use aethereal_mobius_journal::{ArtifactRead, Batch, Blob, Cause, Journal, ReadArtifact, Seq};
+use aethereal_data::{Digest, Kind, KindId, KindKey, to_bytes};
+use aethereal_mobius_journal::{ArtifactRead, Batch, Blob, Cause, ErasedRef, Journal, KindSchema, ReadArtifact, Seq};
 use alloc::boxed::Box;
 use alloc::collections::btree_map::Entry as MapEntry;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -453,57 +453,54 @@ impl Reactors {
             _ => return Err((ReactorFaultReason::Failed, String::from("the bundle could not be read"))),
         };
 
-        let config = match (&manifest.config, reference.config) {
-            (None, None) => None,
-            (None, Some(_)) => {
+        let config = self.resolve_config(manifest.config.as_ref(), reference.config, config_troubles)?;
+
+        Ok(Form::Ready { manifest: Box::new(manifest), config })
+    }
+
+    /// Validates and extracts the pre-fetched static config payload for a reactor against its manifest schema.
+    fn resolve_config(
+        &self,
+        expected: Option<&KindSchema>,
+        bound: Option<ErasedRef>,
+        config_troubles: &BTreeMap<Digest, Trouble>,
+    ) -> Result<Option<Bytes>, (ReactorFaultReason, String)> {
+        let Some(expected) = expected else {
+            if bound.is_some() {
                 return Err((
                     ReactorFaultReason::ConfigInvalid,
                     String::from("the reactor declares no config, but a config artifact was bound"),
                 ));
             }
-            (Some(expected), None) => {
+            return Ok(None);
+        };
+        let Some(config_ref) = bound else {
+            return Err((
+                ReactorFaultReason::ConfigMissing,
+                format!("the reactor requires a {} config artifact, but none was bound", expected.name),
+            ));
+        };
+        if !matches_schema(config_ref.kind_key(), config_ref.kind_id(), expected) {
+            return Err((
+                ReactorFaultReason::ConfigInvalid,
+                format!("the bound config artifact is not a {}", expected.name),
+            ));
+        }
+
+        let digest = config_ref.digest();
+        if let Some(ConfigArtifact::Known { kind_key, kind_id, payload }) = self.configs.get(&digest) {
+            if !matches_schema(*kind_key, *kind_id, expected) {
                 return Err((
-                    ReactorFaultReason::ConfigMissing,
-                    format!("the reactor requires a {} config artifact, but none was bound", expected.name),
+                    ReactorFaultReason::ConfigInvalid,
+                    format!("the config artifact in the journal is not a {}", expected.name),
                 ));
             }
-            (Some(expected), Some(config_ref)) => {
-                if config_ref.kind_key() != expected.kind_key || config_ref.kind_id() != expected.kind_id {
-                    return Err((
-                        ReactorFaultReason::ConfigInvalid,
-                        format!("the bound config artifact is not a {}", expected.name),
-                    ));
-                }
-                let config_digest = config_ref.digest();
-                match (self.configs.get(&config_digest), config_troubles.get(&config_digest)) {
-                    (Some(ConfigArtifact::Known { kind_key, kind_id, payload }), _)
-                        if *kind_key == expected.kind_key && *kind_id == expected.kind_id =>
-                    {
-                        Some(payload.clone())
-                    }
-                    (Some(ConfigArtifact::Known { .. }), _) => {
-                        return Err((
-                            ReactorFaultReason::ConfigInvalid,
-                            format!("the config artifact in the journal is not a {}", expected.name),
-                        ));
-                    }
-                    (_, Some(Trouble::Missing)) => {
-                        return Err((
-                            ReactorFaultReason::ConfigMissing,
-                            String::from("the journal keeps no such config artifact"),
-                        ));
-                    }
-                    _ => {
-                        return Err((
-                            ReactorFaultReason::Failed,
-                            String::from("the config artifact could not be read"),
-                        ));
-                    }
-                }
-            }
-        };
-
-        Ok(Form::Ready { manifest: Box::new(manifest), config })
+            return Ok(Some(payload.clone()));
+        }
+        if matches!(config_troubles.get(&digest), Some(Trouble::Missing)) {
+            return Err((ReactorFaultReason::ConfigMissing, String::from("the journal keeps no such config artifact")));
+        }
+        Err((ReactorFaultReason::Failed, String::from("the config artifact could not be read")))
     }
 
     /// Keeps only the bundles and static config artifacts a view or reactor deployed runs from, and those being read
@@ -665,4 +662,9 @@ impl Reactors {
 
         String::from(&detail[..detail.floor_char_boundary(most)])
     }
+}
+
+/// Whether an artifact's `kind_key` and `kind_id` match `expected`.
+fn matches_schema(kind_key: KindKey, kind_id: KindId, expected: &KindSchema) -> bool {
+    kind_key == expected.kind_key && kind_id == expected.kind_id
 }
