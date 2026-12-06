@@ -175,6 +175,13 @@ impl<'a> Screen<'a> {
         self.runners.readiness()
     }
 
+    /// The poller the host's runners will sleep in, shared, as the process capability's launcher waits through it
+    /// (ADR-0040).
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))]
+    pub(crate) fn poller(&self) -> Arc<dyn Readiness> {
+        self.runners.poller()
+    }
+
     /// Raises the stack the host's workers and runners' jobs are made with to the stricter of what was asked before and
     /// `worker_stack`, as a root running WebAssembly asks (ADR-0029, ADR-0064).
     pub(crate) const fn serve_worker_stack(&mut self, worker_stack: WorkerStack) {

@@ -10,8 +10,8 @@ use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_process::{
-    Environment, ExitStatus, Exited, Exits, Pipe, Piped, Process, Processes, ProcessesSettings, Start, Started, Stdio,
-    Stop, Variable,
+    Environment, ExitStatus, Exited, Exits, Pipe, Piped, Process, Processes, ProcessesSettings, Start, StartError,
+    Started, Stderr, Stdio, Stop, Variable,
 };
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Unbuilt};
@@ -166,7 +166,22 @@ const fn settings(kill_after_millis: u32) -> ProcessesSettings {
 /// A start of `program` with `args`, its environment the host's and its stdin and stdout closed, its exit told to
 /// `starter`.
 fn closed(program: Str, args: Vec<Str>, starter: ProtocolRef<Exits>) -> Start {
-    Start { program, args, environment: Environment::Inherited, stdin: Stdio::Closed, stdout: Stdio::Closed, starter }
+    Start {
+        program,
+        args,
+        working_dir: None,
+        environment: Environment::Inherited,
+        stdin: Stdio::Closed,
+        stdout: Stdio::Closed,
+        stderr: Stderr::Captured,
+        starter,
+    }
+}
+
+/// A start of `sh` running `script`, its environment the host's, its stdin and stdout as given, its stderr kept, its
+/// exit told to `starter`.
+fn shell(script: &'static str, stdin: Stdio, stdout: Stdio, starter: ProtocolRef<Exits>) -> Start {
+    Start { stdin, stdout, ..closed(text!("/bin/sh"), vec![text!("-c"), Str::from_static(script)], starter) }
 }
 
 /// What `start` comes to.
@@ -334,7 +349,7 @@ fn a_missing_program_is_refused() -> Result<(), Unheard> {
         &closed(Str::from_owned(dir.path("no-such-program").display().to_string()), Vec::new(), outside),
     )?;
 
-    assert!(matches!(started, Started::Refused), "a missing program is refused: {started:?}");
+    assert!(matches!(started, Started::Refused(StartError::NotFound)), "a missing program is not found: {started:?}");
 
     Ok(())
 }
@@ -431,7 +446,7 @@ fn piping() -> Result<Harness<Headless>, Unheard> {
 /// The process and the pipe of `start`, which connects the program's stdin, its stdout, or both.
 fn piped(harness: &mut Harness<Headless>, start: &Start) -> Result<(ActorRef<Process>, ActorRef<Pipe>), Unheard> {
     let started = self::start(harness, start)?;
-    let Started::Running { process, pipe: Piped::Connected(pipe) } = started else {
+    let Started::Running { process, pipe: Piped::Connected(pipe), .. } = started else {
         panic!("{} starts with a pipe: {started:?}", start.program);
     };
 
@@ -456,8 +471,7 @@ fn printed(environment: Environment) -> Result<Vec<u8>, Unheard> {
     let mut harness = piping()?;
     let starter = harness.protocol::<Exits>();
     let args = vec![text!("-c"), text!("printf %s \"$AETHEREAL_GIVEN/$CARGO_PKG_NAME\"")];
-    let start =
-        Start { program: text!("/bin/sh"), args, environment, stdin: Stdio::Closed, stdout: Stdio::Connected, starter };
+    let start = Start { environment, stdout: Stdio::Connected, ..closed(text!("/bin/sh"), args, starter) };
     let (_, pipe) = piped(&mut harness, &start)?;
     let reader = harness.root::<Reader>();
     harness.tell(reader, &Follow(pipe))?;
@@ -478,14 +492,8 @@ fn bytes_written_to_cat_come_back_and_finish_ends_its_stdin_before_the_pipe_is_r
     // program's process, so what the program wrote before it exited is lost to a reader that comes after.
     let mut harness = piping()?;
     let starter = harness.protocol::<Exits>();
-    let start = Start {
-        program: text!("/bin/cat"),
-        args: Vec::new(),
-        environment: Environment::Inherited,
-        stdin: Stdio::Connected,
-        stdout: Stdio::Connected,
-        starter,
-    };
+    let start =
+        Start { stdin: Stdio::Connected, stdout: Stdio::Connected, ..closed(text!("/bin/cat"), Vec::new(), starter) };
     let (process, pipe) = piped(&mut harness, &start)?;
 
     let parts = vec![harness.put(b"through ".to_vec())?, harness.put(b"cat".to_vec())?];
@@ -528,14 +536,7 @@ fn a_closed_stdin_reads_to_its_end_at_once_while_stdout_is_piped() -> Result<(),
     // never exits within the harness's budget; and a pipe that never hangs up once its program has exited.
     let mut harness = piping()?;
     let starter = harness.protocol::<Exits>();
-    let start = Start {
-        program: text!("/bin/cat"),
-        args: Vec::new(),
-        environment: Environment::Inherited,
-        stdin: Stdio::Closed,
-        stdout: Stdio::Connected,
-        starter,
-    };
+    let start = Start { stdout: Stdio::Connected, ..closed(text!("/bin/cat"), Vec::new(), starter) };
     let (_, pipe) = piped(&mut harness, &start)?;
     let reader = harness.root::<Reader>();
     harness.tell(reader, &Follow(pipe))?;
@@ -546,6 +547,274 @@ fn a_closed_stdin_reads_to_its_end_at_once_while_stdout_is_piped() -> Result<(),
     assert_eq!(exited.status, ExitStatus::Code(0), "cat read an empty stdin: {}", exited.stderr);
     assert!(bytes.is_empty(), "cat had nothing to write: {bytes:?}");
     assert_eq!(hung_up, [HungUp::Peer]);
+
+    Ok(())
+}
+
+/// What the reader has read once `enough` holds of it, while its pipe may still be open.
+fn read_until(harness: &mut Harness<Headless>, enough: impl Fn(&[u8]) -> bool) -> Result<Vec<u8>, Unheard> {
+    let reader = harness.root::<Reader>();
+    waiting::until(BUDGET, || {
+        harness.step();
+        harness.state(reader).is_ok_and(|state| enough(&state.bytes))
+    });
+    let bytes = harness.state(reader)?.bytes.clone();
+    assert!(enough(&bytes), "the reader read enough: {:?}", String::from_utf8_lossy(&bytes));
+
+    Ok(bytes)
+}
+
+/// Whether the process `pid` has ended: gone, or a zombie its new parent has not reaped yet, as an orphan's parent in a
+/// container may never.
+fn is_gone(pid: libc::pid_t) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return true;
+        };
+        // The state follows the command's name, which is in parentheses and may hold spaces.
+        let state = stat.rsplit_once(") ").and_then(|(_, rest)| rest.chars().next());
+        state == Some('Z')
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // SAFETY: `kill` with signal 0 checks the process exists, and touches no memory.
+        unsafe { libc::kill(pid, 0) != 0 }
+    }
+}
+
+/// The process id a program printed on a line of its own.
+fn printed_pid(bytes: &[u8]) -> libc::pid_t {
+    let Ok(pid) = String::from_utf8_lossy(bytes).trim().parse() else {
+        panic!("the program printed a process id: {bytes:?}");
+    };
+
+    pid
+}
+
+#[test]
+fn a_programs_stdin_stdout_and_stderr_are_each_a_pipe_of_its_own() -> Result<(), Unheard> {
+    // Catches stdio carried by a socket pair, or one descriptor shared by two streams, rather than an OS pipe for each:
+    // a program that checks what its stdio is, as some do before choosing how to buffer, would see a socket.
+    let mut harness = piping()?;
+    let starter = harness.protocol::<Exits>();
+    let script = "test -p /dev/stdin && test -p /dev/stdout && test -p /dev/stderr && echo fifo";
+    let start = Start { stderr: Stderr::Connected, ..shell(script, Stdio::Connected, Stdio::Connected, starter) };
+    let (_, pipe) = piped(&mut harness, &start)?;
+    let reader = harness.root::<Reader>();
+    harness.tell(reader, &Follow(pipe))?;
+
+    let exited = harness.heard::<Exited>()?;
+    let (bytes, _) = read_to_the_end(&mut harness)?;
+
+    assert_eq!(exited.status, ExitStatus::Code(0), "each of the program's stdio is a pipe");
+    assert_eq!(bytes, b"fifo\n");
+
+    Ok(())
+}
+
+#[test]
+fn finish_ends_the_programs_stdin_while_its_stdout_is_read_on() -> Result<(), Unheard> {
+    // Catches a `Finish` that hangs the whole pipe up, or shuts the stdout with the stdin: what the program writes after
+    // its stdin has ended would never be read.
+    let mut harness = piping()?;
+    let starter = harness.protocol::<Exits>();
+    let start = shell("cat; echo after-the-end", Stdio::Connected, Stdio::Connected, starter);
+    let (_, pipe) = piped(&mut harness, &start)?;
+    let reader = harness.root::<Reader>();
+    harness.tell(reader, &Follow(pipe))?;
+
+    let parts = vec![harness.put(b"before ".to_vec())?];
+    let wrote = harness.ask(pipe.protocol::<Writing>(), &Write { parts })?;
+    assert_eq!(harness.answer(wrote)?, Answered::Yes(Wrote::Sent));
+    read_until(&mut harness, |bytes| bytes == b"before ")?;
+    harness.tell(pipe.protocol::<Writing>(), &Finish)?;
+    let (bytes, hung_up) = read_to_the_end(&mut harness)?;
+
+    assert_eq!(bytes, b"before after-the-end\n");
+    assert_eq!(hung_up, [HungUp::Peer]);
+
+    Ok(())
+}
+
+#[test]
+fn a_pipe_of_stdout_alone_refuses_writes_and_ends_with_its_output() -> Result<(), Unheard> {
+    // Catches a pipe whose start connected no stdin taking writes all the same, held for a stdin no program reads, and
+    // one that hangs up before its output is read to its end.
+    let mut harness = piping()?;
+    let starter = harness.protocol::<Exits>();
+    let start = shell("echo only-out", Stdio::Closed, Stdio::Connected, starter);
+    let (_, pipe) = piped(&mut harness, &start)?;
+
+    let parts = vec![harness.put(b"nowhere".to_vec())?];
+    let wrote = harness.ask(pipe.protocol::<Writing>(), &Write { parts })?;
+    let wrote = harness.answer(wrote)?;
+    let reader = harness.root::<Reader>();
+    harness.tell(reader, &Follow(pipe))?;
+    let (bytes, hung_up) = read_to_the_end(&mut harness)?;
+
+    assert_eq!(wrote, Answered::Yes(Wrote::Finished), "a pipe with no stdin takes no write");
+    assert_eq!(bytes, b"only-out\n");
+    assert_eq!(hung_up, [HungUp::Peer]);
+
+    Ok(())
+}
+
+#[test]
+fn a_pipe_of_stdin_alone_writes_its_program_and_ends_once_finished() -> Result<(), Unheard> {
+    // Catches a stdin-only pipe whose reading ends it before it is written, one that never ends once finished, and a
+    // stream opened on it that waits for an output it does not have.
+    let dir = Dir::new("stdin-only");
+    let file = dir.path("written");
+    let mut harness = piping()?;
+    let starter = harness.protocol::<Exits>();
+    let args = vec![text!("-c"), text!("cat > \"$1\""), text!("sh"), Str::from_owned(file.display().to_string())];
+    let start = Start { stdin: Stdio::Connected, ..closed(text!("/bin/sh"), args, starter) };
+    let (_, pipe) = piped(&mut harness, &start)?;
+    let reader = harness.root::<Reader>();
+    harness.tell(reader, &Follow(pipe))?;
+    let (nothing, hung_up) = read_to_the_end(&mut harness)?;
+
+    let parts = vec![harness.put(b"into the file".to_vec())?];
+    let wrote = harness.ask(pipe.protocol::<Writing>(), &Write { parts })?;
+    assert_eq!(harness.answer(wrote)?, Answered::Yes(Wrote::Sent));
+    harness.tell(pipe.protocol::<Writing>(), &Finish)?;
+    let exited = harness.heard::<Exited>()?;
+    harness.settle();
+
+    assert!(nothing.is_empty());
+    assert_eq!(hung_up, [HungUp::Peer], "a pipe with no output ends its stream at once");
+    assert_eq!(exited.status, ExitStatus::Code(0), "the program read its stdin to its end: {}", exited.stderr);
+    assert_eq!(fs::read(&file).ok().as_deref(), Some(&b"into the file"[..]));
+    assert!(harness.state(pipe).is_err(), "the pipe ended once its stdin was");
+
+    Ok(())
+}
+
+#[test]
+fn a_connected_stderr_streams_while_its_program_runs_and_its_exit_keeps_none() -> Result<(), Unheard> {
+    // Catches a connected stderr read only once the program exits, or kept by the launcher as well, and a start that
+    // answers no stderr pipe: a long-lived program's log would never be seen as it runs.
+    let mut harness = piping()?;
+    let starter = harness.protocol::<Exits>();
+    let live = Start {
+        stderr: Stderr::Connected,
+        ..shell("echo live >&2; exec sleep 600", Stdio::Closed, Stdio::Closed, starter)
+    };
+    let Started::Running { process, pipe: Piped::Closed, stderr: Piped::Connected(stderr) } =
+        start(&mut harness, &live)?
+    else {
+        panic!("the program starts with its stderr alone connected");
+    };
+    let reader = harness.root::<Reader>();
+    harness.tell(reader, &Follow(stderr))?;
+
+    let live = read_until(&mut harness, |bytes| bytes == b"live\n")?;
+    let running = harness.state(process).is_ok();
+    harness.tell(process, &Stop)?;
+    let exited = harness.heard::<Exited>()?;
+
+    assert_eq!(live, b"live\n");
+    assert!(running, "the stderr was read while the program ran");
+    assert_eq!(exited.status, ExitStatus::Signal(libc::SIGTERM));
+    assert!(exited.stderr.is_empty(), "a connected stderr is not kept: {}", exited.stderr);
+
+    Ok(())
+}
+
+#[test]
+fn a_program_runs_in_the_directory_it_is_given_and_one_not_there_is_refused() -> Result<(), Unheard> {
+    // Catches a working directory that is never set, so the program runs in the engine's, and one that is not a
+    // directory started all the same, or refused as though the program were missing.
+    let dir = Dir::new("working-dir");
+    let Ok(canonical) = dir.0.canonicalize() else {
+        panic!("the test's directory is there");
+    };
+    let mut harness = piping()?;
+    let starter = harness.protocol::<Exits>();
+    let in_dir = Start {
+        working_dir: Some(Str::from_owned(dir.0.display().to_string())),
+        ..shell("pwd -P", Stdio::Closed, Stdio::Connected, starter)
+    };
+    let (_, pipe) = piped(&mut harness, &in_dir)?;
+    let reader = harness.root::<Reader>();
+    harness.tell(reader, &Follow(pipe))?;
+    let (printed, _) = read_to_the_end(&mut harness)?;
+
+    let missing = Start {
+        working_dir: Some(Str::from_owned(dir.path("not-there").display().to_string())),
+        ..shell("pwd", Stdio::Closed, Stdio::Closed, starter)
+    };
+    let refused = start(&mut harness, &missing)?;
+
+    assert_eq!(String::from_utf8_lossy(&printed).trim_end(), canonical.display().to_string());
+    assert!(matches!(refused, Started::Refused(StartError::InvalidWorkingDir)), "{refused:?}");
+
+    Ok(())
+}
+
+#[test]
+fn an_inherited_environment_with_changes_keeps_the_rest_of_the_hosts() -> Result<(), Unheard> {
+    // Catches `InheritedWith` that clears the host's environment as `Only` does, so the `PATH` is lost; one whose
+    // variables are never set; and one whose removals are not made.
+    let given = Variable { name: text!("AETHEREAL_GIVEN"), value: text!("given") };
+    let environment = Environment::InheritedWith { set: vec![given], remove: vec![text!("CARGO_PKG_NAME")] };
+    let mut harness = piping()?;
+    let starter = harness.protocol::<Exits>();
+    let args = vec![text!("-c"), Str::from_static("printf %s \"$AETHEREAL_GIVEN/${CARGO_PKG_NAME-removed}/$PATH\"")];
+    let start = Start { environment, stdout: Stdio::Connected, ..closed(text!("/bin/sh"), args, starter) };
+    let (_, pipe) = piped(&mut harness, &start)?;
+    let reader = harness.root::<Reader>();
+    harness.tell(reader, &Follow(pipe))?;
+
+    let (printed, _) = read_to_the_end(&mut harness)?;
+
+    let path = env::var("PATH").unwrap_or_default();
+    assert_eq!(String::from_utf8_lossy(&printed), format!("given/removed/{path}"));
+
+    Ok(())
+}
+
+#[test]
+fn stop_ends_the_whole_group_with_what_the_program_started() -> Result<(), Unheard> {
+    // Catches a stop sent to the leader alone, leaving what it started to run on as an orphan.
+    let mut harness = piping()?;
+    let starter = harness.protocol::<Exits>();
+    let start = shell("sleep 600 & echo $!; wait", Stdio::Closed, Stdio::Connected, starter);
+    let (process, pipe) = piped(&mut harness, &start)?;
+    let reader = harness.root::<Reader>();
+    harness.tell(reader, &Follow(pipe))?;
+    let grandchild = printed_pid(&read_until(&mut harness, |bytes| bytes.ends_with(b"\n"))?);
+
+    harness.tell(process, &Stop)?;
+    let exited = harness.heard::<Exited>()?;
+    waiting::until(BUDGET, || is_gone(grandchild));
+
+    assert_eq!(exited.status, ExitStatus::Signal(libc::SIGTERM));
+    assert!(is_gone(grandchild), "what the program started ended with its group");
+
+    Ok(())
+}
+
+#[test]
+fn a_leader_that_exits_takes_what_it_started_and_its_pipe_reaches_its_end() -> Result<(), Unheard> {
+    // Catches a launcher that leaves what a program started in the background running once the program exits: it holds
+    // the stdout open, so the pipe would never reach its end within the harness's budget, and would run for good.
+    let mut harness = piping()?;
+    let starter = harness.protocol::<Exits>();
+    let start = shell("sleep 600 & echo $!; exit 0", Stdio::Closed, Stdio::Connected, starter);
+    let (_, pipe) = piped(&mut harness, &start)?;
+    let reader = harness.root::<Reader>();
+    harness.tell(reader, &Follow(pipe))?;
+
+    let exited = harness.heard::<Exited>()?;
+    let (printed, hung_up) = read_to_the_end(&mut harness)?;
+    let grandchild = printed_pid(&printed);
+    waiting::until(BUDGET, || is_gone(grandchild));
+
+    assert_eq!(exited.status, ExitStatus::Code(0));
+    assert_eq!(hung_up, [HungUp::Peer], "the pipe reached its end once the group was gone");
+    assert!(is_gone(grandchild), "what the program left behind was ended");
 
     Ok(())
 }

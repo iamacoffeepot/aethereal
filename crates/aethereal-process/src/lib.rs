@@ -10,11 +10,13 @@
 //! `kill_after_millis`. It stops its program too when the actor it tells
 //! ends, so no program outlives the actor that wanted it.
 //!
-//! A start states the program's [`Environment`], and whether its stdin and
-//! its stdout are [`Stdio::Connected`]: when either is, one socket pair
-//! carries both, and its engine end is a [`Pipe`] beneath the root, read and
-//! written as a TCP connection is (ADR-0033). The program's exit and the end
-//! of its pipe are told apart, each by an actor of its own.
+//! A start states the program's [`Environment`], the directory it runs in,
+//! whether its stdin and its stdout are [`Stdio::Connected`], and whether its
+//! stderr is [`Stderr::Captured`] or [`Stderr::Connected`]. Each connected
+//! stream is an OS pipe of its own, and the engine's ends are [`Pipe`]s
+//! beneath the root, read and written as a TCP connection is (ADR-0033): one
+//! for the stdin and stdout, a read-only one for the stderr. The program's
+//! exit and the end of its pipes are told apart, each by an actor of its own.
 //!
 //! What starts, waits on, and signals a program is the host's [`Launcher`],
 //! reached by jobs only this crate makes. The headless and desktop hosts'
@@ -22,6 +24,7 @@
 //! services their runners hand every job (ADR-0034); a browser bootstraps no
 //! processes.
 
+mod ends;
 mod invocation;
 mod jobs;
 mod launcher;
@@ -30,9 +33,10 @@ mod process;
 mod processes;
 mod settings;
 
-pub use invocation::{Environment, Invocation, Stdio, Variable};
-pub use launcher::{Exiting, Launcher, PipeEnd, Signal, Starting, Unstarted, Unwaited};
-pub use pipe::{Pipe, PipeConfig};
+pub use ends::{Ends, PipeRead, PipeWrite, ReadEnd, WriteEnd};
+pub use invocation::{Environment, Invocation, Stderr, Stdio, Variable};
+pub use launcher::{Exiting, Launcher, Signal, StartError, Starting, Unready, Unwaited};
+pub use pipe::{Channel, Pipe, PipeConfig, PipeKey};
 pub use process::{ExitStatus, Exited, Exits, Process, ProcessConfig, Stop};
 pub use processes::{Piped, Processes, ProcessesConfig, Start, Started};
 pub use settings::ProcessesSettings;

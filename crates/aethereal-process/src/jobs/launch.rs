@@ -1,12 +1,11 @@
 //! The job that starts a program (ADR-0040).
 
-use crate::{Invocation, Launcher, PipeEnd};
+use crate::{Invocation, Launcher, ReadEnd, StartError, WriteEnd};
 use aethereal_actor::{Fault, Given, Job, Runner, Running};
 use aethereal_data::{Bound, Plain};
-use aethereal_tcp::Socket;
 
 /// Starts the program `invocation` names through the host's launcher, as the program numbered `process`, and answers
-/// with the launcher's end of its pipe (ADR-0018: `Running::hand`). Private to this crate, so no actor but
+/// with the launcher's ends of its pipes (ADR-0018: `Running::hand`). Private to this crate, so no actor but
 /// [`Processes`](crate::Processes) starts a program, and each has its process.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.process.launch")]
@@ -27,12 +26,10 @@ pub struct Launching {
 #[derive(Bound)]
 #[kind(name = "aether.process.launched")]
 pub enum Launched {
-    /// The program is running, its stdin and stdout both closed.
-    Started,
-    /// The program is running, with its pipe: the launcher's end, on its way to the root.
-    Piped { socket: Given<Socket> },
+    /// The program is running, with the launcher's end of each pipe its start connected, on its way to the root.
+    Running { stdin: Option<Given<WriteEnd>>, stdout: Option<Given<ReadEnd>>, stderr: Option<Given<ReadEnd>> },
     /// The host would not start it, or serves no launcher.
-    Refused,
+    Refused(StartError),
 }
 
 impl Job for Launch {
@@ -41,15 +38,17 @@ impl Job for Launch {
 
     async fn run(self, job: &mut Running) -> Result<Launched, Fault> {
         let Some(host) = job.service::<dyn Launcher>() else {
-            return Ok(Launched::Refused);
+            return Ok(Launched::Refused(StartError::Unsupported));
         };
-        let started = host.start(self.process, self.invocation).await;
-        let launched = match started {
-            Ok(PipeEnd::Closed) => Launched::Started,
-            Ok(PipeEnd::Connected(socket)) => Launched::Piped { socket: job.hand(socket) },
-            Err(_) => Launched::Refused,
+        let ends = match host.start(self.process, self.invocation).await {
+            Ok(ends) => ends,
+            Err(refused) => return Ok(Launched::Refused(refused)),
         };
 
-        Ok(launched)
+        Ok(Launched::Running {
+            stdin: ends.stdin.map(|end| job.hand(end)),
+            stdout: ends.stdout.map(|end| job.hand(end)),
+            stderr: ends.stderr.map(|end| job.hand(end)),
+        })
     }
 }

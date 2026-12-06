@@ -5,7 +5,7 @@ use super::{Engines, PlaceModules, Placing, Spawn};
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, JobId, Level, Reply, Sleep, Slept, Turn, actor, path};
 use aethereal_data::Digest;
 use aethereal_data::{Bound, Plain, Str, text};
-use aethereal_process::{Environment, Exited, Process, Processes, Start, Started, Stdio, Stop};
+use aethereal_process::{Environment, Exited, Process, Processes, Start, Started, Stderr, Stdio, Stop};
 use aethereal_store::{Binary, Launch, Launched, Place, Placed, Store};
 use core::mem;
 use core::time::Duration;
@@ -127,9 +127,11 @@ impl Spawned {
         let start = Start {
             program,
             args,
+            working_dir: None,
             environment: Environment::Inherited,
             stdin: Stdio::Closed,
             stdout: Stdio::Closed,
+            stderr: Stderr::Captured,
             starter: turn.me().protocol(),
         };
         turn.to(path::<Processes>(())).ask(&start, &Booting)?;
