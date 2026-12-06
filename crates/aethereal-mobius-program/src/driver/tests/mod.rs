@@ -18,7 +18,7 @@ use aethereal_mobius_journal::memory::Memory;
 use aethereal_mobius_journal::{
     Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, ErasedRef, Found, Journal, JournalSettings, KindSchema,
     ReadEntries, Ref, Seq, StagedArtifact, StagedEvent, Vault, VaultAppending, VaultDescribing, VaultFetching,
-    VaultKeeping, VaultOpening, VaultPaging,
+    VaultKeeping, VaultOpening, VaultPaging, VaultTracing,
 };
 use aethereal_substrate::harness::Jobbed;
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
@@ -467,6 +467,13 @@ impl Vault for Shared {
             return Box::pin(async { Ok(Found::Missing) });
         }
         self.memory.read_artifact(digest)
+    }
+
+    fn read_artifact_citations(&self, digest: Digest) -> VaultTracing<'_> {
+        if self.forgets.contains(&digest) {
+            return Box::pin(async { Ok(Found::Missing) });
+        }
+        self.memory.read_artifact_citations(digest)
     }
 
     fn read_schema(&self, kind_id: KindId) -> VaultDescribing<'_> {

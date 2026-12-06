@@ -42,6 +42,14 @@ pub const TABLES: &str = "
         size_bytes INTEGER NOT NULL,
         recorded_at_millis INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS artifact_citations (
+        artifact_digest BLOB NOT NULL,
+        ordinal INTEGER NOT NULL,
+        kind_key BLOB NOT NULL,
+        kind_id BLOB NOT NULL,
+        digest BLOB NOT NULL,
+        PRIMARY KEY (artifact_digest, ordinal)
+    );
     CREATE TABLE IF NOT EXISTS artifact_blobs (
         digest BLOB PRIMARY KEY,
         data BLOB NOT NULL

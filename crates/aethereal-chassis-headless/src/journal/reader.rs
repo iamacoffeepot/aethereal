@@ -7,7 +7,7 @@ use super::tables::{DATABASE, head, number, plain, sql};
 use crate::blocking::Deliver;
 use aethereal_data::{Digest, KindId, KindName, SchemaNodes, to_bytes};
 use aethereal_mobius_journal::{Cause, Entry, EntryPage, ErasedRef, Found, KindSchema, Seq, Stored, Unkept};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, params};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,6 +19,8 @@ pub enum ReadWork {
     Entries { since: Seq, limit: u32, done: Deliver<Result<EntryPage, Unkept>> },
     /// Read the artifact `digest` names.
     Artifact { digest: Digest, done: Deliver<Result<Found<Stored>, Unkept>> },
+    /// Read what the artifact `digest` names cites.
+    Citations { digest: Digest, done: Deliver<Result<Found<Vec<ErasedRef>>, Unkept>> },
     /// Read the schema of the kind `kind_id`.
     Schema { kind_id: KindId, done: Deliver<Result<Found<KindSchema>, Unkept>> },
 }
@@ -53,6 +55,7 @@ impl Reader {
                 done.deliver(self.read(|reading| entries(reading, since, limit)));
             }
             ReadWork::Artifact { digest, done } => done.deliver(self.artifact(digest)),
+            ReadWork::Citations { digest, done } => done.deliver(self.read(|reading| citations(reading, digest))),
             ReadWork::Schema { kind_id, done } => done.deliver(self.read(|reading| schema(reading, kind_id))),
         }
     }
@@ -151,6 +154,39 @@ fn entries(reading: &Transaction<'_>, since: Seq, limit: u32) -> Result<EntryPag
     Ok(EntryPage { entries, head })
 }
 
+/// What the artifact `digest` names cites, in order, as `reading` sees it: missing when no artifact of that digest is
+/// kept, and none when one is kept that cites nothing.
+fn citations(reading: &Transaction<'_>, digest: Digest) -> Result<Found<Vec<ErasedRef>>, Unkept> {
+    let mut kept = reading.prepare_cached("SELECT 1 FROM artifacts WHERE digest = ?1").map_err(|_| Unkept)?;
+    let is_kept = kept.exists([&digest.bytes()[..]]).map_err(|_| Unkept)?;
+    if !is_kept {
+        return Ok(Found::Missing);
+    }
+
+    let mut statement = reading
+        .prepare_cached(
+            "SELECT kind_key, kind_id, digest FROM artifact_citations WHERE artifact_digest = ?1 ORDER BY ordinal",
+        )
+        .map_err(|_| Unkept)?;
+    let rows = statement.query_map([&digest.bytes()[..]], |row| erased(row, 0)).map_err(|_| Unkept)?;
+    let mut citations = Vec::new();
+    for row in rows {
+        citations.push(plain(&row.map_err(|_| Unkept)?)?);
+    }
+
+    Ok(Found::Found(citations))
+}
+
+/// The plain bytes of the reference `row` holds from its column `first`: its kind's key, its kind's id, then its
+/// digest, as an `ErasedRef` is written.
+fn erased(row: &Row<'_>, first: usize) -> rusqlite::Result<Vec<u8>> {
+    let mut bytes: Vec<u8> = row.get(first)?;
+    bytes.extend(row.get::<_, Vec<u8>>(first + 1)?);
+    bytes.extend(row.get::<_, Vec<u8>>(first + 2)?);
+
+    Ok(bytes)
+}
+
 /// The schema of the kind `kind_id`, as `reading` sees it: refused when what is kept does not describe it.
 fn schema(reading: &Transaction<'_>, kind_id: KindId) -> Result<Found<KindSchema>, Unkept> {
     let mut statement = reading
@@ -188,10 +224,7 @@ fn citations_range(
     let rows = statement
         .query_map(params![first_seq, last_seq], |row| {
             let seq: i64 = row.get(0)?;
-            let mut bytes: Vec<u8> = row.get(1)?;
-            bytes.extend(row.get::<_, Vec<u8>>(2)?);
-            bytes.extend(row.get::<_, Vec<u8>>(3)?);
-            Ok((seq, bytes))
+            Ok((seq, erased(row, 1)?))
         })
         .map_err(|_| Unkept)?;
     let mut by_seq: BTreeMap<i64, Vec<ErasedRef>> = BTreeMap::new();

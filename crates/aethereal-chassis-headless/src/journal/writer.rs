@@ -269,6 +269,10 @@ fn record_appended(
         if fresh && size_bytes <= INLINE_BLOB_LIMIT_BYTES {
             keep_inline_blob(&appending, reference.digest(), &artifact.framed())?;
         }
+        // One kept before, by a staging or an append, is named by the same bytes, so its citations are kept already.
+        if fresh {
+            keep_artifact_citations(&appending, artifact)?;
+        }
     }
 
     let refused = unheld(&appending, &events, artifacts)?.or_else(|| uncaused(&events, expect_head));
@@ -342,6 +346,33 @@ fn keep_inline_blob(keeping: &Transaction<'_>, digest: Digest, framed: &[u8]) ->
         .prepare_cached("INSERT OR IGNORE INTO artifact_blobs (digest, data) VALUES (?1, ?2)")
         .map_err(|_| Unkept)?;
     statement.execute(params![&digest.bytes()[..], framed]).map_err(|_| Unkept)?;
+
+    Ok(())
+}
+
+/// Keeps what `artifact` cites, in its order.
+fn keep_artifact_citations(keeping: &Transaction<'_>, artifact: &StagedArtifact) -> Result<(), Unkept> {
+    if artifact.citations().is_empty() {
+        return Ok(());
+    }
+    let mut citing = keeping
+        .prepare_cached(
+            "INSERT INTO artifact_citations (artifact_digest, ordinal, kind_key, kind_id, digest) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )
+        .map_err(|_| Unkept)?;
+    let artifact_digest = artifact.reference().digest();
+    for (ordinal, cited) in artifact.citations().iter().enumerate() {
+        let ordinal = i64::try_from(ordinal).map_err(|_| Unkept)?;
+        citing
+            .execute(params![
+                &artifact_digest.bytes()[..],
+                ordinal,
+                &cited.kind_key().plain_bytes()[..],
+                &cited.kind_id().plain_bytes()[..],
+                &cited.digest().bytes()[..]
+            ])
+            .map_err(|_| Unkept)?;
+    }
 
     Ok(())
 }

@@ -1,7 +1,7 @@
 //! What an actor asks the journal, and what it is answered (ADR-0063).
 //!
 //! Every kind here crosses actor mail: bytes travel as a blob, [`Bytes`], and text as a blob of text, [`Utf8`]
-//! (ADR-0042, ADR-0062). A [`Batch`](crate::Batch) and a page of entries are plain data packed into one blob.
+//! (ADR-0042, ADR-0062). A [`Batch`](crate::Batch), a page of entries, and an artifact's citations are plain data packed into one blob.
 
 use crate::{ErasedRef, KindSchema, Seq};
 use aethereal_actor::{Bytes, Utf8};
@@ -166,6 +166,32 @@ pub enum ArtifactRead {
     /// The bytes kept are not the artifact: their digest or their kind is not the one recorded.
     Corrupt,
     /// The host serves no vault, or could not read it, or the artifact was larger than the engine's budget for blobs.
+    Failed,
+}
+
+/// Read what the artifact `digest` names cites: asked of [`Journal`](crate::Journal), and answered an
+/// [`ArtifactCitationsRead`]. A reader that walks the graph of artifacts asks it for each, without reading the artifact
+/// or holding its kind's Rust type or schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "mobius.journal.read_artifact_citations")]
+pub struct ReadArtifactCitations {
+    /// The digest of its framed bytes.
+    pub digest: Digest,
+}
+
+/// What became of a [`ReadArtifactCitations`].
+#[derive(Bound)]
+#[kind(name = "mobius.journal.artifact_citations_read")]
+pub enum ArtifactCitationsRead {
+    /// The artifact is kept, and cites these.
+    Found {
+        /// The references it cites, in the order its bytes hold them, a `Vec<ErasedRef>` packed as plain data: none
+        /// for a leaf, as every staged artifact is.
+        citations: Bytes,
+    },
+    /// The journal keeps no artifact of that digest.
+    Missing,
+    /// The host serves no vault, or could not read it, or the citations were larger than the engine's budget for blobs.
     Failed,
 }
 

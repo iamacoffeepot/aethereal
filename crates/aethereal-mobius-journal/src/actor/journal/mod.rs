@@ -5,11 +5,12 @@ mod tests;
 
 use crate::actor::jobs::{
     Commit, Committed, Committing, Describe, Describing, Fetch, Fetching, Keep, Keeping, Open, Opened, Opening, Page,
-    Paging,
+    Paging, Trace, Tracing,
 };
 use crate::{
-    Advanced, Append, Appended, ArtifactRead, EntriesRead, Entry, GetHead, HeadIs, JournalConfig, Listen, ReadArtifact,
-    ReadEntries, ReadSchema, SchemaRead, Seq, Stage, StagePayload, Staged, framing,
+    Advanced, Append, Appended, ArtifactCitationsRead, ArtifactRead, EntriesRead, Entry, GetHead, HeadIs,
+    JournalConfig, Listen, ReadArtifact, ReadArtifactCitations, ReadEntries, ReadSchema, SchemaRead, Seq, Stage,
+    StagePayload, Staged, framing,
 };
 use aethereal_actor::{Answered, Beginning, Bytes, Ended, Fault, Held, Later, Level, Speaks, Subscribers, Turn, actor};
 use aethereal_data::{Bound, Budget, Digest, KindId, Plain, from_bytes, to_bytes};
@@ -20,8 +21,8 @@ use core::mem;
 
 /// The journal: one append-only log of typed events, the content-addressed artifacts they cite, and the schema of every
 /// kind either is written as, kept through its host's [`Vault`](crate::Vault) (ADR-0063). An actor asks it at its
-/// typed path, `path::<Journal>(())`: [`GetHead`], [`Stage`], [`Append`], [`ReadEntries`], [`ReadArtifact`], and
-/// [`ReadSchema`]; and tells it [`Listen`] to be told [`Advanced`] each time the log moves on.
+/// typed path, `path::<Journal>(())`: [`GetHead`], [`Stage`], [`Append`], [`ReadEntries`], [`ReadArtifact`],
+/// [`ReadArtifactCitations`], and [`ReadSchema`]; and tells it [`Listen`] to be told [`Advanced`] each time the log moves on.
 ///
 /// It opens its vault as it begins, holding what it is asked until it has, in the order asked. It runs one append at a
 /// time, in the order asked, so an append built against the head another moves is refused as stale rather than raced;
@@ -56,6 +57,7 @@ enum Ask {
     Append { held: Held<Appended>, expect_head: Seq, batch: Bytes },
     ReadEntries { held: Held<EntriesRead>, read: ReadEntries },
     ReadArtifact { held: Held<ArtifactRead>, digest: Digest },
+    ReadArtifactCitations { held: Held<ArtifactCitationsRead>, digest: Digest },
     ReadSchema { held: Held<SchemaRead>, kind_id: KindId },
 }
 
@@ -165,6 +167,8 @@ struct Ledger {
     pages: BTreeMap<u64, Held<EntriesRead>>,
     /// The reads of artifacts it holds, each by the number of the job it ran for it.
     fetches: BTreeMap<u64, Held<ArtifactRead>>,
+    /// The reads of what artifacts cite it holds, each by the number of the job it ran for it.
+    traces: BTreeMap<u64, Held<ArtifactCitationsRead>>,
     /// The reads of schemas it holds, each by the number of the job it ran for it.
     descriptions: BTreeMap<u64, Held<SchemaRead>>,
     /// The number of the next job it runs.
@@ -182,6 +186,7 @@ impl Ledger {
             stagings: BTreeMap::new(),
             pages: BTreeMap::new(),
             fetches: BTreeMap::new(),
+            traces: BTreeMap::new(),
             descriptions: BTreeMap::new(),
             next: 0,
         }
@@ -226,6 +231,11 @@ impl Ledger {
                 let number = self.number();
                 turn.run(&Fetch { digest }, &Fetching { number })?;
                 self.fetches.insert(number, held);
+            }
+            Ask::ReadArtifactCitations { held, digest } => {
+                let number = self.number();
+                turn.run(&Trace { digest }, &Tracing { number })?;
+                self.traces.insert(number, held);
             }
             Ask::ReadSchema { held, kind_id } => {
                 let number = self.number();
@@ -347,6 +357,18 @@ impl Journal {
     ) -> Result<Later<ArtifactRead>, Fault> {
         let (held, later) = turn.hold();
         self.take(Ask::ReadArtifact { held, digest }, turn)?;
+
+        Ok(later)
+    }
+
+    #[request]
+    fn read_artifact_citations(
+        &mut self,
+        ReadArtifactCitations { digest }: ReadArtifactCitations,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Later<ArtifactCitationsRead>, Fault> {
+        let (held, later) = turn.hold();
+        self.take(Ask::ReadArtifactCitations { held, digest }, turn)?;
 
         Ok(later)
     }
@@ -491,6 +513,25 @@ impl Journal {
         let read = match answered {
             Answered::Yes(read) => read,
             Answered::No(_) => ArtifactRead::Failed,
+        };
+        turn.answer(held, &read)?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn traced(
+        &mut self,
+        (answered, Tracing { number }): (Answered<ArtifactCitationsRead>, Tracing),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(held) = self.open().and_then(|open| open.traces.remove(&number)) else {
+            return Ok(());
+        };
+        // Citations its job put that did not fit the engine's budget for blobs reach here unanswered.
+        let read = match answered {
+            Answered::Yes(read) => read,
+            Answered::No(_) => ArtifactCitationsRead::Failed,
         };
         turn.answer(held, &read)?;
 
