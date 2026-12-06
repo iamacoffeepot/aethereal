@@ -5,32 +5,29 @@
 mod driving;
 
 use super::{ToolsEffects, ToolsEffectsConfig};
+use crate::driving::{Replaying, fault, result, run, settle};
 use crate::tools::{CallToolRequest, ListToolsRequest, ToolDescriptor, ToolOutcome, ToolsListed};
 use aethereal_actor::{ActorRef, Answered, Services, Unanswered};
-use aethereal_data::{Budget, Encode, Kind, KindId, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_data::{Budget, Kind, KindId, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_mobius_journal::memory::Memory;
-use aethereal_mobius_journal::{
-    Append, Appended, ArtifactRead, Batch, Cause, EntriesRead, Entry, Journal, JournalConfig, Journaled, ReadArtifact,
-    ReadEntries, Seq, Vault,
-};
+use aethereal_mobius_journal::{Journal, JournalConfig, Vault};
 use aethereal_mobius_program::{
-    Driver, DriverSettings, EffectCall, EffectHandler, Executor, Fault, FaultReason, HandleEffect, Program, Transition,
-    unpack,
+    Driver, DriverSettings, EffectCall, EffectHandler, Executor, FaultReason, HandleEffect,
 };
-use aethereal_substrate::harness::{Bench, Harness, Jobbed, Requested, Steps, Unheard};
+use aethereal_substrate::harness::{Bench, Harness, Requested, Steps, Unheard};
 use aethereal_substrate::{Engine, Inline, Jobs};
 use aethereal_tools::{
     Call as ToolCall, Called, Caller, Offer, Offered, ToolSheet, Tooling, Tools, ToolsSettings, Withdraw,
 };
 use core::num::NonZeroUsize;
-use driving::{Call, Frame, Garble, List, Measure, Mislabel, Replaying, Said, Say, Snap, Typed, bundle};
+use driving::{Call, Frame, Garble, List, Measure, Mislabel, PROGRAMS, Said, Say, Snap, Typed};
 use std::sync::Arc;
 
 /// A rig running the tools root, the journal, the driver over the [`Replaying`] executor, and the handler, recording
 /// its jobs.
 fn rig() -> Result<(Harness<Bench>, ActorRef<ToolsEffects>), Unheard> {
     let vault: Arc<dyn Vault> = Arc::new(Memory::default());
-    let executor: Arc<dyn Executor> = Arc::new(Replaying);
+    let executor: Arc<dyn Executor> = Arc::new(Replaying(&PROGRAMS));
     let services = Services::none().with::<dyn Vault>(vault).with::<dyn Executor>(executor);
     let jobs: Arc<dyn Jobs> = Arc::new(Inline::new(Arc::new(services)));
     let setup = Engine::new(NonZeroUsize::MIN, 1 << 20, 0, 1 << 26, 0)
@@ -52,21 +49,6 @@ fn rig() -> Result<(Harness<Bench>, ActorRef<ToolsEffects>), Unheard> {
     let effects = harness.root::<ToolsEffects>();
 
     Ok((harness, effects))
-}
-
-/// Settles the engine until no step hands out a job: so each job run inline, and all that follows from its answer,
-/// has run.
-fn settle(harness: &mut Harness<Bench>) {
-    loop {
-        harness.settle();
-        let started = Steps::engine(harness.host())
-            .take_jobbed()
-            .into_iter()
-            .any(|jobbed| matches!(jobbed, Jobbed::Started { .. }));
-        if !started {
-            return;
-        }
-    }
 }
 
 /// Offers the tools `sheets` describe to the tools root, served by the test itself, and settles.
@@ -100,77 +82,9 @@ fn descriptor(sheet: &ToolSheet) -> ToolDescriptor {
     ToolDescriptor { name, description, input, output }
 }
 
-/// Every entry of the log.
-fn log(harness: &mut Harness<Bench>) -> Result<Vec<Entry>, Unheard> {
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &ReadEntries { since: Seq::ZERO, limit: 64 })?;
-    let Answered::Yes(EntriesRead::Read { entries, .. }) = harness.answer(asked)? else {
-        panic!("the journal reads its log");
-    };
-    let bytes = harness.read(&entries).map(<[u8]>::to_vec).unwrap_or_default();
-
-    Ok(from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(1 << 20))?)
-}
-
-/// Commits a request to run `P` on `input`, beside the tests' bundle, and answers with the request's position.
-fn run<P: Program<Input: Encode<Journaled>>>(harness: &mut Harness<Bench>, input: &P::Input) -> Result<Seq, Unheard> {
-    let mut batch = Batch::new();
-    let staged = batch.stage(&bundle()).and_then(|bundle| Ok((bundle, batch.stage(input)?)));
-    let Ok((bundle, input)) = staged else {
-        panic!("the bundle and the input stage");
-    };
-    assert_eq!(batch.event(&aethereal_mobius_program::Requested::for_program::<P>(bundle, input), Cause::Seed), Ok(()));
-    let expect_head = log(harness)?.last().map_or(Seq::ZERO, |entry| entry.seq);
-    let batch = harness.put(to_bytes(&batch)?)?;
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &Append { expect_head, batch })?;
-    let Answered::Yes(Appended::Committed { .. }) = harness.answer(asked)? else {
-        panic!("the request commits");
-    };
-
-    Ok(log(harness)?.last().map_or(Seq::ZERO, |entry| entry.seq))
-}
-
-/// The event of `K` the request at `request` caused, once every run has settled.
-fn caused<K: Kind + Plain>(harness: &mut Harness<Bench>, request: Seq) -> Result<Option<K>, Unheard> {
-    settle(harness);
-    let caused = log(harness)?
-        .into_iter()
-        .find(|entry| entry.kind_key == K::KEY && entry.cause == Cause::Entry(request))
-        .map(|entry| from_bytes::<K>(&entry.payload, &mut Budget::new(1 << 16)))
-        .transpose()?;
-
-    Ok(caused)
-}
-
-/// What the run the request at `request` asked for made: its result, read back from the journal.
-fn result<R: Kind + Plain>(harness: &mut Harness<Bench>, request: Seq) -> Result<R, Unheard> {
-    let Some(transition) = caused::<Transition>(harness, request)? else {
-        panic!("the run made its result");
-    };
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &ReadArtifact { digest: transition.result.digest() })?;
-    let Answered::Yes(ArtifactRead::Found { kind_key, payload, .. }) = harness.answer(asked)? else {
-        panic!("the journal keeps the run's result");
-    };
-    assert_eq!(kind_key, R::KEY);
-    let bytes = harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
-
-    Ok(unpack::<R>(&bytes)?)
-}
-
-/// Why the run the request at `request` asked for failed.
-fn fault(harness: &mut Harness<Bench>, request: Seq) -> Result<Fault, Unheard> {
-    let Some(fault) = caused::<Fault>(harness, request)? else {
-        panic!("the run failed");
-    };
-
-    Ok(fault)
-}
-
 /// The set the [`List`] program reads.
 fn listed(harness: &mut Harness<Bench>) -> Result<ToolsListed, Unheard> {
-    let asked = run::<List>(harness, &ListToolsRequest)?;
+    let asked = run::<List>(harness, &PROGRAMS, &ListToolsRequest)?;
 
     result(harness, asked)
 }
@@ -252,26 +166,26 @@ fn a_call_is_asked_of_its_worker_as_the_owner_s_and_answered_with_its_value_its_
     let say = Say { text: text!("hello") };
     let said = Said { length: 5 };
 
-    let valued = run::<Call>(&mut harness, &call_of(text!("measure"), Some(1), &say)?)?;
+    let valued = run::<Call>(&mut harness, &PROGRAMS, &call_of(text!("measure"), Some(1), &say)?)?;
     let call = served(&mut harness)?;
     assert_eq!((call.request.tool.clone(), call.request.caller), (text!("measure"), Caller::Owner));
     assert_eq!(input::<Say>(&mut harness, &call)?, say);
     answer_output(&mut harness, call, to_bytes(&said)?)?;
     assert_eq!(result::<ToolOutcome>(&mut harness, valued)?, ToolOutcome::Output(to_bytes(&said)?));
 
-    let pictured = run::<Call>(&mut harness, &call_of(text!("snap"), Some(1), &Frame { number: 3 })?)?;
+    let pictured = run::<Call>(&mut harness, &PROGRAMS, &call_of(text!("snap"), Some(1), &Frame { number: 3 })?)?;
     let call = served(&mut harness)?;
     assert_eq!(input::<Frame>(&mut harness, &call)?, Frame { number: 3 });
     answer_image(&mut harness, call, b"\x89PNG frame".to_vec(), text!("frame 3"))?;
     let image = ToolOutcome::Image { png: b"\x89PNG frame".to_vec(), text: text!("frame 3") };
     assert_eq!(result::<ToolOutcome>(&mut harness, pictured)?, image);
 
-    let refused = run::<Call>(&mut harness, &call_of(text!("measure"), Some(1), &say)?)?;
+    let refused = run::<Call>(&mut harness, &PROGRAMS, &call_of(text!("measure"), Some(1), &say)?)?;
     let call = served(&mut harness)?;
     answer_refused(&mut harness, call, text!("too tired"))?;
     assert_eq!(result::<ToolOutcome>(&mut harness, refused)?, ToolOutcome::Refused(text!("too tired")));
 
-    let unknown = run::<Call>(&mut harness, &call_of(text!("nothing"), Some(1), &say)?)?;
+    let unknown = run::<Call>(&mut harness, &PROGRAMS, &call_of(text!("nothing"), Some(1), &say)?)?;
     let none = ToolOutcome::Refused(text!("the engine holds no tool named nothing"));
     assert_eq!(result::<ToolOutcome>(&mut harness, unknown)?, none);
 
@@ -284,9 +198,9 @@ fn calls_at_once_are_each_answered_their_own_whatever_order_their_worker_answers
     // lost, when the worker answers them in another order than they were asked.
     let (mut harness, _) = rig()?;
     offer(&mut harness, sheets())?;
-    let first = run::<Call>(&mut harness, &call_of(text!("measure"), None, &Say { text: text!("hello") })?)?;
+    let first = run::<Call>(&mut harness, &PROGRAMS, &call_of(text!("measure"), None, &Say { text: text!("hello") })?)?;
     let first_call = served(&mut harness)?;
-    let second = run::<Call>(&mut harness, &call_of(text!("measure"), None, &Say { text: text!("hi") })?)?;
+    let second = run::<Call>(&mut harness, &PROGRAMS, &call_of(text!("measure"), None, &Say { text: text!("hi") })?)?;
     let second_call = served(&mut harness)?;
     assert_eq!(input::<Say>(&mut harness, &second_call)?, Say { text: text!("hi") });
 
@@ -311,13 +225,13 @@ fn a_call_of_a_set_changed_since_is_refused_and_one_naming_no_revision_calls_the
     offer(&mut harness, vec![ToolSheet::json_spec::<Say>()])?;
     let say = Say { text: text!("hello") };
 
-    let stale = run::<Call>(&mut harness, &call_of(text!("measure"), Some(1), &say)?)?;
+    let stale = run::<Call>(&mut harness, &PROGRAMS, &call_of(text!("measure"), Some(1), &say)?)?;
     let changed = ToolOutcome::Refused(text!("the engine's tools have changed since revision 1: read them again"));
     assert_eq!(result::<ToolOutcome>(&mut harness, stale)?, changed);
     assert_eq!(harness.rest(), Vec::new(), "no worker was asked");
 
     for revision in [Some(3), None] {
-        let current = run::<Call>(&mut harness, &call_of(text!("measure"), revision, &say)?)?;
+        let current = run::<Call>(&mut harness, &PROGRAMS, &call_of(text!("measure"), revision, &say)?)?;
         let call = served(&mut harness)?;
         answer_output(&mut harness, call, to_bytes(&Said { length: 5 })?)?;
         let output = ToolOutcome::Output(to_bytes(&Said { length: 5 })?);
@@ -335,21 +249,21 @@ fn a_typed_call_names_its_spec_s_tool_and_reads_its_output_as_the_spec_says() ->
     let (mut harness, _) = rig()?;
     offer(&mut harness, sheets())?;
 
-    let measured = run::<Measure>(&mut harness, &Say { text: text!("hello") })?;
+    let measured = run::<Measure>(&mut harness, &PROGRAMS, &Say { text: text!("hello") })?;
     let call = served(&mut harness)?;
     assert_eq!(call.request.tool, text!("measure"));
     assert_eq!(input::<Say>(&mut harness, &call)?, Say { text: text!("hello") });
     answer_output(&mut harness, call, to_bytes(&Said { length: 5 })?)?;
     assert_eq!(result::<Typed>(&mut harness, measured)?, Typed::Said(Said { length: 5 }));
 
-    let snapped = run::<Snap>(&mut harness, &Frame { number: 3 })?;
+    let snapped = run::<Snap>(&mut harness, &PROGRAMS, &Frame { number: 3 })?;
     let call = served(&mut harness)?;
     assert_eq!(call.request.tool, text!("snap"));
     answer_image(&mut harness, call, b"\x89PNG frame".to_vec(), text!("frame 3"))?;
     let image = Typed::Image { png: b"\x89PNG frame".to_vec(), text: text!("frame 3") };
     assert_eq!(result::<Typed>(&mut harness, snapped)?, image);
 
-    let refused = run::<Measure>(&mut harness, &Say { text: text!("hello") })?;
+    let refused = run::<Measure>(&mut harness, &PROGRAMS, &Say { text: text!("hello") })?;
     let call = served(&mut harness)?;
     answer_refused(&mut harness, call, text!("too tired"))?;
     assert_eq!(result::<Typed>(&mut harness, refused)?, Typed::Refused(text!("too tired")));
@@ -364,18 +278,18 @@ fn a_typed_call_answered_otherwise_than_its_spec_says_is_an_error_and_not_a_wron
     let (mut harness, _) = rig()?;
     offer(&mut harness, sheets())?;
 
-    let pictured = run::<Measure>(&mut harness, &Say { text: text!("hello") })?;
+    let pictured = run::<Measure>(&mut harness, &PROGRAMS, &Say { text: text!("hello") })?;
     let call = served(&mut harness)?;
     answer_image(&mut harness, call, b"\x89PNG".to_vec(), text!("not a length"))?;
     assert_eq!(result::<Typed>(&mut harness, pictured)?, Typed::UnexpectedImage);
 
-    let valued = run::<Snap>(&mut harness, &Frame { number: 3 })?;
+    let valued = run::<Snap>(&mut harness, &PROGRAMS, &Frame { number: 3 })?;
     let call = served(&mut harness)?;
     answer_output(&mut harness, call, to_bytes(&Said { length: 5 })?)?;
     assert_eq!(result::<Typed>(&mut harness, valued)?, Typed::UnexpectedValue);
 
     for unreadable in [vec![5], [to_bytes(&Said { length: 5 })?, vec![0]].concat()] {
-        let garbled = run::<Measure>(&mut harness, &Say { text: text!("hello") })?;
+        let garbled = run::<Measure>(&mut harness, &PROGRAMS, &Say { text: text!("hello") })?;
         let call = served(&mut harness)?;
         answer_output(&mut harness, call, unreadable)?;
         assert_eq!(result::<Typed>(&mut harness, garbled)?, Typed::Undecodable);
@@ -392,11 +306,11 @@ fn an_effect_of_another_kind_is_denied_and_one_that_does_not_read_is_failed() ->
     offer(&mut harness, sheets())?;
     let request = call_of(text!("measure"), None, &Say { text: text!("hello") })?;
 
-    let mislabeled = run::<Mislabel>(&mut harness, &request)?;
+    let mislabeled = run::<Mislabel>(&mut harness, &PROGRAMS, &request)?;
     let denied = fault(&mut harness, mislabeled)?;
     assert_eq!(denied.reason, FaultReason::DisallowedEffect, "{}", denied.detail);
 
-    let garbled = run::<Garble>(&mut harness, &request)?;
+    let garbled = run::<Garble>(&mut harness, &PROGRAMS, &request)?;
     let failed = fault(&mut harness, garbled)?;
     assert_eq!(failed.reason, FaultReason::Failed, "{}", failed.detail);
     assert_eq!(harness.rest(), Vec::new(), "no worker was asked");

@@ -37,6 +37,50 @@ pub enum ModulesPublished {
     Unopened,
 }
 
+/// Publish `modules`, guest modules as blobs, as one group, the head of every kind each makes, moving the heads of kinds
+/// other modules made before, as [`PublishModules`] does for modules of `Code`: asked of [`Library`](crate::Library),
+/// and answered a [`BytesPublished`]. A module that is not taken in as code refuses the whole group. What sends them
+/// holds them already, read from wherever it keeps them, so nothing is read from `Code`.
+#[derive(Debug, Bound)]
+#[kind(name = "aether.library.publish_bytes")]
+pub struct PublishBytes {
+    pub modules: Vec<Bytes>,
+}
+
+/// What became of a [`PublishBytes`]. Unless it is `Published`, nothing was.
+#[derive(Debug, Bound)]
+#[kind(name = "aether.library.bytes_published")]
+pub enum BytesPublished {
+    /// The modules published as one group under `publish`, the number the engine gives it: the head of every kind each
+    /// makes. `made` holds what each makes, in the order sent, a `Vec<MadeModule>` written as its bytes, in a blob, as
+    /// for [`ModulesPublished::Published`]. The heads move as the step's effects are folded.
+    Published { publish: u64, made: Bytes },
+    /// The module at this place in the list was refused by the guests' host. Why is in the library's log.
+    Unfit { module: u32 },
+    /// The module at this place in the list makes no actor type, so no kind's head is its.
+    MakesNothing { module: u32 },
+    /// Two of the modules make the kind of this name, so neither can be chosen as its head.
+    Twice { kind: KindName },
+    /// Live actors outside the group rely on guests it moves for kinds it drops (ADR-0054): a `Vec<Holder>` written as
+    /// its bytes, in a blob, as for [`ModulesPublished::Dependents`].
+    Dependents { holders: Bytes },
+    /// The engine refused the publish, or a blob of this answer, for a reason the library's log gives.
+    Refused,
+    /// No module was sent.
+    Nothing,
+    /// The library is still publishing `Code` as the program starts, or stopped it as it started.
+    Unopened,
+}
+
+/// A module of a group published from its bytes: its place in the list sent, and each kind it makes, sorted, whose head
+/// it is.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.library.made_module")]
+pub struct MadeModule {
+    pub module: u32,
+    pub kinds: Vec<KindName>,
+}
+
 /// A module of a published group: its path in `Code`, and each kind it makes, sorted, whose head it is.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.library.made")]

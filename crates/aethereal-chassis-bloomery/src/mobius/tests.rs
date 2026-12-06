@@ -2,12 +2,15 @@
 
 use super::{MOST_LOOP_ITERATIONS, MobiusSettings, Platform};
 use aethereal_actor::Answered;
-use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
+use aethereal_chassis_headless::{FileRoots, Headless};
 use aethereal_data::{Plain, to_bytes};
+use aethereal_files::Files;
 use aethereal_http::{Http, HttpSettings};
+use aethereal_library::Library;
 use aethereal_link::{Link, LinkSettings};
 use aethereal_mobius_effects::https::HttpsEffects;
+use aethereal_mobius_effects::library::LibraryEffects;
 use aethereal_mobius_effects::tools::ToolsEffects;
 use aethereal_mobius_journal::{Append, Appended, Batch, Cause, GetHead, HeadIs, Journal, Seq};
 use aethereal_mobius_program::Driver;
@@ -80,6 +83,8 @@ fn a_program_embedding_mobius_reads_its_flags_with_none_renamed() {
     // collide: Bloomery would then refuse every command line before it opened its window.
     let mobius = MobiusSettings::kept_in(Path::new("/data"));
     let program = Headless::program()
+        .root_with::<Files>(files(Path::new("/data")))
+        .root::<Library>()
         .root::<Tools>()
         .root::<Tcp>()
         .root::<Tls>()
@@ -89,7 +94,8 @@ fn a_program_embedding_mobius_reads_its_flags_with_none_renamed() {
         .root::<Driver>()
         .root_with::<Reactors>(mobius.reactors)
         .root::<HttpsEffects>()
-        .root::<ToolsEffects>();
+        .root::<ToolsEffects>()
+        .root::<LibraryEffects>();
     let flags = program.flag_table();
 
     let Ok(flags) = flags else {
@@ -126,6 +132,14 @@ struct Asked {
     request: u32,
 }
 
+/// Where the file capability finds each namespace, beneath `dir`: its `Code` holds no module, so the library opens
+/// with none.
+fn files(dir: &Path) -> FileRoots {
+    let at = |name: &str| dir.join(name).display().to_string();
+
+    FileRoots { assets: at("assets"), save: at("save"), code: at("code"), cache: at("cache"), readers: 2 }
+}
+
 /// An engine large enough for HTTP's reads and blobs.
 fn engine() -> EngineSettings {
     let http = HttpSettings::default();
@@ -137,36 +151,14 @@ fn engine() -> EngineSettings {
     }
 }
 
-/// Bloomery's embedded roots over its tools and the TCP capability, on the headless host, keeping everything in `dir`,
+/// Bloomery's embedded roots over its files, its library, its tools, and the TCP capability, on the headless host, keeping everything in `dir`,
 /// with no hub: built and started.
 fn embedded(dir: &Dir) -> Result<Harness<Headless>, Unheard> {
     let mobius = MobiusSettings::kept_in(&dir.0);
     let program = Headless::program()
         .with_engine(engine())
-        .root::<Tools>()
-        .root::<Tcp>()
-        .root::<Tls>()
-        .root::<Http>()
-        .root::<Secrets>()
-        .root_with::<Journal>(mobius.journal)
-        .root::<Driver>()
-        .root_with::<Reactors>(mobius.reactors)
-        .root::<HttpsEffects>()
-        .root::<ToolsEffects>();
-
-    Harness::of(program)
-}
-
-/// Bloomery's roots that run with no window, in its order: its tools, the TCP capability, the embedded roots keeping
-/// everything in `dir`, and its optional link, given no token, as Bloomery started by hand with no hub flags is: built
-/// and started, on an engine that reads a whole frame of the link, as Bloomery's does.
-fn standalone(dir: &Dir) -> Result<Harness<Headless>, Unheard> {
-    let link = LinkSettings { optional: true, ..LinkSettings::default() };
-    let engine = engine();
-    let engine = EngineSettings { read_limit: engine.read_limit.max(link.most_bytes), ..engine };
-    let mobius = MobiusSettings::kept_in(&dir.0);
-    let program = Headless::program()
-        .with_engine(engine)
+        .root_with::<Files>(files(&dir.0))
+        .root::<Library>()
         .root::<Tools>()
         .root::<Tcp>()
         .root::<Tls>()
@@ -177,6 +169,34 @@ fn standalone(dir: &Dir) -> Result<Harness<Headless>, Unheard> {
         .root_with::<Reactors>(mobius.reactors)
         .root::<HttpsEffects>()
         .root::<ToolsEffects>()
+        .root::<LibraryEffects>();
+
+    Harness::of(program)
+}
+
+/// Bloomery's roots that run with no window, in its order: its files, its library, its tools, the TCP capability, the embedded roots keeping
+/// everything in `dir`, and its optional link, given no token, as Bloomery started by hand with no hub flags is: built
+/// and started, on an engine that reads a whole frame of the link, as Bloomery's does.
+fn standalone(dir: &Dir) -> Result<Harness<Headless>, Unheard> {
+    let link = LinkSettings { optional: true, ..LinkSettings::default() };
+    let engine = engine();
+    let engine = EngineSettings { read_limit: engine.read_limit.max(link.most_bytes), ..engine };
+    let mobius = MobiusSettings::kept_in(&dir.0);
+    let program = Headless::program()
+        .with_engine(engine)
+        .root_with::<Files>(files(&dir.0))
+        .root::<Library>()
+        .root::<Tools>()
+        .root::<Tcp>()
+        .root::<Tls>()
+        .root::<Http>()
+        .root::<Secrets>()
+        .root_with::<Journal>(mobius.journal)
+        .root::<Driver>()
+        .root_with::<Reactors>(mobius.reactors)
+        .root::<HttpsEffects>()
+        .root::<ToolsEffects>()
+        .root::<LibraryEffects>()
         .root_with::<Link>(link);
 
     Harness::of(program)
@@ -212,8 +232,8 @@ fn head(harness: &mut Harness<Headless>) -> Result<Seq, Unheard> {
 #[test]
 fn bloomery_s_embedded_mobius_starts_with_no_hub_and_keeps_its_journal_across_a_restart() -> Result<(), Unheard> {
     // Catches an embedded root that cannot bootstrap on its own (one needing a hub, a root listed before what it
-    // depends on, or an engine too small for HTTP), the driver, the reactors, the HTTPS effects, or the tools effects
-    // left unseated, and a journal that does not keep what it committed in the directory its settings name.
+    // depends on, or an engine too small for HTTP), the driver, the reactors, the HTTPS, tools, or library effects left
+    // unseated, and a journal that does not keep what it committed in the directory its settings name.
     let dir = Dir::new("restart");
     let mut harness = embedded(&dir)?;
     let _ = (
@@ -221,6 +241,7 @@ fn bloomery_s_embedded_mobius_starts_with_no_hub_and_keeps_its_journal_across_a_
         harness.root::<Reactors>(),
         harness.root::<HttpsEffects>(),
         harness.root::<ToolsEffects>(),
+        harness.root::<LibraryEffects>(),
     );
     let committed = Answered::Yes(Appended::Committed { first: Seq::new(1), head: Seq::new(1) });
     assert_eq!(commit_first(&mut harness)?, committed);

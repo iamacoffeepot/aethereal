@@ -32,6 +32,7 @@ mod native {
     use aethereal_library::{Library, LibraryTool};
     use aethereal_link::{Link, LinkSettings};
     use aethereal_mobius_effects::https::HttpsEffects;
+    use aethereal_mobius_effects::library::LibraryEffects;
     use aethereal_mobius_effects::tools::ToolsEffects;
     use aethereal_mobius_journal::Journal;
     use aethereal_mobius_program::Driver;
@@ -114,6 +115,7 @@ mod native {
             .root_with::<Reactors>(mobius.reactors)
             .root::<HttpsEffects>()
             .root::<ToolsEffects>()
+            .root::<LibraryEffects>()
             .root_with::<Link>(link)
             .root::<CorkBoard<(VoidBackdrop, Desk)>>()
             .root::<Toolbox<

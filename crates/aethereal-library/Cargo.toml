@@ -13,6 +13,9 @@ host = ["dep:aethereal-substrate"]
 # The tools of this capability (ADR-0037, ADR-0054): `publish` and `upgrades`, as a worker: types only, as a program
 # lists what it serves. What each tool takes and answers, and its spec, is built without it.
 tools = ["aethereal-tools/host"]
+# Guests' code of native modules, for a test of what publishes it with no runtime of guests: a test's, never a
+# program's.
+harness = []
 
 [dependencies]
 aethereal-actor = { path = "../aethereal-actor" }
@@ -23,6 +26,10 @@ aethereal-substrate = { path = "../aethereal-substrate", optional = true }
 aethereal-tools = { path = "../aethereal-tools", default-features = false }
 
 [dev-dependencies]
+# The tests publish native modules, as a test of what asks the library does (ADR-0054).
+aethereal-library = { path = ".", features = ["harness"] }
+# The tests run the library on a bare engine, beside the file capability (ADR-0036).
+aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
 aethereal-tools = { path = "../aethereal-tools" }
 
 [lints]

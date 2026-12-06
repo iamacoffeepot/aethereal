@@ -6,28 +6,25 @@ mod bench;
 mod driving;
 
 use super::{HttpsEffects, HttpsEffectsConfig};
+use crate::driving::{Replaying, fault, result, run, settle};
 use crate::https::{
     HttpsAuth, HttpsAuthError, HttpsError, HttpsHeader, HttpsMethod, HttpsOutcome, HttpsReply, HttpsRequest,
 };
 use aethereal_actor::{ActorRef, Answered, Services, Unanswered};
-use aethereal_data::{Budget, Kind, KindId, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_data::{Kind, KindId, Str, text, to_bytes};
 use aethereal_http::HOST_NAME_BYTES;
 use aethereal_mobius_journal::memory::Memory;
-use aethereal_mobius_journal::{
-    Append, Appended, ArtifactRead, Batch, Cause, EntriesRead, Entry, Journal, JournalConfig, ReadArtifact,
-    ReadEntries, Seq, Vault,
-};
+use aethereal_mobius_journal::{Journal, JournalConfig, Seq, Vault};
 use aethereal_mobius_program::{
-    Driver, DriverSettings, EffectCall, EffectHandler, Executor, Fault, FaultReason, HandleEffect, Program, Transition,
-    unpack,
+    Driver, DriverSettings, EffectCall, EffectHandler, Executor, FaultReason, HandleEffect,
 };
 use aethereal_secrets::SecretStore;
-use aethereal_substrate::harness::{Bench, Harness, Jobbed, Requested, Steps, Unheard};
+use aethereal_substrate::harness::{Bench, Harness, Requested, Steps, Unheard};
 use aethereal_tcp::Connect as TcpConnect;
 use aethereal_tls::scripted::{Deliver, Record, Wire, WireConfig, WireWriting};
 use aethereal_tls::{Carried, TlsFailure};
 use bench::{PEER, SECRET, keyed, store};
-use driving::{Fetch, Mislabel, Replaying, bundle};
+use driving::{Fetch, Mislabel, PROGRAMS};
 use std::sync::Arc;
 
 /// A rig running the journal, the driver over the [`Replaying`] executor, and the handler beside `Http` and `Tls`, its
@@ -35,7 +32,7 @@ use std::sync::Arc;
 fn rig() -> Result<(Harness<Bench>, ActorRef<HttpsEffects>), Unheard> {
     let secrets: Arc<dyn SecretStore> = Arc::new(store(SECRET, &["https:example.test"]));
     let vault: Arc<dyn Vault> = Arc::new(Memory::default());
-    let executor: Arc<dyn Executor> = Arc::new(Replaying);
+    let executor: Arc<dyn Executor> = Arc::new(Replaying(&PROGRAMS));
     let services =
         Services::none().with::<dyn SecretStore>(secrets).with::<dyn Vault>(vault).with::<dyn Executor>(executor);
     let mut harness = bench::harness(services)?;
@@ -58,92 +55,14 @@ fn get(path: &'static str) -> HttpsRequest {
     HttpsRequest::new(HttpsMethod::Get, text!("example.test"), Str::from_static(path))
 }
 
-/// Settles the engine until no step hands out a job: so each job run inline, and all that follows from its answer,
-/// has run.
-fn settle(harness: &mut Harness<Bench>) {
-    loop {
-        harness.settle();
-        let started = Steps::engine(harness.host())
-            .take_jobbed()
-            .into_iter()
-            .any(|jobbed| matches!(jobbed, Jobbed::Started { .. }));
-        if !started {
-            return;
-        }
-    }
-}
-
-/// Every entry of the log.
-fn log(harness: &mut Harness<Bench>) -> Result<Vec<Entry>, Unheard> {
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &ReadEntries { since: Seq::ZERO, limit: 64 })?;
-    let Answered::Yes(EntriesRead::Read { entries, .. }) = harness.answer(asked)? else {
-        panic!("the journal reads its log");
-    };
-    let bytes = harness.read(&entries).map(<[u8]>::to_vec).unwrap_or_default();
-
-    Ok(from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(1 << 20))?)
-}
-
-/// Commits a request to run `P` on `request`, beside the tests' bundle, and answers with the request's position.
-fn run<P: Program<Input = HttpsRequest>>(harness: &mut Harness<Bench>, request: &HttpsRequest) -> Result<Seq, Unheard> {
-    let mut batch = Batch::new();
-    let staged = batch.stage(&bundle()).and_then(|bundle| Ok((bundle, batch.stage(request)?)));
-    let Ok((bundle, input)) = staged else {
-        panic!("the bundle and the request stage");
-    };
-    assert_eq!(batch.event(&aethereal_mobius_program::Requested::for_program::<P>(bundle, input), Cause::Seed), Ok(()));
-    let expect_head = log(harness)?.last().map_or(Seq::ZERO, |entry| entry.seq);
-    let batch = harness.put(to_bytes(&batch)?)?;
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &Append { expect_head, batch })?;
-    let Answered::Yes(Appended::Committed { .. }) = harness.answer(asked)? else {
-        panic!("the request commits");
-    };
-
-    Ok(log(harness)?.last().map_or(Seq::ZERO, |entry| entry.seq))
-}
-
 /// Asks for a run of [`Fetch`] on `request`, as a program asks the effect, and answers with the request's position.
 fn ask(harness: &mut Harness<Bench>, request: &HttpsRequest) -> Result<Seq, Unheard> {
-    run::<Fetch>(harness, request)
-}
-
-/// The event of `K` the request at `request` caused, once every run has settled.
-fn caused<K: Kind + Plain>(harness: &mut Harness<Bench>, request: Seq) -> Result<Option<K>, Unheard> {
-    settle(harness);
-    let caused = log(harness)?
-        .into_iter()
-        .find(|entry| entry.kind_key == K::KEY && entry.cause == Cause::Entry(request))
-        .map(|entry| from_bytes::<K>(&entry.payload, &mut Budget::new(1 << 16)))
-        .transpose()?;
-
-    Ok(caused)
+    run::<Fetch>(harness, &PROGRAMS, request)
 }
 
 /// What the run the request at `request` asked for came to: the outcome its result holds, read back from the journal.
 fn outcome(harness: &mut Harness<Bench>, request: Seq) -> Result<HttpsOutcome, Unheard> {
-    let Some(transition) = caused::<Transition>(harness, request)? else {
-        panic!("the run made its result");
-    };
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &ReadArtifact { digest: transition.result.digest() })?;
-    let Answered::Yes(ArtifactRead::Found { kind_key, payload, .. }) = harness.answer(asked)? else {
-        panic!("the journal keeps the run's result");
-    };
-    assert_eq!(kind_key, HttpsOutcome::KEY);
-    let bytes = harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
-
-    Ok(unpack::<HttpsOutcome>(&bytes)?)
-}
-
-/// Why the run the request at `request` asked for failed.
-fn fault(harness: &mut Harness<Bench>, request: Seq) -> Result<Fault, Unheard> {
-    let Some(fault) = caused::<Fault>(harness, request)? else {
-        panic!("the run failed");
-    };
-
-    Ok(fault)
+    result::<HttpsOutcome>(harness, request)
 }
 
 /// Answers the next dial `Tls` asks of the outside with the wire keyed `key`, and answers with the wire and the server
@@ -272,7 +191,7 @@ fn an_effect_the_handler_cannot_serve_is_answered_with_why() -> Result<(), Unhea
     // handshake that failed or a secret the store refuses for the server dialed answered as some other failure, or not
     // answered at all, leaving the run suspended.
     let (mut harness, _) = rig()?;
-    let mislabeled = run::<Mislabel>(&mut harness, &get("/v1"))?;
+    let mislabeled = run::<Mislabel>(&mut harness, &PROGRAMS, &get("/v1"))?;
     let refused = fault(&mut harness, mislabeled)?;
     assert_eq!(refused.reason, FaultReason::DisallowedEffect, "{}", refused.detail);
     assert_eq!(harness.rest(), Vec::new(), "nothing was dialed");

@@ -1,9 +1,10 @@
-//! Mobius embedded in Bloomery: the journal, the program driver, the reactors, and the outbound HTTPS and the engine's
-//! own tools a program's effects reach, with the TLS, HTTP, and secrets capabilities beneath them, all running in
-//! Bloomery's own process, standing with no hub (ADR-0053, ADR-0063, ADR-0064, ADR-0065, ADR-0066, ADR-0067).
+//! Mobius embedded in Bloomery: the journal, the program driver, the reactors, and the outbound HTTPS, the engine's
+//! own tools, and the engine's library a program's effects reach, with the TLS, HTTP, and secrets capabilities beneath
+//! them, all running in Bloomery's own process, standing with no hub (ADR-0053, ADR-0054, ADR-0063, ADR-0064,
+//! ADR-0065, ADR-0066, ADR-0067).
 //!
-//! A program lists them after its tools and its TCP capability, in the order each needs the last, the journal and the
-//! reactors from [`MobiusSettings`]:
+//! A program lists them after its files, its library, its tools, and its TCP capability, in the order each needs the
+//! last, the journal and the reactors from [`MobiusSettings`]:
 //!
 //! ```text
 //! Tcp ─> Tls ─> Http ─┬──────────────────────────────> HttpsEffects
@@ -11,7 +12,12 @@
 //!        Journal ─> Driver ────────────────────────────┤
 //!                └─> Reactors                          v
 //! Tools ─────────────────────────────────────────────> ToolsEffects
+//!                                                      v
+//! Files ─> Library ──────────────────────────────────> LibraryEffects
 //! ```
+//!
+//! The library's effects read each module a program publishes from the journal, so they stand after it as well as
+//! after the library and the driver.
 //!
 //! What they keep lives in Bloomery's data directory, the platform's per-user application data
 //! ([`Platform::data_directory`]): the journal beneath `journal/`, view snapshots beneath `snapshots/`. A program's
