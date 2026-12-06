@@ -20,7 +20,6 @@
 //! statuses, is in one module of its own. A handler that runs a CGI program reads what it writes before its body with
 //! [`cgi`], which parses it the same way.
 
-pub mod base64;
 pub mod cgi;
 mod client;
 #[cfg(feature = "fuzz")]
@@ -30,6 +29,8 @@ mod request_head;
 mod router;
 pub mod stack;
 
+/// Base64, as `Basic` credentials are written in, kept in `aethereal-data` where every crate shares it.
+pub use aethereal_data::base64;
 pub use client::{
     Client, ClientConfig, ClientLimits, Connect, Connected, Failure, Fetch, Fetched, Finished, Follow, HOST_NAME_BYTES,
     HostName, Http, HttpSettings, Limit, Outgoing, PROTOCOL_NAME_BYTES, Peer, ProtocolName, Reaching, ReachingTls,

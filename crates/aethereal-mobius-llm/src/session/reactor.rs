@@ -13,7 +13,7 @@ use crate::event::progress::{
     ToolWaveDispatched, TurnCompleted, TurnStopReason,
 };
 use crate::{SessionId, SlotName, ToolDeclaration, ToolName, ToolOffer};
-use aethereal_data::{Budget, Json, Str};
+use aethereal_data::{Budget, Json, Str, text};
 use aethereal_mobius_journal::{Blob, Cause, Entry, ErasedRef, Ref, Seq};
 use aethereal_mobius_program::{
     BundleManifest, Fault, FaultError, Memoized, ProgramManifest, ProgramRef, ReadBatch, ReadError, Transition,
@@ -23,8 +23,6 @@ use aethereal_mobius_reactor::{
     AnyRequest, Event, OnReaction, Queries, Reactor, ReactorEnv, ReactorName, dispatch_reaction,
 };
 use alloc::collections::{BTreeMap, BTreeSet};
-use alloc::format;
-use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::iter;
 
@@ -162,8 +160,8 @@ struct Toolbox {
 
 impl Toolbox {
     /// The manifest of the program `offer` offers.
-    fn manifest(&self, offer: &ToolOffer) -> Result<&ProgramManifest, String> {
-        self.manifests.get(&offer.program).ok_or_else(|| format!("no manifest of tool {}", offer.tool_name))
+    fn manifest(&self, offer: &ToolOffer) -> Result<&ProgramManifest, Str> {
+        self.manifests.get(&offer.program).ok_or_else(|| text!("no manifest of tool {}", offer.tool_name))
     }
 }
 
@@ -199,12 +197,12 @@ impl Loop<'_> {
         let results = fetched.take_all_erased(result_slice);
 
         let toolbox = bundles.iter().zip(read).map(|(bundle, read)| {
-            let blob = read.map_err(|error| format!("tool bundle {:?} does not read: {error}", bundle.digest()))?;
+            let blob = read.map_err(|error| text!("tool bundle {:?} does not read: {error}", bundle.digest()))?;
             let manifest = read_manifest(&blob.0)
-                .map_err(|error| format!("tool bundle {:?} declares no programs: {error}", bundle.digest()))?;
+                .map_err(|error| text!("tool bundle {:?} declares no programs: {error}", bundle.digest()))?;
             Ok((*bundle, manifest))
         });
-        let toolbox = toolbox.collect::<Result<BTreeMap<_, _>, String>>().and_then(|bundles| self.toolbox(&bundles));
+        let toolbox = toolbox.collect::<Result<BTreeMap<_, _>, Str>>().and_then(|bundles| self.toolbox(&bundles));
         match toolbox {
             Ok(toolbox) => Ok(Some((toolbox, results))),
             Err(detail) => {
@@ -215,7 +213,7 @@ impl Loop<'_> {
     }
 
     /// The session's tools, each offer checked against its program's manifest in `bundles`.
-    fn toolbox(&self, bundles: &BTreeMap<Ref<Blob>, BundleManifest>) -> Result<Toolbox, String> {
+    fn toolbox(&self, bundles: &BTreeMap<Ref<Blob>, BundleManifest>) -> Result<Toolbox, Str> {
         let offers = &self.state.config().tools;
         let mut manifests = BTreeMap::new();
         for offer in offers {
@@ -223,12 +221,12 @@ impl Loop<'_> {
             let manifest = bundles
                 .get(&offer.program.bundle)
                 .and_then(|bundle| bundle.program(&offer.program.name))
-                .ok_or_else(|| format!("tool {tool}: its bundle declares no program {}", offer.program.name))?;
-            validate_offer(offer, manifest, self.state.slots()).map_err(|error| format!("tool {tool}: {error}"))?;
+                .ok_or_else(|| text!("tool {tool}: its bundle declares no program {}", offer.program.name))?;
+            validate_offer(offer, manifest, self.state.slots()).map_err(|error| text!("tool {tool}: {error}"))?;
             manifests.insert(offer.program, manifest.clone());
         }
         let declarations = tool_declarations(offers, &manifests, &mut Budget::new(CODEC_BUDGET_BYTES))
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| text!("{error}"))?;
 
         Ok(Toolbox { manifests, declarations })
     }
@@ -249,15 +247,15 @@ impl Loop<'_> {
     /// failed run, and otherwise records the model's message and runs the tools it called, or ends the prompt's turns.
     async fn turn_answered(&mut self, turn_index: u32, outcome: Terminal) -> Result<(), FaultError> {
         let result = match outcome {
-            Terminal::Fault(detail) => return self.fault(format!("the provider failed: {detail}")),
+            Terminal::Fault(detail) => return self.fault(text!("the provider failed: {detail}")),
             Terminal::Result(result) => result,
         };
         let Some(result_ref) = result.typed::<LlmTurnResult>() else {
-            return self.fault(String::from("the provider made something other than a turn's result"));
+            return self.fault(text!("the provider made something other than a turn's result"));
         };
         let result = match self.env.read(result_ref).await {
             Ok(result) => result,
-            Err(error) => return self.fault(format!("the provider's result does not read: {error}")),
+            Err(error) => return self.fault(text!("the provider's result does not read: {error}")),
         };
 
         let (assistant_message, stop_reason, usage) = match result {
@@ -271,7 +269,7 @@ impl Loop<'_> {
                 return self.pause(PauseReason::ContextLengthExceeded { detail });
             }
             LlmTurnResult::Rejected { status_code, detail } => {
-                return self.fault(format!("the provider rejected the turn with status {status_code}: {detail}"));
+                return self.fault(text!("the provider rejected the turn with status {status_code}: {detail}"));
             }
         };
         let received = LlmTurnReceived {
@@ -370,10 +368,10 @@ impl Loop<'_> {
         let decoded = self
             .state
             .offer(&call.tool_name)
-            .ok_or_else(|| format!("the session offers no tool {}", call.tool_name))
+            .ok_or_else(|| text!("the session offers no tool {}", call.tool_name))
             .and_then(|offer| Ok((offer, toolbox.manifest(offer)?)))
             .and_then(|(offer, manifest)| {
-                let bytes = bytes.map_err(|error| format!("the tool's result does not read: {error}"))?;
+                let bytes = bytes.map_err(|error| text!("the tool's result does not read: {error}"))?;
                 decode_tool_result(
                     offer,
                     manifest,
@@ -383,7 +381,7 @@ impl Loop<'_> {
                     self.state.config().max_tool_result_bytes,
                     &mut Budget::new(CODEC_BUDGET_BYTES),
                 )
-                .map_err(|error| format!("the tool's result does not read: {error}"))
+                .map_err(|error| text!("the tool's result does not read: {error}"))
             });
 
         match decoded {
@@ -391,7 +389,7 @@ impl Loop<'_> {
                 let outcome = ToolOutcome { content: decoded.content, attachments: Vec::new(), is_error: false };
                 (outcome, decoded.slot_updates)
             }
-            Err(detail) => (ToolOutcome::error(Str::from_owned(detail)), BTreeMap::new()),
+            Err(detail) => (ToolOutcome::error(detail), BTreeMap::new()),
         }
     }
 
@@ -438,7 +436,7 @@ impl Loop<'_> {
                     }
                     Err(detail) => immediate_errors.push(ContentBlock::ToolResult {
                         tool_use_id: call.id,
-                        content: Str::from_owned(detail),
+                        content: detail,
                         attachments: Vec::new(),
                         is_error: true,
                     }),
@@ -467,17 +465,17 @@ impl Loop<'_> {
         toolbox: &Toolbox,
         tool: &ToolName,
         arguments: &Json,
-    ) -> Result<(ProgramRef, ErasedRef), String> {
-        let offer = self.state.offer(tool).ok_or_else(|| format!("the session offers no tool {tool}"))?;
+    ) -> Result<(ProgramRef, ErasedRef), Str> {
+        let offer = self.state.offer(tool).ok_or_else(|| text!("the session offers no tool {tool}"))?;
         let manifest = toolbox.manifest(offer)?;
         let encoded =
             encode_tool_input(offer, manifest, arguments, self.state.slots(), &mut Budget::new(CODEC_BUDGET_BYTES))
-                .map_err(|error| format!("the arguments do not fit tool {tool}: {error}"))?;
+                .map_err(|error| text!("the arguments do not fit tool {tool}: {error}"))?;
         let program = offer.program;
         let input = self
             .env
             .stage_erased(manifest.input.clone(), encoded.payload, encoded.citations)
-            .map_err(|error| format!("the input of tool {tool} does not stage: {error}"))?;
+            .map_err(|error| text!("the input of tool {tool} does not stage: {error}"))?;
 
         Ok((program, input))
     }
@@ -506,8 +504,8 @@ impl Loop<'_> {
     }
 
     /// Ends the session on `detail`.
-    fn fault(&mut self, detail: String) -> Result<(), FaultError> {
-        let faulted = SessionFaulted { session: self.session(), detail: Str::from_owned(detail) };
+    fn fault(&mut self, detail: Str) -> Result<(), FaultError> {
+        let faulted = SessionFaulted { session: self.session(), detail };
         self.env.emit(&faulted)?;
         self.state.faulted(&faulted);
 

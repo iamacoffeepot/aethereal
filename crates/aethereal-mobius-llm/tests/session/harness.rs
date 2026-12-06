@@ -2,10 +2,19 @@
 //! over the journal's in-memory vault and executors that replay each program run, view, and reaction through its
 //! guest's own runner, a fresh one at each call: a guest's runner is held on one thread, and a run, a view, or a
 //! suspended reaction travels between threads. What the executors know is fixed as they are made, so they hold no lock.
+//!
+//! An engine made [`Engine::with_https`] also runs `Tcp`, the HTTP root, `Tls`, and the outbound HTTPS effect's
+//! handler, its connections carried over wires whose server the test plays with scripted records, as the handler's own
+//! tests carry them, and its secrets lent from a store the test hands it (ADR-0036, ADR-0066, ADR-0067).
 
-use crate::programs::{providers_bundle, tools_bundle};
-use aethereal_actor::{Answered, Service, Services, WallTime};
-use aethereal_data::{Bare, Budget, Decode, Digest, Encode, Kind, KindId, Reader, Writer, from_bytes, to_bytes};
+use crate::programs::{anthropic_bundle, providers_bundle, tools_bundle};
+use aethereal_actor::{Actor, ActorRef, Answered, Declared as DeclaredActor, Root, Service, Services, Table, WallTime};
+use aethereal_data::{
+    ActorPath, Bare, Budget, Decode, Digest, Encode, Kind, KindId, PathSegment, Reader, Writer, bounded, from_bytes,
+    to_bytes,
+};
+use aethereal_http::{Http, HttpSettings};
+use aethereal_mobius_effects::https::{HttpsEffects, HttpsEffectsConfig};
 use aethereal_mobius_journal::memory::Memory;
 use aethereal_mobius_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, Head, Journal, JournalSettings, Journaled,
@@ -27,8 +36,12 @@ use aethereal_mobius_reactor::{
     ViewFaultReason, ViewFoldResume, ViewFoldStep, ViewInstance, ViewLimits, ViewName, ViewQueried, ViewQueryReply,
     ViewRef, ViewRun, matches_subscriptions,
 };
-use aethereal_substrate::harness::{Harness, Jobbed, Steps, Unheard, desk};
+use aethereal_secrets::SecretStore;
+use aethereal_substrate::harness::{Harness, Jobbed, Requested, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, Unbuilt};
+use aethereal_tcp::{Connect as TcpConnect, SocketAddress, Tcp, TcpConfig};
+use aethereal_tls::scripted::{Carrying, Deliver, Record, ScriptedConnector, Wire, WireConfig};
+use aethereal_tls::{Carried, Tls, TlsConfig, TlsConnector, TlsSettings};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -160,7 +173,7 @@ pub fn reference<K: Kind + Encode<Journaled>>(value: &K) -> Ref<K> {
 impl Guests {
     /// Every bundle of the tests.
     fn new() -> Self {
-        let programs = [tools_bundle(), providers_bundle()]
+        let programs = [tools_bundle(), providers_bundle(), anthropic_bundle()]
             .into_iter()
             .map(|(blob, declared)| (reference(&blob).digest(), declared));
         let [view] = VIEWS else {
@@ -365,17 +378,47 @@ impl ReactorExecutor for Guests {
 /// An engine running the journal, the driver, and the reactors' root with the session's view and reactor deployed.
 pub struct Engine {
     harness: Harness<Desk>,
+    wires: u64,
 }
+
+/// Where each wire the test carries reached.
+const PEER: SocketAddress = SocketAddress::V4 { octets: [192, 0, 2, 7], port: 443 };
 
 impl Engine {
     /// An engine over a fresh vault at [`NOW`], the session's view and reactor deployed.
     pub fn new() -> Result<Self, Unheard> {
+        Self::deployed(Self::harness(Services::none())?)
+    }
+
+    /// An engine as [`Engine::new`] makes, also serving outbound HTTPS, with the secrets `secrets` keeps.
+    pub fn with_https(secrets: Arc<dyn SecretStore>) -> Result<Self, Unheard> {
+        let connector: Arc<dyn TlsConnector> = Arc::new(ScriptedConnector::new());
+        let services = Services::none().with::<dyn SecretStore>(secrets).with::<dyn TlsConnector>(connector);
+        let mut harness = Self::harness(services)?;
+        let tcp = TcpConfig {
+            interface: bounded!("127.0.0.1"),
+            most_listeners: 1,
+            most_connections: 4,
+            most_unsent_bytes: 1 << 20,
+        };
+        harness.add_root::<Tcp>(&(), tcp)?;
+        harness.add_root::<Http>(&(), HttpSettings::default())?;
+        let tls = TlsConfig::carried(TlsSettings::default(), harness.protocol::<Carrying>());
+        harness.add_root::<Tls>(&(), tls)?;
+        harness.add_root::<HttpsEffects>(&(), HttpsEffectsConfig)?;
+
+        Self::deployed(harness)
+    }
+
+    /// A harness running the journal, the driver, and the reactors' root at [`NOW`], its jobs served `services`
+    /// beside the guests' own.
+    fn harness(services: Services) -> Result<Harness<Desk>, Unheard> {
         let guests = Arc::new(Guests::new());
         let vault: Arc<dyn Vault> = Arc::new(Memory::default());
         let services = Service::<dyn Vault>::of(vault).added_to(
             Service::<dyn Executor>::of(Arc::clone(&guests) as Arc<dyn Executor>).added_to(
                 Service::<dyn ViewExecutor>::of(Arc::clone(&guests) as Arc<dyn ViewExecutor>).added_to(
-                    Service::<dyn ReactorExecutor>::of(guests as Arc<dyn ReactorExecutor>).added_to(Services::none()),
+                    Service::<dyn ReactorExecutor>::of(guests as Arc<dyn ReactorExecutor>).added_to(services),
                 ),
             ),
         );
@@ -396,7 +439,13 @@ impl Engine {
         Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
         Steps::engine(harness.host()).record_jobs();
 
-        let mut engine = Self { harness };
+        Ok(harness)
+    }
+
+    /// An engine of `harness`, settled, the session's view and reactor deployed.
+    fn deployed(harness: Harness<Desk>) -> Result<Self, Unheard> {
+        let mut engine = Self { harness, wires: 0 };
+        engine.settle();
         engine.commit(&deployment())?;
 
         Ok(engine)
@@ -444,6 +493,54 @@ impl Engine {
                 return;
             }
         }
+    }
+
+    /// Plays the server of the next connection the engine dials: carries it over a wire of its own, completes its
+    /// handshake, reads the request written on it, and answers it with `response`, an HTTP/1.1 response whole. Answers
+    /// with the server dialed, its host and port, and the request's text, head and body.
+    pub fn serve(&mut self, response: &[u8]) -> Result<((String, u16), String), Unheard> {
+        let dial: Requested<TcpConnect> = self.harness.asked()?;
+        let dialed = (dial.request.host.to_string(), dial.request.port);
+        let key = self.wires;
+        self.wires += 1;
+        self.harness.add_root::<Wire>(&key, WireConfig)?;
+        let wire = self.keyed::<Wire>(key);
+        self.harness.reply(dial, &Carried { transport: Wire::transport(wire), peer: PEER })?;
+        self.deliver(wire, &[Record::ServerDone { alpn: String::from("http/1.1") }])?;
+        let written = self.harness.state(wire)?.written().to_vec();
+        let Ok(records) = Record::decode_all(&written) else {
+            panic!("whole records were written");
+        };
+        let sent: Vec<u8> = records
+            .into_iter()
+            .flat_map(|record| match record {
+                Record::Data(bytes) => bytes,
+                _ => Vec::new(),
+            })
+            .collect();
+        self.deliver(wire, &[Record::Data(response.to_vec())])?;
+
+        Ok((dialed, String::from_utf8_lossy(&sent).into_owned()))
+    }
+
+    /// Delivers `records` over `wire`, and settles.
+    fn deliver(&mut self, wire: ActorRef<Wire>, records: &[Record]) -> Result<(), Unheard> {
+        let bytes = self.harness.put(Record::encode_all(records))?;
+        self.harness.tell(wire, &Deliver { bytes })?;
+        self.settle();
+
+        Ok(())
+    }
+
+    /// The root of type `T` keyed `key`, which stands.
+    fn keyed<T: Actor<Key = u64> + Root>(&mut self, key: u64) -> ActorRef<T> {
+        let path = ActorPath::from_root(&PathSegment::new(T::NAME, &key));
+        let Some(seated) = Steps::engine(self.harness.host()).table().found(&path, DeclaredActor::of::<T>().id())
+        else {
+            panic!("the root {} keyed {key} stands", T::NAME);
+        };
+
+        ActorRef::found(seated)
     }
 
     /// Every entry of the log.

@@ -13,6 +13,7 @@ extern crate self as aethereal_data;
 #[cfg(any(feature = "std", test))]
 extern crate std;
 
+pub mod base64;
 mod boundary;
 mod bounded_str;
 mod budget;

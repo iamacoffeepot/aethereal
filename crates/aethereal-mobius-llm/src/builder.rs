@@ -200,7 +200,7 @@ impl Error for BuilderError {}
 /// offers, built into the [`SessionOpened`] that opens it.
 ///
 /// ```rust
-/// use aethereal_data::{Plain, Str};
+/// use aethereal_data::{Plain, Str, text};
 /// use aethereal_mobius_journal::{Batch, Blob, Ref};
 /// use aethereal_mobius_llm::{OutputBinding, SessionBuilder, SessionId, SlotName, ToolName, field};
 /// use aethereal_mobius_program::{Env, FaultError, Program, ProgramName, ProgramRef, Pure};
@@ -245,8 +245,8 @@ impl Error for BuilderError {}
 /// let mut session = SessionBuilder::new(
 ///     SessionId::parse("notes")?,
 ///     provider,
-///     Str::copy_str("model"),
-///     Str::copy_str("You keep notes."),
+///     text!("model"),
+///     text!("You keep notes."),
 /// );
 /// let slot = session.slot(SlotName::parse("notes")?, notes)?;
 /// session
@@ -634,7 +634,7 @@ impl<P: Program> fmt::Debug for OfferBuilder<'_, P> {
 mod tests {
     use super::*;
     use crate::samples::{program, slot, tool};
-    use aethereal_data::Plain;
+    use aethereal_data::{Plain, text};
     use aethereal_mobius_journal::Batch;
     use aethereal_mobius_program::{Env, FaultError, ProgramName, Pure};
 
@@ -725,7 +725,7 @@ mod tests {
         let (mut builder, note, folder) = session();
         builder
             .offer::<File>(tool("file_note"), note_blob())?
-            .description(Str::copy_str("Files a note."))
+            .description(text!("Files a note."))
             .bind_input(field!(FileInput::note), &note)?
             .bind_input(field!(FileInput::folder), &folder)?
             .bind_output(field!(Filed::folder), &folder)?;

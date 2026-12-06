@@ -1,6 +1,8 @@
 //! LLM sessions end to end (ADR-0069, §6): the journal, the driver, and the reactors' root on one engine, the session's
-//! view and reactor deployed, scripted providers answering turns, and tools over trees run as the programs they are.
+//! view and reactor deployed, scripted providers answering turns, and tools over trees run as the programs they are;
+//! and the Anthropic provider answering turns through the outbound HTTPS effect, its server played by the test.
 
+mod anthropic;
 mod errors;
 mod harness;
 mod limits;
@@ -9,7 +11,7 @@ mod replay;
 mod tools;
 mod turns;
 
-use aethereal_data::Str;
+use aethereal_data::{Str, text};
 use aethereal_mobius_journal::{Batch, Blob, Cause, Ref};
 use aethereal_mobius_llm::{
     BuilderError, LlmTurnDispatched, LlmTurnInput, SessionAnswer, SessionBuilder, SessionId, SessionQuery,
@@ -77,8 +79,8 @@ impl Opening {
         let mut builder = SessionBuilder::new(
             session_id(name),
             ProgramRef::of::<P>(providers),
-            Str::copy_str("mock-model"),
-            Str::copy_str("You keep a workspace of text files."),
+            text!("mock-model"),
+            text!("You keep a workspace of text files."),
         );
         builder.max_turns_per_prompt(self.max_turns_per_prompt);
         let Ok(()) = offer_tools(&mut builder, tools, workspace) else {
@@ -99,7 +101,7 @@ fn offer_tools(builder: &mut SessionBuilder, tools: Ref<Blob>, workspace: Ref<Tr
         .bind_output(field!(Edited::workspace), &workspace)?;
     builder
         .offer::<ListTree>(tool("list_tree"), tools)?
-        .description(Str::copy_str("Lists the files of the workspace."))
+        .description(text!("Lists the files of the workspace."))
         .bind_input(field!(ListTreeInput::workspace), &workspace)?;
 
     Ok(())

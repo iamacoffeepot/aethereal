@@ -1,6 +1,7 @@
 //! `Json`: a JSON value carried as its text, as plain data (ADR-0038).
 
-use super::{JsonError, JsonFault, reader};
+use super::tree::{Tree, Value};
+use super::{JsonError, JsonFault, compact, reader};
 use crate::plain::{read_text, write_text};
 use crate::{
     Boundary, Budget, Decode, DecodeError, Element, Encode, EncodeError, Plain, Reader, Schema, Shape, Writer,
@@ -26,6 +27,16 @@ impl Json {
         reader::read(&text, budget)?;
 
         Ok(Self(text))
+    }
+
+    /// The value `value`, a part of `tree`, as a value of its own: written compact, its object members in name order,
+    /// as the tree holds them. It is one JSON value by construction, so it is not read again.
+    #[must_use]
+    pub fn of_value(tree: &Tree<'_>, value: &Value<'_>) -> Self {
+        let mut text = String::new();
+        compact::write(tree, value, &mut text);
+
+        Self(text)
     }
 
     /// The value whose text `to_json` wrote: one JSON value by construction, so it is not read again.
@@ -113,6 +124,22 @@ mod tests {
         };
         assert_eq!(made.as_str(), text);
         assert_eq!(to_bytes(&made), Ok(string_bytes(text)));
+    }
+
+    #[test]
+    fn a_part_of_a_read_tree_is_its_own_value() {
+        // Catches the whole tree written for one of its parts, and a part re-quoted or left with the input's spacing.
+        let text = r#"{"keep": {"z": [1, "two"], "a": null}, "drop": true}"#;
+        let Ok(tree) = reader::read(text, &mut Budget::new(1024)) else {
+            panic!("the text is JSON");
+        };
+        let Value::Object(members) = tree.root() else {
+            panic!("the root is an object");
+        };
+        let Some(keep) = tree.member(*members, "keep") else {
+            panic!("the object holds `keep`");
+        };
+        assert_eq!(Json::of_value(&tree, keep).as_str(), r#"{"a":null,"z":[1,"two"]}"#);
     }
 
     #[test]

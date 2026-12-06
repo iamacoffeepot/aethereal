@@ -1,8 +1,9 @@
 //! The programs the sessions run: tools over trees, which know nothing of models, and providers that answer each turn
 //! from the turn's input alone, as written here, in place of a model.
 
-use aethereal_data::{Budget, Json, Plain, Str};
+use aethereal_data::{Budget, Json, Plain, Str, text};
 use aethereal_mobius_journal::{Blob, Ref};
+use aethereal_mobius_llm::provider::anthropic::AnthropicMessages;
 use aethereal_mobius_llm::{
     ContentBlock, LlmTurnInput, LlmTurnResult, Message, Role, StopReason, TokenUsage, ToolName,
 };
@@ -369,7 +370,7 @@ impl Program for Throttled {
     async fn run(&self, input: &LlmTurnInput, env: &mut Env<Self::Mode>) -> Result<LlmTurnResult, FaultError> {
         let now = env.now().await?;
         if now < OPEN_AT_MILLIS {
-            let detail = Str::copy_str("too many requests");
+            let detail = text!("too many requests");
             return Ok(LlmTurnResult::RateLimited { retry_after_millis: Some(OPEN_AT_MILLIS - now), detail });
         }
 
@@ -407,6 +408,9 @@ const PROVIDERS: &[&Declared] = &[
     &Declared::of::<Looper>(),
 ];
 
+/// The Anthropic provider's program.
+const ANTHROPIC: &[&Declared] = &[&Declared::of::<AnthropicMessages>()];
+
 /// The tools' bundle, and its programs.
 pub fn tools_bundle() -> (Blob, &'static [&'static Declared]) {
     const ROOM: usize = section::room(TOOLS);
@@ -421,4 +425,12 @@ pub fn providers_bundle() -> (Blob, &'static [&'static Declared]) {
     const LEN: usize = section::len::<ROOM>(PROVIDERS);
     static SECTION: [u8; LEN] = section::bytes::<LEN, ROOM>(PROVIDERS);
     (Blob(module(SECTION_NAME, &SECTION)), PROVIDERS)
+}
+
+/// The Anthropic provider's bundle, and its program.
+pub fn anthropic_bundle() -> (Blob, &'static [&'static Declared]) {
+    const ROOM: usize = section::room(ANTHROPIC);
+    const LEN: usize = section::len::<ROOM>(ANTHROPIC);
+    static SECTION: [u8; LEN] = section::bytes::<LEN, ROOM>(ANTHROPIC);
+    (Blob(module(SECTION_NAME, &SECTION)), ANTHROPIC)
 }

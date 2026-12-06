@@ -4,12 +4,11 @@
 use super::{LinkForm, ToolDecodeError, field_named, object_fields, slot_link};
 use crate::{FieldName, OutputBinding, SlotDecl, SlotName, ToolOffer};
 use aethereal_data::{
-    Budget, Digest, FieldBytes, NamedFields, NamedSchema, Str, from_bytes, to_json, write_json_string,
+    Budget, Digest, FieldBytes, NamedFields, NamedSchema, Str, from_bytes, text, to_json, write_json_string,
 };
 use aethereal_mobius_journal::{ErasedRef, KindSchema, framing};
 use aethereal_mobius_program::ProgramManifest;
 use alloc::collections::BTreeMap;
-use alloc::format;
 use alloc::string::String;
 
 /// What the model is shown of a call's result: everything given to no slot.
@@ -58,7 +57,10 @@ pub fn decode_tool_result(
     }
 
     let (text, slot_updates) = match &offer.output_binding {
-        None => (to_json(&result.schema, result_bytes, budget).map_err(ToolDecodeError::Json)?, BTreeMap::new()),
+        None => {
+            let json = to_json(&result.schema, result_bytes, budget).map_err(ToolDecodeError::Json)?;
+            (Str::from_owned(json), BTreeMap::new())
+        }
         Some(OutputBinding::Root(slot_name)) => {
             let slot = declared(slots, slot_name)?;
             let same_key = slot.kind_key() == result.kind_key;
@@ -66,7 +68,7 @@ pub fn decode_tool_result(
             if !(same_key && same_id) {
                 return Err(ToolDecodeError::NotSlotKind { slot: slot_name.clone() });
             }
-            (String::from(BOUND_WHOLE), BTreeMap::from([(slot_name.clone(), result_ref)]))
+            (Str::from_static(BOUND_WHOLE), BTreeMap::from([(slot_name.clone(), result_ref)]))
         }
         Some(OutputBinding::Fields(bindings)) => bound_fields(bindings, result, result_bytes, slots, budget)?,
     };
@@ -82,7 +84,7 @@ fn bound_fields(
     bytes: &[u8],
     slots: &BTreeMap<SlotName, SlotDecl>,
     budget: &mut Budget,
-) -> Result<(String, BTreeMap<SlotName, ErasedRef>), ToolDecodeError> {
+) -> Result<(Str, BTreeMap<SlotName, ErasedRef>), ToolDecodeError> {
     let schema = &result.schema;
     let fields = object_fields(schema).ok_or(ToolDecodeError::ResultNotObject)?;
     let named = NamedSchema::of(schema);
@@ -131,12 +133,11 @@ fn bound_fields(
         text.push_str(json.as_str());
     }
     if text.is_empty() {
-        text.push_str(BOUND_WHOLE);
-    } else {
-        text.push('}');
+        return Ok((Str::from_static(BOUND_WHOLE), updates));
     }
 
-    Ok((text, updates))
+    text.push('}');
+    Ok((Str::from_owned(text), updates))
 }
 
 /// The slot `name` declares.
@@ -149,17 +150,16 @@ fn declared<'slots>(
 
 /// `text` cut to at most `most` bytes on a character's boundary, marked with how many bytes were cut, when it is
 /// longer: the same text and bound always cut the same.
-fn truncated(text: String, most: u32) -> Str {
+fn truncated(text: Str, most: u32) -> Str {
     let most = usize::try_from(most).unwrap_or(usize::MAX);
     if text.len() <= most {
-        return Str::from_owned(text);
+        return text;
     }
 
     let kept = text.floor_char_boundary(most);
     let omitted = text.len() - kept;
-    let cut = text.get(..kept).unwrap_or_default();
 
-    Str::from_owned(format!("{cut}[truncated: {omitted} bytes omitted]"))
+    text!("{}[truncated: {omitted} bytes omitted]", text.slice(0..kept))
 }
 
 #[cfg(test)]
@@ -170,9 +170,9 @@ mod tests {
     fn long_text_is_cut_on_a_character_boundary_and_marked() {
         // Catches a cut inside a character, which would make the text invalid UTF-8 or panic, a count of the bytes
         // kept rather than omitted, and a cut of text that fits.
-        assert_eq!(truncated(String::from("abc"), 3), "abc");
-        assert_eq!(truncated(String::from("abcd"), 3), "abc[truncated: 1 bytes omitted]");
-        assert_eq!(truncated(String::from("a\u{e9}b"), 2), "a[truncated: 3 bytes omitted]");
-        assert_eq!(truncated(String::from("\u{e9}"), 0), "[truncated: 2 bytes omitted]");
+        assert_eq!(truncated(text!("abc"), 3), "abc");
+        assert_eq!(truncated(text!("abcd"), 3), "abc[truncated: 1 bytes omitted]");
+        assert_eq!(truncated(text!("a\u{e9}b"), 2), "a[truncated: 3 bytes omitted]");
+        assert_eq!(truncated(text!("\u{e9}"), 0), "[truncated: 2 bytes omitted]");
     }
 }

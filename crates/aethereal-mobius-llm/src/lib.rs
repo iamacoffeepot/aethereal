@@ -16,6 +16,8 @@
 //!   that write them.
 //! - The [`session`] loop: [`SessionView`], every session's state folded from its events, and [`SessionReactor`], which
 //!   asks the provider for turns and runs the tools they call, wave by wave.
+//! - The concrete [`provider`]s, sampled programs answering turns through a vendor's API: first
+//!   [`AnthropicMessages`](provider::anthropic::AnthropicMessages), the Anthropic Messages API.
 //! - [`SessionBuilder`], which writes a session's opening from Rust, each slot typed by the kind it holds and each
 //!   binding of a program's field to a slot named by [`field!`] and checked by the compiler.
 
@@ -31,6 +33,7 @@ pub mod codec;
 pub mod contract;
 pub mod event;
 mod ids;
+pub mod provider;
 #[cfg(test)]
 mod samples;
 mod schedule;

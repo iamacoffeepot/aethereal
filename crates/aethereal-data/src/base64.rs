@@ -1,5 +1,8 @@
 //! Base64 (RFC 4648, section 4): what `Basic` credentials are written in (RFC 7617), and MCP's `Mcp-Name` may be, and
-//! an image's bytes are.
+//! an image's or a document's bytes are where JSON carries them.
+
+use alloc::string::String;
+use alloc::vec::Vec;
 
 /// The digits, each where its bits put it.
 const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -77,6 +80,8 @@ pub fn decode(text: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::{decode, encode, encoded_len};
+    use alloc::string::String;
+    use alloc::vec::Vec;
 
     #[test]
     fn it_reads_every_padding_and_refuses_what_is_not_it() {
