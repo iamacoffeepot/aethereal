@@ -53,6 +53,8 @@ aethereal-window = { path = "../aethereal-window", features = ["tools"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 aethereal-chassis-headless = { path = "../aethereal-chassis-headless", features = ["harness"] }
+# `Boot`'s tests run the journal over a vault in memory, which a second launch is handed what the first kept (ADR-0063).
+aethereal-mobius-journal = { path = "../aethereal-mobius-journal", features = ["memory"] }
 aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl", "noop"] }
 

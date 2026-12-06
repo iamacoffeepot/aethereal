@@ -1,12 +1,12 @@
 //! Tests for [`PinName`], [`PinLayer`], [`CorkBoardTools`] command-line flags, [`CorkBoard`]'s full pin / layer /
 //! resize / reorder / unpin / crash-cleanup lifecycle, and [`CorkBoard<D>`] bundled [`DefaultPins`] startup via
-//! [`Library`] (`Defaults` + `Code` override precedence).
+//! [`Library`] (`Defaults` + `Code` override precedence), and what it tells each [`BoardSubscribe`]r as [`BoardEvent`].
 
 use super::*;
 use crate::desk::Desk;
 use aethereal_actor::{
-    ActorRef, Anywhere, Birth, BlobId, BlobType, Bytes, Declared, Guests, Links, Prepare, Render, Runs, Service,
-    Services, Spares, Tick, Unfit,
+    Actor, ActorRef, Anywhere, Birth, BlobId, BlobType, Bytes, Declared, Guests, Held, Links, Prepare, Render, Reply,
+    Root, Runs, Service, Services, Spares, Tick, Unfit,
 };
 use aethereal_data::{Budget, FilePath, Schema, SchemaNodes, Str, from_bytes, from_json, text, to_bytes, to_json};
 use aethereal_files::{
@@ -15,7 +15,7 @@ use aethereal_files::{
 };
 use aethereal_library::Library;
 use aethereal_render::Renderer;
-use aethereal_substrate::harness::{Harness, Steps, Unheard};
+use aethereal_substrate::harness::{Askable, Harness, Steps, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Inline, Jobs, Unbuilt};
 use aethereal_tools::{CallTool, Called, Caller, CommandLine, Done, FlagsFault, ListTools, ToolSheet, Tools};
 use aethereal_window::{Surface, Windows};
@@ -70,7 +70,161 @@ impl StubScreen {
         turn.close();
         Ok(())
     }
+
+    #[tell]
+    #[allow(clippy::unused_self, reason = "handler takes &mut self")]
+    fn trap(&mut self, _: Trap) -> Result<(), Fault> {
+        Err(Fault::new(&Trap)?)
+    }
 }
+
+/// Tells [`StubScreen`] to fail its turn, as a screen that traps does, to verify `CorkBoard` tells its subscribers the
+/// screen faulted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.ui.test.trap")]
+struct Trap;
+
+/// Tells a listener to send [`BoardSubscribe`] again, as a subscriber that forgot it had does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.ui.test.resubscribe")]
+struct Resubscribe;
+
+/// Tells a listener to close, so `CorkBoard` lets it go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.ui.test.leave")]
+struct Leave;
+
+/// Asks a listener for what it has heard once it has heard the board say it is ready: answered with [`Heard`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.ui.test.when_ready")]
+struct WhenReady;
+
+/// Every [`BoardEvent`] a listener has heard, in order.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.ui.test.heard")]
+struct Heard {
+    events: Vec<BoardEvent>,
+}
+
+/// What a listener begins with: nothing heard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.ui.test.listener_config")]
+struct ListenerConfig;
+
+/// A root that subscribes to the board `CorkBoard<D>` as it begins and keeps each [`BoardEvent`] it hears, in order.
+macro_rules! listener {
+    ($ty:ident, $kind:literal) => {
+        struct $ty<D = ()> {
+            heard: Vec<BoardEvent>,
+            /// Each [`WhenReady`] asked before the board said it was ready.
+            waiting: Vec<Held<Heard>>,
+            board: PhantomData<fn() -> D>,
+        }
+
+        impl<D> $ty<D> {
+            fn has_heard_ready(&self) -> bool {
+                self.heard.iter().any(|event| matches!(event, BoardEvent::Ready { .. }))
+            }
+        }
+
+        impl<D> Schema for $ty<D> {
+            const SHAPE: Shape = Shape::Struct {
+                name: stringify!($ty),
+                fields: &[
+                    Field { name: "heard", shape: Vec::<BoardEvent>::SHAPE },
+                    Field { name: "waiting", shape: Vec::<Held<Heard>>::SHAPE },
+                ],
+            };
+        }
+
+        impl<D> Kind for $ty<D> {
+            const NAME: KindName = KindName::new($kind);
+        }
+
+        impl<D, B: Boundary> Encode<B> for $ty<D>
+        where
+            Vec<BoardEvent>: Encode<B>,
+            Vec<Held<Heard>>: Encode<B>,
+        {
+            fn encode(&self, out: &mut Writer<'_, B>) -> Result<(), EncodeError> {
+                self.heard.encode(out)?;
+                self.waiting.encode(out)
+            }
+        }
+
+        impl<D, B: Boundary> Decode<B> for $ty<D>
+        where
+            Vec<BoardEvent>: Decode<B>,
+            Vec<Held<Heard>>: Decode<B>,
+        {
+            fn decode(input: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
+                Ok(Self { heard: Vec::decode(input)?, waiting: Vec::decode(input)?, board: PhantomData })
+            }
+        }
+
+        #[actor(depends(CorkBoard<D>))]
+        impl<D: DefaultPins> $ty<D> {
+            fn begin(_: ListenerConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+                turn.to(path::<CorkBoard<D>>(())).send(&BoardSubscribe)?;
+                Ok(Self { heard: Vec::new(), waiting: Vec::new(), board: PhantomData })
+            }
+
+            #[tell]
+            fn board_event(&mut self, event: BoardEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+                self.heard.push(event);
+                if !self.has_heard_ready() {
+                    return Ok(());
+                }
+                let heard = Heard { events: self.heard.clone() };
+                for held in self.waiting.drain(..) {
+                    turn.answer(held, &heard)?;
+                }
+                Ok(())
+            }
+
+            #[request]
+            fn when_ready(&mut self, _: WhenReady, turn: &mut Turn<'_, Self>) -> Result<Reply<Heard>, Fault> {
+                if self.has_heard_ready() {
+                    return Ok(Reply::Now(Heard { events: self.heard.clone() }));
+                }
+                let (held, later) = turn.hold();
+                self.waiting.push(held);
+                Ok(Reply::Later(later))
+            }
+
+            #[tell]
+            #[allow(clippy::unused_self, reason = "handler takes &mut self")]
+            fn resubscribe(&mut self, _: Resubscribe, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+                turn.to(path::<CorkBoard<D>>(())).send(&BoardSubscribe)?;
+                Ok(())
+            }
+
+            #[tell]
+            #[allow(clippy::unnecessary_wraps, reason = "handler returns Result<(), Fault>")]
+            #[allow(clippy::unused_self, reason = "handler takes &mut self")]
+            fn leave(&mut self, _: Leave, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+                turn.close();
+                Ok(())
+            }
+        }
+
+        impl<D: DefaultPins> Bootstrap<Desk> for $ty<D> {
+            const SECTION: &'static str = $kind;
+            type Settings = ();
+            type Needs = ();
+            type Provides = ();
+
+            async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Desk, Self>) -> Result<(), Unbuilt> {
+                cx.begin(&(), ListenerConfig)?;
+
+                Ok(())
+            }
+        }
+    };
+}
+
+listener!(Listener, "aether.ui.test.listener");
+listener!(Latecomer, "aether.ui.test.latecomer");
 
 /// A second stub actor with the wrong config kind, so `pin_screen` refuses it with `Refused::Config`.
 #[derive(Debug, Plain)]
@@ -372,13 +526,32 @@ fn library_board_harness<D: DefaultPins>(code_files: &[(&str, &[u8])]) -> Result
         .root::<Windows>()
         .root::<Renderer>()
         .root::<Tools>()
-        .root::<CorkBoard<D>>();
+        .root::<CorkBoard<D>>()
+        .root::<Listener<D>>();
     let services = Service::<dyn Storage>::of(Arc::new(MemoryCode::with_files(code_files))).added_to(Services::none());
     let mut harness = Harness::of(program)?;
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))) as Arc<dyn Jobs>);
-    harness.settle();
+    let _ = heard_when_ready::<Listener<D>>(&mut harness)?;
 
     Ok((harness, begun))
+}
+
+/// What the listening root `L` has heard, once it has heard the board say it is ready: `Library` takes the board's
+/// defaults over jobs an idle engine does not count, so a test waits on the board's own word, not on the engine
+/// settling.
+fn heard_when_ready<L>(harness: &mut Harness<Desk>) -> Result<Vec<BoardEvent>, Unheard>
+where
+    L: Actor<Key = ()> + Root,
+    ActorRef<L>: Askable<WhenReady, Answer = Heard>,
+{
+    let listener = harness.root::<L>();
+    let asked = harness.ask(listener, &WhenReady)?;
+    let Answered::Yes(Heard { events }) = harness.answer(asked)? else {
+        panic!("a listener answers `WhenReady`");
+    };
+    harness.settle();
+
+    Ok(events)
 }
 
 fn call_tool<I: Plain, O: Plain>(
@@ -736,4 +909,130 @@ fn every_list_sheet_is_bounded() {
         .collect();
 
     assert!(refused.is_empty(), "{refused:?}");
+}
+
+/// What the program's [`Listener`] has heard from its board `CorkBoard<D>`.
+fn heard<D: DefaultPins>(harness: &mut Harness<Desk>) -> Result<Vec<BoardEvent>, Unheard> {
+    let listener = harness.root::<Listener<D>>();
+
+    Ok(harness.state(listener)?.heard.clone())
+}
+
+/// The screens `(BackDefault, TopDefault)` pin as the board starts.
+fn default_screens() -> Vec<PinnedScreen> {
+    vec![
+        PinnedScreen { name: PinName::new("backdrop"), kind: BackDefault::NAME, layer: PinLayer::Back },
+        PinnedScreen { name: PinName::new("overlay"), kind: TopDefault::NAME, layer: PinLayer::Top },
+    ]
+}
+
+#[test]
+fn an_early_subscriber_hears_loading_then_ready_with_the_defaults_pinned() -> Result<(), Unheard> {
+    // Catches a board that says it is ready before `Library` has taken its defaults and they are pinned, that never
+    // says so to a subscriber who asked while loading, or that tells each default pinned beside `Ready`.
+    let (mut harness, _) = library_board_harness::<(BackDefault, TopDefault)>(&[])?;
+
+    assert_eq!(
+        heard::<(BackDefault, TopDefault)>(&mut harness)?,
+        vec![BoardEvent::Loading, BoardEvent::Ready { screens: default_screens() }]
+    );
+
+    Ok(())
+}
+
+#[test]
+fn a_late_subscriber_hears_ready_at_once_and_only_once_however_often_it_asks() -> Result<(), Unheard> {
+    // Catches a subscriber who asks after the defaults settled left waiting for a `Ready` already sent, or one that asks
+    // twice held twice and told everything twice.
+    let (mut harness, _) = library_board_harness::<(BackDefault, TopDefault)>(&[("app.wasm", b"stub")])?;
+    harness.add_root::<Latecomer<(BackDefault, TopDefault)>>(&(), ListenerConfig)?;
+    let latecomer = harness.root::<Latecomer<(BackDefault, TopDefault)>>();
+    harness.tell(latecomer, &Resubscribe)?;
+
+    assert_eq!(
+        heard_when_ready::<Latecomer<(BackDefault, TopDefault)>>(&mut harness)?,
+        vec![BoardEvent::Ready { screens: default_screens() }]
+    );
+
+    let _ = pin_stub(&mut harness, "notes", StubScreen::NAME, None)?.expect("pins notes");
+    let notes = PinnedScreen { name: PinName::new("notes"), kind: StubScreen::NAME, layer: PinLayer::Board };
+    assert_eq!(
+        harness.state(latecomer)?.heard,
+        vec![BoardEvent::Ready { screens: default_screens() }, BoardEvent::ScreenPinned(notes)]
+    );
+
+    Ok(())
+}
+
+#[test]
+fn a_board_with_no_defaults_is_ready_with_no_screens_from_its_start() -> Result<(), Unheard> {
+    // Catches a board declaring no defaults left `Loading` for ever, as nothing would ever answer its `Defaults`.
+    let mut harness = board_harness()?;
+
+    assert_eq!(heard::<()>(&mut harness)?, vec![BoardEvent::Ready { screens: Vec::new() }]);
+
+    Ok(())
+}
+
+#[test]
+fn a_subscriber_hears_each_screen_pinned_reordered_unpinned_and_ended_and_is_let_go_as_it_ends() -> Result<(), Unheard>
+{
+    // Catches a change to the board kept from its subscribers, a reorder told with the index asked rather than the one
+    // clamped to, a screen that closed itself told as faulted or one that failed told as clean, a screen unpinned
+    // through the tool also told as ended, and a subscriber that ended kept and sent to.
+    let mut harness = board_harness()?;
+    let board = harness.root::<CorkBoard>();
+    let screen =
+        |name: &'static str| PinnedScreen { name: PinName::new(name), kind: StubScreen::NAME, layer: PinLayer::Board };
+
+    let _ = pin_stub(&mut harness, "notes", StubScreen::NAME, None)?.expect("pins notes");
+    let _ = pin_stub(&mut harness, "clock", StubScreen::NAME, None)?.expect("pins clock");
+    let _ = pin_stub(&mut harness, "chart", StubScreen::NAME, None)?.expect("pins chart");
+    let _: Done = call_tool(
+        &mut harness,
+        "reorder_screen",
+        &ReorderScreen { name: PinName::new("notes"), index: 99, layer: None },
+    )?
+    .expect("reorders notes");
+    let _: Done =
+        call_tool(&mut harness, "unpin_screen", &UnpinScreen { name: PinName::new("clock") })?.expect("unpins");
+    let seated: Vec<_> = harness.state(board)?.pins.iter().map(|pin| pin.actor.seated()).collect();
+    let [chart, notes] = seated.as_slice() else {
+        panic!("chart and notes stay pinned: {seated:?}");
+    };
+    harness.tell(ActorRef::<StubScreen>::found(*chart), &SelfClose)?;
+    harness.settle();
+    harness.tell(ActorRef::<StubScreen>::found(*notes), &Trap)?;
+    harness.settle();
+
+    assert_eq!(
+        heard::<()>(&mut harness)?,
+        vec![
+            BoardEvent::Ready { screens: Vec::new() },
+            BoardEvent::ScreenPinned(screen("notes")),
+            BoardEvent::ScreenPinned(screen("clock")),
+            BoardEvent::ScreenPinned(screen("chart")),
+            BoardEvent::ScreenReordered { name: PinName::new("notes"), layer: PinLayer::Board, index: 2 },
+            BoardEvent::ScreenUnpinned { name: PinName::new("clock"), kind: StubScreen::NAME, layer: PinLayer::Board },
+            BoardEvent::ScreenEnded {
+                name: PinName::new("chart"),
+                kind: StubScreen::NAME,
+                layer: PinLayer::Board,
+                faulted: false,
+            },
+            BoardEvent::ScreenEnded {
+                name: PinName::new("notes"),
+                kind: StubScreen::NAME,
+                layer: PinLayer::Board,
+                faulted: true,
+            },
+        ]
+    );
+
+    let listener = harness.root::<Listener>();
+    harness.tell(listener, &Leave)?;
+    harness.settle();
+    assert!(harness.state(board)?.subscribers.references().is_empty(), "the ended listener is let go");
+
+    Ok(())
 }

@@ -4,7 +4,7 @@ version = "0.0.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
-description = "A bundle of reactors the headless chassis's tests run: one that requests a program, one that answers from a view, one that loops, and one for each way a reaction fails (ADR-0065)"
+description = "A bundle of reactors the headless chassis's tests run: one that requests a program, one that answers from a view, one that loops, one that greets each boot, and one for each way a reaction fails (ADR-0065)"
 
 # Built by the chassis's build script for wasm32, apart from the workspace, which excludes it.
 
@@ -23,6 +23,8 @@ aethereal-data = { path = "../../../aethereal-data" }
 aethereal-guest-program = { path = "../program", default-features = false }
 # The views the reactors query, for their kinds alone.
 aethereal-guest-view = { path = "../view", default-features = false }
+# The host's lifecycle events the greeter reacts to, the effects' contracts alone (ADR-0064).
+aethereal-mobius-effects = { path = "../../../aethereal-mobius-effects", default-features = false }
 # The ledger's, the programs', and the reactors' vocabulary alone: a bundle builds without the actor runtime (ADR-0065).
 aethereal-mobius-journal = { path = "../../../aethereal-mobius-journal", default-features = false }
 aethereal-mobius-program = { path = "../../../aethereal-mobius-program", default-features = false }

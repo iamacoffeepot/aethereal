@@ -279,3 +279,345 @@ fn bloomery_with_its_optional_link_runs_with_no_hub_token_and_stops_when_asked()
 
     Ok(())
 }
+
+/// [`Boot`](super::Boot) on Bloomery's own board, over its bundled defaults, its tools, and the embedded roots, on the
+/// crate's test desk: its journal over a vault in memory a second launch is handed what the first kept, its code
+/// directory in memory, and its jobs run inline, so each step is the test's own.
+#[cfg(feature = "bundled")]
+mod booting {
+    use super::engine;
+    use crate::mobius::{Boot, Stage};
+    use crate::tests::{Bench, run};
+    use crate::{Desk, VoidBackdrop};
+    use aethereal_actor::{Answered, Prepare, Render, Services, Spares, Tick, WallTime};
+    use aethereal_chassis_headless::guest::Runtime;
+    use aethereal_chassis_headless::waiting::{self, BUDGET};
+    use aethereal_data::{Budget, FilePath, Kind, from_bytes};
+    use aethereal_files::{
+        ByteRange, Files, FilesConfig, Listing, ListingEntries, Namespace, Read, ReadPart, Reading, ReadingPart,
+        Removing, Stat, Stating, Storage, Unlisted, Unread, Unremoved, Unwritten, Writing,
+    };
+    use aethereal_http::Http;
+    use aethereal_library::Library;
+    use aethereal_mobius_effects::https::HttpsEffects;
+    use aethereal_mobius_effects::library::LibraryEffects;
+    use aethereal_mobius_effects::lifecycle::Booted;
+    use aethereal_mobius_effects::tools::ToolsEffects;
+    use aethereal_mobius_journal::memory::Memory;
+    use aethereal_mobius_journal::{EntriesRead, Entry, Journal, JournalSettings, ReadEntries, Seq, Vault};
+    use aethereal_mobius_program::{Driver, DriverSettings, decode};
+    use aethereal_mobius_reactor::{ReactorSettings, Reactors};
+    use aethereal_render::Renderer;
+    use aethereal_substrate::harness::{Harness, Steps, Unheard};
+    use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, Unbuilt};
+    use aethereal_tcp::{Tcp, TcpSettings};
+    use aethereal_tools::{LogsTool, Toolbox, Tools};
+    use aethereal_ui::{BoardReply, CorkBoard, PinName, UnpinScreen};
+    use aethereal_window::Windows;
+    use core::future;
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    /// Bloomery's board's bundled defaults.
+    type Board = (VoidBackdrop, Desk);
+
+    /// The files root, its code directory served by the jobs the test runs.
+    impl Bootstrap<Bench> for Files {
+        const SECTION: &'static str = "files";
+        type Settings = ();
+        type Needs = ();
+        type Provides = ();
+
+        async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Bench, Self>) -> Result<(), Unbuilt> {
+            cx.begin(&(), FilesConfig)?;
+
+            Ok(())
+        }
+    }
+
+    /// The TCP capability, which nothing here dials.
+    impl Bootstrap<Bench> for Tcp {
+        const SECTION: &'static str = "tcp";
+        type Settings = TcpSettings;
+        type Needs = ();
+        type Provides = ();
+
+        async fn bootstrap(
+            settings: TcpSettings,
+            (): (),
+            cx: &mut Bootstrapping<'_, Bench, Self>,
+        ) -> Result<(), Unbuilt> {
+            let config = settings.config().map_err(|why| Unbuilt::Failed(Box::new(why)))?;
+            cx.begin(&(), config)?;
+
+            Ok(())
+        }
+    }
+
+    /// The journal, its vault served by the jobs the test runs.
+    impl Bootstrap<Bench> for Journal {
+        const SECTION: &'static str = "journal";
+        type Settings = JournalSettings;
+        type Needs = ();
+        type Provides = ();
+
+        async fn bootstrap(
+            settings: JournalSettings,
+            (): (),
+            cx: &mut Bootstrapping<'_, Bench, Self>,
+        ) -> Result<(), Unbuilt> {
+            cx.begin(&(), settings.config())?;
+
+            Ok(())
+        }
+    }
+
+    /// The driver, which runs no program here, so is served no executor.
+    impl Bootstrap<Bench> for Driver {
+        const SECTION: &'static str = "driver";
+        type Settings = DriverSettings;
+        type Needs = ();
+        type Provides = ();
+
+        async fn bootstrap(
+            settings: DriverSettings,
+            (): (),
+            cx: &mut Bootstrapping<'_, Bench, Self>,
+        ) -> Result<(), Unbuilt> {
+            let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
+            cx.begin(&(), config)?;
+
+            Ok(())
+        }
+    }
+
+    /// The reactors, none deployed here, so served no executor.
+    impl Bootstrap<Bench> for Reactors {
+        const SECTION: &'static str = "reactors";
+        type Settings = ReactorSettings;
+        type Needs = ();
+        type Provides = ();
+
+        async fn bootstrap(
+            settings: ReactorSettings,
+            (): (),
+            cx: &mut Bootstrapping<'_, Bench, Self>,
+        ) -> Result<(), Unbuilt> {
+            let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
+            cx.begin(&(), config)?;
+
+            Ok(())
+        }
+    }
+
+    /// A code directory in memory, served to the files root's jobs: it holds what the library writes, as a disk would.
+    #[derive(Default)]
+    struct MemoryCode {
+        /// Locked as the files root's storage is reached through `&self` from the jobs that read and write it.
+        files: Mutex<BTreeMap<FilePath, Vec<u8>>>,
+    }
+
+    impl Storage for MemoryCode {
+        fn read<'a>(&'a self, _: Namespace, path: &'a FilePath, lent: Spares) -> Reading<'a> {
+            let bytes =
+                self.files.lock().unwrap_or_else(PoisonError::into_inner).get(path).cloned().ok_or(Unread::Missing);
+
+            Box::pin(future::ready(Read { bytes, lent }))
+        }
+
+        fn read_range<'a>(
+            &'a self,
+            _: Namespace,
+            path: &'a FilePath,
+            range: ByteRange,
+            lent: Spares,
+        ) -> ReadingPart<'a> {
+            let part =
+                self.files.lock().unwrap_or_else(PoisonError::into_inner).get(path).map(|file| range.part_of(file));
+            let part = part.ok_or(Unread::Missing);
+
+            Box::pin(future::ready(ReadPart { part, lent }))
+        }
+
+        fn stat<'a>(&'a self, _: Namespace, path: &'a FilePath) -> Stating<'a> {
+            let bytes = self.files.lock().unwrap_or_else(PoisonError::into_inner).get(path).map(Vec::len);
+            let stat = bytes.map(|bytes| Stat { bytes: u64::try_from(bytes).unwrap_or(u64::MAX), modified: None });
+            let stat = stat.ok_or(Unread::Missing);
+
+            Box::pin(future::ready(stat))
+        }
+
+        fn write<'a>(&'a self, _: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
+            self.files.lock().unwrap_or_else(PoisonError::into_inner).insert(path.clone(), bytes);
+
+            Box::pin(future::ready(Ok(())))
+        }
+
+        fn append<'a>(&'a self, _: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
+            self.files.lock().unwrap_or_else(PoisonError::into_inner).entry(path.clone()).or_default().extend(bytes);
+
+            Box::pin(future::ready(Ok(())))
+        }
+
+        fn remove<'a>(&'a self, _: Namespace, path: &'a FilePath) -> Removing<'a> {
+            let removed = self.files.lock().unwrap_or_else(PoisonError::into_inner).remove(path);
+
+            Box::pin(future::ready(removed.map(drop).ok_or(Unremoved::Missing)))
+        }
+
+        fn open_staged<'a>(&'a self, _: u64, _: Namespace, _: &'a FilePath) -> Writing<'a> {
+            Box::pin(future::ready(Err(Unwritten::Unavailable)))
+        }
+
+        fn write_staged(&self, _: u64, _: Vec<u8>) -> Writing<'_> {
+            Box::pin(future::ready(Err(Unwritten::Unavailable)))
+        }
+
+        fn commit_staged(&self, _: u64) -> Writing<'_> {
+            Box::pin(future::ready(Err(Unwritten::Unavailable)))
+        }
+
+        fn discard_staged(&self, _: u64) -> Writing<'_> {
+            Box::pin(future::ready(Err(Unwritten::Unavailable)))
+        }
+
+        fn list(&self, _: Namespace) -> Listing<'_> {
+            let paths = self.files.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect();
+
+            Box::pin(future::ready(Ok(paths)))
+        }
+
+        /// It lists no entries, which nothing here asks for.
+        fn list_entries<'a>(&'a self, _: Namespace, _: Option<&'a FilePath>) -> ListingEntries<'a> {
+            Box::pin(future::ready(Err(Unlisted::Unavailable)))
+        }
+    }
+
+    /// One launch of Bloomery's roots, in its order, its wall clock reading `started_millis`, its journal kept in
+    /// `vault`: built, and its jobs run inline, but not yet stepped.
+    fn launch(vault: Arc<Memory>, started_millis: u64) -> Result<Harness<Bench>, Unheard> {
+        let program = Bench::program()
+            .with_cycle::<(Tick, Prepare, Render)>()
+            .with_guests(Arc::new(Runtime::default()))
+            .with_engine(engine())
+            .root::<Windows>()
+            .root::<Renderer>()
+            .root::<Files>()
+            .root::<Library>()
+            .root::<Tools>()
+            .root::<Tcp>()
+            .root::<Http>()
+            .root::<Journal>()
+            .root::<Driver>()
+            .root::<Reactors>()
+            .root::<HttpsEffects>()
+            .root::<ToolsEffects>()
+            .root::<LibraryEffects>()
+            .root::<CorkBoard<Board>>()
+            .root::<Toolbox<(LogsTool,), Tools>>()
+            .root::<Boot<Board>>()
+            .draws::<(CorkBoard<Board>,)>();
+        let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
+        let mut harness = Harness::over(built)?;
+        harness.set_wall_time(WallTime::from_millis(started_millis));
+        let services = Services::none().with::<dyn Storage>(Arc::new(MemoryCode::default())).with::<dyn Vault>(vault);
+        Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
+
+        Ok(harness)
+    }
+
+    /// Runs the launch a cycle at a time until `Boot` is done or the wait is spent, checking at every cycle that it has
+    /// not left waiting for the board before the board pinned both its defaults, and answers with each stage it was
+    /// seen in, in order, each once: the last is where it stood.
+    fn booted(harness: &mut Harness<Bench>) -> Vec<Stage> {
+        let boot = harness.root::<Boot<Board>>();
+        let board = harness.root::<CorkBoard<Board>>();
+        let mut seen = vec![Stage::WaitingBoard];
+        waiting::until(BUDGET, || {
+            run(harness, 1);
+            let (Ok(stage), Ok(pinned)) =
+                (harness.state(boot).map(Boot::stage), harness.state(board).map(|board| board.screens().len()))
+            else {
+                return false;
+            };
+
+            assert!(stage == Stage::WaitingBoard || pinned == 2, "boot left waiting at {stage:?} with {pinned} pinned");
+            if seen.last() != Some(&stage) {
+                seen.push(stage);
+            }
+            stage == Stage::Done
+        });
+
+        seen
+    }
+
+    /// Every entry of the launch's log.
+    fn log(harness: &mut Harness<Bench>) -> Result<Vec<Entry>, Unheard> {
+        let journal = harness.root::<Journal>();
+        let mut entries: Vec<Entry> = Vec::new();
+        loop {
+            let since = entries.last().map_or(Seq::ZERO, |entry| entry.seq);
+            let asked = harness.ask(journal, &ReadEntries { since, limit: 64 })?;
+            let Answered::Yes(EntriesRead::Read { entries: page, .. }) = harness.answer(asked)? else {
+                panic!("the journal reads its log");
+            };
+            let bytes = harness.read(&page).map(<[u8]>::to_vec).unwrap_or_default();
+            let page = from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(1 << 22))?;
+            if page.is_empty() {
+                return Ok(entries);
+            }
+            entries.extend(page);
+        }
+    }
+
+    /// The moment of each [`Booted`] in `entries`, in order.
+    fn boots(entries: &[Entry]) -> Vec<u64> {
+        entries
+            .iter()
+            .filter(|entry| entry.kind_key == Booted::KEY)
+            .filter_map(|entry| decode::<Booted>(&entry.payload).ok())
+            .map(|booted| booted.started_millis)
+            .collect()
+    }
+
+    #[test]
+    fn boot_journals_booted_once_after_the_board_is_ready_and_the_tools_have_listed() -> Result<(), Unheard> {
+        // Catches `Boot` appending before the board has pinned its defaults or before the tools answered their list,
+        // stopping short of the journal, appending at a moment other than the launch's, and appending again as the
+        // board goes on telling it of changes once it is done.
+        let mut harness = launch(Arc::new(Memory::default()), 1_000)?;
+
+        let stages = booted(&mut harness);
+        assert_eq!(stages.last(), Some(&Stage::Done), "boot finished: {stages:?}");
+        let expected =
+            [Stage::WaitingBoard, Stage::SyncingTools, Stage::Appending { started_millis: 1_000 }, Stage::Done];
+        let mut order = expected.iter();
+        assert!(stages.iter().all(|stage| order.any(|next| next == stage)), "stages in order: {stages:?}");
+        assert_eq!(boots(&log(&mut harness)?), vec![1_000]);
+
+        let board = harness.root::<CorkBoard<Board>>();
+        let asked = harness.ask(board, &UnpinScreen { name: PinName::new("desk") })?;
+        assert_eq!(harness.answer(asked)?, Answered::Yes(BoardReply::Done));
+        harness.settle();
+        assert_eq!(boots(&log(&mut harness)?), vec![1_000], "a change after booting journals nothing");
+
+        Ok(())
+    }
+
+    #[test]
+    fn each_launch_over_the_same_journal_journals_its_own_booted() -> Result<(), Unheard> {
+        // Catches a relaunch whose `Booted` is refused because the journal already holds entries (appended against an
+        // empty log's head and never retried at the one the journal says), or one appended twice.
+        let mut harness = launch(Arc::new(Memory::default()), 1_000)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+        let first = log(&mut harness)?;
+        drop(harness);
+
+        let mut harness = launch(Arc::new(Memory::holding(first)), 2_000)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+
+        assert_eq!(boots(&log(&mut harness)?), vec![1_000, 2_000]);
+
+        Ok(())
+    }
+}

@@ -15,6 +15,9 @@
 //!   `library` feature, its handler, `LibraryEffects`, reads each from the journal and serves the publish over the
 //!   engine's `Library` root (ADR-0054).
 //!
+//! - [`lifecycle`]: no effect a program asks, but what a host appends of its own life, as [`Booted`](lifecycle::Booted)
+//!   once its roots are ready, for a reactor to answer each start.
+//!
 //! Without a handler's feature the crate is its contracts alone, `no_std`, so a program's module depends on it with
 //! nothing of the host: no capability, no store of secrets, and no actor runtime. Every handler answers the driver
 //! the same way, through one module of the crate's own.
@@ -30,4 +33,5 @@ mod driving;
 mod handling;
 pub mod https;
 pub mod library;
+pub mod lifecycle;
 pub mod tools;

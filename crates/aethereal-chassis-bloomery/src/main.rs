@@ -10,7 +10,9 @@
 //!
 //! Mobius runs embedded in its own process, needing no hub ([`mobius`](aethereal_chassis_bloomery::mobius)): over its
 //! tools, TCP capability, TLS, HTTP, and secrets, then the journal, the program driver, the reactors, the outbound HTTPS
-//! effects, and the effects that list and call Bloomery's own tools. Its journal and view snapshots are kept in
+//! effects, and the effects that list and call Bloomery's own tools and publish to its library. Last of its roots,
+//! [`Boot`](aethereal_chassis_bloomery::mobius::Boot) appends one `Booted` to the journal once the corkboard has
+//! pinned its defaults and the tools have settled, so a reactor answers each launch. Its journal and view snapshots are kept in
 //! Bloomery's per-user data directory (on Linux `$XDG_DATA_HOME/bloomery`), which `--journal.root` and
 //! `--reactors.view-snapshot-dir` move; its secrets vault is kept only where `--secrets.vault-path` names one, sealed by
 //! the key `--secrets.kek-file` names. Each root's flags are named within its section, as
@@ -21,7 +23,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use aethereal_actor::{Prepare, Render, Sleep, Tick};
-    use aethereal_chassis_bloomery::mobius::MobiusSettings;
+    use aethereal_chassis_bloomery::mobius::{Boot, MobiusSettings};
     use aethereal_chassis_bloomery::{Desk, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
     use aethereal_chassis_headless::Exit;
@@ -78,7 +80,7 @@ mod native {
 
     /// Launches Bloomery: `CorkBoard<(VoidBackdrop, Desk)>` on the desktop chassis with guest WASM runtime, `Library`,
     /// clipboard and sleep guest jobs, Mobius embedded over TCP, an optional hub link, linked only when given a token,
-    /// and the standard inspection and control tools.
+    /// the standard inspection and control tools, and `Boot` last, which journals `Booted` once all of them stand.
     fn run() -> Result<Launched<Exit>, Box<dyn Error>> {
         let workers = NonZeroU32::try_from(
             thread::available_parallelism().map_or(NonZeroUsize::MIN, |cores| cores.min(MOST_WORKERS)),
@@ -125,6 +127,7 @@ mod native {
                 ),
                 Tools,
             >>()
+            .root::<Boot<(VoidBackdrop, Desk)>>()
             .draws::<(CorkBoard<(VoidBackdrop, Desk)>,)>()
             .flags(|flags| {
                 flags

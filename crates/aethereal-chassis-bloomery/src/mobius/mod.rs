@@ -19,6 +19,14 @@
 //! The library's effects read each module a program publishes from the journal, so they stand after it as well as
 //! after the library and the driver.
 //!
+//! [`Boot`] stands last of all, after the corkboard and the toolbox: once the board says its defaults are pinned and
+//! the tools have answered their list, it appends one [`Booted`](aethereal_mobius_effects::lifecycle::Booted) to the
+//! journal for the launch, so a reactor subscribed to `Event<Booted>` answers each start.
+//!
+//! ```text
+//! CorkBoard ─ Ready ─> Boot ─ ListTools ─> Tools ─ Sheets ─> Boot ─ Append { Booted } ─> Journal ─> Reactors
+//! ```
+//!
 //! What they keep lives in Bloomery's data directory, the platform's per-user application data
 //! ([`Platform::data_directory`]): the journal beneath `journal/`, view snapshots beneath `snapshots/`. A program's
 //! layers and flags set over these defaults like any other (`--journal.root`, `--reactors.view-snapshot-dir`, or
@@ -26,10 +34,12 @@
 //! of one name, `--driver.max-wasm-stack-bytes` and `--reactors.max-wasm-stack-bytes`, stand side by side unrenamed
 //! (ADR-0028).
 
+mod boot;
 mod data;
 #[cfg(test)]
 mod tests;
 
+pub use boot::{Appending, Boot, BootConfig, Listing, Stage};
 pub use data::Platform;
 
 use aethereal_mobius_journal::JournalSettings;
