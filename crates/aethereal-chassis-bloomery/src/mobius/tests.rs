@@ -8,6 +8,7 @@ use aethereal_data::{Plain, to_bytes};
 use aethereal_http::{Http, HttpSettings};
 use aethereal_link::{Link, LinkSettings};
 use aethereal_mobius_effects::https::HttpsEffects;
+use aethereal_mobius_effects::tools::ToolsEffects;
 use aethereal_mobius_journal::{Append, Appended, Batch, Cause, GetHead, HeadIs, Journal, Seq};
 use aethereal_mobius_program::Driver;
 use aethereal_mobius_reactor::Reactors;
@@ -79,6 +80,7 @@ fn a_program_embedding_mobius_reads_its_flags_with_none_renamed() {
     // collide: Bloomery would then refuse every command line before it opened its window.
     let mobius = MobiusSettings::kept_in(Path::new("/data"));
     let program = Headless::program()
+        .root::<Tools>()
         .root::<Tcp>()
         .root::<Tls>()
         .root::<Http>()
@@ -86,7 +88,8 @@ fn a_program_embedding_mobius_reads_its_flags_with_none_renamed() {
         .root_with::<Journal>(mobius.journal)
         .root::<Driver>()
         .root_with::<Reactors>(mobius.reactors)
-        .root::<HttpsEffects>();
+        .root::<HttpsEffects>()
+        .root::<ToolsEffects>();
     let flags = program.flag_table();
 
     let Ok(flags) = flags else {
@@ -134,12 +137,13 @@ fn engine() -> EngineSettings {
     }
 }
 
-/// Bloomery's embedded roots over the TCP capability, on the headless host, keeping everything in `dir`, with no hub:
-/// built and started.
+/// Bloomery's embedded roots over its tools and the TCP capability, on the headless host, keeping everything in `dir`,
+/// with no hub: built and started.
 fn embedded(dir: &Dir) -> Result<Harness<Headless>, Unheard> {
     let mobius = MobiusSettings::kept_in(&dir.0);
     let program = Headless::program()
         .with_engine(engine())
+        .root::<Tools>()
         .root::<Tcp>()
         .root::<Tls>()
         .root::<Http>()
@@ -147,7 +151,8 @@ fn embedded(dir: &Dir) -> Result<Harness<Headless>, Unheard> {
         .root_with::<Journal>(mobius.journal)
         .root::<Driver>()
         .root_with::<Reactors>(mobius.reactors)
-        .root::<HttpsEffects>();
+        .root::<HttpsEffects>()
+        .root::<ToolsEffects>();
 
     Harness::of(program)
 }
@@ -171,6 +176,7 @@ fn standalone(dir: &Dir) -> Result<Harness<Headless>, Unheard> {
         .root::<Driver>()
         .root_with::<Reactors>(mobius.reactors)
         .root::<HttpsEffects>()
+        .root::<ToolsEffects>()
         .root_with::<Link>(link);
 
     Harness::of(program)
@@ -206,11 +212,16 @@ fn head(harness: &mut Harness<Headless>) -> Result<Seq, Unheard> {
 #[test]
 fn bloomery_s_embedded_mobius_starts_with_no_hub_and_keeps_its_journal_across_a_restart() -> Result<(), Unheard> {
     // Catches an embedded root that cannot bootstrap on its own (one needing a hub, a root listed before what it
-    // depends on, or an engine too small for HTTP), the driver, the reactors, or the HTTPS effects left unseated, and
-    // a journal that does not keep what it committed in the directory its settings name.
+    // depends on, or an engine too small for HTTP), the driver, the reactors, the HTTPS effects, or the tools effects
+    // left unseated, and a journal that does not keep what it committed in the directory its settings name.
     let dir = Dir::new("restart");
     let mut harness = embedded(&dir)?;
-    let _ = (harness.root::<Driver>(), harness.root::<Reactors>(), harness.root::<HttpsEffects>());
+    let _ = (
+        harness.root::<Driver>(),
+        harness.root::<Reactors>(),
+        harness.root::<HttpsEffects>(),
+        harness.root::<ToolsEffects>(),
+    );
     let committed = Answered::Yes(Appended::Committed { first: Seq::new(1), head: Seq::new(1) });
     assert_eq!(commit_first(&mut harness)?, committed);
     drop(harness);

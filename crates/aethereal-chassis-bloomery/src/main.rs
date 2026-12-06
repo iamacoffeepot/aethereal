@@ -9,11 +9,12 @@
 //! window, `--mode` shows it so as it opens, and `--title` names it; `--help` lists every flag it reads.
 //!
 //! Mobius runs embedded in its own process, needing no hub ([`mobius`](aethereal_chassis_bloomery::mobius)): over its
-//! TCP capability, TLS, HTTP, and secrets, then the journal, the program driver, the reactors, and the outbound HTTPS
-//! effects. Its journal and view snapshots are kept in Bloomery's per-user data directory (on Linux
-//! `$XDG_DATA_HOME/bloomery`), which `--journal.root` and `--reactors.view-snapshot-dir` move; its secrets vault is
-//! kept only where `--secrets.vault-path` names one, sealed by the key `--secrets.kek-file` names. Each root's flags are
-//! named within its section, as `--driver.max-wasm-stack-bytes` and `--reactors.max-wasm-stack-bytes` (ADR-0028).
+//! tools, TCP capability, TLS, HTTP, and secrets, then the journal, the program driver, the reactors, the outbound HTTPS
+//! effects, and the effects that list and call Bloomery's own tools. Its journal and view snapshots are kept in
+//! Bloomery's per-user data directory (on Linux `$XDG_DATA_HOME/bloomery`), which `--journal.root` and
+//! `--reactors.view-snapshot-dir` move; its secrets vault is kept only where `--secrets.vault-path` names one, sealed by
+//! the key `--secrets.kek-file` names. Each root's flags are named within its section, as
+//! `--driver.max-wasm-stack-bytes` and `--reactors.max-wasm-stack-bytes` (ADR-0028).
 
 #![allow(clippy::print_stdout, clippy::print_stderr)] // A binary prints how it ended.
 
@@ -31,6 +32,7 @@ mod native {
     use aethereal_library::{Library, LibraryTool};
     use aethereal_link::{Link, LinkSettings};
     use aethereal_mobius_effects::https::HttpsEffects;
+    use aethereal_mobius_effects::tools::ToolsEffects;
     use aethereal_mobius_journal::Journal;
     use aethereal_mobius_program::Driver;
     use aethereal_mobius_reactor::Reactors;
@@ -111,6 +113,7 @@ mod native {
             .root::<Driver>()
             .root_with::<Reactors>(mobius.reactors)
             .root::<HttpsEffects>()
+            .root::<ToolsEffects>()
             .root_with::<Link>(link)
             .root::<CorkBoard<(VoidBackdrop, Desk)>>()
             .root::<Toolbox<

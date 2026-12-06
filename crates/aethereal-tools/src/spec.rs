@@ -2,8 +2,16 @@
 //! what it answers with. Plain data with no actor, so a program that only calls a tool, such as a Mobius module built
 //! for `wasm32-unknown-unknown`, names the tool's own types from the crate that owns it.
 
-use aethereal_data::{Plain, SchemaNodes, Str};
+use aethereal_data::{Budget, DecodeError, Plain, SchemaNodes, Str, from_bytes};
 use alloc::vec::Vec;
+use core::error::Error;
+use core::fmt;
+
+/// How many bytes a tool's output read back from its plain bytes may allocate for each byte it is written in. A value
+/// in memory is larger than its bytes by a factor its schema bounds, and an output's schema is any tool's: an element
+/// written in one byte, as `None` or an enum's case with no fields, may stand for one of tens of bytes in memory, so
+/// the factor is set above what an element of the engine's own outputs reaches.
+const OUTPUT_BYTES_PER_WRITTEN: usize = 64;
 
 /// One tool, as its caller and its worker both name it: the single place its name and description are written.
 ///
@@ -21,16 +29,41 @@ pub trait ToolSpec {
     type Output: ToolOutput;
 }
 
-/// What a tool may answer with: any plain value, answered as a value of its schema, or a [`ToolImage`].
-pub trait ToolOutput {
+/// What a tool may answer with: any plain value, answered as a value of its schema, or a [`ToolImage`]; and how its
+/// caller reads it back from what a call answered.
+pub trait ToolOutput: Sized {
     /// How the tool's sheet says it answers.
     fn output() -> Output;
+
+    /// The output a call answered as a value of its schema, its plain bytes `bytes`.
+    ///
+    /// # Errors
+    ///
+    /// [`ToolReplyError::Decode`] when the bytes do not read as one in full, and [`ToolReplyError::UnexpectedValue`]
+    /// for an output that is an image.
+    fn from_value_bytes(bytes: &[u8]) -> Result<Self, ToolReplyError>;
+
+    /// The output a call answered as an image.
+    ///
+    /// # Errors
+    ///
+    /// [`ToolReplyError::UnexpectedImage`] for an output that is a value of a schema.
+    fn from_image(image: ToolImage) -> Result<Self, ToolReplyError>;
 }
 
 /// A plain value, answered as a value of its schema.
 impl<T: Plain> ToolOutput for T {
     fn output() -> Output {
         Output::Value(SchemaNodes::of(&T::SHAPE))
+    }
+
+    fn from_value_bytes(bytes: &[u8]) -> Result<Self, ToolReplyError> {
+        from_bytes::<T>(bytes, &mut Budget::new(bytes.len().saturating_mul(OUTPUT_BYTES_PER_WRITTEN)))
+            .map_err(ToolReplyError::Decode)
+    }
+
+    fn from_image(_: ToolImage) -> Result<Self, ToolReplyError> {
+        Err(ToolReplyError::UnexpectedImage)
     }
 }
 
@@ -49,7 +82,38 @@ impl ToolOutput for ToolImage {
     fn output() -> Output {
         Output::Image
     }
+
+    fn from_value_bytes(_: &[u8]) -> Result<Self, ToolReplyError> {
+        Err(ToolReplyError::UnexpectedValue)
+    }
+
+    fn from_image(image: ToolImage) -> Result<Self, ToolReplyError> {
+        Ok(image)
+    }
 }
+
+/// Why what a call answered is not its tool's output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolReplyError {
+    /// The value's bytes do not read as the output's schema in full.
+    Decode(DecodeError),
+    /// The call answered an image, and the tool answers a value of a schema.
+    UnexpectedImage,
+    /// The call answered a value of a schema, and the tool answers an image.
+    UnexpectedValue,
+}
+
+impl fmt::Display for ToolReplyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Decode(error) => write!(f, "the tool's output does not read: {error}"),
+            Self::UnexpectedImage => f.write_str("the tool answered an image where its output is a value"),
+            Self::UnexpectedValue => f.write_str("the tool answered a value where its output is an image"),
+        }
+    }
+}
+
+impl Error for ToolReplyError {}
 
 /// What a tool answers with (ADR-0043).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -67,3 +131,36 @@ pub enum Output {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.tools.done")]
 pub struct Done {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aethereal_data::{text, to_bytes};
+    use alloc::vec;
+
+    #[test]
+    fn a_value_reads_back_whole_and_one_larger_in_memory_than_its_bytes_is_not_refused() {
+        // Catches a budget scaled as the journal's types are, which refuses a legitimate output whose elements are
+        // written in a byte and held in tens (a list of `None`), or an output of no bytes; and bytes left over read as
+        // the output.
+        let sparse: Vec<Option<Str>> = vec![None; 256];
+        let Ok(bytes) = to_bytes(&sparse) else {
+            panic!("a list encodes");
+        };
+
+        assert_eq!(<Vec<Option<Str>>>::from_value_bytes(&bytes), Ok(sparse));
+        assert_eq!(Done::from_value_bytes(&[]), Ok(Done {}));
+        assert!(matches!(Done::from_value_bytes(&[0]), Err(ToolReplyError::Decode(DecodeError::TrailingBytes { .. }))));
+    }
+
+    #[test]
+    fn a_value_is_not_read_as_an_image_nor_an_image_as_a_value() {
+        // Catches a caller handed an image where it reads a value, or the reverse, rather than told the tool answered
+        // otherwise than its spec says.
+        let image = ToolImage { png: vec![1, 2, 3], text: text!("a frame") };
+
+        assert_eq!(Done::from_image(image.clone()), Err(ToolReplyError::UnexpectedImage));
+        assert_eq!(ToolImage::from_value_bytes(&[]), Err(ToolReplyError::UnexpectedValue));
+        assert_eq!(ToolImage::from_image(image.clone()), Ok(image));
+    }
+}
