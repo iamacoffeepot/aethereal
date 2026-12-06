@@ -47,10 +47,13 @@ use depths::Depths;
 ///
 /// Each move of the `Head<ReactorSet>` its config names deploys the [`ReactorSet`](crate::ReactorSet) it points at, at
 /// that entry: each view's runner, a [`ViewRunner`] at `/reactors/view/<name>`, is spawned or told to warm a new
-/// version or let its view go, and each reactor is added, upgraded, or removed. A reactor added reacts only to entries
-/// after the one that added it, never to the log before it; one upgraded keeps its cursor. A reactor upgraded with a
-/// view it reads, in the same move or while that view still warms, keeps its old version until the view's new version
-/// swaps in, and both change over at the same entry.
+/// version or let its view go, and each reactor is added, upgraded, or removed. A set one of whose reactors reads a
+/// view the set does not name is refused whole, the deployment before it standing, with a
+/// [`ReactorFault`](crate::ReactorFault) for each such reactor. A reactor added reacts only to entries after the one
+/// that added it, never to the log before it; one upgraded keeps its cursor. A reactor upgraded with a view it reads,
+/// in the same move or while that view still warms, keeps its old version until the view's new version swaps in, and
+/// both change over at the same entry; a view the set removes that such an old version reads runs on until no version
+/// reacting reads it.
 ///
 /// It moves through the log by a barrier, in two phases. It finds the next entry that moves the deployment's head or
 /// that a reactor subscribes to and has not yet reacted to, tells every view's runner to [`Advance`](super::Advance)
@@ -198,7 +201,12 @@ struct ViewSlot {
 /// Whether a view is deployed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 enum Deployment {
+    /// The set the head points at deploys this version.
     Active(ViewRef),
+    /// The set the head points at no longer names the view, but a reactor's version reacting still reads it, so this
+    /// version runs on, folding and serving, until none does: a reactor upgraded off it waits for a view its new
+    /// version reads to swap in, and keeps its old version, which reads this one, if that view fails as it warms.
+    Retiring(ViewRef),
     Retired,
 }
 
@@ -228,15 +236,20 @@ impl ViewSlot {
         !matches!(self.warm, Warm::Settled)
     }
 
-    /// The version deployed, when one is.
+    /// The version running, when one is: deployed, or retiring while a reactor still reads it.
     const fn active(&self) -> Option<ViewRef> {
         match self.deployed {
-            Deployment::Active(view) => Some(view),
+            Deployment::Active(view) | Deployment::Retiring(view) => Some(view),
             Deployment::Retired => None,
         }
     }
 
-    /// The runner a reaction asks, when a version of the view is deployed and one serves. A runner whose version
+    /// Whether the set the head points at no longer names the view, while a reactor still reads it.
+    const fn is_retiring(&self) -> bool {
+        matches!(self.deployed, Deployment::Retiring(_))
+    }
+
+    /// The runner a reaction asks, when a version of the view runs and one serves. A runner whose version
     /// failed holds a query while a new one warms, which swaps in only between reactions: a reaction asking it would
     /// wait on itself.
     fn serving(&self) -> Option<ActorRef<ViewRunner>> {
@@ -578,9 +591,11 @@ impl Reactors {
         swapped: ViewSwapped,
         turn: &mut Turn<'_, Self, Child<ViewRunner>>,
     ) -> Result<(), Fault> {
-        self.swapped(swapped);
+        turn.unguarded(|turn| {
+            self.swapped(swapped, turn)?;
 
-        turn.unguarded(|turn| self.pump(turn))
+            self.pump(turn)
+        })
     }
 
     #[tell]

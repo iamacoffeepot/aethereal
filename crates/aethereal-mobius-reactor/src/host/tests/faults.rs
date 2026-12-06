@@ -23,11 +23,9 @@ fn each_fault_is_recorded_with_an_advance_and_leaves_every_reactor_reacting() ->
         (Exhausted::<BLOATED>::NAME, ReactorFaultReason::OutOfMemory),
         (Exhausted::<TRAPPED>::NAME, ReactorFaultReason::Trapped),
     ];
-    let deployment = reasons
-        .iter()
-        .fold(Deployment::default().view(SUM, &views).reactor(Other::<1>::NAME, &reactors), |deployment, (name, _)| {
-            deployment.reactor(*name, &reactors)
-        });
+    // The set names the ghost view, so it is not refused, from a bundle that declares no such view, so it never runs.
+    let base = Deployment::default().view(SUM, &views).view(Ghost::NAME, &views).reactor(Other::<1>::NAME, &reactors);
+    let deployment = reasons.iter().fold(base, |deployment, (name, _)| deployment.reactor(*name, &reactors));
     deploy(&mut harness, &deployment)?;
 
     seed(&mut harness, &[Ping { value: 1 }])?;
