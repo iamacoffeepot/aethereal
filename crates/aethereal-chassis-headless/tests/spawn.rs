@@ -70,7 +70,7 @@ const GAVE_UP: &str = "the engine gave up before it dialed";
 
 /// What a token among a program's arguments begins with.
 const BEHAVES: &str = "aethereal-behaves=";
-/// What the argument naming the file a program writes its `--hub-token` to begins with.
+/// What the argument naming the file a program writes its `--link.hub-token` to begins with.
 const TOKEN_FILE: &str = "aethereal-token-file=";
 /// The name the tests check this binary into the store under.
 const SPAWNEE: &str = "spawnee";
@@ -110,7 +110,7 @@ fn program() {
         return;
     };
     let link: Vec<String> = args.iter().skip_while(|arg| arg.as_str() != "--").skip(1).cloned().collect();
-    let token = link.iter().skip_while(|arg| arg.as_str() != "--hub-token").nth(1);
+    let token = link.iter().skip_while(|arg| arg.as_str() != "--link.hub-token").nth(1);
     let file = args.iter().find_map(|arg| arg.strip_prefix(TOKEN_FILE));
     if let (Some(token), Some(file)) = (token, file) {
         let _ = fs::write(file, token);
@@ -151,7 +151,7 @@ fn engine() -> EngineSettings {
     EngineSettings { read_limit: MOST_BYTES, mail_bytes: 1 << 24, ..EngineSettings::default() }
 }
 
-/// A program of a `Link` and `Files`, over `Tools` and `Tcp`: `Files` takes the `--code` the hub appends.
+/// A program of a `Link` and `Files`, over `Tools` and `Tcp`: `Files` takes the `--files.code` the hub appends.
 type LinkProgram = Program<Headless, (Files, (Link, (Tools, (Tcp, ()))))>;
 
 /// The settings each engine's link is read with.
@@ -738,11 +738,11 @@ fn published(harness: &mut Harness<Headless>, engine: u32, paths: Vec<FilePath>)
 #[test]
 fn a_module_placed_in_a_spawned_engines_code_is_published_by_its_returned_path_and_a_rebuild_replaces_its_head()
 -> Result<(), Unheard> {
-    // Catches a spawned engine started without `--code` naming the `Code` the store made for it, so it reads another
-    // directory and finds nothing at the path; a module copied under a name other than `<hash>.wasm` or not whole; a
-    // module placed by its name or its hash resolved to another build; a rebuild overwriting the earlier build's file
-    // or failing to replace its kind's head when published under its new `<hash>.wasm` path; and a batch with a
-    // missing binary placing the other modules instead of refusing all or none.
+    // Catches a spawned engine started without `--files.code` naming the `Code` the store made for it, so it reads
+    // another directory and finds nothing at the path; a module copied under a name other than `<hash>.wasm` or not
+    // whole; a module placed by its name or its hash resolved to another build; a rebuild overwriting the earlier
+    // build's file or failing to replace its kind's head when published under its new `<hash>.wasm` path; and a batch
+    // with a missing binary placing the other modules instead of refusing all or none.
     let dir = Dir::new("place");
     let (mut harness, _, _) = hub(&dir, 60_000)?;
     let first = check_in(&mut harness, &dir, "echo", ECHO)?;

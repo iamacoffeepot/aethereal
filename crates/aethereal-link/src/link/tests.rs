@@ -71,7 +71,7 @@ fn a_link_not_optional_with_no_token_fails_as_it_begins_naming_the_setting() {
     // run on linked to nothing instead of failing as ADR-0040 says.
     let why = refused(LinkSettings::default());
 
-    assert!(why.contains("--hub-token"), "{why}");
+    assert!(why.contains("--link.hub-token"), "{why}");
 }
 
 #[test]
@@ -82,7 +82,7 @@ fn an_optional_link_with_a_token_of_the_wrong_length_fails_as_it_begins() {
 
     let why = refused(LinkSettings { optional: true, token, ..LinkSettings::default() });
 
-    assert!(why.contains("--hub-token") && why.contains("15 bytes"), "{why}");
+    assert!(why.contains("--link.hub-token") && why.contains("15 bytes"), "{why}");
 }
 
 #[test]

@@ -24,7 +24,7 @@ Nothing in the engine starts a process yet. The earlier engine's hub started its
 ```
 agent ── spawn_engine { binary, args } ──> Engines ── spawns Spawned:n, mints its token
   Spawned ── Launch { binary } ──> Store              a launch copy to run, and an empty code/<n>; the build held while Spawned lives
-  Spawned ── Start { program, args } ──> Processes ── Process:m          the engine's process, its --code at code/<n>
+  Spawned ── Start { program, args } ──> Processes ── Process:m          the engine's process, its --files.code at code/<n>
   engine  ══ Hello { revision, name, token } ══> Engines ── tells Spawned:n it linked, as engine id k
   Spawned answers spawn_engine: Linked { engine: k }, or how it failed
 
@@ -47,7 +47,7 @@ agent ── place_modules { engine, modules } ──> Engines ── PlaceModul
 
 ### Every engine ends when its link ends
 
-- **`LinkSettings` gains `token`,** read from `--hub-token`, required: an engine started without one fails as it begins, naming the setting.
+- **`LinkSettings` gains `token`,** read from `--link.hub-token`, required: an engine started without one fails as it begins, naming the setting.
 - **A `Link` ends its program when its connection ends,** when its dial is refused, or when the hub refuses its `Hello` (`turn.quit`, ADR-0020). Its token is spent, and a hub that restarted has none of its own to take, so it could never link again. One rule holds for every engine, spawned or started outside the hub: no engine outlives its link, on every host, with no signal from a parent that may have died first.
 - **`Link` dials once, as it begins** (ADR-0038): it has no `Sleep`, no waits between dials, and no `redial_millis`. Every engine's link, spawned or started by hand, brings a token from this section.
 - `Up::Hello` is `{ revision, name, token }` (ADR-0038: `REVISION`).
@@ -130,7 +130,7 @@ pub enum Placed {
 }
 ```
 
-- **A `Launch` also makes the engine's `Code`,** `code/<n>` beneath the store's root, empty, under the launch's number, and answers its absolute path and its number. The `Spawned` starts the engine with `--code` naming it, after the agent's arguments and the link's: the setting `code` of `Files` (ADR-0054). A flag given twice takes the last (ADR-0028), so every engine the hub spawns reads the `Code` the hub fills, whatever the agent's arguments say, and an engine binary the hub spawns lists `Files`, as it lists `Link`. The store removes the `Code` when the asker ends, as it removes the launch copy, and clears `code/` as it begins.
+- **A `Launch` also makes the engine's `Code`,** `code/<n>` beneath the store's root, empty, under the launch's number, and answers its absolute path and its number. The `Spawned` starts the engine with `--files.code` naming it, after the agent's arguments and the link's: the setting `code` of `Files` (ADR-0054). A flag given twice takes the last (ADR-0028), so every engine the hub spawns reads the `Code` the hub fills, whatever the agent's arguments say, and an engine binary the hub spawns lists `Files`, as it lists `Link`. The store removes the `Code` when the asker ends, as it removes the launch copy, and clears `code/` as it begins.
 - **`Place` copies stored entries into a launch's `Code`,** each as `<hash>.wasm` directly beneath `code/<n>`, and answers those `FilePath`s in the order asked. Only the actor that asked for the launch places in its `Code`; any other, or a launch that has ended, is answered `NotLaunched`. It places all or none of what is stored: a module the store does not hold is answered `NotStored`, naming each, and nothing is copied. Queued entries are kept from pruning while their copy is in flight, and are not held once placed, so obsolete guest builds are pruned normally against the store's byte budget. The store copies a file, checking that its bytes still hash to its entry, as it does for a launch, and answers no bytes (ADR-0039). The copy is the engine's, so a later check-in under the same name changes nothing placed.
 - **Every placed file is write-once.** Each copy is written beside its target and renamed into place once whole; a `<hash>.wasm` already in `code/<n>` holds the verified bytes of that hash and is left untouched. `Library` moves heads by the kinds each module declares in `aethereal.declared`, not by file path (ADR-0054), so publishing a rebuild's new `<hash>.wasm` moves its guests onto the rebuild without ever overwriting an older file.
 - **`Engines` asks the engine's `Spawned`,** which asks the store under its own launch, and each passes the answer back to the request it holds. An engine started outside the hub, an id no engine is linked under, and a spawn whose engine has not linked or is stopping are answered `NotLaunched`.
@@ -159,18 +159,18 @@ pub enum Spawn {
 
 impl Carries<MintFor> for Engines { type Answers = (Minted,); }
 pub struct MintFor { pub by: Caller }                               // `by`: who called `mint_token` (ADR-0057)
-pub struct Minted { pub token: [u8; 16], pub args: Vec<String> }   // `args`: --hub, --port, --hub-token
+pub struct Minted { pub token: [u8; 16], pub args: Vec<String> }   // `args`: --link.hub, --link.port, --link.hub-token
 
 impl Carries<TerminateEngine> for Engines { type Answers = (Terminated,); }
 pub struct TerminateEngine { pub engine: u32 }
 pub enum Terminated { Stopping, NotLinked }                      // `NotLinked`: no engine of that id is linked
 ```
 
-- **`Engines` spawns a `Spawned` for each `SpawnFor`,** handing it a token it mints for it. `Engines` keeps the held request, as only the actor that holds a request can answer it, and answers it with the `Spawn` the `Spawned` tells it. The `Spawned` asks the store to `Launch`, so the build is held while it lives, then asks `Processes` to `Start` the copy with the agent's arguments and the link's own: `--hub`, `--port`, and `--hub-token`.
+- **`Engines` spawns a `Spawned` for each `SpawnFor`,** handing it a token it mints for it. `Engines` keeps the held request, as only the actor that holds a request can answer it, and answers it with the `Spawn` the `Spawned` tells it. The `Spawned` asks the store to `Launch`, so the build is held while it lives, then asks `Processes` to `Start` the copy with the agent's arguments and the link's own: `--link.hub`, `--link.port`, and `--link.hub-token`. These are the names the `link` section suggests (ADR-0028), so any engine listing `Link` reads them as they are, and no engine renames them: a program that gave one of them a bare name of its own would not read the hub's arguments.
 - **The `Hello` that brings its token is its link:** `Engines` tells the `Spawned` its engine's id, and the `Spawned` answers `Linked`.
 - **The agent is answered once the engine is usable:** `Linked` when it has said `Hello`, `Exited` with its status and the head and tail of its stderr if it ended first, `Unlinked` if it did not link within `link_within_millis` (the process is then stopped), and `NotStored` and `Refused` at once.
 - **A `Spawned` lives as long as its process,** and ends when told `Exited`, so the store's hold and the launch copy go with it. `TerminateEngine` asks the engine's `Spawned` to `Stop` its process, and answers `Stopping`.
-- **An engine started outside the hub** links with a token from `MintFor`, whose `args` are what to start it with: `--hub` names the setting `EnginesSettings.host`, where the hub listens. The hub holds no process of it, so `TerminateEngine` shuts its link and answers `Stopping`, and the engine then ends by the rule above.
+- **An engine started outside the hub** links with a token from `MintFor`, whose `args` are what to start it with: `--link.hub` names the setting `EnginesSettings.host`, where the hub listens. The hub holds no process of it, so `TerminateEngine` shuts its link and answers `Stopping`, and the engine then ends by the rule above.
 
 ### What the agent sees
 
@@ -208,7 +208,7 @@ list_engines {}                                   -> { engines: [{ engine, name,
 - **Spawning inside `Engines`, with no `Processes`.** Starting and watching a process is not the link's, and would be written again by the next thing that starts one.
 - **Answer `spawn_engine` as soon as the process starts.** The agent would then poll `list_engines` to learn when it can call the engine's tools, or that it never could.
 - **Paths named `<name>.wasm` or chosen by the caller.** `code/<n>` is an ephemeral, hub-owned staging directory and `Library` resolves kinds from `aethereal.declared`, not from file paths (ADR-0054). Naming by `<name>.wasm` overwrites files in place and needs a fallback rule when placing by hash; letting the caller choose paths adds an untrusted input to validate and allows duplicate paths in one call to clobber each other. Naming each file `<hash>.wasm` is immutable, collision-free, valid as a `FilePath` by construction, and plugs directly into `publish { paths }`.
-- **Refusing a `spawn_engine` whose `args` name `--code`.** The engine would still read the hub's `Code` had the hub's flag come last, and `--set files.code=…` or a flag of another spelling would slip past a check of the text. The hub's `--code` comes last, and the last of a flag wins.
+- **Refusing a `spawn_engine` whose `args` name `--files.code`.** The engine would still read the hub's `Code` had the hub's flag come last, and `--set files.code=…` or a flag of another spelling would slip past a check of the text. The hub's `--files.code` comes last, and the last of a flag wins.
 - **`place_modules` that also publishes,** the hub calling the engine's `publish` itself. The hub would make tool calls of its own over a link it otherwise only relays, and what a publish answers and refuses is the engine's library's to say.
 - **The hub sending a module's bytes to the engine over its link.** The store answers no bytes (ADR-0039), how a blob crosses between engines is not decided (ADR-0014), and an engine reads `Code` through `Files`, natively and in a browser, so a file where `Files` reads is all it needs.
 - **One `Code` shared by every engine the hub spawns.** A module placed for one engine would be published by any other that lists `Code`, as each does when it starts.

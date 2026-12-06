@@ -1,8 +1,8 @@
 //! The scene of the window examples: a ring of triangles on the first window, turning, following the pointer, and
 //! turning the other way while a key is held, which prints what its window hears and times the frames it was handed.
-//! With `--views two` the window shows two views of the one ring side by side, the right one drawn with a look of its
-//! own, its triangles smaller: each view a frame that follows half the window, and the window's main frame laying them
-//! out (ADR-0049). Its turn and its triangles' sizes are tuned while it runs (ADR-0050).
+//! With `--scene.views two` the window shows two views of the one ring side by side, the right one drawn with a look of
+//! its own, its triangles smaller: each view a frame that follows half the window, and the window's main frame laying
+//! them out (ADR-0049). Its turn and its triangles' sizes are tuned while it runs (ADR-0050).
 
 use aethereal_actor::{
     ActorRef, Answered, Beginning, Fault, Level, ProtocolRef, ReadTuning, Start, Tick, Tunable, Tune, Tuned, Tunes,
@@ -86,7 +86,7 @@ pub struct RingTuning {
     turn_millis: u64,
     /// The scale the triangles are drawn at in the window's one view, or the left of two: above 0, at most 4.
     near: f32,
-    /// The scale the triangles are drawn at in the right of two views, with `--views two`: above 0, at most 4.
+    /// The scale the triangles are drawn at in the right of two views, with `--scene.views two`: above 0, at most 4.
     far: f32,
 }
 

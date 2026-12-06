@@ -37,7 +37,8 @@ pub enum Form {
         /// sets it.
         json_only: Vec<Str>,
     },
-    /// A `bool`: the flag alone turns it on and `--no-<name>` off, and text is `true` or `false`.
+    /// A `bool`: the flag alone turns it on and its negated name, `--engine.no-fused`, off, and text is `true` or
+    /// `false`.
     Switch,
     /// A number.
     Number(NumberForm),

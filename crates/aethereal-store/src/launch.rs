@@ -206,7 +206,7 @@ pub enum Launched {
         /// The hash of the entry it copies.
         hash: Digest,
         /// The absolute path of the launch's `Code`, `code/<n>` beneath the store's directory: empty, and the engine's
-        /// `--code` (ADR-0054).
+        /// `--files.code` (ADR-0054).
         code: Str,
         /// The launch's number, `<n>`, which a [`Place`](crate::Place) names.
         launch: u64,

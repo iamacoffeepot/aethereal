@@ -137,6 +137,20 @@ pub enum FlagError {
         /// The field.
         field: JsonPath,
     },
+    /// A settings kind written by hand suggests a short letter, which only the program gives: a section's flags are
+    /// named within it, and a letter is not.
+    Short {
+        /// The field.
+        field: JsonPath,
+    },
+    /// A flag's name a person could not type as one: a long name is segments joined by `.`, each ASCII letters,
+    /// digits, `-` and `_`, and beginning with a letter or digit, and a short one an ASCII letter or digit.
+    Malformed {
+        /// The name.
+        name: FlagName,
+        /// The field the flag sets.
+        field: JsonPath,
+    },
     /// A settings kind written by hand declares a field filled by position, which only a tool's input is (ADR-0053):
     /// a program's sections come from several roots, and no order among them is one a person could type.
     Positional {
@@ -153,6 +167,10 @@ impl fmt::Display for FlagError {
             }
             Self::NoSection { kind } => write!(f, "flags: no section read as {kind} is composed"),
             Self::NoFlag { field } => write!(f, "flags: {field} has no flag"),
+            Self::Short { field } => {
+                write!(f, "flags: {field} is a setting, and only the program gives a setting a short letter")
+            }
+            Self::Malformed { name, field } => write!(f, "flags: {name}, the flag of {field}, is not a flag's name"),
             Self::Positional { field } => {
                 write!(f, "flags: {field} is a setting, and a setting is not filled by position")
             }
@@ -162,7 +180,7 @@ impl fmt::Display for FlagError {
 
 impl Error for FlagError {}
 
-/// A flag's name as typed: `--workers`, or `-w`.
+/// A flag's name as typed: `--engine.workers`, `--workers`, or `-w`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FlagName {
     /// A long flag's name, without the dashes.

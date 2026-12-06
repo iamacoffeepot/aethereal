@@ -33,6 +33,15 @@ pub enum NativeError {
         /// The variable.
         variable: String,
     },
+    /// Two flags of the program's that one variable would read, their long names alike but for `.`, `-`, and `_`.
+    SharedVariable {
+        /// The variable.
+        variable: String,
+        /// The field of the first flag.
+        first: JsonPath,
+        /// The field of the second.
+        second: JsonPath,
+    },
     /// A variable with the program's prefix whose value is not Unicode.
     NotUnicode {
         /// The variable.
@@ -72,6 +81,9 @@ impl fmt::Display for NativeError {
             }
             Self::CommandLine(error) => write!(f, "command line: {error}"),
             Self::UnknownVariable { variable } => write!(f, "environment: {variable} names no flag"),
+            Self::SharedVariable { variable, first, second } => {
+                write!(f, "environment: {variable} would read the flags of both {first} and {second}")
+            }
             Self::NotUnicode { variable } => write!(f, "environment: {variable} is not Unicode"),
             Self::File { path, error } => write!(f, "file: {}: {error}", path.display()),
             Self::Configuration(error) => write!(f, "{error}"),

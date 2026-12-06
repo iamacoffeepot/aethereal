@@ -66,7 +66,7 @@ What this engine already has:
 **People use flags. The flags are a layer in front of the document, never the document.**
 
 ```
---workers 4  -w 4  --size 1280x720  --mode fullscreen  --stop-within-millis 500  --present capped:60  --set renderer.present=uncapped
+--engine.workers 4  --running.stop-within-millis 500  --renderer.present capped:60  --size 1280x720  -m fullscreen  --set renderer.present=uncapped
 ```
 
 - **A section's author suggests the flags for its fields**, beside the field, as they declare the field's doc comment. **The program decides**: it takes a suggestion, renames it, hides it, or adds a flag of its own for any field of any section.
@@ -74,7 +74,7 @@ What this engine already has:
   #[derive(Plain, Default)] #[kind(name = "aether.engine.settings")]
   pub struct EngineSettings {
       /// The threads that run a step.
-      #[flag(long = "workers", short = 'w')]
+      #[flag]
       pub workers: NonZeroUsize,
       ..
   }
@@ -83,30 +83,34 @@ What this engine already has:
       .rename(EngineSettings::WORKERS, "threads")
       .flag("size", 's', WindowsSettings::FIRST_SIZE)
   ```
+- **A suggested flag is named within its section: `--<section>.<name>`.** The `workers` the engine's settings suggest is `--engine.workers`, the journal's `root` is `--journal.root`, the driver's and the reactors' `max-wasm-stack-bytes` are `--driver.max-wasm-stack-bytes` and `--reactors.max-wasm-stack-bytes`. A section's name is one of each in a program, so **no two sections' suggestions ever collide**, however many independent roots a program lists, and no program renames a flag only to keep two roots apart. `Flag::section` names the section of the field a flag sets.
+- **A section suggests no short letter.** A letter is a top-level name, and the letters are few, so two sections could not each be sure of one; the derive refuses `short` on a setting (a tool's input, ADR-0053, still declares one). **The top-level names are the program's own**: a rename gives a flag a name as it is written, bare (`--threads`) or dotted, and `flag(long, short, field)` adds one with a letter. A binary promotes the few flags its users type most to bare names (`--size`/`-s`, `--mode`/`-m`, `--title`/`-t`), and a deployed program keeps the names its deployment types (`--link-port`, `--root`).
 - **A field is named by a handle the derive emits**, `EngineSettings::WORKERS: Field<EngineSettings, NonZeroUsize>`, beside the schema it already emits. So a program's flags name fields that exist, checked when it is built.
 - **A field of one element of a sequence is named by a handle made from its element's,** `WindowSettings::SIZE.in_element(0)`, which names `windows[0].size`. The section is then the sequence itself, `WindowsSettings(Vec<WindowSettings>)`, written as the sequence alone, so its path names it once; the derive marks such settings, and settings of named fields, so the element's type and the sequence's are checked when the program is built. The desktop's windows give it as `WindowsSettings::FIRST_SIZE`, and a program offers it as `--size`; the first window's mode, `windows[0].mode`, is `WindowsSettings::FIRST_MODE`, offered as `--mode`. An element the section does not have refuses what a layer sets there, naming its path, as any index past the end is.
-- **Two flags of one name, left so by the program, are an error as the program is put together**, naming both fields. Neither wins.
+- **Two flags of one name, left so by the program, are an error as the program is put together**, naming both fields. Neither wins. So are two of one short letter, and a switch's negated name beside a flag of that name.
+- **A long name is segments joined by `.`**, each ASCII letters, digits, `-` and `_`, beginning with a letter or digit, and a short one an ASCII letter or digit. A name the program gives that is not, with an empty segment, a `.` at either end, or a segment `clap` would read as another flag, is refused as the program is put together, naming the field.
 - **A field's type picks how its flag's value is read:**
   - a size is `1280x720`;
   - an enum is its variant's name in kebab case, and a variant of one field its name, a colon, and the field's value read by the field's form: `screen`, `at-most:2`, `for:3`. A variant of several fields is set by JSON;
-  - a `bool` is a switch, and `--no-<name>` turns it off;
+  - a `bool` is a switch, and `no-` before its name's last segment turns it off: `--engine.no-fused` for `--engine.fused`, and `--no-fused` for a switch the program named `--fused`. The negation stays within the section, beside the flag it turns off, and is listed and grouped with it;
   - a number is a number, and a string is itself.
 
   Each of these is written once and shared. They exist only on the command line: what a flag sets is the typed value, in the document.
 - **Every field is reachable without a flag**, by `--set <path>=<value>`, its value read as the flag of that field's type would read it, and JSON for a structure.
-- **`--help` lists the flags with each field's doc comment**, and `--describe` prints the composite's schema with its defaults, both made from the declarations, so nothing is kept in step by hand. The parser is `clap`, the one Rust programs' users already know: short and long flags, `--flag=value` and `--flag value`, subcommands, and the nearest flag suggested for a typo.
+- **`--help` lists the flags with each field's doc comment and the variable that reads it, grouped under a heading for each section** (a flag the program named bare is grouped under the section of the field it sets), and `--describe` prints the composite's schema with its defaults, both made from the declarations, so nothing is kept in step by hand. The parser is `clap`, the one Rust programs' users already know: short and long flags, `--flag=value` and `--flag value`, subcommands, and the nearest flag suggested for a typo.
 - **The program's own arguments**, a file to open or a subcommand, are fields of the section of the root that reads them, and flags or positionals like any other.
 
 **The environment is a layer that reads the same flags.**
 
-- Each flag's long name, under the program's own prefix, is an environment variable: `--workers` is `<PROGRAM>_WORKERS`, in capitals, with `-` written `_`. A program named `mygame` reads `MYGAME_WORKERS`.
+- Each flag's long name, under the program's own prefix, is an environment variable: in capitals, with `.` and `-` written `_`. `--engine.workers` is `<PROGRAM>_ENGINE_WORKERS`, `--driver.max-wasm-stack-bytes` is `<PROGRAM>_DRIVER_MAX_WASM_STACK_BYTES`, and a flag the program named `--link-port` is `<PROGRAM>_LINK_PORT`. A program named `mygame` reads `MYGAME_ENGINE_WORKERS`.
+- **Two flags one variable would read are an error** as the program reads its environment, naming both fields: `--local_stack.port` and `--local-stack.port` are both `<PROGRAM>_LOCAL_STACK_PORT`.
 - **A variable with the program's prefix that names no flag is an error**, as an unknown field is.
 - **A host that starts another process does not pass the program's variables on.** Configuration meant for a child is given on its command line. The earlier engine came to this after inheriting (its ADR-0162); here it is the rule from the first child.
 - A page has no environment, so the browser has no such layer.
 
 **In the browser, the page is the command line.**
 
-- A page hands the chassis a JSON object, or its URL query, read with the same flags: `?workers=4&size=1280x720`. A link to a program set up a certain way reads as its command line would.
+- A page hands the chassis a JSON object, or its URL query, read with the same flags, dotted names and all: `?engine.workers=4&size=1280x720`. `.` is a character a query carries as it is, so a link to a program set up a certain way reads as its command line would. The browser chassis does not read its page's query yet; when it does, it reads these names.
 - The browser bootstraps the roots it can. A field of a section it does not compose, such as a native window's size, is not in its schema, and a page that sets one is refused as any unknown field is.
 
 **Where it lives.**
@@ -134,7 +138,9 @@ What this engine already has:
 - **A third-party configuration crate**, as the earlier engine used. Its own derive, its own idea of a field, and a second machine beside the schema every kind already has. One decode over the schema validates, merges, and describes with what exists.
 - **Flags declared only by the sections' authors.** They would choose names for every program that uses them. Two sections that each want `--size` could not both be used, and a program could not rename either.
 - **Flags declared only by the program.** Every program would write the same table again, and a section's settings would have no flag until someone mapped them.
-- **Dotted paths as the command line** (`--engine.workers=4`). Exact, and what `--set` is, but no one types it. A command line should read like any other tool's.
+- **Bare suggested names** (`--workers`, `--root`), with the program renaming whichever two collide. This was the first shape. A short name reads like any other tool's, but a section's author cannot know which other roots a program lists: every program listing Mobius's driver and reactors renamed the same eight flags apart, one listing the journal renamed its `--root`, the hub renamed six, and a program that listed a new root beside them broke until it renamed more. Names within sections make the collision impossible rather than refused, and the program still gives bare names to the few flags its users type.
+- **Dotted paths as the only command line** (`--set engine.workers=4` for everything). Exact, but with no help, no variables, and no forms. A suggested name within its section is the path's section and the field's flag name, so it reads as the path does and keeps all three.
+- **`--no-<section>.<name>` for a switch's negation.** One rule for bare and dotted names alike, but it puts the negation outside its section, so it sorts, groups, and completes apart from the flag it turns off.
 - **No environment layer.** It would remove the class of problems the earlier engine patched four times. But containers, CI, and shells configure by environment, and names derived from the flags, under one prefix, refused when unknown, and never passed to a child, keep its convenience without a second registry of names.
 - **Settings set in code, above every layer**, field by field through the flags' handles (`.set_engine(EngineSettings::WORKERS.to(w))`). A value the program fixes would win over what a person typed, so a flag would do nothing for that field, which is the failure this record exists to prevent; and a section written one field at a time through handles is verbose where a struct literal says it whole. A value a program means to fix is its own, not a setting.
 - **Warning on an unknown setting**, as the earlier engine did. It keeps a program running with a setting that does nothing, which is the failure this record exists to prevent.

@@ -5,17 +5,17 @@
 //! by the window, which hears only its own window; F11 in a window asks the window root to show it fullscreen, or
 //! windowed when it last heard it was fullscreen (ADR-0027).
 //!
-//! Run with `cargo run --release -p aethereal-chassis-desktop --example windows -- --runs for:3`. With `--runs for:N`
-//! the director asks for a second window as the program starts, and the program quits itself after N seconds; each
-//! scene prints the time between the frames its window was handed, from one `Tick` to the next, as `key=value` in
-//! milliseconds: their mean, median, 99th percentile, and longest. Each answer to a window asked for is printed as it
-//! comes. A window's close button closes that window alone, and its scene prints its frames as it closes; the program
-//! ends once the last window has closed, or Escape is pressed in any. Each key, button, and turn of the wheel a window
-//! hears is printed as it comes, beside the window, and each resize and mode, and each answer to a mode asked for. The
-//! director is the program's root list, and its draw list calls each scene and declares the keys it hears in each
-//! window, as each scene's declares every key of its own, so both hear them (ADR-0055).
-//! `--size 1280x720` sizes the first window, and `--mode fullscreen` or `--mode maximized` shows it so as it opens.
-//! `--help` lists every flag the program reads, each also read from its `WINDOWS_` variable.
+//! Run with `cargo run --release -p aethereal-chassis-desktop --example windows -- --director.runs for:3`. With
+//! `--director.runs for:N` the director asks for a second window as the program starts, and the program quits itself
+//! after N seconds; each scene prints the time between the frames its window was handed, from one `Tick` to the next,
+//! as `key=value` in milliseconds: their mean, median, 99th percentile, and longest. Each answer to a window asked for
+//! is printed as it comes. A window's close button closes that window alone, and its scene prints its frames as it
+//! closes; the program ends once the last window has closed, or Escape is pressed in any. Each key, button, and turn of
+//! the wheel a window hears is printed as it comes, beside the window, and each resize and mode, and each answer to a
+//! mode asked for. The director is the program's root list, and its draw list calls each scene and declares the keys it
+//! hears in each window, as each scene's declares every key of its own, so both hear them (ADR-0055). `--size 1280x720`
+//! sizes the first window, and `--mode fullscreen` or `--mode maximized` shows it so as it opens. `--help` lists every
+//! flag the program reads, each also read from its `WINDOWS_` variable.
 
 #![allow(clippy::print_stdout, clippy::print_stderr)] // An example prints what it heard and how its frames were paced.
 
@@ -297,9 +297,10 @@ struct Shows {
 }
 
 /// A scene, keyed by the window it draws in: it asks the shape of its window's main pass as it begins, makes what it
-/// draws one ask after another, each answer carrying what was made so far, places it and lists it, and from then writes the ring at
-/// each `Tick`, about the pointer. It subscribes to its window, declares every key of it in its draw list, letting
-/// them through, prints what it hears, toggles the window's mode on F11, and keeps the time between each `Tick` and the last, which it prints as its window closes, and ends.
+/// draws one ask after another, each answer carrying what was made so far, places it and lists it, and from then writes
+/// the ring at each `Tick`, about the pointer. It subscribes to its window, declares every key of it in its draw list,
+/// letting them through, prints what it hears, toggles the window's mode on F11, and keeps the time between each `Tick`
+/// and the last, which it prints as its window closes, and ends.
 #[derive(Bound)]
 #[kind(name = "aether.example.scene")]
 struct Scene {

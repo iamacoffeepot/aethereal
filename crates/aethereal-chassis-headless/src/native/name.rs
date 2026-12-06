@@ -7,7 +7,8 @@ use std::ffi::{OsStr, OsString};
 use std::process::Command;
 
 /// A program's name, as its command line shows it, and the prefix of its environment variables: the name in
-/// capitals, with `-` written `_`. A program named `my-game` reads `MY_GAME_WORKERS` for `--workers` (ADR-0028).
+/// capitals, with `-` written `_`. A program named `my-game` reads `MY_GAME_ENGINE_WORKERS` for `--engine.workers`
+/// (ADR-0028).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramName {
     name: String,
@@ -44,10 +45,11 @@ impl ProgramName {
         &self.prefix
     }
 
-    /// The environment variable that reads `flag`: `MY_GAME_WORKERS` for `--workers`.
+    /// The environment variable that reads `flag`: its long name in capitals, with `.` and `-` written `_`, under
+    /// the prefix. `MY_GAME_ENGINE_WORKERS` for `--engine.workers`, and `MY_GAME_WORKERS` for `--workers`.
     #[must_use]
     pub fn variable(&self, flag: &Flag) -> String {
-        let long = flag.long().to_ascii_uppercase().replace('-', "_");
+        let long = flag.long().to_ascii_uppercase().replace(['.', '-'], "_");
         format!("{}_{long}", self.prefix)
     }
 

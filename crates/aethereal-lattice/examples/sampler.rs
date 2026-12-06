@@ -15,8 +15,8 @@
 //!
 //! With a hub from the `aethereal-hub` crate running, ask its `mint_token` tool for a token, which answers the
 //! arguments to start this engine with, then run `cargo run --release -p aethereal-lattice --example sampler -- <those
-//! arguments> --name sampler`; or spawn it from the hub's store. `--size 1280x860` sizes its window and `--mode` shows
-//! it so as it opens; `--help` lists every flag it reads, each also read from its `SAMPLER_` variable.
+//! arguments> --link.name sampler`; or spawn it from the hub's store. `--size 1280x860` sizes its window and `--mode`
+//! shows it so as it opens; `--help` lists every flag it reads, each also read from its `SAMPLER_` variable.
 
 #![allow(clippy::print_stdout, clippy::print_stderr)] // An example prints how it ended.
 

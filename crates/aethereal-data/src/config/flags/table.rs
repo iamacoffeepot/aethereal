@@ -4,6 +4,7 @@ use crate::JsonPath;
 use crate::config::document::{Step, path_of};
 use crate::config::form::Form;
 use crate::field::Within;
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -19,10 +20,34 @@ pub struct Flag {
 }
 
 impl Flag {
-    /// The long flag's name, without the dashes: `workers` for `--workers`.
+    /// The long flag's name, without the dashes: `engine.workers` for `--engine.workers`, the name its section
+    /// suggests, or `workers` for `--workers`, a name the program gave it.
     #[must_use]
     pub fn long(&self) -> &str {
         &self.long
+    }
+
+    /// The name of the section whose field the flag sets, `engine` for `--engine.workers`, under which `--help`
+    /// lists it.
+    #[must_use]
+    pub const fn section(&self) -> &'static str {
+        self.path.section()
+    }
+
+    /// The long name that turns the flag off, when it is a switch: `no-` before its last segment, `engine.no-fused`
+    /// for `engine.fused` and `no-fused` for `fused`, so a switch's negation stays in its section.
+    #[must_use]
+    pub fn negated(&self) -> Option<String> {
+        let switch = self.is_switch();
+        if !switch {
+            return None;
+        }
+
+        let negated = match self.long.rsplit_once('.') {
+            Some((section, name)) => format!("{section}.no-{name}"),
+            None => format!("no-{}", self.long),
+        };
+        Some(negated)
     }
 
     /// The short flag's letter, `w` for `-w`, when the flag has one.
@@ -59,7 +84,7 @@ impl Flag {
         self.path == FieldPath::new(section, within, field)
     }
 
-    /// Whether the flag is a switch, which `--no-<name>` also turns off.
+    /// Whether the flag is a switch, which its [`negated`](Self::negated) name also turns off.
     pub(super) fn is_switch(&self) -> bool {
         self.form == Form::Switch
     }
@@ -77,6 +102,11 @@ impl<'name> FieldPath<'name> {
     /// The field `field`, `within` the section `section`.
     pub(super) const fn new(section: &'name str, within: Within, field: &'name str) -> Self {
         Self { section, within, field }
+    }
+
+    /// The section's name.
+    pub(super) const fn section(&self) -> &'name str {
+        self.section
     }
 
     /// The steps from the configuration's root: the section, the element's index when it is in one, and the field.
@@ -100,11 +130,11 @@ impl<'name> FieldPath<'name> {
 pub enum Named<'table> {
     /// The flag of that name.
     Flag(&'table Flag),
-    /// `no-<name>`: the switch of that name, turned off.
+    /// The switch's negated name, `engine.no-fused`: the switch, turned off.
     Negated(&'table Flag),
 }
 
-/// A program's flags, one of each name, a switch's `--no-<name>` among them (ADR-0028).
+/// A program's flags, one of each name, a switch's negated name among them (ADR-0028).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlagTable {
     pub(super) flags: Vec<Flag>,
@@ -117,7 +147,7 @@ impl FlagTable {
         &self.flags
     }
 
-    /// What the long name `name` names: a flag, a switch's `no-<name>`, or nothing.
+    /// What the long name `name` names: a flag, a switch's negated name (`engine.no-fused`), or nothing.
     #[must_use]
     pub fn long(&self, name: &str) -> Option<Named<'_>> {
         let found = self.flags.iter().find(|flag| flag.long == name);
@@ -125,8 +155,7 @@ impl FlagTable {
             return Some(Named::Flag(flag));
         }
 
-        let switched = name.strip_prefix("no-")?;
-        let negated = self.flags.iter().find(|flag| flag.is_switch() && flag.long == switched)?;
+        let negated = self.flags.iter().find(|flag| flag.negated().as_deref() == Some(name))?;
         Some(Named::Negated(negated))
     }
 

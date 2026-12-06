@@ -9,10 +9,10 @@
 //!
 //! With a hub from the `aethereal-hub` crate running, ask its `mint_token` tool for a token, which answers the
 //! arguments to start this engine with, then run `cargo run --release -p aethereal-overlay --example overlay -- <those
-//! arguments> --name overlay`; or spawn it from the hub's store. A link's frames are at most 16 MiB here, so an image
-//! of a large frame fits one. `--size 1920x1080` sizes its window, `--mode` shows it so as it opens, and `--title`
-//! names it, by default `Aethereal overlay band (press backtick)`; `--help` lists every flag it reads, each also read
-//! from its `OVERLAY_` variable.
+//! arguments> --link.name overlay`; or spawn it from the hub's store. A link's frames are at most 16 MiB here, so an
+//! image of a large frame fits one. `--size 1920x1080` sizes its window, `--mode` shows it so as it opens, and
+//! `--title` names it, by default `Aethereal overlay band (press backtick)`; `--help` lists every flag it reads, each
+//! also read from its `OVERLAY_` variable.
 
 #![allow(clippy::print_stdout, clippy::print_stderr)] // An example prints how it ended.
 

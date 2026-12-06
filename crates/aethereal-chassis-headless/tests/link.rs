@@ -1005,7 +1005,7 @@ fn an_engine_started_without_a_token_fails_as_it_begins_naming_the_setting() {
     let Err(Unheard::Program(why)) = built else {
         panic!("the program does not start");
     };
-    assert!(why.contains("--hub-token"), "{why}");
+    assert!(why.contains("--link.hub-token"), "{why}");
 }
 
 /// Payload length so `build(vec![0; len])` encodes to exactly `target` bytes.

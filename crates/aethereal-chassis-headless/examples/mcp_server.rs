@@ -3,7 +3,7 @@
 //! owner's. It runs no cycle: its sockets wake it as they are ready, and it sleeps between requests (ADR-0033).
 //!
 //! Run with `cargo run --release -p aethereal-chassis-headless --example mcp_server -- --set mcp_stack.port=8890
-//! --assets DIR --save DIR`.
+//! --files.assets DIR --files.save DIR`.
 
 use aethereal_actor::{
     Answered, Beginning, Ended, Enough, Fault, Later, Level, More, Number, Open, Part, Reply, Slept, Speaks, Turn,

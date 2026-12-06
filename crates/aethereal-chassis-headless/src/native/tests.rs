@@ -27,7 +27,7 @@ desk!(
 #[settings]
 struct BenchRunning {
     /// How fast it runs.
-    #[flag(long = "pace", short = 'p')]
+    #[flag]
     pace: u32,
     /// Whether it says what it does.
     #[flag]
@@ -86,13 +86,30 @@ fn refusal(error: &ConfigError) -> Option<(&str, String, ConfigFault)> {
 #[test]
 fn the_first_layer_wins_the_command_line_then_the_environment_the_file_and_the_programs_defaults() -> Outcome {
     // Catches the native layers stacked in another order, the program's defaults put above any of them or left out,
-    // and a command line whose later argument for one place does not win over an earlier one.
+    // and a command line whose later argument for one place does not win over an earlier one, a flag the program
+    // gives among them.
     let file = File::new("order", r#"{"engine":{"hops":4,"parts":4,"read_limit":4},"running":{"pace":4}}"#)?;
     let defaults =
         EngineSettings { hops: 5, parts: 5_u32.try_into()?, read_limit: 5, mail_bytes: 5, ..Default::default() };
-    let program = Bench::program().with_engine(defaults);
-    let args = ["--hops", "2", "-p", "9", "--set", "running.pace=2", "--loud", "--no-loud", "--config", &file.path()];
-    let variables = [("BENCH_HOPS", "3"), ("BENCH_PACE", "3"), ("BENCH_PARTS", "3"), ("BENCH_LOUD", "true")];
+    let program = Bench::program().with_engine(defaults).flags(|flags| flags.flag("pace", 'p', BenchRunning::PACE));
+    let args = [
+        "--engine.hops",
+        "2",
+        "-p",
+        "9",
+        "--set",
+        "running.pace=2",
+        "--running.loud",
+        "--running.no-loud",
+        "--config",
+        &file.path(),
+    ];
+    let variables = [
+        ("BENCH_ENGINE_HOPS", "3"),
+        ("BENCH_RUNNING_PACE", "3"),
+        ("BENCH_ENGINE_PARTS", "3"),
+        ("BENCH_RUNNING_LOUD", "true"),
+    ];
 
     let bench = built(program, &args, &variables)?;
 
@@ -105,15 +122,17 @@ fn the_first_layer_wins_the_command_line_then_the_environment_the_file_and_the_p
 
 #[test]
 fn the_environment_reads_only_the_flags_the_program_left() -> Outcome {
-    // Catches a variable with the prefix that names no flag read or skipped silently, a hidden field still read
-    // from its variable, a renamed flag read under its old name, and a variable that only begins like the prefix
-    // taken as the program's.
+    // Catches a variable with the prefix that names no flag read or skipped silently, a suggested flag read from a
+    // variable without its section, a hidden field still read from its variable, a renamed flag read under its old
+    // name, and a variable that only begins like the prefix taken as the program's.
     let renamed = || Bench::program().flags(|flags| flags.rename(BenchRunning::PACE, "tempo"));
-    let others = [("BENCHMARK_PACE", "1"), ("BENCH", "1"), ("PATH", "/")];
+    let others = [("BENCHMARK_RUNNING_PACE", "1"), ("BENCH", "1"), ("PATH", "/")];
 
     let unknown = read(Bench::program(), &[], &[("BENCH_BOGUS", "1")]).err();
-    let hidden = read(Bench::program().flags(|flags| flags.hide(BenchRunning::PACE)), &[], &[("BENCH_PACE", "1")]);
-    let old_name = read(renamed(), &[], &[("BENCH_PACE", "1")]).err();
+    let bare = read(Bench::program(), &[], &[("BENCH_PACE", "1")]).err();
+    let hidden =
+        read(Bench::program().flags(|flags| flags.hide(BenchRunning::PACE)), &[], &[("BENCH_RUNNING_PACE", "1")]);
+    let old_name = read(renamed(), &[], &[("BENCH_RUNNING_PACE", "1")]).err();
     let bench = built(renamed(), &[], &[others.as_slice(), &[("BENCH_TEMPO", "5")]].concat())?;
 
     let unknown_variable = |variable: &str| Some(String::from(variable));
@@ -122,8 +141,9 @@ fn the_environment_reads_only_the_flags_the_program_left() -> Outcome {
         _ => None,
     };
     assert_eq!(named(unknown), unknown_variable("BENCH_BOGUS"));
-    assert_eq!(named(hidden.err()), unknown_variable("BENCH_PACE"));
-    assert_eq!(named(old_name), unknown_variable("BENCH_PACE"));
+    assert_eq!(named(bare), unknown_variable("BENCH_PACE"));
+    assert_eq!(named(hidden.err()), unknown_variable("BENCH_RUNNING_PACE"));
+    assert_eq!(named(old_name), unknown_variable("BENCH_RUNNING_PACE"));
     assert_eq!(bench.running().pace, 5);
     Ok(())
 }
@@ -171,14 +191,19 @@ fn a_set_or_a_file_that_is_refused_names_its_layer_and_path() -> Outcome {
 #[test]
 fn help_and_describe_run_nothing() -> Outcome {
     // Catches `--help` or `--describe` taken as a program to run, and help that leaves out a field's doc comment or
-    // the variable that reads it.
+    // the variable that reads it, or lists a section's flags under another section's heading.
     let help = read(Bench::program(), &["--help"], &[])?;
     let describe = read(Bench::program(), &["--describe"], &[])?;
 
     let Invoked::Help(help) = help else {
         return Err("--help asks for the help".into());
     };
-    assert!(help.contains("How fast it runs. [env: BENCH_PACE]"), "{help}");
+    assert!(help.contains("--running.pace <running.pace>  How fast it runs. [env: BENCH_RUNNING_PACE]"), "{help}");
+    let running = help.find("running:").zip(help.find("--running.pace"));
+    let engine = help.find("engine:").zip(help.find("--engine.hops"));
+    assert!(running.is_some_and(|(heading, flag)| heading < flag), "{help}");
+    assert!(engine.is_some_and(|(heading, flag)| heading < flag), "{help}");
+    assert!(engine.zip(running).is_some_and(|((_, hops), (running, _))| hops < running), "{help}");
     let Invoked::Describe(describe) = describe else {
         return Err("--describe asks for the description".into());
     };
@@ -199,6 +224,24 @@ fn a_flag_named_as_the_command_line_keeps_for_itself_is_refused() {
 
     assert!(matches!(long, Some(NativeError::Reserved { name: FlagName::Long(name), .. }) if name == "config"));
     assert!(matches!(short, Some(NativeError::Reserved { name: FlagName::Short('h'), .. })));
+}
+
+#[test]
+fn two_flags_one_variable_would_read_are_refused() {
+    // Catches a flag shadowed in the environment by another whose name differs only by `.` or `-`, so a variable
+    // set for one silently sets the other.
+    let program = Bench::program().flags(|flags| flags.rename(BenchRunning::PACE, "engine-hops"));
+
+    let shared = read(program, &[], &[]).err();
+
+    let refused = match shared {
+        Some(NativeError::SharedVariable { variable, first, second }) => {
+            Some((variable, first.to_string(), second.to_string()))
+        }
+        _ => None,
+    };
+    let fields = (String::from("engine.hops"), String::from("running.pace"));
+    assert_eq!(refused, Some((String::from("BENCH_ENGINE_HOPS"), fields.0, fields.1)));
 }
 
 #[test]

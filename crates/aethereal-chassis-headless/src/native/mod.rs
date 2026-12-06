@@ -1,6 +1,7 @@
 //! The native host's layers: the command line, the environment, and a file, read into a program (ADR-0028).
 //!
-//! A program's flags are its sections' suggestions as it changed them ([`Program::flags`]). The command line reads
+//! A program's flags are its sections' suggestions, each named within its section (`--engine.workers`), as it
+//! changed them ([`Program::flags`]). The command line reads
 //! them with `clap`, with `--set path=value` for any field, `--config path` for a JSON file, `--help` from each
 //! field's doc comment, and `--describe` for the configuration's schema and defaults. The environment reads each
 //! flag under the program's prefix. The layers go beneath any the program gave with [`Program::layer`], the first
@@ -93,7 +94,7 @@ pub enum Launched<E> {
 /// use aethereal_chassis_headless::Headless;
 /// use aethereal_substrate::{EngineSettings, Host};
 ///
-/// let invocation = Invocation::new(["bench", "--workers", "2"], [("BENCH_HOPS", "3")]);
+/// let invocation = Invocation::new(["bench", "--engine.workers", "2"], [("BENCH_ENGINE_HOPS", "3")]);
 /// let program = Headless::program().with_engine(EngineSettings { parts: 4_u32.try_into()?, ..Default::default() });
 /// let Invoked::Run(program) = program.read("bench", invocation)? else {
 ///     return Err("the invocation asks for the program to run".into());
@@ -129,6 +130,7 @@ impl<H: Host, R, D> NativeLayers<H, R, D> for Program<H, R, D> {
         let name = ProgramName::new(name)?;
         let parts = self.parts()?;
         let table = self.flag_table()?;
+        environment::refuse_shared(&name, &table)?;
 
         let asked = command_line::read(&name, &table, &parts, &invocation.args)?;
         let (command_line, file) = match asked {

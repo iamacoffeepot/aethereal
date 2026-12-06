@@ -267,7 +267,7 @@ fn doc_of(attrs: &[Attribute]) -> String {
 }
 
 /// The `Suggested` the field's `#[flag]` writes: `position`, read only on a tool's input; or its `long`, by default
-/// the field's name with `_` written `-`, and its `short` when it has one.
+/// the field's name with `_` written `-`, and its `short` when it has one, which only a tool's input has.
 fn suggested(field: &Field, field_name: &str, marking: Marking) -> syn::Result<TokenStream2> {
     let mut flags = field.attrs.iter().filter(|attr| is_flag(attr));
     let Some(attr) = flags.next() else {
@@ -325,6 +325,17 @@ fn suggested(field: &Field, field_name: &str, marking: Marking) -> syn::Result<T
             return Err(syn::Error::new_spanned(attr, "a flag filled by position has no `long` or `short` name"));
         }
         return Ok(quote! { ::aethereal_data::config::Suggested::Position });
+    }
+
+    // A setting's flag is named within its section, so two sections never collide; a short letter is a top-level
+    // name, which only the program gives.
+    let setting = marking == Marking::Setting;
+    let lettered = !short.is_empty();
+    let refused = setting && lettered;
+    if refused {
+        let message = "a setting suggests no short letter: its flag is named within its section, and a short letter \
+                       is the program's to give, with `Flags::flag`";
+        return Err(syn::Error::new_spanned(attr, message));
     }
 
     let long = long.pop().map_or_else(|| field_name.replace('_', "-"), |literal| literal.value());
