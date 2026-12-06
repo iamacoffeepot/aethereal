@@ -6,8 +6,8 @@ use aethereal_data::{Digest, Kind, KindId};
 use aethereal_mobius_journal::Blob;
 use aethereal_mobius_program::section::{self, Declared};
 use aethereal_mobius_program::{
-    CompiledProgramBundle, EffectCall, Env, ExecutionLimits, ExecutionStep, Executor, FaultError, FaultReason, Program,
-    ProgramBundleCode, ProgramName, ResumeInput, Run, SECTION_NAME, Sampled, StartRequest, Step, Suspended,
+    CompiledProgramBundle, Effect, EffectCall, Env, ExecutionLimits, ExecutionStep, Executor, FaultError, FaultReason,
+    Program, ProgramBundleCode, ProgramName, ResumeInput, Run, SECTION_NAME, Sampled, StartRequest, Step, Suspended,
     SuspendedRun,
 };
 
@@ -18,13 +18,22 @@ pub struct Fetch;
 impl Program for Fetch {
     const NAME: ProgramName = ProgramName::new("fetch");
 
-    type Mode = Sampled;
+    type Mode = Sampled<(HttpsRequest,)>;
     type Input = HttpsRequest;
     type Result = HttpsOutcome;
 
-    async fn run(&self, request: &HttpsRequest, env: &mut Env<Sampled>) -> Result<HttpsOutcome, FaultError> {
+    async fn run(&self, request: &HttpsRequest, env: &mut Env<Self::Mode>) -> Result<HttpsOutcome, FaultError> {
         Ok(env.https_fetch(request).await?)
     }
+}
+
+/// A mislabeled effect whose request carries [`HttpsOutcome`]'s key, so the driver relays [`Mislabel`]'s call to the
+/// HTTPS handler and lets the handler itself refuse the mismatched key.
+pub struct Mislabeled;
+
+impl Effect for Mislabeled {
+    type Request = HttpsOutcome;
+    type Reply = HttpsOutcome;
 }
 
 /// Declared to the driver as any program is: its run is the executor's, which asks for the request it is handed
@@ -35,11 +44,11 @@ pub struct Mislabel;
 impl Program for Mislabel {
     const NAME: ProgramName = ProgramName::new("mislabel");
 
-    type Mode = Sampled;
+    type Mode = Sampled<(Mislabeled,)>;
     type Input = HttpsRequest;
     type Result = HttpsOutcome;
 
-    async fn run(&self, _: &HttpsRequest, _: &mut Env<Sampled>) -> Result<HttpsOutcome, FaultError> {
+    async fn run(&self, _: &HttpsRequest, _: &mut Env<Self::Mode>) -> Result<HttpsOutcome, FaultError> {
         Err(FaultError::new("the executor runs it"))
     }
 }

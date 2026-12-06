@@ -6,7 +6,7 @@ mod wasm;
 pub use wasm::{WasmError, read_wasm_section};
 
 use crate::{Mode, Program, ProgramName};
-use aethereal_data::{Budget, DecodeError, Plain, from_bytes};
+use aethereal_data::{Budget, DecodeError, KindKey, Plain, from_bytes};
 use aethereal_mobius_journal::KindSchema;
 use aethereal_mobius_journal::framing::BYTES_PER_WRITTEN;
 use alloc::collections::BTreeSet;
@@ -33,8 +33,8 @@ impl BundleManifest {
     }
 }
 
-/// What one program declares: its name, its mode, what it does, and the kinds it takes and makes, described so a
-/// reader compiled without them reads them (ADR-0064).
+/// What one program declares: its name, its mode, what it does, the kinds it takes and makes (described so a reader
+/// compiled without them reads them), and the request kind keys of the effects it may call (ADR-0064).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 pub struct ProgramManifest {
     /// Its name in its bundle.
@@ -47,18 +47,27 @@ pub struct ProgramManifest {
     pub input: KindSchema,
     /// The kind it makes.
     pub result: KindSchema,
+    /// The request [`KindKey`]s of the effects this program declares it may call (always empty for [`Mode::Pure`]).
+    pub effects: Vec<KindKey>,
 }
 
 impl ProgramManifest {
     /// What `P` declares.
     #[must_use]
     pub fn of<P: Program>() -> Self {
+        let mut effects = Vec::new();
+        for &key in <P::Mode as crate::ProgramMode>::EFFECTS {
+            if !effects.contains(&key) {
+                effects.push(key);
+            }
+        }
         Self {
             name: P::NAME,
             mode: <P::Mode as crate::ProgramMode>::MODE,
             doc: String::from(P::DOC),
             input: KindSchema::of::<P::Input>(),
             result: KindSchema::of::<P::Result>(),
+            effects,
         }
     }
 }
@@ -78,8 +87,9 @@ pub fn read_manifest(wasm: &[u8]) -> Result<BundleManifest, ManifestError> {
     let misstated = manifest.programs.iter().find(|program| {
         let input_consistent = program.input.is_consistent();
         let result_consistent = program.result.is_consistent();
+        let effects_consistent = program.mode != Mode::Pure || program.effects.is_empty();
 
-        !(input_consistent && result_consistent)
+        !(input_consistent && result_consistent && effects_consistent)
     });
     if let Some(program) = misstated {
         return Err(ManifestError::Misstated { program: program.name });
@@ -103,7 +113,7 @@ pub enum ManifestError {
     Missing,
     /// The section does not read as a manifest.
     Undecodable(DecodeError),
-    /// A program's input or result description does not describe the kind it names.
+    /// A program's input or result description does not describe the kind it names, or a pure program declares effects.
     Misstated {
         /// The program.
         program: ProgramName,

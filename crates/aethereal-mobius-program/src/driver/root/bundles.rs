@@ -303,8 +303,12 @@ impl Driver {
         let Some(declared) = manifest.program(&requested.program.name) else {
             return Ok(());
         };
-        let declared =
-            Declares { kind_key: declared.result.kind_key, kind_id: declared.result.kind_id, mode: declared.mode };
+        let declared = Declares {
+            kind_key: declared.result.kind_key,
+            kind_id: declared.result.kind_id,
+            mode: declared.mode,
+            effects: declared.effects.clone(),
+        };
         let Some(Bundle::Ready { code, .. }) = self.bundles.get(&digest) else {
             return Ok(());
         };

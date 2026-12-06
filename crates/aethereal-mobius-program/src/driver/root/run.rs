@@ -383,7 +383,7 @@ impl ProgramRun {
     }
 
     fn try_inline_clock(&self, call: &EffectCall, turn: &Turn<'_, Self>) -> Result<Option<EffectResult>, Fault> {
-        if self.declared.mode == Mode::Pure {
+        if !self.declared.allows_effect(call.kind_key) {
             return Ok(None);
         }
         let wall_millis = turn.wall_time().millis();
@@ -430,6 +430,11 @@ impl ProgramRun {
         if self.declared.mode == Mode::Pure {
             let _dropped = turn.give(run)?;
             return self.finish_fault(FaultReason::DisallowedEffect, "a pure program asked for an effect", turn);
+        }
+        if !self.declared.effects.contains(&call.kind_key) {
+            let _dropped = turn.give(run)?;
+            let detail = format!("the program did not declare the effect of kind {:?}", call.kind_key);
+            return self.finish_fault(FaultReason::DisallowedEffect, &detail, turn);
         }
         match classify_effect(call) {
             EffectAsk::Now => {

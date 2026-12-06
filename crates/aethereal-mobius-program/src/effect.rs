@@ -6,7 +6,7 @@
 //! relays any other to the actor that registered for its kind.
 
 use crate::run::Wants;
-use crate::{EffectCall, EffectResult, Env, FaultError, ResumeInput, Sampled, unpack};
+use crate::{EffectCall, EffectResult, EffectSet, Env, FaultError, ListsEffect, ResumeInput, Sampled, unpack};
 use aethereal_data::{
     Bare, Budget, Decode, DecodeError, Encode, EncodeError, Kind, KindId, KindKey, Plain, Reader, Writer, to_bytes,
 };
@@ -28,14 +28,18 @@ pub trait Effect {
     type Reply: Kind + Encode<Bare> + Decode<Bare>;
 }
 
-impl Env<Sampled> {
+impl<Effects: EffectSet> Env<Sampled<Effects>> {
     /// Asks the host for the effect `E` with `request`, and answers with its reply.
     ///
+    /// `E` must be listed in this program's `Sampled<Effects>` tuple; calling an undeclared effect fails to build.
     /// The ask holds the environment until it is answered, so a run has one round trip out at a time.
-    pub fn effect<'env, E: Effect + 'env>(
+    pub fn effect<'env, E: Effect + 'env, I>(
         &'env mut self,
         request: &E::Request,
-    ) -> impl Future<Output = Result<E::Reply, EffectError>> + use<'env, E> {
+    ) -> impl Future<Output = Result<E::Reply, EffectError>> + use<'env, E, Effects, I>
+    where
+        Effects: ListsEffect<E, I>,
+    {
         let call = call::<E::Request>(request).map(|call| self.ask(Wants::Effect(call)));
 
         async move {
@@ -48,8 +52,11 @@ impl Env<Sampled> {
     }
 
     /// The host's wall time, in milliseconds since the Unix epoch: the driver's clock, as it reads it now.
-    pub fn now(&mut self) -> impl Future<Output = Result<u64, EffectError>> + use<'_> {
-        let time = self.effect::<ClockNow>(&ClockNow);
+    pub fn now<I>(&mut self) -> impl Future<Output = Result<u64, EffectError>> + use<'_, Effects, I>
+    where
+        Effects: ListsEffect<ClockNow, I>,
+    {
+        let time = self.effect::<ClockNow, I>(&ClockNow);
 
         async move { Ok(time.await?.millis) }
     }
@@ -57,8 +64,14 @@ impl Env<Sampled> {
     /// Waits until the host's wall time is at least `deadline_millis`, in milliseconds since the Unix epoch, and
     /// answers with it as it woke: at once when the deadline has passed. The driver holds the run, and no thread, while
     /// it waits.
-    pub fn sleep_until(&mut self, deadline_millis: u64) -> impl Future<Output = Result<u64, EffectError>> + use<'_> {
-        let time = self.effect::<ClockUntil>(&ClockUntil { deadline_millis });
+    pub fn sleep_until<I>(
+        &mut self,
+        deadline_millis: u64,
+    ) -> impl Future<Output = Result<u64, EffectError>> + use<'_, Effects, I>
+    where
+        Effects: ListsEffect<ClockUntil, I>,
+    {
+        let time = self.effect::<ClockUntil, I>(&ClockUntil { deadline_millis });
 
         async move { Ok(time.await?.millis) }
     }

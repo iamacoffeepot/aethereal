@@ -120,12 +120,20 @@ pub(super) enum Paging {
 }
 
 /// What a program's manifest declares for output verification and effect permissions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "mobius.program.declares")]
 pub struct Declares {
     pub kind_key: KindKey,
     pub kind_id: KindId,
     pub mode: Mode,
+    pub effects: Vec<KindKey>,
+}
+
+impl Declares {
+    /// Whether this program is allowed to invoke an effect whose request carries `kind_key`.
+    pub(super) fn allows_effect(&self, kind_key: KindKey) -> bool {
+        self.mode == Mode::Sampled && self.effects.contains(&kind_key)
+    }
 }
 
 /// Cached state of one bundle digest.

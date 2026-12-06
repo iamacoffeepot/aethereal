@@ -16,7 +16,7 @@ mod handler;
 pub use handler::{HttpsDialing, HttpsEffects, HttpsEffectsConfig, HttpsFetching};
 
 use aethereal_data::{Plain, Str};
-use aethereal_mobius_program::{Effect, EffectError, Env, Sampled};
+use aethereal_mobius_program::{Effect, EffectError, Env, ListsEffect, Sampled};
 use alloc::vec::Vec;
 use core::error::Error;
 use core::fmt;
@@ -268,15 +268,15 @@ impl Effect for HttpsRequest {
     type Reply = HttpsOutcome;
 }
 
-/// How a sampled program asks for an [`HttpsRequest`]: the effect, through its environment.
-pub trait HttpsEnv {
+/// How a sampled program declaring [`HttpsRequest`] asks for one: the effect, through its environment.
+pub trait HttpsEnv<I> {
     /// Asks the host to fetch `request` over TLS, and answers with what it came to. The run is held suspended, and no
     /// thread, until the host answers.
     fn https_fetch(&mut self, request: &HttpsRequest) -> impl Future<Output = Result<HttpsOutcome, EffectError>>;
 }
 
-impl HttpsEnv for Env<Sampled> {
+impl<E: ListsEffect<HttpsRequest, I>, I> HttpsEnv<I> for Env<Sampled<E>> {
     fn https_fetch(&mut self, request: &HttpsRequest) -> impl Future<Output = Result<HttpsOutcome, EffectError>> {
-        self.effect::<HttpsRequest>(request)
+        self.effect::<HttpsRequest, I>(request)
     }
 }
