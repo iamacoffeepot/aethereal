@@ -11,12 +11,9 @@
 //! each of Claude's carries what it is under: the main conversation, or the tool call that started its subagent
 //! ```
 
-use aethereal_data::{Budget, JsonTree, JsonValue, Plain, read_json};
+use aethereal_data::{Budget, JsonView, Plain, read_json};
 use aethereal_sessions::{Ended, Entry, Note, Speaker};
 use aethereal_ui::markdown::Document;
-
-/// The bytes of budget each byte of an event may cost as it is read.
-const BUDGET_PER_BYTE: usize = 64;
 
 /// The most characters of a tool's input or result one line shows.
 const MOST_SUMMARY_CHARACTERS: usize = 160;
@@ -130,21 +127,20 @@ fn ended(why: &Ended) -> String {
 
 /// What one of Claude's stream-json events, `line`, shows: nothing for one that does not read.
 fn claude(line: &str) -> Vec<Read> {
-    let mut budget = Budget::new(line.len().saturating_mul(BUDGET_PER_BYTE));
-    let Ok(tree) = read_json(line, &mut budget) else {
+    let Ok(tree) = read_json(line, &mut Budget::for_json(line)) else {
         return Vec::new();
     };
-    let root = tree.root();
-    let under = text(&tree, root, "parent_tool_use_id").map_or(Under::Main, |parent| Under::Tool(String::from(parent)));
-    let told = match (text(&tree, root, "type"), text(&tree, root, "subtype")) {
+    let root = JsonView::root(&tree);
+    let under = text(root, "parent_tool_use_id").map_or(Under::Main, |parent| Under::Tool(String::from(parent)));
+    let told = match (text(root, "type"), text(root, "subtype")) {
         (Some("system"), Some("init")) => vec![Told::Began],
-        (Some("system"), Some("status")) => status(&tree, root),
-        (Some("system"), Some("compact_boundary")) => vec![compacted(&tree, root)],
+        (Some("system"), Some("status")) => status(root),
+        (Some("system"), Some("compact_boundary")) => vec![compacted(root)],
         (Some("conversation_reset"), _) => vec![Told::Cleared],
-        (Some("assistant"), _) => contents(&tree, root).into_iter().filter_map(|part| said(&tree, part)).collect(),
-        (Some("user"), _) => contents(&tree, root).into_iter().filter_map(|part| answered(&tree, part)).collect(),
+        (Some("assistant"), _) => contents(root).filter_map(said).collect(),
+        (Some("user"), _) => contents(root).filter_map(answered).collect(),
         (Some("result"), subtype) => {
-            vec![Told::Ended { subtype: String::from(subtype.unwrap_or("")), error: flag(&tree, root, "is_error") }]
+            vec![Told::Ended { subtype: String::from(subtype.unwrap_or("")), error: flag(root, "is_error") }]
         }
         _ => Vec::new(),
     };
@@ -153,39 +149,32 @@ fn claude(line: &str) -> Vec<Read> {
 }
 
 /// A `status` event: compacting, or nothing for any other, as the hub's list says when a compaction ends.
-fn status(tree: &JsonTree<'_>, root: &JsonValue<'_>) -> Vec<Told> {
-    match text(tree, root, "status") {
+fn status(root: JsonView<'_, '_>) -> Vec<Told> {
+    match text(root, "status") {
         Some("compacting") => vec![Told::Compacting],
         _ => Vec::new(),
     }
 }
 
 /// A `compact_boundary` event, its counts read from its `compact_metadata`, or from the event itself.
-fn compacted(tree: &JsonTree<'_>, root: &JsonValue<'_>) -> Told {
-    let metadata = member(tree, root, "compact_metadata").unwrap_or(root);
-    let count = |name: &str| number(tree, metadata, name).or_else(|| number(tree, root, name));
-    let trigger = text(tree, metadata, "trigger").or_else(|| text(tree, root, "trigger")).unwrap_or("");
+fn compacted(root: JsonView<'_, '_>) -> Told {
+    let metadata = root.field("compact_metadata").unwrap_or(root);
+    let count = |name: &str| number(metadata, name).or_else(|| number(root, name));
+    let trigger = text(metadata, "trigger").or_else(|| text(root, "trigger")).unwrap_or("");
 
     Told::Compacted { trigger: String::from(trigger), pre: count("pre_tokens"), post: count("post_tokens") }
 }
 
 /// The parts of a message's `content`: none when it is text alone, as a prompt replayed is.
-fn contents<'t>(tree: &'t JsonTree<'_>, root: &'t JsonValue<'_>) -> Vec<&'t JsonValue<'t>> {
-    let Some(message) = member(tree, root, "message") else {
-        return Vec::new();
-    };
-    let Some(JsonValue::Array(span)) = member(tree, message, "content") else {
-        return Vec::new();
-    };
-
-    tree.elements(*span).iter().collect()
+fn contents<'t, 'j>(root: JsonView<'t, 'j>) -> impl Iterator<Item = JsonView<'t, 'j>> {
+    root.field("message").and_then(|message| message.field("content")?.elements()).into_iter().flatten()
 }
 
 /// A part of an assistant's message: text, which is markdown, or a tool's call. Thinking is not shown.
-fn said(tree: &JsonTree<'_>, part: &JsonValue<'_>) -> Option<Told> {
-    match text(tree, part, "type")? {
+fn said(part: JsonView<'_, '_>) -> Option<Told> {
+    match text(part, "type")? {
         "text" => {
-            let written = text(tree, part, "text")?;
+            let written = text(part, "text")?;
             let blank = written.trim().is_empty();
             if blank {
                 return None;
@@ -193,9 +182,9 @@ fn said(tree: &JsonTree<'_>, part: &JsonValue<'_>) -> Option<Told> {
             Some(Told::Reply(Document::new(written)))
         }
         "tool_use" => {
-            let id = text(tree, part, "id")?;
-            let name = text(tree, part, "name")?;
-            let summary = member(tree, part, "input").map_or_else(String::new, |input| summarised(tree, input));
+            let id = text(part, "id")?;
+            let name = text(part, "name")?;
+            let summary = part.field("input").map_or_else(String::new, summarised);
             Some(Told::Tool { id: String::from(id), name: String::from(name), summary })
         }
         _ => None,
@@ -203,42 +192,29 @@ fn said(tree: &JsonTree<'_>, part: &JsonValue<'_>) -> Option<Told> {
 }
 
 /// A part of a user's message: what a tool answered. A subagent's prompt, as text, is shown by its tool's call.
-fn answered(tree: &JsonTree<'_>, part: &JsonValue<'_>) -> Option<Told> {
-    let is_result = text(tree, part, "type")? == "tool_result";
+fn answered(part: JsonView<'_, '_>) -> Option<Told> {
+    let is_result = text(part, "type")? == "tool_result";
     if !is_result {
         return None;
     }
-    let mut written = String::new();
-    match member(tree, part, "content") {
-        Some(JsonValue::String(content)) => written.push_str(content),
-        Some(JsonValue::Array(span)) => {
-            for element in tree.elements(*span) {
-                if let Some(content) = text(tree, element, "text") {
-                    written.push_str(content);
-                    written.push('\n');
-                }
-            }
+    let content = part.field("content");
+    let mut written = content.and_then(|content| content.text()).map_or_else(String::new, String::from);
+    for element in content.and_then(|content| content.elements()).into_iter().flatten() {
+        if let Some(content) = text(element, "text") {
+            written.push_str(content);
+            written.push('\n');
         }
-        Some(_) | None => {}
     }
 
-    Some(Told::Result { summary: first_line(&written), error: flag(tree, part, "is_error") })
+    Some(Told::Result { summary: first_line(&written), error: flag(part, "is_error") })
 }
 
 /// What a tool's input says best: the first of its telling members that is text, or else the input as JSON, on one
 /// line, cut short.
-fn summarised(tree: &JsonTree<'_>, input: &JsonValue<'_>) -> String {
-    let telling = TELLING_INPUTS.iter().find_map(|name| text(tree, input, name));
-    telling.map_or_else(
-        || {
-            let mut json = String::new();
-            tree.write(input, &mut json);
-            cut(&json)
-        },
-        first_line,
-    )
+fn summarised(input: JsonView<'_, '_>) -> String {
+    let telling = TELLING_INPUTS.iter().find_map(|name| text(input, name));
+    telling.map_or_else(|| cut(input.json().as_str()), first_line)
 }
-
 /// The first line of `text`, cut short, and how many lines follow it.
 fn first_line(text: &str) -> String {
     let trimmed = text.trim();
@@ -263,34 +239,17 @@ fn cut(text: &str) -> String {
     format!("{kept}...")
 }
 
-/// The member `name` of `object`: none when it has none, or it is not an object.
-fn member<'t>(tree: &'t JsonTree<'_>, object: &JsonValue<'_>, name: &str) -> Option<&'t JsonValue<'t>> {
-    let JsonValue::Object(span) = object else {
-        return None;
-    };
-
-    tree.member(*span, name)
-}
-
 /// The text of the member `name` of `object`: none when it has none, or it is not text.
-fn text<'t>(tree: &'t JsonTree<'_>, object: &JsonValue<'_>, name: &str) -> Option<&'t str> {
-    let Some(JsonValue::String(text)) = member(tree, object, name) else {
-        return None;
-    };
-
-    Some(text)
+fn text<'t>(object: JsonView<'t, '_>, name: &str) -> Option<&'t str> {
+    object.field(name)?.text()
 }
 
 /// The whole number of the member `name` of `object`: none when it has none, or it is not one.
-fn number(tree: &JsonTree<'_>, object: &JsonValue<'_>, name: &str) -> Option<u64> {
-    let Some(JsonValue::Number(digits)) = member(tree, object, name) else {
-        return None;
-    };
-
-    digits.parse().ok()
+fn number(object: JsonView<'_, '_>, name: &str) -> Option<u64> {
+    object.field(name)?.u64()
 }
 
 /// Whether the member `name` of `object` is `true`.
-fn flag(tree: &JsonTree<'_>, object: &JsonValue<'_>, name: &str) -> bool {
-    matches!(member(tree, object, name), Some(JsonValue::Boolean(true)))
+fn flag(object: JsonView<'_, '_>, name: &str) -> bool {
+    object.field(name).and_then(|value| value.boolean()) == Some(true)
 }

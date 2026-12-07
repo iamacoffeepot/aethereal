@@ -7,9 +7,8 @@
 //! [`FaultError`] is kept for what is the program's or the host's fault: a request the host would not write, or an
 //! answer the API never gives.
 
-use super::wire::budget_for;
 use crate::{LlmTurnResult, MediaType};
-use aethereal_data::{JsonValue, Str, read_json, text};
+use aethereal_data::{Budget, JsonValue, JsonView, Str, read_json, text};
 use aethereal_mobius_effects::https::{HttpsAuthError, HttpsError, HttpsHeader};
 use aethereal_mobius_program::FaultError;
 use core::{fmt, str};
@@ -111,17 +110,10 @@ impl ApiError {
 
     /// The API's error `text` writes, when it is one.
     fn stated(text: &str) -> Option<Self> {
-        let tree = read_json(text, &mut budget_for(text)).ok()?;
-        let JsonValue::Object(root) = tree.root() else {
-            return None;
-        };
-        let Some(JsonValue::Object(error)) = tree.member(*root, "error") else {
-            return None;
-        };
-        let string = |name| match tree.member(*error, name) {
-            Some(JsonValue::String(text)) => Some(Str::copy_str(text)),
-            _ => None,
-        };
+        let tree = read_json(text, &mut Budget::for_json(text)).ok()?;
+        let error =
+            JsonView::root(&tree).field("error").filter(|error| matches!(error.value(), JsonValue::Object(_)))?;
+        let string = |name| error.field(name).and_then(|field| field.str());
 
         Some(Self { kind: string("type"), message: string("message") })
     }

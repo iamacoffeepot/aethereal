@@ -78,6 +78,8 @@ A struct with no fields is `{}`.
 
 **The writer has one output for one value.** It writes no whitespace, a struct's fields in declared order, and a map's members in the key order of ADR-0002. A string escapes only `"`, `\`, and the control characters below `U+0020`.
 
+**JSON that is not a plain value's is written and read through the same crate.** A protocol's own JSON (an HTTP API's body, a JSON-RPC envelope) is written with `JsonObject` and `JsonArray`, which set members apart, escape names and strings as the writer above does, and close what they open. What they write is wire text, a `Str` (or bytes, for a body sent as it is), not a `Json`: a member written raw and a number written by its `Display` are not read again. Such text is read into a `JsonTree` under `Budget::for_json`, 64 bytes of budget for each byte of text and never less than 4096, enough for the densest text of its length, and looked into through `JsonView`, whose every lookup answers none for a value of another kind.
+
 **The reader accepts any JSON text of RFC 8259 and refuses** a repeated member name in any object, text after the value, and anything the table lists. It reads object members in whatever order they come and writes bytes in declared order. A map's members are sorted into key order. It does not recurse on its input. The number `-0` is zero where an integer is expected.
 
 **Both directions follow the schema, to a depth of at most 128.** A schema can arrive as bytes, so its nesting is not trusted either, and one nested more deeply is refused.

@@ -3,9 +3,8 @@
 //! request's body as they are.
 
 use super::super::error::Unsendable;
-use super::super::wire::budget_for;
 use crate::provider::anthropic::DEFAULT_VERSION;
-use aethereal_data::{Json, JsonValue, Str, read_json, text};
+use aethereal_data::{Budget, Json, JsonValue, JsonView, Str, read_json, text};
 use alloc::vec::Vec;
 use core::fmt;
 
@@ -57,31 +56,24 @@ impl Options {
         };
 
         let refused = |detail: Str| Unsendable::Options(detail);
-        let tree =
-            read_json(json.as_str(), &mut budget_for(json.as_str())).map_err(|error| refused(text!("{error}")))?;
-        let JsonValue::Object(root) = tree.root() else {
+        let tree = read_json(json.as_str(), &mut Budget::for_json(json.as_str()))
+            .map_err(|error| refused(text!("{error}")))?;
+        let Some(members) = JsonView::root(&tree).members() else {
             return Err(refused(text!("they are not a JSON object")));
         };
-        for member in tree.members(*root) {
-            let name = member.name.as_str();
-            match (name, &member.value) {
+        for (name, value) in members {
+            match (name, value.value()) {
                 (VERSION_OPTION, JsonValue::String(version)) => options.version = Str::copy_str(version),
                 (BETA_OPTION, JsonValue::String(beta)) => options.beta = Some(Str::copy_str(beta)),
-                (BETA_OPTION, JsonValue::Array(span)) => {
-                    let betas: Option<Vec<&str>> = tree
-                        .elements(*span)
-                        .iter()
-                        .map(|element| match element {
-                            JsonValue::String(beta) => Some(beta.as_str()),
-                            _ => None,
-                        })
-                        .collect();
+                (BETA_OPTION, JsonValue::Array(_)) => {
+                    let betas: Option<Vec<&str>> =
+                        value.elements().into_iter().flatten().map(|beta| beta.text()).collect();
                     let betas = betas.ok_or_else(|| refused(text!("`{BETA_OPTION}` holds what is not a string")))?;
                     options.beta = Some(Str::from_args(format_args!("{}", Joined(&betas))));
                 }
                 (VERSION_OPTION | BETA_OPTION, _) => return Err(refused(text!("`{name}` is not a string"))),
                 _ if TURN_FIELDS.contains(&name) => return Err(refused(text!("`{name}` is the turn's own"))),
-                _ => options.passed.push((Str::copy_str(name), Json::of_value(&tree, &member.value))),
+                _ => options.passed.push((Str::copy_str(name), value.json())),
             }
         }
 
@@ -107,7 +99,6 @@ impl fmt::Display for Joined<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aethereal_data::Budget;
 
     /// The options `text` states.
     fn options(text: &str) -> Result<Options, Unsendable> {

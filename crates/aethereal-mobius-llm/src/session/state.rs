@@ -14,7 +14,7 @@ use crate::event::progress::{
     ToolWaveDispatched, TurnCompleted,
 };
 use crate::{ProgramDriver, SessionDriver, SlotDecl, SlotName, ToolName, ToolOffer, plan_waves};
-use aethereal_data::{Budget, Json, Plain, Str};
+use aethereal_data::{Json, Plain, Str};
 use aethereal_mobius_journal::{ErasedRef, Seq};
 use aethereal_mobius_program::{Fault, Memoized, ProgramRef, Transition};
 use alloc::collections::BTreeMap;
@@ -26,11 +26,6 @@ const NOT_RUN: &str = "not run: the prompt reached the most turns the session al
 /// What a call is told that has no result when its turn's results are gathered, which a session's own events never
 /// leave: the message is whole either way.
 const NO_RESULT: &str = "the call has no result";
-/// The arguments an external agent's call is recorded with: the agent keeps its own, and its host records the call's
-/// result alone.
-const NO_ARGUMENTS: &str = "{}";
-/// The most bytes reading [`NO_ARGUMENTS`] holds.
-const NO_ARGUMENTS_BUDGET_BYTES: usize = 64;
 
 /// What a session is doing.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -716,10 +711,12 @@ impl SessionState {
     /// user's answer, added to the transcript, and the slots it fills filled.
     fn external_call_settled(&mut self, at: Seq, settled: &ToolCallSettled) {
         self.fill(&settled.slot_updates);
-        let Ok(input) = Json::parse(NO_ARGUMENTS, &mut Budget::new(NO_ARGUMENTS_BUDGET_BYTES)) else {
-            return;
+        // The agent keeps its own arguments, and its host records the call's result alone, so the call holds none.
+        let call = ContentBlock::ToolUse {
+            id: settled.tool_use_id.clone(),
+            name: settled.tool_name.clone(),
+            input: Json::empty_object(),
         };
-        let call = ContentBlock::ToolUse { id: settled.tool_use_id.clone(), name: settled.tool_name.clone(), input };
         let result = ContentBlock::ToolResult {
             tool_use_id: settled.tool_use_id.clone(),
             content: settled.content.clone(),
@@ -846,10 +843,7 @@ mod tests {
             panic!("a provider drives the session built with one");
         };
         let input = staged(&driver.turn_input(Str::empty(), Vec::new(), Vec::new()));
-        let Ok(arguments) = Json::parse("{}", &mut Budget::new(64)) else {
-            panic!("`{{}}` is JSON");
-        };
-        let call = ContentBlock::ToolUse { id: text!("call-1"), name: tool("edit"), input: arguments };
+        let call = ContentBlock::ToolUse { id: text!("call-1"), name: tool("edit"), input: Json::empty_object() };
         let assistant_message = Message { role: Role::Assistant, content: Vec::from([call]) };
         let result = LlmTurnResult::Completed {
             assistant_message: assistant_message.clone(),

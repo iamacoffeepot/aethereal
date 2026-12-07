@@ -4,12 +4,11 @@
 #[cfg(test)]
 mod tests;
 
-use super::json::{boolean, elements, field, integer, members, text, tree};
 use super::{
     Acted, ContainerId, ContainerState, Created, DockerError, Inspected, Label, Listed, Listing, Phase, Variable,
     VariableRead, VolumeCreated,
 };
-use aethereal_data::{JsonTree, JsonValue, Str};
+use aethereal_data::{Budget, JsonView, Str, read_json};
 use core::str;
 
 /// What an error status Docker answered with says: not found, a conflict, or another, each with Docker's message.
@@ -26,8 +25,8 @@ pub(super) fn error(status: u16, body: &[u8]) -> DockerError {
 /// text as it came.
 fn message(body: &[u8]) -> Str {
     let written = String::from_utf8_lossy(body);
-    let read = tree(&written);
-    let said = read.as_ref().and_then(|read| field(read, read.root(), "message")).and_then(text);
+    let read = read_json(&written, &mut Budget::for_json(&written)).ok();
+    let said = read.as_ref().and_then(|read| JsonView::root(read).field("message")?.text());
 
     Str::copy_str(said.unwrap_or_else(|| written.trim()))
 }
@@ -37,7 +36,7 @@ pub(super) fn created(status: u16, body: &[u8]) -> Created {
     if status != 201 {
         return Created::Failed(error(status, body));
     }
-    let id = read(body, |tree| field(tree, tree.root(), "Id").and_then(text).and_then(ContainerId::read));
+    let id = read(body, |root| root.field("Id")?.text().and_then(ContainerId::read));
 
     id.map_or(Created::Failed(DockerError::Malformed), Created::Made)
 }
@@ -56,7 +55,7 @@ pub(super) fn inspected(status: u16, body: &[u8]) -> Inspected {
     if status != 200 {
         return Inspected::Failed(error(status, body));
     }
-    let state = read(body, |tree| field(tree, tree.root(), "State").and_then(|state| container_state(tree, state)));
+    let state = read(body, |root| root.field("State").and_then(container_state));
 
     state.map_or(Inspected::Failed(DockerError::Malformed), Inspected::State)
 }
@@ -68,11 +67,11 @@ pub(super) fn variable_read(status: u16, body: &[u8], name: &str) -> VariableRea
     if status != 200 {
         return VariableRead::Failed(error(status, body));
     }
-    let read = read(body, |tree| {
-        let env = field(tree, tree.root(), "Config").and_then(|config| field(tree, config, "Env"))?;
-        let variables = match env {
-            JsonValue::Null => Vec::new(),
-            _ => elements(tree, env)?.iter().map(text).collect::<Option<Vec<_>>>()?,
+    let read = read(body, |root| {
+        let env = root.field("Config")?.field("Env")?;
+        let variables = match env.elements() {
+            None if env.is_null() => Vec::new(),
+            elements => elements?.map(|variable| variable.text()).collect::<Option<Vec<_>>>()?,
         };
         let value = variables.into_iter().find_map(|variable| value_of(variable, name));
         let set = value.map(|value| Variable { name: Str::copy_str(name), value: Str::copy_str(value) });
@@ -104,28 +103,24 @@ pub(super) fn listed(status: u16, body: &[u8]) -> Listed {
     if status != 200 {
         return Listed::Failed(error(status, body));
     }
-    let listings = read(body, |tree| {
-        let found = elements(tree, tree.root())?;
-
-        found.iter().map(|container| listing(tree, container)).collect::<Option<Vec<_>>>()
-    });
+    let listings = read(body, |root| root.elements()?.map(listing).collect::<Option<Vec<_>>>());
 
     listings.map_or(Listed::Failed(DockerError::Malformed), Listed::Containers)
 }
 
-/// What `reading` reads from `body` as JSON: none when it is not JSON, or `reading` finds none.
-fn read<T>(body: &[u8], reading: impl FnOnce(&JsonTree<'_>) -> Option<T>) -> Option<T> {
+/// What `reading` reads from the root of `body` as JSON: none when it is not JSON, or `reading` finds none.
+fn read<T>(body: &[u8], reading: impl FnOnce(JsonView<'_, '_>) -> Option<T>) -> Option<T> {
     let written = str::from_utf8(body).ok()?;
-    let read = tree(written)?;
+    let read = read_json(written, &mut Budget::for_json(written)).ok()?;
 
-    reading(&read)
+    reading(JsonView::root(&read))
 }
 
 /// A container's `State`, as an inspect writes it.
-fn container_state(tree: &JsonTree<'_>, state: &JsonValue<'_>) -> Option<ContainerState> {
-    let status = field(tree, state, "Status").and_then(text)?;
-    let code = field(tree, state, "ExitCode").and_then(integer)?;
-    let oom_killed = field(tree, state, "OOMKilled").and_then(boolean)?;
+fn container_state(state: JsonView<'_, '_>) -> Option<ContainerState> {
+    let status = state.field("Status")?.text()?;
+    let code = state.field("ExitCode")?.i64()?;
+    let oom_killed = state.field("OOMKilled")?.boolean()?;
     let read = match phase(status)? {
         Phase::Created => ContainerState::Created,
         Phase::Running => ContainerState::Running,
@@ -140,17 +135,14 @@ fn container_state(tree: &JsonTree<'_>, state: &JsonValue<'_>) -> Option<Contain
 }
 
 /// One container of a list.
-fn listing(tree: &JsonTree<'_>, container: &JsonValue<'_>) -> Option<Listing> {
-    let id = field(tree, container, "Id").and_then(text).and_then(ContainerId::read)?;
-    let names = field(tree, container, "Names").and_then(|names| elements(tree, names))?;
-    let name = names.first().and_then(text)?;
-    let phase = field(tree, container, "State").and_then(text).and_then(phase)?;
-    let labels = field(tree, container, "Labels").and_then(|labels| members(tree, labels))?;
-    let labels = labels
-        .iter()
-        .map(|member| {
-            text(&member.value).map(|value| Label { key: Str::copy_str(&member.name), value: Str::copy_str(value) })
-        })
+fn listing(container: JsonView<'_, '_>) -> Option<Listing> {
+    let id = container.field("Id")?.text().and_then(ContainerId::read)?;
+    let name = container.field("Names")?.elements()?.next()?.text()?;
+    let phase = container.field("State")?.text().and_then(phase)?;
+    let labels = container
+        .field("Labels")?
+        .members()?
+        .map(|(key, value)| Some(Label { key: Str::copy_str(key), value: value.str()? }))
         .collect::<Option<Vec<_>>>()?;
 
     Some(Listing { id, name: Str::copy_str(name.trim_start_matches('/')), phase, labels })

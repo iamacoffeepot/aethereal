@@ -8,12 +8,12 @@ mod tests;
 
 use super::error::Unsendable;
 use super::media::Media;
-use super::wire::{List, write_millis};
+use super::wire::Millis;
 use super::{DEFAULT_HOST, DEFAULT_PATH, DEFAULT_PORT};
 use crate::{CachePolicy, LlmTurnInput, ReasoningEffort, ThinkingConfig, ToolChoice};
-use aethereal_data::{Str, text, write_json_string};
+use aethereal_data::{JsonObject, Str, text};
 use aethereal_mobius_effects::https::{HttpsHeader, HttpsMethod, HttpsRequest};
-use alloc::string::String;
+use alloc::vec::Vec;
 use options::Options;
 
 pub use options::TURN_FIELDS;
@@ -38,7 +38,7 @@ pub fn encode(input: &LlmTurnInput, media: &Media) -> Result<HttpsRequest, Unsen
         .at_port(port)
         .with_header(HttpsHeader::new(text!("content-type"), text!("application/json")))
         .with_header(HttpsHeader::new(text!("anthropic-version"), options.version))
-        .with_body(body.into_bytes());
+        .with_body(body);
     if let Some(beta) = options.beta {
         request = request.with_header(HttpsHeader::new(text!("anthropic-beta"), beta));
     }
@@ -72,111 +72,110 @@ const fn effort_level(effort: ReasoningEffort) -> &'static str {
 }
 
 /// The request's body: the turn as JSON, its members in a fixed order, then the options passed on.
-fn body(input: &LlmTurnInput, media: &Media, options: &Options) -> Result<String, Unsendable> {
+fn body(input: &LlmTurnInput, media: &Media, options: &Options) -> Result<Vec<u8>, Unsendable> {
     let cache = cache_control(input.cache_policy);
-    let mut out = String::new();
-    let mut body = List::object(&mut out);
-    body.string("model", &input.model);
-    body.integer("max_tokens", input.max_tokens);
 
-    // The system prompt and the tools hold the prefix every turn shares, so each ends at a breakpoint.
-    if !input.system.is_empty() {
-        let mut system = List::array(body.member("system"));
-        let mut text = List::object(system.element());
-        text.string("type", "text");
-        text.string("text", &input.system);
-        if let Some(control) = cache {
-            text.raw("cache_control", control);
+    JsonObject::try_build_bytes(|body| {
+        body.text("model", &input.model).number("max_tokens", input.max_tokens);
+
+        // The system prompt and the tools hold the prefix every turn shares, so each ends at a breakpoint.
+        if !input.system.is_empty() {
+            body.array("system", |system| {
+                system.object(|text| {
+                    text.text("type", "text").text("text", &input.system);
+                    if let Some(control) = cache {
+                        text.raw("cache_control", control);
+                    }
+                });
+            });
         }
-        text.close();
-        system.close();
-    }
 
-    if !input.tools.is_empty() {
-        let mut tools = List::array(body.member("tools"));
-        let last = input.tools.len() - 1;
-        for (at, tool) in input.tools.iter().enumerate() {
-            let mut declared = List::object(tools.element());
-            declared.string("name", &tool.name);
-            declared.string("description", &tool.description);
-            declared.raw("input_schema", tool.input_schema.as_str());
-            if let Some(control) = cache.filter(|_| at == last) {
-                declared.raw("cache_control", control);
+        if !input.tools.is_empty() {
+            let last = input.tools.len() - 1;
+            body.array("tools", |tools| {
+                for (at, tool) in input.tools.iter().enumerate() {
+                    tools.object(|declared| {
+                        declared
+                            .text("name", &tool.name)
+                            .text("description", &tool.description)
+                            .json("input_schema", &tool.input_schema);
+                        if let Some(control) = cache.filter(|_| at == last) {
+                            declared.raw("cache_control", control);
+                        }
+                    });
+                }
+            });
+            let (choice, named) = match &input.tool_choice {
+                ToolChoice::Auto => ("auto", None),
+                ToolChoice::Any => ("any", None),
+                ToolChoice::None => ("none", None),
+                ToolChoice::Required(name) => ("tool", Some(name)),
+            };
+            body.object("tool_choice", |object| {
+                object.text("type", choice);
+                if let Some(name) = named {
+                    object.text("name", name);
+                }
+            });
+        }
+
+        let breakpoint = cache.and_then(|control| Some((messages::breakpoint(&input.messages)?, control)));
+        body.try_array("messages", |array| messages::write(&input.messages, breakpoint, media, array))?;
+
+        match input.thinking {
+            ThinkingConfig::Off => {}
+            ThinkingConfig::Budget { budget_tokens } => {
+                body.object("thinking", |thinking| {
+                    thinking.text("type", "enabled").number("budget_tokens", budget_tokens);
+                });
             }
-            declared.close();
-        }
-        tools.close();
-
-        let mut choice = List::object(body.member("tool_choice"));
-        match &input.tool_choice {
-            ToolChoice::Auto => choice.string("type", "auto"),
-            ToolChoice::Any => choice.string("type", "any"),
-            ToolChoice::None => choice.string("type", "none"),
-            ToolChoice::Required(name) => {
-                choice.string("type", "tool");
-                choice.string("name", name);
+            ThinkingConfig::Effort(_) => {
+                body.raw("thinking", r#"{"type":"adaptive"}"#);
             }
         }
-        choice.close();
-    }
 
-    let breakpoint = cache.and_then(|control| Some((messages::breakpoint(&input.messages)?, control)));
-    messages::write(&input.messages, breakpoint, media, body.member("messages"))?;
-
-    match input.thinking {
-        ThinkingConfig::Off => {}
-        ThinkingConfig::Budget { budget_tokens } => {
-            let mut thinking = List::object(body.member("thinking"));
-            thinking.string("type", "enabled");
-            thinking.integer("budget_tokens", budget_tokens);
-            thinking.close();
+        // Effort and a structured answer's format share one `output_config`.
+        let effort = match input.thinking {
+            ThinkingConfig::Effort(effort) => Some(effort_level(effort)),
+            ThinkingConfig::Off | ThinkingConfig::Budget { .. } => None,
+        };
+        let has_effort = effort.is_some();
+        let has_schema = input.output_schema.is_some();
+        if has_effort || has_schema {
+            body.object("output_config", |config| {
+                if let Some(effort) = effort {
+                    config.text("effort", effort);
+                }
+                if let Some(schema) = &input.output_schema {
+                    config.object("format", |format| {
+                        format.text("type", "json_schema").json("schema", schema);
+                    });
+                }
+            });
         }
-        ThinkingConfig::Effort(_) => body.raw("thinking", r#"{"type":"adaptive"}"#),
-    }
 
-    // Effort and a structured answer's format share one `output_config`.
-    let effort = match input.thinking {
-        ThinkingConfig::Effort(effort) => Some(effort_level(effort)),
-        ThinkingConfig::Off | ThinkingConfig::Budget { .. } => None,
-    };
-    let has_effort = effort.is_some();
-    let has_schema = input.output_schema.is_some();
-    if has_effort || has_schema {
-        let mut config = List::object(body.member("output_config"));
-        if let Some(effort) = effort {
-            config.string("effort", effort);
+        // The API refuses sampling parameters beside reasoning, so they are sent only with none.
+        if input.thinking == ThinkingConfig::Off {
+            if let Some(temperature) = input.sampling.temperature_millis {
+                body.number("temperature", Millis(temperature));
+            }
+            if let Some(top_p) = input.sampling.top_p_millis {
+                body.number("top_p", Millis(top_p));
+            }
         }
-        if let Some(schema) = &input.output_schema {
-            let mut format = List::object(config.member("format"));
-            format.string("type", "json_schema");
-            format.raw("schema", schema.as_str());
-            format.close();
-        }
-        config.close();
-    }
 
-    // The API refuses sampling parameters beside reasoning, so they are sent only with none.
-    if input.thinking == ThinkingConfig::Off {
-        if let Some(temperature) = input.sampling.temperature_millis {
-            write_millis(temperature, body.member("temperature"));
+        if !input.sampling.stop_sequences.is_empty() {
+            body.array("stop_sequences", |stops| {
+                for stop in &input.sampling.stop_sequences {
+                    stops.text(stop);
+                }
+            });
         }
-        if let Some(top_p) = input.sampling.top_p_millis {
-            write_millis(top_p, body.member("top_p"));
+
+        for (name, json) in &options.passed {
+            body.json(name, json);
         }
-    }
 
-    if !input.sampling.stop_sequences.is_empty() {
-        let mut stops = List::array(body.member("stop_sequences"));
-        for stop in &input.sampling.stop_sequences {
-            write_json_string(stop, stops.element());
-        }
-        stops.close();
-    }
-
-    for (name, json) in &options.passed {
-        body.raw(name, json.as_str());
-    }
-    body.close();
-
-    Ok(out)
+        Ok(())
+    })
 }

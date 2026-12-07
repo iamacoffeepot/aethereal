@@ -4,6 +4,7 @@
 //! mail between actors stays bytes. Each shape has one JSON form,
 //! 64-bit integers are strings, and both walks follow the schema.
 
+mod build;
 mod compact;
 mod error;
 pub mod escape;
@@ -20,9 +21,12 @@ mod schema;
 mod text;
 mod to_json;
 pub mod tree;
+mod view;
 
+pub use build::{JsonArray, JsonObject};
 pub use error::{JsonError, JsonFault, JsonForm, JsonPath, JsonStep, TextFault};
 pub use from_json::{from_json, from_value, from_value_at};
 pub use schema::{is_object, json_schema, json_schema_at};
 pub use text::Json;
 pub use to_json::{to_json, to_json_at};
+pub use view::JsonView;
