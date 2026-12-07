@@ -1,0 +1,28 @@
+[package]
+name = "aethereal-guest-session-program"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "A bundle of programs the headless chassis's session tests run: the tree tools a session offers, and a provider that answers each turn as written, in place of a model (ADR-0068, ADR-0069)"
+
+# Built by the chassis's build script for wasm32, apart from the workspace, which excludes it.
+
+[lib]
+# A cdylib for the bundle, and an rlib so the host's tests can name its kinds and programs.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["bundle"]
+# Writes the bundle's section and exports. The reactors' bundle, which names the provider's kinds, builds without it,
+# as a module has one `aethereal_alloc`, its own (ADR-0065).
+bundle = []
+
+[dependencies]
+aethereal-data = { path = "../../../aethereal-data", features = ["json"] }
+aethereal-mobius-journal = { path = "../../../aethereal-mobius-journal", default-features = false }
+# The provider's turns, written in the session's vocabulary (ADR-0069).
+aethereal-mobius-llm = { path = "../../../aethereal-mobius-llm" }
+aethereal-mobius-program = { path = "../../../aethereal-mobius-program", default-features = false, features = ["guest"] }
+# The tree tools, as the sessions offer them (ADR-0068, §6).
+aethereal-mobius-tree = { path = "../../../aethereal-mobius-tree", features = ["programs"] }

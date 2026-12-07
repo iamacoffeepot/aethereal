@@ -21,6 +21,7 @@ mod jobs;
 #[cfg(not(target_arch = "wasm32"))]
 mod journal;
 mod link;
+mod mobius;
 pub mod native;
 mod pool;
 mod processes;

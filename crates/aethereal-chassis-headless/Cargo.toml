@@ -18,11 +18,16 @@ aethereal-data = { path = "../aethereal-data" }
 aethereal-mobius-effects = { path = "../aethereal-mobius-effects" }
 aethereal-files = { path = "../aethereal-files" }
 aethereal-mobius-journal = { path = "../aethereal-mobius-journal" }
+# The peer session driver, begun with the system's randomness its bridge's bearers are drawn from (ADR-0070).
+aethereal-mobius-acp = { path = "../aethereal-mobius-acp" }
 aethereal-link = { path = "../aethereal-link" }
 aethereal-pace = { path = "../aethereal-pace" }
 aethereal-process = { path = "../aethereal-process" }
 aethereal-mobius-program = { path = "../aethereal-mobius-program" }
 aethereal-mobius-reactor = { path = "../aethereal-mobius-reactor" }
+# The tree's programs, which the session guests the build script builds are made of: a change to them rebuilds the
+# chassis, as its nested guests do (ADR-0068).
+aethereal-mobius-tree = { path = "../aethereal-mobius-tree" }
 aethereal-secrets = { path = "../aethereal-secrets" }
 aethereal-sessions = { path = "../aethereal-sessions" }
 aethereal-store = { path = "../aethereal-store" }
@@ -73,6 +78,11 @@ aethereal-guest-program = { path = "guests/program" }
 # script.
 aethereal-guest-reactor = { path = "guests/reactor" }
 aethereal-guest-view = { path = "guests/view" }
+# The bundles the peer session driver's tests run beside it: the tree tools and a scripted provider, the session's view,
+# and the session's reactor with a workflow over it; their modules are built for wasm32 by the build script.
+aethereal-guest-session-program = { path = "guests/session-program" }
+aethereal-guest-session-reactor = { path = "guests/session-reactor" }
+aethereal-guest-session-view = { path = "guests/session-view" }
 aethereal-chassis-headless = { path = ".", features = ["harness"] }
 # The handler of programs' HTTPS effect runs beside the driver in the TLS tests (ADR-0064, ADR-0067).
 aethereal-mobius-effects = { path = "../aethereal-mobius-effects", features = ["https"] }
@@ -82,6 +92,9 @@ aethereal-http = { path = "../aethereal-http" }
 aethereal-library = { path = "../aethereal-library", features = ["tools"] }
 aethereal-link = { path = "../aethereal-link", features = ["tools"] }
 aethereal-mcp = { path = "../aethereal-mcp" }
+# The sessions the peer driver runs, and the tree tools they offer, run as programs (ADR-0068, ADR-0069).
+aethereal-mobius-llm = { path = "../aethereal-mobius-llm" }
+aethereal-mobius-tree = { path = "../aethereal-mobius-tree", features = ["programs"] }
 aethereal-sessions = { path = "../aethereal-sessions", features = ["tools"] }
 aethereal-store = { path = "../aethereal-store", features = ["tools"] }
 aethereal-tools = { path = "../aethereal-tools" }

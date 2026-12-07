@@ -1,0 +1,444 @@
+//! A session's worker, [`AcpSession`]: it runs one session's prompts through its agent, keeping its connection across
+//! the session's turns, and answers the calls the agent makes of the session's tools, which it offers `Mcp` in its
+//! session's scope, by running their programs through the driver, recording each in the journal (ADR-0070).
+
+mod calls;
+mod link;
+mod prompt;
+
+use crate::lane::{Commit, Landed, Lane};
+use crate::locks::SlotLocks;
+use crate::mail::{Registered, RunEnded, RunOutcome, RunPrompt, StopSession, Undriven};
+use crate::root::Appending;
+use crate::{AcpSessions, AcpSessionsSettings};
+use aethereal_acp::protocol::{
+    AcpStopReason, AgentCapabilities, AuthMethod, Initialized, McpServer, PromptContent, Prompted,
+    SessionOpened as AcpSessionOpened,
+};
+use aethereal_acp::{Acp, AcpConnection, AcpEvent, Opened};
+use aethereal_actor::{ActorRef, Answered, Beginning, Drawn, Fault, Held, Level, Reply, Turn, actor, path};
+use aethereal_data::{Bound, Plain, Str, text};
+use aethereal_mcp::Mcp;
+use aethereal_mobius_journal::{Append, Appended, ArtifactRead, Blob, ErasedRef, Journal, Ref, Seq};
+use aethereal_mobius_llm::{
+    AcpDriver, SessionDriver, SessionOpened, SlotDecl, SlotName, ToolDeclaration, ToolName, UserPrompted,
+};
+use aethereal_mobius_program::{BundleDescribed, Driver, ProgramManifest, ProgramRef};
+use aethereal_tools::{Call, Called, Offered, ToolScope};
+use calls::Pending;
+use core::mem;
+use std::collections::BTreeMap;
+
+/// What a session's worker is made from: its key beneath the root, the root, the scope the root minted for its tools,
+/// the session as it was opened and its slots as they stand, and the peer driver's settings.
+#[derive(Debug, Bound)]
+#[kind(name = "mobius.acp.worker_config")]
+pub struct WorkerConfig {
+    pub key: u64,
+    pub root: ActorRef<AcpSessions>,
+    pub scope: ToolScope,
+    pub opened: SessionOpened,
+    pub slots: BTreeMap<SlotName, SlotDecl>,
+    pub settings: AcpSessionsSettings,
+}
+
+/// The session's tools, as their bundles declare them.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+enum Toolbox {
+    /// Not yet asked for.
+    Unread,
+    /// Each bundle's manifest asked of the driver: those read so far, and how many are still out.
+    Reading { programs: BTreeMap<ProgramRef, ProgramManifest>, left: u32 },
+    /// Every offer checked against its program's manifest, and declared.
+    Ready { manifests: BTreeMap<ProgramRef, ProgramManifest>, declarations: Vec<ToolDeclaration> },
+}
+
+/// Where the session's connection to its agent stands.
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+enum Link {
+    /// None: one is made for the next prompt.
+    Closed,
+    /// Its bearer is being drawn from the host's randomness.
+    Drawing,
+    /// Its bearer, `bearer`, is registered with the root, which answers where the stack its tools are served on
+    /// listens.
+    Registering { bearer: Str },
+    /// The session's tools are offered to `Mcp` in its scope, to be told the agent at `url` with `bearer` once held.
+    Offering { url: Str, bearer: Str },
+    /// The ACP capability starts the agent, to be told of `servers`: the session's tools, or none when it offers none.
+    Opening { servers: Vec<McpServer> },
+    /// The agent initializes.
+    Initializing { servers: Vec<McpServer>, connection: ActorRef<AcpConnection> },
+    /// The agent opens its session.
+    Joining {
+        connection: ActorRef<AcpConnection>,
+        capabilities: AgentCapabilities,
+        methods: Vec<AuthMethod>,
+        /// Whether the agent's session is new, not one it loaded, and so has not yet been told the system prompt.
+        fresh: bool,
+    },
+    /// The agent's session `external` is open; `fresh` while it is a new one that has been sent no prompt yet.
+    Ready { connection: ActorRef<AcpConnection>, external: Str, capabilities: AgentCapabilities, fresh: bool },
+}
+
+impl Link {
+    /// The agent's connection, once there is one.
+    const fn connection(&self) -> Option<ActorRef<AcpConnection>> {
+        match self {
+            Self::Initializing { connection, .. }
+            | Self::Joining { connection, .. }
+            | Self::Ready { connection, .. } => Some(*connection),
+            Self::Closed | Self::Drawing | Self::Registering { .. } | Self::Offering { .. } | Self::Opening { .. } => {
+                None
+            }
+        }
+    }
+}
+
+/// One attachment of a prompt, read from the journal.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+enum Attachment {
+    /// Its blob is being read; its MIME type is `mime_type`.
+    Reading { mime_type: Str },
+    /// Read, as the agent is sent it.
+    Read(PromptContent),
+}
+
+/// Where the session's prompt stands.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+enum Turning {
+    /// No prompt runs.
+    Idle,
+    /// The prompt of the entry `trigger` waits for the session's tools, its agent, and its attachments.
+    Starting { trigger: Seq, prompted: UserPrompted, attachments: Vec<Attachment> },
+    /// The prompt runs: what the agent has said of it so far.
+    Running { trigger: Seq, chunks: Vec<Str> },
+    /// The agent ended the prompt, as `stop` says, and the calls it made settle before it is recorded.
+    Finishing { trigger: Seq, stop: AcpStopReason, chunks: Vec<Str> },
+    /// The session ended, cancelled or faulted: the worker ends once what it appends has committed.
+    Ending,
+}
+
+impl Turning {
+    /// The entry the running prompt began at: none when no prompt runs.
+    const fn trigger(&self) -> Option<Seq> {
+        match self {
+            Self::Starting { trigger, .. } | Self::Running { trigger, .. } | Self::Finishing { trigger, .. } => {
+                Some(*trigger)
+            }
+            Self::Idle | Self::Ending => None,
+        }
+    }
+}
+
+/// What the worker keeps for a bundle's manifest it asked the driver for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "mobius.acp.describing")]
+pub struct Describing {
+    bundle: Ref<Blob>,
+}
+
+/// What the worker keeps for its bearer's draw: nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "mobius.acp.minting")]
+pub struct Minting;
+
+/// What the worker keeps for its registration with the root: nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "mobius.acp.registering")]
+pub struct Registering;
+
+/// What the worker keeps for its offer of the session's tools to `Mcp`: nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "mobius.acp.offering")]
+pub struct Offering;
+
+/// What the worker keeps for its ask of the ACP capability, and of the agent: which step it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "mobius.acp.linking")]
+pub struct Linking;
+
+/// What the worker keeps for a read of an artifact: an attachment of the prompt, or a call's result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "mobius.acp.fetching")]
+pub enum Fetching {
+    /// The prompt's attachment at `index`.
+    Attachment { index: u32 },
+    /// The result `result` of the call `call`, whose run ended at `at`.
+    Result { call: u64, at: Seq, result: ErasedRef },
+}
+
+/// One session an external agent drives, beneath [`AcpSessions`], keyed by the root's count (ADR-0070).
+///
+/// On its session's first prompt it reads its tools' manifests through the driver and checks each offer against its
+/// program's, draws its bearer and registers it with the root, offers the tools to `Mcp` in the scope the root minted
+/// for it, each by the JSON Schema of its arguments, starts the session's agent by its profile through the ACP
+/// capability, initializes it, and opens the agent's session, told of the stack the tools are served on as its MCP
+/// server `mobius`; a session that offers no tools is told of no server, and draws no bearer. Later prompts reuse the
+/// agent and its session. It then sends the prompt, with the session's system prompt ahead of the first, and the
+/// prompt's image attachments read from the journal in Base64. As the agent runs, it gathers the agent's message,
+/// tells the root every update and stderr line for the session's subscribers, answers the agent's permission requests
+/// by the settings' policy, and answers each [`Call`] `Mcp` forwards from the agent by running the tool's program
+/// through the driver, each slot written by one call at a time, recording each as `ToolCallSettled`. Once the agent
+/// ends the prompt and its calls have settled, it records `TurnCompleted`; when anything fails, `SessionFaulted`, and
+/// it ends, and `Mcp` drops its tools.
+#[derive(Bound)]
+#[kind(name = "mobius.acp.session")]
+pub struct AcpSession {
+    key: u64,
+    root: ActorRef<AcpSessions>,
+    scope: ToolScope,
+    opened: SessionOpened,
+    agent: AcpDriver,
+    settings: AcpSessionsSettings,
+    slots: BTreeMap<SlotName, SlotDecl>,
+    toolbox: Toolbox,
+    link: Link,
+    turning: Turning,
+    calls: BTreeMap<u64, Pending>,
+    locks: SlotLocks,
+    /// The ends of runs told before their requests' appends were answered.
+    early: BTreeMap<Seq, RunOutcome>,
+    lane: Lane,
+    next: u64,
+}
+
+#[actor(key = u64, parent = AcpSessions, depends(Journal, Driver, Acp, Mcp))]
+impl AcpSession {
+    fn begin(config: WorkerConfig, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let SessionDriver::Acp(agent) = config.opened.driver.clone() else {
+            return Err(Fault::new(&Undriven { session: config.opened.session })?);
+        };
+
+        Ok(Self {
+            key: config.key,
+            root: config.root,
+            scope: config.scope,
+            opened: config.opened,
+            agent,
+            settings: config.settings,
+            slots: config.slots,
+            toolbox: Toolbox::Unread,
+            link: Link::Closed,
+            turning: Turning::Idle,
+            calls: BTreeMap::new(),
+            locks: SlotLocks::default(),
+            early: BTreeMap::new(),
+            lane: Lane::default(),
+            next: 0,
+        })
+    }
+
+    /// Runs the prompt its session took.
+    #[tell]
+    fn run_prompt(&mut self, run: RunPrompt, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.start_prompt(run, turn)
+    }
+
+    /// The session was cancelled.
+    #[tell]
+    fn stop_session(&mut self, _: StopSession, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.stop(turn)
+    }
+
+    /// A run a call requested ended.
+    #[tell]
+    fn run_ended(&mut self, ended: RunEnded, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.take_run_end(ended, turn)
+    }
+
+    /// The agent calls a tool of the session's, forwarded by `Mcp`.
+    #[request]
+    fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        self.take_call(&call, turn)
+    }
+
+    /// What the agent says and asks as it runs, from its connection.
+    #[tell]
+    fn event(&mut self, event: AcpEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.take_event(event, turn)
+    }
+
+    /// A bundle's manifest, read by the driver.
+    #[answer]
+    fn described(
+        &mut self,
+        (answered, Describing { bundle }): (Answered<BundleDescribed>, Describing),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.take_manifest(bundle, answered, turn)
+    }
+
+    /// The bearer drawn.
+    #[answer]
+    fn drawn(
+        &mut self,
+        (answered, Minting): (Answered<Drawn>, Minting),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.take_bearer(&answered, turn)
+    }
+
+    /// The root registered the bearer, or the stack serves nothing.
+    #[answer]
+    fn registered(
+        &mut self,
+        (answered, Registering): (Answered<Registered>, Registering),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.take_registration(answered, turn)
+    }
+
+    /// `Mcp` holds the session's tools, or refused them.
+    #[answer]
+    fn offered(
+        &mut self,
+        (answered, Offering): (Answered<Offered>, Offering),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.take_offered(&answered, turn)
+    }
+
+    /// The agent's connection opened, or did not.
+    #[answer]
+    fn opened(
+        &mut self,
+        (answered, Linking): (Answered<Opened>, Linking),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.take_connection(answered, turn)
+    }
+
+    /// The agent initialized, or did not.
+    #[answer]
+    fn initialized(
+        &mut self,
+        (answered, Linking): (Answered<Initialized>, Linking),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.take_initialized(answered, turn)
+    }
+
+    /// The agent's session opened, or did not.
+    #[answer]
+    fn joined(
+        &mut self,
+        (answered, Linking): (Answered<AcpSessionOpened>, Linking),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.take_joined(answered, turn)
+    }
+
+    /// The agent ended the prompt, or the prompt failed.
+    #[answer]
+    fn prompted(
+        &mut self,
+        (answered, Linking): (Answered<Prompted>, Linking),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.take_prompted(answered, turn)
+    }
+
+    /// An artifact read: an attachment, or a call's result.
+    #[answer]
+    fn fetched(
+        &mut self,
+        (answered, fetching): (Answered<ArtifactRead>, Fetching),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        match fetching {
+            Fetching::Attachment { index } => self.take_attachment(index, answered, turn),
+            Fetching::Result { call, at, result } => self.take_result(call, at, result, answered, turn),
+        }
+    }
+
+    /// An append of the worker's was answered.
+    #[answer]
+    fn appended(
+        &mut self,
+        (answered, Appending): (Answered<Appended>, Appending),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let appended = match answered {
+            Answered::Yes(appended) => appended,
+            Answered::No(unanswered) => {
+                turn.log(Level::Error, format_args!("the journal did not answer an append: {unanswered:?}"));
+                Appended::Failed
+            }
+        };
+        match self.lane.landed(appended) {
+            Landed::Committed { commit, first } => self.committed(commit, first, turn)?,
+            Landed::Refused { commit, appended } => self.refused(commit, &appended, turn)?,
+            Landed::Retried | Landed::Unasked => {}
+        }
+
+        self.pump(turn)
+    }
+}
+
+impl AcpSession {
+    /// Queues the batch `batch` for `commit`, and sends the lane's next append.
+    fn record(
+        &mut self,
+        batch: &aethereal_mobius_journal::Batch,
+        commit: Commit,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.lane.push(aethereal_data::to_bytes(batch)?, commit);
+
+        self.pump(turn)
+    }
+
+    /// Sends the lane's next append when none is out; once the session is ending and nothing is left to append, ends.
+    fn pump(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some((expect_head, batch)) = self.lane.next() else {
+            if self.turning == Turning::Ending && self.lane.is_idle() {
+                turn.close();
+            }
+            return Ok(());
+        };
+        let Ok(batch) = turn.put(batch) else {
+            turn.log(Level::Error, "the engine had no room for the session's append");
+            return Ok(());
+        };
+        turn.to(path::<Journal>(())).ask(&Append { expect_head, batch }, &Appending)?;
+
+        Ok(())
+    }
+
+    /// An append committed, its first entry at `first`.
+    fn committed(&mut self, commit: Commit, first: Seq, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match commit {
+            Commit::Request { call } => self.requested(call, first, turn),
+            Commit::Settled { call } => self.settled(call, turn),
+            Commit::Recorded => Ok(()),
+        }
+    }
+
+    /// An append was refused: a call whose request or settlement the journal refused fails; anything else is logged.
+    fn refused(&mut self, commit: Commit, appended: &Appended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.log(Level::Error, format_args!("the journal refused the session's append: {appended:?}"));
+        match commit {
+            Commit::Request { call } | Commit::Settled { call } => {
+                self.answer_call(call, text!("the journal refused the call: {appended:?}"), true, turn)
+            }
+            Commit::Recorded => Ok(()),
+        }
+    }
+
+    /// The tools the session offers, by name.
+    fn offered(&self) -> Vec<ToolName> {
+        self.opened.tools.iter().map(|offer| offer.tool_name.clone()).collect()
+    }
+
+    /// Refuses each held call with `text`, and forgets it: the session ends, and no call of it settles.
+    fn drop_calls(&mut self, text: &Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        for (_, call) in mem::take(&mut self.calls) {
+            let held: Held<Called> = call.into_held();
+            turn.answer(held, &Called::Refused(text.clone()))?;
+        }
+        self.locks = SlotLocks::default();
+
+        Ok(())
+    }
+}
