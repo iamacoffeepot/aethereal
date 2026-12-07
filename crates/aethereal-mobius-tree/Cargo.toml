@@ -23,6 +23,10 @@ aethereal-tcp = { path = "../aethereal-tcp", optional = true }
 aethereal-mobius-program = { path = "../aethereal-mobius-program", default-features = false, optional = true }
 
 [features]
+# Pure-Mobius compressed directory tree snapshots (`TreeArchive`), without `std` or Git.
+archive = ["dep:miniz_oxide"]
+# Host filesystem snapshotting and materialization for `TreeArchive`.
+archive-fs = ["archive"]
 # The Git edge (ADR-0068): Git's object formats and hashing, in pure Rust, apart from the journal's own types.
 git = ["dep:miniz_oxide"]
 # Fetching from and pushing to Git remotes over Smart HTTP (ADR-0068, §5): the `git::remote` actors, over the HTTP

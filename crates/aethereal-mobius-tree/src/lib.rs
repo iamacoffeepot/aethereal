@@ -27,9 +27,11 @@
 #![forbid(unsafe_code)]
 
 extern crate alloc;
-#[cfg(test)]
+#[cfg(any(test, feature = "archive-fs"))]
 extern crate std;
 
+#[cfg(feature = "archive")]
+pub mod archive;
 mod commit;
 mod diff;
 mod edit;
@@ -37,6 +39,7 @@ mod error;
 #[cfg(feature = "git")]
 pub mod git;
 mod history;
+pub mod landing;
 mod navigate;
 mod node;
 #[cfg(feature = "programs")]
@@ -53,6 +56,7 @@ pub use diff::{TreeChange, diff};
 pub use edit::{Removed, move_entry, remove, write};
 pub use error::TreeError;
 pub use history::{commit_range, is_ancestor, merge_base};
+pub use landing::{LandedBlob, LandedHistory, Landing, LandingError, land, land_tree_and_commits};
 pub use navigate::{list, lookup};
 pub use node::Node;
 pub use store::{BlobRead, BlobWrite, CommitRead, CommitWrite, MemoryError, MemoryStore, TreeRead, TreeWrite};

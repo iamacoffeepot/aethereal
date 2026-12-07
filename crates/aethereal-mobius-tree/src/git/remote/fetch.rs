@@ -1,6 +1,5 @@
 //! `FetchRun`: one fetch, from the remote's advertisement to the journal's append (ADR-0068, §5).
 
-use super::landing::{Landing, land};
 use super::root::{FetchFinished, GitRemote, GitRemoteConfig};
 use super::run::{GitAppending, GitDialing, GitHeading, GitRequesting, GitStaging, Halt};
 use super::target::{check_reply, client_of, reply_of};
@@ -11,6 +10,7 @@ use crate::git::wire::{
     RefAdvertisement, Service, UploadCapabilities, UploadPackRequest, encode_upload_pack_request,
     parse_ref_advertisement, parse_upload_pack_response,
 };
+use crate::landing::{LandedBlob, Landing, land};
 use crate::{Commit, MemoryStore, Tree};
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Turn, actor, path};
 use aethereal_data::{Bound, Plain, Str, text, to_bytes};
@@ -283,7 +283,7 @@ impl FetchRun {
             return Self::head(imported, turn);
         }
 
-        for (blob, bytes) in blobs {
+        for LandedBlob { reference: blob, bytes } in blobs {
             let bytes = turn.put(bytes).map_err(|_| GitRemoteError::NoRoom)?;
             turn.to(path::<Journal>(())).ask(&Stage { payload: StagePayload::Bytes(bytes) }, &GitStaging { blob })?;
         }

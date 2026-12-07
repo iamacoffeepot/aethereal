@@ -11,6 +11,7 @@
 //!     [--rust <version>] [--tag <tag>]                       the image Claude sessions run in, built on Docker
 //! cargo xtask secrets <command> [<argument>...]             the host's secrets tool, `aethereal-secrets` (ADR-0067),
 //!                                                           run with every argument as given: `--help` lists them
+//! cargo xtask pack-release [--output <path>] [--check]      packs the workspace source tree as a genesis TreeArchive
 //! ```
 //!
 //! **A native-only tool** (ADR-0001): it runs cargo and serves files on the machine it is run on. A build for `wasm32`
@@ -34,6 +35,8 @@ mod failure;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod kind_names;
 #[cfg(not(target_arch = "wasm32"))]
+mod release;
+#[cfg(not(target_arch = "wasm32"))]
 mod secrets;
 #[cfg(not(target_arch = "wasm32"))]
 mod session_image;
@@ -51,6 +54,7 @@ fn main() -> ExitCode {
         args::Command::Affected(request) => affected::run(&request),
         args::Command::CreateSessionImage(request) => session_image::run(&request),
         args::Command::Secrets(args) => secrets::run(&args),
+        args::Command::PackRelease(request) => release::run(&request),
     });
     match ran {
         Ok(()) => ExitCode::SUCCESS,

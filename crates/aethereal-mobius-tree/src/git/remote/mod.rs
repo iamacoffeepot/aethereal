@@ -15,7 +15,6 @@
 
 mod error;
 mod fetch;
-mod landing;
 mod mail;
 mod push;
 mod root;

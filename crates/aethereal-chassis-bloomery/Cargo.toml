@@ -41,6 +41,7 @@ aethereal-mobius-effects = { path = "../aethereal-mobius-effects", features = ["
 aethereal-mobius-journal = { path = "../aethereal-mobius-journal" }
 aethereal-mobius-program = { path = "../aethereal-mobius-program" }
 aethereal-mobius-reactor = { path = "../aethereal-mobius-reactor" }
+aethereal-mobius-tree = { path = "../aethereal-mobius-tree", features = ["archive-fs"] }
 aethereal-pace = { path = "../aethereal-pace", features = ["tools"] }
 aethereal-render = { path = "../aethereal-render", features = ["tools"] }
 aethereal-secrets = { path = "../aethereal-secrets" }

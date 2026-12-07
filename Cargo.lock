@@ -82,6 +82,7 @@ dependencies = [
  "aethereal-mobius-journal",
  "aethereal-mobius-program",
  "aethereal-mobius-reactor",
+ "aethereal-mobius-tree",
  "aethereal-pace",
  "aethereal-render",
  "aethereal-secrets",
@@ -5460,6 +5461,7 @@ version = "0.1.0"
 dependencies = [
  "aethereal-data",
  "aethereal-files",
+ "aethereal-mobius-tree",
  "determinator",
  "guppy",
  "serde_json",

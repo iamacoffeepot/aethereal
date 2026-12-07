@@ -3,8 +3,10 @@
 use crate::affected;
 use crate::check::{Job, Tests};
 use crate::failure::Failure;
+use crate::release;
 use crate::session_image::{self, Base, Claude, Request, Tag};
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 /// The port `--serve` listens on when no `--port` names one.
 const DEFAULT_PORT: u16 = 8000;
@@ -14,7 +16,8 @@ const USAGE: &str = "usage: cargo xtask example <example> [--serve [--port <port
        cargo xtask affected [--base <ref>] [--github-output] [--run]
        cargo xtask create-session-image --claude <version | latest | stable> [--uid <uid>] [--gid <gid>]
            [--rust <version>] [--tag <tag>]
-       cargo xtask secrets <command> [<argument>...]";
+       cargo xtask secrets <command> [<argument>...]
+       cargo xtask pack-release [--output <path>] [--check]";
 
 /// What the command line asks for.
 pub enum Command {
@@ -28,6 +31,8 @@ pub enum Command {
     CreateSessionImage(Request),
     /// The host's secrets tool, run with these arguments as given (ADR-0067).
     Secrets(Vec<String>),
+    /// Packs the workspace source tree as a deterministic genesis `TreeArchive`.
+    PackRelease(release::Request),
 }
 
 /// Whether a built example's page is served, and on which port of localhost.
@@ -46,6 +51,7 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, Failure>
         Some("affected") => affected(args),
         Some("create-session-image") => create_session_image(args),
         Some("secrets") => Ok(Command::Secrets(args.collect())),
+        Some("pack-release") => pack_release(args),
         _ => Err(Failure::usage(USAGE)),
     }
 }
@@ -154,6 +160,23 @@ fn id(value: &str) -> Result<u32, Failure> {
     value.parse().map_err(|_| Failure::usage(format_args!("refused id={value}: a uid or gid is a number\n{USAGE}")))
 }
 
+fn pack_release(mut args: impl Iterator<Item = String>) -> Result<Command, Failure> {
+    let mut output = None;
+    let mut check = false;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--output" => {
+                let path = args.next().ok_or_else(|| Failure::usage(USAGE))?;
+                output = Some(PathBuf::from(path));
+            }
+            "--check" => check = true,
+            _ => return Err(Failure::usage(USAGE)),
+        }
+    }
+
+    Ok(Command::PackRelease(release::Request { output, check }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,5 +205,23 @@ mod tests {
             };
             assert_eq!(handed, forwarded, "{args:?}");
         }
+    }
+
+    #[test]
+    fn pack_release_parses_flags() {
+        let Command::PackRelease(req) = parsed(&["pack-release"]) else {
+            panic!("pack-release parses");
+        };
+        assert_eq!(req.output, None);
+        assert!(!req.check);
+
+        let Command::PackRelease(req) = parsed(&["pack-release", "--output", "out/source.pack", "--check"]) else {
+            panic!("pack-release with flags parses");
+        };
+        assert_eq!(req.output, Some(PathBuf::from("out/source.pack")));
+        assert!(req.check);
+
+        assert!(parse(["pack-release", "--output"].into_iter().map(str::to_owned)).is_err());
+        assert!(parse(["pack-release", "--unknown"].into_iter().map(str::to_owned)).is_err());
     }
 }
