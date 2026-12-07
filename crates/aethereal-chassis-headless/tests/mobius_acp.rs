@@ -658,15 +658,11 @@ fn events<K: Kind + Decode<Journaled>>(entries: &[Entry]) -> Vec<(Seq, Cause, K)
 
 /// The log, once `done` holds of it, the harness stepping the host until it does or the wait is spent.
 fn logged(harness: &mut Harness<Headless>, mut done: impl FnMut(&[Entry]) -> bool) -> Result<Vec<Entry>, Unheard> {
-    let mut read: Result<Vec<Entry>, Unheard> = Ok(Vec::new());
-    waiting::until(BUDGET, || {
-        harness.step();
-        read = log(harness);
+    harness.wait_until(|harness| {
+        let entries = log(harness)?;
 
-        read.as_deref().is_ok_and(&mut done)
-    });
-
-    read
+        Ok(done(&entries).then_some(entries))
+    })
 }
 
 /// The artifact `reference` names, as the journal keeps it.
@@ -882,16 +878,8 @@ fn view_state(
     harness: &mut Harness<Headless>,
     name: &str,
     mut done: impl FnMut(&SessionState) -> bool,
-) -> Result<Option<SessionState>, Unheard> {
-    let mut state = Ok(None);
-    waiting::until(BUDGET, || {
-        harness.step();
-        state = queried_state(harness, name);
-
-        matches!(&state, Ok(Some(state)) if done(state))
-    });
-
-    state
+) -> Result<SessionState, Unheard> {
+    harness.wait_until(|harness| Ok(queried_state(harness, name)?.filter(&mut done)))
 }
 
 /// The state of the session `name`, as the session's view answers it now: none while it does not answer one.
@@ -1004,9 +992,6 @@ fn a_session_an_agent_drives_records_what_one_a_program_drives_does_and_its_work
     assert_eq!(moved, vec![expected, expected], "the workflow moved its head on each prompt's end");
     let api_state = view_state(&mut harness, "api", |state| state.status() == SessionStatus::Idle)?;
     let peer_state = view_state(&mut harness, "peer", |state| state.status() == SessionStatus::Idle)?;
-    let (Some(api_state), Some(peer_state)) = (api_state, peer_state) else {
-        panic!("the session's view answers both sessions");
-    };
     assert_eq!(peer_state.filled_slots(), api_state.filled_slots());
     assert_eq!(peer_state.status(), SessionStatus::Idle);
 

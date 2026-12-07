@@ -106,14 +106,17 @@ struct Napped;
 #[kind(name = "aether.test.waking")]
 struct Waking(Held<Napped>);
 
+/// It keeps how many of its naps have woken, for a test that reads its state rather than its answer.
 #[derive(Bound)]
 #[kind(name = "aether.test.sleeper")]
-struct Sleeper;
+struct Sleeper {
+    woken: u64,
+}
 
 #[actor]
 impl Sleeper {
     fn begin(_: NothingKept) -> Result<Self, Fault> {
-        Ok(Self)
+        Ok(Self { woken: 0 })
     }
 
     #[request]
@@ -126,6 +129,7 @@ impl Sleeper {
 
     #[answer]
     fn woke(&mut self, (_, Waking(held)): (Answered<Slept>, Waking), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.woken += 1;
         turn.answer(held, &Napped)?;
 
         Ok(())
@@ -161,6 +165,31 @@ fn headless_harness_respects_configured_budget_and_wakes_from_idle_park() -> Res
     harness.set_budget(Budget::Unlimited);
     let quick = harness.ask(sleeper, &Nap { millis: 30 })?;
     assert_eq!(harness.answer(quick)?, Answered::Yes(Napped));
+
+    Ok(())
+}
+
+#[test]
+fn waiting_until_a_state_holds_parks_while_the_engine_waits_on_a_job() -> Result<(), Unheard> {
+    // Catches `Harness::wait_until` over a real-time host checking again and again while the engine is idle on a
+    // `Sleep` job, rather than parking on its waker until the job wakes it. A spinning wait checks thousands of times
+    // in 50 milliseconds; a parked one checks before the nap starts, once it is idle, and once the nap has woken, with
+    // room for the thread's spurious wakes.
+    let mut harness = Harness::of(Headless::program().root::<Sleeper>())?;
+    let sleeper = harness.root::<Sleeper>();
+    let napping = harness.ask(sleeper, &Nap { millis: 50 })?;
+    let mut checks = 0;
+
+    let woken = harness.wait_until(|harness| {
+        checks += 1;
+        let woken = harness.state(sleeper)?.woken;
+
+        Ok((woken > 0).then_some(woken))
+    })?;
+
+    assert_eq!(woken, 1);
+    assert!(checks <= 16, "checked {checks} times while the engine waited on its job");
+    assert_eq!(harness.answer(napping)?, Answered::Yes(Napped));
 
     Ok(())
 }

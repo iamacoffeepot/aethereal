@@ -657,26 +657,65 @@ impl<H: Steps> Harness<H> {
             if let Some(at) = self.queue.iter().position(&is_it) {
                 return Ok(at);
             }
-            let remaining = match self.budget {
-                Budget::Steps(most) if spent.steps >= most => {
+            self.step_waiting(spent, wanted)?;
+        }
+    }
+
+    /// Steps until `check` answers with a value, and answers with it: for what a test reads by asking or from state,
+    /// such as a log that grows or a view that changes, rather than an arrival. `check` runs first, so a wait already
+    /// met spends no step, and again after each step; over a host whose own threads do work it parks on the engine's
+    /// waker while the engine is idle, rather than asking again and again. The budget covers the whole wait; under a
+    /// count of steps, the steps `check` takes in the verbs it calls are counted by those verbs, not by this wait.
+    ///
+    /// # Errors
+    ///
+    /// What `check` refused with, as soon as it does, and [`Unheard::Spent`] when the budget was spent first.
+    pub fn wait_until<T>(
+        &mut self,
+        mut check: impl FnMut(&mut Self) -> Result<Option<T>, Unheard>,
+    ) -> Result<T, Unheard> {
+        let mut spent = Waited::begun();
+        loop {
+            self.drain();
+            if let Some(value) = check(self)? {
+                return Ok(value);
+            }
+            self.step_waiting(&mut spent, any::type_name::<T>())?;
+        }
+    }
+
+    /// Runs one step of a wait for `wanted`, counted in `spent`, once the engine has work: over a host whose own
+    /// threads do work, an idle engine parks on its waker first. One step at a time, never until idle, so the waiter
+    /// looks between every two, and an engine that never goes idle cannot keep it from looking.
+    ///
+    /// # Errors
+    ///
+    /// [`Unheard::Spent`] when the budget is spent.
+    fn step_waiting(&mut self, spent: &mut Waited, wanted: &'static str) -> Result<(), Unheard> {
+        let remaining = match self.budget {
+            Budget::Steps(most) if spent.steps >= most => {
+                return Err(Unheard::Spent { wanted, steps: spent.steps, waiting: self.queue.len() });
+            }
+            Budget::Steps(_) | Budget::Unlimited => None,
+            Budget::Real(most) => {
+                let elapsed = spent.began.elapsed();
+                if elapsed >= most {
                     return Err(Unheard::Spent { wanted, steps: spent.steps, waiting: self.queue.len() });
                 }
-                Budget::Steps(_) | Budget::Unlimited => None,
-                Budget::Real(most) => {
-                    let elapsed = spent.began.elapsed();
-                    if elapsed >= most {
-                        return Err(Unheard::Spent { wanted, steps: spent.steps, waiting: self.queue.len() });
-                    }
-                    Some(most.saturating_sub(elapsed))
-                }
-            };
-            let waits_real_time = matches!(self.budget, Budget::Real(_) | Budget::Unlimited);
-            if waits_real_time && self.host.engine().is_idle() {
-                self.host.park_idle(remaining);
+                Some(most.saturating_sub(elapsed))
             }
-            self.host.run_step();
-            spent.steps += 1;
+        };
+
+        // A count of steps is a run the test alone moves, so nothing could wake an idle engine and the step is taken.
+        let waits_real_time = matches!(self.budget, Budget::Real(_) | Budget::Unlimited);
+        let is_idle = self.host.engine().is_idle();
+        if waits_real_time && is_idle {
+            self.host.park_idle(remaining);
         }
+        self.host.run_step();
+        spent.steps += 1;
+
+        Ok(())
     }
 
     /// Moves what has arrived into the queue.
