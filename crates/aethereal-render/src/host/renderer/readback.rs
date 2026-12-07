@@ -18,20 +18,74 @@ use crate::stats::GpuTimes;
 use crate::text::TextMade;
 use crate::texture::TextureFormat;
 use crate::timing::{TimeFrame, Timed, TimingRefused};
-use aethereal_actor::{Fault, Held, Level, ProtocolRef, Reply, Turn, path};
+use aethereal_actor::{Due, Fault, Held, Level, ProtocolRef, Reply, Time, Turn, path};
 use aethereal_data::{ActorId, Bound};
 use aethereal_window::{Window, WindowId};
+use core::mem;
 
 /// The reads, timings, texts, marks, and dispatches the renderer owes: those of the next frame, each read under the
 /// window it reads, those copied and waiting on their buffer's map, each under the read the buffer is kept by: pixels,
 /// storage's bytes, and timings; each new text whose glyphs are still to come, under its id; each mark whose field is
 /// being made; and the maker to tell of each dispatch that runs once and has not, under its id.
+/// Whether an owed frame read must be satisfied on the very next `Render` cycle or waits across undrawn cycles until
+/// drawn or its ADR-0041 deadline expires.
+#[derive(Bound, Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FrameWait {
+    /// Refused `Unshown` on the first `Render` cycle that does not draw this window.
+    ThisCycle,
+    /// Buffered across undrawn cycles until the window draws, is hidden/closed, or `held.due()` passes.
+    UntilDrawn,
+}
+
+/// A frame readback held by the renderer until a window draws or is refused.
+#[derive(Bound)]
+pub(super) struct OwedFrame {
+    pub(super) held: Held<Pixels>,
+    pub(super) wait: FrameWait,
+}
+
+/// Whether `held`'s ADR-0041 deadline has already passed at `now`.
+pub(super) fn is_expired(held: &Held<Pixels>, now: Time) -> bool {
+    matches!(held.due(), Due::Before(at) if at <= now)
+}
+
+/// Settles owed frame reads for windows that did not draw in a `Render` cycle at `now`: drops already-expired reads,
+/// keeps unexpired `UntilDrawn` reads buffered for a later cycle, and returns `ThisCycle` reads to refuse `Unshown`.
+pub(super) fn settle_undrawn_frames(owed: &mut Vec<(WindowId, OwedFrame)>, now: Time) -> Vec<Held<Pixels>> {
+    let mut refused = Vec::new();
+    let mut kept = Vec::new();
+    for (window, entry) in mem::take(owed) {
+        if is_expired(&entry.held, now) {
+            continue;
+        }
+        match entry.wait {
+            FrameWait::ThisCycle => refused.push(entry.held),
+            FrameWait::UntilDrawn => kept.push((window, entry)),
+        }
+    }
+    *owed = kept;
+
+    refused
+}
+
+/// Takes every unexpired owed frame read for `window` at `now`, dropping any whose ADR-0041 deadline has passed.
+pub(super) fn take_live_frames(
+    owed: &mut Vec<(WindowId, OwedFrame)>,
+    window: WindowId,
+    now: Time,
+) -> Vec<Held<Pixels>> {
+    owed_by(owed, window)
+        .into_iter()
+        .filter_map(|entry| (!is_expired(&entry.held, now)).then_some(entry.held))
+        .collect()
+}
+
 #[derive(Bound)]
 pub(super) struct Owed {
     pub(super) texts: Vec<(u64, Held<TextMade>)>,
     /// Each mark whose field is being made, by the number its ask was given, with the actor that asked for it.
     pub(super) marks: Vec<(u64, ActorId, Held<Marked>)>,
-    pub(super) frames: Vec<(WindowId, Held<Pixels>)>,
+    pub(super) frames: Vec<(WindowId, OwedFrame)>,
     pub(super) timings: Vec<Held<Timed>>,
     pub(super) reading: Vec<(u64, Held<Pixels>)>,
     pub(super) targets: Vec<(u64, Held<TargetPixels>)>,
@@ -84,23 +138,31 @@ impl Renderer {
         read: ReadBack,
         turn: &mut Turn<'_, Self>,
     ) -> Result<Reply<Pixels>, Fault> {
+        let now = turn.now();
         let gpu = turn.open(&mut self.state.gpu)?;
         let (device, queue) = (gpu.device().clone(), gpu.queue().clone());
         let kept = turn.open(&mut self.state.kept)?;
         let texture = match read.of {
             Readable::Texture(texture) => texture,
-            Readable::Frame(window) => match kept.windowed(window) {
-                None => return Ok(Reply::Now(Pixels::Refused(ReadRefused::Window))),
-                Some(windowed) if windowed.shown == Shown::Hidden => {
-                    return Ok(Reply::Now(Pixels::Refused(ReadRefused::Unshown)));
+            Readable::Frame(window) | Readable::NextFrame(window) => {
+                self.state.owed.frames.retain(|(_, entry)| !is_expired(&entry.held, now));
+                let wait = match read.of {
+                    Readable::Frame(_) => FrameWait::ThisCycle,
+                    Readable::NextFrame(_) => FrameWait::UntilDrawn,
+                    Readable::Texture(_) | Readable::Last(_) => unreachable!(),
+                };
+                match kept.windowed(window) {
+                    None => return Ok(Reply::Now(Pixels::Refused(ReadRefused::Window))),
+                    Some(windowed) if windowed.shown == Shown::Hidden => {
+                        return Ok(Reply::Now(Pixels::Refused(ReadRefused::Unshown)));
+                    }
+                    Some(_) => {
+                        let (held, later) = turn.hold();
+                        self.state.owed.frames.push((window, OwedFrame { held, wait }));
+                        return Ok(Reply::Later(later));
+                    }
                 }
-                Some(_) => {
-                    // Read when the window's next frame is drawn.
-                    let (held, later) = turn.hold();
-                    self.state.owed.frames.push((window, held));
-                    return Ok(Reply::Later(later));
-                }
-            },
+            }
             Readable::Last(window) => {
                 let last = match kept.windowed(window).map(|windowed| &windowed.last) {
                     None => Err(ReadRefused::Window),

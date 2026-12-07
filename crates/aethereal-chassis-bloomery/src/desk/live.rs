@@ -29,6 +29,10 @@ use core::mem;
 /// Maximum longer-side pixels requested when capturing an annotated viewport frame for the agent.
 const CAPTURE_LONGEST_PIXELS: u32 = 1280;
 
+/// ADR-0041 deadline on `Desk`'s `capture_frame` tool ask (3s — slightly above `CaptureTool`'s 2s wait cap so the
+/// tool's descriptive refusal arrives first, while guaranteeing a stalled tool never strands a submitted prompt).
+const CAPTURE_TIMEOUT_NANOS: u64 = 3_000_000_000;
+
 /// Context kept while asking `Tools` to run `capture_frame` for an annotated [`DeskRequested`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.desk.capture_tool")]
@@ -146,7 +150,8 @@ impl Desk {
                 input,
                 caller: Caller::Owner,
             };
-            turn.to(path::<Tools>(())).ask(&call, &DeskCaptureTool)?;
+            let due = aethereal_actor::Time::from_nanos(turn.now().nanos().saturating_add(CAPTURE_TIMEOUT_NANOS));
+            turn.to(path::<Tools>(())).within(due).ask(&call, &DeskCaptureTool)?;
             return Ok(());
         }
 
@@ -170,8 +175,14 @@ impl Desk {
             turn.to(path::<Journal>(())).ask(&StageArtifact { payload: StagePayload::Bytes(png) }, &DeskStageMedia)?;
             return Ok(());
         }
-        if let Answered::Yes(Called::Refused(why)) = answered {
-            turn.log(Level::Warn, format_args!("viewport markup capture refused: {why}"));
+        match answered {
+            Answered::Yes(Called::Refused(why)) => {
+                turn.log(Level::Warn, format_args!("viewport markup capture refused: {why}"));
+            }
+            Answered::No(why) => {
+                turn.log(Level::Warn, format_args!("viewport markup capture unanswered: {why:?}"));
+            }
+            Answered::Yes(Called::Output(_) | Called::Image { .. }) => {}
         }
 
         self.enqueue_request(requested, turn)

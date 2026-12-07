@@ -4,13 +4,17 @@
 pub mod encode;
 pub mod image;
 #[cfg(test)]
+mod pacer_tests;
+#[cfg(test)]
 mod tests;
 
 use crate::Renderer;
 use crate::readback::{Pixels, ReadBack, ReadRefused, Readable};
 use crate::spec::{Capture, Crop};
 use crate::texture::TextureFormat;
-use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
+use aethereal_actor::{
+    ActorRef, Answered, Anywhere, Due, Fault, Held, ProtocolRef, Reply, Time, Turn, Unanswered, actor, path,
+};
 use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text};
 use aethereal_pace::{Pace, PaceRead, Pacer, ReadPace};
 use aethereal_tools::{Call, Called, Tool, ToolSheet, Tooling};
@@ -20,6 +24,19 @@ use std::collections::BTreeMap;
 
 /// The most bytes reading an input may take: a window, a crop, and a size.
 const INPUT_BYTES: usize = 1024;
+
+/// Maximum time `capture_frame` waits under a running clock for the compositor to draw a frame before reporting
+/// `Unshown` (bounded below any tighter ADR-0041 caller deadline).
+pub const CAPTURE_WAIT_NANOS: u64 = 2_000_000_000;
+
+/// Effective ADR-0041 deadline for a live `Readable::NextFrame` read: the earlier of `caller` and `now + CAPTURE_WAIT_NANOS`.
+fn capture_due(caller: Due, now: Time) -> Due {
+    let capped = Time::from_nanos(now.nanos().saturating_add(CAPTURE_WAIT_NANOS));
+    match caller {
+        Due::Never => Due::Before(capped),
+        Due::Before(due) => Due::Before(due.min(capped)),
+    }
+}
 
 /// The crop of a capture or a clip that names `crop`: the whole frame when it names none.
 #[must_use]
@@ -66,6 +83,17 @@ pub struct Encoding {
 #[kind(name = "aether.render.capture_tool_config")]
 pub struct CaptureToolConfig;
 
+/// Which renderer readback mode a pending capture call is executing.
+#[derive(Bound, Clone, Copy, Debug, PartialEq, Eq)]
+enum CaptureRead {
+    /// Waiting on `Pacer::ReadPace`.
+    CheckingPace,
+    /// Waiting on `Readable::NextFrame` while the clock runs.
+    NextFrame,
+    /// Reading `Readable::Last` while the clock is held.
+    Last,
+}
+
 /// A call waiting on its frame: of `window`, to cut by `crop` and send at most `longest` across.
 #[derive(Bound)]
 struct Asked {
@@ -73,6 +101,7 @@ struct Asked {
     window: WindowId,
     crop: Crop,
     longest: u32,
+    read: CaptureRead,
 }
 
 /// A call waiting on its image, and the text the agent reads beside it.
@@ -117,7 +146,8 @@ impl CaptureTool {
         self.next += 1;
         turn.to(path::<Pacer>(())).ask(&ReadPace, &PaceReading { number })?;
         let crop = crop_or_whole(capture.crop);
-        self.reading.insert(number, Asked { held, window: capture.window, crop, longest });
+        self.reading
+            .insert(number, Asked { held, window: capture.window, crop, longest, read: CaptureRead::CheckingPace });
 
         Ok(Reply::Later(later))
     }
@@ -130,14 +160,27 @@ impl CaptureTool {
         (answered, PaceReading { number }): (Answered<PaceRead>, PaceReading),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(asked) = self.reading.get(&number) else {
+        if matches!(answered, Answered::No(Unanswered::Expired)) {
+            if let Some(asked) = self.reading.remove(&number) {
+                turn.answer(asked.held, &refused(text!("the capture request expired")))?;
+            }
+            return Ok(());
+        }
+        let Some(asked) = self.reading.get_mut(&number) else {
             return Ok(());
         };
-        let of = match answered {
-            Answered::Yes(PaceRead { pace: Pace::Held }) => Readable::Last(asked.window),
-            Answered::Yes(PaceRead { pace: Pace::Real }) | Answered::No(_) => Readable::Frame(asked.window),
+        let caller_due = asked.held.due();
+        let (of, due) = match answered {
+            Answered::Yes(PaceRead { pace: Pace::Held }) => {
+                asked.read = CaptureRead::Last;
+                (Readable::Last(asked.window), caller_due)
+            }
+            Answered::Yes(PaceRead { pace: Pace::Real }) | Answered::No(_) => {
+                asked.read = CaptureRead::NextFrame;
+                (Readable::NextFrame(asked.window), capture_due(caller_due, turn.now()))
+            }
         };
-        turn.to(path::<Renderer>(())).ask(&ReadBack { of }, &Reading { number })?;
+        turn.to(path::<Renderer>(())).within(due).ask(&ReadBack { of }, &Reading { number })?;
 
         Ok(())
     }
@@ -148,13 +191,17 @@ impl CaptureTool {
         (answered, Reading { number }): (Answered<Pixels>, Reading),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(Asked { held, crop, longest, .. }) = self.reading.remove(&number) else {
+        let Some(Asked { held, crop, longest, read, .. }) = self.reading.remove(&number) else {
             return Ok(());
         };
         let (width, height, format, pixels) = match answered {
             Answered::Yes(Pixels::Read { width, height, format, pixels }) => (width, height, format, pixels),
             Answered::Yes(Pixels::Refused(why)) => {
                 turn.answer(held, &refused(Str::from_static(unread(why))))?;
+                return Ok(());
+            }
+            Answered::No(Unanswered::Expired) if read == CaptureRead::NextFrame => {
+                turn.answer(held, &refused(Str::from_static(unread(ReadRefused::Unshown))))?;
                 return Ok(());
             }
             Answered::No(why) => {

@@ -212,7 +212,7 @@ impl Renderer {
                 }
                 log_held(turn, &held);
                 for read in owed_by(&mut self.state.owed.frames, window) {
-                    turn.answer(read, &Pixels::Refused(ReadRefused::Window))?;
+                    turn.answer(read.held, &Pixels::Refused(ReadRefused::Window))?;
                 }
                 self.tell_unjoined(turn)?;
             }
@@ -226,7 +226,7 @@ impl Renderer {
                     windowed.shown = Shown::Hidden;
                 }
                 for read in owed_by(&mut self.state.owed.frames, window) {
-                    turn.answer(read, &Pixels::Refused(ReadRefused::Unshown))?;
+                    turn.answer(read.held, &Pixels::Refused(ReadRefused::Unshown))?;
                 }
             }
         }
