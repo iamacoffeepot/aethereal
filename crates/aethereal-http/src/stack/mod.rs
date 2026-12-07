@@ -11,9 +11,14 @@
 //! [`InboundBody`] stream. It may answer with a body streamed from a source, as an [`OutboundBody`] stream. The stack
 //! lists its layers as one tuple of types, read by [`layers`]; what it holds and does is [`Serving`], into which each of
 //! its handlers of HTTP's and TCP's kinds, and of its actor layers' answers, is one call.
+//!
+//! Those calls are written by [`stack!`](crate::stack!), which leaves the stack only its type, its layers, and what it
+//! does with its listen's answer. A handler on a port on the loopback checks the `Origin` a request is sent from with
+//! [`origin`], as a page in a browser on the machine may otherwise reach it.
 
 mod actor;
 mod chunk;
+mod forward;
 mod gather;
 mod head;
 mod inbound_body;
@@ -21,6 +26,7 @@ mod last;
 mod layer;
 mod layers;
 mod message;
+pub mod origin;
 mod outbound_body;
 mod pooled;
 mod response_head;
@@ -43,6 +49,12 @@ pub use outbound_body::{OutboundBody, ResponseBytes, ResponseLength, SendBody, S
 pub use serving::{Answering, Binding, Deadline, Listened, Sending, Serving, Unlistened};
 pub use settings::StackSettings;
 pub use walks::{Ask, Formed, FoundBy, Returned, Taker, Walked, Walks, WalksFor};
+
+/// The crates [`stack!`](crate::stack!) names its paths through, so a crate that invokes it depends on neither for it.
+#[doc(hidden)]
+pub use aethereal_actor as __actor;
+#[doc(hidden)]
+pub use aethereal_tcp as __tcp;
 
 use aethereal_actor::{Actor, Handles, Speaks};
 use layer::Passed;

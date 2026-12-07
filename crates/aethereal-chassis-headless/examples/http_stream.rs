@@ -15,21 +15,20 @@
 #![allow(clippy::cast_precision_loss)] // A rate printed to one place loses nothing it shows.
 
 use aethereal_actor::{
-    Answered, Beginning, Bytes, Ended, Enough, Fault, Later, Level, More, Number, Open, Part, Reply, Serving, Slept,
+    Answer, Answered, Beginning, Bytes, Ended, Enough, Fault, Later, Level, More, Open, Part, Receives, Serving,
     Speaks, Turn, actor,
 };
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{Bound, Plain, bounded, text};
 use aethereal_http::stack::{
-    Answering, Binding, BodyRead, Deadline, FromStack, Gather, Gathered, InboundBody, Layers, Listened, OutboundBody,
-    Outward, ParkedPart, ParkedResponse, PartStep, Request, Response, ResponseBody, ResponseBytes, ResponseLength,
-    Sending, Serving as StackServing, SourceEnd, Stack, StackSettings, StreamedBody, layers,
+    Binding, FromStack, Listened, OutboundBody, Request, Response, ResponseBody, ResponseBytes, ResponseLength,
+    Serving as StackServing, SourceEnd, StackSettings, StreamedBody,
 };
 use aethereal_http::{Header, Status};
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Unbuilt};
-use aethereal_tcp::{Accepting, HungUp, Listening, Reading, Shut, Tcp, TcpSettings, Unbound, Wrote};
+use aethereal_tcp::{Listening, Tcp, TcpSettings};
 use std::env;
 use std::error::Error;
 use std::io::{Read as _, Write as _};
@@ -209,16 +208,10 @@ impl Bootstrap<Headless> for BenchStack {
     }
 }
 
-#[actor(depends(Tcp, Source))]
-impl BenchStack {
-    fn begin(settings: StackSettings, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        let layers: Layers<(Source,)> = layers(turn)?;
+aethereal_http::stack!(BenchStack, (Source,), [], depends(Source));
 
-        Ok(Self { serving: StackServing::listen(turn, &settings, layers)? })
-    }
-
-    #[answer]
-    fn listening(&mut self, listening: (Answered<Listening>, Binding), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+impl Receives<Answer<Listening, Binding>> for BenchStack {
+    fn handle(&mut self, listening: (Answered<Listening>, Binding), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let listened = self.serving.listened(listening, turn)?;
         if let Listened::Refused(_) | Listened::Unanswered(_) = listened {
             turn.log(Level::Error, format_args!("no port to serve on: {listened:?}"));
@@ -226,102 +219,7 @@ impl BenchStack {
 
         Ok(())
     }
-
-    #[tell]
-    fn accepting(&mut self, part: Part<Accepting>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.serving.accept(part, turn)
-    }
-
-    #[answer]
-    fn unbound(&mut self, unbound: (Answered<Unbound>, Number), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.serving.unbound(unbound, turn)
-    }
-
-    #[tell]
-    fn reading(&mut self, part: Part<Reading>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.serving.read(part, turn)
-    }
-
-    #[answer]
-    fn hung_up(&mut self, hung_up: (Answered<HungUp>, Number), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.serving.hung_up(hung_up, turn)
-    }
-
-    #[answer]
-    fn wrote(&mut self, wrote: (Answered<Wrote>, Sending), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.serving.wrote(wrote, turn)
-    }
-
-    #[answer]
-    fn response(&mut self, answered: (Answered<Response>, Answering), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.serving.answered(answered, turn)
-    }
-
-    #[answer]
-    fn slept(&mut self, slept: (Answered<Slept>, Deadline), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.serving.slept(slept, turn)
-    }
-
-    #[request]
-    fn gather(&mut self, gather: Gather, turn: &mut Turn<'_, Self>) -> Result<Reply<Gathered>, Fault> {
-        self.serving.gather(gather, turn)
-    }
-
-    #[tell]
-    fn shut(&mut self, _: Shut, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.serving.shut(turn)
-    }
-
-    #[answer]
-    fn outward(
-        &mut self,
-        returned: (Answered<Outward>, ParkedResponse),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.serving.returned(returned, turn)
-    }
-
-    #[answer]
-    fn part_step(&mut self, passed: (Answered<PartStep>, ParkedPart), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.serving.passed(passed, turn)
-    }
-
-    #[request]
-    fn open(
-        &mut self,
-        open: Open<InboundBody>,
-        turn: &mut Turn<'_, Self, Speaks<(Part<InboundBody>,)>>,
-    ) -> Result<Later<BodyRead>, Fault> {
-        self.serving.open_body(open, turn)
-    }
-
-    #[tell]
-    fn more(&mut self, more: More, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.serving.grant_body(&more, turn)
-    }
-
-    #[tell]
-    fn enough(&mut self, enough: Enough, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.serving.stop_reading(&enough, turn)
-    }
-
-    #[ended]
-    fn ended(&mut self, ended: Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.serving.lose_reader(&ended, turn)
-    }
-
-    #[tell]
-    fn outbound_body(&mut self, part: Part<OutboundBody>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.serving.take_part(part, turn)
-    }
-
-    #[answer]
-    fn source_end(&mut self, ended: (Answered<SourceEnd>, Number), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.serving.end_source(ended, turn)
-    }
 }
-
-impl Stack for BenchStack {}
 
 /// What one run's client read: the bytes after the head, framing and all, and the nanoseconds from its request written
 /// to the close.

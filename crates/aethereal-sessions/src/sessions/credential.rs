@@ -9,7 +9,7 @@
 
 use super::Bearer;
 use crate::Variable;
-use aethereal_actor::{Fault, Job, Randomness, Runner, Running};
+use aethereal_actor::{Draw, Drawn, Fault, Job, Runner, Running};
 use aethereal_data::{Bound, Plain, Str};
 use aethereal_store::Stockroom;
 use core::str;
@@ -73,13 +73,9 @@ impl Job for Provision {
         let Ok(env) = credential.read().map_err(|NoCredential| Unsettable).and_then(|bytes| variables(&bytes)) else {
             return Ok(Provisioned::Unread);
         };
-        let Some(randomness) = job.service::<dyn Randomness>() else {
+        let Drawn::Bytes(bytes) = Draw::drawn(job) else {
             return Ok(Provisioned::Undrawn);
         };
-        let mut bytes = [0; 16];
-        if randomness.fill(&mut bytes).is_err() {
-            return Ok(Provisioned::Undrawn);
-        }
         let Some(stockroom) = job.service::<dyn Stockroom>() else {
             return Ok(Provisioned::Unboxed);
         };
