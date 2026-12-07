@@ -4,7 +4,6 @@ use super::{DEFAULT_ACP_PROFILE, MOST_LOOP_ITERATIONS, MobiusSettings, Platform}
 use aethereal_acp::protocol::AgentProfileName;
 use aethereal_acp::{Acp, AgentProfile};
 use aethereal_actor::Answered;
-use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_chassis_headless::{FileRoots, Headless};
 use aethereal_data::{Plain, Str, to_bytes};
 use aethereal_files::Files;
@@ -304,11 +303,9 @@ fn bloomery_with_its_optional_link_runs_with_no_hub_token_and_stops_when_asked()
     assert_eq!(lifecycle(&mut harness), Lifecycle::Running, "the program runs on with no hub");
 
     harness.host().engine_mut().quit();
-    waiting::until(BUDGET, || {
-        harness.step();
-        lifecycle(&mut harness) == Lifecycle::Stopped(Halted::Quit)
-    });
-    assert_eq!(lifecycle(&mut harness), Lifecycle::Stopped(Halted::Quit), "the program stops when asked");
+    let stopped =
+        harness.wait_until(|harness| Ok((lifecycle(harness) == Lifecycle::Stopped(Halted::Quit)).then_some(())));
+    assert!(stopped.is_ok(), "the program stops when asked: {:?}", lifecycle(&mut harness));
     drop(harness);
 
     let mut harness = embedded(&dir)?;
@@ -332,7 +329,6 @@ mod booting {
     use aethereal_acp::Acp;
     use aethereal_actor::{Answered, Prepare, Render, Services, Spares, Tick, WallTime};
     use aethereal_chassis_headless::guest::Runtime;
-    use aethereal_chassis_headless::waiting::{self, BUDGET};
     use aethereal_data::{Budget, FilePath, Kind, Plain, from_bytes};
     use aethereal_files::{
         ByteRange, Files, FilesConfig, Listing, ListingEntries, Namespace, Read, ReadPart, Reading, ReadingPart,
@@ -535,19 +531,16 @@ mod booting {
         let boot = harness.root::<Boot<Board>>();
         let board = harness.root::<CorkBoard<Board>>();
         let mut seen = vec![Stage::WaitingBoard];
-        waiting::until(BUDGET, || {
+        let _ = harness.wait_until(|harness| {
             run(harness, 1);
-            let (Ok(stage), Ok(pinned)) =
-                (harness.state(boot).map(Boot::stage), harness.state(board).map(|board| board.screens().len()))
-            else {
-                return false;
-            };
+            let stage = harness.state(boot)?.stage();
+            let pinned = harness.state(board)?.screens().len();
 
             assert!(stage == Stage::WaitingBoard || pinned == 2, "boot left waiting at {stage:?} with {pinned} pinned");
             if seen.last() != Some(&stage) {
                 seen.push(stage);
             }
-            stage == Stage::Done
+            Ok((stage == Stage::Done).then_some(()))
         });
 
         seen

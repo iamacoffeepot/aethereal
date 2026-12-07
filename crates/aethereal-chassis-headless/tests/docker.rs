@@ -276,11 +276,7 @@ fn host(http: HttpSettings, docker: DockerSettings) -> Result<Harness<Headless>,
 /// The session's state once `done` holds of it, the harness stepping the host until it does or the wait is spent.
 fn heard(harness: &mut Harness<Headless>, mut done: impl FnMut(&Session) -> bool) -> Result<&Session, Unheard> {
     let session = harness.root::<Session>();
-    waiting::until(BUDGET, || {
-        harness.step();
-
-        harness.state(session).is_ok_and(&mut done)
-    });
+    harness.wait_until(|harness| Ok(done(harness.state(session)?).then_some(())))?;
 
     harness.state(session)
 }

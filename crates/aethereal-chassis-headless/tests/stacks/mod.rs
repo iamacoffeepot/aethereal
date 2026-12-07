@@ -4,7 +4,6 @@
 
 use aethereal_actor::{Actor, Root};
 use aethereal_chassis_headless::Headless;
-use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_substrate::harness::Harness;
 
 /// A stack named `$stack`, of the kind `$name`, its settings the section `$section`, whose layers are `$layers`, whose
@@ -68,14 +67,7 @@ pub(crate) use stack;
 /// has bound it.
 pub fn bound<S: Actor<Key = ()> + Root>(harness: &mut Harness<Headless>, port: impl Fn(&S) -> Option<u16>) -> u16 {
     let stack = harness.root::<S>();
-    let mut bound = None;
-    waiting::until(BUDGET, || {
-        harness.step();
-        bound = harness.state(stack).ok().and_then(&port);
-
-        bound.is_some()
-    });
-    let Some(port) = bound else {
+    let Ok(port) = harness.wait_until(|harness| Ok(port(harness.state(stack)?))) else {
         panic!("the stack binds its port");
     };
 

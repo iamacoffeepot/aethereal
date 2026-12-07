@@ -1,7 +1,6 @@
 //! The headless host making its runners for the job types its program lists (ADR-0029).
 
 use crate::Headless;
-use crate::waiting::{self, BUDGET};
 use aethereal_actor::{Answered, Beginning, Fault, Held, Job, Later, Runner, Running, Sleep, Slept, Tick, Turn, actor};
 use aethereal_data::{Bound, Plain};
 use aethereal_substrate::harness::{Budget, Harness, Turned, Unheard};
@@ -75,12 +74,13 @@ fn a_program_s_jobs_run_on_the_runners_its_host_makes() -> Result<(), Unheard> {
     // answered faulted, or never, and the test's wait is spent. Its `begin` runs the count as the program bootstraps,
     // before the host has made its runners, so the count waits for them.
     let mut harness = Harness::of(Headless::program().with_cycle::<(Tick,)>().root::<Counter>())?;
-    let mut turned = Vec::new();
+    // Only the turns of the wait's own steps are read, as `Harness::step_turns` reads them.
+    let _ = harness.host().engine_mut().take_turned();
+    let turned = harness.wait_until(|harness| {
+        let turned = harness.host().engine_mut().take_turned();
 
-    waiting::until(BUDGET, || {
-        turned.extend(harness.step_turns());
-        !turned.is_empty()
-    });
+        Ok((!turned.is_empty()).then_some(turned))
+    })?;
 
     let counted: Vec<Result<Counted, Unheard>> = turned.iter().map(Turned::read).collect();
     assert_eq!(counted, [Ok(Counted { n: 2 })]);

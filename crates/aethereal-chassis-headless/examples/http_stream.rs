@@ -19,7 +19,6 @@ use aethereal_actor::{
     Speaks, Turn, actor,
 };
 use aethereal_chassis_headless::Headless;
-use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{Bound, Plain, bounded, text};
 use aethereal_http::stack::{
     Binding, FromStack, Listened, OutboundBody, Request, Response, ResponseBody, ResponseBytes, ResponseLength,
@@ -272,16 +271,7 @@ fn run(parts: u32, part_bytes: u32, framing: Framing, unsent: u32) -> Result<Rea
         .root_with::<BenchStack>(settings);
     let mut harness = Harness::of(program)?;
     let stack = harness.root::<BenchStack>();
-    let mut bound = None;
-    waiting::until(BUDGET, || {
-        harness.step();
-        bound = harness.state(stack).ok().and_then(|stack| stack.serving.port());
-
-        bound.is_some()
-    });
-    let Some(port) = bound else {
-        panic!("the stack binds its port");
-    };
+    let port = harness.wait_until(|harness| Ok(harness.state(stack)?.serving.port()))?;
 
     let reading = client(port);
     while !reading.is_finished() {

@@ -29,7 +29,7 @@ use aethereal_sessions::{
     ShowSessions, Speaker, Standing, State, Transcribed, Transcript, Unbootstrapped, Unfound, Wake,
 };
 use aethereal_store::{Store, StoreSettings};
-use aethereal_substrate::harness::{Harness, Unheard};
+use aethereal_substrate::harness::{Budget as HarnessBudget, Harness, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Halted, Host, Lifecycle, Unbuilt};
 use aethereal_tcp::{Interface, Tcp};
 use aethereal_tools::{Call, Called, Caller as By, Offer, Offered, Output, ToolInput, ToolSheet, Toolbox, Tooling};
@@ -3222,6 +3222,20 @@ fn a_hub_killed_after_a_run_s_record_says_it_runs_and_before_its_first_entry_ado
 /// How long the live run waits on Claude: a container's start and a model's turn take far longer than the fake's.
 const LIVE_BUDGET: Duration = Duration::from_mins(4);
 
+/// What `check` answers once it answers one, the harness waiting on it under `budget` and its own restored after.
+fn within<T>(
+    harness: &mut Harness<Headless>,
+    budget: Duration,
+    check: impl FnMut(&mut Harness<Headless>) -> Result<Option<T>, Unheard>,
+) -> Result<T, Unheard> {
+    let before = harness.budget();
+    harness.set_budget(HarnessBudget::Real(budget));
+    let waited = harness.wait_until(check);
+    harness.set_budget(before);
+
+    waited
+}
+
 /// What a step of the live run found, written for whoever runs it.
 #[allow(clippy::print_stderr)] // A run by hand against a real daemon and Claude reports what it saw, for a person.
 fn report(step: &str, found: &str) {
@@ -3385,14 +3399,11 @@ fn a_session_runs_on_the_machines_own_daemon_and_claude() -> Result<(), Unheard>
     let mut harness = live_hub(&root, &label)?;
     let caller_ref = harness.root::<Caller>();
     let wait = |harness: &mut Harness<Headless>, done: &mut dyn FnMut(&Caller) -> bool| {
-        waiting::until(LIVE_BUDGET, || {
-            harness.step();
-            harness.state(caller_ref).is_ok_and(&mut *done)
-        });
+        within(harness, LIVE_BUDGET, |harness| Ok(done(harness.state(caller_ref)?).then_some(())))
     };
 
     harness.tell(caller_ref, &Order::New(NewSession { name: text!("live"), effort: None }))?;
-    wait(&mut harness, &mut |caller| !caller.opened.is_empty());
+    wait(&mut harness, &mut |caller| !caller.opened.is_empty())?;
     let opened = caller(&mut harness)?.opened.clone();
     report("new_session", &format!("{opened:?}"));
     let Some(Opened::Open(session)) = opened.first().cloned() else {
@@ -3402,26 +3413,23 @@ fn a_session_runs_on_the_machines_own_daemon_and_claude() -> Result<(), Unheard>
     let mut entries = Vec::new();
     let read_until =
         |harness: &mut Harness<Headless>, entries: &mut Vec<Numbered>, done: &dyn Fn(&[Numbered]) -> bool| {
-            waiting::until(LIVE_BUDGET, || {
-                let before = caller(harness).map_or(0, |caller| caller.read.len());
-                let _ = harness.tell(caller_ref, &Order::Read(ReadTranscript { session, after: 0, most: 0 }));
-                waiting::until(BUDGET, || {
-                    harness.step();
-                    harness.state(caller_ref).is_ok_and(|caller| caller.read.len() > before)
-                });
-                if let Ok(Some(Transcribed::Entries { entries: read, .. })) =
-                    caller(harness).map(|caller| caller.read.last().cloned())
-                {
+            within(harness, LIVE_BUDGET, |harness| {
+                let before = caller(harness)?.read.len();
+                harness.tell(caller_ref, &Order::Read(ReadTranscript { session, after: 0, most: 0 }))?;
+                within(harness, BUDGET, |harness| Ok((harness.state(caller_ref)?.read.len() > before).then_some(())))?;
+                let last = caller(harness)?.read.last().cloned();
+                if let Some(Transcribed::Entries { entries: read, .. }) = last {
                     *entries = read;
                 }
-                done(entries)
-            });
+
+                Ok(done(entries).then_some(()))
+            })
         };
 
     let text = "Run the shell command `touch ~/written \"$CARGO_TARGET_DIR/written\" \"$CARGO_HOME/written\" && cargo \
                 --version && echo $((6 * 7))written`, then reply with the word ok.";
     harness.tell(caller_ref, &Order::Say(Say { session, text: Str::copy_str(text) }))?;
-    read_until(&mut harness, &mut entries, &|entries| holding(entries, r#""type":"result""#) >= 1);
+    read_until(&mut harness, &mut entries, &|entries| holding(entries, r#""type":"result""#) >= 1)?;
     let wrote_home = wrote_home(&entries);
     report("the session's user writes its volumes", &format!("{wrote_home} tool results hold what the touch printed"));
     assert!(wrote_home >= 1, "the session's user wrote its home, its target, and the cargo home, and cargo ran");
@@ -3437,9 +3445,9 @@ fn a_session_runs_on_the_machines_own_daemon_and_claude() -> Result<(), Unheard>
 
     let text = "Run the shell command `sleep 60`, then reply with the word done.";
     harness.tell(caller_ref, &Order::Say(Say { session, text: Str::copy_str(text) }))?;
-    read_until(&mut harness, &mut entries, &|entries| holding(entries, r#""type":"tool_use""#) >= 1);
+    read_until(&mut harness, &mut entries, &|entries| holding(entries, r#""type":"tool_use""#) >= 1)?;
     harness.tell(caller_ref, &Order::Interrupt(Interrupt { session }))?;
-    read_until(&mut harness, &mut entries, &|entries| holding(entries, r#""type":"result""#) >= 2);
+    read_until(&mut harness, &mut entries, &|entries| holding(entries, r#""type":"result""#) >= 2)?;
     let ended = entries.iter().rev().find_map(|numbered| match &numbered.entry {
         Entry::Claude(json) if json.as_str().contains(r#""type":"result""#) => Some(json.as_str().to_owned()),
         _ => None,
@@ -3455,7 +3463,7 @@ fn a_session_runs_on_the_machines_own_daemon_and_claude() -> Result<(), Unheard>
     assert!(ended.is_some_and(|json| json.contains("error_during_execution")), "the interrupted turn ends as an error");
 
     harness.tell(caller_ref, &Order::Archive(Archive { session }))?;
-    wait(&mut harness, &mut |caller| !caller.archived.is_empty());
+    wait(&mut harness, &mut |caller| !caller.archived.is_empty())?;
     report("archive_session", &format!("{:?}", caller(&mut harness)?.archived));
     let left = raw(&listing("containers/json?all=1&", &label));
     let containers = left.rsplit("\r\n\r\n").next().unwrap_or_default().trim().to_owned();

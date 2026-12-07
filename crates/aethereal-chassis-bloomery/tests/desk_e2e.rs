@@ -21,7 +21,6 @@ use aethereal_chassis_bloomery::mobius::release::{
     ReleaseVersion, bundled_programs_wasm, bundled_reactors_wasm, bundled_views_wasm, prepare_genesis_from_archive,
 };
 use aethereal_chassis_headless::Headless;
-use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{Budget, Decode, Encode, FixedStr, JsonView, Kind, Str, from_bytes, read_json, text, to_bytes};
 use aethereal_math::Vec2;
 use aethereal_mcp::Mcp;
@@ -498,19 +497,16 @@ fn seed_genesis(harness: &mut Harness<Headless>) -> Result<Ref<Commit>, Unheard>
     commit_batch(harness, &prepared.batch)?;
 
     // Wait until Reactors loads the genesis ReactorSet and GenesisView folds the initial heads.
-    let mut ready = false;
-    waiting::until(BUDGET, || {
-        harness.step();
-        if let Ok(Some(snapshot)) = query_genesis(harness)
-            && snapshot.release.is_some()
-            && snapshot.main_source == Some(prepared.commit)
-        {
-            ready = true;
-            return true;
-        }
-        false
+    let ready = harness.wait_until(|harness| {
+        let Some(snapshot) = query_genesis(harness)? else {
+            return Ok(None);
+        };
+        let is_released = snapshot.release.is_some();
+        let is_at_genesis = snapshot.main_source == Some(prepared.commit);
+
+        Ok((is_released && is_at_genesis).then_some(()))
     });
-    assert!(ready, "GenesisView did not become ready after genesis commit");
+    assert!(ready.is_ok(), "GenesisView did not become ready after genesis commit: {ready:?}");
 
     Ok(prepared.commit)
 }
@@ -549,19 +545,11 @@ fn desk_request_runs_acp_agent_tools_and_commits_to_engine_main() -> Result<(), 
         }
     }
 
-    let mut new_main: Option<Ref<Commit>> = None;
-    waiting::until(BUDGET, || {
-        harness.step();
-        if let Ok(Some(snapshot)) = query_genesis(&mut harness)
-            && let Some(main_ref) = snapshot.main_source
-            && main_ref != genesis_commit
-        {
-            new_main = Some(main_ref);
-            return true;
-        }
-        false
-    });
+    let new_main = harness.wait_until(|harness| {
+        let main_ref = query_genesis(harness)?.and_then(|snapshot| snapshot.main_source);
 
+        Ok(main_ref.filter(|main_ref| *main_ref != genesis_commit))
+    });
     let new_main = new_main.expect("DeskReactor advanced engine/main after TurnCompleted");
 
     let commit = read_artifact::<Commit>(&mut harness, new_main)?;
@@ -642,20 +630,20 @@ fn desk_auth_required_faults_session_and_next_request_opens_fresh_session() -> R
         }
     }
 
-    let mut faulted_first = false;
-    waiting::until(BUDGET, || {
-        harness.step();
-        if let Ok(Some(snapshot)) = query_genesis(&mut harness)
-            && snapshot.active_session.is_none()
-            && snapshot.last_session.as_ref() == Some(&session_1)
-            && snapshot.next_session_number == 2
-        {
-            faulted_first = true;
-            return true;
-        }
-        false
+    let faulted_first = harness.wait_until(|harness| {
+        let Some(snapshot) = query_genesis(harness)? else {
+            return Ok(None);
+        };
+        let is_cleared = snapshot.active_session.is_none();
+        let was_first = snapshot.last_session.as_ref() == Some(&session_1);
+        let numbers_second = snapshot.next_session_number == 2;
+
+        Ok((is_cleared && was_first && numbers_second).then_some(()))
     });
-    assert!(faulted_first, "expected GenesisView to clear active_session and advance next_session_number to 2");
+    assert!(
+        faulted_first.is_ok(),
+        "expected GenesisView to clear active_session and advance next_session_number to 2: {faulted_first:?}"
+    );
 
     // Submitting again after a faulted session must open `bloomery-desk-2` automatically.
     append_event(
@@ -668,28 +656,25 @@ fn desk_auth_required_faults_session_and_next_request_opens_fresh_session() -> R
         },
     )?;
 
-    let mut opened_second = false;
-    waiting::until(BUDGET, || {
-        harness.step();
-        if let Ok(entries) = read_all_entries(&mut harness) {
-            let has_second = entries
-                .iter()
-                .filter(|e| e.kind_key == SessionOpened::KEY)
-                .filter_map(|e| decode::<SessionOpened>(&e.payload).ok())
-                .any(|opened| opened.session == session_2);
-            let has_first_fault = entries
-                .iter()
-                .filter(|e| e.kind_key == SessionFaulted::KEY)
-                .filter_map(|e| decode::<SessionFaulted>(&e.payload).ok())
-                .any(|faulted| faulted.session == session_1);
-            if has_second && has_first_fault {
-                opened_second = true;
-                return true;
-            }
-        }
-        false
+    let opened_second = harness.wait_until(|harness| {
+        let entries = read_all_entries(harness)?;
+        let has_second = entries
+            .iter()
+            .filter(|e| e.kind_key == SessionOpened::KEY)
+            .filter_map(|e| decode::<SessionOpened>(&e.payload).ok())
+            .any(|opened| opened.session == session_2);
+        let has_first_fault = entries
+            .iter()
+            .filter(|e| e.kind_key == SessionFaulted::KEY)
+            .filter_map(|e| decode::<SessionFaulted>(&e.payload).ok())
+            .any(|faulted| faulted.session == session_1);
+
+        Ok((has_second && has_first_fault).then_some(()))
     });
-    assert!(opened_second, "DeskReactor did not open bloomery-desk-2 after bloomery-desk-1 faulted");
+    assert!(
+        opened_second.is_ok(),
+        "DeskReactor did not open bloomery-desk-2 after bloomery-desk-1 faulted: {opened_second:?}"
+    );
 
     Ok(())
 }

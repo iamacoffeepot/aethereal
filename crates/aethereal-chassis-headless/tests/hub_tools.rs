@@ -249,15 +249,12 @@ fn hub(dir: &Dir) -> Result<(Harness<Headless>, u16, ProtocolRef<Tooling>), Unhe
     harness.add_root::<Stand>(&(), StandConfig)?;
     harness.add_root::<Toolbox<(EngineTools,), Stand>>(&(), ToolboxConfig)?;
     let (engines, stand) = (harness.root::<Engines>(), harness.root::<Stand>());
-    waiting::until(BUDGET, || {
-        harness.step();
-        let listens = harness.state(engines).is_ok_and(|engines| engines.port().is_some());
-        let holds = harness.state(stand).is_ok_and(|stand| stand.table.len() == 9);
-        listens && holds
-    });
-    let Some(port) = harness.state(engines)?.port() else {
-        panic!("`Engines` listens");
-    };
+    let port = harness.wait_until(|harness| {
+        let port = harness.state(engines)?.port();
+        let holds_all = harness.state(stand)?.table.len() == 9;
+
+        Ok(port.filter(|_| holds_all))
+    })?;
     let Some(worker) = harness.state(stand)?.table.tool("call_tool").map(|held| held.worker) else {
         panic!("the toolbox offers the hub's nine tools, and the holder takes them");
     };
@@ -352,7 +349,8 @@ fn linked_engine(harness: &mut Harness<Headless>, port: u16, tools: Vec<ToolShee
     let mut stream = dialed(port);
     send(&mut stream, &hello);
     send(&mut stream, &Up::Sheets { revision: 3, tools });
-    waiting::until(BUDGET, || listed(harness).is_ok_and(|list| holds(&list, 1, count)));
+    let linked = harness.wait_until(|harness| Ok(Some(listed(harness)?).filter(|list| holds(list, 1, count))));
+    assert!(linked.is_ok(), "`Engines` lists the engine with its tools: {linked:?}");
 
     stream
 }
@@ -534,7 +532,7 @@ fn an_unknown_engine_one_with_no_tools_yet_and_an_unknown_tool_are_each_refused_
     let silent_hello = hello(&mut harness, "silent");
     let mut silent = dialed(port);
     send(&mut silent, &silent_hello);
-    waiting::until(BUDGET, || listed(&mut harness).is_ok_and(|list| holds(&list, 2, 1)));
+    harness.wait_until(|harness| Ok(Some(listed(harness)?).filter(|list| holds(list, 2, 1))))?;
     let say = json_of(&Say { text: String::from("hello") });
 
     let gone =
@@ -749,7 +747,7 @@ fn grant_engine_lets_a_session_drive_a_trusted_engine_with_its_caller_until_revo
         &Up::Hello { revision: REVISION, name: text!("work"), token: minted_five.token, build: None },
     );
     send(&mut untrusted_stream, &Up::Sheets { revision: 1, tools: vec![sheet()] });
-    waiting::until(BUDGET, || listed(&mut harness).is_ok_and(|list| list.engines.len() == 2));
+    harness.wait_until(|harness| Ok(Some(listed(harness)?).filter(|list| list.engines.len() == 2)))?;
 
     let by_session =
         ask_by(&mut harness, worker, session_five, "grant_engine", &GrantEngine { engine: 0, session: 5 })?;

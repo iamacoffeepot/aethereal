@@ -3,7 +3,6 @@
 #![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
 use aethereal_actor::{ActorName, ActorRef, Answered, Anywhere, Fault, ProtocolRef, Turn, Unanswered, actor};
-use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_chassis_headless::{FileRoots, Headless};
 use aethereal_data::{
     ActorPath, Budget, FixedStr, Json, Kind, PathSegment, Plain, Schema, SchemaNodes, Str, fixed, from_bytes,
@@ -1330,10 +1329,9 @@ fn a_name_held_already_fails_the_boot_naming_the_toolbox() -> Result<(), Unheard
     assert_eq!(harness.host().engine().lifecycle(), Lifecycle::Booting);
 
     harness.add_root::<Toolbox<(Other, Say1), Mcp>>(&(), ToolboxConfig)?;
-    waiting::until(BUDGET, || {
-        harness.step();
-        matches!(harness.host().engine().lifecycle(), Lifecycle::Unbooted(_))
-    });
+    harness.wait_until(|harness| {
+        Ok(matches!(harness.host().engine().lifecycle(), Lifecycle::Unbooted(_)).then_some(()))
+    })?;
 
     let toolbox = PathSegment::new(Toolbox::<(Other, Say1), Mcp>::NAME, &());
     let quit = Unbooted::Quit(ActorName::Path(ActorPath::from_root(&toolbox)));
@@ -1562,13 +1560,7 @@ fn hub(dir: &Dir, settings: McpSettings) -> Result<(Harness<Headless>, u16, u16)
     let mut harness = Harness::of(program)?;
     let port = port_of(&mut harness);
     let engines = harness.root::<Engines>();
-    waiting::until(BUDGET, || {
-        harness.step();
-        harness.state(engines).is_ok_and(|engines| engines.port().is_some())
-    });
-    let Some(link_port) = harness.state(engines)?.port() else {
-        panic!("`Engines` listens");
-    };
+    let link_port = harness.wait_until(|harness| Ok(harness.state(engines)?.port()))?;
     harness.settle();
 
     Ok((harness, port, link_port))
@@ -1594,7 +1586,7 @@ fn linked(
     assert!(stream.set_read_timeout(Some(Duration::from_secs(10))).is_ok(), "the read timeout sets");
     send_frame(&mut stream, &Up::Hello { revision: REVISION, name: Str::copy_str(name), token, build: None });
     send_frame(&mut stream, &Up::Sheets { revision: 1, tools: vec![sheet("say")] });
-    waiting::until(BUDGET, || engine_list(harness).is_ok_and(|list| list.engines.len() == count));
+    harness.wait_until(|harness| Ok(Some(engine_list(harness)?).filter(|list| list.engines.len() == count)))?;
     assert_eq!(engine_list(harness)?.engines.len(), count, "the engine is linked");
 
     Ok(stream)
@@ -1638,10 +1630,7 @@ fn call_tool_of_a_tool_that_never_answers_is_refused_at_mcp_s_deadline_and_frees
     let Some(engine) = harness.state(engines)?.engine(0) else {
         panic!("the engine stands under its id");
     };
-    waiting::until(BUDGET, || {
-        harness.step();
-        harness.state(engine).is_ok_and(|engine| engine.calls_out() == 0)
-    });
+    harness.wait_until(|harness| Ok((harness.state(engine)?.calls_out() == 0).then_some(())))?;
     assert_eq!(harness.state(engine)?.calls_out(), 0, "the call's slot is freed at `Mcp`'s deadline");
 
     let again = client(port, &call_say_on_the_engine());

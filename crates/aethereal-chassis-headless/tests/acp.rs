@@ -735,11 +735,11 @@ fn a_listener_that_ends_ends_its_connection_and_its_agents_program() -> Result<(
     let Answered::Yes(Opened::Connected(connection)) = harness.answer(asked)? else {
         panic!("the agent's connection opens");
     };
-    waiting::until(BUDGET, || {
-        harness.step();
-        harness.state(listener).is_ok_and(|state| state.lines.len() >= 2)
-    });
-    let lines = harness.state(listener)?.lines.clone();
+    let lines = harness.wait_until(|harness| {
+        let lines = &harness.state(listener)?.lines;
+
+        Ok((lines.len() >= 2).then(|| lines.clone()))
+    })?;
     let Some(Ok(pid)) = lines.first().and_then(|line| line.strip_prefix("pid=")).map(str::parse::<libc::pid_t>) else {
         panic!("the agent wrote its process id: {lines:?}");
     };

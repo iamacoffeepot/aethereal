@@ -186,13 +186,7 @@ fn served(dirs: &Dirs, cache: BuildCacheSettings) -> Program<Headless, Served> {
 /// The loopback port `harness`'s test stack is bound to, once it is.
 fn port_of(harness: &mut Harness<Headless>) -> u16 {
     let stack = harness.root::<TestCacheStack>();
-    let mut bound = None;
-    waiting::until(BUDGET, || {
-        harness.step();
-        bound = harness.state(stack).ok().and_then(|stack| stack.serving.port());
-        bound.is_some()
-    });
-    let Some(port) = bound else {
+    let Ok(port) = harness.wait_until(|harness| Ok(harness.state(stack)?.serving.port())) else {
         panic!("the test cache stack binds a loopback port");
     };
 
@@ -340,11 +334,8 @@ fn counting(count: usize, seed: usize) -> Vec<u8> {
 
 /// Steps `harness` until the cache's entry at `path` is gone from the disk, its eviction landed.
 fn until_gone(harness: &mut Harness<Headless>, dirs: &Dirs, path: &str) {
-    waiting::until(BUDGET, || {
-        harness.step();
-        !dirs.holds(path)
-    });
-    assert!(!dirs.holds(path), "the evicted entry `{path}` is removed");
+    let gone = harness.wait_until(|_| Ok((!dirs.holds(path)).then_some(())));
+    assert!(gone.is_ok(), "the evicted entry `{path}` is removed");
 }
 
 #[test]
@@ -407,10 +398,7 @@ fn an_upload_past_the_most_bytes_of_an_entry_is_refused_and_nothing_it_wrote_lan
     let refused = exchange(&mut harness, &mut chunked);
 
     assert_eq!(refused.iter().map(|reply| reply.status).collect::<Vec<_>>(), vec![413]);
-    waiting::until(BUDGET, || {
-        harness.step();
-        dirs.names_in("0/0/0").is_empty()
-    });
+    harness.wait_until(|_| Ok(dirs.names_in("0/0/0").is_empty().then_some(())))?;
     assert_eq!(dirs.names_in("0/0/0"), Vec::<String>::new(), "nothing of the refused upload is left");
     assert_eq!(ask(&mut harness, port, "GET", "/sccache/0/0/0/000002", b""), bare(404));
 

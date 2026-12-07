@@ -6,7 +6,6 @@ use aethereal_actor::{
     StreamKey, Streams, Taken, Turn, Unsent, actor, path,
 };
 use aethereal_chassis_headless::Headless;
-use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{Bound, KindId, Plain, Str, bounded, text};
 use aethereal_http::stack::{
     BodyHandle, BodyPart, BodyRead, Credentials, FromStack, Gathered, Head, Inbound, InboundBody, InboundPart, Inward,
@@ -913,17 +912,14 @@ fn a_connection_drained_after_its_last_response_closes_at_its_bound_when_its_cli
         let (mut harness, port) = echoing(settings, 64)?;
         let stack = harness.root::<EchoStack>();
         let (refused, ended, _held) = joined(&mut harness, lingering(port, UNREAD));
-        let mut open = usize::MAX;
-        waiting::until(BUDGET, || {
-            harness.step();
-            open = harness.state(stack).map_or(usize::MAX, |stack| stack.serving.connections());
-
-            open == 0
-        });
+        let closed = harness.wait_until(|harness| Ok((harness.state(stack)?.serving.connections() == 0).then_some(())));
 
         assert!(refused.head.starts_with("HTTP/1.1 401"), "{refused:?}");
         assert!(ended, "the client reads the end once its last response is written");
-        assert_eq!(open, 0, "the drain closes the connection at `{bound}` though its client never does");
+        assert!(
+            closed.is_ok(),
+            "the drain closes the connection at `{bound}` though its client never does: {closed:?}"
+        );
     }
 
     Ok(())
@@ -962,18 +958,15 @@ fn a_client_that_finishes_writing_after_its_request_is_answered_and_then_closed(
 
     let written = joined(&mut harness, finishing(port, sent));
     let (head, body) = split(&written);
-    let mut open = usize::MAX;
-    waiting::until(BUDGET, || {
-        harness.step();
-        open = harness.state(stack).map_or(usize::MAX, |stack| stack.serving.connections());
-
-        open == 0
-    });
+    let closed = harness.wait_until(|harness| Ok((harness.state(stack)?.serving.connections() == 0).then_some(())));
 
     assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
     assert!(head.contains("connection: close"), "the response says the connection closes: {head}");
     assert_eq!(body, b"hello");
-    assert_eq!(open, 0, "the stack holds no connection once it has answered a client that finished writing");
+    assert!(
+        closed.is_ok(),
+        "the stack holds no connection once it has answered a client that finished writing: {closed:?}"
+    );
 
     Ok(())
 }
@@ -1022,11 +1015,7 @@ fn a_handler_that_ended_is_a_503_and_one_that_failed_or_let_its_request_go_a_500
     let (mut harness, port) = fickle(Fails::Faults)?;
     let fickle = harness.root::<Fickle>();
     harness.tell(fickle, &FickleOrder::Close)?;
-    waiting::until(BUDGET, || {
-        harness.step();
-
-        harness.state(fickle).is_err()
-    });
+    harness.wait_until(|harness| Ok(harness.state(fickle).is_err().then_some(())))?;
 
     let (answered, _) = heard(&mut harness, client(port, GONE, 1));
 
@@ -1089,16 +1078,12 @@ fn gated(settings: StackSettings) -> Result<(Harness<Headless>, u16), Unheard> {
 }
 
 /// How many requests `gate` holds, the harness stepping the host until it holds `count`.
-fn holding(harness: &mut Harness<Headless>, gate: ActorRef<Gate>, count: usize) -> usize {
-    let mut held = 0;
-    waiting::until(BUDGET, || {
-        harness.step();
-        held = harness.state(gate).map_or(0, |gate| gate.held.len());
+fn holding(harness: &mut Harness<Headless>, gate: ActorRef<Gate>, count: usize) -> Result<usize, Unheard> {
+    harness.wait_until(|harness| {
+        let held = harness.state(gate)?.held.len();
 
-        held == count
-    });
-
-    held
+        Ok((held == count).then_some(held))
+    })
 }
 
 #[test]
@@ -1160,7 +1145,7 @@ fn a_request_parked_at_an_actor_layer_holds_up_no_other_connection() -> Result<(
     let (mut harness, port) = gated(StackSettings::default())?;
     let gate = harness.root::<Gate>();
     let waiting = client(port, b"GET /wait HTTP/1.1\r\nAuthorization: Bearer wait\r\nConnection: close\r\n\r\n", 1);
-    assert_eq!(holding(&mut harness, gate, 1), 1, "the gate holds the first request");
+    assert_eq!(holding(&mut harness, gate, 1)?, 1, "the gate holds the first request");
 
     let open = b"GET /open HTTP/1.1\r\nAuthorization: Bearer open\r\nConnection: close\r\n\r\n";
     let (passed, _) = heard(&mut harness, client(port, open, 1));
@@ -1203,11 +1188,7 @@ fn an_actor_layer_that_has_ended_answers_unavailable() -> Result<(), Unheard> {
     let (mut harness, port) = gated(StackSettings::default())?;
     let gate = harness.root::<Gate>();
     harness.tell(gate, &GateOrder::Close)?;
-    waiting::until(BUDGET, || {
-        harness.step();
-
-        harness.state(gate).is_err()
-    });
+    harness.wait_until(|harness| Ok(harness.state(gate).is_err().then_some(())))?;
     let sent = b"GET /who HTTP/1.1\r\nAuthorization: Bearer open\r\nConnection: close\r\n\r\n";
 
     let (unavailable, _) = heard(&mut harness, client(port, sent, 1));
@@ -1890,15 +1871,15 @@ fn a_reader_that_grants_slowly_bounds_what_the_stack_reads_ahead_of_it() -> Resu
     let drain = harness.root::<Drain>();
     let stack = harness.root::<ReadStack>();
 
-    let mut held = 0;
-    waiting::until(BUDGET, || {
-        harness.step();
-        held = harness.state(stack).map_or(0, |stack| u32::try_from(stack.serving.held_bytes()).unwrap_or(u32::MAX));
-        let parts = harness.state(drain).map_or(0, |drain| drain.sizes.len());
+    let held = harness.wait_until(|harness| {
+        let held = u32::try_from(harness.state(stack)?.serving.held_bytes()).unwrap_or(u32::MAX);
+        let parts = harness.state(drain)?.sizes.len();
+        let has_one_part = parts == 1;
+        let holds_its_window = held == bound;
 
-        parts == 1 && held == bound
+        Ok((has_one_part && holds_its_window).then_some(()))
     });
-    assert_eq!(held, bound, "the stack holds no more than its read window while the reader takes nothing");
+    assert!(held.is_ok(), "the stack holds no more than its read window while the reader takes nothing: {held:?}");
 
     harness.tell(drain, &DrainOrder::Release)?;
     let (answered, _) = heard(&mut harness, client);
@@ -2157,13 +2138,11 @@ fn a_client_that_resets_mid_response_stops_its_source() -> Result<(), Unheard> {
     joined(&mut harness, client);
     let serve = harness.root::<Serve>();
 
-    let mut ended = Vec::new();
-    waiting::until(BUDGET, || {
-        harness.step();
-        ended = harness.state(serve).map_or_else(|_| Vec::new(), |serve| serve.ended.clone());
+    let ended = harness.wait_until(|harness| {
+        let ended = &harness.state(serve)?.ended;
 
-        !ended.is_empty()
-    });
+        Ok((!ended.is_empty()).then(|| ended.clone()))
+    })?;
 
     assert_eq!(ended, [SourceEnd::Stopped]);
 

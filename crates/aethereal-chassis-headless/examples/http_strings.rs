@@ -13,7 +13,6 @@
 
 use aethereal_actor::{Answer, Answered, Beginning, Bytes, Fault, Level, Receives, Turn, actor};
 use aethereal_chassis_headless::Headless;
-use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{Bare, Bound, Budget, Decode, Encode, Plain, Reader, Writer};
 use aethereal_http::stack::{
     Binding, FromStack, Listened, Request, Response, ResponseBody, Serving as StackServing, StackSettings,
@@ -307,16 +306,7 @@ fn round_trips() -> Result<Cost, Unheard> {
         .root_with::<ApiStack>(stack);
     let mut harness = Harness::of(program)?;
     let api_stack = harness.root::<ApiStack>();
-    let mut bound = None;
-    waiting::until(BUDGET, || {
-        harness.step();
-        bound = harness.state(api_stack).ok().and_then(|stack| stack.serving.port());
-
-        bound.is_some()
-    });
-    let Some(port) = bound else {
-        panic!("the stack binds its port");
-    };
+    let port = harness.wait_until(|harness| Ok(harness.state(api_stack)?.serving.port()))?;
     let http = harness.root::<Http>();
     let connecting = harness.ask(http, &HttpConnect { peer: make::loopback(port) })?;
     let Answered::Yes(Connected::Open { client }) = harness.answer(connecting)? else {

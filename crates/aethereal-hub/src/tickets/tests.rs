@@ -8,7 +8,6 @@ use super::{
     TicketsListed, TicketsSettings, TicketsTools, Unloaded, UpdateTicket,
 };
 use aethereal_actor::{ActorRef, Answered, WallTime};
-use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_chassis_headless::{FileRoots, Headless, WallClock};
 use aethereal_data::{Budget, KindId, Str, text};
 use aethereal_files::{FileRemoved, FileWritten, Files};
@@ -93,10 +92,9 @@ struct Landed {
 
 /// Steps until `Files` has answered `tickets` `count` changes of its files, writes and removals, counted from the turns
 /// recorded since turns were first recorded, and answers with what it counted.
-fn landed(harness: &mut Harness<Headless>, tickets: ActorRef<Tickets>, count: usize) -> Landed {
+fn landed(harness: &mut Harness<Headless>, tickets: ActorRef<Tickets>, count: usize) -> Result<Landed, Unheard> {
     let mut landed = Landed::default();
-    waiting::until(BUDGET, || {
-        harness.step();
+    harness.wait_until(|harness| {
         for turn in harness.host().engine_mut().take_turned() {
             match answered(&turn, tickets) {
                 Some(kind) if kind == KindId::of::<FileWritten>() => landed.writes += 1,
@@ -105,10 +103,10 @@ fn landed(harness: &mut Harness<Headless>, tickets: ActorRef<Tickets>, count: us
             }
         }
 
-        landed.writes + landed.removals >= count
-    });
+        Ok((landed.writes + landed.removals >= count).then_some(()))
+    })?;
 
-    landed
+    Ok(landed)
 }
 
 /// The kind of what `turn` handed `tickets`: none when it is another actor's turn, or not one of mail.
@@ -235,7 +233,7 @@ fn the_store_reloads_its_tickets_from_save_and_keeps_every_change_there() -> Res
             (updated.comments.len(), updated.comments[0].author.as_str(), updated.comments[0].created_unix_secs),
             (1, "session:3", COMMENTED_UNIX_SECS)
         );
-        assert_eq!(landed(&mut harness, tickets, 1), Landed { writes: 1, removals: 0 }, "the index is written once");
+        assert_eq!(landed(&mut harness, tickets, 1)?, Landed { writes: 1, removals: 0 }, "the index is written once");
     }
 
     let mut harness = store(&saves, EngineSettings::default())?;
@@ -251,7 +249,7 @@ fn the_store_reloads_its_tickets_from_save_and_keeps_every_change_there() -> Res
 
     let deleting = harness.ask(tickets, &DeleteTicket { id: 1 })?;
     assert_eq!(harness.answer(deleting)?, Answered::Yes(TicketDeleted::Deleted));
-    let deleted = landed(&mut harness, tickets, 2);
+    let deleted = landed(&mut harness, tickets, 2)?;
     assert_eq!(deleted, Landed { writes: 1, removals: 1 }, "the image is removed, and the index written");
     assert!(!saves.file("tickets/1.png").exists(), "the deleted ticket's image is removed");
     let index = saves.index();
@@ -284,7 +282,7 @@ fn two_changes_asked_together_land_in_the_order_asked() -> Result<(), Unheard> {
         })
         .collect();
     assert_eq!(texts, vec![Some(text!("first")), Some(text!("second"))]);
-    assert_eq!(landed(&mut harness, tickets, 2), Landed { writes: 2, removals: 0 }, "the index is written twice");
+    assert_eq!(landed(&mut harness, tickets, 2)?, Landed { writes: 2, removals: 0 }, "the index is written twice");
     let index = saves.index();
     let kept: Vec<&str> = index.tickets.iter().map(|row| row.ticket.as_str()).collect();
     assert_eq!(kept, vec!["second"], "the change asked last lands last");
@@ -298,13 +296,11 @@ fn refused(saves: &Saves, engine: EngineSettings) -> Result<Unloaded, Unheard> {
     let tickets = harness.root::<Tickets>();
     let _ = harness.ask(tickets, &retext(1, "written over"))?;
 
-    let mut lifecycle = harness.host().engine().lifecycle();
-    waiting::until(BUDGET, || {
-        harness.step();
-        lifecycle = harness.host().engine().lifecycle();
+    let lifecycle = harness.wait_until(|harness| {
+        let lifecycle = harness.host().engine().lifecycle();
 
-        matches!(lifecycle, Lifecycle::Unbooted(_) | Lifecycle::Stopped(_))
-    });
+        Ok(matches!(lifecycle, Lifecycle::Unbooted(_) | Lifecycle::Stopped(_)).then_some(lifecycle))
+    })?;
     // The index is answered on the chain the store's `begin` set off, which the program's boot may or may not wait on.
     let (Lifecycle::Unbooted(Unbooted::Failed(_, fault)) | Lifecycle::Stopped(Halted::Failed(_, fault))) = lifecycle
     else {

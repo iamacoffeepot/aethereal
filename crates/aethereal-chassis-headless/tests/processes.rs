@@ -327,10 +327,7 @@ fn a_starter_that_ends_stops_its_program() -> Result<(), Unheard> {
     };
 
     harness.tell(starter, &Leave)?;
-    waiting::until(BUDGET, || {
-        harness.step();
-        harness.state(process).is_err()
-    });
+    harness.wait_until(|harness| Ok(harness.state(process).is_err().then_some(())))?;
 
     assert!(harness.state(process).is_err(), "the process ended, so its program exited");
 
@@ -456,13 +453,11 @@ fn piped(harness: &mut Harness<Headless>, start: &Start) -> Result<(ActorRef<Pro
 /// What the reader has read once its pipe has hung up, and how it did.
 fn read_to_the_end(harness: &mut Harness<Headless>) -> Result<(Vec<u8>, Vec<HungUp>), Unheard> {
     let reader = harness.root::<Reader>();
-    waiting::until(BUDGET, || {
-        harness.step();
-        harness.state(reader).is_ok_and(|state| !state.hung_up.is_empty())
-    });
-    let state = harness.state(reader)?;
+    harness.wait_until(|harness| {
+        let state = harness.state(reader)?;
 
-    Ok((state.bytes.clone(), state.hung_up.clone()))
+        Ok((!state.hung_up.is_empty()).then(|| (state.bytes.clone(), state.hung_up.clone())))
+    })
 }
 
 /// What `sh` prints of the variable `AETHEREAL_GIVEN` and of `CARGO_PKG_NAME`, which the test's runner sets in the
@@ -554,14 +549,11 @@ fn a_closed_stdin_reads_to_its_end_at_once_while_stdout_is_piped() -> Result<(),
 /// What the reader has read once `enough` holds of it, while its pipe may still be open.
 fn read_until(harness: &mut Harness<Headless>, enough: impl Fn(&[u8]) -> bool) -> Result<Vec<u8>, Unheard> {
     let reader = harness.root::<Reader>();
-    waiting::until(BUDGET, || {
-        harness.step();
-        harness.state(reader).is_ok_and(|state| enough(&state.bytes))
-    });
-    let bytes = harness.state(reader)?.bytes.clone();
-    assert!(enough(&bytes), "the reader read enough: {:?}", String::from_utf8_lossy(&bytes));
+    harness.wait_until(|harness| {
+        let bytes = &harness.state(reader)?.bytes;
 
-    Ok(bytes)
+        Ok(enough(bytes).then(|| bytes.clone()))
+    })
 }
 
 /// Whether the process `pid` has ended: gone, or a zombie its new parent has not reaped yet, as an orphan's parent in a

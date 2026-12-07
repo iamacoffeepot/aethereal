@@ -265,13 +265,11 @@ impl Bootstrap<Headless> for Streamer {
 
 /// The frames `streamer` has taken, the harness stepping the host until there are `count` of them or the wait is spent.
 fn heard(harness: &mut Harness<Headless>, streamer: ActorRef<Streamer>, count: usize) -> Result<Vec<Heard>, Unheard> {
-    waiting::until(waiting::BUDGET, || {
-        harness.step();
+    harness.wait_until(|harness| {
+        let heard = &harness.state(streamer)?.heard;
 
-        harness.state(streamer).is_ok_and(|state| state.heard.len() >= count)
-    });
-
-    Ok(harness.state(streamer)?.heard.clone())
+        Ok((heard.len() >= count).then(|| heard.clone()))
+    })
 }
 
 /// The frame `bytes`, heard on `side`.
@@ -324,13 +322,11 @@ fn accepted(
     streamer: ActorRef<Streamer>,
     count: usize,
 ) -> Result<Vec<ActorRef<Accepted>>, Unheard> {
-    waiting::until(waiting::BUDGET, || {
-        harness.step();
+    harness.wait_until(|harness| {
+        let accepted = &harness.state(streamer)?.accepted;
 
-        harness.state(streamer).is_ok_and(|state| state.accepted.len() >= count)
-    });
-
-    Ok(harness.state(streamer)?.accepted.clone())
+        Ok((accepted.len() >= count).then(|| accepted.clone()))
+    })
 }
 
 #[test]

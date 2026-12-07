@@ -163,10 +163,9 @@ fn two_modules_in_code_that_make_one_kind_stop_the_program_naming_both() -> Resu
     let mut harness = program(&dir)?;
 
     let defaulted = defaults(&mut harness, &[])?;
-    waiting::until(BUDGET, || {
-        harness.step();
-        harness.host().engine().lifecycle() == Lifecycle::Stopped(Halted::Quit)
-    });
+    harness.wait_until(|harness| {
+        Ok((harness.host().engine().lifecycle() == Lifecycle::Stopped(Halted::Quit)).then_some(()))
+    })?;
 
     assert_eq!(defaulted, Answered::Yes(Defaulted::Stopped));
     assert_eq!(harness.host().engine().lifecycle(), Lifecycle::Stopped(Halted::Quit), "the program stops");
