@@ -5,7 +5,7 @@ mod reply;
 #[cfg(test)]
 mod tests;
 
-use aethereal_data::{Budget, JsonTree, JsonValue, Str, from_json, from_value, read_json};
+use aethereal_data::{Budget, JsonTree, JsonValue, JsonView, Str, from_json, from_value, read_json};
 use aethereal_http::stack::Request;
 use aethereal_http::{Status, base64};
 use aethereal_tools::{Caller, Table};
@@ -74,31 +74,24 @@ enum Id {
 struct Message<'tree, 'json> {
     id: Id,
     method: &'tree str,
-    params: Option<&'tree JsonValue<'json>>,
+    params: Option<JsonView<'tree, 'json>>,
 }
 
 impl<'tree, 'json> Message<'tree, 'json> {
     /// The message `tree` holds: none when it is no request or notification, as a batch, a response, or a null `id`
     /// is not.
     fn of(tree: &'tree JsonTree<'json>) -> Option<Self> {
-        let JsonValue::Object(root) = tree.root() else {
-            return None;
-        };
-        let Some(JsonValue::String(version)) = tree.member(*root, "jsonrpc") else {
-            return None;
-        };
-        if version != "2.0" {
+        let root = JsonView::root(tree);
+        if root.field("jsonrpc")?.text()? != "2.0" {
             return None;
         }
-        let Some(JsonValue::String(method)) = tree.member(*root, "method") else {
-            return None;
-        };
-        let id = match tree.member(*root, "id") {
+        let method = root.field("method")?.text()?;
+        let id = match root.field("id") {
             None => Id::Absent,
-            Some(id) => Id::Of(id_text(id)?),
+            Some(id) => Id::Of(id_text(id.value())?),
         };
 
-        Some(Self { id, method, params: tree.member(*root, "params") })
+        Some(Self { id, method, params: root.field("params") })
     }
 }
 
@@ -125,35 +118,23 @@ struct Rpc<'call, 'json> {
     tree: &'call JsonTree<'json>,
     id: String,
     method: &'call str,
-    params: Option<&'call JsonValue<'json>>,
+    params: Option<JsonView<'call, 'json>>,
 }
 
 impl<'call, 'json> Rpc<'call, 'json> {
     /// The member `name` of the params: none when it is missing, or the params are no object.
-    fn param(&self, name: &str) -> Option<&'call JsonValue<'json>> {
-        let Some(JsonValue::Object(params)) = self.params else {
-            return None;
-        };
-
-        self.tree.member(*params, name)
+    fn param(&self, name: &str) -> Option<JsonView<'call, 'json>> {
+        self.params?.field(name)
     }
 
     /// The member `name` of `_meta`: none when it is missing.
-    fn meta(&self, name: &str) -> Option<&'call JsonValue<'json>> {
-        let Some(JsonValue::Object(meta)) = self.param("_meta") else {
-            return None;
-        };
-
-        self.tree.member(*meta, name)
+    fn meta(&self, name: &str) -> Option<JsonView<'call, 'json>> {
+        self.param("_meta")?.field(name)
     }
 
     /// The string the param `name` holds: none when it holds none.
     fn text_param(&self, name: &str) -> Option<&'call str> {
-        let Some(JsonValue::String(text)) = self.param(name) else {
-            return None;
-        };
-
-        Some(text)
+        self.param(name)?.text()
     }
 
     /// The error of `code`, sent with `status`.
@@ -188,8 +169,8 @@ impl<'call, 'json> Rpc<'call, 'json> {
         if method != Some(self.method) {
             return Err(self.mismatch("`Mcp-Method` does not match the body"));
         }
-        let stated = self.meta("io.modelcontextprotocol/protocolVersion");
-        if let Some(JsonValue::String(stated)) = stated
+        let stated = self.meta("io.modelcontextprotocol/protocolVersion").and_then(|stated| stated.text());
+        if let Some(stated) = stated
             && stated != version
         {
             return Err(self.mismatch("`MCP-Protocol-Version` does not match the body"));
@@ -212,8 +193,9 @@ impl<'call, 'json> Rpc<'call, 'json> {
     fn meta_is_whole(&self) -> Result<(), Reply> {
         let version = self.meta("io.modelcontextprotocol/protocolVersion");
         let capabilities = self.meta("io.modelcontextprotocol/clientCapabilities");
-        let has_version = matches!(version, Some(JsonValue::String(_)));
-        let has_capabilities = matches!(capabilities, Some(JsonValue::Object(_)));
+        let has_version = version.and_then(|version| version.text()).is_some();
+        let has_capabilities =
+            matches!(capabilities.map(|capabilities| capabilities.value()), Some(JsonValue::Object(_)));
         if has_version && has_capabilities {
             return Ok(());
         }
@@ -247,7 +229,7 @@ impl<'call, 'json> Rpc<'call, 'json> {
         let arguments = self.param("arguments");
         let read = arguments.map_or_else(
             || from_json(&tool.input, "{}", budget),
-            |arguments| from_value(&tool.input, self.tree, arguments),
+            |arguments| from_value(&tool.input, self.tree, arguments.value()),
         );
         match read {
             Ok(input) => Routed::Call { id: self.id.clone(), tool: Str::copy_str(name), input },

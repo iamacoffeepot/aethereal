@@ -53,8 +53,8 @@ pub use json::reader::read as read_json;
 pub use json::tree::{Member as JsonMember, Tree as JsonTree, Value as JsonValue};
 #[cfg(feature = "json")]
 pub use json::{
-    Json, JsonError, JsonFault, JsonForm, JsonPath, JsonStep, TextFault, from_json, from_value, from_value_at,
-    is_object, json_schema, json_schema_at, to_json, to_json_at,
+    Json, JsonArray, JsonError, JsonFault, JsonForm, JsonObject, JsonPath, JsonStep, JsonView, TextFault, from_json,
+    from_value, from_value_at, is_object, json_schema, json_schema_at, to_json, to_json_at,
 };
 pub use key::Key;
 pub use kind::{IntoKinds, Kind, KindId, KindKey, KindName};

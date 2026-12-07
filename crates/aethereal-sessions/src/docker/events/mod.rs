@@ -4,9 +4,8 @@
 #[cfg(test)]
 mod tests;
 
-use super::json::{field, text, tree};
 use super::{ContainerId, DockerError, Event};
-use aethereal_data::Plain;
+use aethereal_data::{Budget, JsonView, Plain, read_json};
 use core::{mem, str};
 
 /// The most bytes of one event's line: far past what Docker writes for one, so a longer one is not Docker's.
@@ -63,12 +62,12 @@ enum Read {
 
 /// What a line of events says.
 fn event(line: &str) -> Result<Read, DockerError> {
-    let read = tree(line).ok_or(DockerError::Malformed)?;
-    let root = read.root();
-    let kind = field(&read, root, "Type").and_then(text).ok_or(DockerError::Malformed)?;
-    let action = field(&read, root, "Action").and_then(text).ok_or(DockerError::Malformed)?;
-    let actor = field(&read, root, "Actor").ok_or(DockerError::Malformed)?;
-    let id = field(&read, actor, "ID").and_then(text).ok_or(DockerError::Malformed)?;
+    let read = read_json(line, &mut Budget::for_json(line)).map_err(|_| DockerError::Malformed)?;
+    let root = JsonView::root(&read);
+    let kind = text(root.field("Type"))?;
+    let action = text(root.field("Action"))?;
+    let actor = root.field("Actor").ok_or(DockerError::Malformed)?;
+    let id = text(actor.field("ID"))?;
     if kind != "container" {
         return Ok(Read::Unfollowed);
     }
@@ -76,9 +75,8 @@ fn event(line: &str) -> Result<Read, DockerError> {
     let happened = match action {
         "start" => Event::Started { container },
         "die" => {
-            let attributes = field(&read, actor, "Attributes").ok_or(DockerError::Malformed)?;
-            let code = field(&read, attributes, "exitCode").and_then(text).and_then(|code| code.parse().ok());
-            let code = code.ok_or(DockerError::Malformed)?;
+            let attributes = actor.field("Attributes").ok_or(DockerError::Malformed)?;
+            let code = text(attributes.field("exitCode"))?.parse().map_err(|_| DockerError::Malformed)?;
             Event::Died { container, code }
         }
         "oom" => Event::OutOfMemory { container },
@@ -86,4 +84,9 @@ fn event(line: &str) -> Result<Read, DockerError> {
     };
 
     Ok(Read::Event(happened))
+}
+
+/// The text `view` holds: malformed when there is no value, or it is not a string.
+fn text<'t>(view: Option<JsonView<'t, '_>>) -> Result<&'t str, DockerError> {
+    view.and_then(|view| view.text()).ok_or(DockerError::Malformed)
 }

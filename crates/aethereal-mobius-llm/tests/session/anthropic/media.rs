@@ -3,7 +3,7 @@
 
 use super::{SECRET_NAME, UNCACHED, body, engine, message, open};
 use crate::programs::anthropic_bundle;
-use aethereal_data::{Budget, Json, Str, base64, text};
+use aethereal_data::{Json, Str, base64, text};
 use aethereal_mobius_effects::https::HttpsAuth;
 use aethereal_mobius_journal::{Batch, Blob, Cause};
 use aethereal_mobius_llm::provider::anthropic::AnthropicMessages;
@@ -84,9 +84,7 @@ fn a_tool_results_attachments_are_sent_beside_its_text() -> Result<(), Unheard> 
     let Ok(name) = ToolName::parse("render") else {
         panic!("the name conforms");
     };
-    let Ok(arguments) = Json::parse("{}", &mut Budget::new(64)) else {
-        panic!("the arguments are JSON");
-    };
+    let arguments = Json::empty_object();
     let input = LlmTurnInput {
         model: text!("claude-opus-5-5"),
         system: Str::empty(),

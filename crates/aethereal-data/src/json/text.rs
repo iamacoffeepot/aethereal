@@ -4,26 +4,57 @@ use super::tree::{Tree, Value};
 use super::{JsonError, JsonFault, compact, reader};
 use crate::plain::{read_text, write_text};
 use crate::{
-    Boundary, Budget, Decode, DecodeError, Element, Encode, EncodeError, Plain, Reader, Schema, Shape, Writer,
+    Boundary, Budget, Decode, DecodeError, Element, Encode, EncodeError, Plain, Reader, Schema, Shape, Str, Writer,
 };
 use alloc::string::String;
 
 /// A JSON value, carried as its text (ADR-0038).
 ///
 /// Its bytes are a string's, and its text is always one JSON value (RFC 8259), kept as it was given: it is checked
-/// where a `Json` is made and where one is decoded, so `to_json` can write it as it is.
+/// where a `Json` is made and where one is decoded, so `to_json` can write it as it is. The text is a [`Str`]
+/// (ADR-0062), so a `Json` clones without copying.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Json(String);
+pub struct Json(Str);
 
 impl Json {
-    /// The value `text` states, its text kept as written; what the reader holds while checking is charged to
+    /// The empty object, `{}`: nothing is allocated.
+    #[must_use]
+    pub const fn empty_object() -> Self {
+        Self(Str::from_static("{}"))
+    }
+
+    /// The empty array, `[]`: nothing is allocated.
+    #[must_use]
+    pub const fn empty_array() -> Self {
+        Self(Str::from_static("[]"))
+    }
+
+    /// `null`: nothing is allocated.
+    #[must_use]
+    pub const fn null() -> Self {
+        Self(Str::from_static("null"))
+    }
+
+    /// The value `text` states, its text copied as written; what the reader holds while checking is charged to
     /// `budget`.
     ///
     /// # Errors
     ///
     /// The reader's refusal when `text` is not one JSON value, and a decode fault when the budget is spent.
-    pub fn parse(text: impl Into<String>, budget: &mut Budget) -> Result<Self, JsonError> {
-        let text = text.into();
+    pub fn parse(text: impl AsRef<str>, budget: &mut Budget) -> Result<Self, JsonError> {
+        let text = text.as_ref();
+        reader::read(text, budget)?;
+
+        Ok(Self(Str::copy_str(text)))
+    }
+
+    /// The value `text` states, its text kept as written and not copied; what the reader holds while checking is
+    /// charged to `budget`.
+    ///
+    /// # Errors
+    ///
+    /// The reader's refusal when `text` is not one JSON value, and a decode fault when the budget is spent.
+    pub fn parse_str(text: Str, budget: &mut Budget) -> Result<Self, JsonError> {
         reader::read(&text, budget)?;
 
         Ok(Self(text))
@@ -36,18 +67,30 @@ impl Json {
         let mut text = String::new();
         compact::write(tree, value, &mut text);
 
-        Self(text)
+        Self(Str::from_owned(text))
     }
 
     /// The value whose text `to_json` wrote: one JSON value by construction, so it is not read again.
-    pub(crate) const fn written(text: String) -> Self {
-        Self(text)
+    pub(crate) fn written(text: String) -> Self {
+        Self(Str::from_owned(text))
     }
 
     /// The value's JSON text.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The value's JSON text, shared.
+    #[must_use]
+    pub const fn as_shared(&self) -> &Str {
+        &self.0
+    }
+
+    /// The value's JSON text, kept.
+    #[must_use]
+    pub fn into_str(self) -> Str {
+        self.0
     }
 }
 
@@ -79,7 +122,7 @@ impl<B: Boundary> Decode<B> for Json {
         let text = read_text(input)?;
         check(text, input.budget())?;
 
-        Ok(Self(text.into()))
+        Ok(Self(Str::copy_str(text)))
     }
 }
 
@@ -140,6 +183,31 @@ mod tests {
             panic!("the object holds `keep`");
         };
         assert_eq!(Json::of_value(&tree, keep).as_str(), r#"{"a":null,"z":[1,"two"]}"#);
+    }
+
+    #[test]
+    fn the_constant_values_are_json_and_encode_as_parsed_text_does() {
+        // Catches a constant whose text is not JSON, as nothing reads it where it is made, or one encoded otherwise than
+        // the same text parsed.
+        for (constant, text) in [(Json::empty_object(), "{}"), (Json::empty_array(), "[]"), (Json::null(), "null")] {
+            let mut budget = Budget::new(1024);
+            assert_eq!(Json::parse(text, &mut budget).as_ref(), Ok(&constant));
+            assert_eq!(to_bytes(&constant), Ok(string_bytes(text)));
+            assert_eq!(from_bytes::<Json>(&string_bytes(text), &mut budget), Ok(constant));
+        }
+    }
+
+    #[test]
+    fn a_shared_text_is_kept_without_a_copy() {
+        // Catches `parse_str` copying the text it was handed, or `into_str` handing back another.
+        let text = Str::copy_str("[\"a longer text than fits inline in a str\"]");
+        let mut budget = Budget::new(1024);
+        let Ok(made) = Json::parse_str(text.clone(), &mut budget) else {
+            panic!("the text is JSON");
+        };
+        assert_eq!(made.as_shared().as_ptr(), text.as_ptr());
+        assert_eq!(made.into_str().as_ptr(), text.as_ptr());
+        assert!(Json::parse_str(Str::from_static("[1,"), &mut budget).is_err());
     }
 
     #[test]

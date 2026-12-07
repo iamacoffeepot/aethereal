@@ -3,9 +3,8 @@
 
 use super::ANTHROPIC_TAG;
 use super::error::{ApiError, retry_after_millis, unanswered};
-use super::wire::budget_for;
 use crate::{ContentBlock, LlmTurnResult, Message, Role, StopReason, TokenUsage, ToolName};
-use aethereal_data::{Json, JsonTree, JsonValue, Str, read_json, text};
+use aethereal_data::{Budget, JsonValue, JsonView, Str, read_json, text};
 use aethereal_mobius_effects::https::{HttpsOutcome, HttpsReply};
 use aethereal_mobius_program::FaultError;
 use core::{fmt, str};
@@ -58,30 +57,30 @@ fn malformed(why: impl fmt::Display) -> FaultError {
 /// identifier, name, or object of arguments, or a stop reason missing or unknown.
 pub fn message(body: &[u8]) -> Result<LlmTurnResult, FaultError> {
     let text = str::from_utf8(body).map_err(|_| malformed("it is not UTF-8"))?;
-    let tree = read_json(text, &mut budget_for(text)).map_err(malformed)?;
-    let root = tree.root();
-    if !matches!(root, JsonValue::Object(_)) {
+    let tree = read_json(text, &mut Budget::for_json(text)).map_err(malformed)?;
+    let root = JsonView::root(&tree);
+    if !matches!(root.value(), JsonValue::Object(_)) {
         return Err(malformed("it is not an object"));
     }
 
-    let Some(JsonValue::Array(blocks)) = member(&tree, root, "content") else {
+    let Some(blocks) = root.field("content").and_then(|content| content.elements()) else {
         return Err(malformed("it has no `content` array"));
     };
-    let content = tree.elements(*blocks).iter().map(|block| content_block(&tree, block)).collect::<Result<_, _>>()?;
-    let Some(JsonValue::String(reason)) = member(&tree, root, "stop_reason") else {
+    let content = blocks.map(content_block).collect::<Result<_, _>>()?;
+    let Some(reason) = root.field("stop_reason").and_then(|reason| reason.text()) else {
         return Err(malformed("it has no stop reason"));
     };
     let stop_reason = stop_reason(reason)?;
-    let usage = match member(&tree, root, "usage") {
-        Some(usage @ JsonValue::Object(_)) => Some(TokenUsage {
-            uncached_input_tokens: count(&tree, usage, "input_tokens")?,
-            cache_read_input_tokens: count(&tree, usage, "cache_read_input_tokens")?,
-            cache_creation_input_tokens: count(&tree, usage, "cache_creation_input_tokens")?,
-            output_tokens: count(&tree, usage, "output_tokens")?,
+    let usage = match root.field("usage") {
+        Some(usage) if matches!(usage.value(), JsonValue::Object(_)) => Some(TokenUsage {
+            uncached_input_tokens: count(usage, "input_tokens")?,
+            cache_read_input_tokens: count(usage, "cache_read_input_tokens")?,
+            cache_creation_input_tokens: count(usage, "cache_creation_input_tokens")?,
+            output_tokens: count(usage, "output_tokens")?,
             thinking_tokens: 0,
         }),
-        Some(JsonValue::Null) | None => None,
-        Some(_) => return Err(malformed("its usage is not an object")),
+        Some(usage) if !usage.is_null() => return Err(malformed("its usage is not an object")),
+        Some(_) | None => None,
     };
     let assistant_message = Message { role: Role::Assistant, content };
 
@@ -100,25 +99,9 @@ fn stop_reason(reason: &str) -> Result<StopReason, FaultError> {
     }
 }
 
-/// The member `name` of `object`, a part of `tree`: none when it is missing or `object` is no object.
-fn member<'tree, 'json>(
-    tree: &'tree JsonTree<'json>,
-    object: &JsonValue<'json>,
-    name: &str,
-) -> Option<&'tree JsonValue<'json>> {
-    let JsonValue::Object(members) = object else {
-        return None;
-    };
-
-    tree.member(*members, name)
-}
-
-/// The string member `name` of `object`, a part of `tree`: none when it is missing or not a string.
-fn string<'tree, 'json>(tree: &'tree JsonTree<'json>, object: &JsonValue<'json>, name: &str) -> Option<&'tree str> {
-    match member(tree, object, name) {
-        Some(JsonValue::String(text)) => Some(text.as_str()),
-        _ => None,
-    }
+/// The string member `name` of `object`: none when it is missing or not a string.
+fn string<'tree>(object: JsonView<'tree, '_>, name: &str) -> Option<&'tree str> {
+    object.field(name)?.text()
 }
 
 /// The block of the transcript the API's content block `block` is.
@@ -126,40 +109,40 @@ fn string<'tree, 'json>(tree: &'tree JsonTree<'json>, object: &JsonValue<'json>,
 /// Text, reasoning, and a tool's call are read into their own blocks; any other (redacted reasoning, a server tool's
 /// call or result, a block the API adds later) is kept whole as an opaque block of [`ANTHROPIC_TAG`], to be echoed
 /// back as it was written.
-fn content_block(tree: &JsonTree<'_>, block: &JsonValue<'_>) -> Result<ContentBlock, FaultError> {
-    let Some(kind) = string(tree, block, "type") else {
+fn content_block(block: JsonView<'_, '_>) -> Result<ContentBlock, FaultError> {
+    let Some(kind) = string(block, "type") else {
         return Err(malformed("a content block has no type"));
     };
 
     let read = match kind {
         "text" => {
-            let text = string(tree, block, "text").ok_or_else(|| malformed("a text block has no text"))?;
+            let text = string(block, "text").ok_or_else(|| malformed("a text block has no text"))?;
             ContentBlock::Text(Str::copy_str(text))
         }
         "thinking" => {
-            let text = string(tree, block, "thinking").ok_or_else(|| malformed("a thinking block has no thinking"))?;
-            let signature = string(tree, block, "signature").map(Str::copy_str);
+            let text = string(block, "thinking").ok_or_else(|| malformed("a thinking block has no thinking"))?;
+            let signature = string(block, "signature").map(Str::copy_str);
             ContentBlock::Thinking { text: Str::copy_str(text), signature, tag: Str::from_static(ANTHROPIC_TAG) }
         }
         "tool_use" => {
-            let id = string(tree, block, "id").ok_or_else(|| malformed("a tool's call has no id"))?;
-            let name = string(tree, block, "name").ok_or_else(|| malformed("a tool's call has no name"))?;
+            let id = string(block, "id").ok_or_else(|| malformed("a tool's call has no id"))?;
+            let name = string(block, "name").ok_or_else(|| malformed("a tool's call has no name"))?;
             let name =
                 ToolName::parse(name).map_err(|error| malformed(format_args!("a tool's name {name:?}: {error}")))?;
-            let Some(input @ JsonValue::Object(_)) = member(tree, block, "input") else {
+            let Some(input) = block.field("input").filter(|input| matches!(input.value(), JsonValue::Object(_))) else {
                 return Err(malformed("a tool's call has no object of arguments"));
             };
-            ContentBlock::ToolUse { id: Str::copy_str(id), name, input: Json::of_value(tree, input) }
+            ContentBlock::ToolUse { id: Str::copy_str(id), name, input: input.json() }
         }
-        _ => ContentBlock::Opaque { tag: Str::from_static(ANTHROPIC_TAG), data: Json::of_value(tree, block) },
+        _ => ContentBlock::Opaque { tag: Str::from_static(ANTHROPIC_TAG), data: block.json() },
     };
 
     Ok(read)
 }
 
 /// The count of tokens the usage object `usage` names `name`: none counted when it is missing or `null`.
-fn count(tree: &JsonTree<'_>, usage: &JsonValue<'_>, name: &str) -> Result<u64, FaultError> {
-    match member(tree, usage, name) {
+fn count(usage: JsonView<'_, '_>, name: &str) -> Result<u64, FaultError> {
+    match usage.field(name).map(|count| count.value()) {
         None | Some(JsonValue::Null) => Ok(0),
         Some(JsonValue::Number(digits)) => {
             digits.parse().map_err(|_| malformed(format_args!("its count {name} is {digits}, not a count")))
@@ -171,7 +154,7 @@ fn count(tree: &JsonTree<'_>, usage: &JsonValue<'_>, name: &str) -> Result<u64, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aethereal_data::{Budget, text};
+    use aethereal_data::Json;
     use aethereal_mobius_effects::https::{HttpsError, HttpsHeader};
     use alloc::vec::Vec;
 

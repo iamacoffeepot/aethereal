@@ -29,7 +29,6 @@
 mod asks;
 mod demux;
 mod events;
-mod json;
 mod relay;
 mod reply;
 mod request;

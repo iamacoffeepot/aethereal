@@ -9,9 +9,6 @@ use crate::Std;
 use aethereal_data::{Budget, Json, Plain, Str};
 use core::mem;
 
-/// The bytes of budget each byte of a line may cost as it is checked for JSON.
-const BUDGET_PER_BYTE: usize = 64;
-
 /// The most bytes of one line kept before it is cut: past any event Claude writes.
 const MOST_LINE_BYTES: usize = 16 << 20;
 
@@ -78,8 +75,7 @@ fn entry(stream: Std, line: &[u8]) -> Entry {
     match stream {
         Std::Stdout => {
             let is_exact = text.len() == line.len();
-            let mut budget = Budget::new(line.len().saturating_mul(BUDGET_PER_BYTE));
-            match Json::parse(&*text, &mut budget) {
+            match Json::parse(&*text, &mut Budget::for_json(&text)) {
                 Ok(json) if is_exact => Entry::Claude(json),
                 Ok(_) | Err(_) => Entry::Stdout { text: Str::copy_str(&text), bytes },
             }
