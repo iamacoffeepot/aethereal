@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/aethereal-acp",
     "crates/aethereal-actor",
     "crates/aethereal-actor-derive",
     "crates/aethereal-chassis-bloomery",
@@ -44,6 +45,7 @@ members = [
 # Every member but `xtask`, the workspace's commands, which a plain `cargo build` or `cargo test` never compiles: it is
 # run as `cargo xtask`, and linted and tested with the rest by `--workspace`.
 default-members = [
+    "crates/aethereal-acp",
     "crates/aethereal-actor",
     "crates/aethereal-actor-derive",
     "crates/aethereal-chassis-bloomery",
