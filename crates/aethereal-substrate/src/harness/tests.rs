@@ -504,3 +504,82 @@ fn a_harness_budget_can_be_overridden_at_runtime() -> Result<(), Unheard> {
 
     Ok(())
 }
+
+#[test]
+fn a_wait_already_met_answers_without_a_step() -> Result<(), Unheard> {
+    // Catches `wait_until` stepping before it first checks, which runs work the test has not yet looked past.
+    let mut harness = harness();
+    harness.add_root::<Passer>(&(), Passer { seen: Vec::new() })?;
+    let passer = harness.root::<Passer>();
+    harness.tell(passer, &Pass(1))?;
+
+    let met = harness.wait_until(|_| Ok(Some(7)))?;
+
+    assert_eq!(met, 7);
+    assert_eq!(harness.state(passer)?.seen, Vec::<u32>::new(), "no step ran");
+
+    Ok(())
+}
+
+#[test]
+fn a_wait_over_a_bench_looks_after_every_step_and_stops_once_met() -> Result<(), Unheard> {
+    // Catches `wait_until` over a count of steps running more than one step between looks, so a state that holds for a
+    // step is missed, or stepping on past the look that met it.
+    let mut harness = harness();
+    harness.add_root::<Passer>(&(), Passer { seen: Vec::new() })?;
+    let passer = harness.root::<Passer>();
+    harness.tell(passer, &Pass(3))?;
+    let mut looked = Vec::new();
+
+    let seen = harness.wait_until(|harness| {
+        let seen = harness.state(passer)?.seen.clone();
+        looked.push(seen.clone());
+
+        Ok(seen.contains(&2).then_some(seen))
+    })?;
+
+    assert_eq!(seen, [3, 2]);
+    assert_eq!(looked, [vec![], vec![3], vec![3, 2]]);
+    assert_eq!(harness.state(passer)?.seen, [3, 2], "nothing ran past the look that met it");
+
+    Ok(())
+}
+
+#[test]
+fn a_wait_never_met_is_spent_naming_what_it_wanted() {
+    // Catches `wait_until` ignoring the harness's budget and stepping for good, or refusing without naming the steps
+    // it spent.
+    let mut harness = harness().with_budget(Budget::Steps(2));
+    let mut looks = 0;
+
+    let spent = harness.wait_until(|_| {
+        looks += 1;
+
+        Ok(None::<u32>)
+    });
+
+    assert_eq!(spent, Err(Unheard::Spent { wanted: "u32", steps: 2, waiting: 0 }));
+    assert_eq!(looks, 3, "once before each step and once after the last");
+}
+
+#[test]
+fn a_wait_whose_check_refuses_refuses_with_it_at_once() -> Result<(), Unheard> {
+    // Catches `wait_until` swallowing what its check refused with and stepping on until its budget is spent.
+    let mut harness = harness();
+    harness.add_root::<Passer>(&(), Passer { seen: Vec::new() })?;
+    let passer = harness.root::<Passer>();
+    harness.tell(passer, &Pass(0))?;
+    let mut looks = 0;
+
+    let refused = harness.wait_until(|harness| {
+        looks += 1;
+        harness.state(passer)?;
+
+        Ok(None::<()>)
+    });
+
+    assert_eq!(refused, Err(Unheard::NoState), "the passer failed on `Pass(0)` and ended");
+    assert_eq!(looks, 3, "before its failing turn, before its closing turn, and once it has ended");
+
+    Ok(())
+}
