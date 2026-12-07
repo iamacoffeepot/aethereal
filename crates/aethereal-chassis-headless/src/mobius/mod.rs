@@ -1,3 +1,5 @@
-//! Möbius on the native host: the peer session driver, begun with the system's randomness (ADR-0070).
+//! Native host bootstraps for Mobius drivers (ADR-0070).
 
 mod acp;
+
+pub use acp::bootstrap_acp_sessions;
