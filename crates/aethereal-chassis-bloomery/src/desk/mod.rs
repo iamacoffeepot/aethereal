@@ -12,7 +12,7 @@ mod view;
 
 pub use aethereal_bloomery_views::{DeskRequested, PickPin, Stroke, format_attachment_badge};
 pub use canvas::{DockAnchor, InspectTarget, ToolMode, dock_gutters};
-pub use live::{DeskAppend, DeskHead, DeskLink, DeskQuery};
+pub use live::{DeskAppend, DeskCaptureTool, DeskHead, DeskLink, DeskQuery, DeskStageMedia};
 pub use state::{Activity, DeskState, Placement, Submission, Visibility};
 
 use aethereal_actor::{
@@ -23,15 +23,17 @@ use aethereal_lattice::icons::Icon;
 use aethereal_lattice::palette::{Ink, Opacity, Palette, Surface, Theme};
 use aethereal_math::Vec2;
 use aethereal_mobius_acp::{AcpSessions, AcpStreamEvent};
-use aethereal_mobius_journal::{Advanced, Appended, HeadIs, Journal};
+use aethereal_mobius_journal::{Advanced, Appended, HeadIs, Journal, Staged};
 use aethereal_mobius_reactor::{Reactors, ViewQueried};
+use aethereal_render::frame::Frame;
 use aethereal_render::pass::Interface;
 use aethereal_render::text::Colour;
+use aethereal_tools::{Called, Sheets, Tools};
 use aethereal_ui::markdown::{Blocks, Document, Images, Prose};
 use aethereal_ui::pixels::Pixels;
 use aethereal_ui::prelude::*;
 use aethereal_ui::{First, ItemKey, Segment};
-use core::mem;
+use aethereal_window::WindowId;
 use core::time::Duration;
 pub use view::DeskNode;
 
@@ -173,7 +175,9 @@ pub struct Desk {
     drag_pos: Option<Vec2>,
     /// Currently highlighted magnetic snap slot while dragging the top grip dimples.
     drag_target: Option<DockAnchor>,
-    /// Live connection to `Journal`, `Reactors`, and `AcpSessions`.
+    /// Window hosting this desk when pinned to a main frame, used for annotated-viewport screenshots.
+    window: Option<WindowId>,
+    /// Live connection to `Journal`, `Reactors`, `AcpSessions`, and `Tools`.
     link: DeskLink,
 }
 
@@ -579,6 +583,14 @@ impl Desk {
         self.ui.focus(&DeskNode::Prompt.path());
     }
 
+    /// Clears active markup strokes, pins, and drag preview once submitted or captured.
+    pub(super) fn clear_submitted_markup(&mut self) {
+        self.strokes.clear();
+        self.pins.clear();
+        self.undone_strokes.clear();
+        self.preview = None;
+    }
+
     /// Formats a concise attachment summary for strokes and pins traveling with a submitted request.
     fn format_attachments(&self) -> Str {
         format_attachment_badge(self.strokes.len(), self.pins.len(), 0)
@@ -657,8 +669,8 @@ impl Desk {
             });
             let requested = DeskRequested {
                 text: sent_text,
-                strokes: mem::take(&mut self.strokes),
-                pins: mem::take(&mut self.pins),
+                strokes: self.strokes.clone(),
+                pins: self.pins.clone(),
                 media: Vec::new(),
             };
             self.messages.push(ChatMessage {
@@ -671,10 +683,9 @@ impl Desk {
             self.chat_open = true;
             self.sent_attachments = attachments;
             self.tool = ToolMode::None;
-            self.undone_strokes.clear();
             self.preview = None;
             turn.subscribe::<Tick>();
-            self.enqueue_request(requested, turn)?;
+            self.submit_or_capture(user_id, requested, self.window, turn)?;
         }
 
         Ok(())
@@ -939,9 +950,13 @@ impl Desk {
     }
 }
 
-#[actor(parent = Anywhere, key = u64, depends(Journal, Reactors, AcpSessions), with(aethereal_ui::screen))]
+#[actor(parent = Anywhere, key = u64, depends(Journal, Reactors, AcpSessions, Tools), with(aethereal_ui::screen))]
 impl Desk {
     fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let window = match config.frame {
+            Frame::Main(window) => Some(window),
+            Frame::Texture(_) => None,
+        };
         let target = Target::of::<Interface>(config.frame);
         let ui = Screen::begin(target, config.viewport, turn)?;
         let mut desk = Self {
@@ -966,6 +981,7 @@ impl Desk {
             anchor: DockAnchor::BottomCenter,
             drag_pos: None,
             drag_target: None,
+            window,
             link: DeskLink::default(),
         };
         desk.focus_line();
@@ -1020,6 +1036,32 @@ impl Desk {
         self.on_appended(&answered, turn)
     }
 
+    #[tell]
+    #[allow(clippy::unnecessary_wraps, reason = "actor handler signature returns Result")]
+    fn tools_sheets(&mut self, sheets: Sheets, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.on_tools_sheets(&sheets);
+
+        Ok(())
+    }
+
+    #[answer]
+    fn capture_called(
+        &mut self,
+        (answered, _): (Answered<Called>, DeskCaptureTool),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.on_capture_called(answered, turn)
+    }
+
+    #[answer]
+    fn media_staged(
+        &mut self,
+        (answered, _): (Answered<Staged>, DeskStageMedia),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.on_media_staged(&answered, turn)
+    }
+
     #[answer]
     fn view_queried(
         &mut self,
@@ -1062,6 +1104,7 @@ impl Upgrades for Desk {
             anchor: old.form.anchor.ok().flatten().unwrap_or_default(),
             drag_pos: None,
             drag_target: None,
+            window: old.form.window.ok().flatten().flatten(),
             link: old.form.link.ok().flatten().unwrap_or_default(),
         })
     }

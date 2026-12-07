@@ -33,6 +33,7 @@ fn main() {
         "../aethereal-mobius-reactor/src",
         "../aethereal-mobius-tree/src",
         "../aethereal-render/src",
+        "../aethereal-tools/src",
         "../aethereal-ui/src",
         "../aethereal-window/src",
     ]) {

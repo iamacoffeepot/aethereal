@@ -76,12 +76,7 @@ pub(in crate::screen) fn laid(screen: &mut Screen, tree: Tree, hotkeys: &[&'stat
 
 /// The number of the entry of the screen's list that is the hit over the widget at `path`.
 pub(in crate::screen) fn hit(screen: &Screen, path: &KeyPath) -> u32 {
-    let listed = Listed::Hit(path.clone());
-    let Some(at) = screen.listing.iter().position(|entry| *entry == listed) else {
-        panic!("the screen lists a hit over {path:?}: {:?}", screen.listing);
-    };
-
-    u32::try_from(at).unwrap_or(u32::MAX)
+    screen.hit_entry(path).unwrap_or_else(|| panic!("the screen lists a hit over {path:?}: {:?}", screen.listing))
 }
 
 /// The number of the entry of the screen's list that declares the keys of `role`.

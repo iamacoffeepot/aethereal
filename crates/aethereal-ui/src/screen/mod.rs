@@ -524,6 +524,13 @@ impl Screen {
         self.unkept.placed.iter().find(|(placed, _)| placed == path).map(|(_, laid)| *laid)
     }
 
+    /// The number of the entry in the draw list last sent that is the hit over the widget at `path`, if any.
+    #[must_use]
+    pub fn hit_entry(&self, path: &KeyPath) -> Option<u32> {
+        let listed = Listed::Hit(path.clone());
+        self.listing.iter().position(|entry| *entry == listed).and_then(|at| u32::try_from(at).ok())
+    }
+
     /// Sets how big the screen is and what it draws into: a change lays it out at the next `Prepare` though its tree
     /// is the same, and a frame of another size is written to the program's uniform.
     pub fn resize(&mut self, viewport: Viewport) -> Orders {
