@@ -2,7 +2,7 @@
 
 use super::picking::{InPass, Picking, Stacks};
 use super::placing::{Dispatching, Drawing, Joined, Length, Placement, Running};
-use super::readback::{FrameTiming, Named, Reading, copy_frame, owed_by};
+use super::readback::{FrameTiming, Named, Reading, copy_frame, owed_by, settle_undrawn_frames, take_live_frames};
 use super::text::{PlacedText, TextJoined};
 use super::walk::{ReadGroup, Step, Walk};
 use super::watching::Watch;
@@ -15,11 +15,11 @@ use crate::pass::PassName;
 
 use crate::host::check::stats::{self, Ran, Tally};
 use crate::readback::{Pixels, ReadRefused};
-use crate::stats::{FrameDrawing, GpuTimes};
+use crate::stats::{FrameBudget, FrameDrawing, GpuTimes};
 
 use crate::surface::Present;
 use crate::timing::Timed;
-use aethereal_actor::{Fault, Level, ProtocolRef, Render, Turn};
+use aethereal_actor::{Fault, Level, ProtocolRef, Render, Time, Turn};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_window::WindowId;
 use std::mem;
@@ -31,10 +31,30 @@ impl Renderer {
     /// tells the subscribers of its statistics so, and its passes have no time to tell. A frame not drawn runs none of
     /// its dispatches (ADR-0026), and the maker of each dispatch that runs once and ran is told so once the cycle's
     /// commands are submitted.
+    fn handle_undrawn_cycle(
+        &mut self,
+        elapsed_nanos: u64,
+        budget: FrameBudget,
+        now: Time,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if let Watch::Watched { subscribers, .. } = &self.state.watch {
+            let kept = turn.open(&mut self.state.kept)?;
+            let undrawn = kept.frame_stats(elapsed_nanos, budget, FrameDrawing::Undrawn);
+            turn.to(subscribers).send(&undrawn)?;
+        }
+        for held in settle_undrawn_frames(&mut self.state.owed.frames, now) {
+            turn.answer(held, &Pixels::Refused(ReadRefused::Unshown))?;
+        }
+
+        Ok(())
+    }
+
     pub(super) fn handle_render(&mut self, render: &Render, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let front = turn.open(&mut self.state.front)?;
         let handed = front.take();
         let budget = front.budget();
+        let now = turn.now();
         let gpu = turn.open(&mut self.state.gpu)?;
         // Held past the opening of what is kept, as a turn opens one resource at a time.
         let (device, queue) = (gpu.device().clone(), gpu.queue().clone());
@@ -45,14 +65,7 @@ impl Renderer {
         // frame owed this cycle is refused, as none is drawn: under a held clock no cycle follows to draw it in.
         let frames = kept.ordered(handed);
         if frames.is_empty() {
-            if let Watch::Watched { subscribers, .. } = &self.state.watch {
-                let undrawn = kept.frame_stats(render.elapsed_nanos, budget, FrameDrawing::Undrawn);
-                turn.to(subscribers).send(&undrawn)?;
-            }
-            for (_, held) in mem::take(&mut self.state.owed.frames) {
-                turn.answer(held, &Pixels::Refused(ReadRefused::Unshown))?;
-            }
-            return Ok(());
+            return self.handle_undrawn_cycle(render.elapsed_nanos, budget, now, turn);
         }
         let views: Vec<(WindowId, wgpu::TextureView)> = frames
             .iter()
@@ -73,9 +86,8 @@ impl Renderer {
         let copied: Vec<_> = frames
             .iter()
             .filter_map(|(window, frame)| {
-                let owed = owed_by(&mut self.state.owed.frames, *window);
-                let asked = !owed.is_empty();
-                asked.then(|| (copy_frame(&device, &mut encoder, frame), owed))
+                let owed = take_live_frames(&mut self.state.owed.frames, *window, now);
+                (!owed.is_empty()).then(|| (copy_frame(&device, &mut encoder, frame), owed))
             })
             .collect();
         let resolved = match frame_timing {
@@ -92,8 +104,10 @@ impl Renderer {
         };
 
         let mut mappings = Vec::new();
-        let mut refused: Vec<_> =
-            mem::take(&mut self.state.owed.frames).into_iter().map(|(_, held)| (held, ReadRefused::Unshown)).collect();
+        let mut refused: Vec<_> = settle_undrawn_frames(&mut self.state.owed.frames, now)
+            .into_iter()
+            .map(|held| (held, ReadRefused::Unshown))
+            .collect();
         for (copy, owed) in copied {
             match copy {
                 Ok(reading) => {

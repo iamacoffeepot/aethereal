@@ -197,3 +197,131 @@ fn a_frame_read_of_a_hidden_window_is_refused_at_once_without_a_render_cycle() -
 
     Ok(())
 }
+
+#[test]
+fn next_frame_read_waits_across_undrawn_cycles_and_completes_when_drawn() -> Result<(), Unheard> {
+    // Catches `Readable::NextFrame` being refused on the first undrawn cycle (or while only another window draws)
+    // instead of remaining buffered until its own window actually draws.
+    let (mut harness, window_a, _) = two_windows()?;
+    let renderer = harness.root::<Renderer>();
+
+    let read_a = harness.ask(renderer, &ReadBack { of: Readable::NextFrame(window_a) })?;
+    // First undrawn cycle (no windows drawn at all).
+    harness.advance(Duration::from_millis(16));
+    harness.settle();
+    assert!(take_mappings(&mut harness).is_empty(), "undrawn cycle queues no GPU copy");
+
+    // Second cycle where only window B draws.
+    put_frame(&mut harness, false);
+    harness.advance(Duration::from_millis(16));
+    harness.settle();
+    assert!(take_mappings(&mut harness).is_empty(), "window B drawing does not drop window A's NextFrame read");
+
+    // Third cycle where window A finally draws.
+    put_frame(&mut harness, true);
+    harness.advance(Duration::from_millis(16));
+    harness.settle();
+    assert_eq!(take_mappings(&mut harness).len(), 1, "window A's buffered NextFrame read copies once A draws");
+    drop(read_a);
+
+    Ok(())
+}
+
+#[test]
+fn next_frame_read_is_refused_immediately_when_hidden_and_pruned_when_expired() -> Result<(), Unheard> {
+    // Catches `Readable::NextFrame` stalling when `Surfaced::Hidden` arrives, or leaving expired `Held` entries in
+    // `owed.frames` that trigger wasted GPU readbacks after their ADR-0041 deadline has passed.
+    use aethereal_actor::{Due, Fault, Time, Turn, Unanswered, actor, path};
+    use aethereal_data::Plain;
+
+    #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+    #[kind(name = "aether.test.timed_read_cfg")]
+    struct TimedReadConfig;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+    #[kind(name = "aether.test.timed_read_ask")]
+    struct AskNext {
+        window: WindowId,
+        within_nanos: u64,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+    #[kind(name = "aether.test.timed_read_ctx")]
+    struct Ctx;
+
+    #[derive(Debug, Default, aethereal_data::Bound)]
+    #[kind(name = "aether.test.timed_reader")]
+    struct TimedReader {
+        expired: u32,
+        refused_unshown: u32,
+    }
+
+    impl Bootstrap<ReadDesk> for TimedReader {
+        const SECTION: &'static str = "timed_reader";
+        type Settings = ();
+        type Needs = ();
+        type Provides = ();
+
+        async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, ReadDesk, Self>) -> Result<(), Unbuilt> {
+            cx.begin(&(), TimedReadConfig)?;
+            Ok(())
+        }
+    }
+
+    #[actor(depends(Renderer))]
+    impl TimedReader {
+        fn begin(_: TimedReadConfig) -> Result<Self, Fault> {
+            Ok(Self::default())
+        }
+
+        #[tell]
+        fn ask_next(&mut self, ask: AskNext, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            let due = Due::Before(Time::from_nanos(turn.now().nanos().saturating_add(ask.within_nanos)));
+            turn.to(path::<Renderer>(())).within(due).ask(&ReadBack { of: Readable::NextFrame(ask.window) }, &Ctx)?;
+            Ok(())
+        }
+
+        #[answer]
+        fn got(&mut self, (answered, _): (Answered<Pixels>, Ctx)) -> Result<(), Fault> {
+            match answered {
+                Answered::No(Unanswered::Expired) => self.expired += 1,
+                Answered::Yes(Pixels::Refused(ReadRefused::Unshown)) => self.refused_unshown += 1,
+                _ => {}
+            }
+            Ok(())
+        }
+    }
+
+    let program =
+        ReadDesk::program().with_cycle::<(Render,)>().root::<Windows>().root::<Renderer>().root::<TimedReader>();
+    let mut harness = Harness::of(program)?;
+    let window_a = harness.host().kept().windows[0].window();
+    let reader = harness.root::<TimedReader>();
+
+    // Hidden refuses NextFrame immediately without waiting for the 2s deadline.
+    harness.tell(reader, &AskNext { window: window_a, within_nanos: 2_000_000_000 })?;
+    harness.settle();
+    if let Some(surfaced) = harness.host().kept().surfaced.as_ref() {
+        let _ = surfaced.push(Surfaced::Hidden { window: window_a });
+    }
+    harness.settle();
+    assert_eq!(harness.state(reader)?.refused_unshown, 1, "Hidden refuses buffered NextFrame immediately");
+
+    // Restore shown, issue a 100ms NextFrame read, expire it via undrawn cycles, then draw: 0 GPU copies should occur.
+    if let Some(surfaced) = harness.host().kept().surfaced.as_ref() {
+        let _ = surfaced.push(Surfaced::Shown { window: window_a });
+    }
+    harness.settle();
+    harness.tell(reader, &AskNext { window: window_a, within_nanos: 100_000_000 })?;
+    harness.settle();
+    harness.advance(Duration::from_millis(120));
+    harness.settle();
+    assert_eq!(harness.state(reader)?.expired, 1, "NextFrame expired cleanly at its ADR-0041 deadline");
+
+    put_frame(&mut harness, true);
+    harness.advance(Duration::from_millis(16));
+    harness.settle();
+    assert!(take_mappings(&mut harness).is_empty(), "expired NextFrame read was pruned before GPU copy");
+
+    Ok(())
+}

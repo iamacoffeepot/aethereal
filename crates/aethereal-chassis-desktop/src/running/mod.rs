@@ -385,6 +385,9 @@ impl Running {
     fn settle(&mut self, event_loop: &ActiveEventLoop, now: u64, stop_within: Duration) -> Next {
         self.drawing.poll();
         self.step_until_idle(event_loop);
+        if self.clockwork.runs() && self.drawing.map() {
+            self.drawing.finish();
+        }
         let within = u64::try_from(stop_within.as_nanos()).unwrap_or(u64::MAX);
         match (self.headless.engine().lifecycle(), self.stopping) {
             (Lifecycle::Stopped(halted), _) => Next::End(Ok(Exit::Stopped(halted))),
@@ -454,6 +457,9 @@ impl Running {
             Undrawing::CycleNow { next_nanos } => {
                 self.headless.engine_mut().cycle(Time::from_nanos(now));
                 self.step_until_idle(event_loop);
+                if self.drawing.map() {
+                    self.drawing.finish();
+                }
                 Next::LookAt(next_nanos)
             }
         }

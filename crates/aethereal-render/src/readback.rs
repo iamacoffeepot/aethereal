@@ -20,8 +20,13 @@ pub struct ReadBack {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.readable")]
 pub enum Readable {
-    /// The next frame drawn onto the window, as it is when its pass ends.
+    /// The window's frame drawn on the next `Render` cycle, refused `Unshown` if that cycle draws none for it (used
+    /// by `record_clip` under a held clock, where no further cycle runs until answered).
     Frame(WindowId),
+    /// The next frame drawn onto the window, buffered across undrawn cycles until the window draws, is hidden
+    /// (`Surfaced::Hidden`), closes, or the request's ADR-0041 deadline expires (used by `capture_frame` while the
+    /// clock runs).
+    NextFrame(WindowId),
     /// A texture the renderer keeps, as it is when the ask is handled.
     Texture(TextureId),
     /// The last frame drawn onto the window, as it was when its pass ended, read when the ask is handled: what a
