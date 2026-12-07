@@ -30,6 +30,8 @@ pub struct PermissionRequest {
     pub request_id: RpcId,
     pub session_id: Str,
     pub tool_call_id: Option<Str>,
+    /// The programmatic identifier of the tool being invoked, when reported on this request.
+    pub name: Option<Str>,
     pub title: Option<Str>,
     pub raw_input: Option<Json>,
     pub options: Vec<PermissionOption>,

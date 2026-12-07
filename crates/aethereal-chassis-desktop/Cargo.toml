@@ -14,6 +14,7 @@ aethereal-chassis-headless = { path = "../aethereal-chassis-headless" }
 aethereal-data = { path = "../aethereal-data" }
 aethereal-files = { path = "../aethereal-files" }
 aethereal-link = { path = "../aethereal-link" }
+aethereal-mobius-acp = { path = "../aethereal-mobius-acp" }
 aethereal-mobius-journal = { path = "../aethereal-mobius-journal" }
 aethereal-mobius-program = { path = "../aethereal-mobius-program" }
 aethereal-mobius-reactor = { path = "../aethereal-mobius-reactor" }

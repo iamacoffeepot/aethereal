@@ -13,7 +13,8 @@ pub const SERVER_NAME: &str = "mobius";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
 #[kind(name = "mobius.acp.permission_policy")]
 pub enum PermissionPolicy {
-    /// Allows a call of a tool the session offers through its MCP server, and refuses every other.
+    /// Allows a call of a tool the session offers through its MCP server, identified by programmatic tool `name`
+    /// carrying our server prefix, and refuses every other (failing closed when `name` is absent or unprefixed).
     #[default]
     OfferedToolsOnly,
     /// Refuses every request: the agent may only call what needs no permission.
@@ -21,13 +22,20 @@ pub enum PermissionPolicy {
 }
 
 impl PermissionPolicy {
-    /// What to answer `request`, of a session offering the tools `offered`.
+    /// What to answer `request`, of a session offering the tools `offered`, using `resolved_name` (from `request.name`
+    /// or an earlier `ToolCall`/`ToolCallUpdate` sharing `request.tool_call_id`). Fails closed when no programmatic
+    /// name is known or when the name does not carry our MCP server prefix; never grants permission from display
+    /// `title`.
     #[must_use]
-    pub fn decide(self, request: &PermissionRequest, offered: &[ToolName]) -> PermissionDecision {
-        let is_offered = request
-            .title
-            .as_deref()
-            .map(offered_tool)
+    pub fn decide(
+        self,
+        request: &PermissionRequest,
+        resolved_name: Option<&str>,
+        offered: &[ToolName],
+    ) -> PermissionDecision {
+        let is_offered = resolved_name
+            .or(request.name.as_deref())
+            .and_then(offered_tool)
             .is_some_and(|tool| offered.iter().any(|name| name.as_str() == tool));
         let allowed = match self {
             Self::OfferedToolsOnly => is_offered,
@@ -44,16 +52,19 @@ impl PermissionPolicy {
     }
 }
 
-/// The tool a permission's title names as one of the session's: the title itself, or the tool past its server's name,
-/// as agents name an MCP server's tools (`mcp__mobius__edit_file`, `mobius__edit_file`, `mobius/edit_file`).
-fn offered_tool(title: &str) -> &str {
-    let title = title.trim();
-    let prefixed = ["mcp__", ""].into_iter().find_map(|outer| {
-        let rest = title.strip_prefix(outer)?.strip_prefix(SERVER_NAME)?;
-        rest.strip_prefix("__").or_else(|| rest.strip_prefix('/'))
-    });
+/// The tool inside our MCP server (`mobius`) that a programmatic tool identifier names, or `None` when the identifier
+/// does not carry our server prefix (`mcp__mobius__<tool>`, `mcp_mobius_<tool>`, `mobius__<tool>`, `mobius/<tool>`).
+/// Bare tool names without our server prefix are rejected so an agent's built-in tools cannot collide with session
+/// tools.
+fn offered_tool(name: &str) -> Option<&str> {
+    let name = name.trim();
 
-    prefixed.unwrap_or(title)
+    ["mcp__", "mcp_", ""].into_iter().find_map(|outer| {
+        let rest = name.strip_prefix(outer)?.strip_prefix(SERVER_NAME)?;
+        rest.strip_prefix("__")
+            .or_else(|| rest.strip_prefix('/'))
+            .or_else(|| (!outer.is_empty()).then(|| rest.strip_prefix('_')).flatten())
+    })
 }
 
 /// The id of the first of `options` of the kind `kind`.
@@ -67,8 +78,8 @@ mod tests {
     use aethereal_acp::protocol::RpcId;
     use aethereal_data::text;
 
-    /// A request titled `title`, offering to allow or reject once.
-    fn request(title: &str) -> PermissionRequest {
+    /// A request with programmatic `name` and human display `title`, offering to allow or reject once.
+    fn request(name: Option<&str>, title: Option<&str>) -> PermissionRequest {
         let option = |id: &'static str, kind: &'static str| PermissionOption {
             option_id: Str::from_static(id),
             name: Str::from_static(id),
@@ -77,8 +88,9 @@ mod tests {
         PermissionRequest {
             request_id: RpcId::Number(1),
             session_id: text!("s"),
-            tool_call_id: None,
-            title: Some(Str::copy_str(title)),
+            tool_call_id: Some(text!("call-1")),
+            name: name.map(Str::copy_str),
+            title: title.map(Str::copy_str),
             raw_input: None,
             options: vec![option("yes", "allow_once"), option("no", "reject_once")],
         }
@@ -94,27 +106,47 @@ mod tests {
 
     #[test]
     fn only_the_sessions_own_tools_are_allowed() {
-        // Catches an agent's own shell or file tool allowed, which would change the workspace outside the journal; a
-        // session's tool refused under the names agents give an MCP server's tools; and another server's tool of the
-        // same name allowed.
+        // Catches an agent's own built-in shell or file tool (even sharing a tool name) being allowed, a display title
+        // granting permission when programmatic `name` is missing, another MCP server's tool of the same name being
+        // allowed, and our own server's tool refused under standard ACP/MCP naming conventions or resolved via
+        // `toolCallId`.
         let yes = PermissionDecision::Selected { option_id: text!("yes") };
         let no = PermissionDecision::Selected { option_id: text!("no") };
         let policy = PermissionPolicy::OfferedToolsOnly;
 
-        assert_eq!(policy.decide(&request("mcp__mobius__edit_file"), &offered()), yes);
-        assert_eq!(policy.decide(&request("mobius/edit_file"), &offered()), yes);
-        assert_eq!(policy.decide(&request("edit_file"), &offered()), yes);
-        assert_eq!(policy.decide(&request("mcp__other__edit_file"), &offered()), no);
-        assert_eq!(policy.decide(&request("Write notes.txt"), &offered()), no);
-        assert_eq!(PermissionPolicy::DenyAll.decide(&request("edit_file"), &offered()), no);
+        assert_eq!(policy.decide(&request(Some("mcp__mobius__edit_file"), None), None, &offered()), yes);
+        assert_eq!(
+            policy.decide(&request(Some("mcp_mobius_edit_file"), Some("Run mcp_mobius_edit_file")), None, &offered()),
+            yes
+        );
+        assert_eq!(policy.decide(&request(Some("mobius__edit_file"), None), None, &offered()), yes);
+        assert_eq!(policy.decide(&request(Some("mobius/edit_file"), None), None, &offered()), yes);
+        assert_eq!(
+            policy.decide(&request(None, Some("Run mcp_mobius_edit_file")), Some("mcp_mobius_edit_file"), &offered()),
+            yes
+        );
+
+        assert_eq!(policy.decide(&request(Some("edit_file"), None), None, &offered()), no);
+        assert_eq!(policy.decide(&request(None, Some("mcp__mobius__edit_file")), None, &offered()), no);
+        assert_eq!(policy.decide(&request(None, Some("Run mcp_mobius_edit_file")), None, &offered()), no);
+        assert_eq!(policy.decide(&request(Some("mcp_other_edit_file"), None), None, &offered()), no);
+        assert_eq!(policy.decide(&request(Some("mcp__other__edit_file"), None), None, &offered()), no);
+        assert_eq!(policy.decide(&request(Some("bash"), Some("Write notes.txt")), None, &offered()), no);
+        assert_eq!(
+            PermissionPolicy::DenyAll.decide(&request(Some("mcp_mobius_edit_file"), None), None, &offered()),
+            no
+        );
     }
 
     #[test]
     fn a_request_with_no_option_to_choose_is_cancelled() {
         // Catches a refusal answered with an option of the wrong kind, or none at all, which leaves the agent waiting.
-        let mut refusing = request("Run a command");
+        let mut refusing = request(Some("bash"), Some("Run a command"));
         refusing.options.retain(|option| option.kind.as_deref() == Some("allow_once"));
 
-        assert_eq!(PermissionPolicy::OfferedToolsOnly.decide(&refusing, &offered()), PermissionDecision::Cancelled);
+        assert_eq!(
+            PermissionPolicy::OfferedToolsOnly.decide(&refusing, None, &offered()),
+            PermissionDecision::Cancelled
+        );
     }
 }

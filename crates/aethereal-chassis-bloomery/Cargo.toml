@@ -31,18 +31,22 @@ aethereal-window = { path = "../aethereal-window" }
 
 # Native-only desktop application chassis dependencies (ADR-0001).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+aethereal-acp = { path = "../aethereal-acp" }
 aethereal-chassis-desktop = { path = "../aethereal-chassis-desktop" }
 aethereal-chassis-headless = { path = "../aethereal-chassis-headless" }
 aethereal-files = { path = "../aethereal-files" }
 aethereal-http = { path = "../aethereal-http" }
 aethereal-library = { path = "../aethereal-library", features = ["tools"] }
 aethereal-link = { path = "../aethereal-link" }
+aethereal-mcp = { path = "../aethereal-mcp" }
+aethereal-mobius-acp = { path = "../aethereal-mobius-acp" }
 aethereal-mobius-effects = { path = "../aethereal-mobius-effects", features = ["https", "tools", "library"] }
 aethereal-mobius-journal = { path = "../aethereal-mobius-journal" }
 aethereal-mobius-program = { path = "../aethereal-mobius-program" }
 aethereal-mobius-reactor = { path = "../aethereal-mobius-reactor" }
 aethereal-mobius-tree = { path = "../aethereal-mobius-tree", features = ["archive-fs"] }
 aethereal-pace = { path = "../aethereal-pace", features = ["tools"] }
+aethereal-process = { path = "../aethereal-process" }
 aethereal-render = { path = "../aethereal-render", features = ["tools"] }
 aethereal-secrets = { path = "../aethereal-secrets" }
 aethereal-substrate = { path = "../aethereal-substrate" }
