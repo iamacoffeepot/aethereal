@@ -280,13 +280,7 @@ fn hub(dir: &Dir, link_within_millis: u64) -> Result<(Harness<Headless>, u16, Di
     let mut harness = Harness::of(program)?;
     harness.add_root::<EngineTools>(&(), EngineToolsConfig)?;
     let engines = harness.root::<Engines>();
-    waiting::until(BUDGET, || {
-        harness.step();
-        harness.state(engines).is_ok_and(|engines| engines.port().is_some())
-    });
-    let Some(port) = harness.state(engines)?.port() else {
-        panic!("`Engines` listens");
-    };
+    let port = harness.wait_until(|harness| Ok(harness.state(engines)?.port()))?;
 
     let store = harness.root::<Store>();
     let Ok(name) = StoreName::parse(SPAWNEE) else {
@@ -340,9 +334,7 @@ fn listed(harness: &mut Harness<Headless>) -> Result<EngineList, Unheard> {
 
 /// What `Engines` lists once `done` holds of it.
 fn listed_once(harness: &mut Harness<Headless>, done: impl Fn(&EngineList) -> bool) -> Result<EngineList, Unheard> {
-    waiting::until(BUDGET, || listed(harness).is_ok_and(|list| done(&list)));
-
-    listed(harness)
+    harness.wait_until(|harness| Ok(Some(listed(harness)?).filter(&done)))
 }
 
 /// Whether `list` holds no engine linked, and `exited` engines that have ended.
@@ -584,10 +576,7 @@ fn terminating_an_id_no_engine_is_linked_under_answers_not_linked() -> Result<()
     let (mut harness, port, _) = hub(&dir, 60_000)?;
     let _unproven = TcpStream::connect(("127.0.0.1", port));
     let engines = harness.root::<Engines>();
-    waiting::until(BUDGET, || {
-        harness.step();
-        harness.state(engines).is_ok_and(|engines| engines.engine(0).is_some())
-    });
+    harness.wait_until(|harness| Ok(harness.state(engines)?.engine(0)))?;
 
     let unproven = terminate(&mut harness, 0)?;
     let unknown = terminate(&mut harness, 7)?;

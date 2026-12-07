@@ -366,11 +366,7 @@ fn send(peer: &mut UnixStream, bytes: &[u8]) {
 /// The follower's state once `done` holds of it, the harness stepping the host until it does or the wait is spent.
 fn heard(harness: &mut Harness<Headless>, mut done: impl FnMut(&Follower) -> bool) -> Result<&Follower, Unheard> {
     let follower = harness.root::<Follower>();
-    waiting::until(BUDGET, || {
-        harness.step();
-
-        harness.state(follower).is_ok_and(&mut done)
-    });
+    harness.wait_until(|harness| Ok(done(harness.state(follower)?).then_some(())))?;
 
     harness.state(follower)
 }

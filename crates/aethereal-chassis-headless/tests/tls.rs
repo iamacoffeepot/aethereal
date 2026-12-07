@@ -806,11 +806,7 @@ fn a_peer_that_closes_without_close_notify_ends_the_read_reset_and_one_that_send
         let ended = match ending {
             Ending::Cut => {
                 drop(server);
-                waiting::until(BUDGET, || {
-                    harness.step();
-
-                    harness.state(follower).is_ok_and(|follower| !follower.ended.is_empty())
-                });
+                harness.wait_until(|harness| Ok((!harness.state(follower)?.ended.is_empty()).then_some(())))?;
                 harness.state(follower)?
             }
             Ending::Notified => {

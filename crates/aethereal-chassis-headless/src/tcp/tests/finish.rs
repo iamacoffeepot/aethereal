@@ -133,13 +133,11 @@ fn a_write_after_a_finish_is_answered_finished_and_never_reaches_the_peer() -> R
 
 /// How each stream `streamer` read has ended, the harness stepping the host until one has or the wait is spent.
 fn ended(harness: &mut Harness<Headless>, streamer: ActorRef<Streamer>) -> Result<Vec<HungUp>, Unheard> {
-    waiting::until(waiting::BUDGET, || {
-        harness.step();
+    harness.wait_until(|harness| {
+        let ended = &harness.state(streamer)?.ended;
 
-        harness.state(streamer).is_ok_and(|state| !state.ended.is_empty())
-    });
-
-    Ok(harness.state(streamer)?.ended.clone())
+        Ok((!ended.is_empty()).then(|| ended.clone()))
+    })
 }
 
 #[test]

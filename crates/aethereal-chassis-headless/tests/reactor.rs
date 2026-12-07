@@ -6,7 +6,6 @@
 
 use aethereal_actor::{ActorRef, Answered, Table};
 use aethereal_chassis_headless::Headless;
-use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{Bare, Budget, Decode, Encode, Kind, KindId, KindKey, Reader, Writer, from_bytes, to_bytes};
 use aethereal_guest_reactor::{
     Bonus, BonusEcho, Doubler, Echo, Greeted, Greeter, Hog, Loop, Looper, Nosy, Order, Orphan, Panicker, Ping, Pong,
@@ -270,15 +269,11 @@ fn values<K: Kind + Decode<Journaled>>(entries: &[Entry]) -> Vec<K> {
 
 /// The log, once `done` holds of it, the harness stepping the host until it does or the wait is spent.
 fn logged(harness: &mut Harness<Headless>, mut done: impl FnMut(&[Entry]) -> bool) -> Result<Vec<Entry>, Unheard> {
-    let mut read: Result<Vec<Entry>, Unheard> = Ok(Vec::new());
-    waiting::until(BUDGET, || {
-        harness.step();
-        read = log(harness);
+    harness.wait_until(|harness| {
+        let entries = log(harness)?;
 
-        read.as_deref().is_ok_and(&mut done)
-    });
-
-    read
+        Ok(done(&entries).then_some(entries))
+    })
 }
 
 /// What a view answered a query.
@@ -379,15 +374,11 @@ fn answered<Q: Encode<Bare>, A: Kind + Decode<Bare> + PartialEq>(
     asked: &Q,
     expected: &A,
 ) -> Result<Reply<A>, Unheard> {
-    let mut reply = Ok(Reply::NotDeployed);
-    waiting::until(BUDGET, || {
-        harness.step();
-        reply = query::<Q, A>(harness, Asked::Root, view, asked);
+    harness.wait_until(|harness| {
+        let reply = query::<Q, A>(harness, Asked::Root, view, asked)?;
 
-        matches!(&reply, Ok(Reply::Answer(answer)) if answer == expected)
-    });
-
-    reply
+        Ok(matches!(&reply, Reply::Answer(answer) if answer == expected).then_some(reply))
+    })
 }
 
 /// The ledger's first answer.
@@ -443,13 +434,13 @@ fn a_view_upgraded_keeps_answering_from_its_first_version_until_its_second_swaps
 
     Deployment::default().view(scaled, views_v2()).commit(&mut harness)?;
     let mut seen = Vec::new();
-    waiting::until(BUDGET, || {
-        harness.step();
-        let reply = query::<Scale, Scaled>(&mut harness, Asked::Root, scaled, &Scale);
+    // Where the wait stood is read from what it saw, below.
+    let _ = harness.wait_until(|harness| {
+        let reply = query::<Scale, Scaled>(harness, Asked::Root, scaled, &Scale);
         let swapped = matches!(reply, Ok(Reply::Answer(Scaled { total: 70 })));
         seen.push(reply);
 
-        swapped
+        Ok(swapped.then_some(()))
     });
     let Some(swapped) = seen.iter().position(|reply| matches!(reply, Ok(Reply::Answer(Scaled { total: 70 })))) else {
         panic!("the second version swaps in, not {seen:?}");
@@ -724,21 +715,11 @@ fn a_view_catching_up_while_a_query_comes_every_step_reaches_the_log_s_end() -> 
     }
 
     let mut seen = 0;
-    let mut streamed = Ok(());
-    waiting::until(BUDGET, || {
-        harness.step();
-        match stream_once(&mut harness, seen) {
-            Ok(total) => seen = total,
-            Err(unheard) => streamed = Err(unheard),
-        }
+    harness.wait_until(|harness| {
+        seen = stream_once(harness, seen)?;
 
-        let is_caught_up = seen == BUMPS;
-        let is_broken = streamed.is_err();
-        is_caught_up || is_broken
-    });
-
-    streamed?;
-    assert_eq!(seen, BUMPS);
+        Ok((seen == BUMPS).then_some(()))
+    })?;
     assert_eq!(values::<ViewFault>(&log(&mut harness)?), vec![]);
 
     Ok(())
@@ -754,14 +735,12 @@ fn a_view_whose_query_traps_fails_at_once_without_waiting_for_another_fold() -> 
     let moved = Deployment::default().view(Shattering::NAME, views()).commit(&mut harness)?;
 
     // Asked until the root has deployed the view: the first query it forwards to it traps it.
-    let mut first = Ok(Reply::NotDeployed);
-    waiting::until(BUDGET, || {
-        harness.step();
-        first = query::<Scale, Scaled>(&mut harness, Asked::Root, Shattering::NAME, &Scale);
+    let first = harness.wait_until(|harness| {
+        let reply = query::<Scale, Scaled>(harness, Asked::Root, Shattering::NAME, &Scale)?;
 
-        !matches!(first, Ok(Reply::NotDeployed))
-    });
-    assert_eq!(first?, Reply::Faulted);
+        Ok(Some(reply).filter(|reply| !matches!(reply, Reply::NotDeployed)))
+    })?;
+    assert_eq!(first, Reply::Faulted);
 
     let entries = logged(&mut harness, |entries| !values::<ViewFault>(entries).is_empty())?;
     let faults = values::<ViewFault>(&entries);
@@ -1133,18 +1112,13 @@ fn view_snapshots_persist_across_engine_restarts_and_recover_from_disk_corruptio
         seed(&mut harness, &[Order { programs: programs_ref }])?;
         let _ = logged(&mut harness, |entries| entries.iter().any(|entry| entry.kind_key == Transition::KEY))?;
 
-        let mut latest = None;
-        waiting::until(BUDGET, || {
-            let answer = query::<Total, Totalled>(&mut harness, Asked::Root, Ledger::NAME, &Total);
-            if let Ok(Reply::Answer(totalled)) = answer {
-                latest = Some(totalled);
-                if totalled == (Totalled { total: 20, doubled: 40 }) && !list_snaps().is_empty() {
-                    return true;
-                }
-            }
-            false
-        });
-        assert_eq!(latest, Some(Totalled { total: 20, doubled: 40 }));
+        let answer = Reply::Answer(Totalled { total: 20, doubled: 40 });
+        harness.wait_until(|harness| {
+            let is_folded = query::<Total, Totalled>(harness, Asked::Root, Ledger::NAME, &Total)? == answer;
+            let is_snapshotted = !list_snaps().is_empty();
+
+            Ok((is_folded && is_snapshotted).then_some(()))
+        })?;
     }
 
     // Confirm an on-disk snapshot file was created for Ledger under `<snap_dir>/<bundle_digest>/ledger/*.snap`.
@@ -1159,19 +1133,10 @@ fn view_snapshots_persist_across_engine_restarts_and_recover_from_disk_corruptio
             Reply::Answer(Totalled { total: 20, doubled: 40 })
         );
         seed(&mut harness, &[Bump { by: 5 }])?;
-        let mut latest = None;
-        waiting::until(BUDGET, || {
-            if let Ok(Reply::Answer(totalled)) =
-                query::<Total, Totalled>(&mut harness, Asked::Root, Ledger::NAME, &Total)
-            {
-                latest = Some(totalled);
-                if totalled == (Totalled { total: 25, doubled: 40 }) {
-                    return true;
-                }
-            }
-            false
-        });
-        assert_eq!(latest, Some(Totalled { total: 25, doubled: 40 }));
+        assert_eq!(
+            answered(&mut harness, Ledger::NAME, &Total, &Totalled { total: 25, doubled: 40 })?,
+            Reply::Answer(Totalled { total: 25, doubled: 40 })
+        );
     }
 
     // Corrupt every snapshot file on disk; Boot 3 must fall back cleanly to full replay and return exact state.

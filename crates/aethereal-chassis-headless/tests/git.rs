@@ -168,11 +168,7 @@ fn hub(git: GitSettings, stack: StackSettings) -> Result<(Harness<Headless>, u16
     let port = bound(&mut harness, |stack: &GitStack| stack.serving.port());
 
     let root = harness.root::<Git>();
-    waiting::until(BUDGET, || {
-        harness.step();
-
-        harness.state(root).is_ok_and(|git| git.readiness() != Readiness::Making)
-    });
+    harness.wait_until(|harness| Ok((harness.state(root)?.readiness() != Readiness::Making).then_some(())))?;
 
     Ok((harness, port))
 }

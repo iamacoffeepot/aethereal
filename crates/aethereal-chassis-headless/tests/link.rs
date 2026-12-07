@@ -196,13 +196,7 @@ fn hub_with(dir: &Dir, settings: EnginesSettings) -> Result<(Harness<Headless>, 
         .root::<Processes>();
     let mut harness = Harness::of(program)?;
     let engines = harness.root::<Engines>();
-    waiting::until(BUDGET, || {
-        harness.step();
-        harness.state(engines).is_ok_and(|engines| engines.port().is_some())
-    });
-    let Some(port) = harness.state(engines)?.port() else {
-        panic!("`Engines` listens");
-    };
+    let port = harness.wait_until(|harness| Ok(harness.state(engines)?.port()))?;
 
     Ok((harness, port))
 }
@@ -257,9 +251,7 @@ fn listed(harness: &mut Harness<Headless>) -> Result<EngineList, Unheard> {
 
 /// What `Engines` lists once `done` holds of it.
 fn listed_once(harness: &mut Harness<Headless>, done: impl Fn(&EngineList) -> bool) -> Result<EngineList, Unheard> {
-    waiting::until(BUDGET, || listed(harness).is_ok_and(|list| done(&list)));
-
-    listed(harness)
+    harness.wait_until(|harness| Ok(Some(listed(harness)?).filter(&done)))
 }
 
 /// Whether `list` holds one engine, with `tools` tools.
@@ -648,10 +640,7 @@ fn lapsed(dir: &Dir) -> Result<(Harness<Headless>, Down, TcpStream, ActorRef<Eng
     let (mut written, stream) = frames::<Down>(&mut harness, stream, 1);
     let heard = harness.answer(asking)?;
     assert!(out_of_time(&heard), "{heard:?}");
-    waiting::until(BUDGET, || {
-        harness.step();
-        harness.state(engine).is_ok_and(|engine| engine.calls_out() == 0)
-    });
+    harness.wait_until(|harness| Ok((harness.state(engine)?.calls_out() == 0).then_some(())))?;
     assert_eq!(harness.state(engine)?.calls_out(), 0, "the call's slot is freed at its deadline");
     let Some(written) = written.pop() else {
         unreachable!("one frame was read");
@@ -813,12 +802,11 @@ fn start(name: &str, revision: u64, tools: Vec<ToolSheet>) -> Vec<Up> {
 
 /// Whether the program `harness` steps has stopped, once it has, the harness stepping the host until then.
 fn stops(harness: &mut Harness<Headless>) -> bool {
-    waiting::until(BUDGET, || {
-        harness.step();
-        harness.host().engine().lifecycle() == Lifecycle::Stopped(Halted::Quit)
-    });
-
-    harness.host().engine().lifecycle() == Lifecycle::Stopped(Halted::Quit)
+    harness
+        .wait_until(|harness| {
+            Ok((harness.host().engine().lifecycle() == Lifecycle::Stopped(Halted::Quit)).then_some(()))
+        })
+        .is_ok()
 }
 
 #[test]
@@ -1033,13 +1021,7 @@ fn custom_hub(
         .root::<Processes>();
     let mut harness = Harness::of(program)?;
     let engines = harness.root::<Engines>();
-    waiting::until(BUDGET, || {
-        harness.step();
-        harness.state(engines).is_ok_and(|state| state.port().is_some())
-    });
-    let Some(port) = harness.state(engines)?.port() else {
-        panic!("`Engines` listens");
-    };
+    let port = harness.wait_until(|harness| Ok(harness.state(engines)?.port()))?;
 
     Ok((harness, port))
 }
