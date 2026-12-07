@@ -314,7 +314,7 @@ fn a_prompt_writes_text_and_an_image_and_its_turns_updates_read_as_they_stream()
     let updates = [
         r#"{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"hm"}}"#,
         r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}"#,
-        r#"{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Read","kind":"read","status":"pending","rawInput":{"path":"a"}}"#,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"t1","name":"read_file","title":"Read","kind":"read","status":"pending","rawInput":{"path":"a"}}"#,
         r#"{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","rawOutput":"ok"}"#,
         r#"{"sessionUpdate":"plan","entries":[{"content":"step","priority":"high","status":"pending"}]}"#,
         r#"{"sessionUpdate":"current_mode_update","currentModeId":"ask"}"#,
@@ -340,6 +340,7 @@ fn a_prompt_writes_text_and_an_image_and_its_turns_updates_read_as_they_stream()
             SessionUpdate::ToolCall {
                 session_id: session_id.clone(),
                 tool_call_id: text!("t1"),
+                name: Some(text!("read_file")),
                 title: text!("Read"),
                 kind: Some(text!("read")),
                 status: Some(text!("pending")),
@@ -348,6 +349,7 @@ fn a_prompt_writes_text_and_an_image_and_its_turns_updates_read_as_they_stream()
             SessionUpdate::ToolCallUpdate {
                 session_id: session_id.clone(),
                 tool_call_id: text!("t1"),
+                name: None,
                 title: None,
                 status: Some(text!("completed")),
                 raw_output: Some(json(r#""ok""#)),
@@ -372,7 +374,7 @@ fn a_prompt_writes_text_and_an_image_and_its_turns_updates_read_as_they_stream()
 fn permission_frame(id: &str, session: &str) -> String {
     format!(
         r#"{{"jsonrpc":"2.0","id":{id},"method":"session/request_permission","params":{{"sessionId":"{session}",
-        "toolCall":{{"toolCallId":"t1","title":"Write","rawInput":{{"path":"a"}}}},
+        "toolCall":{{"toolCallId":"t1","name":"write_file","title":"Write","rawInput":{{"path":"a"}}}},
         "options":[{{"optionId":"allow","name":"Allow","kind":"allow_once"}},{{"optionId":"deny","name":"Deny"}}]}}}}"#
     )
 }
@@ -391,6 +393,7 @@ fn a_permission_request_is_handed_on_and_answered_once_under_the_id_the_agent_ga
         request_id: RpcId::Text(text!("p-1")),
         session_id: text!("s1"),
         tool_call_id: Some(text!("t1")),
+        name: Some(text!("write_file")),
         title: Some(text!("Write")),
         raw_input: Some(json(r#"{"path":"a"}"#)),
         options: vec![

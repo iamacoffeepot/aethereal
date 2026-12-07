@@ -1,24 +1,29 @@
 #![allow(clippy::disallowed_methods, reason = "a test makes and reads back its directory, outside the engine")]
 
-use super::{MOST_LOOP_ITERATIONS, MobiusSettings, Platform};
+use super::{DEFAULT_ACP_PROFILE, MOST_LOOP_ITERATIONS, MobiusSettings, Platform};
+use aethereal_acp::protocol::AgentProfileName;
+use aethereal_acp::{Acp, AgentProfile};
 use aethereal_actor::Answered;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_chassis_headless::{FileRoots, Headless};
-use aethereal_data::{Plain, to_bytes};
+use aethereal_data::{Plain, Str, to_bytes};
 use aethereal_files::Files;
 use aethereal_http::{Http, HttpSettings};
 use aethereal_library::Library;
 use aethereal_link::{Link, LinkSettings};
+use aethereal_mcp::Mcp;
+use aethereal_mobius_acp::{AcpSessions, AcpStack};
 use aethereal_mobius_effects::https::HttpsEffects;
 use aethereal_mobius_effects::library::LibraryEffects;
 use aethereal_mobius_effects::tools::ToolsEffects;
 use aethereal_mobius_journal::{Append, Appended, Batch, Cause, GetHead, HeadIs, Journal, Seq};
 use aethereal_mobius_program::Driver;
 use aethereal_mobius_reactor::Reactors;
+use aethereal_process::Processes;
 use aethereal_secrets::Secrets;
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Halted, Host, Lifecycle};
-use aethereal_tcp::Tcp;
+use aethereal_tcp::{Interface, Tcp};
 use aethereal_tls::Tls;
 use aethereal_tools::Tools;
 use std::ffi::OsString;
@@ -75,6 +80,11 @@ fn the_journal_and_the_view_snapshots_are_kept_apart_beneath_the_data_directory(
     assert_eq!(Path::new(&settings.journal.root), Path::new("/data/bloomery/journal"));
     assert_eq!(Path::new(&settings.reactors.view_snapshot_dir), Path::new("/data/bloomery/snapshots"));
     assert_eq!(settings.reactors.most_loop_iterations, MOST_LOOP_ITERATIONS);
+    let agy = AgentProfileName::parse(Str::copy_str(DEFAULT_ACP_PROFILE)).expect("default ACP profile name");
+    assert_eq!(settings.acp.profile(&agy), Some(&AgentProfile::agy(None)));
+    assert_eq!(settings.acp_sessions.working_dir.as_str(), "/data/bloomery");
+    assert_eq!(settings.acp_stack.interface, Interface::Loopback);
+    assert_eq!(settings.acp_stack.port, 0);
 }
 
 #[test]
@@ -95,13 +105,25 @@ fn a_program_embedding_mobius_reads_its_flags_with_none_renamed() {
         .root_with::<Reactors>(mobius.reactors)
         .root::<HttpsEffects>()
         .root::<ToolsEffects>()
-        .root::<LibraryEffects>();
+        .root::<LibraryEffects>()
+        .root::<Processes>()
+        .root_with::<Acp>(mobius.acp)
+        .root::<Mcp>()
+        .root_with::<AcpSessions>(mobius.acp_sessions)
+        .root_with::<AcpStack>(mobius.acp_stack);
     let flags = program.flag_table();
 
     let Ok(flags) = flags else {
         panic!("the program's flags are read: {flags:?}");
     };
-    for long in ["journal.root", "driver.max-wasm-stack-bytes", "reactors.max-wasm-stack-bytes", "secrets.vault-path"] {
+    for long in [
+        "journal.root",
+        "driver.max-wasm-stack-bytes",
+        "reactors.max-wasm-stack-bytes",
+        "secrets.vault-path",
+        "acp.max-line-bytes",
+        "mcp.most-tools",
+    ] {
         assert!(flags.long(long).is_some(), "--{long} is a flag");
     }
 }
@@ -169,7 +191,12 @@ fn embedded(dir: &Dir) -> Result<Harness<Headless>, Unheard> {
         .root_with::<Reactors>(mobius.reactors)
         .root::<HttpsEffects>()
         .root::<ToolsEffects>()
-        .root::<LibraryEffects>();
+        .root::<LibraryEffects>()
+        .root::<Processes>()
+        .root_with::<Acp>(mobius.acp)
+        .root::<Mcp>()
+        .root_with::<AcpSessions>(mobius.acp_sessions)
+        .root_with::<AcpStack>(mobius.acp_stack);
 
     Harness::of(program)
 }
@@ -197,6 +224,11 @@ fn standalone(dir: &Dir) -> Result<Harness<Headless>, Unheard> {
         .root::<HttpsEffects>()
         .root::<ToolsEffects>()
         .root::<LibraryEffects>()
+        .root::<Processes>()
+        .root_with::<Acp>(mobius.acp)
+        .root::<Mcp>()
+        .root_with::<AcpSessions>(mobius.acp_sessions)
+        .root_with::<AcpStack>(mobius.acp_stack)
         .root_with::<Link>(link);
 
     Harness::of(program)
@@ -242,6 +274,11 @@ fn bloomery_s_embedded_mobius_starts_with_no_hub_and_keeps_its_journal_across_a_
         harness.root::<HttpsEffects>(),
         harness.root::<ToolsEffects>(),
         harness.root::<LibraryEffects>(),
+        harness.root::<Processes>(),
+        harness.root::<Acp>(),
+        harness.root::<Mcp>(),
+        harness.root::<AcpSessions>(),
+        harness.root::<AcpStack>(),
     );
     let committed = Answered::Yes(Appended::Committed { first: Seq::new(1), head: Seq::new(1) });
     assert_eq!(commit_first(&mut harness)?, committed);

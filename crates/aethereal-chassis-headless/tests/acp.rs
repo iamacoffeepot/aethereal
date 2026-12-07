@@ -542,6 +542,7 @@ fn turn_answered(
         request_id: request.request_id.clone(),
         session_id: text!("{SESSION}"),
         tool_call_id: Some(text!("t1")),
+        name: None,
         title: Some(text!("Write a file")),
         raw_input: Json::parse(r#"{"path":"notes.txt"}"#, &mut Budget::new(1024)).ok(),
         options: vec![

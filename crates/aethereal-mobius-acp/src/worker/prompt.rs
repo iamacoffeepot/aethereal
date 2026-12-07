@@ -11,6 +11,7 @@ use aethereal_data::{Str, base64, text};
 use aethereal_mobius_journal::{ArtifactRead, Batch, Blob, Cause, Journal, ReadArtifact};
 use aethereal_mobius_llm::{MediaType, SessionFaulted, TurnCompleted, TurnStopReason};
 use aethereal_mobius_program::decode;
+use std::collections::BTreeMap;
 
 impl AcpSession {
     /// Takes the prompt its session took: reads its attachments and the session's tools, and starts the agent when
@@ -105,7 +106,7 @@ impl AcpSession {
         *fresh = false;
         let (connection, trigger) = (*connection, *trigger);
         turn.to(connection).ask(&Prompt(PromptParams { session_id: external.clone(), content }), &Linking)?;
-        self.turning = Turning::Running { trigger, chunks: Vec::new() };
+        self.turning = Turning::Running { trigger, chunks: Vec::new(), tool_names: BTreeMap::new() };
 
         Ok(())
     }
@@ -115,16 +116,26 @@ impl AcpSession {
     pub(super) fn take_event(&mut self, event: AcpEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let streamed = match event {
             AcpEvent::Update(update) => {
-                if let (SessionUpdate::AgentMessageChunk { text, .. }, Turning::Running { chunks, .. }) =
-                    (&update, &mut self.turning)
-                {
-                    chunks.push(text.clone());
+                if let Turning::Running { chunks, tool_names, .. } = &mut self.turning {
+                    match &update {
+                        SessionUpdate::AgentMessageChunk { text, .. } => chunks.push(text.clone()),
+                        SessionUpdate::ToolCall { tool_call_id, name: Some(name), .. }
+                        | SessionUpdate::ToolCallUpdate { tool_call_id, name: Some(name), .. } => {
+                            tool_names.insert(tool_call_id.clone(), name.clone());
+                        }
+                        _ => {}
+                    }
                 }
                 StreamEvent::Update(update)
             }
             AcpEvent::StderrLine(line) => StreamEvent::StderrLine(line),
             AcpEvent::PermissionRequested(request) => {
-                let decision = self.settings.permission_policy.decide(&request, &self.offered());
+                let tracked_name = match (&self.turning, &request.tool_call_id) {
+                    (Turning::Running { tool_names, .. }, Some(id)) => tool_names.get(id).map(Str::as_str),
+                    _ => None,
+                };
+                let resolved_name = request.name.as_deref().or(tracked_name);
+                let decision = self.settings.permission_policy.decide(&request, resolved_name, &self.offered());
                 if let Some(connection) = self.link.connection() {
                     turn.to(connection).send(&AnswerPermission { request_id: request.request_id, decision })?;
                 }
@@ -163,7 +174,7 @@ impl AcpSession {
         answered: Answered<Prompted>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Turning::Running { trigger, chunks } = &self.turning else {
+        let Turning::Running { trigger, chunks, .. } = &self.turning else {
             return Ok(());
         };
         let (trigger, chunks) = (*trigger, chunks.clone());

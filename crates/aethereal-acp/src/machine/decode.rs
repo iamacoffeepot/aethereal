@@ -206,6 +206,7 @@ pub fn update(params: JsonView<'_, '_>) -> Result<SessionUpdate, ProtocolError> 
         ("tool_call", _, Some(tool_call_id)) => SessionUpdate::ToolCall {
             session_id,
             tool_call_id,
+            name: text_of(update, "name"),
             title: text_of(update, "title").unwrap_or_default(),
             kind: text_of(update, "kind"),
             status: text_of(update, "status"),
@@ -214,6 +215,7 @@ pub fn update(params: JsonView<'_, '_>) -> Result<SessionUpdate, ProtocolError> 
         ("tool_call_update", _, Some(tool_call_id)) => SessionUpdate::ToolCallUpdate {
             session_id,
             tool_call_id,
+            name: text_of(update, "name"),
             title: text_of(update, "title"),
             status: text_of(update, "status"),
             raw_output: json_of(update, "rawOutput"),
@@ -259,6 +261,7 @@ pub fn permission(request_id: RpcId, params: JsonView<'_, '_>) -> Result<Permiss
         request_id,
         session_id,
         tool_call_id: tool_call.and_then(|call| text_of(call, "toolCallId")),
+        name: tool_call.and_then(|call| text_of(call, "name")),
         title: tool_call.and_then(|call| text_of(call, "title")),
         raw_input: tool_call.and_then(|call| json_of(call, "rawInput")),
         options: options.unwrap_or_default(),

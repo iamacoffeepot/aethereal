@@ -22,6 +22,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
+    use aethereal_acp::Acp;
     use aethereal_actor::{Prepare, Render, Sleep, Tick};
     use aethereal_chassis_bloomery::mobius::{Boot, MobiusSettings};
     use aethereal_chassis_bloomery::{Desk, VoidBackdrop};
@@ -33,6 +34,8 @@ mod native {
     use aethereal_http::Http;
     use aethereal_library::{Library, LibraryTool};
     use aethereal_link::{Link, LinkSettings};
+    use aethereal_mcp::Mcp;
+    use aethereal_mobius_acp::{AcpSessions, AcpStack};
     use aethereal_mobius_effects::https::HttpsEffects;
     use aethereal_mobius_effects::library::LibraryEffects;
     use aethereal_mobius_effects::tools::ToolsEffects;
@@ -40,6 +43,7 @@ mod native {
     use aethereal_mobius_program::Driver;
     use aethereal_mobius_reactor::Reactors;
     use aethereal_pace::{PaceTool, Pacer};
+    use aethereal_process::Processes;
     use aethereal_render::{CaptureTool, RecordTool, Renderer, StatsTool, TargetTool};
     use aethereal_secrets::Secrets;
     use aethereal_substrate::{EngineSettings, Host};
@@ -118,6 +122,11 @@ mod native {
             .root::<HttpsEffects>()
             .root::<ToolsEffects>()
             .root::<LibraryEffects>()
+            .root::<Processes>()
+            .root_with::<Acp>(mobius.acp)
+            .root::<Mcp>()
+            .root_with::<AcpSessions>(mobius.acp_sessions)
+            .root_with::<AcpStack>(mobius.acp_stack)
             .root_with::<Link>(link)
             .root::<CorkBoard<(VoidBackdrop, Desk)>>()
             .root::<Toolbox<

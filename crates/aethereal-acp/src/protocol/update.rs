@@ -14,6 +14,8 @@ pub enum SessionUpdate {
     ToolCall {
         session_id: Str,
         tool_call_id: Str,
+        /// The programmatic identifier of the tool being invoked, when reported.
+        name: Option<Str>,
         title: Str,
         kind: Option<Str>,
         status: Option<Str>,
@@ -23,6 +25,8 @@ pub enum SessionUpdate {
     ToolCallUpdate {
         session_id: Str,
         tool_call_id: Str,
+        /// The programmatic identifier of the tool being invoked, when reported.
+        name: Option<Str>,
         title: Option<Str>,
         status: Option<Str>,
         raw_output: Option<Json>,

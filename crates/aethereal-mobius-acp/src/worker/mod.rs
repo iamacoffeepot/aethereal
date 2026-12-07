@@ -111,8 +111,8 @@ enum Turning {
     Idle,
     /// The prompt of the entry `trigger` waits for the session's tools, its agent, and its attachments.
     Starting { trigger: Seq, prompted: UserPrompted, attachments: Vec<Attachment> },
-    /// The prompt runs: what the agent has said of it so far.
-    Running { trigger: Seq, chunks: Vec<Str> },
+    /// The prompt runs: what the agent has said of it so far, and the programmatic name reported for each `toolCallId`.
+    Running { trigger: Seq, chunks: Vec<Str>, tool_names: BTreeMap<Str, Str> },
     /// The agent ended the prompt, as `stop` says, and the calls it made settle before it is recorded.
     Finishing { trigger: Seq, stop: AcpStopReason, chunks: Vec<Str> },
     /// The session ended, cancelled or faulted: the worker ends once what it appends has committed.
