@@ -1,0 +1,25 @@
+[package]
+name = "aethereal-acp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The Agent Client Protocol client: a sans-I/O JSON-RPC 2.0 machine and its vocabulary, and a capability that runs trusted agent profiles over their stdio (ADR-0070)"
+
+[features]
+default = ["stdio"]
+# The capability that starts an agent as a program and speaks to it over its stdin and stdout, or over any connection
+# that reads and writes as one does (ADR-0070, ADR-0040, ADR-0033). Without it the crate is the machine and its
+# vocabulary alone, over `aethereal-data`.
+stdio = ["dep:aethereal-actor", "dep:aethereal-process", "dep:aethereal-substrate", "dep:aethereal-tcp"]
+
+[dependencies]
+aethereal-data = { path = "../aethereal-data", features = ["json"] }
+aethereal-actor = { path = "../aethereal-actor", optional = true }
+aethereal-process = { path = "../aethereal-process", optional = true }
+# The root bootstraps itself from its settings on every host (ADR-0029).
+aethereal-substrate = { path = "../aethereal-substrate", optional = true }
+aethereal-tcp = { path = "../aethereal-tcp", optional = true }
+
+[lints]
+workspace = true
