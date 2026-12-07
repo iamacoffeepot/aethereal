@@ -45,6 +45,24 @@ fn main() {
             build(&guests.join("reactor/Cargo.toml"), &out.join(directory), flags, "aethereal_guest_reactor");
         println!("cargo::rustc-env=AETHEREAL_GUEST_REACTOR{suffix}={}", reactors.display());
     }
+    // The bundles the peer session driver's tests run (ADR-0069, ADR-0070): the tree tools and a scripted provider,
+    // the session's view, and the session's reactor with a workflow over it, three modules built into one directory so
+    // the crates they share compile once.
+    println!("cargo::rerun-if-changed=guests/session-program");
+    println!("cargo::rerun-if-changed=guests/session-view");
+    println!("cargo::rerun-if-changed=guests/session-reactor");
+    println!("cargo::rerun-if-changed=../aethereal-mobius-llm/src");
+    println!("cargo::rerun-if-changed=../aethereal-mobius-tree/src");
+    for (guest, variable) in [
+        ("session-program", "AETHEREAL_GUEST_SESSION_PROGRAM"),
+        ("session-view", "AETHEREAL_GUEST_SESSION_VIEW"),
+        ("session-reactor", "AETHEREAL_GUEST_SESSION_REACTOR"),
+    ] {
+        let manifest = guests.join(guest).join("Cargo.toml");
+        let library = format!("aethereal_guest_{}", guest.replace('-', "_"));
+        let module = build(&manifest, &out.join("sessions"), "", &library);
+        println!("cargo::rustc-env={variable}={}", module.display());
+    }
 }
 
 /// Builds the guest whose manifest is `manifest` for wasm32 into `target`, with `flags` for the compiler, and answers

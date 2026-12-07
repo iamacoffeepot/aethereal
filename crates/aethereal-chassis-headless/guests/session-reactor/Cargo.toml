@@ -1,0 +1,26 @@
+[package]
+name = "aethereal-guest-session-reactor"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "The bundle of reactors the headless chassis's session tests run: `SessionReactor`, and a workflow that moves the workspace's head to the tree each prompt ends with (ADR-0065, ADR-0069)"
+
+# Built by the chassis's build script for wasm32, apart from the workspace, which excludes it.
+
+[lib]
+# A cdylib for the bundle, and an rlib so the host's tests can name the workflow's head.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["bundle"]
+# Writes the bundle's section and exports (ADR-0065).
+bundle = []
+
+[dependencies]
+aethereal-data = { path = "../../../aethereal-data" }
+aethereal-mobius-journal = { path = "../../../aethereal-mobius-journal", default-features = false }
+aethereal-mobius-llm = { path = "../../../aethereal-mobius-llm" }
+aethereal-mobius-program = { path = "../../../aethereal-mobius-program", default-features = false }
+aethereal-mobius-reactor = { path = "../../../aethereal-mobius-reactor", default-features = false, features = ["guest"] }
+aethereal-mobius-tree = { path = "../../../aethereal-mobius-tree" }

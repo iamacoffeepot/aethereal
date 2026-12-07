@@ -156,15 +156,21 @@ dependencies = [
  "aethereal-guest-echo",
  "aethereal-guest-program",
  "aethereal-guest-reactor",
+ "aethereal-guest-session-program",
+ "aethereal-guest-session-reactor",
+ "aethereal-guest-session-view",
  "aethereal-guest-view",
  "aethereal-http",
  "aethereal-library",
  "aethereal-link",
  "aethereal-mcp",
+ "aethereal-mobius-acp",
  "aethereal-mobius-effects",
  "aethereal-mobius-journal",
+ "aethereal-mobius-llm",
  "aethereal-mobius-program",
  "aethereal-mobius-reactor",
+ "aethereal-mobius-tree",
  "aethereal-pace",
  "aethereal-process",
  "aethereal-secrets",
@@ -262,6 +268,37 @@ dependencies = [
  "aethereal-mobius-effects",
  "aethereal-mobius-journal",
  "aethereal-mobius-program",
+ "aethereal-mobius-reactor",
+]
+
+[[package]]
+name = "aethereal-guest-session-program"
+version = "0.0.0"
+dependencies = [
+ "aethereal-data",
+ "aethereal-mobius-journal",
+ "aethereal-mobius-llm",
+ "aethereal-mobius-program",
+ "aethereal-mobius-tree",
+]
+
+[[package]]
+name = "aethereal-guest-session-reactor"
+version = "0.0.0"
+dependencies = [
+ "aethereal-data",
+ "aethereal-mobius-journal",
+ "aethereal-mobius-llm",
+ "aethereal-mobius-program",
+ "aethereal-mobius-reactor",
+ "aethereal-mobius-tree",
+]
+
+[[package]]
+name = "aethereal-guest-session-view"
+version = "0.0.0"
+dependencies = [
+ "aethereal-mobius-llm",
  "aethereal-mobius-reactor",
 ]
 
@@ -372,6 +409,23 @@ dependencies = [
  "aethereal-data",
  "aethereal-http",
  "aethereal-substrate",
+ "aethereal-tools",
+]
+
+[[package]]
+name = "aethereal-mobius-acp"
+version = "0.1.0"
+dependencies = [
+ "aethereal-acp",
+ "aethereal-actor",
+ "aethereal-data",
+ "aethereal-http",
+ "aethereal-mcp",
+ "aethereal-mobius-journal",
+ "aethereal-mobius-llm",
+ "aethereal-mobius-program",
+ "aethereal-substrate",
+ "aethereal-tcp",
  "aethereal-tools",
 ]
 
