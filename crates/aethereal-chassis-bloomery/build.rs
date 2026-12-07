@@ -1,6 +1,7 @@
-//! Compiles the bundled Bloomery WASM guest (`VoidBackdrop` and `Desk`) when `features = ["bundled"]` is active on a
-//! native target (ADR-0054), and optionally forwards an embedded genesis source pack when
-//! `AETHEREAL_BLOOMERY_SOURCE_PACK` is set.
+//! Compiles the bundled Bloomery WASM guest (`VoidBackdrop` and `Desk`) and Bloomery's genesis Mobius `.wasm`
+//! bundles (`programs`, `views`, `reactors`) when `features = ["bundled"]` is active on a native target (ADR-0054,
+//! ADR-0064, ADR-0065), and optionally forwards an embedded genesis source pack when `AETHEREAL_BLOOMERY_SOURCE_PACK`
+//! is set.
 
 #![allow(clippy::print_stdout, reason = "build scripts emit cargo:: directives to stdout")]
 
@@ -19,14 +20,71 @@ fn main() {
     }
 
     if let Some(wasm) = aethereal_guest_build::build_self_if_bundled(&[
+        "guests/views/src",
+        "../aethereal-acp/src",
         "../aethereal-actor/src",
         "../aethereal-data/src",
         "../aethereal-lattice/src",
         "../aethereal-math/src",
+        "../aethereal-mobius-acp/src",
+        "../aethereal-mobius-journal/src",
+        "../aethereal-mobius-llm/src",
+        "../aethereal-mobius-program/src",
+        "../aethereal-mobius-reactor/src",
+        "../aethereal-mobius-tree/src",
         "../aethereal-render/src",
         "../aethereal-ui/src",
         "../aethereal-window/src",
     ]) {
         println!("cargo::rustc-env=AETHEREAL_BLOOMERY_WASM={}", wasm.display());
+    }
+
+    if let Some(wasm) = aethereal_guest_build::build_crate_if_bundled(
+        "guests/programs/Cargo.toml",
+        "aethereal_bloomery_programs",
+        &[
+            "guests/programs/src",
+            "../aethereal-data/src",
+            "../aethereal-mobius-journal/src",
+            "../aethereal-mobius-program/src",
+            "../aethereal-mobius-tree/src",
+        ],
+    ) {
+        println!("cargo::rustc-env=AETHEREAL_BLOOMERY_PROGRAMS_WASM={}", wasm.display());
+    }
+
+    if let Some(wasm) = aethereal_guest_build::build_crate_if_bundled(
+        "guests/views/Cargo.toml",
+        "aethereal_bloomery_views",
+        &[
+            "guests/views/src",
+            "../aethereal-data/src",
+            "../aethereal-math/src",
+            "../aethereal-mobius-journal/src",
+            "../aethereal-mobius-llm/src",
+            "../aethereal-mobius-program/src",
+            "../aethereal-mobius-reactor/src",
+            "../aethereal-mobius-tree/src",
+        ],
+    ) {
+        println!("cargo::rustc-env=AETHEREAL_BLOOMERY_VIEWS_WASM={}", wasm.display());
+    }
+
+    if let Some(wasm) = aethereal_guest_build::build_crate_if_bundled(
+        "guests/reactors/Cargo.toml",
+        "aethereal_bloomery_reactors",
+        &[
+            "guests/reactors/src",
+            "guests/views/src",
+            "../aethereal-data/src",
+            "../aethereal-math/src",
+            "../aethereal-mobius-journal/src",
+            "../aethereal-mobius-llm/src",
+            "../aethereal-mobius-program/src",
+            "../aethereal-mobius-reactor/src",
+            "../aethereal-mobius-tree/src",
+        ],
+    ) {
+        println!("cargo::rustc-env=AETHEREAL_BLOOMERY_REACTORS_WASM={}", wasm.display());
     }
 }

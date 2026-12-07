@@ -1,0 +1,26 @@
+[package]
+name = "aethereal-bloomery-reactors"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Bloomery's genesis Mobius reactors bundle: SessionReactor and DeskReactor (ADR-0065, ADR-0069, ADR-0070)"
+
+# Built by `aethereal-chassis-bloomery`'s build script for wasm32, apart from the workspace, which excludes it.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["bundle"]
+# Writes the reactor bundle's manifest section and WASM exports (ADR-0065).
+bundle = []
+
+[dependencies]
+aethereal-bloomery-views = { path = "../views", default-features = false }
+aethereal-data = { path = "../../../aethereal-data" }
+aethereal-mobius-journal = { path = "../../../aethereal-mobius-journal", default-features = false }
+aethereal-mobius-llm = { path = "../../../aethereal-mobius-llm" }
+aethereal-mobius-program = { path = "../../../aethereal-mobius-program", default-features = false }
+aethereal-mobius-reactor = { path = "../../../aethereal-mobius-reactor", default-features = false, features = ["guest"] }
+aethereal-mobius-tree = { path = "../../../aethereal-mobius-tree", default-features = false, features = ["programs"] }

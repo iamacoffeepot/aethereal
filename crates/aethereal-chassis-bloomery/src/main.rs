@@ -18,6 +18,7 @@
 //! the key `--secrets.kek-file` names. Each root's flags are named within its section, as
 //! `--driver.max-wasm-stack-bytes` and `--reactors.max-wasm-stack-bytes` (ADR-0028).
 
+#![recursion_limit = "256"]
 #![allow(clippy::print_stdout, clippy::print_stderr)] // A binary prints how it ended.
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -136,7 +137,7 @@ mod native {
                 ),
                 Tools,
             >>()
-            .root::<Boot<(VoidBackdrop, Desk)>>()
+            .root_with::<Boot<(VoidBackdrop, Desk)>>(mobius.boot)
             .draws::<(CorkBoard<(VoidBackdrop, Desk)>,)>()
             .flags(|flags| {
                 flags

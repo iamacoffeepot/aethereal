@@ -90,6 +90,9 @@ default-members = [
 # The guest and the bundles of programs, views, and reactors run by headless chassis tests (built for wasm32 apart
 # from the workspace by build.rs, and path dev-dependencies for their types), plus fuzz.
 exclude = [
+    "crates/aethereal-chassis-bloomery/guests/programs",
+    "crates/aethereal-chassis-bloomery/guests/reactors",
+    "crates/aethereal-chassis-bloomery/guests/views",
     "crates/aethereal-chassis-headless/guests/echo",
     "crates/aethereal-chassis-headless/guests/program",
     "crates/aethereal-chassis-headless/guests/reactor",

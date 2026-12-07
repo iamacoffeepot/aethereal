@@ -51,11 +51,14 @@ pub struct BootSettings {
     /// Optional path to a workspace source directory snapshotted live in dev mode to seed a fresh journal.
     #[flag]
     pub source_dir: String,
+    /// When true, seeds a fresh journal with an empty workspace tree plus Bloomery's bundled genesis `.wasm` modules
+    /// even when no `source_pack`, `source_dir`, or embedded source pack is configured.
+    pub seed_empty_genesis: bool,
 }
 
 impl BootSettings {
     /// Resolves which [`GenesisSource`] to use, preferring `--boot.source-pack`, then `--boot.source-dir`, then any
-    /// compile-time embedded source pack.
+    /// compile-time embedded source pack, and finally an empty tree when `seed_empty_genesis` is enabled.
     #[must_use]
     pub fn genesis_source(&self) -> Option<GenesisSource> {
         if !self.source_pack.is_empty() {
@@ -64,6 +67,8 @@ impl BootSettings {
             Some(GenesisSource::Directory(Str::copy_str(&self.source_dir)))
         } else if embedded_source_pack().is_some() {
             Some(GenesisSource::Embedded)
+        } else if self.seed_empty_genesis {
+            Some(GenesisSource::Empty)
         } else {
             None
         }

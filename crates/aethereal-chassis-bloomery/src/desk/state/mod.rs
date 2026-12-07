@@ -128,4 +128,15 @@ impl DeskState {
     pub const fn restore(&mut self) {
         self.visibility = Visibility::Open;
     }
+
+    /// Marks the active wait as finished so the desk returns to idle while staying docked.
+    pub fn settle(&mut self) {
+        self.activity = Activity::Idle;
+    }
+
+    /// Docks the desk in the idle state (used when rehydrating an existing conversation on startup).
+    pub fn dock_idle(&mut self) {
+        self.placement = Placement::Docked;
+        self.activity = Activity::Idle;
+    }
 }

@@ -4,27 +4,34 @@
 //! Element Inspector (`Alt` / toolbar button) strip directly inside the composer card.
 
 mod canvas;
+mod live;
 mod marks;
 mod state;
 mod styles;
 mod view;
 
-pub use canvas::{DockAnchor, InspectTarget, PickPin, Stroke, ToolMode, dock_gutters};
+pub use aethereal_bloomery_views::{DeskRequested, PickPin, Stroke, format_attachment_badge};
+pub use canvas::{DockAnchor, InspectTarget, ToolMode, dock_gutters};
+pub use live::{DeskAppend, DeskHead, DeskLink, DeskQuery};
 pub use state::{Activity, DeskState, Placement, Submission, Visibility};
 
 use aethereal_actor::{
-    Anywhere, Beginning, Fault, Portability, Portable, TakeOverError, Tick, Turn, Upgrade, Upgrades, actor,
+    Answered, Anywhere, Beginning, Fault, Portability, Portable, TakeOverError, Tick, Turn, Upgrade, Upgrades, actor,
 };
 use aethereal_data::{Bound, Plain, text};
 use aethereal_lattice::icons::Icon;
 use aethereal_lattice::palette::{Ink, Opacity, Palette, Surface, Theme};
 use aethereal_math::Vec2;
+use aethereal_mobius_acp::{AcpSessions, AcpStreamEvent};
+use aethereal_mobius_journal::{Advanced, Appended, HeadIs, Journal};
+use aethereal_mobius_reactor::{Reactors, ViewQueried};
 use aethereal_render::pass::Interface;
 use aethereal_render::text::Colour;
 use aethereal_ui::markdown::{Blocks, Document, Images, Prose};
 use aethereal_ui::pixels::Pixels;
 use aethereal_ui::prelude::*;
 use aethereal_ui::{First, ItemKey, Segment};
+use core::mem;
 use core::time::Duration;
 pub use view::DeskNode;
 
@@ -166,6 +173,8 @@ pub struct Desk {
     drag_pos: Option<Vec2>,
     /// Currently highlighted magnetic snap slot while dragging the top grip dimples.
     drag_target: Option<DockAnchor>,
+    /// Live connection to `Journal`, `Reactors`, and `AcpSessions`.
+    link: DeskLink,
 }
 
 impl Desk {
@@ -572,20 +581,7 @@ impl Desk {
 
     /// Formats a concise attachment summary for strokes and pins traveling with a submitted request.
     fn format_attachments(&self) -> Str {
-        let mut parts = Vec::new();
-        let sc = self.strokes.len();
-        if sc == 1 {
-            parts.push(String::from("1 stroke"));
-        } else if sc > 1 {
-            parts.push(format!("{sc} strokes"));
-        }
-        let pc = self.pins.len();
-        if pc == 1 {
-            parts.push(String::from("1 ref"));
-        } else if pc > 1 {
-            parts.push(format!("{pc} refs"));
-        }
-        Str::from_owned(parts.join(" · "))
+        format_attachment_badge(self.strokes.len(), self.pins.len(), 0)
     }
 }
 
@@ -659,29 +655,26 @@ impl Desk {
                 attachments: attachments.clone(),
                 sent_wall_secs: now_secs,
             });
-            let reply = if attachments.is_empty() {
-                text!(
-                    "**Received** (`{} chars`). Try **bold**, *italic*, ***bold italic***, or `inline_code` — hover the timestamp below for exact UTC!",
-                    sent_text.chars().count()
-                )
-            } else {
-                text!("**Received** with `{attachments}`. Attached strokes & refs travel with your turn.")
+            let requested = DeskRequested {
+                text: sent_text,
+                strokes: mem::take(&mut self.strokes),
+                pins: mem::take(&mut self.pins),
+                media: Vec::new(),
             };
             self.messages.push(ChatMessage {
                 id: partner_id,
                 role: ChatRole::Partner,
-                text: reply,
+                text: Str::empty(),
                 attachments: Str::empty(),
                 sent_wall_secs: now_secs,
             });
             self.chat_open = true;
             self.sent_attachments = attachments;
             self.tool = ToolMode::None;
-            self.strokes.clear();
             self.undone_strokes.clear();
             self.preview = None;
-            self.pins.clear();
             turn.subscribe::<Tick>();
+            self.enqueue_request(requested, turn)?;
         }
 
         Ok(())
@@ -946,7 +939,7 @@ impl Desk {
     }
 }
 
-#[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen))]
+#[actor(parent = Anywhere, key = u64, depends(Journal, Reactors, AcpSessions), with(aethereal_ui::screen))]
 impl Desk {
     fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let target = Target::of::<Interface>(config.frame);
@@ -973,8 +966,10 @@ impl Desk {
             anchor: DockAnchor::BottomCenter,
             drag_pos: None,
             drag_target: None,
+            link: DeskLink::default(),
         };
         desk.focus_line();
+        Self::connect_mobius(turn)?;
 
         Ok(desk)
     }
@@ -996,6 +991,42 @@ impl Desk {
         turn.close();
 
         Ok(())
+    }
+
+    #[tell]
+    fn journal_advanced(&mut self, _: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        Self::on_journal_advanced(turn)
+    }
+
+    #[tell]
+    #[allow(clippy::unnecessary_wraps, reason = "actor handler signature returns Result")]
+    fn stream_event(&mut self, event: AcpStreamEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.on_stream_event(event, turn);
+
+        Ok(())
+    }
+
+    #[answer]
+    fn head_is(&mut self, (answered, _): (Answered<HeadIs>, DeskHead), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.on_head_is(&answered, turn)
+    }
+
+    #[answer]
+    fn appended(
+        &mut self,
+        (answered, _): (Answered<Appended>, DeskAppend),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.on_appended(&answered, turn)
+    }
+
+    #[answer]
+    fn view_queried(
+        &mut self,
+        (answered, querying): (Answered<ViewQueried>, DeskQuery),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.on_view_queried(answered, querying, turn)
     }
 }
 
@@ -1031,6 +1062,7 @@ impl Upgrades for Desk {
             anchor: old.form.anchor.ok().flatten().unwrap_or_default(),
             drag_pos: None,
             drag_target: None,
+            link: old.form.link.ok().flatten().unwrap_or_default(),
         })
     }
 }

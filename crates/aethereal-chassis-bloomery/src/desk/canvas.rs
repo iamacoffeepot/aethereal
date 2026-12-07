@@ -94,23 +94,7 @@ impl ToolMode {
     }
 }
 
-/// One vector markup stroke drawn on the canvas in logical pixels.
-#[derive(Debug, Clone, PartialEq, Plain)]
-#[kind(name = "bloomery.stroke")]
-pub enum Stroke {
-    Pen { ink: u8, points: Vec<Vec2> },
-    Arrow { ink: u8, start: Vec2, end: Vec2 },
-    Box { ink: u8, start: Vec2, end: Vec2 },
-}
-
-/// One spatial pin or inspected element reference attached to the current draft.
-#[derive(Debug, Clone, PartialEq, Plain)]
-#[kind(name = "bloomery.pick_pin")]
-pub struct PickPin {
-    pub id: u32,
-    pub label: Str,
-    pub at: Vec2,
-}
+pub use aethereal_bloomery_views::{PickPin, Stroke};
 
 /// Per-widget pointer tracking state for [`MarkupCanvas`].
 #[derive(Debug, Clone, Copy, PartialEq, Default, Plain)]

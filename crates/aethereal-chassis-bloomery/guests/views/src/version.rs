@@ -125,33 +125,3 @@ impl FromStr for ReleaseVersion {
         Self::parse(text)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{ReleaseVersion, VersionError};
-
-    #[test]
-    fn parses_formats_and_orders_versions_per_semver() {
-        let alpha = ReleaseVersion::parse("0.1.0-alpha.1").expect("alpha parses");
-        let beta = ReleaseVersion::parse("0.1.0-beta.1").expect("beta parses");
-        let final_rel = ReleaseVersion::parse("0.1.0").expect("final parses");
-        let next = ReleaseVersion::parse("0.2.0").expect("next parses");
-
-        assert!(alpha < beta);
-        assert!(beta < final_rel);
-        assert!(final_rel < next);
-        assert_eq!(alpha.to_string(), "0.1.0-alpha.1");
-        assert_eq!(final_rel.to_string(), "0.1.0");
-    }
-
-    #[test]
-    fn rejects_invalid_versions_and_prerelease_tags() {
-        assert_eq!(ReleaseVersion::parse("0.1"), Err(VersionError::Format));
-        assert_eq!(ReleaseVersion::parse("0.1.0.0"), Err(VersionError::Format));
-        assert_eq!(ReleaseVersion::parse("a.1.0"), Err(VersionError::Number));
-        assert_eq!(ReleaseVersion::parse("0.1.0-"), Err(VersionError::PreRelease));
-        assert_eq!(ReleaseVersion::parse("0.1.0-bad space"), Err(VersionError::PreRelease));
-        let too_long = format!("0.1.0-{}", "a".repeat(33));
-        assert_eq!(ReleaseVersion::parse(&too_long), Err(VersionError::PreRelease));
-    }
-}

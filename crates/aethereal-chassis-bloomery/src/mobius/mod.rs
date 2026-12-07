@@ -45,8 +45,9 @@ mod tests;
 pub use boot::{Appending, Boot, BootConfig, BootSettings, Listing, Preparing, Reading, Stage, Staging};
 pub use data::Platform;
 pub use release::{
-    ACTIVE_REACTORS, DEFAULT_SHELL_SCREEN, GenesisError, GenesisPrepared, GenesisSource, MAIN_SOURCE, PrepareGenesis,
-    PreparedGenesis, RELEASE_HEAD, Release, ReleaseVersion, UPSTREAM_SOURCE, VersionError,
+    ACTIVE_REACTORS, DEFAULT_SHELL_SCREEN, GenesisError, GenesisPrepared, GenesisQuery, GenesisSnapshot, GenesisSource,
+    GenesisView, MAIN_SOURCE, PrepareGenesis, PreparedGenesis, RELEASE_HEAD, Release, ReleaseVersion,
+    TREE_PROGRAMS_KEY, UPSTREAM_SOURCE, VersionError,
 };
 
 use aethereal_acp::protocol::AgentProfileName;
@@ -82,6 +83,8 @@ pub struct MobiusSettings {
     pub acp_sessions: AcpSessionsSettings,
     /// The loopback HTTP stack serving each ACP session's scoped MCP tools on an OS-assigned port.
     pub acp_stack: StackSettings,
+    /// Genesis seeding settings for [`Boot`].
+    pub boot: BootSettings,
 }
 
 impl MobiusSettings {
@@ -136,6 +139,7 @@ impl MobiusSettings {
             acp: AcpSettings::default().with_profile(profile, AgentProfile::agy(None)),
             acp_sessions: AcpSessionsSettings { working_dir, ..AcpSessionsSettings::default() },
             acp_stack: acp_stack_defaults(),
+            boot: BootSettings { seed_empty_genesis: cfg!(feature = "bundled"), ..BootSettings::default() },
         }
     }
 }

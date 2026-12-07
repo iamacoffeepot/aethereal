@@ -103,6 +103,93 @@ impl Bootstrap<Bench> for Renderer {
     }
 }
 
+impl Bootstrap<Bench> for aethereal_mobius_journal::Journal {
+    const SECTION: &'static str = "journal";
+    type Settings = aethereal_mobius_journal::JournalSettings;
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap(
+        settings: aethereal_mobius_journal::JournalSettings,
+        (): (),
+        cx: &mut Bootstrapping<'_, Bench, Self>,
+    ) -> Result<(), Unbuilt> {
+        cx.begin(&(), settings.config())?;
+
+        Ok(())
+    }
+}
+
+impl Bootstrap<Bench> for aethereal_mobius_program::Driver {
+    const SECTION: &'static str = "driver";
+    type Settings = aethereal_mobius_program::DriverSettings;
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap(
+        settings: aethereal_mobius_program::DriverSettings,
+        (): (),
+        cx: &mut Bootstrapping<'_, Bench, Self>,
+    ) -> Result<(), Unbuilt> {
+        let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
+        cx.begin(&(), config)?;
+
+        Ok(())
+    }
+}
+
+impl Bootstrap<Bench> for aethereal_mobius_reactor::Reactors {
+    const SECTION: &'static str = "reactors";
+    type Settings = aethereal_mobius_reactor::ReactorSettings;
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap(
+        settings: aethereal_mobius_reactor::ReactorSettings,
+        (): (),
+        cx: &mut Bootstrapping<'_, Bench, Self>,
+    ) -> Result<(), Unbuilt> {
+        let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
+        cx.begin(&(), config)?;
+
+        Ok(())
+    }
+}
+
+impl Bootstrap<Bench> for aethereal_process::Processes {
+    const SECTION: &'static str = "processes";
+    type Settings = aethereal_process::ProcessesSettings;
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap(
+        settings: aethereal_process::ProcessesSettings,
+        (): (),
+        cx: &mut Bootstrapping<'_, Bench, Self>,
+    ) -> Result<(), Unbuilt> {
+        cx.begin(&(), settings.config())?;
+
+        Ok(())
+    }
+}
+
+impl Bootstrap<Bench> for aethereal_mobius_acp::AcpSessions {
+    const SECTION: &'static str = "mobius_acp";
+    type Settings = aethereal_mobius_acp::AcpSessionsSettings;
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap(
+        settings: aethereal_mobius_acp::AcpSessionsSettings,
+        (): (),
+        cx: &mut Bootstrapping<'_, Bench, Self>,
+    ) -> Result<(), Unbuilt> {
+        cx.begin(&(), settings)?;
+
+        Ok(())
+    }
+}
+
 /// Test-only native root hosting `VoidBackdrop` and `Desk` directly so tests can inspect their Rust state.
 #[derive(Bound)]
 #[kind(name = "bloomery.test_host_config")]
@@ -173,17 +260,36 @@ impl TestHost {
 
 /// Boots the native test host with `VoidBackdrop` and `Desk` laid out to `SURFACE`.
 pub fn program() -> Result<Harness<Bench>, Unheard> {
+    use aethereal_acp::Acp;
+    use aethereal_mcp::Mcp;
+    use aethereal_mobius_acp::AcpSessions;
+    use aethereal_mobius_journal::memory::Memory;
+    use aethereal_mobius_journal::{Journal, Vault};
+    use aethereal_mobius_program::Driver;
+    use aethereal_mobius_reactor::Reactors;
+    use aethereal_process::Processes;
+    use aethereal_tools::Tools;
+
     let settings = EngineSettings { read_limit: 1 << 24, mail_bytes: 0, blob_bytes: 1 << 28, ..Default::default() };
     let program = Bench::program()
         .with_cycle::<(Tick, Prepare, Render)>()
         .with_engine(settings)
         .root::<Windows>()
         .root::<Renderer>()
+        .root::<Tools>()
+        .root::<Journal>()
+        .root::<Driver>()
+        .root::<Reactors>()
+        .root::<Processes>()
+        .root::<Acp>()
+        .root::<Mcp>()
+        .root::<AcpSessions>()
         .root::<TestHost>()
         .draws::<(TestHost,)>();
     let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
     let mut harness = Harness::over(built)?;
-    Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(Services::none()))));
+    let services = Services::none().with::<dyn Vault>(Arc::new(Memory::default()));
+    Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
     run(&mut harness, 3);
 
     Ok(harness)
