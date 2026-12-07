@@ -67,12 +67,7 @@ impl Text {
         measuring: &mut Measuring<'_>,
         width: Width,
     ) -> Result<(Measured, Wrap), Unmeasured> {
-        let width = match style.text_flow {
-            Flow::Wraps => width,
-            Flow::Unbroken => Width::Unbounded,
-        };
-
-        fitted(&self.runs(style), style, measuring, width)
+        fitted(&self.runs(style), style, measuring, width, style.text_flow)
     }
 }
 
@@ -83,14 +78,23 @@ pub fn fitted(
     style: &Style,
     measuring: &mut Measuring<'_>,
     width: Width,
+    flow: Flow,
 ) -> Result<(Measured, Wrap), Unmeasured> {
     let size = style.font_size * measuring.scale();
     let mut measured = |wrap| measuring.text(style.font, size, runs, wrap);
+    if flow == Flow::Unbroken {
+        return measured(Wrap::None).map(|unbroken| (unbroken, Wrap::None));
+    }
+    let wrap_for = |width| match flow {
+        Flow::Wraps => Wrap::At { width },
+        Flow::BreakWord => Wrap::BreakWord { width },
+        Flow::Unbroken => Wrap::None,
+    };
     let most = match width {
         Width::Unbounded => return measured(Wrap::None).map(|unbroken| (unbroken, Wrap::None)),
         Width::Narrowest => {
-            let narrowest = measured(Wrap::At { width: f32::MIN_POSITIVE })?;
-            return Ok((narrowest, Wrap::At { width: narrowest.width.max(f32::MIN_POSITIVE) }));
+            let narrowest = measured(wrap_for(f32::MIN_POSITIVE))?;
+            return Ok((narrowest, wrap_for(narrowest.width.max(f32::MIN_POSITIVE))));
         }
         Width::Within(most) => most.max(0.0),
     };
@@ -100,7 +104,7 @@ pub fn fitted(
         return Ok((unbroken, Wrap::None));
     }
     let offered = most.max(f32::MIN_POSITIVE);
-    let wrapped = measured(Wrap::At { width: offered })?;
+    let wrapped = measured(wrap_for(offered))?;
     let unbreakable = wrapped.width > offered;
     let wrap = if unbreakable {
         offered
@@ -108,7 +112,7 @@ pub fn fitted(
         wrapped.width.max(f32::MIN_POSITIVE)
     };
 
-    Ok((wrapped, Wrap::At { width: wrap }))
+    Ok((wrapped, wrap_for(wrap)))
 }
 
 /// The width a text is laid out within.
@@ -173,7 +177,7 @@ impl Widget for Text {
         };
         let set = match wrap {
             Wrap::None => measured.width,
-            Wrap::At { width } => width,
+            Wrap::At { width } | Wrap::BreakWord { width } => width,
         };
         let shift = match style.text_align {
             Align::Left => 0.0,

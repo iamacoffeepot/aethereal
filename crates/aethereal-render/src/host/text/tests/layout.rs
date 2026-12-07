@@ -160,3 +160,21 @@ fn each_glyph_takes_its_runs_colour() {
     assert_eq!(colours, [Colour::WHITE, Colour::WHITE, red, red]);
     assert_eq!(laid.lines, 2);
 }
+
+#[test]
+fn break_word_wraps_at_spaces_and_breaks_unbroken_tokens_within_width() {
+    // Catches a long unbroken token such as a 64-character digest overflowing its container under `Wrap::BreakWord`,
+    // or breaking mid-word when a preceding space was available.
+    let (sans, _) = faces();
+    let size = 16.0;
+    let width = 120.0;
+    let digest = "(3cc64fc708cf7bca7c115ae64bda61d09173d538f8c9810f592182b5866b2f80)";
+    let runs = white(&format!("hash {digest}"));
+
+    let laid = lay_out(&sans, NO_FALLBACKS, size, &runs, (Wrap::BreakWord { width }, Align::Left));
+    assert!(laid.lines >= 3, "expected space break plus mid-token wrap: {laid:?}");
+    assert!(laid.width <= width, "broken lines must stay within width {width}: got {}", laid.width);
+
+    let whole = lay_out(&sans, NO_FALLBACKS, size, &runs, (Wrap::At { width }, Align::Left));
+    assert!(whole.width > width, "Wrap::At keeps the unbroken token whole");
+}

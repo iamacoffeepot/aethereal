@@ -274,6 +274,8 @@ pub enum Wrap {
     None,
     /// Also at spaces, so each line fits `width` pixels where it can: a word wider than that is left whole.
     At { width: f32 },
+    /// Like [`At`](Self::At), and breaks inside a word wider than `width` so no line overflows it.
+    BreakWord { width: f32 },
 }
 
 /// Where each line of a text is set: within its widest line, or within the wrap width when it wraps.

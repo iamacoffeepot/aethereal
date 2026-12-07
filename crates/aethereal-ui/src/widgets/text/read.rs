@@ -36,14 +36,10 @@ impl Shown {
     ) -> Result<Self, Unmeasured> {
         let pad = rim(style, laid.scale);
         let width = pad.mul_add(-2.0, laid.content.width());
-        let offered = match flow {
-            Flow::Wraps => Width::Within(width),
-            Flow::Unbroken => Width::Unbounded,
-        };
-        let (measured, wrap) = fitted(runs, style, measuring, offered)?;
+        let (measured, wrap) = fitted(runs, style, measuring, Width::Within(width), flow)?;
         let within = match wrap {
             Wrap::None => measured.width,
-            Wrap::At { width } => width,
+            Wrap::At { width } | Wrap::BreakWord { width } => width,
         };
         let shift = match style.text_align {
             Align::Left => 0.0,

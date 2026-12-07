@@ -419,7 +419,7 @@ aethereal_ui::style! {
     /// Main wrapping raw text inside chat bubbles (explicit `Flow::Wraps` overriding `mono`'s single-line `Stays`).
     pub bubble_text(p: &Palette): mono(p, Ink::Text) {
         font_size: 12.0,
-        text_flow: Flow::Wraps,
+        text_flow: Flow::BreakWord,
         max_width: Length::Share(1.0),
     }
 

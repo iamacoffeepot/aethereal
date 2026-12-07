@@ -137,3 +137,18 @@ fn an_unbroken_text_does_not_wrap_even_when_offered_less_than_its_width() {
     assert_eq!(drawn.wrap, Wrap::None);
     assert!(rect.width() > 120.0, "unbroken text measures its full single-line width: {rect:?}");
 }
+
+#[test]
+fn break_word_text_breaks_long_unbroken_token_inside_its_column() {
+    // Catches a long unbroken token such as a 64-character hash overflowing a `Flow::BreakWord` text or Markdown bubble.
+    let style = Style { text_flow: Flow::BreakWord, ..Style::default() };
+    let digest = "(3cc64fc708cf7bca7c115ae64bda61d09173d538f8c9810f592182b5866b2f80)";
+
+    let (rect, drawn) = drawn(column(140.0), digest, &style);
+
+    let laid = laid_out(&drawn);
+    assert!(laid.lines > 1, "expected long digest to break across multiple lines: {laid:?}");
+    assert!(matches!(drawn.wrap, Wrap::BreakWord { width } if width <= 140.0), "{:?}", drawn.wrap);
+    assert!(rect.width() <= 140.0, "text box must stay inside offered column: {rect:?}");
+    assert!(laid.width <= 140.0, "laid glyphs must stay inside offered column: {laid:?}");
+}
