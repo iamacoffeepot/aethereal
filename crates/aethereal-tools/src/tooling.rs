@@ -1,10 +1,10 @@
 //! What crosses between a holder and a tool's worker (ADR-0037), and the command line a tool's sheet carries
 //! (ADR-0053).
 
-use crate::{Output, ToolOutput, ToolSpec};
+use crate::{Output, ToolInput, ToolOutput, ToolScope, ToolSpec};
 use aethereal_actor::{Bytes, ProtocolRef, Turn, protocol};
 use aethereal_data::config::{Declared, Flagged, Suggested};
-use aethereal_data::{Bound, Plain, Schema, SchemaNodes, Str, text};
+use aethereal_data::{Bound, Json, Plain, Schema, SchemaNodes, Str, text};
 
 /// What a tool's worker speaks: each [`Call`], asked of it and answered with [`Called`].
 #[protocol(Call(answers = Called))]
@@ -30,6 +30,10 @@ pub enum Caller {
     Owner,
     /// The Claude session numbered `session`, by its own route to the hub's tools, whose bearer names it.
     Session { session: u32 },
+    /// A caller a stack's layers placed in `scope`, a table apart from the global one, minted by the actor that
+    /// offers to it ([`ToolScope::of`]): it sees and calls only the tools offered with [`OfferScoped`] to that scope,
+    /// and is neither the owner nor a session, so a tool kept to either refuses it.
+    Scoped { scope: ToolScope },
 }
 
 /// What a call came to.
@@ -61,7 +65,7 @@ impl Called {
     }
 }
 
-/// One tool as a worker offers it: its name, what it does, its input's schema and the flags its command line is typed
+/// One tool as a worker offers it: its name, what it does, what it takes and the flags its command line is typed
 /// with (ADR-0053), and what it answers with.
 ///
 /// A tool with no flags takes its input as one JSON word, or none for an input of no fields. A holder refuses an offer
@@ -71,7 +75,7 @@ impl Called {
 pub struct ToolSheet {
     pub name: Str,
     pub description: Str,
-    pub input: SchemaNodes,
+    pub input: ToolInput,
     /// The input's fields a command line fills, in declared order, as its `#[flag]`s mark them.
     pub flags: Vec<ToolFlag>,
     pub output: Output,
@@ -91,7 +95,15 @@ impl ToolSheet {
     /// none for an input of no fields; and answering with `output`.
     #[must_use]
     pub fn json<I: Schema>(name: Str, description: Str, output: Output) -> Self {
-        Self { name, description, input: SchemaNodes::of(&I::SHAPE), flags: Vec::new(), output }
+        Self { name, description, input: ToolInput::Schema(SchemaNodes::of(&I::SHAPE)), flags: Vec::new(), output }
+    }
+
+    /// The sheet of the tool `name`, doing what `description` says, whose input is JSON that `input_schema`, a JSON
+    /// Schema of an object, describes, typed as one JSON word, or none for `{}`; and answering with `output`. For a
+    /// worker whose tools are known only as it runs, with no type of its own to name.
+    #[must_use]
+    pub const fn raw_json(name: Str, description: Str, input_schema: Json, output: Output) -> Self {
+        Self { name, description, input: ToolInput::JsonSchema(input_schema), flags: Vec::new(), output }
     }
 
     /// The sheet of the tool `T`, from its [`ToolSpec`], typed with the flags its input's fields mark (ADR-0053).
@@ -172,11 +184,13 @@ pub enum Offered {
     Taken,
     /// It would take the holder past its most tools.
     Full,
-    /// An input's JSON form is not an object, as a call's arguments are.
+    /// An input's JSON form is not an object, as a call's arguments are; or a JSON Schema given as an input describes
+    /// no object.
     NotAnObject,
     /// A name is outside what MCP asks of one: 1 to 128 of ASCII letters, digits, `_`, `-`, and `.`.
     BadName,
-    /// A schema it lists has no JSON Schema: it is too deep or too large, or a map's key is not a key shape.
+    /// A schema it lists has no JSON Schema: it is too deep or too large, or a map's key is not a key shape; or a
+    /// JSON Schema given takes more than its budget to read.
     Unwritable,
     /// A tool's flags do not fit its input (ADR-0053): a flag names a field the input lacks, two flags share a name
     /// or a field, a field read by position is a switch or must be given after one that may be left out, or a field
@@ -188,6 +202,26 @@ pub enum Offered {
 #[derive(Debug, Clone, Bound)]
 #[kind(name = "aether.tools.withdraw")]
 pub struct Withdraw {
+    pub tool: Str,
+    pub worker: ProtocolRef<Tooling>,
+}
+
+/// Tools to hold in `scope`, all or none, and the worker each call of them is asked of: seen and called only by a
+/// caller of that scope, [`Caller::Scoped`]. A name is taken in one scope apart from every other and from the global
+/// table.
+#[derive(Debug, Bound)]
+#[kind(name = "aether.tools.offer_scoped")]
+pub struct OfferScoped {
+    pub scope: ToolScope,
+    pub tools: Vec<ToolSheet>,
+    pub worker: ProtocolRef<Tooling>,
+}
+
+/// A tool to stop holding in `scope`, when `worker` is the worker that holds it there.
+#[derive(Debug, Clone, Bound)]
+#[kind(name = "aether.tools.withdraw_scoped")]
+pub struct WithdrawScoped {
+    pub scope: ToolScope,
     pub tool: Str,
     pub worker: ProtocolRef<Tooling>,
 }

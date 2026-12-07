@@ -22,8 +22,8 @@ use aethereal_substrate::harness::{Asked, Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Host};
 use aethereal_tcp::Tcp;
 use aethereal_tools::{
-    Call, Called, Caller, Holder, Offer, Offered, Output, Table, ToolSheet, Toolbox, ToolboxConfig, Tooling, Tools,
-    Withdraw,
+    Call, Called, Caller, Holder, Offer, Offered, Output, Table, ToolInput, ToolSheet, Toolbox, ToolboxConfig, Tooling,
+    Tools, Withdraw,
 };
 use std::io::{Read as _, Write as _};
 use std::iter;
@@ -92,7 +92,7 @@ fn sheet() -> ToolSheet {
     ToolSheet {
         name: text!("say"),
         description: text!("Says how long a text is"),
-        input: SchemaNodes::of(&Say::SHAPE),
+        input: ToolInput::Schema(SchemaNodes::of(&Say::SHAPE)),
         flags: Vec::new(),
         output: Output::Value(SchemaNodes::of(&Said::SHAPE)),
     }
@@ -362,7 +362,7 @@ fn listen_sheet() -> ToolSheet {
     ToolSheet {
         name: text!("listen"),
         description: text!("Listens for 0.5 seconds. Then answers what it heard."),
-        input: SchemaNodes::of(&Said::SHAPE),
+        input: ToolInput::Schema(SchemaNodes::of(&Said::SHAPE)),
         flags: Vec::new(),
         output: Output::Value(SchemaNodes::of(&Say::SHAPE)),
     }

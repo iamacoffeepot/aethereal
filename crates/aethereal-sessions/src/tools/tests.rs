@@ -3,7 +3,7 @@
 
 use super::{NEW_SESSION, Order, SessionsTools, order};
 use crate::{Effort, NewSession};
-use aethereal_data::{Budget, from_json, text};
+use aethereal_data::{Budget, text};
 use aethereal_tools::{CommandLine, FlagsFault, Tool, ToolSheet};
 use core::error::Error;
 
@@ -18,7 +18,7 @@ fn new_session_sheet() -> Result<ToolSheet, Box<dyn Error>> {
 /// What the capability is asked by a call of `new_session` whose input is the JSON `json`, as the hub reads it.
 fn asked(json: &str) -> Result<NewSession, Box<dyn Error>> {
     let sheet = new_session_sheet()?;
-    let input = from_json(&sheet.input, json, &mut Budget::new(1 << 16))?;
+    let input = sheet.input.bytes_of(json, &mut Budget::new(1 << 16))?;
     let Ok(Order::New(new)) = order(NEW_SESSION, &input) else {
         return Err("`new_session` does not ask for a new session".into());
     };

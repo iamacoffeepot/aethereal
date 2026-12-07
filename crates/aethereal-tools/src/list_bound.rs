@@ -23,13 +23,15 @@ pub enum ListBoundFault {
 /// [`ListBoundFault::NoOmitted`] when its output has no integer field telling the caller what was left out.
 pub fn list_bound(sheet: &ToolSheet) -> Result<(), ListBoundFault> {
     let schema = match &sheet.output {
-        Output::Image => return Ok(()),
+        // An image, and JSON of no schema, carry no list this can see.
+        Output::Image | Output::Json => return Ok(()),
         Output::Value(schema) | Output::ValueOrImage(schema) => schema,
     };
     if !has_top_level_sequence(schema) {
         return Ok(());
     }
-    if !has_integer_field(&sheet.input, &["limit", "most"]) {
+    let limited = sheet.input.schema().is_some_and(|input| has_integer_field(input, &["limit", "most"]));
+    if !limited {
         return Err(ListBoundFault::NoLimit);
     }
     if !has_integer_field(schema, &["omitted", "skipped", "next", "last"]) {

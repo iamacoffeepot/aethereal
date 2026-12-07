@@ -17,7 +17,7 @@ use aethereal_store::{Store, StoreSettings};
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Halted, Host, Lifecycle};
 use aethereal_tcp::{Tcp, TcpSettings};
-use aethereal_tools::{Call, Called, Caller, Offer, Offered, Output, ToolSheet, Tooling, Tools, Withdraw};
+use aethereal_tools::{Call, Called, Caller, Offer, Offered, Output, ToolInput, ToolSheet, Tooling, Tools, Withdraw};
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -47,7 +47,7 @@ fn sheet(name: &'static str) -> ToolSheet {
     ToolSheet {
         name: Str::from_static(name),
         description: text!("Says how long a text is"),
-        input: SchemaNodes::of(&Say::SHAPE),
+        input: ToolInput::Schema(SchemaNodes::of(&Say::SHAPE)),
         flags: Vec::new(),
         output: Output::Value(SchemaNodes::of(&Said::SHAPE)),
     }

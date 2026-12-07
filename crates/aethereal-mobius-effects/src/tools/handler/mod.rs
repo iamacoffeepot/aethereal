@@ -17,7 +17,7 @@ use aethereal_mobius_program::{
     Driver, EffectDecodeError, EffectHandled, HandleEffect, ProgramRun, RegisterCapability, decode_effect_request,
 };
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
-use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, Subscribe, ToolSheet, Tools};
+use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, Subscribe, ToolInput, ToolSheet, Tools};
 use std::collections::BTreeMap;
 
 /// What [`ToolsEffects`] is made from: nothing, as what bounds the tools is `Tools`'s settings.
@@ -159,7 +159,7 @@ impl ToolsEffects {
         let Answered::Yes(Sheets { revision, tools }) = answered else {
             return handling::fail(held, "the engine's tools did not answer the listing", turn);
         };
-        let listed = ToolsListed { revision, tools: tools.into_iter().map(descriptor).collect() };
+        let listed = ToolsListed { revision, tools: tools.into_iter().filter_map(descriptor).collect() };
 
         handling::answer::<ListToolsRequest, _>(held, &listed, turn)
     }
@@ -187,9 +187,12 @@ impl ToolsEffects {
 }
 
 /// The descriptor of the tool `sheet` describes: what a program reads of it, without the flags its command line is
-/// typed with.
-fn descriptor(sheet: ToolSheet) -> ToolDescriptor {
+/// typed with. None for a tool whose input a JSON Schema describes, as a program writes a tool's input by its schema.
+fn descriptor(sheet: ToolSheet) -> Option<ToolDescriptor> {
     let ToolSheet { name, description, input, output, .. } = sheet;
+    let ToolInput::Schema(input) = input else {
+        return None;
+    };
 
-    ToolDescriptor { name, description, input, output }
+    Some(ToolDescriptor { name, description, input, output })
 }

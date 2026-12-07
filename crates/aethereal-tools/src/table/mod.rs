@@ -1,6 +1,10 @@
 //! The tools a holder holds, and what it checks of each as it is offered (ADR-0037, ADR-0038).
 
-use crate::{CommandLine, Offered, Output, ToolFlag, ToolSheet, Tooling};
+#[cfg(test)]
+mod tests;
+
+use crate::input::describes_an_object;
+use crate::{CommandLine, Offered, Output, ToolFlag, ToolInput, ToolSheet, Tooling};
 use aethereal_actor::{ErasedActorRef, ProtocolRef};
 use aethereal_data::{Bound, Budget, SchemaNodes, Str, is_object, json_schema};
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,11 +19,11 @@ const MOST_NAME: usize = 128;
 pub struct HeldTool {
     pub worker: ProtocolRef<Tooling>,
     pub description: Str,
-    pub input: SchemaNodes,
+    pub input: ToolInput,
     /// The flags its command line is typed with, checked against `input` when it was offered (ADR-0053).
     pub flags: Vec<ToolFlag>,
     pub output: HeldOutput,
-    /// `input` as JSON Schema, written when it was offered.
+    /// `input` as JSON Schema, written when it was offered, or the one it was given.
     pub input_schema: String,
 }
 
@@ -32,6 +36,8 @@ pub enum HeldOutput {
     Image,
     /// A value of the schema or an image: no schema is listed, as an image has none.
     ValueOrImage(SchemaNodes),
+    /// JSON text, of no schema, so none is listed.
+    Json,
 }
 
 impl HeldOutput {
@@ -42,6 +48,7 @@ impl HeldOutput {
             Self::Value { schema, .. } => Output::Value(schema.clone()),
             Self::Image => Output::Image,
             Self::ValueOrImage(schema) => Output::ValueOrImage(schema.clone()),
+            Self::Json => Output::Json,
         }
     }
 }
@@ -109,8 +116,8 @@ impl Table {
             if !is_well_named(&sheet.name) {
                 return Offered::BadName;
             }
-            if !is_object(&sheet.input) {
-                return Offered::NotAnObject;
+            if let Err(refused) = takes_an_object(&sheet.input) {
+                return refused;
             }
             let fits = CommandLine::of(sheet).is_ok();
             if !fits {
@@ -156,9 +163,26 @@ fn is_well_named(name: &str) -> bool {
     is_sized && is_plain
 }
 
+/// Refuses `input` unless a call's arguments, which are an object, can be it: a schema whose JSON form is an object,
+/// or a JSON Schema of one. A JSON Schema that takes more than its budget to read is unwritable.
+fn takes_an_object(input: &ToolInput) -> Result<(), Offered> {
+    let takes = match input {
+        ToolInput::Schema(schema) => is_object(schema),
+        ToolInput::JsonSchema(schema) => describes_an_object(schema).map_err(|_| Offered::Unwritable)?,
+    };
+    if !takes {
+        return Err(Offered::NotAnObject);
+    }
+
+    Ok(())
+}
+
 /// The tool `sheet` offers: none when a schema it lists has no JSON Schema.
 fn written_tool(sheet: ToolSheet, worker: ProtocolRef<Tooling>) -> Option<(Str, HeldTool)> {
-    let input_schema = json_schema(&sheet.input, &mut Budget::new(SCHEMA_BYTES)).ok()?;
+    let input_schema = match &sheet.input {
+        ToolInput::Schema(schema) => json_schema(schema, &mut Budget::new(SCHEMA_BYTES)).ok()?,
+        ToolInput::JsonSchema(schema) => String::from(schema.as_str()),
+    };
     let ToolSheet { name, description, input, flags, output } = sheet;
     let output = match output {
         Output::Value(schema) => {
@@ -167,6 +191,7 @@ fn written_tool(sheet: ToolSheet, worker: ProtocolRef<Tooling>) -> Option<(Str, 
         }
         Output::Image => HeldOutput::Image,
         Output::ValueOrImage(schema) => HeldOutput::ValueOrImage(schema),
+        Output::Json => HeldOutput::Json,
     };
 
     Some((name, HeldTool { worker, description, input, flags, output, input_schema }))

@@ -48,8 +48,12 @@ enum Order {
 
 impl Order {
     /// What it asks when `caller` calls: a session's check-in is of the file its path names in the session's drop box,
-    /// and refused when it names any other path.
+    /// and refused when it names any other path; and a scoped caller, neither the owner nor a session, is refused
+    /// every tool, as the store is theirs.
     fn by(self, caller: Caller) -> Result<Self, Called> {
+        if let Caller::Scoped { .. } = caller {
+            return Err(refused(text!("the store is reached only by the owner and its sessions")));
+        }
         let (Self::CheckIn(CheckIn { path, name }), Caller::Session { session }) = (&self, caller) else {
             return Ok(self);
         };

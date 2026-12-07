@@ -1,10 +1,12 @@
 //! The JSON a request is answered with (ADR-0037).
 
 use super::{VERSION, base64};
-use crate::wire::WireReply;
-use aethereal_data::{Budget, Json, SchemaNodes, to_json, write_json_string};
+use aethereal_actor::{Guard, Turn};
+use aethereal_data::{Budget, Json, JsonObject, SchemaNodes, read_json, text, to_json, write_json_string};
 use aethereal_http::Status;
+use aethereal_http::stack::Response;
 use aethereal_tools::{HeldOutput, HeldTool, Table};
+use core::str;
 
 /// `-32022`: the revision asked for is not spoken.
 const UNSUPPORTED_VERSION: i32 = -32022;
@@ -21,6 +23,42 @@ const SERVER_INFO: &str = concat!(
 const FRESHNESS: &str = "\"ttlMs\":0,\"cacheScope\":\"public\"";
 /// Room enough for the fixed text a result is framed in, past its id and its own fields.
 const FRAME_BYTES: usize = SERVER_INFO.len() + 128;
+
+/// What a request is answered with, before its body is put as a blob by the actor that answers it (ADR-0042).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WireReply {
+    /// `status`, with no body.
+    Empty(Status),
+    /// JSON-RPC text, sent with `status`.
+    Json { status: Status, body: Vec<u8> },
+}
+
+impl WireReply {
+    /// The reply as a response, its JSON put as a blob in `turn`: one the engine has no room to hold is answered `503`
+    /// with no body, which needs none (ADR-0042).
+    pub fn into_response<Me, F: Guard<Me>>(self, turn: &mut Turn<'_, Me, F>) -> Response {
+        let (status, body) = match self {
+            Self::Empty(status) => return Response::empty(status),
+            Self::Json { status, body } => (status, body),
+        };
+
+        turn.put(body).map_or_else(
+            |_| Response::empty(Status::ServiceUnavailable),
+            |body| Response::new(status, text!("application/json"), body),
+        )
+    }
+}
+
+/// The JSON-RPC error `code` to request `id`, sent with `status`.
+pub fn error(status: Status, id: &Json, code: i32, message: &str) -> WireReply {
+    let body = JsonObject::build_bytes(|reply| {
+        reply.text("jsonrpc", "2.0").json("id", id).object("error", |error| {
+            error.number("code", code).text("message", message);
+        });
+    });
+
+    WireReply::Json { status, body }
+}
 
 /// A reply of JSON-RPC text.
 fn json(status: Status, body: String) -> WireReply {
@@ -93,12 +131,13 @@ pub fn list(id: &Json, table: &Table) -> WireReply {
 }
 
 /// A tool's entry in `tools/list`, from the JSON Schema written as it was offered. Only a tool that answers a value
-/// lists an output schema, as `structuredContent` must match one listed and an image has none (ADR-0043).
+/// lists an output schema of its own, as `structuredContent` must match one listed, and an image or JSON of no schema
+/// has none (ADR-0043).
 fn listed(name: &str, held: &HeldTool) -> String {
     let (name, description, input) = (quoted(name), quoted(&held.description), &held.input_schema);
     let output = match &held.output {
         HeldOutput::Value { json_schema, .. } => format!(",\"outputSchema\":{json_schema}"),
-        HeldOutput::Image | HeldOutput::ValueOrImage(_) => String::new(),
+        HeldOutput::Image | HeldOutput::ValueOrImage(_) | HeldOutput::Json => String::new(),
     };
 
     format!("{{\"name\":{name},\"description\":{description},\"inputSchema\":{input}{output}}}")
@@ -116,6 +155,17 @@ pub fn refused(id: &Json, why: &str) -> WireReply {
 pub fn value(id: &Json, schema: &SchemaNodes, bytes: &[u8]) -> Result<String, WireReply> {
     to_json(schema, bytes, &mut Budget::new(OUTPUT_BYTES))
         .map_err(|_| refused(id, "the tool's output is no value of its schema"))
+}
+
+/// The JSON text of a tool's output whose sheet says it is JSON of no schema, `bytes` by the tool's word, which the
+/// agent reads: refused, as the reply to request `id`, when it is not one JSON value in UTF-8. The tool's bytes are read
+/// where they lie (ADR-0042).
+pub fn json_text<'bytes>(id: &Json, bytes: &'bytes [u8]) -> Result<&'bytes str, WireReply> {
+    let refusal = || refused(id, "the tool's output is not JSON");
+    let text = str::from_utf8(bytes).map_err(|_| refusal())?;
+    read_json(text, &mut Budget::for_json(text)).map_err(|_| refusal())?;
+
+    Ok(text)
 }
 
 /// The room the result to request `id` of a tool whose output's JSON is `value` takes: the text is the value escaped

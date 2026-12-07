@@ -27,8 +27,12 @@ mod command;
 #[cfg(feature = "host")]
 mod holder;
 #[cfg(feature = "host")]
+mod input;
+#[cfg(feature = "host")]
 mod list_bound;
 mod logs;
+#[cfg(feature = "host")]
+mod scoped;
 mod spec;
 mod stats;
 #[cfg(feature = "host")]
@@ -50,10 +54,14 @@ pub use command::{
 #[cfg(feature = "host")]
 pub use holder::Holder;
 #[cfg(feature = "host")]
+pub use input::ToolInput;
+#[cfg(feature = "host")]
 pub use list_bound::{ListBoundFault, list_bound};
 pub use logs::{ActorLog, LogEntry, LogLevel, LoggedEntry, ReadLog, ReadRecent, RecentEntry, RecentLog};
 #[cfg(feature = "host")]
 pub use logs::{LogsTool, LogsToolConfig, spoken_name};
+#[cfg(feature = "host")]
+pub use scoped::{ScopedTables, ToolScope};
 pub use spec::{Done, Output, ToolImage, ToolOutput, ToolReplyError, ToolSpec};
 pub use stats::{BacklogFigure, EngineFigures, GuestFigure, Meter, ProcessMemory, ReadEngineStats};
 #[cfg(feature = "host")]
@@ -65,7 +73,9 @@ pub use tool::{Tool, ToolList};
 #[cfg(feature = "host")]
 pub use toolbox::{Offering, Toolbox, ToolboxConfig, Unlisted};
 #[cfg(feature = "host")]
-pub use tooling::{Call, Called, Caller, Offer, Offered, ToolFlag, ToolSheet, Tooling, Typed, Withdraw};
+pub use tooling::{
+    Call, Called, Caller, Offer, OfferScoped, Offered, ToolFlag, ToolSheet, Tooling, Typed, Withdraw, WithdrawScoped,
+};
 #[cfg(feature = "host")]
 pub use tools::{CallTool, Forwarding, ListTools, Sheets, Subscribe, Tools, ToolsSettings};
 pub use tuning::{About, ActorTuning, FieldsSet, ListTuning, Listed, TuneFields, TuningList};

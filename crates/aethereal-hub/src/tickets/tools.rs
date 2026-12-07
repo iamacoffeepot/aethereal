@@ -60,13 +60,18 @@ impl TicketsTools {
             Ok(order) => order,
             Err(refusal) => return Ok(Reply::Now(refusal)),
         };
-        let (held, later) = turn.hold();
-        let asking = Asking { number: self.next };
-        self.next += 1;
         let author = match call.caller {
             Caller::Owner => text!("agent"),
             Caller::Session { session } => text!("session:{session}"),
+            // The hub's tickets are the owner's and its sessions', and a scoped caller is neither.
+            Caller::Scoped { .. } => {
+                let refusal = text!("the hub's tickets are reached only by the owner and its sessions");
+                return Ok(Reply::Now(Called::Refused(refusal)));
+            }
         };
+        let (held, later) = turn.hold();
+        let asking = Asking { number: self.next };
+        self.next += 1;
         let tickets = path::<Tickets>(());
         match order {
             Order::List(req) => turn.to(tickets).ask(&req, &asking)?,

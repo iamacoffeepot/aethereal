@@ -3,7 +3,7 @@
 use super::FlagsFault;
 use crate::{ToolFlag, ToolSheet, Typed};
 use aethereal_data::config::Form;
-use aethereal_data::{FieldNode, SchemaNode};
+use aethereal_data::{FieldNode, SchemaNode, SchemaNodes};
 
 /// One flag of a sheet, with the form its field is read in and whether the field must be given.
 pub(super) struct Entry<'sheet> {
@@ -67,7 +67,11 @@ impl<'sheet> CommandLine<'sheet> {
         if flagless {
             return Ok(Self { sheet, entries: Vec::new() });
         }
-        let SchemaNode::Struct { fields, .. } = sheet.input.root() else {
+        // A JSON Schema given as the input has no fields a flag could fill.
+        let Some(schema) = sheet.input.schema() else {
+            return Err(FlagsFault::NotAStruct);
+        };
+        let SchemaNode::Struct { fields, .. } = schema.root() else {
             return Err(FlagsFault::NotAStruct);
         };
 
@@ -80,14 +84,14 @@ impl<'sheet> CommandLine<'sheet> {
             if twice {
                 return Err(FlagsFault::TwoFlags { field: flag.field.to_string() });
             }
-            let optional = matches!(sheet.input.node(field.shape), Some(SchemaNode::Option(_)));
-            let form = Form::of_node(&sheet.input, field.shape);
+            let optional = matches!(schema.node(field.shape), Some(SchemaNode::Option(_)));
+            let form = Form::of_node(schema, field.shape);
             entries.push(Entry { flag, form, required: !optional });
         }
 
         refuse_names(&entries)?;
         refuse_positions(&entries)?;
-        refuse_unflagged(fields, &entries, sheet)?;
+        refuse_unflagged(fields, &entries, schema)?;
 
         Ok(Self { sheet, entries })
     }
@@ -151,9 +155,9 @@ fn refuse_positions(entries: &[Entry<'_>]) -> Result<(), FlagsFault> {
 }
 
 /// Refuses a field of the input that must be given and has no flag.
-fn refuse_unflagged(fields: &[FieldNode], entries: &[Entry<'_>], sheet: &ToolSheet) -> Result<(), FlagsFault> {
+fn refuse_unflagged(fields: &[FieldNode], entries: &[Entry<'_>], schema: &SchemaNodes) -> Result<(), FlagsFault> {
     for field in fields {
-        let optional = matches!(sheet.input.node(field.shape), Some(SchemaNode::Option(_)));
+        let optional = matches!(schema.node(field.shape), Some(SchemaNode::Option(_)));
         let flagged = entries.iter().any(|entry| entry.flag.field == field.name);
         let given = optional || flagged;
         if !given {

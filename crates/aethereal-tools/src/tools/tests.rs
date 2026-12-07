@@ -3,7 +3,7 @@
 //! changed since is refused.
 
 use super::*;
-use crate::{Caller, Output, Tool, ToolFlag, ToolSheet, Toolbox, ToolboxConfig, Tooling, Typed};
+use crate::{Caller, Output, Tool, ToolFlag, ToolInput, ToolSheet, Toolbox, ToolboxConfig, Tooling, Typed};
 use aethereal_actor::{ActorRef, Anywhere, ProtocolRef};
 use aethereal_data::{Budget, Schema, SchemaNodes, Str, from_bytes, text, to_bytes};
 use aethereal_substrate::Engine;
@@ -67,7 +67,7 @@ fn sheet(name: &'static str) -> ToolSheet {
     ToolSheet {
         name: Str::from_static(name),
         description: text!("Says how long a text is"),
-        input: SchemaNodes::of(&Say::SHAPE),
+        input: ToolInput::Schema(SchemaNodes::of(&Say::SHAPE)),
         flags: Vec::new(),
         output: Output::Value(SchemaNodes::of(&Said::SHAPE)),
     }

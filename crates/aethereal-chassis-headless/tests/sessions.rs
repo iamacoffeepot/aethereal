@@ -32,7 +32,7 @@ use aethereal_store::{Store, StoreSettings};
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Halted, Host, Lifecycle, Unbuilt};
 use aethereal_tcp::{Interface, Tcp};
-use aethereal_tools::{Call, Called, Caller as By, Offer, Offered, Output, ToolSheet, Toolbox, Tooling};
+use aethereal_tools::{Call, Called, Caller as By, Offer, Offered, Output, ToolInput, ToolSheet, Toolbox, Tooling};
 use core::fmt::Write as _;
 use core::future::{pending, ready};
 use core::mem;
@@ -4025,7 +4025,7 @@ fn sheet() -> ToolSheet {
     ToolSheet {
         name: text!("nothing"),
         description: text!("Does nothing"),
-        input: shape.clone(),
+        input: ToolInput::Schema(shape.clone()),
         flags: Vec::new(),
         output: Output::Value(shape),
     }

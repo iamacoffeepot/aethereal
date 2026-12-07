@@ -10,9 +10,13 @@
 //! of the schemas in the tool's [`ToolSheet`], with its caller. It watches each worker, and when one ends, drops its
 //! tools.
 //!
-//! What it reads of a request's body and writes back of JSON-RPC that is no revision's own, the envelope, the error
-//! codes, and the replies, is [`wire`], which also routes for a server of a program's own that negotiates its revision
-//! with a client of an earlier one.
+//! A stack's layers may instead place a caller in a scope, [`Caller::Scoped`], a table apart that the actor offering to
+//! it mints from its own turn, [`ToolScope::of`]: the caller sees and calls only the tools offered to that scope with
+//! [`OfferScoped`], never the global table's nor another scope's.
+//!
+//! A tool's sheet may give its input as a JSON Schema the worker wrote, and its output as JSON of no schema, for a
+//! worker whose tools are known only as it runs: the root hands such a call its arguments' JSON text, and answers with
+//! the JSON the worker answers.
 //!
 //! The root needs nothing of its host, so it is bootstrapped for every host. Its settings, the section `mcp`, are its
 //! config.
@@ -39,6 +43,9 @@
 //! ```
 //!
 //! [`Caller`]: aethereal_tools::Caller
+//! [`Caller::Scoped`]: aethereal_tools::Caller::Scoped
+//! [`OfferScoped`]: aethereal_tools::OfferScoped
+//! [`ToolScope::of`]: aethereal_tools::ToolScope::of
 //! [`Holder`]: aethereal_tools::Holder
 //! [`Offer`]: aethereal_tools::Offer
 //! [`Tooling`]: aethereal_tools::Tooling
@@ -51,7 +58,6 @@ mod mcp;
 mod owner;
 mod routes;
 mod settings;
-pub mod wire;
 
 pub use mcp::{Calling, Mcp, Reading};
 pub use owner::MarkOwner;

@@ -43,6 +43,11 @@ impl EngineList {
                 })
                 .map(|listing| EngineListing { granted: Vec::new(), ..listing })
                 .collect(),
+            Caller::Scoped { .. } => engines
+                .into_iter()
+                .filter(|listing| listing.trust.reachable_by(caller))
+                .map(|listing| EngineListing { granted: Vec::new(), ..listing })
+                .collect(),
         };
         let exited = exited.into_iter().filter(|exited| exited.trust.reachable_by(caller)).collect();
 

@@ -78,6 +78,9 @@ fn sheets() -> Vec<ToolSheet> {
 /// The descriptor a program reads of the tool `sheet` describes.
 fn descriptor(sheet: &ToolSheet) -> ToolDescriptor {
     let ToolSheet { name, description, input, output, .. } = sheet.clone();
+    let aethereal_tools::ToolInput::Schema(input) = input else {
+        panic!("the test's tools take a value of a schema");
+    };
 
     ToolDescriptor { name, description, input, output }
 }

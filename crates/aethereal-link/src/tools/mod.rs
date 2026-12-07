@@ -18,8 +18,7 @@ use crate::{
 };
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
 use aethereal_data::{
-    Bound, Budget, Json, JsonError, Plain, Schema, SchemaNodes, Str, from_bytes, from_json, json_schema, text,
-    to_bytes, to_json,
+    Bound, Budget, Json, JsonError, Plain, Schema, SchemaNodes, Str, from_bytes, json_schema, text, to_bytes, to_json,
 };
 use aethereal_process::ExitStatus;
 use aethereal_store::{Binary, Placed};
@@ -197,6 +196,11 @@ impl EngineTools {
                 return Ok(Reply::Now(refusal));
             }
         };
+        // The hub's engines are the owner's and its sessions', and a scoped caller is neither.
+        if let Caller::Scoped { .. } = call.caller {
+            let refusal = text!("the hub's engines are reached only by the owner and its sessions");
+            return Ok(Reply::Now(Called::Refused(refusal)));
+        }
         if matches!((&order, call.caller), (Order::Grant(_) | Order::Revoke(_), Caller::Session { .. })) {
             let refusal = text!("only the owner may grant or revoke access to an engine");
             return Ok(Reply::Now(Called::Refused(refusal)));
@@ -230,7 +234,8 @@ impl EngineTools {
                 turn.to(path::<Engines>(())).ask(&revoke, &asking)?;
                 Pending::Granting { held, engine: revoke.engine }
             }
-            (Order::Grant(_) | Order::Revoke(_), Caller::Session { .. }) => unreachable!("refused above"),
+            (Order::Reach(_) | Order::Grant(_) | Order::Revoke(_), Caller::Scoped { .. })
+            | (Order::Grant(_) | Order::Revoke(_), Caller::Session { .. }) => unreachable!("refused above"),
         };
         self.calls.insert(asking.number, pending);
 
@@ -833,13 +838,14 @@ fn asked_sheets(tools: Vec<ToolSheet>, names: &[Str], engine: u32) -> Result<Vec
     written.map_err(|_| refused(text!("a tool's schema has no JSON Schema")))
 }
 
-/// `sheet` as `describe_engine` shows it: an output that is an image as `"image"`, and one that may be either as the
-/// schema of its value beside `"image"`.
+/// `sheet` as `describe_engine` shows it: an output that is an image as `"image"`, one that may be either as the
+/// schema of its value beside `"image"`, and JSON of no schema as `"json"`.
 fn json_sheet(sheet: ToolSheet) -> Result<JsonSheet, JsonError> {
-    let input = schema_json(&sheet.input)?;
+    let input = sheet.input.json_schema(&mut Budget::new(WALK_BYTES))?;
     let output = match &sheet.output {
         Output::Value(schema) => schema_json(schema)?,
         Output::Image => image_json()?,
+        Output::Json => Json::parse("\"json\"", &mut Budget::new(WALK_BYTES))?,
         Output::ValueOrImage(schema) => {
             let budget = &mut Budget::new(WALK_BYTES);
             Json::parse(format!("{{\"value\":{},\"or\":\"image\"}}", json_schema(schema, budget)?), budget)?
@@ -869,7 +875,7 @@ fn converted(answered: Answered<Described>, engine: u32, tool: &str, input: &Jso
     let Some(sheet) = tools.into_iter().find(|sheet| sheet.name == tool) else {
         return Err(refused(text!("engine {engine} has no tool `{tool}`")));
     };
-    let read = from_json(&sheet.input, input.as_str(), &mut Budget::new(WALK_BYTES));
+    let read = sheet.input.bytes_of(input.as_str(), &mut Budget::new(WALK_BYTES));
     let input = read.map_err(|why| refused(text!("the input is not of `{tool}`'s input schema: {why}")))?;
 
     Ok(Converted { revision, input, output: sheet.output })
@@ -888,10 +894,18 @@ fn output_of(
         (Answered::Yes(Called::Image { png, text }), Output::Image | Output::ValueOrImage(_)) => {
             return Ok(Outcome::Image { png: turn.read(&png).to_vec(), text });
         }
+        (Answered::Yes(Called::Output(bytes)), Output::Json) => {
+            let text = str::from_utf8(turn.read(&bytes)).map_err(|_| ());
+            let parsed = text.and_then(|text| Json::parse(text, &mut Budget::for_json(text)).map_err(|_| ()));
+            let Ok(output) = parsed else {
+                return Ok(refused(text!("the engine's output of `{tool}` is not JSON")));
+            };
+            return Ok(Outcome::Output(to_bytes(&EngineAnswer { output })?));
+        }
         (Answered::Yes(Called::Output(_)), Output::Image) => {
             return Ok(refused(text!("`{tool}` answered a value, and its sheet says an image")));
         }
-        (Answered::Yes(Called::Image { .. }), Output::Value(_)) => {
+        (Answered::Yes(Called::Image { .. }), Output::Value(_) | Output::Json) => {
             return Ok(refused(text!("`{tool}` answered an image, and its sheet says a value")));
         }
         (Answered::Yes(Called::Refused(why)), _) => return Ok(Outcome::Refused(why)),
