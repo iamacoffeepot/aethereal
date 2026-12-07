@@ -130,7 +130,7 @@ pub use portable::{
 };
 pub use publisher::Publisher;
 #[cfg(feature = "std")]
-pub use randomness::{Randomness, Unfilled};
+pub use randomness::{DRAWN_BYTES, Draw, Drawn, Randomness, Unfilled};
 pub use reference::{ActorRef, ErasedActorRef, ProtocolRef, Proven, Reachable, Reaches, Watchable};
 pub use relied::{
     AnsweredWith, HeldBy, HolderSet, LiveGuest, Proof, ProtocolId, Proving, Reliance, Reliances, Reliant, Relied,

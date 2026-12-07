@@ -121,7 +121,7 @@ struct Connecting {
 
 /// The HTTP capability: asks HTTP/1.1 of other servers, over `Tcp` or `Tls`, for every other actor (ADR-0035,
 /// ADR-0066). An actor asks it to [`Connect`] to a server at its typed path, `path::<Http>(())`, and is answered with
-/// the client that asks it. A program serves a port with a [stack](crate::stack) of its own, which needs no root.
+/// the client that asks it. A program serves a port with a [stack](mod@crate::stack) of its own, which needs no root.
 ///
 /// It reaches `Tls` by finding it at its path as each connect over TLS is asked, not by depending on it: a program
 /// without TLS, as a browser's, runs the root all the same, and such a connect is answered `Unavailable`.

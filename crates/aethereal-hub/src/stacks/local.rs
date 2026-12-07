@@ -19,7 +19,7 @@ pub struct LocalStack {
     serving: Serving<Self, LocalLayers>,
 }
 
-stack!(LocalStack, LocalLayers, [], depends(Mcp));
+aethereal_http::stack!(LocalStack, LocalLayers, [], depends(Mcp));
 
 /// Its section, `local_stack`, is bound on the loopback whatever it names, as `MarkOwner` takes every request on the
 /// port for the owner's.

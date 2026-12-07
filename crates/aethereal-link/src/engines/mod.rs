@@ -5,7 +5,6 @@ mod asks;
 mod engine;
 mod hearing;
 mod placing;
-mod randomness;
 mod settings;
 mod spawned;
 mod spawning;
@@ -26,8 +25,8 @@ pub use tokens::{MintFor, MintToken, Minted, Minting, TakeToken, TokenFor};
 
 use crate::{Token, Trust};
 use aethereal_actor::{
-    ActorRef, Answered, Beginning, Ended, Fault, Held, Later, Level, Number, Part, Reply, Speaks, Streams, Subscribers,
-    Taken, Turn, actor, path,
+    ActorRef, Answered, Beginning, Draw, Drawn, Ended, Fault, Held, Later, Level, Number, Part, Reply, Speaks, Streams,
+    Subscribers, Taken, Turn, actor, path,
 };
 use aethereal_data::Digest;
 use aethereal_data::{Bound, Plain, Str, text};
@@ -37,7 +36,6 @@ use aethereal_tcp::{Accept, Accepting, Framing, Interface, Listen, Listening, Sh
 use aethereal_tools::Caller;
 use core::mem;
 use core::time::Duration;
-use randomness::{Draw, Drawn};
 use spawning::Spawning;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -389,13 +387,14 @@ impl Engines {
         (answered, minting): (Answered<Drawn>, Minting),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Answered::Yes(Drawn::Token(token)) = answered else {
+        let Answered::Yes(Drawn::Bytes(bytes)) = answered else {
             turn.log(Level::Error, format_args!("no token was drawn: {answered:?}"));
             if let Minting::Spawn { held, .. } = minting {
                 turn.answer(held, &Spawn::Refused)?;
             }
             return Ok(());
         };
+        let token = Token(bytes);
         let (held, by) = match minting {
             Minting::External { held, by } => (held, by),
             Minting::Spawn { held, spawn, by } => return self.spawn_drawn(turn, held, spawn, token, by),

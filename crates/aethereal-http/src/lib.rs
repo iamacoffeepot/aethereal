@@ -1,9 +1,10 @@
 //! The HTTP capability (ADR-0035): the pieces a program serves HTTP/1.1 from, on the TCP capability, and one root,
 //! [`Http`], the client.
 //!
-//! A program serves a port with a [`stack`] of its own: an actor that listens through `Tcp` itself, reads and writes
-//! every connection, and passes each request through its layers to its handler, or to a [`Router`] that picks the
-//! handler by method and path.
+//! A program serves a port with a [`stack`](mod@stack) of its own: an actor that listens through `Tcp` itself, reads
+//! and writes every connection, and passes each request through its layers to its handler, or to a [`Router`] that
+//! picks the handler by method and path. [`stack!`](macro@stack) writes the handlers it forwards to its `Serving`,
+//! and [`stack::origin`] says whether a request's `Origin` is one a server on the loopback takes.
 //!
 //! An actor asks the root to [`Connect`] to a server, over TCP, over TLS, or to a Unix socket, and is answered with a
 //! [`Client`] beneath the root, on one connection. Asked a [`Fetch`], the client writes the request and answers with the response

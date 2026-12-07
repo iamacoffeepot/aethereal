@@ -1,61 +1,56 @@
 //! The front of the root: what a request is and what it is answered, with no actor in it (ADR-0037).
 
-mod origin;
 mod reply;
 #[cfg(test)]
 mod tests;
 
-use aethereal_data::{Budget, JsonTree, JsonValue, JsonView, Str, from_json, from_value, read_json};
-use aethereal_http::stack::Request;
+use crate::wire::{self, Envelope, INVALID_PARAMS, Id, METHOD_NOT_FOUND, WireReply};
+use aethereal_data::{Budget, Json, JsonTree, JsonValue, JsonView, Str, from_json, from_value, read_json};
+use aethereal_http::stack::{Request, origin};
 use aethereal_http::{Status, base64};
 use aethereal_tools::{Caller, Table};
 use core::str;
-pub use reply::{Reply, image, image_room, output, output_room, refused, value};
+pub use reply::{image, image_room, output, output_room, refused, value};
 
 /// The revision spoken, the only one (ADR-0037).
 const VERSION: &str = "2026-07-28";
 /// The most bytes a request's JSON may take to read. The body's gather bounds it before this.
 const READ_BYTES: usize = 256 * 1024 * 1024;
 
-/// `-32601`: no such method.
-const METHOD_NOT_FOUND: i32 = -32601;
-/// `-32602`: the params are wrong.
-const INVALID_PARAMS: i32 = -32602;
 /// `-32020`: a header is missing, malformed, or disagrees with the body.
 const HEADER_MISMATCH: i32 = -32020;
 
 /// Where a request goes.
 pub enum Routed {
     /// It is answered now.
-    Respond(Reply),
+    Respond(WireReply),
     /// It is a call of a tool held, with its input read: the worker answers it.
-    Call { id: String, tool: Str, input: Vec<u8> },
+    Call { id: Json, tool: Str, input: Vec<u8> },
 }
 
 /// Whether `request` comes from no page, or from a page of an origin it takes: this machine's, or one of `origins`.
 /// The first row of ADR-0037's table, checked before the body is read.
 pub fn is_from_allowed(request: &Request<Caller, ()>, origins: &[Str]) -> bool {
-    request.header("origin").is_none_or(|origin| origin::is_allowed(origin, origins))
+    origin::is_origin_allowed(request.header("origin"), origins)
 }
 
 /// What `request`, whose body's bytes are `body`, is, each row of ADR-0037's table past its origin in its order. Its
 /// method and path are its stack's router's to check (ADR-0035), which asks only for `POST /mcp`.
 pub fn route(request: &Request<Caller, ()>, body: &[u8], table: &Table) -> Routed {
     let Ok(text) = str::from_utf8(body) else {
-        return Routed::Respond(Reply::Empty(Status::BadRequest));
+        return Routed::Respond(WireReply::Empty(Status::BadRequest));
     };
     let mut budget = Budget::new(READ_BYTES);
     let Ok(tree) = read_json(text, &mut budget) else {
-        return Routed::Respond(Reply::Empty(Status::BadRequest));
+        return Routed::Respond(WireReply::Empty(Status::BadRequest));
     };
-    let Some(message) = Message::of(&tree) else {
-        return Routed::Respond(Reply::Empty(Status::BadRequest));
+    let Some(envelope) = Envelope::of(&tree) else {
+        return Routed::Respond(WireReply::Empty(Status::BadRequest));
     };
-    let Message { id, method, params } = message;
-    let Id::Of(id) = id else {
-        return Routed::Respond(Reply::Empty(Status::Accepted));
+    let Id::Of(id) = &envelope.id else {
+        return Routed::Respond(WireReply::Empty(Status::Accepted));
     };
-    let call = Rpc { request, tree: &tree, id, method, params };
+    let call = Rpc { request, tree: &tree, id, envelope: &envelope };
 
     match call.checked() {
         Err(response) => Routed::Respond(response),
@@ -63,110 +58,60 @@ pub fn route(request: &Request<Caller, ()>, body: &[u8], table: &Table) -> Route
     }
 }
 
-/// A message's `id`: a notification has none.
-enum Id {
-    Absent,
-    /// Its JSON text.
-    Of(String),
-}
-
-/// The envelope of one JSON-RPC request or notification.
-struct Message<'tree, 'json> {
-    id: Id,
-    method: &'tree str,
-    params: Option<JsonView<'tree, 'json>>,
-}
-
-impl<'tree, 'json> Message<'tree, 'json> {
-    /// The message `tree` holds: none when it is no request or notification, as a batch, a response, or a null `id`
-    /// is not.
-    fn of(tree: &'tree JsonTree<'json>) -> Option<Self> {
-        let root = JsonView::root(tree);
-        if root.field("jsonrpc")?.text()? != "2.0" {
-            return None;
-        }
-        let method = root.field("method")?.text()?;
-        let id = match root.field("id") {
-            None => Id::Absent,
-            Some(id) => Id::Of(id_text(id.value())?),
-        };
-
-        Some(Self { id, method, params: root.field("params") })
-    }
-}
-
-/// The JSON text of `id`: none when it is neither a string nor an integer.
-fn id_text(id: &JsonValue<'_>) -> Option<String> {
-    match id {
-        JsonValue::String(text) => {
-            let mut out = String::new();
-            aethereal_data::write_json_string(text, &mut out);
-            Some(out)
-        }
-        JsonValue::Number(text) => {
-            let is_integer = text.bytes().all(|byte| byte.is_ascii_digit() || byte == b'-');
-
-            is_integer.then(|| String::from(*text))
-        }
-        _ => None,
-    }
-}
-
 /// A request to answer.
-struct Rpc<'call, 'json> {
+struct Rpc<'call, 'tree, 'json> {
     request: &'call Request<Caller, ()>,
-    tree: &'call JsonTree<'json>,
-    id: String,
-    method: &'call str,
-    params: Option<JsonView<'call, 'json>>,
+    tree: &'tree JsonTree<'json>,
+    id: &'call Json,
+    envelope: &'call Envelope<'tree, 'json>,
 }
 
-impl<'call, 'json> Rpc<'call, 'json> {
+impl<'tree, 'json> Rpc<'_, 'tree, 'json> {
     /// The member `name` of the params: none when it is missing, or the params are no object.
-    fn param(&self, name: &str) -> Option<JsonView<'call, 'json>> {
-        self.params?.field(name)
+    fn param(&self, name: &str) -> Option<JsonView<'tree, 'json>> {
+        self.envelope.param(name)
     }
 
     /// The member `name` of `_meta`: none when it is missing.
-    fn meta(&self, name: &str) -> Option<JsonView<'call, 'json>> {
+    fn meta(&self, name: &str) -> Option<JsonView<'tree, 'json>> {
         self.param("_meta")?.field(name)
     }
 
     /// The string the param `name` holds: none when it holds none.
-    fn text_param(&self, name: &str) -> Option<&'call str> {
-        self.param(name)?.text()
+    fn text_param(&self, name: &str) -> Option<&'tree str> {
+        self.envelope.text_param(name)
     }
 
     /// The error of `code`, sent with `status`.
-    fn error(&self, status: Status, code: i32, message: &str) -> Reply {
-        reply::error(status, &self.id, code, message)
+    fn error(&self, status: Status, code: i32, message: &str) -> WireReply {
+        wire::error(status, self.id, code, message)
     }
 
     /// Answers a request that its version, headers, or `_meta` refuse.
-    fn checked(&self) -> Result<(), Reply> {
-        if self.method == "initialize" {
+    fn checked(&self) -> Result<(), WireReply> {
+        if self.envelope.method == "initialize" {
             let requested = self.text_param("protocolVersion").unwrap_or_default();
-            return Err(reply::unsupported(&self.id, requested));
+            return Err(reply::unsupported(self.id, requested));
         }
         let Some(version) = self.request.header("mcp-protocol-version") else {
             return Err(self.mismatch("`MCP-Protocol-Version` is missing"));
         };
         if version != VERSION {
-            return Err(reply::unsupported(&self.id, version));
+            return Err(reply::unsupported(self.id, version));
         }
         self.headers_match(version)?;
         self.meta_is_whole()
     }
 
     /// The error for a header that does not hold.
-    fn mismatch(&self, message: &str) -> Reply {
+    fn mismatch(&self, message: &str) -> WireReply {
         self.error(Status::BadRequest, HEADER_MISMATCH, message)
     }
 
     /// Refuses a header missing, or one that disagrees with the body.
-    fn headers_match(&self, version: &str) -> Result<(), Reply> {
+    fn headers_match(&self, version: &str) -> Result<(), WireReply> {
         let method = self.request.header("mcp-method");
-        if method != Some(self.method) {
+        if method != Some(self.envelope.method) {
             return Err(self.mismatch("`Mcp-Method` does not match the body"));
         }
         let stated = self.meta("io.modelcontextprotocol/protocolVersion").and_then(|stated| stated.text());
@@ -175,7 +120,7 @@ impl<'call, 'json> Rpc<'call, 'json> {
         {
             return Err(self.mismatch("`MCP-Protocol-Version` does not match the body"));
         }
-        if self.method != "tools/call" {
+        if self.envelope.method != "tools/call" {
             return Ok(());
         }
         let header = self.request.header("mcp-name").and_then(decoded_name);
@@ -190,7 +135,7 @@ impl<'call, 'json> Rpc<'call, 'json> {
     }
 
     /// Refuses `_meta` without what every request must carry.
-    fn meta_is_whole(&self) -> Result<(), Reply> {
+    fn meta_is_whole(&self) -> Result<(), WireReply> {
         let version = self.meta("io.modelcontextprotocol/protocolVersion");
         let capabilities = self.meta("io.modelcontextprotocol/clientCapabilities");
         let has_version = version.and_then(|version| version.text()).is_some();
@@ -205,12 +150,12 @@ impl<'call, 'json> Rpc<'call, 'json> {
 
     /// Answers a request that was checked.
     fn dispatch(&self, table: &Table, budget: &mut Budget) -> Routed {
-        let response = match self.method {
-            "server/discover" => reply::discover(&self.id),
+        let response = match self.envelope.method {
+            "server/discover" => reply::discover(self.id),
             "tools/list" if self.param("cursor").is_some() => {
                 self.error(Status::Ok, INVALID_PARAMS, "this server issues no cursors")
             }
-            "tools/list" => reply::list(&self.id, table),
+            "tools/list" => reply::list(self.id, table),
             "tools/call" => return self.call(table, budget),
             _ => self.error(Status::NotFound, METHOD_NOT_FOUND, "no such method"),
         };
@@ -233,7 +178,7 @@ impl<'call, 'json> Rpc<'call, 'json> {
         );
         match read {
             Ok(input) => Routed::Call { id: self.id.clone(), tool: Str::copy_str(name), input },
-            Err(fault) => Routed::Respond(refused(&self.id, &format!("the arguments: {fault}"))),
+            Err(fault) => Routed::Respond(refused(self.id, &format!("the arguments: {fault}"))),
         }
     }
 }

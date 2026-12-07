@@ -60,7 +60,7 @@ struct TestCacheStack {
     serving: Serving<Self, TestLayers>,
 }
 
-crate::stacks::stack!(TestCacheStack, TestLayers, [], depends(BuildCache));
+aethereal_http::stack!(TestCacheStack, TestLayers, [], depends(BuildCache));
 
 impl<H: Host> Bootstrap<H> for TestCacheStack {
     const SECTION: &'static str = "test_cache_stack";

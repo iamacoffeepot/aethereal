@@ -10,6 +10,10 @@
 //! of the schemas in the tool's [`ToolSheet`], with its caller. It watches each worker, and when one ends, drops its
 //! tools.
 //!
+//! What it reads of a request's body and writes back of JSON-RPC that is no revision's own, the envelope, the error
+//! codes, and the replies, is [`wire`], which also routes for a server of a program's own that negotiates its revision
+//! with a client of an earlier one.
+//!
 //! The root needs nothing of its host, so it is bootstrapped for every host. Its settings, the section `mcp`, are its
 //! config.
 //!
@@ -47,6 +51,7 @@ mod mcp;
 mod owner;
 mod routes;
 mod settings;
+pub mod wire;
 
 pub use mcp::{Calling, Mcp, Reading};
 pub use owner::MarkOwner;

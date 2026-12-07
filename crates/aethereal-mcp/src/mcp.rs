@@ -1,9 +1,9 @@
 //! The MCP capability's root (ADR-0037): a handler a stack asks each request on `/mcp` of (ADR-0035).
 
 use crate::McpSettings;
-use crate::front::{self, Reply, Routed};
+use crate::front::{self, Routed};
 use aethereal_actor::{Answered, Ended, Fault, Held, Turn, actor};
-use aethereal_data::{Bound, Plain, text};
+use aethereal_data::{Bound, Json, Plain};
 use aethereal_http::Status;
 use aethereal_http::stack::{FromStack, Gathered, Request, Response};
 use aethereal_substrate::Bootstrap;
@@ -31,7 +31,7 @@ pub struct Reading {
 #[derive(Bound)]
 struct Waiting {
     held: Held<Response>,
-    id: String,
+    id: Json,
     output: Output,
 }
 
@@ -102,23 +102,23 @@ impl Mcp {
         };
         let (id, tool, input) = match front::route(&request, turn.read(&body), &self.table) {
             Routed::Respond(reply) => {
-                let response = response(turn, reply);
+                let response = reply.into_response(turn);
                 return Ok(turn.answer(held, &response)?);
             }
             Routed::Call { id, tool, input } => (id, tool, input),
         };
         let room = usize::try_from(self.settings.most_calls).unwrap_or(usize::MAX);
         if self.waiting.len() >= room {
-            let response = response(turn, front::refused(&id, "too many calls are out"));
+            let response = front::refused(&id, "too many calls are out").into_response(turn);
             return Ok(turn.answer(held, &response)?);
         }
         let Some(HeldTool { worker, output, .. }) = self.table.tool(&tool) else {
-            let response = response(turn, front::refused(&id, "the tool has gone"));
+            let response = front::refused(&id, "the tool has gone").into_response(turn);
             return Ok(turn.answer(held, &response)?);
         };
         let (worker, output) = (*worker, output.sheet());
         let Ok(input) = turn.put(input) else {
-            let response = response(turn, front::refused(&id, "the engine had no room to hold the arguments"));
+            let response = front::refused(&id, "the engine had no room to hold the arguments").into_response(turn);
             return Ok(turn.answer(held, &response)?);
         };
         let number = self.next;
@@ -182,7 +182,7 @@ impl Mcp {
             (Answered::Yes(Called::Refused(why)), _) => front::refused(&id, &why),
             (Answered::No(why), _) => front::refused(&id, &format!("the tool did not answer: {why:?}")),
         };
-        let response = response(turn, reply);
+        let response = reply.into_response(turn);
         turn.answer(held, &response)?;
 
         Ok(())
@@ -194,18 +194,4 @@ impl Mcp {
 
         Ok(())
     }
-}
-
-/// `reply` as a response, its JSON put as a blob: one the engine has no room to hold is answered `503` with no body,
-/// which needs none (ADR-0042).
-fn response(turn: &mut Turn<'_, Mcp>, reply: Reply) -> Response {
-    let (status, body) = match reply {
-        Reply::Empty(status) => return Response::empty(status),
-        Reply::Json { status, body } => (status, body),
-    };
-
-    turn.put(body.into_bytes()).map_or_else(
-        |_| Response::empty(Status::ServiceUnavailable),
-        |body| Response::new(status, text!("application/json"), body),
-    )
 }

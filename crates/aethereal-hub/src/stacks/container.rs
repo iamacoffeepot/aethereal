@@ -25,7 +25,7 @@ pub struct ContainerStack {
     serving: Serving<Self, ContainerLayers>,
 }
 
-stack!(ContainerStack, ContainerLayers, [Caller], depends(Sessions, Mcp, Git, BuildCache));
+aethereal_http::stack!(ContainerStack, ContainerLayers, [Caller], depends(Sessions, Mcp, Git, BuildCache));
 
 impl<H: Host> Bootstrap<H> for ContainerStack {
     const SECTION: &'static str = "container_stack";
