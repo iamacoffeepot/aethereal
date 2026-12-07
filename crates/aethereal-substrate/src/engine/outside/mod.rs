@@ -54,7 +54,12 @@ pub enum Reached {
     Unanswered(u64),
 }
 
-/// A piece of mail the outside took, still written, with the pins its bytes hold.
+/// A piece of mail, still written: one the outside took, with the pins its bytes hold, or one a turn record keeps,
+/// with none.
+///
+/// A turn record keeps no pin, so recording a turn holds no blob in the engine's store: a test that never takes its
+/// turns leaves the blob budget, the recycling of buffers, and the unloading of guests as they would be unrecorded. A
+/// `Bytes` or `Utf8` read out of a recorded turn is [`DecodeError::Unheld`] (ADR-0036).
 pub struct Arrival {
     kind: KindId,
     bytes: Vec<u8>,
@@ -73,6 +78,18 @@ impl Arrival {
     fn of(mail: Mail<'_>, reached: Reached, limit: usize) -> Self {
         let mut pins = Vec::new();
         mail.pinned().each(|at, pin| pins.push((at, pin.clone())));
+
+        Self::holding(mail, pins, reached, limit)
+    }
+
+    /// `mail`, copied out without a pin on any blob its bytes refer to, which is to a request what `reached` says: for
+    /// a turn record, which must hold nothing in the engine's store.
+    fn recorded(mail: Mail<'_>, reached: Reached, limit: usize) -> Self {
+        Self::holding(mail, Vec::new(), reached, limit)
+    }
+
+    /// `mail`, copied out holding `pins`, which is to a request what `reached` says.
+    fn holding(mail: Mail<'_>, pins: Vec<Pinning>, reached: Reached, limit: usize) -> Self {
         let (kind, sender, sender_type) = (mail.kind(), mail.sender_seated(), mail.sender_type());
         let (root, depth, bytes) = (mail.root(), mail.depth(), mail.bytes().to_vec());
 
@@ -175,8 +192,8 @@ pub enum Handed {
     Closing(Why),
 }
 
-/// One turn the engine ran, as it recorded it: nothing is sent or counted for it, so a turn runs the same whether it is
-/// recorded or not (ADR-0036).
+/// One turn the engine ran, as it recorded it: nothing is sent or counted for it, and no blob its mail refers to is
+/// pinned, so a turn runs the same whether it is recorded or not (ADR-0036).
 pub struct Turned {
     pub actor: Seated,
     pub path: ActorPath,
@@ -239,7 +256,8 @@ impl Recording {
         }
     }
 
-    /// `item`, as the turn of `me` from `source`, tied as `tie`, is about to be handed it.
+    /// `item`, as the turn of `me` from `source`, tied as `tie`, is about to be handed it: its mail copied without a
+    /// pin on any blob, so that the record holds nothing in the engine's store.
     pub(super) fn note(self, item: &Item<'_>, me: Seated, source: Seated, tie: Tie, depth: u32, limit: usize) -> Noted {
         let Self::At(step) = self else {
             return Noted::Unrecorded;
@@ -251,11 +269,13 @@ impl Recording {
                     Tied::Tell | Tied::Answers(_) | Tied::Unanswered(_) => Reached::Told,
                 };
 
-                Handed::Mail(Arrival::of(*mail, reached, limit))
+                Handed::Mail(Arrival::recorded(*mail, reached, limit))
             }
-            Item::Answer { mail, asking } => Handed::Mail(Arrival::of(*mail, Reached::Answered(asking.count), limit)),
+            Item::Answer { mail, asking } => {
+                Handed::Mail(Arrival::recorded(*mail, Reached::Answered(asking.count), limit))
+            }
             Item::Unanswered { mail, asking } => {
-                Handed::Mail(Arrival::of(*mail, Reached::Unanswered(asking.count), limit))
+                Handed::Mail(Arrival::recorded(*mail, Reached::Unanswered(asking.count), limit))
             }
             Item::Ended(ended) => Handed::Ended(ended.clone()),
         };
@@ -337,7 +357,8 @@ pub enum Unsent {
 }
 
 impl Engine {
-    /// Seats the outside, and answers with who it is and the queue what it takes goes onto.
+    /// Seats the outside, and answers with who it is and the queue what it takes goes onto, and records every turn from
+    /// now on. What the outside takes keeps the pins its bytes hold until the host lets it go; a turn record keeps none.
     pub fn seat_outside(&mut self) -> Result<(Seated, Arc<SegQueue<Arrival>>), Refused> {
         let arrivals = Arc::new(SegQueue::new());
         let taking = Taking { arrivals: Arc::clone(&arrivals), limit: self.read_limit };
@@ -356,8 +377,8 @@ impl Engine {
         self.recording = true;
     }
 
-    /// Records what it asks of its host's jobs from now on, apart from its turns, whose records keep the blobs their
-    /// mail refers to: for a test of how the engine hands out and stops jobs.
+    /// Records what it asks of its host's jobs from now on, apart from its turns: for a test of how the engine hands out
+    /// and stops jobs.
     pub fn record_jobs(&mut self) {
         self.recording_jobs = true;
     }

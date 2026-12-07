@@ -2,8 +2,8 @@
 
 use super::{Budget, Harness, Ran, Unheard};
 use crate::Engine;
-use aethereal_actor::{Answered, Fault, Later, ProtocolRef, Turn, Unanswered, WallTime, actor, protocol};
-use aethereal_data::{Bound, Plain};
+use aethereal_actor::{Answered, Bytes, Fault, Later, ProtocolRef, Turn, Unanswered, WallTime, actor, protocol};
+use aethereal_data::{Bound, DecodeError, Plain};
 use std::num::NonZeroUsize;
 
 #[derive(Debug, PartialEq, Eq, Plain)]
@@ -580,6 +580,59 @@ fn a_wait_whose_check_refuses_refuses_with_it_at_once() -> Result<(), Unheard> {
 
     assert_eq!(refused, Err(Unheard::NoState), "the passer failed on `Pass(0)` and ended");
     assert_eq!(looks, 3, "before its failing turn, before its closing turn, and once it has ended");
+
+    Ok(())
+}
+
+/// A blob, handed over in mail.
+#[derive(Bound)]
+#[kind(name = "aether.test.outside.handed_blob")]
+struct HandedBlob(Bytes);
+
+/// A root that lets go of every blob it is handed.
+#[derive(Plain)]
+#[kind(name = "aether.test.outside.drop_blobs")]
+struct DropBlobs;
+
+#[actor]
+impl DropBlobs {
+    fn begin(dropper: Self) -> Result<Self, Fault> {
+        Ok(dropper)
+    }
+
+    #[tell]
+    fn handed_blob(&mut self, HandedBlob(blob): HandedBlob) -> Result<(), Fault> {
+        drop(blob);
+
+        Ok(())
+    }
+}
+
+#[test]
+fn a_recorded_turn_holds_no_blob_its_mail_refers_to() -> Result<(), Unheard> {
+    // Catches a turn record that pins the blobs its mail refers to, so a test that never takes its turns holds every
+    // blob it ever handed over: the store fills past its budget and refuses the next put, and a blob let go of is never
+    // swept.
+    let Ok(setup) = Engine::new(NonZeroUsize::MIN, 1024, 1 << 20, 4096, 0).add_root::<DropBlobs>(&(), DropBlobs) else {
+        panic!("the dropper is made");
+    };
+    let mut harness = Harness::bare(setup.ready())?;
+    let dropper = harness.root::<DropBlobs>();
+
+    for _ in 0..20 {
+        let blob = harness.put(vec![7; 1024])?;
+        harness.tell(dropper, &HandedBlob(blob))?;
+        harness.settle();
+    }
+
+    // The pins the last piece's bytes held are let go as the step after it resets their arena, and swept as it ends.
+    harness.step();
+    assert_eq!(harness.host().engine.blobs_held(), (0, 0));
+    let mut turned = harness.host().engine.take_turned();
+    turned.retain(|turn| turn.actor == dropper.seated());
+    assert_eq!(turned.len(), 20, "each turn is still recorded");
+    let read = turned[0].read::<HandedBlob>().err();
+    assert_eq!(read, Some(Unheard::Unread(DecodeError::Unheld)));
 
     Ok(())
 }
