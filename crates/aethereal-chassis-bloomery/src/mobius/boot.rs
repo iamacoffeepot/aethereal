@@ -1,30 +1,32 @@
-//! Bloomery's last root, which tells the journal its host has booted (ADR-0064): once the corkboard has pinned its
-//! defaults and the engine's tools have settled, it appends one [`Booted`] for the launch, so a reactor subscribed to
-//! `Event<Booted>` answers each start.
+//! Bloomery's last root, which optionally seeds a fresh journal from a genesis [`Release`](super::Release) and tells
+//! the journal its host has booted (ADR-0064).
 //!
-//! ```text
-//! begin ──> BoardSubscribe to CorkBoard                                    WaitingBoard
-//! BoardEvent::Ready ──> ListTools to Tools                                 SyncingTools
-//! Sheets ──> Append { Booted { started_millis }, Cause::Seed } to Journal  Appending
-//! Appended::Committed ──> nothing more, whatever the board says after      Done
-//! ```
-//!
-//! The board is ready only once `Library` has taken its defaults, so the library is open; the tools answer their list
-//! only after every offer asked before, the toolbox's and the board's, so the tools a program's effects list have
-//! settled. It appends against the head it expects and, when the journal has moved past it, again at the head the
-//! journal says, as the driver does.
+//! Once the corkboard has pinned its defaults and the engine's tools have settled:
+//! - If no genesis source is configured (`source_pack` and `source_dir` empty, and no compile-time embedded source
+//!   pack), `Boot` appends one [`Booted`] for the launch directly.
+//! - If a genesis source is configured, `Boot` scans the journal for [`RELEASE_HEAD`]:
+//!   - When already set, it skips seeding and appends [`Booted`] at the journal's current head (idempotent).
+//!   - When unset (fresh journal), it runs [`PrepareGenesis`] on `Runner::Compute`, stages the file and `.wasm` blobs in
+//!     a bounded sliding window, and atomically appends the trees, root source commit, [`Release`], initial heads
+//!     (`bloomery/release`, `engine/upstream`, `engine/main`, and `reactors/active` when non-empty), and [`Booted`].
 
-use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Level, Turn, actor, path};
+use super::release::{
+    GenesisPrepared, GenesisSource, PrepareGenesis, RELEASE_HEAD, ReleaseVersion, embedded_source_pack,
+};
+use aethereal_actor::{ActorRef, Answered, Beginning, Bytes, Fault, Level, Turn, actor, path};
 use aethereal_data::{
-    Boundary, Decode, DecodeError, Encode, EncodeError, Field, Kind, KindName, Plain, Reader, Schema, Shape, Writer,
-    to_bytes,
+    Boundary, Budget, Decode, DecodeError, Encode, EncodeError, Field, Kind, KindName, Plain, Reader, Schema, Shape,
+    Str, Writer, from_bytes, to_bytes,
 };
 use aethereal_library::Library;
 use aethereal_mobius_effects::https::HttpsEffects;
 use aethereal_mobius_effects::library::LibraryEffects;
 use aethereal_mobius_effects::lifecycle::Booted;
 use aethereal_mobius_effects::tools::ToolsEffects;
-use aethereal_mobius_journal::{Append, Appended, Batch, Cause, Journal, Seq};
+use aethereal_mobius_journal::{
+    Append, Appended, Batch, Cause, EntriesRead, Entry, HeadMoved, Journal, ReadEntries, Seq, Stage as StageArtifact,
+    StagePayload, Staged,
+};
 use aethereal_mobius_program::Driver;
 use aethereal_mobius_reactor::Reactors;
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
@@ -32,22 +34,76 @@ use aethereal_tools::{ListTools, Sheets, Tools};
 use aethereal_ui::{BoardEvent, BoardSubscribe, CorkBoard, DefaultPins};
 use core::marker::PhantomData;
 
-/// What [`Boot`] begins with: nothing, its board named by its type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+/// How many entries each `ReadEntries` page checks while scanning for [`RELEASE_HEAD`].
+const SCAN_PAGE_ENTRIES: u32 = 128;
+
+/// Maximum number of `Journal::Stage` blob requests kept in flight concurrently during genesis seeding.
+const MOST_STAGING_IN_FLIGHT: u32 = 16;
+
+/// Settings for [`Boot`] (section `boot`).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.boot.settings")]
+#[settings]
+pub struct BootSettings {
+    /// Optional path to a packed `TreeArchive` file used to seed a fresh journal.
+    #[flag]
+    pub source_pack: String,
+    /// Optional path to a workspace source directory snapshotted live in dev mode to seed a fresh journal.
+    #[flag]
+    pub source_dir: String,
+}
+
+impl BootSettings {
+    /// Resolves which [`GenesisSource`] to use, preferring `--boot.source-pack`, then `--boot.source-dir`, then any
+    /// compile-time embedded source pack.
+    #[must_use]
+    pub fn genesis_source(&self) -> Option<GenesisSource> {
+        if !self.source_pack.is_empty() {
+            Some(GenesisSource::PackFile(Str::copy_str(&self.source_pack)))
+        } else if !self.source_dir.is_empty() {
+            Some(GenesisSource::Directory(Str::copy_str(&self.source_dir)))
+        } else if embedded_source_pack().is_some() {
+            Some(GenesisSource::Embedded)
+        } else {
+            None
+        }
+    }
+}
+
+/// What [`Boot`] begins with: optional genesis source to seed a fresh journal.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot_config")]
-pub struct BootConfig;
+pub struct BootConfig {
+    /// Where to load the genesis source ball from when the journal has no [`RELEASE_HEAD`] yet.
+    pub genesis: Option<GenesisSource>,
+}
 
 /// Context kept for [`Boot`]'s ask of the engine's tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.listing")]
 pub struct Listing;
 
-/// Context kept for [`Boot`]'s append of [`Booted`].
+/// Context kept for [`Boot`]'s page read of the journal while checking for [`RELEASE_HEAD`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.boot.reading")]
+pub struct Reading;
+
+/// Context kept while [`PrepareGenesis`] runs on the host CPU runner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.boot.preparing")]
+pub struct Preparing;
+
+/// Context kept for each blob staged in the journal during genesis seeding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.boot.staging")]
+pub struct Staging;
+
+/// Context kept for [`Boot`]'s append of [`Booted`] (or genesis + [`Booted`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.appending")]
 pub struct Appending;
 
-/// Fault raised when the engine's blob store refuses the batch [`Booted`] is appended in.
+/// Fault raised when the engine's blob store refuses a batch or payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.unput")]
 struct Unput;
@@ -56,23 +112,33 @@ struct Unput;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.stage")]
 pub enum Stage {
-    /// Subscribed to the board, waiting for it to say it is ready.
+    /// Subscribed to the board, waiting for its defaults to be pinned.
     WaitingBoard,
     /// Asked the engine's tools for their list, waiting for it.
     SyncingTools,
-    /// Appending [`Booted`] of `started_millis`, the wall time when the tools answered, kept so an append made again at
-    /// a moved head says the same moment.
+    /// Scanning the journal to see whether [`RELEASE_HEAD`] has already been seeded.
+    CheckingRelease { started_millis: u64, since: Seq, has_release: bool },
+    /// Preparing the genesis source tree, commit, release, and batch on the host CPU runner.
+    PreparingGenesis { started_millis: u64, head: Seq },
+    /// Staging genesis file and `.wasm` blobs in the journal ahead of the atomic genesis append.
+    StagingGenesis { started_millis: u64, head: Seq, in_flight: u32 },
+    /// Appending the atomic genesis batch (including [`Booted`]).
+    AppendingGenesis { started_millis: u64 },
+    /// Appending [`Booted`] of `started_millis` alone.
     Appending { started_millis: u64 },
     /// Appended, or given up on, saying why: nothing more is done this launch.
     Done,
 }
 
-/// Appends one [`Booted`] to the journal each launch, once the board `CorkBoard<D>` has pinned its defaults and the
-/// engine's tools have settled: listed after every root it depends on, last of a program's roots.
+/// Seeds a fresh journal with Bloomery's genesis [`Release`](super::Release) (when configured) and appends one
+/// [`Booted`] each launch, once `CorkBoard<D>` has pinned its defaults and the engine's tools have settled.
 ///
 /// A program has one, as `Boot<D>` shares one kind name whatever `D` is.
 pub struct Boot<D = ()> {
     stage: Stage,
+    genesis: Option<GenesisSource>,
+    pending_blobs: Vec<Bytes>,
+    genesis_batch: Option<Bytes>,
     board: PhantomData<fn() -> D>,
 }
 
@@ -85,7 +151,15 @@ impl<D> Boot<D> {
 }
 
 impl<D> Schema for Boot<D> {
-    const SHAPE: Shape = Shape::Struct { name: "Boot", fields: &[Field { name: "stage", shape: Stage::SHAPE }] };
+    const SHAPE: Shape = Shape::Struct {
+        name: "Boot",
+        fields: &[
+            Field { name: "stage", shape: Stage::SHAPE },
+            Field { name: "genesis", shape: Option::<GenesisSource>::SHAPE },
+            Field { name: "pending_blobs", shape: Vec::<Bytes>::SHAPE },
+            Field { name: "genesis_batch", shape: Option::<Bytes>::SHAPE },
+        ],
+    };
 }
 
 /// Named as one, whatever its board's defaults.
@@ -96,30 +170,45 @@ impl<D> Kind for Boot<D> {
 impl<D, B: Boundary> Encode<B> for Boot<D>
 where
     Stage: Encode<B>,
+    Option<GenesisSource>: Encode<B>,
+    Vec<Bytes>: Encode<B>,
+    Option<Bytes>: Encode<B>,
 {
     fn encode(&self, out: &mut Writer<'_, B>) -> Result<(), EncodeError> {
-        self.stage.encode(out)
+        self.stage.encode(out)?;
+        self.genesis.encode(out)?;
+        self.pending_blobs.encode(out)?;
+        self.genesis_batch.encode(out)
     }
 }
 
 impl<D, B: Boundary> Decode<B> for Boot<D>
 where
     Stage: Decode<B>,
+    Option<GenesisSource>: Decode<B>,
+    Vec<Bytes>: Decode<B>,
+    Option<Bytes>: Decode<B>,
 {
     fn decode(input: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
-        Ok(Self { stage: Stage::decode(input)?, board: PhantomData })
+        Ok(Self {
+            stage: Stage::decode(input)?,
+            genesis: Option::<GenesisSource>::decode(input)?,
+            pending_blobs: Vec::<Bytes>::decode(input)?,
+            genesis_batch: Option::<Bytes>::decode(input)?,
+            board: PhantomData,
+        })
     }
 }
 
 /// It stands up on every host that lists the board and Mobius's roots before it.
 impl<H: Host, D: DefaultPins> Bootstrap<H> for Boot<D> {
     const SECTION: &'static str = "boot";
-    type Settings = ();
+    type Settings = BootSettings;
     type Needs = ();
     type Provides = ();
 
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
-        cx.begin(&(), BootConfig)?;
+    async fn bootstrap(settings: BootSettings, (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
+        cx.begin(&(), BootConfig { genesis: settings.genesis_source() })?;
 
         Ok(())
     }
@@ -138,14 +227,19 @@ impl<H: Host, D: DefaultPins> Bootstrap<H> for Boot<D> {
 ))]
 impl<D: DefaultPins> Boot<D> {
     /// Asks the board to say where it stands.
-    fn begin(_: BootConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+    fn begin(config: BootConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(path::<CorkBoard<D>>(())).send(&BoardSubscribe)?;
 
-        Ok(Self { stage: Stage::WaitingBoard, board: PhantomData })
+        Ok(Self {
+            stage: Stage::WaitingBoard,
+            genesis: config.genesis,
+            pending_blobs: Vec::new(),
+            genesis_batch: None,
+            board: PhantomData,
+        })
     }
 
-    /// The board's word: once it is ready, the engine's tools are asked for their list. Anything else it says, and
-    /// anything at all after, is not this root's to act on.
+    /// The board's word: once it is ready, the engine's tools are asked for their list.
     #[tell]
     fn board_event(
         &mut self,
@@ -163,7 +257,8 @@ impl<D: DefaultPins> Boot<D> {
         Ok(())
     }
 
-    /// The tools' list, answered after every offer asked before it: [`Booted`] is appended.
+    /// The tools' list, answered after every offer asked before it: checks genesis when configured, or appends
+    /// [`Booted`] directly.
     #[answer]
     fn listed(
         &mut self,
@@ -179,30 +274,168 @@ impl<D: DefaultPins> Boot<D> {
             return Ok(());
         };
         let started_millis = turn.wall_time().millis();
-        self.append(started_millis, Seq::ZERO, turn)
+        if self.genesis.is_some() {
+            self.start_release_check(started_millis, Seq::ZERO, false, turn)
+        } else {
+            self.append_booted(started_millis, Seq::ZERO, turn)
+        }
     }
 
-    /// What became of the append: done once committed, again at the journal's head when it has moved, and given up on,
-    /// saying why, when refused or unanswered.
+    /// One page of entries while scanning for [`RELEASE_HEAD`].
+    #[answer]
+    fn read_page(
+        &mut self,
+        (answered, Reading): (Answered<EntriesRead>, Reading),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Stage::CheckingRelease { started_millis, since, mut has_release } = self.stage else {
+            return Ok(());
+        };
+        let (entries, head) = match answered {
+            Answered::Yes(EntriesRead::Read { entries, head }) => (entries, head),
+            Answered::Yes(EntriesRead::Failed) => {
+                turn.log(
+                    Level::Error,
+                    format_args!("genesis release check failed to read journal; falling back to booted"),
+                );
+                return self.append_booted(started_millis, Seq::ZERO, turn);
+            }
+            Answered::No(why) => {
+                turn.log(
+                    Level::Error,
+                    format_args!("genesis release check unanswered ({why:?}); falling back to booted"),
+                );
+                return self.append_booted(started_millis, Seq::ZERO, turn);
+            }
+        };
+        let bytes = turn.read(&entries);
+        let Ok(page) = from_bytes::<Vec<Entry>>(bytes, &mut Budget::new(bytes.len().saturating_mul(4).max(65_536)))
+        else {
+            turn.log(Level::Error, format_args!("genesis release check failed to decode journal page"));
+            return self.append_booted(started_millis, head, turn);
+        };
+        if !has_release {
+            has_release = page_sets_release_head(&page);
+        }
+        if let Some(last) = page.last()
+            && !has_release
+            && last.seq < head
+        {
+            return self.start_release_check(started_millis, last.seq, false, turn);
+        }
+        if has_release {
+            let _ = since;
+            self.pending_blobs.clear();
+            self.genesis_batch = None;
+            return self.append_booted(started_millis, head, turn);
+        }
+        if let Some(batch) = self.genesis_batch.clone() {
+            return self.append_genesis_batch(started_millis, head, batch, turn);
+        }
+        let Some(source) = self.genesis.clone() else {
+            return self.append_booted(started_millis, head, turn);
+        };
+        let job = PrepareGenesis {
+            source,
+            version: ReleaseVersion::current(),
+            started_millis,
+            include_bundled_shell: cfg!(feature = "bundled"),
+        };
+        turn.run(&job, &Preparing)?;
+        self.stage = Stage::PreparingGenesis { started_millis, head };
+
+        Ok(())
+    }
+
+    /// Result of [`PrepareGenesis`]: begins windowed staging of blobs into the journal.
+    #[answer]
+    fn prepared(
+        &mut self,
+        (answered, Preparing): (Answered<GenesisPrepared>, Preparing),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Stage::PreparingGenesis { started_millis, head } = self.stage else {
+            return Ok(());
+        };
+        let Answered::Yes(GenesisPrepared::Ready { blobs, batch }) = answered else {
+            turn.log(Level::Error, format_args!("genesis preparation failed: {answered:?}; falling back to booted"));
+            return self.append_booted(started_millis, head, turn);
+        };
+        self.pending_blobs = blobs;
+        self.genesis_batch = Some(batch);
+        self.stage = Stage::StagingGenesis { started_millis, head, in_flight: 0 };
+        self.pump_staging(turn)
+    }
+
+    /// Result of staging one genesis blob: continues the sliding window until all blobs are staged, then appends the
+    /// atomic genesis batch.
+    #[answer]
+    fn staged(
+        &mut self,
+        (answered, Staging): (Answered<Staged>, Staging),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Stage::StagingGenesis { started_millis, head, in_flight } = self.stage else {
+            return Ok(());
+        };
+        let next_in_flight = in_flight.saturating_sub(1);
+        match answered {
+            Answered::Yes(Staged::Stored { .. }) => {
+                self.stage = Stage::StagingGenesis { started_millis, head, in_flight: next_in_flight };
+                self.pump_staging(turn)
+            }
+            other => {
+                turn.log(Level::Error, format_args!("genesis blob staging failed: {other:?}; falling back to booted"));
+                self.pending_blobs.clear();
+                self.genesis_batch = None;
+                self.append_booted(started_millis, head, turn)
+            }
+        }
+    }
+
+    /// What became of the append: done once committed, retried when the journal's head moved, and given up on when
+    /// refused or unanswered.
     #[answer]
     fn appended(
         &mut self,
         (answered, Appending): (Answered<Appended>, Appending),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Stage::Appending { started_millis } = self.stage else {
-            return Ok(());
-        };
-        match answered {
-            Answered::Yes(Appended::Committed { first, .. }) => {
-                turn.log(Level::Info, format_args!("booted appended seq={first:?}"));
-                self.stage = Stage::Done;
-            }
-            Answered::Yes(Appended::HeadMoved { actual }) => self.append(started_millis, actual, turn)?,
-            refused => {
-                turn.log(Level::Error, format_args!("booted was not appended: {refused:?}"));
-                self.stage = Stage::Done;
-            }
+        match self.stage {
+            Stage::Appending { started_millis } => match answered {
+                Answered::Yes(Appended::Committed { first, .. }) => {
+                    turn.log(Level::Info, format_args!("booted appended seq={first:?}"));
+                    self.stage = Stage::Done;
+                }
+                Answered::Yes(Appended::HeadMoved { actual }) => self.append_booted(started_millis, actual, turn)?,
+                refused => {
+                    turn.log(Level::Error, format_args!("booted was not appended: {refused:?}"));
+                    self.stage = Stage::Done;
+                }
+            },
+            Stage::AppendingGenesis { started_millis } => match answered {
+                Answered::Yes(Appended::Committed { first, head }) => {
+                    turn.log(
+                        Level::Info,
+                        format_args!("genesis release and booted committed seq={first:?}..={head:?}"),
+                    );
+                    self.genesis_batch = None;
+                    self.stage = Stage::Done;
+                }
+                Answered::Yes(Appended::HeadMoved { .. }) => {
+                    // Re-scan to make sure no concurrent boot seeded `RELEASE_HEAD` while we staged.
+                    self.start_release_check(started_millis, Seq::ZERO, false, turn)?;
+                }
+                refused => {
+                    turn.log(
+                        Level::Error,
+                        format_args!("genesis batch was not appended: {refused:?}; falling back to booted"),
+                    );
+                    self.genesis_batch = None;
+                    self.append_booted(started_millis, Seq::ZERO, turn)?;
+                }
+            },
+            _ => {}
         }
 
         Ok(())
@@ -210,8 +443,60 @@ impl<D: DefaultPins> Boot<D> {
 }
 
 impl<D: DefaultPins> Boot<D> {
+    /// Requests the next page of entries from `Journal` to check for [`RELEASE_HEAD`].
+    fn start_release_check(
+        &mut self,
+        started_millis: u64,
+        since: Seq,
+        has_release: bool,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        turn.to(path::<Journal>(())).ask(&ReadEntries { since, limit: SCAN_PAGE_ENTRIES }, &Reading)?;
+        self.stage = Stage::CheckingRelease { started_millis, since, has_release };
+
+        Ok(())
+    }
+
+    /// Sends up to [`MOST_STAGING_IN_FLIGHT`] blob stage asks, or appends the atomic genesis batch once all blobs have
+    /// been staged.
+    fn pump_staging(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Stage::StagingGenesis { started_millis, head, mut in_flight } = self.stage else {
+            return Ok(());
+        };
+        while in_flight < MOST_STAGING_IN_FLIGHT {
+            let Some(blob) = self.pending_blobs.pop() else {
+                break;
+            };
+            turn.to(path::<Journal>(())).ask(&StageArtifact { payload: StagePayload::Bytes(blob) }, &Staging)?;
+            in_flight += 1;
+        }
+        if in_flight == 0 && self.pending_blobs.is_empty() {
+            let Some(batch) = self.genesis_batch.clone() else {
+                return self.append_booted(started_millis, head, turn);
+            };
+            return self.append_genesis_batch(started_millis, head, batch, turn);
+        }
+        self.stage = Stage::StagingGenesis { started_millis, head, in_flight };
+
+        Ok(())
+    }
+
+    /// Asks the journal to append the prepared genesis batch (including [`Booted`]) at `expect_head`.
+    fn append_genesis_batch(
+        &mut self,
+        started_millis: u64,
+        expect_head: Seq,
+        batch: Bytes,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        turn.to(path::<Journal>(())).ask(&Append { expect_head, batch }, &Appending)?;
+        self.stage = Stage::AppendingGenesis { started_millis };
+
+        Ok(())
+    }
+
     /// Asks the journal to append [`Booted`] of `started_millis` at `expect_head`.
-    fn append(&mut self, started_millis: u64, expect_head: Seq, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn append_booted(&mut self, started_millis: u64, expect_head: Seq, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let mut batch = Batch::new();
         batch.event(&Booted { started_millis }, Cause::Seed)?;
         let Ok(batch) = turn.put(to_bytes(&batch)?) else {
@@ -222,4 +507,13 @@ impl<D: DefaultPins> Boot<D> {
 
         Ok(())
     }
+}
+
+/// Whether any entry in `page` moves [`RELEASE_HEAD`].
+fn page_sets_release_head(page: &[Entry]) -> bool {
+    page.iter().any(|entry| {
+        entry.kind_key == HeadMoved::KEY
+            && from_bytes::<HeadMoved>(&entry.payload, &mut Budget::new(4096))
+                .is_ok_and(|moved| moved.symbol == RELEASE_HEAD.symbol())
+    })
 }

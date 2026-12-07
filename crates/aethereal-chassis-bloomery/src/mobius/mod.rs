@@ -36,11 +36,16 @@
 
 mod boot;
 mod data;
+pub mod release;
 #[cfg(test)]
 mod tests;
 
-pub use boot::{Appending, Boot, BootConfig, Listing, Stage};
+pub use boot::{Appending, Boot, BootConfig, BootSettings, Listing, Preparing, Reading, Stage, Staging};
 pub use data::Platform;
+pub use release::{
+    ACTIVE_REACTORS, DEFAULT_SHELL_SCREEN, GenesisError, GenesisPrepared, GenesisSource, MAIN_SOURCE, PrepareGenesis,
+    PreparedGenesis, RELEASE_HEAD, Release, ReleaseVersion, UPSTREAM_SOURCE, VersionError,
+};
 
 use aethereal_mobius_journal::JournalSettings;
 use aethereal_mobius_reactor::ReactorSettings;

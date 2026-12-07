@@ -286,13 +286,15 @@ fn bloomery_with_its_optional_link_runs_with_no_hub_token_and_stops_when_asked()
 #[cfg(feature = "bundled")]
 mod booting {
     use super::engine;
-    use crate::mobius::{Boot, Stage};
+    use crate::mobius::{
+        Boot, BootSettings, MAIN_SOURCE, RELEASE_HEAD, Release, ReleaseVersion, Stage, UPSTREAM_SOURCE,
+    };
     use crate::tests::{Bench, run};
     use crate::{Desk, VoidBackdrop};
     use aethereal_actor::{Answered, Prepare, Render, Services, Spares, Tick, WallTime};
     use aethereal_chassis_headless::guest::Runtime;
     use aethereal_chassis_headless::waiting::{self, BUDGET};
-    use aethereal_data::{Budget, FilePath, Kind, from_bytes};
+    use aethereal_data::{Budget, FilePath, Kind, Plain, from_bytes};
     use aethereal_files::{
         ByteRange, Files, FilesConfig, Listing, ListingEntries, Namespace, Read, ReadPart, Reading, ReadingPart,
         Removing, Stat, Stating, Storage, Unlisted, Unread, Unremoved, Unwritten, Writing,
@@ -304,7 +306,10 @@ mod booting {
     use aethereal_mobius_effects::lifecycle::Booted;
     use aethereal_mobius_effects::tools::ToolsEffects;
     use aethereal_mobius_journal::memory::Memory;
-    use aethereal_mobius_journal::{EntriesRead, Entry, Journal, JournalSettings, ReadEntries, Seq, Vault};
+    use aethereal_mobius_journal::{
+        ArtifactRead, Blob, EntriesRead, Entry, HeadBinding, Heads, Journal, JournalSettings, ReadArtifact,
+        ReadEntries, Ref, Seq, Vault,
+    };
     use aethereal_mobius_program::{Driver, DriverSettings, decode};
     use aethereal_mobius_reactor::{ReactorSettings, Reactors};
     use aethereal_render::Renderer;
@@ -496,6 +501,14 @@ mod booting {
     /// One launch of Bloomery's roots, in its order, its wall clock reading `started_millis`, its journal kept in
     /// `vault`: built, and its jobs run inline, but not yet stepped.
     fn launch(vault: Arc<Memory>, started_millis: u64) -> Result<Harness<Bench>, Unheard> {
+        launch_with_boot(vault, started_millis, BootSettings::default())
+    }
+
+    fn launch_with_boot(
+        vault: Arc<Memory>,
+        started_millis: u64,
+        boot_settings: BootSettings,
+    ) -> Result<Harness<Bench>, Unheard> {
         let program = Bench::program()
             .with_cycle::<(Tick, Prepare, Render)>()
             .with_guests(Arc::new(Runtime::default()))
@@ -515,7 +528,7 @@ mod booting {
             .root::<LibraryEffects>()
             .root::<CorkBoard<Board>>()
             .root::<Toolbox<(LogsTool,), Tools>>()
-            .root::<Boot<Board>>()
+            .root_with::<Boot<Board>>(boot_settings)
             .draws::<(CorkBoard<Board>,)>();
         let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
         let mut harness = Harness::over(built)?;
@@ -617,6 +630,117 @@ mod booting {
         assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
 
         assert_eq!(boots(&log(&mut harness)?), vec![1_000, 2_000]);
+
+        Ok(())
+    }
+
+    /// Reads a typed artifact out of `Journal` by its `Ref<K>`.
+    fn read_artifact<K: Plain>(harness: &mut Harness<Bench>, reference: Ref<K>) -> Result<K, Unheard> {
+        let journal = harness.root::<Journal>();
+        let asked = harness.ask(journal, &ReadArtifact { digest: reference.digest() })?;
+        let Answered::Yes(ArtifactRead::Found { payload, .. }) = harness.answer(asked)? else {
+            panic!("artifact {reference:?} is kept in the journal");
+        };
+        let bytes = harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
+
+        Ok(from_bytes::<K>(&bytes, &mut Budget::new(bytes.len().saturating_mul(4).max(65_536)))?)
+    }
+
+    #[test]
+    fn boot_seeds_genesis_release_once_and_skips_on_second_launch() -> Result<(), Unheard> {
+        use aethereal_mobius_tree::archive::{
+            ArchiveEntry, TreeArchive, default_workspace_filter, export_archive, materialize_archive, pack_archive,
+            snapshot_directory,
+        };
+        use aethereal_mobius_tree::{BlobRead, Commit, Tree, TreePath, TreeRead};
+        use core::cell::RefCell;
+        use std::fs;
+
+        struct HarnessStore<'harness>(RefCell<&'harness mut Harness<Bench>>);
+        impl BlobRead for HarnessStore<'_> {
+            type Error = String;
+            fn read_blob(&self, reference: Ref<Blob>) -> Result<Blob, Self::Error> {
+                read_artifact(&mut self.0.borrow_mut(), reference).map_err(|error| format!("{error:?}"))
+            }
+        }
+        impl TreeRead for HarnessStore<'_> {
+            type Error = String;
+            fn read_tree(&self, reference: Ref<Tree>) -> Result<Tree, Self::Error> {
+                read_artifact(&mut self.0.borrow_mut(), reference).map_err(|error| format!("{error:?}"))
+            }
+        }
+
+        let dir = super::Dir::new("genesis");
+        fs::create_dir_all(&dir.0).expect("create temp dir");
+        let pack_path = dir.0.join("genesis.pack");
+        let export_dir = dir.0.join("exported");
+
+        let mut sample = TreeArchive::new();
+        sample.entries.insert(
+            TreePath::parse("Cargo.toml").expect("valid path"),
+            ArchiveEntry::File(b"[workspace]\nmembers = [\"crates/demo\"]\n".to_vec()),
+        );
+        sample.entries.insert(
+            TreePath::parse("crates/demo/src/lib.rs").expect("valid path"),
+            ArchiveEntry::File(b"pub const MAGIC: u32 = 7;\n".to_vec()),
+        );
+        sample.entries.insert(
+            TreePath::parse("scripts/build.sh").expect("valid path"),
+            ArchiveEntry::Executable(b"#!/bin/sh\necho build\n".to_vec()),
+        );
+        fs::write(&pack_path, pack_archive(&sample).expect("pack")).expect("write pack");
+
+        let settings =
+            BootSettings { source_pack: pack_path.to_string_lossy().into_owned(), source_dir: String::new() };
+        let vault = Arc::new(Memory::default());
+
+        let mut harness = launch_with_boot(Arc::clone(&vault), 1_000, settings.clone())?;
+        let stages = booted(&mut harness);
+        assert_eq!(stages.last(), Some(&Stage::Done), "first launch completed: {stages:?}");
+
+        let entries = log(&mut harness)?;
+        assert_eq!(boots(&entries), vec![1_000]);
+
+        let mut heads = Heads::new();
+        for entry in &entries {
+            heads.apply(entry).expect("fold head");
+        }
+        let HeadBinding::Current(release_ref) = heads.get(&RELEASE_HEAD) else {
+            panic!("RELEASE_HEAD was set at genesis");
+        };
+        let HeadBinding::Current(upstream_ref) = heads.get(&UPSTREAM_SOURCE) else {
+            panic!("UPSTREAM_SOURCE was set at genesis");
+        };
+        let HeadBinding::Current(main_ref) = heads.get(&MAIN_SOURCE) else {
+            panic!("MAIN_SOURCE was set at genesis");
+        };
+        let release: Release = read_artifact(&mut harness, release_ref)?;
+        assert_eq!(release.version, ReleaseVersion::current());
+        assert_eq!(release.source, upstream_ref);
+        assert_eq!(release.source, main_ref);
+        #[cfg(feature = "bundled")]
+        assert!(release.screens.contains_key("bloomery"), "bundled default shell screen recorded on Release");
+
+        let commit: Commit = read_artifact(&mut harness, main_ref)?;
+        assert!(commit.parents.is_empty());
+
+        let exported = export_archive(&HarnessStore(RefCell::new(&mut harness)), commit.tree).expect("export tree");
+        materialize_archive(&exported, &export_dir).expect("materialize exported workspace");
+        let re_snapped = snapshot_directory(&export_dir, default_workspace_filter).expect("re-snapshot");
+        assert_eq!(re_snapped, sample, "exported engine/main matches packed genesis workspace byte-for-byte");
+
+        let first_count = entries.len();
+        drop(harness);
+
+        let mut harness = launch_with_boot(Arc::clone(&vault), 2_000, settings)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+        let entries_after = log(&mut harness)?;
+        assert_eq!(boots(&entries_after), vec![1_000, 2_000]);
+        assert_eq!(
+            entries_after.len(),
+            first_count + 1,
+            "second launch appends only Booted, not a second genesis batch"
+        );
 
         Ok(())
     }
