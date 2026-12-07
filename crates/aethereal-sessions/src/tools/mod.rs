@@ -102,11 +102,19 @@ impl SessionsTools {
 
     /// Reads the call's input, or refuses it; holds the call, and asks the capability. A session's call is refused:
     /// the sessions are the owner's to open, speak to, and end, and a session that drove another would be a pipeline
-    /// of sessions, which the hub is not built for (ADR-0057).
+    /// of sessions, which the hub is not built for (ADR-0057). A scoped caller's is refused too, as it is not the owner.
     #[request]
     fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        if let Caller::Session { .. } = call.caller {
-            return Ok(Reply::Now(Called::Refused(text!("the session tools are the owner's, not a session's"))));
+        match call.caller {
+            Caller::Owner => {}
+            Caller::Session { .. } => {
+                return Ok(Reply::Now(Called::Refused(text!("the session tools are the owner's, not a session's"))));
+            }
+            Caller::Scoped { .. } => {
+                return Ok(Reply::Now(Called::Refused(text!(
+                    "the session tools are the owner's, not a scoped caller's"
+                ))));
+            }
         }
         let order = match order(&call.tool, turn.read(&call.input)) {
             Ok(order) => order,

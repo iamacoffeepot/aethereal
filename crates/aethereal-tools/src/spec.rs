@@ -125,6 +125,9 @@ pub enum Output {
     Image,
     /// Either: a value of the schema or an image, as the hub's `call_tool` answers what an engine's tool answered.
     ValueOrImage(SchemaNodes),
+    /// JSON text, as its UTF-8 bytes: the call's output, of a worker whose tools are known only as it runs, so no
+    /// schema is listed of it.
+    Json,
 }
 
 /// What a tool answers that has nothing to tell but that it was done.

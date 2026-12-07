@@ -1,16 +1,17 @@
 //! The front of the root: what a request is and what it is answered, with no actor in it (ADR-0037).
 
+mod envelope;
 mod reply;
 #[cfg(test)]
 mod tests;
 
-use crate::wire::{self, Envelope, INVALID_PARAMS, Id, METHOD_NOT_FOUND, WireReply};
-use aethereal_data::{Budget, Json, JsonTree, JsonValue, JsonView, Str, from_json, from_value, read_json};
+use aethereal_data::{Budget, Json, JsonTree, JsonValue, JsonView, Str, read_json};
 use aethereal_http::stack::{Request, origin};
 use aethereal_http::{Status, base64};
 use aethereal_tools::{Caller, Table};
 use core::str;
-pub use reply::{image, image_room, output, output_room, refused, value};
+use envelope::{Envelope, INVALID_PARAMS, Id, METHOD_NOT_FOUND};
+pub use reply::{WireReply, image, image_room, json_text, output, output_room, refused, value};
 
 /// The revision spoken, the only one (ADR-0037).
 const VERSION: &str = "2026-07-28";
@@ -34,8 +35,9 @@ pub fn is_from_allowed(request: &Request<Caller, ()>, origins: &[Str]) -> bool {
     origin::is_origin_allowed(request.header("origin"), origins)
 }
 
-/// What `request`, whose body's bytes are `body`, is, each row of ADR-0037's table past its origin in its order. Its
-/// method and path are its stack's router's to check (ADR-0035), which asks only for `POST /mcp`.
+/// What `request`, whose body's bytes are `body`, is, each row of ADR-0037's table past its origin in its order, with
+/// `table` the tools its caller sees. Its method and path are its stack's router's to check (ADR-0035), which asks only
+/// for `POST /mcp`.
 pub fn route(request: &Request<Caller, ()>, body: &[u8], table: &Table) -> Routed {
     let Ok(text) = str::from_utf8(body) else {
         return Routed::Respond(WireReply::Empty(Status::BadRequest));
@@ -84,7 +86,7 @@ impl<'tree, 'json> Rpc<'_, 'tree, 'json> {
 
     /// The error of `code`, sent with `status`.
     fn error(&self, status: Status, code: i32, message: &str) -> WireReply {
-        wire::error(status, self.id, code, message)
+        reply::error(status, self.id, code, message)
     }
 
     /// Answers a request that its version, headers, or `_meta` refuse.
@@ -171,10 +173,11 @@ impl<'tree, 'json> Rpc<'_, 'tree, 'json> {
         let Some(tool) = table.tool(name) else {
             return Routed::Respond(self.error(Status::Ok, INVALID_PARAMS, "no such tool"));
         };
+        // Arguments left out are an object of no members, as MCP has them.
         let arguments = self.param("arguments");
         let read = arguments.map_or_else(
-            || from_json(&tool.input, "{}", budget),
-            |arguments| from_value(&tool.input, self.tree, arguments.value()),
+            || tool.input.bytes_of("{}", budget),
+            |arguments| tool.input.bytes_of_value(self.tree, arguments.value()),
         );
         match read {
             Ok(input) => Routed::Call { id: self.id.clone(), tool: Str::copy_str(name), input },

@@ -1,7 +1,7 @@
 //! A line entered at the console, run (ADR-0053: Commands are tools): `help` and `clear` are the console's own words,
 //! and any other first word names one of the engine's tools, whose sheet reads the rest of the line into its input.
 
-use aethereal_data::{Budget, Str, from_json};
+use aethereal_data::{Budget, Str};
 use aethereal_tools::{CommandLine, Output, Sheets, ToolSheet, help_listing, split_words};
 
 /// The console's word that lists every tool, or shows one tool's help.
@@ -75,7 +75,7 @@ fn call(tool: &str, rest: &[String], sheets: &Sheets) -> Command {
         Err(fault) => return Command::Refused(format!("`{tool}`'s flags do not fit its input: {fault}")),
     };
     let input = line.read(rest).map_err(|error| error.to_string()).and_then(|json| {
-        from_json(&sheet.input, json.as_str(), &mut Budget::new(MOST_INPUT_BYTES)).map_err(|error| error.to_string())
+        sheet.input.bytes_of(json.as_str(), &mut Budget::new(MOST_INPUT_BYTES)).map_err(|error| error.to_string())
     });
 
     match input {

@@ -609,6 +609,9 @@ impl Engine {
                 }
                 turn.to(&self.chat_to).send(&Chatted { engine: id, chat })?;
             }
+            Said::Linked { trust: Trust::Scoped { scope }, .. } => {
+                turn.log(Level::Warn, format_args!("a chat frame from engine {id}, scope {scope:?}'s, was dropped"));
+            }
             Said::Linked { trust: Trust::Untrusted { session }, .. } => {
                 turn.log(Level::Warn, format_args!("a chat frame from engine {id}, session {session}'s, was dropped"));
             }
@@ -638,6 +641,9 @@ impl Engine {
                     turn.to(path::<Engines>(())).ask(&RevokeEngine { engine: id, session }, &Granting)?;
                 }
             },
+            Said::Linked { trust: Trust::Scoped { scope }, .. } => {
+                turn.log(Level::Warn, format_args!("a grant frame from engine {id}, scope {scope:?}'s, was dropped"));
+            }
             Said::Linked { trust: Trust::Untrusted { session }, .. } => {
                 turn.log(Level::Warn, format_args!("a grant frame from engine {id}, session {session}'s, was dropped"));
             }
@@ -676,6 +682,9 @@ impl Engine {
                     );
                 };
                 turn.to(&self.ticket_to).send(&Ticketed { engine: id, name, action })?;
+            }
+            Said::Linked { trust: Trust::Scoped { scope }, .. } => {
+                turn.log(Level::Warn, format_args!("a ticket action from engine {id}, scope {scope:?}'s, was dropped"));
             }
             Said::Linked { trust: Trust::Untrusted { session }, .. } => {
                 turn.log(

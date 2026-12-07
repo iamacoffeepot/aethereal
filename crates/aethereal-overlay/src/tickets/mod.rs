@@ -28,9 +28,7 @@ use aethereal_actor::{
     Answered, Anywhere, Beginning, Fault, Level, Portability, Portable, ProtocolRef, Speaks, TakeOverError, Tick, Turn,
     Upgrade, Upgrades, actor, path,
 };
-use aethereal_data::{
-    ActorPath, Bound, Budget, Ephemeral, Kind, PathSegment, Plain, Str, from_bytes, from_json, to_json,
-};
+use aethereal_data::{ActorPath, Bound, Budget, Ephemeral, Kind, PathSegment, Plain, Str, from_bytes, to_json};
 use aethereal_lattice::controls::{Lightbox, TagSuggestion};
 use aethereal_lattice::palette::{Ink, Palette, Theme};
 use aethereal_link::{TicketAction, TicketContext, TicketEvent, TicketRow};
@@ -580,7 +578,7 @@ impl TicketBar {
         let Some((revision, sheet)) = self.find_sheet(tool) else {
             return Ok(false);
         };
-        let Ok(encoded) = from_json(&sheet.input, json, &mut Budget::new(TOOL_BYTES)) else {
+        let Ok(encoded) = sheet.input.bytes_of(json, &mut Budget::new(TOOL_BYTES)) else {
             return Ok(false);
         };
         let Ok(input) = turn.put(encoded) else {
@@ -604,7 +602,7 @@ impl TicketBar {
             return Ok(());
         };
         let output = sheet.output.clone();
-        let Ok(encoded) = from_json(&sheet.input, "{}", &mut Budget::new(TOOL_BYTES)) else {
+        let Ok(encoded) = sheet.input.bytes_of("{}", &mut Budget::new(TOOL_BYTES)) else {
             return Ok(());
         };
         let Ok(input) = turn.put(encoded) else {

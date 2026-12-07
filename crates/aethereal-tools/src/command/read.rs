@@ -2,7 +2,7 @@
 
 use super::flags::Entry;
 use super::{CommandError, CommandLine, split_words};
-use aethereal_data::{Budget, Json, from_json, write_json_string};
+use aethereal_data::{Budget, Json, write_json_string};
 use std::collections::BTreeMap;
 
 /// What a word that starts with `-` names.
@@ -91,7 +91,7 @@ impl CommandLine<'_> {
     pub fn input(&self, line: &str, budget: &mut Budget) -> Result<Vec<u8>, CommandError> {
         let json = self.read(&split_words(line)?)?;
 
-        from_json(&self.sheet.input, json.as_str(), budget).map_err(|error| CommandError::NotOfSchema { error })
+        self.sheet.input.bytes_of(json.as_str(), budget).map_err(|error| CommandError::NotOfSchema { error })
     }
 
     /// What the word `word`, which starts with `-`, names.

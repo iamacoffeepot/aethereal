@@ -6,21 +6,23 @@ use aethereal_actor::{ActorName, ActorRef, Answered, Anywhere, Fault, ProtocolRe
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_chassis_headless::{FileRoots, Headless};
 use aethereal_data::{
-    ActorPath, Budget, Kind, PathSegment, Plain, Schema, SchemaNodes, Str, from_bytes, from_json, text, to_bytes,
-    to_json,
+    ActorPath, Budget, FixedStr, Json, Kind, PathSegment, Plain, Schema, SchemaNodes, Str, fixed, from_bytes,
+    from_json, text, to_bytes, to_json,
 };
 use aethereal_files::{Files, ReadTool, WriteTool};
+use aethereal_http::base64;
 use aethereal_http::stack::{Credentials, Head, Layer, LayerForm, Response, StackSettings, Step};
 use aethereal_link::{
     Down, EngineList, EngineTools, Engines, EnginesSettings, ListEngines, MintFor, Minted, Outcome, REVISION, Up,
     Within,
 };
 use aethereal_mcp::{MarkOwner, Mcp, McpRoutes, McpSettings};
-use aethereal_substrate::harness::{Harness, Unheard};
+use aethereal_substrate::harness::{Askable, Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Host, Lifecycle, Program, Unbooted};
 use aethereal_tcp::{Interface, Tcp};
 use aethereal_tools::{
-    Call, Called, Caller, Offer, Offered, Output, Tool, ToolSheet, Toolbox, ToolboxConfig, Tooling, Withdraw,
+    Call, Called, Caller, Offer, OfferScoped, Offered, Output, Tool, ToolInput, ToolScope, ToolSheet, Toolbox,
+    ToolboxConfig, Tooling, Withdraw,
 };
 use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
@@ -83,10 +85,22 @@ fn sheet(name: &str) -> ToolSheet {
     ToolSheet {
         name: Str::copy_str(name),
         description: text!("Says how long a text is"),
-        input: SchemaNodes::of(&Say::SHAPE),
+        input: ToolInput::Schema(SchemaNodes::of(&Say::SHAPE)),
         flags: Vec::new(),
         output: Output::Value(SchemaNodes::of(&Said::SHAPE)),
     }
+}
+
+/// The input schema of `raw`, a tool whose input a JSON Schema describes, as its worker wrote it.
+const RAW_SCHEMA: &str = r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#;
+
+/// The sheet of `raw`: its input described by [`RAW_SCHEMA`], and its output JSON of no schema.
+fn raw_sheet() -> ToolSheet {
+    let Ok(schema) = Json::parse(RAW_SCHEMA, &mut Budget::new(1024)) else {
+        panic!("the schema is JSON");
+    };
+
+    ToolSheet::raw_json(text!("raw"), text!("Takes what its schema says"), schema, Output::Json)
 }
 
 /// A stand-in for the sessions' actor layer: a pure layer that reads the bearer token `<n>` as session `n`, and
@@ -115,8 +129,49 @@ impl Layer for Badge {
     }
 }
 
+/// A layer that places each request in the scope its bearer names, the scope's bytes in Base64 as [`token`] writes
+/// them, and answers any other request with a challenge: a stand-in for a program's own layer, which keeps the scope
+/// it minted for each client by that client's credential.
+#[derive(Debug, Default, Clone, Plain)]
+struct Scope;
+
+impl LayerForm for Scope {
+    type Form = Self;
+}
+
+impl Layer for Scope {
+    type In = ();
+    type Out = Caller;
+
+    fn inbound(&mut self, head: &Head, (): ()) -> Step<Caller> {
+        let scope = match &head.credentials {
+            Credentials::Bearer { token } => {
+                base64::decode(token).and_then(|bytes| from_bytes::<ToolScope>(&bytes, &mut Budget::new(64)).ok())
+            }
+            Credentials::None | Credentials::Basic { .. } | Credentials::Other { .. } => None,
+        };
+
+        scope.map_or_else(
+            || Step::Answer(Response::challenge("Bearer", "test")),
+            |scope| Step::Pass(Caller::Scoped { scope }),
+        )
+    }
+}
+
 stack!(LocalStack, "test.mcp.local_stack", "local_stack", (MarkOwner, McpRoutes), [], depends(Mcp));
 stack!(BadgeStack, "test.mcp.badge_stack", "badge_stack", (Badge, McpRoutes), [], depends(Mcp));
+/// The bearer token that names `scope` to [`Scope`].
+fn token(scope: ToolScope) -> String {
+    let Ok(bytes) = to_bytes(&scope) else {
+        panic!("a scope encodes");
+    };
+    let mut token = String::new();
+    base64::encode(&bytes, &mut token);
+
+    token
+}
+
+stack!(ScopeStack, "test.mcp.scope_stack", "scope_stack", (Scope, McpRoutes), [], depends(Mcp));
 
 /// A stack's settings as a test serves it: any port the host picks, on the loopback.
 fn on_loopback() -> StackSettings {
@@ -131,17 +186,18 @@ fn engine_for(stack: &StackSettings) -> EngineSettings {
 }
 
 /// The roots of every program of this test, the last made first.
-type Served = (BadgeStack, (LocalStack, (Mcp, (Tcp, ()))));
+type Served = (ScopeStack, (BadgeStack, (LocalStack, (Mcp, (Tcp, ())))));
 
 /// The program every test starts from, on an engine of `engine`'s settings: `Mcp` of `settings`, served by a
-/// [`LocalStack`] and a [`BadgeStack`] of `stack`'s settings.
+/// [`LocalStack`], a [`BadgeStack`], and a [`ScopeStack`] of `stack`'s settings.
 fn program_with(engine: EngineSettings, stack: StackSettings, settings: McpSettings) -> Program<Headless, Served> {
     Headless::program()
         .with_engine(engine)
         .root::<Tcp>()
         .root_with::<Mcp>(settings)
         .root_with::<LocalStack>(stack.clone())
-        .root_with::<BadgeStack>(stack)
+        .root_with::<BadgeStack>(stack.clone())
+        .root_with::<ScopeStack>(stack)
 }
 
 /// A host serving MCP on a port of its choosing, and that port, the owner's.
@@ -171,6 +227,11 @@ fn badge_port_of(harness: &mut Harness<Headless>) -> u16 {
     bound(harness, |stack: &BadgeStack| stack.serving.port())
 }
 
+/// The port `harness` serves scoped calls on, read by [`Scope`], once `Tcp` has bound it.
+fn scope_port_of(harness: &mut Harness<Headless>) -> u16 {
+    bound(harness, |stack: &ScopeStack| stack.serving.port())
+}
+
 /// A host holding the tool `say`, the test its worker.
 fn holding_say() -> Result<(Harness<Headless>, u16), Unheard> {
     let (mut harness, mcp, port) = served(McpSettings::default())?;
@@ -191,6 +252,9 @@ enum Rpc {
     CallShout,
     CallSayBadly,
     CallNothing,
+    CallRaw,
+    CallRawBare,
+    CallRawArray,
     Initialize,
     Ping,
 }
@@ -201,7 +265,13 @@ impl Rpc {
         match self {
             Self::Discover => "server/discover",
             Self::List | Self::ListFrom => "tools/list",
-            Self::CallSay | Self::CallShout | Self::CallSayBadly | Self::CallNothing => "tools/call",
+            Self::CallSay
+            | Self::CallShout
+            | Self::CallSayBadly
+            | Self::CallNothing
+            | Self::CallRaw
+            | Self::CallRawBare
+            | Self::CallRawArray => "tools/call",
             Self::Initialize => "initialize",
             Self::Ping => "ping",
         }
@@ -214,6 +284,9 @@ impl Rpc {
             Self::CallShout => "\"name\":\"shout\",\"arguments\":{\"text\":\"hello\"},",
             Self::CallSayBadly => "\"name\":\"say\",\"arguments\":{\"text\":5},",
             Self::CallNothing => "\"name\":\"nothing\",\"arguments\":{},",
+            Self::CallRaw => "\"name\":\"raw\",\"arguments\":{\"path\": \"a.txt\", \"extra\":[1, 2]},",
+            Self::CallRawBare => "\"name\":\"raw\",",
+            Self::CallRawArray => "\"name\":\"raw\",\"arguments\":[\"a.txt\"],",
             Self::ListFrom => "\"cursor\":\"more\",",
             Self::Initialize => "\"protocolVersion\":\"2025-06-18\",",
             Self::Discover | Self::List | Self::Ping => "",
@@ -226,6 +299,7 @@ impl Rpc {
             Self::CallSay | Self::CallSayBadly => Some("say"),
             Self::CallShout => Some("shout"),
             Self::CallNothing => Some("nothing"),
+            Self::CallRaw | Self::CallRawBare | Self::CallRawArray => Some("raw"),
             Self::Discover | Self::List | Self::ListFrom | Self::Initialize | Self::Ping => None,
         }
     }
@@ -636,13 +710,238 @@ fn an_image_is_answered_as_an_image_block_beside_its_text_and_lists_no_output_sc
     Ok(())
 }
 
+/// Asks a scope minter for its scope named `name`.
+#[derive(Debug, Plain)]
+#[kind(name = "aether.test.mint")]
+struct Mint {
+    name: FixedStr<32>,
+}
+
+/// An actor that mints scopes of its own, as one that offers to them would.
+#[derive(Debug, Plain)]
+#[kind(name = "aether.test.scoper")]
+struct Scoper;
+
+#[actor]
+impl Scoper {
+    fn begin(_: OnceConfig) -> Result<Self, Fault> {
+        Ok(Self)
+    }
+
+    #[request]
+    fn mint(&mut self, mint: Mint, turn: &mut Turn<'_, Self>) -> Result<ToolScope, Fault> {
+        Ok(ToolScope::of(turn, mint.name))
+    }
+}
+
+/// Another actor type that mints scopes as [`Scoper`] does, of the same names.
+#[derive(Debug, Plain)]
+#[kind(name = "aether.test.other_scoper")]
+struct OtherScoper;
+
+#[actor]
+impl OtherScoper {
+    fn begin(_: OnceConfig) -> Result<Self, Fault> {
+        Ok(Self)
+    }
+
+    #[request]
+    fn mint(&mut self, mint: Mint, turn: &mut Turn<'_, Self>) -> Result<ToolScope, Fault> {
+        Ok(ToolScope::of(turn, mint.name))
+    }
+}
+
+/// The scope `minter` mints named `name`.
+fn minted<R: Askable<Mint, Answer = ToolScope>>(
+    harness: &mut Harness<Headless>,
+    minter: R,
+    name: FixedStr<32>,
+) -> Result<ToolScope, Unheard> {
+    let minting = harness.ask(minter, &Mint { name })?;
+    let Answered::Yes(scope) = harness.answer(minting)? else {
+        panic!("a scope is minted");
+    };
+
+    Ok(scope)
+}
+
+/// The bearer tokens of a host's scopes: `one`, [`Scoper`]'s named `one`, holds `raw`; `two`, [`OtherScoper`]'s named
+/// `one` too, holds a `say` of its own; and `empty`, [`Scoper`]'s named `admin`, holds nothing.
+struct Scopes {
+    one: String,
+    two: String,
+    empty: String,
+}
+
+/// A host holding `say` in its global table and the tools of [`Scopes`] in theirs, the test the worker of each; the
+/// owner's port, the scoped port, and each scope's bearer token.
+fn holding_scopes() -> Result<(Harness<Headless>, u16, u16, Scopes), Unheard> {
+    let (mut harness, mcp, port) = served(McpSettings::default())?;
+    harness.add_root::<Scoper>(&(), OnceConfig)?;
+    harness.add_root::<OtherScoper>(&(), OnceConfig)?;
+    let (minter, other) = (harness.root::<Scoper>(), harness.root::<OtherScoper>());
+    let one = minted(&mut harness, minter, fixed!("one"))?;
+    let two = minted(&mut harness, other, fixed!("one"))?;
+    let empty = minted(&mut harness, minter, fixed!("admin"))?;
+    assert_ne!(one, two, "two actor types' scopes of one name are two scopes");
+    let worker = harness.protocol::<Tooling>();
+    let scope_two_s = ToolSheet { description: text!("Scope two's say"), ..sheet("say") };
+    let offers = [(None, sheet("say")), (Some(one), raw_sheet()), (Some(two), scope_two_s)];
+    for (scope, tool) in offers {
+        let offering = match scope {
+            None => harness.ask(mcp, &Offer { tools: vec![tool], worker })?,
+            Some(scope) => harness.ask(mcp, &OfferScoped { scope, tools: vec![tool], worker })?,
+        };
+        assert_eq!(harness.answer(offering)?, Answered::Yes(Offered::Yes));
+    }
+    let scoped = scope_port_of(&mut harness);
+    let tokens = Scopes { one: token(one), two: token(two), empty: token(empty) };
+
+    Ok((harness, port, scoped, tokens))
+}
+
+#[test]
+fn each_scope_lists_and_calls_its_own_table_alone_and_the_global_one_never_a_scope_s() -> Result<(), Unheard> {
+    // Catches a scoped caller routed by the global table, or handed its tools when its scope holds none; two actor
+    // types' scopes of one name sharing a table; a call looked up in another table than the one its request was
+    // read by; and the owner or a session shown a scope's tools.
+    let (mut harness, port, scoped, Scopes { one, two, empty }) = holding_scopes()?;
+    let badge = badge_port_of(&mut harness);
+    let list = Post::of(Rpc::List);
+
+    let owner = answered(&mut harness, port, &list);
+    let session = answered(&mut harness, badge, &borne(&list, "1"));
+    for read in [&owner, &session] {
+        assert!(read.body.contains("\"name\":\"say\""), "{read:?}");
+        assert!(!read.body.contains("\"name\":\"raw\""), "{read:?}");
+        assert!(!read.body.contains("Scope two's"), "{read:?}");
+    }
+    let listed = answered(&mut harness, scoped, &borne(&list, &one));
+    assert!(listed.body.contains("\"name\":\"raw\""), "{listed:?}");
+    assert!(!listed.body.contains("\"name\":\"say\""), "{listed:?}");
+    let listed = answered(&mut harness, scoped, &borne(&list, &two));
+    assert!(listed.body.contains("Scope two's say"), "{listed:?}");
+    assert!(!listed.body.contains("\"name\":\"raw\""), "{listed:?}");
+    let listed = answered(&mut harness, scoped, &borne(&list, &empty));
+    assert!(listed.body.contains("\"tools\":[]"), "{listed:?}");
+
+    let unheld = [
+        (scoped, borne(&Post::of(Rpc::CallSay), &one)),
+        (scoped, borne(&Post::of(Rpc::CallRaw), &two)),
+        (scoped, borne(&Post::of(Rpc::CallSay), &empty)),
+        (port, Post::of(Rpc::CallRaw)),
+        (badge, borne(&Post::of(Rpc::CallRaw), "1")),
+    ];
+    for (to, post) in unheld {
+        let read = answered(&mut harness, to, &post);
+        assert!(read.body.contains("-32602"), "{post:?}: {read:?}");
+    }
+    assert_eq!(harness.rest(), Vec::new());
+
+    let two_s = caller_of(&mut harness, scoped, &borne(&Post::of(Rpc::CallSay), &two))?;
+    let one_s = caller_of(&mut harness, scoped, &borne(&Post::of(Rpc::CallRaw), &one))?;
+    assert!(matches!(two_s, Caller::Scoped { .. }), "{two_s:?}");
+    assert!(matches!(one_s, Caller::Scoped { .. }), "{one_s:?}");
+    assert_ne!(one_s, two_s);
+    assert_eq!(caller_of(&mut harness, port, &Post::of(Rpc::CallSay))?, Caller::Owner);
+
+    Ok(())
+}
+
+/// The JSON-RPC body of the call `request` brings the host's worker, whose input, as text, is checked to be `input`, and
+/// which answers with what `answer` makes in the harness.
+fn raw_call(
+    harness: &mut Harness<Headless>,
+    port: u16,
+    request: &Post,
+    input: &str,
+    answer: impl FnOnce(&mut Harness<Headless>) -> Result<Called, Unheard>,
+) -> Result<Read, Unheard> {
+    let client = client(port, request);
+    let call = harness.asked::<Call>()?;
+    assert_eq!(call.request.tool, "raw");
+    assert_eq!(harness.read(&call.request.input), Some(input.as_bytes()));
+    let called = answer(harness)?;
+    harness.reply(call, &called)?;
+
+    Ok(heard(harness, client))
+}
+
+#[test]
+fn a_tool_of_a_json_schema_takes_its_arguments_as_json_text_and_answers_the_json_it_is_given() -> Result<(), Unheard> {
+    // Catches a given JSON Schema rewritten or listed with an output schema it does not have; arguments handed on as
+    // anything but their object's text, or as nothing when left out; arguments that are no object handed on; output
+    // that is not JSON written into the result as if it were; and the frame of the revision's result left off.
+    let (mut harness, _, scoped, Scopes { one, .. }) = holding_scopes()?;
+
+    let discovered = answered(&mut harness, scoped, &borne(&Post::of(Rpc::Discover), &one));
+    assert!(discovered.body.contains("\"supportedVersions\":[\"2026-07-28\"]"), "{discovered:?}");
+    let listed = answered(&mut harness, scoped, &borne(&Post::of(Rpc::List), &one));
+    assert!(listed.body.contains(&format!("\"inputSchema\":{RAW_SCHEMA}}}")), "{listed:?}");
+    assert!(!listed.body.contains("outputSchema"), "{listed:?}");
+
+    let call = borne(&Post::of(Rpc::CallRaw), &one);
+    let output = |harness: &mut Harness<Headless>| Ok(Called::Output(harness.put(b"{\"lines\":[1,2]}".to_vec())?));
+    let read = raw_call(&mut harness, scoped, &call, r#"{"extra":[1,2],"path":"a.txt"}"#, output)?;
+    assert_eq!(read.status, 200, "{read:?}");
+    assert!(read.body.contains("\"resultType\":\"complete\""), "{read:?}");
+    assert!(read.body.contains("io.modelcontextprotocol/serverInfo"), "{read:?}");
+    assert!(read.body.contains("\"structuredContent\":{\"lines\":[1,2]}"), "{read:?}");
+    assert!(read.body.contains("\"text\":\"{\\\"lines\\\":[1,2]}\""), "{read:?}");
+    assert!(read.body.contains("\"isError\":false"), "{read:?}");
+
+    let bare = borne(&Post::of(Rpc::CallRawBare), &one);
+    let scalar = |harness: &mut Harness<Headless>| Ok(Called::Output(harness.put(b"7".to_vec())?));
+    let read = raw_call(&mut harness, scoped, &bare, "{}", scalar)?;
+    assert!(read.body.contains("\"structuredContent\":7"), "{read:?}");
+
+    let array = answered(&mut harness, scoped, &borne(&Post::of(Rpc::CallRawArray), &one));
+    assert_eq!(array.status, 200, "{array:?}");
+    assert!(array.body.contains("\"isError\":true"), "{array:?}");
+    assert_eq!(harness.rest(), Vec::new());
+
+    let unread: [&[u8]; 3] = [b"not json", b"{\"open\":", b"\xff"];
+    for bytes in unread {
+        let not_json = |harness: &mut Harness<Headless>| Ok(Called::Output(harness.put(bytes.to_vec())?));
+        let read = raw_call(&mut harness, scoped, &call, r#"{"extra":[1,2],"path":"a.txt"}"#, not_json)?;
+        assert!(read.body.contains("the tool's output is not JSON"), "{read:?}");
+        assert!(read.body.contains("\"isError\":true"), "{read:?}");
+    }
+
+    let refused = |_: &mut Harness<Headless>| Ok(Called::Refused(text!("no such path")));
+    let read = raw_call(&mut harness, scoped, &call, r#"{"extra":[1,2],"path":"a.txt"}"#, refused)?;
+    assert!(read.body.contains("\"text\":\"no such path\""), "{read:?}");
+    assert!(read.body.contains("\"isError\":true"), "{read:?}");
+
+    let image =
+        |harness: &mut Harness<Headless>| Ok(Called::Image { png: harness.put(b"png".to_vec())?, text: Str::empty() });
+    let read = raw_call(&mut harness, scoped, &call, r#"{"extra":[1,2],"path":"a.txt"}"#, image)?;
+    assert!(read.body.contains("its sheet says a value"), "{read:?}");
+
+    Ok(())
+}
+
+#[test]
+fn a_scoped_caller_s_handshake_is_refused_as_any_other_s() -> Result<(), Unheard> {
+    // Catches a scoped stack answering `initialize`, which this server's one revision has no handshake for.
+    let (mut harness, _, scoped, Scopes { one, .. }) = holding_scopes()?;
+
+    let read = answered(&mut harness, scoped, &borne(&Post::of(Rpc::Initialize), &one));
+
+    assert_eq!(read.status, 400, "{read:?}");
+    assert!(read.body.contains("-32022"), "{read:?}");
+    assert!(read.body.contains("\"supported\":[\"2026-07-28\"]"), "{read:?}");
+
+    Ok(())
+}
+
 #[test]
 fn an_offer_is_refused_whole_and_says_why() -> Result<(), Unheard> {
     // Catches part of a refused batch kept, a name held twice, a table past its limit, and an input with no object
     // form taken, as a struct with positional fields would be if the root's type alone were tested.
     let (mut harness, mcp, _) = served(McpSettings { most_tools: 2, ..McpSettings::default() })?;
     let worker = harness.protocol::<Tooling>();
-    let positional = ToolSheet { input: SchemaNodes::of(&Positional::SHAPE), ..sheet("positional") };
+    let positional = ToolSheet { input: ToolInput::Schema(SchemaNodes::of(&Positional::SHAPE)), ..sheet("positional") };
     let cases = [
         (vec![sheet("one")], Offered::Yes),
         (vec![sheet("two"), sheet("one")], Offered::Taken),

@@ -197,6 +197,14 @@ impl Console {
                 self.scrollback.print(&printed, Ink::Text);
                 return printed;
             }
+            // JSON of no schema prints as its text.
+            Output::Json => {
+                let printed = String::from_utf8_lossy(bytes).into_owned();
+                if !printed.is_empty() {
+                    self.scrollback.print(&printed, Ink::Text);
+                }
+                return printed;
+            }
         };
         match print_value(schema, bytes, &mut Budget::new(MOST_PRINT_BYTES)) {
             Ok(text) => {

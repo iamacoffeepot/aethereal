@@ -13,5 +13,8 @@ aethereal-http = { path = "../aethereal-http" }
 aethereal-substrate = { path = "../aethereal-substrate" }
 aethereal-tools = { path = "../aethereal-tools" }
 
+[dev-dependencies]
+aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
+
 [lints]
 workspace = true

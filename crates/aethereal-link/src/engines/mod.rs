@@ -119,7 +119,7 @@ enum Standing {
     /// Its token has not been taken: it has not said `Hello`, or `Engines` has not answered it.
     Unproven,
     /// Its token was taken: where it came from, what it shows, and which sessions the owner granted access to it.
-    Linked { came: Came, shows: Shows, granted: BTreeSet<u32> },
+    Linked { came: Came, shows: Box<Shows>, granted: BTreeSet<u32> },
 }
 
 /// An engine connected: its actor, and whether it is linked.
@@ -309,7 +309,7 @@ impl Engines {
         let sender = turn.sender();
         let linked = self.linked.values_mut().find(|linked| linked.engine.id() == sender.id());
         if let Some(Linked { standing: Standing::Linked { shows, .. }, .. }) = linked {
-            *shows = Shows::Named {
+            **shows = Shows::Named {
                 name: shown.name,
                 tools: shown.tools,
                 link_revision: shown.link_revision,
@@ -436,7 +436,7 @@ impl Engines {
             turn.to(*spawned).send(&LinkedAs { engine })?;
         }
         let trusted = came.trust().is_trusted();
-        linked.standing = Standing::Linked { came, shows: Shows::Nothing, granted: BTreeSet::new() };
+        linked.standing = Standing::Linked { came, shows: Box::new(Shows::Nothing), granted: BTreeSet::new() };
         if trusted {
             turn.to(&self.hearers).send(&TrustedEngine { engine: linked.engine })?;
         }
@@ -557,9 +557,10 @@ impl Engines {
 impl Linked {
     /// What the agent is shown of it, as engine `engine`: nothing until it is linked and has told what it shows.
     fn listing(&self, engine: u32) -> Option<EngineListing> {
-        let Standing::Linked { came, shows: Shows::Named { name, tools, link_revision, build }, granted } =
-            &self.standing
-        else {
+        let Standing::Linked { came, shows, granted } = &self.standing else {
+            return None;
+        };
+        let Shows::Named { name, tools, link_revision, build } = &**shows else {
             return None;
         };
 
@@ -590,11 +591,11 @@ impl Linked {
         };
         match caller {
             Caller::Owner => EngineAccess::Full,
-            Caller::Session { .. } if came.trust().reachable_by(caller) => EngineAccess::Full,
+            Caller::Session { .. } | Caller::Scoped { .. } if came.trust().reachable_by(caller) => EngineAccess::Full,
             Caller::Session { session } if came.trust().is_trusted() && granted.contains(&session) => {
                 EngineAccess::Granted
             }
-            Caller::Session { .. } => EngineAccess::Denied,
+            Caller::Session { .. } | Caller::Scoped { .. } => EngineAccess::Denied,
         }
     }
 }

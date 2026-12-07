@@ -116,15 +116,16 @@ fn variant_words(sheet: &ToolSheet, flag: &ToolFlag) -> Vec<String> {
         .collect()
 }
 
-/// The form `flag`'s field is read in, picked by its schema as a setting's is: JSON when the input has no such field.
+/// The form `flag`'s field is read in, picked by its schema as a setting's is: JSON when the input has no such field,
+/// or a JSON Schema describes it.
 fn form_of(sheet: &ToolSheet, flag: &ToolFlag) -> Form {
-    let SchemaNode::Struct { fields, .. } = sheet.input.root() else {
+    let Some(schema) = sheet.input.schema() else {
         return Form::Json;
     };
-    fields
-        .iter()
-        .find(|field| field.name == flag.field)
-        .map_or(Form::Json, |field| Form::of_node(&sheet.input, field.shape))
+    let SchemaNode::Struct { fields, .. } = schema.root() else {
+        return Form::Json;
+    };
+    fields.iter().find(|field| field.name == flag.field).map_or(Form::Json, |field| Form::of_node(schema, field.shape))
 }
 
 /// What every one of `words` begins with.

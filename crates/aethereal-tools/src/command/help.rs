@@ -4,8 +4,8 @@
 use super::CommandLine;
 use super::flags::Entry;
 use super::layout::{GAP, padded, width_of, wrapped};
-use aethereal_data::SchemaNode;
 use aethereal_data::config::{Form, VariantForm, VariantValue, kebab};
+use aethereal_data::{SchemaNode, SchemaNodes};
 
 /// The most characters a flag's value placeholder spells out as its words, `debug|info|warn|error`; a longer set is
 /// named by its field, `<show>`, and its help says what it takes.
@@ -138,10 +138,12 @@ impl<'sheet> CommandLine<'sheet> {
         lines.join("\n")
     }
 
-    /// Whether the tool takes its input as one JSON word: it has no flags, and its input has fields.
+    /// Whether the tool takes its input as one JSON word: it has no flags, and its input has fields, or is described
+    /// by a JSON Schema, which may name any.
     fn typed_as_json(&self) -> bool {
         let flagless = self.entries.is_empty();
-        let fields = matches!(self.sheet.input.root(), SchemaNode::Struct { fields, .. } if !fields.is_empty());
+        let root = self.sheet.input.schema().map(SchemaNodes::root);
+        let fields = root.is_none_or(|root| matches!(root, SchemaNode::Struct { fields, .. } if !fields.is_empty()));
 
         flagless && fields
     }

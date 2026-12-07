@@ -2,8 +2,8 @@
 //! printed as it would be typed, and help laid out in columns.
 
 use super::*;
-use crate::{ActorLog, LogEntry, LogLevel, LoggedEntry, LogsTool, Output, ReadLog, Tool, ToolSheet};
-use aethereal_data::{ActorPath, Budget, Plain, Schema, SchemaNodes, from_bytes, from_json, text, to_bytes};
+use crate::{ActorLog, LogEntry, LogLevel, LoggedEntry, LogsTool, Output, ReadLog, Tool, ToolFlag, ToolSheet, Typed};
+use aethereal_data::{ActorPath, Budget, Json, Plain, Schema, SchemaNodes, from_bytes, text, to_bytes};
 use core::error::Error;
 
 type Outcome = Result<(), Box<dyn Error>>;
@@ -73,7 +73,7 @@ fn read(line: &[&str]) -> Result<Describe, Box<dyn Error>> {
     let sheet = sheet();
     let json = CommandLine::of(&sheet)?.read(&words(line))?;
     let mut budget = Budget::new(1 << 16);
-    let bytes = from_json(&sheet.input, json.as_str(), &mut budget)?;
+    let bytes = sheet.input.bytes_of(json.as_str(), &mut budget)?;
 
     Ok(from_bytes(&bytes, &mut budget)?)
 }
@@ -348,5 +348,38 @@ fn a_narrow_listing_puts_each_summary_on_a_line_beneath() -> Outcome {
         assert!(beneath.chars().count() <= 60, "{listing}");
         assert!(!usage.contains(summary), "{listing}");
     }
+    Ok(())
+}
+
+/// The sheet of `free`, whose input a JSON Schema describes and whose output is JSON of no schema.
+fn raw_sheet() -> Result<ToolSheet, Box<dyn Error>> {
+    let schema =
+        Json::parse(r#"{"type":"object","properties":{"path":{"type":"string"}}}"#, &mut Budget::new(1 << 16))?;
+
+    Ok(ToolSheet::raw_json(text!("free"), text!("Takes what its schema says."), schema, Output::Json))
+}
+
+#[test]
+fn a_tool_whose_input_a_json_schema_describes_is_typed_as_one_json_object() -> Outcome {
+    // Catches a raw input read by a schema it does not have, its line's object handed on as anything but its text, an
+    // empty line given other than `{}`, and a word that is no object handed on to a worker that reads one.
+    let sheet = raw_sheet()?;
+    let line = CommandLine::of(&sheet)?;
+    let mut budget = Budget::new(1 << 16);
+
+    assert_eq!(line.input(r#"'{"path": "a.txt"}'"#, &mut budget)?, br#"{"path":"a.txt"}"#.to_vec());
+    assert_eq!(line.input("", &mut budget)?, b"{}".to_vec());
+    assert!(matches!(line.input("[1]", &mut budget), Err(CommandError::NotOfSchema { .. })));
+    assert_eq!(line.usage_parts().line(), "free <json>");
+    Ok(())
+}
+
+#[test]
+fn a_tool_whose_input_a_json_schema_describes_has_no_flags_to_fit() -> Outcome {
+    // Catches flags taken for an input with no fields they could fill, which a line would then be read by.
+    let words = ToolFlag { field: text!("path"), typed: Typed::Position, doc: text!("The path.") };
+    let flagged = ToolSheet { flags: vec![words], ..raw_sheet()? };
+
+    assert!(matches!(CommandLine::of(&flagged), Err(FlagsFault::NotAStruct)));
     Ok(())
 }

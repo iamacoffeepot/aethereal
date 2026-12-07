@@ -375,6 +375,7 @@ fn owned(caller: Caller) -> Result<(), Str> {
     match caller {
         Caller::Owner => Ok(()),
         Caller::Session { session } => Err(text!("the chat's words are the owner's, not session {session}'s")),
+        Caller::Scoped { .. } => Err(text!("the chat's words are the owner's, not a scoped caller's")),
     }
 }
 

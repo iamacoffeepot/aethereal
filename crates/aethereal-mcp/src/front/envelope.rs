@@ -1,11 +1,7 @@
-//! The envelope of one JSON-RPC 2.0 request or notification, and the error codes JSON-RPC sets.
+//! The envelope of one JSON-RPC 2.0 request or notification, and the error codes of JSON-RPC's that the root answers.
 
 use aethereal_data::{Json, JsonTree, JsonValue, JsonView};
 
-/// `-32700`: the body is not JSON.
-pub const PARSE_ERROR: i32 = -32700;
-/// `-32600`: the JSON is no request or notification.
-pub const INVALID_REQUEST: i32 = -32600;
 /// `-32601`: no such method.
 pub const METHOD_NOT_FOUND: i32 = -32601;
 /// `-32602`: the params are wrong.
