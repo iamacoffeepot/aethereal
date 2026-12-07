@@ -222,8 +222,11 @@ impl Relaid for Texts {
 fn same_wrap(one: Wrap, other: Wrap) -> bool {
     match (one, other) {
         (Wrap::None, Wrap::None) => true,
-        (Wrap::At { width: one }, Wrap::At { width: other }) => one.to_bits() == other.to_bits(),
-        (Wrap::None, Wrap::At { .. }) | (Wrap::At { .. }, Wrap::None) => false,
+        (Wrap::At { width: one }, Wrap::At { width: other })
+        | (Wrap::BreakWord { width: one }, Wrap::BreakWord { width: other }) => one.to_bits() == other.to_bits(),
+        (Wrap::None, Wrap::At { .. } | Wrap::BreakWord { .. })
+        | (Wrap::At { .. }, Wrap::None | Wrap::BreakWord { .. })
+        | (Wrap::BreakWord { .. }, Wrap::None | Wrap::At { .. }) => false,
     }
 }
 

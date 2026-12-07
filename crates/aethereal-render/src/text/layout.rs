@@ -120,7 +120,7 @@ pub fn lay_out<F: Faces>(
     let widest = broken.iter().map(|line| line.width).fold(0.0, f32::max);
     let within = match wrap {
         Wrap::None => widest,
-        Wrap::At { width } => width,
+        Wrap::At { width } | Wrap::BreakWord { width } => width,
     };
 
     let mut glyphs = Vec::with_capacity(sets.len());
@@ -276,11 +276,14 @@ fn pens(lines: &[Range<usize>], moves: &[f32]) -> Vec<f32> {
 }
 
 /// The lines the hard line of the set glyphs `glyphs` is drawn as: itself, or, when it wraps at `wrap`, broken after
-/// the last space before each glyph that would end past the width. A word wider than the width is left whole.
+/// the last space before each glyph that would end past the width. Under [`Wrap::At`], a word wider than the width is
+/// left whole; under [`Wrap::BreakWord`], an overflowing word with no preceding space is broken before the glyph that
+/// would exceed `width`, always keeping at least one glyph per line.
 pub(super) fn broken(starts: &[f32], sets: &[Set], glyphs: Range<usize>, wrap: Wrap) -> Vec<Broken> {
     let mut lines = Vec::new();
     let mut first = glyphs.start;
-    if let Wrap::At { width } = wrap {
+    if let Wrap::At { width } | Wrap::BreakWord { width } = wrap {
+        let break_word = matches!(wrap, Wrap::BreakWord { .. });
         let mut after = Break::Unseen;
         for index in glyphs.clone() {
             if sets[index].character == ' ' {
@@ -288,13 +291,22 @@ pub(super) fn broken(starts: &[f32], sets: &[Set], glyphs: Range<usize>, wrap: W
                 continue;
             }
             let right = starts[index] + sets[index].advance - starts.get(first).copied().unwrap_or(0.0);
-            let over = right > width;
-            if let Break::After(space) = after
-                && over
-            {
+            if right <= width {
+                continue;
+            }
+            if let Break::After(space) = after {
                 lines.push(first..space + 1);
                 first = space + 1;
                 after = Break::Unseen;
+                let still_over =
+                    break_word && index > first && starts[index] + sets[index].advance - starts[first] > width;
+                if still_over {
+                    lines.push(first..index);
+                    first = index;
+                }
+            } else if break_word && index > first {
+                lines.push(first..index);
+                first = index;
             }
         }
     }

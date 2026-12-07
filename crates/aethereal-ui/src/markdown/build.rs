@@ -262,7 +262,7 @@ fn rich<E: Event>(
         runs.push(run);
     }
 
-    Node::new(segment, text(runs, leading, Flow::Wraps, link), style.clone(), Vec::new())
+    Node::new(segment, text(runs, leading, Flow::BreakWord, link), style.clone(), Vec::new())
 }
 
 /// The colour a span of `look` is drawn in, plain text in `plain`.

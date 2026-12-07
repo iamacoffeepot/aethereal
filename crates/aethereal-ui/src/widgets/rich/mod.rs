@@ -52,6 +52,8 @@ pub struct Link {
 pub enum Flow {
     /// At spaces, to fit the width it is given.
     Wraps,
+    /// At spaces, and inside any word wider than the width it is given so long tokens do not overflow.
+    BreakWord,
     /// Only where it breaks them: as wide as its widest line, as code is.
     Unbroken,
 }
@@ -93,12 +95,7 @@ impl<E> Rich<E> {
         measuring: &mut Measuring<'_>,
         width: Width,
     ) -> Result<(Measured, Wrap), Unmeasured> {
-        let width = match self.flow {
-            Flow::Wraps => width,
-            Flow::Unbroken => Width::Unbounded,
-        };
-
-        fitted(&self.runs, style, measuring, width)
+        fitted(&self.runs, style, measuring, width, self.flow)
     }
 
     /// The link of the run at `at`, in the coordinates of its box laid out at `laid`, styled `style`, measured with
@@ -158,7 +155,7 @@ fn numbered_of(colour: Colour) -> u32 {
 fn shift(style: &Style, width: f32, set: f32, wrap: Wrap) -> f32 {
     let set = match wrap {
         Wrap::None => set,
-        Wrap::At { width } => width,
+        Wrap::At { width } | Wrap::BreakWord { width } => width,
     };
     match style.text_align {
         Align::Left => 0.0,
