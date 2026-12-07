@@ -54,6 +54,7 @@ pub use jobs::{Poller, Runners};
 #[cfg(not(target_arch = "wasm32"))]
 pub use journal::{JournalDirectory, bootstrap_journal};
 pub use link::{NoRandomness, SystemRandomness};
+pub use mobius::bootstrap_acp_sessions;
 #[cfg(not(target_arch = "wasm32"))]
 pub use reactors::{ViewSnapshotDirectory, WasmReactorExecutor, WasmViewExecutor, bootstrap_reactors};
 #[cfg(not(target_arch = "wasm32"))]
