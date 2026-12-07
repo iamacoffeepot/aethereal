@@ -168,7 +168,7 @@ fn engine() -> EngineSettings {
 
     EngineSettings {
         read_limit: http.most_read_bytes().try_into().unwrap_or(u32::MAX),
-        blob_bytes: http.most_blob_bytes().try_into().unwrap_or(u64::MAX),
+        blob_bytes: 1 << 28,
         ..EngineSettings::default()
     }
 }
@@ -324,10 +324,12 @@ fn bloomery_with_its_optional_link_runs_with_no_hub_token_and_stops_when_asked()
 mod booting {
     use super::engine;
     use crate::mobius::{
-        Boot, BootSettings, MAIN_SOURCE, RELEASE_HEAD, Release, ReleaseVersion, Stage, UPSTREAM_SOURCE,
+        ACTIVE_REACTORS, Boot, BootSettings, MAIN_SOURCE, RELEASE_HEAD, Release, ReleaseVersion, Stage,
+        TREE_PROGRAMS_KEY, UPSTREAM_SOURCE,
     };
     use crate::tests::{Bench, run};
     use crate::{Desk, VoidBackdrop};
+    use aethereal_acp::Acp;
     use aethereal_actor::{Answered, Prepare, Render, Services, Spares, Tick, WallTime};
     use aethereal_chassis_headless::guest::Runtime;
     use aethereal_chassis_headless::waiting::{self, BUDGET};
@@ -338,17 +340,19 @@ mod booting {
     };
     use aethereal_http::Http;
     use aethereal_library::Library;
+    use aethereal_mcp::Mcp;
+    use aethereal_mobius_acp::AcpSessions;
     use aethereal_mobius_effects::https::HttpsEffects;
     use aethereal_mobius_effects::library::LibraryEffects;
     use aethereal_mobius_effects::lifecycle::Booted;
     use aethereal_mobius_effects::tools::ToolsEffects;
     use aethereal_mobius_journal::memory::Memory;
     use aethereal_mobius_journal::{
-        ArtifactRead, Blob, EntriesRead, Entry, HeadBinding, Heads, Journal, JournalSettings, ReadArtifact,
-        ReadEntries, Ref, Seq, Vault,
+        ArtifactRead, Blob, EntriesRead, Entry, HeadBinding, Heads, Journal, ReadArtifact, ReadEntries, Ref, Seq, Vault,
     };
-    use aethereal_mobius_program::{Driver, DriverSettings, decode};
-    use aethereal_mobius_reactor::{ReactorSettings, Reactors};
+    use aethereal_mobius_program::{Driver, decode};
+    use aethereal_mobius_reactor::Reactors;
+    use aethereal_process::Processes;
     use aethereal_render::Renderer;
     use aethereal_substrate::harness::{Harness, Steps, Unheard};
     use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, Unbuilt};
@@ -390,62 +394,6 @@ mod booting {
             cx: &mut Bootstrapping<'_, Bench, Self>,
         ) -> Result<(), Unbuilt> {
             let config = settings.config().map_err(|why| Unbuilt::Failed(Box::new(why)))?;
-            cx.begin(&(), config)?;
-
-            Ok(())
-        }
-    }
-
-    /// The journal, its vault served by the jobs the test runs.
-    impl Bootstrap<Bench> for Journal {
-        const SECTION: &'static str = "journal";
-        type Settings = JournalSettings;
-        type Needs = ();
-        type Provides = ();
-
-        async fn bootstrap(
-            settings: JournalSettings,
-            (): (),
-            cx: &mut Bootstrapping<'_, Bench, Self>,
-        ) -> Result<(), Unbuilt> {
-            cx.begin(&(), settings.config())?;
-
-            Ok(())
-        }
-    }
-
-    /// The driver, which runs no program here, so is served no executor.
-    impl Bootstrap<Bench> for Driver {
-        const SECTION: &'static str = "driver";
-        type Settings = DriverSettings;
-        type Needs = ();
-        type Provides = ();
-
-        async fn bootstrap(
-            settings: DriverSettings,
-            (): (),
-            cx: &mut Bootstrapping<'_, Bench, Self>,
-        ) -> Result<(), Unbuilt> {
-            let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
-            cx.begin(&(), config)?;
-
-            Ok(())
-        }
-    }
-
-    /// The reactors, none deployed here, so served no executor.
-    impl Bootstrap<Bench> for Reactors {
-        const SECTION: &'static str = "reactors";
-        type Settings = ReactorSettings;
-        type Needs = ();
-        type Provides = ();
-
-        async fn bootstrap(
-            settings: ReactorSettings,
-            (): (),
-            cx: &mut Bootstrapping<'_, Bench, Self>,
-        ) -> Result<(), Unbuilt> {
-            let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
             cx.begin(&(), config)?;
 
             Ok(())
@@ -563,6 +511,10 @@ mod booting {
             .root::<HttpsEffects>()
             .root::<ToolsEffects>()
             .root::<LibraryEffects>()
+            .root::<Processes>()
+            .root::<Acp>()
+            .root::<Mcp>()
+            .root::<AcpSessions>()
             .root::<CorkBoard<Board>>()
             .root::<Toolbox<(LogsTool,), Tools>>()
             .root_with::<Boot<Board>>(boot_settings)
@@ -683,6 +635,39 @@ mod booting {
         Ok(from_bytes::<K>(&bytes, &mut Budget::new(bytes.len().saturating_mul(4).max(65_536)))?)
     }
 
+    /// Counts how many `HeadMoved` entries in `entries` move `RELEASE_HEAD`.
+    fn release_head_moves(entries: &[Entry]) -> usize {
+        use aethereal_mobius_journal::HeadMoved;
+
+        entries
+            .iter()
+            .filter(|entry| entry.kind_key == HeadMoved::KEY)
+            .filter_map(|entry| decode::<HeadMoved>(&entry.payload).ok())
+            .filter(|moved| moved.symbol == RELEASE_HEAD.symbol())
+            .count()
+    }
+
+    fn assert_bundled_genesis(harness: &mut Harness<Bench>, heads: &Heads, release: &Release) -> Result<(), Unheard> {
+        use aethereal_bloomery_reactors::DeskReactor;
+        use aethereal_bloomery_views::GenesisView;
+        use aethereal_mobius_llm::{SessionReactor, SessionView};
+        use aethereal_mobius_reactor::{Reactor as _, ReactorSet, View as _};
+
+        assert!(release.screens.contains_key("bloomery"), "bundled default shell screen recorded on Release");
+        assert!(release.programs.contains_key(TREE_PROGRAMS_KEY), "bundled tree programs module recorded on Release");
+        let HeadBinding::Current(reactors_ref) = heads.get(&ACTIVE_REACTORS) else {
+            panic!("ACTIVE_REACTORS was set at genesis");
+        };
+        assert_eq!(reactors_ref, release.reactors);
+        let active_set: ReactorSet = read_artifact(harness, reactors_ref)?;
+        assert!(active_set.views.contains_key(&SessionView::NAME));
+        assert!(active_set.views.contains_key(&GenesisView::NAME));
+        assert!(active_set.reactors.contains_key(&SessionReactor::NAME));
+        assert!(active_set.reactors.contains_key(&DeskReactor::NAME));
+
+        Ok(())
+    }
+
     #[test]
     fn boot_seeds_genesis_release_once_and_skips_on_second_launch() -> Result<(), Unheard> {
         use aethereal_mobius_tree::archive::{
@@ -728,7 +713,7 @@ mod booting {
         fs::write(&pack_path, pack_archive(&sample).expect("pack")).expect("write pack");
 
         let settings =
-            BootSettings { source_pack: pack_path.to_string_lossy().into_owned(), source_dir: String::new() };
+            BootSettings { source_pack: pack_path.to_string_lossy().into_owned(), ..BootSettings::default() };
         let vault = Arc::new(Memory::default());
 
         let mut harness = launch_with_boot(Arc::clone(&vault), 1_000, settings.clone())?;
@@ -755,8 +740,7 @@ mod booting {
         assert_eq!(release.version, ReleaseVersion::current());
         assert_eq!(release.source, upstream_ref);
         assert_eq!(release.source, main_ref);
-        #[cfg(feature = "bundled")]
-        assert!(release.screens.contains_key("bloomery"), "bundled default shell screen recorded on Release");
+        assert_bundled_genesis(&mut harness, &heads, &release)?;
 
         let commit: Commit = read_artifact(&mut harness, main_ref)?;
         assert!(commit.parents.is_empty());
@@ -766,19 +750,82 @@ mod booting {
         let re_snapped = snapshot_directory(&export_dir, default_workspace_filter).expect("re-snapshot");
         assert_eq!(re_snapped, sample, "exported engine/main matches packed genesis workspace byte-for-byte");
 
-        let first_count = entries.len();
+        assert_eq!(release_head_moves(&entries), 1);
         drop(harness);
 
         let mut harness = launch_with_boot(Arc::clone(&vault), 2_000, settings)?;
         assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
         let entries_after = log(&mut harness)?;
         assert_eq!(boots(&entries_after), vec![1_000, 2_000]);
-        assert_eq!(
-            entries_after.len(),
-            first_count + 1,
-            "second launch appends only Booted, not a second genesis batch"
-        );
+        assert_eq!(release_head_moves(&entries_after), 1, "second launch appends Booted without re-seeding genesis");
 
         Ok(())
     }
+
+    #[test]
+    fn boot_seeds_empty_genesis_once_when_enabled_with_no_pack() -> Result<(), Unheard> {
+        let settings = BootSettings { seed_empty_genesis: true, ..BootSettings::default() };
+        let vault = Arc::new(Memory::default());
+
+        let mut harness = launch_with_boot(Arc::clone(&vault), 1_000, settings.clone())?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+        let entries = log(&mut harness)?;
+        let mut heads = Heads::new();
+        for entry in &entries {
+            heads.apply(entry).expect("fold head");
+        }
+        assert!(matches!(heads.get(&RELEASE_HEAD), HeadBinding::Current(_)));
+        assert!(matches!(heads.get(&MAIN_SOURCE), HeadBinding::Current(_)));
+        assert!(matches!(heads.get(&ACTIVE_REACTORS), HeadBinding::Current(_)));
+        assert_eq!(release_head_moves(&entries), 1);
+        drop(harness);
+
+        let mut harness = launch_with_boot(Arc::clone(&vault), 2_000, settings)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+        let entries_after = log(&mut harness)?;
+        assert_eq!(boots(&entries_after), vec![1_000, 2_000]);
+        assert_eq!(release_head_moves(&entries_after), 1);
+
+        Ok(())
+    }
+}
+
+#[test]
+fn desk_prompt_and_badge_formatting_preserves_markup_semantics() {
+    use aethereal_bloomery_views::{DeskRequested, PickPin, Stroke, format_attachment_badge, format_desk_prompt};
+    use aethereal_math::Vec2;
+
+    assert_eq!(format_attachment_badge(0, 0, 0).as_str(), "");
+    assert_eq!(format_attachment_badge(1, 0, 0).as_str(), "1 stroke");
+    assert_eq!(format_attachment_badge(2, 1, 3).as_str(), "2 strokes · 1 ref · 3 images");
+
+    let plain = DeskRequested {
+        text: Str::from_static("Just prose"),
+        strokes: Vec::new(),
+        pins: Vec::new(),
+        media: Vec::new(),
+    };
+    assert_eq!(format_desk_prompt(&plain).as_str(), "Just prose");
+
+    let annotated = DeskRequested {
+        text: Str::from_static("Fix :pin_1: alignment"),
+        strokes: vec![
+            Stroke::Arrow { ink: 0, start: Vec2::new(10.0, 20.0), end: Vec2::new(80.0, 90.0) },
+            Stroke::Box { ink: 3, start: Vec2::new(100.0, 50.0), end: Vec2::new(220.0, 140.0) },
+            Stroke::Pen { ink: 1, points: vec![Vec2::new(5.0, 6.0), Vec2::new(15.0, 26.0)] },
+        ],
+        pins: vec![PickPin { id: 1, label: Str::from_static(":pin_1:"), at: Vec2::new(120.0, 240.0) }],
+        media: Vec::new(),
+    };
+    let rendered = format_desk_prompt(&annotated);
+    let text = rendered.as_str();
+    assert!(text.starts_with(
+        "Fix :pin_1: alignment
+
+[Viewport markup]"
+    ));
+    assert!(text.contains("Pin :pin_1: at (120, 240)"));
+    assert!(text.contains("Arrow (Sakura Rose) from (10, 20) to (80, 90)"));
+    assert!(text.contains("Box (Forge Amber) bounds (100, 50)..(220, 140)"));
+    assert!(text.contains("Pen (Hanko Plum) from (5, 6) to (15, 26) bounds (5, 6)..(15, 26)"));
 }

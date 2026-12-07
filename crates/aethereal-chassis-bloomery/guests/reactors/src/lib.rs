@@ -1,0 +1,219 @@
+//! Bloomery's genesis Mobius reactors bundle: `SessionReactor` and [`DeskReactor`] (ADR-0065, ADR-0069, ADR-0070).
+//!
+//! [`DeskReactor`] bridges Bloomery's `Desk` UI and the peer ACP session driver:
+//! - On [`DeskRequested`], it opens a fresh ACP session backed by `"agy"` (when no live desk session exists) bound to
+//!   `engine/main`'s Merkle [`Tree`] with `list_tree`, `read_file`, `edit_file`, and `diff_trees`, then emits
+//!   [`UserPrompted`].
+//! - On [`TurnCompleted`], whenever a desk session updated its `workspace` slot to a new [`Tree`], it stages a new
+//!   [`Commit`] parented on the current `engine/main` commit and advances `engine/main`.
+
+#![no_std]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+
+use aethereal_bloomery_views::{
+    BASELINE_SLOT, DESK_SESSION_PREFIX, DeskRequested, GenesisQuery, GenesisView, MAIN_SOURCE, TREE_PROGRAMS_KEY,
+    WORKSPACE_SLOT, format_desk_prompt,
+};
+use aethereal_data::{FixedStr, Str, text};
+use aethereal_mobius_journal::{Blob, Entry, HeadMoved, Ref};
+use aethereal_mobius_llm::{
+    AgentProfileName, SessionAnswer, SessionBuilder, SessionId, SessionOpened, SessionQuery, SessionView, SlotName,
+    ToolName, TurnCompleted, UserPrompted, field,
+};
+use aethereal_mobius_program::FaultError;
+use aethereal_mobius_reactor::{Event, OnReaction, Queries, Reactor, ReactorEnv, ReactorName, dispatch_reaction};
+use aethereal_mobius_tree::programs::{
+    DiffTrees, DiffTreesInput, EditFile, EditFileInput, EditFileOutput, ListTree, ListTreeInput, ReadFile,
+    ReadFileInput,
+};
+use aethereal_mobius_tree::{Commit, Tree};
+use alloc::format;
+use alloc::vec;
+
+/// Default ACP agent profile name used by [`DeskReactor`] (`agy acp`).
+const DEFAULT_ACP_PROFILE: &str = "agy";
+
+/// System prompt steering the coding agent inside Bloomery's desk session.
+const DESK_SYSTEM_PROMPT: &str = "You are running inside Bloomery, the Aethereal omni-application. Use your mobius MCP tools (`list_tree`, `read_file`, `edit_file`, `diff_trees`) to inspect and modify the workspace Merkle tree (`engine/main`). Inline `:pin_N:` or `:actor/element:` tokens and any `[Viewport markup]` section describe spatial pins, inspected UI controls, and drawn annotations on the user's Bloomery viewport.";
+
+/// Routes [`DeskRequested`] into Bloomery's ACP session and commits edited workspace trees back onto `engine/main`.
+#[derive(Default)]
+pub struct DeskReactor;
+
+impl Reactor for DeskReactor {
+    const NAME: ReactorName = ReactorName::new("bloomery.desk");
+    const DOC: &'static str =
+        "Opens and prompts Bloomery's ACP desk session and commits workspace edits to engine/main.";
+
+    type Subscribes = (Event<DeskRequested>, Event<TurnCompleted>);
+    type Reads = (SessionView, GenesisView);
+    type Emits = (Event<SessionOpened>, Event<UserPrompted>, Event<HeadMoved>);
+    type Config = ();
+
+    async fn react(&self, entry: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
+        dispatch_reaction(self, entry, env).await
+    }
+}
+
+impl OnReaction<Event<DeskRequested>> for DeskReactor {
+    async fn on(
+        &self,
+        _: &Entry,
+        requested: DeskRequested,
+        env: &mut ReactorEnv<(SessionView, GenesisView), (Event<SessionOpened>, Event<UserPrompted>, Event<HeadMoved>)>,
+    ) -> Result<(), FaultError> {
+        let genesis = env
+            .query::<GenesisView>(&GenesisQuery::Current)
+            .await
+            .map_err(|error| FaultError::new(text!("genesis view query failed: {error:?}")))?;
+
+        let existing = match genesis.active_session {
+            Some(session) => match env.query::<SessionView>(&SessionQuery::BySession(session.clone())).await {
+                Ok(SessionAnswer::Session(state)) if !state.is_ended() => Some(session),
+                _ => None,
+            },
+            None => None,
+        };
+
+        let session = match existing {
+            Some(session) => session,
+            None => {
+                let release_ref = genesis
+                    .release
+                    .ok_or_else(|| FaultError::new(Str::from_static("genesis release head is not set")))?;
+                let main_ref = genesis
+                    .main_source
+                    .ok_or_else(|| FaultError::new(Str::from_static("engine/main head is not set")))?;
+                let release = env
+                    .read(release_ref)
+                    .await
+                    .map_err(|error| FaultError::new(text!("failed to read release artifact: {error:?}")))?;
+                let main_commit = env
+                    .read(main_ref)
+                    .await
+                    .map_err(|error| FaultError::new(text!("failed to read engine/main commit: {error:?}")))?;
+                let key = FixedStr::<64>::try_from(TREE_PROGRAMS_KEY)
+                    .map_err(|_| FaultError::new(Str::from_static("invalid tree programs key")))?;
+                let programs = release
+                    .programs
+                    .get(&key)
+                    .copied()
+                    .ok_or_else(|| FaultError::new(Str::from_static("release has no `tree` programs bundle")))?;
+
+                let session_text = format!("{DESK_SESSION_PREFIX}{}", genesis.next_session_number);
+                let session = SessionId::parse(&session_text)
+                    .map_err(|error| FaultError::new(text!("invalid desk session id {session_text}: {error:?}")))?;
+                let opened = build_desk_session(session.clone(), programs, main_commit.tree)?;
+                env.emit(&opened)?;
+
+                session
+            }
+        };
+
+        let content = format_desk_prompt(&requested);
+        env.emit(&UserPrompted { session, content, attachments: requested.media })?;
+
+        Ok(())
+    }
+}
+
+impl OnReaction<Event<TurnCompleted>> for DeskReactor {
+    async fn on(
+        &self,
+        _: &Entry,
+        completed: TurnCompleted,
+        env: &mut ReactorEnv<(SessionView, GenesisView), (Event<SessionOpened>, Event<UserPrompted>, Event<HeadMoved>)>,
+    ) -> Result<(), FaultError> {
+        if !completed.session.as_str().starts_with(DESK_SESSION_PREFIX) {
+            return Ok(());
+        }
+        let slot = SlotName::parse(WORKSPACE_SLOT)
+            .map_err(|error| FaultError::new(text!("invalid workspace slot name: {error:?}")))?;
+        let Some(new_tree) = completed.slots.get(&slot).and_then(|value| value.typed::<Tree>()) else {
+            return Ok(());
+        };
+        let genesis = env
+            .query::<GenesisView>(&GenesisQuery::Current)
+            .await
+            .map_err(|error| FaultError::new(text!("genesis view query failed: {error:?}")))?;
+        let Some(main_ref) = genesis.main_source else {
+            return Ok(());
+        };
+        let main_commit = env
+            .read(main_ref)
+            .await
+            .map_err(|error| FaultError::new(text!("failed to read engine/main commit: {error:?}")))?;
+        if main_commit.tree == new_tree {
+            return Ok(());
+        }
+
+        let next_commit = Commit {
+            tree: new_tree,
+            parents: vec![main_ref],
+            message: Str::from_static("desk turn"),
+            author: Some(Str::from_static("bloomery")),
+        };
+        let commit_ref = env.stage(&next_commit)?;
+        env.emit(&MAIN_SOURCE.move_to(commit_ref).into_event())?;
+
+        Ok(())
+    }
+}
+
+/// Builds the ACP [`SessionOpened`] event for Bloomery's desk session with the four workspace tree tools bound.
+fn build_desk_session(session: SessionId, programs: Ref<Blob>, tree: Ref<Tree>) -> Result<SessionOpened, FaultError> {
+    let profile = AgentProfileName::parse(DEFAULT_ACP_PROFILE)
+        .map_err(|error| FaultError::new(text!("invalid ACP profile name: {error:?}")))?;
+    let workspace_slot = SlotName::parse(WORKSPACE_SLOT)
+        .map_err(|error| FaultError::new(text!("invalid workspace slot name: {error:?}")))?;
+    let baseline_slot = SlotName::parse(BASELINE_SLOT)
+        .map_err(|error| FaultError::new(text!("invalid baseline slot name: {error:?}")))?;
+    let list_tree_name = ToolName::parse("list_tree")
+        .map_err(|error| FaultError::new(text!("invalid list_tree tool name: {error:?}")))?;
+    let read_file_name = ToolName::parse("read_file")
+        .map_err(|error| FaultError::new(text!("invalid read_file tool name: {error:?}")))?;
+    let edit_file_name = ToolName::parse("edit_file")
+        .map_err(|error| FaultError::new(text!("invalid edit_file tool name: {error:?}")))?;
+    let diff_trees_name = ToolName::parse("diff_trees")
+        .map_err(|error| FaultError::new(text!("invalid diff_trees tool name: {error:?}")))?;
+
+    let mut builder = SessionBuilder::acp(session, profile, Str::from_static(DESK_SYSTEM_PROMPT));
+    let workspace = builder
+        .slot(workspace_slot, tree)
+        .map_err(|error| FaultError::new(text!("failed to bind workspace slot: {error:?}")))?;
+    let baseline = builder
+        .slot(baseline_slot, tree)
+        .map_err(|error| FaultError::new(text!("failed to bind baseline slot: {error:?}")))?;
+
+    builder
+        .offer::<ListTree>(list_tree_name, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer list_tree: {error:?}")))?
+        .bind_input(field!(ListTreeInput::tree), &workspace)
+        .map_err(|error| FaultError::new(text!("failed to bind list_tree input: {error:?}")))?;
+    builder
+        .offer::<ReadFile>(read_file_name, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer read_file: {error:?}")))?
+        .bind_input(field!(ReadFileInput::tree), &workspace)
+        .map_err(|error| FaultError::new(text!("failed to bind read_file input: {error:?}")))?;
+    builder
+        .offer::<EditFile>(edit_file_name, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer edit_file: {error:?}")))?
+        .bind_input(field!(EditFileInput::tree), &workspace)
+        .map_err(|error| FaultError::new(text!("failed to bind edit_file input: {error:?}")))?
+        .bind_output(field!(EditFileOutput::new_tree), &workspace)
+        .map_err(|error| FaultError::new(text!("failed to bind edit_file output: {error:?}")))?;
+    builder
+        .offer::<DiffTrees>(diff_trees_name, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer diff_trees: {error:?}")))?
+        .bind_input(field!(DiffTreesInput::base), &baseline)
+        .map_err(|error| FaultError::new(text!("failed to bind diff_trees base: {error:?}")))?
+        .bind_input(field!(DiffTreesInput::target), &workspace)
+        .map_err(|error| FaultError::new(text!("failed to bind diff_trees target: {error:?}")))?;
+
+    Ok(builder.build())
+}
+
+#[cfg(feature = "bundle")]
+aethereal_mobius_reactor::reactors!(aethereal_mobius_llm::SessionReactor, DeskReactor);

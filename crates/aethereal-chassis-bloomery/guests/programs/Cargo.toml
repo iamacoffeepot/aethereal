@@ -1,0 +1,21 @@
+[package]
+name = "aethereal-bloomery-programs"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Bloomery's genesis Mobius tree programs bundle: list_tree, read_file, edit_file, and diff_trees (ADR-0064, ADR-0068)"
+
+# Built by `aethereal-chassis-bloomery`'s build script for wasm32, apart from the workspace, which excludes it.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["bundle"]
+# Writes the bundle's manifest section and WASM exports (ADR-0064).
+bundle = []
+
+[dependencies]
+aethereal-mobius-program = { path = "../../../aethereal-mobius-program", default-features = false, features = ["guest"] }
+aethereal-mobius-tree = { path = "../../../aethereal-mobius-tree", default-features = false, features = ["programs"] }

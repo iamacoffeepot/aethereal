@@ -24,7 +24,7 @@ pub mod mobius;
 mod tests;
 
 pub use backdrop::VoidBackdrop;
-pub use desk::{Activity, Desk, DeskState, Placement, Submission, Visibility};
+pub use desk::{Activity, Desk, DeskRequested, DeskState, PickPin, Placement, Stroke, Submission, Visibility};
 
 #[cfg(aethereal_guest)]
 aethereal_actor::guest!(VoidBackdrop, Desk);

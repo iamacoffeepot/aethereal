@@ -64,11 +64,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "aethereal-bloomery-programs"
+version = "0.1.0"
+dependencies = [
+ "aethereal-mobius-program",
+ "aethereal-mobius-tree",
+]
+
+[[package]]
+name = "aethereal-bloomery-reactors"
+version = "0.1.0"
+dependencies = [
+ "aethereal-bloomery-views",
+ "aethereal-data",
+ "aethereal-mobius-journal",
+ "aethereal-mobius-llm",
+ "aethereal-mobius-program",
+ "aethereal-mobius-reactor",
+ "aethereal-mobius-tree",
+]
+
+[[package]]
+name = "aethereal-bloomery-views"
+version = "0.1.0"
+dependencies = [
+ "aethereal-data",
+ "aethereal-math",
+ "aethereal-mobius-journal",
+ "aethereal-mobius-llm",
+ "aethereal-mobius-program",
+ "aethereal-mobius-reactor",
+ "aethereal-mobius-tree",
+]
+
+[[package]]
 name = "aethereal-chassis-bloomery"
 version = "0.1.0"
 dependencies = [
  "aethereal-acp",
  "aethereal-actor",
+ "aethereal-bloomery-programs",
+ "aethereal-bloomery-reactors",
+ "aethereal-bloomery-views",
  "aethereal-chassis-desktop",
  "aethereal-chassis-headless",
  "aethereal-data",
@@ -83,6 +120,7 @@ dependencies = [
  "aethereal-mobius-acp",
  "aethereal-mobius-effects",
  "aethereal-mobius-journal",
+ "aethereal-mobius-llm",
  "aethereal-mobius-program",
  "aethereal-mobius-reactor",
  "aethereal-mobius-tree",

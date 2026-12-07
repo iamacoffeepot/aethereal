@@ -4,15 +4,18 @@
 //! complete buildable source tree as a `mobius.commit`, its shipped standalone `.wasm` program modules, its shipped
 //! UI screen `.wasm` modules, and its default [`ReactorSet`].
 
-mod version;
-
-pub use version::{ReleaseVersion, VersionError};
+pub use aethereal_bloomery_views::{
+    ACTIVE_REACTORS, DEFAULT_SHELL_SCREEN, GenesisQuery, GenesisSnapshot, GenesisView, MAIN_SOURCE, RELEASE_HEAD,
+    Release, ReleaseVersion, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE, VersionError,
+};
 
 use aethereal_actor::{Bytes, Fault, Job, Runner, Running};
+use aethereal_bloomery_reactors::DeskReactor;
 use aethereal_data::{Bound, FixedStr, Plain, Str, text, to_bytes};
 use aethereal_mobius_effects::lifecycle::Booted;
-use aethereal_mobius_journal::{Batch, Blob, Cause, Head, Ref, Symbol};
-use aethereal_mobius_reactor::ReactorSet;
+use aethereal_mobius_journal::{Batch, Blob, Cause, Ref};
+use aethereal_mobius_llm::{SessionReactor, SessionView};
+use aethereal_mobius_reactor::{Reactor, ReactorRef, ReactorSet, View, ViewRef};
 use aethereal_mobius_tree::archive::{
     DEFAULT_MAX_ARCHIVE_BYTES, TreeArchive, default_workspace_filter, import_archive, snapshot_directory,
     unpack_archive,
@@ -26,37 +29,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-/// The journal head pointing to the latest shipped [`Release`].
-pub const RELEASE_HEAD: Head<Release> = Head::new(Symbol::new("bloomery/release"));
-
-/// The journal head pointing to the upstream release source [`Commit`] (owned by shipped releases).
-pub const UPSTREAM_SOURCE: Head<Commit> = Head::new(Symbol::new("engine/upstream"));
-
-/// The journal head pointing to the mutable self-hosted source [`Commit`] (owned by the user and their agents).
-pub const MAIN_SOURCE: Head<Commit> = Head::new(Symbol::new("engine/main"));
-
-/// The journal head pointing to the active [`ReactorSet`] (matches `ReactorSettings::default().reactor_set_symbol`).
-pub const ACTIVE_REACTORS: Head<ReactorSet> = Head::new(Symbol::new("reactors/active"));
-
-/// Logical name of Bloomery's bundled default UI screen module (`VoidBackdrop` + `Desk`) in [`Release::screens`].
-pub const DEFAULT_SHELL_SCREEN: &str = "bloomery";
-
-/// One self-contained Bloomery release recorded in the journal.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.release")]
-pub struct Release {
-    /// Typed release version (`major.minor.patch[-pre]`).
-    pub version: ReleaseVersion,
-    /// Complete buildable workspace source tree as a Mobius [`Commit`].
-    pub source: Ref<Commit>,
-    /// Pre-built standalone `.wasm` program modules shipped with this release, by logical name.
-    pub programs: BTreeMap<FixedStr<64>, Ref<Blob>>,
-    /// Pre-built UI guest screen `.wasm` modules shipped with this release, by logical name.
-    pub screens: BTreeMap<FixedStr<64>, Ref<Blob>>,
-    /// Default views and reactors shipped with this release.
-    pub reactors: Ref<ReactorSet>,
-}
-
 /// Where [`Boot`](super::Boot) loads the genesis source ball from when seeding a fresh journal.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.genesis_source")]
@@ -67,6 +39,8 @@ pub enum GenesisSource {
     Directory(Str),
     /// Use the source pack embedded in this binary at build time.
     Embedded,
+    /// Seed an empty initial workspace tree alongside Bloomery's bundled genesis `.wasm` modules.
+    Empty,
 }
 
 /// Returns the compile-time embedded genesis source pack bytes when built with `AETHEREAL_BLOOMERY_SOURCE_PACK`.
@@ -95,6 +69,46 @@ pub const fn bundled_shell_wasm() -> Option<&'static [u8]> {
     }
 }
 
+/// Returns the compiled genesis Mobius tree programs `.wasm` bundle when built with `bundled`.
+#[must_use]
+pub const fn bundled_programs_wasm() -> Option<&'static [u8]> {
+    #[cfg(feature = "bundled")]
+    {
+        Some(include_bytes!(env!("AETHEREAL_BLOOMERY_PROGRAMS_WASM")))
+    }
+    #[cfg(not(feature = "bundled"))]
+    {
+        None
+    }
+}
+
+/// Returns the compiled genesis Mobius views `.wasm` bundle (`SessionView`, `GenesisView`) when built with `bundled`.
+#[must_use]
+pub const fn bundled_views_wasm() -> Option<&'static [u8]> {
+    #[cfg(feature = "bundled")]
+    {
+        Some(include_bytes!(env!("AETHEREAL_BLOOMERY_VIEWS_WASM")))
+    }
+    #[cfg(not(feature = "bundled"))]
+    {
+        None
+    }
+}
+
+/// Returns the compiled genesis Mobius reactors `.wasm` bundle (`SessionReactor`, `DeskReactor`) when built with
+/// `bundled`.
+#[must_use]
+pub const fn bundled_reactors_wasm() -> Option<&'static [u8]> {
+    #[cfg(feature = "bundled")]
+    {
+        Some(include_bytes!(env!("AETHEREAL_BLOOMERY_REACTORS_WASM")))
+    }
+    #[cfg(not(feature = "bundled"))]
+    {
+        None
+    }
+}
+
 /// Host CPU job that loads a [`GenesisSource`], imports its [`TreeArchive`] into a [`MemoryStore`], and builds the
 /// blob handles and atomic journal [`Batch`] for genesis seeding + [`Booted`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -106,7 +120,8 @@ pub struct PrepareGenesis {
     pub version: ReleaseVersion,
     /// Wall-clock timestamp carried on the [`Booted`] event committed alongside genesis.
     pub started_millis: u64,
-    /// Whether to include the compiled bundled shell screen `.wasm` blob (when built with `bundled`).
+    /// Whether to include the compiled bundled shell screen and genesis Mobius `.wasm` blobs (when built with
+    /// `bundled`).
     pub include_bundled_shell: bool,
 }
 
@@ -158,18 +173,20 @@ impl fmt::Display for GenesisError {
 
 impl Error for GenesisError {}
 
-/// Builds a [`PreparedGenesis`] from an in-memory [`TreeArchive`], version, optional screen/program `.wasm` blobs,
-/// default [`ReactorSet`], and `started_millis`.
+/// Imports `archive` into an in-memory tree store, builds the root source [`Commit`], stages all file blobs and
+/// shipped `.wasm` blobs for `Journal::Stage`, and constructs the atomic genesis [`Batch`] (trees, commit,
+/// [`ReactorSet`], [`Release`], initial heads, and [`Booted`]).
 ///
 /// # Errors
 ///
-/// [`GenesisError`] if importing the archive, landing its trees/commits, or encoding the batch fails.
+/// [`GenesisError`] when importing `archive` or encoding any artifact fails.
 pub fn prepare_genesis_from_archive(
     archive: &TreeArchive,
     version: ReleaseVersion,
     programs_wasm: &BTreeMap<FixedStr<64>, Vec<u8>>,
     screens_wasm: &BTreeMap<FixedStr<64>, Vec<u8>>,
-    reactors: &ReactorSet,
+    views_wasm: Option<&[u8]>,
+    reactors_wasm: Option<&[u8]>,
     started_millis: u64,
 ) -> Result<PreparedGenesis, GenesisError> {
     let mut store = MemoryStore::new();
@@ -200,7 +217,23 @@ pub fn prepare_genesis_from_archive(
         screens.insert(*name, reference);
     }
 
-    let reactors_ref = batch.stage(reactors).map_err(|error| GenesisError::new(text!("{error}")))?;
+    let mut reactors = ReactorSet::default();
+    if let Some(bytes) = views_wasm {
+        let bundle = store.write_blob(&Blob(bytes.to_vec())).map_err(|error| GenesisError::new(text!("{error}")))?;
+        blobs.push(LandedBlob { reference: bundle, bytes: bytes.to_vec() });
+        for name in [SessionView::NAME, GenesisView::NAME] {
+            reactors.views.insert(name, ViewRef { bundle, name });
+        }
+    }
+    if let Some(bytes) = reactors_wasm {
+        let bundle = store.write_blob(&Blob(bytes.to_vec())).map_err(|error| GenesisError::new(text!("{error}")))?;
+        blobs.push(LandedBlob { reference: bundle, bytes: bytes.to_vec() });
+        for name in [SessionReactor::NAME, DeskReactor::NAME] {
+            reactors.reactors.insert(name, ReactorRef { bundle, name, config: None });
+        }
+    }
+
+    let reactors_ref = batch.stage(&reactors).map_err(|error| GenesisError::new(text!("{error}")))?;
     let release_value = Release { version, source: commit, programs, screens, reactors: reactors_ref };
     let release = batch.stage(&release_value).map_err(|error| GenesisError::new(text!("{error}")))?;
 
@@ -239,6 +272,7 @@ fn load_archive(source: &GenesisSource) -> Result<TreeArchive, GenesisError> {
             };
             unpack_archive(bytes, DEFAULT_MAX_ARCHIVE_BYTES).map_err(|error| GenesisError::new(text!("{error}")))
         }
+        GenesisSource::Empty => Ok(TreeArchive::new()),
     }
 }
 
@@ -251,19 +285,30 @@ impl Job for PrepareGenesis {
             Ok(archive) => archive,
             Err(error) => return Ok(GenesisPrepared::Failed { detail: error.detail }),
         };
+        let mut programs = BTreeMap::new();
         let mut screens = BTreeMap::new();
-        if self.include_bundled_shell
-            && let Some(wasm) = bundled_shell_wasm()
-            && let Ok(name) = FixedStr::<64>::try_from(DEFAULT_SHELL_SCREEN)
-        {
-            screens.insert(name, wasm.to_vec());
-        }
+        let (views_wasm, reactors_wasm) = if self.include_bundled_shell {
+            if let Some(wasm) = bundled_programs_wasm()
+                && let Ok(name) = FixedStr::<64>::try_from(TREE_PROGRAMS_KEY)
+            {
+                programs.insert(name, wasm.to_vec());
+            }
+            if let Some(wasm) = bundled_shell_wasm()
+                && let Ok(name) = FixedStr::<64>::try_from(DEFAULT_SHELL_SCREEN)
+            {
+                screens.insert(name, wasm.to_vec());
+            }
+            (bundled_views_wasm(), bundled_reactors_wasm())
+        } else {
+            (None, None)
+        };
         let prepared = match prepare_genesis_from_archive(
             &archive,
             self.version,
-            &BTreeMap::new(),
+            &programs,
             &screens,
-            &ReactorSet::default(),
+            views_wasm,
+            reactors_wasm,
             self.started_millis,
         ) {
             Ok(prepared) => prepared,
@@ -277,5 +322,35 @@ impl Job for PrepareGenesis {
         let batch = job.put(batch_bytes);
 
         Ok(GenesisPrepared::Ready { blobs, batch })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ReleaseVersion, VersionError};
+
+    #[test]
+    fn parses_formats_and_orders_versions_per_semver() {
+        let alpha = ReleaseVersion::parse("0.1.0-alpha.1").expect("alpha parses");
+        let beta = ReleaseVersion::parse("0.1.0-beta.1").expect("beta parses");
+        let final_rel = ReleaseVersion::parse("0.1.0").expect("final parses");
+        let next = ReleaseVersion::parse("0.2.0").expect("next parses");
+
+        assert!(alpha < beta);
+        assert!(beta < final_rel);
+        assert!(final_rel < next);
+        assert_eq!(alpha.to_string(), "0.1.0-alpha.1");
+        assert_eq!(final_rel.to_string(), "0.1.0");
+    }
+
+    #[test]
+    fn rejects_invalid_versions_and_prerelease_tags() {
+        assert_eq!(ReleaseVersion::parse("0.1"), Err(VersionError::Format));
+        assert_eq!(ReleaseVersion::parse("0.1.0.0"), Err(VersionError::Format));
+        assert_eq!(ReleaseVersion::parse("a.1.0"), Err(VersionError::Number));
+        assert_eq!(ReleaseVersion::parse("0.1.0-"), Err(VersionError::PreRelease));
+        assert_eq!(ReleaseVersion::parse("0.1.0-bad space"), Err(VersionError::PreRelease));
+        let too_long = format!("0.1.0-{}", "a".repeat(33));
+        assert_eq!(ReleaseVersion::parse(&too_long), Err(VersionError::PreRelease));
     }
 }

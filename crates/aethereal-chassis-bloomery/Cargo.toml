@@ -8,8 +8,8 @@ description = "Bloomery: the desktop omni-application, a soft dithered ground wi
 
 [features]
 default = ["bundled"]
-# Compiles and embeds VoidBackdrop and Desk as a hot-reloadable WASM guest module (`DefaultPin`) so
-# `CorkBoard<(VoidBackdrop, Desk)>` boots with them and `publish` hot-reloads them in place (ADR-0054).
+# Compiles and embeds VoidBackdrop, Desk, and Bloomery's genesis Mobius bundles (programs, views, reactors) as
+# hot-reloadable WASM modules (ADR-0054, ADR-0064, ADR-0065).
 bundled = []
 
 [[bin]]
@@ -21,17 +21,26 @@ aethereal-guest-build = { path = "../aethereal-guest-build" }
 
 # Guest-compatible library dependencies for VoidBackdrop and Desk (compiled for both native and wasm32).
 [dependencies]
+aethereal-acp = { path = "../aethereal-acp" }
 aethereal-actor = { path = "../aethereal-actor", features = ["guest"] }
+aethereal-bloomery-views = { path = "guests/views", default-features = false }
 aethereal-data = { path = "../aethereal-data" }
 aethereal-lattice = { path = "../aethereal-lattice" }
 aethereal-math = { path = "../aethereal-math" }
+aethereal-mobius-acp = { path = "../aethereal-mobius-acp" }
+aethereal-mobius-journal = { path = "../aethereal-mobius-journal" }
+aethereal-mobius-llm = { path = "../aethereal-mobius-llm" }
+aethereal-mobius-program = { path = "../aethereal-mobius-program" }
+aethereal-mobius-reactor = { path = "../aethereal-mobius-reactor" }
+aethereal-mobius-tree = { path = "../aethereal-mobius-tree", default-features = false, features = ["programs"] }
 aethereal-render = { path = "../aethereal-render" }
 aethereal-ui = { path = "../aethereal-ui" }
 aethereal-window = { path = "../aethereal-window" }
 
 # Native-only desktop application chassis dependencies (ADR-0001).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-aethereal-acp = { path = "../aethereal-acp" }
+aethereal-bloomery-programs = { path = "guests/programs", default-features = false }
+aethereal-bloomery-reactors = { path = "guests/reactors", default-features = false }
 aethereal-chassis-desktop = { path = "../aethereal-chassis-desktop" }
 aethereal-chassis-headless = { path = "../aethereal-chassis-headless" }
 aethereal-files = { path = "../aethereal-files" }
@@ -39,12 +48,8 @@ aethereal-http = { path = "../aethereal-http" }
 aethereal-library = { path = "../aethereal-library", features = ["tools"] }
 aethereal-link = { path = "../aethereal-link" }
 aethereal-mcp = { path = "../aethereal-mcp" }
-aethereal-mobius-acp = { path = "../aethereal-mobius-acp" }
 aethereal-mobius-effects = { path = "../aethereal-mobius-effects", features = ["https", "tools", "library"] }
-aethereal-mobius-journal = { path = "../aethereal-mobius-journal" }
-aethereal-mobius-program = { path = "../aethereal-mobius-program" }
-aethereal-mobius-reactor = { path = "../aethereal-mobius-reactor" }
-aethereal-mobius-tree = { path = "../aethereal-mobius-tree", features = ["archive-fs"] }
+aethereal-mobius-tree = { path = "../aethereal-mobius-tree", features = ["archive-fs", "programs"] }
 aethereal-pace = { path = "../aethereal-pace", features = ["tools"] }
 aethereal-process = { path = "../aethereal-process" }
 aethereal-render = { path = "../aethereal-render", features = ["tools"] }

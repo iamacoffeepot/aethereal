@@ -1,0 +1,403 @@
+//! Live Mobius wiring for [`Desk`]: appends [`DeskRequested`] into `Journal`, listens for journal advances, queries
+//! [`GenesisView`] and [`SessionView`] through `Reactors`, and subscribes to live [`AcpStreamEvent`]s from
+//! `AcpSessions`.
+//!
+//! When `Desk` runs inside a standalone UI test bench without `Journal`, `Reactors`, or `AcpSessions` mounted, every
+//! unanswered ask degrades gracefully without faulting so pure UI tests keep working unchanged.
+
+use super::{ChatMessage, ChatRole, Desk};
+use aethereal_acp::protocol::{AuthMethod, SessionUpdate};
+use aethereal_actor::{Answered, Beginning, Fault, Level, Turn, path};
+use aethereal_bloomery_views::{DeskRequested, GenesisQuery, GenesisSnapshot, GenesisView};
+use aethereal_data::{Budget, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_mobius_acp::{AcpSessions, AcpStreamEvent, AcpStreamEvents, StreamEvent, SubscribeStream};
+use aethereal_mobius_journal::{Append, Appended, Batch, Cause, GetHead, HeadIs, Journal, Listen, Seq};
+use aethereal_mobius_llm::{
+    ContentBlock, Message, Role, SessionAnswer, SessionId, SessionQuery, SessionState, SessionStatus, SessionView,
+};
+use aethereal_mobius_reactor::{QueryView, Reactors, View, ViewQueried};
+use core::fmt::Write as _;
+
+/// Context kept while asking `Journal` for its current head ahead of appending a [`DeskRequested`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.head")]
+pub struct DeskHead;
+
+/// Context kept while appending a [`DeskRequested`] batch into `Journal`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.append")]
+pub struct DeskAppend;
+
+/// Context kept while querying a Mobius view through `Reactors`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.query")]
+pub enum DeskQuery {
+    /// Querying [`GenesisView`] for the active release, `engine/main`, and desk session identifier.
+    Genesis,
+    /// Querying [`SessionView`] for `session`'s folded state and conversation turns.
+    Session { session: SessionId },
+}
+
+/// Where [`DeskLink`]'s sequential journal-append lane stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
+#[kind(name = "bloomery.desk.append_phase")]
+pub enum AppendPhase {
+    #[default]
+    Idle,
+    ReadingHead,
+    Appending,
+}
+
+/// Live Mobius connection state kept inside [`Desk`] (preserved across hot-reloads).
+#[derive(Debug, Clone, PartialEq, Default, Plain)]
+#[kind(name = "bloomery.desk.link")]
+pub struct DeskLink {
+    append_phase: AppendPhase,
+    pending: Vec<DeskRequested>,
+    tracked_session: Option<SessionId>,
+    subscribed_session: Option<SessionId>,
+    settled_assistant_turns: u32,
+    live_stream: Str,
+    auth_notice_shown: bool,
+}
+
+impl Desk {
+    /// Subscribes to `Journal` advances and queries [`GenesisView`] on startup to rehydrate any existing session.
+    pub(super) fn connect_mobius(turn: &mut Beginning<'_, Self>) -> Result<(), Fault> {
+        turn.to(path::<Journal>(())).send(&Listen)?;
+        if let Ok(query_bytes) = to_bytes(&GenesisQuery::Current)
+            && let Ok(query) = turn.put(query_bytes)
+        {
+            turn.to(path::<Reactors>(())).ask(&QueryView { view: GenesisView::NAME, query }, &DeskQuery::Genesis)?;
+        }
+
+        Ok(())
+    }
+
+    /// Enqueues `requested` onto [`Desk`]'s journal append lane and kicks off `GetHead` when idle.
+    pub(super) fn enqueue_request(&mut self, requested: DeskRequested, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.link.live_stream = Str::empty();
+        self.link.auth_notice_shown = false;
+        self.link.pending.push(requested);
+        if self.link.append_phase == AppendPhase::Idle {
+            self.link.append_phase = AppendPhase::ReadingHead;
+            turn.to(path::<Journal>(())).ask(&GetHead, &DeskHead)?;
+        }
+
+        Ok(())
+    }
+
+    /// Handles `Journal::GetHead` reply: stages and appends the front queued [`DeskRequested`].
+    pub(super) fn on_head_is(&mut self, answered: &Answered<HeadIs>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Answered::Yes(HeadIs { head }) = answered else {
+            self.link.append_phase = AppendPhase::Idle;
+            self.link.pending.clear();
+            return Ok(());
+        };
+        self.send_front_append(*head, turn)
+    }
+
+    /// Handles `Journal::Append` reply: retries on `HeadMoved`, advances the queue on `Committed`.
+    pub(super) fn on_appended(
+        &mut self,
+        answered: &Answered<Appended>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        match answered {
+            Answered::Yes(Appended::Committed { .. }) => {
+                if !self.link.pending.is_empty() {
+                    self.link.pending.remove(0);
+                }
+                if self.link.pending.is_empty() {
+                    self.link.append_phase = AppendPhase::Idle;
+                } else {
+                    self.link.append_phase = AppendPhase::ReadingHead;
+                    turn.to(path::<Journal>(())).ask(&GetHead, &DeskHead)?;
+                }
+            }
+            Answered::Yes(Appended::HeadMoved { actual }) => {
+                return self.send_front_append(*actual, turn);
+            }
+            Answered::Yes(refused) => {
+                turn.log(Level::Warn, format_args!("desk request append refused: {refused:?}"));
+                self.link.append_phase = AppendPhase::Idle;
+                self.link.pending.clear();
+            }
+            Answered::No(_) => {
+                self.link.append_phase = AppendPhase::Idle;
+                self.link.pending.clear();
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Encodes the front queued [`DeskRequested`] into a `Batch` and asks `Journal` to append it at `expect_head`.
+    fn send_front_append(&mut self, expect_head: Seq, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(requested) = self.link.pending.first() else {
+            self.link.append_phase = AppendPhase::Idle;
+            return Ok(());
+        };
+        let mut batch = Batch::new();
+        if let Err(error) = batch.event(requested, Cause::Seed) {
+            turn.log(Level::Error, format_args!("desk request encode failed: {error}"));
+            self.link.append_phase = AppendPhase::Idle;
+            self.link.pending.clear();
+            return Ok(());
+        }
+        let Ok(encoded) = to_bytes(&batch) else {
+            self.link.append_phase = AppendPhase::Idle;
+            self.link.pending.clear();
+            return Ok(());
+        };
+        let Ok(handle) = turn.put(encoded) else {
+            self.link.append_phase = AppendPhase::Idle;
+            self.link.pending.clear();
+            return Ok(());
+        };
+        self.link.append_phase = AppendPhase::Appending;
+        turn.to(path::<Journal>(())).ask(&Append { expect_head, batch: handle }, &DeskAppend)?;
+
+        Ok(())
+    }
+
+    /// Handles `Journal`'s `Advanced` notification by refreshing [`GenesisView`].
+    pub(super) fn on_journal_advanced(turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        Self::query_genesis(turn)
+    }
+
+    /// Asks `Reactors` for the latest [`GenesisSnapshot`].
+    fn query_genesis(turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Ok(encoded) = to_bytes(&GenesisQuery::Current)
+            && let Ok(query) = turn.put(encoded)
+        {
+            turn.to(path::<Reactors>(())).ask(&QueryView { view: GenesisView::NAME, query }, &DeskQuery::Genesis)?;
+        }
+
+        Ok(())
+    }
+
+    /// Handles `Reactors::QueryView` answers for [`GenesisView`] and [`SessionView`].
+    pub(super) fn on_view_queried(
+        &mut self,
+        answered: Answered<ViewQueried>,
+        querying: DeskQuery,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Answered::Yes(ViewQueried::Answer { payload, .. }) = answered else {
+            return Ok(());
+        };
+        let bytes = turn.read(&payload);
+
+        match querying {
+            DeskQuery::Genesis => {
+                let Ok(snapshot) = from_bytes::<GenesisSnapshot>(bytes, &mut Budget::new(1 << 20)) else {
+                    return Ok(());
+                };
+                self.apply_genesis_snapshot(snapshot, turn)?;
+            }
+            DeskQuery::Session { session } => {
+                let Ok(answer) = from_bytes::<SessionAnswer>(bytes, &mut Budget::new(1 << 22)) else {
+                    return Ok(());
+                };
+                if self.link.tracked_session.as_ref() == Some(&session)
+                    && let SessionAnswer::Session(state) = answer
+                {
+                    self.apply_session_state(&state, turn.wall_time().secs());
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Subscribes to any newly opened active desk session and queries [`SessionView`] for the current session.
+    fn apply_genesis_snapshot(&mut self, snapshot: GenesisSnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Some(active) = &snapshot.active_session
+            && self.link.subscribed_session.as_ref() != Some(active)
+        {
+            let listener = turn.me().protocol::<AcpStreamEvents>();
+            turn.to(path::<AcpSessions>(())).send(&SubscribeStream { session: active.clone(), listener })?;
+            self.link.subscribed_session = Some(active.clone());
+        }
+
+        let Some(target) = snapshot.active_session.or(snapshot.last_session) else {
+            return Ok(());
+        };
+        if self.link.tracked_session.as_ref() != Some(&target) {
+            self.link.tracked_session = Some(target.clone());
+            self.link.settled_assistant_turns = 0;
+        }
+
+        if let Ok(encoded) = to_bytes(&SessionQuery::BySession(target.clone()))
+            && let Ok(query) = turn.put(encoded)
+        {
+            turn.to(path::<Reactors>(()))
+                .ask(&QueryView { view: SessionView::NAME, query }, &DeskQuery::Session { session: target })?;
+        }
+
+        Ok(())
+    }
+
+    /// Synchronizes folded [`SessionState`] into [`Desk`]'s visible chat turns and waiting state.
+    fn apply_session_state(&mut self, state: &SessionState, now_seconds: u64) {
+        let history = state.messages();
+        let status = state.status();
+        let assistant_turns = count_assistant_messages(&history);
+
+        if !self.state.waits() && self.messages.is_empty() && !history.is_empty() {
+            self.rehydrate_messages(&history, now_seconds);
+            self.link.settled_assistant_turns = assistant_turns;
+            if matches!(status, SessionStatus::Idle | SessionStatus::Cancelled { .. } | SessionStatus::Faulted { .. }) {
+                self.state.dock_idle();
+            }
+            return;
+        }
+
+        if self.state.waits() {
+            match status {
+                SessionStatus::Idle if assistant_turns > self.link.settled_assistant_turns => {
+                    let committed = state.last_text();
+                    let final_text = if committed.is_empty() {
+                        self.link.live_stream.clone()
+                    } else {
+                        committed
+                    };
+                    self.set_last_partner_text(final_text, now_seconds);
+                    self.link.settled_assistant_turns = assistant_turns;
+                    self.link.live_stream = Str::empty();
+                    self.state.settle();
+                }
+                SessionStatus::Faulted { detail } => {
+                    if !self.link.auth_notice_shown {
+                        self.set_last_partner_text(text!("**Session faulted:** {detail}"), now_seconds);
+                    }
+                    self.link.live_stream = Str::empty();
+                    self.state.settle();
+                }
+                SessionStatus::Cancelled { reason } => {
+                    self.set_last_partner_text(text!("*Cancelled:* {reason}"), now_seconds);
+                    self.link.live_stream = Str::empty();
+                    self.state.settle();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Handles a live [`AcpStreamEvent`] streamed from `AcpSessions` outside the journal.
+    pub(super) fn on_stream_event(&mut self, event: AcpStreamEvent, turn: &mut Turn<'_, Self>) {
+        if let Some(tracked) = &self.link.tracked_session
+            && *tracked != event.session
+        {
+            return;
+        }
+        let now_seconds = turn.wall_time().secs();
+        match event.event {
+            StreamEvent::Update(SessionUpdate::AgentMessageChunk { text: chunk, .. }) => {
+                if !chunk.is_empty() {
+                    let mut combined = String::from(self.link.live_stream.as_str());
+                    combined.push_str(chunk.as_str());
+                    let next = Str::from_owned(combined);
+                    self.link.live_stream = next.clone();
+                    self.set_last_partner_text(next, now_seconds);
+                }
+            }
+            StreamEvent::Update(SessionUpdate::ToolCall { name, title, .. }) => {
+                if self.link.live_stream.is_empty() {
+                    let label = name.as_deref().unwrap_or(title.as_str());
+                    self.set_last_partner_text(text!("*Running `{label}`…*"), now_seconds);
+                }
+            }
+            StreamEvent::AuthRequired { methods, detail } => {
+                self.link.auth_notice_shown = true;
+                self.link.live_stream = Str::empty();
+                self.set_last_partner_text(format_auth_notice(&methods, detail.as_str()), now_seconds);
+                self.state.settle();
+            }
+            StreamEvent::Update(_) | StreamEvent::StderrLine(_) => {}
+        }
+    }
+
+    /// Updates the latest partner bubble's text, or appends one if none exists yet.
+    fn set_last_partner_text(&mut self, body: Str, now_seconds: u64) {
+        if let Some(last) = self.messages.iter_mut().rev().find(|msg| msg.role == ChatRole::Partner) {
+            last.text = body;
+            if now_seconds != 0 {
+                last.sent_wall_secs = now_seconds;
+            }
+            return;
+        }
+        let id = self.next_msg.max(1);
+        self.next_msg = id.saturating_add(1);
+        self.messages.push(ChatMessage {
+            id,
+            role: ChatRole::Partner,
+            text: body,
+            attachments: Str::empty(),
+            sent_wall_secs: now_seconds,
+        });
+        self.chat_open = true;
+    }
+
+    /// Populates [`Desk::messages`] from a persisted session's folded [`Message`] history on restart.
+    fn rehydrate_messages(&mut self, history: &[Message], now_seconds: u64) {
+        for message in history {
+            let role = match message.role {
+                Role::User => ChatRole::User,
+                Role::Assistant => ChatRole::Partner,
+            };
+            let body = message_text(message);
+            if body.is_empty() {
+                continue;
+            }
+            let id = self.next_msg.max(1);
+            self.next_msg = id.saturating_add(1);
+            self.messages.push(ChatMessage {
+                id,
+                role,
+                text: body,
+                attachments: Str::empty(),
+                sent_wall_secs: now_seconds,
+            });
+        }
+        if !self.messages.is_empty() {
+            self.chat_open = true;
+        }
+    }
+}
+
+/// Counts how many assistant messages have been folded into `history`.
+fn count_assistant_messages(history: &[Message]) -> u32 {
+    let count = history.iter().filter(|message| message.role == Role::Assistant).count();
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+/// Joins all [`ContentBlock::Text`] parts of `message`.
+fn message_text(message: &Message) -> Str {
+    let mut combined = String::new();
+    for block in &message.content {
+        if let ContentBlock::Text(chunk) = block {
+            combined.push_str(chunk.as_str());
+        }
+    }
+
+    Str::from_owned(combined)
+}
+
+/// Formats an actionable Markdown onboarding notice when the ACP agent requires sign-in (`-32000`).
+fn format_auth_notice(methods: &[AuthMethod], detail: &str) -> Str {
+    let mut out = String::from(
+        "**Sign-in required** (`agy`)\n\nRun `agy acp --login` in your terminal to authenticate, then send your message again.",
+    );
+    if !methods.is_empty() {
+        out.push_str("\n\nAvailable authentication methods:");
+        for method in methods {
+            let _ = write!(out, "\n- **{}** (`{}`)", method.name.as_str(), method.id.as_str());
+        }
+    } else if !detail.is_empty() {
+        let _ = write!(out, "\n\nDetails: {detail}");
+    }
+
+    Str::from_owned(out)
+}
