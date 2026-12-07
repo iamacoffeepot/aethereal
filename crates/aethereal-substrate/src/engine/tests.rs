@@ -1691,8 +1691,7 @@ impl Holder {
     }
 }
 
-/// An engine whose blobs hold at most `blob_bytes`, with a holder that sends itself `to_self` as it begins. It records
-/// no turns: a recorded piece of mail keeps its pins, which would hold the blobs these tests watch go.
+/// An engine whose blobs hold at most `blob_bytes`, with a holder that sends itself `to_self` as it begins.
 fn holding(blob_bytes: usize, to_self: &[Note]) -> Engine {
     let Some(parts) = NonZeroUsize::new(4) else {
         panic!("four is not zero");

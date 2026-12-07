@@ -635,8 +635,10 @@ fn log(harness: &mut Harness<Headless>) -> Result<Vec<Entry>, Unheard> {
     loop {
         let since = entries.last().map_or(Seq::ZERO, |entry| entry.seq);
         let asked = harness.ask(journal, &ReadEntries { since, limit: 64 })?;
-        let Answered::Yes(EntriesRead::Read { entries: page, .. }) = harness.answer(asked)? else {
-            panic!("the journal reads its log");
+        let page = match harness.answer(asked)? {
+            Answered::Yes(EntriesRead::Read { entries: page, .. }) => page,
+            Answered::Yes(EntriesRead::Failed) => panic!("the journal reads its log: its read failed"),
+            Answered::No(why) => panic!("the journal reads its log: it was not answered, {why:?}"),
         };
         let bytes = harness.read(&page).map(<[u8]>::to_vec).unwrap_or_default();
         let page = from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(1 << 24))?;
