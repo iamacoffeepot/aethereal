@@ -34,6 +34,7 @@ aethereal-mobius-program = { path = "../aethereal-mobius-program" }
 aethereal-mobius-reactor = { path = "../aethereal-mobius-reactor" }
 aethereal-mobius-tree = { path = "../aethereal-mobius-tree", default-features = false, features = ["programs"] }
 aethereal-render = { path = "../aethereal-render" }
+aethereal-tools = { path = "../aethereal-tools" }
 aethereal-ui = { path = "../aethereal-ui" }
 aethereal-window = { path = "../aethereal-window" }
 
@@ -57,7 +58,6 @@ aethereal-secrets = { path = "../aethereal-secrets" }
 aethereal-substrate = { path = "../aethereal-substrate" }
 aethereal-tcp = { path = "../aethereal-tcp" }
 aethereal-tls = { path = "../aethereal-tls" }
-aethereal-tools = { path = "../aethereal-tools" }
 aethereal-ui = { path = "../aethereal-ui", features = ["board"] }
 aethereal-window = { path = "../aethereal-window", features = ["tools"] }
 

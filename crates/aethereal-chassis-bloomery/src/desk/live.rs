@@ -8,15 +8,36 @@
 use super::{ChatMessage, ChatRole, Desk};
 use aethereal_acp::protocol::{AuthMethod, SessionUpdate};
 use aethereal_actor::{Answered, Beginning, Fault, Level, Turn, path};
-use aethereal_bloomery_views::{DeskRequested, GenesisQuery, GenesisSnapshot, GenesisView};
+use aethereal_bloomery_views::{DeskRequested, GenesisQuery, GenesisSnapshot, GenesisView, format_attachment_badge};
 use aethereal_data::{Budget, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_mobius_acp::{AcpSessions, AcpStreamEvent, AcpStreamEvents, StreamEvent, SubscribeStream};
-use aethereal_mobius_journal::{Append, Appended, Batch, Cause, GetHead, HeadIs, Journal, Listen, Seq};
+use aethereal_mobius_journal::{
+    Append, Appended, Batch, Blob, Cause, GetHead, HeadIs, Journal, Listen, Seq, Stage as StageArtifact, StagePayload,
+    Staged,
+};
 use aethereal_mobius_llm::{
-    ContentBlock, Message, Role, SessionAnswer, SessionId, SessionQuery, SessionState, SessionStatus, SessionView,
+    ContentBlock, MediaRef, MediaType, Message, Role, SessionAnswer, SessionId, SessionQuery, SessionState,
+    SessionStatus, SessionView,
 };
 use aethereal_mobius_reactor::{QueryView, Reactors, View, ViewQueried};
+use aethereal_render::Capture;
+use aethereal_tools::{CallTool, Called, Caller, Sheets, Subscribe as SubscribeTools, ToolSpec as _, Tools};
+use aethereal_window::WindowId;
 use core::fmt::Write as _;
+use core::mem;
+
+/// Maximum longer-side pixels requested when capturing an annotated viewport frame for the agent.
+const CAPTURE_LONGEST_PIXELS: u32 = 1280;
+
+/// Context kept while asking `Tools` to run `capture_frame` for an annotated [`DeskRequested`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.capture_tool")]
+pub struct DeskCaptureTool;
+
+/// Context kept while staging a captured viewport PNG blob into `Journal`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.stage_media")]
+pub struct DeskStageMedia;
 
 /// Context kept while asking `Journal` for its current head ahead of appending a [`DeskRequested`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -48,11 +69,30 @@ pub enum AppendPhase {
     Appending,
 }
 
+/// Where [`Desk`]'s annotated-viewport screenshot capture pipeline stands.
+#[derive(Debug, Clone, PartialEq, Default, Plain)]
+#[kind(name = "bloomery.desk.capture_phase")]
+pub enum CapturePhase {
+    #[default]
+    Idle,
+    Capturing {
+        user_message_id: u64,
+        requested: DeskRequested,
+    },
+    Staging {
+        user_message_id: u64,
+        requested: DeskRequested,
+    },
+}
+
 /// Live Mobius connection state kept inside [`Desk`] (preserved across hot-reloads).
 #[derive(Debug, Clone, PartialEq, Default, Plain)]
 #[kind(name = "bloomery.desk.link")]
 pub struct DeskLink {
     append_phase: AppendPhase,
+    capture_phase: CapturePhase,
+    tools_revision: u64,
+    has_capture_tool: bool,
     pending: Vec<DeskRequested>,
     tracked_session: Option<SessionId>,
     subscribed_session: Option<SessionId>,
@@ -65,6 +105,7 @@ impl Desk {
     /// Subscribes to `Journal` advances and queries [`GenesisView`] on startup to rehydrate any existing session.
     pub(super) fn connect_mobius(turn: &mut Beginning<'_, Self>) -> Result<(), Fault> {
         turn.to(path::<Journal>(())).send(&Listen)?;
+        turn.to(path::<Tools>(())).send(&SubscribeTools)?;
         if let Ok(query_bytes) = to_bytes(&GenesisQuery::Current)
             && let Ok(query) = turn.put(query_bytes)
         {
@@ -72,6 +113,104 @@ impl Desk {
         }
 
         Ok(())
+    }
+
+    /// Records the latest `Tools` sheets so [`Desk`] knows whether `capture_frame` is offered and its revision.
+    pub(super) fn on_tools_sheets(&mut self, sheets: &Sheets) {
+        self.link.tools_revision = sheets.revision;
+        self.link.has_capture_tool = sheets.tools.iter().any(|sheet| sheet.name.as_str() == Capture::NAME);
+    }
+
+    /// Starts an annotated-viewport `capture_frame` when markup is present and `capture_frame` is offered; otherwise
+    /// clears markup and enqueues `requested` directly.
+    pub(super) fn submit_or_capture(
+        &mut self,
+        user_message_id: u64,
+        requested: DeskRequested,
+        window: Option<WindowId>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let has_markup = !requested.strokes.is_empty() || !requested.pins.is_empty();
+        if let Some(window) = window
+            && has_markup
+            && self.link.has_capture_tool
+            && let Ok(encoded) = to_bytes(&Capture { window, crop: None, longest: Some(CAPTURE_LONGEST_PIXELS) })
+            && let Ok(input) = turn.put(encoded)
+        {
+            // Flush any older in-flight capture without media so no prior submission is dropped.
+            self.flush_in_flight_capture(turn)?;
+            self.link.capture_phase = CapturePhase::Capturing { user_message_id, requested };
+            let call = CallTool {
+                tool: Str::from_static(Capture::NAME),
+                revision: self.link.tools_revision,
+                input,
+                caller: Caller::Owner,
+            };
+            turn.to(path::<Tools>(())).ask(&call, &DeskCaptureTool)?;
+            return Ok(());
+        }
+
+        self.clear_submitted_markup();
+        self.enqueue_request(requested, turn)
+    }
+
+    /// Handles `Tools::CallTool` reply for `capture_frame`: clears the viewport markup and stages the PNG blob in
+    /// `Journal`, or degrades cleanly to submitting without media.
+    pub(super) fn on_capture_called(
+        &mut self,
+        answered: Answered<Called>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let CapturePhase::Capturing { user_message_id, requested } = mem::take(&mut self.link.capture_phase) else {
+            return Ok(());
+        };
+        self.clear_submitted_markup();
+        if let Answered::Yes(Called::Image { png, .. }) = answered {
+            self.link.capture_phase = CapturePhase::Staging { user_message_id, requested };
+            turn.to(path::<Journal>(())).ask(&StageArtifact { payload: StagePayload::Bytes(png) }, &DeskStageMedia)?;
+            return Ok(());
+        }
+        if let Answered::Yes(Called::Refused(why)) = answered {
+            turn.log(Level::Warn, format_args!("viewport markup capture refused: {why}"));
+        }
+
+        self.enqueue_request(requested, turn)
+    }
+
+    /// Handles `Journal::Stage` reply for the captured PNG blob: attaches the [`MediaRef`] and appends
+    /// [`DeskRequested`].
+    pub(super) fn on_media_staged(
+        &mut self,
+        answered: &Answered<Staged>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let CapturePhase::Staging { user_message_id, mut requested } = mem::take(&mut self.link.capture_phase) else {
+            return Ok(());
+        };
+        if let Answered::Yes(Staged::Stored { reference, .. }) = answered
+            && let Some(data) = reference.typed::<Blob>()
+        {
+            requested.media.push(MediaRef { data, media_type: MediaType::ImagePng });
+            let badge = format_attachment_badge(requested.strokes.len(), requested.pins.len(), requested.media.len());
+            self.sent_attachments = badge.clone();
+            if let Some(message) = self.messages.iter_mut().find(|msg| msg.id == user_message_id) {
+                message.attachments = badge;
+            }
+        } else {
+            turn.log(Level::Warn, format_args!("viewport screenshot staging failed: {answered:?}"));
+        }
+
+        self.enqueue_request(requested, turn)
+    }
+
+    /// Enqueues any in-flight captured request without media if a newer capture supersedes it.
+    fn flush_in_flight_capture(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match mem::take(&mut self.link.capture_phase) {
+            CapturePhase::Idle => Ok(()),
+            CapturePhase::Capturing { requested, .. } | CapturePhase::Staging { requested, .. } => {
+                self.enqueue_request(requested, turn)
+            }
+        }
     }
 
     /// Enqueues `requested` onto [`Desk`]'s journal append lane and kicks off `GetHead` when idle.
