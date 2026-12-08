@@ -21,20 +21,20 @@ use crate::host::check::stats::{self, Tally};
 use crate::shape::Shape;
 use crate::stats::AtlasFill;
 
+use crate::font::{BASE_PIXELS_PER_EM, DEFAULT_PADDING, GlyphId};
 use crate::host::text::atlas::texture::AtlasTexture;
 use crate::host::text::atlas::{Atlas, Field, GlyphKey};
-use crate::host::text::faces::{Faces, Own, TextFaces, Typeface};
+use crate::host::text::faces::{Face as KeptFace, Faces, Own, TextFaces, Typeface};
 use crate::host::text::generate::{
-    GenerateGlyphs, Generating, GlyphBitmap, GlyphOutline, GlyphSource, GlyphsGenerated,
+    GenerateGlyphs, Generating, GlyphBitmap, GlyphOutline, GlyphSource, GlyphsGenerated, Ink,
 };
 use crate::host::text::glyph_program::{self, INSTANCE_BYTES, Layouts, PICKING, PLACED_BYTES, Pipelines, Placing};
 use crate::host::text::{check as text_check, placement as text_placement};
 use crate::text::Laid;
 use crate::text::{
-    self, ASCII_ATLAS_CELL_HEIGHT, ASCII_ATLAS_CELL_WIDTH, ASCII_ATLAS_COLUMNS, ASCII_ATLAS_EM_PIXELS,
-    ASCII_ATLAS_HEIGHT, ASCII_ATLAS_PADDING, ASCII_ATLAS_WIDTH, Align, AsciiAtlasMade, CreateAsciiAtlas, CreateFont,
-    CreateText, FontId, FontMade, FontMetrics, FontNotMade, FontSource, MetricsRefused, MoveText, Outline, PlaceText,
-    ReadMetrics, TextId, TextMade, TextPlaced, Wrap, WriteText,
+    self, Align, CreateFont, CreateGlyphAtlas, CreateText, FontId, FontMade, FontMetrics, FontNotMade, FontSource,
+    GlyphAtlas, GlyphAtlasMade, GlyphAtlasRefused, GlyphEntry, GlyphInk, MetricsRefused, MoveText, Outline, PlaceText,
+    ReadMetrics, TextId, TextMade, TextPlaced, Wrap, WriteText, encode_glyph_entries,
 };
 use crate::texture::{TextureFormat, TextureId};
 use aethereal_actor::{Answered, Bytes, Fault, Level, Reply, Turn};
@@ -60,6 +60,8 @@ pub(super) struct Texts {
     layouts: Layouts,
     pipelines: HashMap<Shape, Pipelines>,
     batches: Vec<Batch>,
+    /// Standalone glyph atlases waiting on their off-turn glyph generation job, keyed by serial.
+    pending_atlases: HashMap<u64, PendingAtlas>,
     batched: u64,
     unfit: Unfit,
     logged: HashSet<char>,
@@ -116,6 +118,28 @@ pub(super) struct Wanted {
 struct Batch {
     batch: u64,
     keys: Vec<GlyphKey>,
+}
+
+/// One requested character's resolved glyph key and advance for a pending standalone [`GlyphAtlas`].
+struct RequestedChar {
+    key: GlyphKey,
+    advance_pixels: f32,
+}
+
+/// Metadata kept while a standalone [`GlyphAtlas`] waits on its off-turn [`GenerateGlyphs`] job.
+struct PendingAtlas {
+    ascender_pixels: f32,
+    descender_pixels: f32,
+    unique_keys: Vec<GlyphKey>,
+    requested: Vec<RequestedChar>,
+}
+
+/// A standalone atlas texture packed by [`Atlas`] and ready to upload.
+pub(super) struct PackedAtlas {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) rgba: Vec<u8>,
+    pub(super) atlas: Atlas,
 }
 
 /// A text: the faces it is laid out in, its own font's and each its runs are set in, with their fallbacks, its size, wrap, alignment, and outline, what it
@@ -194,6 +218,7 @@ impl Texts {
             layouts,
             pipelines: HashMap::new(),
             batches: Vec::new(),
+            pending_atlases: HashMap::new(),
             batched: 0,
             unfit: Unfit::default(),
             logged: HashSet::new(),
@@ -310,16 +335,8 @@ impl Texts {
                 if known {
                     continue;
                 }
-                let source = match face.font.drawing(glyph.glyph) {
-                    Some(Drawing::Outline(outline)) => {
-                        GlyphSource::Outline(GlyphOutline::of(outline, face.font.metrics().units_per_em()))
-                    }
-                    Some(Drawing::Bitmap(bitmap)) => match GlyphBitmap::of(bitmap, &mut images) {
-                        Some(carried) => GlyphSource::Bitmap(carried),
-                        None => continue,
-                    },
-                    Some(Drawing::Blank) => GlyphSource::Blank,
-                    None => continue,
+                let Some(source) = glyph_source(&face.font, glyph.glyph, &mut images) else {
+                    continue;
                 };
                 keys.push(key);
                 glyphs.push(source);
@@ -332,7 +349,7 @@ impl Texts {
         let batch = self.batched;
         self.batches.push(Batch { batch, keys });
 
-        Some((Wanted { glyphs, images }, Generating { batch }))
+        Some((Wanted { glyphs, images }, Generating::Text { batch }))
     }
 
     /// Writes the glyphs the job of `batch` generated, `fields` and their texels `pixels`, into the atlas, on `gpu`.
@@ -761,7 +778,9 @@ impl Renderer {
         };
         let Ok(images) = turn.put(images) else {
             turn.log(Level::Warn, format_args!("glyphs were not generated: their images were not put"));
-            turn.open(&mut self.state.kept)?.text.ungenerated(generating.batch);
+            if let Generating::Text { batch } = generating {
+                turn.open(&mut self.state.kept)?.text.ungenerated(batch);
+            }
             return Ok(());
         };
         turn.run(&GenerateGlyphs { glyphs, images }, &generating)?;
@@ -816,29 +835,39 @@ impl Renderer {
         Ok(turn.open(&mut self.state.kept)?.text.metrics(read.face))
     }
 
-    /// Rasterizes the 95 printable ASCII characters (`32..=126`) of `create.face` into a shared `Rgba8` MSDF grid
-    /// texture owned by the caller of `turn`.
-    pub(super) fn handle_create_ascii_atlas(
+    /// Generates and packs every character of `create.chars` in `create.face` (and its fallbacks) into a standalone
+    /// immutable `Rgba8` glyph atlas texture owned by the caller, running generation off-turn through [`GenerateGlyphs`]
+    /// and packing through [`Atlas`] (ADR-0052).
+    pub(super) fn handle_create_glyph_atlas(
         &mut self,
-        create: CreateAsciiAtlas,
+        create: &CreateGlyphAtlas,
         turn: &mut Turn<'_, Self>,
-    ) -> Result<AsciiAtlasMade, Fault> {
-        let font = {
+    ) -> Result<Reply<GlyphAtlasMade>, Fault> {
+        let chars: Vec<char> = turn.read_utf8(&create.chars).chars().collect();
+        if chars.is_empty() {
+            return Ok(Reply::Now(GlyphAtlasMade::Refused(GlyphAtlasRefused::Empty)));
+        }
+        let prepared = {
             let kept = turn.open(&mut self.state.kept)?;
             let Some(typeface) = kept.text.faces.typeface(create.face) else {
-                return Ok(AsciiAtlasMade::Refused(MetricsRefused::Font));
+                return Ok(Reply::Now(GlyphAtlasMade::Refused(GlyphAtlasRefused::Font)));
             };
-            Arc::clone(&typeface.own.font)
+            prepare_standalone_atlas(typeface, &chars)
         };
-        let pixels = bake_ascii_msdf_atlas(&font);
-        let gpu = turn.open(&mut self.state.gpu)?;
-        let (device, queue) = (gpu.device().clone(), gpu.queue().clone());
-        let texture =
-            uploaded((&device, &queue), (ASCII_ATLAS_WIDTH, ASCII_ATLAS_HEIGHT), TextureFormat::Rgba8, &pixels);
-        self.state.watch.uploaded(pixels.len());
-        let id = self.made(turn, |kept, id, maker| kept.textures.keep(id, maker, texture))?;
+        let (pending, glyphs, images) = prepared;
+        let Ok(images) = turn.put(images) else {
+            return Ok(Reply::Now(GlyphAtlasMade::Refused(GlyphAtlasRefused::Unstored)));
+        };
+        let (maker, serial) = self.kept_for(turn, |kept, maker| {
+            let serial = kept.ids.next();
+            kept.text.pending_atlases.insert(serial, pending);
+            (maker, serial)
+        })?;
+        turn.run(&GenerateGlyphs { glyphs, images }, &Generating::Atlas { serial })?;
+        let (held, later) = turn.hold();
+        self.state.owed.atlases.push((serial, maker, held));
 
-        Ok(AsciiAtlasMade::Made(TextureId { id }))
+        Ok(Reply::Later(later))
     }
 
     /// Lays the text out, logging each character no font has the first time, keeps it, and asks for the glyphs it waits
@@ -927,11 +956,23 @@ impl Renderer {
         Ok(())
     }
 
-    /// Writes the glyphs the job generated into the atlas, logging each that fitted nowhere, and answers each new text
-    /// that now waits on nothing; a job that failed lets its glyphs go, to be asked for again.
+    /// Writes the glyphs the job generated into the shared text atlas or finishes a standalone glyph atlas.
     pub(super) fn handle_glyphs_generated(
         &mut self,
-        (answered, Generating { batch }): (Answered<GlyphsGenerated>, Generating),
+        (answered, generating): (Answered<GlyphsGenerated>, Generating),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        match generating {
+            Generating::Text { batch } => self.finish_text_glyphs(answered, batch, turn),
+            Generating::Atlas { serial } => self.finish_glyph_atlas(answered, serial, turn),
+        }
+    }
+
+    /// Writes a shared text atlas batch and answers waiting `CreateText` asks.
+    fn finish_text_glyphs(
+        &mut self,
+        answered: Answered<GlyphsGenerated>,
+        batch: u64,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let generated = match answered {
@@ -961,6 +1002,68 @@ impl Renderer {
 
         Ok(())
     }
+
+    /// Packs a standalone glyph atlas through [`Atlas`], uploads its immutable `Rgba8` texture, and answers the caller.
+    fn finish_glyph_atlas(
+        &mut self,
+        answered: Answered<GlyphsGenerated>,
+        serial: u64,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(position) = self.state.owed.atlases.iter().position(|(owed, ..)| *owed == serial) else {
+            return Ok(());
+        };
+        let (_, maker, held) = self.state.owed.atlases.swap_remove(position);
+        let pending = turn.open(&mut self.state.kept)?.text.pending_atlases.remove(&serial);
+        let Some(pending) = pending else {
+            return Ok(());
+        };
+        let generated = match answered {
+            Answered::Yes(generated) => generated,
+            Answered::No(why) => {
+                turn.log(Level::Warn, format_args!("glyph atlas was not generated: {why:?}"));
+                turn.answer(held, &GlyphAtlasMade::Refused(GlyphAtlasRefused::GenerationFailed))?;
+                return Ok(());
+            }
+        };
+        let pixels = turn.read(&generated.pixels).to_vec();
+        let fields: Vec<Field> = generated.fields.iter().copied().map(Field::from).collect();
+        let longest = turn.open(&mut self.state.kept)?.longest;
+        let Some(packed) = pack_standalone_atlas(longest, &pending.unique_keys, &fields, &pixels) else {
+            turn.answer(held, &GlyphAtlasMade::Refused(GlyphAtlasRefused::DoesNotFit))?;
+            return Ok(());
+        };
+        let entries = build_glyph_entries(&pending.requested, &packed.atlas);
+        let Ok(encoded_entries) = turn.put(encode_glyph_entries(&entries)) else {
+            turn.answer(held, &GlyphAtlasMade::Refused(GlyphAtlasRefused::Unstored))?;
+            return Ok(());
+        };
+        let gpu = turn.open(&mut self.state.gpu)?;
+        let (device, queue) = (gpu.device().clone(), gpu.queue().clone());
+        let kept = turn.open(&mut self.state.kept)?;
+        if !kept.makers.watches(maker) {
+            return Ok(());
+        }
+        let texture = uploaded((&device, &queue), (packed.width, packed.height), TextureFormat::Rgba8, &packed.rgba);
+        let id = kept.ids.next();
+        kept.textures.keep(id, maker, texture);
+        self.state.watch.uploaded(packed.rgba.len());
+        #[allow(clippy::cast_precision_loss)]
+        let range_pixels = 2.0 * DEFAULT_PADDING as f32;
+        let made = GlyphAtlas {
+            texture: TextureId { id },
+            width: packed.width,
+            height: packed.height,
+            pixels_per_em: BASE_PIXELS_PER_EM,
+            range_pixels,
+            ascender_pixels: pending.ascender_pixels,
+            descender_pixels: pending.descender_pixels,
+            entries: encoded_entries,
+        };
+        turn.answer(held, &GlyphAtlasMade::Made(made))?;
+
+        Ok(())
+    }
 }
 
 /// Logs each character of `unlogged`, which no font has, and which is drawn as its font's missing glyph.
@@ -970,75 +1073,149 @@ fn log_missing(turn: &mut Turn<'_, Renderer>, unlogged: &[char]) {
     }
 }
 
-/// Rasterizes printable ASCII (`32..=126`) of `font` into an `Rgba8` MSDF atlas (`512` × `288` texels).
-pub(super) fn bake_ascii_msdf_atlas(font: &font::Font) -> Vec<u8> {
-    let mut atlas = vec![0u8; (ASCII_ATLAS_WIDTH * ASCII_ATLAS_HEIGHT * 4) as usize];
-    for pixel in atlas.chunks_exact_mut(4) {
-        pixel[3] = 255;
+/// Builds a [`GlyphSource`] for `glyph` of `font`, appending bitmap PNG bytes into `images` when needed.
+pub(super) fn glyph_source(font: &font::Font, glyph: GlyphId, images: &mut Vec<u8>) -> Option<GlyphSource> {
+    match font.drawing(glyph) {
+        Some(Drawing::Outline(outline)) => {
+            Some(GlyphSource::Outline(GlyphOutline::of(outline, font.metrics().units_per_em())))
+        }
+        Some(Drawing::Bitmap(bitmap)) => GlyphBitmap::of(bitmap, images).map(GlyphSource::Bitmap),
+        Some(Drawing::Blank) => Some(GlyphSource::Blank),
+        None => None,
     }
+}
 
-    let metrics = font.metrics();
-    let line = metrics.line_metrics();
-    let pixels_per_unit = metrics.pixels_per_unit(ASCII_ATLAS_EM_PIXELS);
-    let advance_pixels = metrics
-        .glyph('M')
-        .and_then(|glyph| metrics.advance(glyph))
-        .map_or(ASCII_ATLAS_EM_PIXELS * 0.6, |advance| f32::from(advance) * pixels_per_unit);
-    let ascender_pixels = f32::from(line.ascender) * pixels_per_unit;
-    let descender_pixels = f32::from(line.descender) * pixels_per_unit;
-    let line_span = (ascender_pixels - descender_pixels).max(1.0);
-    #[allow(clippy::cast_precision_loss)]
-    let top_pad = ((ASCII_ATLAS_CELL_HEIGHT as f32 - line_span) * 0.5).max(0.0);
-    #[allow(clippy::cast_precision_loss)]
-    let left_pad = ((ASCII_ATLAS_CELL_WIDTH as f32 - advance_pixels) * 0.5).max(0.0);
-    let baseline_y = top_pad + ascender_pixels;
+/// Resolves every character of `chars` against `typeface` (trying `own` then `fallbacks`, then `.notdef`) and builds
+/// the deduplicated [`GlyphSource`] batch for [`GenerateGlyphs`].
+fn prepare_standalone_atlas(typeface: &Typeface, chars: &[char]) -> (PendingAtlas, Vec<GlyphSource>, Vec<u8>) {
+    let own_metrics = typeface.own.font.metrics();
+    let line = own_metrics.line_metrics();
+    let own_scale = own_metrics.pixels_per_unit(BASE_PIXELS_PER_EM);
+    let ascender_pixels = f32::from(line.ascender) * own_scale;
+    let descender_pixels = f32::from(line.descender) * own_scale;
 
-    for code in 33u8..=126u8 {
-        let Some(glyph_id) = metrics.glyph(char::from(code)) else {
-            continue;
-        };
-        let Some(msdf) = font.msdf(glyph_id, ASCII_ATLAS_EM_PIXELS, ASCII_ATLAS_PADDING) else {
-            continue;
-        };
-        let slot = u32::from(code - 32);
-        let cell_x = (slot % ASCII_ATLAS_COLUMNS) * ASCII_ATLAS_CELL_WIDTH;
-        let cell_y = (slot / ASCII_ATLAS_COLUMNS) * ASCII_ATLAS_CELL_HEIGHT;
+    let mut unique_keys = Vec::new();
+    let mut seen = HashSet::new();
+    let mut glyphs = Vec::new();
+    let mut images = Vec::new();
+    let mut requested = Vec::with_capacity(chars.len());
 
-        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-        let origin_x = (left_pad + msdf.left as f32).round() as i32;
-        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-        let origin_y = (baseline_y - msdf.top as f32).round() as i32;
+    for &character in chars {
+        let (resolved, glyph) = resolve_char_in_typeface(typeface, character);
+        let metrics = resolved.font.metrics();
+        let scale = metrics.pixels_per_unit(BASE_PIXELS_PER_EM);
+        let advance_pixels = metrics.advance(glyph).map_or(0.0, |advance| f32::from(advance) * scale);
+        let key = GlyphKey { font: resolved.key, glyph };
+        requested.push(RequestedChar { key, advance_pixels });
 
-        #[allow(clippy::cast_possible_wrap)]
-        let msdf_height = msdf.height as i32;
-        #[allow(clippy::cast_possible_wrap)]
-        let msdf_width = msdf.width as i32;
-        #[allow(clippy::cast_possible_wrap)]
-        let cell_height = ASCII_ATLAS_CELL_HEIGHT as i32;
-        #[allow(clippy::cast_possible_wrap)]
-        let cell_width = ASCII_ATLAS_CELL_WIDTH as i32;
-
-        for sy in 0..msdf_height {
-            let dy = origin_y + sy;
-            if dy < 0 || dy >= cell_height {
-                continue;
-            }
-            for sx in 0..msdf_width {
-                let dx = origin_x + sx;
-                if dx < 0 || dx >= cell_width {
-                    continue;
-                }
-                #[allow(clippy::cast_sign_loss)]
-                let src = ((sy as u32 * msdf.width + sx as u32) * 3) as usize;
-                #[allow(clippy::cast_sign_loss)]
-                let dst = (((cell_y + dy as u32) * ASCII_ATLAS_WIDTH + (cell_x + dx as u32)) * 4) as usize;
-                atlas[dst] = msdf.pixels[src];
-                atlas[dst + 1] = msdf.pixels[src + 1];
-                atlas[dst + 2] = msdf.pixels[src + 2];
-                atlas[dst + 3] = 255;
-            }
+        if seen.insert(key) {
+            let source = glyph_source(&resolved.font, glyph, &mut images).unwrap_or(GlyphSource::Blank);
+            unique_keys.push(key);
+            glyphs.push(source);
         }
     }
 
-    atlas
+    let pending = PendingAtlas { ascender_pixels, descender_pixels, unique_keys, requested };
+
+    (pending, glyphs, images)
+}
+
+/// Resolves `character` against `typeface.own` first, then each fallback in order, defaulting to `.notdef`.
+fn resolve_char_in_typeface(typeface: &Typeface, character: char) -> (&KeptFace, GlyphId) {
+    if let Some(glyph) = typeface.own.font.metrics().glyph(character) {
+        return (&typeface.own, glyph);
+    }
+    for fallback in &typeface.fallbacks {
+        if let Some(glyph) = fallback.font.metrics().glyph(character) {
+            return (fallback, glyph);
+        }
+    }
+
+    (&typeface.own, GlyphId(0))
+}
+
+/// Packs generated `keys`, `fields`, and contiguous `Rgba8` `pixels` into a fresh [`Atlas`] bounded by `most` and
+/// blits all placed glyph fields into one tight `Rgba8` texture buffer. Returns `None` if any glyph did not fit.
+pub(super) fn pack_standalone_atlas(
+    most: u32,
+    keys: &[GlyphKey],
+    fields: &[Field],
+    pixels: &[u8],
+) -> Option<PackedAtlas> {
+    let mut texels: HashMap<GlyphKey, Range<usize>> = HashMap::with_capacity(keys.len());
+    let mut cursor = 0usize;
+    for (key, field) in keys.iter().zip(fields) {
+        let end = cursor + field.width as usize * field.height as usize * 4;
+        texels.insert(*key, cursor..end);
+        cursor = end;
+    }
+
+    let incoming: Vec<(GlyphKey, Field)> = keys.iter().copied().zip(fields.iter().copied()).collect();
+    let mut atlas = Atlas::new(most);
+    let empty_drawn = HashMap::new();
+    let added = atlas.add(&incoming, &empty_drawn, 0);
+    if !added.unfit.is_empty() {
+        return None;
+    }
+
+    let width = atlas.side().max(1);
+    let used_height = added.placed.iter().map(|(_, slot)| slot.y + slot.field.height).max().unwrap_or(1).max(1);
+    let mut rgba = vec![0u8; (width * used_height * 4) as usize];
+    for pixel in rgba.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+
+    for (key, slot) in &added.placed {
+        if slot.field.is_empty() {
+            continue;
+        }
+        let Some(range) = texels.get(key) else {
+            continue;
+        };
+        let src = &pixels[range.clone()];
+        let row_bytes = slot.field.width as usize * 4;
+        for row in 0..slot.field.height as usize {
+            let src_start = row * row_bytes;
+            let dst_start = (((slot.y as usize + row) * width as usize) + slot.x as usize) * 4;
+            rgba[dst_start..dst_start + row_bytes].copy_from_slice(&src[src_start..src_start + row_bytes]);
+        }
+    }
+
+    Some(PackedAtlas { width, height: used_height, rgba, atlas })
+}
+
+/// Builds the [`GlyphEntry`] list matching `requested` character order from the packed `atlas`.
+fn build_glyph_entries(requested: &[RequestedChar], atlas: &Atlas) -> Vec<GlyphEntry> {
+    requested
+        .iter()
+        .map(|item| {
+            let Some(slot) = atlas.slot(item.key) else {
+                return GlyphEntry {
+                    x: 0,
+                    y: 0,
+                    width: 0,
+                    height: 0,
+                    left: 0,
+                    top: 0,
+                    advance_pixels: item.advance_pixels,
+                    ink: GlyphInk::Field,
+                };
+            };
+            let ink = match slot.field.ink {
+                Ink::Field => GlyphInk::Field,
+                Ink::Colour => GlyphInk::Colour,
+            };
+
+            GlyphEntry {
+                x: slot.x,
+                y: slot.y,
+                width: slot.field.width,
+                height: slot.field.height,
+                left: slot.field.left,
+                top: slot.field.top,
+                advance_pixels: item.advance_pixels,
+                ink,
+            }
+        })
+        .collect()
 }

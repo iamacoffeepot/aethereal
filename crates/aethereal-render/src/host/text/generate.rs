@@ -97,11 +97,13 @@ pub enum Ink {
     Colour,
 }
 
-/// What the render root keeps for a job it ran: which of its batches of glyphs it generates.
+/// What the render root keeps for a glyph-generation job it ran: either a batch for the shared text atlas, or a
+/// standalone glyph atlas requested by an actor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.generating")]
-pub struct Generating {
-    pub batch: u64,
+pub enum Generating {
+    Text { batch: u64 },
+    Atlas { serial: u64 },
 }
 
 /// It computes, on threads for computing, so no `Render` waits on a glyph.
