@@ -57,6 +57,24 @@ use alloc::vec::Vec;
 /// journal::<Owner>();
 /// ```
 ///
+/// A [`Rope`](aethereal_data::Rope) is likewise for mutable/growing actor state and never crosses `Journaled`
+/// (ADR-0062):
+///
+/// ```compile_fail,E0277
+/// use aethereal_data::{Encode, Plain, Rope};
+/// use aethereal_mobius_journal::Journaled;
+///
+/// #[derive(Plain)]
+/// #[kind(name = "aether.doc.stream_entry")]
+/// struct StreamEntry {
+///     body: Rope,
+/// }
+///
+/// fn journal<K: Encode<Journaled>>() {}
+///
+/// journal::<StreamEntry>();
+/// ```
+///
 /// The same text as a [`Str`](aethereal_data::Str) crosses:
 ///
 /// ```

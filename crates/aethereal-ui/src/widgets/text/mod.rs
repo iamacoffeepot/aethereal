@@ -16,7 +16,7 @@ use super::rich::Flow;
 use crate::fonts::{Measuring, Unmeasured};
 use crate::style::Style;
 use crate::widget::{Arrange, Draws, Laid, Offer, Offered, Reads, Stateless, TextDraw, Widget};
-use aethereal_data::Str;
+use aethereal_data::{Rope, Str};
 use aethereal_math::Vec2;
 use aethereal_render::text::{Align, Measured, Outline, Run, Wrap};
 
@@ -214,5 +214,99 @@ pub fn scaled(outline: Outline, scale: f32) -> Outline {
     match outline {
         Outline::None => Outline::None,
         Outline::Of { width, colour } => Outline::Of { width: width * scale, colour },
+    }
+}
+
+/// Chunked retained text ([`Rope`], ADR-0062), drawn in its style's font, size, and colour without flattening.
+///
+/// Each frozen chunk in `text` becomes a [`Run`] sharing its `Arc<str>` storage directly, so raw streaming replies,
+/// logs, and large multi-line views pass a `Rope` into `view!` in O(1) without calling `Str::copy_str`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RopeText {
+    pub text: Rope,
+}
+
+impl RopeText {
+    /// The chunked text `text`.
+    #[must_use]
+    pub const fn new(text: Rope) -> Self {
+        Self { text }
+    }
+
+    /// Its runs: one run per chunk in the style's colour, sharing every frozen chunk's storage with zero flatten.
+    #[must_use]
+    pub fn runs(&self, style: &Style) -> Vec<Run> {
+        self.text.strs().map(|chunk| Run::new(chunk, style.colour)).collect()
+    }
+}
+
+impl Widget for RopeText {
+    type State = Stateless;
+
+    fn arrange(&self) -> Arrange {
+        Arrange::Leaf
+    }
+
+    fn measure(&self, style: &Style, measuring: &mut Measuring<'_>, offer: Offer) -> Vec2 {
+        let pad = rim(style, measuring.scale()) * 2.0;
+        let width = match offer.width {
+            Offered::Exactly(width) | Offered::AtMost(width) => Width::Within(width - pad),
+            Offered::MinContent => Width::Narrowest,
+            Offered::MaxContent => Width::Unbounded,
+        };
+        let runs = self.runs(style);
+        let Ok((measured, _)) = fitted(&runs, style, measuring, width, style.text_flow) else {
+            return Vec2::ZERO;
+        };
+
+        Vec2::new((measured.width + pad).ceil(), (measured.height + pad).ceil())
+    }
+
+    fn least(&self, style: &Style, measuring: &mut Measuring<'_>) -> Vec2 {
+        let scale = measuring.scale();
+        let pad = rim(style, scale) * 2.0;
+        let Ok(line) = measuring.line(style.font, style.font_size * scale) else {
+            return Vec2::ZERO;
+        };
+
+        Vec2::new(0.0, (line + pad).ceil())
+    }
+
+    fn draw(&self, _: &Stateless, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
+        let runs = self.runs(style);
+        read::highlight(&runs, style.text_flow, (style, laid), draws);
+        let pad = rim(style, laid.scale);
+        let width = pad.mul_add(-2.0, laid.content.width());
+        let Ok((measured, wrap)) = fitted(&runs, style, draws.measuring(), Width::Within(width), style.text_flow)
+        else {
+            return;
+        };
+        let set = match wrap {
+            Wrap::None => measured.width,
+            Wrap::At { width } | Wrap::BreakWord { width } => width,
+        };
+        let shift = match style.text_align {
+            Align::Left => 0.0,
+            Align::Centre => (width - set) / 2.0,
+            Align::Right => width - set,
+        };
+        draws.text(TextDraw {
+            at: laid.content.min + Vec2::new(pad + shift, pad),
+            clip: laid.clip.intersection(laid.content),
+            font: style.font,
+            size: style.font_size * laid.scale,
+            wrap,
+            align: style.text_align,
+            outline: scaled(style.outline, laid.scale),
+            runs,
+        });
+    }
+
+    fn reads(&self) -> Reads {
+        Reads::Shown
+    }
+
+    fn read(&self) -> String {
+        self.text.to_string()
     }
 }
