@@ -10,17 +10,21 @@ mod state;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod stress_tests;
 mod styles;
+mod thread;
+mod tool_group;
 mod view;
 
 pub use aethereal_bloomery_views::{DeskRequested, PickPin, Stroke, format_attachment_badge};
 pub use canvas::{DockAnchor, InspectTarget, ToolMode, dock_gutters};
 pub use live::{DeskAppend, DeskCaptureTool, DeskHead, DeskLink, DeskQuery, DeskStageMedia};
 pub use state::{Activity, DeskState, Placement, Submission, Visibility};
+pub use thread::{ChatMessage, ChatRole, Thread};
+pub use tool_group::{ToolGroup, ToolStatus};
 
 use aethereal_actor::{
     Answered, Anywhere, Beginning, Fault, Portability, Portable, TakeOverError, Tick, Turn, Upgrade, Upgrades, actor,
 };
-use aethereal_data::{Bound, Plain, text};
+use aethereal_data::{Bound, text};
 use aethereal_lattice::icons::Icon;
 use aethereal_lattice::palette::{Ink, Opacity, Palette, Surface, Theme};
 use aethereal_math::Vec2;
@@ -36,31 +40,28 @@ use aethereal_ui::pixels::Pixels;
 use aethereal_ui::prelude::*;
 use aethereal_ui::{First, ItemKey, Segment};
 use aethereal_window::WindowId;
+use core::f32::consts::TAU;
 use core::time::Duration;
 pub use view::DeskNode;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
-/// Who authored one turn in the conversation column above the composer bar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.chat_role")]
-pub enum ChatRole {
-    User,
-    Partner,
+/// View projection for one of the thinking row's pulsing dots.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ThinkingDot {
+    pub place: u64,
+    pub colour: Colour,
 }
 
-/// One persisted turn in the scrollable conversation column above the bar.
-#[derive(Debug, Clone, PartialEq, Plain)]
-#[kind(name = "bloomery.chat_message")]
-pub struct ChatMessage {
-    pub id: u64,
-    pub role: ChatRole,
-    /// Single source of truth for this bubble's Markdown blocks and chunked raw [`Rope`] (`Shape::String`).
-    pub text: Document,
-    pub attachments: Str,
-    /// Unix timestamp in whole seconds when this turn was recorded (from `turn.wall_time()`).
-    pub sent_wall_secs: u64,
+/// View projection for one call's row inside an open tool group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCallItem {
+    /// Its place among its group's calls, keying its row.
+    pub place: u64,
+    pub tool: Str,
+    pub status: ToolStatus,
+    pub word: Str,
 }
 
 /// View projection for one rendered chat row inside `view!`.
@@ -77,6 +78,16 @@ pub struct ChatItem {
     pub has_attachments: bool,
     pub time_ago: Str,
     pub exact_time: Str,
+    /// Whether it is prose in a bubble: the person's turn or the agent's.
+    pub is_prose: bool,
+    /// Whether it is a collapsible group of the agent's tool calls.
+    pub is_tools: bool,
+    /// Whether it is a muted note the desk added itself.
+    pub is_note: bool,
+    /// Whether a tool group's list of calls shows.
+    pub tools_open: bool,
+    pub tools_title: Str,
+    pub calls: Vec<ToolCallItem>,
 }
 
 /// Formats a compact human-readable relative age (`just now`, `14s ago`, `3m ago`, `2h ago`, `1d ago`).
@@ -132,6 +143,22 @@ fn format_exact_utc(secs: u64) -> Str {
     text!("{year:04}-{m:02}-{d:02} {hour:02}:{min:02}:{sec:02} UTC")
 }
 
+/// One wave of the thinking row's three dots.
+const THINKING_PULSE_NANOS: u64 = 1_200_000_000;
+
+/// The rows of an open tool group's calls.
+fn tool_call_items(group: &ToolGroup) -> Vec<ToolCallItem> {
+    (0..)
+        .zip(group.calls())
+        .map(|(place, call)| ToolCallItem {
+            place,
+            tool: call.tool().clone(),
+            status: call.status(),
+            word: Str::from_static(call.status().word()),
+        })
+        .collect()
+}
+
 /// Fast, unobtrusive tooltip hover delay.
 const TIP_DELAY: Duration = Duration::from_millis(320);
 
@@ -164,12 +191,10 @@ pub struct Desk {
     sent_attachments: Str,
     /// `true` = raw Markdown editing (`TextInput`); `false` = live rendered Markdown preview (`Markdown`).
     markdown_raw: bool,
-    /// Conversation turns rendered in the scrollable column above the bar.
-    messages: Vec<ChatMessage>,
+    /// The conversation rendered in the scrollable column above the bar.
+    thread: Thread,
     /// Incrementally parsed Markdown preview of the active composer draft.
     draft_doc: Document,
-    /// Next monotonic message id.
-    next_msg: u64,
     /// Whether the scrollable chat column above the bar is currently expanded.
     chat_open: bool,
     /// `false` = rendered Markdown in chat bubbles (default); `true` = raw Markdown source.
@@ -340,7 +365,7 @@ impl Desk {
     }
 
     fn shows_chat(&self) -> bool {
-        self.state.placement() == Placement::Docked && !self.messages.is_empty()
+        self.state.placement() == Placement::Docked && !self.thread.is_empty()
     }
 
     fn shows_chat_scroll(&self) -> bool {
@@ -360,7 +385,7 @@ impl Desk {
         if self.chat_open {
             String::from("Hide chat")
         } else {
-            let n = self.messages.len();
+            let n = self.thread.len();
             if n == 1 {
                 String::from("Show chat (1)")
             } else {
@@ -398,38 +423,72 @@ impl Desk {
         self.chat_items()
     }
 
-    /// Returns the most recent partner message bubble (normally the last entry in [`Self::messages`]).
-    pub(super) fn active_partner(&self) -> Option<&ChatMessage> {
-        self.messages.iter().rev().find(|msg| msg.role == ChatRole::Partner)
+    /// Whether the thinking row shows: a request is worked on and nothing has come back for it yet.
+    fn shows_thinking(&self) -> bool {
+        self.state.waits() && self.thread.awaits_reply()
     }
 
-    /// Returns a mutable reference to the most recent partner message bubble.
-    pub(super) fn active_partner_mut(&mut self) -> Option<&mut ChatMessage> {
-        self.messages.iter_mut().rev().find(|msg| msg.role == ChatRole::Partner)
+    /// The thinking row's three dots: hanko vermilion whose ink swells and fades in a wave running left to right once
+    /// each [`THINKING_PULSE_NANOS`], so the row reads as working even at a glance.
+    fn thinking_dots(&self) -> Vec<ThinkingDot> {
+        (0..3_u64)
+            .map(|place| {
+                let lag = place * THINKING_PULSE_NANOS / 6;
+                let shifted = self.now_nanos.saturating_add(THINKING_PULSE_NANOS - lag);
+                #[allow(clippy::cast_precision_loss)]
+                let phase = (shifted % THINKING_PULSE_NANOS) as f32 / THINKING_PULSE_NANOS as f32;
+                let swell = 0.5f32.mul_add(-(phase * TAU).cos(), 0.5);
+                let colour = Colour { alpha: 0.75f32.mul_add(swell, 0.25), ..styles::HANKO_VERMILION };
+
+                ThinkingDot { place, colour }
+            })
+            .collect()
+    }
+
+    /// The chevron of a tool group's header: down while its list shows, right while it is folded.
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    fn fold_chevron(&self, open: bool) -> SvgSource {
+        let chevron = if open {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        };
+        chevron.source()
     }
 
     fn chat_items(&self) -> Vec<ChatItem> {
-        let last_partner_id = self.active_partner().map(|msg| msg.id);
-        self.messages
-            .iter()
-            .map(|msg| {
-                let is_user = msg.role == ChatRole::User;
-                let is_partner = !is_user;
-                let swirling = is_partner && self.state.waits() && Some(msg.id) == last_partner_id;
-                ChatItem {
-                    id: msg.id,
-                    is_user,
-                    is_partner,
-                    swirling,
-                    blocks: msg.text.blocks(),
-                    text: msg.text.rope(),
-                    attachments: msg.attachments.clone(),
-                    has_attachments: !msg.attachments.is_empty(),
-                    time_ago: format_time_ago(msg.sent_wall_secs, self.wall_now_secs),
-                    exact_time: format_exact_utc(msg.sent_wall_secs),
-                }
-            })
-            .collect()
+        let reply = self.thread.reply().map(|msg| msg.id);
+        self.thread.messages().iter().map(|msg| self.chat_item(msg, reply)).collect()
+    }
+
+    /// The view of `msg`, whose stamp swirls when it is `reply`, the bubble the agent's prose streams into, while
+    /// Bloomery works.
+    fn chat_item(&self, msg: &ChatMessage, reply: Option<u64>) -> ChatItem {
+        let is_user = msg.role == ChatRole::User;
+        let is_partner = msg.role == ChatRole::Partner;
+        let swirling = is_partner && self.state.waits() && Some(msg.id) == reply;
+        let (tools_open, tools_title, calls) = match &msg.role {
+            ChatRole::Tools(group) => (group.is_expanded(), group.title(), tool_call_items(group)),
+            ChatRole::User | ChatRole::Partner | ChatRole::Note => (false, Str::empty(), Vec::new()),
+        };
+        ChatItem {
+            id: msg.id,
+            is_user,
+            is_partner,
+            swirling,
+            blocks: msg.text.blocks(),
+            text: msg.text.rope(),
+            attachments: msg.attachments.clone(),
+            has_attachments: !msg.attachments.is_empty(),
+            time_ago: format_time_ago(msg.sent_wall_secs, self.wall_now_secs),
+            exact_time: format_exact_utc(msg.sent_wall_secs),
+            is_prose: is_user || is_partner,
+            is_tools: matches!(msg.role, ChatRole::Tools(_)),
+            is_note: msg.role == ChatRole::Note,
+            tools_open,
+            tools_title,
+            calls,
+        }
     }
 
     fn is_markdown_raw(&self) -> bool {
@@ -520,6 +579,8 @@ impl Desk {
             (DeskNode::ChatMdBelow, "desk/chat_md", "Button", "Toggle chat Markdown render / raw"),
             (DeskNode::ChatHideAbove, "desk/chat_hide", "Button", "Hide / show chat column"),
             (DeskNode::ChatHideBelow, "desk/chat_hide", "Button", "Hide / show chat column"),
+            (DeskNode::Thinking, "desk/thinking", "Row", "Thinking indicator while the agent works"),
+            (DeskNode::ThinkingBelow, "desk/thinking", "Row", "Thinking indicator while the agent works"),
             (DeskNode::Card, "desk/card", "Column", "Composer card"),
             (DeskNode::Grip, "desk/grip", "GripHandle", "Drag to snap bar on flex grid (double-click resets)"),
             (DeskNode::InputWell, "desk/input_well", "Row", "Text input well"),
@@ -556,7 +617,7 @@ impl Desk {
             } else {
                 DeskNode::ChatCol.path()
             };
-            for msg in &self.messages {
+            for msg in self.thread.messages() {
                 let row_path = list_path.child(Segment::Item(ItemKey::new(msg.id)));
                 if msg.role == ChatRole::Partner {
                     let stamp_path = row_path.child(Segment::Place(0));
@@ -576,9 +637,10 @@ impl Desk {
                 if let Some(laid) = self.ui.laid(&bubble_path) {
                     let visible = laid.rect.intersection(laid.clip);
                     if !visible.is_empty() {
-                        let (kind, role_label) = match msg.role {
+                        let (kind, role_label) = match &msg.role {
                             ChatRole::User => ("UserBubble", "User"),
                             ChatRole::Partner => ("PartnerBubble", "Partner"),
+                            ChatRole::Tools(_) | ChatRole::Note => continue,
                         };
                         let preview: String = msg.text.source().chunks().flat_map(str::chars).take(28).collect();
                         let preview = preview.replace('\n', " ");
@@ -682,7 +744,7 @@ impl Desk {
     }
 
     /// Submits the line along with any attached paint strokes and pins, clearing the canvas cleanly and showing the
-    /// sent message + attachment summary beside the swirling Hanko stamp.
+    /// sent message and its attachment summary, with the thinking row beneath it until the agent answers.
     fn submitted(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let attachments = self.format_attachments();
         // Allow sending pure visual markup even if the text box is blank!
@@ -694,30 +756,14 @@ impl Desk {
         if self.state.submit() == Submission::Asked {
             let now_secs = turn.wall_time().secs();
             self.wall_now_secs = now_secs;
-            let user_id = self.next_msg.max(1);
-            let partner_id = user_id.saturating_add(1);
-            self.next_msg = partner_id.saturating_add(1);
             self.draft_doc = Document::default();
-            self.messages.push(ChatMessage {
-                id: user_id,
-                role: ChatRole::User,
-                text: Document::from_rope(Rope::from_str_chunk(sent_text.clone())),
-                attachments: attachments.clone(),
-                sent_wall_secs: now_secs,
-            });
+            let user_id = self.thread.asked(sent_text.clone(), attachments.clone(), now_secs);
             let requested = DeskRequested {
                 text: sent_text,
                 strokes: self.strokes.clone(),
                 pins: self.pins.clone(),
                 media: Vec::new(),
             };
-            self.messages.push(ChatMessage {
-                id: partner_id,
-                role: ChatRole::Partner,
-                text: Document::default(),
-                attachments: Str::empty(),
-                sent_wall_secs: now_secs,
-            });
             self.chat_open = true;
             self.sent_attachments = attachments;
             self.tool = ToolMode::None;
@@ -838,6 +884,11 @@ impl Desk {
     fn toggle_chat_markdown(&mut self) {
         self.chat_markdown_raw = !self.chat_markdown_raw;
         self.settle_focus();
+    }
+
+    /// Opens or folds the tool group `id`, while its turn runs or after.
+    fn toggle_tools(&mut self, id: u64) {
+        self.thread.toggle_tools(id);
     }
 
     fn toggle_chat(&mut self) {
@@ -1013,9 +1064,8 @@ impl Desk {
             next_pin: 1,
             sent_attachments: Str::empty(),
             markdown_raw: true,
-            messages: Vec::new(),
+            thread: Thread::default(),
             draft_doc: Document::default(),
-            next_msg: 1,
             chat_open: true,
             chat_markdown_raw: false,
             anchor: DockAnchor::BottomCenter,
@@ -1123,7 +1173,7 @@ impl Upgrades for Desk {
         };
 
         let state = old.form.state.ok().flatten().unwrap_or_default();
-        let messages: Vec<ChatMessage> = old.form.messages.ok().flatten().unwrap_or_default();
+        let thread = old.form.thread.ok().flatten().unwrap_or_default();
         let draft_doc = old.form.draft_doc.ok().flatten().unwrap_or_else(|| Document::new(state.draft()));
 
         Ok(Self {
@@ -1141,9 +1191,8 @@ impl Upgrades for Desk {
             next_pin: old.form.next_pin.ok().flatten().unwrap_or(1),
             sent_attachments: old.form.sent_attachments.ok().flatten().unwrap_or_default(),
             markdown_raw: old.form.markdown_raw.ok().flatten().unwrap_or(true),
-            messages,
+            thread,
             draft_doc,
-            next_msg: old.form.next_msg.ok().flatten().unwrap_or(1),
             chat_open: old.form.chat_open.ok().flatten().unwrap_or(true),
             chat_markdown_raw: old.form.chat_markdown_raw.ok().flatten().unwrap_or(false),
             anchor: old.form.anchor.ok().flatten().unwrap_or_default(),

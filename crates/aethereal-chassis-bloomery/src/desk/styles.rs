@@ -1,7 +1,7 @@
 //! The desk's own layouts, coloured from the design system's Bloom palette (ADR-0060).
 
-use super::Placement;
 use super::canvas::{DockAnchor, INKS, dock_gutters};
+use super::{Placement, ToolStatus};
 use aethereal_lattice::palette::{Ink, Palette, Surface};
 use aethereal_lattice::styles::{gap, mono, pad, prose as lattice_prose, surfaced};
 use aethereal_math::Vec2;
@@ -39,6 +39,16 @@ pub const STAMP_PLUM: Colour = PLUM_ACTIVE;
 pub const HERO_STAMP: f32 = 58.0;
 /// The mini stamp's side, beside the partner's turns and in the folded pill.
 pub const MINI_STAMP: f32 = 26.0;
+/// The thinking row's stamp side: larger than a reply's, so the working seal reads at a glance.
+pub const THINKING_STAMP: f32 = 34.0;
+/// Sakura-washed paper (`#f6e6e6`) behind the thinking row's words, warmer than a reply bubble so the wait stands apart.
+const THINKING_WASH: Colour = Colour::opaque(0.922, 0.791, 0.791);
+/// Sage ink (`#5f8a62`) for a call that completed.
+const CALL_DONE: Colour = Colour::opaque(0.114, 0.254, 0.122);
+/// Warm amber ink (`#c98a2b`) for a call still running.
+const CALL_RUNNING: Colour = Colour::opaque(0.584, 0.254, 0.025);
+/// The indent of a tool group or a note, so it lines up with the reply bubbles beside their stamps.
+const ASIDE_INDENT: f32 = MINI_STAMP + 8.0;
 /// Subtle warm-iron drop halo behind floating surfaces so they lift unmistakably off the soft stone ground.
 const HALO_OPACITY: f32 = 0.20;
 
@@ -473,6 +483,104 @@ aethereal_ui::style! {
     /// Hero cherry blossom emblem slot (`58×58`).
     pub hero_blossom { width: Length::Pixels(HERO_STAMP), height: Length::Pixels(HERO_STAMP), shrink: 0.0 }
 
+    /// The thinking row: its large swirling stamp beside the bubble of pulsing dots and words, laid like a reply.
+    pub thinking_row {
+        width: Length::Share(1.0),
+        gap: gap(10.0, 0.0),
+        align_items: Alignment::Center,
+        padding: pad(2.0, 10.0, 4.0, 2.0),
+        shrink: 0.0,
+    }
+
+    /// The thinking row's stamp slot (`34×34`).
+    pub thinking_blossom { width: Length::Pixels(THINKING_STAMP), height: Length::Pixels(THINKING_STAMP), shrink: 0.0 }
+
+    /// The thinking row's bubble: sakura-washed paper edged in rose, sized to read at a glance.
+    pub thinking_bubble(p: &Palette) {
+        min_width: Length::Pixels(176.0),
+        min_height: Length::Pixels(42.0),
+        radius: 14.0,
+        background: THINKING_WASH,
+        border: Border { width: 1.5, colour: SAKURA_ROSE },
+        padding: pad(16.0, 18.0, 10.0, 10.0),
+        gap: gap(7.0, 0.0),
+        align_items: Alignment::Center,
+        colour: p.ink(Ink::Text),
+        shrink: 0.0,
+    }
+
+    /// One of the thinking row's three dots, inked `ink` as its pulse stands.
+    pub thinking_dot(ink: Colour) {
+        width: Length::Pixels(8.0),
+        height: Length::Pixels(8.0),
+        radius: 4.0,
+        background: ink,
+        shrink: 0.0,
+    }
+
+    /// The thinking row's three dots, close together.
+    pub thinking_dots { gap: gap(5.0, 0.0), align_items: Alignment::Center, shrink: 0.0 }
+
+    /// The thinking row's words, in the reply's own body size and ink.
+    pub thinking_text {
+        font: Font::Sans,
+        font_size: 13.5,
+        colour: INPUT_INK,
+        padding: pad(4.0, 0.0, 0.0, 0.0),
+        shrink: 0.0,
+    }
+
+    /// The slot of a tool group or a note, indented to line up with the reply bubbles.
+    pub aside_slot(card_w: f32) {
+        max_width: Length::Pixels((card_w - 56.0).max(180.0)),
+        padding: pad(ASIDE_INDENT, 0.0, 0.0, 0.0),
+        align_items: Alignment::Start,
+        shrink: 1.0,
+    }
+
+    /// A group of the agent's tool calls: a quiet sheet beneath the reply bubbles' porcelain.
+    pub tool_group(p: &Palette): surfaced(p, Surface::Sheet, Ink::Divider) {
+        radius: 10.0,
+        padding: pad(8.0, 10.0, 5.0, 5.0),
+        gap: gap(0.0, 4.0),
+        align_items: Alignment::Stretch,
+        shrink: 1.0,
+    }
+
+    /// A tool group's header, pressed to open or fold its list: chevron, then its words.
+    pub tool_header {
+        gap: gap(6.0, 0.0),
+        align_items: Alignment::Center,
+        padding: pad(0.0, 4.0, 1.0, 1.0),
+    }
+
+    /// A tool group's header words.
+    pub tool_header_text(p: &Palette): mono(p, Ink::Dim) { font_size: 11.0 }
+
+    /// An open tool group's list of calls.
+    pub tool_list { gap: gap(0.0, 3.0), padding: pad(17.0, 0.0, 0.0, 2.0), align_items: Alignment::Stretch }
+
+    /// One call's row: its status dot, the tool's name, and its status word at the end.
+    pub tool_row { gap: gap(6.0, 0.0), align_items: Alignment::Center }
+
+    /// The dot leading a call's row, inked as the call stands.
+    pub tool_dot(status: ToolStatus) {
+        width: Length::Pixels(6.0),
+        height: Length::Pixels(6.0),
+        radius: 3.0,
+        background: call_ink(status),
+        shrink: 0.0,
+    }
+
+    /// The tool's name in a call's row.
+    pub tool_name(p: &Palette): mono(p, Ink::Text) { font_size: 11.0, shrink: 1.0 }
+
+    /// A call's status word, inked as the call stands.
+    pub tool_word(status: ToolStatus) { font: Font::Mono, font_size: 10.0, colour: call_ink(status), shrink: 0.0 }
+
+    /// A muted note the desk adds itself, as a turn that ended with nothing to show.
+    pub note_text(p: &Palette): mono(p, Ink::Dim) { font_size: 11.0, padding: pad(2.0, 0.0, 2.0, 2.0) }
+
     /// Mini cherry blossom emblem slot (`26×26`) above the bar and inside the folded pill.
     pub mini_blossom { width: Length::Pixels(MINI_STAMP), height: Length::Pixels(MINI_STAMP), shrink: 0.0 }
 
@@ -482,6 +590,16 @@ aethereal_ui::style! {
         height: Length::Pixels(side),
         colour: ink,
         shrink: 0.0,
+    }
+}
+
+/// The ink a call standing at `status` is marked in: amber while it runs, sage once done, vermilion when it failed.
+#[must_use]
+pub const fn call_ink(status: ToolStatus) -> Colour {
+    match status {
+        ToolStatus::Running => CALL_RUNNING,
+        ToolStatus::Done => CALL_DONE,
+        ToolStatus::Failed => HANKO_VERMILION,
     }
 }
 

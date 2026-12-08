@@ -126,14 +126,7 @@ fn streaming_long_markdown_reply_keeps_finished_blocks_shared_and_bounded() -> R
     assert!(full_reply.len() > 15_000, "stress reply should exceed 15 KB, got {}", full_reply.len());
 
     let session = SessionId::parse("bloomery-stress-1").expect("valid session id");
-    let partner_id = harness
-        .state(desk)?
-        .messages
-        .iter()
-        .rev()
-        .find(|msg| msg.role == ChatRole::Partner)
-        .expect("partner placeholder message")
-        .id;
+    assert!(harness.state(desk)?.thread.reply().is_none(), "no reply bubble opens before the agent says anything");
 
     // Stream in 64-byte chunks (~250 chunks), stepping the UI periodically as frames arrive.
     let mut prior_finished_block = None;
@@ -163,7 +156,7 @@ fn streaming_long_markdown_reply_keeps_finished_blocks_shared_and_bounded() -> R
         if chunk_index.is_multiple_of(25) || offset == bytes.len() {
             run(&mut harness, 1);
             let state = harness.state(desk)?;
-            let blocks = state.messages.iter().find(|msg| msg.id == partner_id).expect("partner msg").text.blocks();
+            let blocks = state.thread.reply().expect("the streamed reply's bubble").text.blocks();
             if blocks.len() >= 3 {
                 if let Some(ref saved) = prior_finished_block {
                     assert!(
@@ -238,21 +231,21 @@ Checked `module_{turn_index:02}` with digest `{turn_index:064x}`.
     run(&mut harness, 4);
 
     let state = harness.state(desk)?;
-    assert_eq!(state.messages.len(), 80);
-    assert_eq!(state.messages.len(), 80);
+    assert_eq!(state.thread.len(), 80);
 
     // Count how many item keys inside `chat_col` were actually laid out by the virtualized Scroll window.
     let scroll_path = DeskNode::ChatCol.path();
     let laid_items = state
-        .messages
+        .thread
+        .messages()
         .iter()
         .filter(|msg| state.ui.laid(&scroll_path.child(Segment::Item(msg.id.into()))).is_some())
         .count();
     assert!(laid_items > 0, "virtualized scroll must lay out visible chat rows");
     assert!(
-        laid_items < state.messages.len(),
+        laid_items < state.thread.len(),
         "virtualized scroll should lay out only a visible window, not all {} messages (laid {laid_items})",
-        state.messages.len()
+        state.thread.len()
     );
 
     // Scroll up with wheel events over the chat scroll and verify layout settles cleanly.
@@ -338,7 +331,7 @@ fn heavy_composer_input_stays_vertically_bounded_and_caches_markdown_preview() -
     let after = harness.state(desk)?;
     assert!(after.state().draft().is_empty());
     assert!(after.draft_blocks().is_empty());
-    let user_msg: &ChatMessage = after.messages.first().expect("submitted user message");
+    let user_msg: &ChatMessage = after.thread.messages().first().expect("submitted user message");
     assert_eq!(user_msg.role, ChatRole::User);
     assert!(user_msg.text.len() > 10_000);
 
