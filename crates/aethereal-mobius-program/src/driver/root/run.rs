@@ -94,7 +94,8 @@ enum RunState {
     Sleeping { run: Handle<SuspendedRun>, deadline_millis: u64 },
     /// Waiting on a direct `EffectHandler` ask.
     Relaying { run: Handle<SuspendedRun> },
-    /// Terminal batch sent to [`Driver`]; closing next step.
+    /// Terminal batch sent to [`Driver`], or cancelled: it closes, and its bundle and any suspended run are dropped
+    /// with it (ADR-0010).
     Finished,
 }
 
@@ -155,7 +156,7 @@ impl ProgramRun {
 
     #[tell]
     fn cancel(&mut self, _: CancelRun, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.drop_run(turn)?;
+        self.state = RunState::Finished;
         turn.close();
 
         Ok(())
@@ -183,7 +184,6 @@ impl ProgramRun {
             return Ok(());
         };
         if let Answered::No(why) = answered {
-            let _dropped = turn.give(run)?;
             let detail = text!("the run's sleep did not end: {why:?}");
             return self.finish_fault(FaultReason::Failed, detail, turn);
         }
@@ -209,7 +209,6 @@ impl ProgramRun {
         let (reason, detail) = match answered {
             Answered::Yes(EffectHandled::Replied { reply }) => {
                 let Ok(effect_result) = unpack::<EffectResult>(turn.read(&reply)) else {
-                    let _dropped = turn.give(run)?;
                     return self.finish_fault(FaultReason::Failed, text!("the effect's reply does not read"), turn);
                 };
                 return self.resume_and_drive(run, ResumeInput::EffectReply(effect_result), turn);
@@ -222,7 +221,6 @@ impl ProgramRun {
             }
             Answered::No(why) => (FaultReason::Failed, text!("the capability's handler did not answer: {why:?}")),
         };
-        let _dropped = turn.give(run)?;
 
         self.finish_fault(reason, detail, turn)
     }
@@ -311,11 +309,9 @@ impl ProgramRun {
             }
             Answered::Yes(ArtifactRead::Found { .. } | ArtifactRead::Missing) => ReadSlot::Missing,
             Answered::Yes(ArtifactRead::Corrupt) => {
-                self.drop_run(turn)?;
                 return self.finish_fault(FaultReason::Failed, text!("an artifact the run reads is corrupt"), turn);
             }
             Answered::Yes(ArtifactRead::Failed) => {
-                self.drop_run(turn)?;
                 return self.finish_fault(
                     FaultReason::Failed,
                     text!("an artifact the run reads could not be read"),
@@ -323,7 +319,6 @@ impl ProgramRun {
                 );
             }
             Answered::No(why) => {
-                self.drop_run(turn)?;
                 let detail = text!("an artifact the run reads could not be read: {why:?}");
                 return self.finish_fault(FaultReason::Failed, detail, turn);
             }
@@ -373,11 +368,9 @@ impl ProgramRun {
                     None => return self.handle_effect(run, &call, turn),
                 },
                 InPlaceStep::Done { result, batch } => {
-                    let _dropped = turn.give(run)?;
                     return self.finish_done(result, batch, turn);
                 }
                 InPlaceStep::Fault { reason, detail } => {
-                    let _dropped = turn.give(run)?;
                     return self.finish_fault(reason, detail, turn);
                 }
             }
@@ -408,7 +401,6 @@ impl ProgramRun {
             return self.resume_and_drive(run, ResumeInput::Artifacts(Vec::new()), turn);
         }
         let Ok(total) = u32::try_from(targets.len()) else {
-            let _dropped = turn.give(run)?;
             return self.finish_fault(FaultReason::Failed, text!("the run asked to read too many artifacts"), turn);
         };
         let initial = total.min(MOST_INFLIGHT_READS);
@@ -430,11 +422,9 @@ impl ProgramRun {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         if self.declared.mode == Mode::Pure {
-            let _dropped = turn.give(run)?;
             return self.finish_fault(FaultReason::DisallowedEffect, text!("a pure program asked for an effect"), turn);
         }
         if !self.declared.effects.contains(&call.kind_key) {
-            let _dropped = turn.give(run)?;
             let detail = text!("the program did not declare the effect of kind {:?}", call.kind_key);
             return self.finish_fault(FaultReason::DisallowedEffect, detail, turn);
         }
@@ -453,12 +443,10 @@ impl ProgramRun {
             }
             EffectAsk::Capability { kind_id } if !is_clock(kind_id) => {
                 let Some(&handler) = self.capabilities.get(&kind_id) else {
-                    let _dropped = turn.give(run)?;
                     let detail = text!("no capability serves the effect of kind {:?}", call.kind_key);
                     return self.finish_fault(FaultReason::DisallowedEffect, detail, turn);
                 };
                 let Ok(call_bytes) = turn.put(to_bytes(call)?) else {
-                    let _dropped = turn.give(run)?;
                     return Err(Fault::new(&Unput)?);
                 };
                 turn.to(handler).ask(&HandleEffect { call: call_bytes }, &RunRelaying)?;
@@ -466,12 +454,10 @@ impl ProgramRun {
                 Ok(())
             }
             EffectAsk::Capability { .. } => {
-                let _dropped = turn.give(run)?;
                 let detail = text!("no capability serves the effect of kind {:?}", call.kind_key);
                 self.finish_fault(FaultReason::DisallowedEffect, detail, turn)
             }
             EffectAsk::Unreadable => {
-                let _dropped = turn.give(run)?;
                 self.finish_fault(FaultReason::Failed, text!("the run's clock effect does not read"), turn)
             }
         }
@@ -521,16 +507,6 @@ impl ProgramRun {
         self.state = RunState::Finished;
         turn.to(turn.parent()).send(&RunFinished { request: self.request, batch, outcome })?;
         turn.close();
-
-        Ok(())
-    }
-
-    fn drop_run(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let run = match mem::replace(&mut self.state, RunState::Finished) {
-            RunState::Reading { run, .. } | RunState::Sleeping { run, .. } | RunState::Relaying { run } => run,
-            RunState::LoadingInput | RunState::Finished => return Ok(()),
-        };
-        let _dropped = turn.give(run)?;
 
         Ok(())
     }

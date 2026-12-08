@@ -4,7 +4,6 @@ use super::*;
 use crate::{BundleManifest, ReadError, read_manifest};
 use aethereal_actor::{Entry as Logged, Table, path};
 use aethereal_mobius_journal::{ArtifactRead, ReadArtifact, ReadSchema, SchemaRead};
-use core::any;
 
 /// The one fault `entries` hold, caused by the request at `request`.
 fn the_fault(entries: &[Entry], request: u64) -> crate::Fault {
@@ -23,6 +22,29 @@ fn fault_of(vault: Shared, batch: &Batch) -> Result<crate::Fault, Unheard> {
     settle(&mut harness);
 
     Ok(the_fault(&log(&mut harness)?, 1))
+}
+
+/// The names of the resources logged as dropped by each [`ProgramRun`] that turned since the engine began recording
+/// turns, as of the last step: what each gave and no mail carried, or was handed and did not take (ADR-0010).
+fn dropped_by_runs(harness: &mut Harness<Desk>) -> Vec<String> {
+    let engine = Steps::engine(harness.host());
+    let mut seats: Vec<_> = engine
+        .take_turned()
+        .into_iter()
+        .filter(|turned| *turned.path.last().kind() == ProgramRun::NAME)
+        .map(|turned| turned.actor)
+        .collect();
+    seats.sort_by_key(|seated| (seated.seat.number(), seated.id.bits()));
+    seats.dedup();
+
+    seats
+        .into_iter()
+        .flat_map(|seated| engine.log(seated))
+        .filter_map(|entry| match entry {
+            Logged::Dropped(name) => Some(name.to_string()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// A batch staging the bundle, the numbers `values`, and the numbers' list, and requesting `SumAll` on the list: their
@@ -44,8 +66,10 @@ fn summing(values: &[u32]) -> (Batch, Vec<Ref<Number>>) {
 #[test]
 fn a_request_commits_its_runs_transition_with_what_it_staged_caused_by_the_request() -> Result<(), Unheard> {
     // Catches a transition not caused by its request, a result whose artifacts or kinds' schemas are not committed with
-    // it, and reads answered out of order or not at all.
+    // it, reads answered out of order or not at all, and a run that lets go of its suspended run by giving it to no
+    // mail, which the engine drops and logs as lost, where closing drops what it holds with no record (ADR-0010).
     let mut harness = fresh()?;
+    Steps::engine(harness.host()).record_turns();
     let (batch, refs) = summing(&[1, 2]);
     commit(&mut harness, &batch)?;
     settle(&mut harness);
@@ -60,6 +84,7 @@ fn a_request_commits_its_runs_transition_with_what_it_staged_caused_by_the_reque
     let schema = harness.ask(journal, &ReadSchema { kind_id: KindId::of::<Sum>() })?;
     assert!(matches!(harness.answer(artifact)?, Answered::Yes(ArtifactRead::Found { .. })));
     assert_eq!(harness.answer(schema)?, Answered::Yes(SchemaRead::Found(KindSchema::of::<Sum>())));
+    assert_eq!(dropped_by_runs(&mut harness), Vec::<String>::new());
 
     Ok(())
 }
@@ -204,35 +229,18 @@ fn an_output_that_breaks_what_a_programs_must_hold_to_commits_as_a_fault() -> Re
 
 #[test]
 fn a_run_that_asks_for_an_effect_is_let_go_and_fails() -> Result<(), Unheard> {
-    // Catches a suspended run kept alive after its effect is refused, or a ProgramRun child left running after fault.
+    // Catches a suspended run kept alive after its effect is refused, a ProgramRun child left running after fault, and
+    // a run let go of by giving it to no mail, which the engine drops and logs as lost (ADR-0010).
     let mut harness = fresh()?;
+    Steps::engine(harness.host()).record_turns();
     commit(&mut harness, &requesting::<Effect>(&bundle(), 1).0)?;
-    let run_path = path::<ProgramRun>(1);
-    let mut seated = None;
-    for _ in 0..64 {
-        harness.step();
-        if seated.is_none() {
-            seated = Table::resolve(Steps::engine(harness.host()).table(), run_path.names());
-        }
-    }
     settle(&mut harness);
 
     assert_eq!(the_fault(&log(&mut harness)?, 1).reason, FaultReason::DisallowedEffect);
+    let run_path = path::<ProgramRun>(1);
     let engine = Steps::engine(harness.host());
     assert!(Table::resolve(engine.table(), run_path.names()).is_none(), "ProgramRun closes after faulting");
-    if let Some(run_seat) = seated {
-        let dropped: Vec<String> = engine
-            .log(run_seat)
-            .filter_map(|entry| match entry {
-                Logged::Dropped(name) => Some(name.to_string()),
-                _ => None,
-            })
-            .collect();
-        assert!(
-            dropped.iter().any(|name| name == any::type_name::<SuspendedRun>()),
-            "ProgramRun drops SuspendedRun when refusing an effect, saw {dropped:?}"
-        );
-    }
+    assert_eq!(dropped_by_runs(&mut harness), Vec::<String>::new());
 
     Ok(())
 }
