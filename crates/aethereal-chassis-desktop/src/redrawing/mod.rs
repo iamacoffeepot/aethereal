@@ -73,6 +73,15 @@ impl Redraw {
         }
     }
 
+    /// The window after a resize discarded any frame held for the prior size: still awaiting the compositor's ask,
+    /// rather than holding a stale frame, so `fifo` pacing stays bound to the display through resize bursts.
+    pub const fn resized(self) -> Self {
+        match self {
+            Self::Drawn { presented_nanos } => Self::Awaiting { presented_nanos },
+            Self::Due | Self::Awaiting { .. } => self,
+        }
+    }
+
     /// What the compositor's ask for the window's next frame does.
     pub const fn asked(self) -> Asked {
         match self {

@@ -66,6 +66,17 @@ pub struct Kept {
     pub composition: Composition,
 }
 
+/// What [`Drawing::acquire`] acquired for the cycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Acquired {
+    /// No window is drawn this cycle.
+    None,
+    /// At least one window was acquired at its existing surface size.
+    Steady,
+    /// At least one window reconfigured its surface for a new size.
+    Resized,
+}
+
 /// Whether a window is shown, as winit last said.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Visible {
@@ -98,6 +109,9 @@ impl Kept {
     /// that frame, and pushes the resize onto its feed, then the mode winit shows it in when that changed.
     pub fn resized(&mut self, width: u32, height: u32) {
         self.surface.resized(width, height);
+        if self.surface.is_resized() {
+            self.redraw = self.redraw.resized();
+        }
         self.native.request_redraw();
         let surface = Surface { width, height, scale: self.native.scale_factor() };
         // Refused only once the window root has gone, and nothing then hears of it.
@@ -255,18 +269,23 @@ impl Drawing {
     /// frame's texture. Presented `fifo`, the renderer's default, a window's frame is drawn one ahead and presented as
     /// the compositor asks for it, which is what paces the frames, and its acquire may wait until the display frees an
     /// image, on the event loop's thread. Presented `uncapped` or `capped`, none waits. Says the budget again first, when the first
-    /// window's display changed or became known (ADR-0053). Answers whether any window is drawn.
-    pub(crate) fn acquire(&mut self) -> bool {
+    /// window's display changed or became known (ADR-0053). Answers whether any window is drawn, and whether any
+    /// reconfigured its surface for a new size.
+    pub(crate) fn acquire(&mut self) -> Acquired {
         self.rebudget();
-        let mut drawn = false;
+        let mut acquired = Acquired::None;
         for opened in &mut self.windows {
             if opened.draws() {
+                let resized = opened.surface.is_resized();
                 opened.surface.acquire();
-                drawn = true;
+                acquired = match (acquired, resized) {
+                    (Acquired::Resized, _) | (_, true) => Acquired::Resized,
+                    _ => Acquired::Steady,
+                };
             }
         }
 
-        drawn
+        acquired
     }
 
     /// After the cycle, at `now` on the chassis's clock: presents each window's frame the renderer drew, once it asks,
