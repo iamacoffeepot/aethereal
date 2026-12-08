@@ -8,6 +8,7 @@
 //! ```
 
 use super::{Body, Inline, Leads, Look, Numbering, Span};
+use crate::math::format_inline;
 use aethereal_data::Str;
 use aethereal_render::text::{Slant, Weight};
 use core::mem;
@@ -19,7 +20,7 @@ use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 pub const MOST_NESTING: usize = 8;
 
 /// What a document's markdown is read with: the tables and strikethrough of GitHub's markdown, beside `CommonMark`.
-const OPTIONS: Options = Options::ENABLE_TABLES.union(Options::ENABLE_STRIKETHROUGH);
+const OPTIONS: Options = Options::ENABLE_TABLES.union(Options::ENABLE_STRIKETHROUGH).union(Options::ENABLE_MATH);
 
 /// A document read: its top-level blocks, each with the byte it starts at in what was read, and whether it defines a
 /// link by reference, which a block before it may use.
@@ -156,6 +157,26 @@ impl Text {
         Slant::Upright
     }
 
+    /// Adds formatted inline math `text` in math italic under `Look::Math`.
+    fn push_math(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let link = self.open_links.last().copied().map_or(Leads::Nowhere, Leads::To);
+        let weight = self.weight();
+        let slant = Slant::Italic;
+        if let Some(last) = self.spans.last_mut()
+            && last.look == Look::Math
+            && last.weight == weight
+            && last.slant == slant
+            && last.link == link
+        {
+            last.text.push_str(text);
+            return;
+        }
+        self.spans.push(Growing { text: String::from(text), look: Look::Math, weight, slant, link });
+    }
+
     /// Adds `text`, as code when `code` says, to the link open innermost.
     fn push(&mut self, text: &str, code: bool) {
         if text.is_empty() {
@@ -247,7 +268,15 @@ impl Reading {
         let nothing_open = self.open.is_empty();
         let unflattened = self.flat == 0;
         let leaf_closed = matches!(self.leaf, Leaf::Closed);
-        let starts = matches!(event, Event::Start(_) | Event::Rule | Event::Html(_) | Event::Text(_));
+        let starts = matches!(
+            event,
+            Event::Start(_)
+                | Event::Rule
+                | Event::Html(_)
+                | Event::Text(_)
+                | Event::InlineMath(_)
+                | Event::DisplayMath(_)
+        );
         if nothing_open && unflattened && leaf_closed && starts {
             self.start = at;
         }
@@ -256,7 +285,8 @@ impl Reading {
             Event::End(end) => self.end_tag(end),
             Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => self.text(&text, false),
             Event::Code(code) => self.text(&code, true),
-            Event::InlineMath(math) | Event::DisplayMath(math) => self.text(&math, true),
+            Event::InlineMath(math) => self.inline_math(&math),
+            Event::DisplayMath(math) => self.display_math(&math),
             Event::SoftBreak => self.text(" ", false),
             Event::HardBreak => self.text("\n", false),
             Event::Rule => self.rule(),
@@ -438,6 +468,43 @@ impl Reading {
         }
     }
 
+    /// An inline LaTeX expression (`$...$`): formatted into Unicode math runs in math italic.
+    fn inline_math(&mut self, tex: &str) {
+        let formatted = format_inline(tex);
+        if formatted.is_empty() {
+            return;
+        }
+        if self.flat > 0 {
+            self.text(formatted.as_str(), false);
+            return;
+        }
+        if matches!(self.leaf, Leaf::Closed) {
+            self.leaf = Leaf::Paragraph(Text::default());
+        }
+        match &mut self.leaf {
+            Leaf::Paragraph(text) | Leaf::Heading { text, .. } | Leaf::Cell(text) => {
+                text.push_math(formatted.as_str());
+            }
+            Leaf::Code { code, .. } => code.push_str(tex),
+            Leaf::Closed => {}
+        }
+    }
+
+    /// A display LaTeX expression (`$$...$$`): flushes any preceding paragraph text and emits a dedicated
+    /// `Body::Math` block so 2D fractions, radicals, and matrices render cleanly.
+    fn display_math(&mut self, tex: &str) {
+        let trimmed = tex.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if self.flat > 0 || matches!(self.leaf, Leaf::Heading { .. } | Leaf::Cell(_) | Leaf::Code { .. }) {
+            self.inline_math(trimmed);
+            return;
+        }
+        self.close_leaf();
+        self.add(Body::Math(Str::copy_str(trimmed)));
+    }
+
     /// Adds a rule: a line of its own in text read flat.
     fn rule(&mut self) {
         if self.flat > 0 {
@@ -570,6 +637,7 @@ fn plain_text(body: &Body) -> Str {
             spans => Str::from_owned(spans.iter().map(|span| span.text.as_str()).collect()),
         },
         Body::Code { code, .. } => code.clone(),
+        Body::Math(tex) => tex.clone(),
         Body::Image { alt, .. } => alt.clone(),
         Body::Rule | Body::List { .. } | Body::Quote(_) | Body::Table { .. } => Str::empty(),
     }

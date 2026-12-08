@@ -283,6 +283,7 @@ fn nesting(body: &Body) -> usize {
             | Body::Code { .. }
             | Body::Table { .. }
             | Body::Rule
+            | Body::Math(_)
             | Body::Image { .. } => {}
         }
     }
@@ -299,7 +300,12 @@ fn texts(body: &Body) -> String {
             Body::Paragraph(inline) => written.extend(inline.spans.iter().map(|span| span.text.as_str())),
             Body::Quote(blocks) => stack.extend(blocks.iter().rev()),
             Body::List { items, .. } => stack.extend(items.iter().flatten().rev()),
-            Body::Heading { .. } | Body::Code { .. } | Body::Table { .. } | Body::Rule | Body::Image { .. } => {}
+            Body::Heading { .. }
+            | Body::Code { .. }
+            | Body::Table { .. }
+            | Body::Rule
+            | Body::Math(_)
+            | Body::Image { .. } => {}
         }
     }
 

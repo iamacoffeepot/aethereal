@@ -129,6 +129,7 @@ mod layout;
 mod literal;
 pub mod markdown;
 mod marks;
+pub mod math;
 mod part;
 mod pin;
 pub mod pixels;
