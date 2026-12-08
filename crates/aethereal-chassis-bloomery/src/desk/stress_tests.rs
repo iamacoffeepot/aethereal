@@ -4,9 +4,9 @@
 use super::{ChatMessage, ChatRole, DeskNode};
 use crate::tests::{Bench, desk_of, program, run, window_of};
 use aethereal_acp::protocol::SessionUpdate;
+use aethereal_bloomery_views::{DeskId, DeskSession};
 use aethereal_data::{Str, text};
 use aethereal_mobius_acp::{AcpStreamEvent, StreamEvent};
-use aethereal_mobius_llm::SessionId;
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_ui::Segment;
 use aethereal_window::{Button, Hearer, KeyEvent, Keyed, Over, Pointed, PointerEvent};
@@ -126,7 +126,7 @@ fn streaming_long_markdown_reply_keeps_finished_blocks_shared_and_bounded() -> R
     let full_reply = build_large_markdown_reply();
     assert!(full_reply.len() > 15_000, "stress reply should exceed 15 KB, got {}", full_reply.len());
 
-    let session = SessionId::parse("bloomery-stress-1").expect("valid session id");
+    let session = DeskSession::first(DeskId(text!("desk"))).id().expect("a desk session's id");
     assert!(harness.state(desk)?.thread.reply().is_none(), "no reply bubble opens before the agent says anything");
 
     // Stream in 64-byte chunks (~250 chunks), stepping the UI periodically as frames arrive.
@@ -201,7 +201,7 @@ fn long_history_thread_virtualizes_chat_scroll_and_handles_wheel_navigation() ->
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
     let window = window_of(&mut harness)?;
-    let session = SessionId::parse("bloomery-history-1").expect("valid session id");
+    let session = DeskSession::first(DeskId(text!("desk"))).id().expect("a desk session's id");
 
     // Submit 40 turns (80 total messages: 40 user + 40 multi-paragraph Markdown partner turns).
     for turn_index in 0..40_u32 {

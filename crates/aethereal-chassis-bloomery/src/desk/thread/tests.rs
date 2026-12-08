@@ -162,9 +162,9 @@ fn the_person_can_fold_a_group_while_it_runs_and_open_it_after_its_turn() {
 }
 
 #[test]
-fn an_update_moves_the_call_its_group_holds_and_a_refused_call_shows_failed() {
-    // Catches each `tool_call_update` added as a call of its own, a `failed` status (how a refused permission ends)
-    // read as anything but failed, and an agent that opens a call with a named update losing it.
+fn an_update_moves_the_call_its_group_holds_and_a_failed_call_shows_failed() {
+    // Catches each `tool_call_update` added as a call of its own, a `failed` status read as anything but failed, and
+    // an agent that opens a call with a named update losing it.
     let mut thread = asked("list it");
     thread.tool_began(text!("call-1"), &named(&text!("list_tree")), ToolStatus::of_acp("pending"), NOW);
     thread.tool_moved(text!("call-1"), &nothing(), Some(ToolStatus::of_acp("completed")), NOW);
@@ -249,4 +249,36 @@ fn a_group_is_timed_from_its_first_call_until_the_prose_after_it_or_its_turn_end
     let later = 600 * SECOND_NANOS;
     assert_eq!(group(&thread.messages()[1]).title(later), text!("Worked for 7s · 2 tool calls"));
     assert_eq!(group(&thread.messages()[3]).title(later), text!("Worked for 1m 12s · 1 tool call"));
+}
+
+#[test]
+fn a_turn_that_stops_silent_at_a_denied_call_says_permission_was_denied_for_each_tool() {
+    // Catches a denied call left reading as running or failed, a call denied before the agent reported it dropped, a
+    // turn that stops silent at a denial left with no word of why, a tool named twice, and the notice added under a
+    // turn whose agent did reply, which says itself what it made of the refusal.
+    let mut silent = asked("list the files");
+    silent.tool_began(text!("call-1"), &named(&text!("run_command")), ToolStatus::Running, at(0));
+    silent.tool_denied(Some(text!("call-1")), &text!("run_command"), at(0));
+    silent.tool_denied(Some(text!("call-2")), &text!("write_file"), at(0));
+    silent.tool_denied(Some(text!("call-3")), &text!("run_command"), at(0));
+    silent.tool_moved(text!("call-1"), &Reported::default(), Some(ToolStatus::of_acp("failed")), at(0));
+    silent.end_turn(Str::empty(), at(0));
+    let denied = |tool: &str| (String::from(tool), ToolStatus::Denied);
+    assert_eq!(
+        shapes(&silent)[1..],
+        [
+            Shape::Tools(vec![denied("run_command"), denied("write_file"), denied("run_command")]),
+            Shape::Note(String::from("Turn stopped — permission was denied for run_command, write_file.")),
+        ]
+    );
+    assert_eq!(group(&silent.messages()[1]).title(0), text!("Worked for <1s · 3 tool calls, 3 denied"));
+
+    let mut answered = asked("list the files");
+    answered.tool_denied(Some(text!("call-1")), &text!("run_command"), at(0));
+    answered.stream(text!("I may not run commands here."), NOW_SECONDS);
+    answered.end_turn(text!("I may not run commands here."), at(0));
+    assert_eq!(
+        shapes(&answered)[1..],
+        [Shape::Tools(vec![denied("run_command")]), Shape::Partner(String::from("I may not run commands here.")),]
+    );
 }

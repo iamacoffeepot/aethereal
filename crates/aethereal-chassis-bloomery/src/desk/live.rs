@@ -2,13 +2,22 @@
 //! [`GenesisView`] and [`SessionView`] through `Reactors`, and subscribes to live [`AcpStreamEvent`]s from
 //! `AcpSessions`.
 //!
+//! Each desk keeps sessions of its own, under its [`DeskId`], so desks pinned side by side never hear each other. The
+//! desk chooses the session a request goes to itself, its latest while that runs or the one after, and subscribes to
+//! that session's stream before it appends the request that opens it: `AcpSessions` keeps a subscription to a session
+//! not yet opened, so the desk hears the agent from its first chunk, however far behind the views that name the session
+//! are. On startup it asks [`GenesisView`] for its sessions, and picks up its latest.
+//!
 //! When `Desk` runs inside a standalone UI test bench without `Journal`, `Reactors`, or `AcpSessions` mounted, every
 //! unanswered ask degrades gracefully without faulting so pure UI tests keep working unchanged.
 
 use super::{Desk, Moment, Reported, ToolStatus};
 use aethereal_acp::protocol::{AuthMethod, SessionUpdate};
 use aethereal_actor::{Answered, Beginning, Fault, Level, Turn, path};
-use aethereal_bloomery_views::{DeskRequested, GenesisQuery, GenesisSnapshot, GenesisView, format_attachment_badge};
+use aethereal_bloomery_views::{
+    DeskId, DeskLife, DeskRequested, DeskSession, DeskSessions, GenesisQuery, GenesisSnapshot, GenesisView,
+    format_attachment_badge,
+};
 use aethereal_data::{Budget, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_mobius_acp::{AcpSessions, AcpStreamEvent, AcpStreamEvents, StreamEvent, SubscribeStream};
 use aethereal_mobius_journal::{
@@ -16,7 +25,8 @@ use aethereal_mobius_journal::{
     Staged,
 };
 use aethereal_mobius_llm::{
-    MediaRef, MediaType, Role, SessionAnswer, SessionId, SessionQuery, SessionState, SessionStatus, SessionView,
+    IdError, MediaRef, MediaType, Role, SessionAnswer, SessionId, SessionQuery, SessionState, SessionStatus,
+    SessionView,
 };
 use aethereal_mobius_reactor::{QueryView, Reactors, View, ViewQueried};
 use aethereal_render::{CAPTURE_WAIT_NANOS, Capture};
@@ -63,7 +73,7 @@ pub struct DeskAppend;
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.desk.query")]
 pub enum DeskQuery {
-    /// Querying [`GenesisView`] for the active release, `engine/main`, and desk session identifier.
+    /// Querying [`GenesisView`] for the desk's sessions.
     Genesis,
     /// Querying [`SessionView`] for `session`'s folded state and conversation turns.
     Session { session: SessionId },
@@ -95,6 +105,54 @@ pub enum CapturePhase {
     },
 }
 
+/// Which session is the desk's.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Plain)]
+#[kind(name = "bloomery.desk.session_link")]
+enum SessionLink {
+    /// [`GenesisView`] has not yet said what sessions the desk has.
+    #[default]
+    Asking,
+    /// The desk has asked for no session yet.
+    Unopened,
+    /// The desk's latest session, `id`, whose stream the desk is subscribed to.
+    Following { sessions: DeskSessions, id: SessionId },
+}
+
+impl SessionLink {
+    /// Whether `session` is the one the desk follows.
+    fn follows(&self, session: &SessionId) -> bool {
+        matches!(self, Self::Following { id, .. } if id == session)
+    }
+
+    /// The session the desk's next request goes to: its latest while that runs, else the one after, else its first. A
+    /// desk asked before [`GenesisView`] answers asks its first; should that one have ended, `DeskReactor` drops the
+    /// request, the desk sees the session ended, and asks the one after next time.
+    fn next_request(&self, desk: &DeskId) -> DeskSession {
+        match self {
+            Self::Asking | Self::Unopened => DeskSession::first(desk.clone()),
+            Self::Following { sessions, .. } => sessions.next_request(),
+        }
+    }
+
+    /// Whether [`GenesisView`]'s `told` names a later session than the one the desk follows.
+    fn is_behind(&self, told: &DeskSessions) -> bool {
+        match self {
+            Self::Asking | Self::Unopened => true,
+            Self::Following { sessions, .. } => told.last.follows(&sessions.last),
+        }
+    }
+
+    /// Marks the followed session ended, when `told` says it has.
+    fn ended_as(&mut self, told: &DeskSessions) {
+        if let Self::Following { sessions, .. } = self
+            && sessions.last == told.last
+            && told.life == DeskLife::Ended
+        {
+            sessions.life = DeskLife::Ended;
+        }
+    }
+}
+
 /// Live Mobius connection state kept inside [`Desk`] (preserved across hot-reloads).
 #[derive(Debug, Clone, PartialEq, Default, Plain)]
 #[kind(name = "bloomery.desk.link")]
@@ -104,8 +162,7 @@ pub struct DeskLink {
     tools_revision: u64,
     has_capture_tool: bool,
     pending: Vec<DeskRequested>,
-    tracked_session: Option<SessionId>,
-    subscribed_session: Option<SessionId>,
+    session: SessionLink,
     /// The session's turns already settled into the chat: every turn counts, a silent one too, so a turn that ends
     /// without a word still settles.
     settled_turns: u32,
@@ -113,11 +170,12 @@ pub struct DeskLink {
 }
 
 impl Desk {
-    /// Subscribes to `Journal` advances and queries [`GenesisView`] on startup to rehydrate any existing session.
-    pub(super) fn connect_mobius(turn: &mut Beginning<'_, Self>) -> Result<(), Fault> {
+    /// Subscribes to `Journal` advances, and asks [`GenesisView`] for `desk`'s sessions on startup to pick up its
+    /// latest.
+    pub(super) fn connect_mobius(desk: &DeskId, turn: &mut Beginning<'_, Self>) -> Result<(), Fault> {
         turn.to(path::<Journal>(())).send(&Listen)?;
         turn.to(path::<Tools>(())).send(&SubscribeTools)?;
-        if let Ok(query_bytes) = to_bytes(&GenesisQuery::Current)
+        if let Ok(query_bytes) = to_bytes(&GenesisQuery::ForDesk(desk.clone()))
             && let Ok(query) = turn.put(query_bytes)
         {
             turn.to(path::<Reactors>(())).ask(&QueryView { view: GenesisView::NAME, query }, &DeskQuery::Genesis)?;
@@ -315,14 +373,45 @@ impl Desk {
         Ok(())
     }
 
-    /// Handles `Journal`'s `Advanced` notification by refreshing [`GenesisView`].
-    pub(super) fn on_journal_advanced(turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        Self::query_genesis(turn)
+    /// The session the desk's next request goes to, followed from now on: its stream subscribed to before the request
+    /// that opens it is appended.
+    ///
+    /// # Errors
+    ///
+    /// [`IdError`] when the desk's name is too long for the session's identifier.
+    pub(super) fn request_session(&mut self, turn: &mut Turn<'_, Self>) -> Result<Result<DeskSession, IdError>, Fault> {
+        let session = self.link.session.next_request(&self.id);
+        let id = match session.id() {
+            Ok(id) => id,
+            Err(refused) => return Ok(Err(refused)),
+        };
+        self.follow(DeskSessions { last: session.clone(), life: DeskLife::Live }, id, turn)?;
+
+        Ok(Ok(session))
     }
 
-    /// Asks `Reactors` for the latest [`GenesisSnapshot`].
-    fn query_genesis(turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Ok(encoded) = to_bytes(&GenesisQuery::Current)
+    /// Follows `sessions`' latest, `id`, subscribing to its stream, unless the desk follows it already. A session
+    /// followed anew has settled none of its turns.
+    fn follow(&mut self, sessions: DeskSessions, id: SessionId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.link.session.follows(&id) {
+            return Ok(());
+        }
+        let listener = turn.me().protocol::<AcpStreamEvents>();
+        turn.to(path::<AcpSessions>(())).send(&SubscribeStream { session: id.clone(), listener })?;
+        self.link.session = SessionLink::Following { sessions, id };
+        self.link.settled_turns = 0;
+
+        Ok(())
+    }
+
+    /// Handles `Journal`'s `Advanced` notification by refreshing [`GenesisView`].
+    pub(super) fn on_journal_advanced(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.query_genesis(turn)
+    }
+
+    /// Asks `Reactors` for the desk's latest [`GenesisSnapshot`].
+    fn query_genesis(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Ok(encoded) = to_bytes(&GenesisQuery::ForDesk(self.id.clone()))
             && let Ok(query) = turn.put(encoded)
         {
             turn.to(path::<Reactors>(())).ask(&QueryView { view: GenesisView::NAME, query }, &DeskQuery::Genesis)?;
@@ -339,6 +428,10 @@ impl Desk {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let Answered::Yes(ViewQueried::Answer { payload, .. }) = answered else {
+            // With no view to say what sessions the desk has, as in a bench with no views deployed, it has none.
+            if querying == DeskQuery::Genesis && self.link.session == SessionLink::Asking {
+                self.link.session = SessionLink::Unopened;
+            }
             return Ok(());
         };
         let bytes = turn.read(&payload);
@@ -354,7 +447,7 @@ impl Desk {
                 let Ok(answer) = from_bytes::<SessionAnswer>(bytes, &mut Budget::new(1 << 22)) else {
                     return Ok(());
                 };
-                if self.link.tracked_session.as_ref() == Some(&session)
+                if self.link.session.follows(&session)
                     && let SessionAnswer::Session(state) = answer
                 {
                     self.apply_session_state(&state, turn.wall_time().secs());
@@ -365,29 +458,29 @@ impl Desk {
         Ok(())
     }
 
-    /// Subscribes to any newly opened active desk session and queries [`SessionView`] for the current session.
+    /// Follows the desk's latest session as the snapshot tells of it, unless the desk follows a later one already,
+    /// and queries [`SessionView`] for the session followed.
     fn apply_genesis_snapshot(&mut self, snapshot: GenesisSnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Some(active) = &snapshot.active_session
-            && self.link.subscribed_session.as_ref() != Some(active)
-        {
-            let listener = turn.me().protocol::<AcpStreamEvents>();
-            turn.to(path::<AcpSessions>(())).send(&SubscribeStream { session: active.clone(), listener })?;
-            self.link.subscribed_session = Some(active.clone());
+        match snapshot.desk {
+            Some(told) if self.link.session.is_behind(&told) => {
+                if let Ok(id) = told.last.id() {
+                    self.follow(told, id, turn)?;
+                }
+            }
+            Some(told) => self.link.session.ended_as(&told),
+            None if self.link.session == SessionLink::Asking => self.link.session = SessionLink::Unopened,
+            None => {}
         }
-
-        let Some(target) = snapshot.active_session.or(snapshot.last_session) else {
+        let SessionLink::Following { id, .. } = &self.link.session else {
             return Ok(());
         };
-        if self.link.tracked_session.as_ref() != Some(&target) {
-            self.link.tracked_session = Some(target.clone());
-            self.link.settled_turns = 0;
-        }
+        let session = id.clone();
 
-        if let Ok(encoded) = to_bytes(&SessionQuery::BySession(target.clone()))
+        if let Ok(encoded) = to_bytes(&SessionQuery::BySession(session.clone()))
             && let Ok(query) = turn.put(encoded)
         {
             turn.to(path::<Reactors>(()))
-                .ask(&QueryView { view: SessionView::NAME, query }, &DeskQuery::Session { session: target })?;
+                .ask(&QueryView { view: SessionView::NAME, query }, &DeskQuery::Session { session })?;
         }
 
         Ok(())
@@ -398,6 +491,11 @@ impl Desk {
         let history = state.messages();
         let status = state.status();
         let turns = state.turns_completed();
+        if let SessionLink::Following { sessions, .. } = &mut self.link.session
+            && matches!(status, SessionStatus::Cancelled { .. } | SessionStatus::Faulted { .. })
+        {
+            sessions.life = DeskLife::Ended;
+        }
 
         if !self.state.waits() && self.thread.is_empty() && !history.is_empty() {
             self.thread.restore(&history, now_seconds);
@@ -452,11 +550,10 @@ impl Desk {
         Moment { wall_seconds: now_seconds, nanos: self.now_nanos }
     }
 
-    /// Handles a live [`AcpStreamEvent`] streamed from `AcpSessions` outside the journal.
+    /// Handles a live [`AcpStreamEvent`] streamed from `AcpSessions` outside the journal: kept when it is of the
+    /// session the desk follows, and not of one it followed before.
     pub(super) fn on_stream_event(&mut self, event: AcpStreamEvent, turn: &mut Turn<'_, Self>) {
-        if let Some(tracked) = &self.link.tracked_session
-            && *tracked != event.session
-        {
+        if !self.link.session.follows(&event.session) {
             return;
         }
         let now_seconds = turn.wall_time().secs();
@@ -476,6 +573,10 @@ impl Desk {
                 let status = status.as_deref().map(ToolStatus::of_acp);
                 let reported = Reported { name, title, input: None };
                 self.thread.tool_moved(tool_call_id, &reported, status, self.moment(now_seconds));
+            }
+            StreamEvent::PermissionDenied { tool_call_id, tool, .. } => {
+                self.thread.tool_denied(tool_call_id, &tool, self.moment(now_seconds));
+                self.chat_open = true;
             }
             StreamEvent::AuthRequired { methods, detail } => {
                 self.link.auth_notice_shown = true;

@@ -164,3 +164,19 @@ fn a_long_or_multi_line_input_keeps_its_tooltip_to_one_bounded_line() {
     assert!(input.ends_with('…'));
     assert_eq!(group.calls()[0].label(), text!("Editing a.rs"));
 }
+
+#[test]
+fn a_denied_call_stays_denied_whatever_the_agent_reports_after_and_the_header_counts_it_apart() {
+    // Catches a denial overwritten by the failure most agents then report, so it reads as the tool's own fault; one
+    // settled to done; and a header that counts it as failed, or not at all.
+    let mut group = running();
+    group.began(text!("call-2"), &named("run_command"), ToolStatus::Denied);
+    group.moved(&text!("call-2"), &Reported::default(), Some(ToolStatus::of_acp("failed")));
+    group.began(text!("call-3"), &named("ls -la"), ToolStatus::of_acp("failed"));
+    assert_eq!(group.title(0), text!("Working for <1s · 3 tool calls, 1 failed, 1 denied"));
+
+    group.settle(0);
+    assert_eq!(group.calls()[1].status(), ToolStatus::Denied);
+    assert_eq!(group.title(0), text!("Worked for <1s · 3 tool calls, 1 failed, 1 denied"));
+    assert_eq!(group.denied().collect::<Vec<_>>(), [text!("run_command")]);
+}

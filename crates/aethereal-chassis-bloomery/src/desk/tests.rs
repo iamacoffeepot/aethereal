@@ -3,20 +3,47 @@
 
 use super::styles::HERO_STAMP;
 use super::{Activity, DeskNode, Placement, Visibility};
-use crate::tests::{Bench, desk_of, program, run, window_of};
+use crate::Desk;
+use crate::tests::{Bench, desk_of, pin_desk, program, run, window_of};
+use aethereal_actor::ActorRef;
+use aethereal_bloomery_views::{DeskId, DeskSession};
 use aethereal_data::{Str, text};
+use aethereal_mobius_llm::SessionId;
 use aethereal_substrate::harness::{Harness, Requested, Unheard};
 use aethereal_ui::{Focus, KeyPath, Segment};
 use aethereal_window::{KeyEvent, Keyed};
 
 /// Sends the desk `event` through the first keys its screen declares, and settles what it set going.
 fn key(harness: &mut Harness<Bench>, event: KeyEvent) -> Result<(), Unheard> {
-    let window = window_of(harness)?;
     let desk = desk_of(harness)?;
+    key_on(harness, desk, event)
+}
+
+/// Sends `desk` `event` through the first keys its screen declares, and settles what it set going.
+fn key_on(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, event: KeyEvent) -> Result<(), Unheard> {
+    let window = window_of(harness)?;
     harness.tell(desk, &Keyed { window, entry: 0, event })?;
     harness.settle();
 
     Ok(())
+}
+
+/// Types `text` into `desk`'s line and enters it, as a person asks the desk, and runs the cycles that lay it out.
+fn ask_on(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, text: &str) -> Result<(), Unheard> {
+    key_on(harness, desk, KeyEvent::KeyDown { code: text!("KeyA"), key: text!("a"), repeat: false })?;
+    key_on(harness, desk, KeyEvent::Text { text: Str::copy_str(text) })?;
+    run(harness, 3);
+    key_on(harness, desk, KeyEvent::KeyDown { code: text!("Enter"), key: text!("Enter"), repeat: false })?;
+    run(harness, 3);
+
+    Ok(())
+}
+
+/// The id of the desk `desk`'s `generation`th session.
+fn desk_session(desk: &'static str, generation: u64) -> Result<SessionId, Unheard> {
+    DeskSession { desk: DeskId(Str::from_static(desk)), generation }
+        .id()
+        .map_err(|why| Unheard::Program(format!("{why}")))
 }
 
 /// Types `text` into what has the desk's focus, as the window sends the key that types it and then its text, and runs
@@ -303,7 +330,6 @@ fn the_thinking_row_shows_compact_while_nothing_has_come_back_and_gives_way_to_t
     use super::styles::{THINKING_BUBBLE, THINKING_STAMP};
     use aethereal_acp::protocol::SessionUpdate;
     use aethereal_mobius_acp::{AcpStreamEvent, StreamEvent};
-    use aethereal_mobius_llm::SessionId;
 
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
@@ -325,7 +351,7 @@ fn the_thinking_row_shows_compact_while_nothing_has_come_back_and_gives_way_to_t
     assert!(bubble.rect.height() < THINKING_BUBBLE.y + 10.0, "the thinking bubble stays compact: {:?}", bubble.rect);
     assert!(bubble.rect.width() <= state.card_width(), "the thinking bubble stays within the card: {:?}", bubble.rect);
 
-    let session = SessionId::parse("bloomery-thinking").map_err(|why| Unheard::Program(format!("{why:?}")))?;
+    let session = desk_session("desk", 1)?;
     let chunk = SessionUpdate::AgentMessageChunk { session_id: text!("thinking"), text: text!("Here it is.") };
     harness.tell(desk, &AcpStreamEvent { session, event: StreamEvent::Update(chunk) })?;
     run(&mut harness, 2);
@@ -343,7 +369,6 @@ fn pressing_a_tool_group_s_header_folds_and_opens_it_while_its_turn_runs() -> Re
     use super::ChatRole;
     use aethereal_acp::protocol::SessionUpdate;
     use aethereal_mobius_acp::{AcpStreamEvent, StreamEvent};
-    use aethereal_mobius_llm::SessionId;
     use aethereal_ui::ItemKey;
 
     let mut harness = program()?;
@@ -351,7 +376,7 @@ fn pressing_a_tool_group_s_header_folds_and_opens_it_while_its_turn_runs() -> Re
     type_text(&mut harness, "list the room")?;
     enter(&mut harness)?;
 
-    let session = SessionId::parse("bloomery-tools").map_err(|why| Unheard::Program(format!("{why:?}")))?;
+    let session = desk_session("desk", 1)?;
     let call = SessionUpdate::ToolCall {
         session_id: text!("tools"),
         tool_call_id: text!("call-1"),
@@ -398,15 +423,14 @@ fn a_tool_group_is_its_own_inspect_target_named_by_its_message() -> Result<(), U
     // nor pin the group itself, and a target named apart from the `desk/msg_<id>` the bubbles beside it follow.
     use super::ChatRole;
     use aethereal_acp::protocol::SessionUpdate;
-    use aethereal_mobius_acp::{AcpStreamEvent, StreamEvent};
-    use aethereal_mobius_llm::SessionId;
+    use aethereal_mobius_acp::StreamEvent;
     use aethereal_ui::ItemKey;
 
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
     type_text(&mut harness, "list the room")?;
     enter(&mut harness)?;
-    let session = SessionId::parse("bloomery-inspect").map_err(|why| Unheard::Program(format!("{why:?}")))?;
+    let session = desk_session("desk", 1)?;
     let call = SessionUpdate::ToolCall {
         session_id: text!("inspect"),
         tool_call_id: text!("call-1"),
@@ -416,7 +440,7 @@ fn a_tool_group_is_its_own_inspect_target_named_by_its_message() -> Result<(), U
         status: Some(text!("in_progress")),
         raw_input: None,
     };
-    harness.tell(desk, &AcpStreamEvent { session, event: StreamEvent::Update(call) })?;
+    streamed(&mut harness, &session, StreamEvent::Update(call))?;
     run(&mut harness, 2);
     click(&mut harness, &DeskNode::InspectBtn.path())?;
 
@@ -440,6 +464,175 @@ fn a_tool_group_is_its_own_inspect_target_named_by_its_message() -> Result<(), U
     assert_eq!(target.id, format!("desk/tools_{}", message.id));
     assert_eq!(target.rect, laid.rect.intersection(laid.clip));
     assert!(target.detail.contains("Working for"), "its detail says what it does: {}", target.detail);
+
+    Ok(())
+}
+
+/// Tells `AcpSessions` that the session `session`'s agent said `event`, as the session's worker does, and runs the
+/// cycles that lay out what its subscribers show of it.
+fn streamed(
+    harness: &mut Harness<Bench>,
+    session: &SessionId,
+    event: aethereal_mobius_acp::StreamEvent,
+) -> Result<(), Unheard> {
+    use aethereal_mobius_acp::{AcpSessions, AcpStreamEvent};
+
+    let sessions = harness.root::<AcpSessions>();
+    harness.tell(sessions, &AcpStreamEvent { session: session.clone(), event })?;
+    run(harness, 1);
+
+    Ok(())
+}
+
+/// A chunk of the agent's message saying `said`, as the stream tells it.
+fn chunk(said: &'static str) -> aethereal_mobius_acp::StreamEvent {
+    use aethereal_acp::protocol::SessionUpdate;
+
+    let update = SessionUpdate::AgentMessageChunk { session_id: text!("external-1"), text: Str::from_static(said) };
+    aethereal_mobius_acp::StreamEvent::Update(update)
+}
+
+/// What `desk`'s reply bubble shows, or nothing when it has none.
+fn reply_of(harness: &mut Harness<Bench>, desk: ActorRef<Desk>) -> Result<String, Unheard> {
+    let state = harness.state(desk)?;
+
+    Ok(state.thread.reply().map(|reply| reply.text.source().chunks().collect()).unwrap_or_default())
+}
+
+#[test]
+fn a_desk_hears_each_chunk_of_the_session_it_asked_for_before_that_session_opens() -> Result<(), Unheard> {
+    // Catches a desk that subscribes to its session only once a view names it, so every chunk the agent says first is
+    // lost and the reply shows whole as the turn ends; chunks held back until the turn ends; and a session the desk
+    // did not ask for written into its reply. No view is deployed here, so no view ever names the session.
+    use aethereal_mobius_acp::StreamEvent;
+
+    let mut harness = program()?;
+    let desk = desk_of(&mut harness)?;
+    ask_on(&mut harness, desk, "first")?;
+    let own = desk_session("desk", 1)?;
+
+    let mut said = String::new();
+    for piece in ["Reading ", "the workspace ", "now."] {
+        streamed(&mut harness, &own, chunk(piece))?;
+        said.push_str(piece);
+        assert_eq!(reply_of(&mut harness, desk)?, said, "each chunk shows as it comes");
+    }
+    streamed(&mut harness, &desk_session("desk", 2)?, chunk(" Later."))?;
+    streamed(&mut harness, &desk_session("other", 1)?, chunk(" Elsewhere."))?;
+    streamed(&mut harness, &own, StreamEvent::StderrLine(text!("noise")))?;
+
+    assert_eq!(reply_of(&mut harness, desk)?, "Reading the workspace now.");
+    assert!(harness.state(desk)?.state().waits(), "the turn still runs");
+    assert_eq!(appended_request(&mut harness)?.session, DeskSession::first(DeskId(text!("desk"))));
+
+    Ok(())
+}
+
+#[test]
+fn two_desks_side_by_side_each_ask_a_session_of_their_own_and_hear_only_it() -> Result<(), Unheard> {
+    // Catches desks that share a session, or hear each other's: one's chunks written into the other's reply, one's
+    // tool calls grouped in the other's thread, or a permission the agent of one was refused shown as the other's.
+    use super::{ChatRole, ToolStatus};
+    use aethereal_acp::protocol::SessionUpdate;
+    use aethereal_mobius_acp::{Refusal, StreamEvent};
+    use aethereal_ui::PinName;
+
+    let mut harness = program()?;
+    let first = desk_of(&mut harness)?;
+    let second = pin_desk(&mut harness, PinName::new("desk-b"))?;
+    ask_on(&mut harness, first, "paint the hall")?;
+    ask_on(&mut harness, second, "list the files")?;
+    let (session_a, session_b) = (desk_session("desk", 1)?, desk_session("desk-b", 1)?);
+
+    streamed(&mut harness, &session_a, chunk("The hall "))?;
+    streamed(&mut harness, &session_b, chunk("Listing "))?;
+    streamed(&mut harness, &session_a, chunk("is painted."))?;
+    let call = SessionUpdate::ToolCall {
+        session_id: text!("external-b"),
+        tool_call_id: text!("call-1"),
+        name: Some(text!("run_command")),
+        title: text!("Run ls"),
+        kind: None,
+        status: Some(text!("pending")),
+        raw_input: None,
+    };
+    streamed(&mut harness, &session_b, StreamEvent::Update(call))?;
+    let denied = StreamEvent::PermissionDenied {
+        tool_call_id: Some(text!("call-1")),
+        tool: text!("run_command"),
+        refusal: Refusal::NotOffered,
+    };
+    streamed(&mut harness, &session_b, denied)?;
+
+    assert_eq!(reply_of(&mut harness, first)?, "The hall is painted.");
+    let tool_statuses = |harness: &mut Harness<Bench>, desk: ActorRef<Desk>| -> Result<Vec<ToolStatus>, Unheard> {
+        let state = harness.state(desk)?;
+        let groups = state.thread.messages().iter().filter_map(|message| match &message.role {
+            ChatRole::Tools(group) => {
+                Some(group.calls().iter().map(super::tool_group::ToolCall::status).collect::<Vec<_>>())
+            }
+            _ => None,
+        });
+
+        Ok(groups.flatten().collect())
+    };
+    assert_eq!(tool_statuses(&mut harness, first)?, [], "the first desk saw no call");
+    assert_eq!(tool_statuses(&mut harness, second)?, [ToolStatus::Denied]);
+    let second_said: String = harness
+        .state(second)?
+        .thread
+        .messages()
+        .iter()
+        .filter(|message| message.role == ChatRole::Partner)
+        .map(|message| message.text.source().chunks().collect::<String>())
+        .collect();
+    assert_eq!(second_said, "Listing ");
+
+    Ok(())
+}
+
+#[test]
+fn a_call_denied_permission_shows_denied_in_its_group() -> Result<(), Unheard> {
+    // Catches a refusal the stream tells of left showing the call running, or failed as the agent then reports it,
+    // and a header that does not count it.
+    use super::ChatRole;
+    use aethereal_acp::protocol::SessionUpdate;
+    use aethereal_mobius_acp::{Refusal, StreamEvent};
+
+    let mut harness = program()?;
+    let desk = desk_of(&mut harness)?;
+    type_text(&mut harness, "list the files")?;
+    enter(&mut harness)?;
+
+    let call = |status: &'static str| SessionUpdate::ToolCallUpdate {
+        session_id: text!("external-1"),
+        tool_call_id: text!("call-1"),
+        name: Some(text!("run_command")),
+        title: Some(text!("Run ls")),
+        status: Some(Str::from_static(status)),
+        raw_output: None,
+    };
+    let own = desk_session("desk", 1)?;
+    streamed(&mut harness, &own, StreamEvent::Update(call("pending")))?;
+    let denied = StreamEvent::PermissionDenied {
+        tool_call_id: Some(text!("call-1")),
+        tool: text!("run_command"),
+        refusal: Refusal::NotOffered,
+    };
+    streamed(&mut harness, &own, denied)?;
+    streamed(&mut harness, &own, StreamEvent::Update(call("failed")))?;
+
+    let state = harness.state(desk)?;
+    let Some(ChatRole::Tools(group)) = state.thread.messages().last().map(|message| &message.role) else {
+        return Err(Unheard::Program(String::from("the latest message is no tool group")));
+    };
+    let calls: Vec<_> = group.calls().iter().map(|call| (call.raw(), call.status())).collect();
+    assert_eq!(calls, [(text!("run_command"), super::ToolStatus::Denied)]);
+    assert!(
+        group.title(state.now_nanos).ends_with(" · 1 tool call, 1 denied"),
+        "header counts the denied call beside its duration: {}",
+        group.title(state.now_nanos),
+    );
 
     Ok(())
 }

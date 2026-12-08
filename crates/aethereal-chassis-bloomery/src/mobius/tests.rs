@@ -869,16 +869,17 @@ mod booting {
 /// The desk's request markup as the agent reads it: the prompt text [`format_desk_prompt`] makes of a [`DeskRequested`].
 mod desk_prompt {
     use aethereal_bloomery_views::{
-        DeskRequested, InspectedElement, PickPin, PinTarget, ScreenOf, Stroke, format_attachment_badge,
-        format_desk_prompt,
+        DeskId, DeskRequested, DeskSession, InspectedElement, PickPin, PinTarget, ScreenOf, Stroke,
+        format_attachment_badge, format_desk_prompt,
     };
-    use aethereal_data::{ActorPath, KindName, Str};
+    use aethereal_data::{ActorPath, KindName, Str, text};
     use aethereal_math::{Rect2, Vec2};
 
     /// A request of `text` over a 1280 by 800 viewport, carrying `strokes` and `pins`.
-    fn requested(text: &'static str, strokes: Vec<Stroke>, pins: Vec<PickPin>) -> DeskRequested {
+    fn requested(text_body: &'static str, strokes: Vec<Stroke>, pins: Vec<PickPin>) -> DeskRequested {
         DeskRequested {
-            text: Str::from_static(text),
+            session: DeskSession::first(DeskId(text!("desk"))),
+            text: Str::from_static(text_body),
             viewport: Vec2::new(1280.0, 800.0),
             strokes,
             pins,

@@ -1,9 +1,11 @@
 //! Bloomery's genesis Mobius reactors bundle: `SessionReactor` and [`DeskReactor`] (ADR-0065, ADR-0069, ADR-0070).
 //!
 //! [`DeskReactor`] bridges Bloomery's `Desk` UI and the peer ACP session driver:
-//! - On [`DeskRequested`], it opens a fresh ACP session backed by `"agy"` (when no live desk session exists) bound to
-//!   `engine/main`'s Merkle [`Tree`] with `list_tree`, `read_file`, `edit_file`, and `diff_trees`, and the board's live
-//!   `list_screens` ([`BoardScreens`]), then emits [`UserPrompted`].
+//! - On [`DeskRequested`], it prompts the desk session the request names, which the desk chose: it opens that session
+//!   first when it is not yet open, as an ACP session backed by `"agy"` bound to `engine/main`'s Merkle [`Tree`] with
+//!   `list_tree`, `read_file`, `edit_file`, and `diff_trees`, and the board's live `list_screens` ([`BoardScreens`]),
+//!   then emits [`UserPrompted`]. A request to a session that has ended is dropped: the desk sees its session ended and
+//!   asks its next.
 //! - On [`TurnCompleted`], whenever a desk session updated its `workspace` slot to a new [`Tree`], it stages a new
 //!   [`Commit`] parented on the current `engine/main` commit and advances `engine/main`.
 
@@ -14,8 +16,8 @@ extern crate alloc;
 
 use aethereal_bloomery_programs::BoardScreens;
 use aethereal_bloomery_views::{
-    BASELINE_SLOT, DESK_SESSION_PREFIX, DeskRequested, GenesisQuery, GenesisView, MAIN_SOURCE, TREE_PROGRAMS_KEY,
-    WORKSPACE_SLOT, format_desk_prompt,
+    BASELINE_SLOT, DeskRequested, GenesisQuery, GenesisView, MAIN_SOURCE, TREE_PROGRAMS_KEY, WORKSPACE_SLOT,
+    format_desk_prompt,
 };
 use aethereal_data::{FixedStr, Str, text};
 use aethereal_mobius_journal::{Blob, Entry, HeadMoved, Ref};
@@ -30,7 +32,6 @@ use aethereal_mobius_tree::programs::{
     ReadFileInput,
 };
 use aethereal_mobius_tree::{Commit, Tree};
-use alloc::format;
 use alloc::vec;
 
 /// Default ACP agent profile name used by [`DeskReactor`] (`agy acp`).
@@ -65,22 +66,18 @@ impl OnReaction<Event<DeskRequested>> for DeskReactor {
         requested: DeskRequested,
         env: &mut ReactorEnv<(SessionView, GenesisView), (Event<SessionOpened>, Event<UserPrompted>, Event<HeadMoved>)>,
     ) -> Result<(), FaultError> {
-        let genesis = env
-            .query::<GenesisView>(&GenesisQuery::Current)
-            .await
-            .map_err(|error| FaultError::new(text!("genesis view query failed: {error:?}")))?;
+        let session =
+            requested.session.id().map_err(|error| FaultError::new(text!("invalid desk session id: {error:?}")))?;
+        let known = env.query::<SessionView>(&SessionQuery::BySession(session.clone())).await;
 
-        let existing = match genesis.active_session {
-            Some(session) => match env.query::<SessionView>(&SessionQuery::BySession(session.clone())).await {
-                Ok(SessionAnswer::Session(state)) if !state.is_ended() => Some(session),
-                _ => None,
-            },
-            None => None,
-        };
-
-        let session = match existing {
-            Some(session) => session,
-            None => {
+        match known {
+            Ok(SessionAnswer::Session(state)) if state.is_ended() => return Ok(()),
+            Ok(SessionAnswer::Session(_)) => {}
+            _ => {
+                let genesis = env
+                    .query::<GenesisView>(&GenesisQuery::Current)
+                    .await
+                    .map_err(|error| FaultError::new(text!("genesis view query failed: {error:?}")))?;
                 let release_ref = genesis
                     .release
                     .ok_or_else(|| FaultError::new(Str::from_static("genesis release head is not set")))?;
@@ -102,16 +99,10 @@ impl OnReaction<Event<DeskRequested>> for DeskReactor {
                     .get(&key)
                     .copied()
                     .ok_or_else(|| FaultError::new(Str::from_static("release has no `tree` programs bundle")))?;
-
-                let session_text = format!("{DESK_SESSION_PREFIX}{}", genesis.next_session_number);
-                let session = SessionId::parse(&session_text)
-                    .map_err(|error| FaultError::new(text!("invalid desk session id {session_text}: {error:?}")))?;
                 let opened = build_desk_session(session.clone(), programs, main_commit.tree)?;
                 env.emit(&opened)?;
-
-                session
             }
-        };
+        }
 
         let content = format_desk_prompt(&requested);
         env.emit(&UserPrompted { session, content, attachments: requested.media })?;
@@ -127,18 +118,18 @@ impl OnReaction<Event<TurnCompleted>> for DeskReactor {
         completed: TurnCompleted,
         env: &mut ReactorEnv<(SessionView, GenesisView), (Event<SessionOpened>, Event<UserPrompted>, Event<HeadMoved>)>,
     ) -> Result<(), FaultError> {
-        if !completed.session.as_str().starts_with(DESK_SESSION_PREFIX) {
-            return Ok(());
-        }
         let slot = SlotName::parse(WORKSPACE_SLOT)
             .map_err(|error| FaultError::new(text!("invalid workspace slot name: {error:?}")))?;
         let Some(new_tree) = completed.slots.get(&slot).and_then(|value| value.typed::<Tree>()) else {
             return Ok(());
         };
         let genesis = env
-            .query::<GenesisView>(&GenesisQuery::Current)
+            .query::<GenesisView>(&GenesisQuery::DeskOf(completed.session.clone()))
             .await
             .map_err(|error| FaultError::new(text!("genesis view query failed: {error:?}")))?;
+        if genesis.desk.is_none() {
+            return Ok(());
+        }
         let Some(main_ref) = genesis.main_source else {
             return Ok(());
         };

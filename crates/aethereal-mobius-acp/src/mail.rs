@@ -1,6 +1,6 @@
 //! What the peer driver's actors tell and ask each other, and what a UI subscribes to (ADR-0070).
 
-use crate::Token;
+use crate::{Refusal, Token};
 use aethereal_acp::protocol::{AuthMethod, SessionUpdate};
 use aethereal_actor::{ProtocolRef, protocol};
 use aethereal_data::{Bound, Plain, Str};
@@ -69,7 +69,8 @@ pub enum McpListening {
 }
 
 /// Tell `listener` what the session `session`'s agent says as it runs, outside the journal: asked of the root, which
-/// watches the listener and forgets it once it ends.
+/// watches the listener and forgets it once it ends. The session need not be opened yet: a subscriber that chooses its
+/// session's id itself subscribes before it asks for the session, and hears its agent from its first word.
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "mobius.acp.subscribe_stream")]
 pub struct SubscribeStream {
@@ -95,6 +96,9 @@ pub enum StreamEvent {
     StderrLine(Str),
     /// It refused a session until it is logged in, through one of `methods`: a UI offers a sign-in.
     AuthRequired { methods: Vec<AuthMethod>, detail: Str },
+    /// It asked permission to run the call `tool_call_id` of `tool` and was refused, as `refusal` says: the call does
+    /// not run, and a UI says why. `tool` is the call's programmatic name, or its title when the agent gave none.
+    PermissionDenied { tool_call_id: Option<Str>, tool: Str, refusal: Refusal },
 }
 
 /// What a subscriber of a session's stream takes: each [`AcpStreamEvent`].

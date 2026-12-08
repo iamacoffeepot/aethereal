@@ -2,14 +2,86 @@
 
 use aethereal_data::{ActorPath, KindName, Plain, Str, text};
 use aethereal_math::{Rect2, Vec2};
-use aethereal_mobius_llm::MediaRef;
+use aethereal_mobius_llm::{IdError, MediaRef, SessionId};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write as _;
 
-/// Prefix shared by every Bloomery desk session identifier (`bloomery-desk-1`, `bloomery-desk-2`, …).
-pub const DESK_SESSION_PREFIX: &str = "bloomery-desk-";
+/// Which `Desk` a desk session belongs to: the name of the screen the desk is pinned as, unique among the board's live
+/// screens, so desks pinned side by side each keep sessions of their own.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
+#[kind(name = "bloomery.desk_id")]
+pub struct DeskId(pub Str);
+
+/// One session of a desk: the desk's `generation`th, counted from 1. The desk chooses it before it asks for the session,
+/// so it can subscribe to the session's stream before the session opens, and [`Self::id`] writes it as the session's
+/// [`SessionId`] one way: nothing reads a desk or a generation back out of a [`SessionId`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk_session")]
+pub struct DeskSession {
+    pub desk: DeskId,
+    pub generation: u64,
+}
+
+impl DeskSession {
+    /// The desk `desk`'s first session.
+    #[must_use]
+    pub const fn first(desk: DeskId) -> Self {
+        Self { desk, generation: 1 }
+    }
+
+    /// The session the desk opens after this one.
+    #[must_use]
+    pub fn next(&self) -> Self {
+        Self { desk: self.desk.clone(), generation: self.generation.saturating_add(1) }
+    }
+
+    /// Whether this session comes after `other`, which it does only as a later session of the same desk.
+    #[must_use]
+    pub fn follows(&self, other: &Self) -> bool {
+        self.desk == other.desk && self.generation > other.generation
+    }
+
+    /// The session's identifier, `bloomery-<desk>-<generation>`: refused when it runs past what a [`SessionId`] holds.
+    ///
+    /// # Errors
+    ///
+    /// [`IdError`] when the desk's name is too long for the identifier.
+    pub fn id(&self) -> Result<SessionId, IdError> {
+        SessionId::from_text(text!("bloomery-{}-{}", self.desk.0, self.generation))
+    }
+}
+
+/// What [`GenesisView`](crate::GenesisView) knows of a desk's sessions: its latest, `last`, and whether that one still
+/// runs.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk_sessions")]
+pub struct DeskSessions {
+    pub last: DeskSession,
+    pub life: DeskLife,
+}
+
+impl DeskSessions {
+    /// The session the desk's next request goes to: its latest while that runs, the one after once it has ended.
+    #[must_use]
+    pub fn next_request(&self) -> DeskSession {
+        match self.life {
+            DeskLife::Live => self.last.clone(),
+            DeskLife::Ended => self.last.next(),
+        }
+    }
+}
+
+/// Whether a desk's latest session still takes prompts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk_life")]
+pub enum DeskLife {
+    /// Asked for, or opened and running.
+    Live,
+    /// Faulted or cancelled: the desk's next request opens the session after it.
+    Ended,
+}
 
 /// Slot name carrying the editable workspace Merkle tree through a desk session.
 pub const WORKSPACE_SLOT: &str = "workspace";
@@ -87,6 +159,8 @@ pub struct ScreenOf {
 #[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "bloomery.desk_requested")]
 pub struct DeskRequested {
+    /// The desk session the request goes to, which the desk chose and subscribed to before asking.
+    pub session: DeskSession,
     /// The prompt prose the person typed into the desk.
     pub text: Str,
     /// The viewport's size in logical pixels, which every coordinate of the markup is in.
