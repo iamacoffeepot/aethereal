@@ -45,10 +45,17 @@ fn main() {
         "aethereal_bloomery_programs",
         &[
             "guests/programs/src",
+            "../aethereal-actor/src",
             "../aethereal-data/src",
+            "../aethereal-math/src",
+            "../aethereal-mobius-effects/src",
             "../aethereal-mobius-journal/src",
             "../aethereal-mobius-program/src",
             "../aethereal-mobius-tree/src",
+            "../aethereal-render/src",
+            "../aethereal-tools/src",
+            "../aethereal-ui/src",
+            "../aethereal-window/src",
         ],
     ) {
         println!("cargo::rustc-env=AETHEREAL_BLOOMERY_PROGRAMS_WASM={}", wasm.display());
@@ -76,14 +83,21 @@ fn main() {
         "aethereal_bloomery_reactors",
         &[
             "guests/reactors/src",
+            "guests/programs/src",
             "guests/views/src",
+            "../aethereal-actor/src",
             "../aethereal-data/src",
             "../aethereal-math/src",
+            "../aethereal-mobius-effects/src",
             "../aethereal-mobius-journal/src",
             "../aethereal-mobius-llm/src",
             "../aethereal-mobius-program/src",
             "../aethereal-mobius-reactor/src",
             "../aethereal-mobius-tree/src",
+            "../aethereal-render/src",
+            "../aethereal-tools/src",
+            "../aethereal-ui/src",
+            "../aethereal-window/src",
         ],
     ) {
         println!("cargo::rustc-env=AETHEREAL_BLOOMERY_REACTORS_WASM={}", wasm.display());

@@ -28,12 +28,13 @@ const TOP_WASM: &[u8] = b"top-wasm";
 const SHARED_WASM: &[u8] = b"shared-wasm";
 const OVERRIDE_WASM: &[u8] = b"override-wasm";
 
-/// A stub pinned screen actor that records its initial config and every [`Resize`] received, and closes on [`Unpin`]
-/// or on [`SelfClose`].
+/// A stub pinned screen actor that records its initial config, where it stands, and every [`Resize`] received, and
+/// closes on [`Unpin`] or on [`SelfClose`].
 #[derive(Debug, Plain)]
 #[kind(name = "aether.ui.test.stub_screen")]
 struct StubScreen {
     name: PinName,
+    path: ActorPath,
     viewports: Vec<Viewport>,
 }
 
@@ -44,8 +45,8 @@ struct SelfClose;
 
 #[actor(parent = Anywhere, key = u64)]
 impl StubScreen {
-    fn begin(config: PinConfig) -> Result<Self, Fault> {
-        Ok(Self { name: config.name, viewports: vec![config.viewport] })
+    fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        Ok(Self { name: config.name, path: turn.path().clone(), viewports: vec![config.viewport] })
     }
 
     #[tell]
@@ -662,10 +663,7 @@ fn corkboard_pins_resizes_reorders_unpins_repins_and_cleans_up_ended_screens() -
 
     // Pin two screens: `main` then `bg` inserted at index 0 (bottom of Board).
     let main_pinned = pin_stub(&mut harness, "main", StubScreen::NAME, None)?.expect("pins main");
-    assert_eq!(
-        main_pinned,
-        PinnedScreen { name: PinName::new("main"), kind: StubScreen::NAME, layer: PinLayer::Board }
-    );
+    assert_eq!(main_pinned, pinned("main", StubScreen::NAME, PinLayer::Board, 0));
 
     let dup = pin_stub(&mut harness, "main", StubScreen::NAME, None)?;
     assert!(dup.as_ref().is_err_and(|why| why.contains("already pinned")), "{dup:?}");
@@ -675,6 +673,17 @@ fn corkboard_pins_resizes_reorders_unpins_repins_and_cleans_up_ended_screens() -
     let listed: ScreenList = call_tool(&mut harness, "list_screens", &ListScreens)?.expect("lists");
     let names: Vec<String> = listed.screens.iter().map(|s| s.name.to_string()).collect();
     assert_eq!(names, vec!["bg", "main"]);
+    // Catches a listed path the board made up rather than the one each screen stands at, as the screen itself reads
+    // it, or a board path other than the board's own.
+    assert_eq!(listed.board, board_path());
+    assert_eq!(listed.viewport, harness.state(board)?.viewport());
+    let seated: Vec<_> = harness.state(board)?.pins.iter().map(|pin| pin.actor.seated()).collect();
+    let mut stood = Vec::new();
+    for actor in seated {
+        stood.push(harness.state(ActorRef::<StubScreen>::found(actor))?.path.clone());
+    }
+    let listed_paths: Vec<ActorPath> = listed.screens.iter().map(|screen| screen.actor.clone()).collect();
+    assert_eq!(listed_paths, stood);
     assert_eq!(
         harness.state(board)?.draw_list(),
         DrawList {
@@ -834,8 +843,8 @@ fn corkboard_with_default_pins_publishes_via_library_and_pins_in_layers() -> Res
     assert_eq!(
         listed.screens,
         vec![
-            PinnedScreen { name: PinName::new("backdrop"), kind: BackDefault::NAME, layer: PinLayer::Back },
-            PinnedScreen { name: PinName::new("overlay"), kind: TopDefault::NAME, layer: PinLayer::Top },
+            pinned("backdrop", BackDefault::NAME, PinLayer::Back, 0),
+            pinned("overlay", TopDefault::NAME, PinLayer::Top, 1),
         ]
     );
 
@@ -869,10 +878,7 @@ fn corkboard_deduplicates_shared_wasm_bytes_across_default_pins() -> Result<(), 
     let listed: ScreenList = call_tool(&mut harness, "list_screens", &ListScreens)?.expect("lists");
     assert_eq!(
         listed.screens,
-        vec![
-            PinnedScreen { name: PinName::new("shared-a"), kind: SharedA::NAME, layer: PinLayer::Back },
-            PinnedScreen { name: PinName::new("shared-b"), kind: SharedB::NAME, layer: PinLayer::Top },
-        ]
+        vec![pinned("shared-a", SharedA::NAME, PinLayer::Back, 0), pinned("shared-b", SharedB::NAME, PinLayer::Top, 1),]
     );
 
     Ok(())
@@ -885,10 +891,7 @@ fn code_override_wins_over_bundled_default_pin_on_startup() -> Result<(), Unhear
     let (mut harness, begun) = library_board_harness::<TopDefault>(&[("override.wasm", OVERRIDE_WASM)])?;
 
     let listed: ScreenList = call_tool(&mut harness, "list_screens", &ListScreens)?.expect("lists");
-    assert_eq!(
-        listed.screens,
-        vec![PinnedScreen { name: PinName::new("overlay"), kind: TopDefault::NAME, layer: PinLayer::Top }]
-    );
+    assert_eq!(listed.screens, vec![pinned("overlay", TopDefault::NAME, PinLayer::Top, 0)]);
 
     // Verify `TopDefault` was spawned from `OVERRIDE_WASM`'s bytes rather than `TOP_WASM`'s bundled bytes.
     let spawned = begun.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -911,6 +914,19 @@ fn every_list_sheet_is_bounded() {
     assert!(refused.is_empty(), "{refused:?}");
 }
 
+/// Where the board stands in every test: a root, its path its kind alone.
+fn board_path() -> ActorPath {
+    ActorPath::from_root(&PathSegment::new(CorkBoard::<()>::NAME, &()))
+}
+
+/// A screen as the board reports it pinned: named `name`, of `kind` in `layer`, its actor keyed beneath the board by
+/// the `slot` it was spawned into.
+fn pinned(name: &'static str, kind: KindName, layer: PinLayer, slot: u64) -> PinnedScreen {
+    let actor = board_path().child(&PathSegment::new(kind.clone(), &slot)).expect("one segment beneath a root");
+
+    PinnedScreen { name: PinName::new(name), kind, layer, actor }
+}
+
 /// What the program's [`Listener`] has heard from its board `CorkBoard<D>`.
 fn heard<D: DefaultPins>(harness: &mut Harness<Desk>) -> Result<Vec<BoardEvent>, Unheard> {
     let listener = harness.root::<Listener<D>>();
@@ -921,8 +937,8 @@ fn heard<D: DefaultPins>(harness: &mut Harness<Desk>) -> Result<Vec<BoardEvent>,
 /// The screens `(BackDefault, TopDefault)` pin as the board starts.
 fn default_screens() -> Vec<PinnedScreen> {
     vec![
-        PinnedScreen { name: PinName::new("backdrop"), kind: BackDefault::NAME, layer: PinLayer::Back },
-        PinnedScreen { name: PinName::new("overlay"), kind: TopDefault::NAME, layer: PinLayer::Top },
+        pinned("backdrop", BackDefault::NAME, PinLayer::Back, 0),
+        pinned("overlay", TopDefault::NAME, PinLayer::Top, 1),
     ]
 }
 
@@ -955,7 +971,7 @@ fn a_late_subscriber_hears_ready_at_once_and_only_once_however_often_it_asks() -
     );
 
     let _ = pin_stub(&mut harness, "notes", StubScreen::NAME, None)?.expect("pins notes");
-    let notes = PinnedScreen { name: PinName::new("notes"), kind: StubScreen::NAME, layer: PinLayer::Board };
+    let notes = pinned("notes", StubScreen::NAME, PinLayer::Board, 2);
     assert_eq!(
         harness.state(latecomer)?.heard,
         vec![BoardEvent::Ready { screens: default_screens() }, BoardEvent::ScreenPinned(notes)]
@@ -982,8 +998,7 @@ fn a_subscriber_hears_each_screen_pinned_reordered_unpinned_and_ended_and_is_let
     // through the tool also told as ended, and a subscriber that ended kept and sent to.
     let mut harness = board_harness()?;
     let board = harness.root::<CorkBoard>();
-    let screen =
-        |name: &'static str| PinnedScreen { name: PinName::new(name), kind: StubScreen::NAME, layer: PinLayer::Board };
+    let screen = |name: &'static str, slot: u64| pinned(name, StubScreen::NAME, PinLayer::Board, slot);
 
     let _ = pin_stub(&mut harness, "notes", StubScreen::NAME, None)?.expect("pins notes");
     let _ = pin_stub(&mut harness, "clock", StubScreen::NAME, None)?.expect("pins clock");
@@ -1009,9 +1024,9 @@ fn a_subscriber_hears_each_screen_pinned_reordered_unpinned_and_ended_and_is_let
         heard::<()>(&mut harness)?,
         vec![
             BoardEvent::Ready { screens: Vec::new() },
-            BoardEvent::ScreenPinned(screen("notes")),
-            BoardEvent::ScreenPinned(screen("clock")),
-            BoardEvent::ScreenPinned(screen("chart")),
+            BoardEvent::ScreenPinned(screen("notes", 0)),
+            BoardEvent::ScreenPinned(screen("clock", 1)),
+            BoardEvent::ScreenPinned(screen("chart", 2)),
             BoardEvent::ScreenReordered { name: PinName::new("notes"), layer: PinLayer::Board, index: 2 },
             BoardEvent::ScreenUnpinned { name: PinName::new("clock"), kind: StubScreen::NAME, layer: PinLayer::Board },
             BoardEvent::ScreenEnded {

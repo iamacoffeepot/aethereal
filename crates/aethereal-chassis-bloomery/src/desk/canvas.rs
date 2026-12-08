@@ -94,7 +94,9 @@ impl ToolMode {
     }
 }
 
-pub use aethereal_bloomery_views::{PickPin, Stroke};
+pub use aethereal_bloomery_views::{PickPin, PinTarget, Stroke};
+
+use super::pins::Anchor;
 
 /// Per-widget pointer tracking state for [`MarkupCanvas`].
 #[derive(Debug, Clone, Copy, PartialEq, Default, Plain)]
@@ -435,6 +437,8 @@ pub struct InspectTarget {
     pub id: String,
     pub kind: String,
     pub detail: String,
+    /// Where the widget is found again once a pin names it, so its highlight follows it.
+    pub anchor: Anchor,
 }
 
 /// Topmost X-ray introspection overlay sitting ABOVE the composer chrome: completely transparent & click-through when
@@ -790,9 +794,9 @@ impl<E: Event> Widget for MarkupCanvas<E> {
         let rose = INKS[0];
         let ivory = Colour::opaque(0.955, 0.900, 0.840);
 
-        // Draw committed spatial pins & inspected element reference badges.
+        // Draw committed spatial pins & backdrop reference badges: an inspected element is marked by its highlight.
         for pin in &self.pins {
-            if pin.label.starts_with(":desk/") {
+            if matches!(pin.target, PinTarget::Element(_)) {
                 continue;
             }
             let p = pin.at * scale;

@@ -4,7 +4,7 @@
 use crate::desk::DeskNode;
 use crate::{Desk, VoidBackdrop};
 use aethereal_actor::{ActorRef, Beginning, Fault, Prepare, Render, Services, Tick, Turn, actor, child, path};
-use aethereal_data::{Bound, Kind, text};
+use aethereal_data::{ActorPath, Bound, Kind, PathSegment, text};
 use aethereal_lattice::palette::{Opacity, Palette, Surface, Theme};
 use aethereal_render::draw_list::{Area, DrawList, Entry};
 use aethereal_render::frame::Frame;
@@ -317,6 +317,13 @@ pub fn desk_of(harness: &mut Harness<Bench>) -> Result<ActorRef<Desk>, Unheard> 
     let host = harness.root::<TestHost>();
 
     Ok(harness.state(host)?.desk)
+}
+
+/// Where the bench stands the [`Desk`]: beneath its host, in the desk's slot, as the engine resolves it.
+pub fn desk_path() -> ActorPath {
+    ActorPath::from_root(&PathSegment::new(TestHost::NAME, &()))
+        .child(&PathSegment::new(Desk::NAME, &DESK_SLOT))
+        .expect("one segment beneath a root")
 }
 
 fn root() -> KeyPath {

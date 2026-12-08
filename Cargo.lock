@@ -67,14 +67,17 @@ dependencies = [
 name = "aethereal-bloomery-programs"
 version = "0.1.0"
 dependencies = [
+ "aethereal-mobius-effects",
  "aethereal-mobius-program",
  "aethereal-mobius-tree",
+ "aethereal-ui",
 ]
 
 [[package]]
 name = "aethereal-bloomery-reactors"
 version = "0.1.0"
 dependencies = [
+ "aethereal-bloomery-programs",
  "aethereal-bloomery-views",
  "aethereal-data",
  "aethereal-mobius-journal",

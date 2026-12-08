@@ -2,8 +2,8 @@
 //!
 //! [`DeskReactor`] bridges Bloomery's `Desk` UI and the peer ACP session driver:
 //! - On [`DeskRequested`], it opens a fresh ACP session backed by `"agy"` (when no live desk session exists) bound to
-//!   `engine/main`'s Merkle [`Tree`] with `list_tree`, `read_file`, `edit_file`, and `diff_trees`, then emits
-//!   [`UserPrompted`].
+//!   `engine/main`'s Merkle [`Tree`] with `list_tree`, `read_file`, `edit_file`, and `diff_trees`, and the board's live
+//!   `list_screens` ([`BoardScreens`]), then emits [`UserPrompted`].
 //! - On [`TurnCompleted`], whenever a desk session updated its `workspace` slot to a new [`Tree`], it stages a new
 //!   [`Commit`] parented on the current `engine/main` commit and advances `engine/main`.
 
@@ -12,6 +12,7 @@
 
 extern crate alloc;
 
+use aethereal_bloomery_programs::BoardScreens;
 use aethereal_bloomery_views::{
     BASELINE_SLOT, DESK_SESSION_PREFIX, DeskRequested, GenesisQuery, GenesisView, MAIN_SOURCE, TREE_PROGRAMS_KEY,
     WORKSPACE_SLOT, format_desk_prompt,
@@ -36,7 +37,7 @@ use alloc::vec;
 const DEFAULT_ACP_PROFILE: &str = "agy";
 
 /// System prompt steering the coding agent inside Bloomery's desk session.
-const DESK_SYSTEM_PROMPT: &str = "You are running inside Bloomery, the Aethereal omni-application. Use your mobius MCP tools (`list_tree`, `read_file`, `edit_file`, `diff_trees`) to inspect and modify the workspace Merkle tree (`engine/main`). Inline `:pin_N:` or `:actor/element:` tokens and any `[Viewport markup]` section describe spatial pins, inspected UI controls, and drawn annotations on the user's Bloomery viewport.";
+const DESK_SYSTEM_PROMPT: &str = "You are running inside Bloomery, the Aethereal omni-application. Use your mobius MCP tools (`list_tree`, `read_file`, `edit_file`, `diff_trees`) to inspect and modify the workspace Merkle tree (`engine/main`). Call `list_screens` (read only) to see which screens are live on the Bloomery board right now: each screen's name, actor kind, draw layer, and the actor path it stands at beneath the board, with the board's own actor path and the window viewport every screen spans. Inline `:pin_N:` or `:screen/element:` tokens in the user's prose name what the `[Viewport markup]` section describes: spatial pins, inspected UI elements (each with its actor path, screen, key, role, and bounds), and drawn annotations, all in the viewport's logical pixels, which the attached screenshot shows.";
 
 /// Routes [`DeskRequested`] into Bloomery's ACP session and commits edited workspace trees back onto `engine/main`.
 #[derive(Default)]
@@ -162,7 +163,8 @@ impl OnReaction<Event<TurnCompleted>> for DeskReactor {
     }
 }
 
-/// Builds the ACP [`SessionOpened`] event for Bloomery's desk session with the four workspace tree tools bound.
+/// Builds the ACP [`SessionOpened`] event for Bloomery's desk session with the four workspace tree tools bound and the
+/// board's `list_screens` offered, which reads no slot.
 fn build_desk_session(session: SessionId, programs: Ref<Blob>, tree: Ref<Tree>) -> Result<SessionOpened, FaultError> {
     let profile = AgentProfileName::parse(DEFAULT_ACP_PROFILE)
         .map_err(|error| FaultError::new(text!("invalid ACP profile name: {error:?}")))?;
@@ -178,6 +180,8 @@ fn build_desk_session(session: SessionId, programs: Ref<Blob>, tree: Ref<Tree>) 
         .map_err(|error| FaultError::new(text!("invalid edit_file tool name: {error:?}")))?;
     let diff_trees_name = ToolName::parse("diff_trees")
         .map_err(|error| FaultError::new(text!("invalid diff_trees tool name: {error:?}")))?;
+    let list_screens_name = ToolName::parse("list_screens")
+        .map_err(|error| FaultError::new(text!("invalid list_screens tool name: {error:?}")))?;
 
     let mut builder = SessionBuilder::acp(session, profile, Str::from_static(DESK_SYSTEM_PROMPT));
     let workspace = builder
@@ -211,6 +215,9 @@ fn build_desk_session(session: SessionId, programs: Ref<Blob>, tree: Ref<Tree>) 
         .map_err(|error| FaultError::new(text!("failed to bind diff_trees base: {error:?}")))?
         .bind_input(field!(DiffTreesInput::target), &workspace)
         .map_err(|error| FaultError::new(text!("failed to bind diff_trees target: {error:?}")))?;
+    builder
+        .offer::<BoardScreens>(list_screens_name, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer list_screens: {error:?}")))?;
 
     Ok(builder.build())
 }

@@ -1268,6 +1268,13 @@ macro_rules! delegate_seat_common {
             ActorRef::new(self.seat.me().seated())
         }
 
+        /// Where this actor stands: its own path, the one others resolve it by and its log lines are named by
+        /// (ADR-0008, ADR-0022). What it hands out to say which actor it is, as a reference cannot be read back.
+        #[must_use]
+        pub const fn path(&self) -> &ActorPath {
+            self.seat.path
+        }
+
         /// A reference to the live actor `path` names, as of the step's start.
         #[must_use]
         pub fn resolve(&self, path: &ActorPath) -> Option<ErasedActorRef> {

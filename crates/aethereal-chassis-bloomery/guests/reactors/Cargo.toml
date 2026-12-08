@@ -17,6 +17,7 @@ default = ["bundle"]
 bundle = []
 
 [dependencies]
+aethereal-bloomery-programs = { path = "../programs", default-features = false }
 aethereal-bloomery-views = { path = "../views", default-features = false }
 aethereal-data = { path = "../../../aethereal-data" }
 aethereal-mobius-journal = { path = "../../../aethereal-mobius-journal", default-features = false }

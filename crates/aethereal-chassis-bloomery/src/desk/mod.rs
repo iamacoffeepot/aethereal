@@ -6,6 +6,7 @@
 mod canvas;
 mod live;
 mod marks;
+mod pins;
 mod state;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod stress_tests;
@@ -42,6 +43,7 @@ use aethereal_ui::prelude::*;
 use aethereal_ui::{First, ItemKey, Segment};
 use aethereal_window::WindowId;
 use core::time::Duration;
+pub use pins::{Anchor, HeldPin};
 pub use view::DeskNode;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -192,8 +194,11 @@ pub struct Desk {
     undone_strokes: Vec<Stroke>,
     /// Live stroke currently being dragged.
     preview: Option<Stroke>,
-    /// Spatial pins & inspected references attached to the next message.
-    pins: Vec<PickPin>,
+    /// Spatial pins & inspected references attached to the next message, each with where its element is found again.
+    pins: Vec<HeldPin>,
+    /// The name the board pinned this desk under, as its config told it: none for a desk taken over from code that
+    /// never kept it.
+    pinned_as: Option<Str>,
     /// Next pin id (`1`, `2`, …).
     next_pin: u32,
     /// Summary of attachments sent with the active waiting request (e.g. `"2 strokes · 1 pin"`).
@@ -607,16 +612,14 @@ impl Desk {
         ];
         let mut out = Vec::with_capacity(entries.len());
         for (node, id, kind, detail) in entries {
-            if let Some(laid) = self.ui.laid(&node.path()) {
-                let visible = laid.rect.intersection(laid.clip);
-                if !visible.is_empty() {
-                    out.push(InspectTarget {
-                        rect: visible,
-                        id: String::from(*id),
-                        kind: String::from(*kind),
-                        detail: String::from(*detail),
-                    });
-                }
+            if let Some(visible) = self.ui.laid(&node.path()).and_then(pins::shown) {
+                out.push(InspectTarget {
+                    rect: visible,
+                    id: String::from(*id),
+                    kind: String::from(*kind),
+                    detail: String::from(*detail),
+                    anchor: Anchor::Node(node.path()),
+                });
             }
         }
         // Expose every visible chat bubble and partner Hanko emblem inside the active chat list!
@@ -628,42 +631,37 @@ impl Desk {
             };
             for msg in self.thread.messages() {
                 let row_path = list_path.child(Segment::Item(ItemKey::new(msg.id)));
-                if msg.role == ChatRole::Partner {
-                    let stamp_path = row_path.child(Segment::Place(0));
-                    if let Some(laid) = self.ui.laid(&stamp_path) {
-                        let visible = laid.rect.intersection(laid.clip);
-                        if !visible.is_empty() {
-                            out.push(InspectTarget {
-                                rect: visible,
-                                id: format!("desk/msg_{}/stamp", msg.id),
-                                kind: String::from("Stack"),
-                                detail: format!("Partner emblem for message #{}", msg.id),
-                            });
-                        }
-                    }
+                let stamp_path = row_path.child(Segment::Place(0));
+                if msg.role == ChatRole::Partner
+                    && let Some(visible) = self.ui.laid(&stamp_path).and_then(pins::shown)
+                {
+                    out.push(InspectTarget {
+                        rect: visible,
+                        id: format!("desk/msg_{}/stamp", msg.id),
+                        kind: String::from("Stack"),
+                        detail: format!("Partner emblem for message #{}", msg.id),
+                        anchor: Anchor::Emblem { message: msg.id },
+                    });
                 }
                 if let ChatRole::Tools(group) = &msg.role {
                     out.extend(self.tool_group_target(&row_path, msg.id, group));
                 }
                 let bubble_path = row_path.child(Segment::Place(1));
-                if let Some(laid) = self.ui.laid(&bubble_path) {
-                    let visible = laid.rect.intersection(laid.clip);
-                    if !visible.is_empty() {
-                        let (kind, role_label) = match &msg.role {
-                            ChatRole::User => ("UserBubble", "User"),
-                            ChatRole::Partner => ("PartnerBubble", "Partner"),
-                            ChatRole::Tools(_) | ChatRole::Note => continue,
-                        };
-                        let preview: String = msg.text.source().chunks().flat_map(str::chars).take(28).collect();
-                        let preview = preview.replace('\n', " ");
-                        out.push(InspectTarget {
-                            rect: visible,
-                            id: format!("desk/msg_{}", msg.id),
-                            kind: String::from(kind),
-                            detail: format!("{role_label} #{}: {preview}", msg.id),
-                        });
-                    }
-                }
+                let Some(visible) = self.ui.laid(&bubble_path).and_then(pins::shown) else {
+                    continue;
+                };
+                let Some((kind, role_label)) = pins::bubble_role(&msg.role) else {
+                    continue;
+                };
+                let preview: String = msg.text.source().chunks().flat_map(str::chars).take(28).collect();
+                let preview = preview.replace('\n', " ");
+                out.push(InspectTarget {
+                    rect: visible,
+                    id: format!("desk/msg_{}", msg.id),
+                    kind: String::from(kind),
+                    detail: format!("{role_label} #{}: {preview}", msg.id),
+                    anchor: Anchor::Bubble { message: msg.id },
+                });
             }
         }
         out
@@ -674,17 +672,15 @@ impl Desk {
     /// `desk/tools_<id>` as a bubble is `desk/msg_<id>`, so it is inspected and pinned itself rather than the chat column
     /// around it. None while none of it shows.
     fn tool_group_target(&self, row_path: &KeyPath, id: u64, group: &ToolGroup) -> Option<InspectTarget> {
-        let laid = self.ui.laid(&row_path.child(Segment::Place(2)).child(Segment::Place(0)))?;
-        let visible = laid.rect.intersection(laid.clip);
-        if visible.is_empty() {
-            return None;
-        }
+        let visible =
+            self.ui.laid(&row_path.child(Segment::Place(2)).child(Segment::Place(0))).and_then(pins::shown)?;
 
         Some(InspectTarget {
             rect: visible,
             id: format!("desk/tools_{id}"),
             kind: String::from("ToolGroup"),
             detail: format!("Tool calls #{id}: {}", group.title(self.now_nanos)),
+            anchor: Anchor::ToolGroup { message: id },
         })
     }
 
@@ -771,6 +767,7 @@ impl Controls for Desk {
 impl Desk {
     fn typed(&mut self, text: String) {
         self.state.type_line(text);
+        self.release_unnamed_pins();
         self.sync_draft_doc();
     }
 
@@ -791,8 +788,9 @@ impl Desk {
             let user_id = self.thread.asked(sent_text.clone(), attachments.clone(), now_secs);
             let requested = DeskRequested {
                 text: sent_text,
+                viewport: self.ui.logical_size(),
                 strokes: self.strokes.clone(),
-                pins: self.pins.clone(),
+                pins: self.picked_pins(),
                 media: Vec::new(),
             };
             self.chat_open = true;
@@ -934,7 +932,7 @@ impl Desk {
         clippy::needless_pass_by_value,
         reason = "aethereal_ui::events passes owned String payload"
     )]
-    fn on_canvas(&mut self, payload: String) {
+    fn on_canvas(&mut self, turn: &mut Turn<'_, Self>, payload: String) {
         let Some((kind, rest)) = payload.split_once(':') else {
             return;
         };
@@ -990,20 +988,7 @@ impl Desk {
             let (Ok(x), Ok(y)) = (xs.parse::<f32>(), ys.parse::<f32>()) else {
                 return;
             };
-            let id = self.next_pin.max(1);
-            self.next_pin = id.saturating_add(1);
-            let label = text!(":{target}:");
-            self.pins.push(PickPin { id, label: label.clone(), at: Vec2::new(x, y) });
-            let mut next = String::from(self.state.draft());
-            if !next.is_empty() && !next.ends_with(' ') && !next.ends_with('\n') {
-                next.push(' ');
-            }
-            next.push_str(&label);
-            next.push(' ');
-            self.state.type_line(next);
-            self.tool = ToolMode::None;
-            self.markdown_raw = true;
-            self.focus_line();
+            self.drop_reference(Vec2::new(x, y), target, turn);
             return;
         }
 
@@ -1016,22 +1001,7 @@ impl Desk {
         let pt = Vec2::new(x, y);
 
         match kind {
-            "p" => {
-                let id = self.next_pin.max(1);
-                self.next_pin = id.saturating_add(1);
-                let label = text!(":pin_{id}:");
-                self.pins.push(PickPin { id, label: label.clone(), at: pt });
-                let mut next = String::from(self.state.draft());
-                if !next.is_empty() && !next.ends_with(' ') && !next.ends_with('\n') {
-                    next.push(' ');
-                }
-                next.push_str(&label);
-                next.push(' ');
-                self.state.type_line(next);
-                self.tool = ToolMode::None;
-                self.markdown_raw = true;
-                self.focus_line();
-            }
+            "p" => self.drop_spot(pt),
             "d" => {
                 self.preview = match self.tool {
                     ToolMode::Pen => Some(Stroke::Pen { ink: self.ink, points: vec![pt] }),
@@ -1092,6 +1062,7 @@ impl Desk {
             undone_strokes: Vec::new(),
             preview: None,
             pins: Vec::new(),
+            pinned_as: Some(text!("{}", config.name)),
             next_pin: 1,
             sent_attachments: Str::empty(),
             markdown_raw: true,
@@ -1219,6 +1190,7 @@ impl Upgrades for Desk {
             undone_strokes: old.form.undone_strokes.ok().flatten().unwrap_or_default(),
             preview: None,
             pins: old.form.pins.ok().flatten().unwrap_or_default(),
+            pinned_as: old.form.pinned_as.ok().flatten().flatten(),
             next_pin: old.form.next_pin.ok().flatten().unwrap_or(1),
             sent_attachments: old.form.sent_attachments.ok().flatten().unwrap_or_default(),
             markdown_raw: old.form.markdown_raw.ok().flatten().unwrap_or(true),

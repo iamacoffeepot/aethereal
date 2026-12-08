@@ -2,9 +2,9 @@
 //! data, and each tool's spec, built without the `board` feature, so a program that only calls the board's tools names
 //! them here.
 
-use crate::{PinLayer, PinName};
+use crate::{PinLayer, PinName, Viewport};
 use aethereal_actor::protocol;
-use aethereal_data::{KindName, Plain, Str};
+use aethereal_data::{ActorPath, KindName, Plain, Str};
 use aethereal_tools::{Done, ToolSpec};
 
 /// The protocol `CorkBoard` speaks to its tools worker and any other controller, regardless of its
@@ -75,12 +75,20 @@ pub struct PinnedScreen {
     pub name: PinName,
     pub kind: KindName,
     pub layer: PinLayer,
+    /// Where the screen's actor stands: beneath the board, keyed by the slot it was spawned into, so a screen pinned
+    /// again under the same name stands somewhere new (ADR-0008).
+    pub actor: ActorPath,
 }
 
-/// Every screen pinned on the board, in draw order from bottom to top.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+/// Every screen pinned on the board, in draw order from bottom to top, with where the board stands and the window
+/// every screen spans.
+#[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "aether.ui.screen_list")]
 pub struct ScreenList {
+    /// Where the board stands: every screen's actor stands directly beneath it.
+    pub board: ActorPath,
+    /// The window viewport each screen is handed and draws across (`Area::WINDOW`).
+    pub viewport: Viewport,
     pub screens: Vec<PinnedScreen>,
 }
 
@@ -150,7 +158,8 @@ impl ToolSpec for ReorderScreen {
 impl ToolSpec for ListScreens {
     const NAME: &'static str = "list_screens";
     const DOC: &'static str = "Lists every screen currently pinned on the board, in draw order from bottom (`back`) \
-        to top (`top`), each with its `name`, `kind`, and `layer`.";
+        to top (`top`), each with its `name`, `kind`, `layer`, and the `actor` path it stands at beneath the board; \
+        with the board's own path and the window `viewport` every screen spans.";
     type Input = Self;
     type Output = ScreenList;
 }

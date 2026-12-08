@@ -7,7 +7,7 @@ use super::Overlay;
 use crate::tools::{ChooseOpacity, ChooseTheme, Mark, Memory, MemoryShown, OpacitiesShown, OverlayTools, ThemesShown};
 use aethereal_actor::{Answered, Prepare, Render, Service, Services, Spares, Tick};
 use aethereal_chassis_headless::guest::Runtime;
-use aethereal_data::{Budget, FilePath, Kind, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_data::{ActorPath, Budget, FilePath, Kind, PathSegment, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_files::{
     ByteRange, Files, FilesConfig, Listing, ListingEntries, Namespace, Read, ReadPart, Reading, ReadingPart, Removing,
     Stat, Stating, Storage, Unlisted, Unread, Unremoved, Unwritten, Writing,
@@ -266,6 +266,14 @@ fn patched_overlay_wasm() -> Vec<u8> {
     bytes
 }
 
+/// The overlay as the board reports it: pinned in `Top`, its actor in the board's first slot, never respawned.
+fn overlay_pinned() -> PinnedScreen {
+    let board = ActorPath::from_root(&PathSegment::new(CorkBoard::<()>::NAME, &()));
+    let actor = board.child(&PathSegment::new(Overlay::NAME, &0_u64)).expect("one segment beneath a root");
+
+    PinnedScreen { name: PinName::new("overlay"), kind: Overlay::NAME, layer: PinLayer::Top, actor }
+}
+
 #[test]
 fn bundled_overlay_pins_as_wasm_guest_serves_tools_and_renders() -> Result<(), Unheard> {
     // Catches `aethereal_overlay_guest.wasm` failing to load in Wasmtime, `CorkBoard<(Overlay,)>` failing to auto-pin
@@ -274,10 +282,7 @@ fn bundled_overlay_pins_as_wasm_guest_serves_tools_and_renders() -> Result<(), U
     let (mut harness, _) = guest_corkboard()?;
 
     let listed: ScreenList = call_tool(&mut harness, "list_screens", &ListScreens)?.expect("list_screens succeeds");
-    assert_eq!(
-        listed.screens,
-        vec![PinnedScreen { name: PinName::new("overlay"), kind: Overlay::NAME, layer: PinLayer::Top }]
-    );
+    assert_eq!(listed.screens, vec![overlay_pinned()]);
 
     // Calling `mark` proves OverlayTools (WASM guest) talks to Overlay (WASM guest) over `OverlayControl`.
     let _: Done = call_tool(&mut harness, "mark", &Mark { text: text!("guest-boot") })?.expect("mark succeeds");
@@ -365,10 +370,7 @@ fn bundled_overlay_hot_reloads_in_place_via_library_publish() -> Result<(), Unhe
 
     // Still pinned once in Top.
     let listed: ScreenList = call_tool(&mut harness, "list_screens", &ListScreens)?.expect("list_screens");
-    assert_eq!(
-        listed.screens,
-        vec![PinnedScreen { name: PinName::new("overlay"), kind: Overlay::NAME, layer: PinLayer::Top }]
-    );
+    assert_eq!(listed.screens, vec![overlay_pinned()]);
 
     Ok(())
 }
