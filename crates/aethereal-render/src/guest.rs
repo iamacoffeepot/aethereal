@@ -19,7 +19,7 @@ use crate::stats::{
 };
 use crate::storage::{CreateStorage, CreateZeroedStorage, Stored, WriteStorage};
 use crate::text::{
-    AsciiAtlasMade, CreateAsciiAtlas, CreateFont, CreateText, FontMade, FontMetrics, MoveText, PlaceText, ReadMetrics,
+    CreateFont, CreateGlyphAtlas, CreateText, FontMade, FontMetrics, GlyphAtlasMade, MoveText, PlaceText, ReadMetrics,
     TextMade, TextPlaced, WriteText,
 };
 use crate::texture::{CreateTexture, Textured};
@@ -155,7 +155,11 @@ impl Renderer {
     }
 
     #[request]
-    fn create_ascii_atlas(&mut self, _: CreateAsciiAtlas, _: &mut Turn<'_, Self>) -> Result<AsciiAtlasMade, Fault> {
+    fn create_glyph_atlas(
+        &mut self,
+        _: CreateGlyphAtlas,
+        _: &mut Turn<'_, Self>,
+    ) -> Result<Reply<GlyphAtlasMade>, Fault> {
         unreachable!("Renderer runs only with the `host` feature")
     }
 

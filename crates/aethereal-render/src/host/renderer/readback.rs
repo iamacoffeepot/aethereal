@@ -15,7 +15,7 @@ use crate::host::check::stats::{self, Ran};
 use crate::host::check::timing;
 use crate::mark::Marked;
 use crate::stats::GpuTimes;
-use crate::text::TextMade;
+use crate::text::{GlyphAtlasMade, TextMade};
 use crate::texture::TextureFormat;
 use crate::timing::{TimeFrame, Timed, TimingRefused};
 use aethereal_actor::{Due, Fault, Held, Level, ProtocolRef, Reply, Time, Turn, path};
@@ -85,6 +85,8 @@ pub(super) struct Owed {
     pub(super) texts: Vec<(u64, Held<TextMade>)>,
     /// Each mark whose field is being made, by the number its ask was given, with the actor that asked for it.
     pub(super) marks: Vec<(u64, ActorId, Held<Marked>)>,
+    /// Each standalone glyph atlas whose glyphs are being generated off-turn, by serial and maker.
+    pub(super) atlases: Vec<(u64, ActorId, Held<GlyphAtlasMade>)>,
     pub(super) frames: Vec<(WindowId, OwedFrame)>,
     pub(super) timings: Vec<Held<Timed>>,
     pub(super) reading: Vec<(u64, Held<Pixels>)>,

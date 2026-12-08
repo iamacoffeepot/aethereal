@@ -61,7 +61,7 @@ fn outlined(kept: &mut Kept, maker: ActorId, (text, size): (&str, f32), outline:
 /// Generates the glyphs the texts in `kept` wait on at once, as their job would, and writes them into the atlas on
 /// `gpu`.
 fn generated(kept: &mut Kept, gpu: Opened<'_>) {
-    let Some((wanted, Generating { batch })) = kept.text.wanted() else {
+    let Some((wanted, Generating::Text { batch })) = kept.text.wanted() else {
         return;
     };
     let (fields, pixels) = generate(&wanted.glyphs, &wanted.images);
@@ -275,7 +275,7 @@ fn releasing_unrelated_texts_does_not_retry_unfit_glyphs_and_oversized_glyphs_st
     assert_eq!(kept.listed(main_list(&[first_placed]), MAKER), Ok(()));
     assert_eq!(kept.listed(main_list(&[shared_placed]), OTHER), Ok(()));
 
-    let Some((_, Generating { batch })) = kept.text.wanted() else {
+    let Some((_, Generating::Text { batch })) = kept.text.wanted() else {
         panic!("a is wanted");
     };
     let filled = vec![0u8; 60 * 60 * 4];
@@ -284,13 +284,13 @@ fn releasing_unrelated_texts_does_not_retry_unfit_glyphs_and_oversized_glyphs_st
     kept.text.mark_drawn(&kept.lists);
 
     let _crowded = made(&mut kept, MAKER, "b", 20.0);
-    let Some((_, Generating { batch })) = kept.text.wanted() else {
+    let Some((_, Generating::Text { batch })) = kept.text.wanted() else {
         panic!("b is wanted");
     };
     assert_eq!(kept.text.generated(gpu, batch, &[field_of(60)], &filled), keys_of(&kept, "b"));
 
     let _oversized = made(&mut kept, MAKER, "c", 20.0);
-    let Some((_, Generating { batch })) = kept.text.wanted() else {
+    let Some((_, Generating::Text { batch })) = kept.text.wanted() else {
         panic!("c is wanted");
     };
     let huge = vec![0u8; 80 * 80 * 4];
@@ -305,7 +305,7 @@ fn releasing_unrelated_texts_does_not_retry_unfit_glyphs_and_oversized_glyphs_st
     assert!(kept.text.wanted().is_none(), "a stays pinned at the latest render by the other text");
 
     kept.text.ended(OTHER, &mut kept.lists);
-    let Some((wanted, Generating { batch })) = kept.text.wanted() else {
+    let Some((wanted, Generating::Text { batch })) = kept.text.wanted() else {
         panic!("releasing the last text pinning a retries the crowded glyph b");
     };
     assert_eq!(wanted.glyphs.len(), 1, "only the crowded glyph b is retried, not the oversized glyph c");
@@ -655,12 +655,10 @@ fn mark_drawn_recomputes_only_when_lists_change_and_keeps_exact_glyph_recency() 
 }
 
 #[test]
-fn ascii_msdf_atlas_bakes_printable_cells_and_leaves_space_clear() {
-    // Catches wrong atlas dimensions, inverted Y/slot addressing, blank printable glyphs, or broken alpha.
-    use crate::text::{
-        ASCII_ATLAS_CELL_HEIGHT, ASCII_ATLAS_CELL_WIDTH, ASCII_ATLAS_COLUMNS, ASCII_ATLAS_HEIGHT, ASCII_ATLAS_WIDTH,
-        Face, Font, Slant, Weight,
-    };
+fn standalone_glyph_atlas_shares_atlas_packer_and_generates_msdf_and_fallback_colour_glyphs() {
+    // Catches broken deduplication, bad shelf packing/blitting, empty MSDF fields, or dropped fallback colour glyphs.
+    use crate::host::text::generate::generate;
+    use crate::text::{Face, Font, GlyphInk, Slant, Weight};
 
     let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
     let kept = kept(&device);
@@ -669,24 +667,36 @@ fn ascii_msdf_atlas_bakes_printable_cells_and_leaves_space_clear() {
         panic!("bundled mono face is registered");
     };
 
-    let pixels = bake_ascii_msdf_atlas(&typeface.own.font);
-    assert_eq!(pixels.len(), (ASCII_ATLAS_WIDTH * ASCII_ATLAS_HEIGHT * 4) as usize);
-    assert!(pixels.chunks_exact(4).all(|rgba| rgba[3] == 255));
+    let chars = [' ', 'A', 'w', '~', 'A', '🌊'];
+    let (pending, sources, images) = prepare_standalone_atlas(typeface, &chars);
+    assert_eq!(pending.unique_keys.len(), 5, "duplicate 'A' is generated and packed only once");
 
-    let cell_has_signal = |code: u8| -> bool {
-        let slot = u32::from(code - 32);
-        let cell_x = (slot % ASCII_ATLAS_COLUMNS) * ASCII_ATLAS_CELL_WIDTH;
-        let cell_y = (slot / ASCII_ATLAS_COLUMNS) * ASCII_ATLAS_CELL_HEIGHT;
-        (cell_y..cell_y + ASCII_ATLAS_CELL_HEIGHT).any(|y| {
-            (cell_x..cell_x + ASCII_ATLAS_CELL_WIDTH).any(|x| {
-                let offset = ((y * ASCII_ATLAS_WIDTH + x) * 4) as usize;
-                pixels[offset] > 128 && pixels[offset + 1] > 128 && pixels[offset + 2] > 128
-            })
-        })
+    let (generated_fields, pixels) = generate(&sources, &images);
+    let fields: Vec<Field> = generated_fields.into_iter().map(Field::from).collect();
+    let Some(packed) = pack_standalone_atlas(kept.longest, &pending.unique_keys, &fields, &pixels) else {
+        panic!("five glyphs fit in standalone atlas");
     };
+    assert_eq!(packed.rgba.len(), (packed.width * packed.height * 4) as usize);
 
-    assert!(!cell_has_signal(b' '), "space slot stays empty");
-    assert!(cell_has_signal(b'A'), "uppercase letter A has lit MSDF interior");
-    assert!(cell_has_signal(b'w'), "lowercase letter w has lit MSDF interior");
-    assert!(cell_has_signal(b'~'), "highest printable ASCII tilde has lit MSDF interior");
+    let entries = build_glyph_entries(&pending.requested, &packed.atlas);
+    assert_eq!(entries.len(), chars.len());
+    assert_eq!((entries[0].width, entries[0].height), (0, 0), "space has empty field");
+    assert_eq!(entries[1], entries[4], "duplicate characters reference the identical packed slot");
+    assert_eq!(entries[1].ink, GlyphInk::Field);
+    assert_eq!(entries[5].ink, GlyphInk::Colour, "fallback emoji keeps colour ink");
+
+    for entry in [&entries[1], &entries[2], &entries[3], &entries[5]] {
+        assert!(entry.width > 0 && entry.height > 0);
+        assert!(entry.x + entry.width <= packed.width);
+        assert!(entry.y + entry.height <= packed.height);
+    }
+
+    let entry_a = entries[1];
+    let has_lit_interior = (entry_a.y..entry_a.y + entry_a.height).any(|y| {
+        (entry_a.x..entry_a.x + entry_a.width).any(|x| {
+            let offset = ((y * packed.width + x) * 4) as usize;
+            packed.rgba[offset] > 128 && packed.rgba[offset + 1] > 128 && packed.rgba[offset + 2] > 128
+        })
+    });
+    assert!(has_lit_interior, "packed MSDF glyph 'A' has lit interior texels");
 }

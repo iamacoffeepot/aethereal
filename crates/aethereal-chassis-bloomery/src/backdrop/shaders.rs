@@ -2,8 +2,8 @@
 //!
 //! Stage 1 (`FIELD_WGSL`) renders a 6-layer parallax Ukiyo-e ocean swell field into a quarter-resolution
 //! `Rgba16Float` offscreen texture encoding `(density, contour, angle, semantic_layer)`.
-//! Stage 2 (`MAPPER_WGSL`) reads only that field texture, the renderer's `Font::Mono` MSDF ASCII atlas, and the
-//! semantic `WORD_BANK` texture to render pure monochrome typography on warm washi paper at 240 FPS in 2 triangles.
+//! Stage 2 (`MAPPER_WGSL`) reads that field texture, a standalone `CreateGlyphAtlas` MSDF texture + `Storage` slot
+//! table, and the semantic `WORD_BANK` texture to render monochrome typography on warm washi paper in 2 triangles.
 
 /// Width in texels of the semantic [`word_bank_pixels`] texture (`128` characters per repeating row).
 pub const WORD_BANK_WIDTH: u32 = 128;
@@ -13,6 +13,9 @@ pub const WORD_BANK_HEIGHT: u32 = 6;
 
 /// Size in bytes of the `Params` uniform block shared by both stages (`12` × `f32` = `48` bytes).
 pub const PARAMS_BYTES: u32 = 48;
+
+/// Size in bytes of one `GlyphSlot` record in Stage 2's read-only storage buffer (`uv_rect` + `cell_rect` = `32` bytes).
+pub const GLYPH_SLOT_BYTES: u32 = 32;
 
 /// Stage 1 fragment shader: generates the 6-layer parallax Ukiyo-e ocean swell field into `Target::End`
 /// (`Rgba16Float`). Knows nothing about characters, fonts, or paper colours.
@@ -28,7 +31,7 @@ struct Params {
     variable_weight: f32,
     contrast: f32,
     weight_bias: f32,
-    pad0: f32,
+    range_per_cell: f32,
 }
 
 @group(1) @binding(0) var<uniform> params: Params;
@@ -181,8 +184,8 @@ fn field_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
 }
 ";
 
-/// Stage 2 draw program in the window's `Interface` pass (`PinLayer::Back`): maps Stage 1's field texture onto pure
-/// `IBM Plex Mono` MSDF typography over warm washi paper using 2 triangles.
+/// Stage 2 draw program in the window's `Interface` pass (`PinLayer::Back`): maps Stage 1's field texture onto
+/// `IBM Plex Mono` MSDF typography from a standalone `CreateGlyphAtlas` using 2 triangles.
 pub const MAPPER_WGSL: &str = r"
 struct Params {
     resolution: vec2<f32>,
@@ -195,7 +198,12 @@ struct Params {
     variable_weight: f32,
     contrast: f32,
     weight_bias: f32,
-    pad0: f32,
+    range_per_cell: f32,
+}
+
+struct GlyphSlot {
+    uv_rect: vec4<f32>,
+    cell_rect: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -203,6 +211,7 @@ struct Params {
 @group(0) @binding(2) var msdf_atlas: texture_2d<f32>;
 @group(0) @binding(3) var word_bank: texture_2d<f32>;
 @group(0) @binding(4) var linear_sampler: sampler;
+@group(0) @binding(5) var<storage, read> glyph_slots: array<GlyphSlot>;
 
 struct Between {
     @builtin(position) at: vec4<f32>,
@@ -235,16 +244,20 @@ fn sample_msdf_ascii(code: u32, local_uv: vec2<f32>, cell_h: f32, optical_bias: 
     if (code <= 32u || code > 126u) {
         return 0.0;
     }
-    let idx = code - 32u;
-    let col = idx % 16u;
-    let row = idx / 16u;
-    let uv = (vec2<f32>(f32(col), f32(row)) + clamp(local_uv, vec2<f32>(0.01), vec2<f32>(0.99)))
-           / vec2<f32>(16.0, 6.0);
-    let m = textureSample(msdf_atlas, linear_sampler, uv).rgb;
+    let slot = glyph_slots[code - 32u];
+    if (slot.uv_rect.z <= 0.0 || slot.cell_rect.z <= 0.0 || slot.cell_rect.w <= 0.0) {
+        return 0.0;
+    }
+    let rel = (local_uv - slot.cell_rect.xy) / slot.cell_rect.zw;
+    if (rel.x < 0.0 || rel.x > 1.0 || rel.y < 0.0 || rel.y > 1.0) {
+        return 0.0;
+    }
+    let uv = slot.uv_rect.xy + clamp(rel, vec2<f32>(0.0), vec2<f32>(1.0)) * slot.uv_rect.zw;
+    let m = textureSampleLevel(msdf_atlas, linear_sampler, uv, 0.0).rgb;
     let sd = median3(m.r, m.g, m.b) - 0.5;
     let small_boost = clamp((13.0 - cell_h) * 0.008, 0.0, 0.05);
-    let screen_px_range = max((cell_h / 28.0) * 5.2, 1.5);
-    return clamp((sd + optical_bias + small_boost) * screen_px_range + 0.5, 0.0, 1.0);
+    let screen_pixel_range = max(cell_h * params.range_per_cell, 1.5);
+    return clamp((sd + optical_bias + small_boost) * screen_pixel_range + 0.5, 0.0, 1.0);
 }
 
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
@@ -311,7 +324,6 @@ fn shade(between: Between) -> @location(0) vec4<f32> {
     let res = max(params.resolution, vec2<f32>(1.0));
     let grain = paper_grain(pos);
 
-    // WarmWashi when Clear (inert lobby), SoftFocus when Soft (behind active workspace screen).
     let is_soft = params.focus > 0.5;
     let ground_srgb = select(
         vec3<f32>(0.945, 0.932, 0.902) + vec3<f32>(grain * 0.018),
@@ -332,7 +344,6 @@ fn shade(between: Between) -> @location(0) vec4<f32> {
     let cell_idx = floor(pos / cell_size);
     let local_uv = fract(pos / cell_size);
 
-    // Sample Stage 1's quarter-resolution field texture at the cell center and four sub-cell taps.
     let center_uv = clamp(((cell_idx + vec2<f32>(0.5, 0.5)) * cell_size) / res, vec2<f32>(0.0), vec2<f32>(1.0));
     let du = (cell_w * 0.26) / res.x;
     let dv = (cell_h * 0.26) / res.y;

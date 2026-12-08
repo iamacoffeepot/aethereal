@@ -1,10 +1,10 @@
 //! [`VoidBackdrop`]: the back layer pinned on `CorkBoard` (`PinLayer::Back`), filling the window with a two-stage
 //! GPU typographic ocean backdrop over Bloom's warm washi ground.
 //!
-//! Stage 1 (`FieldPass`) evaluates 6 layered parallax Ukiyo-e ocean swells into an auto-resizing quarter-resolution
-//! `Rgba16Float` field texture. Stage 2 (`VoidMapper`) draws one fullscreen quad (2 triangles) in the window's
-//! `Interface` pass, mapping that field texture onto `IBM Plex Mono` MSDF typography (`CreateAsciiAtlas`) with
-//! variable optical stroke weight and perceptually uniform sRGB ink blending.
+//! Stage 1 (`VoidFieldPass`) evaluates 6 layered parallax Ukiyo-e ocean swells into an auto-resizing quarter-resolution
+//! `Rgba16Float` field texture. Stage 2 (`MAPPER_WGSL`) draws one fullscreen quad (2 triangles) in the window's
+//! `Interface` pass, mapping that field texture onto `IBM Plex Mono` MSDF typography packed via the renderer's
+//! generalized [`CreateGlyphAtlas`] with variable optical stroke weight and perceptually uniform sRGB ink blending.
 
 use core::fmt::Debug;
 
@@ -25,14 +25,28 @@ use aethereal_render::mesh::{Attribute, CreateMesh, MeshId, Meshed, VertexFormat
 use aethereal_render::pass::{Interface, Pass};
 use aethereal_render::placement::{Bind, Drawn, Filter, Join, Place, Placed, PlacementId, Resource, Sampling, Wrap};
 use aethereal_render::program::{
-    Binding, BindingKind, Blend, Coverage, CreateProgram, Cull, Depth, Fixed, PerInstance, ProgramId, Programmed,
+    Access, Binding, BindingKind, Blend, Coverage, CreateProgram, Cull, Depth, Fixed, PerInstance, ProgramId,
+    Programmed,
 };
 use aethereal_render::shape::{ColourFormat, Shape};
-use aethereal_render::text::{AsciiAtlasMade, Colour, CreateAsciiAtlas, Face, Font, Slant, Weight};
+use aethereal_render::storage::{CreateStorage, StorageId, Stored};
+use aethereal_render::text::{
+    Colour, CreateGlyphAtlas, Face, Font, GlyphAtlasMade, GlyphEntry, Slant, Weight, decode_glyph_entries,
+};
 use aethereal_render::texture::{CreateTexture, TextureFormat, TextureId, Textured};
 use aethereal_render::uniforms::{CreateUniforms, Uniformed, UniformsId, WriteUniforms};
 use aethereal_ui::{PinConfig, Resize, Unpin, Viewport};
-use shaders::{FIELD_WGSL, MAPPER_WGSL, PARAMS_BYTES, WORD_BANK_HEIGHT, WORD_BANK_WIDTH, word_bank_pixels};
+use shaders::{
+    FIELD_WGSL, GLYPH_SLOT_BYTES, MAPPER_WGSL, PARAMS_BYTES, WORD_BANK_HEIGHT, WORD_BANK_WIDTH, word_bank_pixels,
+};
+
+/// Monospace cell width divided by cell height (`0.54`, matching `MAPPER_WGSL`).
+const CELL_ASPECT: f32 = 0.54;
+
+/// Printable ASCII characters (`32..=126`) requested from [`CreateGlyphAtlas`].
+fn printable_ascii() -> String {
+    (32u8..=126u8).map(char::from).collect()
+}
 
 /// The pass inside Stage 1's offscreen field frame.
 #[derive(Plain)]
@@ -134,18 +148,26 @@ pub enum MakeStage {
         field_texture: TextureId,
         mesh: MeshId,
     },
-    AsciiAtlas {
+    GlyphAtlas {
         uniforms: UniformsId,
         field_texture: TextureId,
         mesh: MeshId,
         mapper_program: ProgramId,
+    },
+    GlyphSlots {
+        uniforms: UniformsId,
+        field_texture: TextureId,
+        mesh: MeshId,
+        mapper_program: ProgramId,
+        glyph_atlas: TextureId,
     },
     WordBank {
         uniforms: UniformsId,
         field_texture: TextureId,
         mesh: MeshId,
         mapper_program: ProgramId,
-        ascii_atlas: TextureId,
+        glyph_atlas: TextureId,
+        glyph_slots: StorageId,
     },
     Placement {
         uniforms: UniformsId,
@@ -172,6 +194,7 @@ pub struct VoidBackdrop {
     viewport: Viewport,
     palette: Palette,
     style: BackdropStyle,
+    range_per_cell: f32,
     elapsed_nanos: u64,
     pipeline: Pipeline,
 }
@@ -203,7 +226,7 @@ impl VoidBackdrop {
 
     /// Encodes the 48-byte `Params` uniform block shared by Stage 1 and Stage 2.
     fn uniform_bytes(&self) -> Vec<u8> {
-        encode_params(self.viewport, self.elapsed_nanos, self.style)
+        encode_params(self.viewport, self.elapsed_nanos, self.style, self.range_per_cell)
     }
 
     /// Writes current uniforms to the renderer once the pipeline is ready.
@@ -244,6 +267,7 @@ impl VoidBackdrop {
             viewport: config.viewport,
             palette: Palette::of(Theme::Bloom, Opacity::Solid),
             style: BackdropStyle::default(),
+            range_per_cell: 0.14,
             elapsed_nanos: 0,
             pipeline: Pipeline::Making,
         })
@@ -412,6 +436,11 @@ impl VoidBackdrop {
             Binding { group: 0, binding: 2, kind: BindingKind::Texture },
             Binding { group: 0, binding: 3, kind: BindingKind::Texture },
             Binding { group: 0, binding: 4, kind: BindingKind::Sampler },
+            Binding {
+                group: 0,
+                binding: 5,
+                kind: BindingKind::Storage { bytes: GLYPH_SLOT_BYTES, access: Access::Read },
+            },
         ];
         let mapper = CreateProgram {
             wgsl,
@@ -443,24 +472,66 @@ impl VoidBackdrop {
         let MakeStage::MapperProgram { uniforms, field_texture, mesh } = stage else {
             return Ok(());
         };
+        let Ok(chars) = turn.put_utf8_owned(printable_ascii()) else {
+            self.fail("glyph atlas chars", &"unstored", turn);
+            return Ok(());
+        };
         let mono_face = Face { font: Font::Mono, weight: Weight::Regular, slant: Slant::Upright };
-        let next = MakeStage::AsciiAtlas { uniforms, field_texture, mesh, mapper_program };
-        turn.to(path::<Renderer>(())).ask(&CreateAsciiAtlas { face: mono_face }, &next)?;
+        let next = MakeStage::GlyphAtlas { uniforms, field_texture, mesh, mapper_program };
+        turn.to(path::<Renderer>(())).ask(&CreateGlyphAtlas { face: mono_face, chars }, &next)?;
 
         Ok(())
     }
 
     #[answer]
-    fn ascii_atlas_made(
+    fn glyph_atlas_made(
         &mut self,
-        (answered, stage): (Answered<AsciiAtlasMade>, MakeStage),
+        (answered, stage): (Answered<GlyphAtlasMade>, MakeStage),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Answered::Yes(AsciiAtlasMade::Made(ascii_atlas)) = answered else {
-            self.fail("ascii atlas", &answered, turn);
+        let Answered::Yes(GlyphAtlasMade::Made(atlas)) = answered else {
+            self.fail("glyph atlas", &answered, turn);
             return Ok(());
         };
-        let MakeStage::AsciiAtlas { uniforms, field_texture, mesh, mapper_program } = stage else {
+        let MakeStage::GlyphAtlas { uniforms, field_texture, mesh, mapper_program } = stage else {
+            return Ok(());
+        };
+        let entries = match decode_glyph_entries(turn.read(&atlas.entries)) {
+            Ok(entries) => entries,
+            Err(why) => {
+                self.fail("glyph atlas entries", &why, turn);
+                return Ok(());
+            }
+        };
+        let (slot_bytes, range_per_cell) = pack_glyph_slots(
+            (atlas.width, atlas.height),
+            atlas.ascender_pixels,
+            atlas.descender_pixels,
+            atlas.range_pixels,
+            &entries,
+        );
+        self.range_per_cell = range_per_cell;
+        let Ok(bytes) = turn.put(slot_bytes) else {
+            self.fail("glyph slots bytes", &"unstored", turn);
+            return Ok(());
+        };
+        let next = MakeStage::GlyphSlots { uniforms, field_texture, mesh, mapper_program, glyph_atlas: atlas.texture };
+        turn.to(path::<Renderer>(())).ask(&CreateStorage { bytes }, &next)?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn stored(
+        &mut self,
+        (answered, stage): (Answered<Stored>, MakeStage),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Answered::Yes(Stored::Made(glyph_slots)) = answered else {
+            self.fail("glyph slots storage", &answered, turn);
+            return Ok(());
+        };
+        let MakeStage::GlyphSlots { uniforms, field_texture, mesh, mapper_program, glyph_atlas } = stage else {
             return Ok(());
         };
         let Ok(pixels) = turn.put(word_bank_pixels()) else {
@@ -469,7 +540,7 @@ impl VoidBackdrop {
         };
         let bank =
             CreateTexture { width: WORD_BANK_WIDTH, height: WORD_BANK_HEIGHT, format: TextureFormat::R8, pixels };
-        let next = MakeStage::WordBank { uniforms, field_texture, mesh, mapper_program, ascii_atlas };
+        let next = MakeStage::WordBank { uniforms, field_texture, mesh, mapper_program, glyph_atlas, glyph_slots };
         turn.to(path::<Renderer>(())).ask(&bank, &next)?;
 
         Ok(())
@@ -485,16 +556,18 @@ impl VoidBackdrop {
             self.fail("word bank texture", &answered, turn);
             return Ok(());
         };
-        let MakeStage::WordBank { uniforms, field_texture, mesh, mapper_program, ascii_atlas } = stage else {
+        let MakeStage::WordBank { uniforms, field_texture, mesh, mapper_program, glyph_atlas, glyph_slots } = stage
+        else {
             return Ok(());
         };
         let linear = Sampling { filter: Filter::Linear, wrap: Wrap::Clamp };
         let bindings = vec![
             Bind { group: 0, binding: 0, to: Resource::Uniforms(uniforms) },
             Bind { group: 0, binding: 1, to: Resource::Texture(field_texture) },
-            Bind { group: 0, binding: 2, to: Resource::Texture(ascii_atlas) },
+            Bind { group: 0, binding: 2, to: Resource::Texture(glyph_atlas) },
             Bind { group: 0, binding: 3, to: Resource::Texture(word_bank) },
             Bind { group: 0, binding: 4, to: Resource::Sampler(linear) },
+            Bind { group: 0, binding: 5, to: Resource::Storage(glyph_slots) },
         ];
         let place = Place {
             mesh,
@@ -540,6 +613,7 @@ impl Upgrades for VoidBackdrop {
             viewport,
             palette: Palette::of(Theme::Bloom, Opacity::Solid),
             style: old.form.style.ok().flatten().unwrap_or_default(),
+            range_per_cell: old.form.range_per_cell.ok().flatten().unwrap_or(0.14),
             elapsed_nanos: old.form.elapsed_nanos.ok().flatten().unwrap_or(0),
             pipeline: old.form.pipeline.ok().flatten().unwrap_or(Pipeline::Making),
         })
@@ -547,7 +621,7 @@ impl Upgrades for VoidBackdrop {
 }
 
 /// Encodes the 48-byte `Params` uniform block matching both WGSL stages.
-fn encode_params(viewport: Viewport, elapsed_nanos: u64, style: BackdropStyle) -> Vec<u8> {
+fn encode_params(viewport: Viewport, elapsed_nanos: u64, style: BackdropStyle, range_per_cell: f32) -> Vec<u8> {
     #[allow(clippy::cast_precision_loss)]
     let elapsed_seconds = (elapsed_nanos % 3_600_000_000_000) as f32 / 1e9;
     #[allow(clippy::cast_precision_loss)]
@@ -585,7 +659,7 @@ fn encode_params(viewport: Viewport, elapsed_nanos: u64, style: BackdropStyle) -
         variable_weight,
         style.contrast,
         style.weight_bias,
-        0.0_f32,
+        range_per_cell,
     ];
     let mut bytes = Vec::with_capacity(PARAMS_BYTES as usize);
     for word in words {
@@ -593,6 +667,57 @@ fn encode_params(viewport: Viewport, elapsed_nanos: u64, style: BackdropStyle) -
     }
 
     bytes
+}
+
+/// Packs per-character `GlyphSlot` records (`uv_rect`, `cell_rect`) for Stage 2's read-only storage buffer and returns
+/// the packed bytes beside `range_per_cell` (`range_pixels / cell_height_atlas`).
+fn pack_glyph_slots(
+    (atlas_width, atlas_height): (u32, u32),
+    ascender_pixels: f32,
+    descender_pixels: f32,
+    range_pixels: f32,
+    entries: &[GlyphEntry],
+) -> (Vec<u8>, f32) {
+    #[allow(clippy::cast_precision_loss)]
+    let atlas_w = atlas_width.max(1) as f32;
+    #[allow(clippy::cast_precision_loss)]
+    let atlas_h = atlas_height.max(1) as f32;
+    let line_span = (ascender_pixels - descender_pixels).max(1.0);
+    // Keep vertical breathing room matching the original monospace cell proportions.
+    let cell_height_atlas = line_span * 1.32;
+    let cell_width_atlas = cell_height_atlas * CELL_ASPECT;
+    let advance_pixels =
+        entries.get(usize::from(b'M' - 32)).map_or(cell_width_atlas, |entry| entry.advance_pixels.max(1.0));
+    let left_pad = (cell_width_atlas - advance_pixels) * 0.5;
+    let top_pad = (cell_height_atlas - line_span) * 0.5;
+    let baseline_y = top_pad + ascender_pixels;
+
+    let mut bytes = Vec::with_capacity(entries.len() * GLYPH_SLOT_BYTES as usize);
+    for entry in entries {
+        #[allow(clippy::cast_precision_loss)]
+        let uv_rect = [
+            entry.x as f32 / atlas_w,
+            entry.y as f32 / atlas_h,
+            entry.width as f32 / atlas_w,
+            entry.height as f32 / atlas_h,
+        ];
+        #[allow(clippy::cast_precision_loss)]
+        let origin_x = left_pad + entry.left as f32;
+        #[allow(clippy::cast_precision_loss)]
+        let origin_y = baseline_y - entry.top as f32;
+        #[allow(clippy::cast_precision_loss)]
+        let cell_rect = [
+            origin_x / cell_width_atlas,
+            origin_y / cell_height_atlas,
+            entry.width as f32 / cell_width_atlas,
+            entry.height as f32 / cell_height_atlas,
+        ];
+        for word in uv_rect.into_iter().chain(cell_rect) {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+    }
+
+    (bytes, range_pixels / cell_height_atlas)
 }
 
 /// Builds a two-triangle fullscreen unit quad mesh (`[0, 1]` × `[0, 1]`).

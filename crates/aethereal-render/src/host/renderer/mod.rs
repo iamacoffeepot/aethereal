@@ -45,7 +45,7 @@ use crate::host::text::faces::Faces;
 use crate::host::text::generate::{Generating, GlyphsGenerated};
 use crate::surface::{Front, Present, Surfaced, WindowFormat};
 use crate::text::{
-    AsciiAtlasMade, CreateAsciiAtlas, CreateFont, CreateText, FontMade, FontMetrics, MoveText, PlaceText, ReadMetrics,
+    CreateFont, CreateGlyphAtlas, CreateText, FontMade, FontMetrics, GlyphAtlasMade, MoveText, PlaceText, ReadMetrics,
     TextMade, TextPlaced, WriteText,
 };
 use crate::texture::{CreateTexture, Textured};
@@ -191,6 +191,7 @@ impl Renderer {
         let owed = Owed {
             texts: Vec::new(),
             marks: Vec::new(),
+            atlases: Vec::new(),
             frames: Vec::new(),
             timings: Vec::new(),
             reading: Vec::new(),
@@ -378,12 +379,12 @@ impl Renderer {
     }
 
     #[request]
-    fn create_ascii_atlas(
+    fn create_glyph_atlas(
         &mut self,
-        create: CreateAsciiAtlas,
+        create: CreateGlyphAtlas,
         turn: &mut Turn<'_, Self>,
-    ) -> Result<AsciiAtlasMade, Fault> {
-        self.handle_create_ascii_atlas(create, turn)
+    ) -> Result<Reply<GlyphAtlasMade>, Fault> {
+        self.handle_create_glyph_atlas(&create, turn)
     }
 
     #[request]
