@@ -37,8 +37,7 @@ impl Job for Encode {
     const FILLS: Fills = Fills::Buffers;
 
     async fn run(self, job: &mut Running) -> Result<Encoded, Fault> {
-        let rgb = image::cut(job.read(&self.pixels), self.frame_width, self.region);
-        let rgb = image::shrunk(&rgb, self.region.width, self.region.height, self.width, self.height);
+        let rgb = image::shrunk(job.read(&self.pixels), self.frame_width, self.region, self.width, self.height);
         // A guess at the PNG's size, which it grows past when it must.
         let buffer = Vec::from(job.buffer(rgb.len() / 2));
         let Ok(png) = image::png(&rgb, self.width, self.height, buffer) else {

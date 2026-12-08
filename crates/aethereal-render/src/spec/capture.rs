@@ -5,6 +5,11 @@ use aethereal_data::Plain;
 use aethereal_tools::{ToolImage, ToolSpec};
 use aethereal_window::WindowId;
 
+/// Maximum time `capture_frame` waits under a running clock for the compositor to draw a frame before reporting
+/// `Unshown` (bounded below any tighter ADR-0041 caller deadline). It bounds the wait alone: reading the frame back and
+/// writing its image follow it, so a caller's deadline leaves room past it for those.
+pub const CAPTURE_WAIT_NANOS: u64 = 2_000_000_000;
+
 /// What the agent asks `capture_frame` for: the next frame drawn onto `window`, cut by `crop`, its longer side at most
 /// `longest` pixels. The tool reads a field left out as its fallback, which the field's doc names.
 #[derive(Debug, Clone, Copy, Plain)]

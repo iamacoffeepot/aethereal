@@ -1,10 +1,10 @@
 //! Integration tests for `CaptureTool`, `Pacer`, `Renderer`, and ADR-0041 `.within(...)` deadlines.
 
-use super::{CAPTURE_WAIT_NANOS, CaptureTool, CaptureToolConfig, unread};
+use super::{CaptureTool, CaptureToolConfig, unread};
 use crate::mapping::{Mapped, Mapping};
 use crate::readback::ReadRefused;
 use crate::shape::ColourFormat;
-use crate::spec::Capture;
+use crate::spec::{CAPTURE_WAIT_NANOS, Capture};
 use crate::stats::FrameBudget;
 use crate::surface::{Front, Handing, Surfaced, WindowFormat};
 use crate::{Gpu, Renderer, RendererConfig};

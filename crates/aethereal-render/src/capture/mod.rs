@@ -10,7 +10,7 @@ mod tests;
 
 use crate::Renderer;
 use crate::readback::{Pixels, ReadBack, ReadRefused, Readable};
-use crate::spec::{Capture, Crop};
+use crate::spec::{CAPTURE_WAIT_NANOS, Capture, Crop};
 use crate::texture::TextureFormat;
 use aethereal_actor::{
     ActorRef, Answered, Anywhere, Due, Fault, Held, ProtocolRef, Reply, Time, Turn, Unanswered, actor, path,
@@ -24,10 +24,6 @@ use std::collections::BTreeMap;
 
 /// The most bytes reading an input may take: a window, a crop, and a size.
 const INPUT_BYTES: usize = 1024;
-
-/// Maximum time `capture_frame` waits under a running clock for the compositor to draw a frame before reporting
-/// `Unshown` (bounded below any tighter ADR-0041 caller deadline).
-pub const CAPTURE_WAIT_NANOS: u64 = 2_000_000_000;
 
 /// Effective ADR-0041 deadline for a live `Readable::NextFrame` read: the earlier of `caller` and `now + CAPTURE_WAIT_NANOS`.
 fn capture_due(caller: Due, now: Time) -> Due {

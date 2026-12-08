@@ -38,8 +38,7 @@ impl Job for EncodeFrame {
 
     async fn run(self, job: &mut Running) -> Result<FrameEncoded, Fault> {
         let mut encoder = job.take(self.encoder)?;
-        let rgb = image::cut(job.read(&self.pixels), self.frame_width, self.region);
-        let rgb = image::shrunk(&rgb, self.region.width, self.region.height, self.width, self.height);
+        let rgb = image::shrunk(job.read(&self.pixels), self.frame_width, self.region, self.width, self.height);
         let done = match encoder.encode(self.frame, &rgb) {
             Ok(()) => FrameEncoded::Encoded { encoder: job.hand(encoder) },
             Err(why) => FrameEncoded::Refused(why),
