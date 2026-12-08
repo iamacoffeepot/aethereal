@@ -4,11 +4,11 @@
 
 #![no_std]
 
-use aethereal_mobius_journal::{Entry, Head, HeadMoved, Symbol};
-use aethereal_mobius_llm::{SlotName, TurnCompleted};
-use aethereal_mobius_program::FaultError;
-use aethereal_mobius_reactor::{Event, OnReaction, Reactor, ReactorEnv, ReactorName, dispatch_reaction};
-use aethereal_mobius_tree::Tree;
+use aethereal_bloomery_journal::{Entry, Head, HeadMoved, Symbol};
+use aethereal_bloomery_llm::{SlotName, TurnCompleted};
+use aethereal_bloomery_program::FaultError;
+use aethereal_bloomery_reactor::{Event, OnReaction, Reactor, ReactorEnv, ReactorName, dispatch_reaction};
+use aethereal_bloomery_tree::Tree;
 
 /// The head the workflow moves: the workspace as the last prompt left it.
 pub const WORKSPACE: Head<Tree> = Head::new(Symbol::new("workspace"));
@@ -53,4 +53,4 @@ impl OnReaction<Event<TurnCompleted>> for Workflow {
 }
 
 #[cfg(feature = "bundle")]
-aethereal_mobius_reactor::reactors!(aethereal_mobius_llm::SessionReactor, Workflow);
+aethereal_bloomery_reactor::reactors!(aethereal_bloomery_llm::SessionReactor, Workflow);

@@ -1,5 +1,5 @@
 //! What a call's row says of it: a person's words for what the call does or did (`Read crates/desk.rs`, `Listed
-//! workspace files`) in place of the tool's programmatic name (`mcp_mobius_read_file`), which its tooltip keeps for a
+//! workspace files`) in place of the tool's programmatic name (`mcp_bloomery_read_file`), which its tooltip keeps for a
 //! person who wants to see what ran. A tool the desk knows is said in its own words, in the present while it runs and
 //! the past once it ended; any other by the agent's title when that says more than the name does, or by its name made
 //! readable, its server's `mcp_` prefix cut and its underscores spaced.

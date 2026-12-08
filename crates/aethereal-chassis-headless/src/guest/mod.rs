@@ -53,7 +53,7 @@ pub struct Runtime {
 }
 
 /// The Wasmtime configuration shared by actor guests: disables GC infrastructure and proposals enabled by Cargo's
-/// `gc` feature (used only by Mobius executors for WebAssembly exception handling).
+/// `gc` feature (used only by Bloomery executors for WebAssembly exception handling).
 fn guest_config() -> wasmtime::Config {
     let mut config = wasmtime::Config::new();
     config.wasm_exceptions(false).wasm_gc(false).wasm_function_references(false).gc_support(false);

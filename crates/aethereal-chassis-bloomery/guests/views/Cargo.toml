@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
-description = "Bloomery's genesis vocabulary and Mobius views bundle: Release, DeskRequested, SessionView, and GenesisView (ADR-0065, ADR-0069)"
+description = "Bloomery's genesis vocabulary and views bundle: Release, DeskRequested, SessionView, and GenesisView (ADR-0065, ADR-0069)"
 
 # Built by `aethereal-chassis-bloomery`'s build script for wasm32, apart from the workspace, which excludes it, and
 # linked as an rlib (with `default-features = false`) by Bloomery and its genesis reactors crate.
@@ -20,8 +20,8 @@ bundle = []
 [dependencies]
 aethereal-data = { path = "../../../aethereal-data" }
 aethereal-math = { path = "../../../aethereal-math" }
-aethereal-mobius-journal = { path = "../../../aethereal-mobius-journal", default-features = false }
-aethereal-mobius-llm = { path = "../../../aethereal-mobius-llm" }
-aethereal-mobius-program = { path = "../../../aethereal-mobius-program", default-features = false }
-aethereal-mobius-reactor = { path = "../../../aethereal-mobius-reactor", default-features = false, features = ["guest"] }
-aethereal-mobius-tree = { path = "../../../aethereal-mobius-tree", default-features = false }
+aethereal-bloomery-journal = { path = "../../../aethereal-bloomery-journal", default-features = false }
+aethereal-bloomery-llm = { path = "../../../aethereal-bloomery-llm" }
+aethereal-bloomery-program = { path = "../../../aethereal-bloomery-program", default-features = false }
+aethereal-bloomery-reactor = { path = "../../../aethereal-bloomery-reactor", default-features = false, features = ["guest"] }
+aethereal-bloomery-tree = { path = "../../../aethereal-bloomery-tree", default-features = false }

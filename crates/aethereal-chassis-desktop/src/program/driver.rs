@@ -2,9 +2,9 @@
 //! the workers', grow to what the driver's settings ask (ADR-0029, ADR-0034, ADR-0064).
 
 use crate::running::Desktop;
+use aethereal_bloomery_program::Driver;
+use aethereal_bloomery_program::DriverSettings;
 use aethereal_chassis_headless::bootstrap_driver;
-use aethereal_mobius_program::Driver;
-use aethereal_mobius_program::DriverSettings;
 use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
 
 /// The driver on the desktop, as on the headless host: one [`bootstrap_driver`] stands it up on both.

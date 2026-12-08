@@ -2,8 +2,8 @@
 #![allow(clippy::disallowed_methods, reason = "a test makes and reads back its directory, outside the engine")]
 
 use super::*;
+use aethereal_bloomery_journal::{Batch, Blob, Cause, Decision, ErasedRef, Found, Ref, Text, Unkept};
 use aethereal_data::{Plain, text, to_bytes};
-use aethereal_mobius_journal::{Batch, Blob, Cause, Decision, ErasedRef, Found, Ref, Text, Unkept};
 use std::error::Error;
 use std::{env, fs, process};
 
@@ -11,7 +11,7 @@ use std::{env, fs, process};
 fn a_read_before_the_vault_opens_is_refused_and_makes_nothing() {
     // Catches a read asked before the vault opens that makes the journal's directory, or is never answered, and a
     // reader that keeps the refusal it met before the writer opened, so it never reads once the journal is open.
-    let root = env::temp_dir().join(format!("aethereal-mobius-journal-{}-unopened", process::id()));
+    let root = env::temp_dir().join(format!("aethereal-bloomery-journal-{}-unopened", process::id()));
     let _ = fs::remove_dir_all(&root);
     let settings = JournalSettings { root: root.display().to_string(), ..JournalSettings::default() };
     let vault = JournalDirectory::new(&settings);
@@ -97,7 +97,7 @@ fn an_artifact_graph_cites_in_order_after_the_vault_reopens() -> Result<(), Box<
     // Catches citations not written to disk with their artifact, read back out of their order or as another
     // artifact's, a staged leaf read as missing rather than citing nothing, and an unknown digest read as citing
     // nothing.
-    let root = env::temp_dir().join(format!("aethereal-mobius-journal-{}-citations", process::id()));
+    let root = env::temp_dir().join(format!("aethereal-bloomery-journal-{}-citations", process::id()));
     let _ = fs::remove_dir_all(&root);
     let settings = JournalSettings { root: root.display().to_string(), ..JournalSettings::default() };
     let graph = Graph::new()?;
@@ -134,7 +134,7 @@ fn an_artifact_graph_cites_in_order_after_the_vault_reopens() -> Result<(), Box<
 fn an_artifact_appended_again_keeps_its_citations_once() -> Result<(), Box<dyn Error>> {
     // Catches a second append of an artifact already kept that writes its citations again, refused by their key so
     // the append fails, or kept doubled so they read back twice.
-    let root = env::temp_dir().join(format!("aethereal-mobius-journal-{}-citations-again", process::id()));
+    let root = env::temp_dir().join(format!("aethereal-bloomery-journal-{}-citations-again", process::id()));
     let _ = fs::remove_dir_all(&root);
     let settings = JournalSettings { root: root.display().to_string(), ..JournalSettings::default() };
     let (first, again) = (Graph::new()?, Graph::new()?);

@@ -4,19 +4,19 @@
 #![allow(clippy::disallowed_methods, reason = "a test reads the bundle it runs and lays out its directory")]
 
 use aethereal_actor::Answered;
+use aethereal_bloomery_journal::{
+    Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, ErasedRef, GetHead, HeadIs, Journal,
+    JournalSettings, KindSchema, ReadArtifact, ReadEntries, ReadSchema, Ref, SchemaRead, Seq,
+};
+use aethereal_bloomery_program::{
+    BundleDescribed, BundleManifest, Call, Called, DescribeBundle, Driver, DriverSettings, Fault, FaultReason,
+    Memoized, Program, ProgramManifest, ProgramRef, Requested, SECTION_NAME, Transition, read_manifest, section,
+};
 use aethereal_chassis_headless::Headless;
 use aethereal_data::{Budget, Kind, KindId, Plain, from_bytes, to_bytes};
 use aethereal_guest_program::{
     ClockEcho, Clocked, Double, Doubled, Echoed, HttpsProbe, Number, Numbers, OOM_BYTES_PER_UNIT, Oom, Orphan,
     PanicTrap, Report, SampledEcho, Spin, Sum, SumRefs, VERBOSE_BYTES, Verbose, verbose_detail,
-};
-use aethereal_mobius_journal::{
-    Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, ErasedRef, GetHead, HeadIs, Journal,
-    JournalSettings, KindSchema, ReadArtifact, ReadEntries, ReadSchema, Ref, SchemaRead, Seq,
-};
-use aethereal_mobius_program::{
-    BundleDescribed, BundleManifest, Call, Called, DescribeBundle, Driver, DriverSettings, Fault, FaultReason,
-    Memoized, Program, ProgramManifest, ProgramRef, Requested, SECTION_NAME, Transition, read_manifest, section,
 };
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Host};
@@ -31,7 +31,7 @@ struct Dir(PathBuf);
 impl Dir {
     /// An empty directory for `test`.
     fn new(test: &str) -> Self {
-        let root = env::temp_dir().join(format!("aethereal-mobius-program-{}-{test}", process::id()));
+        let root = env::temp_dir().join(format!("aethereal-bloomery-program-{}-{test}", process::id()));
         let _ = fs::remove_dir_all(&root);
 
         Self(root)

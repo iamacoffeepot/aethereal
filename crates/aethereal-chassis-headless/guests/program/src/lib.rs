@@ -3,10 +3,10 @@
 //! length, one that reads and sleeps on its driver's clock, and one that fetches over HTTPS with secrets it names and
 //! never sees (ADR-0064, ADR-0067).
 
+use aethereal_bloomery_effects::https::{HttpsAuth, HttpsEnv, HttpsMethod, HttpsOutcome, HttpsRequest};
+use aethereal_bloomery_journal::Ref;
+use aethereal_bloomery_program::{ClockNow, ClockUntil, Env, FaultError, Program, ProgramName, Pure, Sampled};
 use aethereal_data::{Plain, Str, text};
-use aethereal_mobius_effects::https::{HttpsAuth, HttpsEnv, HttpsMethod, HttpsOutcome, HttpsRequest};
-use aethereal_mobius_journal::Ref;
-use aethereal_mobius_program::{ClockNow, ClockUntil, Env, FaultError, Program, ProgramName, Pure, Sampled};
 use core::hint::black_box;
 
 /// A program's input: one number.
@@ -278,7 +278,7 @@ impl Program for HttpsProbe {
 }
 
 #[cfg(feature = "bundle")]
-aethereal_mobius_program::bundle!(
+aethereal_bloomery_program::bundle!(
     Double,
     SumRefs,
     Orphan,

@@ -11,16 +11,16 @@
 
 extern crate alloc;
 
-use aethereal_data::{Plain, text};
-use aethereal_guest_program::{Double, Doubled, Number};
-use aethereal_guest_view::{HOARD_BYTES, Ledger, Poke};
-use aethereal_mobius_effects::lifecycle::Booted;
-use aethereal_mobius_journal::{Blob, Entry, Ref};
-use aethereal_mobius_program::FaultError;
-use aethereal_mobius_reactor::{
+use aethereal_bloomery_effects::lifecycle::Booted;
+use aethereal_bloomery_journal::{Blob, Entry, Ref};
+use aethereal_bloomery_program::FaultError;
+use aethereal_bloomery_reactor::{
     Artifact, ConfigSpec, EmissionSet, Event, ListsView, OnReaction, Queries, Reactor, ReactorEnv, ReactorName,
     Request, Requests, dispatch_reaction,
 };
+use aethereal_data::{Plain, text};
+use aethereal_guest_program::{Double, Doubled, Number};
+use aethereal_guest_view::{HOARD_BYTES, Ledger, Poke};
 use alloc::vec;
 use core::hint::black_box;
 
@@ -367,6 +367,6 @@ impl Reactor for Smuggler {
 }
 
 #[cfg(feature = "bundle")]
-aethereal_mobius_reactor::reactors!(
+aethereal_bloomery_reactor::reactors!(
     Doubler, Echo, BonusEcho, Looper, Greeter, Spinner, Hog, Panicker, Orphan, Nosy, Smuggler
 );

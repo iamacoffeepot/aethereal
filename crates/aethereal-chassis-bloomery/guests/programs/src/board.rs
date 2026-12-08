@@ -4,8 +4,8 @@
 //! It is the board's own tool, called through the engine's tools effect as any actor of the engine may call it: what
 //! it answers is the board's [`ScreenList`], never a copy the program keeps or makes up.
 
-use aethereal_mobius_effects::tools::{CallToolEnv as _, CallToolRequest};
-use aethereal_mobius_program::{Env, FaultError, Program, ProgramName, Sampled};
+use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
+use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
 use aethereal_ui::{ListScreens, ScreenList};
 
 /// Lists the screens pinned on the board, in draw order from bottom to top, by asking the board through the engine's

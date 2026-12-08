@@ -1,4 +1,4 @@
-//! Bloomery's genesis Mobius reactors bundle: `SessionReactor` and [`DeskReactor`] (ADR-0065, ADR-0069, ADR-0070).
+//! Bloomery's genesis reactors bundle: `SessionReactor` and [`DeskReactor`] (ADR-0065, ADR-0069, ADR-0070).
 //!
 //! [`DeskReactor`] bridges Bloomery's `Desk` UI and the peer ACP session driver:
 //! - On [`DeskRequested`], it prompts the desk session the request names, which the desk chose: it opens that session
@@ -14,31 +14,31 @@
 
 extern crate alloc;
 
+use aethereal_bloomery_journal::{Blob, Entry, HeadMoved, Ref};
+use aethereal_bloomery_llm::{
+    AgentProfileName, SessionAnswer, SessionBuilder, SessionId, SessionOpened, SessionQuery, SessionView, SlotName,
+    ToolName, TurnCompleted, UserPrompted, field,
+};
+use aethereal_bloomery_program::FaultError;
 use aethereal_bloomery_programs::BoardScreens;
+use aethereal_bloomery_reactor::{Event, OnReaction, Queries, Reactor, ReactorEnv, ReactorName, dispatch_reaction};
+use aethereal_bloomery_tree::programs::{
+    DiffTrees, DiffTreesInput, EditFile, EditFileInput, EditFileOutput, ListTree, ListTreeInput, ReadFile,
+    ReadFileInput,
+};
+use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
     BASELINE_SLOT, DeskRequested, GenesisQuery, GenesisView, MAIN_SOURCE, TREE_PROGRAMS_KEY, WORKSPACE_SLOT,
     format_desk_prompt,
 };
 use aethereal_data::{FixedStr, Str, text};
-use aethereal_mobius_journal::{Blob, Entry, HeadMoved, Ref};
-use aethereal_mobius_llm::{
-    AgentProfileName, SessionAnswer, SessionBuilder, SessionId, SessionOpened, SessionQuery, SessionView, SlotName,
-    ToolName, TurnCompleted, UserPrompted, field,
-};
-use aethereal_mobius_program::FaultError;
-use aethereal_mobius_reactor::{Event, OnReaction, Queries, Reactor, ReactorEnv, ReactorName, dispatch_reaction};
-use aethereal_mobius_tree::programs::{
-    DiffTrees, DiffTreesInput, EditFile, EditFileInput, EditFileOutput, ListTree, ListTreeInput, ReadFile,
-    ReadFileInput,
-};
-use aethereal_mobius_tree::{Commit, Tree};
 use alloc::vec;
 
 /// Default ACP agent profile name used by [`DeskReactor`] (`agy acp`).
 const DEFAULT_ACP_PROFILE: &str = "agy";
 
 /// System prompt steering the coding agent inside Bloomery's desk session.
-const DESK_SYSTEM_PROMPT: &str = "You are running inside Bloomery, the Aethereal omni-application. Use your mobius MCP tools (`list_tree`, `read_file`, `edit_file`, `diff_trees`) to inspect and modify the workspace Merkle tree (`engine/main`). Call `list_screens` (read only) to see which screens are live on the Bloomery board right now: each screen's name, actor kind, draw layer, and the actor path it stands at beneath the board, with the board's own actor path and the window viewport every screen spans. Inline `:pin_N:` or `:screen/element:` tokens in the user's prose name what the `[Viewport markup]` section describes: spatial pins, inspected UI elements (each with its actor path, screen, key, role, and bounds), and drawn annotations, all in the viewport's logical pixels, which the attached screenshot shows.";
+const DESK_SYSTEM_PROMPT: &str = "You are running inside Bloomery, the Aethereal omni-application. Use your bloomery MCP tools (`list_tree`, `read_file`, `edit_file`, `diff_trees`) to inspect and modify the workspace Merkle tree (`engine/main`). Call `list_screens` (read only) to see which screens are live on the Bloomery board right now: each screen's name, actor kind, draw layer, and the actor path it stands at beneath the board, with the board's own actor path and the window viewport every screen spans. Inline `:pin_N:` or `:screen/element:` tokens in the user's prose name what the `[Viewport markup]` section describes: spatial pins, inspected UI elements (each with its actor path, screen, key, role, and bounds), and drawn annotations, all in the viewport's logical pixels, which the attached screenshot shows.";
 
 /// Routes [`DeskRequested`] into Bloomery's ACP session and commits edited workspace trees back onto `engine/main`.
 #[derive(Default)]
@@ -214,4 +214,4 @@ fn build_desk_session(session: SessionId, programs: Ref<Blob>, tree: Ref<Tree>) 
 }
 
 #[cfg(feature = "bundle")]
-aethereal_mobius_reactor::reactors!(aethereal_mobius_llm::SessionReactor, DeskReactor);
+aethereal_bloomery_reactor::reactors!(aethereal_bloomery_llm::SessionReactor, DeskReactor);

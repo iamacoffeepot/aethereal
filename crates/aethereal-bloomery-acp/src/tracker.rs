@@ -1,0 +1,363 @@
+//! The sessions an external agent drives, folded from the journal's entries alone (ADR-0069 §6, ADR-0070): each
+//! session's opening, whether a prompt of it runs and which entry began it, its slots, and which runs its tool calls
+//! requested. A restart folds the whole log again, so a prompt that ended is never run twice; and a live entry is
+//! folded the same way, answering what the peer driver is to do about it.
+
+use crate::mail::RunOutcome;
+use aethereal_bloomery_journal::{Cause, Entry, ErasedRef, Journaled, Seq};
+use aethereal_bloomery_llm::{
+    SessionCancelled, SessionDriver, SessionFaulted, SessionId, SessionOpened, SlotDecl, SlotName, ToolCallSettled,
+    TurnCompleted, UserPrompted,
+};
+use aethereal_bloomery_program::{Fault, Memoized, Requested, Transition, decode};
+use aethereal_data::{Decode, Kind, Plain};
+use std::collections::BTreeMap;
+
+/// Where a session's prompts stand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+pub enum Phase {
+    /// No prompt runs: the next is taken.
+    Idle,
+    /// The prompt the entry `trigger` holds runs.
+    Running { trigger: Seq },
+    /// It was cancelled or faulted, and takes nothing more.
+    Ended,
+}
+
+/// One session an agent drives, as the log has it.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+pub struct Tracked {
+    opened: SessionOpened,
+    phase: Phase,
+    slots: BTreeMap<SlotName, SlotDecl>,
+}
+
+impl Tracked {
+    /// How it was opened.
+    #[must_use]
+    pub const fn opened(&self) -> &SessionOpened {
+        &self.opened
+    }
+
+    /// Its slots as they now stand.
+    #[must_use]
+    pub const fn slots(&self) -> &BTreeMap<SlotName, SlotDecl> {
+        &self.slots
+    }
+
+    /// Fills each slot `updates` names with its reference.
+    fn fill(&mut self, updates: &BTreeMap<SlotName, ErasedRef>) {
+        for (name, reference) in updates {
+            if let Some(slot) = self.slots.get_mut(name) {
+                *slot = SlotDecl::Filled(*reference);
+            }
+        }
+    }
+}
+
+/// What an entry folded asks of the peer driver.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Folded {
+    /// Nothing.
+    Nothing,
+    /// The prompt of the entry `trigger` is to run: its session was idle, and is now running it.
+    Prompted { session: SessionId, trigger: Seq, prompted: UserPrompted },
+    /// The session, which had not ended, is cancelled.
+    Cancelled { session: SessionId },
+    /// A run a tool call of the session requested at `request` ended, as `outcome` says.
+    RunEnded { session: SessionId, request: Seq, outcome: RunOutcome },
+}
+
+/// Every session an agent drives, and the runs their calls requested.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+pub struct Tracker {
+    sessions: BTreeMap<SessionId, Tracked>,
+    /// Each run a session's call requested, by its request's position, while it runs.
+    requests: BTreeMap<Seq, SessionId>,
+}
+
+/// The event of the kind `K` `entry` holds: none when it holds another, or bytes that do not read as one.
+fn event<K: Kind + Decode<Journaled>>(entry: &Entry) -> Option<K> {
+    (entry.kind_key == K::KEY).then(|| decode::<K>(&entry.payload).ok()).flatten()
+}
+
+impl Tracker {
+    /// The session `session`, when an agent drives it.
+    #[must_use]
+    pub fn session(&self, session: &SessionId) -> Option<&Tracked> {
+        self.sessions.get(session)
+    }
+
+    /// Each session whose prompt runs, with the entry that began it.
+    pub fn running(&self) -> impl Iterator<Item = (&SessionId, Seq)> {
+        self.sessions.iter().filter_map(|(session, tracked)| match tracked.phase {
+            Phase::Running { trigger } => Some((session, trigger)),
+            Phase::Idle | Phase::Ended => None,
+        })
+    }
+
+    /// Folds `entry`, and answers with what it asks of the peer driver.
+    pub fn fold(&mut self, entry: &Entry) -> Folded {
+        if let Some(opened) = event::<SessionOpened>(entry) {
+            self.opened(opened);
+            return Folded::Nothing;
+        }
+        if let Some(prompted) = event::<UserPrompted>(entry) {
+            return self.prompted(entry.seq, prompted);
+        }
+        if let Some(requested) = event::<Requested>(entry) {
+            self.requested(entry, &requested);
+            return Folded::Nothing;
+        }
+        if let Some(transition) = event::<Transition>(entry) {
+            return self.ended(entry, RunOutcome::Result { at: entry.seq, result: transition.result });
+        }
+        if let Some(memoized) = event::<Memoized>(entry) {
+            return self.ended(entry, RunOutcome::Result { at: entry.seq, result: memoized.result });
+        }
+        if let Some(fault) = event::<Fault>(entry) {
+            return self.ended(entry, RunOutcome::Fault { at: entry.seq, detail: fault.detail });
+        }
+        if let Some(settled) = event::<ToolCallSettled>(entry) {
+            if let Some(tracked) = self.sessions.get_mut(&settled.session) {
+                tracked.fill(&settled.slot_updates);
+            }
+            return Folded::Nothing;
+        }
+        if let Some(completed) = event::<TurnCompleted>(entry) {
+            if let Some(tracked) = self.sessions.get_mut(&completed.session)
+                && let Phase::Running { .. } = tracked.phase
+            {
+                tracked.fill(&completed.slots);
+                tracked.phase = Phase::Idle;
+            }
+            return Folded::Nothing;
+        }
+        if let Some(faulted) = event::<SessionFaulted>(entry) {
+            self.end(&faulted.session);
+            return Folded::Nothing;
+        }
+        if let Some(cancelled) = event::<SessionCancelled>(entry) {
+            return self.cancelled(cancelled.session);
+        }
+
+        Folded::Nothing
+    }
+
+    /// A session opened: tracked when an agent drives it, and its first opening alone.
+    fn opened(&mut self, opened: SessionOpened) {
+        if let SessionDriver::Program(_) = opened.driver {
+            return;
+        }
+        if self.sessions.contains_key(&opened.session) {
+            return;
+        }
+        let slots = opened.slots.clone();
+        self.sessions.insert(opened.session.clone(), Tracked { opened, phase: Phase::Idle, slots });
+    }
+
+    /// A prompt at `seq`: taken when its session is idle, as `SessionView` takes it, and passed over otherwise.
+    fn prompted(&mut self, seq: Seq, prompted: UserPrompted) -> Folded {
+        let Some(tracked) = self.sessions.get_mut(&prompted.session) else {
+            return Folded::Nothing;
+        };
+        if tracked.phase != Phase::Idle {
+            return Folded::Nothing;
+        }
+        tracked.phase = Phase::Running { trigger: seq };
+
+        Folded::Prompted { session: prompted.session.clone(), trigger: seq, prompted }
+    }
+
+    /// A request caused by a running prompt's entry is a tool call of that prompt's session.
+    fn requested(&mut self, entry: &Entry, _: &Requested) {
+        let Cause::Entry(cause) = entry.cause else {
+            return;
+        };
+        let session = self.running().find(|(_, trigger)| *trigger == cause).map(|(session, _)| session.clone());
+        if let Some(session) = session {
+            self.requests.insert(entry.seq, session);
+        }
+    }
+
+    /// A run ended: what a session's call requested is told to it.
+    fn ended(&mut self, entry: &Entry, outcome: RunOutcome) -> Folded {
+        let Cause::Entry(request) = entry.cause else {
+            return Folded::Nothing;
+        };
+        let Some(session) = self.requests.remove(&request) else {
+            return Folded::Nothing;
+        };
+
+        Folded::RunEnded { session, request, outcome }
+    }
+
+    /// A session is cancelled: it ends, and the peer driver stops it when it had not ended already.
+    fn cancelled(&mut self, session: SessionId) -> Folded {
+        let Some(tracked) = self.sessions.get(&session) else {
+            return Folded::Nothing;
+        };
+        if tracked.phase == Phase::Ended {
+            return Folded::Nothing;
+        }
+        self.end(&session);
+
+        Folded::Cancelled { session }
+    }
+
+    /// The session ends, and its runs are no longer awaited.
+    fn end(&mut self, session: &SessionId) {
+        if let Some(tracked) = self.sessions.get_mut(session) {
+            tracked.phase = Phase::Ended;
+        }
+        self.requests.retain(|_, requester| requester != session);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aethereal_bloomery_journal::{Batch, Blob, Ref};
+    use aethereal_bloomery_llm::{AgentProfileName, SessionBuilder, ToolName, TurnStopReason};
+    use aethereal_bloomery_program::{ProgramName, ProgramRef};
+    use aethereal_data::{Encode, Str, text};
+
+    /// The entry at `seq` of `event`, caused by `cause`, as the journal records it.
+    fn entry<K: Kind + Encode<Journaled>>(seq: u64, event: &K, cause: Cause) -> Entry {
+        let mut batch = Batch::new();
+        let Ok(()) = batch.event(event, cause) else {
+            panic!("the event is written");
+        };
+        let (_, events, _) = batch.into_parts();
+        let Some(staged) = events.into_iter().next() else {
+            panic!("the batch holds the event");
+        };
+        staged.into_entry(Seq::new(seq), 0)
+    }
+
+    /// The artifact a batch stages for `value`.
+    fn staged<K: Kind + Encode<Journaled>>(value: &K) -> Ref<K> {
+        let Ok(reference) = Batch::new().stage(value) else {
+            panic!("the value stages");
+        };
+        reference
+    }
+
+    /// The session named `name`.
+    fn session(name: &str) -> SessionId {
+        let Ok(session) = SessionId::parse(name) else {
+            panic!("`{name}` is a session's identifier");
+        };
+        session
+    }
+
+    /// A program, in a bundle of no code: what a request names, never run here.
+    fn program() -> ProgramRef {
+        ProgramRef { bundle: staged(&Blob(b"bundle".to_vec())), name: ProgramName::new("tool") }
+    }
+
+    /// The session `name`, driven by an agent, with a `tree` slot.
+    fn agent_session(name: &str) -> SessionOpened {
+        let Ok(agent) = AgentProfileName::parse("claude") else {
+            panic!("`claude` is an agent's profile");
+        };
+        let mut builder = SessionBuilder::acp(session(name), agent, Str::empty());
+        let Ok(slot) = SlotName::parse("tree") else {
+            panic!("`tree` is a slot's name");
+        };
+        let Ok(_) = builder.slot(slot, staged(&Blob(b"first".to_vec()))) else {
+            panic!("the slot is declared");
+        };
+        builder.build()
+    }
+
+    /// A prompt of the session `name`.
+    fn prompt(name: &str) -> UserPrompted {
+        UserPrompted { session: session(name), content: text!("go"), attachments: Vec::new() }
+    }
+
+    /// The end of a prompt of the session `name`.
+    fn completed(name: &str) -> TurnCompleted {
+        TurnCompleted {
+            session: session(name),
+            stop_reason: TurnStopReason::EndTurn,
+            assistant_text: Str::empty(),
+            slots: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn a_prompt_runs_once_while_its_agent_session_is_idle_and_never_again_once_folded_past() {
+        // Catches a prompt run again as a restart refolds a log whose prompt already completed, a second prompt taken
+        // while one runs (which SessionView passes over), and a session a program drives taken as an agent's.
+        let mut tracker = Tracker::default();
+        let provider = SessionBuilder::new(session("api"), program(), text!("model"), Str::empty()).build();
+
+        assert_eq!(tracker.fold(&entry(1, &agent_session("peer"), Cause::Seed)), Folded::Nothing);
+        assert_eq!(tracker.fold(&entry(2, &provider, Cause::Seed)), Folded::Nothing);
+        assert_eq!(tracker.fold(&entry(3, &prompt("api"), Cause::Seed)), Folded::Nothing);
+        let taken = Folded::Prompted { session: session("peer"), trigger: Seq::new(4), prompted: prompt("peer") };
+        assert_eq!(tracker.fold(&entry(4, &prompt("peer"), Cause::Seed)), taken);
+        assert_eq!(tracker.fold(&entry(5, &prompt("peer"), Cause::Seed)), Folded::Nothing);
+        assert_eq!(tracker.running().collect::<Vec<_>>(), [(&session("peer"), Seq::new(4))]);
+        assert_eq!(tracker.fold(&entry(6, &completed("peer"), Cause::Entry(Seq::new(4)))), Folded::Nothing);
+        assert_eq!(tracker.running().count(), 0);
+    }
+
+    #[test]
+    fn a_run_ends_to_the_session_whose_running_prompt_requested_it_and_its_slots_follow_settlements() {
+        // Catches a run's end lost or told to no session when its request was caused by the prompt, a run requested by
+        // something else (a reactor) taken as the session's, and a slot the settlement filled left stale for the next
+        // prompt's worker.
+        let mut tracker = Tracker::default();
+        let request = Requested { program: program(), input: staged(&Blob(b"input".to_vec())).erase() };
+        let result = staged(&Blob(b"result".to_vec())).erase();
+        let transition = Transition { program: program(), input: request.input, result };
+        let (Ok(tree), Ok(tool)) = (SlotName::parse("tree"), ToolName::parse("edit_file")) else {
+            panic!("`tree` is a slot's name and `edit_file` a tool's");
+        };
+        let settled = ToolCallSettled {
+            session: session("peer"),
+            tool_use_id: text!("call"),
+            tool_name: tool,
+            content: Str::empty(),
+            attachments: Vec::new(),
+            is_error: false,
+            slot_updates: BTreeMap::from([(tree.clone(), result)]),
+        };
+
+        tracker.fold(&entry(1, &agent_session("peer"), Cause::Seed));
+        tracker.fold(&entry(2, &prompt("peer"), Cause::Seed));
+        assert_eq!(tracker.fold(&entry(3, &request, Cause::Entry(Seq::new(2)))), Folded::Nothing);
+        assert_eq!(tracker.fold(&entry(4, &request, Cause::Entry(Seq::new(1)))), Folded::Nothing);
+        assert_eq!(tracker.fold(&entry(5, &transition, Cause::Entry(Seq::new(4)))), Folded::Nothing);
+        let ended = Folded::RunEnded {
+            session: session("peer"),
+            request: Seq::new(3),
+            outcome: RunOutcome::Result { at: Seq::new(6), result },
+        };
+        assert_eq!(tracker.fold(&entry(6, &transition, Cause::Entry(Seq::new(3)))), ended);
+        tracker.fold(&entry(7, &settled, Cause::Entry(Seq::new(6))));
+        let slots = tracker.session(&session("peer")).map(Tracked::slots);
+        assert_eq!(slots.and_then(|slots| slots.get(&tree)), Some(&SlotDecl::Filled(result)));
+    }
+
+    #[test]
+    fn a_cancelled_session_is_stopped_once_and_takes_no_prompt_after() {
+        // Catches a cancel of a session already faulted stopping a worker twice, and a prompt after a cancel run.
+        let mut tracker = Tracker::default();
+        let cancelled = SessionCancelled { session: session("peer"), reason: Str::empty() };
+        let faulted = SessionFaulted { session: session("other"), detail: Str::empty() };
+        let cancel_other = SessionCancelled { session: session("other"), reason: Str::empty() };
+
+        tracker.fold(&entry(1, &agent_session("peer"), Cause::Seed));
+        tracker.fold(&entry(2, &agent_session("other"), Cause::Seed));
+        tracker.fold(&entry(3, &prompt("peer"), Cause::Seed));
+        assert_eq!(tracker.fold(&entry(4, &cancelled, Cause::Seed)), Folded::Cancelled { session: session("peer") });
+        assert_eq!(tracker.fold(&entry(5, &cancelled, Cause::Seed)), Folded::Nothing);
+        assert_eq!(tracker.fold(&entry(6, &prompt("peer"), Cause::Seed)), Folded::Nothing);
+        tracker.fold(&entry(7, &faulted, Cause::Seed));
+        assert_eq!(tracker.fold(&entry(8, &cancel_other, Cause::Seed)), Folded::Nothing);
+        assert_eq!(tracker.running().count(), 0);
+    }
+}

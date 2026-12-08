@@ -2,14 +2,14 @@
 //! randomness for its bearers.
 
 use crate::running::Desktop;
+use aethereal_bloomery_acp::{AcpSessions, AcpSessionsSettings};
 use aethereal_chassis_headless::bootstrap_acp_sessions;
-use aethereal_mobius_acp::{AcpSessions, AcpSessionsSettings};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
 
 /// The peer session driver on the desktop host, as on the headless host: one [`bootstrap_acp_sessions`] stands it up
 /// on both.
 impl Bootstrap<Desktop> for AcpSessions {
-    const SECTION: &'static str = "mobius_acp";
+    const SECTION: &'static str = "bloomery_acp";
     type Settings = AcpSessionsSettings;
     type Needs = ();
     type Provides = ();

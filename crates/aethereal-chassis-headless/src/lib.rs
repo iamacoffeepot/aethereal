@@ -10,6 +10,7 @@
 //! plan says (ADR-0011).
 
 mod blocking;
+mod bloomery;
 mod clock;
 #[cfg(not(target_arch = "wasm32"))]
 mod driver;
@@ -21,7 +22,6 @@ mod jobs;
 #[cfg(not(target_arch = "wasm32"))]
 mod journal;
 mod link;
-mod mobius;
 pub mod native;
 mod pool;
 mod processes;
@@ -46,6 +46,7 @@ mod wasm;
 #[cfg(any(test, feature = "harness"))]
 pub mod waiting;
 
+pub use bloomery::bootstrap_acp_sessions;
 pub use clock::{Monotonic, WallClock};
 #[cfg(not(target_arch = "wasm32"))]
 pub use driver::{WasmExecutor, bootstrap_driver};
@@ -54,7 +55,6 @@ pub use jobs::{Poller, Runners};
 #[cfg(not(target_arch = "wasm32"))]
 pub use journal::{JournalDirectory, bootstrap_journal};
 pub use link::{NoRandomness, SystemRandomness};
-pub use mobius::bootstrap_acp_sessions;
 #[cfg(not(target_arch = "wasm32"))]
 pub use reactors::{ViewSnapshotDirectory, WasmReactorExecutor, WasmViewExecutor, bootstrap_reactors};
 #[cfg(not(target_arch = "wasm32"))]

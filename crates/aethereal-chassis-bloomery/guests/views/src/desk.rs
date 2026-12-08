@@ -1,8 +1,8 @@
 //! Typed desk markup and request events shared between `Desk`, [`GenesisView`](crate::GenesisView), and `DeskReactor`.
 
+use aethereal_bloomery_llm::{IdError, MediaRef, SessionId};
 use aethereal_data::{ActorPath, KindName, Plain, Str, text};
 use aethereal_math::{Rect2, Vec2};
-use aethereal_mobius_llm::{IdError, MediaRef, SessionId};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;

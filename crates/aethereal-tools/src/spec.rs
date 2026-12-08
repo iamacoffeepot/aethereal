@@ -1,5 +1,5 @@
 //! What a tool is, apart from the worker that serves it (ADR-0037): its name, what it does, the input it takes, and
-//! what it answers with. Plain data with no actor, so a program that only calls a tool, such as a Mobius module built
+//! what it answers with. Plain data with no actor, so a program that only calls a tool, such as a Bloomery module built
 //! for `wasm32-unknown-unknown`, names the tool's own types from the crate that owns it.
 
 use aethereal_data::{Budget, DecodeError, Plain, SchemaNodes, Str, from_bytes};

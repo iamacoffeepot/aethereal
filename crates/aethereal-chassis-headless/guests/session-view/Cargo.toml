@@ -18,5 +18,5 @@ default = ["bundle"]
 bundle = []
 
 [dependencies]
-aethereal-mobius-llm = { path = "../../../aethereal-mobius-llm" }
-aethereal-mobius-reactor = { path = "../../../aethereal-mobius-reactor", default-features = false, features = ["guest"] }
+aethereal-bloomery-llm = { path = "../../../aethereal-bloomery-llm" }
+aethereal-bloomery-reactor = { path = "../../../aethereal-bloomery-reactor", default-features = false, features = ["guest"] }

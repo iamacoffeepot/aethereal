@@ -1,4 +1,4 @@
-//! End-to-end integration tests for Bloomery's genesis Mobius bundles, `GenesisView`, `DeskReactor`, and peer ACP
+//! End-to-end integration tests for Bloomery's genesis bundles, `GenesisView`, `DeskReactor`, and peer ACP
 //! session execution (ADR-0065, ADR-0068, ADR-0069, ADR-0070).
 //!
 //! Runs the real compiled `.wasm` genesis bundles (`aethereal_bloomery_programs.wasm`, `aethereal_bloomery_views.wasm`,
@@ -14,29 +14,29 @@
 use aethereal_acp::protocol::{AgentProfileName as AcpProfileName, SessionUpdate};
 use aethereal_acp::{Acp, AcpSettings, AgentProfile};
 use aethereal_actor::Answered;
+use aethereal_bloomery_acp::{
+    AcpSessions, AcpSessionsSettings, AcpStack, AcpStreamEvent, AcpStreamEvents, StreamEvent, SubscribeStream, defaults,
+};
+use aethereal_bloomery_journal::{
+    Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, GetHead, HeadIs, HeadMoved, Journal,
+    JournalSettings, Journaled, ReadArtifact, ReadEntries, Ref, Seq, Stage, StagePayload, Staged,
+};
+use aethereal_bloomery_llm::{SessionFaulted, SessionOpened, TurnCompleted, UserPrompted};
+use aethereal_bloomery_program::{Driver, DriverSettings, decode};
+use aethereal_bloomery_reactor::{QueryView, ReactorSettings, Reactors, View, ViewQueried};
+use aethereal_bloomery_tree::archive::{ArchiveEntry, TreeArchive};
+use aethereal_bloomery_tree::{Commit, Name, Node, Tree, TreePath};
 use aethereal_bloomery_views::{
     DeskId, DeskLife, DeskRequested, DeskSession, DeskSessions, GenesisQuery, GenesisSnapshot, GenesisView,
     MAIN_SOURCE, PickPin, PinTarget, Stroke, TREE_PROGRAMS_KEY,
 };
-use aethereal_chassis_bloomery::mobius::release::{
+use aethereal_chassis_bloomery::runtime::release::{
     ReleaseVersion, bundled_programs_wasm, bundled_reactors_wasm, bundled_views_wasm, prepare_genesis_from_archive,
 };
 use aethereal_chassis_headless::Headless;
 use aethereal_data::{Budget, Decode, Encode, FixedStr, JsonView, Kind, Str, from_bytes, read_json, text, to_bytes};
 use aethereal_math::Vec2;
 use aethereal_mcp::Mcp;
-use aethereal_mobius_acp::{
-    AcpSessions, AcpSessionsSettings, AcpStack, AcpStreamEvent, AcpStreamEvents, StreamEvent, SubscribeStream, defaults,
-};
-use aethereal_mobius_journal::{
-    Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, GetHead, HeadIs, HeadMoved, Journal,
-    JournalSettings, Journaled, ReadArtifact, ReadEntries, Ref, Seq, Stage, StagePayload, Staged,
-};
-use aethereal_mobius_llm::{SessionFaulted, SessionOpened, TurnCompleted, UserPrompted};
-use aethereal_mobius_program::{Driver, DriverSettings, decode};
-use aethereal_mobius_reactor::{QueryView, ReactorSettings, Reactors, View, ViewQueried};
-use aethereal_mobius_tree::archive::{ArchiveEntry, TreeArchive};
-use aethereal_mobius_tree::{Commit, Name, Node, Tree, TreePath};
 use aethereal_process::{Processes, ProcessesSettings};
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Host};
@@ -54,7 +54,7 @@ const MCP_VERSION: &str = "2026-07-28";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FakeMode {
-    /// Inspects prompt markup, asks permission with `mcp_mobius_edit_file`, calls all 4 tree tools over MCP, streams a
+    /// Inspects prompt markup, asks permission with `mcp_bloomery_edit_file`, calls all 4 tree tools over MCP, streams a
     /// chunk, and ends the turn.
     EditWorkspace,
     /// Advertises `oauth-personal` in `initialize` and refuses `session/new` with `-32000`.
@@ -121,8 +121,8 @@ fn parse_mcp_endpoint(params: JsonView<'_, '_>) -> McpEndpoint {
     let server = params
         .field("mcpServers")
         .and_then(|servers| servers.elements()?.next())
-        .expect("session/new includes mobius mcp server");
-    assert_eq!(server.field("name").and_then(|v| v.text()), Some("mobius"));
+        .expect("session/new includes bloomery mcp server");
+    assert_eq!(server.field("name").and_then(|v| v.text()), Some("bloomery"));
     let url = server.field("url").and_then(|v| v.text()).expect("mcp server url");
     let port: u16 = url
         .strip_prefix("http://127.0.0.1:")
@@ -292,12 +292,12 @@ fn handle_edit_prompt(
     send_frame(
         out,
         &format!(
-            r#"{{"jsonrpc":"2.0","id":77,"method":"session/request_permission","params":{{"sessionId":"{AGENT_SESSION}","toolCall":{{"toolCallId":"call-edit-1","name":"mcp_mobius_edit_file","title":"Run mcp_mobius_edit_file"}},"options":[{{"optionId":"allow_once","name":"Allow once","kind":"allow_once"}},{{"optionId":"reject_once","name":"Reject","kind":"reject_once"}}]}}}}"#
+            r#"{{"jsonrpc":"2.0","id":77,"method":"session/request_permission","params":{{"sessionId":"{AGENT_SESSION}","toolCall":{{"toolCallId":"call-edit-1","name":"mcp_bloomery_edit_file","title":"Run mcp_bloomery_edit_file"}},"options":[{{"optionId":"allow_once","name":"Allow once","kind":"allow_once"}},{{"optionId":"reject_once","name":"Reject","kind":"reject_once"}}]}}}}"#
         ),
     );
     let mut reply_line = String::new();
     input.read_line(&mut reply_line).expect("permission reply");
-    assert!(reply_line.contains("allow_once"), "expected allow_once for mcp_mobius_edit_file: {reply_line}");
+    assert!(reply_line.contains("allow_once"), "expected allow_once for mcp_bloomery_edit_file: {reply_line}");
 
     let (s_list, b_list) = post_mcp(
         mcp,

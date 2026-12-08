@@ -139,7 +139,7 @@ Measured in `aethereal-ui`'s `rope_strings` example (x86-64 Linux, release, best
 4. **Stage 4 (`aethereal-lattice`, `aethereal-overlay`, `aethereal-chassis-bloomery`):** update callers to `Str`.
 5. **Stage 5 (actor mail boundary lock):** migrate remaining inter-actor `String` mail fields to `FixedStr<N>`, `Str` / `BoundedStr<N>`, or `Utf8` per subsystem, as §5's table says, then remove `String` from `Actors` codecs. `aethereal-http` and `aethereal-tcp` are migrated: none of their kinds holds a `String` or a `FixedStr` past 32 bytes.
 
-All five stages are complete: every inter-actor kind is migrated, and `String` is locked off `Actors` mail as §5 states, held there by `compile_fail` doctests beside those of `Vec<u8>`. The Mobius crates followed: their events and artifacts (`Text`, `Fault`, `ViewFault`, `ReactorFault`, the manifests' `doc`) and the faults their modules yield hold `Str`, and `String` is locked off `Journaled` as §5 states.
+All five stages are complete: every inter-actor kind is migrated, and `String` is locked off `Actors` mail as §5 states, held there by `compile_fail` doctests beside those of `Vec<u8>`. The Bloomery crates followed: their events and artifacts (`Text`, `Fault`, `ViewFault`, `ReactorFault`, the manifests' `doc`) and the faults their modules yield hold `Str`, and `String` is locked off `Journaled` as §5 states.
 
 ## Consequences
 

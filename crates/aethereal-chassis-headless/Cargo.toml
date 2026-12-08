@@ -15,19 +15,19 @@ aethereal-actor = { path = "../aethereal-actor" }
 aethereal-data = { path = "../aethereal-data" }
 # The effects' contracts alone: the bundle of programs the build script builds asks the HTTPS effect, so a change to
 # them rebuilds the chassis, its dependents' builds included (ADR-0064).
-aethereal-mobius-effects = { path = "../aethereal-mobius-effects" }
+aethereal-bloomery-effects = { path = "../aethereal-bloomery-effects" }
 aethereal-files = { path = "../aethereal-files" }
-aethereal-mobius-journal = { path = "../aethereal-mobius-journal" }
+aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal" }
 # The peer session driver, begun with the system's randomness its bridge's bearers are drawn from (ADR-0070).
-aethereal-mobius-acp = { path = "../aethereal-mobius-acp" }
+aethereal-bloomery-acp = { path = "../aethereal-bloomery-acp" }
 aethereal-link = { path = "../aethereal-link" }
 aethereal-pace = { path = "../aethereal-pace" }
 aethereal-process = { path = "../aethereal-process" }
-aethereal-mobius-program = { path = "../aethereal-mobius-program" }
-aethereal-mobius-reactor = { path = "../aethereal-mobius-reactor" }
+aethereal-bloomery-program = { path = "../aethereal-bloomery-program" }
+aethereal-bloomery-reactor = { path = "../aethereal-bloomery-reactor" }
 # The tree's programs, which the session guests the build script builds are made of: a change to them rebuilds the
 # chassis, as its nested guests do (ADR-0068).
-aethereal-mobius-tree = { path = "../aethereal-mobius-tree" }
+aethereal-bloomery-tree = { path = "../aethereal-bloomery-tree" }
 aethereal-secrets = { path = "../aethereal-secrets" }
 aethereal-sessions = { path = "../aethereal-sessions" }
 aethereal-store = { path = "../aethereal-store" }
@@ -85,7 +85,7 @@ aethereal-guest-session-reactor = { path = "guests/session-reactor" }
 aethereal-guest-session-view = { path = "guests/session-view" }
 aethereal-chassis-headless = { path = ".", features = ["harness"] }
 # The handler of programs' HTTPS effect runs beside the driver in the TLS tests (ADR-0064, ADR-0067).
-aethereal-mobius-effects = { path = "../aethereal-mobius-effects", features = ["https"] }
+aethereal-bloomery-effects = { path = "../aethereal-bloomery-effects", features = ["https"] }
 aethereal-files = { path = "../aethereal-files", features = ["tools"] }
 aethereal-git = { path = "../aethereal-git" }
 aethereal-http = { path = "../aethereal-http" }
@@ -93,8 +93,8 @@ aethereal-library = { path = "../aethereal-library", features = ["tools"] }
 aethereal-link = { path = "../aethereal-link", features = ["tools"] }
 aethereal-mcp = { path = "../aethereal-mcp" }
 # The sessions the peer driver runs, and the tree tools they offer, run as programs (ADR-0068, ADR-0069).
-aethereal-mobius-llm = { path = "../aethereal-mobius-llm" }
-aethereal-mobius-tree = { path = "../aethereal-mobius-tree", features = ["programs"] }
+aethereal-bloomery-llm = { path = "../aethereal-bloomery-llm" }
+aethereal-bloomery-tree = { path = "../aethereal-bloomery-tree", features = ["programs"] }
 aethereal-sessions = { path = "../aethereal-sessions", features = ["tools"] }
 aethereal-store = { path = "../aethereal-store", features = ["tools"] }
 aethereal-tools = { path = "../aethereal-tools" }

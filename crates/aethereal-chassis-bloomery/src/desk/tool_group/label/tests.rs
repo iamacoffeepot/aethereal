@@ -15,7 +15,7 @@ fn a_server_prefix_is_cut_in_either_spelling_and_any_other_name_is_left_whole() 
     // Catches the server's name kept as the tool's, a `mcp__server__tool` name read as the single-underscore
     // spelling, and a tool whose own name holds underscores cut short.
     let bares =
-        ["mcp_mobius_list_tree", "mcp__mobius__read_file", "mcp__claude_ai__edit_file", "list_resources", "mcp_x"]
+        ["mcp_bloomery_list_tree", "mcp__bloomery__read_file", "mcp__claude_ai__edit_file", "list_resources", "mcp_x"]
             .map(bare);
 
     assert_eq!(bares, ["list_tree", "read_file", "edit_file", "list_resources", "x"]);

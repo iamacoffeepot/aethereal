@@ -21,7 +21,7 @@ bundle = []
 [dependencies]
 aethereal-data = { path = "../../../aethereal-data" }
 # The HTTPS effect's contract alone, `no_std`: without its `https` feature it holds nothing of the host's handler.
-aethereal-mobius-effects = { path = "../../../aethereal-mobius-effects" }
+aethereal-bloomery-effects = { path = "../../../aethereal-bloomery-effects" }
 # The ledger's vocabulary and the program SDK alone: a bundle builds without the actor runtime (ADR-0064).
-aethereal-mobius-journal = { path = "../../../aethereal-mobius-journal", default-features = false }
-aethereal-mobius-program = { path = "../../../aethereal-mobius-program", default-features = false, features = ["guest"] }
+aethereal-bloomery-journal = { path = "../../../aethereal-bloomery-journal", default-features = false }
+aethereal-bloomery-program = { path = "../../../aethereal-bloomery-program", default-features = false, features = ["guest"] }

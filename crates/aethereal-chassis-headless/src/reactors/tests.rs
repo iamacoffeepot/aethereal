@@ -3,19 +3,19 @@
 
 use super::{ViewSnapshotDirectory, WasmReactorExecutor, WasmViewExecutor};
 use crate::wasm::handmade::{self, Function};
-use aethereal_data::{Bare, Budget, Decode, Digest, Encode, Kind, KindId, Reader, Writer};
-use aethereal_guest_reactor::{Echo, Ping, Pong};
-use aethereal_guest_view::{Bump, Hoarding, LEDGER, Ledger, Panicking, Poke, ScaledSum, Spinning, Total, Totalled};
-use aethereal_mobius_journal::framing::BYTES_PER_WRITTEN;
-use aethereal_mobius_journal::{Batch, Cause, Entry, Journaled, Seq};
-use aethereal_mobius_program::decode;
-use aethereal_mobius_reactor::section::{reactor, view};
-use aethereal_mobius_reactor::{
+use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
+use aethereal_bloomery_journal::{Batch, Cause, Entry, Journaled, Seq};
+use aethereal_bloomery_program::decode;
+use aethereal_bloomery_reactor::section::{reactor, view};
+use aethereal_bloomery_reactor::{
     DeclaredReactor, DeclaredView, LiveFold, LiveQuery, LiveSnapshot, OpenedView, REACTOR_SECTION_NAME, ReactionLimits,
     Reactor, ReactorExecutionStep, ReactorExecutor, ReactorFaultReason, ReactorName, ReactorNeed, ReactorResume,
     ReactorSettings, ReactorStart, VIEW_SECTION_NAME, View, ViewExecutor, ViewFaultReason, ViewInstance, ViewLimits,
     ViewName, ViewQueryCall, ViewQueryReply,
 };
+use aethereal_data::{Bare, Budget, Decode, Digest, Encode, Kind, KindId, Reader, Writer};
+use aethereal_guest_reactor::{Echo, Ping, Pong};
+use aethereal_guest_view::{Bump, Hoarding, LEDGER, Ledger, Panicking, Poke, ScaledSum, Spinning, Total, Totalled};
 use std::{fs, iter};
 
 /// The bundle the build script built at `path`.
@@ -327,8 +327,8 @@ fn wasm_view_snapshots_and_restores_across_fresh_instances() {
 #[test]
 #[allow(clippy::disallowed_methods, reason = "test creates and removes its own temp directory")]
 fn view_snapshot_directory_persists_prunes_older_and_ignores_corrupt_files() {
-    use aethereal_mobius_journal::Blob;
-    use aethereal_mobius_reactor::{StoredViewSnapshot, ViewRef, ViewSnapshotStore};
+    use aethereal_bloomery_journal::Blob;
+    use aethereal_bloomery_reactor::{StoredViewSnapshot, ViewRef, ViewSnapshotStore};
     use std::{env, process};
 
     let root = env::temp_dir().join(format!("aethereal-view-snap-dir-{}", process::id()));

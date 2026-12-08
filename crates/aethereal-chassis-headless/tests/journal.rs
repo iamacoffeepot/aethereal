@@ -3,15 +3,15 @@
 #![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
 use aethereal_actor::Answered;
+use aethereal_bloomery_journal::{
+    Append, Appended, ArtifactRead, Batch, Blob, Cause, Causes, EntriesRead, Entry, GetHead, Head, HeadBinding, HeadIs,
+    Heads, Journal, JournalSettings, JournalSync, Journaled, KindSchema, ReadArtifact, ReadEntries, ReadSchema, Ref,
+    SchemaRead, Seq, Stage, StagePayload, Staged, Symbol, Text, framing,
+};
 use aethereal_chassis_headless::Headless;
 use aethereal_data::{
     Budget, Digest, Encode, FieldBytes, Kind, KindId, NamedFields, NamedSchema, Plain, Schema, from_bytes, text,
     to_bytes,
-};
-use aethereal_mobius_journal::{
-    Append, Appended, ArtifactRead, Batch, Blob, Cause, Causes, EntriesRead, Entry, GetHead, Head, HeadBinding, HeadIs,
-    Heads, Journal, JournalSettings, JournalSync, Journaled, KindSchema, ReadArtifact, ReadEntries, ReadSchema, Ref,
-    SchemaRead, Seq, Stage, StagePayload, Staged, Symbol, Text, framing,
 };
 use aethereal_substrate::Host;
 use aethereal_substrate::harness::{Harness, Unheard};
@@ -57,7 +57,7 @@ struct Dir(PathBuf);
 impl Dir {
     /// An empty directory for `test`.
     fn new(test: &str) -> Self {
-        let root = env::temp_dir().join(format!("aethereal-mobius-journal-{}-{test}", process::id()));
+        let root = env::temp_dir().join(format!("aethereal-bloomery-journal-{}-{test}", process::id()));
         let _ = fs::remove_dir_all(&root);
 
         Self(root)

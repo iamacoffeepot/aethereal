@@ -1,13 +1,13 @@
-//! [`GenesisView`]: pure Mobius view tracking Bloomery's active [`Release`], `engine/main` commit, and each desk's
+//! [`GenesisView`]: pure view tracking Bloomery's active [`Release`], `engine/main` commit, and each desk's
 //! sessions.
 
 use crate::{DeskId, DeskLife, DeskRequested, DeskSessions, MAIN_SOURCE, RELEASE_HEAD, Release};
+use aethereal_bloomery_journal::{Entry, HeadMoved, Ref};
+use aethereal_bloomery_llm::{SessionCancelled, SessionFaulted, SessionId};
+use aethereal_bloomery_program::FaultError;
+use aethereal_bloomery_reactor::{Event, OnFold, View, ViewEnv, ViewName, dispatch_fold};
+use aethereal_bloomery_tree::Commit;
 use aethereal_data::Plain;
-use aethereal_mobius_journal::{Entry, HeadMoved, Ref};
-use aethereal_mobius_llm::{SessionCancelled, SessionFaulted, SessionId};
-use aethereal_mobius_program::FaultError;
-use aethereal_mobius_reactor::{Event, OnFold, View, ViewEnv, ViewName, dispatch_fold};
-use aethereal_mobius_tree::Commit;
 use alloc::collections::BTreeMap;
 
 /// Query asked of [`GenesisView`].

@@ -19,8 +19,8 @@ bundle = []
 
 [dependencies]
 aethereal-data = { path = "../../../aethereal-data" }
-aethereal-mobius-journal = { path = "../../../aethereal-mobius-journal", default-features = false }
-aethereal-mobius-llm = { path = "../../../aethereal-mobius-llm" }
-aethereal-mobius-program = { path = "../../../aethereal-mobius-program", default-features = false }
-aethereal-mobius-reactor = { path = "../../../aethereal-mobius-reactor", default-features = false, features = ["guest"] }
-aethereal-mobius-tree = { path = "../../../aethereal-mobius-tree" }
+aethereal-bloomery-journal = { path = "../../../aethereal-bloomery-journal", default-features = false }
+aethereal-bloomery-llm = { path = "../../../aethereal-bloomery-llm" }
+aethereal-bloomery-program = { path = "../../../aethereal-bloomery-program", default-features = false }
+aethereal-bloomery-reactor = { path = "../../../aethereal-bloomery-reactor", default-features = false, features = ["guest"] }
+aethereal-bloomery-tree = { path = "../../../aethereal-bloomery-tree" }

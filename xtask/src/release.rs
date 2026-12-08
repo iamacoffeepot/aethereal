@@ -1,10 +1,10 @@
-//! `cargo xtask pack-release`: packs the buildable Aethereal workspace into a deterministic pure-Mobius
-//! [`TreeArchive`](aethereal_mobius_tree::archive::TreeArchive) file (`target/bloomery-source.pack` by default).
+//! `cargo xtask pack-release`: packs the buildable Aethereal workspace into a deterministic pure-Bloomery
+//! [`TreeArchive`](aethereal_bloomery_tree::archive::TreeArchive) file (`target/bloomery-source.pack` by default).
 
 use crate::cargo::root;
 use crate::failure::Failure;
-use aethereal_mobius_tree::MemoryStore;
-use aethereal_mobius_tree::archive::{
+use aethereal_bloomery_tree::MemoryStore;
+use aethereal_bloomery_tree::archive::{
     ArchiveEntry, DEFAULT_MAX_ARCHIVE_BYTES, default_workspace_filter, import_archive, pack_archive,
     snapshot_directory, unpack_archive,
 };

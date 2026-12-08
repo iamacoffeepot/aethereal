@@ -64,40 +64,140 @@ dependencies = [
 ]
 
 [[package]]
+name = "aethereal-bloomery-acp"
+version = "0.1.0"
+dependencies = [
+ "aethereal-acp",
+ "aethereal-actor",
+ "aethereal-bloomery-journal",
+ "aethereal-bloomery-llm",
+ "aethereal-bloomery-program",
+ "aethereal-data",
+ "aethereal-http",
+ "aethereal-mcp",
+ "aethereal-substrate",
+ "aethereal-tcp",
+ "aethereal-tools",
+]
+
+[[package]]
+name = "aethereal-bloomery-effects"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-bloomery-journal",
+ "aethereal-bloomery-program",
+ "aethereal-data",
+ "aethereal-files",
+ "aethereal-http",
+ "aethereal-library",
+ "aethereal-secrets",
+ "aethereal-substrate",
+ "aethereal-tcp",
+ "aethereal-tls",
+ "aethereal-tools",
+]
+
+[[package]]
+name = "aethereal-bloomery-journal"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-data",
+ "aethereal-substrate",
+]
+
+[[package]]
+name = "aethereal-bloomery-llm"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-bloomery-effects",
+ "aethereal-bloomery-journal",
+ "aethereal-bloomery-program",
+ "aethereal-bloomery-reactor",
+ "aethereal-bloomery-tree",
+ "aethereal-data",
+ "aethereal-http",
+ "aethereal-secrets",
+ "aethereal-substrate",
+ "aethereal-tcp",
+ "aethereal-tls",
+]
+
+[[package]]
+name = "aethereal-bloomery-program"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-bloomery-journal",
+ "aethereal-data",
+ "aethereal-substrate",
+]
+
+[[package]]
 name = "aethereal-bloomery-programs"
 version = "0.1.0"
 dependencies = [
- "aethereal-mobius-effects",
- "aethereal-mobius-program",
- "aethereal-mobius-tree",
+ "aethereal-bloomery-effects",
+ "aethereal-bloomery-program",
+ "aethereal-bloomery-tree",
  "aethereal-ui",
+]
+
+[[package]]
+name = "aethereal-bloomery-reactor"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-bloomery-journal",
+ "aethereal-bloomery-program",
+ "aethereal-data",
+ "aethereal-substrate",
 ]
 
 [[package]]
 name = "aethereal-bloomery-reactors"
 version = "0.1.0"
 dependencies = [
+ "aethereal-bloomery-journal",
+ "aethereal-bloomery-llm",
+ "aethereal-bloomery-program",
  "aethereal-bloomery-programs",
+ "aethereal-bloomery-reactor",
+ "aethereal-bloomery-tree",
  "aethereal-bloomery-views",
  "aethereal-data",
- "aethereal-mobius-journal",
- "aethereal-mobius-llm",
- "aethereal-mobius-program",
- "aethereal-mobius-reactor",
- "aethereal-mobius-tree",
+]
+
+[[package]]
+name = "aethereal-bloomery-tree"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-bloomery-journal",
+ "aethereal-bloomery-program",
+ "aethereal-data",
+ "aethereal-http",
+ "aethereal-secrets",
+ "aethereal-substrate",
+ "aethereal-tcp",
+ "aethereal-tls",
+ "miniz_oxide 0.9.1",
+ "unicode-normalization",
 ]
 
 [[package]]
 name = "aethereal-bloomery-views"
 version = "0.1.0"
 dependencies = [
+ "aethereal-bloomery-journal",
+ "aethereal-bloomery-llm",
+ "aethereal-bloomery-program",
+ "aethereal-bloomery-reactor",
+ "aethereal-bloomery-tree",
  "aethereal-data",
  "aethereal-math",
- "aethereal-mobius-journal",
- "aethereal-mobius-llm",
- "aethereal-mobius-program",
- "aethereal-mobius-reactor",
- "aethereal-mobius-tree",
 ]
 
 [[package]]
@@ -106,8 +206,15 @@ version = "0.1.0"
 dependencies = [
  "aethereal-acp",
  "aethereal-actor",
+ "aethereal-bloomery-acp",
+ "aethereal-bloomery-effects",
+ "aethereal-bloomery-journal",
+ "aethereal-bloomery-llm",
+ "aethereal-bloomery-program",
  "aethereal-bloomery-programs",
+ "aethereal-bloomery-reactor",
  "aethereal-bloomery-reactors",
+ "aethereal-bloomery-tree",
  "aethereal-bloomery-views",
  "aethereal-chassis-desktop",
  "aethereal-chassis-headless",
@@ -120,13 +227,6 @@ dependencies = [
  "aethereal-link",
  "aethereal-math",
  "aethereal-mcp",
- "aethereal-mobius-acp",
- "aethereal-mobius-effects",
- "aethereal-mobius-journal",
- "aethereal-mobius-llm",
- "aethereal-mobius-program",
- "aethereal-mobius-reactor",
- "aethereal-mobius-tree",
  "aethereal-pace",
  "aethereal-process",
  "aethereal-render",
@@ -164,16 +264,16 @@ name = "aethereal-chassis-desktop"
 version = "0.1.0"
 dependencies = [
  "aethereal-actor",
+ "aethereal-bloomery-acp",
+ "aethereal-bloomery-journal",
+ "aethereal-bloomery-program",
+ "aethereal-bloomery-reactor",
  "aethereal-chassis-headless",
  "aethereal-data",
  "aethereal-files",
  "aethereal-http",
  "aethereal-link",
  "aethereal-math",
- "aethereal-mobius-acp",
- "aethereal-mobius-journal",
- "aethereal-mobius-program",
- "aethereal-mobius-reactor",
  "aethereal-pace",
  "aethereal-process",
  "aethereal-render",
@@ -196,6 +296,13 @@ version = "0.1.0"
 dependencies = [
  "aethereal-acp",
  "aethereal-actor",
+ "aethereal-bloomery-acp",
+ "aethereal-bloomery-effects",
+ "aethereal-bloomery-journal",
+ "aethereal-bloomery-llm",
+ "aethereal-bloomery-program",
+ "aethereal-bloomery-reactor",
+ "aethereal-bloomery-tree",
  "aethereal-chassis-headless",
  "aethereal-data",
  "aethereal-files",
@@ -211,13 +318,6 @@ dependencies = [
  "aethereal-library",
  "aethereal-link",
  "aethereal-mcp",
- "aethereal-mobius-acp",
- "aethereal-mobius-effects",
- "aethereal-mobius-journal",
- "aethereal-mobius-llm",
- "aethereal-mobius-program",
- "aethereal-mobius-reactor",
- "aethereal-mobius-tree",
  "aethereal-pace",
  "aethereal-process",
  "aethereal-secrets",
@@ -299,65 +399,65 @@ dependencies = [
 name = "aethereal-guest-program"
 version = "0.0.0"
 dependencies = [
+ "aethereal-bloomery-effects",
+ "aethereal-bloomery-journal",
+ "aethereal-bloomery-program",
  "aethereal-data",
- "aethereal-mobius-effects",
- "aethereal-mobius-journal",
- "aethereal-mobius-program",
 ]
 
 [[package]]
 name = "aethereal-guest-reactor"
 version = "0.0.0"
 dependencies = [
+ "aethereal-bloomery-effects",
+ "aethereal-bloomery-journal",
+ "aethereal-bloomery-program",
+ "aethereal-bloomery-reactor",
  "aethereal-data",
  "aethereal-guest-program",
  "aethereal-guest-view",
- "aethereal-mobius-effects",
- "aethereal-mobius-journal",
- "aethereal-mobius-program",
- "aethereal-mobius-reactor",
 ]
 
 [[package]]
 name = "aethereal-guest-session-program"
 version = "0.0.0"
 dependencies = [
+ "aethereal-bloomery-journal",
+ "aethereal-bloomery-llm",
+ "aethereal-bloomery-program",
+ "aethereal-bloomery-tree",
  "aethereal-data",
- "aethereal-mobius-journal",
- "aethereal-mobius-llm",
- "aethereal-mobius-program",
- "aethereal-mobius-tree",
 ]
 
 [[package]]
 name = "aethereal-guest-session-reactor"
 version = "0.0.0"
 dependencies = [
+ "aethereal-bloomery-journal",
+ "aethereal-bloomery-llm",
+ "aethereal-bloomery-program",
+ "aethereal-bloomery-reactor",
+ "aethereal-bloomery-tree",
  "aethereal-data",
- "aethereal-mobius-journal",
- "aethereal-mobius-llm",
- "aethereal-mobius-program",
- "aethereal-mobius-reactor",
- "aethereal-mobius-tree",
 ]
 
 [[package]]
 name = "aethereal-guest-session-view"
 version = "0.0.0"
 dependencies = [
- "aethereal-mobius-llm",
- "aethereal-mobius-reactor",
+ "aethereal-bloomery-llm",
+ "aethereal-bloomery-reactor",
 ]
 
 [[package]]
 name = "aethereal-guest-view"
 version = "0.0.0"
 dependencies = [
+ "aethereal-bloomery-journal",
+ "aethereal-bloomery-program",
+ "aethereal-bloomery-reactor",
  "aethereal-data",
  "aethereal-guest-program",
- "aethereal-mobius-journal",
- "aethereal-mobius-program",
- "aethereal-mobius-reactor",
 ]
 
 [[package]]
@@ -457,106 +557,6 @@ dependencies = [
  "aethereal-http",
  "aethereal-substrate",
  "aethereal-tools",
-]
-
-[[package]]
-name = "aethereal-mobius-acp"
-version = "0.1.0"
-dependencies = [
- "aethereal-acp",
- "aethereal-actor",
- "aethereal-data",
- "aethereal-http",
- "aethereal-mcp",
- "aethereal-mobius-journal",
- "aethereal-mobius-llm",
- "aethereal-mobius-program",
- "aethereal-substrate",
- "aethereal-tcp",
- "aethereal-tools",
-]
-
-[[package]]
-name = "aethereal-mobius-effects"
-version = "0.1.0"
-dependencies = [
- "aethereal-actor",
- "aethereal-data",
- "aethereal-files",
- "aethereal-http",
- "aethereal-library",
- "aethereal-mobius-journal",
- "aethereal-mobius-program",
- "aethereal-secrets",
- "aethereal-substrate",
- "aethereal-tcp",
- "aethereal-tls",
- "aethereal-tools",
-]
-
-[[package]]
-name = "aethereal-mobius-journal"
-version = "0.1.0"
-dependencies = [
- "aethereal-actor",
- "aethereal-data",
- "aethereal-substrate",
-]
-
-[[package]]
-name = "aethereal-mobius-llm"
-version = "0.1.0"
-dependencies = [
- "aethereal-actor",
- "aethereal-data",
- "aethereal-http",
- "aethereal-mobius-effects",
- "aethereal-mobius-journal",
- "aethereal-mobius-program",
- "aethereal-mobius-reactor",
- "aethereal-mobius-tree",
- "aethereal-secrets",
- "aethereal-substrate",
- "aethereal-tcp",
- "aethereal-tls",
-]
-
-[[package]]
-name = "aethereal-mobius-program"
-version = "0.1.0"
-dependencies = [
- "aethereal-actor",
- "aethereal-data",
- "aethereal-mobius-journal",
- "aethereal-substrate",
-]
-
-[[package]]
-name = "aethereal-mobius-reactor"
-version = "0.1.0"
-dependencies = [
- "aethereal-actor",
- "aethereal-data",
- "aethereal-mobius-journal",
- "aethereal-mobius-program",
- "aethereal-substrate",
-]
-
-[[package]]
-name = "aethereal-mobius-tree"
-version = "0.1.0"
-dependencies = [
- "aethereal-actor",
- "aethereal-data",
- "aethereal-http",
- "aethereal-mobius-journal",
- "aethereal-mobius-program",
- "aethereal-secrets",
- "aethereal-substrate",
- "aethereal-tcp",
- "aethereal-tls",
- "miniz_oxide 0.9.1",
- "unicode-normalization",
 ]
 
 [[package]]
@@ -5505,9 +5505,9 @@ checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "aethereal-bloomery-tree",
  "aethereal-data",
  "aethereal-files",
- "aethereal-mobius-tree",
  "determinator",
  "guppy",
  "serde_json",

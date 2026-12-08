@@ -2,9 +2,9 @@
 //! runners hand every job (ADR-0029, ADR-0034, ADR-0063).
 
 use crate::running::Desktop;
+use aethereal_bloomery_journal::Journal;
+use aethereal_bloomery_journal::JournalSettings;
 use aethereal_chassis_headless::bootstrap_journal;
-use aethereal_mobius_journal::Journal;
-use aethereal_mobius_journal::JournalSettings;
 use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
 
 /// The journal on the desktop, as on the headless host: one [`bootstrap_journal`] stands it up on both.

@@ -2,10 +2,10 @@
 //! imports nothing and exports its memory and the functions its views or reactions are driven through (ADR-0065, §5).
 
 use crate::wasm::{Export, check, check_optional_packed, check_optional_unit, refused};
-use aethereal_data::Str;
-use aethereal_mobius_reactor::{
+use aethereal_bloomery_reactor::{
     ReactorBundleManifest, ReactorName, ViewBundleManifest, ViewName, read_reactor_manifest, read_view_manifest,
 };
+use aethereal_data::Str;
 use std::sync::Arc;
 use wasmtime::{Engine, Module};
 

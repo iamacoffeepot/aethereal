@@ -12,7 +12,7 @@ description = "The workspace's commands, run as `cargo xtask`: a browser example
 # A page's manifest of its code, written by the rule a browser reads it by (ADR-0032, ADR-0054).
 aethereal-data = { path = "../crates/aethereal-data" }
 aethereal-files = { path = "../crates/aethereal-files" }
-aethereal-mobius-tree = { path = "../crates/aethereal-mobius-tree", features = ["archive-fs"] }
+aethereal-bloomery-tree = { path = "../crates/aethereal-bloomery-tree", features = ["archive-fs"] }
 # `cargo xtask affected`: the workspace's package graph, and the packages a set of changed paths reaches through it.
 determinator = "0.12.0"
 guppy = "0.17.26"

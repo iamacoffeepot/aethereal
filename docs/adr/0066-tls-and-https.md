@@ -59,7 +59,7 @@ Http::Client (holds aethereal_tcp::Transport { reading, writing } — works iden
   - Formats the HTTP `Host` header per RFC 9110 §7.2, omitting the default port `:443` for `Peer::Tls` (so `Peer::Tls { host: "api.anthropic.com", port: 443 }` sends `Host: api.anthropic.com`).
 - **`crates/aethereal-chassis-headless`** (`cfg(not(target_arch = "wasm32"))`):
   - Implements `RustlsConnector` (`impl TlsConnector`) and `Bootstrap<Headless> for Tls` using `rustls` + `aws-lc-rs` + `rustls-platform-verifier`.
-  - `aethereal-chassis-browser`, all `wasm32` guests, `aethereal-http`, `aethereal-tcp`, `aethereal-mobius-journal`, `aethereal-mobius-program`, and `aethereal-mobius-reactor` never compile `aws-lc-sys`.
+  - `aethereal-chassis-browser`, all `wasm32` guests, `aethereal-http`, `aethereal-tcp`, `aethereal-bloomery-journal`, `aethereal-bloomery-program`, and `aethereal-bloomery-reactor` never compile `aws-lc-sys`.
 
 ### 2. Actor topology, handshake lifecycle, and zero stream-transfer hacks
 

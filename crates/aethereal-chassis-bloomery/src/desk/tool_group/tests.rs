@@ -96,15 +96,15 @@ fn a_known_tool_is_said_in_words_by_what_it_ran_on_and_its_tooltip_keeps_the_raw
     // Catches a row that shows the raw `mcp_<server>_<tool>` name, a known tool said in the past while it still runs,
     // a path its input names left out of its row, and a tooltip that loses the raw name or the input the agent sent.
     let reading = Reported {
-        name: Some(text!("mcp_mobius_read_file")),
-        title: Some(text!("mcp_mobius_read_file")),
+        name: Some(text!("mcp_bloomery_read_file")),
+        title: Some(text!("mcp_bloomery_read_file")),
         input: Some(json(r#"{"path":"crates/desk/view.rs","limit":40}"#)),
     };
     let mut group = ToolGroup::begun(text!("call-1"), &reading, ToolStatus::Running, 0);
-    group.began(text!("call-2"), &named("mcp_mobius_list_tree"), ToolStatus::Done);
-    group.began(text!("call-3"), &named("mcp_mobius_diff_trees"), ToolStatus::Done);
+    group.began(text!("call-2"), &named("mcp_bloomery_list_tree"), ToolStatus::Done);
+    group.began(text!("call-3"), &named("mcp_bloomery_diff_trees"), ToolStatus::Done);
     group.began(text!("call-4"), &named("list_resources"), ToolStatus::Done);
-    let listing = Reported { input: Some(json(r#"{"prefix":"docs"}"#)), ..named("mcp__mobius__list_tree") };
+    let listing = Reported { input: Some(json(r#"{"prefix":"docs"}"#)), ..named("mcp__bloomery__list_tree") };
     group.began(text!("call-5"), &listing, ToolStatus::Done);
     let running: Vec<Str> = group.calls().iter().map(super::ToolCall::label).collect();
     group.moved(&text!("call-1"), &Reported::default(), Some(ToolStatus::Done));
@@ -121,7 +121,7 @@ fn a_known_tool_is_said_in_words_by_what_it_ran_on_and_its_tooltip_keeps_the_raw
     );
     let read = &group.calls()[0];
     assert_eq!(read.label(), text!("Read crates/desk/view.rs"));
-    assert_eq!(read.raw(), text!("mcp_mobius_read_file"));
+    assert_eq!(read.raw(), text!("mcp_bloomery_read_file"));
     assert_eq!(read.input(), &Str::from_static(r#"{"path":"crates/desk/view.rs","limit":40}"#));
     assert!(group.calls()[1].input().is_empty(), "a call sent with no input shows none");
 }

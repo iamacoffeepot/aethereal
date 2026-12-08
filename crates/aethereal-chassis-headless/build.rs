@@ -26,9 +26,9 @@ fn main() {
     // The bundle of programs the executor's tests run (ADR-0064): programs, not guests, importing nothing.
     let programs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("guests/program/Cargo.toml");
     println!("cargo::rerun-if-changed=guests/program");
-    println!("cargo::rerun-if-changed=../aethereal-mobius-effects/src");
-    println!("cargo::rerun-if-changed=../aethereal-mobius-journal/src");
-    println!("cargo::rerun-if-changed=../aethereal-mobius-program/src");
+    println!("cargo::rerun-if-changed=../aethereal-bloomery-effects/src");
+    println!("cargo::rerun-if-changed=../aethereal-bloomery-journal/src");
+    println!("cargo::rerun-if-changed=../aethereal-bloomery-program/src");
     let bundle = build(&programs, &out.join("programs"), "", "aethereal_guest_program");
     println!("cargo::rustc-env=AETHEREAL_GUEST_PROGRAM={}", bundle.display());
     // The bundles of views and of reactors the reactors' tests run (ADR-0065): two modules, as each writes its own
@@ -37,7 +37,7 @@ fn main() {
     let guests = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("guests");
     println!("cargo::rerun-if-changed=guests/view");
     println!("cargo::rerun-if-changed=guests/reactor");
-    println!("cargo::rerun-if-changed=../aethereal-mobius-reactor/src");
+    println!("cargo::rerun-if-changed=../aethereal-bloomery-reactor/src");
     for (directory, flags, suffix) in [("reactors", "", ""), ("reactors-v2", "--cfg reactor_v2", "_V2")] {
         let views = build(&guests.join("view/Cargo.toml"), &out.join(directory), flags, "aethereal_guest_view");
         println!("cargo::rustc-env=AETHEREAL_GUEST_VIEW{suffix}={}", views.display());
@@ -51,8 +51,8 @@ fn main() {
     println!("cargo::rerun-if-changed=guests/session-program");
     println!("cargo::rerun-if-changed=guests/session-view");
     println!("cargo::rerun-if-changed=guests/session-reactor");
-    println!("cargo::rerun-if-changed=../aethereal-mobius-llm/src");
-    println!("cargo::rerun-if-changed=../aethereal-mobius-tree/src");
+    println!("cargo::rerun-if-changed=../aethereal-bloomery-llm/src");
+    println!("cargo::rerun-if-changed=../aethereal-bloomery-tree/src");
     for (guest, variable) in [
         ("session-program", "AETHEREAL_GUEST_SESSION_PROGRAM"),
         ("session-view", "AETHEREAL_GUEST_SESSION_VIEW"),

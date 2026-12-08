@@ -5,14 +5,14 @@ use super::bundle::{
     VIEW, VIEW_FOLD, VIEW_INIT, VIEW_QUERY, VIEW_RESTORE, VIEW_RESUME, VIEW_SNAPSHOT, Views, compile_views,
 };
 use crate::wasm::{Allocation, Boundary, Halt, HaltReason, Modules, Unstarted, engine, memory_bound, wasm_stack_bound};
-use aethereal_data::{Digest, Str, text};
-use aethereal_mobius_journal::{Entry, Seq};
-use aethereal_mobius_program::FaultError;
-use aethereal_mobius_reactor::{
+use aethereal_bloomery_journal::{Entry, Seq};
+use aethereal_bloomery_program::FaultError;
+use aethereal_bloomery_reactor::{
     CompiledViewBundle, LiveFold, LiveQuery, LiveSnapshot, LiveView, OpenedView, ReactorSettings, ViewBundleCode,
     ViewExecutor, ViewFaultReason, ViewFoldResume, ViewFoldStep, ViewInstance, ViewLimits, ViewName, ViewOpened,
     ViewRestoreReply, ViewSnapshotReply,
 };
+use aethereal_data::{Digest, Str, text};
 use std::num::NonZeroUsize;
 use wasmtime::{Engine, TypedFunc};
 

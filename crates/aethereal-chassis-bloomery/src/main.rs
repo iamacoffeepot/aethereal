@@ -8,10 +8,10 @@
 //! `place_modules`, or start it by hand with the arguments the hub's `mint_token` answers. `--size 1280x720` sizes its
 //! window, `--mode` shows it so as it opens, and `--title` names it; `--help` lists every flag it reads.
 //!
-//! Mobius runs embedded in its own process, needing no hub ([`mobius`](aethereal_chassis_bloomery::mobius)): over its
+//! Its runtime runs embedded in its own process, needing no hub ([`runtime`](aethereal_chassis_bloomery::runtime)): over its
 //! tools, TCP capability, TLS, HTTP, and secrets, then the journal, the program driver, the reactors, the outbound HTTPS
 //! effects, and the effects that list and call Bloomery's own tools and publish to its library. Last of its roots,
-//! [`Boot`](aethereal_chassis_bloomery::mobius::Boot) appends one `Booted` to the journal once the corkboard has
+//! [`Boot`](aethereal_chassis_bloomery::runtime::Boot) appends one `Booted` to the journal once the corkboard has
 //! pinned its defaults and the tools have settled, so a reactor answers each launch. Its journal and view snapshots are kept in
 //! Bloomery's per-user data directory (on Linux `$XDG_DATA_HOME/bloomery`), which `--journal.root` and
 //! `--reactors.view-snapshot-dir` move; its secrets vault is kept only where `--secrets.vault-path` names one, sealed by
@@ -25,7 +25,14 @@
 mod native {
     use aethereal_acp::Acp;
     use aethereal_actor::{Prepare, Render, Sleep, Tick};
-    use aethereal_chassis_bloomery::mobius::{Boot, MobiusSettings};
+    use aethereal_bloomery_acp::{AcpSessions, AcpStack};
+    use aethereal_bloomery_effects::https::HttpsEffects;
+    use aethereal_bloomery_effects::library::LibraryEffects;
+    use aethereal_bloomery_effects::tools::ToolsEffects;
+    use aethereal_bloomery_journal::Journal;
+    use aethereal_bloomery_program::Driver;
+    use aethereal_bloomery_reactor::Reactors;
+    use aethereal_chassis_bloomery::runtime::{Boot, RuntimeSettings};
     use aethereal_chassis_bloomery::{Desk, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
     use aethereal_chassis_headless::Exit;
@@ -36,13 +43,6 @@ mod native {
     use aethereal_library::{Library, LibraryTool};
     use aethereal_link::{Link, LinkSettings};
     use aethereal_mcp::Mcp;
-    use aethereal_mobius_acp::{AcpSessions, AcpStack};
-    use aethereal_mobius_effects::https::HttpsEffects;
-    use aethereal_mobius_effects::library::LibraryEffects;
-    use aethereal_mobius_effects::tools::ToolsEffects;
-    use aethereal_mobius_journal::Journal;
-    use aethereal_mobius_program::Driver;
-    use aethereal_mobius_reactor::Reactors;
     use aethereal_pace::{PaceTool, Pacer};
     use aethereal_process::Processes;
     use aethereal_render::{CaptureTool, RecordTool, Renderer, StatsTool, TargetTool};
@@ -84,7 +84,7 @@ mod native {
     }
 
     /// Launches Bloomery: `CorkBoard<(VoidBackdrop, Desk)>` on the desktop chassis with guest WASM runtime, `Library`,
-    /// clipboard and sleep guest jobs, Mobius embedded over TCP, an optional hub link, linked only when given a token,
+    /// clipboard and sleep guest jobs, its embedded runtime over TCP, an optional hub link, linked only when given a token,
     /// the standard inspection and control tools, and `Boot` last, which journals `Booted` once all of them stand.
     fn run() -> Result<Launched<Exit>, Box<dyn Error>> {
         let workers = NonZeroU32::try_from(
@@ -100,7 +100,7 @@ mod native {
             ..Default::default()
         };
         let window = WindowSettings { title: String::from(TITLE), size: [1280, 720], mode: Mode::Windowed };
-        let mobius = MobiusSettings::of_this_user();
+        let runtime = RuntimeSettings::of_this_user();
 
         Ok(Desktop::program()
             .with_cycle::<(Tick, Prepare, Render)>()
@@ -117,17 +117,17 @@ mod native {
             .root::<Tls>()
             .root::<Http>()
             .root::<Secrets>()
-            .root_with::<Journal>(mobius.journal)
+            .root_with::<Journal>(runtime.journal)
             .root::<Driver>()
-            .root_with::<Reactors>(mobius.reactors)
+            .root_with::<Reactors>(runtime.reactors)
             .root::<HttpsEffects>()
             .root::<ToolsEffects>()
             .root::<LibraryEffects>()
             .root::<Processes>()
-            .root_with::<Acp>(mobius.acp)
+            .root_with::<Acp>(runtime.acp)
             .root::<Mcp>()
-            .root_with::<AcpSessions>(mobius.acp_sessions)
-            .root_with::<AcpStack>(mobius.acp_stack)
+            .root_with::<AcpSessions>(runtime.acp_sessions)
+            .root_with::<AcpStack>(runtime.acp_stack)
             .root_with::<Link>(link)
             .root::<CorkBoard<(VoidBackdrop, Desk)>>()
             .root::<Toolbox<
@@ -137,7 +137,7 @@ mod native {
                 ),
                 Tools,
             >>()
-            .root_with::<Boot<(VoidBackdrop, Desk)>>(mobius.boot)
+            .root_with::<Boot<(VoidBackdrop, Desk)>>(runtime.boot)
             .draws::<(CorkBoard<(VoidBackdrop, Desk)>,)>()
             .flags(|flags| {
                 flags

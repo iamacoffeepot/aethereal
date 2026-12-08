@@ -1,5 +1,5 @@
 //! Build-script helper that compiles bundled WebAssembly guest `cdylib` crates for `wasm32-unknown-unknown` into a
-//! shared `guest-wasm` target directory so host crates can embed guest and Mobius bundles via `include_bytes!`
+//! shared `guest-wasm` target directory so host crates can embed guest and Bloomery bundles via `include_bytes!`
 //! (ADR-0015, ADR-0054, ADR-0064, ADR-0065).
 //!
 //! **A native-only build helper**: compiles empty on `wasm32`.
@@ -64,7 +64,7 @@ pub fn build_self_if_bundled(watch_dirs: &[&str]) -> Option<PathBuf> {
     Some(target_dir.join("wasm32-unknown-unknown/release").join(format!("{library}.wasm")))
 }
 
-/// Compiles a nested guest or Mobius bundle crate at `manifest_rel` (relative to `CARGO_MANIFEST_DIR`) for
+/// Compiles a nested guest or Bloomery bundle crate at `manifest_rel` (relative to `CARGO_MANIFEST_DIR`) for
 /// `wasm32-unknown-unknown` when the `bundled` Cargo feature is enabled and the current target is not `wasm32`,
 /// returning the built `.wasm` path for `library` (the crate's library stem with underscores).
 ///
