@@ -19,27 +19,32 @@ path = "src/main.rs"
 [build-dependencies]
 aethereal-guest-build = { path = "../aethereal-guest-build" }
 
-# Guest-compatible library dependencies for VoidBackdrop and Desk (compiled for both native and wasm32).
+# Guest-compatible library dependencies for VoidBackdrop and Desk (compiled for both native and wasm32): each capability
+# and root without its host side, which the native dependencies below turn on, so the guest links no GPU, no process,
+# no network, and no substrate. The journal's root and the reactors' are plain actors, which `Desk` asks as they are.
 [dependencies]
-aethereal-acp = { path = "../aethereal-acp" }
+aethereal-acp = { path = "../aethereal-acp", default-features = false }
 aethereal-actor = { path = "../aethereal-actor", features = ["guest"] }
 aethereal-bloomery-views = { path = "guests/views", default-features = false }
 aethereal-data = { path = "../aethereal-data" }
 aethereal-lattice = { path = "../aethereal-lattice" }
 aethereal-math = { path = "../aethereal-math" }
-aethereal-bloomery-acp = { path = "../aethereal-bloomery-acp" }
+aethereal-bloomery-acp = { path = "../aethereal-bloomery-acp", default-features = false }
 aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal" }
 aethereal-bloomery-llm = { path = "../aethereal-bloomery-llm" }
-aethereal-bloomery-program = { path = "../aethereal-bloomery-program" }
+aethereal-bloomery-program = { path = "../aethereal-bloomery-program", default-features = false }
 aethereal-bloomery-reactor = { path = "../aethereal-bloomery-reactor" }
 aethereal-bloomery-tree = { path = "../aethereal-bloomery-tree", default-features = false, features = ["programs"] }
-aethereal-render = { path = "../aethereal-render" }
-aethereal-tools = { path = "../aethereal-tools" }
+aethereal-render = { path = "../aethereal-render", default-features = false }
+aethereal-tools = { path = "../aethereal-tools", default-features = false, features = ["mail"] }
 aethereal-ui = { path = "../aethereal-ui" }
-aethereal-window = { path = "../aethereal-window" }
+aethereal-window = { path = "../aethereal-window", default-features = false }
 
 # Native-only desktop application chassis dependencies (ADR-0001).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+aethereal-acp = { path = "../aethereal-acp" }
+aethereal-bloomery-acp = { path = "../aethereal-bloomery-acp" }
+aethereal-bloomery-program = { path = "../aethereal-bloomery-program" }
 aethereal-bloomery-programs = { path = "guests/programs", default-features = false }
 aethereal-bloomery-reactors = { path = "guests/reactors", default-features = false }
 aethereal-chassis-desktop = { path = "../aethereal-chassis-desktop" }
@@ -57,6 +62,7 @@ aethereal-render = { path = "../aethereal-render", features = ["tools"] }
 aethereal-secrets = { path = "../aethereal-secrets" }
 aethereal-substrate = { path = "../aethereal-substrate" }
 aethereal-tcp = { path = "../aethereal-tcp" }
+aethereal-tools = { path = "../aethereal-tools" }
 aethereal-tls = { path = "../aethereal-tls" }
 aethereal-ui = { path = "../aethereal-ui", features = ["board"] }
 aethereal-window = { path = "../aethereal-window", features = ["tools"] }

@@ -16,14 +16,9 @@ mod wire;
 
 pub use wire::{Deliver, Hang, Wire, WireConfig, WireWriting};
 
-use crate::{Carried, PlaintextRead, TlsConnector, TlsFailure, TlsSession, TlsStream};
-use aethereal_actor::protocol;
-use aethereal_tcp::Connect as TcpConnect;
+pub use crate::tls::Carrying;
 
-/// What a test's carrier of the root's connections is asked: to dial as `Tcp` does, answered with a wire in its place
-/// (`TlsConfig::carried`).
-#[protocol(TcpConnect(answers = Carried))]
-pub struct Carrying;
+use crate::{PlaintextRead, TlsConnector, TlsFailure, TlsSession, TlsStream};
 
 /// The most bytes of plaintext a session seals into one record, as TLS's own records hold at most 16 KiB.
 pub const RECORD_BYTES: usize = 16 * 1024;

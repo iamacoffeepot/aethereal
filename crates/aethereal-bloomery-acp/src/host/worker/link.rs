@@ -4,8 +4,9 @@
 
 use super::{AcpSession, Describing, Link, Linking, Minting, Offering, Registering, Toolbox, Turning};
 use crate::Token;
-use crate::mail::{AcpStreamEvent, Register, Registered, StreamEvent};
+use crate::mail::{Register, Registered};
 use crate::permission::SERVER_NAME;
+use crate::stream::{AcpStreamEvent, StreamEvent};
 use aethereal_acp::protocol::{
     AgentProfileName, ClientCapabilities, InitializeParams, Initialized, LoadSessionParams, McpHeader, McpServer,
     NewSessionParams, RequestFailure, SessionOpened as AcpSessionOpened,

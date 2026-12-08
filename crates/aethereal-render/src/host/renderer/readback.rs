@@ -3,7 +3,6 @@
 use super::frames::{Last, Shown};
 use super::picking::Stacks;
 use super::{Kept, Renderer};
-use crate::dispatch::DispatchRan;
 use crate::frame::TargetKind;
 use crate::host::check::readback::{self, Copied, Order};
 use crate::mapping::{Mapped, Mapping};
@@ -13,36 +12,14 @@ use crate::readback::{
 
 use crate::host::check::stats::{self, Ran};
 use crate::host::check::timing;
-use crate::mark::Marked;
 use crate::stats::GpuTimes;
-use crate::text::{GlyphAtlasMade, TextMade};
 use crate::texture::TextureFormat;
 use crate::timing::{TimeFrame, Timed, TimingRefused};
-use aethereal_actor::{Due, Fault, Held, Level, ProtocolRef, Reply, Time, Turn, path};
-use aethereal_data::{ActorId, Bound};
+use aethereal_actor::{Due, Fault, Held, Level, Reply, Time, Turn, path};
 use aethereal_window::{Window, WindowId};
 use core::mem;
 
-/// The reads, timings, texts, marks, and dispatches the renderer owes: those of the next frame, each read under the
-/// window it reads, those copied and waiting on their buffer's map, each under the read the buffer is kept by: pixels,
-/// storage's bytes, and timings; each new text whose glyphs are still to come, under its id; each mark whose field is
-/// being made; and the maker to tell of each dispatch that runs once and has not, under its id.
-/// Whether an owed frame read must be satisfied on the very next `Render` cycle or waits across undrawn cycles until
-/// drawn or its ADR-0041 deadline expires.
-#[derive(Bound, Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum FrameWait {
-    /// Refused `Unshown` on the first `Render` cycle that does not draw this window.
-    ThisCycle,
-    /// Buffered across undrawn cycles until the window draws, is hidden/closed, or `held.due()` passes.
-    UntilDrawn,
-}
-
-/// A frame readback held by the renderer until a window draws or is refused.
-#[derive(Bound)]
-pub(super) struct OwedFrame {
-    pub(super) held: Held<Pixels>,
-    pub(super) wait: FrameWait,
-}
+pub(super) use crate::state::{FrameWait, Owed, OwedFrame};
 
 /// Whether `held`'s ADR-0041 deadline has already passed at `now`.
 pub(super) fn is_expired(held: &Held<Pixels>, now: Time) -> bool {
@@ -78,22 +55,6 @@ pub(super) fn take_live_frames(
         .into_iter()
         .filter_map(|entry| (!is_expired(&entry.held, now)).then_some(entry.held))
         .collect()
-}
-
-#[derive(Bound)]
-pub(super) struct Owed {
-    pub(super) texts: Vec<(u64, Held<TextMade>)>,
-    /// Each mark whose field is being made, by the number its ask was given, with the actor that asked for it.
-    pub(super) marks: Vec<(u64, ActorId, Held<Marked>)>,
-    /// Each standalone glyph atlas whose glyphs are being generated off-turn, by serial and maker.
-    pub(super) atlases: Vec<(u64, ActorId, Held<GlyphAtlasMade>)>,
-    pub(super) frames: Vec<(WindowId, OwedFrame)>,
-    pub(super) timings: Vec<Held<Timed>>,
-    pub(super) reading: Vec<(u64, Held<Pixels>)>,
-    pub(super) targets: Vec<(u64, Held<TargetPixels>)>,
-    pub(super) storing: Vec<(u64, Held<StorageContents>)>,
-    pub(super) timing: Vec<(u64, Held<Timed>)>,
-    pub(super) dispatches: Vec<(u64, ProtocolRef<(DispatchRan,)>)>,
 }
 
 /// A buffer the GPU copied into, waiting for the chassis to map it, and how its bytes are read once mapped.

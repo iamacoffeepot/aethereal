@@ -1,8 +1,10 @@
 //! The root that holds an engine's tools, whether or not it links to a hub (ADR-0053).
 
+#[cfg(test)]
+mod kind;
 mod kinds;
 mod settings;
-#[cfg(test)]
+#[cfg(all(test, feature = "host"))]
 mod tests;
 
 pub use kinds::{CallTool, ListTools, Sheets, Subscribe};
@@ -11,7 +13,6 @@ pub use settings::ToolsSettings;
 use crate::{Call, Called, Holder, Offer, Offered, Table, Withdraw};
 use aethereal_actor::{Answered, Ended, Fault, Held, Level, Reply, Subscribers, Turn, Unanswered, actor};
 use aethereal_data::{Bound, Plain, text};
-use aethereal_substrate::Bootstrap;
 use std::collections::BTreeMap;
 
 /// What the root keeps for a call it asked of a worker: which it was.
@@ -33,7 +34,8 @@ pub struct Forwarding {
 ///
 /// It needs no hub. Where one is wanted, `Link` subscribes to it, writes each set to the hub, and asks it for each
 /// call the hub sends (ADR-0038).
-#[derive(Bound, Bootstrap)]
+#[derive(Bound)]
+#[cfg_attr(feature = "host", derive(aethereal_substrate::Bootstrap))]
 #[kind(name = "aether.tools")]
 pub struct Tools {
     settings: ToolsSettings,

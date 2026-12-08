@@ -1,6 +1,12 @@
-//! Guest-side `Renderer` actor declaration (ADR-0021, ADR-0001): provides `PathTo`, `Handles`, and `Carries`
-//! implementations for `#[actor(depends(Renderer))]` and `turn.to(path::<Renderer>(()))` without pulling in wgpu or
-//! WebGPU browser bindings.
+//! Guest-side `Renderer` handlers (ADR-0021, ADR-0001): provide `PathTo`, `Handles`, and `Carries` implementations for
+//! `#[actor(depends(Renderer))]` and `turn.to(path::<Renderer>(()))` without pulling in wgpu or WebGPU browser
+//! bindings. The renderer's state is the host's own in every build (`crate::state`), so its kind is the one the host
+//! spawns (ADR-0006); only its handlers, and the resources its handles hold (`held`), are stand-ins here, never run
+//! or made.
+
+mod held;
+
+pub use held::{Front, Gpu, Kept, Mapping, Present};
 
 use crate::compute::{Computed, CreateCompute};
 use crate::dispatch::{CreateDispatch, Dispatched};

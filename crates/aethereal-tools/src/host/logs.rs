@@ -1,7 +1,7 @@
 //! The worker of the engine's log tools, `LogsTool`, which reads the engine's log as the step began.
 
-use super::{LogLevel, LoggedEntry, ReadLog, ReadRecent, RecentEntry, RecentLog};
 use crate::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
+use crate::{LogLevel, LoggedEntry, ReadLog, ReadRecent, RecentEntry, RecentLog};
 use aethereal_actor::{ActorName, ActorRef, Anywhere, Entry, Fault, Level, ProtocolRef, Recent, Turn, actor};
 use aethereal_data::{Bare, Budget, Encode, EncodeError, Plain, Str, Writer, from_bytes, text, to_bytes};
 use core::fmt::{self, Write as _};

@@ -1,4 +1,6 @@
-//! What `list_tuning` and `tune` take and answer: plain data, named by a program that calls them.
+//! `list_tuning` and `tune` (ADR-0050): the tuning of the roots a program lists, read and set by an agent, each
+//! field checked against the schema of the root's tuning. What they take and answer is plain data; the worker that
+//! serves them is the `host` feature's.
 
 use crate::ToolSpec;
 use aethereal_data::config::Declared;

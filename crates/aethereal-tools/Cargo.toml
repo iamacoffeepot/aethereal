@@ -11,7 +11,11 @@ default = ["host"]
 # The workers, holders, and command lines that serve tools in an engine. Without it the crate is each tool's spec and
 # the engine's own tools' plain inputs and outputs, `no_std` over `aethereal-data` alone, for a program that only
 # calls tools.
-host = ["dep:aethereal-actor", "dep:aethereal-substrate"]
+host = ["mail", "dep:aethereal-substrate"]
+# The mail of tools and of the engine's tools root, over the actor runtime without the host: the `Tooling` protocol and
+# its kinds, what an actor asks of `Tools` and hears back, and `Tools` itself as a guest's actor names it, which only
+# `host` runs (ADR-0053).
+mail = ["dep:aethereal-actor"]
 
 [dependencies]
 aethereal-actor = { path = "../aethereal-actor", optional = true }

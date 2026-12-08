@@ -1,4 +1,6 @@
-//! What the engine's own log tools take and answer: plain data, named by a program that calls them.
+//! The engine's own tools: `actor_logs`, which reads what an actor logged (ADR-0044), and `read_recent`, which reads
+//! what every actor logged, naming none (ADR-0053). What they take and answer is plain data; the worker that serves
+//! them is the `host` feature's.
 
 use crate::ToolSpec;
 use aethereal_data::{ActorPath, Plain, Str};

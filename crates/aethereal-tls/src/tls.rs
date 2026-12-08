@@ -1,12 +1,8 @@
 //! The TLS capability's root (ADR-0066): it dials TCP for each actor that asks, and stands a [`TlsDialed`] up beneath
 //! it on the connection, answering the asker once its handshake has succeeded.
 
-#[cfg(feature = "scripted")]
-use crate::scripted::Carrying;
 use crate::{AlpnProtocol, TlsDialed, TlsDialedConfig, TlsFailure, TlsSettings, TlsUnreached};
-#[cfg(feature = "scripted")]
-use aethereal_actor::ProtocolRef;
-use aethereal_actor::{ActorRef, Answered, Ended, Fault, Held, Reply, Spawn, Turn, actor, path, protocol};
+use aethereal_actor::{ActorRef, Answered, Ended, Fault, Held, ProtocolRef, Reply, Spawn, Turn, actor, path, protocol};
 use aethereal_data::{Bound, Plain};
 use aethereal_tcp::{
     Connect as TcpConnect, Connected as TcpConnected, Framing, HostName, Shut, SocketAddress, Tcp, Transport,
@@ -46,13 +42,22 @@ pub enum Connected {
 #[protocol(Connect(answers = Connected))]
 pub struct TlsConnecting;
 
-/// Who dials the TCP connection each TLS connection runs over.
+/// What a test's carrier of the root's connections is asked: to dial as `Tcp` does, answered with a wire in its place
+/// (`TlsConfig::carried`).
+#[protocol(TcpConnect(answers = Carried))]
+pub struct Carrying;
+
+/// Who dials the TCP connection each TLS connection runs over. Both are in every build, so the root's config is one kind
+/// with `scripted` and without (ADR-0006); only `scripted` makes a config of a test's carrier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Bound)]
+#[cfg_attr(
+    not(feature = "scripted"),
+    allow(dead_code, reason = "only `scripted`'s `TlsConfig::carried` names a test's carrier")
+)]
 enum Carrier {
     /// The program's `Tcp`, at its typed path.
     Tcp,
     /// A test's carrier, which dials over a wire in memory.
-    #[cfg(feature = "scripted")]
     Through(ProtocolRef<Carrying>),
 }
 
@@ -193,7 +198,6 @@ impl Tls {
             Carrier::Tcp => {
                 turn.to(path::<Tcp>(())).ask(&dial, &Dialing { number })?;
             }
-            #[cfg(feature = "scripted")]
             Carrier::Through(carrier) => {
                 turn.to(carrier).ask(&dial, &Dialing { number })?;
             }

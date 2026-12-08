@@ -1,4 +1,4 @@
-//! The peer session driver (ADR-0069, ADR-0070): runs each Möbius session whose driver is an external agent over the
+//! The peer session driver (ADR-0069, ADR-0070): runs each Bloomery session whose driver is an external agent over the
 //! Agent Client Protocol, and serves the session's tools back to that agent through the shared MCP root, `Mcp`, so a
 //! tool the agent calls is requested, run, and settled in the journal exactly as an API session's is.
 //!
@@ -8,24 +8,43 @@
 //! of them as a tool's worker does. [`AcpStack`] is the port they are served on: one loopback HTTP stack whose first
 //! layer, the root, lets a `POST /mcp` in only from a loopback origin and with the bearer of a session whose agent
 //! runs, as that session's scope, and whose last is `Mcp`'s routes.
+//!
+//! All of that is the default `host` feature's. Without it the crate is what a UI hears of a session's agent as it
+//! runs, [`SubscribeStream`] and the [`AcpStreamEvent`]s it is told, the permission policy and its refusals, and
+//! `AcpSessions` itself as a guest's actor names it, never run there, so a guest screen subscribes to a session's
+//! stream without linking the driver's agents, its HTTP stack, or the MCP root (ADR-0070).
 
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(feature = "host"),
+    allow(
+        dead_code,
+        rustdoc::broken_intra_doc_links,
+        rustdoc::private_intra_doc_links,
+        reason = "the driver's workers and stack, named in the docs, are `host`'s, as is what only they call (a \
+                  bearer is minted only by a worker); the `host` build, a superset of this one, still finds dead code"
+    )
+)]
 
+#[cfg(not(feature = "host"))]
+mod guest;
+#[cfg(feature = "host")]
+mod host;
 mod lane;
-mod locks;
 mod mail;
 mod permission;
 mod root;
 mod settings;
-mod stack;
+mod stream;
 mod token;
 mod tracker;
-mod worker;
 
-pub use mail::{AcpStreamEvent, AcpStreamEvents, StreamEvent, SubscribeStream};
+#[cfg(not(feature = "host"))]
+use guest::AcpSession;
+#[cfg(feature = "host")]
+pub use host::{AcpSession, AcpStack, WorkerConfig, defaults};
 pub use permission::{PermissionPolicy, Refusal, SERVER_NAME, Verdict};
 pub use root::AcpSessions;
 pub use settings::AcpSessionsSettings;
-pub use stack::{AcpStack, defaults};
+pub use stream::{AcpStreamEvent, AcpStreamEvents, StreamEvent, SubscribeStream};
 pub use token::Token;
-pub use worker::{AcpSession, WorkerConfig};

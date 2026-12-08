@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod tests;
 
-use crate::input::describes_an_object;
+use super::input::describes_an_object;
 use crate::{CommandLine, Offered, Output, ToolFlag, ToolInput, ToolSheet, Tooling};
 use aethereal_actor::{ErasedActorRef, ProtocolRef};
 use aethereal_data::{Bound, Budget, SchemaNodes, Str, is_object, json_schema};

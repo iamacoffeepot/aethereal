@@ -28,6 +28,7 @@ mod record;
 mod rendering;
 pub mod shape;
 mod spec;
+mod state;
 pub mod stats;
 #[cfg(feature = "tools")]
 mod stats_tool;

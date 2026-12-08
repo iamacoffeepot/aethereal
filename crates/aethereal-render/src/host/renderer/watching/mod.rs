@@ -16,18 +16,9 @@ use crate::stats::{
 };
 
 use aethereal_actor::{Ended, Fault, Level, ProtocolRef, Subscribers, Turn};
-use aethereal_data::Bound;
 use std::mem;
 
-/// Who is sent each frame's statistics, and what is counted for them between frames.
-#[derive(Bound)]
-pub(super) enum Watch {
-    /// No one: nothing is counted.
-    Unwatched,
-    /// These subscribers, never none, and the bytes written to the GPU since the last frame drawn, or since the first
-    /// subscribed.
-    Watched { subscribers: Subscribers<(FrameStats,)>, uploaded_bytes: u64 },
-}
+pub(super) use crate::state::Watch;
 
 impl Watch {
     /// Adds `subscriber`, watched through `turn`, once however often it asks. The first begins the count of bytes

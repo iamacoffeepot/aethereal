@@ -5,7 +5,7 @@ mod overlay;
 #[cfg(test)]
 mod tests;
 
-use super::{About, ActorTuning, FieldsSet, ListTuning, Listed, TuneFields, TuningList};
+use crate::{About, ActorTuning, FieldsSet, ListTuning, Listed, TuneFields, TuningList};
 use crate::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
 use aethereal_actor::{
     Actor, ActorRef, Answered, Anywhere, ChildOf, Depends, Each, Fault, Held, PathTo, ProtocolRef, ReadTuning, Reply,

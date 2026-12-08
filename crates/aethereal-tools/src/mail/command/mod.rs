@@ -19,7 +19,7 @@ mod layout;
 mod listing;
 mod print;
 mod read;
-#[cfg(test)]
+#[cfg(all(test, feature = "host"))]
 mod tests;
 mod words;
 

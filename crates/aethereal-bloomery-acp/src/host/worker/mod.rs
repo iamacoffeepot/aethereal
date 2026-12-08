@@ -6,8 +6,8 @@ mod calls;
 mod link;
 mod prompt;
 
+use crate::host::locks::SlotLocks;
 use crate::lane::{Commit, Landed, Lane};
-use crate::locks::SlotLocks;
 use crate::mail::{Registered, RunEnded, RunOutcome, RunPrompt, StopSession, Undriven};
 use crate::root::Appending;
 use crate::{AcpSessions, AcpSessionsSettings};
