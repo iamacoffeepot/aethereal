@@ -1,0 +1,246 @@
+//! [`Thread`]: the conversation the desk shows, in order. A person's turn is a [`ChatRole::User`] message; the
+//! agent's reply to it is its prose in [`ChatRole::Partner`] bubbles and, between stretches of prose, the tool calls it
+//! made, each run of them one collapsible [`ChatRole::Tools`] group. No reply bubble is opened before the agent says
+//! anything, and a turn that ends having said and called nothing leaves a muted [`ChatRole::Note`] so it never looks
+//! dropped.
+
+use super::tool_group::{ToolGroup, ToolStatus};
+use aethereal_data::{Plain, Rope, Str, text};
+use aethereal_mobius_llm::{ContentBlock, Message, Role};
+use aethereal_ui::markdown::Document;
+
+#[cfg(test)]
+mod tests;
+
+/// What one message of the thread is, and who it is of.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.chat_role")]
+pub enum ChatRole {
+    /// The person's turn.
+    User,
+    /// A stretch of the agent's prose.
+    Partner,
+    /// The tool calls the agent made between two stretches of its prose.
+    Tools(ToolGroup),
+    /// A muted line the desk adds itself: a turn that ended with nothing to show.
+    Note,
+}
+
+/// One message of the thread.
+#[derive(Debug, Clone, PartialEq, Plain)]
+#[kind(name = "bloomery.chat_message")]
+pub struct ChatMessage {
+    pub id: u64,
+    pub role: ChatRole,
+    /// Single source of truth for this bubble's Markdown blocks and chunked raw [`Rope`]: empty for a tool group.
+    pub text: Document,
+    pub attachments: Str,
+    /// Unix timestamp in whole seconds when this turn was recorded (from `turn.wall_time()`).
+    pub sent_wall_secs: u64,
+}
+
+/// The conversation the desk shows, and the id its next message takes.
+#[derive(Debug, Clone, PartialEq, Plain)]
+#[kind(name = "bloomery.thread")]
+pub struct Thread {
+    messages: Vec<ChatMessage>,
+    next: u64,
+}
+
+impl Default for Thread {
+    fn default() -> Self {
+        Self { messages: Vec::new(), next: 1 }
+    }
+}
+
+impl Thread {
+    /// Its messages, in order.
+    #[must_use]
+    pub fn messages(&self) -> &[ChatMessage] {
+        &self.messages
+    }
+
+    /// Whether it holds no message.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.messages.is_empty()
+    }
+
+    /// How many messages it holds.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.messages.len()
+    }
+
+    /// The reply bubble prose streams into: the last message, when it is the agent's prose. None while the latest is
+    /// the person's turn or a tool group, so the next prose opens a bubble of its own after it.
+    #[must_use]
+    pub fn reply(&self) -> Option<&ChatMessage> {
+        self.messages.last().filter(|message| message.role == ChatRole::Partner)
+    }
+
+    /// Whether the latest turn is the person's with nothing yet back from the agent, as while it thinks.
+    #[must_use]
+    pub fn awaits_reply(&self) -> bool {
+        self.messages.last().is_some_and(|message| message.role == ChatRole::User)
+    }
+
+    /// Adds the person's turn `said`, with `attachments` summarising its markup, and answers its id. No reply bubble is
+    /// opened for it: the agent's first word or call does that.
+    pub fn asked(&mut self, said: Str, attachments: Str, now_seconds: u64) -> u64 {
+        self.push(ChatRole::User, said, attachments, now_seconds)
+    }
+
+    /// Sets the summary of the markup the person's turn `id` sent, once its screenshot is attached.
+    pub fn attach(&mut self, id: u64, attachments: Str) {
+        if let Some(message) = self.messages.iter_mut().find(|message| message.id == id) {
+            message.attachments = attachments;
+        }
+    }
+
+    /// The agent said `chunk`: appended to the bubble its prose streams into, or opening one after the person's turn
+    /// or a tool group.
+    pub fn stream(&mut self, chunk: Str, now_seconds: u64) {
+        if let Some(reply) = self.reply_mut() {
+            if now_seconds != 0 {
+                reply.sent_wall_secs = now_seconds;
+            }
+            reply.text.push(chunk);
+            return;
+        }
+        self.push(ChatRole::Partner, chunk, Str::empty(), now_seconds);
+    }
+
+    /// Adds `notice` (a fault, a cancellation, a sign-in to make) as a bubble of the agent's own, after anything it
+    /// said, which it never writes over.
+    pub fn notice(&mut self, notice: Str, now_seconds: u64) {
+        self.push(ChatRole::Partner, notice, Str::empty(), now_seconds);
+    }
+
+    /// The agent began the call `call` of the tool `tool`, standing at `status`: it joins the running group that is
+    /// the latest message, or opens a new group after the prose before it, whose groups it settles as that prose has
+    /// ended.
+    pub fn tool_began(&mut self, call: Str, tool: &Str, status: ToolStatus, now_seconds: u64) {
+        if let Some(ChatMessage { role: ChatRole::Tools(group), .. }) = self.messages.last_mut()
+            && group.is_running()
+        {
+            group.began(call, tool, status);
+            return;
+        }
+        self.settle_groups();
+        let group = ChatRole::Tools(ToolGroup::begun(call, tool, status));
+        self.push(group, Str::empty(), Str::empty(), now_seconds);
+    }
+
+    /// The agent moved the call `call` on: the group of the latest turn holding it takes the update, and an update of
+    /// a call none holds begins it when it names the tool, as some agents begin a call by updating it.
+    pub fn tool_moved(&mut self, call: Str, tool: Option<&Str>, status: Option<ToolStatus>, now_seconds: u64) {
+        let holding = self.turn_mut().iter_mut().rev().find_map(|message| match &mut message.role {
+            ChatRole::Tools(group) if group.holds(&call) => Some(group),
+            _ => None,
+        });
+        if let Some(group) = holding {
+            group.moved(&call, tool, status);
+            return;
+        }
+        if let Some(tool) = tool {
+            self.tool_began(call, tool, status.unwrap_or(ToolStatus::Running), now_seconds);
+        }
+    }
+
+    /// The person pressed the header of the tool group `id`: its list opens or closes, while its turn runs or after.
+    pub fn toggle_tools(&mut self, id: u64) {
+        let group = self.messages.iter_mut().find(|message| message.id == id);
+        if let Some(ChatMessage { role: ChatRole::Tools(group), .. }) = group {
+            group.toggle();
+        }
+    }
+
+    /// The latest turn ended, the agent's whole reply `committed`: its tool groups settle and fold closed, and its
+    /// prose is frozen. A turn whose prose did not stream takes `committed` as its reply, and one that said and called
+    /// nothing at all gets a muted note that it ended without a reply.
+    pub fn end_turn(&mut self, committed: Str, now_seconds: u64) {
+        self.settle_groups();
+        let spoke = self.turn().iter().any(|message| message.role == ChatRole::Partner);
+        if !spoke && !committed.is_empty() {
+            self.push(ChatRole::Partner, committed, Str::empty(), now_seconds);
+        }
+
+        let is_empty = self.turn().iter().all(|message| message.role == ChatRole::User);
+        if is_empty {
+            self.push(ChatRole::Note, text!("Turn ended without a reply."), Str::empty(), now_seconds);
+        }
+        for message in self.turn_mut() {
+            message.text.freeze();
+        }
+    }
+
+    /// Fills an empty thread from a persisted session's folded `history` on restart: its people's turns and the agent's
+    /// prose, each message's text blocks joined, skipping a message with none.
+    pub fn restore(&mut self, history: &[Message], now_seconds: u64) {
+        for message in history {
+            let role = match message.role {
+                Role::User => ChatRole::User,
+                Role::Assistant => ChatRole::Partner,
+            };
+            let said = message_text(message);
+            if !said.is_empty() {
+                self.push(role, said, Str::empty(), now_seconds);
+            }
+        }
+    }
+
+    /// The reply bubble prose streams into, to change.
+    fn reply_mut(&mut self) -> Option<&mut ChatMessage> {
+        self.messages.last_mut().filter(|message| message.role == ChatRole::Partner)
+    }
+
+    /// Where the latest turn begins: just after the person's last message, or at the start when there is none.
+    fn turn_start(&self) -> usize {
+        self.messages.iter().rposition(|message| message.role == ChatRole::User).map_or(0, |user| user + 1)
+    }
+
+    /// The messages of the latest turn, after the person's own: the agent's prose, tool groups, and notes.
+    fn turn(&self) -> &[ChatMessage] {
+        &self.messages[self.turn_start()..]
+    }
+
+    /// The messages of the latest turn, to change.
+    fn turn_mut(&mut self) -> &mut [ChatMessage] {
+        let start = self.turn_start();
+        &mut self.messages[start..]
+    }
+
+    /// Settles every running tool group of the latest turn: the prose after it, or the turn, has ended.
+    fn settle_groups(&mut self) {
+        for message in self.turn_mut() {
+            if let ChatRole::Tools(group) = &mut message.role
+                && group.is_running()
+            {
+                group.settle();
+            }
+        }
+    }
+
+    /// Appends a message of `role` saying `said`, and answers its id.
+    fn push(&mut self, role: ChatRole, said: Str, attachments: Str, now_seconds: u64) -> u64 {
+        let id = self.next.max(1);
+        self.next = id.saturating_add(1);
+        let text = Document::from_rope(Rope::from_str_chunk(said));
+        self.messages.push(ChatMessage { id, role, text, attachments, sent_wall_secs: now_seconds });
+
+        id
+    }
+}
+
+/// Joins all [`ContentBlock::Text`] parts of `message`.
+fn message_text(message: &Message) -> Str {
+    let mut combined = String::new();
+    for block in &message.content {
+        if let ContentBlock::Text(chunk) = block {
+            combined.push_str(chunk.as_str());
+        }
+    }
+
+    Str::from_owned(combined)
+}

@@ -1,18 +1,21 @@
-//! The desk's markup: full-viewport `MarkupCanvas` beneath the 2-tier composer card, ephemeral request bubble beside
-//! the swirling Hanko stamp, hover tooltips on every tool, inline Paint + Pin + X-Ray Inspect + MD edit/render toggle,
-//! slim centered pull-tab underneath, and icon-only bottom-center Hanko stamp when collapsed.
+//! The desk's markup: full-viewport `MarkupCanvas` beneath the 2-tier composer card, the conversation column of prose
+//! bubbles beside their swirling Hanko stamps, collapsible tool-call groups and muted notes, the large thinking row
+//! while nothing has come back, hover tooltips on every tool, inline Paint + Pin + X-Ray Inspect + MD edit/render
+//! toggle, slim centered pull-tab underneath, and icon-only bottom-center Hanko stamp when collapsed.
 
 use super::canvas::{GripHandle, InspectOverlay, MarkupCanvas, PillDrag};
 use super::styles::{
-    HANKO_VERMILION, HERO_STAMP, MINI_STAMP, SAKURA_ROSE, STAMP_PLUM, attach_badge, attach_text, brush_preload,
-    bubble_meta, bubble_text, card, card_rim, chat_chip, chat_chip_text, chat_controls, chat_md_style,
-    chat_md_text_style, chat_row, chat_scroll, chat_stage, composer_bar, docked_stack, drawer_sep, field, glyph_slot,
-    grip_slot, halo, hero_blossom, input_well, md_body, md_bubble_body, md_label, md_preview, md_preview_scroll,
-    md_style, mini_blossom, msg_bubble, paint_drawer, pill, pill_dock_for, pill_halo, placeholder, prompt_input,
-    spacer, stage_style, stamp_layer, stamp_slot, submit_style, swatch_btn, time_label, tip_box, tip_text, tool_style,
-    well_body, whole,
+    HANKO_VERMILION, HERO_STAMP, MINI_STAMP, SAKURA_ROSE, STAMP_PLUM, THINKING_STAMP, aside_slot, attach_badge,
+    attach_text, brush_preload, bubble_meta, bubble_text, card, card_rim, chat_chip, chat_chip_text, chat_controls,
+    chat_md_style, chat_md_text_style, chat_row, chat_scroll, chat_stage, composer_bar, docked_stack, drawer_sep,
+    field, glyph_slot, grip_slot, halo, hero_blossom, input_well, md_body, md_bubble_body, md_label, md_preview,
+    md_preview_scroll, md_style, mini_blossom, msg_bubble, note_text, paint_drawer, pill, pill_dock_for, pill_halo,
+    placeholder, prompt_input, spacer, stage_style, stamp_layer, stamp_slot, submit_style, swatch_btn,
+    thinking_blossom, thinking_bubble, thinking_dot, thinking_dots, thinking_row, thinking_text, time_label, tip_box,
+    tip_text, tool_dot, tool_group, tool_header, tool_header_text, tool_list, tool_name, tool_row, tool_style,
+    tool_word, well_body, whole,
 };
-use super::{Desk, Placement, Visibility};
+use super::{__DeskEventArgs, Desk, Placement, Visibility};
 use aethereal_lattice::icons::Icon;
 use aethereal_ui::markdown::Markdown;
 use aethereal_ui::prelude::*;
@@ -62,7 +65,7 @@ aethereal_ui::view! { Desk, ui,
                                     Svg { style: stamp_layer(MINI_STAMP, STAMP_PLUM), source: self.stamens(), fit: PictureFit::Contain, angle: self.msg_heart_angle(msg.swirling) }
                                 }
                             }
-                            Column { style: msg_bubble(&self.palette, msg.is_user, self.card_width()),
+                            Column { show: msg.is_prose, style: msg_bubble(&self.palette, msg.is_user, self.card_width()),
                                 Column { show: self.chat_is_rendered(), style: md_bubble_body,
                                     Markdown {
                                         blocks: msg.blocks,
@@ -84,6 +87,38 @@ aethereal_ui::view! { Desk, ui,
                                     }
                                 }
                             }
+                            Column { show: msg.is_tools, style: aside_slot(self.card_width()),
+                                Column { style: tool_group(&self.palette),
+                                    Button { style: tool_header, click => self.toggle_tools(msg.id),
+                                        Svg { .., style: glyph_slot(self.fold_colour()), source: self.fold_chevron(msg.tools_open), fit: PictureFit::Contain }
+                                        Text { style: tool_header_text(&self.palette), text: msg.tools_title }
+                                    }
+                                    Column { show: msg.tools_open, style: tool_list, items: msg.calls.clone() as call key call.place,
+                                        Row { style: tool_row,
+                                            Column { style: tool_dot(call.status) }
+                                            Text { style: tool_name(&self.palette), text: call.tool }
+                                            Column { style: spacer }
+                                            Text { style: tool_word(call.status), text: call.word }
+                                        }
+                                    }
+                                }
+                            }
+                            Column { show: msg.is_note, style: aside_slot(self.card_width()),
+                                RopeText { style: note_text(&self.palette), text: msg.text }
+                            }
+                        }
+                    }
+                    Row { name: thinking, show: self.shows_thinking(), style: thinking_row,
+                        Stack { style: thinking_blossom,
+                            Svg { .., style: stamp_layer(THINKING_STAMP, HANKO_VERMILION), source: self.mini_seal(), fit: PictureFit::Contain }
+                            Svg { style: stamp_layer(THINKING_STAMP, SAKURA_ROSE), source: self.blossom(), fit: PictureFit::Contain, angle: self.bloom_angle() }
+                            Svg { style: stamp_layer(THINKING_STAMP, STAMP_PLUM), source: self.stamens(), fit: PictureFit::Contain, angle: self.heart_angle() }
+                        }
+                        Row { style: thinking_bubble(&self.palette),
+                            Row { style: thinking_dots, items: self.thinking_dots() as dot key dot.place,
+                                Column { style: thinking_dot(dot.colour) }
+                            }
+                            Text { style: thinking_text, "Thinking…" }
                         }
                     }
                 }
@@ -256,7 +291,7 @@ aethereal_ui::view! { Desk, ui,
                                     Svg { style: stamp_layer(MINI_STAMP, STAMP_PLUM), source: self.stamens(), fit: PictureFit::Contain, angle: self.msg_heart_angle(msg.swirling) }
                                 }
                             }
-                            Column { style: msg_bubble(&self.palette, msg.is_user, self.card_width()),
+                            Column { show: msg.is_prose, style: msg_bubble(&self.palette, msg.is_user, self.card_width()),
                                 Column { show: self.chat_is_rendered(), style: md_bubble_body,
                                     Markdown {
                                         blocks: msg.blocks,
@@ -278,6 +313,38 @@ aethereal_ui::view! { Desk, ui,
                                     }
                                 }
                             }
+                            Column { show: msg.is_tools, style: aside_slot(self.card_width()),
+                                Column { style: tool_group(&self.palette),
+                                    Button { style: tool_header, click => self.toggle_tools(msg.id),
+                                        Svg { .., style: glyph_slot(self.fold_colour()), source: self.fold_chevron(msg.tools_open), fit: PictureFit::Contain }
+                                        Text { style: tool_header_text(&self.palette), text: msg.tools_title }
+                                    }
+                                    Column { show: msg.tools_open, style: tool_list, items: msg.calls.clone() as call key call.place,
+                                        Row { style: tool_row,
+                                            Column { style: tool_dot(call.status) }
+                                            Text { style: tool_name(&self.palette), text: call.tool }
+                                            Column { style: spacer }
+                                            Text { style: tool_word(call.status), text: call.word }
+                                        }
+                                    }
+                                }
+                            }
+                            Column { show: msg.is_note, style: aside_slot(self.card_width()),
+                                RopeText { style: note_text(&self.palette), text: msg.text }
+                            }
+                        }
+                    }
+                    Row { name: thinking_below, show: self.shows_thinking(), style: thinking_row,
+                        Stack { style: thinking_blossom,
+                            Svg { .., style: stamp_layer(THINKING_STAMP, HANKO_VERMILION), source: self.mini_seal(), fit: PictureFit::Contain }
+                            Svg { style: stamp_layer(THINKING_STAMP, SAKURA_ROSE), source: self.blossom(), fit: PictureFit::Contain, angle: self.bloom_angle() }
+                            Svg { style: stamp_layer(THINKING_STAMP, STAMP_PLUM), source: self.stamens(), fit: PictureFit::Contain, angle: self.heart_angle() }
+                        }
+                        Row { style: thinking_bubble(&self.palette),
+                            Row { style: thinking_dots, items: self.thinking_dots() as dot key dot.place,
+                                Column { style: thinking_dot(dot.colour) }
+                            }
+                            Text { style: thinking_text, "Thinking…" }
                         }
                     }
                     Row { style: chat_controls,
