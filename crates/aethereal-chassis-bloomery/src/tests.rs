@@ -329,11 +329,9 @@ fn the_void_fills_the_whole_window_with_bloom_s_sheet_drawn_solid() -> Result<()
     let host = harness.root::<TestHost>();
     let void = harness.state(host)?.void;
     let state = harness.state(void)?;
-    let Some(laid) = state.ui.laid(&root()) else {
-        return Err(Unheard::Program(String::from("the void was not laid out")));
-    };
 
-    assert_eq!((laid.rect.width(), laid.rect.height()), (1280.0, 720.0));
+    assert!(state.is_ready(), "two-stage GPU void pipeline should complete setup and place its quad");
+    assert_eq!((state.viewport().frame_width, state.viewport().frame_height), (1280, 720));
     assert_eq!(state.void(), Palette::of(Theme::Bloom, Opacity::Solid).surface(Surface::Sheet));
     assert_eq!(state.void().alpha, 1.0);
 

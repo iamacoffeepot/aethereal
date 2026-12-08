@@ -45,7 +45,8 @@ use crate::host::text::faces::Faces;
 use crate::host::text::generate::{Generating, GlyphsGenerated};
 use crate::surface::{Front, Present, Surfaced, WindowFormat};
 use crate::text::{
-    CreateFont, CreateText, FontMade, FontMetrics, MoveText, PlaceText, ReadMetrics, TextMade, TextPlaced, WriteText,
+    AsciiAtlasMade, CreateAsciiAtlas, CreateFont, CreateText, FontMade, FontMetrics, MoveText, PlaceText, ReadMetrics,
+    TextMade, TextPlaced, WriteText,
 };
 use crate::texture::{CreateTexture, Textured};
 use crate::timing::{TimeFrame, Timed};
@@ -374,6 +375,15 @@ impl Renderer {
     #[request]
     fn read_metrics(&mut self, read: ReadMetrics, turn: &mut Turn<'_, Self>) -> Result<FontMetrics, Fault> {
         self.handle_read_metrics(read, turn)
+    }
+
+    #[request]
+    fn create_ascii_atlas(
+        &mut self,
+        create: CreateAsciiAtlas,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<AsciiAtlasMade, Fault> {
+        self.handle_create_ascii_atlas(create, turn)
     }
 
     #[request]

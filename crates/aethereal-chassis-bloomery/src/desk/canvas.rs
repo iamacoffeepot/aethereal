@@ -657,11 +657,8 @@ impl<E: Event> Widget for InspectOverlay<E> {
                 };
                 let r = 18.0 * scale;
                 let box_rect = Rect2 { min: Vec2::new(p.x - r, p.y - r), max: Vec2::new(p.x + r, p.y + r) };
-                let label = text!(
-                    ":void/{region}:  AsciiWaveField  actor=bloomery.void_backdrop  pos=({:.0},{:.0})",
-                    at.x,
-                    at.y
-                );
+                let label =
+                    text!(":void/{region}:  VoidBackdrop  actor=bloomery.void_backdrop  pos=({:.0},{:.0})", at.x, at.y);
                 (box_rect, label, false)
             };
 

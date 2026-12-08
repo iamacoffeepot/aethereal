@@ -7,6 +7,7 @@
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
+use super::resources::uploaded;
 use super::{Kept, Renderer};
 use crate::font::{self, Drawing};
 use crate::frame::{DepthUse, Frame, Size};
@@ -30,9 +31,12 @@ use crate::host::text::glyph_program::{self, INSTANCE_BYTES, Layouts, PICKING, P
 use crate::host::text::{check as text_check, placement as text_placement};
 use crate::text::Laid;
 use crate::text::{
-    self, Align, CreateFont, CreateText, FontId, FontMade, FontMetrics, FontNotMade, FontSource, MetricsRefused,
-    MoveText, Outline, PlaceText, ReadMetrics, TextId, TextMade, TextPlaced, Wrap, WriteText,
+    self, ASCII_ATLAS_CELL_HEIGHT, ASCII_ATLAS_CELL_WIDTH, ASCII_ATLAS_COLUMNS, ASCII_ATLAS_EM_PIXELS,
+    ASCII_ATLAS_HEIGHT, ASCII_ATLAS_PADDING, ASCII_ATLAS_WIDTH, Align, AsciiAtlasMade, CreateAsciiAtlas, CreateFont,
+    CreateText, FontId, FontMade, FontMetrics, FontNotMade, FontSource, MetricsRefused, MoveText, Outline, PlaceText,
+    ReadMetrics, TextId, TextMade, TextPlaced, Wrap, WriteText,
 };
+use crate::texture::{TextureFormat, TextureId};
 use aethereal_actor::{Answered, Bytes, Fault, Level, Reply, Turn};
 use aethereal_data::ActorId;
 use core::iter;
@@ -812,6 +816,31 @@ impl Renderer {
         Ok(turn.open(&mut self.state.kept)?.text.metrics(read.face))
     }
 
+    /// Rasterizes the 95 printable ASCII characters (`32..=126`) of `create.face` into a shared `Rgba8` MSDF grid
+    /// texture owned by the caller of `turn`.
+    pub(super) fn handle_create_ascii_atlas(
+        &mut self,
+        create: CreateAsciiAtlas,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<AsciiAtlasMade, Fault> {
+        let font = {
+            let kept = turn.open(&mut self.state.kept)?;
+            let Some(typeface) = kept.text.faces.typeface(create.face) else {
+                return Ok(AsciiAtlasMade::Refused(MetricsRefused::Font));
+            };
+            Arc::clone(&typeface.own.font)
+        };
+        let pixels = bake_ascii_msdf_atlas(&font);
+        let gpu = turn.open(&mut self.state.gpu)?;
+        let (device, queue) = (gpu.device().clone(), gpu.queue().clone());
+        let texture =
+            uploaded((&device, &queue), (ASCII_ATLAS_WIDTH, ASCII_ATLAS_HEIGHT), TextureFormat::Rgba8, &pixels);
+        self.state.watch.uploaded(pixels.len());
+        let id = self.made(turn, |kept, id, maker| kept.textures.keep(id, maker, texture))?;
+
+        Ok(AsciiAtlasMade::Made(TextureId { id }))
+    }
+
     /// Lays the text out, logging each character no font has the first time, keeps it, and asks for the glyphs it waits
     /// on. It is answered once it can be drawn: at once when every glyph of it is in the atlas, and otherwise once the
     /// last it waits on is written in, so an asker that lists its text beside what else it draws shows them together
@@ -939,4 +968,77 @@ fn log_missing(turn: &mut Turn<'_, Renderer>, unlogged: &[char]) {
     for character in unlogged {
         turn.log(Level::Warn, format_args!("{character:?} is drawn as the missing glyph: no font has it"));
     }
+}
+
+/// Rasterizes printable ASCII (`32..=126`) of `font` into an `Rgba8` MSDF atlas (`512` × `288` texels).
+pub(super) fn bake_ascii_msdf_atlas(font: &font::Font) -> Vec<u8> {
+    let mut atlas = vec![0u8; (ASCII_ATLAS_WIDTH * ASCII_ATLAS_HEIGHT * 4) as usize];
+    for pixel in atlas.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+
+    let metrics = font.metrics();
+    let line = metrics.line_metrics();
+    let pixels_per_unit = metrics.pixels_per_unit(ASCII_ATLAS_EM_PIXELS);
+    let advance_pixels = metrics
+        .glyph('M')
+        .and_then(|glyph| metrics.advance(glyph))
+        .map_or(ASCII_ATLAS_EM_PIXELS * 0.6, |advance| f32::from(advance) * pixels_per_unit);
+    let ascender_pixels = f32::from(line.ascender) * pixels_per_unit;
+    let descender_pixels = f32::from(line.descender) * pixels_per_unit;
+    let line_span = (ascender_pixels - descender_pixels).max(1.0);
+    #[allow(clippy::cast_precision_loss)]
+    let top_pad = ((ASCII_ATLAS_CELL_HEIGHT as f32 - line_span) * 0.5).max(0.0);
+    #[allow(clippy::cast_precision_loss)]
+    let left_pad = ((ASCII_ATLAS_CELL_WIDTH as f32 - advance_pixels) * 0.5).max(0.0);
+    let baseline_y = top_pad + ascender_pixels;
+
+    for code in 33u8..=126u8 {
+        let Some(glyph_id) = metrics.glyph(char::from(code)) else {
+            continue;
+        };
+        let Some(msdf) = font.msdf(glyph_id, ASCII_ATLAS_EM_PIXELS, ASCII_ATLAS_PADDING) else {
+            continue;
+        };
+        let slot = u32::from(code - 32);
+        let cell_x = (slot % ASCII_ATLAS_COLUMNS) * ASCII_ATLAS_CELL_WIDTH;
+        let cell_y = (slot / ASCII_ATLAS_COLUMNS) * ASCII_ATLAS_CELL_HEIGHT;
+
+        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+        let origin_x = (left_pad + msdf.left as f32).round() as i32;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+        let origin_y = (baseline_y - msdf.top as f32).round() as i32;
+
+        #[allow(clippy::cast_possible_wrap)]
+        let msdf_height = msdf.height as i32;
+        #[allow(clippy::cast_possible_wrap)]
+        let msdf_width = msdf.width as i32;
+        #[allow(clippy::cast_possible_wrap)]
+        let cell_height = ASCII_ATLAS_CELL_HEIGHT as i32;
+        #[allow(clippy::cast_possible_wrap)]
+        let cell_width = ASCII_ATLAS_CELL_WIDTH as i32;
+
+        for sy in 0..msdf_height {
+            let dy = origin_y + sy;
+            if dy < 0 || dy >= cell_height {
+                continue;
+            }
+            for sx in 0..msdf_width {
+                let dx = origin_x + sx;
+                if dx < 0 || dx >= cell_width {
+                    continue;
+                }
+                #[allow(clippy::cast_sign_loss)]
+                let src = ((sy as u32 * msdf.width + sx as u32) * 3) as usize;
+                #[allow(clippy::cast_sign_loss)]
+                let dst = (((cell_y + dy as u32) * ASCII_ATLAS_WIDTH + (cell_x + dx as u32)) * 4) as usize;
+                atlas[dst] = msdf.pixels[src];
+                atlas[dst + 1] = msdf.pixels[src + 1];
+                atlas[dst + 2] = msdf.pixels[src + 2];
+                atlas[dst + 3] = 255;
+            }
+        }
+    }
+
+    atlas
 }
