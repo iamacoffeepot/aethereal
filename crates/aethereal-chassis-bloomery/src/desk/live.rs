@@ -9,6 +9,7 @@ use super::{ChatMessage, ChatRole, Desk};
 use aethereal_acp::protocol::{AuthMethod, SessionUpdate};
 use aethereal_actor::{Answered, Beginning, Fault, Level, Turn, path};
 use aethereal_bloomery_views::{DeskRequested, GenesisQuery, GenesisSnapshot, GenesisView, format_attachment_badge};
+use aethereal_data::Rope;
 use aethereal_data::{Budget, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_mobius_acp::{AcpSessions, AcpStreamEvent, AcpStreamEvents, StreamEvent, SubscribeStream};
 use aethereal_mobius_journal::{
@@ -22,6 +23,7 @@ use aethereal_mobius_llm::{
 use aethereal_mobius_reactor::{QueryView, Reactors, View, ViewQueried};
 use aethereal_render::Capture;
 use aethereal_tools::{CallTool, Called, Caller, Sheets, Subscribe as SubscribeTools, ToolSpec as _, Tools};
+use aethereal_ui::markdown::Document;
 use aethereal_window::WindowId;
 use core::fmt::Write as _;
 use core::mem;
@@ -89,6 +91,18 @@ pub enum CapturePhase {
     },
 }
 
+/// Whether the current turn's partner bubble has started receiving streamed prose chunks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
+#[kind(name = "bloomery.desk.reply_stream")]
+pub enum ReplyStream {
+    /// No prose chunks have arrived for the current turn yet; a `ToolCall` status line may occupy the bubble and will
+    /// be replaced when the first prose chunk arrives.
+    #[default]
+    AwaitingProse,
+    /// Prose chunks are streaming into the active partner bubble and subsequent chunks append incrementally.
+    StreamingProse,
+}
+
 /// Live Mobius connection state kept inside [`Desk`] (preserved across hot-reloads).
 #[derive(Debug, Clone, PartialEq, Default, Plain)]
 #[kind(name = "bloomery.desk.link")]
@@ -101,7 +115,7 @@ pub struct DeskLink {
     tracked_session: Option<SessionId>,
     subscribed_session: Option<SessionId>,
     settled_assistant_turns: u32,
-    live_stream: Str,
+    reply_stream: ReplyStream,
     auth_notice_shown: bool,
 }
 
@@ -226,7 +240,7 @@ impl Desk {
 
     /// Enqueues `requested` onto [`Desk`]'s journal append lane and kicks off `GetHead` when idle.
     pub(super) fn enqueue_request(&mut self, requested: DeskRequested, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.link.live_stream = Str::empty();
+        self.link.reply_stream = ReplyStream::AwaitingProse;
         self.link.auth_notice_shown = false;
         self.link.pending.push(requested);
         if self.link.append_phase == AppendPhase::Idle {
@@ -408,26 +422,26 @@ impl Desk {
             match status {
                 SessionStatus::Idle if assistant_turns > self.link.settled_assistant_turns => {
                     let committed = state.last_text();
-                    let final_text = if committed.is_empty() {
-                        self.link.live_stream.clone()
-                    } else {
-                        committed
-                    };
-                    self.set_last_partner_text(final_text, now_seconds);
+                    if !committed.is_empty() {
+                        self.set_last_partner_text(committed, now_seconds);
+                    }
+                    if let Some(partner) = self.active_partner_mut() {
+                        partner.text.freeze();
+                    }
                     self.link.settled_assistant_turns = assistant_turns;
-                    self.link.live_stream = Str::empty();
+                    self.link.reply_stream = ReplyStream::AwaitingProse;
                     self.state.settle();
                 }
                 SessionStatus::Faulted { detail } => {
                     if !self.link.auth_notice_shown {
                         self.set_last_partner_text(text!("**Session faulted:** {detail}"), now_seconds);
                     }
-                    self.link.live_stream = Str::empty();
+                    self.link.reply_stream = ReplyStream::AwaitingProse;
                     self.state.settle();
                 }
                 SessionStatus::Cancelled { reason } => {
                     self.set_last_partner_text(text!("*Cancelled:* {reason}"), now_seconds);
-                    self.link.live_stream = Str::empty();
+                    self.link.reply_stream = ReplyStream::AwaitingProse;
                     self.state.settle();
                 }
                 _ => {}
@@ -446,22 +460,18 @@ impl Desk {
         match event.event {
             StreamEvent::Update(SessionUpdate::AgentMessageChunk { text: chunk, .. }) => {
                 if !chunk.is_empty() {
-                    let mut combined = String::from(self.link.live_stream.as_str());
-                    combined.push_str(chunk.as_str());
-                    let next = Str::from_owned(combined);
-                    self.link.live_stream = next.clone();
-                    self.set_last_partner_text(next, now_seconds);
+                    self.append_last_partner_chunk(chunk, now_seconds);
                 }
             }
             StreamEvent::Update(SessionUpdate::ToolCall { name, title, .. }) => {
-                if self.link.live_stream.is_empty() {
+                if self.link.reply_stream == ReplyStream::AwaitingProse {
                     let label = name.as_deref().unwrap_or(title.as_str());
                     self.set_last_partner_text(text!("*Running `{label}`…*"), now_seconds);
                 }
             }
             StreamEvent::AuthRequired { methods, detail } => {
                 self.link.auth_notice_shown = true;
-                self.link.live_stream = Str::empty();
+                self.link.reply_stream = ReplyStream::AwaitingProse;
                 self.set_last_partner_text(format_auth_notice(&methods, detail.as_str()), now_seconds);
                 self.state.settle();
             }
@@ -469,12 +479,27 @@ impl Desk {
         }
     }
 
-    /// Updates the latest partner bubble's text, or appends one if none exists yet.
-    fn set_last_partner_text(&mut self, body: Str, now_seconds: u64) {
-        if let Some(last) = self.messages.iter_mut().rev().find(|msg| msg.role == ChatRole::Partner) {
-            last.text = body;
+    /// Appends a streamed `chunk` incrementally into the active partner bubble's [`Document`] with zero prefix copy.
+    fn append_last_partner_chunk(&mut self, chunk: Str, now_seconds: u64) {
+        if self.link.reply_stream == ReplyStream::StreamingProse
+            && let Some(partner) = self.active_partner_mut()
+        {
             if now_seconds != 0 {
-                last.sent_wall_secs = now_seconds;
+                partner.sent_wall_secs = now_seconds;
+            }
+            partner.text.push(chunk);
+            return;
+        }
+        self.set_last_partner_text(chunk, now_seconds);
+        self.link.reply_stream = ReplyStream::StreamingProse;
+    }
+
+    /// Updates the latest partner bubble's [`Document`] incrementally, or appends a new partner bubble if none exists.
+    fn set_last_partner_text(&mut self, body: Str, now_seconds: u64) {
+        if let Some(partner) = self.active_partner_mut() {
+            partner.text.set_str(body);
+            if now_seconds != 0 {
+                partner.sent_wall_secs = now_seconds;
             }
             return;
         }
@@ -483,7 +508,7 @@ impl Desk {
         self.messages.push(ChatMessage {
             id,
             role: ChatRole::Partner,
-            text: body,
+            text: Document::from_rope(Rope::from_str_chunk(body)),
             attachments: Str::empty(),
             sent_wall_secs: now_seconds,
         });
@@ -506,7 +531,7 @@ impl Desk {
             self.messages.push(ChatMessage {
                 id,
                 role,
-                text: body,
+                text: Document::from_rope(Rope::from_str_chunk(body)),
                 attachments: Str::empty(),
                 sent_wall_secs: now_seconds,
             });
