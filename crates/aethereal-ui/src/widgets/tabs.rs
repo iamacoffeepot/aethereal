@@ -150,7 +150,7 @@ impl<E: Event> Widget for Tabs<E> {
     }
 
     fn draw(&self, tabbing: &Tabbing, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
-        let focused = draws.focused();
+        let focused = draws.focus_visible();
         let Ok(headers) = self.headers(style, laid.rect, draws.measuring()) else {
             return;
         };

@@ -4,7 +4,7 @@
 //! anything, and a turn that ends having said and called nothing leaves a muted [`ChatRole::Note`] so it never looks
 //! dropped.
 
-use super::tool_group::{ToolGroup, ToolStatus};
+use super::tool_group::{Reported, ToolGroup, ToolStatus};
 use aethereal_data::{Plain, Rope, Str, text};
 use aethereal_mobius_llm::{ContentBlock, Message, Role};
 use aethereal_ui::markdown::Document;
@@ -24,6 +24,14 @@ pub enum ChatRole {
     Tools(ToolGroup),
     /// A muted line the desk adds itself: a turn that ended with nothing to show.
     Note,
+}
+
+/// When the desk takes something in: its wall clock in whole seconds since the Unix epoch, which dates messages, and
+/// its own clock in nanoseconds, the latest `Tick`'s, which times how long a tool group works.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Moment {
+    pub wall_seconds: u64,
+    pub nanos: u64,
 }
 
 /// One message of the thread.
@@ -117,34 +125,37 @@ impl Thread {
         self.push(ChatRole::Partner, notice, Str::empty(), now_seconds);
     }
 
-    /// The agent began the call `call` of the tool `tool`, standing at `status`: it joins the running group that is
-    /// the latest message, or opens a new group after the prose before it, whose groups it settles as that prose has
-    /// ended.
-    pub fn tool_began(&mut self, call: Str, tool: &Str, status: ToolStatus, now_seconds: u64) {
+    /// The agent began the call `call`, `reported` so, standing at `status`, at `now`: it joins the running group that
+    /// is the latest message, or opens a new group after the prose before it, whose groups it settles as that prose
+    /// has ended.
+    pub fn tool_began(&mut self, call: Str, reported: &Reported, status: ToolStatus, now: Moment) {
         if let Some(ChatMessage { role: ChatRole::Tools(group), .. }) = self.messages.last_mut()
             && group.is_running()
         {
-            group.began(call, tool, status);
+            group.began(call, reported, status);
             return;
         }
-        self.settle_groups();
-        let group = ChatRole::Tools(ToolGroup::begun(call, tool, status));
-        self.push(group, Str::empty(), Str::empty(), now_seconds);
+        self.settle_groups(now.nanos);
+        let group = ChatRole::Tools(ToolGroup::begun(call, reported, status, now.nanos));
+        self.push(group, Str::empty(), Str::empty(), now.wall_seconds);
     }
 
-    /// The agent moved the call `call` on: the group of the latest turn holding it takes the update, and an update of
-    /// a call none holds begins it when it names the tool, as some agents begin a call by updating it.
-    pub fn tool_moved(&mut self, call: Str, tool: Option<&Str>, status: Option<ToolStatus>, now_seconds: u64) {
+    /// The agent moved the call `call` on, `reported` so: the group of the latest turn holding it takes the update, and
+    /// an update of a call none holds begins it when it names the tool, as some agents begin a call by updating it.
+    pub fn tool_moved(&mut self, call: Str, reported: &Reported, status: Option<ToolStatus>, now: Moment) {
         let holding = self.turn_mut().iter_mut().rev().find_map(|message| match &mut message.role {
             ChatRole::Tools(group) if group.holds(&call) => Some(group),
             _ => None,
         });
         if let Some(group) = holding {
-            group.moved(&call, tool, status);
+            group.moved(&call, reported, status);
             return;
         }
-        if let Some(tool) = tool {
-            self.tool_began(call, tool, status.unwrap_or(ToolStatus::Running), now_seconds);
+
+        // An update that names neither the tool nor its title has nothing a row could say, so it begins nothing.
+        let named = reported.name.is_some() || reported.title.is_some();
+        if named {
+            self.tool_began(call, reported, status.unwrap_or(ToolStatus::Running), now);
         }
     }
 
@@ -156,11 +167,12 @@ impl Thread {
         }
     }
 
-    /// The latest turn ended, the agent's whole reply `committed`: its tool groups settle and fold closed, and its
-    /// prose is frozen. A turn whose prose did not stream takes `committed` as its reply, and one that said and called
-    /// nothing at all gets a muted note that it ended without a reply.
-    pub fn end_turn(&mut self, committed: Str, now_seconds: u64) {
-        self.settle_groups();
+    /// The latest turn ended at `now`, the agent's whole reply `committed`: its tool groups settle and fold closed, and
+    /// its prose is frozen. A turn whose prose did not stream takes `committed` as its reply, and one that said and
+    /// called nothing at all gets a muted note that it ended without a reply.
+    pub fn end_turn(&mut self, committed: Str, now: Moment) {
+        let Moment { wall_seconds: now_seconds, nanos } = now;
+        self.settle_groups(nanos);
         let spoke = self.turn().iter().any(|message| message.role == ChatRole::Partner);
         if !spoke && !committed.is_empty() {
             self.push(ChatRole::Partner, committed, Str::empty(), now_seconds);
@@ -211,13 +223,13 @@ impl Thread {
         &mut self.messages[start..]
     }
 
-    /// Settles every running tool group of the latest turn: the prose after it, or the turn, has ended.
-    fn settle_groups(&mut self) {
+    /// Settles every running tool group of the latest turn at `now_nanos`: the prose after it, or the turn, has ended.
+    fn settle_groups(&mut self, now_nanos: u64) {
         for message in self.turn_mut() {
             if let ChatRole::Tools(group) = &mut message.role
                 && group.is_running()
             {
-                group.settle();
+                group.settle(now_nanos);
             }
         }
     }

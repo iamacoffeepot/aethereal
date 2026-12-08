@@ -1,7 +1,8 @@
 //! The desk's markup: full-viewport `MarkupCanvas` beneath the 2-tier composer card, the conversation column of prose
-//! bubbles beside their swirling Hanko stamps, collapsible tool-call groups and muted notes, the large thinking row
-//! while nothing has come back, hover tooltips on every tool, inline Paint + Pin + X-Ray Inspect + MD edit/render
-//! toggle, slim centered pull-tab underneath, and icon-only bottom-center Hanko stamp when collapsed.
+//! bubbles beside their swirling Hanko stamps, collapsible tool-call groups (each call's raw name and input in its
+//! row's tooltip) and muted notes, the compact thinking row while nothing has come back, hover tooltips on every tool,
+//! inline Paint + Pin + X-Ray Inspect + MD edit/render toggle, slim centered pull-tab underneath, and icon-only
+//! bottom-center Hanko stamp when collapsed.
 
 use super::canvas::{GripHandle, InspectOverlay, MarkupCanvas, PillDrag};
 use super::styles::{
@@ -12,8 +13,8 @@ use super::styles::{
     md_preview_scroll, md_style, mini_blossom, msg_bubble, note_text, paint_drawer, pill, pill_dock_for, pill_halo,
     placeholder, prompt_input, spacer, stage_style, stamp_layer, stamp_slot, submit_style, swatch_btn,
     thinking_blossom, thinking_bubble, thinking_dot, thinking_dots, thinking_row, thinking_text, time_label, tip_box,
-    tip_text, tool_dot, tool_group, tool_header, tool_header_text, tool_list, tool_name, tool_row, tool_style,
-    tool_word, well_body, whole,
+    tip_detail, tip_text, tool_chevron, tool_dot, tool_group, tool_header, tool_header_row, tool_header_text,
+    tool_list, tool_name, tool_row, tool_style, tool_tip, tool_word, well_body, whole,
 };
 use super::{__DeskEventArgs, Desk, Placement, Visibility};
 use aethereal_lattice::icons::Icon;
@@ -90,15 +91,23 @@ aethereal_ui::view! { Desk, ui,
                             Column { show: msg.is_tools, style: aside_slot(self.card_width()),
                                 Column { style: tool_group(&self.palette),
                                     Button { style: tool_header, click => self.toggle_tools(msg.id),
-                                        Svg { .., style: glyph_slot(self.fold_colour()), source: self.fold_chevron(msg.tools_open), fit: PictureFit::Contain }
-                                        Text { style: tool_header_text(&self.palette), text: msg.tools_title }
+                                        Row { style: tool_header_row,
+                                            Svg { .., style: tool_chevron(self.chevron_colour()), source: self.fold_chevron(msg.tools_open), fit: PictureFit::Contain }
+                                            Text { style: tool_header_text(&self.palette), text: msg.tools_title }
+                                        }
                                     }
                                     Column { show: msg.tools_open, style: tool_list, items: msg.calls.clone() as call key call.place,
-                                        Row { style: tool_row,
-                                            Column { style: tool_dot(call.status) }
-                                            Text { style: tool_name(&self.palette), text: call.tool }
-                                            Column { style: spacer }
-                                            Text { style: tool_word(call.status), text: call.word }
+                                        Tooltip { side: Side::Above, delay: self.tip_delay(),
+                                            Row { style: tool_row,
+                                                Column { style: tool_dot(call.status) }
+                                                Text { style: tool_name(&self.palette), text: call.label }
+                                                Column { style: spacer }
+                                                Text { style: tool_word(call.status), text: call.word }
+                                            }
+                                            Column { style: tool_tip(&self.palette),
+                                                Text { style: tip_text(&self.palette), text: call.raw }
+                                                Text { show: call.has_input, style: tip_detail(&self.palette), text: call.input }
+                                            }
                                         }
                                     }
                                 }
@@ -316,15 +325,23 @@ aethereal_ui::view! { Desk, ui,
                             Column { show: msg.is_tools, style: aside_slot(self.card_width()),
                                 Column { style: tool_group(&self.palette),
                                     Button { style: tool_header, click => self.toggle_tools(msg.id),
-                                        Svg { .., style: glyph_slot(self.fold_colour()), source: self.fold_chevron(msg.tools_open), fit: PictureFit::Contain }
-                                        Text { style: tool_header_text(&self.palette), text: msg.tools_title }
+                                        Row { style: tool_header_row,
+                                            Svg { .., style: tool_chevron(self.chevron_colour()), source: self.fold_chevron(msg.tools_open), fit: PictureFit::Contain }
+                                            Text { style: tool_header_text(&self.palette), text: msg.tools_title }
+                                        }
                                     }
                                     Column { show: msg.tools_open, style: tool_list, items: msg.calls.clone() as call key call.place,
-                                        Row { style: tool_row,
-                                            Column { style: tool_dot(call.status) }
-                                            Text { style: tool_name(&self.palette), text: call.tool }
-                                            Column { style: spacer }
-                                            Text { style: tool_word(call.status), text: call.word }
+                                        Tooltip { side: Side::Above, delay: self.tip_delay(),
+                                            Row { style: tool_row,
+                                                Column { style: tool_dot(call.status) }
+                                                Text { style: tool_name(&self.palette), text: call.label }
+                                                Column { style: spacer }
+                                                Text { style: tool_word(call.status), text: call.word }
+                                            }
+                                            Column { style: tool_tip(&self.palette),
+                                                Text { style: tip_text(&self.palette), text: call.raw }
+                                                Text { show: call.has_input, style: tip_detail(&self.palette), text: call.input }
+                                            }
                                         }
                                     }
                                 }

@@ -201,6 +201,8 @@ pub struct Screen {
     serial: u64,
     fresh: Fresh,
     modifiers: Modifiers,
+    /// Whether the person last steered it by the pointer or by keys, which decides whether its focus ring shows.
+    steering: Steering,
     /// Where the text the last key typed goes, as it follows its key.
     typed: Typed,
     ime: Ime,
@@ -221,6 +223,17 @@ pub struct Screen {
     /// Whether the list last sent may no longer be the one to send: its order, its keys, or a draw in it changed since.
     sent: Sent,
     unkept: Ephemeral<Worked>,
+}
+
+/// How the person last steered a screen, which decides whether its focused widget shows its focus ring, as a browser's
+/// `:focus-visible` does: a press of any pointer button steers it by the pointer, so a click on a button leaves no ring
+/// behind; a key that is not a modifier alone steers it by keys, so Tab, and any key after a click, shows the ring
+/// where focus stands. It starts steered by keys, so a widget the screen focuses of its own accord before any input
+/// shows where focus is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+enum Steering {
+    Pointer,
+    Keys,
 }
 
 /// Whether the list a screen last sent still stands.
@@ -434,6 +447,7 @@ impl Screen {
             serial: 0,
             fresh: Fresh::Stale,
             modifiers: Modifiers::default(),
+            steering: Steering::Keys,
             typed: Typed::Focus,
             ime: Ime::Stopped,
             pending: PendingFocus::None,
@@ -653,7 +667,8 @@ impl Screen {
                 }
             }
 
-            let standing = Standing::of(node, (&focus, selected[at]), lit.as_ref(), &self.grip, around.covered(at));
+            let standing =
+                Standing::of(node, (&focus, self.steering, selected[at]), lit.as_ref(), &self.grip, around.covered(at));
             let state = self.table.bytes_at(at, node.path).unwrap_or_default();
             let live = surface.touch == Touch::Live;
             let reading = Reading { laid: drawing, state, standing, live };
@@ -968,19 +983,20 @@ struct Standing {
 }
 
 impl Standing {
-    /// How the widget of `node` stands, its screen's focus `focus` and the part of its text its selection holds
-    /// `selected`, the target a drag of its own is over `lit`, where it stands with a drag `grip`, and within a widget
+    /// How the widget of `node` stands, its screen's focus `focus`, steered to as `steering` says, and the part of its
+    /// text its selection holds `selected`, the target a drag of its own is over `lit`, where it stands with a drag `grip`, and within a widget
     /// that blocks the pointer or not, `covered`.
     fn of(
         node: &Flat<'_>,
-        (focus, selected): (&Focus, Selected),
+        (focus, steering, selected): (&Focus, Steering, Selected),
         lit: Option<&KeyPath>,
         grip: &Grip,
         covered: bool,
     ) -> Self {
-        let focused = match focus {
-            Focus::On(path) if path == node.path => Focused::Yes,
-            Focus::On(_) | Focus::Nowhere => Focused::No,
+        let focused = match (focus, steering) {
+            (Focus::On(path), Steering::Keys) if path == node.path => Focused::Visible,
+            (Focus::On(path), Steering::Pointer) if path == node.path => Focused::Quiet,
+            (Focus::On(_) | Focus::Nowhere, _) => Focused::No,
         };
         let lit = match lit {
             Some(path) if path == node.path => Lit::Yes,

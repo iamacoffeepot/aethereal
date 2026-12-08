@@ -112,7 +112,7 @@ impl Modifiers {
 }
 
 /// Whether the key at `code` is a modifier the screen watches.
-fn is_modifier(code: &str) -> bool {
+pub(super) fn is_modifier(code: &str) -> bool {
     WATCHED.contains(&code)
 }
 

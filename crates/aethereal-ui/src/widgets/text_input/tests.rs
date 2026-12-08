@@ -322,7 +322,7 @@ fn drawn(typing: &Typing) -> String {
     let mut texts = Texts::default();
     let mut measuring = fonts.measuring(&mut texts, 1.0);
     let mut pieces = Vec::new();
-    let mut draws = Draws::new(&mut pieces, &mut measuring, Focused::Yes, Lit::No);
+    let mut draws = Draws::new(&mut pieces, &mut measuring, Focused::Visible, Lit::No);
     Widget::draw(&typing.input, &typing.editing, &style(), &typing.laid, &mut draws);
     let texts = pieces.iter().filter_map(|piece| match piece {
         Piece::Text(text) => Some(text.runs.iter().map(|run| run.text.as_str()).collect::<String>()),

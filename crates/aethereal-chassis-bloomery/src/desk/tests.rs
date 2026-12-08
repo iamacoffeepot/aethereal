@@ -297,10 +297,10 @@ fn a_capture_whose_frame_comes_late_still_attaches_its_screenshot() -> Result<()
 }
 
 #[test]
-fn the_thinking_row_shows_large_while_nothing_has_come_back_and_gives_way_to_the_reply() -> Result<(), Unheard> {
-    // Catches the thinking indicator laid out too small to notice, an empty reply bubble opened at submit, and the
-    // thinking row left up under the reply once the agent speaks.
-    use super::styles::THINKING_STAMP;
+fn the_thinking_row_shows_compact_while_nothing_has_come_back_and_gives_way_to_the_reply() -> Result<(), Unheard> {
+    // Catches the thinking indicator laid out too small to read or as oversized as the loud pill it replaced, an empty
+    // reply bubble opened at submit, and the thinking row left up under the reply once the agent speaks.
+    use super::styles::{THINKING_BUBBLE, THINKING_STAMP};
     use aethereal_acp::protocol::SessionUpdate;
     use aethereal_mobius_acp::{AcpStreamEvent, StreamEvent};
     use aethereal_mobius_llm::SessionId;
@@ -320,8 +320,9 @@ fn the_thinking_row_shows_large_while_nothing_has_come_back_and_gives_way_to_the
         return Err(Unheard::Program(String::from("the thinking row was not laid out")));
     };
     assert_eq!((stamp.rect.width(), stamp.rect.height()), (THINKING_STAMP, THINKING_STAMP));
-    assert!(bubble.rect.width() >= 176.0, "the thinking bubble is wide enough to read: {:?}", bubble.rect);
-    assert!(bubble.rect.height() >= 42.0, "the thinking bubble is tall enough to read: {:?}", bubble.rect);
+    assert!(bubble.rect.width() >= THINKING_BUBBLE.x, "the thinking bubble is wide enough to read: {:?}", bubble.rect);
+    assert!(bubble.rect.height() >= THINKING_BUBBLE.y, "the thinking bubble is tall enough to read: {:?}", bubble.rect);
+    assert!(bubble.rect.height() < THINKING_BUBBLE.y + 10.0, "the thinking bubble stays compact: {:?}", bubble.rect);
     assert!(bubble.rect.width() <= state.card_width(), "the thinking bubble stays within the card: {:?}", bubble.rect);
 
     let session = SessionId::parse("bloomery-thinking").map_err(|why| Unheard::Program(format!("{why:?}")))?;
@@ -387,6 +388,58 @@ fn pressing_a_tool_group_s_header_folds_and_opens_it_while_its_turn_runs() -> Re
     assert_eq!(group_of(&mut harness)?, (id, false), "pressed closed while it runs");
     click(&mut harness, &header)?;
     assert_eq!(group_of(&mut harness)?, (id, true), "pressed open again");
+
+    Ok(())
+}
+
+#[test]
+fn a_tool_group_is_its_own_inspect_target_named_by_its_message() -> Result<(), Unheard> {
+    // Catches the inspector falling through a tool group to the chat column around it, so a person can neither inspect
+    // nor pin the group itself, and a target named apart from the `desk/msg_<id>` the bubbles beside it follow.
+    use super::ChatRole;
+    use aethereal_acp::protocol::SessionUpdate;
+    use aethereal_mobius_acp::{AcpStreamEvent, StreamEvent};
+    use aethereal_mobius_llm::SessionId;
+    use aethereal_ui::ItemKey;
+
+    let mut harness = program()?;
+    let desk = desk_of(&mut harness)?;
+    type_text(&mut harness, "list the room")?;
+    enter(&mut harness)?;
+    let session = SessionId::parse("bloomery-inspect").map_err(|why| Unheard::Program(format!("{why:?}")))?;
+    let call = SessionUpdate::ToolCall {
+        session_id: text!("inspect"),
+        tool_call_id: text!("call-1"),
+        name: Some(text!("mcp_mobius_list_tree")),
+        title: text!("mcp_mobius_list_tree"),
+        kind: None,
+        status: Some(text!("in_progress")),
+        raw_input: None,
+    };
+    harness.tell(desk, &AcpStreamEvent { session, event: StreamEvent::Update(call) })?;
+    run(&mut harness, 2);
+    click(&mut harness, &DeskNode::InspectBtn.path())?;
+
+    let state = harness.state(desk)?;
+    let Some(message) = state.thread.messages().last() else {
+        return Err(Unheard::Program(String::from("the thread is empty")));
+    };
+    let ChatRole::Tools(_) = &message.role else {
+        return Err(Unheard::Program(format!("the latest message is no tool group: {:?}", message.role)));
+    };
+    let row = DeskNode::ChatCol.path().child(Segment::Item(ItemKey::new(message.id)));
+    let sheet = row.child(Segment::Place(2)).child(Segment::Place(0));
+    let Some(laid) = state.ui.laid(&sheet) else {
+        return Err(Unheard::Program(String::from("the tool group was not laid out")));
+    };
+    let targets = state.inspect_targets();
+    let Some(target) = targets.iter().find(|target| target.kind == "ToolGroup") else {
+        return Err(Unheard::Program(format!("no tool group among the inspect targets: {targets:?}")));
+    };
+
+    assert_eq!(target.id, format!("desk/tools_{}", message.id));
+    assert_eq!(target.rect, laid.rect.intersection(laid.clip));
+    assert!(target.detail.contains("Working for"), "its detail says what it does: {}", target.detail);
 
     Ok(())
 }

@@ -101,10 +101,11 @@ pub fn shade(press: Press, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>
     ring(style, laid, draws);
 }
 
-/// Draws the focus ring inside the edge of a widget `laid` and styled `style`, while it has focus, or while a drag of its
-/// screen's carrying a payload it takes is over it, so a target lights up where a drop would land.
+/// Draws the focus ring inside the edge of a widget `laid` and styled `style`, while it has focus the person steered to
+/// by keys ([`Draws::focus_visible`]), or while a drag of its screen's carrying a payload it takes is over it, so a
+/// target lights up where a drop would land.
 pub fn ring(style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
-    let focused = draws.focused();
+    let focused = draws.focus_visible();
     let lit = draws.drop_over();
     let shows = focused || lit;
     if !shows {

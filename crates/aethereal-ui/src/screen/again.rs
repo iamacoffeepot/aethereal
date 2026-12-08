@@ -224,11 +224,13 @@ fn seen(screen: &Screen) -> Seen {
     }
 }
 
-/// What a screen that kept nothing shows of `board`, sized, scaled, and holding the widget table its screen holds.
+/// What a screen that kept nothing shows of `board`, sized, scaled, and holding the widget table its screen holds,
+/// steered as its screen was last.
 fn fresh(board: &Board) -> Seen {
     let mut screen = ready();
     let _ = screen.resize(board.ui.viewport());
     screen.table = board.ui.table.clone();
+    screen.steering = board.ui.steering;
     let mut fresh = board.copied(screen);
     fresh.lay_out();
 

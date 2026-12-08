@@ -5,7 +5,7 @@
 //! When `Desk` runs inside a standalone UI test bench without `Journal`, `Reactors`, or `AcpSessions` mounted, every
 //! unanswered ask degrades gracefully without faulting so pure UI tests keep working unchanged.
 
-use super::{Desk, ToolStatus};
+use super::{Desk, Moment, Reported, ToolStatus};
 use aethereal_acp::protocol::{AuthMethod, SessionUpdate};
 use aethereal_actor::{Answered, Beginning, Fault, Level, Turn, path};
 use aethereal_bloomery_views::{DeskRequested, GenesisQuery, GenesisSnapshot, GenesisView, format_attachment_badge};
@@ -443,8 +443,13 @@ impl Desk {
     /// Ends the turn being worked on, the agent's whole reply `committed`: its tool groups fold closed, a turn left
     /// with nothing to show gets its note, and the desk settles.
     fn end_turn(&mut self, committed: Str, now_seconds: u64) {
-        self.thread.end_turn(committed, now_seconds);
+        self.thread.end_turn(committed, self.moment(now_seconds));
         self.state.settle();
+    }
+
+    /// `now_seconds` on the wall clock, beside the desk's own clock as the latest `Tick` set it.
+    const fn moment(&self, now_seconds: u64) -> Moment {
+        Moment { wall_seconds: now_seconds, nanos: self.now_nanos }
     }
 
     /// Handles a live [`AcpStreamEvent`] streamed from `AcpSessions` outside the journal.
@@ -462,13 +467,15 @@ impl Desk {
                     self.chat_open = true;
                 }
             }
-            StreamEvent::Update(SessionUpdate::ToolCall { tool_call_id, name, title, status, .. }) => {
+            StreamEvent::Update(SessionUpdate::ToolCall { tool_call_id, name, title, status, raw_input, .. }) => {
                 let status = status.as_deref().map_or(ToolStatus::Running, ToolStatus::of_acp);
-                self.thread.tool_began(tool_call_id, &name.unwrap_or(title), status, now_seconds);
+                let reported = Reported { name, title: Some(title), input: raw_input };
+                self.thread.tool_began(tool_call_id, &reported, status, self.moment(now_seconds));
             }
             StreamEvent::Update(SessionUpdate::ToolCallUpdate { tool_call_id, name, title, status, .. }) => {
                 let status = status.as_deref().map(ToolStatus::of_acp);
-                self.thread.tool_moved(tool_call_id, name.or(title).as_ref(), status, now_seconds);
+                let reported = Reported { name, title, input: None };
+                self.thread.tool_moved(tool_call_id, &reported, status, self.moment(now_seconds));
             }
             StreamEvent::AuthRequired { methods, detail } => {
                 self.link.auth_notice_shown = true;

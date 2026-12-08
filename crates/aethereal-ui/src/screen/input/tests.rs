@@ -6,6 +6,7 @@ use super::super::orders::Order;
 use super::super::tests::{answered, id, last_list, mono, screen};
 use super::super::{Listed, Outcome, Screen};
 use super::Heard;
+use crate::draw::Content;
 use crate::input::{First, Input, Pointing, Raised};
 use crate::style::{Length, Style};
 use crate::table::Focus;
@@ -860,4 +861,47 @@ fn a_press_on_what_cannot_hold_focus_focuses_the_button_around_it_but_not_a_scro
     assert_eq!(on_button, vec![Raised::Event(Ev::Blurred)]);
     assert_eq!(screen.table().focus(), &Focus::Nowhere);
     assert_eq!(on_scroll, vec![Raised::Event(Ev::Blurred)]);
+}
+
+/// The bytes of the quads `screen` draws for the widget at `path`: none for a bare button that is neither hovered,
+/// pressed, nor showing its focus ring.
+fn quad_bytes(screen: &Screen, path: &KeyPath) -> usize {
+    screen
+        .layers
+        .iter()
+        .filter(|layer| layer.key().path == *path)
+        .map(|layer| match layer.content() {
+            Content::Quads { records, .. } => records.len(),
+            Content::Text { .. } => 0,
+        })
+        .sum()
+}
+
+#[test]
+fn a_click_focuses_a_button_without_its_ring_and_the_next_key_shows_it() {
+    // Catches a pointer click that leaves the keyboard's focus ring around the button it pressed until something else
+    // takes the focus; a modifier alone, as Alt held for a screen's own mode, that brings the ring back; and a key
+    // after the click that never shows where the focus stands, as a press kept the screen steered by the pointer.
+    let mut screen = screen();
+    let tree = || column(vec![Node::new(Segment::Place(0), Button::new(Ev::Click(1)), sized(40.0, 20.0), vec![])]);
+    laid(&mut screen, tree(), &["Tab"]);
+    let entry = hit(&screen, &child(0));
+
+    press(&mut screen, entry, 10.0, 10.0);
+    release(&mut screen, entry, 10.0, 10.0, over(entry, 10.0, 10.0));
+    laid(&mut screen, tree(), &["Tab"]);
+    let clicked = quad_bytes(&screen, &child(0));
+    let modifiers = keys(&screen, Role::Modifiers);
+    key_down(&mut screen, modifiers, "AltLeft", "Alt");
+    laid(&mut screen, tree(), &["Tab"]);
+    let alt = quad_bytes(&screen, &child(0));
+    let keyed = keys(&screen, Role::Screen);
+    key_down(&mut screen, keyed, "ArrowDown", "ArrowDown");
+    laid(&mut screen, tree(), &["Tab"]);
+    let stepped = quad_bytes(&screen, &child(0));
+
+    assert_eq!(screen.table().focus(), &Focus::On(child(0)), "the click focuses the button");
+    assert_eq!(clicked, 0, "no ring after a click");
+    assert_eq!(alt, 0, "no ring after a modifier alone");
+    assert!(stepped > 0, "the ring shows once a key steers the screen");
 }

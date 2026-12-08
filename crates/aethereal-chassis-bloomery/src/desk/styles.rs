@@ -39,10 +39,18 @@ pub const STAMP_PLUM: Colour = PLUM_ACTIVE;
 pub const HERO_STAMP: f32 = 58.0;
 /// The mini stamp's side, beside the partner's turns and in the folded pill.
 pub const MINI_STAMP: f32 = 26.0;
-/// The thinking row's stamp side: larger than a reply's, so the working seal reads at a glance.
-pub const THINKING_STAMP: f32 = 34.0;
-/// Sakura-washed paper (`#f6e6e6`) behind the thinking row's words, warmer than a reply bubble so the wait stands apart.
-const THINKING_WASH: Colour = Colour::opaque(0.922, 0.791, 0.791);
+/// The thinking row's stamp side: a little smaller than a reply's, so the working seal sits quietly beside its words.
+pub const THINKING_STAMP: f32 = 24.0;
+/// Barely blushed washi paper (`#f4ecea`) behind the thinking row's words, a breath warmer than the sheet around it.
+const THINKING_WASH: Colour = Colour::opaque(0.905, 0.838, 0.823);
+/// Muted dusty rose (`#c9a3a8`) edging the thinking row's bubble: there, without the bright rose of the seal.
+const THINKING_EDGE: Colour = Colour::opaque(0.584, 0.366, 0.392);
+/// Muted rose-plum (`#a86f7e`) for the thinking row's dots, whose ink breathes as `thinking::strength` says.
+pub const THINKING_DOT: Colour = Colour::opaque(0.392, 0.159, 0.209);
+/// The thinking row's bubble's least width and height: room for its dots and words, and no more.
+pub const THINKING_BUBBLE: Vec2 = Vec2::new(128.0, 30.0);
+/// The side of the fold chevron leading a tool group's header.
+pub const CHEVRON_SIDE: f32 = 12.0;
 /// Sage ink (`#5f8a62`) for a call that completed.
 const CALL_DONE: Colour = Colour::opaque(0.114, 0.254, 0.122);
 /// Warm amber ink (`#c98a2b`) for a call still running.
@@ -474,6 +482,9 @@ aethereal_ui::style! {
     /// Hover tooltip text.
     pub tip_text(p: &Palette): mono(p, Ink::Dim) { font_size: 11.0 }
 
+    /// A call's tooltip: the tool's raw name and how it stands, over its input.
+    pub tool_tip(p: &Palette): tip_box(p) { gap: gap(0.0, 3.0), max_width: Length::Pixels(420.0) }
+
     /// Fixed slot for an 11×11 toolbar glyph, tinted `ink`.
     pub glyph_slot(ink: Colour) { width: Length::Pixels(11.0), height: Length::Pixels(11.0), colour: ink, shrink: 0.0 }
 
@@ -483,27 +494,27 @@ aethereal_ui::style! {
     /// Hero cherry blossom emblem slot (`58×58`).
     pub hero_blossom { width: Length::Pixels(HERO_STAMP), height: Length::Pixels(HERO_STAMP), shrink: 0.0 }
 
-    /// The thinking row: its large swirling stamp beside the bubble of pulsing dots and words, laid like a reply.
+    /// The thinking row: its swirling stamp beside the bubble of pulsing dots and words, laid like a reply.
     pub thinking_row {
         width: Length::Share(1.0),
-        gap: gap(10.0, 0.0),
+        gap: gap(8.0, 0.0),
         align_items: Alignment::Center,
-        padding: pad(2.0, 10.0, 4.0, 2.0),
+        padding: pad(2.0, 10.0, 3.0, 2.0),
         shrink: 0.0,
     }
 
-    /// The thinking row's stamp slot (`34×34`).
+    /// The thinking row's stamp slot.
     pub thinking_blossom { width: Length::Pixels(THINKING_STAMP), height: Length::Pixels(THINKING_STAMP), shrink: 0.0 }
 
-    /// The thinking row's bubble: sakura-washed paper edged in rose, sized to read at a glance.
+    /// The thinking row's bubble: washi paper edged in muted rose, compact as a reply's meta line.
     pub thinking_bubble(p: &Palette) {
-        min_width: Length::Pixels(176.0),
-        min_height: Length::Pixels(42.0),
-        radius: 14.0,
+        min_width: Length::Pixels(THINKING_BUBBLE.x),
+        min_height: Length::Pixels(THINKING_BUBBLE.y),
+        radius: 12.0,
         background: THINKING_WASH,
-        border: Border { width: 1.5, colour: SAKURA_ROSE },
-        padding: pad(16.0, 18.0, 10.0, 10.0),
-        gap: gap(7.0, 0.0),
+        border: Border { width: 1.0, colour: THINKING_EDGE },
+        padding: pad(12.0, 14.0, 6.0, 6.0),
+        gap: gap(6.0, 0.0),
         align_items: Alignment::Center,
         colour: p.ink(Ink::Text),
         shrink: 0.0,
@@ -511,22 +522,22 @@ aethereal_ui::style! {
 
     /// One of the thinking row's three dots, inked `ink` as its pulse stands.
     pub thinking_dot(ink: Colour) {
-        width: Length::Pixels(8.0),
-        height: Length::Pixels(8.0),
-        radius: 4.0,
+        width: Length::Pixels(6.0),
+        height: Length::Pixels(6.0),
+        radius: 3.0,
         background: ink,
         shrink: 0.0,
     }
 
     /// The thinking row's three dots, close together.
-    pub thinking_dots { gap: gap(5.0, 0.0), align_items: Alignment::Center, shrink: 0.0 }
+    pub thinking_dots { gap: gap(4.0, 0.0), align_items: Alignment::Center, shrink: 0.0 }
 
-    /// The thinking row's words, in the reply's own body size and ink.
+    /// The thinking row's words, a little under the reply's body size, in its ink.
     pub thinking_text {
         font: Font::Sans,
-        font_size: 13.5,
+        font_size: 12.5,
         colour: INPUT_INK,
-        padding: pad(4.0, 0.0, 0.0, 0.0),
+        padding: pad(2.0, 0.0, 0.0, 0.0),
         shrink: 0.0,
     }
 
@@ -547,20 +558,28 @@ aethereal_ui::style! {
         shrink: 1.0,
     }
 
-    /// A tool group's header, pressed to open or fold its list: chevron, then its words.
-    pub tool_header {
-        gap: gap(6.0, 0.0),
-        align_items: Alignment::Center,
-        padding: pad(0.0, 4.0, 1.0, 1.0),
+    /// A tool group's header, pressed to open or fold its list: a button holding [`tool_header_row`].
+    pub tool_header { padding: pad(0.0, 4.0, 1.0, 1.0), radius: 6.0 }
+
+    /// The chevron and words of a tool group's header, side by side with a clear gap so the chevron never sits over
+    /// the words: a `Button` stacks what it holds, so the header lays them out in this row within it.
+    pub tool_header_row { gap: gap(7.0, 0.0), align_items: Alignment::Center }
+
+    /// The fold chevron leading a tool group's header, tinted `ink`.
+    pub tool_chevron(ink: Colour) {
+        width: Length::Pixels(CHEVRON_SIDE),
+        height: Length::Pixels(CHEVRON_SIDE),
+        colour: ink,
+        shrink: 0.0,
     }
 
     /// A tool group's header words.
     pub tool_header_text(p: &Palette): mono(p, Ink::Dim) { font_size: 11.0 }
 
-    /// An open tool group's list of calls.
-    pub tool_list { gap: gap(0.0, 3.0), padding: pad(17.0, 0.0, 0.0, 2.0), align_items: Alignment::Stretch }
+    /// An open tool group's list of calls, indented under the header's words.
+    pub tool_list { gap: gap(0.0, 3.0), padding: pad(CHEVRON_SIDE + 7.0, 0.0, 0.0, 2.0), align_items: Alignment::Stretch }
 
-    /// One call's row: its status dot, the tool's name, and its status word at the end.
+    /// One call's row: its status dot, what it does, and its status word at the end.
     pub tool_row { gap: gap(6.0, 0.0), align_items: Alignment::Center }
 
     /// The dot leading a call's row, inked as the call stands.
@@ -572,11 +591,14 @@ aethereal_ui::style! {
         shrink: 0.0,
     }
 
-    /// The tool's name in a call's row.
+    /// What a call does, in a person's words, in its row.
     pub tool_name(p: &Palette): mono(p, Ink::Text) { font_size: 11.0, shrink: 1.0 }
 
     /// A call's status word, inked as the call stands.
     pub tool_word(status: ToolStatus) { font: Font::Mono, font_size: 10.0, colour: call_ink(status), shrink: 0.0 }
+
+    /// A call's input in its tooltip, under the tool's raw name.
+    pub tip_detail(p: &Palette): mono(p, Ink::Faint) { font_size: 10.0 }
 
     /// A muted note the desk adds itself, as a turn that ended with nothing to show.
     pub note_text(p: &Palette): mono(p, Ink::Dim) { font_size: 11.0, padding: pad(2.0, 0.0, 2.0, 2.0) }
