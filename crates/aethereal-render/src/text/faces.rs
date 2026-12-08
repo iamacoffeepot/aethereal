@@ -1,6 +1,6 @@
 //! The faces a text's runs are set in (ADR-0052: Weights and slants): each run's font, its text's or one it names, in
-//! its weight and slant. The renderer's own two fonts are a face for each weight and slant; a font an actor made is one
-//! face, so a run in it is set in that face whatever weight and slant it asks for. Layout reads each face's metrics,
+//! its weight and slant. The renderer's own proportional and monospace fonts are a face for each weight and slant; its
+//! math font, and a font an actor made, are one face, so a run in it is set in that face whatever weight and slant it asks for. Layout reads each face's metrics,
 //! and its fallbacks', from whoever holds them: the render root, which keeps every face, or an actor, which asked for
 //! the metrics of each face it sets text in.
 
@@ -45,14 +45,14 @@ impl Face {
         iter::once(Self::regular(font)).chain(runs.iter().map(move |run| run.face(font)))
     }
 
-    /// The face that draws it: itself in one of the renderer's own fonts, and a font an actor made, which has one
-    /// face, regular and upright, whatever it asked for. Two faces that draw alike resolve to the same face, so each
+    /// The face that draws it: itself in the renderer's own proportional or monospace font, and in its math font or
+    /// a font an actor made, each of which has one face, regular and upright, whatever it asked for. Two faces that draw alike resolve to the same face, so each
     /// face's metrics are asked for, kept, and looked up once.
     #[must_use]
     pub const fn resolved(self) -> Self {
         match self.font {
             Font::Sans | Font::Mono => self,
-            Font::Made(_) => Self::regular(self.font),
+            Font::Math | Font::Made(_) => Self::regular(self.font),
         }
     }
 }

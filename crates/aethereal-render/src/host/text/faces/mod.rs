@@ -1,5 +1,6 @@
-//! The fonts the render root keeps (ADR-0052): its own two, compiled in, each a face for every weight and slant, each
-//! face falling back to its own colour emoji font, compiled in too, and each an actor made, each a face of its own and
+//! The fonts the render root keeps (ADR-0052): its own three, compiled in, its proportional and monospace fonts each a
+//! face for every weight and slant and its math font one face, each face falling back to its own colour emoji font,
+//! compiled in too, the math font to its proportional font's regular face first, and each an actor made, each a face of its own and
 //! the faces of its fallbacks, fixed as it was made. A face is read once and shared, by every font made from it and
 //! every text laid out in it, so a text keeps drawing, and is written, after a font it is set in is released, and a
 //! font keeps its fallbacks after they are released. Each face's metrics are encoded once, as a blob kept for the
@@ -40,17 +41,22 @@ pub const MONO_ITALIC: &[u8] = include_bytes!("../../../../fonts/IBMPlexMono-Ita
 /// The renderer's own monospace font, bold and italic: IBM Plex Mono Bold Italic (SIL OFL).
 pub const MONO_BOLD_ITALIC: &[u8] = include_bytes!("../../../../fonts/IBMPlexMono-BoldItalic.ttf");
 
-/// The renderer's own colour emoji font, the fallback of every face of its own two: Noto Color Emoji (SIL OFL), its
+/// The renderer's own math font, one face: Libertinus Math Regular (SIL OFL), as the owner chose (ADR-0052). Its
+/// letters in each style are Unicode's mathematical alphanumeric symbols, so it has no other face.
+pub const MATH: &[u8] = include_bytes!("../../../../fonts/LibertinusMath-Regular.ttf");
+
+/// The renderer's own colour emoji font, the fallback of every face of its own three: Noto Color Emoji (SIL OFL), its
 /// glyphs PNG images in `CBDT` (ADR-0052).
 pub const EMOJI: &[u8] = include_bytes!("../../../../fonts/NotoColorEmoji.ttf");
 
 /// Which font a glyph is of, as the atlas keys it: a face of one of the renderer's own, by its weight and slant, its
-/// emoji font, or one read from bytes, numbered as it was read, a number no other is given again. A font made from one
+/// math font, its emoji font, or one read from bytes, numbered as it was read, a number no other is given again. A font made from one
 /// of the renderer's own is keyed as that face, so its glyphs are the ones already in the atlas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FontKey {
     Sans(Weight, Slant),
     Mono(Weight, Slant),
+    Math,
     Emoji,
     Read(u64),
 }
@@ -76,6 +82,7 @@ pub struct Typeface {
 pub enum Own {
     Sans,
     Mono,
+    Math,
     Read { font: Arc<font::Font>, metrics: Bytes },
 }
 
@@ -87,11 +94,13 @@ struct Styles {
     bold_italic: Typeface,
 }
 
-/// The fonts kept: the renderer's own two, each face falling back to its own emoji font, that font's face, those
-/// actors made, by id, and how many fonts have been read from bytes, which numbers the next.
+/// The fonts kept: the renderer's own three, each face falling back to its own emoji font, the math font to its
+/// proportional font's regular face first, that emoji font's face, those actors made, by id, and how many fonts have
+/// been read from bytes, which numbers the next.
 pub struct Faces {
     sans: Styles,
     mono: Styles,
+    math: Typeface,
     emoji: Face,
     pub made: Made<Typeface>,
     read: u64,
@@ -233,7 +242,8 @@ impl text::Faces for TextFaces {
 
 impl Faces {
     /// The renderer's own fonts, read, their metrics put as blobs by `put`, and no other: the four faces of each of its
-    /// own two, each falling back to its emoji font, and that font.
+    /// proportional and monospace fonts, each falling back to its emoji font, its math font's one face, falling back to
+    /// the proportional font's regular face, then the emoji font, and that emoji font.
     ///
     /// # Errors
     ///
@@ -258,8 +268,12 @@ impl Faces {
         };
         let sans = styles(FontKey::Sans, [SANS, SANS_BOLD, SANS_ITALIC, SANS_BOLD_ITALIC])?;
         let mono = styles(FontKey::Mono, [MONO, MONO_BOLD, MONO_ITALIC, MONO_BOLD_ITALIC])?;
+        // Libertinus Math draws math, and the Latin and Greek around it; a character of prose it lacks, in `\text{…}`,
+        // draws upright in Sans rather than as a box.
+        let math =
+            Typeface { own: face(FontKey::Math, MATH)?, fallbacks: vec![sans.regular.own.clone(), emoji.clone()] };
 
-        Ok(Self { sans, mono, emoji, made: Made::default(), read: 0 })
+        Ok(Self { sans, mono, math, emoji, made: Made::default(), read: 0 })
     }
 
     /// The typeface that draws `face`, [resolved](text::Face::resolved): none when it names a font not made, or
@@ -269,6 +283,7 @@ impl Faces {
         match font {
             Font::Sans => Some(self.sans.get(weight, slant)),
             Font::Mono => Some(self.mono.get(weight, slant)),
+            Font::Math => Some(&self.math),
             Font::Made(id) => self.made.get(id.id),
         }
     }
@@ -285,7 +300,8 @@ impl Faces {
     /// The font made of `own` with the fallbacks `fallbacks` name, to keep: the face of one of the renderer's own
     /// shared, its glyphs the ones in the atlas, and each fallback's own face, so it does not change when they are
     /// released, and their fallbacks are not tried. A font made of one of the renderer's own falls back last to the
-    /// renderer's emoji font, as that one does.
+    /// renderer's emoji font, as that one does, and one made of its math font to its proportional font's regular face,
+    /// then its emoji font.
     ///
     /// # Errors
     ///
@@ -295,13 +311,16 @@ impl Faces {
         let own = match own {
             Own::Sans => self.sans.regular.own.clone(),
             Own::Mono => self.mono.regular.own.clone(),
+            Own::Math => self.math.own.clone(),
             Own::Read { font, metrics } => {
                 self.read += 1;
                 Face { key: FontKey::Read(self.read), font, metrics }
             }
         };
-        if matches!(own.key, FontKey::Sans(..) | FontKey::Mono(..)) {
-            fallbacks.push(self.emoji.clone());
+        match own.key {
+            FontKey::Sans(..) | FontKey::Mono(..) => fallbacks.push(self.emoji.clone()),
+            FontKey::Math => fallbacks.extend(self.math.fallbacks.iter().cloned()),
+            FontKey::Emoji | FontKey::Read(_) => {}
         }
 
         Ok(Typeface { own, fallbacks })

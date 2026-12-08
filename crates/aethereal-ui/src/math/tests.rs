@@ -1,43 +1,236 @@
 //! Tests for LaTeX math parsing, inline formatting, 2D box layout geometry, and Markdown integration.
 
-use super::{MathNode, MathOp, format_inline, layout, parse};
+use super::{Alphabet, AtomStyle, FracStyle, MathBox, MathNode, MathOp, format_inline, layout, parse};
 use crate::fonts::{Fonts, Texts};
 use crate::markdown::{Body, Document};
 use aethereal_render::font::{Font as FontFile, Metrics as FontMetrics};
-use aethereal_render::text::{Face, Font, Slant, Weight};
+use aethereal_render::text::{Face, Font};
 
+const MATH: &[u8] = include_bytes!("../../../aethereal-render/fonts/LibertinusMath-Regular.ttf");
 const SANS_REGULAR: &[u8] = include_bytes!("../../../aethereal-render/fonts/IBMPlexSans-Regular.ttf");
-const SANS_ITALIC: &[u8] = include_bytes!("../../../aethereal-render/fonts/IBMPlexSans-Italic.ttf");
-const SANS_BOLD: &[u8] = include_bytes!("../../../aethereal-render/fonts/IBMPlexSans-Bold.ttf");
-const SANS_BOLD_ITALIC: &[u8] = include_bytes!("../../../aethereal-render/fonts/IBMPlexSans-BoldItalic.ttf");
+
+/// The size every equation here is laid out at, in pixels to the em.
+const SIZE: f32 = 16.0;
+
+/// The equations of the live shakedown that fell back to their source, and one holding every other command it named.
+const SHAKEDOWN: [(&str, &str); 7] = [
+    (
+        "Riemann zeta",
+        r"\zeta(s) = \sum_{n=1}^{\infty} \frac{1}{n^s} = \prod_{p \text{ prime}} \frac{1}{1 - p^{-s}}, \quad \operatorname{Re}(s) > 1",
+    ),
+    (
+        "Einstein field equations",
+        r"S = \int_{\mathcal{M}} \mathcal{L} \sqrt{-g}\,\mathrm{d}^4x \implies R_{\mu\nu} - \frac{1}{2} R g_{\mu\nu} + \Lambda g_{\mu\nu} = \frac{8\pi G}{c^4} T_{\mu\nu}",
+    ),
+    (
+        "Navier-Stokes and Maxwell",
+        r"\begin{aligned}
+\rho\left(\frac{\partial \mathbf{u}}{\partial t} + (\mathbf{u} \cdot \nabla)\mathbf{u}\right) &= -\nabla p + \mu \nabla^2 \mathbf{u} + \mathbf{f} \\
+\nabla \cdot \mathbf{E} &= \frac{\rho}{\varepsilon_0} \\
+\nabla \times \mathbf{B} &= \mu_0 \mathbf{J} + \mu_0 \varepsilon_0 \frac{\partial \mathbf{E}}{\partial t}
+\end{aligned}",
+    ),
+    (
+        "path integral",
+        r"\langle q_f \mid e^{-i\hat{H}T/\hbar} \mid q_i \rangle = \int \mathcal{D}[q(t)]\, \exp\!\left(\frac{i}{\hbar}\int_{0}^{T} L(q, \dot{q})\,\mathrm{d}t\right)",
+    ),
+    ("continued fraction", r"\pi = 3 + \cfrac{1^2}{6 + \cfrac{3^2}{6 + \cfrac{5^2}{6 + \cfrac{7^2}{6 + \cdots}}}}"),
+    (
+        "sizes of fraction and named operators",
+        r"\dfrac{a}{b} + \tfrac{c}{d} = \operatorname{Im}(z) \iff z \in \mathbb{C} \setminus \mathbb{R}, \; f \colon \mathbb{N} \to \mathbb{Z}, \: n \mapsto (-1)^n n",
+    ),
+    (
+        "every other command named",
+        r"\forall x \in \mathbb{R}\; \exists\, y \notin A \cap B : \left\lfloor x \right\rfloor \le \lceil y \rceil, A \subset B \subseteq C \cup D, \mathfrak{g} \otimes \mathfrak{h} \oplus V, u \perp v \parallel w, a \equiv b \approx c \neq d, \iint_D \mathrm{d}A + \iiint_V \rho + \oint_{\partial S} \mathbf{F} \cdot \mathrm{d}\mathbf{r}, \left\lceil \frac{n}{2} \right\rceil + \lfloor m \rfloor + \mathscr{H} + \boldsymbol{\nabla}",
+    ),
+];
 
 fn font_metrics(bytes: &[u8]) -> FontMetrics {
     FontFile::read(bytes).expect("bundled font metrics").metrics().clone()
 }
 
+/// The fonts a screen knows once the renderer answers for `Font::Math`: its one face, falling back to Sans, as the
+/// renderer's own does.
 fn test_fonts() -> Fonts {
     let mut fonts = Fonts::default();
-    fonts.read(
-        Face { font: Font::Sans, weight: Weight::Regular, slant: Slant::Upright },
-        font_metrics(SANS_REGULAR),
-        Vec::new(),
-    );
-    fonts.read(
-        Face { font: Font::Sans, weight: Weight::Regular, slant: Slant::Italic },
-        font_metrics(SANS_ITALIC),
-        Vec::new(),
-    );
-    fonts.read(
-        Face { font: Font::Sans, weight: Weight::Bold, slant: Slant::Upright },
-        font_metrics(SANS_BOLD),
-        Vec::new(),
-    );
-    fonts.read(
-        Face { font: Font::Sans, weight: Weight::Bold, slant: Slant::Italic },
-        font_metrics(SANS_BOLD_ITALIC),
-        Vec::new(),
-    );
+    fonts.read(Face::regular(Font::Math), font_metrics(MATH), vec![font_metrics(SANS_REGULAR)]);
     fonts
+}
+
+/// `source` laid out in display style at [`SIZE`].
+fn laid(source: &str, display: bool) -> MathBox {
+    let fonts = test_fonts();
+    let mut texts = Texts::default();
+    let mut measuring = fonts.measuring(&mut texts, 1.0);
+
+    layout(&parse(source), SIZE, display, &mut measuring)
+}
+
+/// Every atom of `node`, left to right.
+fn atoms(node: &MathNode) -> Vec<(String, AtomStyle)> {
+    let mut found = Vec::new();
+    let mut stack = vec![node];
+    while let Some(node) = stack.pop() {
+        let children: Vec<&MathNode> = match node {
+            MathNode::Atom { text, style } => {
+                found.push((String::from(text.as_str()), *style));
+                Vec::new()
+            }
+            MathNode::Row(items) => items.iter().collect(),
+            MathNode::Frac { numerator, denominator, .. } => vec![numerator, denominator],
+            MathNode::Sqrt { index, radicand } => index.iter().map(AsRef::as_ref).chain([radicand.as_ref()]).collect(),
+            MathNode::Script { base, sub, sup } => {
+                [Some(base), sub.as_ref(), sup.as_ref()].into_iter().flatten().map(AsRef::as_ref).collect()
+            }
+            MathNode::BigOp { symbol, sub, sup } => {
+                found.push((String::from(symbol.as_str()), AtomStyle::Operator));
+                [sub.as_ref(), sup.as_ref()].into_iter().flatten().map(AsRef::as_ref).collect()
+            }
+            MathNode::Delimited { inner, .. } | MathNode::Accent { base: inner, .. } => vec![inner],
+            MathNode::Matrix { rows, .. } => rows.iter().flatten().collect(),
+            MathNode::Space(_) => Vec::new(),
+        };
+        stack.extend(children.into_iter().rev());
+    }
+
+    found
+}
+
+/// The text `source`'s atoms hold, left to right.
+fn written(source: &str) -> String {
+    atoms(&parse(source)).into_iter().map(|(text, _)| text).collect()
+}
+
+/// Every text `boxed` draws, with its size.
+fn drawn(boxed: &MathBox) -> Vec<(&str, f32)> {
+    boxed
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            MathOp::Text { text, size, .. } => Some((text.as_str(), *size)),
+            MathOp::Rule { .. } => None,
+        })
+        .collect()
+}
+
+#[test]
+fn every_shakedown_equation_parses_and_draws_without_falling_back_to_its_source() {
+    // Catches a command the parser does not know (`\cfrac`, `\implies`, `\mathcal` before this) drawn as its name, a
+    // font command's argument read raw so `\mathbf{\nabla}` shows a backslash, and a symbol mapped to a character
+    // Libertinus Math lacks, which would draw as a box.
+    let math = font_metrics(MATH);
+    for (name, source) in SHAKEDOWN {
+        let ast = parse(source);
+        let fallen: Vec<_> = atoms(&ast)
+            .into_iter()
+            .filter(|(text, style)| *style == AtomStyle::Unrecognised || text.contains('\\'))
+            .collect();
+        assert_eq!(fallen, [], "{name} fell back to its source");
+
+        let boxed = laid(source, true);
+        assert!(boxed.width > SIZE && boxed.height() > SIZE, "{name} is laid out: {boxed:?}");
+        let missing: Vec<char> = drawn(&boxed)
+            .into_iter()
+            .flat_map(|(text, _)| text.chars())
+            .filter(|&character| character != ' ' && math.glyph(character).is_none())
+            .collect();
+        assert_eq!(missing, [], "{name} draws characters Libertinus Math lacks");
+    }
+}
+
+#[test]
+fn letters_take_the_style_their_font_command_sets_and_variables_are_math_italic() {
+    // Catches a variable left as an ASCII letter, which draws upright, as prose; the italic h missed at its reserved
+    // place (U+1D455, which no font draws) where U+210E stands; a font command's letters left plain; and a named
+    // function or an upright Greek capital italicised.
+    let cases = [
+        (r"x + h", "\u{1d465}+\u{210e}"),
+        (r"\mathbb{R} \mathbb{C} \mathbb{A} \mathbb{1}", "\u{211d}\u{2102}\u{1d538}\u{1d7d9}"),
+        (r"\mathcal{M} \mathcal{L} \mathcal{D} \mathscr{O}", "\u{2133}\u{2112}\u{1d49f}\u{1d4aa}"),
+        (r"\mathbf{u} \mathbf{B} \mathbf{2}", "\u{1d42e}\u{1d401}\u{1d7d0}"),
+        (r"\boldsymbol{\alpha} \boldsymbol{x} \bm{\Gamma}", "\u{1d736}\u{1d499}\u{1d6aa}"),
+        (r"\mathfrak{g} \mathfrak{C}", "\u{1d524}\u{212d}"),
+        (r"\mathrm{d}x \mathit{\Gamma}", "d\u{1d465}\u{1d6e4}"),
+        (r"\alpha \Gamma \sin 2", "\u{1d6fc}\u{0393}sin2"),
+        (r"\text{if } h", "if \u{210e}"),
+    ];
+
+    let parsed: Vec<String> = cases.iter().map(|(source, _)| written(source)).collect();
+
+    let expected: Vec<String> = cases.iter().map(|(_, styled)| String::from(*styled)).collect();
+    assert_eq!(parsed, expected);
+}
+
+#[test]
+fn every_alphabet_maps_each_letter_and_digit_to_its_own_character_libertinus_math_draws() {
+    // Catches a run's start off by one, which draws every letter as its neighbour; a hole in a run left unmapped, a
+    // reserved code point no font draws; and two letters mapped to one character.
+    let math = font_metrics(MATH);
+    let alphabets = [
+        Alphabet::Math,
+        Alphabet::Roman,
+        Alphabet::Italic,
+        Alphabet::Bold,
+        Alphabet::BoldItalic,
+        Alphabet::Script,
+        Alphabet::Fraktur,
+        Alphabet::DoubleStruck,
+        Alphabet::SansSerif,
+        Alphabet::Monospace,
+    ];
+    let greek = ('\u{03b1}'..='\u{03c9}').chain('\u{0391}'..='\u{03a1}').chain('\u{03a3}'..='\u{03a9}');
+    let plain: Vec<char> = ('A'..='Z').chain('a'..='z').chain('0'..='9').chain(greek).collect();
+
+    for alphabet in alphabets {
+        let styled: Vec<char> = plain.iter().map(|&character| alphabet.styled(character)).collect();
+
+        let missing: Vec<char> = styled.iter().copied().filter(|&character| math.glyph(character).is_none()).collect();
+        assert_eq!(missing, [], "{alphabet:?} maps to characters Libertinus Math lacks");
+        let mut distinct = styled.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), styled.len(), "{alphabet:?} maps two characters to one");
+    }
+}
+
+#[test]
+fn a_continued_fraction_keeps_its_size_at_every_level_and_dfrac_and_tfrac_size_their_terms() {
+    // Catches `\cfrac` sized as `\frac`, so each level of a continued fraction shrinks until its last terms are
+    // unreadable, and `\dfrac` or `\tfrac` sized by the equation's style instead of their own.
+    let continued = laid(r"\cfrac{1}{6 + \cfrac{1}{6 + \cfrac{1}{6 + x}}}", true);
+    let nested = laid(r"\frac{1}{6 + \frac{1}{6 + \frac{1}{6 + x}}}", true);
+    let sizes = |boxed: &MathBox| -> Vec<f32> {
+        drawn(boxed).into_iter().filter(|(text, _)| *text == "6").map(|(_, size)| size).collect()
+    };
+    let parsed = parse(r"\cfrac{a}{b}");
+
+    assert!(matches!(parsed, MathNode::Frac { style: FracStyle::Continued, .. }), "{parsed:?}");
+    assert_eq!(sizes(&continued), [SIZE; 3]);
+    let shrunk = sizes(&nested);
+    assert!(shrunk.windows(2).all(|pair| pair[1] < pair[0]), "a plain fraction shrinks as it nests: {shrunk:?}");
+    let term = |source: &str, display: bool| drawn(&laid(source, display)).first().map(|(_, size)| *size);
+    assert_eq!(term(r"\dfrac{a}{b}", false), term(r"\frac{a}{b}", true));
+    assert_eq!(term(r"\tfrac{a}{b}", true), term(r"\frac{a}{b}", false));
+    assert!(term(r"\dfrac{a}{b}", false) > term(r"\tfrac{a}{b}", false));
+}
+
+#[test]
+fn negative_thin_space_pulls_its_neighbours_together_and_thin_space_parts_them() {
+    // Catches `\!` clamped to nothing, as it was, so `\exp\!\left(` stands as far from its bracket as without it.
+    let widths = [r"a\!b", "ab", r"a\,b"].map(|source| laid(source, false).width);
+
+    assert!(widths[0] < widths[1] && widths[1] < widths[2], "{widths:?}");
+}
+
+#[test]
+fn ceiling_and_floor_draw_only_their_own_cap() {
+    // Catches a ceiling or a floor drawn as a bracket, both caps, so the reader cannot tell them apart.
+    let rules = |source: &str| laid(source, true).ops.iter().filter(|op| matches!(op, MathOp::Rule { .. })).count();
+
+    let counted =
+        [rules(r"\left\lceil x \right\rceil"), rules(r"\left\lfloor x \right\rfloor"), rules(r"\left[ x \right]")];
+
+    assert_eq!(counted, [4, 4, 6]);
 }
 
 #[test]
@@ -81,12 +274,12 @@ fn malformed_or_partially_streamed_tex_never_panics() {
 
 #[test]
 fn inline_math_formats_greek_operators_and_scripts_cleanly() {
-    assert_eq!(format_inline(r"E = mc^2").as_str(), "E = mc\u{00b2}");
+    assert_eq!(format_inline(r"E = mc^2").as_str(), "\u{1d438} = \u{1d45a}\u{1d450}\u{00b2}");
     assert_eq!(
         format_inline(r"\alpha_0 + \beta_1 \leq \infty").as_str(),
-        "\u{03b1}\u{2080} + \u{03b2}\u{2081} \u{2264} \u{221e}"
+        "\u{1d6fc}\u{2080} + \u{1d6fd}\u{2081} \u{2264} \u{221e}"
     );
-    assert_eq!(format_inline(r"\frac{a}{b}").as_str(), "a/b");
+    assert_eq!(format_inline(r"\frac{a}{b}").as_str(), "\u{1d44e}/\u{1d44f}");
 }
 
 #[test]
@@ -95,7 +288,7 @@ fn fraction_layout_places_numerator_above_rule_above_denominator() {
     let mut texts = Texts::default();
     let mut meas = fonts.measuring(&mut texts, 1.0);
     let ast = parse(r"\frac{a + b}{c}");
-    let boxed = layout(&ast, Font::Sans, 16.0, true, &mut meas);
+    let boxed = layout(&ast, 16.0, true, &mut meas);
 
     assert!(boxed.width > 10.0);
     assert!(boxed.height() > 20.0);
@@ -135,7 +328,7 @@ fn scripts_place_superscript_above_subscript_and_sqrt_draws_vinculum() {
     let mut texts = Texts::default();
     let mut meas = fonts.measuring(&mut texts, 1.0);
 
-    let script = layout(&parse("x_0^2"), Font::Sans, 16.0, true, &mut meas);
+    let script = layout(&parse("x_0^2"), 16.0, true, &mut meas);
     let upper_y = script
         .ops
         .iter()
@@ -154,7 +347,7 @@ fn scripts_place_superscript_above_subscript_and_sqrt_draws_vinculum() {
         .expect("subscript 0 placed");
     assert!(upper_y < lower_y, "superscript ({upper_y}) must sit above subscript ({lower_y})");
 
-    let root = layout(&parse(r"\sqrt[3]{x + 1}"), Font::Sans, 16.0, true, &mut meas);
+    let root = layout(&parse(r"\sqrt[3]{x + 1}"), 16.0, true, &mut meas);
     let has_bar = root.ops.iter().any(|op| matches!(op, MathOp::Rule { rect } if rect.width() > 8.0));
     assert!(has_bar, "sqrt must draw horizontal vinculum rule");
 }

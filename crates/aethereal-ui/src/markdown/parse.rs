@@ -157,7 +157,7 @@ impl Text {
         Slant::Upright
     }
 
-    /// Adds formatted inline math `text` in math italic under `Look::Math`.
+    /// Adds formatted inline math `text` under `Look::Math`, set in `Font::Math`, its letters styled in their characters.
     fn push_math(&mut self, text: &str) {
         if text.is_empty() {
             return;

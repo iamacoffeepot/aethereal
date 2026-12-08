@@ -259,7 +259,8 @@ fn rich<E: Event>(
         let run = Run::new(span.text.clone(), colour).weighted(span.weight.max(least)).slanted(span.slant);
         let run = match span.look {
             Look::Code => run.font(Font::Mono),
-            Look::Plain | Look::Emphasis | Look::Strong | Look::Strike | Look::Image | Look::Math => run,
+            Look::Math => run.font(Font::Math),
+            Look::Plain | Look::Emphasis | Look::Strong | Look::Strike | Look::Image => run,
         };
         runs.push(run);
     }
