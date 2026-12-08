@@ -22,6 +22,7 @@ use crate::draw_list::DrawList;
 use crate::host::Gpu;
 use crate::host::check::draw_list::Lists;
 use crate::rendering::{Release, Renderer};
+use crate::state::State;
 
 use crate::effect::{CreateEffect, Effected};
 use crate::frame::{CreateFrame, Framed, ShapeOf, Shaped};
@@ -36,7 +37,7 @@ use crate::placement::{Place, Placed, Sampling};
 use crate::program::{CreateProgram, Programmed};
 use crate::readback::{Pixels, ReadBack, ReadFrameTarget, ReadStorage, StorageContents, TargetPixels};
 use crate::stats::{
-    DescribeGpu, GpuDescribed, GpuMemory, GpuTimes, SubscribeFrameStats, SubscribeGpuTimes, UnsubscribeFrameStats,
+    DescribeGpu, GpuDescribed, GpuMemory, SubscribeFrameStats, SubscribeGpuTimes, UnsubscribeFrameStats,
     UnsubscribeGpuTimes,
 };
 use crate::storage::{CreateStorage, CreateZeroedStorage, StorageId, Stored, WriteStorage};
@@ -52,8 +53,8 @@ use crate::texture::{CreateTexture, Textured};
 use crate::timing::{TimeFrame, Timed};
 use crate::uniforms::{CreateUniforms, Uniformed, WriteUniforms};
 use aethereal_actor::{
-    Answered, Beginning, Controller, Ended, Fault, Given, Handle, Level, Render, Reply, Resource, Source, Subscribers,
-    Turn, actor, path,
+    Answered, Beginning, Controller, Ended, Fault, Given, Level, Render, Reply, Resource, Source, Subscribers, Turn,
+    actor, path,
 };
 use aethereal_data::{ActorId, Bound};
 use aethereal_window::{Probed, SubscribeProbes, Window, WindowId};
@@ -62,26 +63,6 @@ use std::collections::HashMap;
 use text::Texts;
 use walk::Walk;
 use watching::Watch;
-
-/// The renderer, the one actor that touches the GPU. Actors ask it through [`Rendering`].
-#[derive(Bound)]
-pub struct State {
-    gpu: Handle<Gpu>,
-    kept: Handle<Kept>,
-    front: Handle<Front>,
-    presenting: Handle<Controller<Present>>,
-    mapping: Handle<Controller<Mapping>>,
-    /// Held so the chassis's word of what it mapped is brought here; nothing opens it.
-    mapped: Handle<Source<Mapped>>,
-    /// Held so the chassis's word of each window it opened or closed while the program runs is brought here; nothing
-    /// opens it.
-    surfaced: Handle<Source<Surfaced>>,
-    owed: Owed,
-    /// Who is sent each frame's statistics, and what is counted for them meanwhile (ADR-0053).
-    watch: Watch,
-    /// Who is sent the GPU's time over each frame's passes (ADR-0053).
-    timed: Subscribers<(GpuTimes,)>,
-}
 
 use frames::{Last, Windowed, walk_in};
 #[cfg(test)]
@@ -125,7 +106,7 @@ pub struct RendererConfig {
 /// it draws to, in the order its chassis opened them, with the GPU memory they hold, `windows_memory`, and its fonts,
 /// texts, and texts placed, with their atlas. What holds GPU memory is weighed as it is made, made again, and released
 /// (ADR-0053).
-struct Kept {
+pub struct Kept {
     ids: Ids,
     makers: Makers,
     meshes: Weighed<Mesh>,

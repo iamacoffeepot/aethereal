@@ -1,4 +1,5 @@
-//! No two kinds with no type parameters share a name across the workspace's programs (ADR-0006).
+//! No two kinds with no type parameters share a name across the workspace's programs, and no kind's layout hangs on a
+//! feature (ADR-0006).
 //!
 //! Checked in xtask's suite, which every selection runs ([`crate::affected::select::WORKSPACE_SCANNERS`]), since a
 //! change to any package can add the second kind.
@@ -9,11 +10,19 @@
 //! program is built from. Test code (`#[cfg(test)]` modules and items) is left out, as are examples and test fixtures,
 //! which are programs of their own. A kind declared by a macro's expansion, or by a hand-written `impl Kind`, is not
 //! seen: the latter is keyed by its id.
+//!
+//! The walk reads every module whatever `#[cfg]` it is behind, but tests', so two structs that declare one name in
+//! modules a feature picks between, such as a `host` root and a guest's stand-in for it, are two kinds that share it.
+//!
+//! A kind's id is its name and its layout, so a type whose layout is data, one that derives `Plain` or `Bound` or
+//! declares a `#[kind]`, has the one layout in every build: no field or variant of it is behind a `#[cfg]` or a
+//! `#[cfg_attr]`. What a feature keeps out of a build is a whole item that is no kind: a derive such as `Bootstrap`, a
+//! handler, or a resource a `Handle` holds, whose layout is its ticket whatever it holds.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use syn::{Attribute, Expr, ExprLit, Generics, Item, Lit, LitStr, Meta};
+use syn::{Attribute, Expr, ExprLit, Fields, Generics, Item, ItemEnum, ItemStruct, Lit, LitStr, Meta};
 
 #[test]
 fn no_two_kinds_without_parameters_share_a_name() {
@@ -34,6 +43,27 @@ fn no_two_kinds_without_parameters_share_a_name() {
         .collect();
     assert!(!declared.is_empty(), "the workspace declares kinds");
     assert!(shared.is_empty(), "kinds that share a name:\n{}", shared.join("\n"));
+}
+
+#[test]
+fn no_field_or_variant_of_a_kind_hangs_on_a_feature() {
+    // Catches a field or variant of a kind's type kept out of some builds: the kind's layout, and so its id, would differ
+    // between them, and a guest built without the feature would name a kind its host never spawned.
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut gated = Vec::new();
+    let mut seen = 0_usize;
+    for root in crate_roots(&workspace) {
+        for (declared, place) in declared_under(&root, &workspace) {
+            if !declared.is_data() {
+                continue;
+            }
+            seen += 1;
+            gated.extend(declared.gated().into_iter().map(|member| format!("{place}: {member}")));
+        }
+    }
+
+    assert!(seen > 0, "the workspace declares kinds");
+    assert!(gated.is_empty(), "fields or variants of kinds behind a `cfg`:\n{}", gated.join("\n"));
 }
 
 /// The root file of every library and binary of the workspace's members.
@@ -72,13 +102,118 @@ struct Pending {
     file: PathBuf,
 }
 
+/// A struct or enum declared outside test code.
+enum Declared {
+    Struct(ItemStruct),
+    Enum(ItemEnum),
+}
+
+impl Declared {
+    /// Its attributes.
+    fn attrs(&self) -> &[Attribute] {
+        match self {
+            Self::Struct(declared) => &declared.attrs,
+            Self::Enum(declared) => &declared.attrs,
+        }
+    }
+
+    /// Its parameters.
+    const fn generics(&self) -> &Generics {
+        match self {
+            Self::Struct(declared) => &declared.generics,
+            Self::Enum(declared) => &declared.generics,
+        }
+    }
+
+    /// Its name.
+    const fn ident(&self) -> &syn::Ident {
+        match self {
+            Self::Struct(declared) => &declared.ident,
+            Self::Enum(declared) => &declared.ident,
+        }
+    }
+
+    /// Whether its layout is data: it derives `Plain` or `Bound`, in every build or in some, or declares a kind.
+    fn is_data(&self) -> bool {
+        self.attrs().iter().any(|attr| {
+            let path = attr.path();
+            let is_derive = path.is_ident("derive") || path.is_ident("cfg_attr");
+            let Meta::List(list) = &attr.meta else {
+                return path.is_ident("kind");
+            };
+            let idents = idents_of(&list.tokens);
+            let derives_data = idents.iter().any(|ident| ident == "Plain" || ident == "Bound");
+            let derives = path.is_ident("derive") || idents.iter().any(|ident| ident == "derive");
+
+            path.is_ident("kind") || (is_derive && derives && derives_data)
+        })
+    }
+
+    /// Each field or variant of it behind a `#[cfg]` or a `#[cfg_attr]`, named for where it is.
+    fn gated(&self) -> Vec<String> {
+        let ident = self.ident();
+        let mut gated = Vec::new();
+        match self {
+            Self::Struct(declared) => gated.extend(gated_fields(&declared.fields, &ident.to_string())),
+            Self::Enum(declared) => {
+                for variant in &declared.variants {
+                    let at = format!("{ident}::{}", variant.ident);
+                    if is_gated(&variant.attrs) {
+                        gated.push(at.clone());
+                    }
+                    gated.extend(gated_fields(&variant.fields, &at));
+                }
+            }
+        }
+
+        gated
+    }
+}
+
+/// Each of `fields`, of what `at` names, behind a `#[cfg]` or a `#[cfg_attr]`, named for where it is.
+fn gated_fields(fields: &Fields, at: &str) -> Vec<String> {
+    fields
+        .iter()
+        .enumerate()
+        .filter(|(_, field)| is_gated(&field.attrs))
+        .map(|(index, field)| {
+            let name = field.ident.as_ref().map_or_else(|| index.to_string(), ToString::to_string);
+            format!("{at}.{name}")
+        })
+        .collect()
+}
+
+/// Whether `attrs` hold a `#[cfg]` or a `#[cfg_attr]`.
+fn is_gated(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr"))
+}
+
+/// Every word of `tokens`, written out: each identifier, however deep in its groups.
+fn idents_of(tokens: &impl ToString) -> Vec<String> {
+    tokens
+        .to_string()
+        .split(|character: char| !character.is_alphanumeric() && character != '_')
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Each kind with no parameters declared in the module tree of the crate whose root file is `root`, with where it is
 /// declared in `workspace`, outside test code.
 fn kinds_under(root: &Path, workspace: &Path) -> Vec<(String, String)> {
+    declared_under(root, workspace)
+        .into_iter()
+        .filter_map(|(declared, place)| kind_of(declared.attrs(), declared.generics(), declared.ident(), &place))
+        .collect()
+}
+
+/// Each struct and enum declared in the module tree of the crate whose root file is `root`, with the file it is
+/// declared in, in `workspace`, outside test code: in every module, whatever `#[cfg]` it is behind, but tests'.
+fn declared_under(root: &Path, workspace: &Path) -> Vec<(Declared, String)> {
     let mut found = Vec::new();
     let mut stack = vec![pending(root, own_directory(root))];
     while let Some(Pending { items, children, file }) = stack.pop() {
-        let place = file.strip_prefix(workspace).unwrap_or(&file).to_path_buf();
+        let place = file.strip_prefix(workspace).unwrap_or(&file).display().to_string();
         for item in items {
             match item {
                 Item::Mod(module) if is_test_only(&module.attrs) => {}
@@ -93,11 +228,11 @@ fn kinds_under(root: &Path, workspace: &Path) -> Vec<(String, String)> {
                     };
                     stack.push(next);
                 }
-                Item::Struct(declared) => {
-                    found.extend(kind_of(&declared.attrs, &declared.generics, &declared.ident, &place));
+                Item::Struct(declared) if !is_test_only(&declared.attrs) => {
+                    found.push((Declared::Struct(declared), place.clone()));
                 }
-                Item::Enum(declared) => {
-                    found.extend(kind_of(&declared.attrs, &declared.generics, &declared.ident, &place));
+                Item::Enum(declared) if !is_test_only(&declared.attrs) => {
+                    found.push((Declared::Enum(declared), place.clone()));
                 }
                 _ => {}
             }
@@ -158,14 +293,13 @@ fn module_file(children: &Path, name: &str, attrs: &[Attribute]) -> PathBuf {
 }
 
 /// The name a type declares with `#[kind(name = "…")]`, with where, when it has no parameters and is not test code.
-fn kind_of(attrs: &[Attribute], generics: &Generics, ident: &syn::Ident, file: &Path) -> Option<(String, String)> {
-    let skipped = is_test_only(attrs) || !generics.params.is_empty();
-    if skipped {
+fn kind_of(attrs: &[Attribute], generics: &Generics, ident: &syn::Ident, file: &str) -> Option<(String, String)> {
+    if !generics.params.is_empty() {
         return None;
     }
     let name = attrs.iter().filter(|attr| attr.path().is_ident("kind")).find_map(name_of)?;
 
-    Some((name.value(), format!("{} ({ident})", file.display())))
+    Some((name.value(), format!("{file} ({ident})")))
 }
 
 /// The name literal of a `#[kind(name = "…")]`.

@@ -22,6 +22,7 @@ pub use front::{Front, Fronting, Present};
 
 use crate::Gpu;
 use crate::shape::ColourFormat;
+pub use crate::state::Surfaced;
 use aethereal_data::Plain;
 use aethereal_window::WindowId;
 pub(crate) use front::Handing;
@@ -33,22 +34,6 @@ use std::mem;
 pub struct WindowFormat {
     pub window: WindowId,
     pub format: ColourFormat,
-}
-
-/// What the chassis tells the render root of a window it opened or closed while the program runs, through the render
-/// root's source, between steps (ADR-0027).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.render.surfaced")]
-pub enum Surfaced {
-    /// The window's surface is made, in this format, and its slot added to the front.
-    Opened { window: WindowId, format: ColourFormat },
-    /// The window's surface is dropped, and its slot taken out of the front: the render root drops its main frame.
-    Closed { window: WindowId },
-    /// The window is shown again, at a size, and will be handed frames to draw.
-    Shown { window: WindowId },
-    /// The window is hidden, minimised, covered whole, or of no size: it is handed no frame, and frame reads of it are
-    /// refused `Unshown` until it is shown again.
-    Hidden { window: WindowId },
 }
 
 /// A window's surface, as its chassis keeps it: configured in the format of its own, at the size its window was last

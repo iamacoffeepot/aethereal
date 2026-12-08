@@ -1,7 +1,7 @@
 //! The worker of `engine_stats`, `EngineStatsTool`, which reads the engine's figures as the step began.
 
-use super::{BacklogFigure, EngineFigures, GuestFigure, Meter, ProcessMemory, ReadEngineStats};
-use crate::logs::spoken_name;
+use super::logs::spoken_name;
+use crate::{BacklogFigure, EngineFigures, GuestFigure, Meter, ProcessMemory, ReadEngineStats};
 use crate::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
 use aethereal_actor::{
     ActorRef, Against, Anywhere, EngineStats, Fault, Figures, LARGEST, Process, ProtocolRef, Turn, actor,

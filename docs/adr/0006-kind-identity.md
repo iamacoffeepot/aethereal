@@ -119,6 +119,8 @@ A link to content (`Shape::Link`, ADR-0003, ADR-0063) has the tag `15`, then the
 
 Whether a struct's or a variant's fields are named or unnamed is a matter of names, and does not appear.
 
+**A kind has one layout in every build of its crate.** Its layout is part of its id, and a guest built without a feature names the kind of the host built with it: a root it lists in its `depends`, a kind it sends. So no field or variant of a type that derives `Plain` or `Bound`, or declares a `#[kind]`, is behind a `#[cfg]` or a `#[cfg_attr]`, and no two types, each behind a feature, declare one name. An actor's state is such a type. What a feature keeps out of a build is a whole item that is no kind: a derive such as `Bootstrap`, a handler that calls what only a host has, or a resource an actor holds in a `Handle`, whose layout is its ticket whatever it holds. A build without the feature stands in for such a resource with a type it never makes. `xtask`'s suite reads every declaration in the workspace and fails on a gated field or variant, and on a name declared twice.
+
 **A kind id is the hash of the name's UTF-8 bytes followed by the layout hash of its schema,** eight bytes little-endian.
 
 A layout hash is built from its children's hashes for one reason: it costs one step per node in both forms of a schema. A `Shape` is walked as the tree it is. A `SchemaNodes` shares equal shapes between parents, and is hashed node by node in the order it is stored, without unfolding the sharing, so a received schema cannot make the engine do work out of proportion to its size.

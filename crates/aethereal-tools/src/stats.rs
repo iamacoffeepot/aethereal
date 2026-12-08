@@ -1,4 +1,6 @@
-//! What the engine's own tool `engine_stats` takes and answers: plain data, named by a program that calls it.
+//! The engine's own tool `engine_stats`, which reads the engine's memory against its limits, and the largest guests
+//! and longest backlogs by path (ADR-0053). What it takes and answers is plain data; the worker that serves it is the
+//! `host` feature's.
 
 use crate::ToolSpec;
 use aethereal_data::{Plain, Str};

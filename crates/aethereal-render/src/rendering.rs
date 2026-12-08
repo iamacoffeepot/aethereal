@@ -5,14 +5,13 @@ use crate::dispatch::{CreateDispatch, DispatchId, Dispatched};
 use crate::draw_list::DrawList;
 use crate::effect::{CreateEffect, Effected};
 use crate::frame::{CreateFrame, FrameId, Framed, ShapeOf, Shaped};
-#[cfg(feature = "host")]
-use crate::host::renderer::State;
 use crate::instances::{CreateInstances, Instanced, InstancesId, WriteInstances};
 use crate::mark::{CreateMark, Marked};
 use crate::mesh::{CreateMesh, MeshId, Meshed};
 use crate::placement::{Place, Placed, PlacementId};
 use crate::program::{CreateProgram, ProgramId, Programmed};
 use crate::readback::{Pixels, ReadBack, ReadStorage, StorageContents};
+use crate::state::State;
 use crate::stats::{
     DescribeGpu, GpuDescribed, SubscribeFrameStats, SubscribeGpuTimes, UnsubscribeFrameStats, UnsubscribeGpuTimes,
 };
@@ -31,7 +30,6 @@ use aethereal_data::{Bound, Plain};
 #[derive(Bound)]
 #[kind(name = "aether.render")]
 pub struct Renderer {
-    #[cfg(feature = "host")]
     pub(crate) state: State,
 }
 

@@ -1,11 +1,9 @@
-//! What the peer driver's actors tell and ask each other, and what a UI subscribes to (ADR-0070).
+//! What the peer driver's actors tell and ask each other (ADR-0070).
 
-use crate::{Refusal, Token};
-use aethereal_acp::protocol::{AuthMethod, SessionUpdate};
-use aethereal_actor::{ProtocolRef, protocol};
+use crate::Token;
 use aethereal_bloomery_journal::{ErasedRef, Seq};
 use aethereal_bloomery_llm::{SessionId, UserPrompted};
-use aethereal_data::{Bound, Plain, Str};
+use aethereal_data::{Plain, Str};
 
 /// How a run a tool call requested ended, as its terminal entry, at `at`, says.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -67,43 +65,6 @@ pub enum McpListening {
     /// It serves nothing, as `detail` says.
     Refused { detail: Str },
 }
-
-/// Tell `listener` what the session `session`'s agent says as it runs, outside the journal: asked of the root, which
-/// watches the listener and forgets it once it ends. The session need not be opened yet: a subscriber that chooses its
-/// session's id itself subscribes before it asks for the session, and hears its agent from its first word.
-#[derive(Debug, Clone, PartialEq, Eq, Bound)]
-#[kind(name = "bloomery.acp.subscribe_stream")]
-pub struct SubscribeStream {
-    pub session: SessionId,
-    pub listener: ProtocolRef<AcpStreamEvents>,
-}
-
-/// One thing a session's agent said as it ran, told to its subscribers and never journaled (ADR-0069 §6).
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.acp.stream_event")]
-pub struct AcpStreamEvent {
-    pub session: SessionId,
-    pub event: StreamEvent,
-}
-
-/// What a session's agent said.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.acp.stream")]
-pub enum StreamEvent {
-    /// An update of its turn: a chunk of its message or its thought, a tool call, its plan.
-    Update(SessionUpdate),
-    /// A line of its stderr.
-    StderrLine(Str),
-    /// It refused a session until it is logged in, through one of `methods`: a UI offers a sign-in.
-    AuthRequired { methods: Vec<AuthMethod>, detail: Str },
-    /// It asked permission to run the call `tool_call_id` of `tool` and was refused, as `refusal` says: the call does
-    /// not run, and a UI says why. `tool` is the call's programmatic name, or its title when the agent gave none.
-    PermissionDenied { tool_call_id: Option<Str>, tool: Str, refusal: Refusal },
-}
-
-/// What a subscriber of a session's stream takes: each [`AcpStreamEvent`].
-#[protocol(AcpStreamEvent)]
-pub struct AcpStreamEvents;
 
 /// Why the peer driver stopped: a session it was told to run a prompt of is not one it tracks.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]

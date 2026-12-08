@@ -4,7 +4,8 @@
 use super::{AcpSession, Attachment, Fetching, Link, Linking, Turning};
 use crate::Verdict;
 use crate::lane::Commit;
-use crate::mail::{AcpStreamEvent, RunPrompt, StreamEvent};
+use crate::mail::RunPrompt;
+use crate::stream::{AcpStreamEvent, StreamEvent};
 use aethereal_acp::protocol::{
     AcpStopReason, CancelParams, PermissionRequest, PromptContent, PromptParams, Prompted, SessionUpdate,
 };
