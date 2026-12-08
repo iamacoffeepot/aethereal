@@ -16,7 +16,7 @@
 //! What a tool is, its [`ToolSpec`], is plain data the crate builds with no feature: a tool's name, what it does, and
 //! the types it takes and answers. Without its default `host` feature the crate is that alone, `no_std` over
 //! `aethereal-data`, with the engine's own tools' inputs and outputs, so a program that only calls tools, such as a
-//! Mobius module, names them from the crate that owns them. Every worker, holder, and command line is `host`'s.
+//! Bloomery module, names them from the crate that owns them. Every worker, holder, and command line is `host`'s.
 
 #![cfg_attr(not(feature = "host"), no_std)]
 

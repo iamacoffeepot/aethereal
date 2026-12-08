@@ -1,0 +1,41 @@
+[package]
+name = "aethereal-bloomery-llm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Bloomery LLM sessions: the uniform provider contract, program tools bound to typed session slots, their schema and slot codec, and the dataflow scheduler of tool calls (ADR-0069)"
+
+[dependencies]
+# Tool schemas and arguments are JSON over a program's described kinds (ADR-0007, ADR-0069 §4).
+aethereal-data = { path = "../aethereal-data", features = ["json"] }
+# The ledger's vocabulary alone: references, kind schemas, and batches, without the actor runtime (ADR-0063).
+aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", default-features = false }
+# Program references and manifests, without the driver (ADR-0064).
+aethereal-bloomery-program = { path = "../aethereal-bloomery-program", default-features = false }
+# The outbound HTTPS auth descriptor a provider turn names its secret by, as the effect's contract alone (ADR-0067).
+aethereal-bloomery-effects = { path = "../aethereal-bloomery-effects", default-features = false }
+# The view and reactor vocabulary alone, without the host that runs them: the session's view and reactor are guests
+# (ADR-0065).
+aethereal-bloomery-reactor = { path = "../aethereal-bloomery-reactor", default-features = false }
+
+[dev-dependencies]
+# The sessions end to end: the journal over its in-memory vault, the driver running the provider and tool programs,
+# the reactors' root running the session's view and reactor, and the trees the tools edit, on a harness's engine.
+aethereal-actor = { path = "../aethereal-actor" }
+# The Anthropic provider end to end: the outbound HTTPS effect's handler over the HTTP client, `Tcp`, and `Tls`, its
+# connections carried over wires whose server the test plays with scripted records, its secret lent from a store in
+# memory (ADR-0036, ADR-0066, ADR-0067).
+aethereal-http = { path = "../aethereal-http" }
+aethereal-bloomery-effects = { path = "../aethereal-bloomery-effects", features = ["https"] }
+aethereal-secrets = { path = "../aethereal-secrets", features = ["memory"] }
+aethereal-tcp = { path = "../aethereal-tcp" }
+aethereal-tls = { path = "../aethereal-tls", features = ["scripted"] }
+aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", features = ["memory"] }
+aethereal-bloomery-program = { path = "../aethereal-bloomery-program" }
+aethereal-bloomery-reactor = { path = "../aethereal-bloomery-reactor" }
+aethereal-bloomery-tree = { path = "../aethereal-bloomery-tree" }
+aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
+
+[lints]
+workspace = true

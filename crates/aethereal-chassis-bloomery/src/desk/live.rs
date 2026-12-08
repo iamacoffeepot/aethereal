@@ -1,4 +1,4 @@
-//! Live Mobius wiring for [`Desk`]: appends [`DeskRequested`] into `Journal`, listens for journal advances, queries
+//! Live runtime wiring for [`Desk`]: appends [`DeskRequested`] into `Journal`, listens for journal advances, queries
 //! [`GenesisView`] and [`SessionView`] through `Reactors`, and subscribes to live [`AcpStreamEvent`]s from
 //! `AcpSessions`.
 //!
@@ -14,21 +14,21 @@
 use super::{Desk, Moment, Reported, ToolStatus};
 use aethereal_acp::protocol::{AuthMethod, SessionUpdate};
 use aethereal_actor::{Answered, Beginning, Fault, Level, Turn, path};
+use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvent, AcpStreamEvents, StreamEvent, SubscribeStream};
+use aethereal_bloomery_journal::{
+    Append, Appended, Batch, Blob, Cause, GetHead, HeadIs, Journal, Listen, Seq, Stage as StageArtifact, StagePayload,
+    Staged,
+};
+use aethereal_bloomery_llm::{
+    IdError, MediaRef, MediaType, Role, SessionAnswer, SessionId, SessionQuery, SessionState, SessionStatus,
+    SessionView,
+};
+use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried};
 use aethereal_bloomery_views::{
     DeskId, DeskLife, DeskRequested, DeskSession, DeskSessions, GenesisQuery, GenesisSnapshot, GenesisView,
     format_attachment_badge,
 };
 use aethereal_data::{Budget, Plain, Str, from_bytes, text, to_bytes};
-use aethereal_mobius_acp::{AcpSessions, AcpStreamEvent, AcpStreamEvents, StreamEvent, SubscribeStream};
-use aethereal_mobius_journal::{
-    Append, Appended, Batch, Blob, Cause, GetHead, HeadIs, Journal, Listen, Seq, Stage as StageArtifact, StagePayload,
-    Staged,
-};
-use aethereal_mobius_llm::{
-    IdError, MediaRef, MediaType, Role, SessionAnswer, SessionId, SessionQuery, SessionState, SessionStatus,
-    SessionView,
-};
-use aethereal_mobius_reactor::{QueryView, Reactors, View, ViewQueried};
 use aethereal_render::{CAPTURE_WAIT_NANOS, Capture};
 use aethereal_tools::{CallTool, Called, Caller, Sheets, Subscribe as SubscribeTools, ToolSpec as _, Tools};
 use aethereal_window::WindowId;
@@ -69,7 +69,7 @@ pub struct DeskHead;
 #[kind(name = "bloomery.desk.append")]
 pub struct DeskAppend;
 
-/// Context kept while querying a Mobius view through `Reactors`.
+/// Context kept while querying a view through `Reactors`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.desk.query")]
 pub enum DeskQuery {
@@ -153,7 +153,7 @@ impl SessionLink {
     }
 }
 
-/// Live Mobius connection state kept inside [`Desk`] (preserved across hot-reloads).
+/// Live runtime connection state kept inside [`Desk`] (preserved across hot-reloads).
 #[derive(Debug, Clone, PartialEq, Default, Plain)]
 #[kind(name = "bloomery.desk.link")]
 pub struct DeskLink {
@@ -172,7 +172,7 @@ pub struct DeskLink {
 impl Desk {
     /// Subscribes to `Journal` advances, and asks [`GenesisView`] for `desk`'s sessions on startup to pick up its
     /// latest.
-    pub(super) fn connect_mobius(desk: &DeskId, turn: &mut Beginning<'_, Self>) -> Result<(), Fault> {
+    pub(super) fn connect_runtime(desk: &DeskId, turn: &mut Beginning<'_, Self>) -> Result<(), Fault> {
         turn.to(path::<Journal>(())).send(&Listen)?;
         turn.to(path::<Tools>(())).send(&SubscribeTools)?;
         if let Ok(query_bytes) = to_bytes(&GenesisQuery::ForDesk(desk.clone()))

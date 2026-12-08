@@ -6,9 +6,9 @@
 
 extern crate alloc;
 
+use aethereal_bloomery_llm::{ContentBlock, LlmTurnInput, LlmTurnResult, Message, Role, StopReason, ToolName};
+use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Pure};
 use aethereal_data::{Budget, Json, Str, text};
-use aethereal_mobius_llm::{ContentBlock, LlmTurnInput, LlmTurnResult, Message, Role, StopReason, ToolName};
-use aethereal_mobius_program::{Env, FaultError, Program, ProgramName, Pure};
 use alloc::vec;
 
 /// The file every scripted prompt reads, then writes.
@@ -61,8 +61,8 @@ fn call(id: Str, name: &'static str, arguments: &'static str) -> Result<ContentB
 }
 
 #[cfg(feature = "bundle")]
-aethereal_mobius_program::bundle!(
-    aethereal_mobius_tree::programs::ReadFile,
-    aethereal_mobius_tree::programs::EditFile,
+aethereal_bloomery_program::bundle!(
+    aethereal_bloomery_tree::programs::ReadFile,
+    aethereal_bloomery_tree::programs::EditFile,
     Scripted
 );

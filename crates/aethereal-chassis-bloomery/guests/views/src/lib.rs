@@ -1,4 +1,4 @@
-//! Bloomery's genesis vocabulary and Mobius views bundle: [`Release`], [`ReleaseVersion`], [`DeskRequested`],
+//! Bloomery's genesis vocabulary and views bundle: [`Release`], [`ReleaseVersion`], [`DeskRequested`],
 //! [`GenesisView`], and `SessionView` (ADR-0065, ADR-0069).
 
 #![no_std]
@@ -22,4 +22,4 @@ pub use version::{ReleaseVersion, VersionError};
 pub use view::{GenesisQuery, GenesisSnapshot, GenesisView};
 
 #[cfg(feature = "bundle")]
-aethereal_mobius_reactor::views!(aethereal_mobius_llm::SessionView, GenesisView);
+aethereal_bloomery_reactor::views!(aethereal_bloomery_llm::SessionView, GenesisView);

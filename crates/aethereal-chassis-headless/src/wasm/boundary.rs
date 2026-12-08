@@ -3,8 +3,8 @@
 //! its fuel, its failures told apart (ADR-0064, §5, ADR-0065, §5).
 
 use super::module::{ALLOC, MEMORY};
+use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
 use aethereal_data::{Budget, Plain, Str, from_bytes, text, to_bytes};
-use aethereal_mobius_journal::framing::BYTES_PER_WRITTEN;
 use wasmtime::{Engine, Instance, Memory, Module, ResourceLimiter, Store, Trap, TypedFunc, WasmResults};
 
 /// An instance's store's own state: the bound its memory grows to, and whether a growth past it was refused.

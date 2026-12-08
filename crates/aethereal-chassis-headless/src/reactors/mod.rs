@@ -16,7 +16,7 @@ pub use view::WasmViewExecutor;
 use crate::wasm::worker_stack;
 use crate::{Headless, WorkerStack};
 use aethereal_actor::Service;
-use aethereal_mobius_reactor::{ReactorExecutor, ReactorSettings, Reactors, ViewExecutor, ViewSnapshotStore};
+use aethereal_bloomery_reactor::{ReactorExecutor, ReactorSettings, Reactors, ViewExecutor, ViewSnapshotStore};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Serves, Unbuilt};
 use std::sync::Arc;
 

@@ -1,0 +1,33 @@
+[package]
+name = "aethereal-bloomery-acp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Bloomery LLM sessions driven by an external agent over the Agent Client Protocol: the peer session driver, which serves each session's tools to its agent in a scope of the shared MCP root, on a loopback stack, and runs them as programs (ADR-0069, ADR-0070)"
+
+[dependencies]
+# The agent's connection, opened through the ACP capability by a trusted profile's name (ADR-0070).
+aethereal-acp = { path = "../aethereal-acp" }
+aethereal-actor = { path = "../aethereal-actor" }
+# A call's arguments are read as JSON, and a prompt's images written in Base64 (ADR-0007, ADR-0038).
+aethereal-data = { path = "../aethereal-data", features = ["json"] }
+# The tools' port: a stack of the HTTP capability, on the loopback (ADR-0035).
+aethereal-http = { path = "../aethereal-http" }
+# The shared MCP root, which serves each session's tools from its scope, and its routes, the stack's last layer
+# (ADR-0037).
+aethereal-mcp = { path = "../aethereal-mcp" }
+# The session's vocabulary, its tool codec, and its builder (ADR-0069).
+aethereal-bloomery-llm = { path = "../aethereal-bloomery-llm" }
+# The ledger the sessions are read from and recorded in (ADR-0063).
+aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal" }
+# The driver's requests and runs, and the bundles' manifests it describes (ADR-0064).
+aethereal-bloomery-program = { path = "../aethereal-bloomery-program" }
+# The stack bootstraps itself from its settings on every host (ADR-0029).
+aethereal-substrate = { path = "../aethereal-substrate" }
+aethereal-tcp = { path = "../aethereal-tcp" }
+# The scope each session's tools are offered in, their sheets, and the calls of them a worker answers (ADR-0037).
+aethereal-tools = { path = "../aethereal-tools" }
+
+[lints]
+workspace = true

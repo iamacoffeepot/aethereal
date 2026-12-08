@@ -3,10 +3,10 @@
 
 use super::bundle::{RESUME, START, WHAT};
 use crate::wasm::{Boundary, Halt, HaltReason};
-use aethereal_data::{Plain, Str};
-use aethereal_mobius_program::{
+use aethereal_bloomery_program::{
     ExecutionLimits, ExecutionStep, FaultReason, ResumeInput, Step, Suspended, SuspendedRun,
 };
+use aethereal_data::{Plain, Str};
 use wasmtime::{Engine, Module, TypedFunc};
 
 /// Which export a step calls.

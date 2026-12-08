@@ -19,7 +19,7 @@
 mod backdrop;
 mod desk;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod mobius;
+pub mod runtime;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 

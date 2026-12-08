@@ -26,13 +26,13 @@ pub use tool_group::{Reported, ToolGroup, ToolStatus};
 use aethereal_actor::{
     Answered, Anywhere, Beginning, Fault, Portability, Portable, TakeOverError, Tick, Turn, Upgrade, Upgrades, actor,
 };
+use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvent};
+use aethereal_bloomery_journal::{Advanced, Appended, HeadIs, Journal, Staged};
+use aethereal_bloomery_reactor::{Reactors, ViewQueried};
 use aethereal_data::{Bound, text};
 use aethereal_lattice::icons::Icon;
 use aethereal_lattice::palette::{Ink, Opacity, Palette, Surface, Theme};
 use aethereal_math::Vec2;
-use aethereal_mobius_acp::{AcpSessions, AcpStreamEvent};
-use aethereal_mobius_journal::{Advanced, Appended, HeadIs, Journal, Staged};
-use aethereal_mobius_reactor::{Reactors, ViewQueried};
 use aethereal_render::frame::Frame;
 use aethereal_render::pass::Interface;
 use aethereal_render::text::Colour;
@@ -1089,7 +1089,7 @@ impl Desk {
             link: DeskLink::default(),
         };
         desk.focus_line();
-        Self::connect_mobius(&desk.id, turn)?;
+        Self::connect_runtime(&desk.id, turn)?;
 
         Ok(desk)
     }

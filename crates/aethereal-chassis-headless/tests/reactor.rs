@@ -5,6 +5,20 @@
 #![allow(clippy::disallowed_methods, reason = "a test reads the bundles it runs and lays out its directory")]
 
 use aethereal_actor::{ActorRef, Answered, Table};
+use aethereal_bloomery_effects::lifecycle::Booted;
+use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
+use aethereal_bloomery_journal::{
+    Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, GetHead, Head, HeadIs, Journal, JournalSettings,
+    Journaled, ReadEntries, Ref, Seq, Symbol,
+};
+use aethereal_bloomery_program::{Driver, DriverSettings, Requested, Transition, decode};
+use aethereal_bloomery_reactor::section::{reactor, view};
+use aethereal_bloomery_reactor::{
+    DeclaredReactor, DeclaredView, DescribeReactorBundle, DescribeViewBundle, QueryView, REACTOR_SECTION_NAME, Reactor,
+    ReactorAdvanced, ReactorBundleDescribed, ReactorBundleManifest, ReactorFault, ReactorFaultReason, ReactorManifest,
+    ReactorName, ReactorRef, ReactorSet, ReactorSettings, Reactors, VIEW_SECTION_NAME, View, ViewBundleDescribed,
+    ViewBundleManifest, ViewFault, ViewFaultReason, ViewManifest, ViewName, ViewQueried, ViewRef, ViewRunner,
+};
 use aethereal_chassis_headless::Headless;
 use aethereal_data::{Bare, Budget, Decode, Encode, Kind, KindId, KindKey, Reader, Writer, from_bytes, to_bytes};
 use aethereal_guest_reactor::{
@@ -14,20 +28,6 @@ use aethereal_guest_reactor::{
 use aethereal_guest_view::{
     Bump, HOARD_BYTES, Hoarding, LEDGER, Ledger, Panicking, Poke, Scale, Scaled, ScaledSum, Shattering, Spinning,
     Summarized, Summary, Total, Totalled,
-};
-use aethereal_mobius_effects::lifecycle::Booted;
-use aethereal_mobius_journal::framing::BYTES_PER_WRITTEN;
-use aethereal_mobius_journal::{
-    Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, GetHead, Head, HeadIs, Journal, JournalSettings,
-    Journaled, ReadEntries, Ref, Seq, Symbol,
-};
-use aethereal_mobius_program::{Driver, DriverSettings, Requested, Transition, decode};
-use aethereal_mobius_reactor::section::{reactor, view};
-use aethereal_mobius_reactor::{
-    DeclaredReactor, DeclaredView, DescribeReactorBundle, DescribeViewBundle, QueryView, REACTOR_SECTION_NAME, Reactor,
-    ReactorAdvanced, ReactorBundleDescribed, ReactorBundleManifest, ReactorFault, ReactorFaultReason, ReactorManifest,
-    ReactorName, ReactorRef, ReactorSet, ReactorSettings, Reactors, VIEW_SECTION_NAME, View, ViewBundleDescribed,
-    ViewBundleManifest, ViewFault, ViewFaultReason, ViewManifest, ViewName, ViewQueried, ViewRef, ViewRunner,
 };
 use aethereal_substrate::Host;
 use aethereal_substrate::harness::{Harness, Steps, Unheard};
@@ -42,7 +42,7 @@ struct Dir(PathBuf);
 impl Dir {
     /// An empty directory for `test`.
     fn new(test: &str) -> Self {
-        let root = env::temp_dir().join(format!("aethereal-mobius-reactor-{}-{test}", process::id()));
+        let root = env::temp_dir().join(format!("aethereal-bloomery-reactor-{}-{test}", process::id()));
         let _ = fs::remove_dir_all(&root);
 
         Self(root)
@@ -180,7 +180,7 @@ fn keep(harness: &mut Harness<Headless>, wasm: Vec<u8>) -> Result<Ref<Blob>, Unh
 #[derive(Default)]
 struct Deployment {
     views: Vec<(ViewName, Vec<u8>)>,
-    reactors: Vec<(ReactorName, Vec<u8>, Option<aethereal_mobius_journal::ErasedRef>)>,
+    reactors: Vec<(ReactorName, Vec<u8>, Option<aethereal_bloomery_journal::ErasedRef>)>,
 }
 
 impl Deployment {
@@ -201,7 +201,7 @@ impl Deployment {
         mut self,
         name: ReactorName,
         wasm: Vec<u8>,
-        config: aethereal_mobius_journal::ErasedRef,
+        config: aethereal_bloomery_journal::ErasedRef,
     ) -> Self {
         self.reactors.push((name, wasm, Some(config)));
         self
@@ -906,10 +906,10 @@ fn read_leb(bytes: &[u8], pos: &mut usize) -> usize {
     }
 }
 
-/// Rewrites the `mobius.reactors` custom section of a compiled `.wasm` module using `mutate`, for testing runtime
+/// Rewrites the `bloomery.reactors` custom section of a compiled `.wasm` module using `mutate`, for testing runtime
 /// enforcement against forged manifests.
 fn rewrite_reactor_manifest(wasm: &[u8], mutate: impl FnOnce(&mut ReactorBundleManifest)) -> Vec<u8> {
-    let Ok(mut manifest) = aethereal_mobius_reactor::read_reactor_manifest(wasm) else {
+    let Ok(mut manifest) = aethereal_bloomery_reactor::read_reactor_manifest(wasm) else {
         panic!("reactor manifest reads");
     };
     mutate(&mut manifest);
@@ -987,8 +987,8 @@ fn reactor_set_plan_validates_real_wasm_bundles_commits_atomically_and_rolls_bac
     // Catches `ReactorSetPlan` accepting torn real-WASM deployments (missing read views or unbudgeted cycles), failing
     // to extract `Request<P>` -> `Artifact<P::Result>` edges from compiled manifests, or failing to apply and roll back
     // atomically via `Head<ReactorSet>`.
+    use aethereal_bloomery_reactor::{EdgeKind, ReactorSetPlan, SetError, TopologyEdge, ViewFeedEdge, rollback_batch};
     use aethereal_guest_program::Doubled;
-    use aethereal_mobius_reactor::{EdgeKind, ReactorSetPlan, SetError, TopologyEdge, ViewFeedEdge, rollback_batch};
 
     let head = Head::<ReactorSet>::new(Symbol::new("reactors/active"));
 

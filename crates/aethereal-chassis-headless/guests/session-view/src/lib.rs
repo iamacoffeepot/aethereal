@@ -4,4 +4,4 @@
 #![no_std]
 
 #[cfg(feature = "bundle")]
-aethereal_mobius_reactor::views!(aethereal_mobius_llm::SessionView);
+aethereal_bloomery_reactor::views!(aethereal_bloomery_llm::SessionView);

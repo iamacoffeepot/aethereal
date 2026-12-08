@@ -4,9 +4,9 @@
 use super::{ChatMessage, ChatRole, DeskNode};
 use crate::tests::{Bench, desk_of, program, run, window_of};
 use aethereal_acp::protocol::SessionUpdate;
+use aethereal_bloomery_acp::{AcpStreamEvent, StreamEvent};
 use aethereal_bloomery_views::{DeskId, DeskSession};
 use aethereal_data::{Str, text};
-use aethereal_mobius_acp::{AcpStreamEvent, StreamEvent};
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_ui::Segment;
 use aethereal_window::{Button, Hearer, KeyEvent, Keyed, Over, Pointed, PointerEvent};

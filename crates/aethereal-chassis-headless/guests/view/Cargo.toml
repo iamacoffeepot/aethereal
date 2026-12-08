@@ -23,9 +23,9 @@ aethereal-data = { path = "../../../aethereal-data" }
 # The program whose results the ledger folds, for its kinds alone.
 aethereal-guest-program = { path = "../program", default-features = false }
 # The ledger's, the programs', and the views' vocabulary alone: a bundle builds without the actor runtime (ADR-0065).
-aethereal-mobius-journal = { path = "../../../aethereal-mobius-journal", default-features = false }
-aethereal-mobius-program = { path = "../../../aethereal-mobius-program", default-features = false }
-aethereal-mobius-reactor = { path = "../../../aethereal-mobius-reactor", default-features = false, features = ["guest"] }
+aethereal-bloomery-journal = { path = "../../../aethereal-bloomery-journal", default-features = false }
+aethereal-bloomery-program = { path = "../../../aethereal-bloomery-program", default-features = false }
+aethereal-bloomery-reactor = { path = "../../../aethereal-bloomery-reactor", default-features = false, features = ["guest"] }
 
 [lints.rust]
 # The second version of the views and reactors a test moves onto, set by the build that makes it: a cfg, not a

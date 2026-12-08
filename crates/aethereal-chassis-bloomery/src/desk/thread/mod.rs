@@ -5,8 +5,8 @@
 //! dropped, as does one that ends without a word after the session denied a call permission, naming the tools denied.
 
 use super::tool_group::{Reported, ToolGroup, ToolStatus};
+use aethereal_bloomery_llm::{ContentBlock, Message, Role};
 use aethereal_data::{Plain, Rope, Str, text};
-use aethereal_mobius_llm::{ContentBlock, Message, Role};
 use aethereal_ui::markdown::Document;
 
 #[cfg(test)]

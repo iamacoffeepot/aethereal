@@ -5,10 +5,10 @@
 use super::blobs::Blobs;
 use super::tables::{DATABASE, INLINE_BLOB_LIMIT_BYTES, LOCK, TABLES, head, plain, sql};
 use crate::blocking::Deliver;
-use aethereal_data::{Digest, KindId, KindKey, to_bytes};
-use aethereal_mobius_journal::{
+use aethereal_bloomery_journal::{
     Cause, Decision, Entry, JournalSync, Kept, KindSchema, Seq, StagedArtifact, StagedEvent, Unkept, framing,
 };
+use aethereal_data::{Digest, KindId, KindKey, to_bytes};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::HashSet;
 use std::fs::{self, File};

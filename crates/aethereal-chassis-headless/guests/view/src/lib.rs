@@ -9,11 +9,11 @@
 
 extern crate alloc;
 
+use aethereal_bloomery_journal::{Entry, Ref};
+use aethereal_bloomery_program::{FaultError, decode};
+use aethereal_bloomery_reactor::{Artifact, Event, OnFold, View, ViewEnv, ViewName, dispatch_fold};
 use aethereal_data::{Plain, text, to_bytes};
 use aethereal_guest_program::Doubled;
-use aethereal_mobius_journal::{Entry, Ref};
-use aethereal_mobius_program::{FaultError, decode};
-use aethereal_mobius_reactor::{Artifact, Event, OnFold, View, ViewEnv, ViewName, dispatch_fold};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::hint::black_box;
@@ -303,4 +303,4 @@ impl View for Shattering {
 }
 
 #[cfg(feature = "bundle")]
-aethereal_mobius_reactor::views!(Ledger, ScaledSum, Spinning, Hoarding, Panicking, Shattering);
+aethereal_bloomery_reactor::views!(Ledger, ScaledSum, Spinning, Hoarding, Panicking, Shattering);

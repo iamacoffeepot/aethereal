@@ -103,14 +103,14 @@ impl Bootstrap<Bench> for Renderer {
     }
 }
 
-impl Bootstrap<Bench> for aethereal_mobius_journal::Journal {
+impl Bootstrap<Bench> for aethereal_bloomery_journal::Journal {
     const SECTION: &'static str = "journal";
-    type Settings = aethereal_mobius_journal::JournalSettings;
+    type Settings = aethereal_bloomery_journal::JournalSettings;
     type Needs = ();
     type Provides = ();
 
     async fn bootstrap(
-        settings: aethereal_mobius_journal::JournalSettings,
+        settings: aethereal_bloomery_journal::JournalSettings,
         (): (),
         cx: &mut Bootstrapping<'_, Bench, Self>,
     ) -> Result<(), Unbuilt> {
@@ -120,14 +120,14 @@ impl Bootstrap<Bench> for aethereal_mobius_journal::Journal {
     }
 }
 
-impl Bootstrap<Bench> for aethereal_mobius_program::Driver {
+impl Bootstrap<Bench> for aethereal_bloomery_program::Driver {
     const SECTION: &'static str = "driver";
-    type Settings = aethereal_mobius_program::DriverSettings;
+    type Settings = aethereal_bloomery_program::DriverSettings;
     type Needs = ();
     type Provides = ();
 
     async fn bootstrap(
-        settings: aethereal_mobius_program::DriverSettings,
+        settings: aethereal_bloomery_program::DriverSettings,
         (): (),
         cx: &mut Bootstrapping<'_, Bench, Self>,
     ) -> Result<(), Unbuilt> {
@@ -138,14 +138,14 @@ impl Bootstrap<Bench> for aethereal_mobius_program::Driver {
     }
 }
 
-impl Bootstrap<Bench> for aethereal_mobius_reactor::Reactors {
+impl Bootstrap<Bench> for aethereal_bloomery_reactor::Reactors {
     const SECTION: &'static str = "reactors";
-    type Settings = aethereal_mobius_reactor::ReactorSettings;
+    type Settings = aethereal_bloomery_reactor::ReactorSettings;
     type Needs = ();
     type Provides = ();
 
     async fn bootstrap(
-        settings: aethereal_mobius_reactor::ReactorSettings,
+        settings: aethereal_bloomery_reactor::ReactorSettings,
         (): (),
         cx: &mut Bootstrapping<'_, Bench, Self>,
     ) -> Result<(), Unbuilt> {
@@ -173,14 +173,14 @@ impl Bootstrap<Bench> for aethereal_process::Processes {
     }
 }
 
-impl Bootstrap<Bench> for aethereal_mobius_acp::AcpSessions {
-    const SECTION: &'static str = "mobius_acp";
-    type Settings = aethereal_mobius_acp::AcpSessionsSettings;
+impl Bootstrap<Bench> for aethereal_bloomery_acp::AcpSessions {
+    const SECTION: &'static str = "bloomery_acp";
+    type Settings = aethereal_bloomery_acp::AcpSessionsSettings;
     type Needs = ();
     type Provides = ();
 
     async fn bootstrap(
-        settings: aethereal_mobius_acp::AcpSessionsSettings,
+        settings: aethereal_bloomery_acp::AcpSessionsSettings,
         (): (),
         cx: &mut Bootstrapping<'_, Bench, Self>,
     ) -> Result<(), Unbuilt> {
@@ -288,12 +288,12 @@ impl TestHost {
 /// Boots the native test host with `VoidBackdrop` and `Desk` laid out to `SURFACE`.
 pub fn program() -> Result<Harness<Bench>, Unheard> {
     use aethereal_acp::Acp;
+    use aethereal_bloomery_acp::AcpSessions;
+    use aethereal_bloomery_journal::memory::Memory;
+    use aethereal_bloomery_journal::{Journal, Vault};
+    use aethereal_bloomery_program::Driver;
+    use aethereal_bloomery_reactor::Reactors;
     use aethereal_mcp::Mcp;
-    use aethereal_mobius_acp::AcpSessions;
-    use aethereal_mobius_journal::memory::Memory;
-    use aethereal_mobius_journal::{Journal, Vault};
-    use aethereal_mobius_program::Driver;
-    use aethereal_mobius_reactor::Reactors;
     use aethereal_process::Processes;
     use aethereal_tools::Tools;
 

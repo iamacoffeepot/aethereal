@@ -12,7 +12,7 @@ pub use executor::WasmExecutor;
 use crate::wasm::worker_stack;
 use crate::{Headless, WorkerStack};
 use aethereal_actor::Service;
-use aethereal_mobius_program::{Driver, DriverSettings, Executor};
+use aethereal_bloomery_program::{Driver, DriverSettings, Executor};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Serves, Unbuilt};
 use std::sync::Arc;
 

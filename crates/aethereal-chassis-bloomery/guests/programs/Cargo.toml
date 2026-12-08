@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
-description = "Bloomery's genesis Mobius tools bundle: list_tree, read_file, edit_file, diff_trees, and the board's list_screens (ADR-0064, ADR-0068)"
+description = "Bloomery's genesis tools bundle: list_tree, read_file, edit_file, diff_trees, and the board's list_screens (ADR-0064, ADR-0068)"
 
 # Built by `aethereal-chassis-bloomery`'s build script for wasm32, apart from the workspace, which excludes it.
 
@@ -17,8 +17,8 @@ default = ["bundle"]
 bundle = []
 
 [dependencies]
-aethereal-mobius-effects = { path = "../../../aethereal-mobius-effects", default-features = false }
-aethereal-mobius-program = { path = "../../../aethereal-mobius-program", default-features = false, features = ["guest"] }
-aethereal-mobius-tree = { path = "../../../aethereal-mobius-tree", default-features = false, features = ["programs"] }
+aethereal-bloomery-effects = { path = "../../../aethereal-bloomery-effects", default-features = false }
+aethereal-bloomery-program = { path = "../../../aethereal-bloomery-program", default-features = false, features = ["guest"] }
+aethereal-bloomery-tree = { path = "../../../aethereal-bloomery-tree", default-features = false, features = ["programs"] }
 # The board's `list_screens` and what it answers, plain data built without the `board` feature (ADR-0059).
 aethereal-ui = { path = "../../../aethereal-ui" }

@@ -11,11 +11,11 @@ mod writer;
 use crate::Headless;
 use crate::blocking::{BlockingPool, Oneshot};
 use aethereal_actor::Service;
-use aethereal_data::{Digest, KindId};
-use aethereal_mobius_journal::{
+use aethereal_bloomery_journal::{
     Journal, JournalSettings, KindSchema, Seq, StagedArtifact, StagedEvent, Unkept, Vault, VaultAppending,
     VaultDescribing, VaultFetching, VaultKeeping, VaultOpening, VaultPaging, VaultTracing,
 };
+use aethereal_data::{Digest, KindId};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Serves, Unbuilt};
 use reader::{ReadWork, Reader};
 use std::future::Future;
@@ -67,14 +67,14 @@ impl JournalDirectory {
         let readers = {
             let (root, opened) = (root.clone(), Arc::clone(&opened));
             BlockingPool::with_state(
-                "aethereal-mobius-journal-reader",
+                "aethereal-bloomery-journal-reader",
                 READERS,
                 move || Reader::new(&root, Arc::clone(&opened)),
                 Reader::run,
             )
         };
         let writer = BlockingPool::with_state(
-            "aethereal-mobius-journal-writer",
+            "aethereal-bloomery-journal-writer",
             NonZeroUsize::MIN,
             move || Writer::new(root.clone(), sync, Arc::clone(&opened)),
             Writer::run,

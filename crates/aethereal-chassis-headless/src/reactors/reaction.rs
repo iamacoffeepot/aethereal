@@ -4,11 +4,11 @@
 
 use super::bundle::{REACT_RESUME, REACT_START, REACTOR, Reactors, compile_reactors};
 use crate::wasm::{Allocation, Boundary, Halt, HaltReason, Modules, Unstarted, engine, memory_bound, wasm_stack_bound};
-use aethereal_data::{Digest, Plain, Str, text};
-use aethereal_mobius_reactor::{
+use aethereal_bloomery_reactor::{
     CompiledReactorBundle, ReactionLimits, ReactorBundleCode, ReactorExecutionStep, ReactorExecutor,
     ReactorFaultReason, ReactorResume, ReactorSettings, ReactorStart, ReactorStep, SuspendedReaction, SuspendedReactor,
 };
+use aethereal_data::{Digest, Plain, Str, text};
 use std::num::NonZeroUsize;
 use wasmtime::{Engine, TypedFunc};
 

@@ -5,7 +5,7 @@
 
 ## Context
 
-With `aethereal-mobius-journal` (ADR-0063) and `aethereal-mobius-program` (ADR-0064) on `main`, the hub has an append-only ledger of typed events and content-addressed artifacts, plus an off-step WebAssembly `Driver` that executes `Requested` programs and records `Transition` / `Memoized` / `Fault` entries.
+With `aethereal-bloomery-journal` (ADR-0063) and `aethereal-bloomery-program` (ADR-0064) on `main`, the hub has an append-only ledger of typed events and content-addressed artifacts, plus an off-step WebAssembly `Driver` that executes `Requested` programs and records `Transition` / `Memoized` / `Fault` entries.
 
 Two capabilities are still missing to close the loop into a programmable, reactive system:
 
@@ -26,14 +26,14 @@ What is already decided and leaned on here:
 
 ## Decision
 
-**A new crate, `aethereal-mobius-reactor`, separates shared, long-lived *Views* from stateless, one-off *Reactors*. Both are authored as zero-import `#![no_std]` WebAssembly modules stored in `Journal` as `Ref<Blob>` and deployed via a `Head<ReactorSet>`. A dedicated singleton root actor (`Reactors`, separate from `Driver`) watches `Journal` and `Head<ReactorSet>`, spawns one lightweight native child actor (`ViewRunner`) per active view so queries and warm-and-swap upgrades scale across engine partitions, executes view folding and querying directly in place on each `ViewRunner`'s worker thread using a `Resource`-owned Wasmtime `ViewInstance` (opened from a `ViewBundleCode` compiled once on `Runner::Compute`), and runs each triggered reaction as its own instanced child actor (`Reaction`) directly on the engine's worker threads (with only one-time reactor bundle compilation on `Runner::Compute`).**
+**A new crate, `aethereal-bloomery-reactor`, separates shared, long-lived *Views* from stateless, one-off *Reactors*. Both are authored as zero-import `#![no_std]` WebAssembly modules stored in `Journal` as `Ref<Blob>` and deployed via a `Head<ReactorSet>`. A dedicated singleton root actor (`Reactors`, separate from `Driver`) watches `Journal` and `Head<ReactorSet>`, spawns one lightweight native child actor (`ViewRunner`) per active view so queries and warm-and-swap upgrades scale across engine partitions, executes view folding and querying directly in place on each `ViewRunner`'s worker thread using a `Resource`-owned Wasmtime `ViewInstance` (opened from a `ViewBundleCode` compiled once on `Runner::Compute`), and runs each triggered reaction as its own instanced child actor (`Reaction`) directly on the engine's worker threads (with only one-time reactor bundle compilation on `Runner::Compute`).**
 
 ### 1. Crate layout and single feature gate
 
-Mirroring `aethereal-mobius-journal` and `aethereal-mobius-program`:
+Mirroring `aethereal-bloomery-journal` and `aethereal-bloomery-program`:
 
-- **`aethereal-mobius-reactor` (`#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`):**
-  - **Core (always enabled, zero `aethereal-actor` dependency):** depends only on `aethereal-data`, `aethereal-mobius-journal` (`default-features = false`), and `aethereal-mobius-program` (`default-features = false`). Contains vocabulary and journal kinds, the pure `Cursors` fold, `View` and `Reactor` authoring traits, `ViewEnv` and `ReactorEnv`, single-threaded poll runners, wire codecs, `verify_reaction_output`, compile-time `mobius.views` / `mobius.reactors` section encoders + readers, and the `views!(...)` / `reactors!(...)` macros.
+- **`aethereal-bloomery-reactor` (`#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`):**
+  - **Core (always enabled, zero `aethereal-actor` dependency):** depends only on `aethereal-data`, `aethereal-bloomery-journal` (`default-features = false`), and `aethereal-bloomery-program` (`default-features = false`). Contains vocabulary and journal kinds, the pure `Cursors` fold, `View` and `Reactor` authoring traits, `ViewEnv` and `ReactorEnv`, single-threaded poll runners, wire codecs, `verify_reaction_output`, compile-time `bloomery.views` / `bloomery.reactors` section encoders + readers, and the `views!(...)` / `reactors!(...)` macros.
   - **Host (`host` feature, default-on on host; disabled in `.wasm` guests with `guest` feature):** isolated behind a single `#[cfg(feature = "host")] mod host;` + `pub use` in `src/lib.rs`. Contains `ViewExecutor` and `ReactorExecutor` traits, `ViewBundleCode` / `ViewInstance` / `ReactorBundleCode` / `SuspendedReaction` actor `Resource`s, `ReactorSettings`/`ReactorConfig`, `ViewRunner` and `Reaction` child actors, `Reactors` root actor, compute jobs, and actor mail.
 - **Native Wasmtime executors in `aethereal-chassis-headless`** (`cfg(not(target_arch = "wasm32"))`): implement `ViewExecutor`, `ReactorExecutor`, and `Bootstrap<Headless> for Reactors`, sharing Wasmtime compilation/limiter/LRU helpers with `src/driver/`.
 
@@ -47,14 +47,14 @@ pub struct ViewName(FixedStr<64>);
 pub struct ReactorName(FixedStr<64>);
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
-#[kind(name = "mobius.reactor.view_ref")]
+#[kind(name = "bloomery.reactor.view_ref")]
 pub struct ViewRef {
     pub bundle: Ref<Blob>,
     pub name: ViewName,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
-#[kind(name = "mobius.reactor.reactor_ref")]
+#[kind(name = "bloomery.reactor.reactor_ref")]
 pub struct ReactorRef {
     pub bundle: Ref<Blob>,
     pub name: ReactorName,
@@ -63,7 +63,7 @@ pub struct ReactorRef {
 
 /// Active deployment artifact pointed to by `Head<ReactorSet>` (default symbol `"reactors/active"`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
-#[kind(name = "mobius.reactor.set")]
+#[kind(name = "bloomery.reactor.set")]
 pub struct ReactorSet {
     pub views: BTreeMap<ViewName, ViewRef>,
     pub reactors: BTreeMap<ReactorName, ReactorRef>,
@@ -78,14 +78,14 @@ Journal events emitted by the host:
 ```rust
 /// Records that `reactor` finished reacting to `through`, committed atomically in the same `Batch` as its intents.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "mobius.reactor.advanced")]
+#[kind(name = "bloomery.reactor.advanced")]
 pub struct ReactorAdvanced {
     pub reactor: ReactorName,
     pub through: Seq,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "mobius.reactor.fault")]
+#[kind(name = "bloomery.reactor.fault")]
 pub struct ReactorFault {
     pub reactor: ReactorName,
     pub entry: Seq,
@@ -94,7 +94,7 @@ pub struct ReactorFault {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "mobius.reactor.fault_reason")]
+#[kind(name = "bloomery.reactor.fault_reason")]
 pub enum ReactorFaultReason {
     BundleMissing,
     BundleInvalid,
@@ -114,7 +114,7 @@ pub enum ReactorFaultReason {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "mobius.reactor.view_fault")]
+#[kind(name = "bloomery.reactor.view_fault")]
 pub struct ViewFault {
     pub view: ViewName,
     pub entry: Seq,
@@ -123,7 +123,7 @@ pub struct ViewFault {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "mobius.reactor.view_fault_reason")]
+#[kind(name = "bloomery.reactor.view_fault_reason")]
 pub enum ViewFaultReason {
     BundleMissing,
     BundleInvalid,
@@ -243,7 +243,7 @@ pub trait Reactor: Default {
 
 - **Typed dispatch:** A reactor implements `OnReaction<Item>` for each item of `Subscribes` and reacts through `dispatch_reaction`, with the delivery, ordering, and build-time exhaustiveness of a view's `OnFold` (§3).
 
-- **`ReactorEnv` wraps `aethereal_mobius_journal::Batch` directly:**
+- **`ReactorEnv` wraps `aethereal_bloomery_journal::Batch` directly:**
   - `env.read<K>(ref).await` / `env.read_all<K>(&refs).await` / `env.read_batch(batch).await` — lazy batched journal artifact reads (single kind or mixed-kind `ReadBatch` → `FetchedBatch` in one round-trip, typed and erased slots mixed; plain bytes already verified by `Journal`).
   - `env.read_erased(erased_ref).await` / `env.read_all_erased(&erased_refs).await` — the plain bytes of artifacts of kinds the reactor was not built with (such as a `Transition`'s `result`), as `Result<Vec<u8>, ReadError>`, over the same `ReactorStep::Read` round trip: the host and the wire are those of a typed read.
   - `env.config()` — borrows the pre-fetched, decoded static configuration artifact bound on `ReactorRef::config` (or `&()` when `Config = ()`) with zero view queries or per-reaction journal reads.
@@ -253,7 +253,7 @@ pub trait Reactor: Default {
   - `env.request::<P>(bundle, input_ref)` (via `Requests<I>`) / `env.request_erased(program_ref, input)` — appends a `Requested` event into `Batch`, gated at typecheck time by `Emits: ListsEmission<Request<P>, I>` / `ListsEmission<AnyRequest, I>`.
   - `env.move_head<K>(head, target)` — appends a `HeadMoved` event into `Batch`, gated at typecheck time by `Emits: ListsEmission<MovesHead<K>, I>`.
   - `env.emit<K>(&event)` — appends a domain event into `Batch`, gated at typecheck time by `Emits: ListsEmission<Event<K>, I>`.
-- **Stateless & instant upgrades:** Reactors hold zero state across entries. Each matching entry runs as an isolated `Reaction` child actor directly on the engine's worker threads (sharing a `ReactorBundleCode` compiled once on `Runner::Compute`, reusing the same pooling/limiter model as `aethereal-mobius-program`) and drops its `Store` immediately on completion or fault—upgrading a reactor to v2 takes 0ms with no replay.
+- **Stateless & instant upgrades:** Reactors hold zero state across entries. Each matching entry runs as an isolated `Reaction` child actor directly on the engine's worker threads (sharing a `ReactorBundleCode` compiled once on `Runner::Compute`, reusing the same pooling/limiter model as `aethereal-bloomery-program`) and drops its `Store` immediately on completion or fault—upgrading a reactor to v2 takes 0ms with no replay.
 - **Output verification & atomic exactly-once commit:**
   - `verify_reaction_output` enforces `batch.events().len() <= most_intents_per_reaction`, stamps/verifies `Cause::Entry(entry.seq)` on every emitted event, forbids reactors from forging the records only a host writes — `ReactorAdvanced` / `ReactorFault` / `ViewFault`, and the `Driver`-owned program outcomes `Transition` / `Memoized` / `Fault` — checks every emitted event, `Requested` program/input, and `HeadMoved` target kind against the reactor's declared `manifest.emits` (otherwise `ReactorFaultReason::UndeclaredEmission`), and verifies every staged artifact in `batch.artifacts()` is reachable from at least one emitted event's citations (otherwise `ReactorFaultReason::OrphanStaged`).
   - The host appends `ReactorAdvanced { reactor, through: entry.seq }` (`Cause::Entry(entry.seq)`) to that same `Batch` and commits atomically to `Journal::Append` (retrying on `Appended::HeadMoved`).
@@ -265,13 +265,13 @@ pub trait Reactor: Default {
 
 ### 5. Standalone WASM ABIs and custom sections
 
-Both view bundles and reactor bundles use zero host imports and reuse `aethereal_data::constant` + `aethereal_mobius_program::read_wasm_section`:
+Both view bundles and reactor bundles use zero host imports and reuse `aethereal_data::constant` + `aethereal_bloomery_program::read_wasm_section`:
 
 - **View bundle (`views!(ViewA, ViewB, ...)`):**
-  - Custom section **`mobius.views`**: `Plain`-encoded `ViewBundleManifest` (`name`, `doc`, `subscribes: Vec<KindKey>`, `query` and `answer` `KindName`/`KindKey`/`KindId`/`SchemaNodes`).
+  - Custom section **`bloomery.views`**: `Plain`-encoded `ViewBundleManifest` (`name`, `doc`, `subscribes: Vec<KindKey>`, `query` and `answer` `KindName`/`KindKey`/`KindId`/`SchemaNodes`).
   - Exports: `memory`, `aethereal_alloc(u32) -> u32`, `aethereal_view_init(u32) -> u64`, `aethereal_view_fold(u32) -> u64`, `aethereal_view_resume(u32) -> u64`, `aethereal_view_query(u32) -> u64`.
 - **Reactor bundle (`reactors!(ReactorA, ReactorB, ...)`):**
-  - Custom section **`mobius.reactors`**: `Plain`-encoded `ReactorBundleManifest` (`name`, `doc`, `subscribes: Vec<KindKey>`, `reads: Vec<ViewName>`).
+  - Custom section **`bloomery.reactors`**: `Plain`-encoded `ReactorBundleManifest` (`name`, `doc`, `subscribes: Vec<KindKey>`, `reads: Vec<ViewName>`).
   - Exports: `memory`, `aethereal_alloc(u32) -> u32`, `aethereal_react_start(u32) -> u64`, `aethereal_react_resume(u32) -> u64`.
   - Wire step enum: `ReactorStep::{Read(Vec<ErasedRef>), Query(Vec<ViewQueryCall>), Done { batch: Batch }, Fault(Str)}`, resumed with `ReactorResume::{Artifacts(Vec<Option<Vec<u8>>>), Answers(Vec<ViewQueryReply>)}`.
 
@@ -334,11 +334,11 @@ Reactors (singleton root, depends = [Journal])
 
 ## Phased delivery
 
-1. **PR 1 — Pure Layer 1 core (`crates/aethereal-mobius-reactor`, zero `aethereal-actor` dep):**
+1. **PR 1 — Pure Layer 1 core (`crates/aethereal-bloomery-reactor`, zero `aethereal-actor` dep):**
    - Vocabulary & journal kinds (`ViewName`, `ReactorName`, `ViewRef`, `ReactorRef`, `ReactorSet`, `ReactorAdvanced`, `ReactorFault`, `ViewFault`), pure `Cursors` fold.
-   - `View` / `ViewEnv`, `Reactor` / `ReactorEnv` (wrapping `Batch`), `verify_reaction_output`, poll runners, wire codecs, compile-time `mobius.views` / `mobius.reactors` section writers + readers, `views!(...)` / `reactors!(...)` macros, and unit + doctest suite.
+   - `View` / `ViewEnv`, `Reactor` / `ReactorEnv` (wrapping `Batch`), `verify_reaction_output`, poll runners, wire codecs, compile-time `bloomery.views` / `bloomery.reactors` section writers + readers, `views!(...)` / `reactors!(...)` macros, and unit + doctest suite.
 2. **PR 2 — Host services, `ViewRunner` child actor, and `Reactors` root actor (`host` feature):**
-   - Single `#[cfg(feature = "host")] mod host;` boundary in `aethereal-mobius-reactor`.
+   - Single `#[cfg(feature = "host")] mod host;` boundary in `aethereal-bloomery-reactor`.
    - `ViewExecutor` / `ReactorExecutor` traits, `Resource`-owned `ViewBundleCode` / `ViewInstance` / `ReactorBundleCode` / `SuspendedReaction`, `ReactorSettings`/`ReactorConfig`, `ViewRunner`, `Reactors` (Phase 1 → Phase 2 barrier, warm-and-swap, `most_causal_depth` loop limit, `most_intents_per_reaction`, `HeadMoved` retry, blob fault details), and `aethereal-substrate` harness tests with in-memory executors.
 3. **PR 3 — Native Wasmtime executors & end-to-end integration tests (`aethereal-chassis-headless`):**
    - `WasmViewExecutor`, `WasmReactorExecutor`, and `Bootstrap<Headless> for Reactors` (sharing Wasmtime compile/cache/limiter helpers cleanly with `src/driver/`).

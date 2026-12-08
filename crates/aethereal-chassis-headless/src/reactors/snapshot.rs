@@ -8,10 +8,10 @@
 #![allow(clippy::disallowed_methods, reason = "host-local disk backing for ViewSnapshotStore (ADR-0034, ADR-0065)")]
 
 use crate::blocking::{BlockingPool, Errand};
+use aethereal_bloomery_journal::Seq;
+use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
+use aethereal_bloomery_reactor::{SnapshotLoading, SnapshotSaving, StoredViewSnapshot, ViewRef, ViewSnapshotStore};
 use aethereal_data::{Budget, Digest, Plain, Str, from_bytes, text, to_bytes};
-use aethereal_mobius_journal::Seq;
-use aethereal_mobius_journal::framing::BYTES_PER_WRITTEN;
-use aethereal_mobius_reactor::{SnapshotLoading, SnapshotSaving, StoredViewSnapshot, ViewRef, ViewSnapshotStore};
 use std::cmp::Reverse;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
@@ -27,7 +27,7 @@ const ENVELOPE_OVERHEAD_BYTES: u64 = 4096;
 
 /// On-disk snapshot envelope, checked for integrity before handing bytes to a view instance.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "mobius.reactor.snapshot_file")]
+#[kind(name = "bloomery.reactor.snapshot_file")]
 struct SnapshotFile {
     version: u32,
     view: ViewRef,

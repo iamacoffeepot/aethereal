@@ -1,8 +1,8 @@
 //! The journal's artifacts on disk: each one's framed bytes in a file named by their digest (ADR-0063).
 #![allow(clippy::disallowed_methods, reason = "the native host's journal owns its directory on disk (ADR-0063)")]
 
+use aethereal_bloomery_journal::{JournalSync, Unkept};
 use aethereal_data::Digest;
-use aethereal_mobius_journal::{JournalSync, Unkept};
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};

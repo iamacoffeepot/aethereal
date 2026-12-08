@@ -268,7 +268,7 @@ mod tests {
 
     #[test]
     fn wasm_gc_and_function_references_remain_disabled() {
-        // Catches Cargo's `gc` feature silently enabling `wasm_gc` or `wasm_function_references` on Mobius engines.
+        // Catches Cargo's `gc` feature silently enabling `wasm_gc` or `wasm_function_references` on Bloomery engines.
         let Ok(eng) = engine("test", memory_bound(1 << 20), DEFAULT_WASM_STACK_BYTES, Allocation::OnDemand) else {
             panic!("engine starts");
         };

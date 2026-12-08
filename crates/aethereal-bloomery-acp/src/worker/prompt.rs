@@ -1,0 +1,282 @@
+//! A worker's prompt: its attachments read, sent to the agent, what the agent says gathered and streamed, its
+//! permission requests answered, and its end recorded once its calls have settled (ADR-0069 §6, ADR-0070).
+
+use super::{AcpSession, Attachment, Fetching, Link, Linking, Turning};
+use crate::Verdict;
+use crate::lane::Commit;
+use crate::mail::{AcpStreamEvent, RunPrompt, StreamEvent};
+use aethereal_acp::protocol::{
+    AcpStopReason, CancelParams, PermissionRequest, PromptContent, PromptParams, Prompted, SessionUpdate,
+};
+use aethereal_acp::{AcpEvent, AnswerPermission, Cancel, Prompt};
+use aethereal_actor::{Answered, Fault, Level, Turn, path};
+use aethereal_bloomery_journal::{ArtifactRead, Batch, Blob, Cause, Journal, ReadArtifact};
+use aethereal_bloomery_llm::{MediaType, SessionFaulted, TurnCompleted, TurnStopReason};
+use aethereal_bloomery_program::decode;
+use aethereal_data::{Str, base64, text};
+use std::collections::BTreeMap;
+
+impl AcpSession {
+    /// Takes the prompt its session took: reads its attachments and the session's tools, and starts the agent when
+    /// none runs. An attachment the agent could not be sent faults the session before anything runs.
+    pub(super) fn start_prompt(&mut self, run: RunPrompt, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.turning != Turning::Idle {
+            return Ok(());
+        }
+        let RunPrompt { trigger, prompted } = run;
+        let mut attachments = Vec::with_capacity(prompted.attachments.len());
+        for media in &prompted.attachments {
+            let Some(mime_type) = image_type(media.media_type) else {
+                self.turning = Turning::Starting { trigger, prompted: prompted.clone(), attachments: Vec::new() };
+                let detail = text!("the agent is sent images alone, and an attachment is {:?}", media.media_type);
+                return self.fault(detail, turn);
+            };
+            attachments.push(Attachment::Reading { mime_type: Str::from_static(mime_type) });
+        }
+        for (index, media) in prompted.attachments.iter().enumerate() {
+            let index = u32::try_from(index).unwrap_or(u32::MAX);
+            turn.to(path::<Journal>(()))
+                .ask(&ReadArtifact { digest: media.data.digest() }, &Fetching::Attachment { index })?;
+        }
+        self.turning = Turning::Starting { trigger, prompted, attachments };
+        self.read_tools(turn)?;
+
+        self.advance(turn)
+    }
+
+    /// An attachment's blob read: kept in Base64, as the agent is sent it.
+    pub(super) fn take_attachment(
+        &mut self,
+        index: u32,
+        answered: Answered<ArtifactRead>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Turning::Starting { attachments, .. } = &mut self.turning else {
+            return Ok(());
+        };
+        let Some(attachment) = attachments.get_mut(usize::try_from(index).unwrap_or(usize::MAX)) else {
+            return Ok(());
+        };
+        let Attachment::Reading { mime_type } = attachment else {
+            return Ok(());
+        };
+        let blob = match answered {
+            Answered::Yes(ArtifactRead::Found { payload, .. }) => decode::<Blob>(turn.read(&payload)).ok(),
+            Answered::Yes(_) | Answered::No(_) => None,
+        };
+        let Some(Blob(bytes)) = blob else {
+            return self.fault(text!("an attachment of the prompt does not read from the journal"), turn);
+        };
+        let mut data = String::with_capacity(base64::encoded_len(bytes.len()));
+        base64::encode(&bytes, &mut data);
+        *attachment =
+            Attachment::Read(PromptContent::Image { data_base64: Str::from_owned(data), mime_type: mime_type.clone() });
+
+        self.advance(turn)
+    }
+
+    /// Sends the prompt waiting, once the agent's session is open and every attachment is read: the session's system
+    /// prompt ahead of the agent's first, the user's text, and each image.
+    pub(super) fn send_prompt(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Link::Ready { connection, external, capabilities, fresh } = &mut self.link else {
+            return Ok(());
+        };
+        let Turning::Starting { trigger, prompted, attachments } = &self.turning else {
+            return Ok(());
+        };
+        let images: Option<Vec<PromptContent>> = attachments
+            .iter()
+            .map(|attachment| match attachment {
+                Attachment::Read(content) => Some(content.clone()),
+                Attachment::Reading { .. } => None,
+            })
+            .collect();
+        let Some(images) = images else {
+            return Ok(());
+        };
+        if !images.is_empty() && !capabilities.prompt_image {
+            return self
+                .fault(text!("the agent {} takes no images, and the prompt attaches some", self.agent.agent), turn);
+        }
+
+        let system = &self.opened.system;
+        let mut content = Vec::with_capacity(images.len() + 2);
+        if *fresh && !system.is_empty() {
+            content.push(PromptContent::Text(system.clone()));
+        }
+        content.push(PromptContent::Text(prompted.content.clone()));
+        content.extend(images);
+        *fresh = false;
+        let (connection, trigger) = (*connection, *trigger);
+        turn.to(connection).ask(&Prompt(PromptParams { session_id: external.clone(), content }), &Linking)?;
+        self.turning = Turning::Running { trigger, chunks: Vec::new(), tool_names: BTreeMap::new() };
+
+        Ok(())
+    }
+
+    /// What the agent says or asks as it runs: its message gathered, every update and stderr line streamed, its
+    /// permission requests answered by the policy, and its connection's end taken.
+    pub(super) fn take_event(&mut self, event: AcpEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let streamed = match event {
+            AcpEvent::Update(update) => {
+                if let Turning::Running { chunks, tool_names, .. } = &mut self.turning {
+                    match &update {
+                        SessionUpdate::AgentMessageChunk { text, .. } => chunks.push(text.clone()),
+                        SessionUpdate::ToolCall { tool_call_id, name: Some(name), .. }
+                        | SessionUpdate::ToolCallUpdate { tool_call_id, name: Some(name), .. } => {
+                            tool_names.insert(tool_call_id.clone(), name.clone());
+                        }
+                        _ => {}
+                    }
+                }
+                StreamEvent::Update(update)
+            }
+            AcpEvent::StderrLine(line) => StreamEvent::StderrLine(line),
+            AcpEvent::PermissionRequested(request) => return self.take_permission(request, turn),
+            AcpEvent::Disconnected { reason } => return self.disconnected(&reason, turn),
+        };
+        turn.to(self.root).send(&AcpStreamEvent { session: self.opened.session.clone(), event: streamed })?;
+
+        Ok(())
+    }
+
+    /// The agent asks permission to run a tool: answered by the policy, and a refusal told to the session's
+    /// subscribers at once, so whoever watches knows why the call did not run, whatever the agent says of it after.
+    fn take_permission(&mut self, request: PermissionRequest, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let tracked_name = match (&self.turning, &request.tool_call_id) {
+            (Turning::Running { tool_names, .. }, Some(id)) => tool_names.get(id).cloned(),
+            _ => None,
+        };
+        let resolved_name = request.name.clone().or(tracked_name);
+        let verdict = self.settings.permission_policy.verdict(&request, resolved_name.as_deref(), &self.offered());
+        if let Some(connection) = self.link.connection() {
+            let decision = verdict.answer(&request);
+            turn.to(connection).send(&AnswerPermission { request_id: request.request_id.clone(), decision })?;
+        }
+        let Verdict::Refused(refusal) = verdict else {
+            return Ok(());
+        };
+        let tool = resolved_name.or(request.title).unwrap_or_else(|| text!("a tool"));
+        let event = StreamEvent::PermissionDenied { tool_call_id: request.tool_call_id, tool, refusal };
+        turn.to(self.root).send(&AcpStreamEvent { session: self.opened.session.clone(), event })?;
+
+        Ok(())
+    }
+
+    /// The agent's connection ended: a prompt it was running is faulted; between prompts the worker ends, and the
+    /// next prompt starts the agent again.
+    fn disconnected(
+        &mut self,
+        reason: &aethereal_acp::DisconnectReason,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.link = Link::Closed;
+        match self.turning {
+            Turning::Ending => Ok(()),
+            Turning::Idle => {
+                self.turning = Turning::Ending;
+                self.pump(turn)
+            }
+            Turning::Starting { .. } | Turning::Running { .. } | Turning::Finishing { .. } => {
+                self.fault(text!("the agent's connection ended: {reason:?}"), turn)
+            }
+        }
+    }
+
+    /// The agent ended the prompt: its end is recorded once the calls it made have settled.
+    pub(super) fn take_prompted(
+        &mut self,
+        answered: Answered<Prompted>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Turning::Running { trigger, chunks, .. } = &self.turning else {
+            return Ok(());
+        };
+        let (trigger, chunks) = (*trigger, chunks.clone());
+        let stop = match answered {
+            Answered::Yes(Prompted::Done(outcome)) => outcome.stop_reason,
+            Answered::Yes(Prompted::Failed(failure)) => {
+                return self.fault(text!("the prompt failed: {failure:?}"), turn);
+            }
+            Answered::No(unanswered) => return self.fault(text!("the prompt was not answered: {unanswered:?}"), turn),
+        };
+        // The worker cancels only as its session is cancelled, when it is already ending: a turn the agent says was
+        // cancelled otherwise was cancelled by the agent itself, and nothing says what it left done.
+        if stop == AcpStopReason::Cancelled {
+            return self.fault(text!("the agent cancelled the prompt itself"), turn);
+        }
+        self.turning = Turning::Finishing { trigger, stop, chunks };
+
+        self.finish(turn)
+    }
+
+    /// Records the prompt's end once the agent has ended it and every call it made has settled.
+    pub(super) fn finish(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Turning::Finishing { trigger, stop, chunks } = &self.turning else {
+            return Ok(());
+        };
+        if !self.calls.is_empty() {
+            return Ok(());
+        }
+        let stop_reason = match stop {
+            AcpStopReason::MaxTokens => TurnStopReason::MaxTokens,
+            AcpStopReason::MaxTurnRequests => TurnStopReason::MaxTurns,
+            AcpStopReason::Refusal => TurnStopReason::Refusal,
+            AcpStopReason::EndTurn | AcpStopReason::Cancelled => TurnStopReason::EndTurn,
+        };
+        let assistant_text = Str::from_owned(chunks.iter().map(Str::as_str).collect());
+        let slots = self.slots.iter().filter_map(|(name, slot)| Some((name.clone(), slot.erased_ref()?))).collect();
+        let completed = TurnCompleted { session: self.opened.session.clone(), stop_reason, assistant_text, slots };
+        let mut batch = Batch::new();
+        batch.event(&completed, Cause::Entry(*trigger))?;
+        self.turning = Turning::Idle;
+
+        self.record(&batch, Commit::Recorded, turn)
+    }
+
+    /// The session was cancelled: the agent's turn is cancelled, its connection closed, every call answered, and the
+    /// worker ends.
+    pub(super) fn stop(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let (Some(_), Link::Ready { connection, external, .. }) = (self.turning.trigger(), &self.link) {
+            turn.to(*connection).send(&Cancel(CancelParams { session_id: external.clone() }))?;
+        }
+        self.close_link(turn)?;
+        self.drop_calls(&text!("the session was cancelled"), turn)?;
+        self.turning = Turning::Ending;
+
+        self.pump(turn)
+    }
+
+    /// Ends the session on `detail`: recorded as `SessionFaulted`, caused by the prompt that was running, and the
+    /// agent's connection closed.
+    pub(super) fn fault(&mut self, detail: Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.turning == Turning::Ending {
+            return Ok(());
+        }
+        turn.log(Level::Warn, format_args!("the session {} faults: {detail}", self.opened.session));
+        let cause = self.turning.trigger().map_or(Cause::Seed, Cause::Entry);
+        self.close_link(turn)?;
+        self.drop_calls(&text!("the session faulted: {detail}"), turn)?;
+        self.turning = Turning::Ending;
+        let mut batch = Batch::new();
+        batch.event(&SessionFaulted { session: self.opened.session.clone(), detail }, cause)?;
+
+        self.record(&batch, Commit::Recorded, turn)
+    }
+}
+
+/// The MIME type an image of `media_type` is sent as: none for media the agent is not sent.
+const fn image_type(media_type: MediaType) -> Option<&'static str> {
+    match media_type {
+        MediaType::ImagePng => Some("image/png"),
+        MediaType::ImageJpeg => Some("image/jpeg"),
+        MediaType::ImageWebp => Some("image/webp"),
+        MediaType::ImageGif => Some("image/gif"),
+        MediaType::ApplicationPdf
+        | MediaType::AudioWav
+        | MediaType::AudioMp3
+        | MediaType::AudioOgg
+        | MediaType::VideoMp4
+        | MediaType::VideoWebm => None,
+    }
+}

@@ -20,9 +20,9 @@ bundle = []
 
 [dependencies]
 aethereal-data = { path = "../../../aethereal-data", features = ["json"] }
-aethereal-mobius-journal = { path = "../../../aethereal-mobius-journal", default-features = false }
+aethereal-bloomery-journal = { path = "../../../aethereal-bloomery-journal", default-features = false }
 # The provider's turns, written in the session's vocabulary (ADR-0069).
-aethereal-mobius-llm = { path = "../../../aethereal-mobius-llm" }
-aethereal-mobius-program = { path = "../../../aethereal-mobius-program", default-features = false, features = ["guest"] }
+aethereal-bloomery-llm = { path = "../../../aethereal-bloomery-llm" }
+aethereal-bloomery-program = { path = "../../../aethereal-bloomery-program", default-features = false, features = ["guest"] }
 # The tree tools, as the sessions offer them (ADR-0068, §6).
-aethereal-mobius-tree = { path = "../../../aethereal-mobius-tree", features = ["programs"] }
+aethereal-bloomery-tree = { path = "../../../aethereal-bloomery-tree", features = ["programs"] }

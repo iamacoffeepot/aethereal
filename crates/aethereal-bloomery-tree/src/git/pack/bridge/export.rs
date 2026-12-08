@@ -1,0 +1,280 @@
+//! Exporting a Bloomery tree, or a range of commits, from a store as a pack (ADR-0068).
+
+use crate::git::pack::{PackError, PackObject, encode_pack};
+use crate::git::{GitCommit, GitMode, GitOid, GitTreeEntry, ObjectKind, encode_commit, encode_tree};
+use crate::{BlobRead, Commit, CommitRead, Node, Tree, TreeRead, commit_range};
+use aethereal_bloomery_journal::{Blob, Ref};
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::vec::Vec;
+
+/// A range of Bloomery commits exported as a pack (ADR-0068).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportedPack {
+    /// The name Git gives the tip: the base's own when the range is empty.
+    pub tip_oid: GitOid,
+    /// Each commit exported with the name Git gives it, each after its parents.
+    pub commits: Vec<(Ref<Commit>, GitOid)>,
+    /// The pack of every commit, tree, and blob the range holds, each once.
+    pub pack: Vec<u8>,
+}
+
+/// The name Git gives the Bloomery tree `root` of `store`, and a pack of it and everything beneath it, each blob and
+/// tree once.
+///
+/// A symlink is a blob of its target's bytes.
+pub fn export_pack_tree<S, E>(root: Ref<Tree>, store: &S) -> Result<(GitOid, Vec<u8>), PackError<E>>
+where
+    S: BlobRead<Error = E> + TreeRead<Error = E>,
+{
+    let mut exporter = Exporter::new(store);
+    let oid = exporter.tree(root)?;
+    Ok((oid, encode_pack(&exporter.objects)?))
+}
+
+/// A pack of the Bloomery commits `tip`'s history holds that `base`'s does not, from `store`, each Git commit recorded at
+/// `recorded_at_millis` since the Unix epoch, as [`GitCommit::from_bloomery`] writes it.
+///
+/// Git names the base `git_base_oid`, given exactly when `base` is, so a commit whose parent is the base names that in
+/// Git. Commits, trees, and blobs the range shares are written once, and a merge keeps its mainline first. A commit
+/// whose parent is neither the base nor in the range is refused as [`PackError::Unexported`], as Git has no name for
+/// it.
+pub fn export_pack_range<S, E>(
+    base: Option<Ref<Commit>>,
+    tip: Ref<Commit>,
+    git_base_oid: Option<GitOid>,
+    recorded_at_millis: u64,
+    store: &S,
+) -> Result<ExportedPack, PackError<E>>
+where
+    S: BlobRead<Error = E> + TreeRead<Error = E> + CommitRead<Error = E>,
+{
+    if base.is_some() != git_base_oid.is_some() {
+        return Err(PackError::BaseMismatch);
+    }
+
+    let mut names: BTreeMap<Ref<Commit>, GitOid> = base.zip(git_base_oid).into_iter().collect();
+    let range = commit_range(store, base, tip).map_err(PackError::Store)?;
+    let mut exporter = Exporter::new(store);
+    let mut commits = Vec::with_capacity(range.len());
+    for reference in range {
+        let commit = store.read_commit(reference).map_err(PackError::Store)?;
+        let tree_oid = exporter.tree(commit.tree)?;
+        let parent_oids = commit
+            .parents
+            .iter()
+            .map(|parent| names.get(parent).copied().ok_or(PackError::Unexported { commit: *parent }))
+            .collect::<Result<Vec<GitOid>, _>>()?;
+        let git = GitCommit::from_bloomery(&commit, tree_oid, parent_oids, recorded_at_millis);
+        let oid = exporter.add(ObjectKind::Commit, encode_commit(&git));
+        names.insert(reference, oid);
+        commits.push((reference, oid));
+    }
+
+    let tip_oid = names.get(&tip).copied().ok_or(PackError::Unexported { commit: tip })?;
+    Ok(ExportedPack { tip_oid, commits, pack: encode_pack(&exporter.objects)? })
+}
+
+/// Collects a store's trees and blobs as Git objects, each once.
+struct Exporter<'a, S> {
+    store: &'a S,
+    trees: BTreeMap<Ref<Tree>, GitOid>,
+    blobs: BTreeMap<Ref<Blob>, GitOid>,
+    /// The objects collected, in the order they were first met.
+    objects: Vec<PackObject>,
+    /// The names of `objects`.
+    collected: BTreeSet<GitOid>,
+}
+
+impl<'a, S, E> Exporter<'a, S>
+where
+    S: BlobRead<Error = E> + TreeRead<Error = E>,
+{
+    /// An exporter from `store` that has collected nothing.
+    const fn new(store: &'a S) -> Self {
+        Self { store, trees: BTreeMap::new(), blobs: BTreeMap::new(), objects: Vec::new(), collected: BTreeSet::new() }
+    }
+
+    /// Collects the object of `kind` whose body is `body`, unless it is collected, and returns its name.
+    fn add(&mut self, kind: ObjectKind, body: Vec<u8>) -> GitOid {
+        let object = PackObject { kind, body };
+        let oid = object.oid();
+
+        if self.collected.insert(oid) {
+            self.objects.push(object);
+        }
+
+        oid
+    }
+
+    /// Collects the tree `root` and everything beneath it, each subtree after its own subtrees, and returns its name.
+    fn tree(&mut self, root: Ref<Tree>) -> Result<GitOid, PackError<E>> {
+        /// A step of the walk.
+        enum Visit {
+            /// Reads a tree and walks the subtrees not yet collected, unless it has been collected.
+            Enter(Ref<Tree>),
+            /// Collects a tree, every subtree of it collected.
+            Leave(Ref<Tree>, Tree),
+        }
+
+        let mut stack = Vec::from([Visit::Enter(root)]);
+        while let Some(visit) = stack.pop() {
+            match visit {
+                Visit::Enter(reference) => {
+                    if !self.trees.contains_key(&reference) {
+                        let tree = self.store.read_tree(reference).map_err(PackError::Store)?;
+                        #[allow(
+                            clippy::needless_collect,
+                            reason = "read before the tree moves into the step beneath them"
+                        )]
+                        let subtrees: Vec<Ref<Tree>> = tree
+                            .entries
+                            .values()
+                            .filter_map(Node::directory)
+                            .filter(|subtree| !self.trees.contains_key(subtree))
+                            .collect();
+                        stack.push(Visit::Leave(reference, tree));
+                        stack.extend(subtrees.into_iter().map(Visit::Enter));
+                    }
+                }
+                Visit::Leave(reference, tree) => {
+                    let mut entries = Vec::with_capacity(tree.entries.len());
+                    for (name, node) in tree.entries {
+                        let (mode, oid) = self.entry(node)?;
+                        entries.push(GitTreeEntry { mode, name, oid });
+                    }
+                    let body = encode_tree(&entries).map_err(|error| PackError::Tree { tree: reference, error })?;
+                    let oid = self.add(ObjectKind::Tree, body);
+                    self.trees.insert(reference, oid);
+                }
+            }
+        }
+
+        self.trees.get(&root).copied().ok_or(PackError::Cyclic)
+    }
+
+    /// The mode and name of the entry `node`, its blob collected; a directory's tree already is.
+    fn entry(&mut self, node: Node) -> Result<(GitMode, GitOid), PackError<E>> {
+        let entry = match node {
+            Node::File(blob) => (GitMode::File, self.blob(blob)?),
+            Node::Executable(blob) => (GitMode::Executable, self.blob(blob)?),
+            Node::Symlink(target) => (GitMode::Symlink, self.add(ObjectKind::Blob, target.as_bytes().to_vec())),
+            Node::Directory(tree) => (GitMode::Directory, self.trees.get(&tree).copied().ok_or(PackError::Cyclic)?),
+        };
+        Ok(entry)
+    }
+
+    /// Collects the blob `blob`, once, and returns its name.
+    fn blob(&mut self, blob: Ref<Blob>) -> Result<GitOid, PackError<E>> {
+        if let Some(&oid) = self.blobs.get(&blob) {
+            return Ok(oid);
+        }
+
+        let Blob(bytes) = self.store.read_blob(blob).map_err(PackError::Store)?;
+        let oid = self.add(ObjectKind::Blob, bytes);
+        self.blobs.insert(blob, oid);
+        Ok(oid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::pack::{PackLimits, decode_pack};
+    use crate::samples::directory;
+    use crate::{BlobWrite, CommitWrite, MemoryError, MemoryStore, SymlinkTarget, TreeWrite};
+    use aethereal_data::Str;
+    use alloc::string::ToString;
+    use alloc::vec;
+
+    fn commit(store: &mut MemoryStore, tree: Ref<Tree>, parents: &[Ref<Commit>], message: &'static str) -> Ref<Commit> {
+        let commit = Commit { tree, parents: parents.to_vec(), message: Str::from_static(message), author: None };
+        let Ok(commit) = store.write_commit(&commit) else {
+            panic!("the commit is written");
+        };
+        commit
+    }
+
+    #[test]
+    fn a_tree_exports_under_the_name_git_gives_it() {
+        // Tripwire: `git mktree` of `src/main.rs`, `README.md`, and an executable `run.sh`, as the object codec's
+        // vector. Catches an executable exported as a file, a directory exported before its subtree's name is known,
+        // and a pack that leaves out a blob or subtree its tree names.
+        let mut store = MemoryStore::new();
+        let [main, readme, run] = [&b"fn main() {}\n"[..], b"hello world\n", b"#!/bin/sh\n"].map(|bytes| {
+            let Ok(blob) = store.write_blob(&Blob(bytes.to_vec())) else {
+                panic!("the blob is written");
+            };
+            blob
+        });
+        let src = directory(&mut store, [("main.rs", Node::File(main))]);
+        let root = directory(
+            &mut store,
+            [("README.md", Node::File(readme)), ("run.sh", Node::Executable(run)), ("src", Node::Directory(src))],
+        );
+        let Ok((oid, pack)) = export_pack_tree(root, &store) else {
+            panic!("the tree is exported");
+        };
+        assert_eq!(oid.to_string(), "0c9e1a661858894fb891f4e4c2c0b155d6b804da");
+        let Ok(decoded) = decode_pack(&pack, &PackLimits::default()) else {
+            panic!("the pack is read");
+        };
+        assert_eq!(decoded.len(), 5);
+    }
+
+    #[test]
+    fn a_symlink_exports_as_a_blob_of_its_target() {
+        // Catches a symlink exported as a file, or its target as anything but its bytes.
+        let mut store = MemoryStore::new();
+        let Ok(target) = SymlinkTarget::parse("../README.md") else {
+            panic!("the target is a target");
+        };
+        let root = directory(&mut store, [("link", Node::Symlink(target))]);
+        let Ok((oid, pack)) = export_pack_tree(root, &store) else {
+            panic!("the tree is exported");
+        };
+        let Ok(decoded) = decode_pack(&pack, &PackLimits::default()) else {
+            panic!("the pack is read");
+        };
+        let target = GitOid::hash_object(ObjectKind::Blob, b"../README.md");
+        assert_eq!(decoded.get(target).map(|object| object.kind), Some(ObjectKind::Blob));
+        let Some(tree) = decoded.get(oid) else {
+            panic!("the pack holds the tree");
+        };
+        assert_eq!(tree.body, [&b"120000 link\0"[..], target.as_bytes()].concat());
+    }
+
+    #[test]
+    fn a_base_without_its_git_name_and_a_parent_outside_the_range_are_refused() {
+        // Catches an export that writes a commit naming a parent Git has never seen, whether the base given without
+        // its name or a merge of a commit behind the base, which the remote would refuse or, worse, take as a root.
+        let mut store = MemoryStore::new();
+        let Ok(tree) = store.write_tree(&Tree::empty()) else {
+            panic!("the empty tree is written");
+        };
+        let root = commit(&mut store, tree, &[], "root");
+        let base = commit(&mut store, tree, &[root], "base");
+        let tip = commit(&mut store, tree, &[base], "tip");
+        let merge = commit(&mut store, tree, &[base, root], "merge");
+
+        let refused: Result<_, PackError<MemoryError>> = export_pack_range(Some(base), tip, None, 0, &store);
+        assert_eq!(refused, Err(PackError::BaseMismatch));
+        assert_eq!(export_pack_range(None, tip, Some(GitOid::ZERO), 0, &store), Err(PackError::BaseMismatch));
+        assert_eq!(
+            export_pack_range(Some(base), merge, Some(GitOid::ZERO), 0, &store),
+            Err(PackError::Unexported { commit: root })
+        );
+        assert_eq!(
+            export_pack_range(Some(base), root, Some(GitOid::ZERO), 0, &store),
+            Err(PackError::Unexported { commit: root })
+        );
+
+        let Ok(nothing) = export_pack_range(Some(base), base, Some(GitOid::ZERO), 0, &store) else {
+            panic!("an empty range is exported");
+        };
+        assert_eq!((nothing.tip_oid, nothing.commits), (GitOid::ZERO, vec![]));
+        let Ok(one) = export_pack_range(Some(base), tip, Some(GitOid::ZERO), 0, &store) else {
+            panic!("the tip is exported");
+        };
+        assert_eq!(one.commits, [(tip, one.tip_oid)]);
+    }
+}

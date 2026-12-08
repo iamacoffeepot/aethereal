@@ -6,9 +6,9 @@ use super::{Activity, DeskNode, Placement, Visibility};
 use crate::Desk;
 use crate::tests::{Bench, desk_of, pin_desk, program, run, window_of};
 use aethereal_actor::ActorRef;
+use aethereal_bloomery_llm::SessionId;
 use aethereal_bloomery_views::{DeskId, DeskSession};
 use aethereal_data::{Str, text};
-use aethereal_mobius_llm::SessionId;
 use aethereal_substrate::harness::{Harness, Requested, Unheard};
 use aethereal_ui::{Focus, KeyPath, Segment};
 use aethereal_window::{KeyEvent, Keyed};
@@ -227,10 +227,10 @@ fn pin_and_submit(harness: &mut Harness<Bench>) -> Result<Requested<aethereal_to
 /// The [`DeskRequested`](aethereal_bloomery_views::DeskRequested) the desk appended to `Journal`.
 fn appended_request(harness: &mut Harness<Bench>) -> Result<aethereal_bloomery_views::DeskRequested, Unheard> {
     use aethereal_actor::Answered;
+    use aethereal_bloomery_journal::{EntriesRead, Entry, Journal, ReadEntries, Seq};
+    use aethereal_bloomery_program::decode;
     use aethereal_bloomery_views::DeskRequested;
     use aethereal_data::{Budget, Kind, from_bytes};
-    use aethereal_mobius_journal::{EntriesRead, Entry, Journal, ReadEntries, Seq};
-    use aethereal_mobius_program::decode;
 
     let journal = harness.root::<Journal>();
     let read = harness.ask(journal, &ReadEntries { since: Seq::ZERO, limit: 32 })?;
@@ -251,10 +251,10 @@ fn annotated_submit_captures_frame_stages_png_and_attaches_media_ref() -> Result
     // Catches a regression where submitting viewport markup fails to invoke `capture_frame`, clears markup before the
     // capture frame completes, fails to stage the PNG blob in `Journal`, or omits `MediaRef` from `DeskRequested`.
     use aethereal_actor::Answered;
+    use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ReadArtifact};
+    use aethereal_bloomery_llm::MediaType;
+    use aethereal_bloomery_program::decode;
     use aethereal_data::{Budget, from_bytes};
-    use aethereal_mobius_journal::{ArtifactRead, Blob, Journal, ReadArtifact};
-    use aethereal_mobius_llm::MediaType;
-    use aethereal_mobius_program::decode;
     use aethereal_render::Capture;
     use aethereal_tools::Called;
 
@@ -302,7 +302,7 @@ fn annotated_submit_captures_frame_stages_png_and_attaches_media_ref() -> Result
 fn a_capture_whose_frame_comes_late_still_attaches_its_screenshot() -> Result<(), Unheard> {
     // Catches the capture deadline budgeting only `capture_frame`'s own two-second frame wait: a frame drawn late and
     // then written as a PNG answered past three seconds, which sent the prompt without its screenshot.
-    use aethereal_mobius_llm::MediaType;
+    use aethereal_bloomery_llm::MediaType;
     use aethereal_render::CAPTURE_WAIT_NANOS;
     use aethereal_tools::Called;
     use core::time::Duration;
@@ -329,7 +329,7 @@ fn the_thinking_row_shows_compact_while_nothing_has_come_back_and_gives_way_to_t
     // reply bubble opened at submit, and the thinking row left up under the reply once the agent speaks.
     use super::styles::{THINKING_BUBBLE, THINKING_STAMP};
     use aethereal_acp::protocol::SessionUpdate;
-    use aethereal_mobius_acp::{AcpStreamEvent, StreamEvent};
+    use aethereal_bloomery_acp::{AcpStreamEvent, StreamEvent};
 
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
@@ -368,7 +368,7 @@ fn pressing_a_tool_group_s_header_folds_and_opens_it_while_its_turn_runs() -> Re
     // Catches the header's press not reaching the group it heads, as when the view raises another message's id.
     use super::ChatRole;
     use aethereal_acp::protocol::SessionUpdate;
-    use aethereal_mobius_acp::{AcpStreamEvent, StreamEvent};
+    use aethereal_bloomery_acp::{AcpStreamEvent, StreamEvent};
     use aethereal_ui::ItemKey;
 
     let mut harness = program()?;
@@ -423,7 +423,7 @@ fn a_tool_group_is_its_own_inspect_target_named_by_its_message() -> Result<(), U
     // nor pin the group itself, and a target named apart from the `desk/msg_<id>` the bubbles beside it follow.
     use super::ChatRole;
     use aethereal_acp::protocol::SessionUpdate;
-    use aethereal_mobius_acp::StreamEvent;
+    use aethereal_bloomery_acp::StreamEvent;
     use aethereal_ui::ItemKey;
 
     let mut harness = program()?;
@@ -434,8 +434,8 @@ fn a_tool_group_is_its_own_inspect_target_named_by_its_message() -> Result<(), U
     let call = SessionUpdate::ToolCall {
         session_id: text!("inspect"),
         tool_call_id: text!("call-1"),
-        name: Some(text!("mcp_mobius_list_tree")),
-        title: text!("mcp_mobius_list_tree"),
+        name: Some(text!("mcp_bloomery_list_tree")),
+        title: text!("mcp_bloomery_list_tree"),
         kind: None,
         status: Some(text!("in_progress")),
         raw_input: None,
@@ -473,9 +473,9 @@ fn a_tool_group_is_its_own_inspect_target_named_by_its_message() -> Result<(), U
 fn streamed(
     harness: &mut Harness<Bench>,
     session: &SessionId,
-    event: aethereal_mobius_acp::StreamEvent,
+    event: aethereal_bloomery_acp::StreamEvent,
 ) -> Result<(), Unheard> {
-    use aethereal_mobius_acp::{AcpSessions, AcpStreamEvent};
+    use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvent};
 
     let sessions = harness.root::<AcpSessions>();
     harness.tell(sessions, &AcpStreamEvent { session: session.clone(), event })?;
@@ -485,11 +485,11 @@ fn streamed(
 }
 
 /// A chunk of the agent's message saying `said`, as the stream tells it.
-fn chunk(said: &'static str) -> aethereal_mobius_acp::StreamEvent {
+fn chunk(said: &'static str) -> aethereal_bloomery_acp::StreamEvent {
     use aethereal_acp::protocol::SessionUpdate;
 
     let update = SessionUpdate::AgentMessageChunk { session_id: text!("external-1"), text: Str::from_static(said) };
-    aethereal_mobius_acp::StreamEvent::Update(update)
+    aethereal_bloomery_acp::StreamEvent::Update(update)
 }
 
 /// What `desk`'s reply bubble shows, or nothing when it has none.
@@ -504,7 +504,7 @@ fn a_desk_hears_each_chunk_of_the_session_it_asked_for_before_that_session_opens
     // Catches a desk that subscribes to its session only once a view names it, so every chunk the agent says first is
     // lost and the reply shows whole as the turn ends; chunks held back until the turn ends; and a session the desk
     // did not ask for written into its reply. No view is deployed here, so no view ever names the session.
-    use aethereal_mobius_acp::StreamEvent;
+    use aethereal_bloomery_acp::StreamEvent;
 
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
@@ -534,7 +534,7 @@ fn two_desks_side_by_side_each_ask_a_session_of_their_own_and_hear_only_it() -> 
     // tool calls grouped in the other's thread, or a permission the agent of one was refused shown as the other's.
     use super::{ChatRole, ToolStatus};
     use aethereal_acp::protocol::SessionUpdate;
-    use aethereal_mobius_acp::{Refusal, StreamEvent};
+    use aethereal_bloomery_acp::{Refusal, StreamEvent};
     use aethereal_ui::PinName;
 
     let mut harness = program()?;
@@ -597,7 +597,7 @@ fn a_call_denied_permission_shows_denied_in_its_group() -> Result<(), Unheard> {
     // and a header that does not count it.
     use super::ChatRole;
     use aethereal_acp::protocol::SessionUpdate;
-    use aethereal_mobius_acp::{Refusal, StreamEvent};
+    use aethereal_bloomery_acp::{Refusal, StreamEvent};
 
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
