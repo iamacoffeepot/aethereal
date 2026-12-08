@@ -18,7 +18,10 @@ pub fn events(methods: &Methods) -> proc_macro2::TokenStream {
         let returns = !matches!(function.sig.output, syn::ReturnType::Default);
         if called && returns {
             function.attrs.push(parse_quote!(
-                #[allow(clippy::unnecessary_wraps, reason = "an event's method returns what its call takes, failing or not")]
+                #[allow(
+                    clippy::unnecessary_wraps,
+                    reason = "an event's method returns what its call takes, failing or not"
+                )]
             ));
         }
     }

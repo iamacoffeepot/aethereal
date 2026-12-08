@@ -15,7 +15,7 @@ dual licensed as above, without any additional terms or conditions.
 cargo xtask check
 ```
 
-runs what CI runs, from the one list in `xtask/src/check.rs`: rustfmt, clippy
+runs what CI runs, from the one list in `xtask/src/check/mod.rs`: rustfmt, clippy
 for the native host and for wasm32, then the tests under
 [cargo-nextest](https://nexte.st) and the doctests. `cargo xtask check fmt`
 (or `clippy`, `browser`, `test`) runs one of them.

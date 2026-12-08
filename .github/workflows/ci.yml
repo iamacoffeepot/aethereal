@@ -48,7 +48,7 @@ jobs:
           fi
           echo "label=$label" >> "$GITHUB_OUTPUT"
 
-  # Each job runs its part of `cargo xtask check` (`xtask/src/check.rs`), the one list of what CI runs, which a bare
+  # Each job runs its part of `cargo xtask check` (`xtask/src/check/mod.rs`), the one list of what CI runs, which a bare
   # `cargo xtask check` runs locally in full.
   #
   # The toolchain comes from `rust-toolchain.toml`, never from a channel named

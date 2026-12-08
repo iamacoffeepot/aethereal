@@ -8,8 +8,8 @@
 #![cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))]
 #![allow(
     clippy::disallowed_methods,
-    reason = "a test's agent reads its stdin, writes its stdout, and calls its MCP server, outside the engine; the test \
-              lays out its directory and reads the bundles it runs"
+    reason = "a test's agent reads its stdin, writes its stdout, and calls its MCP server, outside the engine; \
+              the test lays out its directory and reads the bundles it runs"
 )]
 
 use aethereal_acp::protocol::{AgentProfileName as AcpProfileName, SessionUpdate};
