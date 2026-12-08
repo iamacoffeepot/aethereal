@@ -39,7 +39,7 @@ use super::drags::{Away, Ended};
 use super::keys::{self, ESCAPE, Role, TAB};
 use super::popups::{self, Pressing};
 use super::selection::Copies;
-use super::{Fresh, Last, Listed, Orders, Screen, Worked};
+use super::{Fresh, Last, Listed, Orders, Screen, Steering, Worked};
 use crate::child::Tells;
 use crate::fonts::Asker;
 use crate::input::{Erased, First, Hears, Input, Key, Pointing, Raised, Selecting, Used};
@@ -164,6 +164,9 @@ impl Screen {
             return heard;
         };
         self.hold(entry, event, (&listed, moved));
+        if let PointerEvent::PointerDown { .. } = event {
+            self.steer(Steering::Pointer);
+        }
         let event = in_screen(event, moved);
         let path = match listed {
             Listed::Hit(path) => path,
@@ -319,6 +322,9 @@ impl Screen {
         match keyed.event {
             KeyEvent::KeyDown { code, key, repeat } => {
                 self.modifiers.pressed(&code);
+                if !keys::is_modifier(&code) {
+                    self.steer(Steering::Keys);
+                }
                 if screen {
                     let key = Key { code, key, repeat, held: self.modifiers.held() };
                     self.typed = self.pressed(key, first, &mut heard);
@@ -364,6 +370,17 @@ impl Screen {
         self.refocus(Focus::Nowhere, &mut heard);
 
         heard
+    }
+
+    /// Notes that the person steered the screen as `steering` says: a change while a widget has focus lays the screen
+    /// out at the next `Prepare`, so its focus ring shows or goes.
+    fn steer(&mut self, steering: Steering) {
+        let focused = matches!(self.table.focus(), Focus::On(_));
+        let changes = self.steering != steering;
+        self.steering = steering;
+        if changes && focused {
+            self.fresh = Fresh::Stale;
+        }
     }
 
     /// Gives focus to the widget at `path` in the tree it last built, when it stands there and can hold it.

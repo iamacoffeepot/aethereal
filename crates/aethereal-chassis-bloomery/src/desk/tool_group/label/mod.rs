@@ -1,0 +1,130 @@
+//! What a call's row says of it: a person's words for what the call does or did (`Read crates/desk.rs`, `Listed
+//! workspace files`) in place of the tool's programmatic name (`mcp_mobius_read_file`), which its tooltip keeps for a
+//! person who wants to see what ran. A tool the desk knows is said in its own words, in the present while it runs and
+//! the past once it ended; any other by the agent's title when that says more than the name does, or by its name made
+//! readable, its server's `mcp_` prefix cut and its underscores spaced.
+
+use super::ToolStatus;
+use aethereal_data::{Budget, Json, JsonView, Str, read_json, text};
+
+#[cfg(test)]
+mod tests;
+
+/// The members of a call's input that name the file or folder it works on, in the order they are looked for.
+const TARGET_FIELDS: &[&str] = &["path", "file_path", "filePath", "relative_path", "prefix", "root"];
+
+/// A tool the desk says in its own words, by its name once its server's prefix is cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Known {
+    ListTree,
+    ReadFile,
+    EditFile,
+    WriteFile,
+    DiffTrees,
+    ListResources,
+}
+
+impl Known {
+    /// The tool named `bare`, its server's prefix cut, if the desk knows it.
+    fn named(bare: &str) -> Option<Self> {
+        match bare {
+            "list_tree" => Some(Self::ListTree),
+            "read_file" => Some(Self::ReadFile),
+            "edit_file" => Some(Self::EditFile),
+            "write_file" => Some(Self::WriteFile),
+            "diff_trees" => Some(Self::DiffTrees),
+            "list_resources" => Some(Self::ListResources),
+            _ => None,
+        }
+    }
+
+    /// Its verb while it runs and once it ended.
+    const fn verbs(self) -> (&'static str, &'static str) {
+        match self {
+            Self::ListTree | Self::ListResources => ("Listing", "Listed"),
+            Self::ReadFile => ("Reading", "Read"),
+            Self::EditFile => ("Editing", "Edited"),
+            Self::WriteFile => ("Writing", "Wrote"),
+            Self::DiffTrees => ("Diffing", "Diffed"),
+        }
+    }
+
+    /// What it does, or did, standing at `status`, on `target`, the file or folder its input names, or the empty text
+    /// when it names none.
+    fn says(self, target: &Str, status: ToolStatus) -> Str {
+        let (running, ended) = self.verbs();
+        let verb = match status {
+            ToolStatus::Running => running,
+            ToolStatus::Done | ToolStatus::Failed => ended,
+        };
+        match (self, target.is_empty()) {
+            (Self::ListTree, true) => text!("{verb} workspace files"),
+            (Self::ListTree, false) => text!("{verb} files in {target}"),
+            (Self::ReadFile | Self::EditFile | Self::WriteFile, true) => text!("{verb} a file"),
+            (Self::ReadFile | Self::EditFile | Self::WriteFile, false) => text!("{verb} {target}"),
+            (Self::DiffTrees, _) => text!("{verb} workspace trees"),
+            (Self::ListResources, _) => text!("{verb} resources"),
+        }
+    }
+}
+
+/// What a call's row says of it: the tool `name` the agent named (the empty text when it named none), its `title`,
+/// the file or folder its input names `target`, standing at `status`.
+#[must_use]
+pub fn describe(name: &Str, title: &Str, target: &Str, status: ToolStatus) -> Str {
+    let bare = bare(name);
+    if let Some(known) = Known::named(bare) {
+        return known.says(target, status);
+    }
+
+    // A title that only repeats the name says nothing more, as agents often send the tool's name as its title.
+    let repeats = title.as_str() == name.as_str() || title.as_str() == bare;
+    let informative = !title.is_empty() && !repeats;
+    if informative || name.is_empty() {
+        return title.clone();
+    }
+    readable(bare)
+}
+
+/// `name` with its MCP server's prefix cut: `mcp__<server>__<tool>` and `mcp_<server>_<tool>` are both `<tool>`, and
+/// any other name is itself.
+fn bare(name: &str) -> &str {
+    if let Some(rest) = name.strip_prefix("mcp__") {
+        return rest.rsplit_once("__").map_or(rest, |(_, tool)| tool);
+    }
+    let Some(rest) = name.strip_prefix("mcp_") else {
+        return name;
+    };
+    rest.split_once('_').map_or(rest, |(_, tool)| tool)
+}
+
+/// `bare` as words: its underscores and hyphens spaced, and its first letter a capital.
+fn readable(bare: &str) -> Str {
+    let mut words = String::with_capacity(bare.len());
+    for (at, character) in bare.char_indices() {
+        let spaced = match character {
+            '_' | '-' => ' ',
+            _ => character,
+        };
+        if at == 0 {
+            words.extend(spaced.to_uppercase());
+        } else {
+            words.push(spaced);
+        }
+    }
+
+    Str::from_owned(words)
+}
+
+/// The file or folder `input`, a call's input as the agent sent it, names: the first of [`TARGET_FIELDS`] it holds as
+/// text, or the empty text when it holds none or is no JSON object.
+#[must_use]
+pub fn target_of(input: &Json) -> Str {
+    let text = input.as_str();
+    let Ok(tree) = read_json(text, &mut Budget::for_json(text)) else {
+        return Str::empty();
+    };
+    let root = JsonView::root(&tree);
+
+    TARGET_FIELDS.iter().find_map(|field| root.field(field).and_then(|value| value.str())).unwrap_or_default()
+}

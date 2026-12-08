@@ -1,16 +1,26 @@
 //! [`ToolGroup`]: the tool calls an agent made between two stretches of its prose, kept in the thread as one
 //! collapsible bubble so the conversation reads in order without filling the reply bubbles with calls. Whether the
-//! group's calls still run is its [`Burst`]; whether its list shows is its [`Fold`]: following the burst (open while it
-//! runs, closed once it settles) until the person toggles it, and following again each time the group settles.
+//! group's calls still run is its [`Burst`], which keeps when it settled so its header says how long it worked; whether
+//! its list shows is its [`Fold`]: following the burst (open while it runs, closed once it settles) until the person
+//! toggles it, and following again each time the group settles. Each call keeps what the agent reported of it, which
+//! its row says in a person's words ([`label`]) and its tooltip as the agent sent it.
 
-use aethereal_data::{Plain, Str, text};
+mod label;
+
+use aethereal_data::{Json, Plain, Str, text};
 
 #[cfg(test)]
 mod tests;
 
-/// The most characters of a tool's name a call's row shows before cutting it with an ellipsis, so a long title or
-/// command keeps its row to one line.
+/// The most characters of a call's name, title, or target a row or tooltip shows before cutting it with an ellipsis,
+/// so a long title or command keeps its row to one line.
 const TOOL_CHARS: usize = 48;
+
+/// The most characters of a call's input its tooltip shows before cutting it with an ellipsis.
+const INPUT_CHARS: usize = 160;
+
+/// Nanoseconds in a second.
+const SECOND_NANOS: u64 = 1_000_000_000;
 
 /// How a tool call stands, as the agent last reported it.
 #[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,20 +57,72 @@ impl ToolStatus {
     }
 }
 
-/// One tool call: the agent's id for it, the tool's name as its row shows it, and how it stands.
+/// What the agent reported of a call as it began it or moved it on: whichever of the tool's programmatic name, its
+/// title, and its input the report carried.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reported {
+    pub name: Option<Str>,
+    pub title: Option<Str>,
+    pub input: Option<Json>,
+}
+
+/// One tool call: the agent's id for it, the tool's programmatic name (the empty text when the agent named none), its
+/// title, the file or folder its input names, its input as the agent sent it, and how it stands. Each text is on one
+/// line and cut short, as a row and a tooltip show it.
 #[derive(Plain, Debug, Clone, PartialEq, Eq)]
 #[kind(name = "bloomery.tool_call")]
 pub struct ToolCall {
     call: Str,
-    tool: Str,
+    name: Str,
+    title: Str,
+    target: Str,
+    input: Str,
     status: ToolStatus,
 }
 
 impl ToolCall {
-    /// The tool's name, or its title when the agent named none, cut to one line.
+    /// A call `call`, standing at `status`, with nothing reported of it yet but what `reported` carries.
+    fn new(call: Str, reported: &Reported, status: ToolStatus) -> Self {
+        let mut made =
+            Self { call, name: Str::empty(), title: Str::empty(), target: Str::empty(), input: Str::empty(), status };
+        made.report(reported);
+
+        made
+    }
+
+    /// Takes what `reported` carries in place of what it held.
+    fn report(&mut self, reported: &Reported) {
+        if let Some(name) = &reported.name {
+            self.name = one_line(name, TOOL_CHARS);
+        }
+        if let Some(title) = &reported.title {
+            self.title = one_line(title, TOOL_CHARS);
+        }
+        if let Some(input) = &reported.input {
+            self.target = one_line(&label::target_of(input), TOOL_CHARS);
+            self.input = one_line(input.as_shared(), INPUT_CHARS);
+        }
+    }
+
+    /// What its row says of it, in a person's words ([`label::describe`]).
     #[must_use]
-    pub const fn tool(&self) -> &Str {
-        &self.tool
+    pub fn label(&self) -> Str {
+        label::describe(&self.name, &self.title, &self.target, self.status)
+    }
+
+    /// The tool as the agent named it, for its tooltip: its programmatic name, or its title when it named none.
+    #[must_use]
+    pub fn raw(&self) -> Str {
+        if self.name.is_empty() {
+            return self.title.clone();
+        }
+        self.name.clone()
+    }
+
+    /// Its input as the agent sent it, cut to one line: the empty text when it sent none.
+    #[must_use]
+    pub const fn input(&self) -> &Str {
+        &self.input
     }
 
     /// How it stands.
@@ -76,8 +138,8 @@ impl ToolCall {
 pub enum Burst {
     /// Its turn runs and no prose has followed it to its end: calls may still join it or move on.
     Running,
-    /// The prose after it, or its whole turn, has ended.
-    Settled,
+    /// The prose after it, or its whole turn, ended at `ended_nanos` on the desk's clock.
+    Settled { ended_nanos: u64 },
 }
 
 /// How a group's list of calls is folded.
@@ -92,21 +154,25 @@ pub enum Fold {
     Closed,
 }
 
-/// The tool calls an agent made between two stretches of its prose, in the order it began them.
+/// The tool calls an agent made between two stretches of its prose, in the order it began them, and when on the
+/// desk's clock its first began.
 #[derive(Plain, Debug, Clone, PartialEq, Eq)]
 #[kind(name = "bloomery.tool_group")]
 pub struct ToolGroup {
     calls: Vec<ToolCall>,
+    began_nanos: u64,
     burst: Burst,
     fold: Fold,
 }
 
 impl ToolGroup {
-    /// A group begun by the call `call` of the tool `tool`, standing at `status`: running, and following its burst.
+    /// A group begun at `now_nanos` by the call `call`, `reported` so, standing at `status`: running, and following
+    /// its burst.
     #[must_use]
-    pub fn begun(call: Str, tool: &Str, status: ToolStatus) -> Self {
+    pub fn begun(call: Str, reported: &Reported, status: ToolStatus, now_nanos: u64) -> Self {
         Self {
-            calls: vec![ToolCall { call, tool: one_line(tool), status }],
+            calls: vec![ToolCall::new(call, reported, status)],
+            began_nanos: now_nanos,
             burst: Burst::Running,
             fold: Fold::Following,
         }
@@ -140,7 +206,7 @@ impl ToolGroup {
     #[must_use]
     pub fn is_expanded(&self) -> bool {
         match self.fold {
-            Fold::Following => self.burst == Burst::Running,
+            Fold::Following => self.is_running(),
             Fold::Opened => true,
             Fold::Closed => false,
         }
@@ -152,41 +218,38 @@ impl ToolGroup {
         self.calls.iter().any(|held| held.call == *call)
     }
 
-    /// The agent began, or reported again, the call `call` of the tool `tool`, standing at `status`: a call it already
-    /// holds takes the new name and status, and a new one joins after the others.
-    pub fn began(&mut self, call: Str, tool: &Str, status: ToolStatus) {
-        let tool = one_line(tool);
+    /// The agent began, or reported again, the call `call`, `reported` so, standing at `status`: a call it already
+    /// holds takes what the report carries and the status, and a new one joins after the others.
+    pub fn began(&mut self, call: Str, reported: &Reported, status: ToolStatus) {
         if let Some(held) = self.calls.iter_mut().find(|held| held.call == call) {
-            held.tool = tool;
+            held.report(reported);
             held.status = status;
             return;
         }
-        self.calls.push(ToolCall { call, tool, status });
+        self.calls.push(ToolCall::new(call, reported, status));
     }
 
-    /// The agent moved the call `call` on, which it holds: a name the update gives replaces the call's, and a status it
-    /// gives is taken.
-    pub fn moved(&mut self, call: &Str, tool: Option<&Str>, status: Option<ToolStatus>) {
+    /// The agent moved the call `call` on, which it holds: what the update reports replaces the call's, and a status
+    /// it gives is taken.
+    pub fn moved(&mut self, call: &Str, reported: &Reported, status: Option<ToolStatus>) {
         let Some(held) = self.calls.iter_mut().find(|held| held.call == *call) else {
             return;
         };
-        if let Some(tool) = tool {
-            held.tool = one_line(tool);
-        }
+        held.report(reported);
         if let Some(status) = status {
             held.status = status;
         }
     }
 
-    /// The prose after it, or its turn, ended: it takes no more calls and folds closed, the person's own fold given
-    /// back to following, and a call the agent never reported ending ended with it, so none shows running on.
-    pub fn settle(&mut self) {
+    /// The prose after it, or its turn, ended at `now_nanos`: it takes no more calls and folds closed, the person's own
+    /// fold given back to following, and a call the agent never reported ending ended with it, so none shows running on.
+    pub fn settle(&mut self, now_nanos: u64) {
         for held in &mut self.calls {
             if held.status == ToolStatus::Running {
                 held.status = ToolStatus::Done;
             }
         }
-        self.burst = Burst::Settled;
+        self.burst = Burst::Settled { ended_nanos: now_nanos.max(self.began_nanos) };
         self.fold = Fold::Following;
     }
 
@@ -199,9 +262,19 @@ impl ToolGroup {
         };
     }
 
-    /// Its header's words: that it works while it runs, how many calls it made, and how many of them failed.
+    /// How long it has worked at `now_nanos` while it runs, or worked from its first call until it settled.
     #[must_use]
-    pub fn title(&self) -> Str {
+    pub const fn worked_nanos(&self, now_nanos: u64) -> u64 {
+        match self.burst {
+            Burst::Running => now_nanos.saturating_sub(self.began_nanos),
+            Burst::Settled { ended_nanos } => ended_nanos.saturating_sub(self.began_nanos),
+        }
+    }
+
+    /// Its header's words at `now_nanos`: that it works, or worked, and for how long, how many calls it made, and how
+    /// many of them failed, as `Working for 3s · 2 tool calls` and `Worked for 1m 12s · 3 tool calls, 1 failed`.
+    #[must_use]
+    pub fn title(&self, now_nanos: u64) -> Str {
         let made = self.calls.len();
         let failed = self.calls.iter().filter(|held| held.status == ToolStatus::Failed).count();
         let calls = if made == 1 {
@@ -209,23 +282,39 @@ impl ToolGroup {
         } else {
             "tool calls"
         };
-        match (self.burst, failed) {
-            (Burst::Running, 0) => text!("Working… ({made} {calls})"),
-            (Burst::Running, _) => text!("Working… ({made} {calls}, {failed} failed)"),
-            (Burst::Settled, 0) => text!("{made} {calls}"),
-            (Burst::Settled, _) => text!("{made} {calls}, {failed} failed"),
+        let works = match self.burst {
+            Burst::Running => "Working",
+            Burst::Settled { .. } => "Worked",
+        };
+        let worked = worked(self.worked_nanos(now_nanos));
+        match failed {
+            0 => text!("{works} for {worked} · {made} {calls}"),
+            _ => text!("{works} for {worked} · {made} {calls}, {failed} failed"),
         }
     }
 }
 
-/// `tool` on one line, cut to [`TOOL_CHARS`] characters with an ellipsis when it runs longer.
-fn one_line(tool: &Str) -> Str {
-    let first = match tool.split_once("\n") {
-        Some((first, _)) => tool.slice(0..first.len()),
-        None => tool.clone(),
+/// `nanos` as a header says how long a group worked: `<1s` under a second, whole seconds under a minute (`4s`), and
+/// minutes and seconds (`1m 12s`) or hours and minutes (`2h 5m`) beyond.
+#[must_use]
+pub fn worked(nanos: u64) -> Str {
+    let seconds = nanos / SECOND_NANOS;
+    match seconds {
+        0 => text!("<1s"),
+        1..60 => text!("{seconds}s"),
+        60..3600 => text!("{}m {}s", seconds / 60, seconds % 60),
+        _ => text!("{}h {}m", seconds / 3600, seconds % 3600 / 60),
+    }
+}
+
+/// `text` on one line, cut to `most` characters with an ellipsis when it runs longer.
+fn one_line(text: &Str, most: usize) -> Str {
+    let first = match text.split_once("\n") {
+        Some((first, _)) => text.slice(0..first.len()),
+        None => text.clone(),
     };
     let first = first.trim();
-    match first.char_indices().nth(TOOL_CHARS) {
+    match first.char_indices().nth(most) {
         Some((cut, _)) => text!("{}…", first.slice(0..cut).trim()),
         None => first,
     }

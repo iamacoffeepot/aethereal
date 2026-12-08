@@ -21,10 +21,14 @@ pub struct Draws<'draws, 'fonts> {
     selected: Selected,
 }
 
-/// Whether a widget being drawn has its screen's focus.
+/// Whether a widget being drawn has its screen's focus, and whether its focus ring shows: only for focus the person
+/// steers by keys, as a browser's `:focus-visible`, so a click leaves no ring behind it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focused {
-    Yes,
+    /// It has focus, and the person last steered the screen by keys: its ring shows.
+    Visible,
+    /// It has focus, and the person last steered the screen by the pointer: no ring shows.
+    Quiet,
     No,
 }
 
@@ -59,10 +63,18 @@ impl<'draws, 'fonts> Draws<'draws, 'fonts> {
         self.selected
     }
 
-    /// Whether the widget has its screen's focus, as a text input shows its caret only while it has.
+    /// Whether the widget has its screen's focus, as a text input shows its caret only while it has, however the
+    /// person steered there.
     #[must_use]
-    pub fn focused(&self) -> bool {
-        self.focus == Focused::Yes
+    pub const fn focused(&self) -> bool {
+        matches!(self.focus, Focused::Visible | Focused::Quiet)
+    }
+
+    /// Whether the widget's focus ring shows: it has focus, and the person last steered its screen by keys, as a
+    /// browser's `:focus-visible`. A click on a button gives it focus with no ring, and the next key shows it.
+    #[must_use]
+    pub fn focus_visible(&self) -> bool {
+        self.focus == Focused::Visible
     }
 
     /// Whether a drag of its own screen's is over it carrying a payload it takes, as a target lights up to say a drop

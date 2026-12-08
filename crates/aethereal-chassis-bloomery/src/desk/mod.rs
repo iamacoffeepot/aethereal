@@ -10,6 +10,7 @@ mod state;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod stress_tests;
 mod styles;
+mod thinking;
 mod thread;
 mod tool_group;
 mod view;
@@ -18,8 +19,8 @@ pub use aethereal_bloomery_views::{DeskRequested, PickPin, Stroke, format_attach
 pub use canvas::{DockAnchor, InspectTarget, ToolMode, dock_gutters};
 pub use live::{DeskAppend, DeskCaptureTool, DeskHead, DeskLink, DeskQuery, DeskStageMedia};
 pub use state::{Activity, DeskState, Placement, Submission, Visibility};
-pub use thread::{ChatMessage, ChatRole, Thread};
-pub use tool_group::{ToolGroup, ToolStatus};
+pub use thread::{ChatMessage, ChatRole, Moment, Thread};
+pub use tool_group::{Reported, ToolGroup, ToolStatus};
 
 use aethereal_actor::{
     Answered, Anywhere, Beginning, Fault, Portability, Portable, TakeOverError, Tick, Turn, Upgrade, Upgrades, actor,
@@ -40,7 +41,6 @@ use aethereal_ui::pixels::Pixels;
 use aethereal_ui::prelude::*;
 use aethereal_ui::{First, ItemKey, Segment};
 use aethereal_window::WindowId;
-use core::f32::consts::TAU;
 use core::time::Duration;
 pub use view::DeskNode;
 
@@ -54,14 +54,20 @@ pub struct ThinkingDot {
     pub colour: Colour,
 }
 
-/// View projection for one call's row inside an open tool group.
+/// View projection for one call's row inside an open tool group, and its tooltip.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCallItem {
     /// Its place among its group's calls, keying its row.
     pub place: u64,
-    pub tool: Str,
+    /// What it does or did, in a person's words.
+    pub label: Str,
     pub status: ToolStatus,
     pub word: Str,
+    /// Its tooltip's first line: the tool as the agent named it, and how it stands.
+    pub raw: Str,
+    /// Its input as the agent sent it, for its tooltip.
+    pub input: Str,
+    pub has_input: bool,
 }
 
 /// View projection for one rendered chat row inside `view!`.
@@ -143,18 +149,21 @@ fn format_exact_utc(secs: u64) -> Str {
     text!("{year:04}-{m:02}-{d:02} {hour:02}:{min:02}:{sec:02} UTC")
 }
 
-/// One wave of the thinking row's three dots.
-const THINKING_PULSE_NANOS: u64 = 1_200_000_000;
-
 /// The rows of an open tool group's calls.
 fn tool_call_items(group: &ToolGroup) -> Vec<ToolCallItem> {
     (0..)
         .zip(group.calls())
-        .map(|(place, call)| ToolCallItem {
-            place,
-            tool: call.tool().clone(),
-            status: call.status(),
-            word: Str::from_static(call.status().word()),
+        .map(|(place, call)| {
+            let word = call.status().word();
+            ToolCallItem {
+                place,
+                label: call.label(),
+                status: call.status(),
+                word: Str::from_static(word),
+                raw: text!("{} · {word}", call.raw()),
+                input: call.input().clone(),
+                has_input: !call.input().is_empty(),
+            }
         })
         .collect()
 }
@@ -274,6 +283,11 @@ impl Desk {
 
     fn fold_colour(&self) -> Colour {
         self.palette.ink(Ink::Dim)
+    }
+
+    /// The fold chevron of a tool group's header: in the text's own ink, so it reads as clearly as the words beside it.
+    fn chevron_colour(&self) -> Colour {
+        self.palette.ink(Ink::Text)
     }
 
     fn grip_colour(&self) -> Colour {
@@ -428,17 +442,12 @@ impl Desk {
         self.state.waits() && self.thread.awaits_reply()
     }
 
-    /// The thinking row's three dots: hanko vermilion whose ink swells and fades in a wave running left to right once
-    /// each [`THINKING_PULSE_NANOS`], so the row reads as working even at a glance.
+    /// The thinking row's dots: muted rose, each as strong as its place in the slow wave stands now
+    /// ([`thinking::strength`]).
     fn thinking_dots(&self) -> Vec<ThinkingDot> {
-        (0..3_u64)
+        (0..thinking::DOTS)
             .map(|place| {
-                let lag = place * THINKING_PULSE_NANOS / 6;
-                let shifted = self.now_nanos.saturating_add(THINKING_PULSE_NANOS - lag);
-                #[allow(clippy::cast_precision_loss)]
-                let phase = (shifted % THINKING_PULSE_NANOS) as f32 / THINKING_PULSE_NANOS as f32;
-                let swell = 0.5f32.mul_add(-(phase * TAU).cos(), 0.5);
-                let colour = Colour { alpha: 0.75f32.mul_add(swell, 0.25), ..styles::HANKO_VERMILION };
+                let colour = Colour { alpha: thinking::strength(place, self.now_nanos), ..styles::THINKING_DOT };
 
                 ThinkingDot { place, colour }
             })
@@ -468,7 +477,7 @@ impl Desk {
         let is_partner = msg.role == ChatRole::Partner;
         let swirling = is_partner && self.state.waits() && Some(msg.id) == reply;
         let (tools_open, tools_title, calls) = match &msg.role {
-            ChatRole::Tools(group) => (group.is_expanded(), group.title(), tool_call_items(group)),
+            ChatRole::Tools(group) => (group.is_expanded(), group.title(self.now_nanos), tool_call_items(group)),
             ChatRole::User | ChatRole::Partner | ChatRole::Note => (false, Str::empty(), Vec::new()),
         };
         ChatItem {
@@ -633,6 +642,9 @@ impl Desk {
                         }
                     }
                 }
+                if let ChatRole::Tools(group) = &msg.role {
+                    out.extend(self.tool_group_target(&row_path, msg.id, group));
+                }
                 let bubble_path = row_path.child(Segment::Place(1));
                 if let Some(laid) = self.ui.laid(&bubble_path) {
                     let visible = laid.rect.intersection(laid.clip);
@@ -655,6 +667,25 @@ impl Desk {
             }
         }
         out
+    }
+
+    /// The inspect target of the tool group `group`, the message `id`, whose chat row is at `row_path`: its sheet, first
+    /// in the row's third column, as `view.rs` lays it beside the stamp slot and the prose bubble, named
+    /// `desk/tools_<id>` as a bubble is `desk/msg_<id>`, so it is inspected and pinned itself rather than the chat column
+    /// around it. None while none of it shows.
+    fn tool_group_target(&self, row_path: &KeyPath, id: u64, group: &ToolGroup) -> Option<InspectTarget> {
+        let laid = self.ui.laid(&row_path.child(Segment::Place(2)).child(Segment::Place(0)))?;
+        let visible = laid.rect.intersection(laid.clip);
+        if visible.is_empty() {
+            return None;
+        }
+
+        Some(InspectTarget {
+            rect: visible,
+            id: format!("desk/tools_{id}"),
+            kind: String::from("ToolGroup"),
+            detail: format!("Tool calls #{id}: {}", group.title(self.now_nanos)),
+        })
     }
 
     #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]

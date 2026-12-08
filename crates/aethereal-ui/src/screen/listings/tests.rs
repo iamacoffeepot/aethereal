@@ -154,6 +154,7 @@ fn fresh(screen: &Screen, page: &Page) -> Drawing {
     let mut fresh = ready();
     let _ = fresh.resize(screen.viewport);
     fresh.table = screen.table.clone();
+    fresh.steering = screen.steering;
     fresh.unkept.windows = screen.unkept.windows.clone();
     fresh.unkept.culls = screen.unkept.culls.clone();
     laid(&mut fresh, page.tree(), &[]);
