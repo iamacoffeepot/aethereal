@@ -1,15 +1,16 @@
-//! Two-dimensional TeX box layout over `aethereal-ui`'s font measurement and draw primitives.
+//! Two-dimensional TeX box layout over `aethereal-ui`'s font measurement and draw primitives, every glyph set in
+//! `Font::Math`, whose one face draws each letter style as characters of its own.
 //!
 //! Each [`MathNode`] lays out into a [`MathBox`] carrying its exact width, ascent above the baseline, descent below
 //! the baseline, and positioned text/rule draw operations relative to `(0, 0)` at the top-left of the box.
 
-use super::ast::{AccentKind, AtomStyle, Delimiter, MathNode, MatrixKind};
+use super::ast::{AccentKind, AtomStyle, Delimiter, FracStyle, MathNode, MatrixKind};
 use super::symbols::{delimiter_str, matrix_delimiters};
 use crate::fonts::Measuring;
 use crate::widget::{Draws, Quad, Sample, TextDraw};
 use aethereal_data::Str;
 use aethereal_math::{Rect2, Vec2};
-use aethereal_render::text::{Align, Colour, Font, Outline, Run, Slant, Weight, Wrap};
+use aethereal_render::text::{Align, Colour, Font, Outline, Run, Wrap};
 
 /// Scale factor for superscripts, subscripts, and inline fraction terms.
 const SCRIPT_SCALE: f32 = 0.72;
@@ -19,11 +20,14 @@ const DISPLAY_FRAC_SCALE: f32 = 0.88;
 const BIG_OP_SCALE: f32 = 1.45;
 /// Minimum font size in physical pixels so deeply nested scripts stay legible.
 const MIN_FONT_PIXELS: f32 = 8.0;
+/// The share of a line of `Font::Math` above its baseline: Libertinus Math's ascender, 894 units, over its line,
+/// 894 above and 246 below.
+const ASCENT_SHARE: f32 = 894.0 / 1140.0;
 
 /// One laid-out drawing operation inside a [`MathBox`], positioned relative to the box's top-left `(0, 0)`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MathOp {
-    Text { at: Vec2, size: f32, text: Str, weight: Weight, slant: Slant },
+    Text { at: Vec2, size: f32, text: Str },
     Rule { rect: Rect2 },
 }
 
@@ -62,16 +66,17 @@ impl MathBox {
         }
     }
 
-    /// Emits every laid-out text run and geometric rule into `draws`, anchored at `origin` and clipped to `clip`.
-    pub fn paint(&self, origin: Vec2, clip: Rect2, font: Font, colour: Colour, draws: &mut Draws<'_, '_>) {
+    /// Emits every laid-out text run, in `Font::Math`, and geometric rule into `draws`, anchored at `origin` and
+    /// clipped to `clip`.
+    pub fn paint(&self, origin: Vec2, clip: Rect2, colour: Colour, draws: &mut Draws<'_, '_>) {
         for op in &self.ops {
             match op {
-                MathOp::Text { at, size, text, weight, slant } => {
-                    let run = Run::new(text.clone(), colour).weighted(*weight).slanted(*slant);
+                MathOp::Text { at, size, text } => {
+                    let run = Run::new(text.clone(), colour);
                     draws.text(TextDraw {
                         at: origin + *at,
                         clip,
-                        font,
+                        font: Font::Math,
                         size: *size,
                         wrap: Wrap::None,
                         align: Align::Left,
@@ -99,47 +104,42 @@ impl MathBox {
     }
 }
 
-/// Lays out `node` in `font` at physical pixel height `size` (display or inline style).
+/// Lays out `node` in `Font::Math` at physical pixel height `size` (display or inline style).
 #[must_use]
-pub fn layout(node: &MathNode, font: Font, size: f32, display: bool, measuring: &mut Measuring<'_>) -> MathBox {
+pub fn layout(node: &MathNode, size: f32, display: bool, measuring: &mut Measuring<'_>) -> MathBox {
     let size = size.max(MIN_FONT_PIXELS);
     match node {
-        MathNode::Row(items) => layout_row(items, font, size, display, measuring),
-        MathNode::Atom { text, style } => layout_atom(text, *style, font, size, measuring),
-        MathNode::Frac { numerator, denominator, ruled } => {
-            layout_frac(numerator, denominator, *ruled, font, size, display, measuring)
+        MathNode::Row(items) => layout_row(items, size, display, measuring),
+        MathNode::Atom { text, style } => layout_atom(text, *style, size, measuring),
+        MathNode::Frac { numerator, denominator, ruled, style } => {
+            layout_frac(numerator, denominator, (*ruled, *style), size, display, measuring)
         }
-        MathNode::Sqrt { index, radicand } => layout_sqrt(index.as_deref(), radicand, font, size, display, measuring),
+        MathNode::Sqrt { index, radicand } => layout_sqrt(index.as_deref(), radicand, size, display, measuring),
         MathNode::Script { base, sub, sup } => {
-            layout_script(base, sub.as_deref(), sup.as_deref(), font, size, display, measuring)
+            layout_script(base, sub.as_deref(), sup.as_deref(), size, display, measuring)
         }
         MathNode::BigOp { symbol, sub, sup } => {
-            layout_big_op(symbol, sub.as_deref(), sup.as_deref(), font, size, display, measuring)
+            layout_big_op(symbol, sub.as_deref(), sup.as_deref(), size, display, measuring)
         }
-        MathNode::Delimited { left, right, inner } => {
-            layout_delimited(*left, *right, inner, font, size, display, measuring)
-        }
-        MathNode::Accent { kind, base } => layout_accent(*kind, base, font, size, display, measuring),
-        MathNode::Matrix { kind, rows } => layout_matrix(*kind, rows, font, size, display, measuring),
-        MathNode::Space(ems) => {
-            MathBox { width: (size * *ems).max(0.0), ascent: size * 0.72, descent: size * 0.28, ops: Vec::new() }
-        }
+        MathNode::Delimited { left, right, inner } => layout_delimited(*left, *right, inner, size, display, measuring),
+        MathNode::Accent { kind, base } => layout_accent(*kind, base, size, display, measuring),
+        MathNode::Matrix { kind, rows } => layout_matrix(*kind, rows, size, display, measuring),
+        // A negative space, `\!`, is a negative width, so the row sets what follows it that much to the left.
+        MathNode::Space(ems) => MathBox {
+            width: size * *ems,
+            ascent: size * ASCENT_SHARE,
+            descent: size * (1.0 - ASCENT_SHARE),
+            ops: Vec::new(),
+        },
     }
 }
 
-fn measure_run(
-    text: &str,
-    font: Font,
-    size: f32,
-    weight: Weight,
-    slant: Slant,
-    measuring: &mut Measuring<'_>,
-) -> (f32, f32) {
+fn measure_run(text: &Str, size: f32, measuring: &mut Measuring<'_>) -> (f32, f32) {
     if text.is_empty() {
         return (0.0, size * 1.2);
     }
-    let run = Run::new(Str::copy_str(text), Colour::WHITE).weighted(weight).slanted(slant);
-    measuring.text(font, size, &[run], Wrap::None).map_or_else(
+    let run = Run::new(text.clone(), Colour::WHITE);
+    measuring.text(Font::Math, size, &[run], Wrap::None).map_or_else(
         |_| {
             let count = f32::from(u16::try_from(text.chars().count()).unwrap_or(u16::MAX));
             (size * 0.55 * count, size * 1.2)
@@ -148,31 +148,35 @@ fn measure_run(
     )
 }
 
-fn layout_atom(text: &Str, style: AtomStyle, font: Font, size: f32, measuring: &mut Measuring<'_>) -> MathBox {
-    let (weight, slant, lead, trail) = match style {
-        AtomStyle::Variable => (Weight::Regular, Slant::Italic, 0.0, size * 0.04),
-        AtomStyle::Number | AtomStyle::Text => (Weight::Regular, Slant::Upright, 0.0, 0.0),
-        AtomStyle::Bold => (Weight::Bold, Slant::Upright, 0.0, 0.0),
-        AtomStyle::Operator => (Weight::Regular, Slant::Upright, size * 0.22, size * 0.22),
-        AtomStyle::Punctuation => (Weight::Regular, Slant::Upright, 0.0, size * 0.18),
+fn layout_atom(text: &Str, style: AtomStyle, size: f32, measuring: &mut Measuring<'_>) -> MathBox {
+    let (lead, trail) = match style {
+        AtomStyle::Variable => (0.0, size * 0.04),
+        AtomStyle::Number | AtomStyle::Text | AtomStyle::Unrecognised => (0.0, 0.0),
+        AtomStyle::Operator => (size * 0.22, size * 0.22),
+        AtomStyle::Punctuation => (0.0, size * 0.18),
     };
-    let (w, h) = measure_run(text.as_str(), font, size, weight, slant, measuring);
-    let ascent = h * 0.76;
+    let (w, h) = measure_run(text, size, measuring);
+    let ascent = h * ASCENT_SHARE;
     let descent = h - ascent;
     let ops = if text.is_empty() {
         Vec::new()
     } else {
-        vec![MathOp::Text { at: Vec2::new(lead, 0.0), size, text: text.clone(), weight, slant }]
+        vec![MathOp::Text { at: Vec2::new(lead, 0.0), size, text: text.clone() }]
     };
 
     MathBox { width: lead + w + trail, ascent, descent, ops }
 }
 
-fn layout_row(items: &[MathNode], font: Font, size: f32, display: bool, measuring: &mut Measuring<'_>) -> MathBox {
+fn layout_row(items: &[MathNode], size: f32, display: bool, measuring: &mut Measuring<'_>) -> MathBox {
     if items.is_empty() {
-        return MathBox { width: 0.0, ascent: size * 0.76, descent: size * 0.24, ops: Vec::new() };
+        return MathBox {
+            width: 0.0,
+            ascent: size * ASCENT_SHARE,
+            descent: size * (1.0 - ASCENT_SHARE),
+            ops: Vec::new(),
+        };
     }
-    let mut children: Vec<MathBox> = items.iter().map(|item| layout(item, font, size, display, measuring)).collect();
+    let mut children: Vec<MathBox> = items.iter().map(|item| layout(item, size, display, measuring)).collect();
     let ascent = children.iter().map(|b| b.ascent).fold(0.0_f32, f32::max);
     let descent = children.iter().map(|b| b.descent).fold(0.0_f32, f32::max);
     let mut x = 0.0_f32;
@@ -184,27 +188,27 @@ fn layout_row(items: &[MathNode], font: Font, size: f32, display: bool, measurin
         ops.append(&mut child.ops);
     }
 
-    MathBox { width: x, ascent, descent, ops }
+    MathBox { width: x.max(0.0), ascent, descent, ops }
 }
 
 fn layout_frac(
     numerator: &MathNode,
     denominator: &MathNode,
-    ruled: bool,
-    font: Font,
+    (ruled, style): (bool, FracStyle),
     size: f32,
     display: bool,
     measuring: &mut Measuring<'_>,
 ) -> MathBox {
-    let term_size = (size
-        * if display {
-            DISPLAY_FRAC_SCALE
-        } else {
-            SCRIPT_SCALE
-        })
-    .max(MIN_FONT_PIXELS);
-    let mut num = layout(numerator, font, term_size, false, measuring);
-    let mut den = layout(denominator, font, term_size, false, measuring);
+    // Each term's scale, and whether its own fractions are display-sized: a continued fraction keeps both at every
+    // level, so the fractions nested in its denominator stand as large as it does.
+    let (scale, terms_display) = match (style, display) {
+        (FracStyle::Continued, _) => (1.0, true),
+        (FracStyle::Display, _) | (FracStyle::Auto, true) => (DISPLAY_FRAC_SCALE, false),
+        (FracStyle::Text, _) | (FracStyle::Auto, false) => (SCRIPT_SCALE, false),
+    };
+    let term_size = (size * scale).max(MIN_FONT_PIXELS);
+    let mut num = layout(numerator, term_size, terms_display, measuring);
+    let mut den = layout(denominator, term_size, terms_display, measuring);
     let pad_x = size * 0.14;
     let bar_h = (size * 0.065).max(1.0);
     let gap = size * 0.14;
@@ -239,15 +243,14 @@ fn layout_script(
     base: &MathNode,
     sub: Option<&MathNode>,
     sup: Option<&MathNode>,
-    font: Font,
     size: f32,
     display: bool,
     measuring: &mut Measuring<'_>,
 ) -> MathBox {
-    let mut base_box = layout(base, font, size, display, measuring);
+    let mut base_box = layout(base, size, display, measuring);
     let script_size = (size * SCRIPT_SCALE).max(MIN_FONT_PIXELS);
-    let mut lower_box = sub.map(|node| layout(node, font, script_size, false, measuring));
-    let mut upper_box = sup.map(|node| layout(node, font, script_size, false, measuring));
+    let mut lower_box = sub.map(|node| layout(node, script_size, false, measuring));
+    let mut upper_box = sup.map(|node| layout(node, script_size, false, measuring));
 
     let gap_x = size * 0.05;
     let script_x = base_box.width + gap_x;
@@ -278,7 +281,7 @@ fn layout_script(
         sub_b.shift(script_x, y);
         ops.extend(sub_b.ops);
     }
-    ascent = ascent.max(size * 0.76);
+    ascent = ascent.max(size * ASCENT_SHARE);
 
     MathBox { width: script_x + extra_w, ascent, descent, ops }
 }
@@ -287,14 +290,13 @@ fn layout_big_op(
     symbol: &Str,
     sub: Option<&MathNode>,
     sup: Option<&MathNode>,
-    font: Font,
     size: f32,
     display: bool,
     measuring: &mut Measuring<'_>,
 ) -> MathBox {
     if !display {
         let base = MathNode::Atom { text: symbol.clone(), style: AtomStyle::Text };
-        return layout_script(&base, sub, sup, font, size, false, measuring);
+        return layout_script(&base, sub, sup, size, false, measuring);
     }
 
     let op_size = if symbol.chars().all(|ch| ch.is_ascii_alphabetic() || ch == ' ') {
@@ -302,10 +304,10 @@ fn layout_big_op(
     } else {
         size * BIG_OP_SCALE
     };
-    let mut op_box = layout_atom(symbol, AtomStyle::Text, font, op_size, measuring);
+    let mut op_box = layout_atom(symbol, AtomStyle::Text, op_size, measuring);
     let lim_size = (size * SCRIPT_SCALE).max(MIN_FONT_PIXELS);
-    let mut upper_box = sup.map(|node| layout(node, font, lim_size, false, measuring));
-    let mut lower_box = sub.map(|node| layout(node, font, lim_size, false, measuring));
+    let mut upper_box = sup.map(|node| layout(node, lim_size, false, measuring));
+    let mut lower_box = sub.map(|node| layout(node, lim_size, false, measuring));
 
     let width =
         op_box.width.max(upper_box.as_ref().map_or(0.0, |b| b.width)).max(lower_box.as_ref().map_or(0.0, |b| b.width));
@@ -338,19 +340,19 @@ fn layout_big_op(
 fn layout_sqrt(
     index: Option<&MathNode>,
     radicand: &MathNode,
-    font: Font,
     size: f32,
     display: bool,
     measuring: &mut Measuring<'_>,
 ) -> MathBox {
-    let mut body = layout(radicand, font, size, display, measuring);
+    let mut body = layout(radicand, size, display, measuring);
     let bar_h = (size * 0.065).max(1.0);
     let top_gap = size * 0.12;
     let rad_size = (body.height() * 0.92).max(size);
-    let (rad_w, rad_h) = measure_run("\u{221a}", font, rad_size, Weight::Regular, Slant::Upright, measuring);
+    let radical = Str::from_static("\u{221a}");
+    let (rad_w, rad_h) = measure_run(&radical, rad_size, measuring);
 
     let idx_size = (size * 0.58).max(MIN_FONT_PIXELS);
-    let mut idx_box = index.map(|node| layout(node, font, idx_size, false, measuring));
+    let mut idx_box = index.map(|node| layout(node, idx_size, false, measuring));
     let idx_offset = idx_box.as_ref().map_or(0.0, |b| rad_w.mul_add(-0.35, b.width).max(0.0));
 
     let body_x = size.mul_add(0.06, idx_offset + rad_w);
@@ -367,13 +369,7 @@ fn layout_sqrt(
         idx_b.shift(0.0, (body.ascent.mul_add(0.15, body_y) - idx_b.height()).max(0.0));
         ops.extend(idx_b.ops);
     }
-    ops.push(MathOp::Text {
-        at: Vec2::new(idx_offset, (total_h - rad_h).max(0.0)),
-        size: rad_size,
-        text: Str::from_static("\u{221a}"),
-        weight: Weight::Regular,
-        slant: Slant::Upright,
-    });
+    ops.push(MathOp::Text { at: Vec2::new(idx_offset, (total_h - rad_h).max(0.0)), size: rad_size, text: radical });
     ops.push(MathOp::Rule {
         rect: Rect2 { min: Vec2::new(rad_w.mul_add(0.78, idx_offset), 0.0), max: Vec2::new(bar_end, bar_h) },
     });
@@ -386,26 +382,24 @@ fn layout_delimited(
     left: Delimiter,
     right: Delimiter,
     inner: &MathNode,
-    font: Font,
     size: f32,
     display: bool,
     measuring: &mut Measuring<'_>,
 ) -> MathBox {
-    let inner_box = layout(inner, font, size, display, measuring);
-    wrap_delimiters(left, right, inner_box, font, size, measuring)
+    let inner_box = layout(inner, size, display, measuring);
+    wrap_delimiters(left, right, inner_box, size, measuring)
 }
 
 fn wrap_delimiters(
     left: Delimiter,
     right: Delimiter,
     mut inner: MathBox,
-    font: Font,
     size: f32,
     measuring: &mut Measuring<'_>,
 ) -> MathBox {
     let height = inner.height().max(size);
-    let left_box = build_delimiter(left, true, height, inner.ascent, font, size, measuring);
-    let mut right_box = build_delimiter(right, false, height, inner.ascent, font, size, measuring);
+    let left_box = build_delimiter(left, true, height, inner.ascent, size, measuring);
+    let mut right_box = build_delimiter(right, false, height, inner.ascent, size, measuring);
     let pad = size * 0.08;
     let left_w = if left == Delimiter::None {
         0.0
@@ -434,7 +428,6 @@ fn build_delimiter(
     left: bool,
     height: f32,
     ascent: f32,
-    font: Font,
     size: f32,
     measuring: &mut Measuring<'_>,
 ) -> MathBox {
@@ -444,18 +437,24 @@ fn build_delimiter(
     }
     let stroke = (size * 0.075).max(1.2);
     match delimiter {
-        Delimiter::Bracket => {
+        // A bracket is its stem and both caps; a ceiling keeps only the top cap, a floor only the bottom.
+        Delimiter::Bracket | Delimiter::Ceil | Delimiter::Floor => {
             let cap = size * 0.28;
             let x = if left {
                 0.0
             } else {
                 cap - stroke
             };
-            let ops = vec![
-                MathOp::Rule { rect: Rect2 { min: Vec2::new(x, 0.0), max: Vec2::new(x + stroke, height) } },
-                MathOp::Rule { rect: Rect2 { min: Vec2::new(0.0, 0.0), max: Vec2::new(cap, stroke) } },
-                MathOp::Rule { rect: Rect2 { min: Vec2::new(0.0, height - stroke), max: Vec2::new(cap, height) } },
-            ];
+            let mut ops =
+                vec![MathOp::Rule { rect: Rect2 { min: Vec2::new(x, 0.0), max: Vec2::new(x + stroke, height) } }];
+            if delimiter != Delimiter::Floor {
+                ops.push(MathOp::Rule { rect: Rect2 { min: Vec2::new(0.0, 0.0), max: Vec2::new(cap, stroke) } });
+            }
+            if delimiter != Delimiter::Ceil {
+                ops.push(MathOp::Rule {
+                    rect: Rect2 { min: Vec2::new(0.0, height - stroke), max: Vec2::new(cap, height) },
+                });
+            }
             MathBox { width: cap, ascent, descent, ops }
         }
         Delimiter::Bar => {
@@ -473,21 +472,15 @@ fn build_delimiter(
             MathBox { width: stroke * 2.0 + gap, ascent, descent, ops }
         }
         Delimiter::Paren | Delimiter::Brace | Delimiter::Angle | Delimiter::None => {
-            let glyph = delimiter_str(delimiter, left);
+            let glyph = Str::from_static(delimiter_str(delimiter, left));
             let scaled = (height * 0.88).clamp(size, size * 3.2);
-            let (w, h) = measure_run(glyph, font, scaled, Weight::Regular, Slant::Upright, measuring);
+            let (w, h) = measure_run(&glyph, scaled, measuring);
             let y = (height - h) * 0.5;
             MathBox {
                 width: w,
                 ascent,
                 descent,
-                ops: vec![MathOp::Text {
-                    at: Vec2::new(0.0, y),
-                    size: scaled,
-                    text: Str::from_static(glyph),
-                    weight: Weight::Regular,
-                    slant: Slant::Upright,
-                }],
+                ops: vec![MathOp::Text { at: Vec2::new(0.0, y), size: scaled, text: glyph }],
             }
         }
     }
@@ -496,12 +489,11 @@ fn build_delimiter(
 fn layout_accent(
     kind: AccentKind,
     base: &MathNode,
-    font: Font,
     size: f32,
     display: bool,
     measuring: &mut Measuring<'_>,
 ) -> MathBox {
-    let mut body = layout(base, font, size, display, measuring);
+    let mut body = layout(base, size, display, measuring);
     let rule_h = (size * 0.065).max(1.0);
     let gap = size * 0.08;
 
@@ -522,25 +514,20 @@ fn layout_accent(
         }
         AccentKind::Hat | AccentKind::Tilde | AccentKind::Vec | AccentKind::Dot | AccentKind::Ddot => {
             let glyph = match kind {
-                AccentKind::Hat => "^",
-                AccentKind::Tilde => "~",
+                AccentKind::Hat => "\u{02c6}",
+                AccentKind::Tilde => "\u{02dc}",
                 AccentKind::Vec => "\u{2192}",
                 AccentKind::Dot => "\u{02d9}",
-                AccentKind::Ddot => "\u{02d9}\u{02d9}",
+                AccentKind::Ddot => "\u{00a8}",
                 AccentKind::Bar | AccentKind::Overline | AccentKind::Underline => unreachable!(),
             };
             let mark_size = (size * 0.72).max(MIN_FONT_PIXELS);
-            let (mw, mh) = measure_run(glyph, font, mark_size, Weight::Regular, Slant::Upright, measuring);
+            let glyph = Str::from_static(glyph);
+            let (mw, mh) = measure_run(&glyph, mark_size, measuring);
             let dy = mh * 0.45;
             body.shift(0.0, dy);
             let width = body.width.max(mw);
-            let mut ops = vec![MathOp::Text {
-                at: Vec2::new((width - mw) * 0.5, 0.0),
-                size: mark_size,
-                text: Str::from_static(glyph),
-                weight: Weight::Regular,
-                slant: Slant::Upright,
-            }];
+            let mut ops = vec![MathOp::Text { at: Vec2::new((width - mw) * 0.5, 0.0), size: mark_size, text: glyph }];
             ops.extend(body.ops);
             MathBox { width, ascent: body.ascent + dy, descent: body.descent, ops }
         }
@@ -550,13 +537,12 @@ fn layout_accent(
 fn layout_matrix(
     kind: MatrixKind,
     rows: &[Vec<MathNode>],
-    font: Font,
     size: f32,
     display: bool,
     measuring: &mut Measuring<'_>,
 ) -> MathBox {
     let mut laid_rows: Vec<Vec<MathBox>> =
-        rows.iter().map(|row| row.iter().map(|cell| layout(cell, font, size, display, measuring)).collect()).collect();
+        rows.iter().map(|row| row.iter().map(|cell| layout(cell, size, display, measuring)).collect()).collect();
     let cols = laid_rows.iter().map(Vec::len).max().unwrap_or(0);
     let mut col_widths = vec![0.0_f32; cols];
     for row in &laid_rows {
@@ -580,8 +566,8 @@ fn layout_matrix(
         if row_idx > 0 {
             y += row_gap;
         }
-        let row_ascent = row.iter().map(|c| c.ascent).fold(size * 0.76, f32::max);
-        let row_descent = row.iter().map(|c| c.descent).fold(size * 0.24, f32::max);
+        let row_ascent = row.iter().map(|c| c.ascent).fold(size * ASCENT_SHARE, f32::max);
+        let row_descent = row.iter().map(|c| c.descent).fold(size * (1.0 - ASCENT_SHARE), f32::max);
         let mut x = 0.0_f32;
         for (col_idx, cell) in row.iter_mut().enumerate() {
             let cell_w = col_widths[col_idx];
@@ -602,5 +588,5 @@ fn layout_matrix(
     let descent = (y - ascent).max(0.0);
     let inner = MathBox { width: total_w, ascent, descent, ops };
     let (left, right) = matrix_delimiters(kind);
-    wrap_delimiters(left, right, inner, font, size, measuring)
+    wrap_delimiters(left, right, inner, size, measuring)
 }

@@ -2,10 +2,11 @@
 
 use aethereal_data::Str;
 
-/// Typographic role of a leaf math atom, controlling upright vs. italic slant and spacing.
+/// Typographic role of a leaf math atom, controlling its spacing. Its letters' style, italic, bold, script, or any
+/// other, is in its characters (see [`super::Alphabet`]), as `Font::Math` is one face.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AtomStyle {
-    /// Mathematical variable (set italic, e.g. `x`, `y`, `f`).
+    /// Mathematical variable (e.g. `𝑥`, `𝑦`, `𝑓`), with a little room after its slanted letter.
     Variable,
     /// Numeric literal (set upright, e.g. `42`, `3.14`).
     Number,
@@ -13,10 +14,24 @@ pub enum AtomStyle {
     Operator,
     /// Named operator or upright roman text (e.g. `sin`, `cos`, `lim`, `\text{...}`).
     Text,
-    /// Bold upright math text (`\mathbf{...}`, `\mathbb{...}`).
-    Bold,
     /// Punctuation with trailing space (e.g. `,`, `;`).
     Punctuation,
+    /// A command the parser does not know, shown as written, its backslash too, so the reader sees the source.
+    Unrecognised,
+}
+
+/// How a fraction's terms are sized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FracStyle {
+    /// `\frac`: display-sized in a display equation, script-sized inline.
+    Auto,
+    /// `\dfrac`: display-sized wherever it stands.
+    Display,
+    /// `\tfrac`: script-sized wherever it stands.
+    Text,
+    /// `\cfrac`: a continued fraction, its terms at full size, so each level nested in its denominator stays as large
+    /// as the one above it.
+    Continued,
 }
 
 /// Enclosing delimiter pair for `\left...\right` groups and matrices.
@@ -29,6 +44,8 @@ pub enum Delimiter {
     Bar,
     DoubleBar,
     Angle,
+    Ceil,
+    Floor,
 }
 
 /// Diacritic or bar accent positioned over or under a math expression.
@@ -65,7 +82,7 @@ pub enum MathNode {
     /// Leaf run of glyphs in a single typographic role.
     Atom { text: Str, style: AtomStyle },
     /// Stacked numerator over denominator, optionally separated by a horizontal fraction bar.
-    Frac { numerator: Box<Self>, denominator: Box<Self>, ruled: bool },
+    Frac { numerator: Box<Self>, denominator: Box<Self>, ruled: bool, style: FracStyle },
     /// Square or nth root with optional root index and horizontal overbar.
     Sqrt { index: Option<Box<Self>>, radicand: Box<Self> },
     /// Base expression with optional subscript and/or superscript.
@@ -78,7 +95,8 @@ pub enum MathNode {
     Accent { kind: AccentKind, base: Box<Self> },
     /// Multi-row aligned grid or matrix with optional enclosing delimiters.
     Matrix { kind: MatrixKind, rows: Vec<Vec<Self>> },
-    /// Explicit horizontal spacing in units of the current em size.
+    /// Explicit horizontal spacing in units of the current em size: negative for `\!`, which pulls its neighbours
+    /// together.
     Space(f32),
 }
 

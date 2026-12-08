@@ -223,3 +223,44 @@ fn a_text_holds_each_face_its_runs_are_set_in_each_keyed_apart_and_keeps_them_pa
     assert_eq!(held.rewritten(&faces, &named).err(), Some(TextRefused::Font));
     assert_eq!(faces.text(Font::Made(mono), &runs[..1]).err(), Some(TextRefused::Font));
 }
+
+#[test]
+fn the_renderer_s_math_font_reads_and_draws_the_characters_math_is_set_in_from_its_own_face() {
+    // Catches Libertinus Math refused by the reader (a table it holds read as malformed, or its character map's
+    // supplementary-plane group missed, so every math italic letter is a box), a math text laid out in Sans, which has
+    // none of these, and the math font given no fallback, so prose in `\text{…}` it lacks draws as a box.
+    let faces = faces();
+    let Some(math) = faces.typeface(text::Face { font: Font::Math, weight: Weight::Bold, slant: Slant::Italic }) else {
+        panic!("Math is kept, its one face for every weight and slant");
+    };
+    let characters = [
+        '\u{211d}',  // ℝ
+        '\u{2102}',  // ℂ
+        '\u{2133}',  // ℳ
+        '\u{2112}',  // ℒ
+        '\u{2207}',  // ∇
+        '\u{210f}',  // ℏ
+        '\u{210e}',  // ℎ, the math italic h
+        '\u{222b}',  // ∫
+        '\u{2211}',  // ∑
+        '\u{220f}',  // ∏
+        '\u{27f9}',  // ⟹
+        '\u{27e8}',  // ⟨
+        '\u{27e9}',  // ⟩
+        '\u{1d465}', // 𝑥, math italic
+        '\u{1d42e}', // 𝐮, math bold
+        '\u{1d49f}', // 𝒟, math script
+        '\u{1d538}', // 𝔸, double-struck
+        '\u{1d504}', // 𝔄, Fraktur
+    ];
+
+    let drawn: Vec<_> = characters.iter().map(|&character| drawn_by(math, character)).collect();
+
+    assert_eq!(drawn, vec![Some((FontKey::Math, false)); characters.len()]);
+    let order: Vec<FontKey> = math.fallbacks.iter().map(|face| face.key).collect();
+    assert_eq!(order, [FontKey::Sans(Weight::Regular, Slant::Upright), FontKey::Emoji]);
+    assert_eq!(drawn_by(math, '\u{1f600}'), Some((FontKey::Emoji, false)));
+    let fields = characters.iter().filter_map(|&character| math.own.font.metrics().glyph(character));
+    let generated = fields.filter(|&glyph| math.own.font.msdf(glyph, 48.0, 4).is_some()).count();
+    assert_eq!(generated, characters.len(), "every glyph's outline is read into a field");
+}

@@ -46,6 +46,8 @@ pub enum FontSource {
     Sans,
     /// The renderer's own monospace font, whose glyphs are shared, not read again.
     Mono,
+    /// The renderer's own math font, whose glyphs are shared, not read again.
+    Math,
     /// The bytes of a TrueType file, read in the render root's turn.
     Bytes(Bytes),
 }
@@ -105,8 +107,9 @@ pub enum MetricsRefused {
     Font,
 }
 
-/// The font a text is laid out in: one of the renderer's own two, each a face for every weight and slant, which fall
-/// back to the renderer's own colour emoji font, or one an actor made, which is one face.
+/// The font a text is laid out in: one of the renderer's own, its proportional and monospace fonts a face for every
+/// weight and slant and its math font one face, which fall back to the renderer's own colour emoji font, or one an
+/// actor made, which is one face.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
 #[kind(name = "aether.render.font")]
 pub enum Font {
@@ -114,6 +117,9 @@ pub enum Font {
     Sans,
     /// The renderer's own monospace font.
     Mono,
+    /// The renderer's own math font, one face, upright: its letters in every style are the characters of Unicode's
+    /// mathematical alphanumeric symbols, so a math italic `x` is the character U+1D465, not an italic face.
+    Math,
     /// A font an actor made.
     Made(FontId),
 }

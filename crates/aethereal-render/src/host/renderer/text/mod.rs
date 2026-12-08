@@ -801,6 +801,7 @@ impl Renderer {
         let own = match source {
             FontSource::Sans => Own::Sans,
             FontSource::Mono => Own::Mono,
+            FontSource::Math => Own::Math,
             FontSource::Bytes(bytes) => match read(turn, &bytes) {
                 Ok(own) => own,
                 Err(why) => return Ok(FontMade::Refused(why)),

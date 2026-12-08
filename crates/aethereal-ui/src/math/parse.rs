@@ -3,18 +3,22 @@
 //! Untrusted or partially streamed TeX input never panics: unmatched braces, unknown commands, and nesting past
 //! [`MOST_MATH_DEPTH`] degrade cleanly into plain atoms.
 
-use super::ast::{AtomStyle, Delimiter, MathNode, MatrixKind};
-use super::symbols::{Command, lookup};
-use aethereal_data::Str;
+use super::alphabets::Alphabet;
+use super::ast::{AtomStyle, Delimiter, FracStyle, MathNode, MatrixKind};
+use super::symbols::{Command, delimiter_str, lookup};
+use aethereal_data::{Str, text};
 use core::mem;
 
 /// Maximum nesting depth for groups, fractions, radicals, scripts, and matrices.
 pub const MOST_MATH_DEPTH: usize = 16;
 
+/// TeX's thin space, `\,`, in ems: three eighteenths.
+pub const THIN_SPACE: f32 = 3.0 / 18.0;
+
 /// Parses `source` into a [`MathNode`] AST.
 #[must_use]
 pub fn parse(source: &str) -> MathNode {
-    let mut parser = Parser { bytes: source.as_bytes(), source, pos: 0 };
+    let mut parser = Parser { bytes: source.as_bytes(), source, pos: 0, alphabet: Alphabet::Math };
     parser.parse_row(0, Stop::Eof)
 }
 
@@ -30,6 +34,9 @@ struct Parser<'a> {
     bytes: &'a [u8],
     source: &'a str,
     pos: usize,
+    /// The style letters and digits are set in here: [`Alphabet::Math`], or the one a font command such as
+    /// `\mathbf{…}` sets for its argument.
+    alphabet: Alphabet,
 }
 
 impl<'a> Parser<'a> {
@@ -169,7 +176,8 @@ impl<'a> Parser<'a> {
                 if nest == 0 {
                     let inner = &self.source[start..self.pos];
                     self.bump();
-                    return Some(Parser { bytes: inner.as_bytes(), source: inner, pos: 0 }.parse_row(depth, Stop::Eof));
+                    let mut within = Parser { bytes: inner.as_bytes(), source: inner, pos: 0, alphabet: self.alphabet };
+                    return Some(within.parse_row(depth, Stop::Eof));
                 }
                 nest -= 1;
             }
@@ -192,7 +200,8 @@ impl<'a> Parser<'a> {
                 while matches!(self.peek(), Some('0'..='9' | '.')) {
                     self.bump();
                 }
-                Some(MathNode::Atom { text: Str::copy_str(&self.source[start..self.pos]), style: AtomStyle::Number })
+                let digits = self.alphabet.style(&self.source[start..self.pos]);
+                Some(MathNode::Atom { text: Str::from_owned(digits), style: AtomStyle::Number })
             }
             '+' | '=' | '<' | '>' => {
                 self.bump();
@@ -223,15 +232,18 @@ impl<'a> Parser<'a> {
                 // Standalone script without an explicit base attaches to an empty base.
                 Some(MathNode::Atom { text: Str::empty(), style: AtomStyle::Text })
             }
+            '*' => {
+                self.bump();
+                Some(MathNode::Atom { text: Str::from_static("\u{2217}"), style: AtomStyle::Operator })
+            }
             _ => {
                 self.bump();
-                let slice = &self.source[self.pos - ch.len_utf8()..self.pos];
-                let style = if ch.is_alphabetic() {
-                    AtomStyle::Variable
-                } else {
-                    AtomStyle::Text
+                let styled = self.alphabet.styled(ch);
+                let style = match (ch.is_alphabetic(), self.alphabet) {
+                    (true, Alphabet::Roman) | (false, _) => AtomStyle::Text,
+                    (true, _) => AtomStyle::Variable,
                 };
-                Some(MathNode::Atom { text: Str::copy_str(slice), style })
+                Some(MathNode::Atom { text: text!("{styled}"), style })
             }
         }
     }
@@ -257,15 +269,16 @@ impl<'a> Parser<'a> {
         self.bump(); // consume '\'
         let name = self.read_command_name();
         match name {
-            "frac" | "dfrac" | "tfrac" => {
-                let numerator = Box::new(self.parse_arg(depth + 1));
-                let denominator = Box::new(self.parse_arg(depth + 1));
-                MathNode::Frac { numerator, denominator, ruled: true }
+            "frac" => self.parse_frac(FracStyle::Auto, true, depth),
+            "dfrac" => self.parse_frac(FracStyle::Display, true, depth),
+            "tfrac" => self.parse_frac(FracStyle::Text, true, depth),
+            "cfrac" => {
+                // `\cfrac[l]` and `\cfrac[r]` set the numerator to one side; it is centred here, as by default.
+                let _ = self.parse_bracket_opt(depth + 1);
+                self.parse_frac(FracStyle::Continued, true, depth)
             }
             "binom" | "dbinom" | "tbinom" => {
-                let numerator = Box::new(self.parse_arg(depth + 1));
-                let denominator = Box::new(self.parse_arg(depth + 1));
-                let frac = MathNode::Frac { numerator, denominator, ruled: false };
+                let frac = self.parse_frac(FracStyle::Auto, false, depth);
                 MathNode::Delimited { left: Delimiter::Paren, right: Delimiter::Paren, inner: Box::new(frac) }
             }
             "sqrt" => {
@@ -279,32 +292,88 @@ impl<'a> Parser<'a> {
                 MathNode::Row(Vec::new())
             }
             "begin" => self.parse_environment(depth + 1),
-            "text" | "textrm" | "mathrm" | "operatorname" => {
-                let raw = self.read_braced_literal();
-                MathNode::Atom { text: Str::copy_str(raw), style: AtomStyle::Text }
+            "text" | "textrm" | "textup" | "textnormal" | "mbox" => self.text_literal(Alphabet::Roman),
+            "textit" => self.text_literal(Alphabet::Italic),
+            "textbf" => self.text_literal(Alphabet::Bold),
+            "textsf" => self.text_literal(Alphabet::SansSerif),
+            "texttt" => self.text_literal(Alphabet::Monospace),
+            "operatorname" | "operatorname*" => {
+                // A named operator is upright, with a thin space after it, as `\sin` is.
+                let named = self.text_literal(Alphabet::Roman);
+                MathNode::Row(vec![named, MathNode::Space(THIN_SPACE)])
             }
-            "mathbf" | "textbf" | "boldsymbol" | "mathbb" | "bm" => {
-                let raw = self.read_braced_literal();
-                MathNode::Atom { text: Str::copy_str(raw), style: AtomStyle::Bold }
+            "mathrm" | "mathup" | "mathnormal" => self.styled_arg(Alphabet::Roman, depth),
+            "mathit" => self.styled_arg(Alphabet::Italic, depth),
+            "mathbf" => self.styled_arg(Alphabet::Bold, depth),
+            "boldsymbol" | "bm" => self.styled_arg(Alphabet::BoldItalic, depth),
+            "mathcal" | "mathscr" => self.styled_arg(Alphabet::Script, depth),
+            "mathfrak" => self.styled_arg(Alphabet::Fraktur, depth),
+            "mathbb" => self.styled_arg(Alphabet::DoubleStruck, depth),
+            "mathsf" => self.styled_arg(Alphabet::SansSerif, depth),
+            "mathtt" => self.styled_arg(Alphabet::Monospace, depth),
+            "pmod" => {
+                let modulus = self.parse_arg(depth + 1);
+                MathNode::Row(vec![
+                    MathNode::Space(1.0),
+                    MathNode::Atom { text: Str::from_static("(mod"), style: AtomStyle::Text },
+                    MathNode::Space(THIN_SPACE * 2.0),
+                    modulus,
+                    MathNode::Atom { text: Str::from_static(")"), style: AtomStyle::Text },
+                ])
             }
-            "mathit" | "mathcal" | "mathscr" => {
-                let raw = self.read_braced_literal();
-                MathNode::Atom { text: Str::copy_str(raw), style: AtomStyle::Variable }
+            "middle" => {
+                let delimiter = self.parse_delimiter();
+                MathNode::Atom { text: Str::from_static(delimiter_str(delimiter, true)), style: AtomStyle::Operator }
             }
-            "limits" | "nolimits" | "displaystyle" | "textstyle" | "scriptstyle" | "big" | "Big" | "bigg" | "Bigg" => {
-                MathNode::Row(Vec::new())
-            }
+            "limits" | "nolimits" | "displaystyle" | "textstyle" | "scriptstyle" | "scriptscriptstyle" | "nonumber"
+            | "notag" | "big" | "Big" | "bigg" | "Bigg" | "bigl" | "Bigl" | "biggl" | "Biggl" | "bigr" | "Bigr"
+            | "biggr" | "Biggr" | "bigm" | "Bigm" | "biggm" | "Biggm" => MathNode::Row(Vec::new()),
             _ => match lookup(name) {
-                Some(Command::Symbol(sym, style)) => MathNode::Atom { text: Str::from_static(sym), style },
+                Some(Command::Symbol(sym, style)) => {
+                    // A Greek letter takes the style its group sets, as a Latin one does; under TeX's own, only a
+                    // variable's letters are slanted, and a named function such as `sin` stays upright.
+                    let variable = style == AtomStyle::Variable;
+                    let set_in_a_style = style == AtomStyle::Text && self.alphabet != Alphabet::Math;
+
+                    if variable || set_in_a_style {
+                        MathNode::Atom { text: Str::from_owned(self.alphabet.style(sym)), style }
+                    } else {
+                        MathNode::Atom { text: Str::from_static(sym), style }
+                    }
+                }
                 Some(Command::BigOp(sym)) => MathNode::BigOp { symbol: Str::from_static(sym), sub: None, sup: None },
                 Some(Command::Accent(kind)) => {
                     let base = Box::new(self.parse_arg(depth + 1));
                     MathNode::Accent { kind, base }
                 }
                 Some(Command::Space(ems)) => MathNode::Space(ems),
-                None => MathNode::Atom { text: Str::copy_str(name), style: AtomStyle::Text },
+                None => MathNode::Atom { text: text!("\\{name}"), style: AtomStyle::Unrecognised },
             },
         }
+    }
+
+    /// A fraction's numerator and denominator, sized as `style` says, with its rule when `ruled`.
+    fn parse_frac(&mut self, style: FracStyle, ruled: bool, depth: usize) -> MathNode {
+        let numerator = Box::new(self.parse_arg(depth + 1));
+        let denominator = Box::new(self.parse_arg(depth + 1));
+
+        MathNode::Frac { numerator, denominator, ruled, style }
+    }
+
+    /// The argument of a font command such as `\mathbf{…}`, parsed as math with its letters in `alphabet`.
+    fn styled_arg(&mut self, alphabet: Alphabet, depth: usize) -> MathNode {
+        let outer = mem::replace(&mut self.alphabet, alphabet);
+        let styled = self.parse_arg(depth + 1);
+        self.alphabet = outer;
+
+        styled
+    }
+
+    /// The argument of a text command such as `\text{…}`, read as prose, its spaces kept, in `alphabet`.
+    fn text_literal(&mut self, alphabet: Alphabet) -> MathNode {
+        let prose = alphabet.style(self.read_braced_literal());
+
+        MathNode::Atom { text: Str::from_owned(prose), style: AtomStyle::Text }
     }
 
     fn read_braced_literal(&mut self) -> &'a str {
@@ -352,13 +421,20 @@ impl<'a> Parser<'a> {
                 self.bump();
                 Delimiter::Bar
             }
+            Some('<' | '>') => {
+                self.bump();
+                Delimiter::Angle
+            }
             Some('\\') => {
                 self.bump();
                 match self.read_command_name() {
                     "{" | "}" | "lbrace" | "rbrace" => Delimiter::Brace,
                     "|" | "Vert" | "lVert" | "rVert" => Delimiter::DoubleBar,
                     "langle" | "rangle" => Delimiter::Angle,
-                    "lvert" | "rvert" => Delimiter::Bar,
+                    "lvert" | "rvert" | "vert" | "mid" => Delimiter::Bar,
+                    "lceil" | "rceil" => Delimiter::Ceil,
+                    "lfloor" | "rfloor" => Delimiter::Floor,
+                    "lbrack" | "rbrack" => Delimiter::Bracket,
                     _ => Delimiter::None,
                 }
             }
