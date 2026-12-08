@@ -14,6 +14,7 @@ use crate::{
 use aethereal_data::Digest;
 #[cfg(feature = "std")]
 use aethereal_data::KindName;
+use aethereal_data::Rope;
 use aethereal_data::{
     ActorId, ActorPath, Boundary, Decode, DecodeError, Element, Encode, EncodeError, KindId, PathSegment, Reader,
     Writer, read_text,
@@ -283,6 +284,25 @@ pub trait Proves: Refers {
 /// mail::<Tally>();
 /// ```
 ///
+/// A [`Rope`](aethereal_data::Rope) is likewise held in actor state (`Within`) and never crosses `Actors` mail;
+/// send short/chunked text as [`Str`](aethereal_data::Str) or large text as a pooled [`Utf8`](crate::Utf8) blob
+/// via [`Utf8Buffer::push_rope`](crate::Utf8Buffer::push_rope) (ADR-0062):
+///
+/// ```compile_fail,E0277
+/// use aethereal_actor::Actors;
+/// use aethereal_data::{Encode, Plain, Rope};
+///
+/// #[derive(Plain)]
+/// #[kind(name = "aether.doc.stream")]
+/// struct StreamNote {
+///     body: Rope,
+/// }
+///
+/// fn mail<K: Encode<Actors>>() {}
+///
+/// mail::<StreamNote>();
+/// ```
+///
 /// A `String` still crosses `Bare`, as a setting or a frame to another engine holds it, and [`Within`], as an actor's
 /// state holds it:
 ///
@@ -354,6 +374,28 @@ impl Decode<Within> for String {
 }
 
 impl Element<Within> for String {}
+
+/// A [`Rope`] crosses [`Within`], so actor state, hot-reload snapshots, and Markdown documents may hold growable
+/// chunked text; it does not cross [`Actors`], where text is `FixedStr`, `Str`, `BoundedStr`, or [`Utf8`](crate::Utf8)
+/// (ADR-0062).
+impl Encode<Within> for Rope {
+    fn encode(&self, out: &mut Writer<'_, Within>) -> Result<(), EncodeError> {
+        let len = u32::try_from(self.len()).map_err(|_| EncodeError::CountOverflow { count: self.len() })?;
+        out.bytes().extend_from_slice(&len.to_le_bytes());
+        for chunk in self.chunks() {
+            out.bytes().extend_from_slice(chunk.as_bytes());
+        }
+        Ok(())
+    }
+}
+
+impl Decode<Within> for Rope {
+    fn decode(input: &mut Reader<'_, Within>) -> Result<Self, DecodeError> {
+        read_text(input).map(Self::copy_str)
+    }
+}
+
+impl Element<Within> for Rope {}
 
 /// What a writer at [`Actors`] holds beside the bytes written so far: the pins of the blobs it refers to, each at
 /// where its reference begins (ADR-0014), and where it notes the resources written, when they are carried on

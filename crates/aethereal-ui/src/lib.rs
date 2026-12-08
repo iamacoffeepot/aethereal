@@ -143,7 +143,7 @@ pub mod widgets;
 
 /// Retained text (ADR-0062), which a text's string, its runs, and markdown hold, and `view!` makes its texts as: named
 /// here so a screen's crate and the markup's macros reach it through the library.
-pub use aethereal_data::{Str, text};
+pub use aethereal_data::{Rope, Str, text};
 pub use aethereal_ui_macros::{events, part, style, view, widget};
 #[cfg(feature = "board")]
 pub use board::{
@@ -188,14 +188,14 @@ pub use widget::{
 /// controls are written as.
 pub mod prelude {
     pub use crate::widgets::{
-        Bar, Button, Column, Enter, Fill, Flow, Grid, Image, Keeps, Picture, PictureFit, Popup, Region, Row, Scroll,
-        Selectable, Slider, Stack, Svg, Tab, Tabs, Text, TextInput, Texture, Toggle, Tooltip,
+        Bar, Button, Column, Enter, Fill, Flow, Grid, Image, Keeps, Picture, PictureFit, Popup, Region, RopeText, Row,
+        Scroll, Selectable, Slider, Stack, Svg, Tab, Tabs, Text, TextInput, Texture, Toggle, Tooltip,
     };
     pub use crate::{
         Alignment, Border, CallArea, Called, Controls, Distribute, DragSource, DropTarget, Edges, Gap, Inside, ItemKey,
-        Key, KeyPath, Length, Node, Part, Payload, PinConfig, PinName, Pinned, Placed, Raised, Raises, Resize, Rows,
-        Screen, Segment, Selects, SelfAlign, Shaping, Side, Space, Str, Style, SvgSource, Target, Track, Tree, Unfocus,
-        Unpin, View, Viewport, rgb, rgba, text,
+        Key, KeyPath, Length, Node, Part, Payload, PinConfig, PinName, Pinned, Placed, Raised, Raises, Resize, Rope,
+        Rows, Screen, Segment, Selects, SelfAlign, Shaping, Side, Space, Str, Style, SvgSource, Target, Track, Tree,
+        Unfocus, Unpin, View, Viewport, rgb, rgba, text,
     };
 }
 

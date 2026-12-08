@@ -31,6 +31,7 @@ Strings in Aethereal are split across the two lifetimes actors actually have: **
 | Fixed-capacity inline value | `[u8; N]` | `FixedStr<const N: usize>` | `aethereal-data` |
 | Retained sliceable immutable text | — | `Str` | `aethereal-data` |
 | Bounded text past 32 bytes, checked where made and read | — | `BoundedStr<const N: usize>` | `aethereal-data` |
+| Retained growable / chunked text (`Within` + `Bare` + `view!`) | — | `Rope` | `aethereal-data` |
 
 ### 2. Turn-pooled UTF-8 buffers and `Utf8` blobs (`aethereal-actor`)
 
@@ -78,6 +79,29 @@ enum Repr {
   - `to_ascii_lowercase()` returns `self` unchanged if already lowercase (0 allocations), writes to `Inline` if `<= 30` bytes (0 heap allocations), mutates in place if sole owner (`Arc::strong_count == 1`), and allocates a new `Arc<str>` only when mutating a shared string longer than 30 bytes.
 - **Lowering to standard Rust APIs:** `Str` implements `Deref<Target = str>` and `AsRef<str>`, so passing `&s` to any Rust API expecting `&str` is zero-cost.
 - **Bounded text past 32 bytes, `BoundedStr<const N: usize>(Str)`:** a `Str` no longer than `N` bytes, refused whole (`TooLong`) where it is made (`BoundedStr::new(Str)`, `BoundedStr::try_from_str(&str)`) and where it is decoded (the count is read and refused past `N` before a byte is taken, and text past `Str::INLINE_MAX` is charged to the budget before it is copied, as for `Str`). It is 32 bytes whatever `N` is, encodes as `Shape::String`, and has no `From<&str>` nor `From<String>`. A literal is `bounded!("content-type")` (`const { BoundedStr::from_static(…) }`, its `N` inferred from its place and an overlong literal a build error, as `fixed!` is). A crate names each bound it owns as an alias (`type HeaderName = BoundedStr<64>`, `type HostName = BoundedStr<255>`); a type with rules past its length wraps one (`SocketPath { path: BoundedStr<{ SocketPath::MOST_BYTES }> }`, which checks the path is absolute and holds no zero byte again where it is dialed).
+
+### 4a. Retained growable and chunked text (`Rope` in `aethereal-data`)
+
+`Str` is immutable and fixed-length, so streaming replies, logs, transcripts, large files, and diffs cannot append incoming `Str` chunks to a `Str` without O(L²) copying; falling back to `String` re-introduces O(L) copies whenever pure `view(&self) -> Tree` clones or hands text to `Text` (`Str::copy_str`).
+
+`Rope` (24 bytes on 64-bit targets, `#![no_std]`, `#![forbid(unsafe_code)]`) fills this role:
+
+- **Layout:** `Option<Arc<Vec<Chunk>>>` of frozen shared `Str` chunks (each storing cumulative `end_bytes` and `end_newlines`) plus a bounded coalescing `Option<Arc<String>>` tail (`< 2048` bytes).
+- **Amortized O(1) append:** `Rope::push(Str)` retains large incoming chunks (`>= 512` bytes) with zero byte copies and coalesces tiny streamed tokens into the bounded tail before freezing at 2048 bytes, keeping chunk count strictly bounded.
+- **O(1) clone into `view!`:** Cloning copies at most two `Arc` pointers (zero heap allocations, zero byte copies).
+- **O(log N) line and byte slicing:** `line(i)`, `lines(range)`, `slice(range)`, `line_start(byte)`, `insert(at, Str)`, and `remove(range)` index chunk prefix sums via binary search and slice boundary chunks with zero-copy `Str::slice`, never flattening the whole rope.
+- **UI integration (`aethereal-ui`):** `markdown::Document` is backed by `Rope` (adding `Document::push(Str)` and `Document::rope()`, flattening only the active last block for `pulldown_cmark`), and `widgets::RopeText` renders a `Rope` as one `Run` per chunk with zero flattening.
+- **Boundaries (`Bare` + `Within` only):** `Rope` implements `Plain` with `Shape::String` (streaming chunks directly to `Writer` without flattening, wire-compatible with `Str` and `String`) and `Element<Within>` for actor state and hot-reload. It does **not** cross `Actors` mail or `Journaled` (held by `compile_fail` doctests beside `String`): large text crossing `Actors` goes into a pooled `Utf8Buffer` via `Utf8Buffer::push_rope` and crosses as a 16-byte `Utf8` blob pin.
+
+Measured in `aethereal-ui`'s `rope_strings` example (x86-64 Linux, release, best of 5 runs; `size_of::<Rope>() == 24 B`):
+
+| Workload | Before | After (`Rope`) | Delta |
+|---|---|---|---|
+| Stream 6.3 KB (127 `Str` chunks) + 60 view clones (vs `Str` rebuild per chunk) | 254 allocs / 815 KB / 36.4 µs | 34 allocs / 31.7 KB / 11.5 µs | −87% allocs, −96% bytes, 3.2× faster |
+| Stream 6.3 KB (127 `Str` chunks) + 60 view clones (vs `String` + `Str::copy_str`) | 87 allocs / 454 KB / 13.8 µs | 34 allocs / 31.7 KB / 11.5 µs | −61% allocs, −93% bytes, 1.2× faster |
+| Stream 6.3 KB Markdown (127 chunks) + 60 rendered/raw view frames | 40,748 allocs / 11.39 MB / 4,061.4 µs | 3,088 allocs / 2.89 MB / 322.7 µs | −92% allocs, −75% bytes, 12.6× faster |
+| Slice 50-line window at line 5,000 of 10k-line (699 KB) file × 60 | 480 allocs / 737 KB / 5,040.3 µs | 120 allocs / 15.8 KB / 308.5 µs | −75% allocs, −98% bytes, 16.3× faster |
+| 100 mid-buffer inserts in 20 KB draft + 60 view snapshots | 62 allocs / 1,267 KB / 28.7 µs | 177 allocs / 32.0 KB / 17.5 µs | −97% bytes, 1.6× faster |
 
 ### 5. Compile-time enforcement across boundaries
 

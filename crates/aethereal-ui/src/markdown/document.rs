@@ -1,25 +1,30 @@
-//! A document as it grows (ADR-0056: Markdown): a reply streams in a few tokens at a time, so the markdown read again
-//! after each is the markdown before it with a little more at its end. Only the last top-level block can take in what
-//! was added, a paragraph turned to a heading by the line under it, a list given another item, a fence closed, so
-//! each block before it is kept as it was, the same shared value, and only the text from the start of the last block's
-//! line on is read again.
+//! A document as it grows (ADR-0056: Markdown, ADR-0062: `Rope`): a reply streams in a few tokens at a time, so the
+//! markdown read again after each is the markdown before it with a little more at its end. Only the last top-level
+//! block can take in what was added, a paragraph turned to a heading by the line under it, a list given another item,
+//! a fence closed, so each block before it is kept as it was, the same shared value, and only the text from the start
+//! of the last block's line on is read again.
+//!
+//! Its source is a [`Rope`] rather than a flat `String`, so incoming [`Str`] chunks append in amortized O(1) without
+//! copying earlier blocks, raw views take [`Document::rope`] in O(1) without flattening, and only the active tail
+//! block is ever flattened for the parser.
 //!
 //! ```text
-//! push_str ──> source + more ──> read from the last block's line ──> blocks before it kept, the rest replaced
-//!          └─> a definition of a link by reference anywhere ──> read whole, as a block before it may use it
+//! push(Str) ──> Rope + more ──> read active tail from last block's line ──> blocks before it kept, the rest replaced
+//!           └─> a definition of a link by reference anywhere ──> read whole, as a block before it may use it
 //! ```
 
 use super::parse::{self, Read};
 use super::{Block, Blocks, Body};
-use aethereal_data::Str;
-use aethereal_data::{Bare, Boundary, Decode, DecodeError, Encode, EncodeError, Plain, Reader, Schema, Shape, Writer};
+use aethereal_data::{
+    Bare, Boundary, Decode, DecodeError, Encode, EncodeError, Plain, Reader, Rope, Schema, Shape, Str, Writer,
+};
 use core::mem;
 use std::sync::Arc;
 
 /// A markdown document, read into its top-level blocks, which reads again only what text added at its end can change.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Document {
-    source: String,
+    source: Rope,
     blocks: Blocks,
     /// The byte each block starts at in `source`, in order.
     starts: Vec<usize>,
@@ -46,10 +51,41 @@ impl Document {
         document
     }
 
-    /// Its markdown.
+    /// `source` as a chunked [`Rope`], read without flattening when empty or single-chunk.
     #[must_use]
-    pub fn source(&self) -> &str {
+    pub fn from_rope(source: Rope) -> Self {
+        let mut document = Self { source, blocks: Blocks::default(), starts: Vec::new(), reading: Reading::FromLast };
+        if !document.source.is_empty() {
+            let source = mem::take(&mut document.source);
+            document.reread(&source, 0);
+            document.source = source;
+        }
+
+        document
+    }
+
+    /// Its markdown source as a chunked [`Rope`].
+    #[must_use]
+    pub const fn source(&self) -> &Rope {
         &self.source
+    }
+
+    /// An O(1) shared clone of its markdown source, ready for [`RopeText`](crate::widgets::RopeText) without flattening.
+    #[must_use]
+    pub fn rope(&self) -> Rope {
+        self.source.clone()
+    }
+
+    /// Total byte length of its markdown source.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.source.len()
+    }
+
+    /// Whether its markdown source is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.source.is_empty()
     }
 
     /// Its top-level blocks, in order, each keyed by its place: shared, so a view takes them at the cost of a count.
@@ -84,13 +120,43 @@ impl Document {
     /// Sets its markdown to `source`: what extends its markdown is added to it as [`Self::push_str`] adds it, and
     /// anything else is read whole.
     pub fn set(&mut self, source: &str) {
-        match source.strip_prefix(self.source.as_str()) {
-            Some(more) => self.push_str(more),
-            None => *self = Self::new(source),
+        if self.source.is_prefix_of(source) {
+            self.push_str(&source[self.source.len()..]);
+        } else {
+            *self = Self::new(source);
         }
     }
 
-    /// Adds `more` at its end, reading again from the start of the line its last block starts on.
+    /// Sets its markdown to `source` ([`Str`]): extends incrementally with zero-copy slicing when `self` is a prefix,
+    /// or adopts `source` directly with zero byte copies otherwise.
+    pub fn set_str(&mut self, source: Str) {
+        if self.source.is_prefix_of(source.as_str()) {
+            let prefix = self.source.len();
+            if prefix < source.len() {
+                self.push(source.slice(prefix..source.len()));
+            }
+        } else {
+            *self = Self::from_rope(Rope::from_str_chunk(source));
+        }
+    }
+
+    /// Adds a [`Str`] chunk `more` at its end in amortized O(1), reading again only from the start of the line its
+    /// last block starts on (ADR-0062).
+    pub fn push(&mut self, more: Str) {
+        if more.is_empty() && !self.source.is_empty() {
+            return;
+        }
+        let from = match self.reading {
+            Reading::FromLast => self.joined(),
+            Reading::Whole => 0,
+        };
+        let mut source = mem::take(&mut self.source);
+        source.push(more);
+        self.reread(&source, from);
+        self.source = source;
+    }
+
+    /// Adds borrowed `more` at its end, reading again from the start of the line its last block starts on.
     pub fn push_str(&mut self, more: &str) {
         if more.is_empty() && !self.source.is_empty() {
             return;
@@ -105,6 +171,11 @@ impl Document {
         self.source = source;
     }
 
+    /// Freezes the underlying [`Rope`]'s tail buffer once streaming settles so raw views allocate nothing.
+    pub fn freeze(&mut self) {
+        self.source.freeze();
+    }
+
     /// Where the last blocks that text added at its end may change start: the start of the line of its last block, or
     /// of the block before it while it may join that one, as a line added can join a block to the one before it, a
     /// line under a paragraph making it a table, backticks later on a fence's line making it a paragraph's, or a list's
@@ -114,7 +185,7 @@ impl Document {
             return 0;
         };
         loop {
-            let line = line_start(&self.source, self.starts[index]);
+            let line = self.source.line_start(self.starts[index]);
 
             if index == 0 {
                 return line;
@@ -132,8 +203,9 @@ impl Document {
     }
 
     /// Reads `source` again from the byte `from`, the start of a line before which every block is kept.
-    fn reread(&mut self, source: &str, from: usize) {
-        let Read { blocks: read, defines } = parse::read(&source[from..]);
+    fn reread(&mut self, source: &Rope, from: usize) {
+        let tail = source.slice(from..source.len()).to_str();
+        let Read { blocks: read, defines } = parse::read(tail.as_str());
         let kept = self.starts.partition_point(|start| *start < from);
         if defines {
             self.reading = Reading::Whole;
@@ -162,17 +234,17 @@ impl Document {
     }
 }
 
-/// A document is written as its markdown, and read back by reading it, so a screen that holds one keeps it across a
-/// move onto new code (ADR-0054).
+/// A document is written as its markdown (`Shape::String`), and read back by reading it, so a screen that holds one
+/// keeps it across a move onto new code (ADR-0054, ADR-0062).
 impl Schema for Document {
-    const SHAPE: Shape = <String as Schema>::SHAPE;
+    const SHAPE: Shape = <Rope as Schema>::SHAPE;
 }
 
-impl Plain for Document where String: Encode<Bare> + Decode<Bare> {}
+impl Plain for Document where Rope: Encode<Bare> + Decode<Bare> {}
 
 impl<B: Boundary> Encode<B> for Document
 where
-    String: Encode<B>,
+    Rope: Encode<B>,
 {
     fn encode(&self, out: &mut Writer<'_, B>) -> Result<(), EncodeError> {
         self.source.encode(out)
@@ -181,32 +253,29 @@ where
 
 impl<B: Boundary> Decode<B> for Document
 where
-    String: Decode<B>,
+    Rope: Decode<B>,
 {
     fn decode(input: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
-        String::decode(input).map(|source| Self::new(&source))
+        Rope::decode(input).map(Self::from_rope)
     }
 }
 
-/// The start of the line `at` stands on in `source`: a block's indent is part of what it is, as four spaces make code.
-fn line_start(source: &str, at: usize) -> usize {
-    let at = at.min(source.len());
-
-    source.as_bytes()[..at].iter().rposition(|byte| *byte == b'\n').map_or(0, |newline| newline + 1)
-}
-
 /// Whether the line before the one starting at `line` in `source` is blank.
-fn parted(source: &str, line: usize) -> bool {
-    let before = &source[..line.saturating_sub(1).min(source.len())];
-    let previous = before.rfind('\n').map_or(before, |newline| &before[newline + 1..]);
+fn parted(source: &Rope, line: usize) -> bool {
+    if line == 0 {
+        return true;
+    }
+    let prev_end = line.saturating_sub(1).min(source.len());
+    let prev_start = source.line_start(prev_end);
 
-    previous.trim().is_empty()
+    source.slice(prev_start..prev_end).chunks().all(|chunk| chunk.trim().is_empty())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::markdown::Body;
+    use aethereal_data::{Budget, from_bytes, to_bytes};
 
     #[test]
     fn a_reply_streamed_a_byte_at_a_time_reads_as_the_whole_reply_and_keeps_its_finished_blocks() {
@@ -218,7 +287,7 @@ mod tests {
         while cut < reply.len() {
             let next = (cut + 1..=reply.len()).find(|at| reply.is_char_boundary(*at)).unwrap_or(reply.len());
             let before = document.blocks();
-            document.push_str(&reply[cut..next]);
+            document.push(Str::copy_str(&reply[cut..next]));
             cut = next;
 
             let whole = Document::new(&reply[..cut]);
@@ -228,6 +297,7 @@ mod tests {
                 assert!(Arc::ptr_eq(&was.body, &now.body), "block {} was remade after {:?}", was.index, &reply[..cut]);
             }
         }
+        assert_eq!(document.rope(), reply);
     }
 
     #[test]
@@ -241,5 +311,21 @@ mod tests {
             panic!("the first block is a paragraph: {document:?}");
         };
         assert_eq!(inline.links, vec![String::from("https://example.com")]);
+    }
+
+    #[test]
+    fn document_wire_format_matches_str_and_preserves_incremental_blocks() {
+        let mut doc = Document::default();
+        doc.push(Str::from_static("# Heading\n\n"));
+        doc.push(Str::from_static("Paragraph with *emphasis*.\n"));
+        doc.freeze();
+
+        let bytes = to_bytes(&doc).expect("encode Document");
+        let str_bytes = to_bytes(&doc.rope().to_str()).expect("encode Str");
+        assert_eq!(bytes, str_bytes);
+
+        let decoded: Document = from_bytes(&bytes, &mut Budget::new(bytes.len() + 64)).expect("decode Document");
+        assert_eq!(decoded.rope(), doc.rope());
+        assert_eq!(decoded.blocks(), doc.blocks());
     }
 }

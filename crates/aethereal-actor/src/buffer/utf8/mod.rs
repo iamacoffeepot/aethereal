@@ -4,7 +4,7 @@
 use super::{Back, Pool};
 #[cfg(feature = "std")]
 use crate::{Maker, Puts, Refused, Utf8};
-use aethereal_data::Str;
+use aethereal_data::{Rope, Str};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::array;
@@ -140,6 +140,15 @@ impl Utf8Buffer<'_> {
         self.text.push_str(text);
     }
 
+    /// Streams every chunk of `rope` into this pooled buffer in one reserve, ready to put as a [`Utf8`](crate::Utf8)
+    /// blob across `Actors` (ADR-0062).
+    pub fn push_rope(&mut self, rope: &Rope) {
+        self.text.reserve(rope.len());
+        for chunk in rope.chunks() {
+            self.text.push_str(chunk);
+        }
+    }
+
     /// Adds `character` at its end.
     pub fn push(&mut self, character: char) {
         self.text.push(character);
@@ -198,6 +207,12 @@ impl Utf8Buffer<'_> {
     #[must_use]
     pub fn into_str(self) -> Str {
         Str::copy_str(&self.text)
+    }
+
+    /// Its text as a retained chunked [`Rope`] (ADR-0062), returning this buffer to the actor's spares pool on drop.
+    #[must_use]
+    pub fn into_rope(self) -> Rope {
+        Rope::copy_str(&self.text)
     }
 
     /// Puts its text in `puts` as a blob of text made by `maker`: its buffer is moved into the blob. Refused, the

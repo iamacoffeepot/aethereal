@@ -34,7 +34,7 @@ pub use selectable::{SELECTION_STRENGTH, Selectable};
 pub use slider::{Slider, Sliding};
 pub use svg::Svg;
 pub use tabs::{Header, Tab, Tabbing, Tabs};
-pub use text::Text;
+pub use text::{RopeText, Text};
 pub use text_input::{Along, Composing, Editing, Enter, TextInput};
 pub use toggle::Toggle;
 pub use tooltip::{DELAY, Tooltip};
