@@ -328,8 +328,9 @@ mod booting {
     use crate::{Desk, VoidBackdrop};
     use aethereal_acp::Acp;
     use aethereal_actor::{Answered, Prepare, Render, Services, Spares, Tick, WallTime};
+    use aethereal_chassis_headless::WasmExecutor;
     use aethereal_chassis_headless::guest::Runtime;
-    use aethereal_data::{Budget, FilePath, Kind, Plain, from_bytes};
+    use aethereal_data::{Budget, FilePath, Kind, Plain, from_bytes, to_bytes};
     use aethereal_files::{
         ByteRange, Files, FilesConfig, Listing, ListingEntries, Namespace, Read, ReadPart, Reading, ReadingPart,
         Removing, Stat, Stating, Storage, Unlisted, Unread, Unremoved, Unwritten, Writing,
@@ -344,9 +345,10 @@ mod booting {
     use aethereal_mobius_effects::tools::ToolsEffects;
     use aethereal_mobius_journal::memory::Memory;
     use aethereal_mobius_journal::{
-        ArtifactRead, Blob, EntriesRead, Entry, HeadBinding, Heads, Journal, ReadArtifact, ReadEntries, Ref, Seq, Vault,
+        Append, ArtifactRead, Batch, Blob, EntriesRead, Entry, GetHead, HeadBinding, HeadIs, Heads, Journal,
+        ReadArtifact, ReadEntries, Ref, Seq, Vault,
     };
-    use aethereal_mobius_program::{Driver, decode};
+    use aethereal_mobius_program::{Driver, DriverSettings, Executor, decode};
     use aethereal_mobius_reactor::Reactors;
     use aethereal_process::Processes;
     use aethereal_render::Renderer;
@@ -518,7 +520,13 @@ mod booting {
         let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
         let mut harness = Harness::over(built)?;
         harness.set_wall_time(WallTime::from_millis(started_millis));
-        let services = Services::none().with::<dyn Storage>(Arc::new(MemoryCode::default())).with::<dyn Vault>(vault);
+        // The driver's runs are compiled and run by the executor a native host serves it.
+        let executor =
+            WasmExecutor::new(&DriverSettings::default()).map_err(|error| Unheard::Program(error.to_string()))?;
+        let services = Services::none()
+            .with::<dyn Storage>(Arc::new(MemoryCode::default()))
+            .with::<dyn Vault>(vault)
+            .with::<dyn Executor>(Arc::new(executor));
         Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
 
         Ok(harness)
@@ -638,6 +646,81 @@ mod booting {
             .filter_map(|entry| decode::<HeadMoved>(&entry.payload).ok())
             .filter(|moved| moved.symbol == RELEASE_HEAD.symbol())
             .count()
+    }
+
+    /// Appends `batch` to the launch's journal at its head, and settles what it set going.
+    fn append(harness: &mut Harness<Bench>, batch: &Batch) -> Result<(), Unheard> {
+        let journal = harness.root::<Journal>();
+        let asked = harness.ask(journal, &GetHead)?;
+        let Answered::Yes(HeadIs { head }) = harness.answer(asked)? else {
+            panic!("the journal answers its head");
+        };
+        let bytes = harness.put(to_bytes(batch)?)?;
+        let asked = harness.ask(journal, &Append { expect_head: head, batch: bytes })?;
+        let Answered::Yes(_) = harness.answer(asked)? else {
+            panic!("the journal appends at its head");
+        };
+        harness.settle();
+
+        Ok(())
+    }
+
+    #[test]
+    fn the_agent_s_list_screens_reads_the_live_board_through_the_engine_s_tools() -> Result<(), Unheard> {
+        // Catches `BoardScreens` left out of the bundle, refused the tools effect it declares, or answering with
+        // anything but what the board itself lists: its own path, the window it spans, and each screen's actor path
+        // beneath it.
+        use aethereal_bloomery_programs::BoardScreens;
+        use aethereal_data::{ActorPath, PathSegment};
+        use aethereal_mobius_journal::Cause;
+        use aethereal_mobius_program::{Fault, Requested, Transition};
+        use aethereal_ui::{ListScreens, PinLayer, ScreenList};
+
+        let mut harness = launch(Arc::new(Memory::default()), 1_000)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+
+        let mut batch = Batch::new();
+        let wasm = super::super::release::bundled_programs_wasm().expect("the programs bundle is built in");
+        let bundle = batch.stage(&Blob(wasm.to_vec()))?;
+        let input = batch.stage(&ListScreens)?;
+        batch.event(&Requested::for_program::<BoardScreens>(bundle, input), Cause::Seed)?;
+        append(&mut harness, &batch)?;
+
+        let ran = harness.wait_until(|harness| {
+            run(harness, 1);
+            let entries = log(harness)?;
+            let faulted = entries
+                .iter()
+                .filter(|entry| entry.kind_key == Fault::KEY)
+                .find_map(|entry| decode::<Fault>(&entry.payload).ok());
+            assert_eq!(faulted, None, "the program ran");
+            let made = entries
+                .iter()
+                .filter(|entry| entry.kind_key == Transition::KEY)
+                .filter_map(|entry| decode::<Transition>(&entry.payload).ok())
+                .find_map(|transition| transition.result_for::<BoardScreens>());
+
+            Ok(made)
+        });
+        let Ok(made) = ran else {
+            panic!("the program made no result: {ran:?}");
+        };
+        let listed: ScreenList = read_artifact(&mut harness, made)?;
+
+        let board = harness.root::<CorkBoard<Board>>();
+        let board_path = ActorPath::from_root(&PathSegment::new(CorkBoard::<Board>::NAME, &()));
+        assert_eq!(listed.board, board_path);
+        assert_eq!(listed.viewport, harness.state(board)?.viewport());
+        assert_eq!(listed.screens, harness.state(board)?.screens());
+        let named: Vec<(String, PinLayer)> =
+            listed.screens.iter().map(|screen| (screen.name.to_string(), screen.layer)).collect();
+        assert_eq!(named, [(String::from("void"), PinLayer::Back), (String::from("desk"), PinLayer::Top)]);
+        for screen in &listed.screens {
+            assert_eq!(screen.actor.parent(), Some(board_path.clone()), "{screen:?} stands beneath the board");
+            assert_eq!(screen.actor.last().kind(), &screen.kind);
+        }
+
+        Ok(())
     }
 
     fn assert_bundled_genesis(harness: &mut Harness<Bench>, heads: &Heads, release: &Release) -> Result<(), Unheard> {
@@ -783,42 +866,114 @@ mod booting {
     }
 }
 
-#[test]
-fn desk_prompt_and_badge_formatting_preserves_markup_semantics() {
-    use aethereal_bloomery_views::{DeskRequested, PickPin, Stroke, format_attachment_badge, format_desk_prompt};
-    use aethereal_math::Vec2;
-
-    assert_eq!(format_attachment_badge(0, 0, 0).as_str(), "");
-    assert_eq!(format_attachment_badge(1, 0, 0).as_str(), "1 stroke");
-    assert_eq!(format_attachment_badge(2, 1, 3).as_str(), "2 strokes · 1 ref · 3 images");
-
-    let plain = DeskRequested {
-        text: Str::from_static("Just prose"),
-        strokes: Vec::new(),
-        pins: Vec::new(),
-        media: Vec::new(),
+/// The desk's request markup as the agent reads it: the prompt text [`format_desk_prompt`] makes of a [`DeskRequested`].
+mod desk_prompt {
+    use aethereal_bloomery_views::{
+        DeskRequested, InspectedElement, PickPin, PinTarget, ScreenOf, Stroke, format_attachment_badge,
+        format_desk_prompt,
     };
-    assert_eq!(format_desk_prompt(&plain).as_str(), "Just prose");
+    use aethereal_data::{ActorPath, KindName, Str};
+    use aethereal_math::{Rect2, Vec2};
 
-    let annotated = DeskRequested {
-        text: Str::from_static("Fix :pin_1: alignment"),
-        strokes: vec![
+    /// A request of `text` over a 1280 by 800 viewport, carrying `strokes` and `pins`.
+    fn requested(text: &'static str, strokes: Vec<Stroke>, pins: Vec<PickPin>) -> DeskRequested {
+        DeskRequested {
+            text: Str::from_static(text),
+            viewport: Vec2::new(1280.0, 800.0),
+            strokes,
+            pins,
+            media: Vec::new(),
+        }
+    }
+
+    /// The desk's 43rd message bubble, inspected where the desk stands beneath the board.
+    fn message_bubble() -> PickPin {
+        PickPin {
+            id: 2,
+            label: Str::from_static(":desk/msg_43:"),
+            at: Vec2::new(500.0, 240.0),
+            target: PinTarget::Element(InspectedElement {
+                screen: ScreenOf {
+                    name: Some(Str::from_static("desk")),
+                    kind: KindName::new("bloomery.desk"),
+                    actor: ActorPath::new("aether.ui.cork_board/bloomery.desk:1"),
+                },
+                key: Str::from_static("desk/msg_43"),
+                role: Str::from_static("UserBubble"),
+                detail: Str::from_static("User #43: fix the header"),
+                bounds: Rect2 { min: Vec2::new(412.0, 220.0), max: Vec2::new(780.0, 268.0) },
+            }),
+        }
+    }
+
+    #[test]
+    fn the_badge_counts_each_attachment_in_its_own_word() {
+        // Catches a singular and a plural swapped, or a part with nothing to count shown as zero.
+        assert_eq!(format_attachment_badge(0, 0, 0).as_str(), "");
+        assert_eq!(format_attachment_badge(1, 0, 0).as_str(), "1 stroke");
+        assert_eq!(format_attachment_badge(2, 1, 3).as_str(), "2 strokes · 1 ref · 3 images");
+    }
+
+    #[test]
+    fn prose_without_markup_is_sent_as_typed() {
+        // Catches an empty markup section appended to a prompt that has nothing drawn or pinned.
+        assert_eq!(format_desk_prompt(&requested("Just prose", Vec::new(), Vec::new())).as_str(), "Just prose");
+    }
+
+    #[test]
+    fn strokes_and_a_spot_pin_are_summarised_in_logical_pixels() {
+        // Catches a stroke's bounds or ink misread, or the viewport the coordinates are in left unsaid.
+        let spot =
+            PickPin { id: 1, label: Str::from_static(":pin_1:"), at: Vec2::new(120.0, 240.0), target: PinTarget::Spot };
+        let strokes = vec![
             Stroke::Arrow { ink: 0, start: Vec2::new(10.0, 20.0), end: Vec2::new(80.0, 90.0) },
             Stroke::Box { ink: 3, start: Vec2::new(100.0, 50.0), end: Vec2::new(220.0, 140.0) },
             Stroke::Pen { ink: 1, points: vec![Vec2::new(5.0, 6.0), Vec2::new(15.0, 26.0)] },
-        ],
-        pins: vec![PickPin { id: 1, label: Str::from_static(":pin_1:"), at: Vec2::new(120.0, 240.0) }],
-        media: Vec::new(),
-    };
-    let rendered = format_desk_prompt(&annotated);
-    let text = rendered.as_str();
-    assert!(text.starts_with(
-        "Fix :pin_1: alignment
+        ];
+        let rendered = format_desk_prompt(&requested("Fix :pin_1: alignment", strokes, vec![spot]));
+        let text = rendered.as_str();
 
-[Viewport markup]"
-    ));
-    assert!(text.contains("Pin :pin_1: at (120, 240)"));
-    assert!(text.contains("Arrow (Sakura Rose) from (10, 20) to (80, 90)"));
-    assert!(text.contains("Box (Forge Amber) bounds (100, 50)..(220, 140)"));
-    assert!(text.contains("Pen (Hanko Plum) from (5, 6) to (15, 26) bounds (5, 6)..(15, 26)"));
+        assert!(text.starts_with("Fix :pin_1: alignment\n\n[Viewport markup] (logical pixels of a 1280x800 viewport)"));
+        assert!(text.contains("\n- Pin :pin_1: at (120, 240)"), "{text}");
+        assert!(text.contains("Arrow (Sakura Rose) from (10, 20) to (80, 90)"), "{text}");
+        assert!(text.contains("Box (Forge Amber) bounds (100, 50)..(220, 140)"), "{text}");
+        assert!(text.contains("Pen (Hanko Plum) from (5, 6) to (15, 26) bounds (5, 6)..(15, 26)"), "{text}");
+    }
+
+    #[test]
+    fn the_prose_keeps_the_short_token_and_the_markup_expands_the_element_it_names() {
+        // Catches the composer's short token replaced in the person's prose, or an inspected element sent without the
+        // actor path, screen, key, role, or bounds the inspector read as it was picked.
+        let rendered =
+            format_desk_prompt(&requested("Why is :desk/msg_43: clipped?", Vec::new(), vec![message_bubble()]));
+        let text = rendered.as_str();
+
+        let (prose, markup) = text.split_once("\n\n").expect("the markup follows the prose");
+        assert_eq!(prose, "Why is :desk/msg_43: clipped?");
+        let expanded = markup.split_once('\n').map(|(_, items)| items).expect("the markup lists the pin");
+        assert_eq!(
+            expanded,
+            "- Element :desk/msg_43:\n  actor: aether.ui.cork_board/bloomery.desk:1\n  screen: desk (bloomery.desk)\n  \
+         key: desk/msg_43\n  role: UserBubble\n  detail: User #43: fix the header\n  \
+         bounds: (412, 220)..(780, 268), 368x48\n  picked at: (500, 240)"
+        );
+    }
+
+    #[test]
+    fn a_backdrop_reference_says_nothing_was_laid_out_beneath_it() {
+        // Catches a reference to the backdrop described as a spatial pin, or given an element it was not dropped on.
+        let backdrop = PickPin {
+            id: 3,
+            label: Str::from_static(":void/sky:"),
+            at: Vec2::new(40.0, 30.0),
+            target: PinTarget::Backdrop,
+        };
+        let rendered = format_desk_prompt(&requested("", Vec::new(), vec![backdrop]));
+
+        assert_eq!(
+            rendered.as_str(),
+            "[Viewport markup] (logical pixels of a 1280x800 viewport)\n- Backdrop :void/sky: at (40, 30), beyond every \
+         laid-out element"
+        );
+    }
 }

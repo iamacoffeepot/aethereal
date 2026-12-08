@@ -31,8 +31,8 @@ use aethereal_actor::{
     Answered, Beginning, Ended, Fault, How, Level, ProtocolRef, Refused, Spawn, Speaks, Subscribers, Turn, actor, path,
 };
 use aethereal_data::{
-    Bound, Boundary, Decode, DecodeError, Encode, EncodeError, Field, Kind, KindName, Plain, Reader, Schema, Shape,
-    Str, Writer, text,
+    ActorPath, Bound, Boundary, Decode, DecodeError, Encode, EncodeError, Field, Kind, KindName, PathSegment, Plain,
+    Reader, Schema, Shape, Str, Writer, text,
 };
 use aethereal_library::{Defaulted, Library};
 use aethereal_render::Renderer;
@@ -78,6 +78,8 @@ struct Pin {
     /// Monotonic actor key (`key = u64`), so unpinning or crashing a named screen never burns its [`PinName`].
     slot: u64,
     actor: ProtocolRef<Pinned>,
+    /// Where the screen's actor stands: the board's path, then the screen's kind keyed by `slot`.
+    path: ActorPath,
 }
 
 /// Bootstraps [`CorkBoard`] on the program's first window.
@@ -182,7 +184,12 @@ impl<D> CorkBoard<D> {
     pub fn screens(&self) -> Vec<PinnedScreen> {
         self.pins
             .iter()
-            .map(|pin| PinnedScreen { name: pin.name.clone(), kind: pin.kind.clone(), layer: pin.layer })
+            .map(|pin| PinnedScreen {
+                name: pin.name.clone(),
+                kind: pin.kind.clone(),
+                layer: pin.layer,
+                actor: pin.path.clone(),
+            })
             .collect()
     }
 
@@ -392,8 +399,8 @@ impl<D: DefaultPins> CorkBoard<D> {
 
     /// Lists all pinned screens in draw order from bottom to top.
     #[request]
-    fn list_screens(&mut self, _: ListScreens) -> Result<ScreenList, Fault> {
-        Ok(ScreenList { screens: self.screens() })
+    fn list_screens(&mut self, _: ListScreens, turn: &mut Turn<'_, Self>) -> Result<ScreenList, Fault> {
+        Ok(ScreenList { board: turn.path().clone(), viewport: self.viewport, screens: self.screens() })
     }
 
     /// A subscriber has ended, and is dropped; or a pinned screen ended on its own or trapped, and is dropped from the
@@ -428,6 +435,11 @@ impl<D: DefaultPins> CorkBoard<D> {
     ) -> Result<PinnedScreen, Str> {
         let slot = self.next;
         let config = PinConfig { frame: self.frame, viewport: self.viewport, name: name.clone() };
+        // Where the spawn stands the screen: a path too deep for it is refused as the spawn would refuse it.
+        let path = turn
+            .path()
+            .child(&PathSegment::new(kind.clone(), &slot))
+            .map_err(|_| refusal_text(&kind, &Refused::TooDeep))?;
         let actor =
             turn.spawn_named::<Pinned>(&kind, &slot, &config).map_err(|refused| refusal_text(&kind, &refused))?;
         self.next += 1;
@@ -435,9 +447,10 @@ impl<D: DefaultPins> CorkBoard<D> {
         let range = self.layer_range(layer);
         let len = range.end - range.start;
         let offset = at.map_or(len, |at| usize::try_from(at).unwrap_or(usize::MAX).min(len));
-        self.pins.insert(range.start + offset, Pin { name: name.clone(), kind: kind.clone(), layer, slot, actor });
+        let pin = Pin { name: name.clone(), kind: kind.clone(), layer, slot, actor, path: path.clone() };
+        self.pins.insert(range.start + offset, pin);
 
-        Ok(PinnedScreen { name, kind, layer })
+        Ok(PinnedScreen { name, kind, layer, actor: path })
     }
 
     /// The draw list the board sends to `Renderer`: one `Entry::call_named` with `Area::WINDOW` per pinned screen in

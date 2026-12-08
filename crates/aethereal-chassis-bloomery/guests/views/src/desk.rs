@@ -1,7 +1,7 @@
 //! Typed desk markup and request events shared between `Desk`, [`GenesisView`](crate::GenesisView), and `DeskReactor`.
 
-use aethereal_data::{Plain, Str, text};
-use aethereal_math::Vec2;
+use aethereal_data::{ActorPath, KindName, Plain, Str, text};
+use aethereal_math::{Rect2, Vec2};
 use aethereal_mobius_llm::MediaRef;
 use alloc::format;
 use alloc::string::String;
@@ -29,13 +29,58 @@ pub enum Stroke {
     Box { ink: u8, start: Vec2, end: Vec2 },
 }
 
-/// One spatial pin or X-ray inspected element reference attached to a desk request.
+/// One spatial pin or X-ray inspected element reference attached to a desk request: the short token the person sees
+/// in the composer, where it was dropped, and what it was dropped on, as the desk read it at that moment.
 #[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "bloomery.pick_pin")]
 pub struct PickPin {
     pub id: u32,
+    /// The token the composer shows for it, `:pin_1:` or `:desk/msg_43:`, and the prompt's prose names it by.
     pub label: Str,
+    /// Where it was dropped, in the viewport's logical pixels.
     pub at: Vec2,
+    /// What it was dropped on.
+    pub target: PinTarget,
+}
+
+/// What a pin was dropped on.
+#[derive(Debug, Clone, PartialEq, Plain)]
+#[kind(name = "bloomery.pin_target")]
+pub enum PinTarget {
+    /// A spatial `:pin_N:` dropped at a point of the viewport, with nothing inspected beneath it.
+    Spot,
+    /// An X-ray reference to the window's backdrop, beyond every element the desk lays out: `:void/sky:`.
+    Backdrop,
+    /// An X-ray reference to an element a screen lays out.
+    Element(InspectedElement),
+}
+
+/// An element the X-ray inspector picked, as its screen laid it out when it was picked.
+#[derive(Debug, Clone, PartialEq, Plain)]
+#[kind(name = "bloomery.inspected_element")]
+pub struct InspectedElement {
+    /// The screen that lays the element out.
+    pub screen: ScreenOf,
+    /// The element's key within its screen, the pin's token without its colons: `desk/msg_43`.
+    pub key: Str,
+    /// The widget the element is, or the part it plays: `UserBubble`, `Button`, `TextInput`.
+    pub role: Str,
+    /// What the element shows or does, as the inspector describes it.
+    pub detail: Str,
+    /// The part of the element on screen, in the viewport's logical pixels.
+    pub bounds: Rect2,
+}
+
+/// A screen pinned on the board, named as the board and the engine name it.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.screen_of")]
+pub struct ScreenOf {
+    /// Its name on the board (`desk`), when the screen was told it.
+    pub name: Option<Str>,
+    /// Its actor's kind (`bloomery.desk`).
+    pub kind: KindName,
+    /// Where its actor stands, as the engine resolves it.
+    pub actor: ActorPath,
 }
 
 /// One request submitted by a person from Bloomery's `Desk`, recorded in `Journal`.
@@ -44,6 +89,8 @@ pub struct PickPin {
 pub struct DeskRequested {
     /// The prompt prose the person typed into the desk.
     pub text: Str,
+    /// The viewport's size in logical pixels, which every coordinate of the markup is in.
+    pub viewport: Vec2,
     /// Visual markup strokes drawn over the viewport for this request.
     pub strokes: Vec<Stroke>,
     /// Spatial pins and inspected UI references dropped onto the viewport for this request.
@@ -77,6 +124,10 @@ pub fn format_attachment_badge(strokes: usize, pins: usize, media: usize) -> Str
 
 /// Formats `requested` into the text prompt handed to the coding agent, appending a compact `[Viewport markup]`
 /// summary whenever `pins` or `strokes` are present.
+///
+/// The prose keeps each pin's short token as the person typed it; the summary expands each token into what it was
+/// dropped on: an inspected element's actor path, screen, key, role, and bounds, all in the viewport's logical pixels,
+/// which the attached screenshot shows.
 #[must_use]
 pub fn format_desk_prompt(requested: &DeskRequested) -> Str {
     if requested.pins.is_empty() && requested.strokes.is_empty() {
@@ -87,10 +138,14 @@ pub fn format_desk_prompt(requested: &DeskRequested) -> Str {
     if !out.is_empty() {
         out.push_str("\n\n");
     }
-    out.push_str("[Viewport markup]");
+    let _ = write!(
+        out,
+        "[Viewport markup] (logical pixels of a {:.0}x{:.0} viewport)",
+        requested.viewport.x, requested.viewport.y
+    );
 
     for pin in &requested.pins {
-        let _ = write!(out, "\n- Pin {} at ({:.0}, {:.0})", pin.label.as_str(), pin.at.x, pin.at.y);
+        write_pin(&mut out, pin);
     }
     for stroke in &requested.strokes {
         match stroke {
@@ -148,6 +203,43 @@ pub fn format_desk_prompt(requested: &DeskRequested) -> Str {
     }
 
     text!("{out}")
+}
+
+/// Writes `pin` as one item of the markup summary: a spot or the backdrop on one line, an inspected element with
+/// what the inspector read of it on the lines beneath.
+fn write_pin(out: &mut String, pin: &PickPin) {
+    let label = pin.label.as_str();
+    let (x, y) = (pin.at.x, pin.at.y);
+    match &pin.target {
+        PinTarget::Spot => {
+            let _ = write!(out, "\n- Pin {label} at ({x:.0}, {y:.0})");
+        }
+        PinTarget::Backdrop => {
+            let _ = write!(out, "\n- Backdrop {label} at ({x:.0}, {y:.0}), beyond every laid-out element");
+        }
+        PinTarget::Element(element) => {
+            let ScreenOf { name, kind, actor } = &element.screen;
+            let bounds = element.bounds;
+            let _ = write!(out, "\n- Element {label}\n  actor: {actor}\n  screen: ");
+            if let Some(name) = name {
+                let _ = write!(out, "{} ", name.as_str());
+            }
+            let _ = write!(
+                out,
+                "({kind})\n  key: {}\n  role: {}\n  detail: {}\n  bounds: ({:.0}, {:.0})..({:.0}, {:.0}), {:.0}x{:.0}\n  \
+                 picked at: ({x:.0}, {y:.0})",
+                element.key.as_str(),
+                element.role.as_str(),
+                element.detail.as_str(),
+                bounds.min.x,
+                bounds.min.y,
+                bounds.max.x,
+                bounds.max.y,
+                bounds.width(),
+                bounds.height(),
+            );
+        }
+    }
 }
 
 /// Human-readable name for a stroke ink swatch index.

@@ -15,7 +15,8 @@ use aethereal_acp::protocol::{AgentProfileName as AcpProfileName, SessionUpdate}
 use aethereal_acp::{Acp, AcpSettings, AgentProfile};
 use aethereal_actor::Answered;
 use aethereal_bloomery_views::{
-    DeskRequested, GenesisQuery, GenesisSnapshot, GenesisView, MAIN_SOURCE, PickPin, Stroke, TREE_PROGRAMS_KEY,
+    DeskRequested, GenesisQuery, GenesisSnapshot, GenesisView, MAIN_SOURCE, PickPin, PinTarget, Stroke,
+    TREE_PROGRAMS_KEY,
 };
 use aethereal_chassis_bloomery::mobius::release::{
     ReleaseVersion, bundled_programs_wasm, bundled_reactors_wasm, bundled_views_wasm, prepare_genesis_from_archive,
@@ -281,8 +282,11 @@ fn handle_edit_prompt(
 
     let (status, list_body) = post_mcp(mcp, 1, "tools/list", None, "");
     assert_eq!(status, 200, "tools/list status: {list_body}");
-    for tool in ["list_tree", "read_file", "edit_file", "diff_trees"] {
+    // Catches a tool offered to the agent that the session's system prompt, sent ahead of the first prompt, never
+    // tells it of, as `list_screens` once was.
+    for tool in ["list_tree", "read_file", "edit_file", "diff_trees", "list_screens"] {
         assert!(list_body.contains(tool), "tools/list missing {tool}: {list_body}");
+        assert!(prompt_text.contains(&format!("`{tool}`")), "the system prompt never names {tool}: {prompt_text}");
     }
 
     send_frame(
@@ -526,8 +530,14 @@ fn desk_request_runs_acp_agent_tools_and_commits_to_engine_main() -> Result<(), 
         &mut harness,
         &DeskRequested {
             text: Str::from_static("Update the greeting in note.txt"),
+            viewport: Vec2::new(1280.0, 800.0),
             strokes: vec![Stroke::Box { ink: 3, start: Vec2::new(10.0, 20.0), end: Vec2::new(100.0, 80.0) }],
-            pins: vec![PickPin { id: 1, label: Str::from_static(":pin_1:"), at: Vec2::new(120.0, 240.0) }],
+            pins: vec![PickPin {
+                id: 1,
+                label: Str::from_static(":pin_1:"),
+                at: Vec2::new(120.0, 240.0),
+                target: PinTarget::Spot,
+            }],
             media: Vec::new(),
         },
     )?;
@@ -614,6 +624,7 @@ fn desk_auth_required_faults_session_and_next_request_opens_fresh_session() -> R
         &mut harness,
         &DeskRequested {
             text: Str::from_static("First prompt before login"),
+            viewport: Vec2::new(1280.0, 800.0),
             strokes: Vec::new(),
             pins: Vec::new(),
             media: Vec::new(),
@@ -650,6 +661,7 @@ fn desk_auth_required_faults_session_and_next_request_opens_fresh_session() -> R
         &mut harness,
         &DeskRequested {
             text: Str::from_static("Second prompt after login"),
+            viewport: Vec2::new(1280.0, 800.0),
             strokes: Vec::new(),
             pins: Vec::new(),
             media: Vec::new(),

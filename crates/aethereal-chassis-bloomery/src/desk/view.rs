@@ -5,6 +5,7 @@
 //! bottom-center Hanko stamp when collapsed.
 
 use super::canvas::{GripHandle, InspectOverlay, MarkupCanvas, PillDrag};
+use super::pins::TargetHighlight;
 use super::styles::{
     HANKO_VERMILION, HERO_STAMP, MINI_STAMP, SAKURA_ROSE, STAMP_PLUM, THINKING_STAMP, aside_slot, attach_badge,
     attach_text, brush_preload, bubble_meta, bubble_text, card, card_rim, chat_chip, chat_chip_text, chat_controls,
@@ -29,7 +30,7 @@ aethereal_ui::view! { Desk, ui,
             mode: self.effective_tool(),
             strokes: self.strokes,
             preview: self.preview,
-            pins: self.pins,
+            pins: self.picked_pins(),
             action => self.on_canvas(),
         }
         Column {
@@ -387,6 +388,7 @@ aethereal_ui::view! { Desk, ui,
                 }
             }
         }
+        TargetHighlight { style: whole, targets: self.pin_highlights() }
         InspectOverlay {
             style: whole,
             active: self.is_inspect(),
