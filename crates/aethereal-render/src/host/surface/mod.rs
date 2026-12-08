@@ -136,12 +136,22 @@ impl WindowSurface {
     }
 
     /// Notes that the window is drawn at `width` by `height` of its pixels, for the next frame to be acquired at: what
-    /// is heard more than once before then is configured once, at the last size heard. A side of no pixels acquires no
-    /// frame until the window is drawn at a size again, and a side is at most the longest of a texture the device
-    /// makes.
+    /// is heard more than once before then is configured once, at the last size heard. Any frame already kept for the
+    /// prior size is dropped when the size differs from the configured surface, so a stale buffer is never presented
+    /// after the windowing system resized the window. A side of no pixels acquires no frame until the window is drawn
+    /// at a size again, and a side is at most the longest of a texture the device makes.
     pub fn resized(&mut self, width: u32, height: u32) {
         let longest = self.device.limits().max_texture_dimension_2d;
         self.heard = (width.min(longest), height.min(longest));
+        if self.is_resized() {
+            drop(self.release());
+        }
+    }
+
+    /// Whether the size last noted differs from the surface as currently configured.
+    #[must_use]
+    pub const fn is_resized(&self) -> bool {
+        self.heard.0 != self.config.width || self.heard.1 != self.config.height
     }
 
     /// Acquires the frame for the next cycle, before it runs, and puts its texture in the render root's front: on the
@@ -159,7 +169,7 @@ impl WindowSurface {
         if empty {
             return;
         }
-        let resized = self.heard != (self.config.width, self.config.height);
+        let resized = self.is_resized();
         let stale = self.configured == Configured::Stale;
         if resized || stale {
             self.configure();

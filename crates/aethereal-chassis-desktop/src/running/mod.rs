@@ -9,7 +9,7 @@ mod windowing;
 
 use crate::gpu::Screen;
 use crate::redrawing::Hold;
-use crate::serving::Drawing;
+use crate::serving::{Acquired, Drawing};
 use aethereal_actor::Time;
 use aethereal_chassis_headless::{Exit, Headless, Monotonic};
 use aethereal_pace::Clockwork;
@@ -272,19 +272,22 @@ impl Running {
     }
 
     /// Draws a frame, as the loop settles, when a window's redraw has come since it last did; and, when frames follow
-    /// one another and a window presented at once now awaits the compositor with no frame held, one more at once, so
-    /// its next frame is drawn ahead and presented as soon as the compositor asks for it.
+    /// one another, no window just reconfigured for a resize, and a window presented at once now awaits the compositor
+    /// with no frame held, one more at once, so its next frame is drawn ahead and presented as soon as the compositor
+    /// asks for it. Skipping lookahead on a resized frame avoids rendering a speculative frame that an active resize
+    /// drag would immediately discard before the next display refresh.
     fn draw_redrawn(&mut self, event_loop: &ActiveEventLoop, clock: Monotonic) {
         let come = mem::replace(&mut self.redraws, Redraws::Unheard) == Redraws::Come;
         if !come {
             return;
         }
-        self.frame(event_loop, clock);
+        let acquired = self.frame(event_loop, clock);
+        let steady = acquired == Acquired::Steady;
         let undrawn = self.drawing.awaits_undrawn();
         let follows = self.pacing.follows();
-        let ahead = undrawn && follows;
+        let ahead = steady && undrawn && follows;
         if ahead {
-            self.frame(event_loop, clock);
+            let _ = self.frame(event_loop, clock);
         }
     }
 
@@ -296,31 +299,33 @@ impl Running {
     /// for before its grid's next point waits for it, a window hidden or of no size is handed no frame, and when none
     /// is drawn no cycle runs: the loop then waits on the windows' events, and the frame is asked for again once one
     /// is. The windows the window root asks for are opened and closed between its steps, on `event_loop`.
-    fn frame(&mut self, event_loop: &ActiveEventLoop, clock: Monotonic) {
+    fn frame(&mut self, event_loop: &ActiveEventLoop, clock: Monotonic) -> Acquired {
         match self.headless.engine().lifecycle() {
             Lifecycle::Running => {}
             // A redraw that came while the program boots draws nothing, and is asked for again, so a frame is asked for
             // once it has started.
             Lifecycle::Booting => {
                 self.drawing.ask_next();
-                return;
+                return Acquired::None;
             }
-            Lifecycle::Waiting | Lifecycle::Stopping(_) | Lifecycle::Stopped(_) | Lifecycle::Unbooted(_) => return,
+            Lifecycle::Waiting | Lifecycle::Stopping(_) | Lifecycle::Stopped(_) | Lifecycle::Unbooted(_) => {
+                return Acquired::None;
+            }
         }
         // Taken before the clock is read: a program that starts held asked to be as its pacer began, before the first
         // frame, and a cycle run on the chassis's clock first would put a delta no advance chose into its clock.
         let now = Time::from_nanos(clock.nanos());
         let _ = self.clockwork.take(self.headless.engine_mut(), now);
         if !self.clockwork.runs() {
-            return;
+            return Acquired::None;
         }
         let paced = self.pacing.draws(clock.nanos());
         if !paced {
-            return;
+            return Acquired::None;
         }
-        let drawn = self.drawing.acquire();
-        if !drawn {
-            return;
+        let acquired = self.drawing.acquire();
+        if acquired == Acquired::None {
+            return Acquired::None;
         }
         self.headless.engine_mut().cycle(Time::from_nanos(clock.nanos()));
         self.step_until_idle(event_loop);
@@ -329,6 +334,8 @@ impl Running {
         if self.pacing.follows() {
             self.drawing.ask_next();
         }
+
+        acquired
     }
 
     /// Opens and closes what the window root asked for, brings in what was pushed and finished since the last step and
@@ -368,7 +375,7 @@ impl Running {
         if !self.clockwork.is_owed() {
             return;
         }
-        let drawn = self.drawing.acquire();
+        let drawn = self.drawing.acquire() != Acquired::None;
         self.clockwork.begin(self.headless.engine_mut());
         self.step_until_idle(event_loop);
         if drawn {

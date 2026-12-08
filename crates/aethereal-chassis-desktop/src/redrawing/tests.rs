@@ -62,3 +62,19 @@ fn a_held_cycle_waits_on_a_window_holding_a_frame_lately_and_runs_undrawn_past_a
     assert_eq!(Hold::of([lately], budget, 160), Hold::RunNow, "it has waited six frames");
     assert_eq!(Hold::of([silent, Redraw::Due], budget, 120), Hold::RunNow);
 }
+
+#[test]
+fn a_resize_drops_a_held_frame_back_to_awaiting_without_bypassing_compositor_pacing() {
+    // Catches a stale frame held at the old size being presented on the next redraw (which violates Wayland
+    // xdg_surface geometry after a configure), a resize forcing `Due` mid-vblank (which would bypass `fifo` pacing
+    // during drag bursts), and a held-clock capture stalling on a dropped frame.
+    let awaiting = Redraw::presented(Presenting::Fifo, 7);
+    let held = awaiting.held();
+
+    assert_eq!(held.resized(), awaiting);
+    assert_eq!(awaiting.resized(), awaiting);
+    assert_eq!(Redraw::Due.resized(), Redraw::Due);
+    assert_eq!(held.resized().asked(), Asked::Due);
+    assert!(drawn(Visible::Shown, true, held.resized()));
+    assert_eq!(Hold::of([held.resized()], 10, 20), Hold::RunNow);
+}
