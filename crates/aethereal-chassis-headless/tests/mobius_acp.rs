@@ -16,7 +16,7 @@ use aethereal_acp::protocol::{AgentProfileName as AcpProfileName, SessionUpdate}
 use aethereal_acp::{Acp, AcpSettings, AgentProfile};
 use aethereal_actor::Answered;
 use aethereal_chassis_headless::Headless;
-use aethereal_chassis_headless::waiting::is_gone;
+use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{
     Bare, Budget, Decode, Encode, JsonView, Kind, KindId, Reader, Str, Writer, base64, from_bytes, read_json, text,
     to_bytes, write_json_string,
@@ -25,7 +25,8 @@ use aethereal_guest_session_program::{DONE, EDIT_ARGUMENTS, FILE, READ_ARGUMENTS
 use aethereal_guest_session_reactor::{SLOT, WORKSPACE, Workflow};
 use aethereal_mcp::Mcp;
 use aethereal_mobius_acp::{
-    AcpSessions, AcpSessionsSettings, AcpStack, AcpStreamEvent, AcpStreamEvents, StreamEvent, SubscribeStream, defaults,
+    AcpSessions, AcpSessionsSettings, AcpStack, AcpStreamEvent, AcpStreamEvents, Refusal, StreamEvent, SubscribeStream,
+    defaults,
 };
 use aethereal_mobius_journal::framing::BYTES_PER_WRITTEN;
 use aethereal_mobius_journal::{
@@ -73,6 +74,11 @@ enum Agent {
     Holds,
     /// Offers a way to log in, and opens no session until it is logged in.
     Login,
+    /// Says its message in the chunks [`STREAMED`], then holds its turn until the turn is cancelled.
+    Streams,
+    /// Begins a call of its own shell tool, [`BUILT_IN`], and asks permission to run it; once answered, reports the call
+    /// failed and ends its turn having said nothing.
+    BuiltIn,
 }
 
 /// What a token among an agent's arguments begins with.
@@ -87,9 +93,30 @@ const HOLDING: &str = "holding";
 /// The session every agent opens.
 const AGENT_SESSION: &str = "external-1";
 
+/// The chunks a streaming agent says its message in, in order.
+const STREAMED: [&str; 3] = ["Reading ", "the workspace ", "now."];
+
+/// The agent's own tool a built-in agent asks to run, by its programmatic name.
+const BUILT_IN: &str = "run_command";
+
+/// The id of the built-in agent's call of [`BUILT_IN`].
+const BUILT_IN_CALL: &str = "call-1";
+
+/// The id of the built-in agent's permission request, as JSON.
+const PERMISSION_ID: &str = r#""permission-1""#;
+
 impl Agent {
-    const ALL: [Self; 7] =
-        [Self::Parity, Self::Parallel, Self::Errors, Self::Images, Self::Guarded, Self::Holds, Self::Login];
+    const ALL: [Self; 9] = [
+        Self::Parity,
+        Self::Parallel,
+        Self::Errors,
+        Self::Images,
+        Self::Guarded,
+        Self::Holds,
+        Self::Login,
+        Self::Streams,
+        Self::BuiltIn,
+    ];
 
     /// The name its token carries, and its profile is listed under.
     const fn name(self) -> &'static str {
@@ -101,6 +128,8 @@ impl Agent {
             Self::Guarded => "guarded",
             Self::Holds => "holds",
             Self::Login => "login",
+            Self::Streams => "streams",
+            Self::BuiltIn => "built-in",
         }
     }
 
@@ -187,6 +216,22 @@ fn said(said: &str) -> String {
 
     format!(
         r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{AGENT_SESSION}","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":{text}}}}}}}}}"#
+    )
+}
+
+/// An update of the agent's call `call` of `tool`, of the kind `kind` (`tool_call` or `tool_call_update`), standing at
+/// `status`, as a notification.
+fn call_update(kind: &str, call: &str, tool: &str, status: &str) -> String {
+    format!(
+        r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{AGENT_SESSION}","update":{{"sessionUpdate":"{kind}","toolCallId":"{call}","name":"{tool}","title":"Run ls","kind":"execute","status":"{status}"}}}}}}"#
+    )
+}
+
+/// The built-in agent's request for permission to run its call of [`BUILT_IN`]: by its id and title alone, so its
+/// programmatic name is the one its call began with.
+fn permission_request() -> String {
+    format!(
+        r#"{{"jsonrpc":"2.0","id":{PERMISSION_ID},"method":"session/request_permission","params":{{"sessionId":"{AGENT_SESSION}","toolCall":{{"toolCallId":"{BUILT_IN_CALL}","title":"Run ls"}},"options":[{{"optionId":"yes","name":"Allow","kind":"allow_once"}},{{"optionId":"no","name":"Reject","kind":"reject_once"}}]}}}}"#
     )
 }
 
@@ -459,6 +504,7 @@ fn turn(agent: Agent, server: &Server, params: JsonView<'_, '_>) -> Option<Strin
             None
         }
         Agent::Login => Some(String::from("logged out")),
+        Agent::Streams | Agent::BuiltIn => panic!("{agent:?} is served as its turn runs, by `serve`"),
     }
 }
 
@@ -466,6 +512,7 @@ fn turn(agent: Agent, server: &Server, params: JsonView<'_, '_>) -> Option<Strin
 fn serve(input: impl BufRead, output: &mut impl Write, agent: Agent) {
     let mut told = None;
     let mut holding = None;
+    let mut asking = None;
     for line in input.lines() {
         let Ok(line) = line else {
             return;
@@ -486,6 +533,24 @@ fn serve(input: impl BufRead, output: &mut impl Write, agent: Agent) {
             (Some("session/new"), Some(id), Some(params)) => {
                 told = Some(server(params));
                 send(output, &result(&id, &format!(r#"{{"sessionId":"{AGENT_SESSION}"}}"#)));
+            }
+            (Some("session/prompt"), Some(id), _) if agent == Agent::Streams => {
+                for chunk in STREAMED {
+                    send(output, &said(chunk));
+                }
+                holding = Some(id);
+            }
+            (Some("session/prompt"), Some(id), _) if agent == Agent::BuiltIn => {
+                send(output, &call_update("tool_call", BUILT_IN_CALL, BUILT_IN, "pending"));
+                send(output, &permission_request());
+                asking = Some(id);
+            }
+            (None, Some(id), _) if id == PERMISSION_ID => {
+                let Some(prompt) = asking.take() else {
+                    panic!("a permission is answered while the turn that asked it runs");
+                };
+                send(output, &call_update("tool_call_update", BUILT_IN_CALL, BUILT_IN, "failed"));
+                send(output, &result(&prompt, r#"{"stopReason":"end_turn"}"#));
             }
             (Some("session/prompt"), Some(id), Some(params)) => {
                 let Some(server) = &told else {
@@ -1112,6 +1177,25 @@ fn the_stack_refuses_a_call_with_no_bearer_or_a_wrong_one_or_from_another_site_a
     Ok(())
 }
 
+/// Whether the process `pid` has ended: gone, or a zombie its new parent has not reaped yet, as an orphan's parent in a
+/// container may never.
+fn is_gone(pid: libc::pid_t) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return true;
+        };
+        // The state follows the command's name, which is in parentheses and may hold spaces.
+        let state = stat.rsplit_once(") ").and_then(|(_, rest)| rest.chars().next());
+        state == Some('Z')
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // SAFETY: `kill` with signal 0 checks the process exists, and touches no memory.
+        unsafe { libc::kill(pid, 0) != 0 }
+    }
+}
+
 /// Subscribes the harness to what the session `name`'s agent says.
 fn subscribe(harness: &mut Harness<Headless>, name: &str) -> Result<(), Unheard> {
     let listener = harness.protocol::<AcpStreamEvents>();
@@ -1154,11 +1238,14 @@ fn a_cancelled_session_ends_its_agent_and_a_subscriber_hears_what_the_agent_says
     };
     let running = !is_gone(pid);
     record(&mut harness, &SessionCancelled { session: session_id("peer"), reason: text!("enough") }, Cause::Seed)?;
-    // The program's own job reaps it and wakes the engine, so the wait ends once it is gone.
-    harness.wait_until(|_| Ok(is_gone(pid).then_some(())))?;
+    waiting::until(BUDGET, || {
+        harness.step();
+        is_gone(pid)
+    });
     let entries = log(&mut harness)?;
 
     assert!(running, "the agent ran while it held its turn");
+    assert!(is_gone(pid), "the agent's program ended with its session");
     assert_eq!(completions(&entries, "peer").len(), 0, "a cancelled prompt does not complete");
     assert_eq!(of_session::<SessionFaulted>(&entries, "peer", |faulted| &faulted.session).len(), 0);
 
@@ -1190,6 +1277,64 @@ fn an_agent_that_asks_for_a_login_faults_its_session_and_tells_its_subscriber_ho
     assert!(matches!(faulted.as_slice(), [(_, cause, _)] if *cause == Cause::Entry(prompted)), "{faulted:?}");
     assert_eq!(methods.iter().map(|method| &*method.id).collect::<Vec<_>>(), ["oauth"]);
     assert_eq!(completions(&entries, "peer").len(), 0);
+
+    Ok(())
+}
+
+#[test]
+fn a_subscriber_of_a_session_not_yet_opened_hears_each_chunk_while_its_turn_runs() -> Result<(), Unheard> {
+    // Catches chunks gathered and told only once the turn completes, or told out of order; and a subscription to a
+    // session not yet opened dropped, or kept only for sessions the root already tracks: a desk that chooses its
+    // session and subscribes before asking for it then hears nothing until it subscribes again, and shows the reply
+    // whole as the turn ends.
+    let dir = Dir::new("streams");
+    let mut harness = engine(&dir)?;
+    let deployed = deploy(&mut harness)?;
+    subscribe(&mut harness, "peer")?;
+    open_agent(&mut harness, deployed, "peer", Agent::Streams)?;
+
+    record(&mut harness, &prompt("peer", "stream", Vec::new()), Cause::Seed)?;
+    let mut heard = Vec::new();
+    while heard.len() < STREAMED.len() {
+        let AcpStreamEvent { session, event } = harness.heard::<AcpStreamEvent>()?;
+        assert_eq!(session, session_id("peer"));
+        if let StreamEvent::Update(SessionUpdate::AgentMessageChunk { text, .. }) = event {
+            heard.push(text);
+        }
+    }
+    let entries = log(&mut harness)?;
+
+    assert_eq!(heard, STREAMED.map(Str::from_static));
+    assert_eq!(completions(&entries, "peer").len(), 0, "every chunk is heard while its turn still runs");
+    record(&mut harness, &SessionCancelled { session: session_id("peer"), reason: text!("heard") }, Cause::Seed)?;
+
+    Ok(())
+}
+
+#[test]
+fn a_built_in_tool_the_agent_asks_to_run_is_refused_and_its_subscriber_told_why() -> Result<(), Unheard> {
+    // Catches a refusal of the agent's own tool answered to the agent but told to no one watching, so a turn the agent
+    // then ends without a word stops with nothing to say why; one told under the request's title rather than the
+    // programmatic name its call began with; and one that faults the session rather than letting the turn end.
+    let dir = Dir::new("built-in");
+    let mut harness = engine(&dir)?;
+    let deployed = deploy(&mut harness)?;
+    open_agent(&mut harness, deployed, "peer", Agent::BuiltIn)?;
+    subscribe(&mut harness, "peer")?;
+
+    record(&mut harness, &prompt("peer", "list the files", Vec::new()), Cause::Seed)?;
+    let entries = completed(&mut harness, "peer", 1)?;
+    let denied = loop {
+        let AcpStreamEvent { event, .. } = harness.heard::<AcpStreamEvent>()?;
+        if let StreamEvent::PermissionDenied { tool_call_id, tool, refusal } = event {
+            break (tool_call_id, tool, refusal);
+        }
+    };
+
+    assert_eq!(denied, (Some(Str::from_static(BUILT_IN_CALL)), Str::from_static(BUILT_IN), Refusal::NotOffered));
+    let (.., completed) = only(completions(&entries, "peer"));
+    assert!(completed.assistant_text.is_empty(), "the agent said nothing: {:?}", completed.assistant_text);
+    assert_eq!(of_session::<SessionFaulted>(&entries, "peer", |faulted| &faulted.session).len(), 0);
 
     Ok(())
 }

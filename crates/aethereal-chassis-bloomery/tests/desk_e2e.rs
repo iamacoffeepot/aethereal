@@ -15,8 +15,8 @@ use aethereal_acp::protocol::{AgentProfileName as AcpProfileName, SessionUpdate}
 use aethereal_acp::{Acp, AcpSettings, AgentProfile};
 use aethereal_actor::Answered;
 use aethereal_bloomery_views::{
-    DeskRequested, GenesisQuery, GenesisSnapshot, GenesisView, MAIN_SOURCE, PickPin, PinTarget, Stroke,
-    TREE_PROGRAMS_KEY,
+    DeskId, DeskLife, DeskRequested, DeskSession, DeskSessions, GenesisQuery, GenesisSnapshot, GenesisView,
+    MAIN_SOURCE, PickPin, PinTarget, Stroke, TREE_PROGRAMS_KEY,
 };
 use aethereal_chassis_bloomery::mobius::release::{
     ReleaseVersion, bundled_programs_wasm, bundled_reactors_wasm, bundled_views_wasm, prepare_genesis_from_archive,
@@ -32,7 +32,7 @@ use aethereal_mobius_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, GetHead, HeadIs, HeadMoved, Journal,
     JournalSettings, Journaled, ReadArtifact, ReadEntries, Ref, Seq, Stage, StagePayload, Staged,
 };
-use aethereal_mobius_llm::{SessionFaulted, SessionId, SessionOpened, TurnCompleted, UserPrompted};
+use aethereal_mobius_llm::{SessionFaulted, SessionOpened, TurnCompleted, UserPrompted};
 use aethereal_mobius_program::{Driver, DriverSettings, decode};
 use aethereal_mobius_reactor::{QueryView, ReactorSettings, Reactors, View, ViewQueried};
 use aethereal_mobius_tree::archive::{ArchiveEntry, TreeArchive};
@@ -457,9 +457,9 @@ fn read_artifact<K: Kind + Decode<Journaled>>(
     Ok(decode::<K>(&bytes)?)
 }
 
-fn query_genesis(harness: &mut Harness<Headless>) -> Result<Option<GenesisSnapshot>, Unheard> {
+fn query_genesis(harness: &mut Harness<Headless>, asked: &GenesisQuery) -> Result<Option<GenesisSnapshot>, Unheard> {
     let reactors = harness.root::<Reactors>();
-    let query = harness.put(to_bytes(&GenesisQuery::Current)?)?;
+    let query = harness.put(to_bytes(asked)?)?;
     let asked = harness.ask(reactors, &QueryView { view: GenesisView::NAME, query })?;
     let Answered::Yes(ViewQueried::Answer { payload, .. }) = harness.answer(asked)? else {
         return Ok(None);
@@ -502,7 +502,7 @@ fn seed_genesis(harness: &mut Harness<Headless>) -> Result<Ref<Commit>, Unheard>
 
     // Wait until Reactors loads the genesis ReactorSet and GenesisView folds the initial heads.
     let ready = harness.wait_until(|harness| {
-        let Some(snapshot) = query_genesis(harness)? else {
+        let Some(snapshot) = query_genesis(harness, &GenesisQuery::Current)? else {
             return Ok(None);
         };
         let is_released = snapshot.release.is_some();
@@ -521,7 +521,8 @@ fn desk_request_runs_acp_agent_tools_and_commits_to_engine_main() -> Result<(), 
     let mut harness = build_harness(&dir, FakeMode::EditWorkspace)?;
     let genesis_commit = seed_genesis(&mut harness)?;
 
-    let session_1 = SessionId::parse("bloomery-desk-1").expect("valid session id");
+    let desk = DeskSession::first(DeskId(text!("desk")));
+    let session_1 = desk.id().expect("a desk session's id");
     let listener = harness.protocol::<AcpStreamEvents>();
     let acp_sessions = harness.root::<AcpSessions>();
     harness.tell(acp_sessions, &SubscribeStream { session: session_1.clone(), listener })?;
@@ -529,6 +530,7 @@ fn desk_request_runs_acp_agent_tools_and_commits_to_engine_main() -> Result<(), 
     append_event(
         &mut harness,
         &DeskRequested {
+            session: desk,
             text: Str::from_static("Update the greeting in note.txt"),
             viewport: Vec2::new(1280.0, 800.0),
             strokes: vec![Stroke::Box { ink: 3, start: Vec2::new(10.0, 20.0), end: Vec2::new(100.0, 80.0) }],
@@ -556,7 +558,7 @@ fn desk_request_runs_acp_agent_tools_and_commits_to_engine_main() -> Result<(), 
     }
 
     let new_main = harness.wait_until(|harness| {
-        let main_ref = query_genesis(harness)?.and_then(|snapshot| snapshot.main_source);
+        let main_ref = query_genesis(harness, &GenesisQuery::Current)?.and_then(|snapshot| snapshot.main_source);
 
         Ok(main_ref.filter(|main_ref| *main_ref != genesis_commit))
     });
@@ -614,8 +616,9 @@ fn desk_auth_required_faults_session_and_next_request_opens_fresh_session() -> R
     let mut harness = build_harness(&dir, FakeMode::AuthRequired)?;
     let _genesis_commit = seed_genesis(&mut harness)?;
 
-    let session_1 = SessionId::parse("bloomery-desk-1").expect("valid session id");
-    let session_2 = SessionId::parse("bloomery-desk-2").expect("valid session id");
+    let desk = DeskId(text!("desk"));
+    let first = DeskSession::first(desk.clone());
+    let session_1 = first.id().expect("a desk session's id");
     let listener = harness.protocol::<AcpStreamEvents>();
     let acp_sessions = harness.root::<AcpSessions>();
     harness.tell(acp_sessions, &SubscribeStream { session: session_1.clone(), listener })?;
@@ -623,6 +626,7 @@ fn desk_auth_required_faults_session_and_next_request_opens_fresh_session() -> R
     append_event(
         &mut harness,
         &DeskRequested {
+            session: first.clone(),
             text: Str::from_static("First prompt before login"),
             viewport: Vec2::new(1280.0, 800.0),
             strokes: Vec::new(),
@@ -641,25 +645,21 @@ fn desk_auth_required_faults_session_and_next_request_opens_fresh_session() -> R
         }
     }
 
+    let ended_first = DeskSessions { last: first, life: DeskLife::Ended };
     let faulted_first = harness.wait_until(|harness| {
-        let Some(snapshot) = query_genesis(harness)? else {
-            return Ok(None);
-        };
-        let is_cleared = snapshot.active_session.is_none();
-        let was_first = snapshot.last_session.as_ref() == Some(&session_1);
-        let numbers_second = snapshot.next_session_number == 2;
+        let told = query_genesis(harness, &GenesisQuery::ForDesk(desk.clone()))?.and_then(|snapshot| snapshot.desk);
 
-        Ok((is_cleared && was_first && numbers_second).then_some(()))
+        Ok(told.filter(|told| *told == ended_first))
     });
-    assert!(
-        faulted_first.is_ok(),
-        "expected GenesisView to clear active_session and advance next_session_number to 2: {faulted_first:?}"
-    );
+    let second = faulted_first.expect("GenesisView marks the desk's faulted session ended").next_request();
+    assert_eq!(second.generation, 2, "a desk whose session ended asks its next");
+    let session_2 = second.id().expect("a desk session's id");
 
-    // Submitting again after a faulted session must open `bloomery-desk-2` automatically.
+    // The desk asking again after its session faulted names its second session, which `DeskReactor` opens.
     append_event(
         &mut harness,
         &DeskRequested {
+            session: second,
             text: Str::from_static("Second prompt after login"),
             viewport: Vec2::new(1280.0, 800.0),
             strokes: Vec::new(),
@@ -685,7 +685,7 @@ fn desk_auth_required_faults_session_and_next_request_opens_fresh_session() -> R
     });
     assert!(
         opened_second.is_ok(),
-        "DeskReactor did not open bloomery-desk-2 after bloomery-desk-1 faulted: {opened_second:?}"
+        "DeskReactor did not open the desk's second session after its first faulted: {opened_second:?}"
     );
 
     Ok(())

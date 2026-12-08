@@ -23,7 +23,7 @@ mod tracker;
 mod worker;
 
 pub use mail::{AcpStreamEvent, AcpStreamEvents, StreamEvent, SubscribeStream};
-pub use permission::{PermissionPolicy, SERVER_NAME};
+pub use permission::{PermissionPolicy, Refusal, SERVER_NAME, Verdict};
 pub use root::AcpSessions;
 pub use settings::AcpSessionsSettings;
 pub use stack::{AcpStack, defaults};

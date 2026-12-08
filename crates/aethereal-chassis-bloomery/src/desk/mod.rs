@@ -16,7 +16,7 @@ mod thread;
 mod tool_group;
 mod view;
 
-pub use aethereal_bloomery_views::{DeskRequested, PickPin, Stroke, format_attachment_badge};
+pub use aethereal_bloomery_views::{DeskId, DeskRequested, PickPin, Stroke, format_attachment_badge};
 pub use canvas::{DockAnchor, InspectTarget, ToolMode, dock_gutters};
 pub use live::{DeskAppend, DeskCaptureTool, DeskHead, DeskLink, DeskQuery, DeskStageMedia};
 pub use state::{Activity, DeskState, Placement, Submission, Visibility};
@@ -221,6 +221,8 @@ pub struct Desk {
     drag_target: Option<DockAnchor>,
     /// Window hosting this desk when pinned to a main frame, used for annotated-viewport screenshots.
     window: Option<WindowId>,
+    /// Which desk this is, so its sessions are its own: the name it is pinned as.
+    id: DeskId,
     /// Live connection to `Journal`, `Reactors`, `AcpSessions`, and `Tools`.
     link: DeskLink,
 }
@@ -786,7 +788,16 @@ impl Desk {
             self.wall_now_secs = now_secs;
             self.draft_doc = Document::default();
             let user_id = self.thread.asked(sent_text.clone(), attachments.clone(), now_secs);
+            let session = match self.request_session(turn)? {
+                Ok(session) => session,
+                Err(refused) => {
+                    self.thread.notice(text!("**This desk cannot open a session:** {refused}"), now_secs);
+                    self.state.settle();
+                    return Ok(());
+                }
+            };
             let requested = DeskRequested {
+                session,
                 text: sent_text,
                 viewport: self.ui.logical_size(),
                 strokes: self.strokes.clone(),
@@ -1074,10 +1085,11 @@ impl Desk {
             drag_pos: None,
             drag_target: None,
             window,
+            id: DeskId(Str::copy_str(config.name.key().as_str())),
             link: DeskLink::default(),
         };
         desk.focus_line();
-        Self::connect_mobius(turn)?;
+        Self::connect_mobius(&desk.id, turn)?;
 
         Ok(desk)
     }
@@ -1103,7 +1115,7 @@ impl Desk {
 
     #[tell]
     fn journal_advanced(&mut self, _: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        Self::on_journal_advanced(turn)
+        self.on_journal_advanced(turn)
     }
 
     #[tell]
@@ -1202,6 +1214,8 @@ impl Upgrades for Desk {
             drag_pos: None,
             drag_target: None,
             window: old.form.window.ok().flatten().flatten(),
+            // A build that kept no id ran one desk, pinned by default as `desk`.
+            id: old.form.id.ok().flatten().unwrap_or_else(|| DeskId(text!("desk"))),
             link: old.form.link.ok().flatten().unwrap_or_default(),
         })
     }

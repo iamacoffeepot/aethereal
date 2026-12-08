@@ -615,13 +615,15 @@ aethereal_ui::style! {
     }
 }
 
-/// The ink a call standing at `status` is marked in: amber while it runs, sage once done, vermilion when it failed.
+/// The ink a call standing at `status` is marked in: amber while it runs, sage once done, vermilion when it failed, and
+/// the stamp's plum when it was denied permission, so a refusal reads apart from a failure.
 #[must_use]
 pub const fn call_ink(status: ToolStatus) -> Colour {
     match status {
         ToolStatus::Running => CALL_RUNNING,
         ToolStatus::Done => CALL_DONE,
         ToolStatus::Failed => HANKO_VERMILION,
+        ToolStatus::Denied => STAMP_PLUM,
     }
 }
 

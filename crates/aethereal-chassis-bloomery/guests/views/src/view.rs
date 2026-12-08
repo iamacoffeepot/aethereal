@@ -1,20 +1,25 @@
-//! [`GenesisView`]: pure Mobius view tracking Bloomery's active [`Release`], `engine/main` commit, and active desk
-//! session identifier.
+//! [`GenesisView`]: pure Mobius view tracking Bloomery's active [`Release`], `engine/main` commit, and each desk's
+//! sessions.
 
-use crate::{DESK_SESSION_PREFIX, MAIN_SOURCE, RELEASE_HEAD, Release};
+use crate::{DeskId, DeskLife, DeskRequested, DeskSessions, MAIN_SOURCE, RELEASE_HEAD, Release};
 use aethereal_data::Plain;
 use aethereal_mobius_journal::{Entry, HeadMoved, Ref};
-use aethereal_mobius_llm::{SessionCancelled, SessionFaulted, SessionId, SessionOpened};
+use aethereal_mobius_llm::{SessionCancelled, SessionFaulted, SessionId};
 use aethereal_mobius_program::FaultError;
 use aethereal_mobius_reactor::{Event, OnFold, View, ViewEnv, ViewName, dispatch_fold};
 use aethereal_mobius_tree::Commit;
+use alloc::collections::BTreeMap;
 
 /// Query asked of [`GenesisView`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.genesis_query")]
 pub enum GenesisQuery {
-    /// Current release, source head, and desk session state.
+    /// Current release and source head, with no desk's sessions.
     Current,
+    /// Current release and source head, with the desk's sessions.
+    ForDesk(DeskId),
+    /// Current release and source head, with the sessions of the desk that asked for the session, if a desk did.
+    DeskOf(SessionId),
 }
 
 /// Snapshot answered by [`GenesisView`].
@@ -25,49 +30,48 @@ pub struct GenesisSnapshot {
     pub release: Option<Ref<Release>>,
     /// Current mutable engine source [`Commit`] pointed to by [`MAIN_SOURCE`].
     pub main_source: Option<Ref<Commit>>,
-    /// Currently live (non-terminal) Bloomery desk session, if one is open.
-    pub active_session: Option<SessionId>,
-    /// Most recently opened Bloomery desk session (even if faulted or cancelled), so the UI can inspect its history.
-    pub last_session: Option<SessionId>,
-    /// Next monotonic suffix (`1`, `2`, …) used when opening a fresh `bloomery-desk-<n>` session.
-    pub next_session_number: u64,
+    /// The sessions of the desk the query named, once that desk has asked for one.
+    pub desk: Option<DeskSessions>,
 }
 
-/// Pure view folded from [`HeadMoved`], [`SessionOpened`], [`SessionFaulted`], and [`SessionCancelled`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Pure view folded from [`HeadMoved`], [`DeskRequested`], [`SessionFaulted`], and [`SessionCancelled`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct GenesisView {
     release: Option<Ref<Release>>,
     main_source: Option<Ref<Commit>>,
-    active_session: Option<SessionId>,
-    last_session: Option<SessionId>,
-    next_session_number: u64,
-}
-
-impl Default for GenesisView {
-    fn default() -> Self {
-        Self { release: None, main_source: None, active_session: None, last_session: None, next_session_number: 1 }
-    }
+    desks: BTreeMap<DeskId, DeskSessions>,
+    /// The desk that asked for each desk session.
+    owners: BTreeMap<SessionId, DeskId>,
 }
 
 impl GenesisView {
-    /// Current folded snapshot.
+    /// Current folded snapshot, with `desk`'s sessions.
     #[must_use]
-    pub fn snapshot(&self) -> GenesisSnapshot {
+    pub fn snapshot(&self, desk: Option<&DeskId>) -> GenesisSnapshot {
         GenesisSnapshot {
             release: self.release,
             main_source: self.main_source,
-            active_session: self.active_session.clone(),
-            last_session: self.last_session.clone(),
-            next_session_number: self.next_session_number,
+            desk: desk.and_then(|desk| self.desks.get(desk)).cloned(),
+        }
+    }
+
+    /// Marks `session` ended when it is its desk's latest.
+    fn ended(&mut self, session: &SessionId) {
+        let Some(sessions) = self.owners.get(session).and_then(|desk| self.desks.get_mut(desk)) else {
+            return;
+        };
+
+        if sessions.last.id().as_ref() == Ok(session) {
+            sessions.life = DeskLife::Ended;
         }
     }
 }
 
 impl View for GenesisView {
     const NAME: ViewName = ViewName::new("bloomery.genesis");
-    const DOC: &'static str = "Tracks Bloomery's active release, engine/main commit, and desk session lifecycle.";
+    const DOC: &'static str = "Tracks Bloomery's active release, engine/main commit, and each desk's sessions.";
 
-    type Subscribes = (Event<HeadMoved>, Event<SessionOpened>, Event<SessionFaulted>, Event<SessionCancelled>);
+    type Subscribes = (Event<HeadMoved>, Event<DeskRequested>, Event<SessionFaulted>, Event<SessionCancelled>);
     type Query = GenesisQuery;
     type Answer = GenesisSnapshot;
 
@@ -77,7 +81,9 @@ impl View for GenesisView {
 
     fn query(&self, query: &Self::Query) -> Result<Self::Answer, FaultError> {
         match query {
-            GenesisQuery::Current => Ok(self.snapshot()),
+            GenesisQuery::Current => Ok(self.snapshot(None)),
+            GenesisQuery::ForDesk(desk) => Ok(self.snapshot(Some(desk))),
+            GenesisQuery::DeskOf(session) => Ok(self.snapshot(self.owners.get(session))),
         }
     }
 }
@@ -98,14 +104,19 @@ impl OnFold<Event<HeadMoved>> for GenesisView {
     }
 }
 
-impl OnFold<Event<SessionOpened>> for GenesisView {
-    async fn on(&mut self, _: &Entry, opened: SessionOpened, _: &mut ViewEnv) -> Result<(), FaultError> {
-        if let Some(suffix) = opened.session.as_str().strip_prefix(DESK_SESSION_PREFIX) {
-            if let Ok(number) = suffix.parse::<u64>() {
-                self.next_session_number = self.next_session_number.max(number.saturating_add(1));
-            }
-            self.active_session = Some(opened.session.clone());
-            self.last_session = Some(opened.session);
+impl OnFold<Event<DeskRequested>> for GenesisView {
+    async fn on(&mut self, _: &Entry, requested: DeskRequested, _: &mut ViewEnv) -> Result<(), FaultError> {
+        let session = requested.session;
+        let Ok(id) = session.id() else {
+            return Ok(());
+        };
+        self.owners.insert(id, session.desk.clone());
+        let fresh = DeskSessions { last: session.clone(), life: DeskLife::Live };
+        let sessions = self.desks.entry(session.desk.clone()).or_insert_with(|| fresh.clone());
+
+        // A request to the desk's latest session, or to an earlier one, leaves what is known of the latest as it is.
+        if session.follows(&sessions.last) {
+            *sessions = fresh;
         }
 
         Ok(())
@@ -114,9 +125,7 @@ impl OnFold<Event<SessionOpened>> for GenesisView {
 
 impl OnFold<Event<SessionFaulted>> for GenesisView {
     async fn on(&mut self, _: &Entry, faulted: SessionFaulted, _: &mut ViewEnv) -> Result<(), FaultError> {
-        if self.active_session.as_ref() == Some(&faulted.session) {
-            self.active_session = None;
-        }
+        self.ended(&faulted.session);
 
         Ok(())
     }
@@ -124,9 +133,7 @@ impl OnFold<Event<SessionFaulted>> for GenesisView {
 
 impl OnFold<Event<SessionCancelled>> for GenesisView {
     async fn on(&mut self, _: &Entry, cancelled: SessionCancelled, _: &mut ViewEnv) -> Result<(), FaultError> {
-        if self.active_session.as_ref() == Some(&cancelled.session) {
-            self.active_session = None;
-        }
+        self.ended(&cancelled.session);
 
         Ok(())
     }

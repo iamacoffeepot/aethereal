@@ -202,6 +202,17 @@ struct TestHostConfig {
 struct TestHost {
     void: ActorRef<VoidBackdrop>,
     desk: ActorRef<Desk>,
+    frame: Frame,
+    viewport: Viewport,
+    /// Desks pinned beside the first by [`PinDesk`], undrawn, in the order they were pinned.
+    beside: Vec<ActorRef<Desk>>,
+}
+
+/// Pins another `Desk` on the window's frame as `name`, beside the first and laid out as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.test_pin_desk")]
+pub struct PinDesk {
+    pub name: PinName,
 }
 
 impl Bootstrap<Bench> for TestHost {
@@ -241,7 +252,19 @@ impl TestHost {
             ],
         })?;
 
-        Ok(Self { void, desk })
+        Ok(Self { void, desk, frame, viewport: Viewport::window(1, 1, 1.0), beside: Vec::new() })
+    }
+
+    #[tell]
+    fn pin_desk(&mut self, PinDesk { name }: PinDesk, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let slot = DESK_SLOT + 1 + self.beside.len() as u64;
+        let Ok(desk) = turn.spawn::<Desk>(&slot, PinConfig { frame: self.frame, viewport: self.viewport, name }) else {
+            return Err(Fault::new(&Unlisted::Unspawned(text!("desk")))?);
+        };
+        turn.to(desk).send(&Resize { viewport: self.viewport })?;
+        self.beside.push(desk);
+
+        Ok(())
     }
 
     #[tell]
@@ -251,8 +274,12 @@ impl TestHost {
         };
         #[allow(clippy::cast_possible_truncation)]
         let viewport = Viewport::window(surface.width, surface.height, surface.scale as f32);
+        self.viewport = viewport;
         turn.to(self.void).send(&Resize { viewport })?;
         turn.to(self.desk).send(&Resize { viewport })?;
+        for desk in &self.beside {
+            turn.to(*desk).send(&Resize { viewport })?;
+        }
 
         Ok(())
     }
@@ -324,6 +351,20 @@ pub fn desk_path() -> ActorPath {
     ActorPath::from_root(&PathSegment::new(TestHost::NAME, &()))
         .child(&PathSegment::new(Desk::NAME, &DESK_SLOT))
         .expect("one segment beneath a root")
+}
+
+/// Pins a desk beside the first as `name`, and runs the cycles that lay it out.
+pub fn pin_desk(harness: &mut Harness<Bench>, name: PinName) -> Result<ActorRef<Desk>, Unheard> {
+    let host = harness.root::<TestHost>();
+    harness.tell(host, &PinDesk { name })?;
+    run(harness, 3);
+
+    harness
+        .state(host)?
+        .beside
+        .last()
+        .copied()
+        .ok_or_else(|| Unheard::Program(String::from("no desk was pinned beside the first")))
 }
 
 fn root() -> KeyPath {

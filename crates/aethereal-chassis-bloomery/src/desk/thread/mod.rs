@@ -2,7 +2,7 @@
 //! agent's reply to it is its prose in [`ChatRole::Partner`] bubbles and, between stretches of prose, the tool calls it
 //! made, each run of them one collapsible [`ChatRole::Tools`] group. No reply bubble is opened before the agent says
 //! anything, and a turn that ends having said and called nothing leaves a muted [`ChatRole::Note`] so it never looks
-//! dropped.
+//! dropped, as does one that ends without a word after the session denied a call permission, naming the tools denied.
 
 use super::tool_group::{Reported, ToolGroup, ToolStatus};
 use aethereal_data::{Plain, Rope, Str, text};
@@ -22,7 +22,7 @@ pub enum ChatRole {
     Partner,
     /// The tool calls the agent made between two stretches of its prose.
     Tools(ToolGroup),
-    /// A muted line the desk adds itself: a turn that ended with nothing to show.
+    /// A muted line the desk adds itself: a turn that ended with nothing to show, or stopped at a denied call.
     Note,
 }
 
@@ -159,6 +159,17 @@ impl Thread {
         }
     }
 
+    /// The session refused the agent permission to run the call `call` of `tool`: the group of the latest turn holding
+    /// it marks it denied, or one begins it denied, as an agent may ask before it reports the call. A call with no id
+    /// joins as one of its own.
+    pub fn tool_denied(&mut self, call: Option<Str>, tool: &Str, now: Moment) {
+        let reported = Reported { name: Some(tool.clone()), title: None, input: None };
+        match call {
+            Some(call) => self.tool_moved(call, &reported, Some(ToolStatus::Denied), now),
+            None => self.tool_began(Str::empty(), &reported, ToolStatus::Denied, now),
+        }
+    }
+
     /// The person pressed the header of the tool group `id`: its list opens or closes, while its turn runs or after.
     pub fn toggle_tools(&mut self, id: u64) {
         let group = self.messages.iter_mut().find(|message| message.id == id);
@@ -168,14 +179,25 @@ impl Thread {
     }
 
     /// The latest turn ended at `now`, the agent's whole reply `committed`: its tool groups settle and fold closed, and
-    /// its prose is frozen. A turn whose prose did not stream takes `committed` as its reply, and one that said and
-    /// called nothing at all gets a muted note that it ended without a reply.
+    /// its prose is frozen. A turn whose prose did not stream takes `committed` as its reply; one that said nothing
+    /// after the session denied a call permission gets a muted note naming the tools denied, so it never looks as if
+    /// the agent went silent; and one that said and called nothing at all gets a muted note that it ended without a
+    /// reply.
     pub fn end_turn(&mut self, committed: Str, now: Moment) {
         let Moment { wall_seconds: now_seconds, nanos } = now;
         self.settle_groups(nanos);
         let spoke = self.turn().iter().any(|message| message.role == ChatRole::Partner);
-        if !spoke && !committed.is_empty() {
+        let wrote = !committed.is_empty();
+        if !spoke && wrote {
             self.push(ChatRole::Partner, committed, Str::empty(), now_seconds);
+        }
+
+        // The agent's words, when it has any, say what it made of the refusal; silence after one is the refusal's.
+        let denied = self.denied_tools();
+        let was_denied = !denied.is_empty();
+        if !spoke && !wrote && was_denied {
+            let notice = text!("Turn stopped — permission was denied for {denied}.");
+            self.push(ChatRole::Note, notice, Str::empty(), now_seconds);
         }
 
         let is_empty = self.turn().iter().all(|message| message.role == ChatRole::User);
@@ -221,6 +243,29 @@ impl Thread {
     fn turn_mut(&mut self) -> &mut [ChatMessage] {
         let start = self.turn_start();
         &mut self.messages[start..]
+    }
+
+    /// The tools the session denied the latest turn's calls permission to run, each once, in the order the agent began
+    /// them, as a note names them: `run_command`, or `run_command, write_file`. Empty when it denied none.
+    fn denied_tools(&self) -> Str {
+        let mut named: Vec<Str> = Vec::new();
+        for message in self.turn() {
+            if let ChatRole::Tools(group) = &message.role {
+                named.extend(group.denied());
+            }
+        }
+        let mut listed = String::new();
+        for (place, tool) in named.iter().enumerate() {
+            if named[..place].contains(tool) {
+                continue;
+            }
+            if !listed.is_empty() {
+                listed.push_str(", ");
+            }
+            listed.push_str(tool);
+        }
+
+        Str::from_owned(listed)
     }
 
     /// Settles every running tool group of the latest turn at `now_nanos`: the prose after it, or the turn, has ended.

@@ -21,11 +21,72 @@ pub enum PermissionPolicy {
     DenyAll,
 }
 
+/// Why the session refused a permission its agent asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "mobius.acp.refusal")]
+pub enum Refusal {
+    /// The tool is none the session offers through its MCP server: one of the agent's own, such as its shell, or one
+    /// it named by no programmatic name.
+    NotOffered,
+    /// The session's policy refuses every request, [`PermissionPolicy::DenyAll`].
+    DenyAll,
+}
+
+impl Refusal {
+    /// Why, in a few words a person reads.
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::NotOffered => "not a tool the session offers",
+            Self::DenyAll => "the session refuses every tool",
+        }
+    }
+}
+
+/// What the policy rules on one permission request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "mobius.acp.verdict")]
+pub enum Verdict {
+    /// The call may run.
+    Allowed,
+    /// The call is refused, as the refusal says.
+    Refused(Refusal),
+}
+
+impl Verdict {
+    /// The answer `request` takes: an option of its own that allows once (or always, when once is not offered) for an
+    /// allowed call, or that rejects once (or always) for a refused one; cancelled when it offers none of the kind.
+    #[must_use]
+    pub fn answer(self, request: &PermissionRequest) -> PermissionDecision {
+        let wanted: &[&str] = match self {
+            Self::Allowed => &["allow_once", "allow_always"],
+            Self::Refused(_) => &["reject_once", "reject_always"],
+        };
+        let chosen = wanted.iter().find_map(|kind| option_of(&request.options, kind));
+
+        chosen.map_or(PermissionDecision::Cancelled, |option_id| PermissionDecision::Selected { option_id })
+    }
+}
+
 impl PermissionPolicy {
-    /// What to answer `request`, of a session offering the tools `offered`, using `resolved_name` (from `request.name`
-    /// or an earlier `ToolCall`/`ToolCallUpdate` sharing `request.tool_call_id`). Fails closed when no programmatic
-    /// name is known or when the name does not carry our MCP server prefix; never grants permission from display
-    /// `title`.
+    /// What it rules on `request`, of a session offering the tools `offered`, using `resolved_name` (from
+    /// `request.name` or an earlier `ToolCall`/`ToolCallUpdate` sharing `request.tool_call_id`). Fails closed when no
+    /// programmatic name is known or when the name does not carry our MCP server prefix; never grants permission from
+    /// display `title`.
+    #[must_use]
+    pub fn verdict(self, request: &PermissionRequest, resolved_name: Option<&str>, offered: &[ToolName]) -> Verdict {
+        let is_offered = resolved_name
+            .or(request.name.as_deref())
+            .and_then(offered_tool)
+            .is_some_and(|tool| offered.iter().any(|name| name.as_str() == tool));
+        match self {
+            Self::OfferedToolsOnly if is_offered => Verdict::Allowed,
+            Self::OfferedToolsOnly => Verdict::Refused(Refusal::NotOffered),
+            Self::DenyAll => Verdict::Refused(Refusal::DenyAll),
+        }
+    }
+
+    /// What to answer `request`: its [`Self::verdict`], answered as [`Verdict::answer`] says.
     #[must_use]
     pub fn decide(
         self,
@@ -33,22 +94,7 @@ impl PermissionPolicy {
         resolved_name: Option<&str>,
         offered: &[ToolName],
     ) -> PermissionDecision {
-        let is_offered = resolved_name
-            .or(request.name.as_deref())
-            .and_then(offered_tool)
-            .is_some_and(|tool| offered.iter().any(|name| name.as_str() == tool));
-        let allowed = match self {
-            Self::OfferedToolsOnly => is_offered,
-            Self::DenyAll => false,
-        };
-        let wanted: &[&str] = if allowed {
-            &["allow_once", "allow_always"]
-        } else {
-            &["reject_once", "reject_always"]
-        };
-        let chosen = wanted.iter().find_map(|kind| option_of(&request.options, kind));
-
-        chosen.map_or(PermissionDecision::Cancelled, |option_id| PermissionDecision::Selected { option_id })
+        self.verdict(request, resolved_name, offered).answer(request)
     }
 }
 
@@ -136,6 +182,19 @@ mod tests {
             PermissionPolicy::DenyAll.decide(&request(Some("mcp_mobius_edit_file"), None), None, &offered()),
             no
         );
+    }
+
+    #[test]
+    fn a_refusal_says_whether_the_tool_is_not_offered_or_every_tool_is_refused() {
+        // Catches a refusal told to whoever watches under the wrong reason, so a UI blames the agent's tool for a
+        // policy that refuses everything, or says a refused call was not offered when it was.
+        let built_in = request(Some("run_command"), Some("Run ls"));
+        let own = request(Some("mcp__mobius__edit_file"), None);
+
+        let policy = PermissionPolicy::OfferedToolsOnly;
+        assert_eq!(policy.verdict(&built_in, None, &offered()), Verdict::Refused(Refusal::NotOffered));
+        assert_eq!(policy.verdict(&own, None, &offered()), Verdict::Allowed);
+        assert_eq!(PermissionPolicy::DenyAll.verdict(&own, None, &offered()), Verdict::Refused(Refusal::DenyAll));
     }
 
     #[test]

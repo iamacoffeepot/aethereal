@@ -2,9 +2,12 @@
 //! permission requests answered, and its end recorded once its calls have settled (ADR-0069 §6, ADR-0070).
 
 use super::{AcpSession, Attachment, Fetching, Link, Linking, Turning};
+use crate::Verdict;
 use crate::lane::Commit;
 use crate::mail::{AcpStreamEvent, RunPrompt, StreamEvent};
-use aethereal_acp::protocol::{AcpStopReason, CancelParams, PromptContent, PromptParams, Prompted, SessionUpdate};
+use aethereal_acp::protocol::{
+    AcpStopReason, CancelParams, PermissionRequest, PromptContent, PromptParams, Prompted, SessionUpdate,
+};
 use aethereal_acp::{AcpEvent, AnswerPermission, Cancel, Prompt};
 use aethereal_actor::{Answered, Fault, Level, Turn, path};
 use aethereal_data::{Str, base64, text};
@@ -129,21 +132,33 @@ impl AcpSession {
                 StreamEvent::Update(update)
             }
             AcpEvent::StderrLine(line) => StreamEvent::StderrLine(line),
-            AcpEvent::PermissionRequested(request) => {
-                let tracked_name = match (&self.turning, &request.tool_call_id) {
-                    (Turning::Running { tool_names, .. }, Some(id)) => tool_names.get(id).map(Str::as_str),
-                    _ => None,
-                };
-                let resolved_name = request.name.as_deref().or(tracked_name);
-                let decision = self.settings.permission_policy.decide(&request, resolved_name, &self.offered());
-                if let Some(connection) = self.link.connection() {
-                    turn.to(connection).send(&AnswerPermission { request_id: request.request_id, decision })?;
-                }
-                return Ok(());
-            }
+            AcpEvent::PermissionRequested(request) => return self.take_permission(request, turn),
             AcpEvent::Disconnected { reason } => return self.disconnected(&reason, turn),
         };
         turn.to(self.root).send(&AcpStreamEvent { session: self.opened.session.clone(), event: streamed })?;
+
+        Ok(())
+    }
+
+    /// The agent asks permission to run a tool: answered by the policy, and a refusal told to the session's
+    /// subscribers at once, so whoever watches knows why the call did not run, whatever the agent says of it after.
+    fn take_permission(&mut self, request: PermissionRequest, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let tracked_name = match (&self.turning, &request.tool_call_id) {
+            (Turning::Running { tool_names, .. }, Some(id)) => tool_names.get(id).cloned(),
+            _ => None,
+        };
+        let resolved_name = request.name.clone().or(tracked_name);
+        let verdict = self.settings.permission_policy.verdict(&request, resolved_name.as_deref(), &self.offered());
+        if let Some(connection) = self.link.connection() {
+            let decision = verdict.answer(&request);
+            turn.to(connection).send(&AnswerPermission { request_id: request.request_id.clone(), decision })?;
+        }
+        let Verdict::Refused(refusal) = verdict else {
+            return Ok(());
+        };
+        let tool = resolved_name.or(request.title).unwrap_or_else(|| text!("a tool"));
+        let event = StreamEvent::PermissionDenied { tool_call_id: request.tool_call_id, tool, refusal };
+        turn.to(self.root).send(&AcpStreamEvent { session: self.opened.session.clone(), event })?;
 
         Ok(())
     }

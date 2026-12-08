@@ -55,7 +55,7 @@ impl Known {
         let (running, ended) = self.verbs();
         let verb = match status {
             ToolStatus::Running => running,
-            ToolStatus::Done | ToolStatus::Failed => ended,
+            ToolStatus::Done | ToolStatus::Failed | ToolStatus::Denied => ended,
         };
         match (self, target.is_empty()) {
             (Self::ListTree, true) => text!("{verb} workspace files"),

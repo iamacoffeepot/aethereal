@@ -12,8 +12,8 @@ mod version;
 mod view;
 
 pub use desk::{
-    BASELINE_SLOT, DESK_SESSION_PREFIX, DeskRequested, InspectedElement, PickPin, PinTarget, ScreenOf, Stroke,
-    WORKSPACE_SLOT, format_attachment_badge, format_desk_prompt,
+    BASELINE_SLOT, DeskId, DeskLife, DeskRequested, DeskSession, DeskSessions, InspectedElement, PickPin, PinTarget,
+    ScreenOf, Stroke, WORKSPACE_SLOT, format_attachment_badge, format_desk_prompt,
 };
 pub use release::{
     ACTIVE_REACTORS, DEFAULT_SHELL_SCREEN, MAIN_SOURCE, RELEASE_HEAD, Release, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE,

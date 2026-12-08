@@ -42,6 +42,28 @@ fn shell(script: &'static str) -> Invocation {
     }
 }
 
+/// Whether the process `pid` has ended: gone, or a zombie its new parent has not reaped yet, as an orphan's parent in a
+/// container may never.
+fn is_gone(pid: libc::pid_t) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::fs;
+
+        #[allow(clippy::disallowed_methods)] // The test reads the kernel's word on a process, outside the engine.
+        let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return true;
+        };
+        // The state follows the command's name, which is in parentheses and may hold spaces.
+        let state = stat.rsplit_once(") ").and_then(|(_, rest)| rest.chars().next());
+        state == Some('Z')
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // SAFETY: `kill` with signal 0 checks the process exists, and touches no memory.
+        unsafe { libc::kill(pid, 0) != 0 }
+    }
+}
+
 #[test]
 fn dropping_launcher_before_spawn_never_runs_a_starting_program() {
     // Catches `ProcessGroups::drop` ignoring `Group::Starting`: a start thread that reaches `keep` after the launcher
@@ -171,10 +193,10 @@ fn a_program_whose_leader_exits_takes_its_group_with_it() {
     };
 
     // The straggler was the launcher's own grandchild, reaped by no one here: once killed it is gone, or a zombie.
-    let gone = waiting::until_gone(BUDGET, straggler);
+    waiting::until(BUDGET, || is_gone(straggler));
 
     assert_eq!(status, ExitStatus::Code(0));
-    assert!(gone, "the straggler {straggler} was killed with its group");
+    assert!(is_gone(straggler), "the straggler {straggler} was killed with its group");
 }
 
 #[test]

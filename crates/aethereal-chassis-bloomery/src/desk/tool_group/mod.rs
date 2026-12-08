@@ -30,8 +30,10 @@ pub enum ToolStatus {
     Running,
     /// It completed.
     Done,
-    /// It failed, or was refused: a call whose permission is denied ends failed.
+    /// It failed.
     Failed,
+    /// The session refused it permission to run, so it never ran: kept whatever the agent reports of it after.
+    Denied,
 }
 
 impl ToolStatus {
@@ -53,6 +55,7 @@ impl ToolStatus {
             Self::Running => "running",
             Self::Done => "done",
             Self::Failed => "failed",
+            Self::Denied => "denied",
         }
     }
 }
@@ -101,6 +104,14 @@ impl ToolCall {
         if let Some(input) = &reported.input {
             self.target = one_line(&label::target_of(input), TOOL_CHARS);
             self.input = one_line(input.as_shared(), INPUT_CHARS);
+        }
+    }
+
+    /// Takes `status` as the agent reports it, unless permission to run was denied: a call that never ran stays denied
+    /// whatever the agent says of it after, as most report it failed.
+    fn take(&mut self, status: ToolStatus) {
+        if self.status != ToolStatus::Denied {
+            self.status = status;
         }
     }
 
@@ -223,7 +234,7 @@ impl ToolGroup {
     pub fn began(&mut self, call: Str, reported: &Reported, status: ToolStatus) {
         if let Some(held) = self.calls.iter_mut().find(|held| held.call == call) {
             held.report(reported);
-            held.status = status;
+            held.take(status);
             return;
         }
         self.calls.push(ToolCall::new(call, reported, status));
@@ -237,7 +248,7 @@ impl ToolGroup {
         };
         held.report(reported);
         if let Some(status) = status {
-            held.status = status;
+            held.take(status);
         }
     }
 
@@ -262,6 +273,11 @@ impl ToolGroup {
         };
     }
 
+    /// The tools of its calls the session refused permission, in the order the agent began them.
+    pub fn denied(&self) -> impl Iterator<Item = Str> + '_ {
+        self.calls.iter().filter(|held| held.status == ToolStatus::Denied).map(ToolCall::raw)
+    }
+
     /// How long it has worked at `now_nanos` while it runs, or worked from its first call until it settled.
     #[must_use]
     pub const fn worked_nanos(&self, now_nanos: u64) -> u64 {
@@ -277,6 +293,7 @@ impl ToolGroup {
     pub fn title(&self, now_nanos: u64) -> Str {
         let made = self.calls.len();
         let failed = self.calls.iter().filter(|held| held.status == ToolStatus::Failed).count();
+        let denied = self.denied().count();
         let calls = if made == 1 {
             "tool call"
         } else {
@@ -287,10 +304,14 @@ impl ToolGroup {
             Burst::Settled { .. } => "Worked",
         };
         let worked = worked(self.worked_nanos(now_nanos));
-        match failed {
-            0 => text!("{works} for {worked} · {made} {calls}"),
-            _ => text!("{works} for {worked} · {made} {calls}, {failed} failed"),
-        }
+        let tally = match (failed, denied) {
+            (0, 0) => Str::empty(),
+            (_, 0) => text!(", {failed} failed"),
+            (0, _) => text!(", {denied} denied"),
+            (_, _) => text!(", {failed} failed, {denied} denied"),
+        };
+
+        text!("{works} for {worked} · {made} {calls}{tally}")
     }
 }
 
