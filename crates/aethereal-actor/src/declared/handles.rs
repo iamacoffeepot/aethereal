@@ -7,17 +7,233 @@ use crate::boundary::Tickets;
 use crate::decoded::Refs;
 use crate::guard::{Anyone, Checks, SenderType};
 use crate::{
-    Actor, Actors, Answer, Ended, ErasedActorRef, Fault, Item, Mail, On, Stage, Turn, Turning, Unreadable, Within,
-    Written,
+    Actor, Actors, Answer, ChildOf, Ended, ErasedActorRef, Fault, Item, Mail, On, Stage, Turn, Turning, Unreadable,
+    Within, Written,
 };
 use aethereal_data::{Decode, DecodeError, Kind, KindId};
 
+/// An actor of this type takes mail of the kind `K`, from whoever its guard admits: what a sender reaches it by, by
+/// its type, at a typed path or through a reference, whether or not this build runs it (ADR-0013, ADR-0058, ADR-0059).
+///
+/// `From` is its guard, which every send is checked against where it is written; its answer to `K` is its
+/// [`Carries`]. A type that runs is a [`Handles<K>`](Handles) beside it, the handler of what it takes; a type only
+/// addressed in this build, whose actor its host runs, as a guest names the host's roots, is a `Takes<K>` alone, and is
+/// sent to, asked, and listed in a `depends` as the one that runs is, but never spawned.
+///
+/// A type `#[actor(run(with = "…"))]` writes is a `Takes<K>` of each `#[tell]` and `#[request]` in every build, and
+/// an [`Actor`] only where the feature is on. Without it, it is depended on, sent to, and asked, at a typed path and
+/// through a reference, as the actor that runs is:
+///
+/// ```
+/// # use aethereal_actor::{Answered, Beginning, Fault, Turn, actor, path};
+/// # use aethereal_data::Plain;
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.draw")]
+/// # pub struct Draw;
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.measure")]
+/// # pub struct Measure;
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.measured")]
+/// # pub struct Measured;
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.measuring")]
+/// # pub struct Measuring;
+/// #
+/// /// The host's renderer: this build only addresses it.
+/// #[derive(Plain)]
+/// #[kind(name = "aether.doc.renderer")]
+/// pub struct Renderer;
+///
+/// #[actor(run(with = "host"))]
+/// impl Renderer {
+///     fn begin(renderer: Renderer) -> Result<Self, Fault> {
+///         Ok(renderer)
+///     }
+///
+///     #[tell]
+///     fn draw(&mut self, _: Draw) -> Result<(), Fault> {
+///         Ok(())
+///     }
+///
+///     #[request]
+///     fn measure(&mut self, _: Measure) -> Result<Measured, Fault> {
+///         Ok(Measured)
+///     }
+/// }
+///
+/// #[derive(Plain)]
+/// #[kind(name = "aether.doc.painter")]
+/// pub struct Painter;
+///
+/// #[actor(depends(Renderer))]
+/// impl Painter {
+///     fn begin(painter: Painter, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+///         turn.to(path::<Renderer>(())).send(&Draw)?;
+///         turn.to(path::<Renderer>(())).ask(&Measure, &Measuring)?;
+///         if let Some(renderer) = turn.found(&path::<Renderer>(())) {
+///             turn.to(renderer).send(&Draw)?;
+///             turn.to(renderer).ask(&Measure, &Measuring)?;
+///         }
+///
+///         Ok(painter)
+///     }
+///
+///     #[answer]
+///     fn measured(&mut self, _: (Answered<Measured>, Measuring)) -> Result<(), Fault> {
+///         Ok(())
+///     }
+/// }
+///
+/// fn is_not_an_actor<T: aethereal_actor::Takes<Draw> + aethereal_actor::ChildOf<Key = ()>>() {}
+///
+/// is_not_an_actor::<Renderer>();
+/// ```
+///
+/// It is never spawned, where the feature is off: a spawn of it does not build, as nothing there could begin it.
+///
+/// ```compile_fail,E0277
+/// # use aethereal_actor::{Answered, Beginning, Fault, Turn, actor, path};
+/// # use aethereal_data::Plain;
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.draw")]
+/// # pub struct Draw;
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.measure")]
+/// # pub struct Measure;
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.measured")]
+/// # pub struct Measured;
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.measuring")]
+/// # pub struct Measuring;
+/// #
+/// /// The host's renderer: this build only addresses it.
+/// #[derive(Plain)]
+/// #[kind(name = "aether.doc.renderer")]
+/// pub struct Renderer;
+///
+/// #[actor(run(with = "host"))]
+/// impl Renderer {
+///     fn begin(renderer: Renderer) -> Result<Self, Fault> {
+///         Ok(renderer)
+///     }
+///
+///     #[tell]
+///     fn draw(&mut self, _: Draw) -> Result<(), Fault> {
+///         Ok(())
+///     }
+///
+///     #[request]
+///     fn measure(&mut self, _: Measure) -> Result<Measured, Fault> {
+///         Ok(Measured)
+///     }
+/// }
+///
+/// #[derive(Plain)]
+/// #[kind(name = "aether.doc.painter")]
+/// pub struct Painter;
+///
+/// #[actor(spawns(Renderer))]
+/// impl Painter {
+///     fn begin(painter: Painter, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+///         let _ = turn.spawn::<Renderer>(&(), Renderer);
+///
+///         Ok(painter)
+///     }
+/// }
+/// ```
+///
+/// Nor is it a root a program begins:
+///
+/// ```compile_fail,E0277
+/// # use aethereal_actor::{Answered, Beginning, Fault, Turn, actor, path};
+/// # use aethereal_data::Plain;
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.draw")]
+/// # pub struct Draw;
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.measure")]
+/// # pub struct Measure;
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.measured")]
+/// # pub struct Measured;
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.measuring")]
+/// # pub struct Measuring;
+/// #
+/// /// The host's renderer: this build only addresses it.
+/// #[derive(Plain)]
+/// #[kind(name = "aether.doc.renderer")]
+/// pub struct Renderer;
+///
+/// #[actor(run(with = "host"))]
+/// impl Renderer {
+///     fn begin(renderer: Renderer) -> Result<Self, Fault> {
+///         Ok(renderer)
+///     }
+///
+///     #[tell]
+///     fn draw(&mut self, _: Draw) -> Result<(), Fault> {
+///         Ok(())
+///     }
+///
+///     #[request]
+///     fn measure(&mut self, _: Measure) -> Result<Measured, Fault> {
+///         Ok(Measured)
+///     }
+/// }
+///
+/// fn runs<A: aethereal_actor::Actor>() {}
+///
+/// runs::<Renderer>();
+/// ```
+///
+/// And `run` names its feature, as which builds run an actor is the crate's to say:
+///
+/// ```compile_fail
+/// # use aethereal_actor::{Fault, actor};
+/// # use aethereal_data::Plain;
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.renderer")]
+/// # pub struct Renderer;
+/// #
+/// #[actor(run)]
+/// impl Renderer {
+///     fn begin(renderer: Renderer) -> Result<Self, Fault> {
+///         Ok(renderer)
+///     }
+/// }
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` takes no `{K}`",
+    label = "an actor of type `{Self}` is to take `{K}` here",
+    note = "a send builds to a type that takes `{K}`: an `#[actor]` block with a `#[tell]` or a `#[request]` of it"
+)]
+pub trait Takes<K: Kind>: ChildOf + Carries<K> {
+    /// Who may send it `K`: a guard, which hands the handler the sender it checked.
+    type From: Checks<Self, K>;
+}
+
 /// The actor handles mail of the kind `K`, from whoever its guard admits (ADR-0013, ADR-0058).
 ///
-/// `From` is its guard: who may send it `K`, asked before the handler runs. What its guard refuses goes to
+/// Its guard is what it [`Takes`]: who may send it `K`, asked before the handler runs. What its guard refuses goes to
 /// [`refused`](Self::refused). What the handler sends is checked at each send, against what it sends through.
 ///
-/// `Returns` is how it answers, and the actor's answer to `K`, its [`Carries`](crate::Carries): `()` for a tell, the
+/// `Returns` is how it answers, as the actor's answer to `K`, its [`Carries`](crate::Carries), says: `()` for a tell, the
 /// answer `A` sent now, a [`Later<A>`](crate::Later) its hold made, or a [`Reply<A>`](crate::Reply), either
 /// (ADR-0059). The engine sends what it answers now once it returns `Ok`, and the turn has no other way to answer.
 /// An answer to mail that asked for none, a request's kind told, is dropped.
@@ -25,7 +241,7 @@ use aethereal_data::{Decode, DecodeError, Kind, KindId};
 /// A handler that returns another kind than its `Returns` names does not build:
 ///
 /// ```compile_fail,E0053
-/// # use aethereal_actor::{Actor, Anyone, Beginning, ChildOf, Ending, Fault, Handles, Top, Turn};
+/// # use aethereal_actor::{Actor, Anyone, Beginning, Carries, ChildOf, Ending, Fault, Handles, Takes, Top, Turn};
 /// # use aethereal_data::Plain;
 /// #
 /// # #[derive(Plain)]
@@ -45,12 +261,12 @@ use aethereal_data::{Decode, DecodeError, Kind, KindId};
 /// # struct Board;
 /// #
 /// # impl ChildOf for Board {
+/// #     type Key = ();
 /// #     type Parent = Top;
 /// # }
 /// #
 /// # impl Actor for Board {
 /// #     type Config = Board;
-/// #     type Key = ();
 /// #     type Handles = (WhichTile,);
 /// #     type Depends = ();
 /// #     type Spawns = ();
@@ -64,8 +280,15 @@ use aethereal_data::{Decode, DecodeError, Kind, KindId};
 /// #     }
 /// # }
 /// #
+/// # impl Takes<WhichTile> for Board {
+/// #     type From = Anyone;
+/// # }
+/// #
+/// # impl Carries<WhichTile> for Board {
+/// #     type Answers = (TileIs,);
+/// # }
+/// #
 /// impl Handles<WhichTile> for Board {
-///     type From = Anyone;
 ///     type Returns = TileIs;
 ///
 ///     fn handle(&mut self, _: WhichTile, _: &mut Turn<'_, Self>) -> Result<NoTile, Fault> {
@@ -79,15 +302,13 @@ use aethereal_data::{Decode, DecodeError, Kind, KindId};
     note = "a send builds to a type that lists `{K}` in its `Handles` and has an `impl Handles<{K}>`, and a guard \
             `Speaks<P>` admits a sender whose type has one for each kind of `P`"
 )]
-pub trait Handles<K: Kind>: Actor {
-    /// Who may send it `K`: a guard, which hands the handler the sender it checked.
-    type From: Checks<Self, K>;
-    /// How it answers `K`: `()`, `A`, `Later<A>`, or `Reply<A>`.
-    type Returns: Answering;
+pub trait Handles<K: Kind>: Actor + Takes<K> {
+    /// How it answers `K`: `()`, `A`, `Later<A>`, or `Reply<A>`, as its [`Carries`] says.
+    type Returns: Answering<Answers = <Self as Carries<K>>::Answers>;
 
     /// Handles one piece of mail: a turn of its own, which holds the sender its guard checked. It returns its answer,
     /// which the engine sends.
-    fn handle(&mut self, mail: K, turn: &mut Turn<'_, Self, Self::From>) -> Result<Self::Returns, Fault>;
+    fn handle(&mut self, mail: K, turn: &mut Turn<'_, Self, <Self as Takes<K>>::From>) -> Result<Self::Returns, Fault>;
 
     /// Mail of `K` from a sender `From` refused: by default [`Refusal::Logged`], logged, naming the sender and the type
     /// it sent `K` as, a request answered [`Unanswered::Unreadable`](crate::Unanswered::Unreadable), and other mail
@@ -188,11 +409,11 @@ impl<A: Handles<K>, K: Kind + Decode<Actors> + 'static> Reached<A> for K {
         // the sender now, as does a refusal that names it (ADR-0058).
         let sent_as = sent.sender_type();
         let sender = turning.sender(declared, sent_as);
-        let admitted = <A::From as Checks<A, K>>::admits(actor, &mail, &sender);
+        let admitted = <<A as Takes<K>>::From as Checks<A, K>>::admits(actor, &mail, &sender);
 
         match admitted {
             Some(from) => {
-                let mut turn = turning.declaring::<A, A::From>(declared, from);
+                let mut turn = turning.declaring::<A, <A as Takes<K>>::From>(declared, from);
                 A::handle(actor, mail, &mut turn)?.send(&mut turn, Token::new())?;
 
                 turn.settled()

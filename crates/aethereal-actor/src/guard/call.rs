@@ -13,7 +13,7 @@ use crate::{ActorRef, At, Conforms, ErasedActorRef, Listed, ProtocolRef};
 /// does not name its receiver's type.
 ///
 /// Each example writes its receiver with `#[actor]`, whose handler names its guard as its turn's second type argument,
-/// `Turn<'_, Self, G>`: the block writes `G` as the handler's [`Handles::From`](crate::Handles::From), which a send to
+/// `Turn<'_, Self, G>`: the block writes `G` as the handler's [`Takes::From`](crate::Takes::From), which a send to
 /// it checks with `Admits`.
 ///
 /// [`Anyone`](super::Anyone) hands on an [`ErasedActorRef`], which any sender can be, so a send to its handler builds from
@@ -358,7 +358,7 @@ impl<A, Me, I, G: Guard<A>> Admits<A, Me, I> for G where G::Sent: SentBy<Me, I> 
 /// The checked sender a guard hands on can be an actor of type `Me`, found at `I` (ADR-0059).
 ///
 /// `I` is inferred at the call, and is `()` for each of the library's `Sent` types, so generic code that sends to a type
-/// of its own parameter states `<T as Handles<K>>::From: Admits<T, Me, ()>` and threads no index. It is there for an
+/// of its own parameter states `<T as Takes<K>>::From: Admits<T, Me, ()>` and threads no index. It is there for an
 /// enum of senders, whose `SentBy` finds `Me` among its cases as [`Lists`](crate::Lists) finds a kind (ADR-0058).
 #[diagnostic::on_unimplemented(
     message = "`{Me}` may not send this mail: the receiver's guard admits only `{Self}`",

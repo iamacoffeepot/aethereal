@@ -6,8 +6,8 @@ use super::{Answering, BodyHandle, Request, Response};
 use crate::Method;
 use crate::router::{Captures, Route};
 use aethereal_actor::{
-    Actor, ActorRef, Actors, Admits, Answer, AnswersByType, ChildOf, DependsOn, Due, Fault, Handled, Handles, PathTo,
-    Receives, Turn, Within,
+    Actor, ActorRef, Actors, Admits, Answer, AnswersByType, ChildOf, DependsOn, Due, Fault, Handled, PathTo, Receives,
+    Takes, Turn, Within,
 };
 use aethereal_data::{Decode, Encode, Kind, Plain, Str};
 use aethereal_tcp::SocketAddress;
@@ -201,7 +201,7 @@ macro_rules! routed {
             Me: Receives<Answer<Response, Answering>>,
             $(
                 $handler: ChildOf + PathTo + AnswersByType<Request<A, $captures>, Answer = Response>,
-                <$handler as Handles<Request<A, $captures>>>::From: Admits<$handler, Me, ()>,
+                <$handler as Takes<Request<A, $captures>>>::From: Admits<$handler, Me, ()>,
                 $captures: Captures,
                 Request<A, $captures>: Kind + Encode<Actors> + Handled,
                 Me: DependsOn<$handler, $index>,

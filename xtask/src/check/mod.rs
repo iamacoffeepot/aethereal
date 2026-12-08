@@ -54,6 +54,11 @@ const NO_ENV: &[(&str, &str)] = &[];
 const DENY_RUSTDOC_WARNINGS: &[(&str, &str)] = &[("RUSTDOCFLAGS", "-D warnings")];
 const ECHO_MANIFEST: &str = "crates/aethereal-chassis-headless/guests/echo/Cargo.toml";
 
+/// The crates whose actors a guest addresses without `host`, and only a build with it runs (`#[actor(run(with =
+/// "host"))]`): their state is written erased without it, so each is tested in that build too, where its pinned kinds
+/// are computed from the erased state (ADR-0006, ADR-0059).
+const ADDRESSED_WITHOUT_HOST: [&str; 2] = ["aethereal-bloomery-acp", "aethereal-render"];
+
 impl Job {
     /// Every job, in the order a bare `check` runs them: the lints first, as they fail soonest.
     pub const ALL: [Self; 5] = [Self::Fmt, Self::Deny, Self::Clippy, Self::Browser, Self::Test];
@@ -128,6 +133,8 @@ impl Job {
                         "aethereal-window",
                         "-p",
                         "aethereal-pace",
+                        "-p",
+                        "aethereal-bloomery-acp",
                         "--no-default-features",
                         "--target",
                         "wasm32-unknown-unknown",
@@ -182,18 +189,31 @@ impl Job {
 /// nextest runs each test in a process of its own, and runs no doctests: the doctests, which hold the `compile_fail`
 /// checks of what a declaration refuses, run after it under `cargo test`. nextest reads its profile from
 /// `NEXTEST_PROFILE`, which CI sets to `ci`. `cargo test --doc` refuses a `-p` naming a package with no library, so the
-/// doctests of a selection run only for its packages with one, and not at all when none has.
+/// doctests of a selection run only for its packages with one, and not at all when none has. Last, the libraries of the
+/// [`ADDRESSED_WITHOUT_HOST`] crates the selection names are tested again without their default `host`, as a guest
+/// builds them.
 fn test_commands(tests: &Tests, libraries: &BTreeSet<String>) -> Vec<Vec<String>> {
-    let (tested, documented) = match tests {
-        Tests::Workspace => (vec![String::from("--workspace")], vec![String::from("--workspace")]),
-        Tests::Packages(packages) => (package_args(packages.iter()), package_args(packages.intersection(libraries))),
+    let addressed: Vec<String> = ADDRESSED_WITHOUT_HOST.iter().map(|name| (*name).to_owned()).collect();
+    let (tested, documented, guests) = match tests {
+        Tests::Workspace => {
+            (vec![String::from("--workspace")], vec![String::from("--workspace")], package_args(addressed.iter()))
+        }
+        Tests::Packages(packages) => (
+            package_args(packages.iter()),
+            package_args(packages.intersection(libraries)),
+            package_args(addressed.iter().filter(|name| packages.contains(*name))),
+        ),
     };
 
-    let nextest = command(&["nextest", "run"], tested, &["--all-features"]);
-    if documented.is_empty() {
-        return vec![nextest];
+    let mut commands = vec![command(&["nextest", "run"], tested, &["--all-features"])];
+    if !documented.is_empty() {
+        commands.push(command(&["test"], documented, &["--all-features", "--doc"]));
     }
-    vec![nextest, command(&["test"], documented, &["--all-features", "--doc"])]
+    if !guests.is_empty() {
+        commands.push(command(&["nextest", "run"], guests, &["--no-default-features", "--lib"]));
+    }
+
+    commands
 }
 
 /// `-p <package>` for each of `packages`.
@@ -247,6 +267,22 @@ mod tests {
 
         let bin_only = test_commands(&Tests::Packages(names(&["xtask"])), &libraries);
         assert_eq!(bin_only.len(), 1, "no doctest command at all when no package selected has a library");
+    }
+
+    #[test]
+    fn a_crate_a_guest_addresses_is_tested_as_a_guest_builds_it() {
+        // Catches a selection that tests the renderer only with `host`: its erased state, and the kind a guest
+        // computes from it, would never be built by a test, and a layout that drifted from the host's would pass.
+        let libraries = names(&["aethereal-render", "aethereal-ui"]);
+
+        let selected = test_commands(&Tests::Packages(names(&["aethereal-render", "aethereal-ui"])), &libraries);
+        let Some(guest) = selected.last() else {
+            panic!("the selection's commands");
+        };
+        assert_eq!(guest, &["nextest", "run", "-p", "aethereal-render", "--no-default-features", "--lib"]);
+
+        let unselected = test_commands(&Tests::Packages(names(&["aethereal-ui"])), &libraries);
+        assert!(unselected.iter().all(|args| !args.iter().any(|arg| arg == "--no-default-features")));
     }
 
     #[test]

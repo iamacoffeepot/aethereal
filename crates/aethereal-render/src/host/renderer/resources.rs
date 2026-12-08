@@ -135,7 +135,7 @@ pub(super) fn uploaded(
 // The renderer is a root, made by the chassis that opened the GPU (ADR-0021, ADR-0022).
 
 impl Renderer {
-    pub(super) fn handle_create_mesh(
+    pub(crate) fn handle_create_mesh(
         &mut self,
         create: CreateMesh,
         turn: &mut Turn<'_, Self>,
@@ -143,14 +143,14 @@ impl Renderer {
         // Copied out of the store: the bytes are read through the turn, as the GPU is opened through it.
         let vertices = turn.read(&create.vertices).to_vec();
         let indices = turn.read(&create.indices).to_vec();
-        let limits = turn.open(&mut self.state.gpu)?.device().limits();
+        let limits = turn.open(&mut self.gpu)?.device().limits();
         let counted = match mesh::check(&create.layout, &vertices, &indices, &limits) {
             Ok(counted) => counted,
             Err(why) => return Ok(Meshed::Refused(why)),
         };
 
-        self.state.watch.uploaded(vertices.len() + indices.len());
-        let gpu = turn.open(&mut self.state.gpu)?;
+        self.watch.uploaded(vertices.len() + indices.len());
+        let gpu = turn.open(&mut self.gpu)?;
         let mesh = Mesh {
             vertices: upload(gpu, &vertices, wgpu::BufferUsages::VERTEX),
             indices: upload(gpu, &indices, wgpu::BufferUsages::INDEX),
@@ -162,42 +162,42 @@ impl Renderer {
         Ok(Meshed::Made(MeshId { id }))
     }
 
-    pub(super) fn handle_create_texture(
+    pub(crate) fn handle_create_texture(
         &mut self,
         create: CreateTexture,
         turn: &mut Turn<'_, Self>,
     ) -> Result<Textured, Fault> {
         let CreateTexture { width, height, format, pixels } = create;
         let pixels = turn.read(&pixels).to_vec();
-        let most = turn.open(&mut self.state.gpu)?.device().limits().max_texture_dimension_2d;
+        let most = turn.open(&mut self.gpu)?.device().limits().max_texture_dimension_2d;
         if let Err(why) = texture::check(width, height, format, &pixels, most) {
             return Ok(Textured::Refused(why));
         }
 
-        let gpu = turn.open(&mut self.state.gpu)?;
+        let gpu = turn.open(&mut self.gpu)?;
         let texture = uploaded((gpu.device(), gpu.queue()), (width, height), format, &pixels);
-        self.state.watch.uploaded(pixels.len());
+        self.watch.uploaded(pixels.len());
         let id = self.made(turn, |kept, id, maker| kept.textures.keep(id, maker, texture))?;
 
         Ok(Textured::Made(TextureId { id }))
     }
 
-    pub(super) fn handle_create_program(
+    pub(crate) fn handle_create_program(
         &mut self,
         create: &CreateProgram,
         turn: &mut Turn<'_, Self>,
     ) -> Result<Programmed, Fault> {
         // Copied out of the store, as a mesh's bytes are: the GPU is opened through the turn.
         let bytes = turn.read(&create.wgsl).to_vec();
-        let limits = turn.open(&mut self.state.gpu)?.device().limits();
+        let limits = turn.open(&mut self.gpu)?.device().limits();
         let checked = program::source(&bytes).and_then(|wgsl| program::check(create, wgsl, &limits));
         let wgsl = match checked {
             Ok(wgsl) => wgsl,
             Err(why) => return Ok(Programmed::Refused(why)),
         };
 
-        let picking = turn.open(&mut self.state.kept)?.picker.layout().clone();
-        let gpu = turn.open(&mut self.state.gpu)?;
+        let picking = turn.open(&mut self.kept)?.picker.layout().clone();
+        let gpu = turn.open(&mut self.gpu)?;
         let made = match validated(gpu.device(), || pipeline(gpu, create, &wgsl, &picking)) {
             Ok(made) => made,
             Err(message) => {
@@ -210,20 +210,20 @@ impl Renderer {
         Ok(Programmed::Made(ProgramId { id }))
     }
 
-    pub(super) fn handle_create_compute(
+    pub(crate) fn handle_create_compute(
         &mut self,
         create: &CreateCompute,
         turn: &mut Turn<'_, Self>,
     ) -> Result<Computed, Fault> {
         let bytes = turn.read(&create.wgsl).to_vec();
-        let limits = turn.open(&mut self.state.gpu)?.device().limits();
+        let limits = turn.open(&mut self.gpu)?.device().limits();
         let checked = program::source(&bytes).and_then(|wgsl| Ok((wgsl, compute::check(create, wgsl, &limits)?)));
         let (wgsl, checked) = match checked {
             Ok(checked) => checked,
             Err(why) => return Ok(Computed::Refused(why)),
         };
 
-        let gpu = turn.open(&mut self.state.gpu)?;
+        let gpu = turn.open(&mut self.gpu)?;
         let made = match validated(gpu.device(), || compute_pipeline(gpu.device(), create, wgsl, checked)) {
             Ok(made) => made,
             Err(message) => {
@@ -236,20 +236,20 @@ impl Renderer {
         Ok(Computed::Made(ComputeId { id }))
     }
 
-    pub(super) fn handle_create_instances(
+    pub(crate) fn handle_create_instances(
         &mut self,
         create: CreateInstances,
         turn: &mut Turn<'_, Self>,
     ) -> Result<Instanced, Fault> {
         let CreateInstances { layout, capacity, records } = create;
         let records = turn.read(&records).to_vec();
-        let limits = turn.open(&mut self.state.gpu)?.device().limits();
+        let limits = turn.open(&mut self.gpu)?.device().limits();
         let length = match instances::check(&layout, capacity, &records, &limits) {
             Ok(length) => length,
             Err(why) => return Ok(Instanced::Refused(why)),
         };
 
-        let gpu = turn.open(&mut self.state.gpu)?;
+        let gpu = turn.open(&mut self.gpu)?;
         let room = u64::from(capacity) * u64::from(layout.stride);
         let buffer = gpu.device().create_buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -258,7 +258,7 @@ impl Renderer {
             mapped_at_creation: false,
         });
         gpu.queue().write_buffer(&buffer, 0, &records);
-        self.state.watch.uploaded(records.len());
+        self.watch.uploaded(records.len());
         let held = instances::Held { stride: layout.stride, capacity, length };
         let made = Instances { buffer, held, layout };
         let id = self.made(turn, |kept, id, maker| kept.instances.keep(id, maker, made))?;
@@ -266,14 +266,14 @@ impl Renderer {
         Ok(Instanced::Made(InstancesId { id }))
     }
 
-    pub(super) fn handle_write_instances(
+    pub(crate) fn handle_write_instances(
         &mut self,
         write: &WriteInstances,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let by = turn.sender().id();
         let records = turn.read(&write.records).to_vec();
-        let kept = turn.open(&mut self.state.kept)?;
+        let kept = turn.open(&mut self.kept)?;
         let written = kept.instances.owned(write.instances.id, by, |instances| {
             let length = instances.held.write(write.first, records.len() as u64);
             if let Ok(length) = length {
@@ -298,26 +298,26 @@ impl Renderer {
         };
 
         let at = u64::from(write.first) * u64::from(stride);
-        turn.open(&mut self.state.gpu)?.queue().write_buffer(&buffer, at, &records);
-        self.state.watch.uploaded(records.len());
+        turn.open(&mut self.gpu)?.queue().write_buffer(&buffer, at, &records);
+        self.watch.uploaded(records.len());
 
         Ok(())
     }
 
-    pub(super) fn handle_create_uniforms(
+    pub(crate) fn handle_create_uniforms(
         &mut self,
         create: &CreateUniforms,
         turn: &mut Turn<'_, Self>,
     ) -> Result<Uniformed, Fault> {
         let bytes = turn.read(&create.bytes).to_vec();
-        let most = turn.open(&mut self.state.gpu)?.device().limits().max_uniform_buffer_binding_size;
+        let most = turn.open(&mut self.gpu)?.device().limits().max_uniform_buffer_binding_size;
         let size = match uniforms::check(&bytes, most) {
             Ok(size) => size,
             Err(why) => return Ok(Uniformed::Refused(why)),
         };
 
-        self.state.watch.uploaded(bytes.len());
-        let gpu = turn.open(&mut self.state.gpu)?;
+        self.watch.uploaded(bytes.len());
+        let gpu = turn.open(&mut self.gpu)?;
         let buffer = upload(gpu, &bytes, wgpu::BufferUsages::UNIFORM);
         let made = Uniforms { buffer, size };
         let id = self.made(turn, |kept, id, maker| kept.uniforms.keep(id, maker, made))?;
@@ -325,14 +325,14 @@ impl Renderer {
         Ok(Uniformed::Made(UniformsId { id }))
     }
 
-    pub(super) fn handle_write_uniforms(
+    pub(crate) fn handle_write_uniforms(
         &mut self,
         write: &WriteUniforms,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let by = turn.sender().id();
         let bytes = turn.read(&write.bytes).to_vec();
-        let kept = turn.open(&mut self.state.kept)?;
+        let kept = turn.open(&mut self.kept)?;
         let written = kept.uniforms.owned(write.uniforms.id, by, |uniforms| {
             let fits = uniforms::writes(uniforms.size, write.first, bytes.len() as u64);
             (fits, uniforms.buffer.clone())
@@ -353,23 +353,23 @@ impl Renderer {
             }
         };
 
-        turn.open(&mut self.state.gpu)?.queue().write_buffer(&buffer, u64::from(write.first), &bytes);
-        self.state.watch.uploaded(bytes.len());
+        turn.open(&mut self.gpu)?.queue().write_buffer(&buffer, u64::from(write.first), &bytes);
+        self.watch.uploaded(bytes.len());
 
         Ok(())
     }
 
-    pub(super) fn handle_create_storage(
+    pub(crate) fn handle_create_storage(
         &mut self,
         create: &CreateStorage,
         turn: &mut Turn<'_, Self>,
     ) -> Result<Stored, Fault> {
         let bytes = turn.read(&create.bytes).to_vec();
-        self.state.watch.uploaded(bytes.len());
+        self.watch.uploaded(bytes.len());
         self.store(turn, bytes.len() as u64, |gpu| upload(gpu, &bytes, STORAGE_USAGE))
     }
 
-    pub(super) fn handle_create_zeroed_storage(
+    pub(crate) fn handle_create_zeroed_storage(
         &mut self,
         create: CreateZeroedStorage,
         turn: &mut Turn<'_, Self>,
@@ -385,14 +385,14 @@ impl Renderer {
         })
     }
 
-    pub(super) fn handle_write_storage(
+    pub(crate) fn handle_write_storage(
         &mut self,
         write: &WriteStorage,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let by = turn.sender().id();
         let bytes = turn.read(&write.bytes).to_vec();
-        let kept = turn.open(&mut self.state.kept)?;
+        let kept = turn.open(&mut self.kept)?;
         let written = kept.storage.owned(write.storage.id, by, |storage| {
             let fits = storage::fits(storage.size, write.first, bytes.len() as u64);
             (fits, storage.buffer.clone())
@@ -413,26 +413,26 @@ impl Renderer {
             }
         };
 
-        turn.open(&mut self.state.gpu)?.queue().write_buffer(&buffer, write.first, &bytes);
-        self.state.watch.uploaded(bytes.len());
+        turn.open(&mut self.gpu)?.queue().write_buffer(&buffer, write.first, &bytes);
+        self.watch.uploaded(bytes.len());
 
         Ok(())
     }
 
-    pub(super) fn handle_create_effect(
+    pub(crate) fn handle_create_effect(
         &mut self,
         create: CreateEffect,
         turn: &mut Turn<'_, Self>,
     ) -> Result<Effected, Fault> {
         let bytes = turn.read(&create.wgsl).to_vec();
-        let limits = turn.open(&mut self.state.gpu)?.device().limits();
+        let limits = turn.open(&mut self.gpu)?.device().limits();
         let checked = program::source(&bytes).and_then(|wgsl| effect::check(&create, wgsl, &limits).map(|()| wgsl));
         let wgsl = match checked {
             Ok(wgsl) => wgsl,
             Err(why) => return Ok(Effected::Refused(why)),
         };
 
-        let gpu = turn.open(&mut self.state.gpu)?;
+        let gpu = turn.open(&mut self.gpu)?;
         let made = match validated(gpu.device(), || effect_pipeline(gpu.device(), &create, wgsl)) {
             Ok(made) => made,
             Err(message) => {
@@ -447,9 +447,9 @@ impl Renderer {
 
     /// Releases what the sender made, as it asks. A dispatch that runs once, released before it ran, never runs, and
     /// its maker, which released it, is not told.
-    pub(super) fn handle_release(&mut self, release: Release, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(crate) fn handle_release(&mut self, release: Release, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let by = turn.sender().id();
-        let kept = turn.open(&mut self.state.kept)?;
+        let kept = turn.open(&mut self.kept)?;
         let released = kept.release(release, by);
         let held = kept.reorder_after_release();
         log_held(turn, &held);

@@ -92,7 +92,7 @@ struct Line {
 fn begin<H, A>(cx: &mut Bootstrapping<'_, H, A>, line: Line) -> Result<(), Unbuilt>
 where
     H: Host + Serves<Began>,
-    A: Root<Config = Line, Key = ()> + Kind,
+    A: Root<Key = ()> + Actor<Config = Line> + Kind,
 {
     let values = line.values.clone();
     cx.begin(&(), line)?;

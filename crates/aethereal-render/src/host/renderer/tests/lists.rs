@@ -6,7 +6,11 @@
 #![allow(clippy::print_stderr)]
 
 use super::*;
+use crate::frame::CreateFrame;
+use crate::frame::Framed;
 use crate::host::test_gpu;
+use crate::placement::Place;
+use crate::program::CreateProgram;
 use aethereal_data::text;
 use core::ptr;
 

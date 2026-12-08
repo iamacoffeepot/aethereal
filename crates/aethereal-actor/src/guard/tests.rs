@@ -2,10 +2,11 @@
 //! sender is handed as, and where dispatch hands what a guard refuses.
 
 use super::{Checks, Itself, NativeActor, Parent, Sender};
+use crate::Actor;
 use crate::{
-    Above, ActorRef, Asked, Chain, ChildOf, Declared, Due, Effect, ErasedActorRef, Fault, Guard, Instances, Item,
-    Keeps, Level, Mail, MailId, Runs, SeatNumber, Seated, SenderType, SentAs, StateSchema, Table, Tie, Turn, Turning,
-    Unreadable, What, actor, section,
+    Above, ActorRef, Asked, Chain, Declared, Due, Effect, ErasedActorRef, Fault, Guard, Instances, Item, Keeps, Level,
+    Mail, MailId, Runs, SeatNumber, Seated, SenderType, SentAs, StateSchema, Table, Tie, Turn, Turning, Unreadable,
+    What, actor, section,
 };
 use aethereal_data::{ActorId, ActorPath, Budget, Kind, KindId, PathSegment, Plain};
 use alloc::boxed::Box;
@@ -158,14 +159,14 @@ fn handed(kind: KindId, from: Seated) -> Handed {
 /// What `actor`, seated where the door is, beneath `HALL`, did with mail of `kind` from `from`, with every actor here in
 /// the table, and a door beside it. The mail is stamped as sent by the type `from` is of here, or by none for an actor
 /// not here.
-fn handed_to<A: ChildOf>(actor: A, kind: KindId, from: Seated) -> Handed {
+fn handed_to<A: Actor>(actor: A, kind: KindId, from: Seated) -> Handed {
     let sent_as = tabled::<A>().declared(from.id).map_or(SentAs::Engine, SentAs::Actor);
 
     handed_as(actor, kind, from, sent_as)
 }
 
 /// Every actor here, in a table: the halls, the actor of type `A` seated where the door is, and a door beside it.
-fn tabled<A: ChildOf>() -> Typed {
+fn tabled<A: Actor>() -> Typed {
     let hall = Declared::of::<Hall>();
 
     Typed(vec![(HALL, hall), (OTHER_HALL, hall), (DOOR, Declared::of::<A>()), (SIBLING, Declared::of::<Door>())])
@@ -173,7 +174,7 @@ fn tabled<A: ChildOf>() -> Typed {
 
 /// What `actor`, seated where the door is, beneath `HALL`, did with mail of `kind` from `from`, stamped as sent by
 /// `sent_as`, with every actor here in the table.
-fn handed_as<A: ChildOf>(actor: A, kind: KindId, from: Seated, sent_as: SentAs) -> Handed {
+fn handed_as<A: Actor>(actor: A, kind: KindId, from: Seated, sent_as: SentAs) -> Handed {
     let hall = Declared::of::<Hall>();
     let table = tabled::<A>();
     let mut asked = Asked::new();

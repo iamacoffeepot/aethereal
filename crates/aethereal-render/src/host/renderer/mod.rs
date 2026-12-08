@@ -16,45 +16,21 @@ mod text;
 mod walk;
 mod watching;
 
-use crate::compute::{Computed, CreateCompute};
-use crate::dispatch::{CreateDispatch, Dispatched};
-use crate::draw_list::DrawList;
 use crate::host::Gpu;
 use crate::host::check::draw_list::Lists;
 use crate::rendering::{Release, Renderer};
-use crate::state::State;
 
-use crate::effect::{CreateEffect, Effected};
-use crate::frame::{CreateFrame, Framed, ShapeOf, Shaped};
 use crate::host::check::storage;
 use crate::host::made::{Ids, Made, Makers, Weighed, Weighs};
-use crate::host::mark::generate::{MarkGenerated, Marking};
-use crate::instances::{CreateInstances, Instanced, WriteInstances};
 use crate::mapping::{Mapped, Mapping};
-use crate::mark::{CreateMark, Marked};
-use crate::mesh::{CreateMesh, Meshed};
-use crate::placement::{Place, Placed, Sampling};
-use crate::program::{CreateProgram, Programmed};
-use crate::readback::{Pixels, ReadBack, ReadFrameTarget, ReadStorage, StorageContents, TargetPixels};
-use crate::stats::{
-    DescribeGpu, GpuDescribed, GpuMemory, SubscribeFrameStats, SubscribeGpuTimes, UnsubscribeFrameStats,
-    UnsubscribeGpuTimes,
-};
-use crate::storage::{CreateStorage, CreateZeroedStorage, StorageId, Stored, WriteStorage};
+use crate::placement::Sampling;
+use crate::stats::GpuMemory;
+use crate::storage::{StorageId, Stored};
 
 use crate::host::text::faces::Faces;
-use crate::host::text::generate::{Generating, GlyphsGenerated};
 use crate::surface::{Front, Present, Surfaced, WindowFormat};
-use crate::text::{
-    CreateFont, CreateGlyphAtlas, CreateText, FontMade, FontMetrics, GlyphAtlasMade, MoveText, PlaceText, ReadMetrics,
-    TextMade, TextPlaced, WriteText,
-};
-use crate::texture::{CreateTexture, Textured};
-use crate::timing::{TimeFrame, Timed};
-use crate::uniforms::{CreateUniforms, Uniformed, WriteUniforms};
 use aethereal_actor::{
-    Answered, Beginning, Controller, Ended, Fault, Given, Level, Render, Reply, Resource, Source, Subscribers, Turn,
-    actor, path,
+    Beginning, Controller, Ended, Fault, Given, Level, Render, Resource, Source, Subscribers, Turn, path,
 };
 use aethereal_data::{ActorId, Bound};
 use aethereal_window::{Probed, SubscribeProbes, Window, WindowId};
@@ -138,9 +114,10 @@ pub struct Kept {
 
 impl Resource for Kept {}
 
-#[actor(depends(Window))]
 impl Renderer {
-    fn begin(config: RendererConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+    /// Makes the renderer from `config`: takes what the chassis gave it, opens the GPU, and subscribes to each frame
+    /// and to each window's probes (ADR-0021, ADR-0055).
+    pub(crate) fn handle_begin(config: RendererConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         // The renderer's own fonts, their metrics put once, as blobs kept for the renderer's life (ADR-0052).
         let faces = match Faces::new(|bytes| turn.put(bytes)) {
             Ok(faces) => faces,
@@ -183,160 +160,25 @@ impl Renderer {
         };
 
         Ok(Self {
-            state: State {
-                gpu,
-                kept,
-                front,
-                presenting,
-                mapping,
-                mapped,
-                surfaced,
-                owed,
-                watch: Watch::Unwatched,
-                timed: Subscribers::new(),
-            },
+            gpu,
+            kept,
+            front,
+            presenting,
+            mapping,
+            mapped,
+            surfaced,
+            owed,
+            watch: Watch::Unwatched,
+            timed: Subscribers::new(),
         })
     }
 
-    #[on]
-    fn render(&mut self, render: Render, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_render(&render, turn)
-    }
-
-    #[request]
-    fn create_mesh(&mut self, create: CreateMesh, turn: &mut Turn<'_, Self>) -> Result<Meshed, Fault> {
-        self.handle_create_mesh(create, turn)
-    }
-
-    #[request]
-    fn create_texture(&mut self, create: CreateTexture, turn: &mut Turn<'_, Self>) -> Result<Textured, Fault> {
-        self.handle_create_texture(create, turn)
-    }
-
-    #[request]
-    fn create_program(&mut self, create: CreateProgram, turn: &mut Turn<'_, Self>) -> Result<Programmed, Fault> {
-        self.handle_create_program(&create, turn)
-    }
-
-    #[request]
-    fn create_compute(&mut self, create: CreateCompute, turn: &mut Turn<'_, Self>) -> Result<Computed, Fault> {
-        self.handle_create_compute(&create, turn)
-    }
-
-    #[request]
-    fn create_instances(&mut self, create: CreateInstances, turn: &mut Turn<'_, Self>) -> Result<Instanced, Fault> {
-        self.handle_create_instances(create, turn)
-    }
-
-    #[tell]
-    fn write_instances(&mut self, write: WriteInstances, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_write_instances(&write, turn)
-    }
-
-    #[request]
-    fn create_uniforms(&mut self, create: CreateUniforms, turn: &mut Turn<'_, Self>) -> Result<Uniformed, Fault> {
-        self.handle_create_uniforms(&create, turn)
-    }
-
-    #[tell]
-    fn write_uniforms(&mut self, write: WriteUniforms, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_write_uniforms(&write, turn)
-    }
-
-    #[request]
-    fn create_storage(&mut self, create: CreateStorage, turn: &mut Turn<'_, Self>) -> Result<Stored, Fault> {
-        self.handle_create_storage(&create, turn)
-    }
-
-    #[request]
-    fn create_zeroed_storage(
-        &mut self,
-        create: CreateZeroedStorage,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Stored, Fault> {
-        self.handle_create_zeroed_storage(create, turn)
-    }
-
-    #[tell]
-    fn write_storage(&mut self, write: WriteStorage, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_write_storage(&write, turn)
-    }
-
-    #[request]
-    fn place(&mut self, place: Place, turn: &mut Turn<'_, Self>) -> Result<Placed, Fault> {
-        self.handle_place(&place, turn)
-    }
-
-    #[request]
-    fn create_dispatch(&mut self, create: CreateDispatch, turn: &mut Turn<'_, Self>) -> Result<Dispatched, Fault> {
-        self.handle_create_dispatch(&create, turn)
-    }
-
-    #[tell]
-    fn draw_list(&mut self, list: DrawList, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_draw_list(&list, turn)
-    }
-
-    #[request]
-    fn shape_of(&mut self, of: ShapeOf, turn: &mut Turn<'_, Self>) -> Result<Shaped, Fault> {
-        self.handle_shape_of(of, turn)
-    }
-
-    #[request]
-    fn create_effect(&mut self, create: CreateEffect, turn: &mut Turn<'_, Self>) -> Result<Effected, Fault> {
-        self.handle_create_effect(create, turn)
-    }
-
-    #[request]
-    fn create_frame(&mut self, create: CreateFrame, turn: &mut Turn<'_, Self>) -> Result<Framed, Fault> {
-        self.handle_create_frame(create, turn)
-    }
-
-    #[tell]
-    fn release(&mut self, release: Release, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_release(release, turn)
-    }
-
-    #[request]
-    fn read_back(&mut self, read: ReadBack, turn: &mut Turn<'_, Self>) -> Result<Reply<Pixels>, Fault> {
-        self.handle_read_back(read, turn)
-    }
-
-    #[request]
-    fn read_frame_target(
-        &mut self,
-        read: ReadFrameTarget,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Reply<TargetPixels>, Fault> {
-        self.handle_read_frame_target(read, turn)
-    }
-
-    #[request]
-    fn read_storage(&mut self, read: ReadStorage, turn: &mut Turn<'_, Self>) -> Result<Reply<StorageContents>, Fault> {
-        self.handle_read_storage(read, turn)
-    }
-
-    #[request]
-    fn time_frame(&mut self, time: TimeFrame, turn: &mut Turn<'_, Self>) -> Result<Reply<Timed>, Fault> {
-        self.handle_time_frame(time, turn)
-    }
-
-    #[tell]
-    fn mapped(&mut self, mapped: Mapped, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_mapped(mapped, turn)
-    }
-
-    #[tell]
-    fn surfaced(&mut self, surfaced: Surfaced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_surfaced(surfaced, turn)
-    }
-
-    #[ended]
-    fn ended(&mut self, ended: Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.state.watch.ended(&ended);
-        self.state.timed.ended(&ended);
+    /// Forgets an ended actor: what it subscribed to, and what it made, which is released.
+    pub(crate) fn handle_ended(&mut self, ended: &Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.watch.ended(ended);
+        self.timed.ended(ended);
         let maker = ended.actor().id();
-        let kept = turn.open(&mut self.state.kept)?;
+        let kept = turn.open(&mut self.kept)?;
         let watched = kept.makers.ended(maker);
         if !watched {
             return Ok(());
@@ -349,97 +191,9 @@ impl Renderer {
         self.tell_unjoined(turn)
     }
 
-    #[request]
-    fn create_font(&mut self, create: CreateFont, turn: &mut Turn<'_, Self>) -> Result<FontMade, Fault> {
-        self.handle_create_font(create, turn)
-    }
-
-    #[request]
-    fn read_metrics(&mut self, read: ReadMetrics, turn: &mut Turn<'_, Self>) -> Result<FontMetrics, Fault> {
-        self.handle_read_metrics(read, turn)
-    }
-
-    #[request]
-    fn create_glyph_atlas(
-        &mut self,
-        create: CreateGlyphAtlas,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Reply<GlyphAtlasMade>, Fault> {
-        self.handle_create_glyph_atlas(&create, turn)
-    }
-
-    #[request]
-    fn create_text(&mut self, create: CreateText, turn: &mut Turn<'_, Self>) -> Result<Reply<TextMade>, Fault> {
-        self.handle_create_text(create, turn)
-    }
-
-    #[tell]
-    fn write_text(&mut self, write: WriteText, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_write_text(&write, turn)
-    }
-
-    #[request]
-    fn place_text(&mut self, place: PlaceText, turn: &mut Turn<'_, Self>) -> Result<TextPlaced, Fault> {
-        self.handle_place_text(&place, turn)
-    }
-
-    #[tell]
-    fn move_text(&mut self, moved: MoveText, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_move_text(moved, turn)
-    }
-
-    #[answer]
-    fn glyphs_generated(
-        &mut self,
-        mail: (Answered<GlyphsGenerated>, Generating),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.handle_glyphs_generated(mail, turn)
-    }
-
-    #[request]
-    fn create_mark(&mut self, create: CreateMark, turn: &mut Turn<'_, Self>) -> Result<Reply<Marked>, Fault> {
-        self.handle_create_mark(create, turn)
-    }
-
-    #[answer]
-    fn mark_generated(
-        &mut self,
-        mail: (Answered<MarkGenerated>, Marking),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.handle_mark_generated(mail, turn)
-    }
-
-    #[tell]
-    fn subscribe_frame_stats(&mut self, mail: SubscribeFrameStats, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_subscribe_frame_stats(mail, turn)
-    }
-
-    #[tell]
-    fn unsubscribe_frame_stats(&mut self, mail: UnsubscribeFrameStats, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_unsubscribe_frame_stats(mail, turn)
-    }
-
-    #[tell]
-    fn subscribe_gpu_times(&mut self, mail: SubscribeGpuTimes, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_subscribe_gpu_times(mail, turn)
-    }
-
-    #[tell]
-    fn unsubscribe_gpu_times(&mut self, mail: UnsubscribeGpuTimes, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_unsubscribe_gpu_times(mail, turn)
-    }
-
-    #[request]
-    fn describe_gpu(&mut self, mail: DescribeGpu, turn: &mut Turn<'_, Self>) -> Result<GpuDescribed, Fault> {
-        self.handle_describe_gpu(mail, turn)
-    }
-
     /// Takes in a pointer event's place that a window's actor sent, to probe at the next frame drawn onto the window
     /// (ADR-0055). One from any other actor, or of a window the renderer does not draw to, is dropped.
-    #[tell]
-    fn probed(&mut self, probed: Probed, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(crate) fn handle_probed(&mut self, probed: Probed, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let window = turn.found(&path::<Window>(probed.window));
         let sender = turn.sender();
         let is_window = window.is_some_and(|window| window.erase() == sender);
@@ -447,7 +201,7 @@ impl Renderer {
             turn.log(Level::Warn, format_args!("{probed:?} was dropped: only its window's actor probes it"));
             return Ok(());
         }
-        let kept = turn.open(&mut self.state.kept)?;
+        let kept = turn.open(&mut self.kept)?;
         if let Some(windowed) = kept.windows.iter_mut().find(|windowed| windowed.window == probed.window) {
             windowed.probing.heard(&probed);
         }
@@ -505,13 +259,13 @@ impl Renderer {
         size: u64,
         buffer: impl FnOnce(&Gpu) -> wgpu::Buffer,
     ) -> Result<Stored, Fault> {
-        let most = turn.open(&mut self.state.gpu)?.device().limits().max_storage_buffer_binding_size;
+        let most = turn.open(&mut self.gpu)?.device().limits().max_storage_buffer_binding_size;
         let size = match storage::check(size, most) {
             Ok(size) => size,
             Err(why) => return Ok(Stored::Refused(why)),
         };
 
-        let buffer = buffer(turn.open(&mut self.state.gpu)?);
+        let buffer = buffer(turn.open(&mut self.gpu)?);
         let made = Storage { buffer, size };
         let id = self.made(turn, |kept, id, maker| kept.storage.keep(id, maker, made))?;
 
@@ -531,7 +285,7 @@ impl Renderer {
     /// Sends each of `windows`, those a `Render` drew, the `Keys` entries its walk holds, when they have changed since
     /// it was last sent them (ADR-0055).
     fn relist(&mut self, turn: &mut Turn<'_, Self>, windows: impl IntoIterator<Item = WindowId>) -> Result<(), Fault> {
-        let relisted = turn.open(&mut self.state.kept)?.relisted(windows);
+        let relisted = turn.open(&mut self.kept)?.relisted(windows);
         for (window, listed) in relisted {
             turn.to(path::<Window>(window)).send(&listed)?;
         }
@@ -547,7 +301,7 @@ impl Renderer {
         keep: impl FnOnce(&mut Kept, ActorId) -> T,
     ) -> Result<T, Fault> {
         let maker = turn.sender();
-        let kept = turn.open(&mut self.state.kept)?;
+        let kept = turn.open(&mut self.kept)?;
         let made = keep(kept, maker.id());
         let first = kept.makers.made(maker.id());
         if first {

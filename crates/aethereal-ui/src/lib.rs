@@ -206,7 +206,7 @@ pub mod __private {
     pub use crate::drag::Lent;
     pub use crate::literal::{Literal, Template};
     pub use aethereal_actor::{
-        Answer, Answered, Anyone, Fault, Handles, On, Path, Prepare, Receives, Slept, Speaks, Turn,
+        Answer, Answered, Anyone, Carries, Fault, Handles, On, Path, Prepare, Receives, Slept, Speaks, Takes, Turn,
     };
     pub use aethereal_render::Renderer;
     pub use aethereal_render::frame::Shaped;
@@ -299,8 +299,15 @@ macro_rules! screen {
             }
         }
 
-        impl $crate::__private::Handles<$crate::__private::Pointed> for $screen {
+        impl $crate::__private::Takes<$crate::__private::Pointed> for $screen {
             type From = $crate::__private::Anyone;
+        }
+
+        impl $crate::__private::Carries<$crate::__private::Pointed> for $screen {
+            type Answers = ();
+        }
+
+        impl $crate::__private::Handles<$crate::__private::Pointed> for $screen {
             type Returns = ();
 
             fn handle(
@@ -313,8 +320,15 @@ macro_rules! screen {
             }
         }
 
-        impl $crate::__private::Handles<$crate::__private::Keyed> for $screen {
+        impl $crate::__private::Takes<$crate::__private::Keyed> for $screen {
             type From = $crate::__private::Anyone;
+        }
+
+        impl $crate::__private::Carries<$crate::__private::Keyed> for $screen {
+            type Answers = ();
+        }
+
+        impl $crate::__private::Handles<$crate::__private::Keyed> for $screen {
             type Returns = ();
 
             fn handle(
@@ -379,8 +393,15 @@ macro_rules! screen {
             }
         }
 
-        impl $crate::__private::Handles<$crate::Resize> for $screen {
+        impl $crate::__private::Takes<$crate::Resize> for $screen {
             type From = $crate::__private::Anyone;
+        }
+
+        impl $crate::__private::Carries<$crate::Resize> for $screen {
+            type Answers = ();
+        }
+
+        impl $crate::__private::Handles<$crate::Resize> for $screen {
             type Returns = ();
 
             fn handle(
@@ -392,8 +413,15 @@ macro_rules! screen {
             }
         }
 
-        impl $crate::__private::Handles<$crate::Unfocus> for $screen {
+        impl $crate::__private::Takes<$crate::Unfocus> for $screen {
             type From = $crate::__private::Anyone;
+        }
+
+        impl $crate::__private::Carries<$crate::Unfocus> for $screen {
+            type Answers = ();
+        }
+
+        impl $crate::__private::Handles<$crate::Unfocus> for $screen {
             type Returns = ();
 
             fn handle(
@@ -406,8 +434,15 @@ macro_rules! screen {
             }
         }
 
-        impl $crate::__private::Handles<$crate::Dropped> for $screen {
+        impl $crate::__private::Takes<$crate::Dropped> for $screen {
             type From = $crate::__private::Speaks<($crate::DropAnswered,)>;
+        }
+
+        impl $crate::__private::Carries<$crate::Dropped> for $screen {
+            type Answers = ();
+        }
+
+        impl $crate::__private::Handles<$crate::Dropped> for $screen {
             type Returns = ();
 
             fn handle(
@@ -426,8 +461,15 @@ macro_rules! screen {
             }
         }
 
-        impl $crate::__private::Handles<$crate::DropAnswered> for $screen {
+        impl $crate::__private::Takes<$crate::DropAnswered> for $screen {
             type From = $crate::__private::Anyone;
+        }
+
+        impl $crate::__private::Carries<$crate::DropAnswered> for $screen {
+            type Answers = ();
+        }
+
+        impl $crate::__private::Handles<$crate::DropAnswered> for $screen {
             type Returns = ();
 
             fn handle(

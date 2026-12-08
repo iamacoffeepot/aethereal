@@ -1,8 +1,8 @@
 //! What a reference typed by a protocol is proven to reach: the protocols, a type that conforms to one, and a protocol
 //! that covers another (ADR-0016).
 
-use super::{Handled, Handles, Lists};
-use crate::answering::{Answering, Answers};
+use super::{Handled, Lists, Takes};
+use crate::answering::Answers;
 use crate::{Proving, Relying};
 use aethereal_data::{AnswerKey, Answered, Kind, KindId, KindKey};
 
@@ -56,16 +56,13 @@ pub trait Protocol: Sized {
 /// What a named protocol, or an actor's type, answers mail of kind `K` with: `Answers`, `(A,)` for a request answered
 /// with `A`, `()` for a tell (ADR-0016, ADR-0017).
 ///
-/// An actor's type carries each kind it handles as its handler returns, [`Handles::Returns`], and nothing writes it
-/// by hand (ADR-0059). A named protocol, which has no handler, writes one for each kind it lists.
+/// An actor's type carries each kind it takes as its handler returns, [`Handles::Returns`](crate::Handles::Returns), which must answer as it
+/// carries: `#[actor]` writes it from the handler's signature beside its [`Takes`](crate::Takes), in every build,
+/// so a type only addressed in a build still says what it answers (ADR-0059). A named protocol, which has no handler,
+/// writes one for each kind it lists.
 pub trait Carries<K: Kind> {
     /// The one kind the receiver answers with, or none.
     type Answers: Answers;
-}
-
-/// An actor's type answers each kind it handles as its handler returns.
-impl<T: Handles<K>, K: Kind> Carries<K> for T {
-    type Answers = <T::Returns as Answering>::Answers;
 }
 
 /// The protocol `P` has a [`Carries`] for each kind of this tuple: what makes a named protocol's list its own.
@@ -242,7 +239,7 @@ impl<P> Covers<(), ()> for P {}
 
 macro_rules! protocols {
     ($( [$($kind:ident $is:ident)*] )*) => {$(
-        impl<T: $(Handles<$kind> +)*, P: $(AnsweredAlike<T, $kind> +)*, $($kind: Kind + Handled),*> HandledBy<T, P>
+        impl<T: $(Takes<$kind> +)*, P: $(AnsweredAlike<T, $kind> +)*, $($kind: Kind + Handled),*> HandledBy<T, P>
             for ($($kind,)*)
         {
         }

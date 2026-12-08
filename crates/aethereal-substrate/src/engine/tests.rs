@@ -7,6 +7,7 @@ use super::*;
 use crate::watch::Notice;
 use crate::{ByActor, child_id, path_id};
 use crate::{Clock, Context};
+use aethereal_actor::Actor;
 use aethereal_actor::{
     ActorRef, Answered, Anywhere, Ended, Ending, Fault, How, Level, Recursive, Spawn, Table, Turn, Unanswered, Why,
     child, path,
@@ -2550,7 +2551,9 @@ macro_rules! reaching {
 reaching!(Sailor, "aether.test.sailor", (Lighthouse,));
 
 /// Whether a root of type `R` is made beside whichever root `lighthouse` makes at the lighthouse's name.
-fn reaches<R: Root<Config = R, Key = ()> + Default>(lighthouse: impl FnOnce(&mut Engine)) -> Result<(), Refused> {
+fn reaches<R: Root<Key = ()> + Actor<Config = R> + Default>(
+    lighthouse: impl FnOnce(&mut Engine),
+) -> Result<(), Refused> {
     let mut engine = Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0).ready();
     lighthouse(&mut engine);
 

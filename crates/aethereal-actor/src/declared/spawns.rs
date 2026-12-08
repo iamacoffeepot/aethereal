@@ -2,7 +2,7 @@
 //! (ADR-0022, ADR-0059).
 
 use super::list::{Each, Joined, Tuple, TypeList};
-use crate::ChildOf;
+use crate::Actor;
 use aethereal_data::KindId;
 
 /// The actor types an actor spawns, a list of them (ADR-0059): `()` for none, one type, a tuple of up to 16 lists,
@@ -21,7 +21,7 @@ impl Spawns for () {
     const KINDS: &'static [KindId] = &[];
 }
 
-impl<T: ChildOf> Spawns for T {
+impl<T: Actor> Spawns for T {
     const KINDS: &'static [KindId] = &[KindId::of::<T>()];
 }
 

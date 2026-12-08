@@ -71,6 +71,20 @@ impl KindName {
         self.text()
     }
 
+    /// The name's last segment, what follows its last `.`, or the whole name when it has none: the section a derived
+    /// `Bootstrap` reads its settings from (ADR-0029).
+    #[must_use]
+    pub const fn last_segment(&self) -> &str {
+        let text = self.text();
+        let bytes = text.as_bytes();
+        let mut at = bytes.len();
+        while at > 0 && bytes[at - 1] != b'.' {
+            at -= 1;
+        }
+
+        text.split_at(at).1
+    }
+
     /// Whether `bytes` spell a kind's name, for text that holds a name among other parts (ADR-0008).
     pub(crate) const fn spells(bytes: &[u8]) -> bool {
         conforms(bytes)

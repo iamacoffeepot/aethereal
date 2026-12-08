@@ -163,7 +163,7 @@ impl Renderer {
     /// Adds the sender, which must handle [`FrameStats`], to those sent each frame's statistics: from the next frame
     /// drawn, the renderer counts what it draws and writes for them.
     #[allow(clippy::unnecessary_wraps, reason = "its handler's body, which answers a fault as every handler does")]
-    pub(super) fn handle_subscribe_frame_stats(
+    pub(crate) fn handle_subscribe_frame_stats(
         &mut self,
         _: SubscribeFrameStats,
         turn: &mut Turn<'_, Self>,
@@ -173,27 +173,27 @@ impl Renderer {
             turn.log(Level::Warn, "an actor that does not handle `FrameStats` asked to be sent them");
             return Ok(());
         };
-        self.state.watch.subscribe(turn, subscriber);
+        self.watch.subscribe(turn, subscriber);
 
         Ok(())
     }
 
     /// Removes the sender from those sent each frame's statistics: once none is left, nothing is counted.
     #[allow(clippy::unnecessary_wraps, reason = "its handler's body, which answers a fault as every handler does")]
-    pub(super) fn handle_unsubscribe_frame_stats(
+    pub(crate) fn handle_unsubscribe_frame_stats(
         &mut self,
         _: UnsubscribeFrameStats,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let sender = turn.sender();
-        self.state.watch.remove(|subscribers| subscribers.unsubscribe(sender));
+        self.watch.remove(|subscribers| subscribers.unsubscribe(sender));
 
         Ok(())
     }
 
     /// Adds the sender, which must handle [`GpuTimes`], to those sent each frame's pass times, from the next frame
     /// drawn; on a device without timestamps it is told so, and not added.
-    pub(super) fn handle_subscribe_gpu_times(
+    pub(crate) fn handle_subscribe_gpu_times(
         &mut self,
         _: SubscribeGpuTimes,
         turn: &mut Turn<'_, Self>,
@@ -203,12 +203,12 @@ impl Renderer {
             turn.log(Level::Warn, "an actor that does not handle `GpuTimes` asked to be sent them");
             return Ok(());
         };
-        let features = turn.open(&mut self.state.gpu)?.device().features();
+        let features = turn.open(&mut self.gpu)?.device().features();
         if !features.contains(wgpu::Features::TIMESTAMP_QUERY) {
             turn.to(subscriber).send(&GpuTimes::Unsupported)?;
             return Ok(());
         }
-        self.state.timed.subscribe(turn, subscriber);
+        self.timed.subscribe(turn, subscriber);
 
         Ok(())
     }
@@ -218,23 +218,23 @@ impl Renderer {
     ///
     /// [`TimeFrame`]: crate::timing::TimeFrame
     #[allow(clippy::unnecessary_wraps, reason = "its handler's body, which answers a fault as every handler does")]
-    pub(super) fn handle_unsubscribe_gpu_times(
+    pub(crate) fn handle_unsubscribe_gpu_times(
         &mut self,
         _: UnsubscribeGpuTimes,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let sender = turn.sender();
-        self.state.timed.unsubscribe(sender);
+        self.timed.unsubscribe(sender);
 
         Ok(())
     }
 
     /// Answers the adapter the renderer draws on.
-    pub(super) fn handle_describe_gpu(
+    pub(crate) fn handle_describe_gpu(
         &mut self,
         _: DescribeGpu,
         turn: &mut Turn<'_, Self>,
     ) -> Result<GpuDescribed, Fault> {
-        Ok(GpuDescribed::of(&turn.open(&mut self.state.gpu)?.device().adapter_info()))
+        Ok(GpuDescribed::of(&turn.open(&mut self.gpu)?.device().adapter_info()))
     }
 }

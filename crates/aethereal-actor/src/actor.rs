@@ -4,7 +4,7 @@ use crate::{
     Actors, Beginning, Chain, ChildOf, Children, Closing, Declared, Depends, Due, Ending, Fault, HandledList, Holds,
     Instances, Item, Puts, Seated, Seats, Spawns, Table, Tie, Turning, Within,
 };
-use aethereal_data::{ActorKey, Decode, Encode, Kind};
+use aethereal_data::{Decode, Encode, Kind};
 use alloc::boxed::Box;
 use core::any::Any;
 
@@ -19,11 +19,9 @@ use core::any::Any;
 /// it asks for happens during the turn.
 ///
 /// An actor is `Send`: a native host may run it on any of its workers, one turn at a time (ADR-0011).
-pub trait Actor: Kind + Encode<Within> + Decode<Within> + Send + Sized + 'static {
+pub trait Actor: ChildOf + Encode<Within> + Decode<Within> + Send + Sized + 'static {
     /// What the actor is made from. It crosses from the actor that spawns this one.
     type Config: Kind + Encode<Actors> + Decode<Actors>;
-    /// What tells the actors of this type apart: `()` for a singleton, a typed key otherwise.
-    type Key: ActorKey;
     /// What the actor handles: kinds of mail, [`Ended`](crate::Ended) when it watches, and
     /// [`Others`](crate::Others) when it falls back. Items from one source come in the order that source caused
     /// them, so an actor handles what another sent it before it is shown that the other has ended.
@@ -187,7 +185,7 @@ pub struct Peeked<'a> {
     pub due: Due,
 }
 
-impl<A: ChildOf> Runs for A {
+impl<A: Actor> Runs for A {
     fn declared(&self) -> &'static Declared {
         Declared::of::<A>()
     }

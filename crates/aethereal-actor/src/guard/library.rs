@@ -1,7 +1,7 @@
 //! The library's guards, and the references a guard hands on (ADR-0058).
 
 use super::{Checks, Guard, Sender, SenderTypes, Sent};
-use crate::{Actor, ActorRef, ChildOf, ErasedActorRef, Kinds, Listed, ProtocolRef};
+use crate::{ActorRef, ChildOf, ErasedActorRef, Kinds, Listed, ProtocolRef};
 use aethereal_data::KindId;
 use core::marker::PhantomData;
 
@@ -41,21 +41,21 @@ impl<A, K> Checks<A, K> for Anyone {
     }
 }
 
-impl<A: Actor> Guard<A> for Itself {
+impl<A: ChildOf> Guard<A> for Itself {
     type Sent = ActorRef<A>;
 }
 
-impl<A: Actor, K> Checks<A, K> for Itself {
+impl<A: ChildOf, K> Checks<A, K> for Itself {
     fn admits(_: &A, _: &K, sender: &Sender<'_>) -> Option<ActorRef<A>> {
         sender.receiver::<A>()
     }
 }
 
-impl<A: ChildOf<Parent: Actor>> Guard<A> for Parent {
+impl<A: ChildOf<Parent: ChildOf>> Guard<A> for Parent {
     type Sent = ActorRef<A::Parent>;
 }
 
-impl<A: ChildOf<Parent: Actor>, K> Checks<A, K> for Parent {
+impl<A: ChildOf<Parent: ChildOf>, K> Checks<A, K> for Parent {
     fn admits(_: &A, _: &K, sender: &Sender<'_>) -> Option<ActorRef<A::Parent>> {
         sender.parent::<A::Parent>()
     }
@@ -81,28 +81,28 @@ impl<A, K, P: Listed + 'static> Checks<A, K> for Speaks<P> {
     }
 }
 
-impl<A, T: Actor> Guard<A> for NativeActor<T> {
+impl<A, T: ChildOf> Guard<A> for NativeActor<T> {
     type Sent = ActorRef<T>;
 }
 
-impl<A, K, T: Actor> Checks<A, K> for NativeActor<T> {
+impl<A, K, T: ChildOf> Checks<A, K> for NativeActor<T> {
     fn admits(_: &A, _: &K, sender: &Sender<'_>) -> Option<ActorRef<T>> {
         sender.native_actor::<T>()
     }
 }
 
 /// An actor of type `T`, any of its type.
-impl<A, T: Actor> Guard<A> for ActorRef<T> {
+impl<A, T: ChildOf> Guard<A> for ActorRef<T> {
     type Sent = Self;
 }
 
-impl<A, K, T: Actor> Checks<A, K> for ActorRef<T> {
+impl<A, K, T: ChildOf> Checks<A, K> for ActorRef<T> {
     fn admits(_: &A, _: &K, sender: &Sender<'_>) -> Option<Self> {
         Self::from_sender(sender)
     }
 }
 
-impl<T: Actor> Sent for ActorRef<T> {
+impl<T: ChildOf> Sent for ActorRef<T> {
     const TYPES: SenderTypes = SenderTypes::Types(&[KindId::of::<T>()]);
 
     fn from_sender(sender: &Sender<'_>) -> Option<Self> {

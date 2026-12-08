@@ -1,5 +1,6 @@
 //! The peer driver's root as it runs (ADR-0070): it follows the journal, spawns and stops each session's worker, tells
-//! each subscriber of a session's stream, and lets the stack's requests in.
+//! each subscriber of a session's stream, and lets the stack's requests in. Its actor block, which every build reads
+//! for what the root takes, is `crate::root`'s; each handler there calls its `handle_` here.
 
 use super::worker::{AcpSession, WorkerConfig};
 use crate::AcpSessionsSettings;
@@ -12,26 +13,23 @@ use crate::root::{
 };
 use crate::stream::{AcpStreamEvent, SubscribeStream};
 use crate::tracker::{Folded, Tracker};
-use aethereal_acp::Acp;
-use aethereal_actor::{ActorRef, Answered, Ended, Fault, Level, Reply, Spawn, Turn, actor, path};
+use aethereal_actor::{ActorRef, Answered, Beginning, Ended, Fault, Level, Reply, Spawn, Turn, path};
 use aethereal_bloomery_journal::{
     Advanced, Append, Appended, Batch, Cause, EntriesRead, Entry, GetHead, HeadIs, Journal, Listen, ReadEntries, Seq,
 };
 use aethereal_bloomery_llm::{SessionFaulted, SessionId};
 use aethereal_bloomery_program::unpack;
 use aethereal_data::{FixedStr, text, to_bytes};
-use aethereal_http::stack::{FromStack, Inbound, Inward, Outbound, Outward};
-use aethereal_mcp::Mcp;
-use aethereal_tools::{Caller, ToolScope};
+use aethereal_tools::ToolScope;
 use core::mem;
 use std::collections::BTreeMap;
 
 /// The most entries the root asks for in one read of the log.
 const PAGE_ENTRIES: u32 = 256;
 
-#[actor(depends(Journal, Acp, Mcp), spawns(AcpSession))]
+/// The root's handlers, which `crate::root`'s actor block calls in a build with `host`.
 impl AcpSessions {
-    fn begin(settings: AcpSessionsSettings, turn: &mut aethereal_actor::Beginning<'_, Self>) -> Result<Self, Fault> {
+    pub(crate) fn handle_begin(settings: AcpSessionsSettings, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(path::<Journal>(())).send(&Listen)?;
         turn.to(path::<Journal>(())).ask(&GetHead, &Booting)?;
 
@@ -52,8 +50,7 @@ impl AcpSessions {
     }
 
     /// The log's head as the root began: every entry up to it is history.
-    #[answer]
-    fn head_is(
+    pub(crate) fn handle_head_is(
         &mut self,
         (answered, Booting): (Answered<HeadIs>, Booting),
         turn: &mut Turn<'_, Self>,
@@ -70,8 +67,11 @@ impl AcpSessions {
     }
 
     /// The log moved on.
-    #[tell]
-    fn advanced(&mut self, Advanced { head }: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(crate) fn handle_advanced(
+        &mut self,
+        Advanced { head }: Advanced,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
         self.head = self.head.max(head);
         self.lane.advanced(head);
 
@@ -79,8 +79,7 @@ impl AcpSessions {
     }
 
     /// A page of the log: each entry folded, and acted on past the history.
-    #[answer]
-    fn paged(
+    pub(crate) fn handle_paged(
         &mut self,
         (answered, Paging): (Answered<EntriesRead>, Paging),
         turn: &mut Turn<'_, Self>,
@@ -108,8 +107,11 @@ impl AcpSessions {
     }
 
     /// The stack listens, or does not: each registration held is answered.
-    #[tell]
-    fn mcp_listening(&mut self, listening: McpListening, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(crate) fn handle_mcp_listening(
+        &mut self,
+        listening: McpListening,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
         self.port = match listening {
             McpListening::Bound { port } => Port::Bound(port),
             McpListening::Refused { detail } => Port::Unavailable(detail),
@@ -123,53 +125,44 @@ impl AcpSessions {
     }
 
     /// A worker's session takes `token` as its bearer, answered with the stack's address once it listens.
-    #[request]
-    fn register(&mut self, register: Register, turn: &mut Turn<'_, Self>) -> Result<Reply<Registered>, Fault> {
+    pub(crate) fn handle_register(&mut self, register: &Register, turn: &mut Turn<'_, Self>) -> Reply<Registered> {
         let Some(worker) = self.workers.get_mut(&register.key) else {
-            return Ok(Reply::Now(Registered::Unavailable { detail: text!("the session has ended") }));
+            return Reply::Now(Registered::Unavailable { detail: text!("the session has ended") });
         };
         worker.bearer = Bearer::Held(register.token);
         if self.port != Port::Waiting {
-            return Ok(Reply::Now(self.registered(register.key)));
+            return Reply::Now(self.registered(register.key));
         }
         let (held, later) = turn.hold();
         self.waiting.push(Waiting { key: register.key, held });
 
-        Ok(Reply::Later(later))
+        Reply::Later(later)
     }
 
     /// Tells `listener` what the session's agent says from now on.
-    #[tell]
-    fn subscribe_stream(&mut self, subscribe: SubscribeStream, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(crate) fn handle_subscribe_stream(&mut self, subscribe: SubscribeStream, turn: &mut Turn<'_, Self>) {
         turn.watch(subscribe.listener);
         self.subscribers.push(Subscriber { session: subscribe.session, listener: subscribe.listener });
-
-        Ok(())
     }
 
     /// What a session's agent said, from its worker: told to each of the session's subscribers.
-    #[tell]
-    fn stream(&mut self, event: AcpStreamEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(crate) fn handle_stream(&mut self, event: &AcpStreamEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         for subscriber in self.subscribers.iter().filter(|subscriber| subscriber.session == event.session) {
-            turn.to(subscriber.listener).send(&event)?;
+            turn.to(subscriber.listener).send(event)?;
         }
 
         Ok(())
     }
 
     /// A worker ended, which revokes its session's bearer; or a subscriber did, which is forgotten.
-    #[ended]
-    fn ended(&mut self, ended: Ended) -> Result<(), Fault> {
+    pub(crate) fn handle_ended(&mut self, ended: &Ended) {
         let id = ended.actor().id();
         self.workers.retain(|_, worker| worker.actor.id() != id);
         self.subscribers.retain(|subscriber| subscriber.listener.id() != id);
-
-        Ok(())
     }
 
     /// The root's append was answered.
-    #[answer]
-    fn appended(
+    pub(crate) fn handle_appended(
         &mut self,
         (answered, Appending): (Answered<Appended>, Appending),
         turn: &mut Turn<'_, Self>,
@@ -186,18 +179,6 @@ impl AcpSessions {
         }
 
         self.pump(turn)
-    }
-
-    /// Lets in a request from no page or this machine's that bears a session's bearer, as that session's scope.
-    #[request]
-    fn inbound(&mut self, inbound: Inbound<()>, _: &mut Turn<'_, Self, FromStack>) -> Result<Inward<Caller>, Fault> {
-        Ok(self.admit(&inbound))
-    }
-
-    /// Nothing to do on the way out: the head passes on unchanged.
-    #[request]
-    fn outbound(&mut self, outbound: Outbound, _: &mut Turn<'_, Self, FromStack>) -> Result<Outward, Fault> {
-        Ok(Outward::Pass(outbound.response))
     }
 }
 

@@ -2,9 +2,7 @@
 //! (ADR-0016, ADR-0022).
 
 use crate::Vantage;
-use crate::{
-    Actor, Admits, Anywhere, ChildOf, Handled, Handles, Listed, Lists, PlacesBeneath, Reachable, Reaches, Seated,
-};
+use crate::{Admits, Anywhere, ChildOf, Handled, Listed, Lists, PlacesBeneath, Reachable, Reaches, Seated, Takes};
 use aethereal_data::{Kind, KindId, PathSegment, Then};
 use alloc::vec::Vec;
 use core::marker::PhantomData;
@@ -289,8 +287,8 @@ where
 impl<Me, D, K, I> Reaches<Me, K, I> for Child<D>
 where
     D: Descent,
-    D::Last: Actor + Handles<K>,
-    <D::Last as Handles<K>>::From: Admits<D::Last, Me, I>,
+    D::Last: Takes<K>,
+    <D::Last as Takes<K>>::From: Admits<D::Last, Me, I>,
     K: Kind + Handled,
 {
 }

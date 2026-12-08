@@ -3,7 +3,7 @@
 #[cfg(feature = "guest")]
 use crate::guest::{Calls, sent_is, sent_proves};
 use crate::{
-    Above, Actor, ActorRef, ChildOf, Children, Declared, Effect, ErasedActorRef, Listed, Listing, ProtocolRef, Proving,
+    Above, ActorRef, ChildOf, Children, Declared, Effect, ErasedActorRef, Listed, Listing, ProtocolRef, Proving,
     Reliant, Seated, SentAs, Table,
 };
 use aethereal_data::KindId;
@@ -131,7 +131,7 @@ impl<'t> Sender<'t> {
 
     /// It, when it sent the mail as an actor of type `T`.
     #[must_use]
-    pub fn actor<T: Actor>(&self) -> Option<ActorRef<T>> {
+    pub fn actor<T: ChildOf>(&self) -> Option<ActorRef<T>> {
         self.sent_as.is(KindId::of::<T>()).then(|| ActorRef::new(self.source))
     }
 
@@ -142,7 +142,7 @@ impl<'t> Sender<'t> {
     /// a guest whose section declares `T`'s name and state's layout, so its id, nor the outside stamped with that id
     /// (ADR-0036), nor mail the engine sent. A guest's own guard answers it `None` for every sender.
     #[must_use]
-    pub fn native_actor<T: Actor>(&self) -> Option<ActorRef<T>> {
+    pub fn native_actor<T: ChildOf>(&self) -> Option<ActorRef<T>> {
         self.is_native_actor(KindId::of::<T>()).then(|| ActorRef::new(self.source))
     }
 
@@ -162,7 +162,7 @@ impl<'t> Sender<'t> {
 
     /// It, when it is the receiver's own seat, and the receiver is of type `A`.
     #[must_use]
-    pub fn receiver<A: Actor>(&self) -> Option<ActorRef<A>> {
+    pub fn receiver<A: ChildOf>(&self) -> Option<ActorRef<A>> {
         let is_me = self.source == self.me;
         let is_type = self.declared.id() == KindId::of::<A>();
         let is_receiver = is_me && is_type;
@@ -172,7 +172,7 @@ impl<'t> Sender<'t> {
 
     /// It, when it is the actor directly above the receiver, and sent the mail as one of type `P`.
     #[must_use]
-    pub fn parent<P: Actor>(&self) -> Option<ActorRef<P>> {
+    pub fn parent<P: ChildOf>(&self) -> Option<ActorRef<P>> {
         let is_parent = self.parent_seat() == Some(self.source);
         let is_type = self.sent_as.is(KindId::of::<P>());
         let is_admitted = is_parent && is_type;

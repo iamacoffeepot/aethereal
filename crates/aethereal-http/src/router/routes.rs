@@ -18,7 +18,7 @@ use core::marker::PhantomData;
 /// A routes type that lists both its handlers:
 ///
 /// ```
-/// # use aethereal_actor::{Actor, Beginning, ChildOf, Ending, Fault, Handles, Top, Turn, path};
+/// # use aethereal_actor::{Actor, Answering, Beginning, Carries, ChildOf, Ending, Fault, Handles, Takes, Top, Turn, path};
 /// # use aethereal_data::Plain;
 /// # use aethereal_http::stack::{FromStack, LayerForm, Request, Response};
 /// # use aethereal_http::{Method, Route, Router, Routes, Status, Unroutable};
@@ -30,12 +30,12 @@ use core::marker::PhantomData;
 /// #         struct $handler;
 /// #
 /// #         impl ChildOf for $handler {
+/// #             type Key = ();
 /// #             type Parent = Top;
 /// #         }
 /// #
 /// #         impl Actor for $handler {
 /// #             type Config = Self;
-/// #             type Key = ();
 /// #             type Handles = (Request<(), ()>,);
 /// #             type Depends = ();
 /// #             type Spawns = ();
@@ -49,8 +49,15 @@ use core::marker::PhantomData;
 /// #             }
 /// #         }
 /// #
-/// #         impl Handles<Request<(), ()>> for $handler {
+/// #         impl Takes<Request<(), ()>> for $handler {
 /// #             type From = FromStack;
+/// #         }
+/// #
+/// #         impl Carries<Request<(), ()>> for $handler {
+/// #             type Answers = <Response as Answering>::Answers;
+/// #         }
+/// #
+/// #         impl Handles<Request<(), ()>> for $handler {
 /// #             type Returns = Response;
 /// #
 /// #             fn handle(
@@ -88,7 +95,7 @@ use core::marker::PhantomData;
 /// A route to a handler its routes type does not list does not build, as its router holds no place for it:
 ///
 /// ```compile_fail
-/// # use aethereal_actor::{Actor, Beginning, ChildOf, Ending, Fault, Handles, Top, Turn, path};
+/// # use aethereal_actor::{Actor, Answering, Beginning, Carries, ChildOf, Ending, Fault, Handles, Takes, Top, Turn, path};
 /// # use aethereal_data::Plain;
 /// # use aethereal_http::stack::{FromStack, LayerForm, Request, Response};
 /// # use aethereal_http::{Method, Route, Router, Routes, Status, Unroutable};
@@ -100,12 +107,12 @@ use core::marker::PhantomData;
 /// #         struct $handler;
 /// #
 /// #         impl ChildOf for $handler {
+/// #             type Key = ();
 /// #             type Parent = Top;
 /// #         }
 /// #
 /// #         impl Actor for $handler {
 /// #             type Config = Self;
-/// #             type Key = ();
 /// #             type Handles = (Request<(), ()>,);
 /// #             type Depends = ();
 /// #             type Spawns = ();
@@ -119,8 +126,15 @@ use core::marker::PhantomData;
 /// #             }
 /// #         }
 /// #
-/// #         impl Handles<Request<(), ()>> for $handler {
+/// #         impl Takes<Request<(), ()>> for $handler {
 /// #             type From = FromStack;
+/// #         }
+/// #
+/// #         impl Carries<Request<(), ()>> for $handler {
+/// #             type Answers = <Response as Answering>::Answers;
+/// #         }
+/// #
+/// #         impl Handles<Request<(), ()>> for $handler {
 /// #             type Returns = Response;
 /// #
 /// #             fn handle(

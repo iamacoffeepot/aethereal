@@ -96,19 +96,19 @@ impl FrameTiming {
 }
 
 impl Renderer {
-    pub(super) fn handle_read_back(
+    pub(crate) fn handle_read_back(
         &mut self,
         read: ReadBack,
         turn: &mut Turn<'_, Self>,
     ) -> Result<Reply<Pixels>, Fault> {
         let now = turn.now();
-        let gpu = turn.open(&mut self.state.gpu)?;
+        let gpu = turn.open(&mut self.gpu)?;
         let (device, queue) = (gpu.device().clone(), gpu.queue().clone());
-        let kept = turn.open(&mut self.state.kept)?;
+        let kept = turn.open(&mut self.kept)?;
         let texture = match read.of {
             Readable::Texture(texture) => texture,
             Readable::Frame(window) | Readable::NextFrame(window) => {
-                self.state.owed.frames.retain(|(_, entry)| !is_expired(&entry.held, now));
+                self.owed.frames.retain(|(_, entry)| !is_expired(&entry.held, now));
                 let wait = match read.of {
                     Readable::Frame(_) => FrameWait::ThisCycle,
                     Readable::NextFrame(_) => FrameWait::UntilDrawn,
@@ -121,7 +121,7 @@ impl Renderer {
                     }
                     Some(_) => {
                         let (held, later) = turn.hold();
-                        self.state.owed.frames.push((window, OwedFrame { held, wait }));
+                        self.owed.frames.push((window, OwedFrame { held, wait }));
                         return Ok(Reply::Later(later));
                     }
                 }
@@ -140,8 +140,8 @@ impl Renderer {
                 queue.submit([encoder.finish()]);
                 let (read, mapping) = kept.reading(reading);
                 let (held, later) = turn.hold();
-                self.state.owed.reading.push((read, held));
-                turn.open(&mut self.state.mapping)?.push(mapping);
+                self.owed.reading.push((read, held));
+                turn.open(&mut self.mapping)?.push(mapping);
                 return Ok(Reply::Later(later));
             }
         };
@@ -154,22 +154,22 @@ impl Renderer {
         queue.submit([encoder.finish()]);
         let (read, mapping) = kept.reading(reading);
         let (held, later) = turn.hold();
-        self.state.owed.reading.push((read, held));
-        turn.open(&mut self.state.mapping)?.push(mapping);
+        self.owed.reading.push((read, held));
+        turn.open(&mut self.mapping)?.push(mapping);
 
         Ok(Reply::Later(later))
     }
 
     /// Copies the region asked of the frame's target now, as the last `Render` left it, and answers it once the chassis
     /// has mapped the copy (ADR-0048).
-    pub(super) fn handle_read_frame_target(
+    pub(crate) fn handle_read_frame_target(
         &mut self,
         read: ReadFrameTarget,
         turn: &mut Turn<'_, Self>,
     ) -> Result<Reply<TargetPixels>, Fault> {
-        let gpu = turn.open(&mut self.state.gpu)?;
+        let gpu = turn.open(&mut self.gpu)?;
         let (device, queue) = (gpu.device().clone(), gpu.queue().clone());
-        let kept = turn.open(&mut self.state.kept)?;
+        let kept = turn.open(&mut self.kept)?;
         let ReadFrameTarget { frame, target, region } = read;
         let refused = kept.copyable(frame, target, region);
         let (kind, region, texture) = match refused {
@@ -182,20 +182,20 @@ impl Renderer {
         queue.submit([encoder.finish()]);
         let (read, mapping) = kept.reading(reading);
         let (held, later) = turn.hold();
-        self.state.owed.targets.push((read, held));
-        turn.open(&mut self.state.mapping)?.push(mapping);
+        self.owed.targets.push((read, held));
+        turn.open(&mut self.mapping)?.push(mapping);
 
         Ok(Reply::Later(later))
     }
 
-    pub(super) fn handle_read_storage(
+    pub(crate) fn handle_read_storage(
         &mut self,
         read: ReadStorage,
         turn: &mut Turn<'_, Self>,
     ) -> Result<Reply<StorageContents>, Fault> {
-        let gpu = turn.open(&mut self.state.gpu)?;
+        let gpu = turn.open(&mut self.gpu)?;
         let (device, queue) = (gpu.device().clone(), gpu.queue().clone());
-        let kept = turn.open(&mut self.state.kept)?;
+        let kept = turn.open(&mut self.kept)?;
         let Some((stored, size)) = kept.storage.get(read.storage.id).map(|kept| (kept.buffer.clone(), kept.size))
         else {
             return Ok(Reply::Now(StorageContents::Refused(ReadRefused::Storage)));
@@ -206,25 +206,25 @@ impl Renderer {
         queue.submit([encoder.finish()]);
         let (read, mapping) = kept.reading(reading);
         let (held, later) = turn.hold();
-        self.state.owed.storing.push((read, held));
-        turn.open(&mut self.state.mapping)?.push(mapping);
+        self.owed.storing.push((read, held));
+        turn.open(&mut self.mapping)?.push(mapping);
 
         Ok(Reply::Later(later))
     }
 
-    pub(super) fn handle_time_frame(&mut self, _: TimeFrame, turn: &mut Turn<'_, Self>) -> Result<Reply<Timed>, Fault> {
-        let features = turn.open(&mut self.state.gpu)?.device().features();
+    pub(crate) fn handle_time_frame(&mut self, _: TimeFrame, turn: &mut Turn<'_, Self>) -> Result<Reply<Timed>, Fault> {
+        let features = turn.open(&mut self.gpu)?.device().features();
         if !features.contains(wgpu::Features::TIMESTAMP_QUERY) {
             return Ok(Reply::Now(Timed::Refused(TimingRefused::Unsupported)));
         }
         // Timed when the next frame is drawn.
         let (held, later) = turn.hold();
-        self.state.owed.timings.push(held);
+        self.owed.timings.push(held);
 
         Ok(Reply::Later(later))
     }
 
-    pub(super) fn handle_mapped(&mut self, mapped: Mapped, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(crate) fn handle_mapped(&mut self, mapped: Mapped, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         // What the source brings comes from this actor to itself; a buffer is read only once the chassis says it is
         // mapped, as reading one that is not stops the program.
         let brought = turn.sender().id() == turn.me().id();
@@ -236,7 +236,7 @@ impl Renderer {
             Mapped::Ready { read } => (read, true),
             Mapped::Failed { read } => (read, false),
         };
-        let kept = turn.open(&mut self.state.kept)?;
+        let kept = turn.open(&mut self.kept)?;
         let Some(reading) = kept.reads.remove(&read) else {
             turn.log(Level::Warn, format_args!("{mapped:?} was not read: no such read"));
             return Ok(());
@@ -250,7 +250,7 @@ impl Renderer {
                     Some(Err(_)) => Pixels::Refused(ReadRefused::Unstored),
                     None => Pixels::Refused(ReadRefused::Unmapped),
                 };
-                for held in owed_by(&mut self.state.owed.reading, read) {
+                for held in owed_by(&mut self.owed.reading, read) {
                     turn.answer(held, &answer)?;
                 }
             }
@@ -261,7 +261,7 @@ impl Renderer {
                     Some(Err(_)) => TargetPixels::Refused(ReadRefused::Unstored),
                     None => TargetPixels::Refused(ReadRefused::Unmapped),
                 };
-                for held in owed_by(&mut self.state.owed.targets, read) {
+                for held in owed_by(&mut self.owed.targets, read) {
                     turn.answer(held, &answer)?;
                 }
             }
@@ -272,7 +272,7 @@ impl Renderer {
                     Some(Err(_)) => StorageContents::Refused(ReadRefused::Unstored),
                     None => StorageContents::Refused(ReadRefused::Unmapped),
                 };
-                for held in owed_by(&mut self.state.owed.storing, read) {
+                for held in owed_by(&mut self.owed.storing, read) {
                     turn.answer(held, &answer)?;
                 }
             }
@@ -284,14 +284,14 @@ impl Renderer {
                     .flatten()
                     .flatten();
                 if passes.is_some() {
-                    turn.open(&mut self.state.kept)?.stamps.give_back(buffer);
+                    turn.open(&mut self.kept)?.stamps.give_back(buffer);
                 }
                 if let (Some(nanos), Named::Named { elapsed_nanos, passes: names }) = (&passes, named) {
                     let times = GpuTimes::Took { elapsed_nanos, passes: stats::named(names, nanos) };
-                    turn.to(&self.state.timed).send(&times)?;
+                    turn.to(&self.timed).send(&times)?;
                 }
                 let answer = passes.map_or(Timed::Refused(TimingRefused::Unmapped), |passes| Timed::Took { passes });
-                for held in owed_by(&mut self.state.owed.timing, read) {
+                for held in owed_by(&mut self.owed.timing, read) {
                     turn.answer(held, &answer)?;
                 }
             }

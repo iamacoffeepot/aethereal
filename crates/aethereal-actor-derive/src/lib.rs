@@ -2,8 +2,9 @@
 //! `aethereal_actor::actor`:
 //!
 //! ```text
-//! #[actor(key, parent, depends, spawns, with)] impl Name { begin, end, handlers, methods }
-//!     ──> ChildOf, Actor with its Handles collected from the handlers, one Handles<K> or Receives<H> for each handler,
+//! #[actor(key, parent, depends, spawns, with, run(with = "feature"))] impl Name { begin, end, handlers, methods }
+//!     ──> ChildOf, one Takes<K> and Carries<K> for each request and tell, and, behind the feature when `run` names
+//!         one, Actor with its Handles collected from the handlers, one Handles<K> or Receives<H> for each handler,
 //!         and an impl Name of the rest
 //! #[protocol(Kind, Kind(answers = A), …)] struct P ──> Protocol, and one Carries<K> for each kind
 //! #[derive(Guard)] enum G { Case(SentType), … } ──> Guard, Checks, Sent, and SentBy
@@ -22,7 +23,9 @@ use proc_macro::TokenStream;
 use syn::{DeriveInput, parse_macro_input};
 
 /// An actor written as one block (ADR-0059): `#[actor(…)]` on `impl Name { … }` writes `ChildOf`, `Actor`, and one
-/// `Handles<K>` or `Receives<H>` for each method that carries a role word. Use it through `aethereal_actor::actor`.
+/// `Handles<K>` or `Receives<H>` for each method that carries a role word, with the `Takes<K>` and `Carries<K>` a
+/// sender reads. `run(with = "feature")` writes only `ChildOf`, `Takes`, and `Carries` in a build without the feature,
+/// where the type is a marker that is addressed and never spawned. Use it through `aethereal_actor::actor`.
 #[proc_macro_attribute]
 pub fn actor(attribute: TokenStream, item: TokenStream) -> TokenStream {
     actor::expand(attribute.into(), item.into()).unwrap_or_else(syn::Error::into_compile_error).into()

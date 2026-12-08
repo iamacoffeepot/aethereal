@@ -5,6 +5,7 @@ use super::asked::{Above, Asked};
 use super::refused::Refused;
 use super::seat::{Owing, Seat, delegate_seat_common};
 use super::to::{Leaves, Toward, Vantage};
+use crate::Actor;
 use crate::Bytes;
 use crate::{
     ActorRef, Actors, ChildOf, Declared, Due, ErasedActorRef, Fault, Given, Handle, Held, Instances, Keeps, Level,
@@ -62,7 +63,7 @@ impl<'a> Closing<'a> {
     }
 
     /// The closing turn of an actor of type `A`.
-    pub(crate) fn declaring<A: ChildOf>(self) -> Ending<'a, A> {
+    pub(crate) fn declaring<A: Actor>(self) -> Ending<'a, A> {
         let Self { me, path, above, table, asked, keeps, sent, why, .. } = self;
         // A closing turn runs no job and takes no buffer, so it reaches its actor's resources alone.
         let (keeps, held) = keeps.reach();

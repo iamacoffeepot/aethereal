@@ -105,9 +105,9 @@ pub(super) enum Length {
 }
 
 impl Renderer {
-    pub(super) fn handle_place(&mut self, place: &Place, turn: &mut Turn<'_, Self>) -> Result<Placed, Fault> {
-        let device = turn.open(&mut self.state.gpu)?.device().clone();
-        let kept = turn.open(&mut self.state.kept)?;
+    pub(crate) fn handle_place(&mut self, place: &Place, turn: &mut Turn<'_, Self>) -> Result<Placed, Fault> {
+        let device = turn.open(&mut self.gpu)?.device().clone();
+        let kept = turn.open(&mut self.kept)?;
         let placed = placement::check(place, &*kept).and_then(|()| kept.placement(&device, place));
         let made = match placed {
             Ok(made) => made,
@@ -123,7 +123,7 @@ impl Renderer {
 
     /// A dispatch, checked now and kept until released, or, when it runs once, until a cycle runs it or its frame goes,
     /// its maker kept to tell (ADR-0026).
-    pub(super) fn handle_create_dispatch(
+    pub(crate) fn handle_create_dispatch(
         &mut self,
         create: &CreateDispatch,
         turn: &mut Turn<'_, Self>,
@@ -139,8 +139,8 @@ impl Renderer {
                 Told::Told(maker)
             }
         };
-        let device = turn.open(&mut self.state.gpu)?.device().clone();
-        let kept = turn.open(&mut self.state.kept)?;
+        let device = turn.open(&mut self.gpu)?.device().clone();
+        let kept = turn.open(&mut self.kept)?;
         let made = kept.checked_dispatch(&device, create, by);
         let made = match made {
             Ok(made) => made,
@@ -151,7 +151,7 @@ impl Renderer {
             kept.reorder();
         })?;
         if let Told::Told(maker) = told {
-            self.state.owed.dispatches.push((id, maker));
+            self.owed.dispatches.push((id, maker));
         }
 
         Ok(Dispatched::Made(DispatchId { id }))
@@ -161,7 +161,7 @@ impl Renderer {
     /// its hits, and the keys it hears, checked whole and kept in place of its last, or refused and logged, the last
     /// standing (ADR-0031, ADR-0055). The sender is watched from the first list it sends, as from the first thing it
     /// made, so its list goes when it ends.
-    pub(super) fn handle_draw_list(&mut self, list: &DrawList, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(crate) fn handle_draw_list(&mut self, list: &DrawList, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let sender = turn.sender();
         let hearers = (turn.cast::<Hearer>(sender), turn.cast::<KeyHearer>(sender));
         let entries: Result<Vec<Listed>, ListRefused> = list

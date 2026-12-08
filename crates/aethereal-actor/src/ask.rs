@@ -3,7 +3,7 @@
 #[cfg(feature = "std")]
 use crate::Bytes;
 use crate::boundary::Tickets;
-use crate::declared::{Carries, DependsOn, Handled, Handles, Lists, Protocol, Role, Untaken};
+use crate::declared::{Carries, DependsOn, Handled, Lists, Protocol, Role, Takes, Untaken};
 use crate::decoded::Refs;
 use crate::{
     ActorRef, Actors, Admits, ChildOf, Due, Item, Mail, Path, PathTo, ProtocolRef, Receives, Turning, Within, Written,
@@ -54,12 +54,12 @@ use core::marker::PhantomData;
 /// # struct Pointer;
 /// #
 /// # impl aethereal_actor::ChildOf for Pointer {
+/// #     type Key = ();
 /// #     type Parent = aethereal_actor::Top;
 /// # }
 /// #
 /// impl Actor for Pointer {
 ///     type Config = Pointer;
-///     type Key = ();
 ///     type Handles = (Answer<TileIs, Looking>, Answer<TileIs, Glancing>);
 ///     type Depends = ();
 ///     type Spawns = ();
@@ -437,14 +437,14 @@ pub trait Askable<Me, K, C, I> {
 /// An actor of this type is asked mail of kind `K` by its type, at a typed path or through a reference, and answers it
 /// with one kind, [`Answer`](Self::Answer): the one it says it answers `K` with in its own [`Carries`], beside its
 /// handler, as a named protocol does (ADR-0022).
-pub trait AnswersByType<K: Kind>: Handles<K> {
+pub trait AnswersByType<K: Kind>: Takes<K> {
     /// The one kind it answers `K` with.
     type Answer: Kind;
 }
 
 impl<L, K, A> AnswersByType<K> for L
 where
-    L: Handles<K> + Carries<K, Answers = (A,)>,
+    L: Takes<K> + Carries<K, Answers = (A,)>,
     K: Kind,
     A: Kind,
 {

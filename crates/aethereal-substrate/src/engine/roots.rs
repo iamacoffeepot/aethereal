@@ -11,6 +11,7 @@ use super::{Engine, Publishing, ROOTS, SecondPublisher, parity};
 use crate::heads::{HEADS, Head};
 use crate::id::root_id;
 use crate::{ByActor, Context, lives, log, stream};
+use aethereal_actor::Actor;
 use aethereal_actor::{
     Above, ActorName, ActorRef, ActorsWriter, Asked, Beginning, Birth, Buffers, Bytes, Carried, Code, Declared, Effect,
     Gift, Given, Giver, Instances, Keeping, NoDefers, Publisher, Refused, Resource, Root, Runs, Seated, Standings,
@@ -34,13 +35,17 @@ impl Engine {
     /// # Panics
     ///
     /// Panics when an actor is made under an id the table already holds for another path (ADR-0008).
-    pub fn add_root<A: Root>(&mut self, key: &A::Key, config: A::Config) -> Result<ActorId, Refused> {
+    pub fn add_root<A: Root + Actor>(&mut self, key: &A::Key, config: A::Config) -> Result<ActorId, Refused> {
         Ok(self.begin_root::<A>(key, config)?.id())
     }
 
     /// Makes a root of type `A` under `key`, as [`Self::add_root`] does, and answers with its reference: what a
     /// bootstrap hands over (ADR-0029).
-    pub(crate) fn begin_root<A: Root>(&mut self, key: &A::Key, config: A::Config) -> Result<ActorRef<A>, Refused> {
+    pub(crate) fn begin_root<A: Root + Actor>(
+        &mut self,
+        key: &A::Key,
+        config: A::Config,
+    ) -> Result<ActorRef<A>, Refused> {
         let segment = PathSegment::new(A::NAME, key);
         let RootConfig { gifts, .. } = self.take_root_config(&config)?;
 
@@ -153,7 +158,7 @@ impl Engine {
     /// # Panics
     ///
     /// Panics when an actor is made under an id the table already holds for another path (ADR-0008).
-    pub fn add_root_from<C: Root>(
+    pub fn add_root_from<C: Root + Actor>(
         &mut self,
         code: &Bytes,
         key: &C::Key,
@@ -164,7 +169,7 @@ impl Engine {
 
     /// Makes a root of type `C` under `key` whose code is the blob `code` pins, as [`Self::add_root_from`] does, and
     /// answers with its reference: what a bootstrap hands over (ADR-0029).
-    pub(crate) fn begin_root_from<C: Root>(
+    pub(crate) fn begin_root_from<C: Root + Actor>(
         &mut self,
         code: &Bytes,
         key: &C::Key,

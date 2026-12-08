@@ -1,12 +1,9 @@
-//! The renderer's state (ADR-0021, ADR-0006): one layout in every build of the crate, so `Renderer`'s kind, which its
-//! name and its state's layout make, is the same to a guest that lists it in its `depends` as to the host that runs
-//! it. What it holds of the GPU is behind `Handle`s, whose layout is their ticket whatever they hold, so without `host`
-//! it holds the same tickets of resources it never opens, and links no `wgpu`.
+//! The parts of the renderer's state that hold no resource (ADR-0021, ADR-0006): what it owes its askers, and who it
+//! tells of each frame, kinds of every build as `Renderer`'s state, which its name and layout make its kind, holds
+//! them in every build. What it holds of the GPU is its own fields', erased without `host` (`crate::rendering`).
 //!
 //! The data here is read and written only by the host's renderer, which also says what each part means.
 
-#[cfg(test)]
-mod tests;
 mod told;
 
 pub use told::{Mapped, Surfaced};
@@ -14,39 +11,12 @@ pub use told::{Mapped, Surfaced};
 use crate::dispatch::DispatchRan;
 use crate::mark::Marked;
 use crate::readback::{Pixels, StorageContents, TargetPixels};
-use crate::stats::{FrameStats, GpuTimes};
+use crate::stats::FrameStats;
 use crate::text::{GlyphAtlasMade, TextMade};
 use crate::timing::Timed;
-use aethereal_actor::{Controller, Handle, Held, ProtocolRef, Source, Subscribers};
+use aethereal_actor::{Held, ProtocolRef, Subscribers};
 use aethereal_data::{ActorId, Bound};
 use aethereal_window::WindowId;
-
-#[cfg(not(feature = "host"))]
-use crate::guest::{Front, Gpu, Kept, Mapping, Present};
-#[cfg(feature = "host")]
-use crate::host::{Gpu, mapping::Mapping, renderer::Kept, surface::Front, surface::Present};
-
-/// The renderer's state: the GPU, what it made of it, and the front it draws each window's frame into, each its
-/// resource; the controllers and sources it speaks with its chassis through; what it owes its askers; and who it tells
-/// of each frame and of the GPU's time.
-#[derive(Bound)]
-pub struct State {
-    pub(crate) gpu: Handle<Gpu>,
-    pub(crate) kept: Handle<Kept>,
-    pub(crate) front: Handle<Front>,
-    pub(crate) presenting: Handle<Controller<Present>>,
-    pub(crate) mapping: Handle<Controller<Mapping>>,
-    /// Held so the chassis's word of what it mapped is brought here; nothing opens it.
-    pub(crate) mapped: Handle<Source<Mapped>>,
-    /// Held so the chassis's word of each window it opened or closed while the program runs is brought here; nothing
-    /// opens it.
-    pub(crate) surfaced: Handle<Source<Surfaced>>,
-    pub(crate) owed: Owed,
-    /// Who is sent each frame's statistics, and what is counted for them meanwhile (ADR-0053).
-    pub(crate) watch: Watch,
-    /// Who is sent the GPU's time over each frame's passes (ADR-0053).
-    pub(crate) timed: Subscribers<(GpuTimes,)>,
-}
 
 /// The reads, timings, texts, marks, and dispatches the renderer owes: those of the next frame, each read under the
 /// window it reads, those copied and waiting on their buffer's map, each under the read the buffer is kept by: pixels,

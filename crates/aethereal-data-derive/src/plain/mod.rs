@@ -155,7 +155,7 @@ fn over_boundary(generics: &Generics) -> Generics {
 }
 
 /// The generics with `bound` required of every field's type, once for each type, spanned at the first field of it.
-fn with_field_bounds(generics: &Generics, field_types: &[&Type], bound: &TokenStream2) -> Generics {
+pub fn with_field_bounds(generics: &Generics, field_types: &[&Type], bound: &TokenStream2) -> Generics {
     let mut bounded = generics.clone();
     let predicates = &mut bounded.make_where_clause().predicates;
 

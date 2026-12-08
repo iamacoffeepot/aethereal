@@ -109,6 +109,7 @@ Release { id }                                                                  
 ## Consequences
 
 - An actor that draws needs no GPU value: a guest makes resources as native code does, by asking.
+- A guest names the renderer without its GPU side: `aethereal-render` without its default `host` feature holds `Renderer` as a marker, its state written once and erased there (ADR-0006: `erase(without = "host")`), and its actor block, `run(with = "host")`, read for what it takes (ADR-0059), so a guest depends on it and asks it, and links no wgpu. Its kind is the same in both builds, which a pinned test run in each proves.
 - A program cannot fail at draw time, and neither can its mesh or texture, which is what lets a frame record its draws without a fallible path.
 - naga is linked into the render root's build. In a browser that makes the module larger: the make example's module grew from 636 KB (199 KB gzipped) to 2.06 MB (638 KB gzipped) with its WGSL front end and validator. Without it the browser checks WGSL itself, but reports through a promise, after the turn, and cannot check a shader against the layout and bindings it was made with before a pipeline uses them.
 - Uploads happen in the turn that makes a resource, so a turn that makes much uploads much. Spreading them over the frames before first use (the earlier engine's ADR-0251) is follow-on work, once content streams in.
