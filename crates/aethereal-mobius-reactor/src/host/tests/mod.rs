@@ -35,6 +35,7 @@ use aethereal_substrate::harness::{Asked, Harness, Jobbed, Steps, Unheard, desk}
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, Jobs, Taken, Unbuilt};
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
+use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -1152,6 +1153,29 @@ fn log(harness: &mut Harness<Desk>) -> Result<Vec<Entry>, Unheard> {
         }
         entries.extend(page);
     }
+}
+
+/// The names of the resources logged as dropped by each [`Reaction`] that turned since the engine began recording
+/// turns, as of the last step: what each gave and no mail carried, or was handed and did not take (ADR-0010).
+fn dropped_by_reactions(harness: &mut Harness<Desk>) -> Vec<String> {
+    let engine = Steps::engine(harness.host());
+    let mut seats: Vec<_> = engine
+        .take_turned()
+        .into_iter()
+        .filter(|turned| *turned.path.last().kind() == Reaction::NAME)
+        .map(|turned| turned.actor)
+        .collect();
+    seats.sort_by_key(|seated| (seated.seat.number(), seated.id.bits()));
+    seats.dedup();
+
+    seats
+        .into_iter()
+        .flat_map(|seated| engine.log(seated))
+        .filter_map(|entry| match entry {
+            aethereal_actor::Entry::Dropped(name) => Some(name.to_string()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The events of `K` in `entries`, each with its position and cause.

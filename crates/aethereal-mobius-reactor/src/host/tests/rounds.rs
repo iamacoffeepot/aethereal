@@ -131,6 +131,27 @@ fn a_view_and_reactor_reading_more_than_64_artifacts_pipeline_reads_in_order() -
 }
 
 #[test]
+fn a_reaction_that_suspends_on_reads_closes_with_nothing_logged_as_dropped() -> Result<(), Unheard> {
+    // Catches a reaction that lets go of its bundle's code or its suspended run by giving it to no mail, which the
+    // engine drops and logs as lost on every reaction, where closing drops what it holds with no record (ADR-0010).
+    let mut harness = fresh()?;
+    Steps::engine(harness.host()).record_turns();
+    deploy(
+        &mut harness,
+        &Deployment::default().view(Tally::NAME, &views_one()).reactor(SumNotes::NAME, &reactors_one()),
+    )?;
+
+    commit(&mut harness, &posting(&[2, 3]))?;
+    settle(&mut harness);
+
+    assert_eq!(ask::<Totals, Totaled>(&mut harness, Tally::NAME, &Totals)?, Some(Totaled { total: 5, posts: 1 }));
+    assert_eq!(pongs(&mut harness)?, [Pong { value: 2, seen: 5 }]);
+    assert_eq!(dropped_by_reactions(&mut harness), Vec::<String>::new());
+
+    Ok(())
+}
+
+#[test]
 fn an_unanswered_compile_job_preserves_its_reason_in_view_and_reactor_faults() -> Result<(), Unheard> {
     // Catches `ViewRunner` or `Reactors` discarding `Unanswered` behind a generic string when a compile job does not
     // finish.
