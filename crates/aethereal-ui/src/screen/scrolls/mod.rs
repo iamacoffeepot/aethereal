@@ -1,8 +1,11 @@
 //! A screen's scrolls (ADR-0056: Lists and conditions are settings; Focus and keys): which items of a list in a scroll
 //! the view builds, where each scroll stands among what it holds, the wheel, and focus moved by Tab brought into view.
 //!
-//! A scroll stands at an item, by its key, some pixels into it, or at its end ([`Stand`]): no item's length is kept,
-//! summed, or guessed. A list in a scroll whose type windows its items ([`Widget::WINDOWS`](crate::Widget::WINDOWS)),
+//! A scroll stands at an item, by its key, some pixels into it, or at its end ([`Stand`]): how many items its view
+//! builds never rests on a kept or guessed length. Its bar does: it is by pixel, each item's pitch kept as the last
+//! layout that built it measured it, the rest at the mean ([`measures`]), and a list of at most
+//! [`MEASURED_WHOLE`](window::MEASURED_WHOLE) items builds every item it has not measured once, so its bar is exact.
+//! A list in a scroll whose type windows its items ([`Widget::WINDOWS`](crate::Widget::WINDOWS)),
 //! as `Scroll` does, builds only the items that can show. No item is shorter than the least length its last layout
 //! found ([`found`]), so a view `view` pixels long shows at most `ceil(view / least) + 1` of them, whatever their
 //! lengths. The view asks [`Screen::rows`] for the window of the list at a key path: from the item the scroll stands
@@ -26,6 +29,7 @@
 //! skipped.
 
 mod found;
+mod measures;
 #[cfg(test)]
 mod tests;
 mod window;
@@ -148,10 +152,8 @@ impl Screen {
             }
             Stand::Item(item) => Origin::Item { item: item.min(count.saturating_sub(1)), into: 0.0 },
             Stand::Share(share) => {
-                // A share of a list's count, which a u32 counts.
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let item = (share.clamp(0.0, 1.0) * items(count)).floor() as u32;
-                Origin::Item { item: item.min(count.saturating_sub(1)), into: 0.0 }
+                let (item, into) = found.map_or((0, 0.0), |window| window.located(share));
+                Origin::Item { item: item.min(count.saturating_sub(1)), into }
             }
             Stand::End { .. } => Origin::End,
             Stand::Unplaced => match scroll.keeps() {
@@ -161,6 +163,7 @@ impl Screen {
         };
         let windowing = found.map_or(Windowing::Unmeasured, Window::windowing);
         let (first, end) = match windowing {
+            Windowing::Bounded { .. } if found.is_some_and(|window| window.measures_whole(count)) => (0, count),
             Windowing::Bounded { least } => {
                 let view = found.map_or(0.0, Window::view);
                 bounded(from, count, view, least)

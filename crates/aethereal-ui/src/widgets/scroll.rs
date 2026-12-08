@@ -17,7 +17,8 @@
 //!
 //! Given `items`, it builds only the items that can show, as it declares ([`Widget::WINDOWS`]): its lines are
 //! [`Lines::Window`], made by [`Rows`](crate::Rows) as the view asks the screen which items to build, and its bar is
-//! by item.
+//! by pixel still, each item it does not build counted as long as it was when last laid out, or the mean of those that
+//! were.
 
 use super::press::ring;
 use crate::fonts::Measuring;

@@ -819,9 +819,10 @@ fn scrolled(
 ) -> (Vec<Boxed>, Vec<Slid>) {
     let mut slids = vec![Slid::NONE; flat.len()];
     for (at, window) in &mut found {
-        let was = windows.iter().find(|kept| kept.path() == window.path());
-        slids[*at] = settle(table, &flat[*at], window, was);
-        warn(window, was.map(Window::windowing), orders);
+        let mut was = windows.iter_mut().find(|kept| kept.path() == window.path());
+        window.measure(was.as_deref_mut());
+        slids[*at] = settle(table, &flat[*at], window, was.as_deref());
+        warn(window, was.as_deref().map(Window::windowing), orders);
         placed(flat, *at, window, placements, &mut boxes);
     }
     *windows = found.into_iter().map(|(_, window)| window).collect();

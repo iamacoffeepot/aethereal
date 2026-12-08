@@ -9,11 +9,16 @@
 //! [`STILL`] of it. So a child that stays built is drawn where it was drawn as the window moves past others, and only
 //! the scroll's shift moves: the window is placed afresh only on a jump, or once its base passes [`REBASE`].
 //!
+//! What it measured of each item of its list ([`Measures`]) it takes over from the layout before and adds to: its bar
+//! is by pixel, the items it did not build at their pitches as they were last laid out, and a drag of the thumb goes to
+//! the pixel at its share.
+//!
 //! ```text
 //! stand ──> offset_of ──> pixels along the children built ──> settled: clamped at what it holds' true ends
 //!       <── stand_of  <── the child the view's start is in, and how far into it, kept by its key
 //! ```
 
+use super::measures::Measures;
 use crate::tree::{KeyPath, Segment};
 use crate::widget::{Anchor, Axis, Keeps, Span, Stand};
 
@@ -32,19 +37,26 @@ pub const REBASE: f32 = 16_384.0;
 /// pixel that is not there, and would draw it anew.
 const STILL: f32 = 0.01;
 
+/// How many items a list in a scroll may hold for its scroll to build every one it has not measured, so its bar is
+/// exact from its first layout: a list this short builds a few more items once, and a longer one measures its items as
+/// they show.
+pub const MEASURED_WHOLE: u32 = 64;
+
 /// What a screen's last layout found of the scroll at `path`, along `axis`: how long its view is, how far what it built
-/// reaches past it, how many items it holds, each child it built, in order, whether it windows them, and where in its
-/// content's coordinates the first child built stands.
+/// reaches, and past its view, how many items it holds, each child it built, in order, whether it windows them, where in
+/// its content's coordinates the first child built stands, and what it measured of each item.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Window {
     path: KeyPath,
     axis: Axis,
     view: f32,
+    extent: f32,
     travel: f32,
     count: u32,
     items: Vec<Lined>,
     windowing: Windowing,
     base: f32,
+    measures: Measures,
 }
 
 /// One child a scroll built, as its last layout laid it: its place among what the scroll holds, its key, where it
@@ -91,16 +103,19 @@ pub enum Failed {
 
 impl Window {
     /// What a layout found of the scroll at `path` along `axis`, its view `view` pixels long and what it built
-    /// reaching `travel` past it, holding `count` items, having built `items`, windowing them as `windowing` says: its
-    /// first child built at its content's origin until it is [rebased](Self::rebase).
+    /// reaching `extent` from its content's start, holding `count` items, having built `items`, windowing them as
+    /// `windowing` says, measuring them into `measures`: its first child built at its content's origin until it is
+    /// [rebased](Self::rebase), and nothing measured until it [measures](Self::measure).
     pub fn new(
         (path, axis): (KeyPath, Axis),
-        (view, travel): (f32, f32),
-        count: u32,
-        items: Vec<Lined>,
+        (view, extent): (f32, f32),
+        (count, items): (u32, Vec<Lined>),
         windowing: Windowing,
+        measures: Measures,
     ) -> Self {
-        Self { path, axis, view, travel, count, items, windowing, base: 0.0 }
+        let travel = (extent - view).max(0.0);
+
+        Self { path, axis, view, extent, travel, count, items, windowing, base: 0.0, measures }
     }
 
     /// The path of its scroll.
@@ -160,6 +175,45 @@ impl Window {
     /// what it built.
     pub fn slid(&self, shown: f32) -> f32 {
         self.base + shown
+    }
+
+    /// Whether its scroll, holding `count` items, builds every one to measure it: a short list, while an item of it is
+    /// not measured.
+    pub fn measures_whole(&self, count: u32) -> bool {
+        let short = count <= MEASURED_WHOLE;
+        let unmeasured = count > self.measures.len() || self.measures.unmeasured();
+
+        short && unmeasured
+    }
+
+    /// Takes over what `was`, the layout before, measured of its items, when it measured them at the same length across
+    /// and scale, and moved as its list moved under it, and measures each item it built now: its pitch, from its start
+    /// to the next item's; the last item's to the end of what it built; and the last built of others, its length and
+    /// what stood between the last two items built one after another.
+    pub fn measure(&mut self, was: Option<&mut Self>) {
+        if let Some(was) = was {
+            let moved = self.items.iter().find_map(|lined| self.both(was, lined.key));
+            self.measures.carry(&mut was.measures);
+            if let Some((old, new)) = moved {
+                self.measures.shift(i64::from(new.place) - i64::from(old.place));
+            }
+        }
+        self.measures.resize(self.count);
+        let rim = self
+            .items
+            .windows(2)
+            .rfind(|pair| pair[1].place == pair[0].place + 1)
+            .map_or(0.0, |pair| pair[1].start - pair[0].start - pair[0].length);
+        for (at, lined) in self.items.iter().enumerate() {
+            let next = self.items.get(at + 1).filter(|next| next.place == lined.place + 1);
+            let last = lined.place + 1 == self.count;
+            let pitch = match next {
+                Some(next) => next.start - lined.start,
+                None if last => self.extent - lined.start,
+                None => lined.length + rim,
+            };
+            self.measures.set(lined.place, pitch);
+        }
     }
 
     /// Whether it builds every item it holds.
@@ -242,34 +296,43 @@ impl Window {
         (slid, to - from)
     }
 
-    /// Where its view stands within the whole it holds, slid `shown` pixels: by pixels when it built every item, and by
-    /// items, each of its count, when it built only those that can show.
+    /// Where its view stands within the whole it holds, slid `shown` pixels, by pixel: of what it built when it built
+    /// every item, and otherwise of each item's pitch as it was measured, the rest at the mean, its view's start the
+    /// pixels before the item it is in and how far into it.
     pub fn bar(&self, shown: f32) -> Span {
         let every = self.every_built();
-        if every {
-            let whole = self.view + self.travel;
-            let sized = whole > 0.0;
-            if !sized {
-                return Span::WHOLE;
-            }
-            return Span { start: shown / whole, shown: self.view / whole };
+        let whole = if every {
+            self.view + self.travel
+        } else {
+            self.lead() + self.measures.whole()
+        };
+        let sized = whole > 0.0;
+        if !sized {
+            return Span::WHOLE;
         }
-        let end = shown + self.view;
-        let mut start = 0.0;
-        let mut seen = 0.0;
-        for lined in &self.items {
-            let length = lined.length.max(f32::MIN_POSITIVE);
-            let lined_end = lined.start + lined.length;
-            let holds_start = lined.start <= shown && shown < lined_end;
-            if holds_start {
-                start = items(lined.place) + (shown - lined.start) / length;
-            }
-            let overlap = (lined_end.min(end) - lined.start.max(shown)).max(0.0);
-            seen += overlap / length;
-        }
-        let count = items(self.count).max(1.0);
+        let before = self.items.iter().rev().find(|lined| lined.start <= shown).or_else(|| self.items.first());
+        let start = match before {
+            Some(lined) if !every => self.lead() + self.measures.before(lined.place) + shown - lined.start,
+            Some(_) | None => shown,
+        };
+        let length = (self.view / whole).min(1.0);
 
-        Span { start: start / count, shown: (seen / count).min(1.0) }
+        Span { start: (start / whole).clamp(0.0, 1.0 - length), shown: length }
+    }
+
+    /// The item a share `share` of the whole it holds ends in, and how far into it, by pixel: of each item's pitch as it
+    /// was measured, the rest at the mean.
+    pub fn located(&self, share: f32) -> (u32, f32) {
+        let lead = self.lead();
+        let pixels = share.clamp(0.0, 1.0).mul_add(lead + self.measures.whole(), -lead);
+
+        self.measures.at(pixels)
+    }
+
+    /// Where the first item stands in what it holds: before its first child built, its padding and its margin, as its
+    /// layout packs what it built from its content's start.
+    fn lead(&self) -> f32 {
+        self.items.first().map_or(0.0, |lined| lined.start)
     }
 
     /// Where its first child built stands in its content's coordinates, `was` what the layout before found, the scroll
@@ -320,18 +383,16 @@ impl Window {
         found.map_or(self.travel + self.view, |lined| lined.start)
     }
 
-    /// Where a share `share` of what it holds ends: of its pixels when it built every item, and of its items when it
-    /// built only those that can show.
+    /// Where a share `share` of what it holds ends, by pixel: of what it built when it built every item, and otherwise
+    /// at the item [`Self::located`] finds, as far into it.
     fn shared(&self, share: f32) -> f32 {
         let every = self.every_built();
         if every {
             return share * (self.view + self.travel);
         }
-        // A share of a list's count, which a u32 counts.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let item = (share.clamp(0.0, 1.0) * items(self.count)).floor() as u32;
+        let (item, into) = self.located(share);
 
-        self.start_at(item)
+        self.start_at(item) + into
     }
 }
 
