@@ -653,3 +653,40 @@ fn mark_drawn_recomputes_only_when_lists_change_and_keeps_exact_glyph_recency() 
     let rec = kept.text.recency();
     assert_eq!((rec.get(&key_a), rec.get(&key_b)), (Some(&4), Some(&6)));
 }
+
+#[test]
+fn ascii_msdf_atlas_bakes_printable_cells_and_leaves_space_clear() {
+    // Catches wrong atlas dimensions, inverted Y/slot addressing, blank printable glyphs, or broken alpha.
+    use crate::text::{
+        ASCII_ATLAS_CELL_HEIGHT, ASCII_ATLAS_CELL_WIDTH, ASCII_ATLAS_COLUMNS, ASCII_ATLAS_HEIGHT, ASCII_ATLAS_WIDTH,
+        Face, Font, Slant, Weight,
+    };
+
+    let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let kept = kept(&device);
+    let mono = Face { font: Font::Mono, weight: Weight::Regular, slant: Slant::Upright };
+    let Some(typeface) = kept.text.faces.typeface(mono) else {
+        panic!("bundled mono face is registered");
+    };
+
+    let pixels = bake_ascii_msdf_atlas(&typeface.own.font);
+    assert_eq!(pixels.len(), (ASCII_ATLAS_WIDTH * ASCII_ATLAS_HEIGHT * 4) as usize);
+    assert!(pixels.chunks_exact(4).all(|rgba| rgba[3] == 255));
+
+    let cell_has_signal = |code: u8| -> bool {
+        let slot = u32::from(code - 32);
+        let cell_x = (slot % ASCII_ATLAS_COLUMNS) * ASCII_ATLAS_CELL_WIDTH;
+        let cell_y = (slot / ASCII_ATLAS_COLUMNS) * ASCII_ATLAS_CELL_HEIGHT;
+        (cell_y..cell_y + ASCII_ATLAS_CELL_HEIGHT).any(|y| {
+            (cell_x..cell_x + ASCII_ATLAS_CELL_WIDTH).any(|x| {
+                let offset = ((y * ASCII_ATLAS_WIDTH + x) * 4) as usize;
+                pixels[offset] > 128 && pixels[offset + 1] > 128 && pixels[offset + 2] > 128
+            })
+        })
+    };
+
+    assert!(!cell_has_signal(b' '), "space slot stays empty");
+    assert!(cell_has_signal(b'A'), "uppercase letter A has lit MSDF interior");
+    assert!(cell_has_signal(b'w'), "lowercase letter w has lit MSDF interior");
+    assert!(cell_has_signal(b'~'), "highest printable ASCII tilde has lit MSDF interior");
+}

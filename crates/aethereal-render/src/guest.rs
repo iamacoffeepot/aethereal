@@ -19,7 +19,8 @@ use crate::stats::{
 };
 use crate::storage::{CreateStorage, CreateZeroedStorage, Stored, WriteStorage};
 use crate::text::{
-    CreateFont, CreateText, FontMade, FontMetrics, MoveText, PlaceText, ReadMetrics, TextMade, TextPlaced, WriteText,
+    AsciiAtlasMade, CreateAsciiAtlas, CreateFont, CreateText, FontMade, FontMetrics, MoveText, PlaceText, ReadMetrics,
+    TextMade, TextPlaced, WriteText,
 };
 use crate::texture::{CreateTexture, Textured};
 use crate::timing::{TimeFrame, Timed};
@@ -150,6 +151,11 @@ impl Renderer {
 
     #[request]
     fn read_metrics(&mut self, _: ReadMetrics, _: &mut Turn<'_, Self>) -> Result<FontMetrics, Fault> {
+        unreachable!("Renderer runs only with the `host` feature")
+    }
+
+    #[request]
+    fn create_ascii_atlas(&mut self, _: CreateAsciiAtlas, _: &mut Turn<'_, Self>) -> Result<AsciiAtlasMade, Fault> {
         unreachable!("Renderer runs only with the `host` feature")
     }
 

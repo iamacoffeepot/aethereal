@@ -15,6 +15,7 @@ use crate::font::{BASE_PIXELS_PER_EM, DEFAULT_PADDING};
 use crate::frame::Frame;
 use crate::pass::{Pass, PassName};
 use crate::placement::{JoinRefused, PlacementId};
+use crate::texture::TextureId;
 use aethereal_actor::Bytes;
 use aethereal_data::{Bound, Plain, Str};
 use aethereal_math::{Rect2, Vec2};
@@ -98,6 +99,48 @@ pub enum FontMetrics {
 pub enum MetricsRefused {
     /// No font is kept as the one named: never made, or released.
     Font,
+}
+
+/// Columns in an [`AsciiAtlasMade`] grid (`16` × `6` = `96` slots covering ASCII `32..=126`).
+pub const ASCII_ATLAS_COLUMNS: u32 = 16;
+
+/// Rows in an [`AsciiAtlasMade`] grid.
+pub const ASCII_ATLAS_ROWS: u32 = 6;
+
+/// Width in texels of one glyph cell in an [`AsciiAtlasMade`] texture.
+pub const ASCII_ATLAS_CELL_WIDTH: u32 = 32;
+
+/// Height in texels of one glyph cell in an [`AsciiAtlasMade`] texture.
+pub const ASCII_ATLAS_CELL_HEIGHT: u32 = 48;
+
+/// Total width in texels of an [`AsciiAtlasMade`] texture (`512`).
+pub const ASCII_ATLAS_WIDTH: u32 = ASCII_ATLAS_COLUMNS * ASCII_ATLAS_CELL_WIDTH;
+
+/// Total height in texels of an [`AsciiAtlasMade`] texture (`288`).
+pub const ASCII_ATLAS_HEIGHT: u32 = ASCII_ATLAS_ROWS * ASCII_ATLAS_CELL_HEIGHT;
+
+/// Em size in texels used to rasterize each MSDF glyph in an [`AsciiAtlasMade`] texture.
+pub const ASCII_ATLAS_EM_PIXELS: f32 = 28.0;
+
+/// Padding in texels around each MSDF glyph in an [`AsciiAtlasMade`] texture.
+pub const ASCII_ATLAS_PADDING: u32 = 3;
+
+/// Asks the renderer for an `Rgba8` MSDF glyph atlas texture holding the 95 printable ASCII characters (`32..=126`)
+/// of `face` laid out in an [`ASCII_ATLAS_COLUMNS`] by [`ASCII_ATLAS_ROWS`] grid of [`ASCII_ATLAS_CELL_WIDTH`] by
+/// [`ASCII_ATLAS_CELL_HEIGHT`] cells. Shaders sample `(code - 32)` to render razor-sharp monospace or proportional
+/// typography directly on the GPU without duplicating font bytes or CPU shaping. Answered with [`AsciiAtlasMade`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.render.create_ascii_atlas")]
+pub struct CreateAsciiAtlas {
+    pub face: Face,
+}
+
+/// What the renderer answers [`CreateAsciiAtlas`] with: the uploaded atlas texture, or why it was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.render.ascii_atlas_made")]
+pub enum AsciiAtlasMade {
+    Made(TextureId),
+    Refused(MetricsRefused),
 }
 
 /// The font a text is laid out in: one of the renderer's own two, each a face for every weight and slant, which fall

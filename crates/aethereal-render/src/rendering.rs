@@ -18,8 +18,8 @@ use crate::stats::{
 };
 use crate::storage::{CreateStorage, CreateZeroedStorage, StorageId, Stored, WriteStorage};
 use crate::text::{
-    CreateFont, CreateText, FontId, FontMade, FontMetrics, MoveText, PlaceText, ReadMetrics, TextId, TextMade,
-    TextPlaced, WriteText,
+    AsciiAtlasMade, CreateAsciiAtlas, CreateFont, CreateText, FontId, FontMade, FontMetrics, MoveText, PlaceText,
+    ReadMetrics, TextId, TextMade, TextPlaced, WriteText,
 };
 use crate::texture::{CreateTexture, TextureId, Textured};
 use crate::timing::{TimeFrame, Timed};
@@ -41,7 +41,7 @@ pub struct Renderer {
 /// to release what it made, to read back what it draws or storage, to time what it draws, to make a font or read its
 /// metrics, to make, write, place, or move a text (ADR-0052), to make a mark of an SVG (ADR-0061), or to be sent each
 /// frame's statistics or the GPU's time over its passes, or told the adapter it draws on (ADR-0053).
-#[protocol(CreateMesh(answers = Meshed), CreateTexture(answers = Textured), CreateProgram(answers = Programmed), CreateCompute(answers = Computed), CreateInstances(answers = Instanced), WriteInstances, CreateUniforms(answers = Uniformed), WriteUniforms, CreateStorage(answers = Stored), CreateZeroedStorage(answers = Stored), WriteStorage, Place(answers = Placed), CreateDispatch(answers = Dispatched), DrawList, ShapeOf(answers = Shaped), CreateEffect(answers = Effected), CreateFrame(answers = Framed), Release, ReadBack(answers = Pixels), ReadStorage(answers = StorageContents), TimeFrame(answers = Timed), CreateFont(answers = FontMade), ReadMetrics(answers = FontMetrics), CreateText(answers = TextMade), WriteText, PlaceText(answers = TextPlaced), MoveText, CreateMark(answers = Marked), SubscribeFrameStats, UnsubscribeFrameStats, SubscribeGpuTimes, UnsubscribeGpuTimes, DescribeGpu(answers = GpuDescribed))]
+#[protocol(CreateMesh(answers = Meshed), CreateTexture(answers = Textured), CreateProgram(answers = Programmed), CreateCompute(answers = Computed), CreateInstances(answers = Instanced), WriteInstances, CreateUniforms(answers = Uniformed), WriteUniforms, CreateStorage(answers = Stored), CreateZeroedStorage(answers = Stored), WriteStorage, Place(answers = Placed), CreateDispatch(answers = Dispatched), DrawList, ShapeOf(answers = Shaped), CreateEffect(answers = Effected), CreateFrame(answers = Framed), Release, ReadBack(answers = Pixels), ReadStorage(answers = StorageContents), TimeFrame(answers = Timed), CreateFont(answers = FontMade), ReadMetrics(answers = FontMetrics), CreateAsciiAtlas(answers = AsciiAtlasMade), CreateText(answers = TextMade), WriteText, PlaceText(answers = TextPlaced), MoveText, CreateMark(answers = Marked), SubscribeFrameStats, UnsubscribeFrameStats, SubscribeGpuTimes, UnsubscribeGpuTimes, DescribeGpu(answers = GpuDescribed))]
 pub struct Rendering;
 
 /// Releases what the renderer made before its maker ends. Only its maker may; what another asks is logged and left.
