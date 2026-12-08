@@ -20,14 +20,15 @@ mod state;
 mod tests;
 
 pub use depends::{Depends, DependsOn, Last, RootIs, RootsHold};
-pub use handles::{Handled, HandledList, Handles, Others, Reached, Received, Receives, Untaken};
+pub use handles::{Handled, HandledList, Handles, Others, Reached, Received, Receives, Takes, Untaken};
 pub use list::{ByName, Down, Each, Many, One, Pick, Through, TypeList, Whole};
 pub use lists::{At, Lists};
 pub use protocols::{AnsweredAlike, CarriedBy, Carries, Conforms, Covers, HandledBy, Kinds, Listed, Protocol};
 pub use spawns::Spawns;
 pub use state::StateSchema;
 
-use crate::{AnsweredWith, ChildOf, Placement, Proving, Relying, Spawner, TypeSegment};
+use crate::Actor;
+use crate::{AnsweredWith, Placement, Proving, Relying, Spawner, TypeSegment};
 use aethereal_data::{ActorKey, ActorPath, Keyed, KindId, KindName};
 use core::hint;
 use core::marker::PhantomData;
@@ -56,13 +57,13 @@ pub struct Declared {
     /// Each thing it handles.
     handlers: &'static [Handler],
     /// Which kinds a reference to it may be cast to, and whether an actor of it runs code that may move.
-    takes: Takes,
+    takes: Casts,
 }
 
 /// Which kinds a type answers a cast for (ADR-0016), and whether an actor of it runs code that may move onto other
 /// code (ADR-0054): one field, as every proof reads both, and reads them here in one load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Takes {
+enum Casts {
     /// Those it lists, as the program's own code declares them, which never moves.
     Listed,
     /// Those it lists, as a guest's section declares them: an actor of it may move onto other code, so a proof of one
@@ -100,14 +101,14 @@ impl Declared {
         spawns: &'static [KindId],
         handlers: &'static [Handler],
     ) -> Self {
-        Self { name, id, state, config, keyed, spawner, depends, spawns, handlers, takes: Takes::Listed }
+        Self { name, id, state, config, keyed, spawner, depends, spawns, handlers, takes: Casts::Listed }
     }
 
     /// The same declaration, as a guest's section declares it: an actor of it runs code that may move (ADR-0015,
     /// ADR-0054).
     #[must_use]
     pub(crate) fn by_guest(self) -> Self {
-        Self { takes: Takes::ListedByGuest, ..self }
+        Self { takes: Casts::ListedByGuest, ..self }
     }
 
     /// The declaration of the root type named `name`, of id `id`, whose state is of the schema `state`, configured by
@@ -115,14 +116,14 @@ impl Declared {
     /// engine's outside (ADR-0036).
     #[must_use]
     pub const fn taking_every_kind(name: KindName, id: KindId, state: StateSchema, config: KindId) -> Self {
-        let (keyed, spawner, takes) = (Keyed::Singleton, Spawner::Nobody, Takes::Every);
+        let (keyed, spawner, takes) = (Keyed::Singleton, Spawner::Nobody, Casts::Every);
 
         Self { name, id, state, config, keyed, spawner, depends: &[], spawns: &[], handlers: &[], takes }
     }
 
     /// The declaration of the actor type `A`, made when the program is built.
     #[must_use]
-    pub const fn of<A: ChildOf>() -> &'static Self {
+    pub const fn of<A: Actor>() -> &'static Self {
         Of::<A>::DECLARED
     }
 
@@ -212,7 +213,7 @@ impl Declared {
     /// Whether the type lists `kind` among the kinds it handles, or takes every kind. A fallback does not count.
     #[must_use]
     pub fn lists(&self, kind: KindId) -> bool {
-        self.takes == Takes::Every || self.handles(Role::Kind(kind))
+        self.takes == Casts::Every || self.handles(Role::Kind(kind))
     }
 
     /// Whether the type lists every one of `kinds`: the kinds of a protocol it takes (ADR-0016).
@@ -230,10 +231,10 @@ impl Declared {
     #[must_use]
     pub fn listing(&self, proving: &Proving) -> Listing {
         match self.takes {
-            Takes::Listed => Listing::Fixed(proving.relying().iter().all(|relying| self.keeps_listed(*relying))),
-            Takes::ListedByGuest => Listing::Moves,
+            Casts::Listed => Listing::Fixed(proving.relying().iter().all(|relying| self.keeps_listed(*relying))),
+            Casts::ListedByGuest => Listing::Moves,
             // Only the outside takes every kind, and few proofs are of it: so the program's own types are tested first.
-            Takes::Every => {
+            Casts::Every => {
                 hint::cold_path();
                 Listing::Fixed(true)
             }
@@ -248,7 +249,7 @@ impl Declared {
     #[inline(always)]
     #[must_use]
     pub fn keeps(&self, relying: Relying) -> bool {
-        self.takes == Takes::Every || self.keeps_listed(relying)
+        self.takes == Casts::Every || self.keeps_listed(relying)
     }
 
     /// Whether the type lists the kind of `relying`, and answers it as `relying` allows, as [`Self::keeps`] reads it.
@@ -278,7 +279,7 @@ impl Declared {
     /// Whether an actor of the type runs a guest's code, which may move onto other code (ADR-0054).
     #[must_use]
     pub const fn moves(&self) -> bool {
-        matches!(self.takes, Takes::ListedByGuest)
+        matches!(self.takes, Casts::ListedByGuest)
     }
 
     /// Whether the program's own code declares the type, built into it: not a guest's section, which the host stamps
@@ -286,7 +287,7 @@ impl Declared {
     /// native type's name and state, and so its id (ADR-0006), but never this.
     #[must_use]
     pub const fn is_native(&self) -> bool {
-        matches!(self.takes, Takes::Listed)
+        matches!(self.takes, Casts::Listed)
     }
 
     /// Whether the type takes mail of `kind`: it lists the kind, or it falls back.
@@ -365,8 +366,8 @@ impl PartialEq for Declared {
     /// where it was read, not what it declares.
     fn eq(&self, other: &Self) -> bool {
         let Self { name, id, state: _, config, keyed, spawner, depends, spawns, handlers, takes } = self;
-        let takes_every = *takes == Takes::Every;
-        let other_takes_every = other.takes == Takes::Every;
+        let takes_every = *takes == Casts::Every;
+        let other_takes_every = other.takes == Casts::Every;
 
         *name == other.name
             && *id == other.id
@@ -385,7 +386,7 @@ impl Eq for Declared {}
 /// The declaration of `A`, as a constant.
 struct Of<A>(PhantomData<A>);
 
-impl<A: ChildOf> Of<A> {
+impl<A: Actor> Of<A> {
     const DECLARED: &'static Declared = &Declared::new(
         A::NAME,
         KindId::of::<A>(),

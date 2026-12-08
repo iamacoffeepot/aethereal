@@ -6,6 +6,7 @@
 use proc_macro::TokenStream;
 use syn::{DeriveInput, parse_macro_input};
 
+mod attribute;
 mod bootstrap;
 mod key;
 mod lifetimes;
@@ -47,6 +48,20 @@ pub fn derive_bound(input: TokenStream) -> TokenStream {
         Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
     }
+}
+
+/// Names a type as a kind, written above its derive, and with `erase(without = "…")` writes it erased in the builds
+/// without the feature (ADR-0006).
+///
+/// `#[aethereal_data::kind(name = "…")]`, by its path, above `#[derive(Plain)]` or `#[derive(Bound)]`, writes the `Kind`
+/// the derive's own `#[kind(name = "…")]` would; imported, its name would be ambiguous with that helper. With `erase(without = "<feature>")` beside it, the type is written twice: as it is, in
+/// the builds with the feature, and with each `Handle<R>` and `Given<R>` it holds wrapping `aethereal_actor::Erased`,
+/// and each `Held<A>` and `ActorRef<T>` wrapping `()`, in the builds without, so a build without the feature need not
+/// have the resources and actors it names. Those four are laid out alike whatever they wrap, so the kind's id is one
+/// in every build. `#[kind(erase(without = "<feature>"))]` erases a type that is no kind of its own but is held by one.
+#[proc_macro_attribute]
+pub fn kind(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    attribute::expand(attribute.into(), item.into()).unwrap_or_else(syn::Error::into_compile_error).into()
 }
 
 /// Derives `Key` for a struct with exactly one field (ADR-0004).

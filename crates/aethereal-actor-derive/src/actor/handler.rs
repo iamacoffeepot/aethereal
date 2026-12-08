@@ -119,6 +119,11 @@ impl Handler {
     pub const fn takes_turn(&self) -> bool {
         !matches!(self.turn, Turn::Absent)
     }
+
+    /// The `#[cfg(…)]` attributes it carries, which keep it, and what a sender reaches it by, to the builds they name.
+    pub fn gates(&self) -> impl Iterator<Item = &syn::Attribute> {
+        self.method.attrs.iter().filter(|attr| attr.path().is_ident("cfg"))
+    }
 }
 
 impl Handed {

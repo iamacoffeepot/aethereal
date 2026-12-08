@@ -38,27 +38,27 @@ impl Renderer {
         now: Time,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        if let Watch::Watched { subscribers, .. } = &self.state.watch {
-            let kept = turn.open(&mut self.state.kept)?;
+        if let Watch::Watched { subscribers, .. } = &self.watch {
+            let kept = turn.open(&mut self.kept)?;
             let undrawn = kept.frame_stats(elapsed_nanos, budget, FrameDrawing::Undrawn);
             turn.to(subscribers).send(&undrawn)?;
         }
-        for held in settle_undrawn_frames(&mut self.state.owed.frames, now) {
+        for held in settle_undrawn_frames(&mut self.owed.frames, now) {
             turn.answer(held, &Pixels::Refused(ReadRefused::Unshown))?;
         }
 
         Ok(())
     }
 
-    pub(super) fn handle_render(&mut self, render: &Render, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let front = turn.open(&mut self.state.front)?;
+    pub(crate) fn handle_render(&mut self, render: &Render, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let front = turn.open(&mut self.front)?;
         let handed = front.take();
         let budget = front.budget();
         let now = turn.now();
-        let gpu = turn.open(&mut self.state.gpu)?;
+        let gpu = turn.open(&mut self.gpu)?;
         // Held past the opening of what is kept, as a turn opens one resource at a time.
         let (device, queue) = (gpu.device().clone(), gpu.queue().clone());
-        let kept = turn.open(&mut self.state.kept)?;
+        let kept = turn.open(&mut self.kept)?;
         // A window the chassis handed no frame for is not drawn this cycle, nor asked to be presented. A cycle it handed
         // none for at all is skipped: nothing is drawn, the next frame drawn is the one read and timed, and the
         // subscribers hear that this one drew nothing, so a read of the statistics is answered while no window is. A
@@ -79,14 +79,14 @@ impl Renderer {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         let frame_timing = self.prepare_timings(&device, kept, &views, render.elapsed_nanos);
         let empty_timings = matches!(frame_timing, FrameTiming::Empty);
-        let mut tally = self.state.watch.tally();
+        let mut tally = self.watch.tally();
         let (once, stacks, past) =
             kept.run_all(&mut encoder, (&device, &queue), &views, frame_timing.passes(), &mut tally);
         kept.keep_last(&device, &mut encoder, &frames);
         let copied: Vec<_> = frames
             .iter()
             .filter_map(|(window, frame)| {
-                let owed = take_live_frames(&mut self.state.owed.frames, *window, now);
+                let owed = take_live_frames(&mut self.owed.frames, *window, now);
                 (!owed.is_empty()).then(|| (copy_frame(&device, &mut encoder, frame), owed))
             })
             .collect();
@@ -104,7 +104,7 @@ impl Renderer {
         };
 
         let mut mappings = Vec::new();
-        let mut refused: Vec<_> = settle_undrawn_frames(&mut self.state.owed.frames, now)
+        let mut refused: Vec<_> = settle_undrawn_frames(&mut self.owed.frames, now)
             .into_iter()
             .map(|held| (held, ReadRefused::Unshown))
             .collect();
@@ -113,7 +113,7 @@ impl Renderer {
                 Ok(reading) => {
                     let (read, mapping) = kept.reading(reading);
                     mappings.push(mapping);
-                    self.state.owed.reading.extend(owed.into_iter().map(|held| (read, held)));
+                    self.owed.reading.extend(owed.into_iter().map(|held| (read, held)));
                 }
                 Err(why) => refused.extend(owed.into_iter().map(|held| (held, why))),
             }
@@ -125,11 +125,11 @@ impl Renderer {
         if let Some(reading) = resolved {
             let (read, mapping) = kept.reading(reading);
             mappings.push(mapping);
-            let timings = mem::take(&mut self.state.owed.timings);
-            self.state.owed.timing.extend(timings.into_iter().map(|held| (read, held)));
+            let timings = mem::take(&mut self.owed.timings);
+            self.owed.timing.extend(timings.into_iter().map(|held| (read, held)));
         }
         // Asked once the frames are submitted, so a frame drawn is presented however its answers fare.
-        let presenting = turn.open(&mut self.state.presenting)?;
+        let presenting = turn.open(&mut self.presenting)?;
         for (window, _) in &frames {
             presenting.push(Present::of(*window));
         }
@@ -145,12 +145,12 @@ impl Renderer {
         self.tell_ran(turn, once)?;
         self.relist(turn, frames.iter().map(|(window, _)| *window))?;
         // Pushed last, so a turn that fails before it asks the chassis for nothing (ADR-0019).
-        let control = turn.open(&mut self.state.mapping)?;
+        let control = turn.open(&mut self.mapping)?;
         for mapping in mappings {
             control.push(mapping);
         }
         self.generate(turn, wanted)?;
-        if let (Some(stats), Watch::Watched { subscribers, .. }) = (stats, &self.state.watch) {
+        if let (Some(stats), Watch::Watched { subscribers, .. }) = (stats, &self.watch) {
             turn.to(subscribers).send(&stats)?;
         }
         self.log_gpu_errors(turn)?;
@@ -174,8 +174,8 @@ impl Renderer {
         views: &[(WindowId, wgpu::TextureView)],
         elapsed_nanos: u64,
     ) -> FrameTiming {
-        let asked = !self.state.owed.timings.is_empty();
-        let subscribed = !self.state.timed.references().is_empty();
+        let asked = !self.owed.timings.is_empty();
+        let subscribed = !self.timed.references().is_empty();
         let timing = asked || subscribed;
         if !timing {
             return FrameTiming::Untimed;
@@ -195,7 +195,7 @@ impl Renderer {
 
     /// Logs any uncaptured GPU errors captured since the last drain at `Error`.
     pub(super) fn log_gpu_errors(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let drained = turn.open(&mut self.state.gpu)?.drain_errors();
+        let drained = turn.open(&mut self.gpu)?.drain_errors();
         for error in drained {
             turn.log(Level::Error, format_args!("uncaptured GPU error: {error}"));
         }
@@ -205,12 +205,12 @@ impl Renderer {
 
     /// Answers callers waiting on a zero-pass timed frame and notifies GPU-time subscribers of its empty passes.
     pub(super) fn tell_empty_timings(&mut self, turn: &mut Turn<'_, Self>, elapsed_nanos: u64) -> Result<(), Fault> {
-        for held in mem::take(&mut self.state.owed.timings) {
+        for held in mem::take(&mut self.owed.timings) {
             turn.answer(held, &Timed::Took { passes: Vec::new() })?;
         }
-        if !self.state.timed.references().is_empty() {
+        if !self.timed.references().is_empty() {
             let empty = GpuTimes::Took { elapsed_nanos, passes: Vec::new() };
-            turn.to(&self.state.timed).send(&empty)?;
+            turn.to(&self.timed).send(&empty)?;
         }
 
         Ok(())
@@ -219,7 +219,7 @@ impl Renderer {
     /// Tells the maker of each dispatch of `once`, which ran once in a cycle whose commands are submitted, that it ran.
     pub(super) fn tell_ran(&mut self, turn: &mut Turn<'_, Self>, once: Vec<u64>) -> Result<(), Fault> {
         for ran in once {
-            for maker in owed_by(&mut self.state.owed.dispatches, ran) {
+            for maker in owed_by(&mut self.owed.dispatches, ran) {
                 turn.to(maker).send(&DispatchRan::Ran(DispatchId { id: ran }))?;
             }
         }
@@ -230,10 +230,10 @@ impl Renderer {
     /// Tells the maker of each dispatch that runs once whose frame is gone for good that it never ran, why beside it,
     /// and takes it out of what is kept.
     pub(super) fn tell_unjoined(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let unjoined = turn.open(&mut self.state.kept)?.unjoined();
+        let unjoined = turn.open(&mut self.kept)?.unjoined();
         for (dispatch, why) in unjoined {
             let unrun = DispatchRan::Unrun { dispatch: DispatchId { id: dispatch }, why };
-            for maker in owed_by(&mut self.state.owed.dispatches, dispatch) {
+            for maker in owed_by(&mut self.owed.dispatches, dispatch) {
                 turn.to(maker).send(&unrun)?;
             }
         }
@@ -244,8 +244,8 @@ impl Renderer {
     /// Forgets the maker to tell of each dispatch that runs once and went untold: released by its maker, or with all
     /// its maker made as it ended.
     pub(super) fn untell_gone(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let kept = turn.open(&mut self.state.kept)?;
-        self.state.owed.dispatches.retain(|(dispatch, _)| kept.dispatches.get(*dispatch).is_some());
+        let kept = turn.open(&mut self.kept)?;
+        self.owed.dispatches.retain(|(dispatch, _)| kept.dispatches.get(*dispatch).is_some());
 
         Ok(())
     }

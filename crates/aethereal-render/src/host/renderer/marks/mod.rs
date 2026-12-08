@@ -48,7 +48,7 @@ impl Kept {
 impl Renderer {
     /// Hands the mark's SVG to a job that makes its field, unless it is past [`MOST_MARK_BYTES`], and holds the ask,
     /// answered once the job is: the asker is watched from now, so a mark made after it ended is not kept.
-    pub(super) fn handle_create_mark(
+    pub(crate) fn handle_create_mark(
         &mut self,
         create: CreateMark,
         turn: &mut Turn<'_, Self>,
@@ -60,22 +60,22 @@ impl Renderer {
         let (maker, serial) = self.kept_for(turn, |kept, maker| (maker, kept.ids.next()))?;
         turn.run(&GenerateMark { svg: create.svg }, &Marking { serial })?;
         let (held, later) = turn.hold();
-        self.state.owed.marks.push((serial, maker, held));
+        self.owed.marks.push((serial, maker, held));
 
         Ok(Reply::Later(later))
     }
 
     /// Makes the texture of the field the job made, and answers the mark's ask with it, or with why it was refused. A
     /// mark whose asker has ended is let go, its ask unanswered.
-    pub(super) fn handle_mark_generated(
+    pub(crate) fn handle_mark_generated(
         &mut self,
         (answered, Marking { serial }): (Answered<MarkGenerated>, Marking),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(at) = self.state.owed.marks.iter().position(|(owed, ..)| *owed == serial) else {
+        let Some(at) = self.owed.marks.iter().position(|(owed, ..)| *owed == serial) else {
             return Ok(());
         };
-        let (_, maker, held) = self.state.owed.marks.swap_remove(at);
+        let (_, maker, held) = self.owed.marks.swap_remove(at);
         let field = match answered {
             Answered::Yes(MarkGenerated::Field { width, height, rgba, view_box, size }) => {
                 Field { width, height, rgba: turn.read(&rgba).to_vec(), view_box, size }
@@ -90,13 +90,13 @@ impl Renderer {
                 return Ok(());
             }
         };
-        let gpu = turn.open(&mut self.state.gpu)?;
+        let gpu = turn.open(&mut self.gpu)?;
         let (device, queue) = (gpu.device().clone(), gpu.queue().clone());
-        let Some(marked) = turn.open(&mut self.state.kept)?.mark((&device, &queue), maker, &field) else {
+        let Some(marked) = turn.open(&mut self.kept)?.mark((&device, &queue), maker, &field) else {
             return Ok(());
         };
         if let Marked::Made(_) = marked {
-            self.state.watch.uploaded(field.rgba.len());
+            self.watch.uploaded(field.rgba.len());
         }
         turn.answer(held, &marked)?;
 

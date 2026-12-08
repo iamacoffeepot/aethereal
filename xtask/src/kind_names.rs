@@ -18,10 +18,16 @@
 //! declares a `#[kind]`, has the one layout in every build: no field or variant of it is behind a `#[cfg]` or a
 //! `#[cfg_attr]`. What a feature keeps out of a build is a whole item that is no kind: a derive such as `Bootstrap`, a
 //! handler, or a resource a `Handle` holds, whose layout is its ticket whatever it holds.
+//!
+//! A kind written `#[aethereal_data::kind(name = "…", erase(without = "…"))]` is one declaration, read as the derive's
+//! own `#[kind(name = "…")]` is: the attribute writes the type twice, as written and erased, each behind its `cfg`, but
+//! both from the one field list read here, laid out alike as only what a `Handle`, `Given`, `Held`, or `ActorRef`
+//! wraps differs between them. Its fields are held to the same rule, so no field of it hangs on a feature by hand.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use syn::parse::ParseBuffer;
 use syn::{Attribute, Expr, ExprLit, Fields, Generics, Item, ItemEnum, ItemStruct, Lit, LitStr, Meta};
 
 #[test]
@@ -139,13 +145,13 @@ impl Declared {
             let path = attr.path();
             let is_derive = path.is_ident("derive") || path.is_ident("cfg_attr");
             let Meta::List(list) = &attr.meta else {
-                return path.is_ident("kind");
+                return is_kind(attr);
             };
             let idents = idents_of(&list.tokens);
             let derives_data = idents.iter().any(|ident| ident == "Plain" || ident == "Bound");
             let derives = path.is_ident("derive") || idents.iter().any(|ident| ident == "derive");
 
-            path.is_ident("kind") || (is_derive && derives && derives_data)
+            is_kind(attr) || (is_derive && derives && derives_data)
         })
     }
 
@@ -297,17 +303,29 @@ fn kind_of(attrs: &[Attribute], generics: &Generics, ident: &syn::Ident, file: &
     if !generics.params.is_empty() {
         return None;
     }
-    let name = attrs.iter().filter(|attr| attr.path().is_ident("kind")).find_map(name_of)?;
+    let name = attrs.iter().filter(|attr| is_kind(attr)).find_map(name_of)?;
 
     Some((name.value(), format!("{file} ({ident})")))
 }
 
-/// The name literal of a `#[kind(name = "…")]`.
+/// Whether `attr` declares a kind: the derives' own `#[kind(…)]`, or the attribute `#[aethereal_data::kind(…)]`.
+fn is_kind(attr: &Attribute) -> bool {
+    let path = attr.path();
+    let segments: Vec<String> = path.segments.iter().map(|segment| segment.ident.to_string()).collect();
+
+    path.is_ident("kind") || segments == ["aethereal_data", "kind"]
+}
+
+/// The name literal of a `#[kind(name = "…")]`, beside an `erase(without = "…")` when the attribute writes one.
 fn name_of(attr: &Attribute) -> Option<LitStr> {
     let mut name = None;
     let parsed = attr.parse_nested_meta(|meta| {
-        name = Some(meta.value()?.parse::<LitStr>()?);
-        Ok(())
+        if meta.path.is_ident("name") {
+            name = Some(meta.value()?.parse::<LitStr>()?);
+            return Ok(());
+        }
+        // What `erase` holds names a feature, not the kind.
+        meta.parse_nested_meta(|inner| inner.value().and_then(ParseBuffer::parse::<LitStr>).map(|_| ()))
     });
 
     parsed.ok().and(name)
@@ -323,4 +341,20 @@ fn is_test_only(attrs: &[Attribute]) -> bool {
 
         condition == "test" || condition.starts_with("all (test ,") || condition.starts_with("all(test,")
     })
+}
+
+#[test]
+fn an_erased_kind_is_read_by_its_name() {
+    // Catches an erased kind the walk does not read, whose name a second kind could then take unseen.
+    let declared: ItemStruct = syn::parse_quote! {
+        #[aethereal_data::kind(name = "aether.render", erase(without = "host"))]
+        #[derive(Bound)]
+        pub struct Renderer {
+            gpu: Handle<Gpu>,
+        }
+    };
+    let found = kind_of(&declared.attrs, &declared.generics, &declared.ident, "rendering.rs");
+
+    assert_eq!(found, Some((String::from("aether.render"), String::from("rendering.rs (Renderer)"))));
+    assert!(Declared::Struct(declared).is_data());
 }

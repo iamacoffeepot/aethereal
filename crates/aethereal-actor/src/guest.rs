@@ -32,8 +32,8 @@ use crate::records::{
 };
 use crate::section;
 use crate::{
-    Above, Actors, ActorsReader, Asked, Asking, BlobId, Bytes, ChildOf, Children, Declared, Due, Ended, EngineStats,
-    Fault, How, Item, Recent, RecentWire, Tie, Tied, Unanswered,
+    Above, Actors, ActorsReader, Asked, Asking, BlobId, Bytes, Children, Declared, Due, Ended, EngineStats, Fault, How,
+    Item, Recent, RecentWire, Tie, Tied, Unanswered,
 };
 use crate::{
     Arena, Beginning, Birth, BlobType, Closing, CompiledCode, Guests, HostPuts, Instances, Keeps, Mail, PinSource,
@@ -129,7 +129,7 @@ pub struct Type {
 impl Type {
     /// What the guest's code does for actors of type `A`.
     #[must_use]
-    pub const fn of<A: ChildOf + Upgrades>() -> Self {
+    pub const fn of<A: Upgrades>() -> Self {
         Self {
             declared: Declared::of::<A>(),
             begin: begin::<A>,
@@ -166,7 +166,7 @@ trait Lodged: Runs {
     fn reread(&self, me: Seated, asks: &[Waited], host: &Host, read_limit: usize) -> Result<Vec<u64>, String>;
 }
 
-impl<A: ChildOf + Upgrades> Lodged for A {
+impl<A: Upgrades> Lodged for A {
     fn upgrade(&self) -> Upgrade {
         Upgrades::upgrade(self)
     }
@@ -410,7 +410,7 @@ const NO_HANDLE: u32 = u32::MAX;
 const ELSEWHERE_BIT: u64 = 1 << 63;
 
 /// Begins an actor of type `A` as `me`, where it stands, from its config's bytes.
-fn begin<A: ChildOf + Upgrades>(
+fn begin<A: Upgrades>(
     config: &[u8],
     me: Seated,
     standing: &Standing,
@@ -435,7 +435,7 @@ fn begin<A: ChildOf + Upgrades>(
 
 /// An actor of type `A` taken in from `bytes`, its path and state as [`Lodged::take_out`] wrote them, read within
 /// `read_limit` bytes: nothing when they do not read back.
-fn take_in<A: ChildOf + Upgrades>(bytes: &[u8], read_limit: usize) -> Option<(Box<dyn Lodged>, Standing)> {
+fn take_in<A: Upgrades>(bytes: &[u8], read_limit: usize) -> Option<(Box<dyn Lodged>, Standing)> {
     let (born, actor) = carried_in(bytes)?
         .reading(read_limit, Refs::Carried, |reader| Ok((Born::decode(reader)?, A::decode(reader)?)))
         .ok()?;
@@ -447,7 +447,7 @@ fn take_in<A: ChildOf + Upgrades>(bytes: &[u8], read_limit: usize) -> Option<(Bo
 /// version's [`Lodged::take_out`] wrote them, the state read by field name with `schema`, the schema that version
 /// declared, within `read_limit` bytes, into `A`'s portable form, which its `take_over` builds it from: why it was not,
 /// otherwise (ADR-0054).
-fn take_over<A: ChildOf + Upgrades>(
+fn take_over<A: Upgrades>(
     carried: &[u8],
     schema: &SchemaNodes,
     read_limit: usize,
@@ -474,7 +474,7 @@ fn carried_in(bytes: &[u8]) -> Option<Written> {
 
 /// `runs`, a child a turn of the guest's code stood up, held as what it is, an actor of type `A`: nothing when it is
 /// not, which a guest's own types rule out, as [`lodged`] finds each child's type by its kind.
-fn lodge<A: ChildOf + Upgrades>(runs: Box<dyn Runs>) -> Option<Box<dyn Lodged>> {
+fn lodge<A: Upgrades>(runs: Box<dyn Runs>) -> Option<Box<dyn Lodged>> {
     let actor = (runs as Box<dyn Any>).downcast::<A>().ok()?;
 
     Some(actor)

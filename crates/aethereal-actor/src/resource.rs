@@ -21,6 +21,21 @@ use core::marker::PhantomData;
 /// opened, given, or taken.
 pub trait Resource: Any + Send {}
 
+/// A resource none is ever made of: what a [`Handle`] or a [`Given`] holds in a build that names, but never runs, the
+/// actor whose state holds it, as `#[kind(erase(without = "…"))]` writes that state (ADR-0006, ADR-0010).
+///
+/// A handle is laid out as its ticket whatever it holds, so a state that holds `Handle<Erased>` is laid out, and its
+/// kind identified, as the one that holds the resource itself, where the feature is on.
+///
+/// Nothing can make one, so nothing can open, give, or take one:
+///
+/// ```compile_fail
+/// let erased = aethereal_actor::Erased;
+/// ```
+pub enum Erased {}
+
+impl Resource for Erased {}
+
 /// An actor's own resource of type `R`: its ticket, which crosses [`Within`] and no other boundary (ADR-0010).
 ///
 /// It is neither `Clone` nor `Copy`: there is one handle to a resource. The

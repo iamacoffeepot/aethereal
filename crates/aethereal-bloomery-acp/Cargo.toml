@@ -10,7 +10,7 @@ description = "Bloomery LLM sessions driven by an external agent over the Agent 
 default = ["host"]
 # The driver itself: the root that follows the journal, the workers that run each session's agent over the ACP
 # capability, and the loopback stack that serves their tools through the shared MCP root (ADR-0070). Without it the
-# crate is the stream a UI subscribes to, the permission policy, and the root's kind as a guest names it, over the
+# crate is the stream a UI subscribes to, the permission policy, and the root as a marker a guest addresses, over the
 # actor runtime and the sessions' vocabulary alone, so a guest screen builds without the driver's capabilities.
 host = [
     "aethereal-acp/stdio",

@@ -123,7 +123,7 @@ impl<L, S: HasRoot<L, I>, I> Placed<L, S, I> for (Top, Singleton) {}
 
 impl<L, S> Placed<L, S, ()> for (Top, Instanced) {}
 
-impl<L, S, P: Actor, K> Placed<L, S, ()> for (P, K) {}
+impl<L, S, P: ChildOf, K> Placed<L, S, ()> for (P, K) {}
 
 /// Each type of a root's `Depends`, a list of them, is placed among the roots `S` made before it, each at its place in
 /// `I`.

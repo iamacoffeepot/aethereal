@@ -11,8 +11,10 @@
 //!
 //! All of that is the default `host` feature's. Without it the crate is what a UI hears of a session's agent as it
 //! runs, [`SubscribeStream`] and the [`AcpStreamEvent`]s it is told, the permission policy and its refusals, and
-//! `AcpSessions` itself as a guest's actor names it, never run there, so a guest screen subscribes to a session's
-//! stream without linking the driver's agents, its HTTP stack, or the MCP root (ADR-0070).
+//! `AcpSessions` itself, a marker there: its state is the host's with each worker's reference erased, and its actor
+//! block, `run(with = "host")`, lets a guest depend on it and address it, never spawn or run it. So a guest screen
+//! subscribes to a session's stream without linking the driver's agents, its HTTP stack, or the MCP root (ADR-0059,
+//! ADR-0070).
 
 #![forbid(unsafe_code)]
 #![cfg_attr(
@@ -26,8 +28,6 @@
     )
 )]
 
-#[cfg(not(feature = "host"))]
-mod guest;
 #[cfg(feature = "host")]
 mod host;
 mod lane;
@@ -39,8 +39,6 @@ mod stream;
 mod token;
 mod tracker;
 
-#[cfg(not(feature = "host"))]
-use guest::AcpSession;
 #[cfg(feature = "host")]
 pub use host::{AcpSession, AcpStack, WorkerConfig, defaults};
 pub use permission::{PermissionPolicy, Refusal, SERVER_NAME, Verdict};

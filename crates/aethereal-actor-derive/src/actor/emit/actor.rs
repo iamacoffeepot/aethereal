@@ -1,5 +1,5 @@
-//! `ChildOf` and `Actor`: where the actor stands, its config and key, the lists it declares, its `begin`, and its `end`
-//! (ADR-0022, ADR-0059).
+//! `ChildOf` and `Actor`: where the actor stands and its key, then its config, the lists it declares, its `begin`, and
+//! its `end`, in the builds that run it (ADR-0022, ADR-0059).
 
 use super::super::block::{Block, End};
 use super::super::handler::Handler;
@@ -9,11 +9,12 @@ use super::as_trait_method;
 use proc_macro2::TokenStream;
 use quote::quote;
 
-/// `ChildOf` and `Actor` for `block`, with `options`.
+/// `ChildOf` for `block`, and `Actor` in the builds that run it, with `options`.
 pub fn emit(block: &Block, options: &Options) -> TokenStream {
     let Block { attrs, generics, self_ty, begin, end, handlers, .. } = block;
     let (impl_generics, _, where_clause) = generics.split_for_impl();
-    let Options { key, parent, depends, spawns, library } = options;
+    let Options { key, parent, depends, spawns, library, run } = options;
+    let gate = run.gate();
 
     let listed: Vec<TokenStream> = handlers.iter().map(Handler::listed).collect();
     let (handles, depends) = match library {
@@ -44,13 +45,14 @@ pub fn emit(block: &Block, options: &Options) -> TokenStream {
     quote! {
         #(#attrs)*
         impl #impl_generics ::aethereal_actor::ChildOf for #self_ty #where_clause {
+            type Key = #key;
             type Parent = #parent;
         }
 
         #(#attrs)*
+        #gate
         impl #impl_generics ::aethereal_actor::Actor for #self_ty #where_clause {
             type Config = #config;
-            type Key = #key;
             type Handles = #handles;
             type Depends = #depends;
             type Spawns = #spawns;

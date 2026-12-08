@@ -65,4 +65,6 @@ pub use view::{Column, Folded, Part, Routed, View, rounded};
 pub mod __derive {
     /// The actor whose config a derived `Bootstrap` reads as its settings.
     pub use aethereal_actor::Actor;
+    /// The name a derived `Bootstrap` reads its section from, when `#[kind]` above its derives wrote its `Kind`.
+    pub use aethereal_data::KindName;
 }

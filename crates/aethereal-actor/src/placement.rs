@@ -1,8 +1,8 @@
 //! Where an actor may stand: the one place each type declares, beneath its parent's type or at the top (ADR-0022).
 
 use crate::declared::{At, ByName, Each, Many, One, Pick, Through, TypeList};
-use crate::{Actor, ActorRef, ErasedActorRef, Follow, Here, Seated, Skip};
-use aethereal_data::KindId;
+use crate::{ActorRef, ErasedActorRef, Follow, Here, Seated, Skip};
+use aethereal_data::{ActorKey, Kind, KindId};
 
 /// Where an actor of this type may stand: beneath an actor of its [`Parent`](Self::Parent) type, or at the top of
 /// the tree as a root when its parent is [`Top`].
@@ -47,7 +47,9 @@ use aethereal_data::KindId;
     note = "a type declares where it stands with `impl ChildOf for {Self} {{ type Parent = .. }}`",
     note = "a type that is `Anywhere` or `Recursive` stands in no one place: reach it from a reference held"
 )]
-pub trait ChildOf: Actor {
+pub trait ChildOf: Kind + Sized + 'static {
+    /// What tells the actors of this type apart: `()` for a singleton, a typed key otherwise.
+    type Key: ActorKey;
     /// What the type stands beneath: [`Top`], one actor type, [`Recursive`] for the top or its own type, or
     /// [`Anywhere`].
     type Parent: Placement;

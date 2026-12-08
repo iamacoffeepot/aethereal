@@ -779,7 +779,7 @@ impl Renderer {
         let Ok(images) = turn.put(images) else {
             turn.log(Level::Warn, format_args!("glyphs were not generated: their images were not put"));
             if let Generating::Text { batch } = generating {
-                turn.open(&mut self.state.kept)?.text.ungenerated(batch);
+                turn.open(&mut self.kept)?.text.ungenerated(batch);
             }
             return Ok(());
         };
@@ -792,7 +792,7 @@ impl Renderer {
 impl Renderer {
     /// Makes the font: one of the renderer's own shared, or its bytes read in this turn and its metrics put once as a
     /// blob, with its fallbacks' faces as they are now. Answers it, or why it was refused.
-    pub(super) fn handle_create_font(
+    pub(crate) fn handle_create_font(
         &mut self,
         create: CreateFont,
         turn: &mut Turn<'_, Self>,
@@ -807,7 +807,7 @@ impl Renderer {
                 Err(why) => return Ok(FontMade::Refused(why)),
             },
         };
-        let made = turn.open(&mut self.state.kept)?.text.font(own, &fallbacks);
+        let made = turn.open(&mut self.kept)?.text.font(own, &fallbacks);
         let typeface = match made {
             Ok(typeface) => typeface,
             Err(why) => return Ok(FontMade::Refused(why)),
@@ -828,18 +828,18 @@ fn read(turn: &mut Turn<'_, Renderer>, bytes: &Bytes) -> Result<Own, FontNotMade
 
 impl Renderer {
     /// Answers the font's metrics and its fallbacks', as the blobs kept since each face was read.
-    pub(super) fn handle_read_metrics(
+    pub(crate) fn handle_read_metrics(
         &mut self,
         read: ReadMetrics,
         turn: &mut Turn<'_, Self>,
     ) -> Result<FontMetrics, Fault> {
-        Ok(turn.open(&mut self.state.kept)?.text.metrics(read.face))
+        Ok(turn.open(&mut self.kept)?.text.metrics(read.face))
     }
 
     /// Generates and packs every character of `create.chars` in `create.face` (and its fallbacks) into a standalone
     /// immutable `Rgba8` glyph atlas texture owned by the caller, running generation off-turn through [`GenerateGlyphs`]
     /// and packing through [`Atlas`] (ADR-0052).
-    pub(super) fn handle_create_glyph_atlas(
+    pub(crate) fn handle_create_glyph_atlas(
         &mut self,
         create: &CreateGlyphAtlas,
         turn: &mut Turn<'_, Self>,
@@ -849,7 +849,7 @@ impl Renderer {
             return Ok(Reply::Now(GlyphAtlasMade::Refused(GlyphAtlasRefused::Empty)));
         }
         let prepared = {
-            let kept = turn.open(&mut self.state.kept)?;
+            let kept = turn.open(&mut self.kept)?;
             let Some(typeface) = kept.text.faces.typeface(create.face) else {
                 return Ok(Reply::Now(GlyphAtlasMade::Refused(GlyphAtlasRefused::Font)));
             };
@@ -866,7 +866,7 @@ impl Renderer {
         })?;
         turn.run(&GenerateGlyphs { glyphs, images }, &Generating::Atlas { serial })?;
         let (held, later) = turn.hold();
-        self.state.owed.atlases.push((serial, maker, held));
+        self.owed.atlases.push((serial, maker, held));
 
         Ok(Reply::Later(later))
     }
@@ -875,25 +875,25 @@ impl Renderer {
     /// on. It is answered once it can be drawn: at once when every glyph of it is in the atlas, and otherwise once the
     /// last it waits on is written in, so an asker that lists its text beside what else it draws shows them together
     /// rather than the text a frame or more after the rest (ADR-0052).
-    pub(super) fn handle_create_text(
+    pub(crate) fn handle_create_text(
         &mut self,
         create: CreateText,
         turn: &mut Turn<'_, Self>,
     ) -> Result<Reply<TextMade>, Fault> {
-        let made = turn.open(&mut self.state.kept)?.text.text(create);
+        let made = turn.open(&mut self.kept)?.text.text(create);
         let (made, unlogged) = match made {
             Ok(made) => made,
             Err(why) => return Ok(Reply::Now(TextMade::Refused(why))),
         };
         let id = self.made(turn, |kept, id, maker| kept.text.made.keep(id, maker, made))?;
         log_missing(turn, &unlogged);
-        let kept = turn.open(&mut self.state.kept)?;
+        let kept = turn.open(&mut self.kept)?;
         let wanted = kept.text.wanted();
         let waits = kept.text.waits(id);
         self.generate(turn, wanted)?;
         if waits {
             let (held, later) = turn.hold();
-            self.state.owed.texts.push((id, held));
+            self.owed.texts.push((id, held));
             return Ok(Reply::Later(later));
         }
 
@@ -902,9 +902,9 @@ impl Renderer {
 
     /// Lays the sender's text out again, in its font and that font's fallbacks; its placements draw what it was until
     /// every glyph of what it is now is in the atlas. A write refused is logged, and the text keeps what it had.
-    pub(super) fn handle_write_text(&mut self, write: &WriteText, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(crate) fn handle_write_text(&mut self, write: &WriteText, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let by = turn.sender().id();
-        let kept = turn.open(&mut self.state.kept)?;
+        let kept = turn.open(&mut self.kept)?;
         let written = kept.text.write(write, by);
         let wanted = kept.text.wanted();
         match written {
@@ -920,13 +920,13 @@ impl Renderer {
 
     /// Checks the placement, makes the glyph program's pipelines for each pass's shape it joins that none has joined
     /// before, and keeps it.
-    pub(super) fn handle_place_text(
+    pub(crate) fn handle_place_text(
         &mut self,
         place: &PlaceText,
         turn: &mut Turn<'_, Self>,
     ) -> Result<TextPlaced, Fault> {
-        let device = turn.open(&mut self.state.gpu)?.device().clone();
-        let placed = turn.open(&mut self.state.kept)?.place_text(&device, place);
+        let device = turn.open(&mut self.gpu)?.device().clone();
+        let placed = turn.open(&mut self.kept)?.place_text(&device, place);
         let made = match placed {
             Ok(made) => made,
             Err(why) => return Ok(TextPlaced::Refused(why)),
@@ -938,7 +938,7 @@ impl Renderer {
 
     /// Moves the sender's placed text, laying nothing out. A move refused is logged, and the placement stays where it
     /// was.
-    pub(super) fn handle_move_text(&mut self, moved: MoveText, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(crate) fn handle_move_text(&mut self, moved: MoveText, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let by = turn.sender().id();
         let MoveText { placement, at, layer, opacity, clip } = moved;
         let placing = Placing { at, layer, opacity, clip };
@@ -946,7 +946,7 @@ impl Renderer {
             turn.log(Level::Warn, format_args!("{placement:?} was not moved: {why:?}"));
             return Ok(());
         }
-        let kept = turn.open(&mut self.state.kept)?;
+        let kept = turn.open(&mut self.kept)?;
         let owned = kept.text.placed.owned(placement.id, by).map(|placed| placed.placing = placing);
         match owned {
             Owned::Mine(()) => {}
@@ -958,7 +958,7 @@ impl Renderer {
     }
 
     /// Writes the glyphs the job generated into the shared text atlas or finishes a standalone glyph atlas.
-    pub(super) fn handle_glyphs_generated(
+    pub(crate) fn handle_glyphs_generated(
         &mut self,
         (answered, generating): (Answered<GlyphsGenerated>, Generating),
         turn: &mut Turn<'_, Self>,
@@ -980,20 +980,20 @@ impl Renderer {
             Answered::Yes(generated) => generated,
             Answered::No(why) => {
                 turn.log(Level::Warn, format_args!("glyphs were not generated: {why:?}"));
-                turn.open(&mut self.state.kept)?.text.ungenerated(batch);
+                turn.open(&mut self.kept)?.text.ungenerated(batch);
                 return Ok(());
             }
         };
         let pixels = turn.read(&generated.pixels).to_vec();
         let fields: Vec<Field> = generated.fields.iter().copied().map(Field::from).collect();
-        self.state.watch.uploaded(pixels.len());
-        let gpu = turn.open(&mut self.state.gpu)?;
+        self.watch.uploaded(pixels.len());
+        let gpu = turn.open(&mut self.gpu)?;
         let (device, queue) = (gpu.device().clone(), gpu.queue().clone());
-        let kept = turn.open(&mut self.state.kept)?;
+        let kept = turn.open(&mut self.kept)?;
         let unfit = kept.text.generated((&device, &queue), batch, &fields, &pixels);
         let (waiting, ready): (Vec<_>, Vec<_>) =
-            mem::take(&mut self.state.owed.texts).into_iter().partition(|(id, _)| kept.text.waits(*id));
-        self.state.owed.texts = waiting;
+            mem::take(&mut self.owed.texts).into_iter().partition(|(id, _)| kept.text.waits(*id));
+        self.owed.texts = waiting;
         for key in unfit {
             turn.log(Level::Warn, format_args!("glyph {key:?} is not drawn: the atlas is full"));
         }
@@ -1011,11 +1011,11 @@ impl Renderer {
         serial: u64,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(position) = self.state.owed.atlases.iter().position(|(owed, ..)| *owed == serial) else {
+        let Some(position) = self.owed.atlases.iter().position(|(owed, ..)| *owed == serial) else {
             return Ok(());
         };
-        let (_, maker, held) = self.state.owed.atlases.swap_remove(position);
-        let pending = turn.open(&mut self.state.kept)?.text.pending_atlases.remove(&serial);
+        let (_, maker, held) = self.owed.atlases.swap_remove(position);
+        let pending = turn.open(&mut self.kept)?.text.pending_atlases.remove(&serial);
         let Some(pending) = pending else {
             return Ok(());
         };
@@ -1029,7 +1029,7 @@ impl Renderer {
         };
         let pixels = turn.read(&generated.pixels).to_vec();
         let fields: Vec<Field> = generated.fields.iter().copied().map(Field::from).collect();
-        let longest = turn.open(&mut self.state.kept)?.longest;
+        let longest = turn.open(&mut self.kept)?.longest;
         let Some(packed) = pack_standalone_atlas(longest, &pending.unique_keys, &fields, &pixels) else {
             turn.answer(held, &GlyphAtlasMade::Refused(GlyphAtlasRefused::DoesNotFit))?;
             return Ok(());
@@ -1039,16 +1039,16 @@ impl Renderer {
             turn.answer(held, &GlyphAtlasMade::Refused(GlyphAtlasRefused::Unstored))?;
             return Ok(());
         };
-        let gpu = turn.open(&mut self.state.gpu)?;
+        let gpu = turn.open(&mut self.gpu)?;
         let (device, queue) = (gpu.device().clone(), gpu.queue().clone());
-        let kept = turn.open(&mut self.state.kept)?;
+        let kept = turn.open(&mut self.kept)?;
         if !kept.makers.watches(maker) {
             return Ok(());
         }
         let texture = uploaded((&device, &queue), (packed.width, packed.height), TextureFormat::Rgba8, &packed.rgba);
         let id = kept.ids.next();
         kept.textures.keep(id, maker, texture);
-        self.state.watch.uploaded(packed.rgba.len());
+        self.watch.uploaded(packed.rgba.len());
         #[allow(clippy::cast_precision_loss)]
         let range_pixels = 2.0 * DEFAULT_PADDING as f32;
         let made = GlyphAtlas {

@@ -13,7 +13,7 @@ const REALM: &str = "bloomery";
 impl AcpSessions {
     /// A request from a page of another origin is answered `403`, whatever origins the `mcp` section takes besides, and
     /// one bearing no bearer the root holds `401`; any other passes on as its session's scope.
-    pub(super) fn admit(&self, inbound: &Inbound<()>) -> Inward<Caller> {
+    pub(crate) fn admit(&self, inbound: &Inbound<()>) -> Inward<Caller> {
         let sent = inbound.head.headers.iter().find(|header| header.name == "origin");
         if !is_origin_allowed(sent.map(|header| header.value.as_str()), &[]) {
             return Inward::Answer(Response::forbidden());

@@ -4,7 +4,10 @@
 
 use super::runs::{dispatched, runs};
 use super::*;
+use crate::compute::CreateCompute;
 use crate::dispatch::{CreateDispatch, Dispatch, Invocations, Runs};
+use crate::frame::CreateFrame;
+use crate::frame::Framed;
 use aethereal_data::text;
 
 /// A compute program that counts up each element of the field it writes, in workgroups of 64.

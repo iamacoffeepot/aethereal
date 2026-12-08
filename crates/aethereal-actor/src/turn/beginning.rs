@@ -5,6 +5,7 @@ use super::refused::Refused;
 use super::seat::{Owing, Seat, delegate_seat_common};
 use super::to::{Lives, Toward, Vantage};
 use super::{Logger, Mailing};
+use crate::Actor;
 use crate::{
     ActorRef, Answer, ChildOf, Declared, DependsOn, Due, Ended, ErasedActorRef, Fault, Given, Handle, Instances, Job,
     JobId, Keeps, Level, Listed, On, ParentOf, Parented, Path, PathTo, ProtocolRef, Reachable, Receives, Resource,
@@ -32,7 +33,7 @@ pub struct Beginning<'a, Me> {
     pub(super) of: PhantomData<fn() -> Me>,
 }
 
-impl<'a, Me: ChildOf> Beginning<'a, Me> {
+impl<'a, Me: Actor> Beginning<'a, Me> {
     /// The `begin` of the root of type `Me` that `me` names, at `path`, reading `table`, adding to `asked`, lent its
     /// part's `instances`, and keeping what it keeps in `keeps`.
     ///

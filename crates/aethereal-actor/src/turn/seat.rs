@@ -6,6 +6,7 @@ use super::beginning::Beginning;
 #[cfg(feature = "std")]
 use super::origin::Origin;
 use super::refused::Refused;
+use crate::Actor;
 use crate::Submitted;
 #[cfg(feature = "std")]
 use crate::group::Group;
@@ -15,7 +16,7 @@ use crate::guard::SenderType;
 use crate::job::{WrittenJob, lending_given};
 use crate::resource::{self, Reach};
 use crate::{
-    ActorRef, Actors, ActorsWriter, Asking, Awaited, ChildOf, Children, Claim, Claimed, Code, Declared, Due, Effect,
+    ActorRef, Actors, ActorsWriter, Asking, Awaited, Children, Claim, Claimed, Code, Declared, Due, Effect,
     EngineStats, ErasedActorRef, Fault, Given, Giver, Handle, Instances, Job, JobId, Keeping, Keeps, Listed, Listing,
     Logged, MailId, Mailed, Moves, NotOwed, Owed, Owes, Payload, ProtocolRef, Proving, Recent, Reliant, Resource, Runs,
     SeatNumber, Seated, Seen, SentAs, Spares, Table, Tie, Tied, Unrun, What, Within, Written,
@@ -858,7 +859,7 @@ impl Seat<'_> {
 
     /// Stands up a child of type `C` under `key`: adds its spawn effect, then runs its `begin` here, lent `instances`.
     /// A guest begins only its own types here, and asks its host to begin a child of any other (ADR-0015).
-    pub(super) fn spawn<C: ChildOf>(
+    pub(super) fn spawn<C: Actor>(
         &mut self,
         instances: &mut Instances,
         key: &C::Key,
@@ -931,7 +932,7 @@ impl Seat<'_> {
     /// in its part's instance of the blob, lent `instances` (ADR-0009, ADR-0015, ADR-0054). Refused when `C`'s kind has
     /// no head, or the blob makes no actor of `C`'s type, as `C` declares it.
     #[cfg(feature = "std")]
-    pub(super) fn spawn_from<C: ChildOf>(
+    pub(super) fn spawn_from<C: Actor>(
         &mut self,
         instances: &mut Instances,
         origin: Origin<'_>,

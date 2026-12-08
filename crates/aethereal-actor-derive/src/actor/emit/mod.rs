@@ -1,5 +1,7 @@
 //! What an actor block writes: `ChildOf` and `Actor`, one impl for each handler, and `impl Name` of the rest
-//! (ADR-0059).
+//! (ADR-0059). With `run(with = "…")`, only `ChildOf`, and the `Takes` and `Carries` of each `#[request]` and `#[tell]`,
+//! are written in every build: what a sender reaches the actor by. The rest, what runs it, is kept to the builds with
+//! the feature.
 //!
 //! Each method the block holds keeps its body as written, with `Spawn` brought into scope at its top, so a spawn in it,
 //! `turn.spawn::<C>(…)`, builds with no import of its own: a spawn is a method of the trait `Spawn<Me, I>`, whose place
@@ -18,14 +20,15 @@ use syn::{ImplItem, ImplItemFn, Visibility, parse_quote};
 
 /// Everything `block` writes, with `options`.
 pub fn emit(block: &Block, options: &Options) -> TokenStream {
+    let gate = options.run.gate();
     let actor = actor::emit(block, options);
     let handlers = block.handlers.iter().map(|handler| match handler.role {
-        Role::Request | Role::Tell => handles::emit(block, handler),
-        Role::Answer | Role::On | Role::Ended | Role::Others => receives::emit(block, handler),
+        Role::Request | Role::Tell => handles::emit(block, handler, &gate),
+        Role::Answer | Role::On | Role::Ended | Role::Others => receives::emit(block, handler, &gate),
         // A refusal is kept apart, and written into its pair's `Handles`.
         Role::Refused => TokenStream::new(),
     });
-    let ordinary = ordinary(block);
+    let ordinary = ordinary(block, &gate);
 
     quote! {
         #actor
@@ -35,8 +38,8 @@ pub fn emit(block: &Block, options: &Options) -> TokenStream {
 }
 
 /// `impl Name` of what carries no role word but `begin` and `end`, and of each `#[refused]` method as written, which
-/// its kind's `refused` calls; nothing when there is none.
-fn ordinary(block: &Block) -> TokenStream {
+/// its kind's `refused` calls, behind `gate`; nothing when there is none.
+fn ordinary(block: &Block, gate: &TokenStream) -> TokenStream {
     let refusals = block.refusals.iter().map(|refusal| {
         let mut method = spawning(refusal.method.clone());
         // Its signature is its pair's, so whether it reads `self` or always answers is not its own to choose.
@@ -57,6 +60,7 @@ fn ordinary(block: &Block) -> TokenStream {
 
     quote! {
         #(#attrs)*
+        #gate
         impl #impl_generics #self_ty #where_clause {
             #(#items)*
         }

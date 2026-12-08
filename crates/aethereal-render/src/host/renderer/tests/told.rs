@@ -4,6 +4,8 @@
 
 use super::lists::{main_list, placed, tinted};
 use super::*;
+use crate::frame::CreateFrame;
+use crate::frame::Framed;
 use crate::stats::{Alive, FrameBudget, FrameDrawn};
 
 /// A frame onto a texture 4 by 4 of `Rgba8`, of one pass, [`Main`], drawing with no depth.

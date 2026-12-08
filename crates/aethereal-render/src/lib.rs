@@ -10,8 +10,6 @@ pub mod draw_list;
 pub mod effect;
 pub mod font;
 pub mod frame;
-#[cfg(not(feature = "host"))]
-mod guest;
 #[cfg(feature = "host")]
 mod host;
 pub mod instances;

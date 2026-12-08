@@ -268,6 +268,38 @@ pub use aethereal_data_derive::Bound;
 /// ```
 pub use aethereal_data_derive::Key;
 
+/// Names a type as a kind, written above its derive, `#[kind(name = "…")]`, and writes it erased in the builds without
+/// a feature, `erase(without = "…")`, whose resources and actors those builds lack (ADR-0006).
+///
+/// It is written by its path, `#[aethereal_data::kind(…)]`, above the derives, never imported: a derive's own helper
+/// `#[kind(name = "…")]` beneath the derive names a kind as ever, and a `kind` imported beside it would be ambiguous
+/// with that helper. With `erase`, the type is written as it is in the builds with the feature, and with each
+/// `Handle<R>` and `Given<R>` it holds wrapping `aethereal_actor::Erased`, and each `Held<A>` and `ActorRef<T>`
+/// wrapping `()`, in the builds without. Those four are laid out alike whatever they wrap, so the kind has one id in
+/// every build. A `ProtocolRef<P>` or `Subscribers<P>`, laid out with `P`'s protocol, is never rewritten, nor is any
+/// other type: one the builds without the feature lack is an error where it is named.
+///
+/// ```text
+/// #[aethereal_data::kind(name = "aether.render", erase(without = "host"))]
+/// #[derive(Bound)]
+/// pub struct Renderer {
+///     gpu: Handle<Gpu>,
+/// }
+/// ```
+///
+/// `erase` names its feature, as which builds hold the type as written is the crate's to say:
+///
+/// ```compile_fail
+/// use aethereal_data::Bound;
+///
+/// #[aethereal_data::kind(name = "aether.doc.erased", erase)]
+/// #[derive(Bound)]
+/// pub struct Erased {
+///     count: u64,
+/// }
+/// ```
+pub use aethereal_data_derive::kind;
+
 /// Items the derives expand to; not part of the public interface.
 #[doc(hidden)]
 pub mod __derive {

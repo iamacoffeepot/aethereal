@@ -1,8 +1,8 @@
 //! A reference to an actor the engine has established exists (ADR-0008).
 
 use crate::{
-    Admits, ChildOf, Conforms, Covers, DependsOn, Handled, Handles, Listed, Lists, Path, PathTo, Proves, Refers,
-    SeatNumber, Seated, Table, Vantage,
+    Admits, ChildOf, Conforms, Covers, DependsOn, Handled, Listed, Lists, Path, PathTo, Proves, Refers, SeatNumber,
+    Seated, Table, Takes, Vantage,
 };
 use aethereal_data::{
     ActorId, Boundary, Decode, DecodeError, Element, Encode, EncodeError, Field, Kind, KindId, Reader, Schema, Shape,
@@ -472,7 +472,7 @@ pub trait Reaches<Me, K, I> {}
 
 /// A reference names its receiver's type, so a send through it is checked against the receiver's guard too: the guard
 /// admits an actor of type `Me`, as its `Sent` type says (ADR-0059).
-impl<Me, T: Handles<K>, K: Kind + Handled, I> Reaches<Me, K, I> for ActorRef<T> where T::From: Admits<T, Me, I> {}
+impl<Me, T: Takes<K>, K: Kind + Handled, I> Reaches<Me, K, I> for ActorRef<T> where T::From: Admits<T, Me, I> {}
 
 impl<Me, P: Listed, K: Kind, I> Reaches<Me, K, I> for ProtocolRef<P> where P::Kinds: Lists<K, I> {}
 
@@ -502,7 +502,7 @@ impl<P> Proven for ProtocolRef<P> {
 impl<Me, L, K, I, J> Reaches<Me, K, (I, J)> for Path<L>
 where
     Me: DependsOn<L, I>,
-    L: ChildOf + PathTo + Handles<K>,
+    L: PathTo + Takes<K>,
     L::From: Admits<L, Me, J>,
     K: Kind + Handled,
 {

@@ -8,9 +8,9 @@ description = "The renderer: the root that owns the GPU, and makes what is drawn
 
 [features]
 default = ["host"]
-# The GPU side of the renderer: wgpu, naga, PNG decoding, shader packaging, and the host `Renderer` implementation
-# (ADR-0021, ADR-0001). Disable in wasm guests that depend on the renderer's mail kinds and actor type without pulling
-# in wgpu or WebGPU browser bindings.
+# The GPU side of the renderer: wgpu, naga, PNG decoding, shader packaging, and the `Renderer` that runs (ADR-0021,
+# ADR-0001). Disable in wasm guests that depend on the renderer's mail kinds and address `Renderer`, a marker there
+# (ADR-0059: `run(with = "host")`), without pulling in wgpu or WebGPU browser bindings.
 host = [
     "dep:wgpu",
     "dep:naga",

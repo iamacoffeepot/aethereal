@@ -379,7 +379,7 @@ impl<H: Steps> Harness<H> {
     /// # Errors
     ///
     /// Why the engine refused it.
-    pub fn add_root<T: Root>(&mut self, key: &T::Key, config: T::Config) -> Result<(), Unheard> {
+    pub fn add_root<T: Root + Actor>(&mut self, key: &T::Key, config: T::Config) -> Result<(), Unheard> {
         self.host.engine().add_root::<T>(key, config)?;
 
         Ok(())

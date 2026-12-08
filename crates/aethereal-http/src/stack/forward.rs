@@ -28,12 +28,12 @@
 macro_rules! stack {
     ($stack:ident, $layers:ty, [$($inward:ty),*], depends($($depends:ty),*)) => {
         impl $crate::stack::__actor::ChildOf for $stack {
+            type Key = ();
             type Parent = $crate::stack::__actor::Top;
         }
 
         impl $crate::stack::__actor::Actor for $stack {
             type Config = $crate::stack::StackSettings;
-            type Key = ();
             type Handles = (
                 $crate::stack::__actor::Answer<$crate::stack::__tcp::Listening, $crate::stack::Binding>,
                 $crate::stack::__actor::Part<$crate::stack::__tcp::Accepting>,
@@ -74,8 +74,15 @@ macro_rules! stack {
 
         impl $crate::stack::Stack for $stack {}
 
-        impl $crate::stack::__actor::Handles<$crate::stack::__actor::Part<$crate::stack::__tcp::Accepting>> for $stack {
+        impl $crate::stack::__actor::Takes<$crate::stack::__actor::Part<$crate::stack::__tcp::Accepting>> for $stack {
             type From = $crate::stack::__actor::Anyone;
+        }
+
+        impl $crate::stack::__actor::Carries<$crate::stack::__actor::Part<$crate::stack::__tcp::Accepting>> for $stack {
+            type Answers = ();
+        }
+
+        impl $crate::stack::__actor::Handles<$crate::stack::__actor::Part<$crate::stack::__tcp::Accepting>> for $stack {
             type Returns = ();
 
             fn handle(
@@ -99,8 +106,15 @@ macro_rules! stack {
             }
         }
 
-        impl $crate::stack::__actor::Handles<$crate::stack::__actor::Part<$crate::stack::__tcp::Reading>> for $stack {
+        impl $crate::stack::__actor::Takes<$crate::stack::__actor::Part<$crate::stack::__tcp::Reading>> for $stack {
             type From = $crate::stack::__actor::Anyone;
+        }
+
+        impl $crate::stack::__actor::Carries<$crate::stack::__actor::Part<$crate::stack::__tcp::Reading>> for $stack {
+            type Answers = ();
+        }
+
+        impl $crate::stack::__actor::Handles<$crate::stack::__actor::Part<$crate::stack::__tcp::Reading>> for $stack {
             type Returns = ();
 
             fn handle(
@@ -166,8 +180,15 @@ macro_rules! stack {
             }
         }
 
-        impl $crate::stack::__actor::Handles<$crate::stack::Gather> for $stack {
+        impl $crate::stack::__actor::Takes<$crate::stack::Gather> for $stack {
             type From = $crate::stack::__actor::Anyone;
+        }
+
+        impl $crate::stack::__actor::Carries<$crate::stack::Gather> for $stack {
+            type Answers = <$crate::stack::__actor::Reply<$crate::stack::Gathered> as $crate::stack::__actor::Answering>::Answers;
+        }
+
+        impl $crate::stack::__actor::Handles<$crate::stack::Gather> for $stack {
             type Returns = $crate::stack::__actor::Reply<$crate::stack::Gathered>;
 
             fn handle(
@@ -179,8 +200,15 @@ macro_rules! stack {
             }
         }
 
-        impl $crate::stack::__actor::Handles<$crate::stack::__tcp::Shut> for $stack {
+        impl $crate::stack::__actor::Takes<$crate::stack::__tcp::Shut> for $stack {
             type From = $crate::stack::__actor::Anyone;
+        }
+
+        impl $crate::stack::__actor::Carries<$crate::stack::__tcp::Shut> for $stack {
+            type Answers = ();
+        }
+
+        impl $crate::stack::__actor::Handles<$crate::stack::__tcp::Shut> for $stack {
             type Returns = ();
 
             fn handle(
@@ -224,8 +252,15 @@ macro_rules! stack {
             }
         }
 
-        impl $crate::stack::__actor::Handles<$crate::stack::__actor::Open<$crate::stack::InboundBody>> for $stack {
+        impl $crate::stack::__actor::Takes<$crate::stack::__actor::Open<$crate::stack::InboundBody>> for $stack {
             type From = $crate::stack::__actor::Speaks<($crate::stack::__actor::Part<$crate::stack::InboundBody>,)>;
+        }
+
+        impl $crate::stack::__actor::Carries<$crate::stack::__actor::Open<$crate::stack::InboundBody>> for $stack {
+            type Answers = <$crate::stack::__actor::Later<$crate::stack::BodyRead> as $crate::stack::__actor::Answering>::Answers;
+        }
+
+        impl $crate::stack::__actor::Handles<$crate::stack::__actor::Open<$crate::stack::InboundBody>> for $stack {
             type Returns = $crate::stack::__actor::Later<$crate::stack::BodyRead>;
 
             fn handle(
@@ -241,8 +276,15 @@ macro_rules! stack {
             }
         }
 
-        impl $crate::stack::__actor::Handles<$crate::stack::__actor::More> for $stack {
+        impl $crate::stack::__actor::Takes<$crate::stack::__actor::More> for $stack {
             type From = $crate::stack::__actor::Anyone;
+        }
+
+        impl $crate::stack::__actor::Carries<$crate::stack::__actor::More> for $stack {
+            type Answers = ();
+        }
+
+        impl $crate::stack::__actor::Handles<$crate::stack::__actor::More> for $stack {
             type Returns = ();
 
             fn handle(
@@ -254,8 +296,15 @@ macro_rules! stack {
             }
         }
 
-        impl $crate::stack::__actor::Handles<$crate::stack::__actor::Enough> for $stack {
+        impl $crate::stack::__actor::Takes<$crate::stack::__actor::Enough> for $stack {
             type From = $crate::stack::__actor::Anyone;
+        }
+
+        impl $crate::stack::__actor::Carries<$crate::stack::__actor::Enough> for $stack {
+            type Answers = ();
+        }
+
+        impl $crate::stack::__actor::Handles<$crate::stack::__actor::Enough> for $stack {
             type Returns = ();
 
             fn handle(
@@ -277,8 +326,15 @@ macro_rules! stack {
             }
         }
 
-        impl $crate::stack::__actor::Handles<$crate::stack::__actor::Part<$crate::stack::OutboundBody>> for $stack {
+        impl $crate::stack::__actor::Takes<$crate::stack::__actor::Part<$crate::stack::OutboundBody>> for $stack {
             type From = $crate::stack::__actor::Anyone;
+        }
+
+        impl $crate::stack::__actor::Carries<$crate::stack::__actor::Part<$crate::stack::OutboundBody>> for $stack {
+            type Answers = ();
+        }
+
+        impl $crate::stack::__actor::Handles<$crate::stack::__actor::Part<$crate::stack::OutboundBody>> for $stack {
             type Returns = ();
 
             fn handle(

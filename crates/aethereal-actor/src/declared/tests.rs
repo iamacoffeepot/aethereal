@@ -2,9 +2,10 @@
 //! reads of it.
 
 use super::*;
+use crate::Actor;
 use crate::{
-    Above, Anyone, Anywhere, Asked, Chain, ChildOf, Due, ErasedActorRef, Fault, Instances, Item, Keeps, Level, Mail,
-    MailId, Mailed, Recursive, Runs, SeatNumber, Seated, SenderType, SentAs, Spawner, Table, Tie, Turn, Turning, actor,
+    Above, Anyone, Anywhere, Asked, Chain, Due, ErasedActorRef, Fault, Instances, Item, Keeps, Level, Mail, MailId,
+    Mailed, Recursive, Runs, SeatNumber, Seated, SenderType, SentAs, Spawner, Table, Tie, Turn, Turning, actor,
     section,
 };
 use aethereal_data::{ActorId, ActorPath, Keyed, Kind, PathSegment, Plain};
@@ -204,7 +205,7 @@ const OTHER: Seated = Seated { id: ActorId::new(2), seat: SeatNumber::new(1) };
 const CHAIN: Chain = Chain { root: MailId { sender: OTHER.id, count: 1 }, depth: 1 };
 
 /// The lines an actor of type `A` logged when it was handed mail of `kind` from `OTHER`.
-fn handed<A: ChildOf>(actor: A, kind: KindId) -> Vec<String> {
+fn handed<A: Actor>(actor: A, kind: KindId) -> Vec<String> {
     let table = Typed(Vec::new());
     let mut asked = Asked::new();
     let mut actor: Box<dyn Runs> = Box::new(actor);

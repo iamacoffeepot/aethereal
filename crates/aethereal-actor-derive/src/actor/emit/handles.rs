@@ -1,5 +1,6 @@
-//! `Handles<K>`: a `#[request]` or a `#[tell]`, its guard and its answer read from its signature, with its kind's
-//! `#[refused]` as its `refused` (ADR-0058, ADR-0059).
+//! `Takes<K>` and `Carries<K>`: a `#[request]` or a `#[tell]`, its guard and its answer read from its signature, in
+//! every build; and `Handles<K>`, its handler, with its kind's `#[refused]` as its `refused`, in the builds that run the
+//! actor (ADR-0058, ADR-0059).
 
 use super::super::block::Block;
 use super::super::handler::Handler;
@@ -8,8 +9,8 @@ use proc_macro2::TokenStream;
 use quote::{quote, quote_spanned};
 use syn::spanned::Spanned;
 
-/// `Handles<K>` for `handler`, of `block`.
-pub fn emit(block: &Block, handler: &Handler) -> TokenStream {
+/// `Takes<K>` and `Carries<K>` for `handler`, of `block`, and its `Handles<K>` behind `gate`.
+pub fn emit(block: &Block, handler: &Handler, gate: &TokenStream) -> TokenStream {
     let Block { attrs, generics, self_ty, .. } = block;
     let (impl_generics, _, where_clause) = generics.split_for_impl();
     let kind = handler.listed();
@@ -20,11 +21,24 @@ pub fn emit(block: &Block, handler: &Handler) -> TokenStream {
         method.sig.inputs.push(syn::parse_quote!(_: &mut ::aethereal_actor::Turn<'_, Self>));
     }
     let refused = block.refusals.iter().find(|refusal| handler.pairs(refusal)).map(refused);
+    let gates: Vec<_> = handler.gates().collect();
 
     quote! {
         #(#attrs)*
-        impl #impl_generics ::aethereal_actor::Handles<#kind> for #self_ty #where_clause {
+        #(#gates)*
+        impl #impl_generics ::aethereal_actor::Takes<#kind> for #self_ty #where_clause {
             type From = #guard;
+        }
+
+        #(#attrs)*
+        #(#gates)*
+        impl #impl_generics ::aethereal_actor::Carries<#kind> for #self_ty #where_clause {
+            type Answers = <#answer as ::aethereal_actor::Answering>::Answers;
+        }
+
+        #(#attrs)*
+        #gate
+        impl #impl_generics ::aethereal_actor::Handles<#kind> for #self_ty #where_clause {
             type Returns = #answer;
 
             #method

@@ -30,6 +30,8 @@ mod decoded;
 mod due;
 mod effect;
 mod ended;
+#[cfg(test)]
+mod erased_tests;
 mod fault;
 #[cfg(feature = "std")]
 mod group;
@@ -92,7 +94,8 @@ pub use controller::{Controller, Requests};
 pub use declared::{
     AnsweredAlike, At, ByName, CarriedBy, Carries, Conforms, Covers, Declared, Depends, DependsOn, Down, Each, Handled,
     HandledBy, HandledList, Handler, Handles, Kinds, Last, Listed, Listing, Lists, Many, One, Others, Pick, Protocol,
-    Reached, Received, Receives, Role, RootIs, RootsHold, Spawns, StateSchema, Through, TypeList, Untaken, Whole,
+    Reached, Received, Receives, Role, RootIs, RootsHold, Spawns, StateSchema, Takes, Through, TypeList, Untaken,
+    Whole,
 };
 pub use due::Due;
 pub use effect::{BlobType, Code, Effect, Level, Line, Mailed, Seen, Tie, Tied, What};
@@ -137,8 +140,8 @@ pub use relied::{
     Relies, Relying, Unkept,
 };
 pub use resource::{
-    Carried, Claim, Claimed, Gift, Given, Giver, Handle, Holds, Keeping, Keeps, KeepsNothing, Kept, NotHeld, Resource,
-    Resources, Was, carry, is_loose_claim, take_claimed, take_loose_ticket,
+    Carried, Claim, Claimed, Erased, Gift, Given, Giver, Handle, Holds, Keeping, Keeps, KeepsNothing, Kept, NotHeld,
+    Resource, Resources, Was, carry, is_loose_claim, take_claimed, take_loose_ticket,
 };
 pub use seat::{SeatNumber, Seated, Seats};
 pub use services::{Service, Services};

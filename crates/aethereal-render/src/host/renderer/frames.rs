@@ -128,8 +128,8 @@ pub(super) enum Main {
 }
 
 impl Renderer {
-    pub(super) fn handle_shape_of(&mut self, of: ShapeOf, turn: &mut Turn<'_, Self>) -> Result<Shaped, Fault> {
-        let kept = turn.open(&mut self.state.kept)?;
+    pub(crate) fn handle_shape_of(&mut self, of: ShapeOf, turn: &mut Turn<'_, Self>) -> Result<Shaped, Fault> {
+        let kept = turn.open(&mut self.kept)?;
         let shaped = match kept.pass(of.frame, of.pass) {
             Ok(fits) => Shaped::Shape(fits.shape),
             Err(why) => Shaped::Refused(why),
@@ -138,21 +138,21 @@ impl Renderer {
         Ok(shaped)
     }
 
-    pub(super) fn handle_create_frame(
+    pub(crate) fn handle_create_frame(
         &mut self,
         create: CreateFrame,
         turn: &mut Turn<'_, Self>,
     ) -> Result<Framed, Fault> {
         let by = turn.sender().id();
-        let device = turn.open(&mut self.state.gpu)?.device().clone();
-        let kept = turn.open(&mut self.state.kept)?;
+        let device = turn.open(&mut self.gpu)?.device().clone();
+        let kept = turn.open(&mut self.kept)?;
         let checked = kept.may_make(create.ends, by).and_then(|()| frame::check(&create, &*kept));
         if let Err(why) = checked {
             return Ok(Framed::Refused(why));
         }
 
         let framed = self.kept_for(turn, |kept, maker| kept.frame(&device, create, maker))?;
-        let kept = turn.open(&mut self.state.kept)?;
+        let kept = turn.open(&mut self.kept)?;
         let (undrawn, unrun) = (kept.undrawn(), kept.unrun());
         for (placement, window, pass) in undrawn {
             turn.log(
@@ -179,7 +179,7 @@ impl Renderer {
     /// a window opened is drawn to from the next `Render` it is handed a frame for, by the renderer's own main frame of
     /// it, and its probes are asked for, and a window closed has its main frame dropped, with the targets made for it,
     /// so what joined only that frame is drawn nowhere until its maker releases it (ADR-0027).
-    pub(super) fn handle_surfaced(&mut self, surfaced: Surfaced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(crate) fn handle_surfaced(&mut self, surfaced: Surfaced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let brought = turn.sender().id() == turn.me().id();
         if !brought {
             turn.log(
@@ -188,8 +188,8 @@ impl Renderer {
             );
             return Ok(());
         }
-        let device = turn.open(&mut self.state.gpu)?.device().clone();
-        let kept = turn.open(&mut self.state.kept)?;
+        let device = turn.open(&mut self.gpu)?.device().clone();
+        let kept = turn.open(&mut self.kept)?;
         match surfaced {
             Surfaced::Opened { window, format } => {
                 if kept.windowed(window).is_some() {
@@ -211,7 +211,7 @@ impl Renderer {
                     turn.log(Level::Warn, format_args!("window {window:?} was closed, and was not drawn to"));
                 }
                 log_held(turn, &held);
-                for read in owed_by(&mut self.state.owed.frames, window) {
+                for read in owed_by(&mut self.owed.frames, window) {
                     turn.answer(read.held, &Pixels::Refused(ReadRefused::Window))?;
                 }
                 self.tell_unjoined(turn)?;
@@ -225,7 +225,7 @@ impl Renderer {
                 if let Some(windowed) = kept.windowed_mut(window) {
                     windowed.shown = Shown::Hidden;
                 }
-                for read in owed_by(&mut self.state.owed.frames, window) {
+                for read in owed_by(&mut self.owed.frames, window) {
                     turn.answer(read.held, &Pixels::Refused(ReadRefused::Unshown))?;
                 }
             }

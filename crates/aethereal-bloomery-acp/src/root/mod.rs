@@ -1,21 +1,38 @@
 //! The peer driver's root, [`AcpSessions`]: it follows the journal for the sessions an external agent drives, runs
 //! each through a worker of its own, minting each its scope of tools, and is the first layer of the stack its tools
 //! are served on, which lets each request in as the scope of the session whose bearer it bears (ADR-0070).
+//!
+//! Its state and its actor block are of every build, so a guest's actor lists it in its `depends` and subscribes to a
+//! session's stream at its typed path; only a build with `host` runs it. Without `host` the state of each worker it
+//! keeps is written erased, holding no reference to a worker it never spawns there, and laid out as it is with `host`
+//! (ADR-0006, ADR-0059).
 
 #[cfg(test)]
 mod tests;
 
 use crate::lane::Lane;
-use crate::mail::Registered;
-use crate::stream::AcpStreamEvents;
+use crate::mail::{McpListening, Register, Registered};
+use crate::stream::{AcpStreamEvent, AcpStreamEvents, SubscribeStream};
 use crate::tracker::Tracker;
-use crate::{AcpSession, AcpSessionsSettings, Token};
-use aethereal_actor::{ActorRef, Held, ProtocolRef};
-use aethereal_bloomery_journal::Seq;
+use crate::{AcpSessionsSettings, Token};
+use aethereal_actor::{ActorRef, Held, ProtocolRef, Reply, Top, actor};
+use aethereal_bloomery_journal::{Advanced, Seq};
 use aethereal_bloomery_llm::SessionId;
 use aethereal_data::{Bound, Plain, Str};
 use aethereal_tools::ToolScope;
 use std::collections::BTreeMap;
+// What only the running root names: the workers it spawns, what it reaches, what it is brought, and the stack's
+// kinds it lets in, none of which a build without `host` has or needs.
+#[cfg(feature = "host")]
+use {
+    crate::AcpSession,
+    aethereal_acp::Acp,
+    aethereal_actor::{Answered, Beginning, Ended, Fault, Turn},
+    aethereal_bloomery_journal::{Appended, EntriesRead, HeadIs, Journal},
+    aethereal_http::stack::{FromStack, Inbound, Inward, Outbound, Outward},
+    aethereal_mcp::Mcp,
+    aethereal_tools::Caller,
+};
 
 /// What the root keeps for its ask of the log's head as it begins: nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -70,7 +87,8 @@ pub enum Bearer {
 }
 
 /// A session's worker, beneath the root: the scope its tools are offered in, which a request bearing its bearer is let
-/// in as.
+/// in as. Erased without `host`, where no worker is spawned, as the root's state is.
+#[aethereal_data::kind(erase(without = "host"))]
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 pub struct Worker {
     pub(crate) session: SessionId,
@@ -125,4 +143,86 @@ pub struct AcpSessions {
     pub(crate) waiting: Vec<Waiting>,
     pub(crate) subscribers: Vec<Subscriber>,
     pub(crate) next: u64,
+}
+
+/// What the root handles, each written in `host`'s driver: every build reads what it takes and answers from the
+/// signatures here, and only a build with `host` runs it. The stack's requests are kept to `host`, as only its stack,
+/// which a guest never runs, sends them.
+#[actor(parent = Top, depends(Journal, Acp, Mcp), spawns(AcpSession), run(with = "host"))]
+impl AcpSessions {
+    fn begin(settings: AcpSessionsSettings, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        Self::handle_begin(settings, turn)
+    }
+
+    /// The log's head as the root began: every entry up to it is history.
+    #[answer]
+    fn head_is(&mut self, head: (Answered<HeadIs>, Booting), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_head_is(head, turn)
+    }
+
+    /// The log moved on.
+    #[tell]
+    fn advanced(&mut self, advanced: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_advanced(advanced, turn)
+    }
+
+    /// A page of the log: each entry folded, and acted on past the history.
+    #[answer]
+    fn paged(&mut self, page: (Answered<EntriesRead>, Paging), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_paged(page, turn)
+    }
+
+    /// The stack listens, or does not: each registration held is answered.
+    #[tell]
+    fn mcp_listening(&mut self, listening: McpListening, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_mcp_listening(listening, turn)
+    }
+
+    /// A worker's session takes `token` as its bearer, answered with the stack's address once it listens.
+    #[request]
+    fn register(&mut self, register: Register, turn: &mut Turn<'_, Self>) -> Result<Reply<Registered>, Fault> {
+        Ok(self.handle_register(&register, turn))
+    }
+
+    /// Tells `listener` what the session's agent says from now on.
+    #[tell]
+    fn subscribe_stream(&mut self, subscribe: SubscribeStream, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_subscribe_stream(subscribe, turn);
+
+        Ok(())
+    }
+
+    /// What a session's agent said, from its worker: told to each of the session's subscribers.
+    #[tell]
+    fn stream(&mut self, event: AcpStreamEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_stream(&event, turn)
+    }
+
+    /// A worker ended, which revokes its session's bearer; or a subscriber did, which is forgotten.
+    #[ended]
+    fn ended(&mut self, ended: Ended) -> Result<(), Fault> {
+        self.handle_ended(&ended);
+
+        Ok(())
+    }
+
+    /// The root's append was answered.
+    #[answer]
+    fn appended(&mut self, append: (Answered<Appended>, Appending), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_appended(append, turn)
+    }
+
+    /// Lets in a request from no page or this machine's that bears a session's bearer, as that session's scope.
+    #[cfg(feature = "host")]
+    #[request]
+    fn inbound(&mut self, inbound: Inbound<()>, _: &mut Turn<'_, Self, FromStack>) -> Result<Inward<Caller>, Fault> {
+        Ok(self.admit(&inbound))
+    }
+
+    /// Nothing to do on the way out: the head passes on unchanged.
+    #[cfg(feature = "host")]
+    #[request]
+    fn outbound(&mut self, outbound: Outbound, _: &mut Turn<'_, Self, FromStack>) -> Result<Outward, Fault> {
+        Ok(Outward::Pass(outbound.response))
+    }
 }

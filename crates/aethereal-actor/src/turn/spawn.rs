@@ -6,7 +6,7 @@
 use super::Origin;
 use super::{Beginning, Doing, Refused};
 use crate::guard::Guard;
-use crate::{Actor, ActorRef, ChildOf, ListsChild, PlacesBeneath};
+use crate::{Actor, ActorRef, ListsChild, PlacesBeneath};
 #[cfg(feature = "std")]
 use crate::{Actors, Listed, ProtocolRef};
 #[cfg(feature = "std")]
@@ -68,7 +68,7 @@ pub trait Spawn<Me: Actor, I> {
     /// Why the child was not stood up, as [`Refused`] says.
     fn spawn<C>(&mut self, key: &C::Key, config: C::Config) -> Result<ActorRef<C>, Refused>
     where
-        C: ChildOf,
+        C: Actor,
         C::Parent: PlacesBeneath<Me, C>,
         Me::Spawns: ListsChild<Me, C, I>;
 
@@ -84,7 +84,7 @@ pub trait Spawn<Me: Actor, I> {
     #[cfg(feature = "std")]
     fn spawn_from<C>(&mut self, origin: Origin<'_>, key: &C::Key, config: &C::Config) -> Result<ActorRef<C>, Refused>
     where
-        C: ChildOf,
+        C: Actor,
         C::Parent: PlacesBeneath<Me, C>,
         Me::Spawns: ListsChild<Me, C, I>;
 
@@ -194,7 +194,7 @@ pub trait Spawn<Me: Actor, I> {
 impl<Me: Actor, F: Guard<Me>, I> Spawn<Me, I> for Doing<'_, Me, F> {
     fn spawn<C>(&mut self, key: &C::Key, config: C::Config) -> Result<ActorRef<C>, Refused>
     where
-        C: ChildOf,
+        C: Actor,
         C::Parent: PlacesBeneath<Me, C>,
         Me::Spawns: ListsChild<Me, C, I>,
     {
@@ -204,7 +204,7 @@ impl<Me: Actor, F: Guard<Me>, I> Spawn<Me, I> for Doing<'_, Me, F> {
     #[cfg(feature = "std")]
     fn spawn_from<C>(&mut self, origin: Origin<'_>, key: &C::Key, config: &C::Config) -> Result<ActorRef<C>, Refused>
     where
-        C: ChildOf,
+        C: Actor,
         C::Parent: PlacesBeneath<Me, C>,
         Me::Spawns: ListsChild<Me, C, I>,
     {
@@ -229,7 +229,7 @@ impl<Me: Actor, F: Guard<Me>, I> Spawn<Me, I> for Doing<'_, Me, F> {
 impl<Me: Actor, I> Spawn<Me, I> for Beginning<'_, Me> {
     fn spawn<C>(&mut self, key: &C::Key, config: C::Config) -> Result<ActorRef<C>, Refused>
     where
-        C: ChildOf,
+        C: Actor,
         C::Parent: PlacesBeneath<Me, C>,
         Me::Spawns: ListsChild<Me, C, I>,
     {
@@ -239,7 +239,7 @@ impl<Me: Actor, I> Spawn<Me, I> for Beginning<'_, Me> {
     #[cfg(feature = "std")]
     fn spawn_from<C>(&mut self, origin: Origin<'_>, key: &C::Key, config: &C::Config) -> Result<ActorRef<C>, Refused>
     where
-        C: ChildOf,
+        C: Actor,
         C::Parent: PlacesBeneath<Me, C>,
         Me::Spawns: ListsChild<Me, C, I>,
     {

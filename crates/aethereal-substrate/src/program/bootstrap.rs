@@ -3,6 +3,7 @@
 
 use super::{Host, Serves, Stage, Unbuilt};
 use crate::Feed;
+use aethereal_actor::Actor;
 use aethereal_actor::{
     ActorRef, Actors, Bytes, ChildOf, Controller, Given, Path, PathTo, Publisher, Requests, Resource, Root, Rooted,
     Source, Table,
@@ -21,7 +22,7 @@ use core::time::Duration;
 ///
 /// A bootstrap is a future, as a host whose setup awaits, the browser's, needs it to be: it opens its GPU there. A
 /// host that does not await, the desktop's or the headless one, blocks on it.
-pub trait Bootstrap<H: Host>: Root {
+pub trait Bootstrap<H: Host>: Root + Actor {
     /// The section this root reads its settings from (ADR-0028).
     const SECTION: &'static str;
     /// Its settings: a settings kind, or `()` when it has none, which brings no section.
@@ -89,7 +90,10 @@ impl<'host, H: Host, A: Root> Bootstrapping<'host, H, A> {
     /// # Errors
     ///
     /// [`Unbuilt::Refused`] when it was refused as it began, as [`Engine::add_root`](crate::Engine::add_root) says.
-    pub fn begin(&mut self, key: &A::Key, config: A::Config) -> Result<ActorRef<A>, Unbuilt> {
+    pub fn begin(&mut self, key: &A::Key, config: A::Config) -> Result<ActorRef<A>, Unbuilt>
+    where
+        A: Actor,
+    {
         Ok(self.stage.engine.begin_root::<A>(key, config)?)
     }
 
@@ -100,7 +104,10 @@ impl<'host, H: Host, A: Root> Bootstrapping<'host, H, A> {
     ///
     /// [`Unbuilt::Refused`] when it was refused as it began, as [`Engine::add_root_from`](crate::Engine::add_root_from)
     /// says.
-    pub fn begin_from(&mut self, code: &Bytes, key: &A::Key, config: &A::Config) -> Result<ActorRef<A>, Unbuilt> {
+    pub fn begin_from(&mut self, code: &Bytes, key: &A::Key, config: &A::Config) -> Result<ActorRef<A>, Unbuilt>
+    where
+        A: Actor,
+    {
         Ok(self.stage.engine.begin_root_from::<A>(code, key, config)?)
     }
 

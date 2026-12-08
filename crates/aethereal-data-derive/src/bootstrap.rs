@@ -6,20 +6,25 @@ use quote::quote;
 use syn::DeriveInput;
 
 /// `impl<H: Host> Bootstrap<H>` for the actor `input`: its settings are its config, under the section its kind name's
-/// last segment names; it needs nothing, provides nothing, and begins as a singleton from its settings.
+/// last segment names; it needs nothing, provides nothing, and begins as a singleton from its settings. The name is
+/// read from the derive's own `#[kind(name = "…")]`, or, when `#[kind]` is written as an attribute above the derives
+/// and has written `Kind` itself, from the kind's name as it is built.
 pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
-    let Declaration::Named(literal) = Declaration::of(input)? else {
-        let message = "`Bootstrap` names the section by the kind's last segment: write `#[kind(name = \"…\")]`";
-        return Err(syn::Error::new_spanned(&input.ident, message));
-    };
     let has_parameters = !input.generics.params.is_empty();
     if has_parameters {
         return Err(syn::Error::new_spanned(&input.generics, "a derived `Bootstrap` is for a type with no parameters"));
     }
 
     let name = &input.ident;
-    let kind = literal.value();
-    let section = last_segment(&kind);
+    let section = match Declaration::of(input)? {
+        Declaration::Named(literal) => {
+            let section = last_segment(&literal.value()).to_owned();
+            quote!(#section)
+        }
+        Declaration::Unnamed => quote! {
+            ::aethereal_substrate::__derive::KindName::of::<Self>().last_segment()
+        },
+    };
 
     Ok(quote! {
         #[automatically_derived]

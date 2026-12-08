@@ -3,6 +3,7 @@
 use super::bring::Feed;
 use super::jobs::Jobs;
 use super::{CodeRefused, Engine};
+use aethereal_actor::Actor;
 use aethereal_actor::{
     Actors, Bytes, Controller, Cycle, Fits, Given, Guests, JobType, Links, Ordered, Refused, Requests, Resource, Root,
     Source,
@@ -193,7 +194,7 @@ impl<S> Setup<S> {
     /// # Errors
     ///
     /// Why the root was refused, as `Engine::add_root` says.
-    pub fn add_root<A: Root>(mut self, key: &A::Key, config: A::Config) -> Result<Setup<(A, S)>, Refused> {
+    pub fn add_root<A: Root + Actor>(mut self, key: &A::Key, config: A::Config) -> Result<Setup<(A, S)>, Refused> {
         self.engine.add_root::<A>(key, config)?;
 
         Ok(Setup { engine: self.engine, made: PhantomData })
@@ -205,7 +206,7 @@ impl<S> Setup<S> {
     /// # Errors
     ///
     /// Why the first root refused was, as `Engine::add_root` says; those before it were made.
-    pub fn add_roots<A: Root>(
+    pub fn add_roots<A: Root + Actor>(
         mut self,
         roots: impl IntoIterator<Item = (A::Key, A::Config)>,
     ) -> Result<Setup<(A, S)>, Refused> {
@@ -222,7 +223,7 @@ impl<S> Setup<S> {
     /// # Errors
     ///
     /// Why the root was refused, as `Engine::add_root_from` says.
-    pub fn add_root_from<C: Root>(
+    pub fn add_root_from<C: Root + Actor>(
         mut self,
         code: &Bytes,
         key: &C::Key,
@@ -239,7 +240,7 @@ impl<S> Setup<S> {
     /// # Errors
     ///
     /// Why the first root refused was, as `Engine::add_root_from` says; those before it were made.
-    pub fn add_roots_from<C: Root>(
+    pub fn add_roots_from<C: Root + Actor>(
         mut self,
         code: &Bytes,
         roots: impl IntoIterator<Item = (C::Key, C::Config)>,

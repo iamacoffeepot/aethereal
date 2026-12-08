@@ -7,8 +7,8 @@ use super::as_trait_method;
 use proc_macro2::TokenStream;
 use quote::quote;
 
-/// `Receives<H>` for `handler`, of `block`.
-pub fn emit(block: &Block, handler: &Handler) -> TokenStream {
+/// `Receives<H>` for `handler`, of `block`, behind `gate`: what only a running actor is brought.
+pub fn emit(block: &Block, handler: &Handler, gate: &TokenStream) -> TokenStream {
     let Block { attrs, generics, self_ty, .. } = block;
     let (impl_generics, _, where_clause) = generics.split_for_impl();
     let received = handler.listed();
@@ -19,6 +19,7 @@ pub fn emit(block: &Block, handler: &Handler) -> TokenStream {
 
     quote! {
         #(#attrs)*
+        #gate
         impl #impl_generics ::aethereal_actor::Receives<#received> for #self_ty #where_clause {
             #method
         }
