@@ -131,6 +131,7 @@ aethereal_ui::style! {
     pub well_body {
         grow: 1.0,
         shrink: 1.0,
+        min_width: Length::Pixels(0.0),
         min_height: Length::Pixels(22.0),
         align_items: Alignment::Stretch,
     }
@@ -153,7 +154,15 @@ aethereal_ui::style! {
         padding: pad(0.0, 0.0, 3.0, 3.0),
     }
 
-    /// Bare rendered Markdown preview surface sitting flush inside `well_body`.
+    /// Scrollable rendered Markdown preview box bounded to match `prompt_input`'s 6-line cap.
+    pub md_preview_scroll(p: &Palette) {
+        width: Length::Share(1.0),
+        min_height: Length::Pixels(22.0),
+        max_height: Length::Pixels(160.0),
+        colour: p.ink(Ink::Dim),
+    }
+
+    /// Bare rendered Markdown preview surface sitting flush inside `md_preview_scroll`.
     pub md_preview {
         width: Length::Share(1.0),
         min_height: Length::Pixels(22.0),
@@ -372,20 +381,14 @@ aethereal_ui::style! {
         colour: p.surface(Surface::Raised),
     }
 
-    /// Transparent vertical scroll column: shrinks cleanly to 1-2 short bubbles, then caps at `max_h` with scrolling.
+    /// Transparent virtualized vertical scroll column: shrinks cleanly to 1-2 short bubbles, then caps at `max_h`.
     pub chat_scroll(p: &Palette, card_w: f32, max_h: f32) {
         width: Length::Pixels(card_w),
         max_height: Length::Pixels(max_h),
-        colour: p.ink(Ink::Dim),
-        shrink: 0.0,
-    }
-
-    /// Inner vertical message list inside `chat_scroll`.
-    pub chat_list {
-        width: Length::Share(1.0),
         gap: gap(0.0, 8.0),
         padding: pad(2.0, 10.0, 2.0, 4.0),
         align_items: Alignment::Stretch,
+        colour: p.ink(Ink::Dim),
         shrink: 0.0,
     }
 

@@ -5,11 +5,12 @@
 use super::canvas::{GripHandle, InspectOverlay, MarkupCanvas, PillDrag};
 use super::styles::{
     HANKO_VERMILION, HERO_STAMP, MINI_STAMP, SAKURA_ROSE, STAMP_PLUM, attach_badge, attach_text, brush_preload,
-    bubble_meta, bubble_text, card, card_rim, chat_chip, chat_chip_text, chat_controls, chat_list, chat_md_style,
+    bubble_meta, bubble_text, card, card_rim, chat_chip, chat_chip_text, chat_controls, chat_md_style,
     chat_md_text_style, chat_row, chat_scroll, chat_stage, composer_bar, docked_stack, drawer_sep, field, glyph_slot,
-    grip_slot, halo, hero_blossom, input_well, md_body, md_bubble_body, md_label, md_preview, md_style, mini_blossom,
-    msg_bubble, paint_drawer, pill, pill_dock_for, pill_halo, placeholder, prompt_input, spacer, stage_style,
-    stamp_layer, stamp_slot, submit_style, swatch_btn, time_label, tip_box, tip_text, tool_style, well_body, whole,
+    grip_slot, halo, hero_blossom, input_well, md_body, md_bubble_body, md_label, md_preview, md_preview_scroll,
+    md_style, mini_blossom, msg_bubble, paint_drawer, pill, pill_dock_for, pill_halo, placeholder, prompt_input,
+    spacer, stage_style, stamp_layer, stamp_slot, submit_style, swatch_btn, time_label, tip_box, tip_text, tool_style,
+    well_body, whole,
 };
 use super::{Desk, Placement, Visibility};
 use aethereal_lattice::icons::Icon;
@@ -52,34 +53,33 @@ aethereal_ui::view! { Desk, ui,
                         style: chat_scroll(&self.palette, self.card_width(), self.chat_max_height()),
                         keeps: Keeps::End,
                         selects: Selects::Texts,
-                        Column { name: chat_list_above, style: chat_list, items: self.chat_items() as msg key msg.id,
-                            Row { style: chat_row(msg.is_user),
-                                Column { show: msg.is_partner, style: stamp_slot,
-                                    Stack { style: mini_blossom,
-                                        Svg { .., style: stamp_layer(MINI_STAMP, HANKO_VERMILION), source: self.mini_seal(), fit: PictureFit::Contain }
-                                        Svg { style: stamp_layer(MINI_STAMP, SAKURA_ROSE), source: self.blossom(), fit: PictureFit::Contain, angle: self.msg_bloom_angle(msg.swirling) }
-                                        Svg { style: stamp_layer(MINI_STAMP, STAMP_PLUM), source: self.stamens(), fit: PictureFit::Contain, angle: self.msg_heart_angle(msg.swirling) }
+                        items: self.chat_items_above() as msg key msg.id,
+                        Row { style: chat_row(msg.is_user),
+                            Column { show: msg.is_partner, style: stamp_slot,
+                                Stack { style: mini_blossom,
+                                    Svg { .., style: stamp_layer(MINI_STAMP, HANKO_VERMILION), source: self.mini_seal(), fit: PictureFit::Contain }
+                                    Svg { style: stamp_layer(MINI_STAMP, SAKURA_ROSE), source: self.blossom(), fit: PictureFit::Contain, angle: self.msg_bloom_angle(msg.swirling) }
+                                    Svg { style: stamp_layer(MINI_STAMP, STAMP_PLUM), source: self.stamens(), fit: PictureFit::Contain, angle: self.msg_heart_angle(msg.swirling) }
+                                }
+                            }
+                            Column { style: msg_bubble(&self.palette, msg.is_user, self.card_width()),
+                                Column { show: self.chat_is_rendered(), style: md_bubble_body,
+                                    Markdown {
+                                        blocks: msg.blocks,
+                                        prose: self.prose_style(),
+                                        images: self.empty_images(),
+                                        link => self.link_clicked(),
                                     }
                                 }
-                                Column { style: msg_bubble(&self.palette, msg.is_user, self.card_width()),
-                                    Column { show: self.chat_is_rendered(), style: md_bubble_body,
-                                        Markdown {
-                                            blocks: msg.blocks,
-                                            prose: self.prose_style(),
-                                            images: self.empty_images(),
-                                            link => self.link_clicked(),
-                                        }
+                                RopeText { show: self.chat_is_raw(), style: bubble_text(&self.palette), text: msg.text }
+                                Row { style: bubble_meta,
+                                    Column { show: msg.has_attachments, style: attach_badge(&self.palette),
+                                        Text { style: attach_text(&self.palette), text: msg.attachments }
                                     }
-                                    Text { show: self.chat_is_raw(), style: bubble_text(&self.palette), text: msg.text }
-                                    Row { style: bubble_meta,
-                                        Column { show: msg.has_attachments, style: attach_badge(&self.palette),
-                                            Text { style: attach_text(&self.palette), text: msg.attachments }
-                                        }
-                                        Tooltip { side: Side::Above, delay: self.tip_delay(),
-                                            Text { style: time_label(&self.palette), text: msg.time_ago }
-                                            Column { style: tip_box(&self.palette),
-                                                Text { style: tip_text(&self.palette), text: msg.exact_time }
-                                            }
+                                    Tooltip { side: Side::Above, delay: self.tip_delay(),
+                                        Text { style: time_label(&self.palette), text: msg.time_ago }
+                                        Column { style: tip_box(&self.palette),
+                                            Text { style: tip_text(&self.palette), text: msg.exact_time }
                                         }
                                     }
                                 }
@@ -113,14 +113,16 @@ aethereal_ui::view! { Desk, ui,
                                     }
                                     Text { show: self.state.draft().is_empty(), style: placeholder, "Begin..." }
                                 }
-                                Button { show: self.is_markdown_rendered(), style: md_preview, click => self.edit_markdown(),
-                                    Text { show: self.state.draft().is_empty(), style: placeholder, "Begin..." }
-                                    Column { show: self.state.has_draft(), style: md_body,
-                                        Markdown {
-                                            blocks: self.draft_blocks(),
-                                            prose: self.prose_style(),
-                                            images: self.empty_images(),
-                                            link => self.link_clicked(),
+                                Scroll { .., show: self.is_markdown_rendered(), style: md_preview_scroll(&self.palette),
+                                    Button { style: md_preview, click => self.edit_markdown(),
+                                        Text { show: self.state.draft().is_empty(), style: placeholder, "Begin..." }
+                                        Column { show: self.state.has_draft(), style: md_body,
+                                            Markdown {
+                                                blocks: self.draft_blocks(),
+                                                prose: self.prose_style(),
+                                                images: self.empty_images(),
+                                                link => self.link_clicked(),
+                                            }
                                         }
                                     }
                                 }
@@ -245,34 +247,33 @@ aethereal_ui::view! { Desk, ui,
                         style: chat_scroll(&self.palette, self.card_width(), self.chat_max_height()),
                         keeps: Keeps::End,
                         selects: Selects::Texts,
-                        Column { name: chat_list_below, style: chat_list, items: self.chat_items() as msg key msg.id,
-                            Row { style: chat_row(msg.is_user),
-                                Column { show: msg.is_partner, style: stamp_slot,
-                                    Stack { style: mini_blossom,
-                                        Svg { .., style: stamp_layer(MINI_STAMP, HANKO_VERMILION), source: self.mini_seal(), fit: PictureFit::Contain }
-                                        Svg { style: stamp_layer(MINI_STAMP, SAKURA_ROSE), source: self.blossom(), fit: PictureFit::Contain, angle: self.msg_bloom_angle(msg.swirling) }
-                                        Svg { style: stamp_layer(MINI_STAMP, STAMP_PLUM), source: self.stamens(), fit: PictureFit::Contain, angle: self.msg_heart_angle(msg.swirling) }
+                        items: self.chat_items_below() as msg key msg.id,
+                        Row { style: chat_row(msg.is_user),
+                            Column { show: msg.is_partner, style: stamp_slot,
+                                Stack { style: mini_blossom,
+                                    Svg { .., style: stamp_layer(MINI_STAMP, HANKO_VERMILION), source: self.mini_seal(), fit: PictureFit::Contain }
+                                    Svg { style: stamp_layer(MINI_STAMP, SAKURA_ROSE), source: self.blossom(), fit: PictureFit::Contain, angle: self.msg_bloom_angle(msg.swirling) }
+                                    Svg { style: stamp_layer(MINI_STAMP, STAMP_PLUM), source: self.stamens(), fit: PictureFit::Contain, angle: self.msg_heart_angle(msg.swirling) }
+                                }
+                            }
+                            Column { style: msg_bubble(&self.palette, msg.is_user, self.card_width()),
+                                Column { show: self.chat_is_rendered(), style: md_bubble_body,
+                                    Markdown {
+                                        blocks: msg.blocks,
+                                        prose: self.prose_style(),
+                                        images: self.empty_images(),
+                                        link => self.link_clicked(),
                                     }
                                 }
-                                Column { style: msg_bubble(&self.palette, msg.is_user, self.card_width()),
-                                    Column { show: self.chat_is_rendered(), style: md_bubble_body,
-                                        Markdown {
-                                            blocks: msg.blocks,
-                                            prose: self.prose_style(),
-                                            images: self.empty_images(),
-                                            link => self.link_clicked(),
-                                        }
+                                RopeText { show: self.chat_is_raw(), style: bubble_text(&self.palette), text: msg.text }
+                                Row { style: bubble_meta,
+                                    Column { show: msg.has_attachments, style: attach_badge(&self.palette),
+                                        Text { style: attach_text(&self.palette), text: msg.attachments }
                                     }
-                                    Text { show: self.chat_is_raw(), style: bubble_text(&self.palette), text: msg.text }
-                                    Row { style: bubble_meta,
-                                        Column { show: msg.has_attachments, style: attach_badge(&self.palette),
-                                            Text { style: attach_text(&self.palette), text: msg.attachments }
-                                        }
-                                        Tooltip { side: Side::Above, delay: self.tip_delay(),
-                                            Text { style: time_label(&self.palette), text: msg.time_ago }
-                                            Column { style: tip_box(&self.palette),
-                                                Text { style: tip_text(&self.palette), text: msg.exact_time }
-                                            }
+                                    Tooltip { side: Side::Above, delay: self.tip_delay(),
+                                        Text { style: time_label(&self.palette), text: msg.time_ago }
+                                        Column { style: tip_box(&self.palette),
+                                            Text { style: tip_text(&self.palette), text: msg.exact_time }
                                         }
                                     }
                                 }
