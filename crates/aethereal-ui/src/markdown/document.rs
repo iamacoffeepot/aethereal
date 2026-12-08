@@ -110,7 +110,8 @@ impl Document {
                 | Body::Heading { .. }
                 | Body::Code { .. }
                 | Body::Table { .. }
-                | Body::Rule => {}
+                | Body::Rule
+                | Body::Math(_) => {}
             }
         }
 

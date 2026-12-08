@@ -129,6 +129,8 @@ pub enum Body {
         alt: Str,
         source: Str,
     },
+    /// A display-mode LaTeX math block (`$$...$$`) rendered in 2D via [`crate::math::Math`].
+    Math(Str),
 }
 
 /// How a list's items are marked.
@@ -178,6 +180,8 @@ pub enum Look {
     Code,
     /// The alt text of an image within a line of text.
     Image,
+    /// An inline LaTeX math expression (`$...$`) formatted into Unicode math runs.
+    Math,
 }
 
 /// Where a span leads when pressed.

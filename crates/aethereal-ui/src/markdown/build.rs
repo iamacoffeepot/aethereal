@@ -9,6 +9,7 @@
 use super::highlight::highlighted;
 use super::{Body, Images, Inks, Inline, Leads, Look, Numbering};
 use crate::input::{Event, Raises};
+use crate::math::Math;
 use crate::style::{Edges, Space, Style, Track};
 use crate::tree::{Node, Segment};
 use crate::widget::Axis;
@@ -134,6 +135,7 @@ fn made<'body, E: Event>(body: &'body Body, segment: Segment, kit: Kit<'body, E>
         Body::Code { language, code } => code_panel(language, code, segment, inks, link),
         Body::Table { head, rows } => table(head, rows, segment, inks, link),
         Body::Rule => Node::new(segment, Column, inks.rule.clone(), Vec::new()),
+        Body::Math(tex) => math_panel(tex, segment, inks),
         Body::Image { alt, source } => images.get(source).map_or_else(
             || placeholder(alt, segment, inks, link),
             |pixels| Node::new(segment, Picture::new(pixels.clone()), inks.picture.clone(), Vec::new()),
@@ -257,7 +259,7 @@ fn rich<E: Event>(
         let run = Run::new(span.text.clone(), colour).weighted(span.weight.max(least)).slanted(span.slant);
         let run = match span.look {
             Look::Code => run.font(Font::Mono),
-            Look::Plain | Look::Emphasis | Look::Strong | Look::Strike | Look::Image => run,
+            Look::Plain | Look::Emphasis | Look::Strong | Look::Strike | Look::Image | Look::Math => run,
         };
         runs.push(run);
     }
@@ -269,7 +271,7 @@ fn rich<E: Event>(
 const fn coloured(look: Look, plain: Colour, inks: &Inks) -> Colour {
     match look {
         Look::Plain => plain,
-        Look::Emphasis => inks.emphasis,
+        Look::Emphasis | Look::Math => inks.emphasis,
         Look::Strong => inks.strong,
         Look::Strike => inks.strike,
         Look::Code => inks.inline_code,
@@ -280,4 +282,16 @@ const fn coloured(look: Look, plain: Colour, inks: &Inks) -> Colour {
 /// A text of `runs`, flowing as `flow` says, its `links` raising `link`.
 const fn text<E: Event>(runs: Vec<Run>, links: Vec<Link>, flow: Flow, link: Raises<E>) -> Rich<E> {
     Rich { runs, links, flow, link }
+}
+
+/// A display-mode LaTeX math block at `segment`: centered inside a horizontally scrollable panel so wide equations
+/// never overflow narrow bubbles.
+fn math_panel(tex: &Str, segment: Segment, inks: &Inks) -> Node {
+    let math = Math::display(tex.clone());
+    let math_style = Style { font_size: inks.paragraph.font_size * 1.08, ..inks.paragraph.clone() };
+    let node = Node::new(Segment::Place(0), math, math_style, Vec::new());
+    let across = Scroll { axis: Axis::Row, ..Scroll::down() };
+    let scroll = Node::new(Segment::Place(0), across, Style::default(), vec![node]);
+
+    Node::new(segment, Column, inks.code_panel.clone(), vec![scroll])
 }
