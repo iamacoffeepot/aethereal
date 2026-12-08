@@ -16,7 +16,7 @@ use aethereal_acp::protocol::{AgentProfileName as AcpProfileName, SessionUpdate}
 use aethereal_acp::{Acp, AcpSettings, AgentProfile};
 use aethereal_actor::Answered;
 use aethereal_chassis_headless::Headless;
-use aethereal_chassis_headless::waiting::{self, BUDGET};
+use aethereal_chassis_headless::waiting::is_gone;
 use aethereal_data::{
     Bare, Budget, Decode, Encode, JsonView, Kind, KindId, Reader, Str, Writer, base64, from_bytes, read_json, text,
     to_bytes, write_json_string,
@@ -1112,25 +1112,6 @@ fn the_stack_refuses_a_call_with_no_bearer_or_a_wrong_one_or_from_another_site_a
     Ok(())
 }
 
-/// Whether the process `pid` has ended: gone, or a zombie its new parent has not reaped yet, as an orphan's parent in a
-/// container may never.
-fn is_gone(pid: libc::pid_t) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
-            return true;
-        };
-        // The state follows the command's name, which is in parentheses and may hold spaces.
-        let state = stat.rsplit_once(") ").and_then(|(_, rest)| rest.chars().next());
-        state == Some('Z')
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        // SAFETY: `kill` with signal 0 checks the process exists, and touches no memory.
-        unsafe { libc::kill(pid, 0) != 0 }
-    }
-}
-
 /// Subscribes the harness to what the session `name`'s agent says.
 fn subscribe(harness: &mut Harness<Headless>, name: &str) -> Result<(), Unheard> {
     let listener = harness.protocol::<AcpStreamEvents>();
@@ -1173,14 +1154,11 @@ fn a_cancelled_session_ends_its_agent_and_a_subscriber_hears_what_the_agent_says
     };
     let running = !is_gone(pid);
     record(&mut harness, &SessionCancelled { session: session_id("peer"), reason: text!("enough") }, Cause::Seed)?;
-    waiting::until(BUDGET, || {
-        harness.step();
-        is_gone(pid)
-    });
+    // The program's own job reaps it and wakes the engine, so the wait ends once it is gone.
+    harness.wait_until(|_| Ok(is_gone(pid).then_some(())))?;
     let entries = log(&mut harness)?;
 
     assert!(running, "the agent ran while it held its turn");
-    assert!(is_gone(pid), "the agent's program ended with its session");
     assert_eq!(completions(&entries, "peer").len(), 0, "a cancelled prompt does not complete");
     assert_eq!(of_session::<SessionFaulted>(&entries, "peer", |faulted| &faulted.session).len(), 0);
 

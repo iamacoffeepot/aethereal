@@ -556,25 +556,6 @@ fn read_until(harness: &mut Harness<Headless>, enough: impl Fn(&[u8]) -> bool) -
     })
 }
 
-/// Whether the process `pid` has ended: gone, or a zombie its new parent has not reaped yet, as an orphan's parent in a
-/// container may never.
-fn is_gone(pid: libc::pid_t) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
-            return true;
-        };
-        // The state follows the command's name, which is in parentheses and may hold spaces.
-        let state = stat.rsplit_once(") ").and_then(|(_, rest)| rest.chars().next());
-        state == Some('Z')
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        // SAFETY: `kill` with signal 0 checks the process exists, and touches no memory.
-        unsafe { libc::kill(pid, 0) != 0 }
-    }
-}
-
 /// The process id a program printed on a line of its own.
 fn printed_pid(bytes: &[u8]) -> libc::pid_t {
     let Ok(pid) = String::from_utf8_lossy(bytes).trim().parse() else {
@@ -780,10 +761,10 @@ fn stop_ends_the_whole_group_with_what_the_program_started() -> Result<(), Unhea
 
     harness.tell(process, &Stop)?;
     let exited = harness.heard::<Exited>()?;
-    waiting::until(BUDGET, || is_gone(grandchild));
+    let gone = waiting::until_gone(BUDGET, grandchild);
 
     assert_eq!(exited.status, ExitStatus::Signal(libc::SIGTERM));
-    assert!(is_gone(grandchild), "what the program started ended with its group");
+    assert!(gone, "what the program started ended with its group");
 
     Ok(())
 }
@@ -802,11 +783,11 @@ fn a_leader_that_exits_takes_what_it_started_and_its_pipe_reaches_its_end() -> R
     let exited = harness.heard::<Exited>()?;
     let (printed, hung_up) = read_to_the_end(&mut harness)?;
     let grandchild = printed_pid(&printed);
-    waiting::until(BUDGET, || is_gone(grandchild));
+    let gone = waiting::until_gone(BUDGET, grandchild);
 
     assert_eq!(exited.status, ExitStatus::Code(0));
     assert_eq!(hung_up, [HungUp::Peer], "the pipe reached its end once the group was gone");
-    assert!(is_gone(grandchild), "what the program left behind was ended");
+    assert!(gone, "what the program left behind was ended");
 
     Ok(())
 }

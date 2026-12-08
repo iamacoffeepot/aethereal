@@ -22,7 +22,7 @@ use aethereal_acp::{
 };
 use aethereal_actor::{ActorRef, Answered, Fault, Turn, actor};
 use aethereal_chassis_headless::Headless;
-use aethereal_chassis_headless::waiting::{self, BUDGET};
+use aethereal_chassis_headless::waiting::is_gone;
 use aethereal_data::{
     Bound, Budget, Json, JsonTree, JsonValue, Plain, Str, bounded, read_json, text, write_json_string,
 };
@@ -32,7 +32,7 @@ use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Unbuil
 use aethereal_tcp::{Connect, Connected, Framing, Tcp, Transport};
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::{env, fs, mem, process, thread};
+use std::{env, mem, process, thread};
 
 /// How an agent this test starts behaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -621,25 +621,6 @@ fn a_turn_cancelled_as_it_runs_stops_cancelled() -> Result<(), Unheard> {
     Ok(())
 }
 
-/// Whether the process `pid` has ended: gone, or a zombie its new parent has not reaped yet, as an orphan's parent in a
-/// container may never.
-fn is_gone(pid: libc::pid_t) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
-            return true;
-        };
-        // The state follows the command's name, which is in parentheses and may hold spaces.
-        let state = stat.rsplit_once(") ").and_then(|(_, rest)| rest.chars().next());
-        state == Some('Z')
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        // SAFETY: `kill` with signal 0 checks the process exists, and touches no memory.
-        unsafe { libc::kill(pid, 0) != 0 }
-    }
-}
-
 #[test]
 fn stderr_is_told_while_the_agent_runs_and_close_ends_its_program() -> Result<(), Unheard> {
     // Catches an agent's stderr read only once it exits, so a running agent's log is never seen; and a close that
@@ -651,14 +632,11 @@ fn stderr_is_told_while_the_agent_runs_and_close_ends_its_program() -> Result<()
     let running = !is_gone(pid);
     harness.tell(connection, &Close)?;
     let closed = harness.heard::<AcpEvent>()?;
-    waiting::until(BUDGET, || {
-        harness.step();
-        is_gone(pid)
-    });
+    // The program's own job reaps it and wakes the engine, so the wait ends once it is gone.
+    harness.wait_until(|_| Ok(is_gone(pid).then_some(())))?;
 
     assert!(running, "the agent's stderr was told while it ran");
     assert_eq!(closed, AcpEvent::Disconnected { reason: DisconnectReason::Closed });
-    assert!(is_gone(pid), "the agent's program ended with its connection");
     assert!(harness.state(connection).is_err(), "the connection ended");
 
     Ok(())
@@ -745,13 +723,14 @@ fn a_listener_that_ends_ends_its_connection_and_its_agents_program() -> Result<(
     };
 
     harness.tell(listener, &Leave)?;
-    waiting::until(BUDGET, || {
-        harness.step();
-        is_gone(pid) && harness.state(connection).is_err()
-    });
+    // Once seen gone, the program is not asked after again: a second look could land while the kernel reaps it.
+    let mut gone = false;
+    harness.wait_until(|harness| {
+        gone = gone || is_gone(pid);
+        let ended = harness.state(connection).is_err();
 
-    assert!(is_gone(pid), "the agent's program ended with its listener");
-    assert!(harness.state(connection).is_err(), "the connection ended with its listener");
+        Ok((gone && ended).then_some(()))
+    })?;
 
     Ok(())
 }
