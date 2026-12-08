@@ -289,6 +289,15 @@ impl Axis {
         }
     }
 
+    /// How far `vector` runs across it.
+    #[must_use]
+    pub const fn across(self, vector: Vec2) -> f32 {
+        match self {
+            Self::Row => vector.y,
+            Self::Column => vector.x,
+        }
+    }
+
     /// A vector `length` along it.
     pub const fn vector(self, length: f32) -> Vec2 {
         match self {

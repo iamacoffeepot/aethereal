@@ -8,6 +8,7 @@ use super::super::orders::Order;
 use super::super::tests::{mono, screen};
 use super::super::{Outcome, Screen, Viewport};
 use super::MARGIN;
+use super::measures::Measures;
 use super::window::{Window, Windowing};
 use crate::input::{Held, Key, Raises};
 use crate::markdown::{Document, Images, Inks, Markdown, Prose};
@@ -15,7 +16,7 @@ use crate::pixels::Pixels;
 use crate::style::{Border, Distribute, Edges, Gap, Length, Space, Style};
 use crate::table::Focus;
 use crate::tree::{Element, ItemKey, KeyPath, Node, Segment, Shape, Tree};
-use crate::widget::{Anchor, Jump, Keeps, Laid, Stand};
+use crate::widget::{Anchor, Jump, Keeps, Laid, Span, Stand};
 use crate::widgets::{Button, Column, Picture, Scroll};
 use aethereal_actor::Level;
 use aethereal_data::text;
@@ -699,5 +700,236 @@ fn a_list_of_replies_each_only_a_rule_or_only_an_image_still_windows() {
         // A rule is 1 pixel and 4 of margin each side; an image's alt text one line; a picture its least, whatever the
         // width shrinks it to.
         assert_eq!(windowing, Some(Windowing::Bounded { least }), "{reply}");
+    }
+}
+
+/// How tall a short row of the tests' mixed lists is, in pixels.
+const SHORT: f32 = 24.0;
+
+/// How tall a tall row of the tests' mixed lists is, in pixels: four views and more.
+const TALL: f32 = 400.0;
+
+/// The view of a screen holding a scroll down, [`VIEW`] pixels tall, keeping as `scroll` says, over a list of `count`
+/// rows, the row keyed `key` [`TALL`] where `tall(key)` and [`SHORT`] otherwise.
+fn mixed(screen: &Screen, count: u64, scroll: Scroll, tall_at: impl Fn(u64) -> bool) -> Tree {
+    listed_in(screen, &counted(count), (scroll, tall()), |key| {
+        if tall_at(key) {
+            TALL
+        } else {
+            SHORT
+        }
+    })
+}
+
+/// Builds the screen's view of [`mixed`] and lays it out: what the `Prepare` did, the rows it built, and every order
+/// sent.
+fn mixed_frame(
+    screen: &mut Screen,
+    count: u64,
+    scroll: Scroll,
+    tall_at: impl Fn(u64) -> bool,
+) -> (Outcome, Vec<ItemKey>, Vec<Order>) {
+    let tree = mixed(screen, count, scroll, tall_at);
+
+    shown(screen, tree)
+}
+
+/// Where the scroll's view stands within the whole it holds, as its last layout showed it on its bar.
+fn bar(screen: &Screen) -> Span {
+    placed(screen, &list()).bar
+}
+
+#[test]
+fn a_short_mixed_list_s_thumb_keeps_its_length_and_follows_each_pixel_onto_a_tall_row() {
+    // Catches a windowed bar by item, whose thumb is five rows' share of the count over the short rows and one row's
+    // share over the tall one, so it shrinks five times as the tall row scrolls in; and a bar by pixel that counts the
+    // rows it has not built at a guess, so a short list's thumb moves as each is first shown.
+    let mut screen = screen();
+    let count = 30;
+    let tall_at = |key: u64| key == 15;
+    let whole = 29.0_f32.mul_add(SHORT, TALL);
+    mixed_frame(&mut screen, count, Scroll::down(), tall_at);
+    let (_, measuring, _) = mixed_frame(&mut screen, count, Scroll::down(), tall_at);
+
+    let entry = hit(&screen, &list());
+    let mut windowed = 0;
+    for turn in 0..60_u16 {
+        let (_, rows, _) = mixed_frame(&mut screen, count, Scroll::down(), tall_at);
+        let Span { start, shown } = bar(&screen);
+        let slid = (f32::from(turn) * 20.0).min(whole - VIEW);
+        assert!((shown - VIEW / whole).abs() < 1e-5, "turn {turn}: the thumb keeps its length: {shown}");
+        assert!(start.mul_add(whole, -slid).abs() < 0.01, "turn {turn}: the thumb stands at {slid} pixels: {start}");
+        assert!(fills(&screen, &rows), "turn {turn}: the view is filled: {rows:?}");
+        windowed += usize::from(rows.len() < 30);
+        wheel(&mut screen, entry, 20.0);
+    }
+
+    assert_eq!(measuring.len(), 30, "a short list builds every row once, to measure it");
+    assert_eq!(windowed, 60, "measured, it builds only the rows that can show");
+}
+
+#[test]
+fn a_long_mixed_list_builds_only_what_can_show_and_its_thumb_settles_on_its_pixels() {
+    // Catches a bar by item over a long list whose rows' lengths differ, so the thumb jumps sixteen times as long as
+    // the view passes from a tall row onto short ones; pixel measures that build or lay out more than the rows that can
+    // show; and measures that are lost or recounted as the window moves on, so the thumb never settles on the pixels
+    // of the rows it has shown.
+    let mut screen = screen();
+    let count = 1000;
+    let tall_at = |key: u64| key % 10 == 5;
+    let whole = 100.0_f32.mul_add(TALL, 900.0 * SHORT);
+    mixed_frame(&mut screen, count, Scroll::down(), tall_at);
+
+    // The least row is 24 pixels, so a view of 100 shows at most six rows, and the window two more each way.
+    let most = usize::try_from(6 + 2 * MARGIN).unwrap_or(usize::MAX);
+    let entry = hit(&screen, &list());
+    let mut lengths = Vec::new();
+    let mut turns = 0;
+    loop {
+        let (_, rows, _) = mixed_frame(&mut screen, count, Scroll::down(), tall_at);
+        assert!(rows.len() <= most, "turn {turns}: {} rows built: {rows:?}", rows.len());
+        assert!(fills(&screen, &rows), "turn {turns}: the view is filled: {rows:?}");
+        lengths.push(bar(&screen).shown);
+        let ended = screen.laid(&row(count - 1)).is_some_and(|last| last.rect.max.y == VIEW);
+        if ended {
+            break;
+        }
+        wheel(&mut screen, entry, 50.0);
+        turns += 1;
+        assert!(turns < 2000, "the wheel reaches the end: {:?}", stand(&screen, &list()));
+    }
+    let mut back = Vec::new();
+    for _ in 0..100 {
+        wheel(&mut screen, entry, -50.0);
+        mixed_frame(&mut screen, count, Scroll::down(), tall_at);
+        back.push(bar(&screen));
+    }
+
+    // Each row not yet shown counts the mean of those shown, which moves as each tall row is first shown: by much
+    // less than half while few are, and by less and less as more are.
+    let steepest = lengths.windows(2).map(|pair| (pair[1] / pair[0]).max(pair[0] / pair[1])).fold(1.0, f32::max);
+    assert!(steepest < 1.5, "the thumb changes length by less than half a frame: {steepest}");
+    for (turn, Span { start, shown }) in (1_u16..).zip(back) {
+        let slid = f32::from(turn).mul_add(-50.0, whole - VIEW);
+        assert!((shown - VIEW / whole).abs() < 1e-6, "back {turn}: every row shown, the thumb is exact: {shown}");
+        assert!(start.mul_add(whole, -slid).abs() < 0.5, "back {turn}: the thumb stands at {slid} pixels: {start}");
+    }
+}
+
+#[test]
+fn a_mixed_list_kept_to_its_end_keeps_its_thumb_at_the_end_as_rows_are_appended() {
+    // Catches a thumb by pixel that does not reach the track's end while the scroll stands at its end, as the last row
+    // is measured short of what it built; and a stand and a thumb that go back and forth between two layouts.
+    let mut screen = screen();
+    let tall_at = |key: u64| key.is_multiple_of(3);
+    let kept = Scroll::down().keeping_to_end();
+    mixed_frame(&mut screen, 20, kept.clone(), tall_at);
+    for count in 20..40 {
+        mixed_frame(&mut screen, count, kept.clone(), tall_at);
+        mixed_frame(&mut screen, count, kept.clone(), tall_at);
+        let (settled, standing) = (bar(&screen), stand(&screen, &list()));
+        let (outcome, _, _) = mixed_frame(&mut screen, count, kept.clone(), tall_at);
+
+        let last = placed(&screen, &row(count - 1)).rect.max.y;
+        assert!((settled.start + settled.shown - 1.0).abs() < 1e-5, "{count} rows: the thumb ends the track");
+        assert_eq!(last, VIEW, "{count} rows: the newest row stands at the end");
+        assert!(matches!(standing, Stand::End { .. }), "{count} rows: {standing:?}");
+        assert_eq!((bar(&screen), stand(&screen, &list())), (settled, standing), "{count} rows: it holds still");
+        assert_eq!(outcome, Outcome::Unchanged, "{count} rows: an unchanged list at its end lays nothing out");
+    }
+}
+
+#[test]
+fn the_thumb_dragged_over_a_mixed_list_lands_on_the_pixel_at_its_share_and_holds_there() {
+    // Catches a drag of the thumb that goes to the item at its share of the count, so it lands short of a tall row
+    // and the thumb snaps back to where that item is by pixel; and one that moves again on the layouts after it.
+    let mut screen = screen();
+    let tall_at = |key: u64| key == 15;
+    let whole = 29.0_f32.mul_add(SHORT, TALL);
+    for _ in 0..3 {
+        mixed_frame(&mut screen, 30, Scroll::down(), tall_at);
+    }
+    let entry = hit(&screen, &list());
+
+    // The bar is the 8 pixels at the right; its thumb, 16 pixels at least, has 84 pixels to travel. Gripped 8 pixels
+    // into it and moved to 50, its start is halfway along that travel.
+    press(&mut screen, entry, 196.0, 8.0);
+    point(&mut screen, entry, PointerEvent::PointerMoved { x: 196.0, y: 50.0 });
+    let share = 0.5 * (1.0 - VIEW / whole);
+    let mut landed = Vec::new();
+    for _ in 0..3 {
+        mixed_frame(&mut screen, 30, Scroll::down(), tall_at);
+        landed.push((bar(&screen).start, top(&screen, 15)));
+    }
+    point(&mut screen, entry, PointerEvent::PointerMoved { x: 196.0, y: 400.0 });
+    release(&mut screen, entry, 196.0, 400.0, Over::Nothing);
+    mixed_frame(&mut screen, 30, Scroll::down(), tall_at);
+    mixed_frame(&mut screen, 30, Scroll::down(), tall_at);
+
+    let into = 15.0_f32.mul_add(-SHORT, share * whole);
+    let (start, tall_top) = landed[0];
+    assert!((start - share).abs() < 1e-5, "the thumb stands where it was dragged: {start} of {share}");
+    assert!((tall_top + into).abs() < 0.01, "the view starts {into} pixels into the tall row: {tall_top}");
+    assert!(landed.iter().all(|now| *now == landed[0]), "it holds still: {landed:?}");
+    assert_eq!(placed(&screen, &row(29)).rect.max.y, VIEW, "dragged past the end, it shows the last row");
+    assert!((bar(&screen).start + bar(&screen).shown - 1.0).abs() < 1e-5);
+}
+
+#[test]
+fn measures_match_a_plain_sum_through_sets_resizes_and_shifts() {
+    // Catches a Fenwick tree whose nodes are summed or updated over the wrong ranges, or left stale as the list grows,
+    // shrinks, or moves under its pitches, so a thumb stands at a length other than the pixels before it.
+    let oracle = |pitches: &[Option<f32>], place: usize| {
+        let measured: Vec<f32> = pitches.iter().flatten().copied().collect();
+        let counted = measured.iter().map(|_| 1.0).sum::<f32>();
+        let mean = if measured.is_empty() {
+            0.0
+        } else {
+            measured.iter().sum::<f32>() / counted
+        };
+        pitches[..place].iter().map(|pitch| pitch.unwrap_or(mean)).sum::<f32>()
+    };
+    let mut measures = Measures::new(200.0, 1.0);
+    let mut plain: Vec<Option<f32>> = Vec::new();
+    let check = |measures: &Measures, plain: &[Option<f32>], step: &str| {
+        for place in 0..=plain.len() {
+            let at = u32::try_from(place).unwrap_or(u32::MAX);
+            let (real, expected) = (measures.before(at), oracle(plain, place));
+            assert!((real - expected).abs() < 0.01, "{step}: before {place}: {real} of {expected}");
+        }
+        assert_eq!(measures.unmeasured(), plain.iter().any(Option::is_none), "{step}");
+    };
+    measures.resize(37);
+    plain.resize(37, None);
+    for place in (0..37_u16).step_by(3) {
+        let pitch = f32::from(place).mul_add(7.0, 10.0);
+        measures.set(u32::from(place), pitch);
+        plain[usize::from(place)] = Some(pitch);
+    }
+    check(&measures, &plain, "set");
+    measures.set(3, 5.0);
+    plain[3] = Some(5.0);
+    check(&measures, &plain, "set again");
+    measures.resize(50);
+    plain.resize(50, None);
+    check(&measures, &plain, "grown");
+    measures.shift(4);
+    plain.splice(0..0, [None; 4]);
+    check(&measures, &plain, "moved on");
+    measures.shift(-9);
+    plain.drain(..9);
+    check(&measures, &plain, "moved back");
+    measures.resize(20);
+    plain.truncate(20);
+    check(&measures, &plain, "shrunk");
+
+    for pixels in [0.0, 17.0, 100.0, 333.0, 10_000.0] {
+        let (place, into) = measures.at(pixels);
+        let start = measures.before(place);
+        let end = measures.before(place + 1);
+        let last = place + 1 == measures.len();
+        let within = start <= pixels && (pixels < end || last);
+        assert!(within, "{pixels} pixels stand in {place}, from {start} to {end}");
+        assert!((start + into - pixels.min(end)).abs() < 0.01, "{pixels} pixels: {into} into {place}");
     }
 }

@@ -1,6 +1,7 @@
 //! Where a scroll stands among what it holds (ADR-0056: Lists and conditions are settings; Stock widgets): at an
 //! item, by its key, some pixels into it; at its end; or at a place a jump named, which the next layout turns into an
-//! item. No item's length is kept: the library works each out from the items it built, as it lays them out.
+//! item. The library works where it stands out from the items it built, as it lays them out, and where its bar shows it
+//! from what it measured of each item.
 //!
 //! ```text
 //! Unplaced ──> first layout ──> End (kept to its end) | At(first item)
@@ -35,8 +36,8 @@ pub enum Stand {
     /// At the start of the item at this place in what it holds, whatever its key: where a jump lands, kept by key from
     /// the next layout.
     Item(u32),
-    /// With this share of the whole it holds before its view's start, from 0 to 1, as its bar was dragged: a pixel
-    /// share while it builds every item, and an item share while it builds only those it shows.
+    /// With this share of the whole it holds before its view's start, from 0 to 1, as its bar was dragged: a share of
+    /// its pixels, each item it does not build counted as it was measured, or at the mean of those that were.
     Share(f32),
     /// At its end, the view's start at `start` as it was last laid out, from where Page Up slides it back.
     End { start: Anchor },
@@ -85,8 +86,9 @@ impl Stand {
 }
 
 /// Where a scroll's view stands within what it holds, as shares of the whole along its axis, from 0 to 1: where it
-/// starts, and how much it shows. By pixels while it built every item; by items while it built only those it shows,
-/// its start the item its view starts in and its length the items it shows, each of the list's count.
+/// starts, and how much it shows. By pixels: exact while it built every item, or measured every item; while it built
+/// only those it shows, each it did not build counted as long as it was when last laid out, or the mean of those that
+/// were.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Span {
     pub start: f32,

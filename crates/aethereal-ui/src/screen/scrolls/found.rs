@@ -14,6 +14,7 @@
 //! A scroll whose list fails one builds every item, and its screen logs which, once, as it starts to; so does a scroll
 //! one of whose plain children holds a list, which windows only when the scroll holds the list's items itself.
 
+use super::measures::Measures;
 use super::window::{Failed, Lined, Window, Windowing};
 use crate::fonts::{Asker, Measuring};
 use crate::layout::Boxed;
@@ -39,7 +40,8 @@ pub fn windows<'flat>(
         let scroll = &boxes[at];
         let content = axis.along(scroll.content.min);
         let view = axis.along(scroll.content.size());
-        let travel = (axis.along(scroll.extent) - view).max(0.0);
+        let extent = axis.along(scroll.extent);
+        let across = axis.across(scroll.content.size());
         let lines = node.node.widget().lines();
         let items = node
             .children
@@ -63,7 +65,8 @@ pub fn windows<'flat>(
                 (*count, checking.windowing(at, axis, view, measuring))
             }
         };
-        let window = Window::new((node.path.clone(), axis), (view, travel), count, items, windowing);
+        let measures = Measures::new(across, scale);
+        let window = Window::new((node.path.clone(), axis), (view, extent), (count, items), windowing, measures);
         found.push((at, window));
     }
 
