@@ -39,8 +39,9 @@ pub fn write<S: TreeWrite>(
     spine.rebuild(store)
 }
 
-/// The root of the tree `root` without the entry at `path`, and the node it held. The directory that held it stays,
-/// though it is left empty.
+/// The root of the tree `root` without the entry at `path`, and the node it held. Each directory the removal leaves
+/// empty is removed with it, from the one that held the entry up to the nearest that still holds another: a tree holds
+/// no empty directory but its root, which a removal of its last entry leaves as [`Tree::empty`].
 ///
 /// # Errors
 ///
@@ -56,12 +57,13 @@ pub fn remove<S: TreeWrite>(store: &mut S, root: Ref<Tree>, path: &TreePath) -> 
         return Err(TreeError::NotFound { path: path.clone() });
     };
 
-    let root = spine.rebuild(store)?;
+    let root = spine.pruned().rebuild(store)?;
     Ok(Removed { root, node })
 }
 
 /// The root of the tree `root` with the entry at `from` moved to `to`, making every directory `to` names where the tree
-/// has none. A directory moves whole, its tree's reference kept.
+/// has none. A directory moves whole, its tree's reference kept, and each directory the move leaves empty is removed,
+/// as [`remove`] removes it.
 ///
 /// # Errors
 ///
@@ -91,8 +93,8 @@ pub fn move_entry<S: TreeWrite>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::samples::{Sample, file, path};
-    use crate::{MemoryError, TreeRead, list};
+    use crate::samples::{Sample, directory, file, path};
+    use crate::{MemoryError, MemoryStore, TreeRead, list};
 
     #[test]
     fn a_write_copies_only_its_spine() {
@@ -112,7 +114,8 @@ mod tests {
     #[test]
     fn a_write_and_the_remove_of_the_same_entry_give_back_the_same_root() {
         // Catches a spine rebuilt with something more than the change (a reordered or duplicated entry, a directory
-        // written twice), which a content address shows as a different root.
+        // written twice, a directory the write made left behind empty), which a content address shows as a different
+        // root.
         let mut sample = Sample::new();
         let written = write(&mut sample.store, sample.root, &path("src/text/path.rs"), file(b"path"));
         let Ok(written) = written else {
@@ -120,6 +123,13 @@ mod tests {
         };
         let removed = remove(&mut sample.store, written, &path("src/text/path.rs"));
         assert_eq!(removed, Ok(Removed { root: sample.root, node: file(b"path") }));
+
+        let written = write(&mut sample.store, sample.root, &path("docs/guide/intro.md"), file(b"intro"));
+        let Ok(written) = written else {
+            panic!("the file is written");
+        };
+        let removed = remove(&mut sample.store, written, &path("docs/guide/intro.md"));
+        assert_eq!(removed, Ok(Removed { root: sample.root, node: file(b"intro") }));
     }
 
     #[test]
@@ -143,18 +153,81 @@ mod tests {
     }
 
     #[test]
-    fn a_remove_leaves_its_directory_and_names_what_is_absent() {
-        // Catches a remove that prunes the directory it empties, and one of an absent entry that succeeds silently.
+    fn a_remove_prunes_the_directory_it_empties_and_names_what_is_absent() {
+        // Catches a remove that leaves the directory it empties behind, and one of an absent entry that succeeds
+        // silently.
         let mut sample = Sample::new();
         let Ok(removed) = remove(&mut sample.store, sample.root, &path("src/text/name.rs")) else {
             panic!("the file is removed");
         };
-        assert_eq!(list(&sample.store, removed.root, Some(&path("src/text"))), Ok(Tree::empty()));
+        assert_eq!(lookup(&sample.store, removed.root, &path("src/text")), Ok(None));
+        let listed = list(&sample.store, removed.root, Some(&path("src"))).map(|tree| tree.entries.into_keys().count());
+        assert_eq!(listed, Ok(1));
 
         let absent = remove(&mut sample.store, sample.root, &path("src/main.rs"));
         assert_eq!(absent, Err(TreeError::NotFound { path: path("src/main.rs") }));
         let absent = remove(&mut sample.store, sample.root, &path("docs/guide/intro.md"));
         assert_eq!(absent, Err(TreeError::NotFound { path: path("docs") }));
+    }
+
+    #[test]
+    fn removing_the_only_file_prunes_every_directory_up_to_the_root() {
+        // Catches a prune that stops after the holder, leaving `notes` empty, and one that drops or rewrites the root,
+        // so a tree emptied of its last file is not the empty tree.
+        let mut store = MemoryStore::new();
+        let Ok(empty) = store.write_tree(&Tree::empty()) else {
+            panic!("the empty tree is written");
+        };
+        let Ok(written) = write(&mut store, empty, &path("notes/sub/nested.txt"), file(b"nested")) else {
+            panic!("the file is written");
+        };
+        let removed = remove(&mut store, written, &path("notes/sub/nested.txt"));
+        assert_eq!(removed, Ok(Removed { root: empty, node: file(b"nested") }));
+    }
+
+    #[test]
+    fn removing_a_file_beside_a_sibling_keeps_its_directories() {
+        // Catches a prune that reads the holder before the entry is taken out, or that prunes a directory still
+        // holding a file.
+        let mut store = MemoryStore::new();
+        let sub = directory(&mut store, [("a.txt", file(b"a")), ("b.txt", file(b"b"))]);
+        let notes = directory(&mut store, [("sub", Node::Directory(sub))]);
+        let root = directory(&mut store, [("notes", Node::Directory(notes))]);
+        let Ok(removed) = remove(&mut store, root, &path("notes/sub/a.txt")) else {
+            panic!("the file is removed");
+        };
+        assert_eq!(lookup(&store, removed.root, &path("notes/sub/b.txt")), Ok(Some(file(b"b"))));
+        let expected = directory(&mut store, [("b.txt", file(b"b"))]);
+        let expected = directory(&mut store, [("sub", Node::Directory(expected))]);
+        let expected = directory(&mut store, [("notes", Node::Directory(expected))]);
+        assert_eq!(removed.root, expected);
+    }
+
+    #[test]
+    fn a_prune_stops_at_the_first_directory_that_holds_another_entry() {
+        // Catches a prune that goes on past a directory with a sibling, losing `notes/other.txt`, or that leaves the
+        // emptied `notes/sub` behind.
+        let mut store = MemoryStore::new();
+        let sub = directory(&mut store, [("nested.txt", file(b"nested"))]);
+        let notes = directory(&mut store, [("other.txt", file(b"other")), ("sub", Node::Directory(sub))]);
+        let root = directory(&mut store, [("notes", Node::Directory(notes))]);
+        let Ok(removed) = remove(&mut store, root, &path("notes/sub/nested.txt")) else {
+            panic!("the file is removed");
+        };
+        let expected = directory(&mut store, [("other.txt", file(b"other"))]);
+        let expected = directory(&mut store, [("notes", Node::Directory(expected))]);
+        assert_eq!(removed.root, expected);
+    }
+
+    #[test]
+    fn a_move_prunes_the_directory_it_empties() {
+        // Catches a move built on a remove that does not prune, leaving the source's directory behind empty.
+        let mut sample = Sample::new();
+        let Ok(root) = move_entry(&mut sample.store, sample.root, &path("src/text/name.rs"), &path("name.rs")) else {
+            panic!("the file is moved");
+        };
+        assert_eq!(lookup(&sample.store, root, &path("name.rs")), Ok(Some(file(b"name"))));
+        assert_eq!(lookup(&sample.store, root, &path("src/text")), Ok(None));
     }
 
     #[test]

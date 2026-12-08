@@ -1,14 +1,16 @@
 //! `EditFile`, run over a stock.
 
-use super::{Sample, Stock, blob_of, symlink};
-use crate::Node;
-use crate::Tree;
+use super::{Builder, Sample, Stock, blob_of, symlink};
 use crate::programs::{
-    EditFile, EditFileInput, EditFileOutput, FileEdit, ListTree, ListTreeInput, ListedEntry, ReadFile, ReadFileInput,
+    DiffTrees, DiffTreesInput, EditFile, EditFileInput, EditFileOutput, FileEdit, ListTree, ListTreeInput, ListedEntry,
+    ReadFile, ReadFileInput,
 };
 use crate::samples::path;
+use crate::{Node, Tree, TreeChange};
 use aethereal_data::{Str, text};
 use aethereal_mobius_journal::Ref;
+use alloc::vec;
+use alloc::vec::Vec;
 
 /// What `EditFile` makes of `edit` at `at` in `tree`, run over `stock`.
 fn edited(stock: &mut Stock, tree: Ref<Tree>, at: &str, edit: FileEdit) -> Result<EditFileOutput, Str> {
@@ -136,4 +138,33 @@ fn a_delete_removes_a_file_or_a_link_and_nothing_else() {
     assert_eq!(edited(&mut stock, sample.root, "link", write("x")), Err(link));
     let through = edited(&mut stock, sample.root, "README.md/notes", write("x"));
     assert_eq!(through, Err(text!("README.md is not a directory")));
+}
+
+#[test]
+fn deleting_the_last_file_prunes_its_directories_and_stages_the_empty_root() {
+    // Catches a delete that leaves `notes` and `notes/sub` behind empty, so listing and diffing the tree still show
+    // them, and one that leaves the empty root unstaged, so the tree it answers cannot be read back.
+    let mut built = Builder::new();
+    let nested = built.file(b"nested");
+    let sub = built.directory([("nested.txt", nested)]);
+    let notes = built.directory([("sub", Node::Directory(sub))]);
+    let root = built.directory([("notes", Node::Directory(notes))]);
+    let mut stock = Stock::of(&built.into_batch());
+    let Ok(deleted) = edited(&mut stock, root, "notes/sub/nested.txt", FileEdit::Delete) else {
+        panic!("the file is deleted");
+    };
+
+    let empty = Builder::new().directory([]);
+    assert_eq!(deleted.new_tree, empty);
+    let listed = stock.run::<ListTree>(&ListTreeInput { tree: deleted.new_tree, path: None, recursive: true });
+    assert_eq!(listed.map(|listed| listed.entries), Ok(Vec::new()));
+    let diffed = stock.run::<DiffTrees>(&DiffTreesInput { base: root, target: deleted.new_tree });
+    let removed = vec![
+        TreeChange::Removed { path: path("notes"), node: Node::Directory(notes) },
+        TreeChange::Removed { path: path("notes/sub"), node: Node::Directory(sub) },
+        TreeChange::Removed { path: path("notes/sub/nested.txt"), node: Node::File(blob_of(b"nested")) },
+    ];
+    assert_eq!(diffed.map(|diffed| diffed.changes), Ok(removed));
+    let diffed = stock.run::<DiffTrees>(&DiffTreesInput { base: empty, target: deleted.new_tree });
+    assert_eq!(diffed.map(|diffed| diffed.changes), Ok(Vec::new()));
 }
