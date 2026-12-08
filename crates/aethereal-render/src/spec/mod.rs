@@ -7,7 +7,7 @@ mod record;
 mod stats;
 mod target;
 
-pub use capture::{Capture, Crop};
+pub use capture::{CAPTURE_WAIT_NANOS, Capture, Crop};
 pub use record::{Record, Recorded};
 pub use stats::{PassTimes, ReadRenderStats, RenderStats};
 pub use target::{Pixel, ReadTarget, TargetRead, Values};

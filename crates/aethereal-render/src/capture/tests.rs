@@ -48,26 +48,46 @@ fn a_cut_takes_the_regions_pixels_row_by_row_without_their_alpha() {
     assert_eq!(rgb, vec![1, 1, 9, 2, 1, 9, 1, 2, 9, 2, 2, 9]);
 }
 
+/// `rgb`, one row of pixels, shrunk across to `to_width` as a frame's RGBA row is, its alpha a value no image keeps.
+fn shrunk_row(rgb: &[u8], to_width: u32) -> Vec<u8> {
+    let frame: Vec<u8> = rgb.chunks_exact(3).flat_map(|pixel| rgba(pixel[0], pixel[1], pixel[2], 7)).collect();
+    let width = u32::try_from(rgb.len() / 3).unwrap_or(u32::MAX);
+
+    shrunk(&frame, width, Region::whole(width, 1), to_width, 1)
+}
+
 #[test]
 fn a_shrunk_pixel_is_the_mean_of_the_light_it_covers() {
     // Catches the mean taken of the encoded bytes, which darkens: black beside white is 128 so, and 188 in light; a
     // thin bright line lost or dimmed below a quarter of its light; a pixel's share of a wider one weighted wrongly;
     // and an image of its own size changed.
-    let half = shrunk(&[0, 0, 0, 255, 255, 255], 2, 1, 1, 1);
+    let half = shrunk_row(&[0, 0, 0, 255, 255, 255], 1);
     assert!(half.iter().all(|byte| near(*byte, 188)), "{half:?}");
 
     let line = [0, 0, 0, 0, 0, 0, 255, 255, 255, 0, 0, 0];
-    let quarter = shrunk(&line, 4, 1, 1, 1);
+    let quarter = shrunk_row(&line, 1);
     assert!(quarter.iter().all(|byte| near(*byte, 137)), "{quarter:?}");
 
     // Three across to two: the first covers all of the white and half of the next.
     let row = [255, 255, 255, 0, 0, 0, 0, 0, 0];
-    let shared = shrunk(&row, 3, 1, 2, 1);
+    let shared = shrunk_row(&row, 2);
     assert!(shared.iter().take(3).all(|byte| near(*byte, 213)), "{shared:?}");
     assert!(shared.iter().skip(3).all(|byte| *byte == 0), "{shared:?}");
 
     let kept = [12, 34, 56, 78, 90, 12];
-    assert_eq!(shrunk(&kept, 2, 1, 2, 1), kept.to_vec());
+    assert_eq!(shrunk_row(&kept, 2), kept.to_vec());
+}
+
+#[test]
+fn a_shrink_reads_its_region_of_the_frame_and_means_its_lines_too() {
+    // Catches a shrink reading the frame from its top left rather than the region's, a line's stride taken as the
+    // region's width rather than the frame's, and lines shrunk across but never down.
+    let (grey, white, black) = (rgba(90, 90, 90, 0), rgba(255, 255, 255, 0), rgba(0, 0, 0, 0));
+    let frame = [[grey, grey, grey], [grey, white, white], [grey, black, black]].concat().concat();
+
+    let mean = shrunk(&frame, 3, Region { x: 1, y: 1, width: 2, height: 2 }, 1, 1);
+
+    assert!(mean.iter().all(|byte| near(*byte, 188)), "{mean:?}");
 }
 
 #[test]

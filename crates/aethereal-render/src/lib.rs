@@ -47,7 +47,8 @@ pub use host::{Gpu, RendererConfig, mapping, shaders, surface};
 pub use record::{RecordTool, RecordToolConfig};
 pub use rendering::{Release, Renderer, Rendering};
 pub use spec::{
-    Capture, Crop, PassTimes, Pixel, ReadRenderStats, ReadTarget, Record, Recorded, RenderStats, TargetRead, Values,
+    CAPTURE_WAIT_NANOS, Capture, Crop, PassTimes, Pixel, ReadRenderStats, ReadTarget, Record, Recorded, RenderStats,
+    TargetRead, Values,
 };
 #[cfg(feature = "tools")]
 pub use stats_tool::{StatsTool, StatsToolConfig};
