@@ -74,6 +74,21 @@ impl Spine {
         &mut self.holder
     }
 
+    /// The spine with each directory left empty, from the holder up, taken out of the one above it: the nearest
+    /// directory that still holds an entry, or the root, which stays even empty, becomes the holder. A tree holds no
+    /// empty directory but its root, as Git holds none.
+    pub fn pruned(mut self) -> Self {
+        while self.holder.is_empty() {
+            let Some((mut parent, name)) = self.ancestors.pop() else {
+                break;
+            };
+            parent.entries.remove(&name);
+            self.holder = parent;
+        }
+
+        self
+    }
+
     /// Writes the holder as it now is, then each directory above it pointing at the one below, and returns the new
     /// root: every other entry of every directory keeps its reference.
     pub fn rebuild<S: TreeWrite>(self, store: &mut S) -> Result<Ref<Tree>, TreeError<S::Error>> {

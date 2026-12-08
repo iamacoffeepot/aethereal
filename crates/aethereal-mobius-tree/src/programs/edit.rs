@@ -38,7 +38,7 @@ pub enum FileEdit {
         /// Whether every occurrence of `old` is replaced, or its only one.
         replace_all: bool,
     },
-    /// Removes the file.
+    /// Removes the file, and each directory that removal leaves empty, up to the nearest that holds another entry.
     Delete,
 }
 
@@ -66,7 +66,7 @@ impl Program for EditFile {
     const DOC: &'static str = "Edits a file of the tree, by its path from the tree's root: writes it whole as \
                                `Write` (making it, and its directories, when they are absent), replaces text it holds \
                                as `Replace` (the `old` text must occur exactly once unless `replace_all` is set), or \
-                               removes it as `Delete`. Fails when the path is a directory or a symbolic link, or the \
+                               removes it as `Delete` (and each directory that leaves empty). Fails when the path is a directory or a symbolic link, or the \
                                edit cannot be made as asked.";
 
     type Mode = Pure;
