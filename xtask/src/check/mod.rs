@@ -1,8 +1,13 @@
 //! What CI runs, one list for CI and a local run: each of CI's jobs calls `cargo xtask check <job>`, and a bare
 //! `cargo xtask check` runs every job, in order, stopping at the first that fails.
 //!
+//! The format job also fails on an attribute line wider than rustfmt's `max_width`, which rustfmt itself leaves as
+//! written ([`attribute_width`]).
+//!
 //! The test job runs every package's tests, or, given `-p <package>` flags, those packages' alone: a pull request's CI
 //! hands it what `cargo xtask affected` selects, and a push to `main` runs it bare.
+
+mod attribute_width;
 
 use crate::affected::graph::Workspace;
 use crate::cargo;
@@ -12,7 +17,7 @@ use std::collections::BTreeSet;
 /// One of CI's jobs, as the cargo commands it runs.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Job {
-    /// Format: the code is as rustfmt writes it.
+    /// Format: the code is as rustfmt writes it, and no attribute line is wider than its `max_width`.
     Fmt,
     /// Deny: dependencies checked against advisories, licences, bans, and sources (`deny.toml`).
     Deny,
@@ -210,6 +215,9 @@ pub fn run(jobs: &[Job], tests: &Tests) -> Result<(), Failure> {
             let mut invocation = cargo::command();
             invocation.args(step.args).envs(step.env.iter().copied());
             cargo::run(&mut invocation, &format!("check={name}"))?;
+        }
+        if *job == Job::Fmt {
+            attribute_width::check(cargo::root())?;
         }
         eprintln!("passed check={name}");
     }

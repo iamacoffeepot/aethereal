@@ -204,7 +204,8 @@ impl<S> InCycle<S> for Present {}
 #[diagnostic::on_unimplemented(
     message = "the cycle holds `{S}` after `{L}`, out of the shared stages' order",
     label = "a cycle that holds `{S}` after `{L}`",
-    note = "a cycle holds the shared stages `Tick`, `Prepare`, `Render`, and `Present` in that order, and each at most once"
+    note = "a cycle holds the shared stages `Tick`, `Prepare`, `Render`, and `Present` in that order, \
+            and each at most once"
 )]
 pub trait Follows<S, L> {
     /// The last shared stage the cycle has held, once it holds `S`.

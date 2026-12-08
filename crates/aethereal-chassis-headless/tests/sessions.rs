@@ -3387,7 +3387,9 @@ fn report_transcript(entries: &[Numbered]) {
 }
 
 #[test]
-#[ignore = "runs Claude Code in a container on this machine's Docker, on the owner's subscription: run by hand with --ignored, naming the run's directory, the session image, and the credential's file in AETHEREAL_SESSIONS_LIVE_ROOT, _IMAGE, and _CREDENTIAL"]
+#[ignore = "runs Claude Code in a container on this machine's Docker, on the owner's subscription: run by hand with \
+            --ignored, naming the run's directory, the session image, and the credential's file in \
+            AETHEREAL_SESSIONS_LIVE_ROOT, _IMAGE, and _CREDENTIAL"]
 fn a_session_runs_on_the_machines_own_daemon_and_claude() -> Result<(), Unheard> {
     // Catches what a fake cannot: Claude Code reading the lines the hub writes, writing what the hub reads, taking the
     // interrupt, the container made from the settings running at all, and its volumes, which Docker makes root's,

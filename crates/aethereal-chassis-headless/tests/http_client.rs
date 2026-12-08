@@ -46,7 +46,8 @@ enum Pace {
 #[kind(name = "aether.test.http.order")]
 #[allow(
     clippy::large_enum_variant,
-    reason = "a test's order is mail, sent a few times a test, and holds the request it streams inline as mail carries it"
+    reason = "a test's order is mail, sent a few times a test, and holds the request it streams \
+              inline as mail carries it"
 )]
 enum Order {
     /// Open a stream of `follow` on `client`, taking its parts at `pace`.

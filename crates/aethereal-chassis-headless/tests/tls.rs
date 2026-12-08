@@ -146,7 +146,8 @@ impl Drop for Roots {
 #[kind(name = "aether.test.tls.order")]
 #[allow(
     clippy::large_enum_variant,
-    reason = "a test's order is mail, sent a few times a test, and holds the request it streams inline as mail carries it"
+    reason = "a test's order is mail, sent a few times a test, and holds the request it streams \
+              inline as mail carries it"
 )]
 enum Order {
     /// Open a stream of `follow` on `client`, holding back the credit of each part it takes: a reader that has fallen

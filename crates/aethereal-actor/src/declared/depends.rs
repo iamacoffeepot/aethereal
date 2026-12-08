@@ -144,7 +144,8 @@ impl<Me: Actor, L: Rooted, I> DependsOn<L, I> for Me where <Me::Depends as Depen
 #[diagnostic::on_unimplemented(
     message = "`{Me}` reaches `{L}` beneath `{R}`, the root of nothing it depends on",
     label = "`{L}` is reached here at its typed path",
-    note = "an actor's `Depends` names the types it reaches by typed path: add `{L}`, or a type beneath `{R}`, to `{Me}`'s"
+    note = "an actor's `Depends` names the types it reaches by typed path: \
+            add `{L}`, or a type beneath `{R}`, to `{Me}`'s"
 )]
 pub trait RootsHold<Me, L, R, I> {}
 

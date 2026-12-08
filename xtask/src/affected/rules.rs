@@ -31,13 +31,12 @@ const EVERY_EXACT: &[&str] = &[
     "xtask/src/main.rs",
     "xtask/src/args.rs",
     "xtask/src/cargo.rs",
-    "xtask/src/check.rs",
     "xtask/src/failure.rs",
 ];
 
-/// Directories whose every file selects every package, as [`EVERY_EXACT`]'s do: cargo's configuration, nextest's, and
-/// the module that computes the selection.
-const EVERY_PREFIX: &[&str] = &[".cargo/", ".config/", "xtask/src/affected/"];
+/// Directories whose every file selects every package, as [`EVERY_EXACT`]'s do: cargo's configuration, nextest's, the
+/// module that computes the selection, and the one that runs the suite.
+const EVERY_PREFIX: &[&str] = &[".cargo/", ".config/", "xtask/src/affected/", "xtask/src/check/"];
 
 /// Paths that reach no build and no test, so a change to them selects nothing: documents, which CI's own `paths-ignore`
 /// already skips when they are all a pull request changes (`docs/**`, `**.md`), the agents' settings and hooks, and the
@@ -143,7 +142,8 @@ mod tests {
             "xtask/src/main.rs",
             "xtask/src/args.rs",
             "xtask/src/cargo.rs",
-            "xtask/src/check.rs",
+            "xtask/src/check/mod.rs",
+            "xtask/src/check/attribute_width.rs",
             "xtask/src/affected/rules.rs",
         ] {
             assert_eq!(screen(&[path.to_owned()]), Some(path), "{path} selects every package");
