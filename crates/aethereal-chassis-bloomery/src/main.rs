@@ -8,15 +8,18 @@
 //! `place_modules`, or start it by hand with the arguments the hub's `mint_token` answers. `--size 1280x720` sizes its
 //! window, `--mode` shows it so as it opens, and `--title` names it; `--help` lists every flag it reads.
 //!
-//! Its runtime runs embedded in its own process, needing no hub ([`runtime`](aethereal_chassis_bloomery::runtime)): over its
-//! tools, TCP capability, TLS, HTTP, and secrets, then the journal, the program driver, the reactors, the outbound HTTPS
-//! effects, and the effects that list and call Bloomery's own tools and publish to its library. Last of its roots,
-//! [`Boot`](aethereal_chassis_bloomery::runtime::Boot) appends one `Booted` to the journal once the corkboard has
-//! pinned its defaults and the tools have settled, so a reactor answers each launch. Its journal and view snapshots are kept in
-//! Bloomery's per-user data directory (on Linux `$XDG_DATA_HOME/bloomery`), which `--journal.root` and
+//! Its runtime runs embedded in its own process, needing no hub ([`runtime`](aethereal_chassis_bloomery::runtime)): over
+//! its tools, TCP capability, TLS, HTTP, and secrets, then the journal, the WASI root, the Sabi build driver and its
+//! seed, the program driver, the reactors, the outbound HTTPS effects, and the effects that list and call Bloomery's own
+//! tools and publish to its library; its build tools, `request_build` and `build_status`, are among those tools. Last of
+//! its roots, [`Boot`](aethereal_chassis_bloomery::runtime::Boot) appends one `Booted` to the journal once the corkboard
+//! has pinned its defaults and the tools have settled, so a reactor answers each launch. Its journal and view snapshots
+//! are kept in Bloomery's per-user data directory (on Linux `$XDG_DATA_HOME/bloomery`), which `--journal.root` and
 //! `--reactors.view-snapshot-dir` move; its secrets vault is kept only where `--secrets.vault-path` names one, sealed by
-//! the key `--secrets.kek-file` names. Each root's flags are named within its section, as
-//! `--driver.max-wasm-stack-bytes` and `--reactors.max-wasm-stack-bytes` (ADR-0028).
+//! the key `--secrets.kek-file` names. `--sabi.toolchain-dir` names Sabi's toolchain directory, seeding its programs
+//! and base layer into the journal (`--sabi.programs-dir` and `--sabi.sysroot-bundle` name either apart). Each root's
+//! flags are named within its section, as `--driver.max-wasm-stack-bytes` and `--reactors.max-wasm-stack-bytes`
+//! (ADR-0028).
 
 #![recursion_limit = "256"]
 #![allow(clippy::print_stdout, clippy::print_stderr)] // A binary prints how it ended.
@@ -26,13 +29,14 @@ mod native {
     use aethereal_acp::Acp;
     use aethereal_actor::{Prepare, Render, Sleep, Tick};
     use aethereal_bloomery_acp::{AcpSessions, AcpStack};
+    use aethereal_bloomery_build::BuildDriver;
     use aethereal_bloomery_effects::https::HttpsEffects;
     use aethereal_bloomery_effects::library::LibraryEffects;
     use aethereal_bloomery_effects::tools::ToolsEffects;
     use aethereal_bloomery_journal::Journal;
     use aethereal_bloomery_program::Driver;
     use aethereal_bloomery_reactor::Reactors;
-    use aethereal_chassis_bloomery::runtime::{Boot, RuntimeSettings};
+    use aethereal_chassis_bloomery::runtime::{Boot, BuildTools, RuntimeSettings, SabiSeed};
     use aethereal_chassis_bloomery::{Desk, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
     use aethereal_chassis_headless::Exit;
@@ -52,6 +56,7 @@ mod native {
     use aethereal_tls::Tls;
     use aethereal_tools::{LogsTool, Toolbox, Tools};
     use aethereal_ui::CorkBoard;
+    use aethereal_wasi::Wasi;
     use aethereal_window::{InputTool, Mode, ReadClipboard, WindowTool, Windows, WriteClipboard};
     use core::error::Error;
     use core::num::{NonZeroU32, NonZeroUsize};
@@ -118,6 +123,9 @@ mod native {
             .root::<Http>()
             .root::<Secrets>()
             .root_with::<Journal>(runtime.journal)
+            .root_with::<Wasi>(runtime.wasi)
+            .root_with::<BuildDriver>(runtime.build)
+            .root_with::<SabiSeed>(runtime.sabi)
             .root::<Driver>()
             .root_with::<Reactors>(runtime.reactors)
             .root::<HttpsEffects>()
@@ -134,6 +142,7 @@ mod native {
                 (
                     (LibraryTool, LogsTool, InputTool, WindowTool, PaceTool),
                     (CaptureTool, RecordTool, TargetTool, StatsTool),
+                    BuildTools,
                 ),
                 Tools,
             >>()

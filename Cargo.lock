@@ -153,9 +153,14 @@ dependencies = [
 name = "aethereal-bloomery-programs"
 version = "0.1.0"
 dependencies = [
+ "aethereal-bloomery-build",
  "aethereal-bloomery-effects",
+ "aethereal-bloomery-journal",
  "aethereal-bloomery-program",
  "aethereal-bloomery-tree",
+ "aethereal-bloomery-views",
+ "aethereal-data",
+ "aethereal-tools",
  "aethereal-ui",
 ]
 
@@ -205,6 +210,7 @@ dependencies = [
 name = "aethereal-bloomery-views"
 version = "0.1.0"
 dependencies = [
+ "aethereal-bloomery-build",
  "aethereal-bloomery-journal",
  "aethereal-bloomery-llm",
  "aethereal-bloomery-program",
@@ -221,6 +227,7 @@ dependencies = [
  "aethereal-acp",
  "aethereal-actor",
  "aethereal-bloomery-acp",
+ "aethereal-bloomery-build",
  "aethereal-bloomery-effects",
  "aethereal-bloomery-journal",
  "aethereal-bloomery-llm",
@@ -250,7 +257,10 @@ dependencies = [
  "aethereal-tls",
  "aethereal-tools",
  "aethereal-ui",
+ "aethereal-wasi",
  "aethereal-window",
+ "sabi-contracts",
+ "wat",
  "wgpu",
 ]
 

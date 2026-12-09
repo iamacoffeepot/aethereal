@@ -44,6 +44,8 @@ aethereal-window = { path = "../aethereal-window", default-features = false }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 aethereal-acp = { path = "../aethereal-acp" }
 aethereal-bloomery-acp = { path = "../aethereal-bloomery-acp" }
+# The Sabi build's driver, which follows the journal and runs each step through the WASI root (ADR-0071).
+aethereal-bloomery-build = { path = "../aethereal-bloomery-build" }
 aethereal-bloomery-program = { path = "../aethereal-bloomery-program" }
 aethereal-bloomery-programs = { path = "guests/programs", default-features = false }
 aethereal-bloomery-reactors = { path = "guests/reactors", default-features = false }
@@ -65,7 +67,10 @@ aethereal-tcp = { path = "../aethereal-tcp" }
 aethereal-tools = { path = "../aethereal-tools" }
 aethereal-tls = { path = "../aethereal-tls" }
 aethereal-ui = { path = "../aethereal-ui", features = ["board"] }
+aethereal-wasi = { path = "../aethereal-wasi" }
 aethereal-window = { path = "../aethereal-window", features = ["tools"] }
+# The framing of Sabi's artifacts, which a seed reads its toolchain directory and sysroot bundle in (ADR-0071).
+sabi-contracts = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 aethereal-chassis-headless = { path = "../aethereal-chassis-headless", features = ["harness"] }
@@ -73,6 +78,8 @@ aethereal-chassis-headless = { path = "../aethereal-chassis-headless", features 
 aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", features = ["memory"] }
 aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl", "noop"] }
+# The build's tests write their stand-in Sabi programs as text (ADR-0071).
+wat = "1"
 
 [lints]
 workspace = true

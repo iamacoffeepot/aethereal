@@ -1,0 +1,464 @@
+//! [`SabiSeed`]: the root that lays Sabi's toolchain and a base layer of prebuilt crates down in the journal as a
+//! launch begins, and points [`SABI_TOOLCHAIN`] and [`BASE_LAYER`] at them, so a build requested without naming either
+//! is built with them (ADR-0071).
+//!
+//! Seeding is idempotent: what it lays down is content-addressed, so the same files come to the same toolchain and base
+//! layer, and a launch whose heads already point at them appends nothing. Seeding new files keeps each blob the
+//! journal does not hold yet, and moves the heads.
+//!
+//! ```text
+//! SabiSeed ─ PrepareSabiSeed ─> compute ─> SabiSeed ─ ReadEntries ─> Journal   (heads already in place: done)
+//!                                                   ─ Stage × blobs, Append { toolchain, base, head moves } ─> Journal
+//! ```
+
+mod source;
+#[cfg(test)]
+pub(super) mod tests;
+
+pub use source::{
+    BaseSource, LaidBase, Programs, ProgramsFile, SeedSource, Seeded, SysrootBundle, ToolchainSource, lay_base, load,
+    seeded,
+};
+
+use aethereal_actor::{Answered, Beginning, Bytes, Fault, Job, Level, Runner, Running, Top, Turn, actor, path};
+use aethereal_bloomery_build::{BaseLayer, SabiToolchain};
+use aethereal_bloomery_journal::{
+    Append, Appended, EntriesRead, Entry, HeadMoved, Journal, ReadEntries, Ref, Seq, Stage as Keep, StagePayload,
+    Staged,
+};
+use aethereal_bloomery_views::{BASE_LAYER, SABI_TOOLCHAIN};
+use aethereal_data::{Bound, Budget, Kind, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
+
+/// How many entries each page of the log read while checking the heads holds.
+const PAGE_ENTRIES: u32 = 256;
+
+/// The most blobs kept in the journal at once while seeding.
+const MOST_KEEPING_IN_FLIGHT: u32 = 16;
+
+/// The target triple a base layer is compiled for unless `--sabi.triple` names another.
+const DEFAULT_TRIPLE: &str = "wasm32-unknown-unknown";
+
+/// The section `sabi`: where Sabi's toolchain and the base layer are seeded from. Each is empty unless given, and
+/// nothing is seeded when every source is.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.sabi_seed.settings")]
+#[settings]
+pub struct SabiSeedSettings {
+    /// Sabi's toolchain directory: its `programs` file and `store/`. Seeds the toolchain unless `programs_dir` names
+    /// one, and the base layer from its `libraries=` set unless `sysroot_bundle` names one.
+    #[flag]
+    pub toolchain_dir: String,
+    /// A directory holding `analyse.wasm`, `emit.wasm`, and `link.wasm`: the toolchain, raw.
+    #[flag]
+    pub programs_dir: String,
+    /// A `WRB1` sysroot bundle, unpacked: the base layer.
+    #[flag]
+    pub sysroot_bundle: String,
+    /// The target triple the base layer was compiled for.
+    #[flag]
+    pub triple: String,
+}
+
+impl Default for SabiSeedSettings {
+    fn default() -> Self {
+        Self {
+            toolchain_dir: String::new(),
+            programs_dir: String::new(),
+            sysroot_bundle: String::new(),
+            triple: String::from(DEFAULT_TRIPLE),
+        }
+    }
+}
+
+impl SabiSeedSettings {
+    /// What the settings seed: none when they name no source.
+    #[must_use]
+    pub fn source(&self) -> Option<SeedSource> {
+        let toolchain = if !self.programs_dir.is_empty() {
+            Some(ToolchainSource::Programs(Str::copy_str(&self.programs_dir)))
+        } else if !self.toolchain_dir.is_empty() {
+            Some(ToolchainSource::Sabi(Str::copy_str(&self.toolchain_dir)))
+        } else {
+            None
+        };
+        let base = if !self.sysroot_bundle.is_empty() {
+            Some(BaseSource::Bundle(Str::copy_str(&self.sysroot_bundle)))
+        } else if !self.toolchain_dir.is_empty() {
+            Some(BaseSource::Sabi(Str::copy_str(&self.toolchain_dir)))
+        } else {
+            None
+        };
+        let has_source = toolchain.is_some() || base.is_some();
+
+        has_source.then(|| SeedSource { toolchain, base, triple: Str::copy_str(&self.triple) })
+    }
+}
+
+/// What [`SabiSeed`] begins with: what to seed, if anything.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.sabi_seed.config")]
+pub struct SabiSeedConfig {
+    /// What to seed; none when nothing is.
+    pub source: Option<SeedSource>,
+}
+
+/// A seed laid out, its blobs in the engine's store: what is kept in the journal, and what its heads move to.
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.sabi_seed.laid")]
+pub struct Laid {
+    /// Each raw blob to keep before the batch.
+    pub blobs: Vec<Bytes>,
+    /// The packed batch of the toolchain, the base layer, and the moves of their heads.
+    pub batch: Bytes,
+    /// The toolchain it seeds, when it seeds one.
+    pub toolchain: Option<Ref<SabiToolchain>>,
+    /// The base layer it seeds, when it seeds one.
+    pub base: Option<Ref<BaseLayer>>,
+}
+
+/// Reads and lays out a seed from the disk, on the compute runner.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.sabi_seed.prepare")]
+pub struct PrepareSabiSeed {
+    /// What to seed.
+    pub source: SeedSource,
+}
+
+/// What [`PrepareSabiSeed`] came to.
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.sabi_seed.prepared")]
+pub enum SabiSeedPrepared {
+    /// Laid out.
+    Ready(Laid),
+    /// A file did not read, or did not read as its layout.
+    Failed {
+        /// Why.
+        detail: Str,
+    },
+}
+
+impl Job for PrepareSabiSeed {
+    type Done = SabiSeedPrepared;
+    const RUNNER: Runner = Runner::Compute;
+
+    async fn run(self, job: &mut Running) -> Result<SabiSeedPrepared, Fault> {
+        let Seeded { blobs, batch, toolchain, base } = match load(&self.source) {
+            Ok(seeded) => seeded,
+            Err(detail) => return Ok(SabiSeedPrepared::Failed { detail }),
+        };
+        let batch = match to_bytes(&batch) {
+            Ok(bytes) => job.put(bytes),
+            Err(error) => return Ok(SabiSeedPrepared::Failed { detail: text!("the seed's batch packs: {error}") }),
+        };
+        let blobs = blobs.into_iter().map(|blob| job.put(blob)).collect();
+
+        Ok(SabiSeedPrepared::Ready(Laid { blobs, batch, toolchain, base }))
+    }
+}
+
+/// How a launch's seeding ended.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.sabi_seed.outcome")]
+pub enum SeedOutcome {
+    /// No source was given.
+    Unconfigured,
+    /// The heads already pointed at what the source lays down: nothing was appended.
+    InPlace,
+    /// The seed was appended, its first entry here.
+    Seeded {
+        /// The position of the first head move.
+        first: Seq,
+    },
+    /// The seed was not laid down.
+    Failed {
+        /// Why.
+        detail: Str,
+    },
+}
+
+/// Where [`SabiSeed`] stands.
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.sabi_seed.stage")]
+pub enum SeedStage {
+    /// The seed is read and laid out on the compute runner.
+    Preparing,
+    /// The log is read from `since` for where the heads point: each is current when it points at what the seed lays
+    /// down, or the seed lays none of its kind.
+    Checking {
+        /// The seed.
+        laid: Laid,
+        /// The last entry read.
+        since: Seq,
+        /// Whether [`SABI_TOOLCHAIN`] points at the seed's toolchain.
+        toolchain_current: bool,
+        /// Whether [`BASE_LAYER`] points at the seed's base layer.
+        base_current: bool,
+    },
+    /// The seed's blobs are kept, a bounded number at once, before its batch is appended at `head`.
+    Keeping {
+        /// The seed, its blobs those not yet asked to be kept.
+        laid: Laid,
+        /// The log's head the batch is appended against.
+        head: Seq,
+        /// How many keeps are out.
+        in_flight: u32,
+    },
+    /// The seed's batch is appended.
+    Appending {
+        /// The seed.
+        laid: Laid,
+    },
+    /// Nothing more is done this launch.
+    Done(SeedOutcome),
+}
+
+/// What the seed keeps for a page of the log it asked for: nothing, as it asks one at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.sabi_seed.paging")]
+pub struct Paging;
+
+/// What the seed keeps for a blob it asked the journal to keep: nothing, as it counts them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.sabi_seed.keeping")]
+pub struct Keeping;
+
+/// What the seed keeps for its append: nothing, as it has one out at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.sabi_seed.appending")]
+pub struct Appending;
+
+/// What the seed keeps for its preparation: nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.sabi_seed.preparing")]
+pub struct Preparing;
+
+/// Seeds Sabi's toolchain and a base layer in the journal as a launch begins, when `--sabi.…` names where from.
+#[derive(Debug, Bound)]
+#[kind(name = "bloomery.sabi_seed")]
+pub struct SabiSeed {
+    stage: SeedStage,
+}
+
+impl SabiSeed {
+    /// Where it stands.
+    #[must_use]
+    pub const fn stage(&self) -> &SeedStage {
+        &self.stage
+    }
+}
+
+/// It stands up on every host that lists the journal before it.
+impl<H: Host> Bootstrap<H> for SabiSeed {
+    const SECTION: &'static str = "sabi";
+    type Settings = SabiSeedSettings;
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap(settings: SabiSeedSettings, (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
+        cx.begin(&(), SabiSeedConfig { source: settings.source() })?;
+
+        Ok(())
+    }
+}
+
+#[actor(parent = Top, depends(Journal))]
+impl SabiSeed {
+    /// Reads and lays out the seed when one is named.
+    fn begin(config: SabiSeedConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let Some(source) = config.source else {
+            return Ok(Self { stage: SeedStage::Done(SeedOutcome::Unconfigured) });
+        };
+        turn.run(&PrepareSabiSeed { source }, &Preparing)?;
+
+        Ok(Self { stage: SeedStage::Preparing })
+    }
+
+    /// The seed, laid out: the log is read for where its heads point.
+    #[answer]
+    fn prepared(
+        &mut self,
+        (answered, Preparing): (Answered<SabiSeedPrepared>, Preparing),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if self.stage != SeedStage::Preparing {
+            return Ok(());
+        }
+        let laid = match answered {
+            Answered::Yes(SabiSeedPrepared::Ready(laid)) => laid,
+            Answered::Yes(SabiSeedPrepared::Failed { detail }) => {
+                self.fail(detail, turn);
+                return Ok(());
+            }
+            Answered::No(why) => {
+                self.fail(text!("the seed was not prepared: {why:?}"), turn);
+                return Ok(());
+            }
+        };
+
+        self.check(laid, turn)
+    }
+
+    /// A page of the log: each head move of the seed's heads read, then the next page, or the seed kept or left.
+    #[answer]
+    fn paged(
+        &mut self,
+        (answered, Paging): (Answered<EntriesRead>, Paging),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if !matches!(self.stage, SeedStage::Checking { .. }) {
+            return Ok(());
+        }
+        let (entries, head) = match answered {
+            Answered::Yes(EntriesRead::Read { entries, head }) => (entries, head),
+            Answered::Yes(EntriesRead::Failed) => {
+                self.fail(text!("the journal did not read its log"), turn);
+                return Ok(());
+            }
+            Answered::No(why) => {
+                self.fail(text!("the journal did not answer a read: {why:?}"), turn);
+                return Ok(());
+            }
+        };
+        let bytes = turn.read(&entries);
+        let page = match from_bytes::<Vec<Entry>>(bytes, &mut Budget::new(bytes.len().saturating_mul(4).max(65_536))) {
+            Ok(page) => page,
+            Err(error) => {
+                self.fail(text!("a page of the log does not read: {error}"), turn);
+                return Ok(());
+            }
+        };
+        let SeedStage::Checking { laid, since, toolchain_current, base_current } = &mut self.stage else {
+            return Ok(());
+        };
+        for moved in page.iter().filter_map(head_move) {
+            if moved.symbol == SABI_TOOLCHAIN.symbol()
+                && let Some(toolchain) = laid.toolchain
+            {
+                *toolchain_current = moved.to.typed::<SabiToolchain>() == Some(toolchain);
+            } else if moved.symbol == BASE_LAYER.symbol()
+                && let Some(base) = laid.base
+            {
+                *base_current = moved.to.typed::<BaseLayer>() == Some(base);
+            }
+        }
+        let read_to = page.last().map_or(*since, |entry| entry.seq);
+
+        if read_to < head {
+            *since = read_to;
+            turn.to(path::<Journal>(())).ask(&ReadEntries { since: read_to, limit: PAGE_ENTRIES }, &Paging)?;
+            return Ok(());
+        }
+
+        let is_in_place = *toolchain_current && *base_current;
+        let laid = laid.clone();
+
+        if is_in_place {
+            turn.log(Level::Info, "sabi seed already in place");
+            self.stage = SeedStage::Done(SeedOutcome::InPlace);
+            return Ok(());
+        }
+
+        self.stage = SeedStage::Keeping { laid, head, in_flight: 0 };
+        self.keep_next(turn)
+    }
+
+    /// A blob was kept, or not.
+    #[answer]
+    fn kept(
+        &mut self,
+        (answered, Keeping): (Answered<Staged>, Keeping),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let SeedStage::Keeping { in_flight, .. } = &mut self.stage else {
+            return Ok(());
+        };
+        *in_flight = in_flight.saturating_sub(1);
+        match answered {
+            Answered::Yes(Staged::Stored { .. }) => self.keep_next(turn),
+            other => {
+                self.fail(text!("a blob of the seed was not kept: {other:?}"), turn);
+                Ok(())
+            }
+        }
+    }
+
+    /// The seed's append: done once committed, checked again when the log moved on, and failed when refused.
+    #[answer]
+    fn appended(
+        &mut self,
+        (answered, Appending): (Answered<Appended>, Appending),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let SeedStage::Appending { laid } = &self.stage else {
+            return Ok(());
+        };
+        match answered {
+            Answered::Yes(Appended::Committed { first, .. }) => {
+                turn.log(Level::Info, format_args!("sabi seed appended seq={first:?}"));
+                self.stage = SeedStage::Done(SeedOutcome::Seeded { first });
+                Ok(())
+            }
+            // Another writer moved the log: the heads are read again, as it may have moved them.
+            Answered::Yes(Appended::HeadMoved { .. }) => {
+                let laid = laid.clone();
+                self.check(laid, turn)
+            }
+            refused => {
+                self.fail(text!("the seed was not appended: {refused:?}"), turn);
+                Ok(())
+            }
+        }
+    }
+}
+
+impl SabiSeed {
+    /// Reads the log from its first entry for where the seed's heads point.
+    fn check(&mut self, laid: Laid, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.to(path::<Journal>(())).ask(&ReadEntries { since: Seq::ZERO, limit: PAGE_ENTRIES }, &Paging)?;
+        let toolchain_current = laid.toolchain.is_none();
+        let base_current = laid.base.is_none();
+        self.stage = SeedStage::Checking { laid, since: Seq::ZERO, toolchain_current, base_current };
+
+        Ok(())
+    }
+
+    /// Asks the journal to keep blobs of the seed up to [`MOST_KEEPING_IN_FLIGHT`] at once, and appends its batch once
+    /// every one is kept.
+    fn keep_next(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let SeedStage::Keeping { laid, head, in_flight } = &mut self.stage else {
+            return Ok(());
+        };
+        while *in_flight < MOST_KEEPING_IN_FLIGHT {
+            let Some(blob) = laid.blobs.pop() else {
+                break;
+            };
+            turn.to(path::<Journal>(())).ask(&Keep { payload: StagePayload::Bytes(blob) }, &Keeping)?;
+            *in_flight += 1;
+        }
+        let is_kept = *in_flight == 0 && laid.blobs.is_empty();
+
+        if is_kept {
+            turn.to(path::<Journal>(())).ask(&Append { expect_head: *head, batch: laid.batch.clone() }, &Appending)?;
+            let laid = laid.clone();
+            self.stage = SeedStage::Appending { laid };
+        }
+
+        Ok(())
+    }
+
+    /// Ends the launch's seeding as failed, saying why.
+    fn fail(&mut self, detail: Str, turn: &mut Turn<'_, Self>) {
+        turn.log(Level::Error, format_args!("sabi seed failed: {detail}"));
+        self.stage = SeedStage::Done(SeedOutcome::Failed { detail });
+    }
+}
+
+/// The head move `entry` records, when it is one.
+fn head_move(entry: &Entry) -> Option<HeadMoved> {
+    if entry.kind_key != HeadMoved::KEY {
+        return None;
+    }
+
+    from_bytes::<HeadMoved>(&entry.payload, &mut Budget::new(size_of::<HeadMoved>())).ok()
+}
