@@ -1,0 +1,35 @@
+[package]
+name = "aethereal-bloomery-backdrop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Bloomery's back layer, VoidBackdrop: a GPU typographic ocean over a warm washi ground, a hot-reloadable WASM guest of its own (ADR-0054, ADR-0071)"
+
+[lib]
+# A cdylib for the module it bundles and Bloomery's live build links, and an rlib so Bloomery names its types.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Compiles and embeds the backdrop as a WASM guest module of its own (`DefaultPin` for `VoidBackdrop`), apart from the
+# desk's, so editing one never rebuilds the other (ADR-0054, ADR-0071).
+bundled = []
+
+[build-dependencies]
+aethereal-guest-build = { path = "../../../aethereal-guest-build" }
+
+# Guest-compatible dependencies alone: the renderer and the window without their host sides, so the guest links no
+# GPU, no substrate, and nothing of the desk.
+[dependencies]
+aethereal-actor = { path = "../../../aethereal-actor", features = ["guest"] }
+aethereal-data = { path = "../../../aethereal-data" }
+aethereal-lattice = { path = "../../../aethereal-lattice" }
+aethereal-render = { path = "../../../aethereal-render", default-features = false }
+aethereal-ui = { path = "../../../aethereal-ui" }
+
+[dev-dependencies]
+aethereal-math = { path = "../../../aethereal-math" }
+aethereal-render = { path = "../../../aethereal-render", default-features = false, features = ["testing"] }
+
+[lints]
+workspace = true

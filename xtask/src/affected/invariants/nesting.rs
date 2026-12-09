@@ -31,8 +31,9 @@ fn a_change_that_rebuilds_a_nested_member_selects_what_its_enclosing_member_s_ch
             let Ok(query) = members.graph().query_forward(iter::once(inner.id())) else {
                 panic!("the graph answers what {} depends on", inner.name());
             };
+            // A dependency's dev-dependencies build its tests, never what depends on it.
             let built_from: Vec<PackageMetadata<'_>> = query
-                .resolve()
+                .resolve_with_fn(|_, link| !link.dev_only())
                 .packages(DependencyDirection::Forward)
                 .filter(|package| package.in_workspace() && package.id() != inner.id())
                 .collect();

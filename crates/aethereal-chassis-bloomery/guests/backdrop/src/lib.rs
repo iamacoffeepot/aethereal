@@ -5,6 +5,12 @@
 //! `Rgba16Float` field texture. Stage 2 (`MAPPER_WGSL`) draws one fullscreen quad (2 triangles) in the window's
 //! `Interface` pass, mapping that field texture onto `IBM Plex Mono` MSDF typography packed via the renderer's
 //! generalized [`CreateGlyphAtlas`] with variable optical stroke weight and perceptually uniform sRGB ink blending.
+//!
+//! It is a guest module of its own, apart from the desk's, so an edit to it rebuilds and reloads it alone (ADR-0054,
+//! ADR-0071). A backdrop moved onto new code made from another [`RECIPE`] releases the pipeline its old code made and
+//! makes it again, so an edited shader is drawn as soon as the backdrop moves.
+
+#![forbid(unsafe_code)]
 
 use core::fmt::Debug;
 
@@ -15,12 +21,13 @@ mod tests;
 use aethereal_actor::{
     Answered, Beginning, Fault, Level, Portability, Portable, TakeOverError, Tick, Turn, Upgrade, Upgrades, actor, path,
 };
-use aethereal_data::{Bound, Plain, Str};
+use aethereal_data::{Bound, Fnv, Plain, Str};
 use aethereal_lattice::palette::{Opacity, Palette, Surface, Theme};
-use aethereal_render::Renderer;
 use aethereal_render::draw_list::{DrawList, Entry, Pointer};
 use aethereal_render::effect::{CreateEffect, Effected};
-use aethereal_render::frame::{CreateFrame, Does, Ends, Frame, Framed, PassSpec, Scale, ShapeOf, Shaped, Size, Target};
+use aethereal_render::frame::{
+    CreateFrame, Does, Ends, Frame, FrameId, Framed, PassSpec, Scale, ShapeOf, Shaped, Size, Target,
+};
 use aethereal_render::mesh::{Attribute, CreateMesh, MeshId, Meshed, VertexFormat, VertexLayout};
 use aethereal_render::pass::{Interface, Pass};
 use aethereal_render::placement::{Bind, Drawn, Filter, Join, Place, Placed, PlacementId, Resource, Sampling, Wrap};
@@ -35,17 +42,40 @@ use aethereal_render::text::{
 };
 use aethereal_render::texture::{CreateTexture, TextureFormat, TextureId, Textured};
 use aethereal_render::uniforms::{CreateUniforms, Uniformed, UniformsId, WriteUniforms};
+use aethereal_render::{Release, Renderer};
 use aethereal_ui::{PinConfig, Resize, Unpin, Viewport};
 use shaders::{
-    FIELD_WGSL, GLYPH_SLOT_BYTES, MAPPER_WGSL, PARAMS_BYTES, WORD_BANK_HEIGHT, WORD_BANK_WIDTH, word_bank_pixels,
+    FIELD_WGSL, GLYPH_SLOT_BYTES, MAPPER_WGSL, PARAMS_BYTES, WORD_BANK_HEIGHT, WORD_BANK_ROWS, WORD_BANK_WIDTH,
+    word_bank_pixels,
 };
+
+#[cfg(aethereal_guest)]
+aethereal_actor::guest!(VoidBackdrop);
+
+/// What the backdrop's pipeline is made from, folded: both stages' WGSL, the word bank, the characters of its glyph
+/// atlas, and the layouts of its uniform block and glyph slots. A backdrop finds its pipeline made from another as it
+/// moves onto code that changed any of them, and makes it again.
+pub const RECIPE: u64 = Fnv::new()
+    .bytes(FIELD_WGSL.as_bytes())
+    .bytes(MAPPER_WGSL.as_bytes())
+    .bytes(WORD_BANK_ROWS.as_bytes())
+    .bytes(&WORD_BANK_WIDTH.to_le_bytes())
+    .bytes(&WORD_BANK_HEIGHT.to_le_bytes())
+    .bytes(&PARAMS_BYTES.to_le_bytes())
+    .bytes(&GLYPH_SLOT_BYTES.to_le_bytes())
+    .bytes(&[FIRST_GLYPH, LAST_GLYPH])
+    .finish();
+
+/// The first and last printable ASCII characters requested from [`CreateGlyphAtlas`].
+const FIRST_GLYPH: u8 = 32;
+const LAST_GLYPH: u8 = 126;
 
 /// Monospace cell width divided by cell height (`0.54`, matching `MAPPER_WGSL`).
 const CELL_ASPECT: f32 = 0.54;
 
 /// Printable ASCII characters (`32..=126`) requested from [`CreateGlyphAtlas`].
 fn printable_ascii() -> String {
-    (32u8..=126u8).map(char::from).collect()
+    (FIRST_GLYPH..=LAST_GLYPH).map(char::from).collect()
 }
 
 /// The pass inside Stage 1's offscreen field frame.
@@ -127,63 +157,103 @@ pub struct Nothing;
 #[derive(Plain)]
 #[kind(name = "bloomery.void_make_stage")]
 pub enum MakeStage {
-    FieldEffect {
-        interface_shape: Shape,
-    },
-    Uniforms {
-        interface_shape: Shape,
-        field_program: ProgramId,
-    },
-    FieldFrame {
-        interface_shape: Shape,
-        uniforms: UniformsId,
-    },
-    QuadMesh {
-        interface_shape: Shape,
-        uniforms: UniformsId,
-        field_texture: TextureId,
-    },
-    MapperProgram {
-        uniforms: UniformsId,
-        field_texture: TextureId,
-        mesh: MeshId,
-    },
-    GlyphAtlas {
-        uniforms: UniformsId,
-        field_texture: TextureId,
-        mesh: MeshId,
-        mapper_program: ProgramId,
-    },
-    GlyphSlots {
-        uniforms: UniformsId,
-        field_texture: TextureId,
-        mesh: MeshId,
-        mapper_program: ProgramId,
-        glyph_atlas: TextureId,
-    },
-    WordBank {
-        uniforms: UniformsId,
-        field_texture: TextureId,
-        mesh: MeshId,
-        mapper_program: ProgramId,
-        glyph_atlas: TextureId,
-        glyph_slots: StorageId,
-    },
-    Placement {
-        uniforms: UniformsId,
-    },
+    FieldEffect { interface_shape: Shape },
+    Uniforms { interface_shape: Shape, field_program: ProgramId },
+    FieldFrame { interface_shape: Shape, field_program: ProgramId, uniforms: UniformsId },
+    QuadMesh { interface_shape: Shape, field: Field },
+    MapperProgram { field: Field, mesh: MeshId },
+    GlyphAtlas { field: Field, mesh: MeshId, mapper_program: ProgramId },
+    GlyphSlots { field: Field, mesh: MeshId, mapper_program: ProgramId, glyph_atlas: TextureId },
+    WordBank { field: Field, mesh: MeshId, mapper_program: ProgramId, glyph_atlas: TextureId, glyph_slots: StorageId },
+    Placement { field: Field, mapper: Mapper },
 }
 
-/// Live GPU pipeline state of [`VoidBackdrop`].
+/// What Stage 1 is made of: its effect, the uniform block both stages read, and the quarter-resolution frame it draws
+/// into, whose texture Stage 2 samples.
+#[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
+#[kind(name = "bloomery.void_field")]
+pub struct Field {
+    pub program: ProgramId,
+    pub uniforms: UniformsId,
+    pub frame: FrameId,
+    pub texture: TextureId,
+}
+
+/// What Stage 2 is made of, beside its placement: its quad, its program, and what it samples.
+#[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
+#[kind(name = "bloomery.void_mapper")]
+pub struct Mapper {
+    pub mesh: MeshId,
+    pub program: ProgramId,
+    pub glyph_atlas: TextureId,
+    pub glyph_slots: StorageId,
+    pub word_bank: TextureId,
+}
+
+/// Everything the backdrop's pipeline made, each of which it releases before it makes the pipeline again.
+#[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
+#[kind(name = "bloomery.void_made")]
+pub struct Made {
+    pub field: Field,
+    pub mapper: Mapper,
+    pub placement: PlacementId,
+}
+
+impl Made {
+    /// The releases of everything made, the placement first, so nothing is drawn with what is already let go: the
+    /// field's frame takes its texture with it.
+    #[must_use]
+    pub const fn releases(&self) -> [Release; 9] {
+        let Self { field, mapper, placement } = *self;
+        [
+            Release::Placement(placement),
+            Release::Frame(field.frame),
+            Release::Program(mapper.program),
+            Release::Program(field.program),
+            Release::Uniforms(field.uniforms),
+            Release::Mesh(mapper.mesh),
+            Release::Texture(mapper.glyph_atlas),
+            Release::Storage(mapper.glyph_slots),
+            Release::Texture(mapper.word_bank),
+        ]
+    }
+}
+
+/// Live GPU pipeline state of [`VoidBackdrop`], each case naming the [`RECIPE`] it was made from.
 #[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
 #[kind(name = "bloomery.void_pipeline")]
 pub enum Pipeline {
     /// Setup asks are still in flight.
-    Making,
+    Making { recipe: u64 },
     /// Both Stage 1 and Stage 2 are active and listed on `Interface`.
-    Ready { uniforms: UniformsId, placement: PlacementId },
+    Ready { recipe: u64, made: Made },
     /// A renderer setup step was refused and logged; draws nothing.
-    Unmade,
+    Unmade { recipe: u64 },
+    /// Made by code whose pipeline state this code cannot read: made again, and what the old code made is left to the
+    /// renderer until the backdrop ends, as nothing names it.
+    Unread,
+}
+
+impl Pipeline {
+    /// Whether it is to be made again by code made from `recipe`: once made, or refused, from another, or unread. One
+    /// still making waits for its last step, and is made again from there.
+    #[must_use]
+    pub const fn is_stale(&self, recipe: u64) -> bool {
+        match *self {
+            Self::Making { .. } => false,
+            Self::Ready { recipe: made, .. } | Self::Unmade { recipe: made } => made != recipe,
+            Self::Unread => true,
+        }
+    }
+
+    /// What making it again releases first: everything a ready pipeline made.
+    #[must_use]
+    pub fn releases(&self) -> Vec<Release> {
+        match self {
+            Self::Ready { made, .. } => made.releases().to_vec(),
+            Self::Making { .. } | Self::Unmade { .. } | Self::Unread => Vec::new(),
+        }
+    }
 }
 
 /// The back-layer screen filling the window with Bloomery's GPU typographic Ukiyo-e ocean swells.
@@ -218,6 +288,12 @@ impl VoidBackdrop {
         matches!(self.pipeline, Pipeline::Ready { .. })
     }
 
+    /// Where its GPU pipeline stands.
+    #[must_use]
+    pub const fn pipeline(&self) -> Pipeline {
+        self.pipeline
+    }
+
     /// Current style configuration.
     #[must_use]
     pub const fn style(&self) -> BackdropStyle {
@@ -231,9 +307,10 @@ impl VoidBackdrop {
 
     /// Writes current uniforms to the renderer once the pipeline is ready.
     fn write_uniforms(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Pipeline::Ready { uniforms, .. } = self.pipeline else {
+        let Pipeline::Ready { made, .. } = self.pipeline else {
             return Ok(());
         };
+        let uniforms = made.field.uniforms;
         if let Ok(bytes) = turn.put(self.uniform_bytes()) {
             turn.to(path::<Renderer>(())).send(&WriteUniforms { uniforms, first: 0, bytes })?;
         }
@@ -241,9 +318,32 @@ impl VoidBackdrop {
         Ok(())
     }
 
+    /// Starts making the pipeline from this code's [`RECIPE`], against `frame`'s `Interface` pass.
+    fn make(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.pipeline = Pipeline::Making { recipe: RECIPE };
+        turn.to(path::<Renderer>(())).ask(&ShapeOf::pass::<Interface>(self.frame), &Nothing)?;
+
+        Ok(())
+    }
+
+    /// Makes the pipeline again: what it made is taken off the draw list and released, then made anew from this
+    /// code's recipe.
+    fn remake(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let releases = self.pipeline.releases();
+        if !releases.is_empty() {
+            turn.to(path::<Renderer>(())).send(&DrawList { entries: Vec::new() })?;
+        }
+        for release in &releases {
+            turn.to(path::<Renderer>(())).send(release)?;
+        }
+        turn.log(Level::Info, format_args!("void backdrop moved onto another recipe; remaking its pipeline"));
+
+        self.make(turn)
+    }
+
     /// Marks the pipeline unmade and logs why.
     fn fail(&mut self, step: &str, detail: &impl Debug, turn: &mut Turn<'_, Self>) {
-        self.pipeline = Pipeline::Unmade;
+        self.pipeline = Pipeline::Unmade { recipe: RECIPE };
         turn.log(Level::Error, format_args!("void backdrop {step} refused: {detail:?}"));
     }
 }
@@ -252,7 +352,7 @@ impl VoidBackdrop {
 impl aethereal_ui::DefaultPin for VoidBackdrop {
     const PIN: aethereal_ui::PinName = aethereal_ui::PinName::new("void");
     const LAYER: aethereal_ui::PinLayer = aethereal_ui::PinLayer::Back;
-    const WASM: &'static [u8] = include_bytes!(env!("AETHEREAL_BLOOMERY_WASM"));
+    const WASM: &'static [u8] = include_bytes!(env!("AETHEREAL_BLOOMERY_BACKDROP_WASM"));
 }
 
 #[actor(parent = aethereal_actor::Anywhere, key = u64, depends(Renderer))]
@@ -269,14 +369,20 @@ impl VoidBackdrop {
             style: BackdropStyle::default(),
             range_per_cell: 0.14,
             elapsed_nanos: 0,
-            pipeline: Pipeline::Making,
+            pipeline: Pipeline::Making { recipe: RECIPE },
         })
     }
 
-    /// Advances smooth ocean swell time and updates the 48-byte GPU uniform block.
+    /// Advances smooth ocean swell time and updates the 48-byte GPU uniform block, first making the pipeline again
+    /// when this code is made from another recipe than it was: a move onto new code keeps a state of the same layout as
+    /// it is, so the first tick on the new code is where the backdrop finds it moved.
     #[on]
     fn tick(&mut self, tick: Tick, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.elapsed_nanos = tick.elapsed_nanos;
+        if self.pipeline.is_stale(RECIPE) {
+            return self.remake(turn);
+        }
+
         self.write_uniforms(turn)
     }
 
@@ -384,7 +490,8 @@ impl VoidBackdrop {
         };
         let field_frame =
             CreateFrame { ends, targets: Vec::new(), passes: vec![PassSpec::of::<VoidFieldPass>(field_pass)] };
-        turn.to(path::<Renderer>(())).ask(&field_frame, &MakeStage::FieldFrame { interface_shape, uniforms })?;
+        let next = MakeStage::FieldFrame { interface_shape, field_program, uniforms };
+        turn.to(path::<Renderer>(())).ask(&field_frame, &next)?;
 
         Ok(())
     }
@@ -395,18 +502,19 @@ impl VoidBackdrop {
         (answered, stage): (Answered<Framed>, MakeStage),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Answered::Yes(Framed::Texture { texture: field_texture, .. }) = answered else {
+        let Answered::Yes(Framed::Texture { frame, texture }) = answered else {
             self.fail("field frame", &answered, turn);
             return Ok(());
         };
-        let MakeStage::FieldFrame { interface_shape, uniforms } = stage else {
+        let MakeStage::FieldFrame { interface_shape, field_program, uniforms } = stage else {
             return Ok(());
         };
+        let field = Field { program: field_program, uniforms, frame, texture };
         let Some(quad) = fullscreen_quad(turn) else {
             self.fail("quad mesh", &"unstored", turn);
             return Ok(());
         };
-        let next = MakeStage::QuadMesh { interface_shape, uniforms, field_texture };
+        let next = MakeStage::QuadMesh { interface_shape, field };
         turn.to(path::<Renderer>(())).ask(&quad, &next)?;
 
         Ok(())
@@ -422,7 +530,7 @@ impl VoidBackdrop {
             self.fail("quad mesh", &answered, turn);
             return Ok(());
         };
-        let MakeStage::QuadMesh { interface_shape, uniforms, field_texture } = stage else {
+        let MakeStage::QuadMesh { interface_shape, field } = stage else {
             return Ok(());
         };
         let Ok(wgsl) = turn.put(Vec::from(MAPPER_WGSL)) else {
@@ -453,7 +561,7 @@ impl VoidBackdrop {
             state: Fixed { blend: Blend::Opaque, depth: Depth::Off, cull: Cull::None, coverage: Coverage::Off },
             shape: interface_shape,
         };
-        let next = MakeStage::MapperProgram { uniforms, field_texture, mesh };
+        let next = MakeStage::MapperProgram { field, mesh };
         turn.to(path::<Renderer>(())).ask(&mapper, &next)?;
 
         Ok(())
@@ -469,7 +577,7 @@ impl VoidBackdrop {
             self.fail("mapper program", &answered, turn);
             return Ok(());
         };
-        let MakeStage::MapperProgram { uniforms, field_texture, mesh } = stage else {
+        let MakeStage::MapperProgram { field, mesh } = stage else {
             return Ok(());
         };
         let Ok(chars) = turn.put_utf8_owned(printable_ascii()) else {
@@ -477,7 +585,7 @@ impl VoidBackdrop {
             return Ok(());
         };
         let mono_face = Face { font: Font::Mono, weight: Weight::Regular, slant: Slant::Upright };
-        let next = MakeStage::GlyphAtlas { uniforms, field_texture, mesh, mapper_program };
+        let next = MakeStage::GlyphAtlas { field, mesh, mapper_program };
         turn.to(path::<Renderer>(())).ask(&CreateGlyphAtlas { face: mono_face, chars }, &next)?;
 
         Ok(())
@@ -493,7 +601,7 @@ impl VoidBackdrop {
             self.fail("glyph atlas", &answered, turn);
             return Ok(());
         };
-        let MakeStage::GlyphAtlas { uniforms, field_texture, mesh, mapper_program } = stage else {
+        let MakeStage::GlyphAtlas { field, mesh, mapper_program } = stage else {
             return Ok(());
         };
         let entries = match decode_glyph_entries(turn.read(&atlas.entries)) {
@@ -515,7 +623,7 @@ impl VoidBackdrop {
             self.fail("glyph slots bytes", &"unstored", turn);
             return Ok(());
         };
-        let next = MakeStage::GlyphSlots { uniforms, field_texture, mesh, mapper_program, glyph_atlas: atlas.texture };
+        let next = MakeStage::GlyphSlots { field, mesh, mapper_program, glyph_atlas: atlas.texture };
         turn.to(path::<Renderer>(())).ask(&CreateStorage { bytes }, &next)?;
 
         Ok(())
@@ -531,7 +639,7 @@ impl VoidBackdrop {
             self.fail("glyph slots storage", &answered, turn);
             return Ok(());
         };
-        let MakeStage::GlyphSlots { uniforms, field_texture, mesh, mapper_program, glyph_atlas } = stage else {
+        let MakeStage::GlyphSlots { field, mesh, mapper_program, glyph_atlas } = stage else {
             return Ok(());
         };
         let Ok(pixels) = turn.put(word_bank_pixels()) else {
@@ -540,7 +648,7 @@ impl VoidBackdrop {
         };
         let bank =
             CreateTexture { width: WORD_BANK_WIDTH, height: WORD_BANK_HEIGHT, format: TextureFormat::R8, pixels };
-        let next = MakeStage::WordBank { uniforms, field_texture, mesh, mapper_program, glyph_atlas, glyph_slots };
+        let next = MakeStage::WordBank { field, mesh, mapper_program, glyph_atlas, glyph_slots };
         turn.to(path::<Renderer>(())).ask(&bank, &next)?;
 
         Ok(())
@@ -556,14 +664,14 @@ impl VoidBackdrop {
             self.fail("word bank texture", &answered, turn);
             return Ok(());
         };
-        let MakeStage::WordBank { uniforms, field_texture, mesh, mapper_program, glyph_atlas, glyph_slots } = stage
-        else {
+        let MakeStage::WordBank { field, mesh, mapper_program, glyph_atlas, glyph_slots } = stage else {
             return Ok(());
         };
+        let mapper = Mapper { mesh, program: mapper_program, glyph_atlas, glyph_slots, word_bank };
         let linear = Sampling { filter: Filter::Linear, wrap: Wrap::Clamp };
         let bindings = vec![
-            Bind { group: 0, binding: 0, to: Resource::Uniforms(uniforms) },
-            Bind { group: 0, binding: 1, to: Resource::Texture(field_texture) },
+            Bind { group: 0, binding: 0, to: Resource::Uniforms(field.uniforms) },
+            Bind { group: 0, binding: 1, to: Resource::Texture(field.texture) },
             Bind { group: 0, binding: 2, to: Resource::Texture(glyph_atlas) },
             Bind { group: 0, binding: 3, to: Resource::Texture(word_bank) },
             Bind { group: 0, binding: 4, to: Resource::Sampler(linear) },
@@ -574,7 +682,7 @@ impl VoidBackdrop {
             instances: Drawn::Count(1),
             joins: vec![Join::to::<Interface>(self.frame, mapper_program, bindings)],
         };
-        turn.to(path::<Renderer>(())).ask(&place, &MakeStage::Placement { uniforms })?;
+        turn.to(path::<Renderer>(())).ask(&place, &MakeStage::Placement { field, mapper })?;
 
         Ok(())
     }
@@ -589,10 +697,10 @@ impl VoidBackdrop {
             self.fail("quad placement", &answered, turn);
             return Ok(());
         };
-        let MakeStage::Placement { uniforms } = stage else {
+        let MakeStage::Placement { field, mapper } = stage else {
             return Ok(());
         };
-        self.pipeline = Pipeline::Ready { uniforms, placement };
+        self.pipeline = Pipeline::Ready { recipe: RECIPE, made: Made { field, mapper, placement } };
         let entry = Entry::Draw { placement, pointer: Pointer::Ignores };
         turn.to(path::<Renderer>(())).send(&DrawList { entries: vec![entry] })?;
         self.write_uniforms(turn)
@@ -615,7 +723,7 @@ impl Upgrades for VoidBackdrop {
             style: old.form.style.ok().flatten().unwrap_or_default(),
             range_per_cell: old.form.range_per_cell.ok().flatten().unwrap_or(0.14),
             elapsed_nanos: old.form.elapsed_nanos.ok().flatten().unwrap_or(0),
-            pipeline: old.form.pipeline.ok().flatten().unwrap_or(Pipeline::Making),
+            pipeline: old.form.pipeline.ok().flatten().unwrap_or(Pipeline::Unread),
         })
     }
 }

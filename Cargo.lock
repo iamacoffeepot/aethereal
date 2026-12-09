@@ -81,6 +81,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "aethereal-bloomery-backdrop"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-data",
+ "aethereal-guest-build",
+ "aethereal-lattice",
+ "aethereal-math",
+ "aethereal-render",
+ "aethereal-ui",
+]
+
+[[package]]
 name = "aethereal-bloomery-build"
 version = "0.1.0"
 dependencies = [
@@ -235,6 +248,7 @@ dependencies = [
  "aethereal-acp",
  "aethereal-actor",
  "aethereal-bloomery-acp",
+ "aethereal-bloomery-backdrop",
  "aethereal-bloomery-build",
  "aethereal-bloomery-effects",
  "aethereal-bloomery-journal",

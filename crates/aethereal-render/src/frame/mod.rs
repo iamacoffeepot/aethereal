@@ -197,6 +197,15 @@ pub struct FrameId {
     pub(crate) id: u64,
 }
 
+#[cfg(feature = "testing")]
+impl FrameId {
+    /// Constructs a synthetic identifier for unit tests outside `aethereal-render`.
+    #[must_use]
+    pub const fn for_test(id: u64) -> Self {
+        Self { id }
+    }
+}
+
 /// What the renderer answers [`CreateFrame`] with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.framed")]

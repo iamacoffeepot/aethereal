@@ -62,13 +62,16 @@ impl BuildDriver {
                 let Active::Gathering(gathering) = mem::replace(&mut self.active, Active::Idle) else {
                     return Ok(());
                 };
-                let plan = match Plan::new(inputs) {
+                // Keep only the active base layer's artifacts, as with the toolchain's modules.
+                self.base.keep(gathering.request.base.digest(), &inputs.base.artifacts);
+                let mut plan = match Plan::new(inputs) {
                     Ok(plan) => plan,
                     Err(failure) => {
                         let crate_name = failure.crate_name;
                         return self.end_failed(build, target, crate_name, failure.detail, failure.diagnostics, turn);
                     }
                 };
+                self.base.seed(plan.store_mut());
                 self.active = Active::Building(Box::new(Building {
                     build,
                     request: gathering.request,
@@ -124,6 +127,9 @@ impl BuildDriver {
                 match filled {
                     Ok(bytes) => {
                         for purpose in purposes {
+                            if let Purpose::Fill { sabi_digest } = purpose {
+                                self.base.remember(sabi_digest, &bytes);
+                            }
                             if let Err(detail) = building.fill(purpose, bytes.clone()) {
                                 failed = Some(detail);
                             }

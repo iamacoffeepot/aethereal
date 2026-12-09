@@ -417,7 +417,8 @@ fn bundled_default_pins_match_expected_layers_and_carry_wasm_bytes() {
 
     assert_eq!(Desk::PIN, PinName::new("desk"));
     assert_eq!(Desk::LAYER, PinLayer::Top);
-    assert_eq!(Desk::WASM, VoidBackdrop::WASM, "both default pins share one bundled guest module");
+    assert!(Desk::WASM.starts_with(b"\0asm"), "desk default pin embeds valid WASM");
+    assert_ne!(Desk::WASM, VoidBackdrop::WASM, "the backdrop is a guest module of its own, apart from the desk's");
     assert_eq!(VoidBackdrop::NAME, aethereal_data::KindName::new("bloomery.void_backdrop"));
     assert_eq!(Desk::NAME, aethereal_data::KindName::new("bloomery.desk"));
 }

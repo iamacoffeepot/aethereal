@@ -1,4 +1,4 @@
-//! Compiles the bundled Bloomery WASM guest (`VoidBackdrop` and `Desk`) and Bloomery's genesis `.wasm`
+//! Compiles the bundled Bloomery WASM guest (`Desk`; `VoidBackdrop` is its own crate's, built by its build script) and Bloomery's genesis `.wasm`
 //! bundles (`programs`, `views`, `reactors`) when `features = ["bundled"]` is active on a native target (ADR-0054,
 //! ADR-0064, ADR-0065), with the two versions of the guest its build tests hot-reload (ADR-0071), and optionally forwards an embedded genesis source pack when `AETHEREAL_BLOOMERY_SOURCE_PACK`
 //! is set.
@@ -20,6 +20,7 @@ fn main() {
     }
 
     if let Some(wasm) = aethereal_guest_build::build_self_if_bundled(&[
+        "guests/backdrop/src",
         "guests/views/src",
         "../aethereal-acp/src",
         "../aethereal-actor/src",

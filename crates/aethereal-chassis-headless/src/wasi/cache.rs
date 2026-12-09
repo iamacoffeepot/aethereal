@@ -156,7 +156,7 @@ impl Hasher for Blake3Hasher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wasm::{Allocation, engine};
+    use crate::wasi::engine::wasi_engine;
     use std::time::{Duration, UNIX_EPOCH};
 
     /// A directory of its own for `test`, empty, removed as it drops.
@@ -177,9 +177,9 @@ mod tests {
         }
     }
 
-    /// An engine of the WASI executor's shape, reserving `most_memory_bytes` for each memory.
-    fn wasi_engine(most_memory_bytes: usize) -> Engine {
-        match engine("wasi", most_memory_bytes, 512 << 10, Allocation::OnDemand) {
+    /// The WASI executor's engine, burning fuel when `metered`.
+    fn engine(metered: bool) -> Engine {
+        match wasi_engine(metered, 1 << 20, 512 << 10) {
             Ok(engine) => engine,
             Err(unstarted) => panic!("{unstarted}"),
         }
@@ -217,7 +217,7 @@ mod tests {
         // Catches a module never written, written somewhere it is not looked for, or a key that differs between two
         // caches of one engine, as std's randomly keyed hasher would make it.
         let scratch = Scratch::new("round-trip");
-        let engine = wasi_engine(1 << 20);
+        let engine = engine(true);
         let wasm = answering(7);
 
         assert_eq!(fetched(&DiskCache::new(&engine, scratch.0.clone()), &engine, &wasm), (Origin::Compiled, 7));
@@ -229,7 +229,7 @@ mod tests {
     fn a_corrupt_file_is_compiled_past_and_replaced() {
         // Catches a file that does not load failing the module, or being left for every later miss to trip on.
         let scratch = Scratch::new("corrupt");
-        let engine = wasi_engine(1 << 20);
+        let engine = engine(true);
         let cache = DiskCache::new(&engine, scratch.0.clone());
         let wasm = answering(9);
         let path = cache.path(&wasm);
@@ -243,20 +243,21 @@ mod tests {
     #[test]
     fn an_engine_configured_otherwise_keeps_its_modules_under_another_key() {
         // Catches a key of the module alone, which would load code compiled for another engine's configuration: here
-        // another memory reservation, which the compiled bounds checks depend on.
+        // one without fuel checks, which a metered executor would load and run unbounded, or one with them, which an
+        // unmetered executor, whose stores take no fuel, would trap on at its first block.
         let scratch = Scratch::new("compatibility");
         let wasm = answering(3);
-        let small = DiskCache::new(&wasi_engine(1 << 20), scratch.0.clone());
-        let large = DiskCache::new(&wasi_engine(1 << 30), scratch.0.clone());
+        let metered = DiskCache::new(&engine(true), scratch.0.clone());
+        let unmetered = DiskCache::new(&engine(false), scratch.0.clone());
 
-        assert_ne!(small.path(&wasm), large.path(&wasm));
+        assert_ne!(metered.path(&wasm), unmetered.path(&wasm));
     }
 
     #[test]
     fn a_write_past_the_cap_prunes_the_files_written_longest_ago() {
         // Catches a cache that grows without bound, prunes the newest, or prunes what is not a `.cwasm` file.
         let scratch = Scratch::new("prune");
-        let engine = wasi_engine(1 << 20);
+        let engine = engine(true);
         let cache = DiskCache::new(&engine, scratch.0.clone());
         let laid = fs::create_dir_all(&scratch.0);
         assert!(laid.is_ok(), "the directory is made: {laid:?}");

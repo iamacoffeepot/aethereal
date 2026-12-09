@@ -105,6 +105,11 @@ pub const MOST_ARTIFACT_BYTES: u64 = 256 << 20;
 /// each run left (ADR-0071).
 pub const MOST_BLOB_BYTES: u64 = 2 << 30;
 
+/// The most fuel a WASI run is given in Bloomery: none, as its runs are its own build's steps, bounded by their memory,
+/// stack, and output, and a fuel check in every block made Sabi's front end several times slower (ADR-0071).
+/// `--wasi.most-fuel` meters them.
+pub const WASI_FUEL: u64 = 0;
+
 /// The trusted ACP agent profile Bloomery registers by default (`agy acp`, ADR-0070).
 pub const DEFAULT_ACP_PROFILE: &str = "agy";
 
@@ -126,9 +131,10 @@ pub struct RuntimeSettings {
     pub acp_stack: StackSettings,
     /// Genesis seeding settings for [`Boot`].
     pub boot: BootSettings,
-    /// The WASI root's settings, which every build step runs within: its executor keeps the modules it compiled in
-    /// [`default_wasi_cache_dir`], so a launch loads Sabi's programs rather than compiling them again, unless
-    /// `--wasi.cache-dir` names another directory, or none with `""`.
+    /// The WASI root's settings, which every build step runs within: unmetered ([`WASI_FUEL`]), so Sabi's passes
+    /// run without a fuel check in every block, unless `--wasi.most-fuel` meters them; and its executor keeps the
+    /// modules it compiled in [`default_wasi_cache_dir`], so a launch loads Sabi's programs rather than compiling them
+    /// again, unless `--wasi.cache-dir` names another directory, or none with `""`.
     pub wasi: WasiSettings,
     /// The build driver's settings.
     pub build: BuildDriverSettings,
@@ -193,7 +199,7 @@ impl RuntimeSettings {
             acp_sessions: AcpSessionsSettings { working_dir, ..AcpSessionsSettings::default() },
             acp_stack: acp_stack_defaults(),
             boot: BootSettings { seed_empty_genesis: cfg!(feature = "bundled"), ..BootSettings::default() },
-            wasi: WasiSettings { cache_dir: wasi_cache_dir(), ..WasiSettings::default() },
+            wasi: WasiSettings { most_fuel: WASI_FUEL, cache_dir: wasi_cache_dir(), ..WasiSettings::default() },
             build: BuildDriverSettings::default(),
             sabi: SabiSeedSettings::default(),
         }

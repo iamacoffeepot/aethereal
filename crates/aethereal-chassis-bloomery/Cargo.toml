@@ -8,9 +8,9 @@ description = "Bloomery: the desktop omni-application, a soft dithered ground wi
 
 [features]
 default = ["bundled"]
-# Compiles and embeds VoidBackdrop, Desk, and Bloomery's genesis bundles (programs, views, reactors) as
-# hot-reloadable WASM modules (ADR-0054, ADR-0064, ADR-0065).
-bundled = []
+# Compiles and embeds Desk, VoidBackdrop (a module of its own, from its crate), and Bloomery's genesis bundles
+# (programs, views, reactors) as hot-reloadable WASM modules (ADR-0054, ADR-0064, ADR-0065, ADR-0071).
+bundled = ["aethereal-bloomery-backdrop/bundled"]
 
 [[bin]]
 name = "bloomery"
@@ -19,12 +19,14 @@ path = "src/main.rs"
 [build-dependencies]
 aethereal-guest-build = { path = "../aethereal-guest-build" }
 
-# Guest-compatible library dependencies for VoidBackdrop and Desk (compiled for both native and wasm32): each capability
+# Guest-compatible library dependencies for Desk (compiled for both native and wasm32): each capability
 # and root without its host side, which the native dependencies below turn on, so the guest links no GPU, no process,
 # no network, and no substrate. The journal's root and the reactors' are plain actors, which `Desk` asks as they are.
 [dependencies]
 aethereal-acp = { path = "../aethereal-acp", default-features = false }
 aethereal-actor = { path = "../aethereal-actor", features = ["guest"] }
+# The back layer, a guest module of its own, so an edit to it never rebuilds the desk (ADR-0071).
+aethereal-bloomery-backdrop = { path = "guests/backdrop" }
 aethereal-bloomery-views = { path = "guests/views", default-features = false }
 aethereal-data = { path = "../aethereal-data" }
 aethereal-lattice = { path = "../aethereal-lattice" }

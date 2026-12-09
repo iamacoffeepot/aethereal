@@ -1,6 +1,7 @@
 //! The driver follows the log: its memo and its builds' progress folded from every entry, and each build requested
 //! past the history queued.
 
+use super::base::BaseCache;
 use super::record::{Commit, queue};
 use super::{Active, Booting, BuildDriver, Following, Page, Paging, Queued};
 use crate::host::{BuildDriverSettings, Unfit};
@@ -44,6 +45,7 @@ impl BuildDriver {
             queue: VecDeque::new(),
             active: Active::Idle,
             modules: BTreeMap::new(),
+            base: BaseCache::Unkept,
         })
     }
 

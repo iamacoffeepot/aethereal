@@ -5,9 +5,9 @@
 //! UI screen `.wasm` modules, and its default [`ReactorSet`].
 
 pub use aethereal_bloomery_views::{
-    ACTIVE_REACTORS, BASE_LAYER, BranchView, BuildEntry, BuildQuery, BuildSnapshot, BuildView, DEFAULT_SHELL_SCREEN,
-    DEPLOYED_SOURCE, GenesisQuery, GenesisSnapshot, GenesisView, MAIN_SOURCE, RELEASE_HEAD, Release, ReleaseVersion,
-    SABI_TOOLCHAIN, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE, VersionError,
+    ACTIVE_REACTORS, BACKDROP_SCREEN, BASE_LAYER, BranchView, BuildEntry, BuildQuery, BuildSnapshot, BuildView,
+    DEFAULT_SHELL_SCREEN, DEPLOYED_SOURCE, GenesisQuery, GenesisSnapshot, GenesisView, MAIN_SOURCE, RELEASE_HEAD,
+    Release, ReleaseVersion, SABI_TOOLCHAIN, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE, VersionError,
 };
 
 use aethereal_actor::{Bytes, Fault, Job, Runner, Running};
@@ -57,12 +57,26 @@ pub const fn embedded_source_pack() -> Option<&'static [u8]> {
     }
 }
 
-/// Returns the compiled default UI screen `.wasm` module (`VoidBackdrop` + `Desk`) when built with `bundled`.
+/// Returns the compiled default UI screen `.wasm` module (`Desk`) when built with `bundled`.
 #[must_use]
 pub const fn bundled_shell_wasm() -> Option<&'static [u8]> {
     #[cfg(feature = "bundled")]
     {
         Some(include_bytes!(env!("AETHEREAL_BLOOMERY_WASM")))
+    }
+    #[cfg(not(feature = "bundled"))]
+    {
+        None
+    }
+}
+
+/// Returns the compiled back layer's `.wasm` module (`VoidBackdrop`), a module of its own, when built with `bundled`.
+#[must_use]
+pub const fn bundled_backdrop_wasm() -> Option<&'static [u8]> {
+    #[cfg(feature = "bundled")]
+    {
+        use aethereal_ui::DefaultPin;
+        Some(aethereal_bloomery_backdrop::VoidBackdrop::WASM)
     }
     #[cfg(not(feature = "bundled"))]
     {
@@ -301,6 +315,11 @@ impl Job for PrepareGenesis {
             }
             if let Some(wasm) = bundled_shell_wasm()
                 && let Ok(name) = FixedStr::<64>::try_from(DEFAULT_SHELL_SCREEN)
+            {
+                screens.insert(name, wasm.to_vec());
+            }
+            if let Some(wasm) = bundled_backdrop_wasm()
+                && let Ok(name) = FixedStr::<64>::try_from(BACKDROP_SCREEN)
             {
                 screens.insert(name, wasm.to_vec());
             }

@@ -1,6 +1,7 @@
 //! The build driver's root, [`BuildDriver`]: it follows the journal from its first entry, keeping every step's answer
 //! in its memo, and builds each request recorded after it began, one at a time, in the order requested.
 
+mod base;
 mod follow;
 mod gather;
 mod record;
@@ -13,6 +14,7 @@ use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, EntriesRead, 
 use aethereal_data::{Bound, Digest, Plain};
 use aethereal_substrate::Bootstrap;
 use aethereal_wasi::{Wasi, WasiRan};
+use base::BaseCache;
 use record::Commit;
 use std::boxed::Box;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -146,7 +148,8 @@ struct Building {
 /// by the driver that began it, or by the restart that found it unfinished, once. A request recorded later is run once
 /// the one before it ends: its toolchain, base layer, graph, and sources are read from the journal, and its plan's steps
 /// handed out as they are ready, each taken from the memo when a run of its module on its input is recorded there and
-/// otherwise run, up to `most_concurrent_steps` at once, laid out with exactly its input's closure.
+/// otherwise run, up to `most_concurrent_steps` at once, laid out with exactly its input's closure. What a build read of
+/// its base layer is kept for the next build over the same one, which reads none of it from the journal again.
 #[derive(Bound, Bootstrap)]
 #[kind(name = "bloomery.build")]
 pub struct BuildDriver {
@@ -161,6 +164,8 @@ pub struct BuildDriver {
     active: Active,
     /// The active toolchain's programs, by the BLAKE3 hash of each `.wasm`, reused across builds of the same toolchain.
     modules: BTreeMap<Digest, Bytes>,
+    /// The artifacts of the latest build's base layer read so far, handed to each later build over it.
+    base: BaseCache,
 }
 
 #[actor(parent = Top, depends(Journal, Wasi))]

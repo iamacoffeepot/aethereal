@@ -740,6 +740,10 @@ mod booting {
         use aethereal_bloomery_views::GenesisView;
 
         assert!(release.screens.contains_key("bloomery"), "bundled default shell screen recorded on Release");
+        assert!(
+            release.screens.contains_key("backdrop"),
+            "bundled back layer recorded on Release as a module of its own"
+        );
         assert!(release.programs.contains_key(TREE_PROGRAMS_KEY), "bundled tree programs module recorded on Release");
         let HeadBinding::Current(reactors_ref) = heads.get(&ACTIVE_REACTORS) else {
             panic!("ACTIVE_REACTORS was set at genesis");
