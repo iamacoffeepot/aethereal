@@ -36,3 +36,18 @@ pub struct BaseLayer {
     /// from the journal.
     pub artifacts: Vec<SabiBlob>,
 }
+
+impl BaseLayer {
+    /// The name of each crate of the standard library it holds, as packed.
+    #[must_use]
+    pub fn sysroot_crate_names(&self) -> Vec<Str> {
+        self.sysroot_libraries.iter().map(|library| library.crate_name.clone()).collect()
+    }
+
+    /// The name of each prebuilt third-party crate it holds, as a graph's
+    /// [`DepTarget::Prebuilt`](crate::DepTarget) names it.
+    #[must_use]
+    pub fn prebuilt_crate_names(&self) -> Vec<Str> {
+        self.libraries.iter().map(|library| library.crate_name.clone()).collect()
+    }
+}

@@ -20,14 +20,16 @@
 //!
 //! The Sabi build stands beside the journal ([`build`]): the WASI root, the build driver, which follows the journal and
 //! runs each requested build's steps through the root, and [`SabiSeed`], which lays Sabi's toolchain and a base layer
-//! down when `--sabi.…` names them. [`BuildTools`] serves the engine's `request_build`, `build_status`, and
-//! `publish_build`, read through the reactors' `BuildView` and published through the library, so a toolbox lists it
-//! after both.
+//! down when `--sabi.…` names them. [`BuildTools`] serves the engine's `request_build` and `build_status`, read
+//! through the reactors' `BuildView`. [`SourceTools`] serves the source's `list_branches`, `create_branch`,
+//! `merge_branch`, and `publish_build`, which deploys a commit: its builds' modules published through the library as
+//! one group, and only then `engine/deployed` moved to it ([`source`]). A toolbox lists both after what they ask.
 //!
 //! ```text
 //! Journal ─┬─> SabiSeed
 //!          └─> BuildDriver ─> Wasi
-//! Journal, Reactors, Library ─> BuildTools
+//! Journal, Reactors ─> BuildTools
+//! Journal, Reactors, Library ─> SourceTools
 //! ```
 //!
 //! Sabi's artifacts are large, its front end above a hundred mebibytes, so Bloomery's journal holds artifacts up to
@@ -49,14 +51,18 @@
 //! ([`Platform::data_directory`]): the journal beneath `journal/`, view snapshots beneath `snapshots/`. A program's
 //! layers and flags set over these defaults like any other (`--journal.root`, `--reactors.view-snapshot-dir`,
 //! `--set bloomery_acp.working-dir=…`, or `--set journal.root=…`), the build's as `--build.most-concurrent-steps`,
-//! `--wasi.…`, and `--sabi.toolchain-dir`. Each root's flags are named within its section, so the
+//! `--wasi.…`, and `--sabi.toolchain-dir`. The WASI executor keeps each module it compiled as `.cwasm` in the
+//! platform's cache directory (`$XDG_CACHE_HOME/aethereal/wasi` on Linux), so a restart loads Sabi's programs rather
+//! than compiling them again; `--wasi.cache-dir` moves it, and `--wasi.cache-dir ""` keeps nothing. Each root's flags are named within its section, so the
 //! driver's and the reactors' flags of one name, `--driver.max-wasm-stack-bytes` and `--reactors.max-wasm-stack-bytes`,
 //! stand side by side unrenamed (ADR-0028).
 
+mod asked;
 mod boot;
 pub mod build;
 mod data;
 pub mod release;
+pub mod source;
 #[cfg(test)]
 mod tests;
 
@@ -64,10 +70,11 @@ pub use boot::{Appending, Boot, BootConfig, BootSettings, Listing, Preparing, Re
 pub use build::{BuildTools, SabiSeed, SabiSeedSettings};
 pub use data::Platform;
 pub use release::{
-    ACTIVE_REACTORS, DEFAULT_SHELL_SCREEN, GenesisError, GenesisPrepared, GenesisQuery, GenesisSnapshot, GenesisSource,
-    GenesisView, MAIN_SOURCE, PrepareGenesis, PreparedGenesis, RELEASE_HEAD, Release, ReleaseVersion,
-    TREE_PROGRAMS_KEY, UPSTREAM_SOURCE, VersionError,
+    ACTIVE_REACTORS, DEFAULT_SHELL_SCREEN, DEPLOYED_SOURCE, GenesisError, GenesisPrepared, GenesisQuery,
+    GenesisSnapshot, GenesisSource, GenesisView, MAIN_SOURCE, PrepareGenesis, PreparedGenesis, RELEASE_HEAD, Release,
+    ReleaseVersion, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE, VersionError,
 };
+pub use source::{SourceTools, SourceToolsConfig};
 
 use aethereal_acp::protocol::AgentProfileName;
 use aethereal_acp::{AcpSettings, AgentProfile};
@@ -75,6 +82,7 @@ use aethereal_bloomery_acp::{AcpSessionsSettings, defaults as acp_stack_defaults
 use aethereal_bloomery_build::BuildDriverSettings;
 use aethereal_bloomery_journal::JournalSettings;
 use aethereal_bloomery_reactor::ReactorSettings;
+use aethereal_chassis_headless::default_wasi_cache_dir;
 use aethereal_data::{Str, text};
 use aethereal_http::stack::StackSettings;
 use aethereal_wasi::WasiSettings;
@@ -118,7 +126,9 @@ pub struct RuntimeSettings {
     pub acp_stack: StackSettings,
     /// Genesis seeding settings for [`Boot`].
     pub boot: BootSettings,
-    /// The WASI root's settings, which every build step runs within.
+    /// The WASI root's settings, which every build step runs within: its executor keeps the modules it compiled in
+    /// [`default_wasi_cache_dir`], so a launch loads Sabi's programs rather than compiling them again, unless
+    /// `--wasi.cache-dir` names another directory, or none with `""`.
     pub wasi: WasiSettings,
     /// The build driver's settings.
     pub build: BuildDriverSettings,
@@ -183,11 +193,17 @@ impl RuntimeSettings {
             acp_sessions: AcpSessionsSettings { working_dir, ..AcpSessionsSettings::default() },
             acp_stack: acp_stack_defaults(),
             boot: BootSettings { seed_empty_genesis: cfg!(feature = "bundled"), ..BootSettings::default() },
-            wasi: WasiSettings::default(),
+            wasi: WasiSettings { cache_dir: wasi_cache_dir(), ..WasiSettings::default() },
             build: BuildDriverSettings::default(),
             sabi: SabiSeedSettings::default(),
         }
     }
+}
+
+/// The directory the WASI executor keeps compiled modules in: the platform's cache directory, or none when it names
+/// none, or one that is not UTF-8.
+fn wasi_cache_dir() -> String {
+    default_wasi_cache_dir().and_then(|dir| data::setting(&dir)).unwrap_or_default()
 }
 
 /// An absolute UTF-8 working directory for ACP `session/new`, preferring `data` when absolute, then the process's

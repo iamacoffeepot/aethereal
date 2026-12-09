@@ -1,0 +1,202 @@
+//! What a deploy decides before and after it publishes: whether its builds are coherent, every one completed and
+//! compiled from one tree, and what the library answered of their modules, published as one group (ADR-0054,
+//! ADR-0071).
+
+use aethereal_actor::{Answered, Turn};
+use aethereal_bloomery_build::BuildStatus as Standing;
+use aethereal_bloomery_journal::{Blob, Ref, Seq};
+use aethereal_bloomery_program::unpack;
+use aethereal_bloomery_tree::Tree;
+use aethereal_bloomery_views::BuildSnapshot;
+use aethereal_data::{KindName, Str, text};
+use aethereal_library::{BytesPublished, Holder, MadeModule};
+use core::fmt::Write as _;
+
+/// The module `build` linked and the tree it was compiled from, as `snapshot`, `BuildView`'s answer of it, tells: or
+/// why there is none to publish.
+pub fn linked(snapshot: &BuildSnapshot, build: Seq) -> Result<(Ref<Blob>, Ref<Tree>), Str> {
+    let number = build.value();
+    if snapshot.active.as_ref().is_some_and(|entry| entry.build == build) {
+        return Err(text!("build {number} is still running: deploy it once `build_status` shows it completed"));
+    }
+    if snapshot.queued.iter().any(|entry| entry.build == build) {
+        return Err(text!("build {number} is queued: deploy it once `build_status` shows it completed"));
+    }
+    let Some(entry) = snapshot.ended.iter().find(|entry| entry.build == build) else {
+        return Err(text!("no build was requested at {number}"));
+    };
+
+    match &entry.record.status {
+        Standing::Completed { wasm, .. } => Ok((*wasm, entry.tree())),
+        Standing::Failed { failed_crate, detail, .. } => Err(text!(
+            "build {number} failed on `{failed_crate}`, so it linked no module: {detail}; `build_status` holds its \
+             diagnostics"
+        )),
+        Standing::Running => Err(text!("build {number} is still running")),
+    }
+}
+
+/// The tree every build of `builds` was compiled from, and each one's module in their order, as `snapshot` tells: or
+/// why they cannot go live together. A deploy is of one commit's tree, so builds of two trees would make the live
+/// code a hybrid no commit holds.
+pub fn coherent(snapshot: &BuildSnapshot, builds: &[Seq]) -> Result<(Ref<Tree>, Vec<Ref<Blob>>), Str> {
+    let Some(&first) = builds.first() else {
+        return Err(text!("a deploy names at least one completed build"));
+    };
+    let (_, tree) = linked(snapshot, first)?;
+    let mut modules = Vec::with_capacity(builds.len());
+    for &build in builds {
+        let (wasm, built_from) = linked(snapshot, build)?;
+        if built_from != tree {
+            return Err(text!(
+                "builds {} and {} were compiled from different trees ({} and {}): a deploy goes live as one commit's \
+                 tree, so build every module from the same tree",
+                first.value(),
+                build.value(),
+                tree.digest(),
+                built_from.digest()
+            ));
+        }
+        modules.push(wasm);
+    }
+
+    Ok((tree, modules))
+}
+
+/// The builds `builds` names, each once, in the order first named.
+pub fn distinct(builds: &[Seq]) -> Vec<Seq> {
+    let mut distinct: Vec<Seq> = Vec::with_capacity(builds.len());
+    for &build in builds {
+        if !distinct.contains(&build) {
+            distinct.push(build);
+        }
+    }
+
+    distinct
+}
+
+/// The number of the publish the library answered, and each kind the group's modules made the head of, sorted: or why
+/// it was not published, each holder named when live actors kept it from being.
+pub fn published<A>(answered: Answered<BytesPublished>, turn: &mut Turn<'_, A>) -> Result<(u64, Vec<KindName>), Str> {
+    let published = match answered {
+        Answered::Yes(published) => published,
+        Answered::No(why) => return Err(text!("the library did not answer: {why:?}")),
+    };
+
+    match published {
+        BytesPublished::Published { publish, made } => {
+            let made = unpack::<Vec<MadeModule>>(turn.read(&made))
+                .map_err(|error| text!("what it made does not read: {error}"))?;
+            let mut kinds: Vec<KindName> = made.into_iter().flat_map(|MadeModule { kinds, .. }| kinds).collect();
+            kinds.sort();
+            Ok((publish, kinds))
+        }
+        BytesPublished::Unfit { .. } => Err(text!("a module is none this engine runs; the library's log says why")),
+        BytesPublished::MakesNothing { .. } => Err(text!("a module makes no actor kind")),
+        BytesPublished::Twice { kind } => Err(text!("the modules make the kind `{kind}` twice")),
+        BytesPublished::Dependents { holders } => {
+            let holders = unpack::<Vec<Holder>>(turn.read(&holders))
+                .map_err(|error| text!("the actors that kept it do not read: {error}"))?;
+            Err(dependents(&holders))
+        }
+        BytesPublished::Refused => Err(text!("the engine refused it; the library's log says why")),
+        BytesPublished::Nothing => Err(text!("no module was sent")),
+        BytesPublished::Unopened => Err(text!("the library is still publishing `Code` as the program starts")),
+    }
+}
+
+/// Why `holders` kept the modules from being published, each named with the kinds it relies on that they drop.
+fn dependents(holders: &[Holder]) -> Str {
+    let mut why = String::from("live actors outside it rely on kinds it drops:");
+    for Holder { path, kinds } in holders {
+        let _ = write!(why, " `{path}` on {kinds:?};");
+    }
+    why.push_str(" publish modules that keep those kinds, or end those actors first");
+
+    Str::from_owned(why)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aethereal_bloomery_build::{BaseLayer, BuildGraph, BuildRecord, BuildRequested, SabiToolchain};
+    use aethereal_bloomery_journal::Batch;
+    use aethereal_bloomery_tree::{Name, Node};
+    use aethereal_bloomery_views::BuildEntry;
+    use std::collections::BTreeMap;
+
+    /// A build at `build` of a tree holding the file `marker`, standing as `status` says.
+    fn entry(build: u64, marker: &str, status: Standing) -> BuildEntry {
+        let mut batch = Batch::new();
+        let staged = (
+            batch.stage(&Blob(marker.as_bytes().to_vec())).and_then(|file| {
+                let name = Name::parse(marker).unwrap_or_else(|error| panic!("a name: {error:?}"));
+                batch.stage(&Tree::new(BTreeMap::from([(name, Node::File(file))])))
+            }),
+            batch.stage(&SabiToolchain { analyse: blob(b"analyse"), emit: blob(b"emit"), link: blob(b"link") }),
+            batch.stage(&BaseLayer {
+                triple: text!("wasm32-unknown-unknown"),
+                sysroot_libraries: Vec::new(),
+                libraries: Vec::new(),
+                artifacts: Vec::new(),
+            }),
+            batch.stage(&BuildGraph { target: text!("app"), crates: Vec::new() }),
+        );
+        let (Ok(tree), Ok(toolchain), Ok(base), Ok(graph)) = staged else {
+            panic!("a request's artifacts stage");
+        };
+        let request = BuildRequested { target: text!("app"), tree, toolchain, base, graph };
+        let record = BuildRecord { request, completed_steps: 0, failed_steps: Vec::new(), status };
+
+        BuildEntry { build: Seq::new(build), record }
+    }
+
+    fn blob(bytes: &[u8]) -> Ref<Blob> {
+        Batch::new().stage(&Blob(bytes.to_vec())).unwrap_or_else(|error| panic!("a blob stages: {error}"))
+    }
+
+    fn completed(module: &[u8]) -> Standing {
+        Standing::Completed { wasm: blob(module), cached_steps: 0, ran_steps: 2, diagnostics: Str::default() }
+    }
+
+    #[test]
+    fn only_completed_builds_of_one_tree_deploy_together() {
+        // Catches a running or queued build deployed before it linked anything, a failed build's absent module taken
+        // for one, builds of two trees published as one commit's code, and the modules out of the builds' order.
+        let snapshot = BuildSnapshot {
+            active: Some(entry(1, "a.rs", Standing::Running)),
+            queued: vec![entry(2, "a.rs", Standing::Running)],
+            ended: vec![
+                entry(3, "a.rs", completed(b"three")),
+                entry(4, "a.rs", completed(b"four")),
+                entry(5, "b.rs", completed(b"five")),
+                entry(
+                    6,
+                    "a.rs",
+                    Standing::Failed {
+                        failed_crate: text!("app"),
+                        detail: text!("broken"),
+                        diagnostics: Str::default(),
+                    },
+                ),
+            ],
+            ..BuildSnapshot::default()
+        };
+        let deployed = |builds: &[u64]| coherent(&snapshot, &builds.iter().copied().map(Seq::new).collect::<Vec<_>>());
+
+        let tree = snapshot.ended[0].tree();
+        assert_eq!(deployed(&[4, 3]), Ok((tree, vec![blob(b"four"), blob(b"three")])));
+        let refusals = [
+            (vec![1], "still running"),
+            (vec![2], "queued"),
+            (vec![6], "failed on `app`"),
+            (vec![7], "no build was requested"),
+            (vec![3, 5], "different trees"),
+            (vec![], "at least one"),
+        ];
+        for (builds, why) in refusals {
+            let refused = deployed(&builds);
+            assert!(refused.as_ref().is_err_and(|refused| refused.contains(why)), "{why}: {refused:?}");
+        }
+    }
+}

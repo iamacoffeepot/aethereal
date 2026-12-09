@@ -1,0 +1,939 @@
+//! [`SourceTools`]: the engine's branch tools, `list_branches`, `create_branch`, and `merge_branch`, and its deploy,
+//! `publish_build`, served over the journal, `BranchView` and `BuildView`, and the library (ADR-0054, ADR-0068,
+//! ADR-0071).
+//!
+//! Bloomery's source is held as heads of commits: `engine/main`, the canonical source; `engine/upstream`, the source
+//! the release shipped; `engine/deployed`, the source whose code is live in the library; and each `branch/<name>`, a
+//! desk session's feature branch among them. `merge_branch` reads both heads' histories from the journal, a generation
+//! of commits at a time, and fast-forwards when one holds the other; otherwise it reads the trees a three-way merge
+//! walks, a level at a time ([`MergeStep::beneath`]), merges them with the tree crate's own [`merge_trees`], and
+//! appends the trees it wrote, a merge commit, and the head's move in one batch, or refuses naming every conflict.
+//!
+//! A deploy is one transaction of three steps, so the live code is always one commit's, and `engine/deployed` names
+//! it:
+//!
+//! 1. **Coherence.** Every build named completed, and all were compiled from one tree, the commit's: a target head's
+//!    commit, or a commit named outright. With `promote`, the commit's history must hold `engine/main`'s, so a
+//!    promotion drops none of it.
+//! 2. **Swap.** Every build's module is read from the journal and the library asked to publish them all as one group
+//!    ([`PublishBytes`]), which it takes whole or refuses whole: a refusal ends the deploy with no head moved.
+//! 3. **Record.** Only once the library answered `Published` is one batch appended: [`BuildDeployed`], the move of
+//!    `engine/deployed` to the commit, and with `promote` the move of `engine/main` to it.
+//!
+//! The order is the safe one: the library is the step that refuses for what the code is (a module it does not run,
+//! a migration live actors refuse), so it goes first, and the journal's append, which refuses only when the journal
+//! fails, goes last. Were the heads moved first, a refused publish would leave them naming code that never went live.
+//!
+//! ```text
+//! list_branches ─ QueryView ─> BranchView ─ BranchSnapshot ─> SourceTools
+//! merge_branch  ─ QueryView ─> BranchView ─ ReadArtifact (commits, trees) ─> Journal ─ Append { trees, commit, head }
+//! publish_build ─ QueryView ─> BranchView, BuildView ─ ReadArtifact (commits, modules) ─> Journal
+//!               ─ PublishBytes ─> Library ─ Published ─> Append { BuildDeployed, engine/deployed[, engine/main] }
+//! ```
+
+mod cache;
+mod deploy;
+
+pub use cache::Cache;
+
+use super::asked::{artifact, view_answer};
+use aethereal_actor::{ActorRef, Answered, Anywhere, Bytes, Fault, Held, Level, ProtocolRef, Reply, Turn, actor, path};
+use aethereal_bloomery_journal::{
+    Append, Appended, ArtifactRead, Batch, Blob, Cause, Head, Journal, ReadArtifact, Ref, Seq, Symbol,
+};
+use aethereal_bloomery_programs::{
+    BranchMerged, BuildPublished, CreateBranch, DeployTarget, ListBranches, MergeBranch, MergeHow, PublishBuild,
+};
+use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewName, ViewQueried, to_bare};
+use aethereal_bloomery_tree::{Commit, MergeStep, Tree, TreeMerge, is_ancestor, merge_base, merge_trees};
+use aethereal_bloomery_views::{
+    BRANCH_PREFIX, BranchHead, BranchQuery, BranchSnapshot, BranchView, BuildDeployed, BuildQuery, BuildSnapshot,
+    BuildView, DEPLOYED_SOURCE, MAIN_SOURCE, UPSTREAM_SOURCE,
+};
+use aethereal_data::{Bare, Bound, Budget, Encode, KindName, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_library::{BytesPublished, Library, PublishBytes};
+use aethereal_tools::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
+use core::fmt::{Display, Write as _};
+use core::mem;
+use std::collections::BTreeMap;
+
+/// The value `result` holds, or a refusal of the call stepped, telling its error.
+macro_rules! or_refuse {
+    ($result:expr) => {
+        match $result {
+            Ok(value) => value,
+            Err(error) => return Ok(Next::Refuse(text!("{error}"))),
+        }
+    };
+}
+
+/// The most bytes reading a tool's input may take.
+const INPUT_BYTES: usize = 1 << 16;
+
+/// What the tools keep for an ask of a view: which call it answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.source_tools.viewing")]
+pub struct Viewing {
+    call: u64,
+}
+
+/// What the tools keep for a read of a commit or a tree: which call it answers, and what was asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.source_tools.reading")]
+pub struct Reading {
+    call: u64,
+    wanted: Wanted,
+}
+
+/// An artifact a call reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+enum Wanted {
+    /// A commit of a history.
+    Commit(Ref<Commit>),
+    /// A directory a merge walks.
+    Tree(Ref<Tree>),
+    /// The module of a deploy's build, by its place among the deploy's modules.
+    Module(u32),
+}
+
+/// What the tools keep for a deploy's publish: which call it answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.source_tools.publishing")]
+pub struct Publishing {
+    call: u64,
+}
+
+/// What the tools keep for an append: which call it answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.source_tools.appending")]
+pub struct Appending {
+    call: u64,
+}
+
+/// What the tools are made from: nothing.
+#[derive(Debug, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.source_tools.config")]
+pub struct SourceToolsConfig;
+
+/// A held call, and where it stands.
+#[derive(Bound)]
+#[kind(name = "bloomery.source_tools.pending")]
+struct Pending {
+    held: Held<Called>,
+    work: Work,
+}
+
+/// Where a held call stands.
+#[derive(Bound)]
+enum Work {
+    /// `list_branches`, asking `BranchView`.
+    Listing,
+    /// `create_branch`, asking `BranchView` whether `name` is free and where `from` points.
+    Creating { name: Symbol, from: Symbol },
+    /// `merge_branch`.
+    Merging { from: Symbol, into: Symbol, stage: Box<MergeStage> },
+    /// `publish_build`.
+    Deploying { request: PublishBuild, stage: DeployStage },
+    /// Appending `batch`, to answer `output` once committed.
+    Appending { batch: Bytes, output: Vec<u8> },
+}
+
+impl Work {
+    /// The commits and trees the call reads, while it reads them.
+    const fn cache_mut(&mut self) -> Option<&mut Cache> {
+        match self {
+            Self::Merging { stage, .. } => stage.cache_mut(),
+            Self::Deploying { stage: DeployStage::Tracing { cache, .. }, .. } => Some(cache),
+            _ => None,
+        }
+    }
+}
+
+/// Where a merge stands.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+enum MergeStage {
+    /// Asking `BranchView` where both heads point.
+    Heads,
+    /// Reading both histories, `walk` the generation of commits read last, whose parents are read next.
+    History { from: BranchHead, into: BranchHead, cache: Cache, walk: Vec<Ref<Commit>> },
+    /// Reading the directories a three-way merge from `base` walks, `level` the steps whose trees are read next.
+    Trees { from: BranchHead, into: BranchHead, base: Option<Ref<Tree>>, cache: Cache, level: Vec<MergeStep> },
+}
+
+impl MergeStage {
+    /// The commits and trees the merge reads, while it reads them.
+    const fn cache_mut(&mut self) -> Option<&mut Cache> {
+        match self {
+            Self::History { cache, .. } | Self::Trees { cache, .. } => Some(cache),
+            Self::Heads => None,
+        }
+    }
+}
+
+/// Where a deploy stands.
+#[derive(Bound)]
+enum DeployStage {
+    /// Asking `BranchView` which commit the target is, and where `engine/main` points.
+    Heads,
+    /// Asking `BuildView` how the builds stand.
+    Builds { commit: Ref<Commit>, main: Option<Ref<Commit>> },
+    /// Reading the commit, and with `promote` its history back to `engine/main`'s commit, `walk` the generation read
+    /// last.
+    Tracing { plan: Plan, cache: Cache, walk: Vec<Ref<Commit>> },
+    /// Reading each build's module.
+    Fetching { plan: Plan, fetched: BTreeMap<u32, Bytes> },
+    /// Asking the library to publish the modules as one group.
+    Publishing { plan: Plan },
+}
+
+/// What a deploy found coherent: the commit, the tree all its builds were compiled from, and each build's module.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+struct Plan {
+    commit: Ref<Commit>,
+    tree: Ref<Tree>,
+    builds: Vec<Seq>,
+    modules: Vec<Ref<Blob>>,
+    promote: bool,
+    /// The commit `engine/main` pointed at as the deploy began.
+    main: Option<Ref<Commit>>,
+}
+
+/// What a call does next, once a step of its work is done.
+enum Next {
+    /// It waits on what it asked.
+    Wait,
+    /// Its work moved on: it is stepped again.
+    Again,
+    /// It is refused, with why.
+    Refuse(Str),
+    /// It is answered.
+    Answer(Vec<u8>),
+    /// It appends a batch, and is answered once the batch is committed.
+    Append { batch: Vec<u8>, output: Vec<u8> },
+}
+
+/// The tools `list_branches`, `create_branch`, `merge_branch`, and `publish_build`, each held until the views, the
+/// journal, and the library answer.
+#[derive(Bound)]
+#[kind(name = "bloomery.source_tools")]
+pub struct SourceTools {
+    /// Each call held, by number.
+    calls: BTreeMap<u64, Pending>,
+    /// The number of the next call.
+    next: u64,
+    /// The log's head as the journal last told it: an append is made against it, and made again against the head the
+    /// journal answers when another writer moved it.
+    head: Seq,
+}
+
+#[actor(parent = Anywhere, depends(Journal, Reactors, Library))]
+impl SourceTools {
+    fn begin(_: SourceToolsConfig) -> Result<Self, Fault> {
+        Ok(Self { calls: BTreeMap::new(), next: 0, head: Seq::ZERO })
+    }
+
+    /// Reads the call's input and asks `BranchView` where the heads point, holding the call until it is answered.
+    #[request]
+    fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let input = turn.read(&call.input);
+        let work = match call.tool.as_str() {
+            ListBranches::NAME => read::<ListBranches>(input).map(|ListBranches| Work::Listing),
+            CreateBranch::NAME => read::<CreateBranch>(input).and_then(|CreateBranch { name, from }| {
+                Ok(Work::Creating { name: symbol(&text!("{BRANCH_PREFIX}{name}"))?, from: symbol(&from)? })
+            }),
+            MergeBranch::NAME => read::<MergeBranch>(input).and_then(|MergeBranch { from, into }| {
+                let into = symbol(&into)?;
+                mergeable_into(into)?;
+                Ok(Work::Merging { from: symbol(&from)?, into, stage: Box::new(MergeStage::Heads) })
+            }),
+            PublishBuild::NAME => {
+                read::<PublishBuild>(input).map(|request| Work::Deploying { request, stage: DeployStage::Heads })
+            }
+            other => Err(text!("Bloomery's source has no tool named `{other}`")),
+        };
+        let work = match work {
+            Ok(work) => work,
+            Err(why) => return Ok(Reply::Now(Called::Refused(why))),
+        };
+
+        let call = self.next;
+        self.next += 1;
+        if let Err(why) = ask_view(call, BranchView::NAME, &BranchQuery::All, turn) {
+            return Ok(Reply::Now(Called::Refused(why)));
+        }
+        let (held, later) = turn.hold();
+        self.calls.insert(call, Pending { held, work });
+
+        Ok(Reply::Later(later))
+    }
+
+    /// What a view answered: the heads every call starts from, or how a deploy's builds stand.
+    #[answer]
+    fn viewed(
+        &mut self,
+        (answered, Viewing { call }): (Answered<ViewQueried>, Viewing),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(Pending { held, work }) = self.calls.remove(&call) else {
+            return Ok(());
+        };
+        let work = match work {
+            Work::Deploying { request, stage: DeployStage::Builds { commit, main } } => {
+                let builds = deploy::distinct(&request.builds);
+                let plan = view_answer::<BuildSnapshot, _>(BuildView::NAME, answered, turn)
+                    .and_then(|snapshot| deploy::coherent(&snapshot, &builds))
+                    .map(|(tree, modules)| Plan { commit, tree, builds, modules, promote: request.promote, main });
+                match plan {
+                    Ok(plan) => {
+                        let stage = DeployStage::Tracing { plan, cache: Cache::default(), walk: vec![commit] };
+                        Work::Deploying { request, stage }
+                    }
+                    Err(why) => return refuse(held, &deploy_refused(why), turn),
+                }
+            }
+            Work::Listing | Work::Creating { .. } | Work::Merging { .. } | Work::Deploying { .. } => {
+                let heads = match view_answer::<BranchSnapshot, _>(BranchView::NAME, answered, turn) {
+                    Ok(heads) => heads,
+                    Err(why) => return refuse(held, &why, turn),
+                };
+                match headed(work, &heads, call, turn) {
+                    Ok(Headed::Work(work)) => *work,
+                    Ok(Headed::Answer(output)) => return answer(held, output, turn),
+                    Ok(Headed::Append { batch, output }) => return self.append(call, held, batch, output, turn),
+                    Err(why) => return refuse(held, &why, turn),
+                }
+            }
+            other @ Work::Appending { .. } => {
+                self.calls.insert(call, Pending { held, work: other });
+                return Ok(());
+            }
+        };
+
+        self.advance(call, Pending { held, work }, turn)
+    }
+
+    /// The journal read a commit, a tree, or a module a call asked for.
+    #[answer]
+    fn read(
+        &mut self,
+        (answered, Reading { call, wanted }): (Answered<ArtifactRead>, Reading),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        match wanted {
+            Wanted::Commit(_) | Wanted::Tree(_) => self.kept(call, wanted, answered, turn),
+            Wanted::Module(index) => self.fetched(call, index, answered, turn),
+        }
+    }
+
+    /// The library published a deploy's modules, or refused them: only once it published is the deploy recorded and
+    /// `engine/deployed` moved, with `engine/main` when it is a promotion.
+    #[answer]
+    fn published(
+        &mut self,
+        (answered, Publishing { call }): (Answered<BytesPublished>, Publishing),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let (held, plan) = match self.calls.remove(&call) {
+            Some(Pending { held, work: Work::Deploying { stage: DeployStage::Publishing { plan }, .. } }) => {
+                (held, plan)
+            }
+            Some(other) => {
+                self.calls.insert(call, other);
+                return Ok(());
+            }
+            None => return Ok(()),
+        };
+        let (publish, kinds) = match deploy::published(answered, turn) {
+            Ok(published) => published,
+            Err(why) => {
+                let why = text!("the library refused the deploy's modules, so nothing went live: {why}");
+                return refuse(held, &deploy_refused(why), turn);
+            }
+        };
+        turn.log(
+            Level::Info,
+            format_args!(
+                "deploy published commit={} publish={publish} promoted={}",
+                plan.commit.digest(),
+                plan.promote
+            ),
+        );
+        let recorded = deployed(&plan, publish, kinds);
+        let (batch, output) = match recorded {
+            Ok(recorded) => recorded,
+            Err(why) => {
+                let why = text!("the modules are live, but the deploy could not be recorded: {why}");
+                return refuse(held, &why, turn);
+            }
+        };
+
+        self.append(call, held, batch, output, turn)
+    }
+
+    /// What became of an append: answered once committed, made again when another writer moved the log, and refused
+    /// otherwise.
+    #[answer]
+    fn appended(
+        &mut self,
+        (answered, Appending { call }): (Answered<Appended>, Appending),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let (held, batch, output) = match self.calls.remove(&call) {
+            Some(Pending { held, work: Work::Appending { batch, output } }) => (held, batch, output),
+            Some(other) => {
+                self.calls.insert(call, other);
+                return Ok(());
+            }
+            None => return Ok(()),
+        };
+        match answered {
+            Answered::Yes(Appended::Committed { head, .. }) => {
+                self.head = self.head.max(head);
+                answer(held, output, turn)
+            }
+            Answered::Yes(Appended::HeadMoved { actual }) => {
+                self.head = actual;
+                self.send(call, held, batch, output, turn)
+            }
+            refused => refuse(held, &text!("the journal did not append: {refused:?}"), turn),
+        }
+    }
+}
+
+impl SourceTools {
+    /// The journal read a commit or a tree a call asked for: kept, and the call stepped once every read it asked is
+    /// answered.
+    fn kept(
+        &mut self,
+        call: u64,
+        wanted: Wanted,
+        answered: Answered<ArtifactRead>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(mut pending) = self.calls.remove(&call) else {
+            return Ok(());
+        };
+        let Some(cache) = pending.work.cache_mut() else {
+            self.calls.insert(call, pending);
+            return Ok(());
+        };
+        let kept = match wanted {
+            Wanted::Commit(commit) => {
+                artifact::<Commit, _>(commit.digest(), answered, turn).map(|read| cache.keep_commit(commit, read))
+            }
+            Wanted::Tree(tree) => {
+                artifact::<Tree, _>(tree.digest(), answered, turn).map(|read| cache.keep_tree(tree, read))
+            }
+            Wanted::Module(_) => Ok(()),
+        };
+        if let Err(why) = kept {
+            return refuse(pending.held, &why, turn);
+        }
+
+        if cache.answered() {
+            return self.advance(call, pending, turn);
+        }
+        self.calls.insert(call, pending);
+
+        Ok(())
+    }
+
+    /// The journal read one of a deploy's modules: once all are read, they are asked of the library as one group.
+    fn fetched(
+        &mut self,
+        call: u64,
+        index: u32,
+        answered: Answered<ArtifactRead>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let (held, request, plan, mut fetched) = match self.calls.remove(&call) {
+            Some(Pending {
+                held,
+                work: Work::Deploying { request, stage: DeployStage::Fetching { plan, fetched } },
+            }) => (held, request, plan, fetched),
+            Some(other) => {
+                self.calls.insert(call, other);
+                return Ok(());
+            }
+            None => return Ok(()),
+        };
+        let Some(wasm) = usize::try_from(index).ok().and_then(|index| plan.modules.get(index).copied()) else {
+            return Ok(());
+        };
+        let module = match artifact::<Blob, _>(wasm.digest(), answered, turn) {
+            Ok(Blob(module)) => module,
+            Err(why) => return refuse(held, &deploy_refused(text!("a build's module: {why}")), turn),
+        };
+        let Ok(module) = turn.put(module) else {
+            return refuse(held, &deploy_refused(text!("the engine had no room to hold a module")), turn);
+        };
+        fetched.insert(index, module);
+
+        // The modules go to the library together, as one group, so it takes them all or none.
+        if fetched.len() == plan.modules.len() {
+            let modules = fetched.into_values().collect();
+            turn.to(path::<Library>(())).ask(&PublishBytes { modules }, &Publishing { call })?;
+            let stage = DeployStage::Publishing { plan };
+            self.calls.insert(call, Pending { held, work: Work::Deploying { request, stage } });
+        } else {
+            let stage = DeployStage::Fetching { plan, fetched };
+            self.calls.insert(call, Pending { held, work: Work::Deploying { request, stage } });
+        }
+
+        Ok(())
+    }
+
+    /// Steps `pending` until it waits on what it asked, or is answered.
+    fn advance(&mut self, call: u64, mut pending: Pending, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        loop {
+            match step(&mut pending.work, call, turn)? {
+                Next::Again => {}
+                Next::Wait => {
+                    self.calls.insert(call, pending);
+                    return Ok(());
+                }
+                Next::Refuse(why) => return refuse(pending.held, &why, turn),
+                Next::Answer(output) => return answer(pending.held, output, turn),
+                Next::Append { batch, output } => return self.append(call, pending.held, batch, output, turn),
+            }
+        }
+    }
+
+    /// Puts `batch` and appends it for the call `call`, answering `output` once committed.
+    fn append(
+        &mut self,
+        call: u64,
+        held: Held<Called>,
+        batch: Vec<u8>,
+        output: Vec<u8>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Ok(batch) = turn.put(batch) else {
+            return refuse(held, &text!("the engine had no room to hold the batch"), turn);
+        };
+
+        self.send(call, held, batch, output, turn)
+    }
+
+    /// Appends `batch` against the head last told, holding `held` until it is.
+    fn send(
+        &mut self,
+        call: u64,
+        held: Held<Called>,
+        batch: Bytes,
+        output: Vec<u8>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        turn.to(path::<Journal>(()))
+            .ask(&Append { expect_head: self.head, batch: batch.clone() }, &Appending { call })?;
+        self.calls.insert(call, Pending { held, work: Work::Appending { batch, output } });
+
+        Ok(())
+    }
+}
+
+impl Tool for SourceTools {
+    fn sheets() -> Vec<ToolSheet> {
+        vec![
+            ToolSheet::json_spec::<ListBranches>(),
+            ToolSheet::json_spec::<CreateBranch>(),
+            ToolSheet::json_spec::<MergeBranch>(),
+            ToolSheet::json_spec::<PublishBuild>(),
+        ]
+    }
+
+    fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
+        me.protocol()
+    }
+}
+
+/// What a call does once `BranchView` told where the heads point.
+enum Headed {
+    /// Its work goes on.
+    Work(Box<Work>),
+    /// It is answered.
+    Answer(Vec<u8>),
+    /// It appends a batch, and is answered once the batch is committed.
+    Append { batch: Vec<u8>, output: Vec<u8> },
+}
+
+/// What `work`, a call `BranchView`'s answer starts, does with `heads`.
+fn headed(work: Work, heads: &BranchSnapshot, call: u64, turn: &mut Turn<'_, SourceTools>) -> Result<Headed, Str> {
+    match work {
+        Work::Listing => Ok(Headed::Answer(encoded(heads)?)),
+        Work::Creating { name, from } => {
+            if heads.get(name).is_some() {
+                return Err(text!("`{name}` exists already: merge into it, or name another branch"));
+            }
+            let from = head(heads, from)?;
+            let branch = BranchHead { head: name, commit: from.commit, tree: from.tree };
+            let mut batch = Batch::new();
+            batch.event(&Head::<Commit>::new(name).move_to(from.commit).into_event(), Cause::Seed).map_err(unstaged)?;
+            Ok(Headed::Append { batch: encoded(&batch)?, output: encoded(&branch)? })
+        }
+        Work::Merging { from, into, stage } if matches!(*stage, MergeStage::Heads) => {
+            let from = head(heads, from)?;
+            let into = head(heads, into)?;
+            if from.commit == into.commit {
+                return Ok(Headed::Answer(encoded(&BranchMerged {
+                    into,
+                    how: MergeHow::UpToDate,
+                    from: from.commit,
+                })?));
+            }
+            let walk = vec![from.commit, into.commit];
+            let stage = MergeStage::History { from, into, cache: Cache::default(), walk };
+            Ok(Headed::Work(Box::new(Work::Merging { from: from.head, into: into.head, stage: Box::new(stage) })))
+        }
+        Work::Deploying { request, stage: DeployStage::Heads } => {
+            let commit = match &request.target {
+                DeployTarget::Head(name) => head(heads, symbol(name)?)?.commit,
+                DeployTarget::Commit(commit) => *commit,
+            };
+            let main = heads.get(MAIN_SOURCE.symbol()).map(|main| main.commit);
+            let builds = deploy::distinct(&request.builds);
+            ask_view(call, BuildView::NAME, &BuildQuery::Builds(builds), turn).map_err(deploy_refused)?;
+            Ok(Headed::Work(Box::new(Work::Deploying { request, stage: DeployStage::Builds { commit, main } })))
+        }
+        other => Ok(Headed::Work(Box::new(other))),
+    }
+}
+
+/// Steps `work`, whose every read is answered: it asks for what it reads next, or comes to its end.
+fn step(work: &mut Work, call: u64, turn: &mut Turn<'_, SourceTools>) -> Result<Next, Fault> {
+    match work {
+        Work::Merging { stage, .. } => step_merge(stage, call, turn),
+        Work::Deploying { stage, .. } => step_deploy(stage, call, turn),
+        Work::Listing | Work::Creating { .. } | Work::Appending { .. } => Ok(Next::Wait),
+    }
+}
+
+/// Steps a merge: its histories read a generation at a time, then the trees it merges a level at a time.
+fn step_merge(stage: &mut MergeStage, call: u64, turn: &mut Turn<'_, SourceTools>) -> Result<Next, Fault> {
+    match stage {
+        MergeStage::Heads => Ok(Next::Wait),
+        MergeStage::History { from, into, cache, walk } => {
+            if ask_commits(cache, walk, call, turn)? {
+                return Ok(Next::Wait);
+            }
+            let parents = unread_parents(cache, walk);
+            if !parents.is_empty() {
+                *walk = parents;
+                return Ok(Next::Again);
+            }
+
+            let (from, into) = (*from, *into);
+            if or_refuse!(is_ancestor(cache, from.commit, into.commit)) {
+                return Ok(answered(&BranchMerged { into, how: MergeHow::UpToDate, from: from.commit }));
+            }
+            if or_refuse!(is_ancestor(cache, into.commit, from.commit)) {
+                let moved = BranchHead { head: into.head, commit: from.commit, tree: from.tree };
+                let mut batch = Batch::new();
+                if let Err(error) =
+                    batch.event(&Head::<Commit>::new(into.head).move_to(from.commit).into_event(), Cause::Seed)
+                {
+                    return Ok(Next::Refuse(unstaged(error)));
+                }
+                let output = BranchMerged { into: moved, how: MergeHow::FastForward, from: from.commit };
+                return Ok(appended(&batch, &output));
+            }
+
+            let bases = or_refuse!(merge_base(cache, from.commit, into.commit));
+            if bases.len() > 1 {
+                return Ok(Next::Refuse(text!(
+                    "`{}` and `{}` merged each other across, so they have {} merge bases: merge one base into the \
+                     other first",
+                    from.head,
+                    into.head,
+                    bases.len()
+                )));
+            }
+            let base = bases.first().and_then(|base| cache.commit(*base)).map(|base| base.tree);
+            let trivial = from.tree == into.tree || base == Some(from.tree) || base == Some(into.tree);
+            let level = if trivial {
+                Vec::new()
+            } else {
+                vec![MergeStep { base, ours: into.tree, theirs: from.tree }]
+            };
+            *stage = MergeStage::Trees { from, into, base, cache: mem::take(cache), level };
+            Ok(Next::Again)
+        }
+        MergeStage::Trees { from, into, base, cache, level } => {
+            if ask_trees(cache, level, call, turn)? {
+                return Ok(Next::Wait);
+            }
+            let mut beneath = Vec::new();
+            for step in level.iter() {
+                beneath.extend(or_refuse!(step.beneath(cache)));
+            }
+            if !beneath.is_empty() {
+                *level = beneath;
+                return Ok(Next::Again);
+            }
+
+            match or_refuse!(merge_trees(cache, *base, into.tree, from.tree)) {
+                TreeMerge::Merged(tree) => Ok(merged(cache, *from, *into, tree)),
+                TreeMerge::Conflicted(conflicts) => {
+                    let mut why = format!(
+                        "`{}` and `{}` both changed {} path(s) differently, so nothing moved; settle each on one \
+                         side and merge again:",
+                        from.head,
+                        into.head,
+                        conflicts.len()
+                    );
+                    for conflict in &conflicts {
+                        let _ = write!(why, "\n- {} ({})", conflict.path, conflict.kind);
+                    }
+                    Ok(Next::Refuse(Str::from_owned(why)))
+                }
+            }
+        }
+    }
+}
+
+/// The batch of a merge of `from` into `into` whose merged tree is `tree`: the trees the merge wrote, a merge commit
+/// of both, `into`'s first, and `into`'s move to it.
+fn merged(cache: &Cache, from: BranchHead, into: BranchHead, tree: Ref<Tree>) -> Next {
+    let message = text!("merge `{}` into `{}`", from.head, into.head);
+    let commit = Commit { tree, parents: vec![into.commit, from.commit], message, author: Some(text!("bloomery")) };
+    let mut batch = Batch::new();
+    let staged = cache
+        .written()
+        .iter()
+        .try_for_each(|tree| batch.stage(tree).map(drop))
+        .and_then(|()| batch.stage(&commit))
+        .and_then(|commit| {
+            batch.event(&Head::<Commit>::new(into.head).move_to(commit).into_event(), Cause::Seed).map(|()| commit)
+        });
+    let commit = match staged {
+        Ok(commit) => commit,
+        Err(error) => return Next::Refuse(unstaged(error)),
+    };
+    let output =
+        BranchMerged { into: BranchHead { head: into.head, commit, tree }, how: MergeHow::Merged, from: from.commit };
+
+    appended(&batch, &output)
+}
+
+/// Steps a deploy: the commit read, its tree checked against its builds', and with `promote` its history read back to
+/// `engine/main`'s commit; then each module asked of the journal.
+fn step_deploy(stage: &mut DeployStage, call: u64, turn: &mut Turn<'_, SourceTools>) -> Result<Next, Fault> {
+    let DeployStage::Tracing { plan, cache, walk } = stage else {
+        return Ok(Next::Wait);
+    };
+    if ask_commits(cache, walk, call, turn)? {
+        return Ok(Next::Wait);
+    }
+    let Some(target) = cache.commit(plan.commit) else {
+        return Ok(Next::Refuse(deploy_refused(text!("the commit {} does not read", plan.commit.digest()))));
+    };
+    if target.tree != plan.tree {
+        return Ok(Next::Refuse(deploy_refused(text!(
+            "the commit {} holds the tree {}, but its builds were compiled from {}: build the commit's tree, or deploy \
+             the commit the builds were made from",
+            plan.commit.digest(),
+            target.tree.digest(),
+            plan.tree.digest()
+        ))));
+    }
+
+    // A promotion moves `engine/main` to the commit, which must not drop a commit of `engine/main`'s history.
+    let traced = match plan.main {
+        Some(main) if plan.promote => cache.has_commit(main),
+        _ => true,
+    };
+    if !traced {
+        let parents = unread_parents(cache, walk);
+        if parents.is_empty() {
+            return Ok(Next::Refuse(deploy_refused(text!(
+                "the commit's history does not hold `engine/main`'s commit, so promoting it would drop commits of \
+                 `engine/main`: merge `engine/main` into the branch, build and deploy that, or deploy without `promote`"
+            ))));
+        }
+        *walk = parents;
+        return Ok(Next::Again);
+    }
+
+    for (index, wasm) in (0_u32..).zip(&plan.modules) {
+        let reading = Reading { call, wanted: Wanted::Module(index) };
+        turn.to(path::<Journal>(())).ask(&ReadArtifact { digest: wasm.digest() }, &reading)?;
+    }
+    *stage = DeployStage::Fetching { plan: plan.clone(), fetched: BTreeMap::new() };
+
+    Ok(Next::Wait)
+}
+
+/// The batch a published deploy appends, and what it answers: [`BuildDeployed`], `engine/deployed`'s move to the
+/// commit, and with `promote` `engine/main`'s.
+fn deployed(plan: &Plan, publish: u64, kinds: Vec<KindName>) -> Result<(Vec<u8>, Vec<u8>), Str> {
+    let record = BuildDeployed {
+        commit: plan.commit,
+        tree: plan.tree,
+        builds: plan.builds.clone(),
+        modules: plan.modules.clone(),
+        publish,
+        kinds: kinds.clone(),
+        promoted: plan.promote,
+    };
+    let mut batch = Batch::new();
+    batch.event(&record, Cause::Seed).map_err(unstaged)?;
+    batch.event(&DEPLOYED_SOURCE.move_to(plan.commit).into_event(), Cause::Seed).map_err(unstaged)?;
+    if plan.promote {
+        batch.event(&MAIN_SOURCE.move_to(plan.commit).into_event(), Cause::Seed).map_err(unstaged)?;
+    }
+    let output = BuildPublished {
+        commit: plan.commit,
+        tree: plan.tree,
+        builds: plan.builds.clone(),
+        modules: plan.modules.clone(),
+        publish,
+        kinds,
+        promoted: plan.promote,
+    };
+
+    Ok((encoded(&batch)?, encoded(&output)?))
+}
+
+/// Asks the journal for each commit of `walk` not yet read, answering whether it asked for any.
+fn ask_commits(
+    cache: &mut Cache,
+    walk: &[Ref<Commit>],
+    call: u64,
+    turn: &mut Turn<'_, SourceTools>,
+) -> Result<bool, Fault> {
+    let mut unread: Vec<Ref<Commit>> = walk.iter().copied().filter(|commit| !cache.has_commit(*commit)).collect();
+    unread.sort_unstable();
+    unread.dedup();
+    for commit in &unread {
+        let reading = Reading { call, wanted: Wanted::Commit(*commit) };
+        turn.to(path::<Journal>(())).ask(&ReadArtifact { digest: commit.digest() }, &reading)?;
+        cache.asked();
+    }
+
+    Ok(!cache.is_settled())
+}
+
+/// Asks the journal for each directory `level`'s steps read not yet read, answering whether it asked for any.
+fn ask_trees(
+    cache: &mut Cache,
+    level: &[MergeStep],
+    call: u64,
+    turn: &mut Turn<'_, SourceTools>,
+) -> Result<bool, Fault> {
+    let mut unread: Vec<Ref<Tree>> =
+        level.iter().flat_map(MergeStep::trees).filter(|tree| !cache.has_tree(*tree)).collect();
+    unread.sort_unstable();
+    unread.dedup();
+    for tree in &unread {
+        let reading = Reading { call, wanted: Wanted::Tree(*tree) };
+        turn.to(path::<Journal>(())).ask(&ReadArtifact { digest: tree.digest() }, &reading)?;
+        cache.asked();
+    }
+
+    Ok(!cache.is_settled())
+}
+
+/// The parents of the commits of `walk` that `cache` does not hold, each once.
+fn unread_parents(cache: &Cache, walk: &[Ref<Commit>]) -> Vec<Ref<Commit>> {
+    let mut parents: Vec<Ref<Commit>> = walk
+        .iter()
+        .filter_map(|commit| cache.commit(*commit))
+        .flat_map(|commit| commit.parents.iter().copied())
+        .filter(|parent| !cache.has_commit(*parent))
+        .collect();
+    parents.sort_unstable();
+    parents.dedup();
+
+    parents
+}
+
+/// Asks the view `view` `query` for the call `call`.
+fn ask_view<Q: Encode<Bare>>(
+    call: u64,
+    view: ViewName,
+    query: &Q,
+    turn: &mut Turn<'_, SourceTools>,
+) -> Result<(), Str> {
+    let query = to_bare(query).map_err(|error| text!("the query does not encode: {error}"))?;
+    let Ok(query) = turn.put(query) else {
+        return Err(text!("the engine had no room to hold the query"));
+    };
+    turn.to(path::<Reactors>(()))
+        .ask(&QueryView { view, query }, &Viewing { call })
+        .map_err(|fault| text!("the reactors could not be asked: {fault:?}"))?;
+
+    Ok(())
+}
+
+/// The head `symbol` names in `heads`, or why it is not set.
+fn head(heads: &BranchSnapshot, symbol: Symbol) -> Result<BranchHead, Str> {
+    heads.get(symbol).copied().ok_or_else(|| text!("`{symbol}` is not set: `list_branches` lists the heads that are"))
+}
+
+/// Why `into` cannot be merged into, if it cannot: only `engine/main` and a named branch move by a merge.
+fn mergeable_into(into: Symbol) -> Result<(), Str> {
+    if into == DEPLOYED_SOURCE.symbol() {
+        return Err(text!("`engine/deployed` moves only as `publish_build` deploys a commit, never by a merge"));
+    }
+    if into == UPSTREAM_SOURCE.symbol() {
+        return Err(text!("`engine/upstream` is the source the release shipped, never merged into"));
+    }
+    if into != MAIN_SOURCE.symbol() && !into.as_str().starts_with(BRANCH_PREFIX) {
+        return Err(text!("`{into}` is no head a merge moves: merge into `engine/main` or a `{BRANCH_PREFIX}<name>`"));
+    }
+
+    Ok(())
+}
+
+/// The symbol `text`, or why it is none.
+fn symbol(text: &str) -> Result<Symbol, Str> {
+    Symbol::parse(text).map_err(|error| text!("`{text}` is no head's name: {error}"))
+}
+
+/// A refusal of a deploy, told as having moved nothing.
+fn deploy_refused(why: impl Display) -> Str {
+    text!("nothing was deployed, and neither `engine/deployed` nor `engine/main` moved: {why}")
+}
+
+/// Why a batch or an answer did not stage, as text.
+fn unstaged(error: impl Display) -> Str {
+    text!("it does not stage: {error}")
+}
+
+/// `value`'s plain bytes, or why they are none.
+fn encoded<T: Plain>(value: &T) -> Result<Vec<u8>, Str> {
+    to_bytes(value).map_err(unstaged)
+}
+
+/// A call answered `output`.
+fn answered<T: Plain>(output: &T) -> Next {
+    encoded(output).map_or_else(Next::Refuse, Next::Answer)
+}
+
+/// A call that appends `batch`, answered `output` once committed.
+fn appended<T: Plain>(batch: &Batch, output: &T) -> Next {
+    match (encoded(batch), encoded(output)) {
+        (Ok(batch), Ok(output)) => Next::Append { batch, output },
+        (Err(why), _) | (_, Err(why)) => Next::Refuse(why),
+    }
+}
+
+/// Answers `held` with `output`.
+fn answer<T>(held: Held<Called>, output: Vec<u8>, turn: &mut Turn<'_, T>) -> Result<(), Fault> {
+    let called = Called::output(turn, output);
+    turn.answer(held, &called)?;
+
+    Ok(())
+}
+
+/// Refuses `held`, telling why.
+fn refuse<T>(held: Held<Called>, why: &Str, turn: &mut Turn<'_, T>) -> Result<(), Fault> {
+    turn.answer(held, &Called::Refused(why.clone()))?;
+
+    Ok(())
+}
+
+/// Decodes `bytes` as the input of the tool `T`, or a refusal naming it.
+fn read<T: ToolSpec<Input = T> + Plain>(bytes: &[u8]) -> Result<T, Str> {
+    from_bytes::<T>(bytes, &mut Budget::new(INPUT_BYTES)).map_err(|fault| text!("the input of `{}`: {fault}", T::NAME))
+}

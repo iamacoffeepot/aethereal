@@ -1,13 +1,14 @@
 //! Bloomery's Sabi build (ADR-0071), as its runtime stands it up: the WASI root and the build driver beside the
 //! journal, [`SabiSeed`], which lays Sabi's toolchain and a base layer down as a launch begins, and [`BuildTools`],
-//! the engine's `request_build`, `build_status`, and `publish_build`, which an agent calls to build a crate graph, read
-//! how it went through `BuildView`, and hot-reload the module it linked through the library.
+//! the engine's `request_build` and `build_status`, which an agent calls to build a crate graph and read how it went
+//! through `BuildView`. The modules a build linked go live through `publish_build`, a deploy of the commit they were
+//! built from, which [`SourceTools`](crate::runtime::SourceTools) serves.
 //!
 //! ```text
 //! SabiSeed ─ toolchain, base, heads ─> Journal ─> BuildView (Reactors)
 //! BuildTools ─ BuildRequested ───────> Journal ─> BuildDriver ─ RunWasi ─> Wasi
 //!                                              <─ StepCompleted, BuildCompleted / BuildFailed
-//! BuildTools ─ PublishBytes { the completed build's .wasm } ─> Library ─> live actors move onto it
+//! SourceTools ─ PublishBytes { every deployed build's .wasm } ─> Library ─> live actors move onto them
 //! ```
 
 mod seed;
@@ -20,4 +21,4 @@ pub use seed::{
     Programs, ProgramsFile, SabiSeed, SabiSeedConfig, SabiSeedPrepared, SabiSeedSettings, SeedOutcome, SeedSource,
     SeedStage, Seeded, SysrootBundle, ToolchainSource, gunzip, load, seeded,
 };
-pub use tools::{Appending, BuildTools, BuildToolsConfig, Fetching, Publishing, Querying};
+pub use tools::{Appending, BuildTools, BuildToolsConfig, Querying};
