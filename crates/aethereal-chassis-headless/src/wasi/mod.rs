@@ -2,8 +2,11 @@
 //! call answered in memory by `sabi-wasi`, served to the WASI root's jobs as its [`WasiExecutor`] (ADR-0034,
 //! ADR-0071).
 
+mod cache;
 mod module;
 mod run;
+
+pub use cache::{MOST_CACHED_MODULES, default_wasi_cache_dir};
 
 use crate::wasm::{Allocation, Modules, Unstarted, engine, memory_bound, wasm_stack_bound, worker_stack};
 use crate::{Headless, WorkerStack};
@@ -11,8 +14,10 @@ use aethereal_actor::Service;
 use aethereal_data::text;
 use aethereal_substrate::{Bootstrap, Bootstrapping, Serves, Unbuilt};
 use aethereal_wasi::{Wasi, WasiExecutor, WasiFaultReason, WasiOutcome, WasiRun, WasiSettings, begin_wasi};
+use cache::DiskCache;
 use run::World;
 use std::num::NonZeroUsize;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
 use wasmtime::{Engine, InstancePre, Linker};
@@ -55,11 +60,14 @@ where
 }
 
 /// The native WASI executor (ADR-0071): compiles each module once with Wasmtime, keeping it linked to preview 1 by its
-/// digest, and runs each request in a store of its own, on a thread of its own deep enough for its WebAssembly stack.
+/// digest, and, when made [`with_cache_dir`](Self::with_cache_dir), kept compiled on disk for the next executor, and
+/// runs each request in a store of its own, on a thread of its own deep enough for its WebAssembly stack.
 pub struct WasmWasiExecutor {
     engine: Engine,
     linker: Linker<World>,
     modules: Modules<InstancePre<World>>,
+    /// The directory modules are kept compiled in across executors, when it was given one.
+    disk: Option<DiskCache>,
     most_memory_bytes: usize,
     /// The stack of the thread each run takes: the job's own when it is deep enough.
     run_stack: WorkerStack,
@@ -84,9 +92,25 @@ impl WasmWasiExecutor {
             engine,
             linker,
             modules: Modules::new(most_modules.unwrap_or(NonZeroUsize::MIN)),
+            disk: None,
             most_memory_bytes,
             run_stack: worker_stack(settings.max_wasm_stack_bytes),
         })
+    }
+
+    /// An executor as [`new`](Self::new) makes it, which also keeps each module it compiles in `dir`, at most
+    /// [`MOST_CACHED_MODULES`] of them, and loads one from there before it compiles it, so another executor, or the
+    /// next process, compiles none it already did. Nothing the cache fails to read or write fails a run, and the
+    /// directory is made as the first module is written to it.
+    ///
+    /// # Errors
+    ///
+    /// [`Unstarted`] when Wasmtime cannot make the engine, or its linker.
+    pub fn with_cache_dir(settings: &WasiSettings, dir: PathBuf) -> Result<Self, Unstarted> {
+        let executor = Self::new(settings)?;
+        let disk = DiskCache::new(&executor.engine, dir);
+
+        Ok(Self { disk: Some(disk), ..executor })
     }
 
     /// Runs `run` on the linked `module` on this thread.
@@ -97,9 +121,9 @@ impl WasmWasiExecutor {
 
 impl WasiExecutor for WasmWasiExecutor {
     fn run(&self, run: WasiRun<'_>) -> WasiOutcome {
-        let compiled = self
-            .modules
-            .compiled(run.module_digest, run.module, |wasm| module::compile(&self.engine, &self.linker, wasm));
+        let compiled = self.modules.compiled(run.module_digest, run.module, |wasm| {
+            module::compile(&self.engine, &self.linker, self.disk.as_ref(), wasm)
+        });
         let module = match compiled {
             Ok(module) => module,
             Err(detail) => return WasiOutcome::Fault { reason: WasiFaultReason::InvalidModule, detail },

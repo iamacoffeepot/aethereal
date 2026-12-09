@@ -3,12 +3,18 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use aethereal_actor::{Answered, Bytes};
-use aethereal_chassis_headless::Headless;
+use aethereal_chassis_headless::{Headless, WasmWasiExecutor};
 use aethereal_data::{Digest, Str, text};
 use aethereal_substrate::harness::{Asked, Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Host};
-use aethereal_wasi::{RunWasi, StoreEntry, Variable, Wasi, WasiFaultReason, WasiLimits, WasiRan, WasiSettings};
+use aethereal_wasi::{
+    Exited, RunWasi, StoreEntry, Variable, Wasi, WasiExecutor, WasiFaultReason, WasiLimits, WasiOutcome, WasiRan,
+    WasiRun, WasiSettings,
+};
 use std::fmt::Write;
+use std::path::Path;
+use std::sync::Arc;
+use std::{env, fs, process};
 
 /// Where the prelude's helpers keep their scratch: an iovec at 0, the count a call answers at 8, and the descriptor an
 /// open answers at 16. Paths and text a module names lie from 64, and what it reads from 4096.
@@ -500,4 +506,61 @@ fn a_run_reads_exactly_the_arguments_and_environment_it_was_handed() -> Result<(
     assert_eq!(handed.stderr, b"RUST_LOG=a=b\0EMPTY=\0");
 
     Ok(())
+}
+
+/// What an executor kept compiled in `dir` runs `wasm` to, as the root's own bounds hold it.
+fn ran_cached(dir: &Path, wasm: &[u8]) -> WasiOutcome {
+    let settings = settings();
+    let bounds = match settings.config().map(|config| config.bounds(None)) {
+        Ok(Ok(bounds)) => bounds,
+        unfit => panic!("the settings fit: {unfit:?}"),
+    };
+    let executor = match WasmWasiExecutor::with_cache_dir(&settings, dir.to_path_buf()) {
+        Ok(executor) => executor,
+        Err(unstarted) => panic!("{unstarted}"),
+    };
+
+    executor.run(WasiRun {
+        module_digest: Digest::of(wasm),
+        module: wasm,
+        input: Arc::from([]),
+        store: Vec::new(),
+        args: &[],
+        env: &[],
+        bounds,
+    })
+}
+
+/// The paths of the `.cwasm` files in `dir`.
+#[allow(clippy::disallowed_methods, reason = "a test reads the cache directory it handed the executor")]
+fn cached(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().is_some_and(|extension| extension == "cwasm"))
+                .map(|path| path.display().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+#[allow(clippy::disallowed_methods, reason = "a test makes and removes the cache directory it hands the executor")]
+fn an_executor_runs_a_module_another_kept_compiled_in_its_cache_directory_the_same() {
+    // Catches an executor with a cache directory that writes nothing to it, or one whose module, loaded back by a
+    // fresh executor, is not linked and vetted as a compiled one is, or runs to anything else.
+    let dir = env::temp_dir().join(format!("aethereal-wasi-executor-cache-{}", process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let wasm = module(&[(64, b"cached")], "(call $write (i32.const 1) (i32.const 64) (i32.const 6))");
+
+    let compiled = ran_cached(&dir, &wasm);
+    let written = cached(&dir);
+    let loaded = ran_cached(&dir, &wasm);
+    let _ = fs::remove_dir_all(&dir);
+
+    assert_eq!(written.len(), 1, "one module is kept: {written:?}");
+    assert!(matches!(&compiled, WasiOutcome::Exited(Exited { exit_code: 0, stdout, .. }) if stdout == b"cached"));
+    assert_eq!(loaded, compiled);
 }
