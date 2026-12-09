@@ -2,14 +2,13 @@
 //! thread of the executor's while the job awaits it, and what it left put as blobs (ADR-0018, ADR-0071).
 
 use crate::{
-    Exited, RunBounds, StagedFile, StoreEntry, StoreFile, Variable, WasiExecutor, WasiFaultReason, WasiOutcome,
-    WasiRan, WasiRun,
+    Exited, RunBounds, SharedBytes, StagedFile, StoreEntry, StoreFile, Variable, WasiExecutor, WasiFaultReason,
+    WasiOutcome, WasiRan, WasiRun,
 };
 use aethereal_actor::{Bytes, Fault, Job, Runner, Running};
 use aethereal_data::{Bound, Digest, Plain, Str, text};
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::sync::Arc;
 
 /// Runs `module` on `input` and `store`, handed `args` and `env`, within `bounds`, on the host's [`WasiExecutor`].
 #[derive(Debug, Bound)]
@@ -44,12 +43,15 @@ impl Job for ExecuteWasi {
                 Ok(store) => store,
                 Err(detail) => return Ok(fault(WasiFaultReason::InvalidStore, detail)),
             };
-            let module = job.read(&self.module);
+            let module = shared(&self.module, job);
+            // A module a turn already hashed, as a driver that runs one program many times hashes it once, is not
+            // hashed again for each run.
+            let module_digest = job.hash(&self.module).unwrap_or_else(|| Digest::of(&module));
             executor
                 .run(WasiRun {
-                    module_digest: Digest::of(module),
-                    module: Arc::from(module),
-                    input: Arc::from(job.read(&self.input)),
+                    module_digest,
+                    module,
+                    input: shared(&self.input, job),
                     store,
                     args: self.args,
                     env: self.env,
@@ -67,22 +69,29 @@ impl Job for ExecuteWasi {
     }
 }
 
-/// The store `entries` hold, read from the job's blobs: each entry's bytes hashed and checked against its digest, and
-/// one entry kept of each digest, as two entries of one digest hold the same bytes once both are checked.
+/// The store `entries` hold, shared from the job's blobs: each entry's bytes checked against its digest, by the hash
+/// the engine kept of its blob when a turn computed one and by hashing them otherwise, and one entry kept of each
+/// digest, as two entries of one digest hold the same bytes once both are checked.
 fn checked(entries: &[StoreEntry], job: &Running) -> Result<Vec<StoreFile>, Str> {
     let mut store = BTreeMap::new();
     for entry in entries {
-        let bytes = job.read(&entry.bytes);
-        let hashed = Digest::of(bytes);
+        let bytes = shared(&entry.bytes, job);
+        let hashed = job.hash(&entry.bytes).unwrap_or_else(|| Digest::of(&bytes));
         if hashed != entry.digest {
             return Err(text!("the store entry {} holds bytes whose hash is {hashed}", entry.digest));
         }
         if let Entry::Vacant(vacant) = store.entry(hashed) {
-            vacant.insert(Arc::from(bytes));
+            vacant.insert(bytes);
         }
     }
 
     Ok(store.into_iter().map(|(digest, bytes)| StoreFile { digest, bytes }).collect())
+}
+
+/// The bytes of `blob`, shared from the engine's buffer of it, which the run holds no longer than the job awaits it,
+/// or copied when the job holds none to share, as of a blob it put.
+fn shared(blob: &Bytes, job: &Running) -> SharedBytes {
+    job.read_shared(blob).map_or_else(|| SharedBytes::from(job.read(blob)), SharedBytes::from)
 }
 
 /// What `exited` left, each file and stream put as a blob the answer holds.

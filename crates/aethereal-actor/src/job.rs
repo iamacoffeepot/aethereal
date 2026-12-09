@@ -19,8 +19,8 @@ use crate::{
     Buffer, Bytes, CompiledCode, Given, Guests, NotHeld, Pool, Resource, Services, Unfit, Utf8, Utf8Buffer, pins,
 };
 use aethereal_data::{
-    ActorId, Boundary, Budget, Decode, DecodeError, Element, Encode, EncodeError, Field, Kind, KindId, Reader, Schema,
-    Shape, Writer,
+    ActorId, Boundary, Budget, Decode, DecodeError, Digest, Element, Encode, EncodeError, Field, Kind, KindId, Reader,
+    Schema, Shape, Writer,
 };
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -90,10 +90,11 @@ pub struct Running {
     most_kept_bytes: usize,
 }
 
-/// What a running job works with: a copy of each blob it refers to, the resources it was given, the blobs it puts,
+/// What a running job works with: a share of each blob it refers to, the resources it was given, the blobs it puts,
 /// and the resources it hands (ADR-0018). A job is called as this, and split into it and its buffers with
 /// [`Running::split`].
 pub struct Working {
+    /// Each blob it refers to, once, ordered by id, so a read finds one by a binary search.
     blobs: Vec<Copied>,
     /// The engine that ran it, which the blobs it puts are numbered for.
     engine: u32,
@@ -173,9 +174,9 @@ impl DerefMut for Running {
 
 #[cfg(feature = "std")]
 impl Working {
-    /// The bytes of the blob `blob` refers to: a copy made as the job was handed out, or one the job put. Every
-    /// reference a job holds was read out of its bytes or made by its puts, so a reference to any other, which no job
-    /// can come to hold, reads as no bytes.
+    /// The bytes of the blob `blob` refers to: the engine's own buffer, shared as the job was handed out, or one the
+    /// job put. Every reference a job holds was read out of its bytes or made by its puts, so a reference to any
+    /// other, which no job can come to hold, reads as no bytes.
     #[must_use]
     pub fn read(&self, blob: &Bytes) -> &[u8] {
         let id = blob.id();
@@ -183,25 +184,51 @@ impl Working {
             let put = usize::try_from(index).ok().and_then(|index| self.put.get(index));
             return put.map_or(&[], |bytes| &bytes[..]);
         }
-        let copied = self.blobs.iter().find(|copied| copied.id == id);
 
-        copied.map_or(&[], |copied| copied.stored.bytes())
+        self.referred(id).map_or(&[], |copied| copied.stored.bytes())
     }
 
-    /// The text of the blob `text` refers to, as [`Doing::read_utf8`](crate::Doing::read_utf8) reads it: a copy of
-    /// text made as the job was handed out, never checked again (ADR-0062). A job puts only bytes, so a reference to
-    /// text among its own puts, or to a copy of bytes, was forged, and reads as the longest prefix of them that is
-    /// UTF-8, as a read of text is never refused; a reference to any other blob reads as no text, as [`Self::read`]
-    /// reads it as no bytes.
+    /// The text of the blob `text` refers to, as [`Doing::read_utf8`](crate::Doing::read_utf8) reads it: text shared
+    /// as the job was handed out, never checked again (ADR-0062). A job puts only bytes, so a reference to text among
+    /// its own puts, or to a blob of bytes, was forged, and reads as the longest prefix of them that is UTF-8, as a
+    /// read of text is never refused; a reference to any other blob reads as no text, as [`Self::read`] reads it as
+    /// no bytes.
     #[must_use]
     pub fn read_utf8(&self, text: &Utf8) -> &str {
         let id = text.id();
         if id.made_index().is_some() {
             return text_prefix(self.read(text.as_bytes()));
         }
-        let copied = self.blobs.iter().find(|copied| copied.id == id);
 
-        copied.map_or("", |copied| copied.stored.text())
+        self.referred(id).map_or("", |copied| copied.stored.text())
+    }
+
+    /// The engine's own buffer of the blob `blob` refers to, shared rather than borrowed, for code that hands the
+    /// bytes on past the job's borrow, such as a run on another thread the job awaits: none for a blob the job put,
+    /// whose bytes it reads with [`Self::read`], or one it does not refer to.
+    ///
+    /// The buffer stays the engine's: a blob is freed, and its bytes taken off the budget for blobs, at the step its
+    /// last pin goes, whoever still shares its buffer, which is only handed back to its maker to put in again when
+    /// nobody does (ADR-0014, ADR-0042). So a caller keeps what this answers for as long as the job runs, and never in
+    /// a cache of its host's that outlives the job, where it would hold bytes the budget no longer counts.
+    #[must_use]
+    pub fn read_shared(&self, blob: &Bytes) -> Option<Arc<Stored>> {
+        self.referred(blob.id()).map(|copied| Arc::clone(&copied.stored))
+    }
+
+    /// The content hash of the blob `blob` refers to, when the engine had one as the job was handed out, computed by
+    /// a turn's [`hash`](crate::Doing::hash) of it: so a job that checks a blob against its digest hashes it only when
+    /// nothing has yet (ADR-0014). None for a blob the job put, one nothing hashed, and one it does not refer to.
+    #[must_use]
+    pub fn hash(&self, blob: &Bytes) -> Option<Digest> {
+        self.referred(blob.id()).and_then(|copied| copied.hash)
+    }
+
+    /// The blob `id` names among those the job refers to.
+    fn referred(&self, id: BlobId) -> Option<&Copied> {
+        let at = self.blobs.binary_search_by_key(&id, |copied| copied.id).ok()?;
+
+        self.blobs.get(at)
     }
 
     /// Waits until `at` on the host's timer, the clock its steps' times are read from: for a job that waits for time,
@@ -328,11 +355,11 @@ impl Produced {
     }
 }
 
-/// What a job is lent beside its bytes: a copy of each blob it refers to, the buffers it fills, the resources it is
+/// What a job is lent beside its bytes: a share of each blob it refers to, the buffers it fills, the resources it is
 /// given, and where the changes to their pins it makes as it runs go (ADR-0018, ADR-0042).
 #[cfg(feature = "std")]
 pub struct Lending {
-    /// A copy of each blob it refers to.
+    /// A share of each blob it refers to, once each, ordered by id.
     pub blobs: Vec<Copied>,
     /// The buffers it is lent to fill: the largest its actor kept, for a job that fills buffers, and none otherwise.
     buffers: Spares,
@@ -350,31 +377,41 @@ pub struct Lending {
 
 #[cfg(feature = "std")]
 impl Lending {
-    /// The copies `blobs`, the buffers `buffers`, and the resources `given`, lent by the engine numbered `engine`,
-    /// the changes to whose pins go onto `queue`, by an actor that keeps at most `most_kept_bytes` of buffers, with
-    /// the engine's `guests` host.
+    /// The shared blobs `blobs`, the buffers `buffers`, and the resources `given`, lent by the engine numbered
+    /// `engine`, the changes to whose pins go onto `queue`, by an actor that keeps at most `most_kept_bytes` of
+    /// buffers, with the engine's `guests` host. The blobs are ordered by id, as a job finds each by a binary search,
+    /// and once each: the engine hands them so already, which leaves the sort nothing to move.
     #[must_use]
-    pub const fn new(
+    pub fn new(
         engine: u32,
-        blobs: Vec<Copied>,
+        mut blobs: Vec<Copied>,
         buffers: Spares,
         given: Vec<Kept>,
         queue: pins::Queue,
         most_kept_bytes: usize,
         guests: Arc<dyn Guests>,
     ) -> Self {
+        blobs.sort_unstable_by_key(|copied| copied.id);
+        blobs.dedup_by_key(|copied| copied.id);
+
         Self { blobs, buffers, given, engine, queue, most_kept_bytes, guests }
     }
 }
 
-/// A blob a job refers to, as its host is handed it: which it is, and a copy of what it holds, made as the job is
-/// handed out: bytes, or text, which stays text, so the job reads it as text with no check (ADR-0018, ADR-0062).
+/// A blob a job refers to, as its host is handed it: which it is, what it holds, and its hash when the engine has one
+/// (ADR-0018, ADR-0062).
+///
+/// What it holds is the engine's own buffer, shared, never copied, as nobody changes a blob: bytes, or text, which
+/// stays text, so the job reads it as text with no check. A host that runs the job where the engine's memory is not
+/// shared, as a browser's Web Worker is, copies it across as it hands the job over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Copied {
     /// The blob.
     pub id: BlobId,
-    /// A copy of what it holds.
-    pub stored: Stored,
+    /// What it holds, in the engine's buffer.
+    pub stored: Arc<Stored>,
+    /// Its content hash, when something had asked for it before the job was handed out (ADR-0014).
+    pub hash: Option<Digest>,
 }
 
 /// A job a turn ran: its mail's id, the actor that ran it and the count it took among what it sends (ADR-0018).

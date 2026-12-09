@@ -2,22 +2,22 @@
 //! over its files, and run to its end on a thread of the host's, which the job waits on without holding one of its own
 //! (ADR-0034, ADR-0071).
 
-use crate::{RunBounds, Variable, WasiFaultReason};
+use crate::{RunBounds, SharedBytes, Variable, WasiFaultReason};
 use aethereal_data::{Digest, Str};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 
-/// One run, as the root's job hands it to the executor: every byte of it already read and checked, and owned, so the
-/// executor hands it whole to the thread it runs on.
+/// One run, as the root's job hands it to the executor: every byte of it already read and checked, and shared, so the
+/// executor hands it whole to the thread it runs on with no copy. What it shares of the job's blobs it holds no
+/// longer than the run, which the job awaits.
 #[derive(Debug, Clone)]
 pub struct WasiRun {
     /// The hash of `module`, which the executor keeps what it compiled of it by.
     pub module_digest: Digest,
     /// The module's `.wasm` bytes.
-    pub module: Arc<[u8]>,
+    pub module: SharedBytes,
     /// What the module reads at `/in/input`.
-    pub input: Arc<[u8]>,
+    pub input: SharedBytes,
     /// What it reads under `/store`: one file for each digest, in the digests' order.
     pub store: Vec<StoreFile>,
     /// Its command-line arguments, all of them: none when empty.
@@ -34,7 +34,7 @@ pub struct StoreFile {
     /// The hash of `bytes`, which names the file.
     pub digest: Digest,
     /// What it holds.
-    pub bytes: Arc<[u8]>,
+    pub bytes: SharedBytes,
 }
 
 /// A file a run left in `/out/staged`, before it is put as a blob.

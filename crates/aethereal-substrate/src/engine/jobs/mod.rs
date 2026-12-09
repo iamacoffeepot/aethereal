@@ -237,7 +237,7 @@ impl Engine {
         }
     }
 
-    /// Hands `job` to the host to run, with the code of its type, a copy of each blob it refers to, once for each
+    /// Hands `job` to the host to run, with the code of its type, a share of each blob it refers to, once for each
     /// blob, the buffers it was lent (ADR-0042), and the resources its actor gave it (ADR-0018). Each blob is held: the
     /// context the job's actor keeps pins it, and the blobs a step put are taken in before its jobs are handed out. A
     /// guest's job whose type the program does not let its guests run is answered with [`NoRunner`], and never handed
@@ -320,7 +320,8 @@ impl Engine {
         jobs.most().saturating_sub(in_flight)
     }
 
-    /// A copy of each blob among `refers`, once each.
+    /// A share of each blob among `refers`, once each, ordered by id, with its hash when one is kept: the engine's own
+    /// buffer, shared, so handing a job out copies none of its bytes (ADR-0018).
     fn copied(&self, mut refers: Vec<BlobId>) -> Vec<Copied> {
         // Most jobs refer to no blob.
         if refers.is_empty() {
@@ -331,7 +332,7 @@ impl Engine {
 
         refers
             .into_iter()
-            .filter_map(|id| self.blobs.stored(id).map(|stored| Copied { id, stored: stored.clone() }))
+            .filter_map(|id| self.blobs.shared(id).map(|(stored, hash)| Copied { id, stored, hash }))
             .collect()
     }
 

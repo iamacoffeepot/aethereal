@@ -4,6 +4,7 @@ use aethereal_actor::pins::Change;
 use aethereal_actor::{BlobId, Maker, Puts, Stored};
 use aethereal_data::Digest;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// The blobs the engine holds, each with its pins, and the budget their bytes come out of (ADR-0014).
 ///
@@ -25,8 +26,9 @@ pub struct Blobs {
 /// One blob, in the buffer it was put in, who put it, how many pins it has, and whether its hash is known.
 struct Held {
     /// What it holds, bytes or text proven UTF-8 as it was put, in the buffer it was put in, kept whole to go back to
-    /// `maker` once the blob is freed (ADR-0042, ADR-0062).
-    stored: Stored,
+    /// `maker` once the blob is freed (ADR-0042, ADR-0062). Shared with each job that refers to it, which reads the
+    /// buffer rather than a copy of it (ADR-0018).
+    stored: Arc<Stored>,
     maker: Maker,
     pins: i64,
     content: Content,
@@ -55,16 +57,23 @@ impl Blobs {
     /// What the blob `id` names holds, bytes or text, when it is held (ADR-0062).
     #[must_use]
     pub fn stored(&self, id: BlobId) -> Option<&Stored> {
-        self.held.get(&id.bits()).map(|held| &held.stored)
+        self.held.get(&id.bits()).map(|held| &*held.stored)
     }
 
     /// The hash kept for the blob `id` names, when it is held and something has asked for its hash.
     #[must_use]
     pub fn hash(&self, id: BlobId) -> Option<Digest> {
-        match self.held.get(&id.bits())?.content {
-            Content::Hashed(hash) => Some(hash),
-            Content::Unhashed => None,
-        }
+        self.held.get(&id.bits())?.content.hash()
+    }
+
+    /// What the blob `id` names holds, shared rather than copied, and its hash when one is kept, when it is held: for a
+    /// job that refers to it (ADR-0018). The blob is still freed, and its bytes taken off the budget, at the step its
+    /// last pin goes; its buffer goes back to its maker only once nothing shares it.
+    #[must_use]
+    pub fn shared(&self, id: BlobId) -> Option<(Arc<Stored>, Option<Digest>)> {
+        let held = self.held.get(&id.bits())?;
+
+        Some((Arc::clone(&held.stored), held.content.hash()))
     }
 
     /// The hash of the blob `id` names, when it is held: the one kept, or one computed now and kept.
@@ -82,13 +91,7 @@ impl Blobs {
     /// Every hash kept, in no order.
     #[cfg(test)]
     pub(crate) fn kept_hashes(&self) -> Vec<Digest> {
-        let kept = self.held.values().map(|held| held.content);
-
-        kept.filter_map(|content| match content {
-            Content::Hashed(hash) => Some(hash),
-            Content::Unhashed => None,
-        })
-        .collect()
+        self.held.values().filter_map(|held| held.content.hash()).collect()
     }
 
     /// The bytes of the budget, held or not.
@@ -118,7 +121,7 @@ impl Blobs {
     pub fn take_in(&mut self, puts: &mut Puts) {
         for (id, stored, maker) in puts.take() {
             self.in_use += stored.capacity();
-            let held = Held { stored, maker, pins: 0, content: Content::Unhashed };
+            let held = Held { stored: Arc::new(stored), maker, pins: 0, content: Content::Unhashed };
             let was_held = self.held.insert(id.bits(), held).is_some();
             assert!(!was_held, "blob store: a blob was put under the id {id:?}, which is already held");
             self.touched.push(id.bits());
@@ -145,14 +148,30 @@ impl Blobs {
     /// pins of the step has been summed, and hands `freed` each one's id, its buffer, and who put it, for the buffer
     /// to go back to its maker or be dropped: a blob of text's as bytes, as a buffer is kept for either (ADR-0042,
     /// ADR-0062).
-    pub fn sweep(&mut self, mut freed: impl FnMut(BlobId, Vec<u8>, Maker)) {
+    ///
+    /// A blob is freed, and its bytes taken off the budget, at the step its last pin goes, whatever else shares its
+    /// buffer, so what the store holds is decided by the steps alone (ADR-0014). A job cancelled as it ran on another
+    /// thread may still share the buffer as it finishes; its buffer is then handed as none, and is dropped by whoever
+    /// lets go of it last, rather than handed back to be filled while it is read (ADR-0018, ADR-0042).
+    pub fn sweep(&mut self, mut freed: impl FnMut(BlobId, Option<Vec<u8>>, Maker)) {
         for bits in self.touched.drain(..) {
             let is_unpinned = self.held.get(&bits).is_some_and(|held| held.pins <= 0);
             if is_unpinned && let Some(held) = self.held.remove(&bits) {
                 debug_assert_eq!(held.pins, 0, "blob store: a blob lost more pins than it had");
                 self.in_use -= held.stored.capacity();
-                freed(BlobId::new(self.engine, bits), held.stored.into_bytes(), held.maker);
+                let buffer = Arc::try_unwrap(held.stored).ok().map(Stored::into_bytes);
+                freed(BlobId::new(self.engine, bits), buffer, held.maker);
             }
+        }
+    }
+}
+
+impl Content {
+    /// The hash, when it is known.
+    const fn hash(self) -> Option<Digest> {
+        match self {
+            Self::Hashed(hash) => Some(hash),
+            Self::Unhashed => None,
         }
     }
 }

@@ -284,7 +284,8 @@ impl Engine {
 
     /// Sums every change to blobs' pins the step made, those made where no worker's buffer was open and those jobs made
     /// as they ran among them, and frees each blob left with no pin (ADR-0014, ADR-0018). A freed blob's buffer goes
-    /// back to the actor that put it while that actor sits, and is dropped otherwise (ADR-0042).
+    /// back to the actor that put it while that actor sits, and is dropped otherwise (ADR-0042); one a cancelled job
+    /// still reads is dropped by that job, once it lets go of it. The guests' host forgets a freed blob either way.
     pub(in crate::engine) fn sweep_blobs(&mut self) {
         pins::take_shared(self.number.0, &mut self.unbuffered);
         pins::take_queued(&self.job_pins, &mut self.unbuffered);
@@ -292,7 +293,9 @@ impl Engine {
         let (guests, actors, most_kept_bytes) = (&*self.guests, &mut self.actors, self.most_kept_bytes);
         self.blobs.sweep(|freed, buffer, maker| {
             guests.unload(freed);
-            buffers::hand_back(actors, buffer, maker, most_kept_bytes);
+            if let Some(buffer) = buffer {
+                buffers::hand_back(actors, buffer, maker, most_kept_bytes);
+            }
         });
     }
 

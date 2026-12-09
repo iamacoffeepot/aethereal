@@ -10,6 +10,8 @@
 //! The `host` feature is the root's bootstrap on a host, [`begin_wasi`]; without it the crate is the root and its mail
 //! alone, as a guest that asks the root builds it.
 
+extern crate alloc;
+
 #[cfg(feature = "host")]
 mod bootstrap;
 mod executor;
@@ -18,6 +20,7 @@ mod job;
 mod mail;
 mod root;
 mod settings;
+mod shared;
 
 #[cfg(feature = "host")]
 pub use bootstrap::begin_wasi;
@@ -26,3 +29,4 @@ pub use job::{ExecuteWasi, Executing};
 pub use mail::{RunWasi, StagedFile, StoreEntry, Variable, WasiFaultReason, WasiLimits, WasiRan};
 pub use root::Wasi;
 pub use settings::{RunBounds, Unfit, WasiConfig, WasiSettings};
+pub use shared::SharedBytes;

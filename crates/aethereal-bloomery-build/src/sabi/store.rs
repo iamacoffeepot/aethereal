@@ -6,6 +6,7 @@ use crate::SabiBlob;
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_data::{Digest, Plain, Str, text};
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use sabi_contracts::{Kind, citations, frame, unframe};
@@ -14,8 +15,9 @@ use sabi_contracts::{Kind, citations, frame, unframe};
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.build.held")]
 pub enum Held {
-    /// In memory: made by the build, staged by a run it saw, or read from the journal.
-    Bytes(Vec<u8>),
+    /// In memory: made by the build, staged by a run it saw, or read from the journal. Shared, so a base layer's
+    /// artifacts, kept by its driver across builds, are handed to each build's store with no copy.
+    Bytes(Arc<[u8]>),
     /// In the journal, not yet read.
     Vault(Ref<Blob>),
 }
@@ -38,7 +40,8 @@ pub struct SabiStore {
 
 impl SabiStore {
     /// Holds `framed`, answering its digest.
-    pub fn put(&mut self, framed: Vec<u8>) -> Digest {
+    pub fn put(&mut self, framed: impl Into<Arc<[u8]>>) -> Digest {
+        let framed = framed.into();
         let digest = Digest::of(&framed);
         self.entries.insert(digest, Held::Bytes(framed));
 
@@ -66,7 +69,8 @@ impl SabiStore {
     /// # Errors
     ///
     /// Why it is not that artifact: its bytes hash to another digest.
-    pub fn fill(&mut self, digest: Digest, framed: Vec<u8>) -> Result<(), Str> {
+    pub fn fill(&mut self, digest: Digest, framed: impl Into<Arc<[u8]>>) -> Result<(), Str> {
+        let framed = framed.into();
         let found = Digest::of(&framed);
         if found != digest {
             return Err(text!("the journal's blob of {digest} holds the bytes of {found}"));
@@ -77,8 +81,8 @@ impl SabiStore {
     }
 
     /// Holds `framed` under `digest` when the caller already verified `Digest::of(&framed) == digest` (such as from
-    /// the driver's active base-layer cache).
-    pub fn seed_verified(&mut self, digest: Digest, framed: Vec<u8>) {
+    /// the driver's active base-layer cache), sharing its bytes rather than copying them.
+    pub fn seed_verified(&mut self, digest: Digest, framed: Arc<[u8]>) {
         self.entries.insert(digest, Held::Bytes(framed));
     }
 
@@ -179,7 +183,7 @@ mod tests {
 
         assert_eq!(store.closure(from_sabi(root.digest())), Err(Unready::Fetch(vec![far_kept])));
         assert!(store.fill(far_digest, b"forged".to_vec()).is_err());
-        store.fill(far_digest, far).unwrap_or_else(|error| panic!("the blob fills: {error}"));
+        store.fill(far_digest, far.as_slice()).unwrap_or_else(|error| panic!("the blob fills: {error}"));
 
         let closure = store.closure(from_sabi(root.digest())).unwrap_or_else(|_| panic!("the closure is whole"));
         assert_eq!(closure, BTreeSet::from([from_sabi(root.digest()), near_digest, far_digest]));

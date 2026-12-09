@@ -39,6 +39,8 @@ enum Order {
     /// Runs a [`Draw`] of a buffer with room for this many bytes and cancels it in the same turn, before it is handed
     /// out.
     DrawCancelled(u64),
+    /// Puts as `Put` does, runs a [`Share`] of the blob, keeping none of it, and goes on once it is answered.
+    Share(u64),
     /// Lets go of every blob it keeps.
     LetGo,
 }
@@ -112,6 +114,14 @@ struct Scratch {
     room: u64,
 }
 
+/// A job that reads the blob it refers to through the engine's own buffer, shared, and answers with that buffer's
+/// capacity.
+#[derive(Bound)]
+#[kind(name = "aether.test.share")]
+struct Share {
+    blob: Bytes,
+}
+
 /// What a draw or a peek took: the capacity of its buffer.
 #[derive(Plain)]
 #[kind(name = "aether.test.drew")]
@@ -135,6 +145,17 @@ impl Job for Peek {
 
     async fn run(self, job: &mut Running) -> Result<Drew, Fault> {
         Ok(Drew { capacity: count(Vec::from(job.buffer(size(self.room))).capacity()) })
+    }
+}
+
+impl Job for Share {
+    type Done = Drew;
+    const RUNNER: Runner = Runner::Compute;
+
+    async fn run(self, job: &mut Running) -> Result<Drew, Fault> {
+        let shared = job.read_shared(&self.blob).ok_or_else(|| Fault::of_parts(KindId::of::<Self>(), Vec::new()))?;
+
+        Ok(Drew { capacity: count(shared.capacity()) })
     }
 }
 
@@ -214,6 +235,11 @@ impl Builder {
                 }
                 Order::Scratch(room) => {
                     turn.run(&Scratch { room }, &plan)?;
+                    return Ok(());
+                }
+                Order::Share(room) => {
+                    let blob = put(turn, room)?;
+                    turn.run(&Share { blob }, &plan)?;
                     return Ok(());
                 }
                 Order::DrawCancelled(room) => {
@@ -389,6 +415,19 @@ fn a_jobs_blob_goes_back_to_the_actor_that_ran_the_job() {
     settle(&mut engine);
 
     assert_eq!(took(&engine, builder), [empty(4096)]);
+}
+
+#[test]
+fn a_blob_a_finished_job_shared_comes_back_to_the_actor_that_put_it() {
+    // Catches a job's share of a blob's buffer outliving the job, as one left in what its host keeps, so the blob is
+    // freed with its buffer still shared and the buffer is dropped rather than handed back to be put in again.
+    let mut engine = engine(|setup| setup);
+    let wait: &[Order] = &[];
+    let turns: &[&[Order]] = &[&[Order::Share(4096)], wait, wait, &[Order::Take(3000)]];
+    let builder = build(&mut engine, 1, turns);
+    settle(&mut engine);
+
+    assert_eq!(took(&engine, builder), [empty(4096), empty(4096)], "the job read it, and it came back");
 }
 
 #[test]

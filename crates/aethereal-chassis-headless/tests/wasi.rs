@@ -8,12 +8,11 @@ use aethereal_data::{Digest, Str, text};
 use aethereal_substrate::harness::{Asked, Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Host};
 use aethereal_wasi::{
-    Exited, RunWasi, StoreEntry, Variable, Wasi, WasiExecutor, WasiFaultReason, WasiLimits, WasiOutcome, WasiRan,
-    WasiRun, WasiSettings,
+    Exited, RunWasi, SharedBytes, StoreEntry, Variable, Wasi, WasiExecutor, WasiFaultReason, WasiLimits, WasiOutcome,
+    WasiRan, WasiRun, WasiSettings,
 };
 use std::fmt::Write;
 use std::path::Path;
-use std::sync::Arc;
 use std::{env, fs, process};
 
 /// Where the prelude's helpers keep their scratch: an iovec at 0, the count a call answers at 8, and the descriptor an
@@ -546,8 +545,8 @@ fn run_of(settings: &WasiSettings, wasm: &[u8], input: &[u8]) -> WasiRun {
 
     WasiRun {
         module_digest: Digest::of(wasm),
-        module: Arc::from(wasm),
-        input: Arc::from(input),
+        module: SharedBytes::from(wasm),
+        input: SharedBytes::from(input),
         store: Vec::new(),
         args: Vec::new(),
         env: Vec::new(),

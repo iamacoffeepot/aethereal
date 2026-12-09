@@ -149,6 +149,14 @@ impl Stored {
     }
 }
 
+/// A blob's bytes, of either: what a job hands on to code that takes any bytes it can borrow, such as a file laid out
+/// over a shared blob (ADR-0018).
+impl AsRef<[u8]> for Stored {
+    fn as_ref(&self) -> &[u8] {
+        self.bytes()
+    }
+}
+
 /// The longest prefix of `bytes` that is UTF-8.
 #[cold]
 pub fn text_prefix(bytes: &[u8]) -> &str {

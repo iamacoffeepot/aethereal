@@ -4,11 +4,10 @@
 use super::module::START;
 use crate::wasm::{HaltReason, Limiter, halt};
 use aethereal_data::{Str, text};
-use aethereal_wasi::{Exited, Staged, StoreFile, Variable, WasiFaultReason, WasiOutcome, WasiRun};
-use sabi_wasi::{Exit, Files, Node, Wasi};
+use aethereal_wasi::{Exited, SharedBytes, Staged, StoreFile, Variable, WasiFaultReason, WasiOutcome, WasiRun};
+use sabi_wasi::{Content, Errno, Exit, Files, Node, Reading, Wasi};
 use std::collections::BTreeMap;
 use std::io::{self, Write};
-use std::sync::Arc;
 use wasmtime::{Engine, InstancePre, Store};
 
 /// What a run's store holds: the module's world, which every call of preview 1 answers from, its standard output and
@@ -87,19 +86,44 @@ pub fn run(engine: &Engine, module: &InstancePre<World>, run: &WasiRun, most_mem
 fn laid_out(run: &WasiRun) -> Files {
     let mut files = Files::with_write_limit(run.bounds.most_output_bytes);
     let input = files.place_directory(Files::ROOT, "in", false);
-    files.place_artifact(input, "input", Box::new(Arc::clone(&run.input)));
+    files.place_artifact(input, "input", Box::new(Artifact(run.input.clone())));
     let store = files.place_directory(Files::ROOT, "store", false);
     let mut shards = BTreeMap::new();
     for StoreFile { digest, bytes } in &run.store {
         let name = text!("{digest}");
         let shard = name.slice(0..2);
         let directory = *shards.entry(shard.clone()).or_insert_with(|| files.place_directory(store, &shard, false));
-        files.place_artifact(directory, &name, Box::new(Arc::clone(bytes)));
+        files.place_artifact(directory, &name, Box::new(Artifact(bytes.clone())));
     }
     let out = files.place_directory(Files::ROOT, "out", true);
     files.place_directory(out, "staged", true);
 
     files
+}
+
+/// A read-only file of a run, laid out over the bytes the run shares, never a copy of them: a blob's own buffer, as
+/// the job that asked shares it, for as long as the run's world lasts, which the job awaits (ADR-0018).
+#[derive(Debug, Clone)]
+struct Artifact(SharedBytes);
+
+impl Content for Artifact {
+    fn size_bytes(&self) -> u64 {
+        u64::try_from(self.0.len()).unwrap_or(u64::MAX)
+    }
+
+    fn open(&self) -> Result<Box<dyn Reading>, Errno> {
+        Ok(Box::new(self.clone()))
+    }
+}
+
+impl Reading for Artifact {
+    fn read_at(&mut self, offset: u64, into: &mut [u8]) -> Result<usize, Errno> {
+        let from = usize::try_from(offset).map_or(self.0.len(), |offset| offset.min(self.0.len()));
+        let read = into.len().min(self.0.len() - from);
+        into[..read].copy_from_slice(&self.0[from..from + read]);
+
+        Ok(read)
+    }
 }
 
 /// The bytes of the file the run wrote at `path` under `/`, when it left one there.

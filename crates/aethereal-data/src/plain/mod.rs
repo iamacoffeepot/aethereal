@@ -4,6 +4,7 @@ mod boxed;
 mod map;
 mod scalar;
 mod sequence;
+mod shared;
 mod sum;
 mod text;
 mod time;

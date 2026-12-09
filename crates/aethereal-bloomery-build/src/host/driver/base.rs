@@ -1,16 +1,18 @@
 //! The base layer's artifacts the driver keeps read across builds: a base layer is frozen and shared by every build
-//! over it, so what one build read of it from the journal the next is handed without a round trip, a copy, or a hash.
+//! over it, so what one build read of it from the journal the next is handed without a round trip, a copy, or a hash,
+//! and what one put in the engine for its runs the next runs over as it is, with no put or hash of its own.
 
 use crate::SabiBlob;
 use crate::sabi::SabiStore;
-use aethereal_data::{Digest, Plain};
+use aethereal_actor::Bytes;
+use aethereal_data::{Bound, Digest};
 use std::boxed::Box;
 use std::collections::{BTreeMap, BTreeSet};
-use std::vec::Vec;
+use std::sync::Arc;
 
 /// What the driver keeps of the base layer its builds run over: nothing until one is built over, and then that one
 /// alone, let go of whole as a build names another, as the driver keeps only the active toolchain's programs.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
 pub(super) enum BaseCache {
     /// No build has run over a base layer.
     Unkept,
@@ -18,15 +20,19 @@ pub(super) enum BaseCache {
     Kept(Box<KeptBase>),
 }
 
-/// One base layer's artifacts, as read.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+/// One base layer's artifacts, as read, and as put in the engine for runs.
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
 pub(super) struct KeptBase {
     /// The journal's digest of the [`BaseLayer`](crate::BaseLayer).
     base: Digest,
     /// The Sabi digest of each artifact the base layer holds: only these are kept.
     artifacts: BTreeSet<Digest>,
-    /// Each artifact of it read so far, framed, by its Sabi digest.
-    blobs: BTreeMap<Digest, Vec<u8>>,
+    /// Each artifact of it read so far, framed, by its Sabi digest, shared with the store of each build over it.
+    blobs: BTreeMap<Digest, Arc<[u8]>>,
+    /// The engine's blob of each artifact of it a run has been laid out with, by its Sabi digest, put and hashed once
+    /// (ADR-0018): every step of every build over the base layer refers to the same blob, and its hash is never
+    /// computed again.
+    handles: BTreeMap<Digest, Bytes>,
 }
 
 impl BaseCache {
@@ -40,7 +46,9 @@ impl BaseCache {
         }
         let artifacts = artifacts.iter().map(|artifact| artifact.sabi_digest).collect();
 
-        *self = Self::Kept(Box::new(KeptBase { base, artifacts, blobs: BTreeMap::new() }));
+        let (blobs, handles) = (BTreeMap::new(), BTreeMap::new());
+
+        *self = Self::Kept(Box::new(KeptBase { base, artifacts, blobs, handles }));
     }
 
     /// Hands `store` every artifact of the base layer kept, already digest-verified when read from the journal, so a
@@ -50,16 +58,38 @@ impl BaseCache {
             return;
         };
         for (&digest, framed) in &kept.blobs {
-            store.seed_verified(digest, framed.clone());
+            store.seed_verified(digest, Arc::clone(framed));
         }
     }
 
-    /// Keeps `framed`, read from the journal as the artifact `sabi_digest`, when it is one of the base layer's.
-    pub(super) fn remember(&mut self, sabi_digest: Digest, framed: &[u8]) {
+    /// Keeps `framed`, read from the journal and checked as the artifact `sabi_digest`, when it is one of the base
+    /// layer's: shared, not copied.
+    pub(super) fn remember(&mut self, sabi_digest: Digest, framed: &Arc<[u8]>) {
         if let Self::Kept(kept) = self
             && kept.artifacts.contains(&sabi_digest)
         {
-            kept.blobs.entry(sabi_digest).or_insert_with(|| framed.to_vec());
+            kept.blobs.entry(sabi_digest).or_insert_with(|| Arc::clone(framed));
+        }
+    }
+
+    /// The engine's blob of the artifact `sabi_digest`, when it is the base layer's and a run was laid out with it.
+    pub(super) fn handle(&self, sabi_digest: Digest) -> Option<&Bytes> {
+        let Self::Kept(kept) = self else {
+            return None;
+        };
+
+        kept.handles.get(&sabi_digest)
+    }
+
+    /// Keeps `handle`, the engine's blob of the artifact `sabi_digest`, put and hashed for a run, when it is one of the
+    /// base layer's, for every later run over it; hands it back when it is not, for the build to keep as its own.
+    pub(super) fn hold(&mut self, sabi_digest: Digest, handle: Bytes) -> Option<Bytes> {
+        match self {
+            Self::Kept(kept) if kept.artifacts.contains(&sabi_digest) => {
+                kept.handles.entry(sabi_digest).or_insert(handle);
+                None
+            }
+            Self::Kept(_) | Self::Unkept => Some(handle),
         }
     }
 }
@@ -91,8 +121,8 @@ mod tests {
         let mut cache = BaseCache::Unkept;
 
         cache.keep(base, &artifacts);
-        cache.remember(artifacts[0].sabi_digest, sysroot);
-        cache.remember(Digest::of(other), other);
+        cache.remember(artifacts[0].sabi_digest, &Arc::from(sysroot));
+        cache.remember(Digest::of(other), &Arc::from(other));
         cache.keep(base, &artifacts);
         let mut second = knowing(&artifacts);
         cache.seed(&mut second);
