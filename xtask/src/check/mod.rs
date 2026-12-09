@@ -54,10 +54,11 @@ const NO_ENV: &[(&str, &str)] = &[];
 const DENY_RUSTDOC_WARNINGS: &[(&str, &str)] = &[("RUSTDOCFLAGS", "-D warnings")];
 const ECHO_MANIFEST: &str = "crates/aethereal-chassis-headless/guests/echo/Cargo.toml";
 
-/// The crates whose actors a guest addresses without `host`, and only a build with it runs (`#[actor(run(with =
-/// "host"))]`): their state is written erased without it, so each is tested in that build too, where its pinned kinds
-/// are computed from the erased state (ADR-0006, ADR-0059).
-const ADDRESSED_WITHOUT_HOST: [&str; 2] = ["aethereal-bloomery-acp", "aethereal-render"];
+/// The crates whose roots a guest asks, built without `host`, and tested in that build too, where their pinned kinds
+/// must come to the ids a host's build computes: those whose actors only a build with it runs (`#[actor(run(with =
+/// "host"))]`) write their state erased without it, and the WASI root, whose state holds nothing of its host's, keeps
+/// its one layout (ADR-0006, ADR-0059, ADR-0071).
+const ADDRESSED_WITHOUT_HOST: [&str; 3] = ["aethereal-bloomery-acp", "aethereal-render", "aethereal-wasi"];
 
 impl Job {
     /// Every job, in the order a bare `check` runs them: the lints first, as they fail soonest.
@@ -135,6 +136,8 @@ impl Job {
                         "aethereal-pace",
                         "-p",
                         "aethereal-bloomery-acp",
+                        "-p",
+                        "aethereal-wasi",
                         "--no-default-features",
                         "--target",
                         "wasm32-unknown-unknown",

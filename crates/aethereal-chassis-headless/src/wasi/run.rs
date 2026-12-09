@@ -1,0 +1,175 @@
+//! One run of a WASI module: its world laid out in memory over the blobs it was handed, its instance in a store of its
+//! own within its fuel and memory, and what it left read back once it ends (ADR-0071).
+
+use super::module::START;
+use crate::wasm::{HaltReason, Limiter, halt};
+use aethereal_data::{Str, text};
+use aethereal_wasi::{Exited, Staged, StoreFile, Variable, WasiFaultReason, WasiOutcome, WasiRun};
+use sabi_wasi::{Exit, Files, Node, Wasi};
+use std::collections::BTreeMap;
+use std::io::{self, Write};
+use std::sync::Arc;
+use wasmtime::{Engine, InstancePre, Store};
+
+/// What a run's store holds: the module's world, which every call of preview 1 answers from, its standard output and
+/// standard error kept in it, and the bound its memory grows to.
+pub struct World {
+    wasi: Wasi<io::Empty, Captured, Captured>,
+    limiter: Limiter,
+}
+
+/// Where `sabi_wasi::link`'s calls find the module's world in the store.
+impl AsMut<Wasi<io::Empty, Captured, Captured>> for World {
+    fn as_mut(&mut self) -> &mut Wasi<io::Empty, Captured, Captured> {
+        &mut self.wasi
+    }
+}
+
+/// Runs `run` on an instance of `module`, made by `engine`, to its end, its memory at most `most_memory_bytes`
+/// whatever its bounds allow, as the engine reserves none larger.
+pub fn run(engine: &Engine, module: &InstancePre<World>, run: &WasiRun<'_>, most_memory_bytes: usize) -> WasiOutcome {
+    let most_stream_bytes = usize::try_from(run.bounds.most_stream_bytes).unwrap_or(usize::MAX);
+    let mut wasi = Wasi::with_streams(
+        laid_out(run),
+        io::empty(),
+        Captured::new(most_stream_bytes),
+        Captured::new(most_stream_bytes),
+    );
+    wasi.set_args(run.args);
+    wasi.set_env(run.env.iter().map(|Variable { name, value }| (name, value)));
+    wasi.preopen("/", Files::ROOT);
+    let memory_limit_bytes = usize::try_from(run.bounds.memory_limit_bytes).unwrap_or(usize::MAX);
+    let mut store =
+        Store::new(engine, World { wasi, limiter: Limiter::new(memory_limit_bytes.min(most_memory_bytes)) });
+    store.limiter(|world| &mut world.limiter);
+    if let Err(error) = store.set_fuel(run.bounds.fuel) {
+        return fault(WasiFaultReason::ExecutionFailed, text!("the run's fuel was not set: {error}"));
+    }
+
+    let ended = module
+        .instantiate(&mut store)
+        .map_err(|error| failed(&store, &error, "the module did not instantiate"))
+        .and_then(|instance| {
+            let start = instance
+                .get_typed_func::<(), ()>(&mut store, START)
+                .map_err(|error| failed(&store, &error, "the module's `_start` does not type"))?;
+            match start.call(&mut store, ()) {
+                Ok(()) => Ok(0),
+                Err(error) => match error.downcast_ref::<Exit>() {
+                    Some(&Exit(status)) => Ok(status),
+                    None => Err(failed(&store, &error, "the module trapped")),
+                },
+            }
+        });
+    let exit_code = match ended {
+        Ok(exit_code) => exit_code,
+        Err((reason, detail)) => return fault(reason, detail),
+    };
+
+    let World { wasi, .. } = store.into_data();
+    let (mut files, stdout, stderr) = wasi.into_parts();
+    WasiOutcome::Exited(Exited {
+        exit_code,
+        result: written(&mut files, "out/result"),
+        staged: staged(&mut files),
+        stdout: stdout.into_bytes(),
+        stderr: stderr.into_bytes(),
+    })
+}
+
+/// The tree a run sees under `/`, read-only but for `/out`: its input at `/in/input`, each file of its store at
+/// `/store/<ab>/<digest>`, `<ab>` the digest's first two hex digits, and `/out` holding `/out/staged`, both empty.
+/// The files the module writes hold at most `most_output_bytes` together: a write past it is refused whole, with
+/// `NOSPC`, and only `/out` can be written.
+fn laid_out(run: &WasiRun<'_>) -> Files {
+    let mut files = Files::with_write_limit(run.bounds.most_output_bytes);
+    let input = files.place_directory(Files::ROOT, "in", false);
+    files.place_artifact(input, "input", Box::new(Arc::clone(&run.input)));
+    let store = files.place_directory(Files::ROOT, "store", false);
+    let mut shards = BTreeMap::new();
+    for StoreFile { digest, bytes } in &run.store {
+        let name = text!("{digest}");
+        let shard = name.slice(0..2);
+        let directory = *shards.entry(shard.clone()).or_insert_with(|| files.place_directory(store, &shard, false));
+        files.place_artifact(directory, &name, Box::new(Arc::clone(bytes)));
+    }
+    let out = files.place_directory(Files::ROOT, "out", true);
+    files.place_directory(out, "staged", true);
+
+    files
+}
+
+/// The bytes of the file the run wrote at `path` under `/`, when it left one there.
+fn written(files: &mut Files, path: &str) -> Option<Vec<u8>> {
+    let node = files.find(Files::ROOT, path).ok()?;
+
+    files.take_written(node)
+}
+
+/// Each file the run wrote in `/out/staged`, ordered by name: directories, and anything it did not write, are not
+/// files it staged.
+fn staged(files: &mut Files) -> Vec<Staged> {
+    let Ok(directory) = files.find(Files::ROOT, "out/staged") else {
+        return Vec::new();
+    };
+    let entries = match files.node(directory) {
+        Node::Directory(directory) => directory.entries.clone(),
+        Node::File(_) => BTreeMap::new(),
+    };
+
+    entries
+        .into_iter()
+        .filter_map(|(name, node)| Some(Staged { name: Str::from_owned(name), bytes: files.take_written(node)? }))
+        .collect()
+}
+
+/// Why a run whose store is `store` failed with `error` as it `what`, as the store's limiter tells it apart.
+fn failed(store: &Store<World>, error: &wasmtime::Error, what: &str) -> (WasiFaultReason, Str) {
+    let halted = halt(&store.data().limiter, error, HaltReason::Failed, what);
+    let reason = match halted.reason {
+        HaltReason::BundleInvalid => WasiFaultReason::InvalidModule,
+        HaltReason::OutOfFuel => WasiFaultReason::FuelExhausted,
+        HaltReason::OutOfMemory => WasiFaultReason::MemoryLimitExceeded,
+        HaltReason::Trapped => WasiFaultReason::Trapped,
+        HaltReason::Failed => WasiFaultReason::ExecutionFailed,
+    };
+
+    (reason, halted.detail)
+}
+
+/// The outcome of a run that did not finish for `reason`, saying `detail`.
+fn fault(reason: WasiFaultReason, detail: Str) -> WasiOutcome {
+    WasiOutcome::Fault { reason, detail }
+}
+
+/// A standard stream of a run, kept in memory up to its bound, past which what is written is let go.
+pub struct Captured {
+    bytes: Vec<u8>,
+    most_bytes: usize,
+}
+
+impl Captured {
+    const fn new(most_bytes: usize) -> Self {
+        Self { bytes: Vec::new(), most_bytes }
+    }
+
+    /// What was written to it, within its bound.
+    fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+}
+
+impl Write for Captured {
+    /// Keeps what fits within the bound and lets the rest go, answering that all of it was written, so a module that
+    /// writes much keeps running rather than failing on a write the host chose to drop.
+    fn write(&mut self, written: &[u8]) -> io::Result<usize> {
+        let room = self.most_bytes.saturating_sub(self.bytes.len());
+        self.bytes.extend_from_slice(&written[..written.len().min(room)]);
+
+        Ok(written.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}

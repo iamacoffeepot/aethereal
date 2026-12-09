@@ -13,6 +13,7 @@ mod secrets;
 mod store;
 mod tcp;
 mod tls;
+mod wasi;
 mod windows;
 
 #[cfg(test)]

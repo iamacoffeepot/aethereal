@@ -1,0 +1,127 @@
+//! The native host's WASI executor: `wasi_snapshot_preview1` modules compiled once with Wasmtime and run with every
+//! call answered in memory by `sabi-wasi`, served to the WASI root's jobs as its [`WasiExecutor`] (ADR-0034,
+//! ADR-0071).
+
+mod module;
+mod run;
+
+use crate::wasm::{Allocation, Modules, Unstarted, engine, memory_bound, wasm_stack_bound, worker_stack};
+use crate::{Headless, WorkerStack};
+use aethereal_actor::Service;
+use aethereal_data::text;
+use aethereal_substrate::{Bootstrap, Bootstrapping, Serves, Unbuilt};
+use aethereal_wasi::{Wasi, WasiExecutor, WasiFaultReason, WasiOutcome, WasiRun, WasiSettings, begin_wasi};
+use run::World;
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+use std::thread;
+use wasmtime::{Engine, InstancePre, Linker};
+
+/// What this executor is called, in what its host says of it.
+const WHAT: &str = "wasi";
+
+/// The WASI root on the headless host, as [`bootstrap_wasi`] stands it up on every native host (ADR-0071).
+impl Bootstrap<Headless> for Wasi {
+    const SECTION: &'static str = "wasi";
+    type Settings = WasiSettings;
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap(
+        settings: WasiSettings,
+        (): (),
+        cx: &mut Bootstrapping<'_, Headless, Self>,
+    ) -> Result<(), Unbuilt> {
+        bootstrap_wasi(&settings, cx)
+    }
+}
+
+/// The WASI root's bootstrap on a native host, whichever it is: its runs executed by a [`WasmWasiExecutor`] made from
+/// its settings, served to the host for its runners, and the root begun (ADR-0029, ADR-0071). Each run takes a thread
+/// of its own, deep enough for the WebAssembly stack the settings allow, so the host's workers and job threads keep
+/// their own stacks. The headless host's bootstrap is this, and the desktop's.
+///
+/// # Errors
+///
+/// [`Unbuilt::Failed`] when its settings do not fit, [`Unbuilt::Unopened`] when its executor's engine did not start,
+/// and [`Unbuilt::Refused`] when the root was refused as it began.
+pub fn bootstrap_wasi<H>(settings: &WasiSettings, cx: &mut Bootstrapping<'_, H, Wasi>) -> Result<(), Unbuilt>
+where
+    H: Serves<Service<dyn WasiExecutor>>,
+{
+    let executor = WasmWasiExecutor::new(settings).map_err(|unstarted| Unbuilt::Unopened(Box::new(unstarted)))?;
+
+    begin_wasi(settings, Arc::new(executor), cx)
+}
+
+/// The native WASI executor (ADR-0071): compiles each module once with Wasmtime, keeping it linked to preview 1 by its
+/// digest, and runs each request in a store of its own, on a thread of its own deep enough for its WebAssembly stack.
+pub struct WasmWasiExecutor {
+    engine: Engine,
+    linker: Linker<World>,
+    modules: Modules<InstancePre<World>>,
+    most_memory_bytes: usize,
+    /// The stack of the thread each run takes: the job's own when it is deep enough.
+    run_stack: WorkerStack,
+}
+
+impl WasmWasiExecutor {
+    /// An executor sized from `settings`: each memory of at most `memory_limit_bytes`, each run's WebAssembly stack
+    /// `max_wasm_stack_bytes` deep, and room for `most_compiled_modules` modules.
+    ///
+    /// # Errors
+    ///
+    /// [`Unstarted`] when Wasmtime cannot make the engine, or its linker.
+    pub fn new(settings: &WasiSettings) -> Result<Self, Unstarted> {
+        let most_memory_bytes = memory_bound(settings.memory_limit_bytes);
+        let engine =
+            engine(WHAT, most_memory_bytes, wasm_stack_bound(settings.max_wasm_stack_bytes), Allocation::OnDemand)?;
+        let mut linker = Linker::new(&engine);
+        sabi_wasi::link(&mut linker).map_err(|error| Unstarted::new(WHAT, format!("{error:#}")))?;
+        let most_modules = usize::try_from(settings.most_compiled_modules).ok().and_then(NonZeroUsize::new);
+
+        Ok(Self {
+            engine,
+            linker,
+            modules: Modules::new(most_modules.unwrap_or(NonZeroUsize::MIN)),
+            most_memory_bytes,
+            run_stack: worker_stack(settings.max_wasm_stack_bytes),
+        })
+    }
+
+    /// Runs `run` on the linked `module` on this thread.
+    fn run_here(&self, module: &InstancePre<World>, run: &WasiRun<'_>) -> WasiOutcome {
+        run::run(&self.engine, module, run, self.most_memory_bytes)
+    }
+}
+
+impl WasiExecutor for WasmWasiExecutor {
+    fn run(&self, run: WasiRun<'_>) -> WasiOutcome {
+        let compiled = self
+            .modules
+            .compiled(run.module_digest, run.module, |wasm| module::compile(&self.engine, &self.linker, wasm));
+        let module = match compiled {
+            Ok(module) => module,
+            Err(detail) => return WasiOutcome::Fault { reason: WasiFaultReason::InvalidModule, detail },
+        };
+        let WorkerStack::Sized(stack_bytes) = self.run_stack else {
+            return self.run_here(&module, &run);
+        };
+
+        // A WebAssembly stack deeper than the job thread's own would run into its guard page before Wasmtime traps,
+        // so the run takes a thread of its own, sized for it, which the job waits on: a scoped thread, so the run
+        // borrows what the job holds.
+        thread::scope(|scope| {
+            let spawned = thread::Builder::new()
+                .name(String::from("aethereal-wasi-run"))
+                .stack_size(stack_bytes)
+                .spawn_scoped(scope, || self.run_here(&module, &run));
+            let ran = match spawned {
+                Ok(running) => running.join().map_err(|_| text!("the run panicked")),
+                Err(error) => Err(text!("the run's thread did not start: {error}")),
+            };
+
+            ran.unwrap_or_else(|detail| WasiOutcome::Fault { reason: WasiFaultReason::ExecutionFailed, detail })
+        })
+    }
+}

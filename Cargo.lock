@@ -283,6 +283,7 @@ dependencies = [
  "aethereal-tcp",
  "aethereal-tls",
  "aethereal-tools",
+ "aethereal-wasi",
  "aethereal-window",
  "arboard",
  "pollster",
@@ -327,6 +328,7 @@ dependencies = [
  "aethereal-tcp",
  "aethereal-tls",
  "aethereal-tools",
+ "aethereal-wasi",
  "aws-lc-rs",
  "blake3",
  "clap",
@@ -338,8 +340,10 @@ dependencies = [
  "rusqlite",
  "rustls",
  "rustls-platform-verifier",
+ "sabi-wasi",
  "wasmparser 0.254.2",
  "wasmtime",
+ "wat",
  "zeroize",
 ]
 
@@ -733,6 +737,15 @@ dependencies = [
  "quote",
  "syn 2.0.119",
  "trybuild",
+]
+
+[[package]]
+name = "aethereal-wasi"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-data",
+ "aethereal-substrate",
 ]
 
 [[package]]
@@ -3771,6 +3784,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "sabi-wasi"
+version = "0.1.0"
+source = "git+https://github.com/iamacoffeepot/sabi?rev=887c6c61aed779b1a3dfe7302f175ffe98b52510#887c6c61aed779b1a3dfe7302f175ffe98b52510"
+dependencies = [
+ "wasmtime",
+]
+
+[[package]]
 name = "safe_arch"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4552,6 +4573,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasm-encoder"
+version = "0.264.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "574848c680febb315739f766586b322da8ef271572c495ff5504c780d5de40ad"
+dependencies = [
+ "leb128fmt",
+ "wasmparser 0.264.0",
+]
+
+[[package]]
 name = "wasmparser"
 version = "0.245.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4575,6 +4606,17 @@ dependencies = [
  "indexmap 2.14.2",
  "semver",
  "serde",
+]
+
+[[package]]
+name = "wasmparser"
+version = "0.264.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fef67d509e777f18cd3854c71b8ed194dec928860e306f620077d9b7c9b32224"
+dependencies = [
+ "bitflags 2.13.2",
+ "indexmap 2.14.2",
+ "semver",
 ]
 
 [[package]]
@@ -4755,6 +4797,28 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "wast"
+version = "264.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "398d8ec24feb170a7225c6111ed41b3a25ed592c1fdd12671669036570352ef5"
+dependencies = [
+ "bumpalo",
+ "leb128fmt",
+ "memchr",
+ "unicode-width",
+ "wasm-encoder 0.264.0",
+]
+
+[[package]]
+name = "wat"
+version = "1.264.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "503b6b35edf5f4dd672a2a3104a377744f340d65d10d4214546fe6892f956f93"
+dependencies = [
+ "wast",
 ]
 
 [[package]]
