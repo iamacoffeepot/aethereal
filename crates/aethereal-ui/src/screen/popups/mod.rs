@@ -214,6 +214,19 @@ pub(super) fn surfaces(flat: &[Flat<'_>], table: &Table) -> Vec<Surface> {
     surfaces
 }
 
+/// Hides the content of the open popup `node` among `flat`, `ends` the first place past each node's descendants, in
+/// `surfaces`, as a shut popup's stands: the scrolls around it have cut its anchor wholly out of view, and content
+/// placed against an anchor no one sees floats free of the scroll that hides it. It keeps its state, so its content
+/// shows again once its anchor slides back into view.
+fn conceal((node, flat): (&Flat<'_>, &[Flat<'_>]), ends: &[usize], surfaces: &mut [Surface]) {
+    let first = anchor(node.path);
+    for child in node.children.iter().filter(|child| *flat[**child].path != first) {
+        for surface in &mut surfaces[*child..ends[*child]] {
+            surface.stands = Stands::Hidden;
+        }
+    }
+}
+
 /// The places among `flat` of the roots of the content of each open popup, `surfaces` where each stands: each child of
 /// a popup laid out in its layer.
 pub(super) fn tops(flat: &[Flat<'_>], surfaces: &[Surface]) -> Vec<usize> {

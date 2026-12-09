@@ -495,3 +495,58 @@ fn a_tooltip_never_takes_focus_or_blocks_a_click_and_a_press_shuts_it() {
     assert_eq!(dismissed, Tip::Dismissed);
     assert_eq!(after_own, Focus::On(anchor), "a press through its hit leaves focus where it was");
 }
+
+#[test]
+fn an_open_tooltip_whose_anchor_a_scroll_slides_out_of_view_shows_nothing_until_it_slides_back() {
+    // Catches content placed against an anchor its scroll has cut wholly out of view, so a tooltip opened on a row
+    // stays shown, floating over the scroll's top edge, as a transcript keeping to its end grows under a still pointer;
+    // and content placed against the anchor's whole box rather than the part of it in view, so a row half cut at the
+    // scroll's top edge puts its tooltip above the scroll; and a tooltip shut, not hidden, so it does not show again
+    // once its anchor slides back.
+    let mut screen = screen();
+    let tree = |below: f32| {
+        let content = block(1, 60.0, 20.0);
+        let tooltip = Node::new(
+            Segment::Place(0),
+            Tooltip::new().side(Side::Above),
+            Style::default(),
+            vec![button(0, 1), content],
+        );
+        let style = Style { width: Length::Pixels(200.0), height: Length::Pixels(50.0), ..Style::default() };
+        let scroll = Node::new(
+            Segment::Place(1),
+            Scroll::down().keeping_to_end(),
+            style,
+            vec![tooltip, block(1, 200.0, 30.0), block(2, 200.0, below)],
+        );
+
+        column(vec![block(0, 200.0, 40.0), scroll])
+    };
+    let (tooltip, anchor, content) = (path(&[1, 0]), path(&[1, 0, 0]), path(&[1, 0, 1]));
+    laid(&mut screen, tree(0.0), &[]);
+    hover(&mut screen, &anchor, true);
+    let (_, came) = laid(&mut screen, tree(0.0), &[]);
+    for tipping in sleeps(&came) {
+        wake(&mut screen, tipping);
+    }
+    laid(&mut screen, tree(0.0), &[]);
+    let shown = draws(&screen, &content);
+
+    laid(&mut screen, tree(10.0), &[]);
+    let half_cut = placed(&screen, &content);
+    let half_cut_anchor = placed(&screen, &anchor);
+    laid(&mut screen, tree(30.0), &[]);
+    let gone_anchor = placed(&screen, &anchor);
+    let slid_away = draws(&screen, &content);
+    let still = tip(&screen, &tooltip);
+    laid(&mut screen, tree(0.0), &[]);
+    let back = draws(&screen, &content);
+
+    assert!(!shown.is_empty(), "its content draws while its anchor is in view: {:?}", screen.listing);
+    assert!(half_cut_anchor.rect.min.y < 40.0, "the anchor is half cut at the scroll's top edge: {half_cut_anchor:?}");
+    assert_eq!(half_cut.rect.max.y, 40.0, "the content stands above the part of its anchor in view");
+    assert!(gone_anchor.rect.max.y < 40.0, "the anchor is wholly above the scroll's top edge: {gone_anchor:?}");
+    assert_eq!(slid_away, vec![], "its content draws nothing while its anchor is out of view: {:?}", screen.listing);
+    assert_eq!(still, Tip::Open, "it is hidden, not shut");
+    assert!(!back.is_empty(), "its content draws again once its anchor slides back: {:?}", screen.listing);
+}

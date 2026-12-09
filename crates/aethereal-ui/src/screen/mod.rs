@@ -598,9 +598,10 @@ impl Screen {
     /// has not asked for are asked for, and a layout that met a font whose metrics have not come draws nothing. Focus
     /// on a widget that has gone, or is hidden in a shut popup, is cleared, and the window's input method stopped with
     /// it. Each scroll is settled where it stands among what it holds, what is within it slid there and cut to its
-    /// content box; an item whose key a sibling before it has is left out, and logged. A popup whose anchor has gone shuts; the
-    /// content of each open one is listed in its own layer over the rest, placed against its anchor and cut by nothing
-    /// around it, and a popup's own draws and hit are listed over its anchor's. A child placed in a slot shown is called
+    /// content box; an item whose key a sibling before it has is left out, and logged. A popup whose anchor has gone
+    /// shuts; the content of each open one is listed in its own layer over the rest, placed against the part of its
+    /// anchor in view and cut by nothing around it, or hidden while the scrolls around it cut its anchor wholly out of
+    /// view; and a popup's own draws and hit are listed over its anchor's. A child placed in a slot shown is called
     /// there, and told its size when it changed. The source of a drag under way lists its hit with the drag's cursor,
     /// and the target the drag is over draws lit.
     fn lay_out(&mut self, orders: &mut Orders, hotkeys: &[&'static str]) -> Outcome {
@@ -632,7 +633,7 @@ impl Screen {
         };
         let flat = flattened.nodes.as_slice();
         let shown = Shown::ask((&mut self.pictures, &mut self.marks), flat, &mut self.serial, orders);
-        let surfaces = popups::stood(flat, &mut self.table);
+        let mut surfaces = popups::stood(flat, &mut self.table);
         let (focus, selected) = (self.table.focus().clone(), selection::parts(flat, self.table.selection()));
         let tops = popups::tops(flat, &surfaces);
         let viewport = Viewport { scale, ..self.viewport };
@@ -662,9 +663,8 @@ impl Screen {
             }
             let opens = popper(node.node.widget()).filter(|popper| popper.open(&self.table, node.path));
             if let Some(popper) = opens {
-                for (content, shift) in lift(&mut out.layers, flat, boxes, at, popper, laid.rect, viewport.rect()) {
-                    around.lift(content, shift, viewport.rect());
-                }
+                let placing = (at, popper, &laid, viewport.rect());
+                lift((&mut out.layers, &mut surfaces, &mut around), (flat, boxes, &ends), placing);
             }
 
             let standing =

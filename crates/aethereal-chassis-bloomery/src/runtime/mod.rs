@@ -61,6 +61,8 @@ mod asked;
 mod boot;
 pub mod build;
 mod data;
+#[cfg(test)]
+mod desk_reactor;
 pub mod release;
 pub mod source;
 #[cfg(test)]
