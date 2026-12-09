@@ -2,27 +2,31 @@
 //!
 //! [`DeskReactor`] bridges Bloomery's `Desk` UI and the peer ACP session driver:
 //! - On [`DeskRequested`], it prompts the desk session the request names, which the desk chose: it opens that session
-//!   first when it is not yet open, as an ACP session backed by `"agy"` bound to `engine/main`'s Merkle [`Tree`] with
-//!   `list_tree`, `read_file`, `edit_file`, and `diff_trees`, the board's live `list_screens` ([`BoardScreens`]), and
-//!   the build's `request_build` of the workspace, `build_status`, and `publish_build` (ADR-0071), then emits
-//!   [`UserPrompted`]. A request to a session that has ended is dropped: the desk sees its session ended and asks its
-//!   next.
+//!   first when it is not yet open, making the session's own feature branch, `branch/desk-<session>` ([`desk_branch`]),
+//!   at `engine/main`'s commit, as an ACP session backed by `"agy"` bound to that commit's Merkle [`Tree`] with
+//!   `list_tree`, `read_file`, `edit_file`, and `diff_trees`, the board's live `list_screens` ([`BoardScreens`]), the
+//!   build's `request_build` of the workspace, `build_status`, and `publish_build`, and the branches' `list_branches`,
+//!   `create_branch`, and `merge_branch` (ADR-0071), then emits [`UserPrompted`]. A request to a session that has
+//!   ended is dropped: the desk sees its session ended and asks its next.
 //! - On [`TurnCompleted`], whenever a desk session updated its `workspace` slot to a new [`Tree`], it stages a new
-//!   [`Commit`] parented on the current `engine/main` commit and advances `engine/main`.
+//!   [`Commit`] parented on the session's feature branch and moves that branch to it. It never moves `engine/main`,
+//!   which moves only as the agent merges into it or deploys with `promote`, nor `engine/deployed`, which moves only
+//!   once a deploy's modules went live.
 
 #![no_std]
 #![forbid(unsafe_code)]
 
 extern crate alloc;
 
-use aethereal_bloomery_journal::{Blob, Entry, HeadMoved, Ref};
+use aethereal_bloomery_journal::{Blob, Entry, HeadMoved, Ref, Symbol};
 use aethereal_bloomery_llm::{
     AgentProfileName, SessionAnswer, SessionBuilder, SessionId, SessionOpened, SessionQuery, SessionView, SlotName,
     ToolName, TurnCompleted, UserPrompted, field,
 };
 use aethereal_bloomery_program::FaultError;
 use aethereal_bloomery_programs::{
-    BoardScreens, BuildStatusProgram, PublishBuildProgram, RequestBuild, RequestBuildProgram,
+    BoardScreens, BuildStatusProgram, CreateBranchProgram, ListBranchesProgram, MergeBranchProgram,
+    PublishBuildProgram, RequestBuild, RequestBuildProgram,
 };
 use aethereal_bloomery_reactor::{Event, OnReaction, Queries, Reactor, ReactorEnv, ReactorName, dispatch_reaction};
 use aethereal_bloomery_tree::programs::{
@@ -31,8 +35,8 @@ use aethereal_bloomery_tree::programs::{
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
-    BASELINE_SLOT, DeskRequested, GenesisQuery, GenesisView, MAIN_SOURCE, TREE_PROGRAMS_KEY, WORKSPACE_SLOT,
-    format_desk_prompt,
+    BASELINE_SLOT, BranchHead, BranchQuery, BranchView, DeskRequested, GenesisQuery, GenesisView, TREE_PROGRAMS_KEY,
+    WORKSPACE_SLOT, desk_branch, format_desk_prompt,
 };
 use aethereal_data::{FixedStr, Str, text};
 use alloc::vec;
@@ -40,20 +44,41 @@ use alloc::vec;
 /// Default ACP agent profile name used by [`DeskReactor`] (`agy acp`).
 const DEFAULT_ACP_PROFILE: &str = "agy";
 
-/// System prompt steering the coding agent inside Bloomery's desk session.
-const DESK_SYSTEM_PROMPT: &str = "You are running inside Bloomery, the Aethereal omni-application. Use your bloomery MCP tools (`list_tree`, `read_file`, `edit_file`, `diff_trees`) to inspect and modify the workspace Merkle tree (`engine/main`). Call `list_screens` (read only) to see which screens are live on the Bloomery board right now: each screen's name, actor kind, draw layer, and the actor path it stands at beneath the board, with the board's own actor path and the window viewport every screen spans. Inline `:pin_N:` or `:screen/element:` tokens in the user's prose name what the `[Viewport markup]` section describes: spatial pins, inspected UI elements (each with its actor path, screen, key, role, and bounds), and drawn annotations, all in the viewport's logical pixels, which the attached screenshot shows. Call `request_build` with a crate graph (its target a `cdylib`, each crate's `source_root` a directory of the workspace) to compile the workspace through Sabi, and `build_status` to read how it went: its diagnostics, or its module's `.wasm`. Call `publish_build` with a completed build to hot-reload its module into the running engine, live actors moving onto it; publishing an earlier build rolls back to it.";
+/// System prompt steering the coding agent inside Bloomery's desk session; the session's feature branch is named after
+/// it.
+const DESK_SYSTEM_PROMPT: &str = "You are running inside Bloomery, the Aethereal omni-application. Use your bloomery \
+MCP tools (`list_tree`, `read_file`, `edit_file`, `diff_trees`) to inspect and modify your workspace Merkle tree, \
+which began as `engine/main`'s tree. Call `list_screens` (read only) to see which screens are live on the Bloomery \
+board right now: each screen's name, actor kind, draw layer, and the actor path it stands at beneath the board, with \
+the board's own actor path and the window viewport every screen spans. Inline `:pin_N:` or `:screen/element:` tokens \
+in the user's prose name what the `[Viewport markup]` section describes: spatial pins, inspected UI elements (each \
+with its actor path, screen, key, role, and bounds), and drawn annotations, all in the viewport's logical pixels, \
+which the attached screenshot shows.\n\nSource control works like Git: `engine/main` is the canonical source, \
+`engine/deployed` the source whose code is live, and your session has its own feature branch. Every turn that \
+changes your workspace is committed to your feature branch, never to `engine/main`. `list_branches` shows every head \
+with its commit and tree; `create_branch` makes another; `merge_branch` merges one head into another (`engine/main` \
+or a branch), refusing with every conflicting path when both sides changed one differently: settle those in your \
+workspace and merge again.\n\nBuild and deploy: call `request_build` with a crate graph (its target a `cdylib`, \
+each crate's `source_root` a directory of the workspace) to compile your workspace through Sabi, and `build_status` \
+to read how it went (its diagnostics or its module's `.wasm`), which prebuilt crates the base layer offers \
+(`prebuilt_crates`), and what is deployed. `publish_build` deploys a commit with the completed builds of its tree, \
+all their modules going live as one, live actors moving onto them: deploy your feature branch to preview it without \
+touching `engine/main`; deploy `engine/main` with its builds to snap back; and when the user accepts the change, \
+merge `engine/main` into your branch if it moved, then deploy your branch with `promote` set, or merge your branch \
+into `engine/main` and deploy `engine/main`, so what runs is `engine/main` again.";
 
-/// Routes [`DeskRequested`] into Bloomery's ACP session and commits edited workspace trees back onto `engine/main`.
+/// Routes [`DeskRequested`] into Bloomery's ACP session and commits edited workspace trees onto the session's feature
+/// branch.
 #[derive(Default)]
 pub struct DeskReactor;
 
 impl Reactor for DeskReactor {
     const NAME: ReactorName = ReactorName::new("bloomery.desk");
     const DOC: &'static str =
-        "Opens and prompts Bloomery's ACP desk session and commits workspace edits to engine/main.";
+        "Opens and prompts Bloomery's ACP desk session and commits workspace edits to its feature branch.";
 
     type Subscribes = (Event<DeskRequested>, Event<TurnCompleted>);
-    type Reads = (SessionView, GenesisView);
+    type Reads = (SessionView, GenesisView, BranchView);
     type Emits = (Event<SessionOpened>, Event<UserPrompted>, Event<HeadMoved>);
     type Config = ();
 
@@ -67,7 +92,7 @@ impl OnReaction<Event<DeskRequested>> for DeskReactor {
         &self,
         _: &Entry,
         requested: DeskRequested,
-        env: &mut ReactorEnv<(SessionView, GenesisView), (Event<SessionOpened>, Event<UserPrompted>, Event<HeadMoved>)>,
+        env: &mut ReactorEnv<Reads, Emits>,
     ) -> Result<(), FaultError> {
         let session =
             requested.session.id().map_err(|error| FaultError::new(text!("invalid desk session id: {error:?}")))?;
@@ -102,8 +127,11 @@ impl OnReaction<Event<DeskRequested>> for DeskReactor {
                     .get(&key)
                     .copied()
                     .ok_or_else(|| FaultError::new(Str::from_static("release has no `tree` programs bundle")))?;
-                let opened = build_desk_session(session.clone(), programs, main_commit.tree)?;
+                let branch = desk_branch(&session)
+                    .map_err(|error| FaultError::new(text!("the session's feature branch: {error}")))?;
+                let opened = build_desk_session(session.clone(), programs, main_commit.tree, branch.symbol())?;
                 env.emit(&opened)?;
+                env.emit(&branch.move_to(main_ref).into_event())?;
             }
         }
 
@@ -119,7 +147,7 @@ impl OnReaction<Event<TurnCompleted>> for DeskReactor {
         &self,
         _: &Entry,
         completed: TurnCompleted,
-        env: &mut ReactorEnv<(SessionView, GenesisView), (Event<SessionOpened>, Event<UserPrompted>, Event<HeadMoved>)>,
+        env: &mut ReactorEnv<Reads, Emits>,
     ) -> Result<(), FaultError> {
         let slot = SlotName::parse(WORKSPACE_SLOT)
             .map_err(|error| FaultError::new(text!("invalid workspace slot name: {error:?}")))?;
@@ -133,58 +161,83 @@ impl OnReaction<Event<TurnCompleted>> for DeskReactor {
         if genesis.desk.is_none() {
             return Ok(());
         }
-        let Some(main_ref) = genesis.main_source else {
-            return Ok(());
-        };
-        let main_commit = env
-            .read(main_ref)
+        let branch = desk_branch(&completed.session)
+            .map_err(|error| FaultError::new(text!("the session's feature branch: {error}")))?;
+        let heads = env
+            .query::<BranchView>(&BranchQuery::All)
             .await
-            .map_err(|error| FaultError::new(text!("failed to read engine/main commit: {error:?}")))?;
-        if main_commit.tree == new_tree {
+            .map_err(|error| FaultError::new(text!("branch view query failed: {error:?}")))?;
+
+        // A session opened before feature branches were made has none: its first commit starts it from
+        // `engine/main`, which it began on.
+        let parent = match heads.get(branch.symbol()) {
+            Some(head) => *head,
+            None => match genesis.main_source {
+                Some(main) => {
+                    let tree = env
+                        .read(main)
+                        .await
+                        .map_err(|error| FaultError::new(text!("failed to read engine/main commit: {error:?}")))?
+                        .tree;
+                    BranchHead { head: branch.symbol(), commit: main, tree }
+                }
+                None => return Ok(()),
+            },
+        };
+        if parent.tree == new_tree {
             return Ok(());
         }
 
         let next_commit = Commit {
             tree: new_tree,
-            parents: vec![main_ref],
+            parents: vec![parent.commit],
             message: Str::from_static("desk turn"),
             author: Some(Str::from_static("bloomery")),
         };
         let commit_ref = env.stage(&next_commit)?;
-        env.emit(&MAIN_SOURCE.move_to(commit_ref).into_event())?;
+        env.emit(&branch.move_to(commit_ref).into_event())?;
 
         Ok(())
     }
 }
 
-/// Builds the ACP [`SessionOpened`] event for Bloomery's desk session with the four workspace tree tools and the
-/// build's `request_build` bound to its workspace, and the board's `list_screens` and the build's `build_status` and
-/// `publish_build` offered, which read no slot.
-fn build_desk_session(session: SessionId, programs: Ref<Blob>, tree: Ref<Tree>) -> Result<SessionOpened, FaultError> {
+/// What [`DeskReactor`] reads.
+type Reads = (SessionView, GenesisView, BranchView);
+
+/// What [`DeskReactor`] emits.
+type Emits = (Event<SessionOpened>, Event<UserPrompted>, Event<HeadMoved>);
+
+/// The tool name `name`.
+fn tool(name: &'static str) -> Result<ToolName, FaultError> {
+    ToolName::parse(name).map_err(|error| FaultError::new(text!("invalid {name} tool name: {error:?}")))
+}
+
+/// Builds the ACP [`SessionOpened`] event for Bloomery's desk session, editing on the feature branch `branch`, with the
+/// four workspace tree tools and the build's `request_build` bound to its workspace, and the board's `list_screens`,
+/// the build's `build_status` and `publish_build`, and the branch tools offered, which read no slot.
+fn build_desk_session(
+    session: SessionId,
+    programs: Ref<Blob>,
+    tree: Ref<Tree>,
+    branch: Symbol,
+) -> Result<SessionOpened, FaultError> {
     let profile = AgentProfileName::parse(DEFAULT_ACP_PROFILE)
         .map_err(|error| FaultError::new(text!("invalid ACP profile name: {error:?}")))?;
     let workspace_slot = SlotName::parse(WORKSPACE_SLOT)
         .map_err(|error| FaultError::new(text!("invalid workspace slot name: {error:?}")))?;
     let baseline_slot = SlotName::parse(BASELINE_SLOT)
         .map_err(|error| FaultError::new(text!("invalid baseline slot name: {error:?}")))?;
-    let list_tree_name = ToolName::parse("list_tree")
-        .map_err(|error| FaultError::new(text!("invalid list_tree tool name: {error:?}")))?;
-    let read_file_name = ToolName::parse("read_file")
-        .map_err(|error| FaultError::new(text!("invalid read_file tool name: {error:?}")))?;
-    let edit_file_name = ToolName::parse("edit_file")
-        .map_err(|error| FaultError::new(text!("invalid edit_file tool name: {error:?}")))?;
-    let diff_trees_name = ToolName::parse("diff_trees")
-        .map_err(|error| FaultError::new(text!("invalid diff_trees tool name: {error:?}")))?;
-    let list_screens_name = ToolName::parse("list_screens")
-        .map_err(|error| FaultError::new(text!("invalid list_screens tool name: {error:?}")))?;
-    let request_build_name = ToolName::parse("request_build")
-        .map_err(|error| FaultError::new(text!("invalid request_build tool name: {error:?}")))?;
-    let build_status_name = ToolName::parse("build_status")
-        .map_err(|error| FaultError::new(text!("invalid build_status tool name: {error:?}")))?;
-    let publish_build_name = ToolName::parse("publish_build")
-        .map_err(|error| FaultError::new(text!("invalid publish_build tool name: {error:?}")))?;
+    let list_tree_name = tool("list_tree")?;
+    let read_file_name = tool("read_file")?;
+    let edit_file_name = tool("edit_file")?;
+    let diff_trees_name = tool("diff_trees")?;
+    let list_screens_name = tool("list_screens")?;
+    let request_build_name = tool("request_build")?;
+    let build_status_name = tool("build_status")?;
+    let publish_build_name = tool("publish_build")?;
+    let prompt = text!("{DESK_SYSTEM_PROMPT}\n\nYour feature branch is `{branch}`.");
 
-    let mut builder = SessionBuilder::acp(session, profile, Str::from_static(DESK_SYSTEM_PROMPT));
+    let mut builder = SessionBuilder::acp(session, profile, prompt);
     let workspace = builder
         .slot(workspace_slot, tree)
         .map_err(|error| FaultError::new(text!("failed to bind workspace slot: {error:?}")))?;
@@ -230,6 +283,15 @@ fn build_desk_session(session: SessionId, programs: Ref<Blob>, tree: Ref<Tree>) 
     builder
         .offer::<PublishBuildProgram>(publish_build_name, programs)
         .map_err(|error| FaultError::new(text!("failed to offer publish_build: {error:?}")))?;
+    builder
+        .offer::<ListBranchesProgram>(tool("list_branches")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer list_branches: {error:?}")))?;
+    builder
+        .offer::<CreateBranchProgram>(tool("create_branch")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer create_branch: {error:?}")))?;
+    builder
+        .offer::<MergeBranchProgram>(tool("merge_branch")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer merge_branch: {error:?}")))?;
 
     Ok(builder.build())
 }

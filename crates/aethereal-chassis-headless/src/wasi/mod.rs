@@ -42,7 +42,8 @@ impl Bootstrap<Headless> for Wasi {
 }
 
 /// The WASI root's bootstrap on a native host, whichever it is: its runs executed by a [`WasmWasiExecutor`] made from
-/// its settings, served to the host for its runners, and the root begun (ADR-0029, ADR-0071). Each run takes a thread
+/// its settings, keeping what it compiles in their `cache_dir` when they name one, served to the host for its runners,
+/// and the root begun (ADR-0029, ADR-0071). Each run takes a thread
 /// of its own, deep enough for the WebAssembly stack the settings allow, so the host's workers and job threads keep
 /// their own stacks. The headless host's bootstrap is this, and the desktop's.
 ///
@@ -54,7 +55,12 @@ pub fn bootstrap_wasi<H>(settings: &WasiSettings, cx: &mut Bootstrapping<'_, H, 
 where
     H: Serves<Service<dyn WasiExecutor>>,
 {
-    let executor = WasmWasiExecutor::new(settings).map_err(|unstarted| Unbuilt::Unopened(Box::new(unstarted)))?;
+    let executor = if settings.cache_dir.is_empty() {
+        WasmWasiExecutor::new(settings)
+    } else {
+        WasmWasiExecutor::with_cache_dir(settings, PathBuf::from(&settings.cache_dir))
+    };
+    let executor = executor.map_err(|unstarted| Unbuilt::Unopened(Box::new(unstarted)))?;
 
     begin_wasi(settings, Arc::new(executor), cx)
 }

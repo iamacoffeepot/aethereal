@@ -36,6 +36,11 @@ pub struct WasiSettings {
     /// The most modules the host's executor keeps compiled. Its host's alone.
     #[flag]
     pub most_compiled_modules: u32,
+    /// The directory the host's executor keeps each module it compiled in, so another executor, or the next launch,
+    /// loads it rather than compiling it again: relative to where the program runs, or absolute; none when empty, the
+    /// default. Its host's alone.
+    #[flag]
+    pub cache_dir: String,
 }
 
 impl Default for WasiSettings {
@@ -49,6 +54,7 @@ impl Default for WasiSettings {
             most_stream_bytes: 16 << 20,
             most_output_bytes: 256 << 20,
             most_compiled_modules: 16,
+            cache_dir: String::new(),
         }
     }
 }

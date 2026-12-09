@@ -16,6 +16,13 @@ pub const UPSTREAM_SOURCE: Head<Commit> = Head::new(Symbol::new("engine/upstream
 /// The head tracking the user's mutable engine source [`Commit`] (seeded at genesis, never overwritten on upgrade).
 pub const MAIN_SOURCE: Head<Commit> = Head::new(Symbol::new("engine/main"));
 
+/// The head tracking the source [`Commit`] whose code is live in the library: set at genesis with [`MAIN_SOURCE`], and
+/// moved only by a deploy, after the library published every module of its builds (ADR-0071).
+pub const DEPLOYED_SOURCE: Head<Commit> = Head::new(Symbol::new("engine/deployed"));
+
+/// What every named branch head's symbol begins with: `branch/<name>`, each a [`Head<Commit>`].
+pub const BRANCH_PREFIX: &str = "branch/";
+
 /// The head pointing at the active [`ReactorSet`] (ADR-0065).
 pub const ACTIVE_REACTORS: Head<ReactorSet> = Head::new(Symbol::new("reactors/active"));
 

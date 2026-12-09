@@ -28,7 +28,7 @@ use aethereal_bloomery_tree::archive::{ArchiveEntry, TreeArchive};
 use aethereal_bloomery_tree::{Commit, Name, Node, Tree, TreePath};
 use aethereal_bloomery_views::{
     DeskId, DeskLife, DeskRequested, DeskSession, DeskSessions, GenesisQuery, GenesisSnapshot, GenesisView,
-    MAIN_SOURCE, PickPin, PinTarget, Stroke, TREE_PROGRAMS_KEY,
+    MAIN_SOURCE, PickPin, PinTarget, Stroke, TREE_PROGRAMS_KEY, desk_branch,
 };
 use aethereal_chassis_bloomery::runtime::release::{
     ReleaseVersion, bundled_programs_wasm, bundled_reactors_wasm, bundled_views_wasm, prepare_genesis_from_archive,
@@ -516,7 +516,10 @@ fn seed_genesis(harness: &mut Harness<Headless>) -> Result<Ref<Commit>, Unheard>
 }
 
 #[test]
-fn desk_request_runs_acp_agent_tools_and_commits_to_engine_main() -> Result<(), Unheard> {
+fn desk_request_runs_acp_agent_tools_and_commits_to_its_feature_branch_not_engine_main() -> Result<(), Unheard> {
+    // Catches a desk turn committed onto `engine/main` directly, so the canonical source changes with no merge and
+    // drifts from what is deployed; a session that opens without its feature branch; and a branch commit parented
+    // elsewhere than where the session began.
     let dir = TestDir::new("edit");
     let mut harness = build_harness(&dir, FakeMode::EditWorkspace)?;
     let genesis_commit = seed_genesis(&mut harness)?;
@@ -557,23 +560,34 @@ fn desk_request_runs_acp_agent_tools_and_commits_to_engine_main() -> Result<(), 
         }
     }
 
-    let new_main = harness.wait_until(|harness| {
-        let main_ref = query_genesis(harness, &GenesisQuery::Current)?.and_then(|snapshot| snapshot.main_source);
-
-        Ok(main_ref.filter(|main_ref| *main_ref != genesis_commit))
+    let branch = desk_branch(&session_1).expect("a desk session has a feature branch");
+    let branch_moves = |entries: &[Entry]| -> Vec<Ref<Commit>> {
+        entries
+            .iter()
+            .filter(|e| e.kind_key == HeadMoved::KEY)
+            .filter_map(|e| decode::<HeadMoved>(&e.payload).ok())
+            .filter(|moved| moved.symbol == branch.symbol())
+            .filter_map(|moved| moved.to.typed::<Commit>())
+            .collect()
+    };
+    let edited = harness.wait_until(|harness| {
+        let moves = branch_moves(&read_all_entries(harness)?);
+        Ok(moves.last().copied().filter(|commit| *commit != genesis_commit))
     });
-    let new_main = new_main.expect("DeskReactor advanced engine/main after TurnCompleted");
+    let edited = edited.expect("DeskReactor committed the turn to the session's feature branch");
 
-    let commit = read_artifact::<Commit>(&mut harness, new_main)?;
-    assert_eq!(commit.parents, vec![genesis_commit], "new engine/main commit must parent on genesis commit");
+    let commit = read_artifact::<Commit>(&mut harness, edited)?;
+    assert_eq!(commit.parents, vec![genesis_commit], "the branch's commit must parent on where the session began");
 
     let tree = read_artifact::<Tree>(&mut harness, commit.tree)?;
     let note_name = Name::parse("note.txt").expect("valid tree name");
     let Some(Node::File(blob)) = tree.get(&note_name).cloned() else {
-        panic!("note.txt missing from updated engine/main tree");
+        panic!("note.txt missing from the feature branch's tree");
     };
     let blob_val = read_artifact::<Blob>(&mut harness, blob)?;
     assert_eq!(blob_val.0.as_slice(), b"hello after\n");
+    let main = query_genesis(&mut harness, &GenesisQuery::Current)?.and_then(|snapshot| snapshot.main_source);
+    assert_eq!(main, Some(genesis_commit), "engine/main stays where genesis put it");
 
     let entries = read_all_entries(&mut harness)?;
     let opened: Vec<SessionOpened> = entries
@@ -605,7 +619,8 @@ fn desk_request_runs_acp_agent_tools_and_commits_to_engine_main() -> Result<(), 
         .filter_map(|e| decode::<HeadMoved>(&e.payload).ok())
         .filter(|moved| moved.symbol == MAIN_SOURCE.symbol())
         .count();
-    assert_eq!(main_move_count, 2, "expected genesis + desk turn head moves for engine/main");
+    assert_eq!(main_move_count, 1, "engine/main moved at genesis alone, never by a desk turn");
+    assert_eq!(branch_moves(&entries), [genesis_commit, edited], "the branch began at engine/main, then took the turn");
 
     Ok(())
 }

@@ -11,7 +11,8 @@
 //! [`TreeRead`] and [`TreeWrite`] trees, and [`CommitRead`] and [`CommitWrite`] commits, so a host actor, a tool, and a
 //! program guest share one implementation. [`lookup`] and [`list`] navigate a tree; [`write()`], [`remove`], and
 //! [`move_entry`] copy the spine of the path they change and keep every other subtree's reference; [`diff`] walks two
-//! trees, skipping equal subtrees without reading them; and [`is_ancestor`], [`merge_base`], and [`commit_range`] walk
+//! trees, skipping equal subtrees without reading them; [`merge_trees`] merges two trees three ways from their base,
+//! naming every [`MergeConflict`]; and [`is_ancestor`], [`merge_base`], and [`commit_range`] walk
 //! commit history. [`MemoryStore`] keeps all three in memory.
 //!
 //! The `git` feature adds the `git` module: Git's object names and formats in pure Rust, the edge where trees and
@@ -40,6 +41,7 @@ mod error;
 pub mod git;
 mod history;
 pub mod landing;
+mod merge;
 mod navigate;
 mod node;
 #[cfg(feature = "programs")]
@@ -57,6 +59,7 @@ pub use edit::{Removed, move_entry, remove, write};
 pub use error::TreeError;
 pub use history::{commit_range, is_ancestor, merge_base};
 pub use landing::{LandedBlob, LandedHistory, Landing, LandingError, land, land_tree_and_commits};
+pub use merge::{ConflictKind, MergeConflict, MergeStep, TreeMerge, merge_trees};
 pub use navigate::{list, lookup};
 pub use node::Node;
 pub use store::{BlobRead, BlobWrite, CommitRead, CommitWrite, MemoryError, MemoryStore, TreeRead, TreeWrite};

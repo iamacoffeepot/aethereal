@@ -1,14 +1,17 @@
-//! [`BuildView`]: pure view of Bloomery's Sabi builds (ADR-0071): the toolchain and base layer seeded for them, and
-//! every build the journal records, folded by the build crate's own [`BuildProgress`].
+//! [`BuildView`]: pure view of Bloomery's Sabi builds (ADR-0071): the toolchain and base layer seeded for them, the
+//! crates the base layer holds, every build the journal records, folded by the build crate's own [`BuildProgress`], and
+//! what is deployed: the commit `engine/deployed` points at, and the builds whose modules its last deploy published.
 
+use crate::{DEPLOYED_SOURCE, MAIN_SOURCE};
 use aethereal_bloomery_build::{
     BaseLayer, BuildCompleted, BuildFailed, BuildProgress, BuildRecord, BuildRequested, BuildStatus, SabiToolchain,
     StepCompleted, StepFailed,
 };
-use aethereal_bloomery_journal::{Entry, Head, HeadMoved, Ref, Seq, Symbol};
+use aethereal_bloomery_journal::{Blob, Entry, Head, HeadMoved, Ref, Seq, Symbol};
 use aethereal_bloomery_program::FaultError;
 use aethereal_bloomery_reactor::{Event, OnFold, View, ViewEnv, ViewName, dispatch_fold};
-use aethereal_data::{Plain, text};
+use aethereal_bloomery_tree::{Commit, Tree};
+use aethereal_data::{KindName, Plain, Str, text};
 use alloc::vec::Vec;
 
 /// The head pointing at the [`SabiToolchain`] a build requested without naming one is built with.
@@ -18,7 +21,7 @@ pub const SABI_TOOLCHAIN: Head<SabiToolchain> = Head::new(Symbol::new("build/too
 pub const BASE_LAYER: Head<BaseLayer> = Head::new(Symbol::new("build/base"));
 
 /// Query asked of [`BuildView`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.build_query")]
 pub enum BuildQuery {
     /// The seeded toolchain and base layer, the active build, every queued one, and the `recent` latest that ended.
@@ -28,6 +31,8 @@ pub enum BuildQuery {
     },
     /// The seeded toolchain and base layer, and the build requested at this position alone, wherever it stands.
     Build(Seq),
+    /// The seeded toolchain and base layer, and the builds requested at these positions, wherever each stands.
+    Builds(Vec<Seq>),
 }
 
 /// One build as [`BuildView`] answers it: the position of its request, which names it, and what its events told.
@@ -41,6 +46,51 @@ pub struct BuildEntry {
     pub record: BuildRecord,
 }
 
+impl BuildEntry {
+    /// The tree the build's crates were compiled from.
+    #[must_use]
+    pub const fn tree(&self) -> Ref<Tree> {
+        self.record.request.tree
+    }
+}
+
+/// A deploy's record: the commit whose code went live, and the builds whose modules the library published for it as
+/// one group, appended with `engine/deployed`'s move to the commit only once the library published them all (ADR-0071).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build_deployed")]
+pub struct BuildDeployed {
+    /// The commit deployed, which `engine/deployed` moved to.
+    pub commit: Ref<Commit>,
+    /// Its tree, which every build of the deploy was compiled from.
+    pub tree: Ref<Tree>,
+    /// The builds, by the positions of their requests.
+    pub builds: Vec<Seq>,
+    /// Each build's linked module, in the order of `builds`.
+    pub modules: Vec<Ref<Blob>>,
+    /// The number the engine gave the publish.
+    pub publish: u64,
+    /// Each kind the modules make, whose head they now are.
+    pub kinds: Vec<KindName>,
+    /// Whether `engine/main` moved to the commit with `engine/deployed`.
+    pub promoted: bool,
+}
+
+/// What is live: the commit `engine/deployed` points at, and what its last deploy published.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.deployment")]
+pub struct Deployment {
+    /// The commit deployed.
+    pub commit: Ref<Commit>,
+    /// Its tree.
+    pub tree: Ref<Tree>,
+    /// The builds whose modules were published for it: none when it went live with the release, at genesis.
+    pub builds: Vec<Seq>,
+    /// Each kind those modules make.
+    pub kinds: Vec<KindName>,
+    /// Whether `engine/main` points at the commit too: the code live is the canonical source.
+    pub is_main: bool,
+}
+
 /// Snapshot answered by [`BuildView`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.build_snapshot")]
@@ -49,6 +99,13 @@ pub struct BuildSnapshot {
     pub toolchain: Option<Ref<SabiToolchain>>,
     /// The base layer [`BASE_LAYER`] points at, once seeded.
     pub base: Option<Ref<BaseLayer>>,
+    /// The standard library's crates the base layer holds, by name.
+    pub sysroot_crates: Vec<Str>,
+    /// The prebuilt third-party crates the base layer holds, by name: what a crate may name as
+    /// `DepTarget::Prebuilt`.
+    pub prebuilt_crates: Vec<Str>,
+    /// What is deployed, once `engine/deployed` is set.
+    pub deployed: Option<Deployment>,
     /// The build the driver works on: the earliest requested of those that have not ended.
     pub active: Option<BuildEntry>,
     /// The builds waiting for it, in the order requested.
@@ -66,20 +123,35 @@ pub struct BuildSnapshot {
 pub struct BuildView {
     toolchain: Option<Ref<SabiToolchain>>,
     base: Option<Ref<BaseLayer>>,
+    sysroot_crates: Vec<Str>,
+    prebuilt_crates: Vec<Str>,
     progress: BuildProgress,
+    /// The commit `engine/main` points at.
+    main: Option<Ref<Commit>>,
+    /// The commit `engine/deployed` points at, and its tree.
+    deployed: Option<(Ref<Commit>, Ref<Tree>)>,
+    /// The latest deploy recorded.
+    last_deploy: Option<BuildDeployed>,
 }
 
 impl BuildView {
     /// The snapshot `query` asks for, from what is folded so far.
     #[must_use]
     pub fn snapshot(&self, query: &BuildQuery) -> BuildSnapshot {
-        let mut snapshot = BuildSnapshot { toolchain: self.toolchain, base: self.base, ..BuildSnapshot::default() };
-        match *query {
+        let mut snapshot = BuildSnapshot {
+            toolchain: self.toolchain,
+            base: self.base,
+            sysroot_crates: self.sysroot_crates.clone(),
+            prebuilt_crates: self.prebuilt_crates.clone(),
+            deployed: self.deployment(),
+            ..BuildSnapshot::default()
+        };
+        match query {
             BuildQuery::Overview { recent } => {
                 for (build, record) in self.progress.unfinished() {
                     snapshot.place(BuildEntry { build, record: record.clone() });
                 }
-                let recent = usize::try_from(recent).unwrap_or(usize::MAX);
+                let recent = usize::try_from(*recent).unwrap_or(usize::MAX);
                 let ended: Vec<(Seq, &BuildRecord)> =
                     self.progress.builds().filter(|(_, record)| record.status != BuildStatus::Running).collect();
                 snapshot.ended = ended
@@ -89,25 +161,45 @@ impl BuildView {
                     .map(|(build, record)| BuildEntry { build, record: record.clone() })
                     .collect();
             }
-            BuildQuery::Build(build) => {
-                if let Some(record) = self.progress.build(build) {
-                    let is_running = record.status == BuildStatus::Running;
-                    let has_earlier_running = self.progress.unfinished().any(|(earlier, _)| earlier < build);
-                    let entry = BuildEntry { build, record: record.clone() };
-
-                    // An unfinished build is queued only behind an earlier unfinished one, which the driver works on.
-                    if is_running && has_earlier_running {
-                        snapshot.queued.push(entry);
-                    } else if is_running {
-                        snapshot.active = Some(entry);
-                    } else {
-                        snapshot.ended.push(entry);
-                    }
+            BuildQuery::Build(build) => self.place_one(&mut snapshot, *build),
+            BuildQuery::Builds(builds) => {
+                for build in builds {
+                    self.place_one(&mut snapshot, *build);
                 }
             }
         }
 
         snapshot
+    }
+
+    /// Places the build requested at `build` in `snapshot` where it stands, when one was.
+    fn place_one(&self, snapshot: &mut BuildSnapshot, build: Seq) {
+        let Some(record) = self.progress.build(build) else {
+            return;
+        };
+        let is_running = record.status == BuildStatus::Running;
+        let has_earlier_running = self.progress.unfinished().any(|(earlier, _)| earlier < build);
+        let entry = BuildEntry { build, record: record.clone() };
+
+        // An unfinished build is queued only behind an earlier unfinished one, which the driver works on.
+        if is_running && has_earlier_running {
+            snapshot.queued.push(entry);
+        } else if is_running {
+            snapshot.active = Some(entry);
+        } else {
+            snapshot.ended.push(entry);
+        }
+    }
+
+    /// What is deployed: the commit `engine/deployed` points at, with what its last deploy published when that deploy
+    /// was of it.
+    fn deployment(&self) -> Option<Deployment> {
+        let (commit, tree) = self.deployed?;
+        let last = self.last_deploy.as_ref().filter(|deployed| deployed.commit == commit);
+        let (builds, kinds) =
+            last.map(|deployed| (deployed.builds.clone(), deployed.kinds.clone())).unwrap_or_default();
+
+        Some(Deployment { commit, tree, builds, kinds, is_main: self.main == Some(commit) })
     }
 
     /// Folds one of a build's events into its progress.
@@ -134,6 +226,7 @@ impl View for BuildView {
 
     type Subscribes = (
         Event<HeadMoved>,
+        Event<BuildDeployed>,
         Event<BuildRequested>,
         Event<StepCompleted>,
         Event<StepFailed>,
@@ -153,7 +246,7 @@ impl View for BuildView {
 }
 
 impl OnFold<Event<HeadMoved>> for BuildView {
-    async fn on(&mut self, _: &Entry, moved: HeadMoved, _: &mut ViewEnv) -> Result<(), FaultError> {
+    async fn on(&mut self, _: &Entry, moved: HeadMoved, env: &mut ViewEnv) -> Result<(), FaultError> {
         if moved.symbol == SABI_TOOLCHAIN.symbol()
             && let Some(toolchain) = moved.to.typed::<SabiToolchain>()
         {
@@ -161,8 +254,35 @@ impl OnFold<Event<HeadMoved>> for BuildView {
         } else if moved.symbol == BASE_LAYER.symbol()
             && let Some(base) = moved.to.typed::<BaseLayer>()
         {
+            let layer = env
+                .read(base)
+                .await
+                .map_err(|error| FaultError::new(text!("the base layer does not read: {error:?}")))?;
             self.base = Some(base);
+            self.sysroot_crates = layer.sysroot_crate_names();
+            self.prebuilt_crates = layer.prebuilt_crate_names();
+        } else if moved.symbol == MAIN_SOURCE.symbol()
+            && let Some(commit) = moved.to.typed::<Commit>()
+        {
+            self.main = Some(commit);
+        } else if moved.symbol == DEPLOYED_SOURCE.symbol()
+            && let Some(commit) = moved.to.typed::<Commit>()
+        {
+            let tree = env
+                .read(commit)
+                .await
+                .map_err(|error| FaultError::new(text!("the deployed commit does not read: {error:?}")))?
+                .tree;
+            self.deployed = Some((commit, tree));
         }
+
+        Ok(())
+    }
+}
+
+impl OnFold<Event<BuildDeployed>> for BuildView {
+    async fn on(&mut self, _: &Entry, deployed: BuildDeployed, _: &mut ViewEnv) -> Result<(), FaultError> {
+        self.last_deploy = Some(deployed);
 
         Ok(())
     }

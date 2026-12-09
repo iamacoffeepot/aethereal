@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
-description = "Bloomery's genesis tools bundle: list_tree, read_file, edit_file, diff_trees, the board's list_screens, and the build's request_build and build_status (ADR-0064, ADR-0068, ADR-0071)"
+description = "Bloomery's genesis tools bundle: list_tree, read_file, edit_file, diff_trees, the board's list_screens, the build's request_build, build_status, and publish_build, and the branches' list_branches, create_branch, and merge_branch (ADR-0064, ADR-0068, ADR-0071)"
 
 # Built by `aethereal-chassis-bloomery`'s build script for wasm32, apart from the workspace, which excludes it.
 

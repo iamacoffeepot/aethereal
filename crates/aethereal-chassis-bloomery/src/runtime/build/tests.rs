@@ -10,8 +10,8 @@
 )]
 
 use super::seed::tests::{bundle, gzip, sysroot};
-use super::tools::linked;
 use super::{BuildTools, SabiSeed, SabiSeedSettings, SeedOutcome, SeedStage};
+use crate::runtime::SourceTools;
 use crate::runtime::release::bundled_views_wasm;
 use aethereal_actor::{ActorRef, Answered};
 use aethereal_bloomery_build::{
@@ -19,16 +19,22 @@ use aethereal_bloomery_build::{
     BuildStatus, CrateNode, CrateType, SabiToolchain, StepCompleted,
 };
 use aethereal_bloomery_journal::{
-    Append, Appended, Batch, Blob, Cause, Entry, GetHead, HeadIs, Journal, JournalSettings, Ref, Seq,
+    Append, Appended, Batch, Blob, Cause, Entry, GetHead, Head, HeadIs, Journal, JournalSettings, Ref, Seq, Symbol,
 };
-use aethereal_bloomery_programs::{BuildPublished, BuildQueued, BuildStatus as ReadBuilds, PublishBuild, RequestBuild};
+use aethereal_bloomery_programs::{
+    BranchMerged, BuildPublished, BuildQueued, BuildStatus as ReadBuilds, CreateBranch, DeployTarget, ListBranches,
+    MergeBranch, MergeHow, PublishBuild, RequestBuild,
+};
 use aethereal_bloomery_reactor::to_bare;
 use aethereal_bloomery_reactor::{
     ReactorSet, ReactorSettings, Reactors, View, ViewFoldStep, ViewQueryReply, ViewRef, ViewRun,
 };
 use aethereal_bloomery_reload::{AskVersion, Greeter, GreeterConfig, Version};
-use aethereal_bloomery_tree::{Name, Node, Tree, TreePath};
-use aethereal_bloomery_views::{ACTIVE_REACTORS, BuildEntry, BuildQuery, BuildSnapshot, BuildView, SABI_TOOLCHAIN};
+use aethereal_bloomery_tree::{Commit, Name, Node, Tree, TreePath};
+use aethereal_bloomery_views::{
+    ACTIVE_REACTORS, BranchSnapshot, BranchView, BuildEntry, BuildQuery, BuildSnapshot, BuildView, DEPLOYED_SOURCE,
+    Deployment, MAIN_SOURCE, SABI_TOOLCHAIN,
+};
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_chassis_headless::{FileRoots, Headless};
 use aethereal_data::{Bare, Budget, Decode, Digest, Kind as _, Plain, Reader, Str, from_bytes, text, to_bytes};
@@ -87,8 +93,8 @@ fn blob(bytes: &[u8]) -> Ref<Blob> {
 }
 
 /// What `run` answers `query`.
-fn ask(run: &ViewRun, query: BuildQuery) -> BuildSnapshot {
-    let query = to_bare(&query).unwrap_or_else(|error| panic!("the query encodes: {error}"));
+fn ask(run: &ViewRun, query: &BuildQuery) -> BuildSnapshot {
+    let query = to_bare(query).unwrap_or_else(|error| panic!("the query encodes: {error}"));
     let ViewQueryReply::Answer { payload, .. } = run.query(&query) else {
         panic!("a view at rest answers");
     };
@@ -115,7 +121,7 @@ fn build_view_tells_the_active_build_from_those_queued_behind_it_and_those_ended
     let mut run = ViewRun::new::<BuildView>();
     assert_eq!(run.fold_batch(entries(batch, 1)), ViewFoldStep::Done);
 
-    let snapshot = ask(&run, BuildQuery::Overview { recent: 8 });
+    let snapshot = ask(&run, &BuildQuery::Overview { recent: 8 });
     assert_eq!(snapshot.toolchain, Some(toolchain));
     assert_eq!(snapshot.base, None);
     assert_eq!(snapshot.active.as_ref().map(|entry| entry.build), Some(Seq::new(1)));
@@ -153,7 +159,7 @@ fn build_view_tells_the_active_build_from_those_queued_behind_it_and_those_ended
     assert_eq!(batch.event(&failed, Cause::Entry(Seq::new(2))), Ok(()));
     assert_eq!(run.fold_batch(entries(batch, 5)), ViewFoldStep::Done);
 
-    let snapshot = ask(&run, BuildQuery::Overview { recent: 8 });
+    let snapshot = ask(&run, &BuildQuery::Overview { recent: 8 });
     assert_eq!(snapshot.active.as_ref().map(|entry| entry.build), Some(Seq::new(3)));
     assert!(snapshot.queued.is_empty());
     assert_eq!(builds(&snapshot.ended), [Seq::new(2), Seq::new(1)], "latest first");
@@ -163,11 +169,11 @@ fn build_view_tells_the_active_build_from_those_queued_behind_it_and_those_ended
         panic!("the first build completed: {:?}", first.status);
     };
     assert_eq!((*wasm, diagnostics.as_str()), (blob(LINKED), "warning: first\n"));
-    assert_eq!(builds(&ask(&run, BuildQuery::Overview { recent: 1 }).ended), [Seq::new(2)]);
+    assert_eq!(builds(&ask(&run, &BuildQuery::Overview { recent: 1 }).ended), [Seq::new(2)]);
 
-    let one = ask(&run, BuildQuery::Build(Seq::new(1)));
+    let one = ask(&run, &BuildQuery::Build(Seq::new(1)));
     assert_eq!((one.active, one.queued.len(), builds(&one.ended)), (None, 0, vec![Seq::new(1)]));
-    let unknown = ask(&run, BuildQuery::Build(Seq::new(4)));
+    let unknown = ask(&run, &BuildQuery::Build(Seq::new(4)));
     assert_eq!((unknown.active, unknown.queued.len(), unknown.ended.len()), (None, 0, 0), "a head move is no build");
 }
 
@@ -373,7 +379,7 @@ fn engine(dir: &Dir, seed: SabiSeedSettings) -> Result<Harness<Headless>, Unhear
             .root_with::<SabiSeed>(seed)
             .root_with::<Reactors>(reactors)
             .root::<Tools>()
-            .root::<Toolbox<BuildTools, Tools>>(),
+            .root::<Toolbox<(BuildTools, SourceTools), Tools>>(),
     )
 }
 
@@ -413,25 +419,61 @@ fn name(text: &str) -> Name {
     Name::parse(text).unwrap_or_else(|error| panic!("{text:?} is a name: {error:?}"))
 }
 
-/// Deploys `BuildView` from Bloomery's bundled views, and stages the tree of the crate `app`: a cdylib rooted at
-/// `app/src/lib.rs`. Answers the tree.
-fn deploy_and_stage_app(harness: &mut Harness<Headless>) -> Result<Ref<Tree>, Unheard> {
+/// Stages into `batch` the tree of the crate `app`, a cdylib rooted at `app/src/lib.rs`, with `files` in `app/src`
+/// beside its root. Answers the tree.
+fn stage_app(batch: &mut Batch, files: &[(&str, &[u8])]) -> Result<Ref<Tree>, Unheard> {
+    let mut sources = BTreeMap::from([(name("lib.rs"), Node::File(batch.stage(&Blob(b"#![no_std]\n".to_vec()))?))]);
+    for (file, bytes) in files {
+        sources.insert(name(file), Node::File(batch.stage(&Blob(bytes.to_vec()))?));
+    }
+    let src = batch.stage(&Tree::new(sources))?;
+    let app = batch.stage(&Tree::new(BTreeMap::from([(name("src"), Node::Directory(src))])))?;
+
+    Ok(batch.stage(&Tree::new(BTreeMap::from([(name("app"), Node::Directory(app))])))?)
+}
+
+/// Stages into `batch` a commit of `tree` after `parents`, and moves each of `heads` to it. Answers the commit.
+fn stage_commit(
+    batch: &mut Batch,
+    tree: Ref<Tree>,
+    parents: &[Ref<Commit>],
+    heads: &[Head<Commit>],
+) -> Result<Ref<Commit>, Unheard> {
+    let message = text!("commit of {}", tree.digest());
+    let commit = batch.stage(&Commit { tree, parents: parents.to_vec(), message, author: None })?;
+    for head in heads {
+        batch.event(&head.move_to(commit).into_event(), Cause::Seed)?;
+    }
+
+    Ok(commit)
+}
+
+/// The source the tests start from: the tree of `app`, and the commit of it `engine/main` and `engine/deployed` point
+/// at, as genesis leaves them.
+struct Source {
+    tree: Ref<Tree>,
+    main: Ref<Commit>,
+}
+
+/// Deploys `BuildView` and `BranchView` from Bloomery's bundled views, and stages the tree of `app` and a commit of it
+/// that `engine/main` and `engine/deployed` point at, as genesis does.
+fn deploy_and_stage_app(harness: &mut Harness<Headless>) -> Result<Source, Unheard> {
     let Some(views) = bundled_views_wasm() else {
         panic!("the views bundle is built in");
     };
     let mut batch = Batch::new();
     let bundle = batch.stage(&Blob(views.to_vec()))?;
     let mut set = ReactorSet::default();
-    set.views.insert(BuildView::NAME, ViewRef { bundle, name: BuildView::NAME });
+    for name in [BuildView::NAME, BranchView::NAME] {
+        set.views.insert(name, ViewRef { bundle, name });
+    }
     let set = batch.stage(&set)?;
     batch.event(&ACTIVE_REACTORS.move_to(set).into_event(), Cause::Seed)?;
-    let source = batch.stage(&Blob(b"#![no_std]\n".to_vec()))?;
-    let src = batch.stage(&Tree::new(BTreeMap::from([(name("lib.rs"), Node::File(source))])))?;
-    let app = batch.stage(&Tree::new(BTreeMap::from([(name("src"), Node::Directory(src))])))?;
-    let tree = batch.stage(&Tree::new(BTreeMap::from([(name("app"), Node::Directory(app))])))?;
+    let tree = stage_app(&mut batch, &[])?;
+    let main = stage_commit(&mut batch, tree, &[], &[MAIN_SOURCE, DEPLOYED_SOURCE])?;
     commit(harness, &batch)?;
 
-    Ok(tree)
+    Ok(Source { tree, main })
 }
 
 /// What `build_status` answers of an overview, once `BuildView` is deployed and has folded the log up to `ready`'s
@@ -494,9 +536,12 @@ fn an_agent_requests_a_build_of_the_seeded_toolchain_and_reads_it_complete_throu
     let dir = Dir::new("requests");
     let mut harness = engine(&dir, dir.seed())?;
     assert!(matches!(seeding(&mut harness)?, SeedOutcome::Seeded { .. }));
-    let tree = deploy_and_stage_app(&mut harness)?;
+    let Source { tree, .. } = deploy_and_stage_app(&mut harness)?;
     let seeded = overview(&mut harness, |snapshot| snapshot.toolchain.is_some() && snapshot.base.is_some())?;
     assert!(seeded.active.is_none(), "nothing is built yet");
+    // Tripwire: the fixture's sysroot packs `alloc` and `core`, and no third-party crate.
+    assert_eq!(seeded.sysroot_crates, [text!("alloc"), text!("core")], "the base layer's crates are named");
+    assert!(seeded.prebuilt_crates.is_empty());
 
     let queued = call(&mut harness, &RequestBuild { tree, graph: app_graph() })?;
     let BuildQueued { build } = queued.unwrap_or_else(|why| panic!("the build is requested: {why}"));
@@ -505,7 +550,7 @@ fn an_agent_requests_a_build_of_the_seeded_toolchain_and_reads_it_complete_throu
         .wait_until(|harness| Ok(call(harness, &query)?.ok().and_then(|snapshot| snapshot.ended.into_iter().next())))?;
 
     assert_eq!(ended.build, build);
-    assert_eq!(ended.record.request.tree, tree);
+    assert_eq!(ended.tree(), tree);
     let BuildStatus::Completed { wasm, diagnostics, ran_steps, .. } = ended.record.status else {
         panic!("the build completes: {:?}", ended.record.status);
     };
@@ -535,7 +580,7 @@ fn a_second_launch_finds_its_seed_in_place_and_a_request_with_nothing_seeded_is_
     let bare = Dir::new("unseeded");
     let mut harness = engine(&bare, SabiSeedSettings::default())?;
     assert_eq!(seeding(&mut harness)?, SeedOutcome::Unconfigured);
-    let tree = deploy_and_stage_app(&mut harness)?;
+    let Source { tree, .. } = deploy_and_stage_app(&mut harness)?;
     let unseeded = overview(&mut harness, |_| true)?;
     assert_eq!((unseeded.toolchain, unseeded.base), (None, None));
     let refused = call(&mut harness, &RequestBuild { tree, graph: app_graph() })?;
@@ -561,46 +606,6 @@ fn a_launch_seeded_from_gzipped_releases_lays_down_what_the_raw_files_do() -> Re
     assert_eq!(seeding(&mut harness)?, SeedOutcome::InPlace, "the raw files lay down what the gzipped ones did");
 
     Ok(())
-}
-
-/// The snapshot `BuildView` answers of `build` alone, standing as `standing` says, ended or not.
-fn standing(build: u64, standing: BuildStatus, active: bool) -> BuildSnapshot {
-    let entry = BuildEntry {
-        build: Seq::new(build),
-        record: aethereal_bloomery_build::BuildRecord {
-            request: request("app"),
-            completed_steps: 0,
-            failed_steps: Vec::new(),
-            status: standing.clone(),
-        },
-    };
-    let mut snapshot = BuildSnapshot::default();
-    match (standing, active) {
-        (BuildStatus::Running, true) => snapshot.active = Some(entry),
-        (BuildStatus::Running, false) => snapshot.queued.push(entry),
-        _ => snapshot.ended.push(entry),
-    }
-
-    snapshot
-}
-
-#[test]
-fn publish_build_takes_only_a_completed_build_s_module() {
-    // Catches a running or queued build published before it linked anything, a failed build's absent module taken for
-    // one, and a build at another position than the one asked published in its place.
-    let completed =
-        BuildStatus::Completed { wasm: blob(LINKED), cached_steps: 0, ran_steps: 2, diagnostics: Str::default() };
-    assert_eq!(linked(&standing(4, completed.clone(), false), Seq::new(4)), Ok(blob(LINKED)));
-    assert!(linked(&standing(4, completed, false), Seq::new(5)).is_err_and(|why| why.contains("no build")));
-
-    let running = linked(&standing(4, BuildStatus::Running, true), Seq::new(4));
-    assert!(running.is_err_and(|why| why.contains("running")));
-    let queued = linked(&standing(4, BuildStatus::Running, false), Seq::new(4));
-    assert!(queued.is_err_and(|why| why.contains("queued")));
-    let failed =
-        BuildStatus::Failed { failed_crate: text!("app"), detail: text!("broken"), diagnostics: Str::default() };
-    let failed = linked(&standing(4, failed, false), Seq::new(4));
-    assert!(failed.is_err_and(|why| why.contains("failed on `app`") && why.contains("broken")));
 }
 
 /// The guest's first version, which a stand-in `link` leaves.
@@ -635,9 +640,15 @@ fn built(harness: &mut Harness<Headless>, tree: Ref<Tree>, graph: BuildGraph) ->
     Ok((build, ended.record.status))
 }
 
-/// Publishes the module `build` linked, then lets the engine run until the live actors have moved onto it.
-fn publish(harness: &mut Harness<Headless>, build: Seq) -> Result<Result<BuildPublished, Str>, Unheard> {
-    let published = call(harness, &PublishBuild { build })?;
+/// Deploys `builds` at `target`, promoting `engine/main` with it when `promote`, then lets the engine run until the
+/// live actors have moved onto what was published.
+fn deploy(
+    harness: &mut Harness<Headless>,
+    target: DeployTarget,
+    builds: &[Seq],
+    promote: bool,
+) -> Result<Result<BuildPublished, Str>, Unheard> {
+    let published = call(harness, &PublishBuild { target, builds: builds.to_vec(), promote })?;
     harness.settle();
 
     Ok(published)
@@ -653,74 +664,229 @@ fn version(harness: &mut Harness<Headless>, greeter: ActorRef<Greeter>) -> Resul
     Ok((version, asked))
 }
 
+/// The source head `head`, as a deploy's target.
+fn at(head: Head<Commit>) -> DeployTarget {
+    DeployTarget::Head(Str::copy_str(head.symbol().as_str()))
+}
+
+/// The commits `engine/deployed` and `engine/main` point at, in that order, each when set.
+type Heads = (Option<Ref<Commit>>, Option<Ref<Commit>>);
+
+/// The commits `engine/deployed` and `engine/main` point at, as `list_branches` answers them.
+fn heads(harness: &mut Harness<Headless>) -> Result<Heads, Unheard> {
+    let listed = call(harness, &ListBranches)?.unwrap_or_else(|why| panic!("the branches list: {why}"));
+    let commit = |head: Head<Commit>| listed.get(head.symbol()).map(|head| head.commit);
+
+    Ok((commit(DEPLOYED_SOURCE), commit(MAIN_SOURCE)))
+}
+
+/// What `build_status` says is deployed, once `BuildView` has folded `engine/deployed`'s move to `commit`.
+fn deployed_at(harness: &mut Harness<Headless>, commit: Ref<Commit>) -> Result<Deployment, Unheard> {
+    let snapshot =
+        overview(harness, |snapshot| snapshot.deployed.as_ref().is_some_and(|deployed| deployed.commit == commit))?;
+    let Some(deployed) = snapshot.deployed else {
+        panic!("the overview waited for a deployment");
+    };
+
+    Ok(deployed)
+}
+
 #[test]
 #[cfg(feature = "bundled")]
-fn a_built_guest_is_published_live_upgraded_to_its_next_build_and_rolled_back_to_its_first() -> Result<(), Unheard> {
-    // Catches `publish_build` publishing another blob than the build linked, the library's refusal of a module lost or
-    // answered as a publish, a live guest left on its old code after a publish, its state dropped as it moves, and a
-    // build published before refused when published again, which would leave no way back to it.
-    let dir = Dir::new("reloads");
+fn a_feature_branch_is_previewed_live_snapped_back_from_and_promoted_with_both_heads_moved_only_after_the_library()
+-> Result<(), Unheard> {
+    // Catches a deploy that moves `engine/deployed` or `engine/main` before, or despite, the library's refusal; builds
+    // of two trees published together, which no commit holds; a build of another tree published as a commit's code; a
+    // preview that moves `engine/main`; a snap back or a rollback that leaves the live actors on the feature's code;
+    // and a promotion that leaves `engine/main` behind what is live.
+    let dir = Dir::new("deploys");
     let mut harness = engine(&dir, dir.seed())?;
     assert!(matches!(seeding(&mut harness)?, SeedOutcome::Seeded { .. }));
-    let tree = deploy_and_stage_app(&mut harness)?;
+    let Source { tree: main_tree, main } = deploy_and_stage_app(&mut harness)?;
     overview(&mut harness, |snapshot| snapshot.toolchain.is_some() && snapshot.base.is_some())?;
+    let genesis = deployed_at(&mut harness, main)?;
+    assert!(genesis.is_main && genesis.builds.is_empty(), "genesis deploys engine/main's release: {genesis:?}");
 
-    let (empty, _) = built(&mut harness, tree, app_graph())?;
-    let refused = publish(&mut harness, empty)?;
-    assert!(refused.is_err_and(|why| why.contains("library did not publish")), "a module of no kinds is refused");
+    // The feature branch, made from engine/main, and one commit of a changed tree on it, as a desk turn makes it.
+    let feature_name = Str::from_static("feature");
+    let created = call(&mut harness, &CreateBranch { name: feature_name, from: text!("engine/main") })?;
+    let created = created.unwrap_or_else(|why| panic!("the branch is created: {why}"));
+    assert_eq!((created.commit, created.tree), (main, main_tree));
+    let feature_head: Head<Commit> = Head::new(created.head);
+    let mut batch = Batch::new();
+    let feature_tree = stage_app(&mut batch, &[("feature.rs", b"// feature\n")])?;
+    let feature = stage_commit(&mut batch, feature_tree, &[main], &[feature_head])?;
+    commit(&mut harness, &batch)?;
 
+    let (failed, status) = {
+        let mut graph = app_graph();
+        for node in &mut graph.crates {
+            node.source_root = Some(TreePath::parse("missing").unwrap_or_else(|error| panic!("a path: {error:?}")));
+        }
+        built(&mut harness, feature_tree, graph)?
+    };
+    assert!(matches!(status, BuildStatus::Failed { .. }), "{status:?}");
+    let (empty, _) = built(&mut harness, feature_tree, app_graph())?;
     link_into_place(&mut harness, RELOAD)?;
-    let (first, status) = built(&mut harness, tree, app_graph())?;
-    assert!(matches!(status, BuildStatus::Completed { wasm, .. } if wasm == blob(RELOAD)), "{status:?}");
-    let published = publish(&mut harness, first)?.unwrap_or_else(|why| panic!("the first build publishes: {why}"));
-    assert_eq!((published.build, published.wasm), (first, blob(RELOAD)));
-    assert!(published.kinds.contains(&Greeter::NAME), "{:?}", published.kinds);
+    let (first, _) = built(&mut harness, main_tree, app_graph())?;
+    link_into_place(&mut harness, RELOAD_V2)?;
+    let (second, _) = built(&mut harness, feature_tree, app_graph())?;
+
+    let refusals = [
+        (at(feature_head), vec![failed], "failed on `app`"),
+        (at(feature_head), vec![Seq::new(second.value() + 1_000)], "no build was requested"),
+        (at(feature_head), vec![first, second], "different trees"),
+        (at(feature_head), vec![first], "holds the tree"),
+        (at(feature_head), vec![empty], "library refused"),
+    ];
+    for (target, builds, why) in refusals {
+        let refused = deploy(&mut harness, target, &builds, false)?;
+        assert!(refused.as_ref().is_err_and(|refused| refused.contains(why)), "{why}: {refused:?}");
+        assert_eq!(heads(&mut harness)?, (Some(main), Some(main)), "a refused deploy moves no head ({why})");
+    }
+
+    let published = deploy(&mut harness, at(MAIN_SOURCE), &[first], false)?
+        .unwrap_or_else(|why| panic!("engine/main's build deploys: {why}"));
+    assert_eq!((published.commit, published.modules.as_slice()), (main, [blob(RELOAD)].as_slice()));
     let Some(code) = harness.host().engine().head(&Greeter::NAME).map(|head| head.blob().clone()) else {
         panic!("the build's module made the greeter's head");
     };
     harness.host().engine_mut().add_root_from::<Greeter>(&code, &(), &GreeterConfig)?;
     let greeter = harness.root::<Greeter>();
-    assert_eq!(version(&mut harness, greeter)?, (1, 1), "the first build's code runs");
+    assert_eq!(version(&mut harness, greeter)?, (1, 1), "engine/main's code runs");
 
-    link_into_place(&mut harness, RELOAD_V2)?;
-    let (second, _) = built(&mut harness, tree, app_graph())?;
-    let upgraded = publish(&mut harness, second)?.unwrap_or_else(|why| panic!("the second build publishes: {why}"));
-    assert_eq!(upgraded.wasm, blob(RELOAD_V2));
-    assert!(upgraded.publish > published.publish);
-    assert_eq!(version(&mut harness, greeter)?, (2, 2), "the live greeter moved onto the second build, its count kept");
+    let preview = deploy(&mut harness, at(feature_head), &[second], false)?
+        .unwrap_or_else(|why| panic!("the feature branch previews: {why}"));
+    assert!(!preview.promoted);
+    assert_eq!(heads(&mut harness)?, (Some(feature), Some(main)), "a preview leaves engine/main where it was");
+    assert_eq!(version(&mut harness, greeter)?, (2, 2), "the live greeter moved onto the feature's code");
+    let previewing = deployed_at(&mut harness, feature)?;
+    assert_eq!(
+        (previewing.tree, previewing.builds.as_slice(), previewing.is_main),
+        (feature_tree, [second].as_slice(), false)
+    );
+    assert!(previewing.kinds.contains(&Greeter::NAME), "{:?}", previewing.kinds);
 
-    let rolled_back =
-        publish(&mut harness, first)?.unwrap_or_else(|why| panic!("the first build publishes again: {why}"));
-    assert_eq!(rolled_back.wasm, blob(RELOAD));
-    assert!(rolled_back.publish > upgraded.publish);
-    assert_eq!(version(&mut harness, greeter)?, (1, 3), "the live greeter rolled back to the first build");
+    deploy(&mut harness, at(MAIN_SOURCE), &[first], false)?.unwrap_or_else(|why| panic!("snaps back: {why}"));
+    assert_eq!(heads(&mut harness)?, (Some(main), Some(main)));
+    assert_eq!(version(&mut harness, greeter)?, (1, 3), "the live greeter snapped back to engine/main's code");
+    assert!(deployed_at(&mut harness, main)?.is_main);
+
+    let promoted = deploy(&mut harness, at(feature_head), &[second], true)?
+        .unwrap_or_else(|why| panic!("the feature branch is promoted: {why}"));
+    assert!(promoted.promoted);
+    assert_eq!(heads(&mut harness)?, (Some(feature), Some(feature)), "a promotion moves both heads together");
+    assert_eq!(version(&mut harness, greeter)?, (2, 4));
+    assert!(deployed_at(&mut harness, feature)?.is_main);
+
+    let rolled_back = deploy(&mut harness, DeployTarget::Commit(main), &[first], false)?
+        .unwrap_or_else(|why| panic!("the earlier commit deploys again: {why}"));
+    assert!(rolled_back.publish > promoted.publish);
+    assert_eq!(heads(&mut harness)?, (Some(main), Some(feature)));
+    assert_eq!(version(&mut harness, greeter)?, (1, 5), "the live greeter rolled back to the first build's code");
+
+    let refused = deploy(&mut harness, DeployTarget::Commit(main), &[first], true)?;
+    assert!(
+        refused.is_err_and(|why| why.contains("history does not hold")),
+        "a promotion never drops engine/main's commits"
+    );
+    assert_eq!(heads(&mut harness)?, (Some(main), Some(feature)));
 
     Ok(())
 }
 
+/// Moves `head` to a new commit after `parent` of the tree of `app` with `files`, and waits until `list_branches` shows
+/// it there. Answers the commit and its tree.
+fn advance(
+    harness: &mut Harness<Headless>,
+    head: Head<Commit>,
+    files: &[(&str, &[u8])],
+    parent: Ref<Commit>,
+) -> Result<(Ref<Commit>, Ref<Tree>), Unheard> {
+    let mut batch = Batch::new();
+    let tree = stage_app(&mut batch, files)?;
+    let moved = stage_commit(&mut batch, tree, &[parent], &[head])?;
+    commit(harness, &batch)?;
+    listed(harness, |listed| listed.get(head.symbol()).is_some_and(|branch| branch.commit == moved))?;
+
+    Ok((moved, tree))
+}
+
+/// What `list_branches` answers, once `BranchView` has folded the log up to `ready`'s liking.
+fn listed(harness: &mut Harness<Headless>, ready: impl Fn(&BranchSnapshot) -> bool) -> Result<BranchSnapshot, Unheard> {
+    harness.wait_until(|harness| Ok(call(harness, &ListBranches)?.ok().filter(|listed| ready(listed))))
+}
+
+/// A branch head of `name`.
+fn branch(name: &str) -> Head<Commit> {
+    Head::new(Symbol::parse(&format!("branch/{name}")).unwrap_or_else(|error| panic!("a symbol: {error}")))
+}
+
+/// Merges `from` into `into`.
+fn merge(
+    harness: &mut Harness<Headless>,
+    from: Head<Commit>,
+    into: Head<Commit>,
+) -> Result<Result<BranchMerged, Str>, Unheard> {
+    let from = Str::copy_str(from.symbol().as_str());
+    let into = Str::copy_str(into.symbol().as_str());
+
+    call(harness, &MergeBranch { from, into })
+}
+
 #[test]
 #[cfg(feature = "bundled")]
-fn publish_build_refuses_a_failed_build_and_one_never_requested() -> Result<(), Unheard> {
-    // Catches a failed build's publish reaching the library with no module, and a position no build was requested at
-    // read as one, each answered as though something were published.
-    let dir = Dir::new("refuses");
-    let mut harness = engine(&dir, dir.seed())?;
-    assert!(matches!(seeding(&mut harness)?, SeedOutcome::Seeded { .. }));
-    let tree = deploy_and_stage_app(&mut harness)?;
-    overview(&mut harness, |snapshot| snapshot.toolchain.is_some() && snapshot.base.is_some())?;
-    let mut graph = app_graph();
-    for node in &mut graph.crates {
-        node.source_root = Some(TreePath::parse("missing").unwrap_or_else(|error| panic!("a path: {error:?}")));
+fn branches_fast_forward_merge_three_ways_and_refuse_naming_every_conflict() -> Result<(), Unheard> {
+    // Catches a merge that reads only the heads, not their histories, so a branch whose history holds the other is
+    // merged three ways rather than fast-forwarded; a three-way merge that lands another tree than both sides'
+    // changes; a merge commit whose parents lose either side; a conflicting merge that moves its head or names only
+    // its first conflict; and a merge into `engine/deployed`, which only a deploy moves.
+    let dir = Dir::new("merges");
+    let mut harness = engine(&dir, SabiSeedSettings::default())?;
+    let Source { main: genesis, .. } = deploy_and_stage_app(&mut harness)?;
+    let (main, _) = advance(&mut harness, MAIN_SOURCE, &[("a.rs", b"a"), ("b.rs", b"b")], genesis)?;
+    for side in ["left", "right", "clash"] {
+        let created = call(&mut harness, &CreateBranch { name: Str::copy_str(side), from: text!("engine/main") })?;
+        assert!(created.is_ok_and(|created| created.commit == main), "{side} is created at engine/main");
     }
+    let refused = call(&mut harness, &CreateBranch { name: text!("left"), from: text!("engine/main") })?;
+    assert!(refused.is_err_and(|why| why.contains("exists already")));
 
-    let (failed, status) = built(&mut harness, tree, graph)?;
-    assert!(matches!(status, BuildStatus::Failed { .. }), "{status:?}");
-    let refused = publish(&mut harness, failed)?;
-    assert!(refused.is_err_and(|why| why.contains("failed on `app`")));
+    let (left, left_tree) = advance(&mut harness, branch("left"), &[("a.rs", b"a, left"), ("b.rs", b"b")], main)?;
+    let (right, _) = advance(&mut harness, branch("right"), &[("a.rs", b"a"), ("b.rs", b"b, right")], main)?;
+    let clash = [("a.rs", &b"a, clash"[..]), ("b.rs", b"b, clash"), ("c.rs", b"c")];
+    advance(&mut harness, branch("clash"), &clash, main)?;
 
-    let never = Seq::new(failed.value() + 1_000);
-    let refused = publish(&mut harness, never)?;
-    assert!(refused.is_err_and(|why| why.contains("no build was requested")));
+    let forwarded =
+        merge(&mut harness, branch("left"), MAIN_SOURCE)?.unwrap_or_else(|why| panic!("fast-forwards: {why}"));
+    assert_eq!((forwarded.how, forwarded.into.commit, forwarded.into.tree), (MergeHow::FastForward, left, left_tree));
+
+    listed(&mut harness, |listed| listed.get(MAIN_SOURCE.symbol()).is_some_and(|main| main.commit == left))?;
+    let merged = merge(&mut harness, branch("right"), MAIN_SOURCE)?.unwrap_or_else(|why| panic!("merges: {why}"));
+    assert_eq!(merged.how, MergeHow::Merged);
+    let mut expected = Batch::new();
+    let both = stage_app(&mut expected, &[("a.rs", b"a, left"), ("b.rs", b"b, right")])?;
+    assert_eq!(merged.into.tree, both, "the merge holds both sides' changes");
+    let merge_commit = merged.into.commit;
+    let listed_main = listed(&mut harness, |listed| {
+        listed.get(MAIN_SOURCE.symbol()).is_some_and(|main| main.commit == merge_commit)
+    })?;
+    assert_eq!(listed_main.get(MAIN_SOURCE.symbol()).map(|main| main.tree), Some(both));
+
+    let again = merge(&mut harness, branch("right"), MAIN_SOURCE)?.unwrap_or_else(|why| panic!("is up to date: {why}"));
+    assert_eq!((again.how, again.from, again.into.commit), (MergeHow::UpToDate, right, merge_commit));
+
+    let refused = merge(&mut harness, branch("clash"), MAIN_SOURCE)?;
+    let Err(why) = refused else {
+        panic!("both sides changed a.rs and b.rs differently: {refused:?}");
+    };
+    assert!(why.contains("app/src/a.rs (both modified)") && why.contains("app/src/b.rs (both modified)"), "{why}");
+    assert!(!why.contains("c.rs"), "an addition on one side alone is no conflict: {why}");
+    let still = call(&mut harness, &ListBranches)?.unwrap_or_else(|why| panic!("lists: {why}"));
+    assert_eq!(still.get(MAIN_SOURCE.symbol()).map(|main| main.commit), Some(merge_commit), "a conflict moves nothing");
+
+    let refused = merge(&mut harness, branch("left"), DEPLOYED_SOURCE)?;
+    assert!(refused.is_err_and(|why| why.contains("only as `publish_build`")));
 
     Ok(())
 }

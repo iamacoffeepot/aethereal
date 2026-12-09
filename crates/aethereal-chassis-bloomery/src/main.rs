@@ -11,8 +11,9 @@
 //! Its runtime runs embedded in its own process, needing no hub ([`runtime`](aethereal_chassis_bloomery::runtime)):
 //! over its tools, TCP capability, TLS, HTTP, and secrets, then the journal, the WASI root, the Sabi build driver and
 //! its seed, the program driver, the reactors, the outbound HTTPS effects, and the effects that list and call
-//! Bloomery's own tools and publish to its library; its build tools, `request_build`, `build_status`, and
-//! `publish_build`, are among those tools. Last of its roots, [`Boot`](aethereal_chassis_bloomery::runtime::Boot)
+//! Bloomery's own tools and publish to its library; its build tools, `request_build` and `build_status`, and its
+//! source tools, `list_branches`, `create_branch`, `merge_branch`, and `publish_build`, which deploys a commit, are
+//! among those tools. Last of its roots, [`Boot`](aethereal_chassis_bloomery::runtime::Boot)
 //! appends one `Booted` to the journal once the corkboard has pinned its defaults and the tools have settled, so a
 //! reactor answers each launch. Its journal and view snapshots are kept in Bloomery's per-user data directory (on Linux
 //! `$XDG_DATA_HOME/bloomery`), which `--journal.root` and `--reactors.view-snapshot-dir` move; its secrets vault is
@@ -37,7 +38,9 @@ mod native {
     use aethereal_bloomery_journal::Journal;
     use aethereal_bloomery_program::Driver;
     use aethereal_bloomery_reactor::Reactors;
-    use aethereal_chassis_bloomery::runtime::{Boot, BuildTools, MOST_BLOB_BYTES, RuntimeSettings, SabiSeed};
+    use aethereal_chassis_bloomery::runtime::{
+        Boot, BuildTools, MOST_BLOB_BYTES, RuntimeSettings, SabiSeed, SourceTools,
+    };
     use aethereal_chassis_bloomery::{Desk, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
     use aethereal_chassis_headless::Exit;
@@ -143,7 +146,7 @@ mod native {
                 (
                     (LibraryTool, LogsTool, InputTool, WindowTool, PaceTool),
                     (CaptureTool, RecordTool, TargetTool, StatsTool),
-                    BuildTools,
+                    (BuildTools, SourceTools),
                 ),
                 Tools,
             >>()
