@@ -4,8 +4,9 @@ use crate::affected;
 use crate::check::{Job, Tests};
 use crate::failure::Failure;
 use crate::release;
+use crate::sabi_base;
 use crate::session_image::{self, Base, Claude, Request, Tag};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 /// The port `--serve` listens on when no `--port` names one.
@@ -17,7 +18,11 @@ const USAGE: &str = "usage: cargo xtask example <example> [--serve [--port <port
        cargo xtask create-session-image --claude <version | latest | stable> [--uid <uid>] [--gid <gid>]
            [--rust <version>] [--tag <tag>]
        cargo xtask secrets <command> [<argument>...]
-       cargo xtask pack-release [--output <path>] [--check]";
+       cargo xtask pack-release [--output <path>] [--check]
+       cargo xtask pack-sabi-base --sabi-repo <dir> --programs <file> --store <dir> --out <file>
+           [--work <dir>] [--pipe <sabi-pipe>] [--raw]
+       cargo xtask pack-sabi-base --from-graph <build-graph.json> --pipe-log <file> --store <dir> --out <file>
+           [--programs <file>] [--raw]";
 
 /// What the command line asks for.
 pub enum Command {
@@ -33,6 +38,8 @@ pub enum Command {
     Secrets(Vec<String>),
     /// Packs the workspace source tree as a deterministic genesis `TreeArchive`.
     PackRelease(release::Request),
+    /// Packs the libraries Bloomery's guests are built against as a `WRB1` bundle of Sabi's (ADR-0071).
+    PackSabiBase(sabi_base::Request),
 }
 
 /// Whether a built example's page is served, and on which port of localhost.
@@ -52,6 +59,7 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, Failure>
         Some("create-session-image") => create_session_image(args),
         Some("secrets") => Ok(Command::Secrets(args.collect())),
         Some("pack-release") => pack_release(args),
+        Some("pack-sabi-base") => pack_sabi_base(args),
         _ => Err(Failure::usage(USAGE)),
     }
 }
@@ -177,6 +185,49 @@ fn pack_release(mut args: impl Iterator<Item = String>) -> Result<Command, Failu
     Ok(Command::PackRelease(release::Request { output, check }))
 }
 
+fn pack_sabi_base(mut args: impl Iterator<Item = String>) -> Result<Command, Failure> {
+    // Each path flag as named, where it was: which of them must be named depends on where the libraries come from.
+    let mut paths: BTreeMap<&'static str, PathBuf> = BTreeMap::new();
+    let mut raw = false;
+    while let Some(flag) = args.next() {
+        let named = ["--sabi-repo", "--programs", "--store", "--out", "--work", "--pipe", "--from-graph", "--pipe-log"]
+            .into_iter()
+            .find(|name| *name == flag);
+        match named {
+            Some(name) => {
+                let path = args.next().ok_or_else(|| Failure::usage(USAGE))?;
+                paths.insert(name, PathBuf::from(path));
+            }
+            None if flag == "--raw" => raw = true,
+            None => return Err(Failure::usage(USAGE)),
+        }
+    }
+
+    let mut take = |name: &str| paths.remove(name);
+    let required = |name: &str, path: Option<PathBuf>| {
+        path.ok_or_else(|| Failure::usage(format_args!("refused: pack-sabi-base needs {name}\n{USAGE}")))
+    };
+    let out = required("--out", take("--out"))?;
+    let store = required("--store", take("--store"))?;
+    let programs = take("--programs");
+    let source = if let Some(graph) = take("--from-graph") {
+        let pipe_log = required("--pipe-log", take("--pipe-log"))?;
+        sabi_base::Source::Built { graph, pipe_log, store, programs }
+    } else {
+        let sabi_repo = required("--sabi-repo", take("--sabi-repo"))?;
+        let programs = required("--programs", programs)?;
+        sabi_base::Source::Build { sabi_repo, programs, store, work: take("--work"), pipe: take("--pipe") }
+    };
+    // A flag of the other source is a mistake, not a no-op.
+    if let Some(name) = paths.keys().next() {
+        return Err(Failure::usage(format_args!(
+            "refused {name}: it names nothing where the libraries come from\n{USAGE}"
+        )));
+    }
+
+    Ok(Command::PackSabiBase(sabi_base::Request { source, out, raw }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,5 +274,69 @@ mod tests {
 
         assert!(parse(["pack-release", "--output"].into_iter().map(str::to_owned)).is_err());
         assert!(parse(["pack-release", "--unknown"].into_iter().map(str::to_owned)).is_err());
+    }
+
+    #[test]
+    fn pack_sabi_base_reads_where_its_libraries_come_from_and_refuses_a_flag_of_the_other_source() {
+        // Catches a built graph's flags read as a build's, a required path left to fail later as a missing file, a
+        // flag of the other source silently ignored, and `--raw` lost.
+        let Command::PackSabiBase(request) = parsed(&[
+            "pack-sabi-base",
+            "--sabi-repo",
+            "sabi",
+            "--programs",
+            "programs",
+            "--store",
+            "store",
+            "--out",
+            "base.bundle.gz",
+        ]) else {
+            panic!("pack-sabi-base parses");
+        };
+        let from_checkout = sabi_base::Source::Build {
+            sabi_repo: PathBuf::from("sabi"),
+            programs: PathBuf::from("programs"),
+            store: PathBuf::from("store"),
+            work: None,
+            pipe: None,
+        };
+        assert_eq!(
+            request,
+            sabi_base::Request { source: from_checkout, out: PathBuf::from("base.bundle.gz"), raw: false }
+        );
+        assert!(request.gzipped());
+
+        let Command::PackSabiBase(request) = parsed(&[
+            "pack-sabi-base",
+            "--from-graph",
+            "base-graph.json",
+            "--pipe-log",
+            "pipe.log",
+            "--store",
+            "store",
+            "--out",
+            "base.bundle.gz",
+            "--raw",
+        ]) else {
+            panic!("pack-sabi-base from a graph parses");
+        };
+        let from_graph = sabi_base::Source::Built {
+            graph: PathBuf::from("base-graph.json"),
+            pipe_log: PathBuf::from("pipe.log"),
+            store: PathBuf::from("store"),
+            programs: None,
+        };
+        assert_eq!(request.source, from_graph);
+        assert!(!request.gzipped(), "--raw writes it raw");
+
+        let refused: [&[&str]; 4] = [
+            &["pack-sabi-base", "--sabi-repo", "sabi", "--store", "store", "--out", "base.bundle"],
+            &["pack-sabi-base", "--from-graph", "graph.json", "--store", "store", "--out", "base.bundle"],
+            &["pack-sabi-base", "--from-graph", "g", "--pipe-log", "l", "--store", "s", "--out", "o", "--pipe", "p"],
+            &["pack-sabi-base", "--out"],
+        ];
+        for args in refused {
+            assert!(parse(args.iter().map(|arg| (*arg).to_owned())).is_err(), "{args:?} is refused");
+        }
     }
 }

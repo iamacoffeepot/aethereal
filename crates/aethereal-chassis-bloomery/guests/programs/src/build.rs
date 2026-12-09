@@ -57,7 +57,8 @@ impl ToolSpec for BuildStatus {
     const NAME: &'static str = "build_status";
     const DOC: &'static str = "Reads Bloomery's Sabi builds: the seeded toolchain and base layer, with the names of the \
                                standard library's crates and of the prebuilt crates it holds (`prebuilt_crates`, what \
-                               a crate may depend on as `Prebuilt`); what is deployed (`engine/deployed`'s commit and \
+                               a crate may depend on as `Prebuilt`; a name listed twice is two versions, which a \
+                               dependency cannot name, though crates built against them use them); what is deployed (`engine/deployed`'s commit and \
                                tree, the builds and kinds its deploy published, and whether it is `engine/main`); the \
                                `active` build, the `queued` ones, and those `ended`, latest first; or chosen builds by \
                                their positions. Each holds its request, the tree it builds among it, how many steps \

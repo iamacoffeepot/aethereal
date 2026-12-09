@@ -19,7 +19,8 @@
 //! `$XDG_DATA_HOME/bloomery`), which `--journal.root` and `--reactors.view-snapshot-dir` move; its secrets vault is
 //! kept only where `--secrets.vault-path` names one, sealed by the key `--secrets.kek-file` names.
 //! `--sabi.toolchain-dir` names Sabi's toolchain directory, seeding its programs and base layer into the journal
-//! (`--sabi.programs-dir` and `--sabi.sysroot-bundle` name either apart, raw or gzipped as Sabi releases them). Each
+//! (`--sabi.programs-dir` and `--sabi.sysroot-bundle` name either apart, raw or gzipped as Sabi releases them), and
+//! `--sabi.libraries-bundle` lays the prebuilt libraries `cargo xtask pack-sabi-base` packs over the sysroot. Each
 //! root's flags are named within its section, as `--driver.max-wasm-stack-bytes` and `--reactors.max-wasm-stack-bytes`
 //! (ADR-0028).
 

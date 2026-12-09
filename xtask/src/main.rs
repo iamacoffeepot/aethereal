@@ -12,6 +12,11 @@
 //! cargo xtask secrets <command> [<argument>...]             the host's secrets tool, `aethereal-secrets` (ADR-0067),
 //!                                                           run with every argument as given: `--help` lists them
 //! cargo xtask pack-release [--output <path>] [--check]      packs the workspace source tree as a genesis TreeArchive
+//! cargo xtask pack-sabi-base --sabi-repo <dir> --programs <file> --store <dir> --out <file> [--work <dir>]
+//!     [--pipe <sabi-pipe>] [--raw]                          builds and packs the libraries Bloomery's guests are
+//!                                                           built against as a WRB1 bundle (ADR-0071)
+//! cargo xtask pack-sabi-base --from-graph <build-graph.json> --pipe-log <file> --store <dir> --out <file>
+//!     [--programs <file>] [--raw]                           packs them from a graph already built
 //! ```
 //!
 //! **A native-only tool** (ADR-0001): it runs cargo and serves files on the machine it is run on. A build for `wasm32`
@@ -39,6 +44,8 @@ mod kind_names;
 #[cfg(not(target_arch = "wasm32"))]
 mod release;
 #[cfg(not(target_arch = "wasm32"))]
+mod sabi_base;
+#[cfg(not(target_arch = "wasm32"))]
 mod secrets;
 #[cfg(not(target_arch = "wasm32"))]
 mod session_image;
@@ -57,6 +64,7 @@ fn main() -> ExitCode {
         args::Command::CreateSessionImage(request) => session_image::run(&request),
         args::Command::Secrets(args) => secrets::run(&args),
         args::Command::PackRelease(request) => release::run(&request),
+        args::Command::PackSabiBase(request) => sabi_base::run(&request),
     });
     match ran {
         Ok(()) => ExitCode::SUCCESS,

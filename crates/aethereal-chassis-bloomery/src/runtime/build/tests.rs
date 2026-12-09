@@ -9,7 +9,7 @@
     reason = "the tests lay out a seed's files and their journal's directory on the disk"
 )]
 
-use super::seed::tests::{bundle, gzip, sysroot};
+use super::seed::tests::{bundle, gzip, prebuilt, sysroot};
 use super::{BuildTools, SabiSeed, SabiSeedSettings, SeedOutcome, SeedStage};
 use crate::runtime::SourceTools;
 use crate::runtime::release::bundled_views_wasm;
@@ -340,6 +340,18 @@ impl Dir {
         }
     }
 
+    /// Writes the stand-in programs, the sysroot bundle, and a gzipped bundle of prebuilt libraries, as `cargo xtask
+    /// pack-sabi-base` packs one, and answers the settings that seed them.
+    fn seed_with_libraries(&self) -> SabiSeedSettings {
+        let (set, artifacts) = prebuilt();
+        let libraries_path = self.0.join("seed").join("libraries.bundle.gz");
+        let settings = self.seed();
+        fs::write(&libraries_path, gzip(&bundle(set, &artifacts)))
+            .unwrap_or_else(|error| panic!("the libraries bundle is written: {error}"));
+
+        SabiSeedSettings { libraries_bundle: libraries_path.display().to_string(), ..settings }
+    }
+
     /// Where the file capability finds each namespace: `Code` holds nothing, as every module is published from a
     /// build's.
     fn roots(&self) -> FileRoots {
@@ -604,6 +616,33 @@ fn a_launch_seeded_from_gzipped_releases_lays_down_what_the_raw_files_do() -> Re
 
     let mut harness = engine(&dir, dir.seed())?;
     assert_eq!(seeding(&mut harness)?, SeedOutcome::InPlace, "the raw files lay down what the gzipped ones did");
+
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "bundled")]
+fn a_launch_seeded_with_prebuilt_libraries_names_them_in_build_status_and_finds_them_in_place_next_launch()
+-> Result<(), Unheard> {
+    // Catches a libraries bundle not laid over the sysroot, so `build_status` names no crate an agent may name as
+    // `DepTarget::Prebuilt`; two versions of one crate reported as one; and a seed with prebuilt libraries appended
+    // again on the next launch, which would move the base layer's head every start.
+    let dir = Dir::new("libraries");
+    let seed = dir.seed_with_libraries();
+    {
+        let mut harness = engine(&dir, seed.clone())?;
+        assert!(matches!(seeding(&mut harness)?, SeedOutcome::Seeded { .. }));
+        deploy_and_stage_app(&mut harness)?;
+        let seeded = overview(&mut harness, |snapshot| snapshot.base.is_some())?;
+        assert_eq!(seeded.sysroot_crates, [text!("alloc"), text!("core")]);
+        // Tripwire: the fixture packs two versions of `miniz_oxide` and the procedural macro `derive_it`.
+        assert_eq!(seeded.prebuilt_crates, [text!("derive_it"), text!("miniz_oxide"), text!("miniz_oxide")]);
+    }
+
+    let mut harness = engine(&dir, seed)?;
+    let before = head(&mut harness)?;
+    assert_eq!(seeding(&mut harness)?, SeedOutcome::InPlace);
+    assert_eq!(head(&mut harness)?, before, "nothing is appended");
 
     Ok(())
 }
