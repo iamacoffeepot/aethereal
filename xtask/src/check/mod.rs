@@ -56,9 +56,11 @@ const ECHO_MANIFEST: &str = "crates/aethereal-chassis-headless/guests/echo/Cargo
 
 /// The crates whose roots a guest asks, built without `host`, and tested in that build too, where their pinned kinds
 /// must come to the ids a host's build computes: those whose actors only a build with it runs (`#[actor(run(with =
-/// "host"))]`) write their state erased without it, and the WASI root, whose state holds nothing of its host's, keeps
-/// its one layout (ADR-0006, ADR-0059, ADR-0071).
-const ADDRESSED_WITHOUT_HOST: [&str; 3] = ["aethereal-bloomery-acp", "aethereal-render", "aethereal-wasi"];
+/// "host"))]`) write their state erased without it, the WASI root, whose state holds nothing of its host's, keeps
+/// its one layout, and the build driver's crate, whose journal vocabulary a guest reads without the driver
+/// (ADR-0006, ADR-0059, ADR-0071).
+const ADDRESSED_WITHOUT_HOST: [&str; 4] =
+    ["aethereal-bloomery-acp", "aethereal-bloomery-build", "aethereal-render", "aethereal-wasi"];
 
 impl Job {
     /// Every job, in the order a bare `check` runs them: the lints first, as they fail soonest.
@@ -136,6 +138,8 @@ impl Job {
                         "aethereal-pace",
                         "-p",
                         "aethereal-bloomery-acp",
+                        "-p",
+                        "aethereal-bloomery-build",
                         "-p",
                         "aethereal-wasi",
                         "--no-default-features",

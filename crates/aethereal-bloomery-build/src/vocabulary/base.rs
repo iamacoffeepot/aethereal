@@ -1,0 +1,38 @@
+//! The frozen base layer a build compiles against: the standard library's crates and third-party crates, compiled
+//! once and laid down as Sabi artifacts in the journal (ADR-0071).
+
+use crate::SabiBlob;
+use aethereal_data::{Digest, Plain, Str};
+use alloc::vec::Vec;
+
+/// One prebuilt crate: its name, and the Sabi `LibrarySet` holding it alone.
+///
+/// Sabi's `Library` is no artifact of its own, only an element of a set, so a prebuilt crate is named by the set of one
+/// library that holds it, as Sabi's own tools pack a crate they compiled.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build.prebuilt_library")]
+pub struct PrebuiltLibrary {
+    /// The crate's name as its metadata states it, which a graph's [`DepTarget::Prebuilt`](crate::DepTarget) names.
+    pub crate_name: Str,
+    /// The Sabi digest of the framed `LibrarySet` holding exactly this crate.
+    pub set: Digest,
+}
+
+/// The crates every build of one target compiles against, and every framed Sabi artifact they reach.
+///
+/// Every crate of a build is compiled against the whole base layer: each crate of the sysroot and each prebuilt
+/// library, the ones it names directly given the names it uses for them, so rustc finds the rest as it resolves what
+/// they depend on.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build.base_layer")]
+pub struct BaseLayer {
+    /// The target triple the base layer was compiled for, and every crate of a build with it is.
+    pub triple: Str,
+    /// The standard library's crates (`core`, `alloc`, `compiler_builtins`, ...), as they were packed.
+    pub sysroot_libraries: Vec<PrebuiltLibrary>,
+    /// Third-party crates a graph's crates name by [`DepTarget::Prebuilt`](crate::DepTarget).
+    pub libraries: Vec<PrebuiltLibrary>,
+    /// Every framed Sabi artifact the libraries' sets reach, their sets among them, so a build lays any of them out
+    /// from the journal.
+    pub artifacts: Vec<SabiBlob>,
+}
