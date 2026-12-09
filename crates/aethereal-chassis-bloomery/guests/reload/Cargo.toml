@@ -1,0 +1,23 @@
+[package]
+name = "aethereal-bloomery-reload"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "A guest Bloomery's build tests hot-reload: built twice, the second with its `reload_v2` cfg, and published from a build's module (ADR-0054, ADR-0071)"
+
+# Built by `aethereal-chassis-bloomery`'s build script for wasm32, apart from the workspace, which excludes it, and
+# linked as an rlib by Bloomery's tests, which name its types.
+
+[lib]
+# A cdylib for the module a stand-in link leaves, and an rlib so the tests can name its types.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+aethereal-actor = { path = "../../../aethereal-actor", features = ["guest"] }
+aethereal-data = { path = "../../../aethereal-data" }
+
+[lints.rust]
+# The second version of the guest a test moves onto its build's module, set by the build that makes it: a cfg, not a
+# feature, so a build with every feature on still names the first version's types.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(reload_v2)"] }

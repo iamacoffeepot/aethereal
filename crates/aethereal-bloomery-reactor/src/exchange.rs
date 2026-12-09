@@ -158,6 +158,10 @@ fn read_one<K: Kind + Decode<Journaled>>(reference: ErasedRef, payload: Option<V
 
 /// The `T` that `payload`, written at [`Bare`] as a view's queries and answers are, holds in
 /// full, within the budget a value read back from its bytes is allowed.
+///
+/// # Errors
+///
+/// Why the bytes are not a `T`: they do not decode as one within the budget, or bytes are left past it.
 pub fn from_bare<T: Decode<Bare>>(payload: &[u8]) -> Result<T, DecodeError> {
     let mut budget = Budget::new(payload.len().saturating_mul(BYTES_PER_WRITTEN));
     let mut reader = Reader::<Bare>::new(payload, &mut budget, ());
@@ -171,6 +175,10 @@ pub fn from_bare<T: Decode<Bare>>(payload: &[u8]) -> Result<T, DecodeError> {
 }
 
 /// The plain bytes of `value`, written at [`Bare`] as a view's queries and answers are.
+///
+/// # Errors
+///
+/// Why `value` does not encode.
 pub fn to_bare<T: Encode<Bare>>(value: &T) -> Result<Vec<u8>, EncodeError> {
     let mut out = Writer::<Bare>::new(());
     value.encode(&mut out)?;

@@ -1,29 +1,33 @@
-//! [`BuildTools`]: the engine's `request_build` and `build_status`, served over the journal and `BuildView` (ADR-0071).
+//! [`BuildTools`]: the engine's `request_build`, `build_status`, and `publish_build`, served over the journal,
+//! `BuildView`, and the library (ADR-0054, ADR-0071).
 //!
 //! `request_build` asks `BuildView` which toolchain and base layer are seeded, stages the crate graph it is handed, and
 //! appends one [`BuildRequested`] of it, which the build driver follows; it answers the position of that request, which
-//! names the build. `build_status` asks `BuildView` and answers its snapshot. The tools keep nothing of their own of a
-//! build: what they answer is the view's, folded from the journal.
+//! names the build. `build_status` asks `BuildView` and answers its snapshot. `publish_build` asks `BuildView` for the
+//! module a completed build linked, reads its blob from the journal, and asks the library to publish it as one
+//! group ([`PublishBytes`]): the head of every kind it makes, onto which the live actors of those kinds move. A build's
+//! module stays in the journal, named by its digest, so publishing an earlier build is a rollback to it. The tools keep
+//! nothing of their own of a build: what they answer is the view's, folded from the journal, and the library's.
 //!
 //! ```text
 //! request_build ─ QueryView ─> Reactors ─> BuildView ─ toolchain, base ─> BuildTools ─ Append ─> Journal
 //! build_status  ─ QueryView ─> Reactors ─> BuildView ─ BuildSnapshot ──> BuildTools
+//! publish_build ─ QueryView ─> Reactors ─> BuildView ─ wasm ─> BuildTools ─ ReadArtifact ─> Journal
+//!                                          BuildTools ─ PublishBytes ─> Library ─ BytesPublished ─> BuildTools
 //! Journal ─ BuildRequested ─> BuildDriver
 //! ```
 
-use aethereal_actor::{ActorRef, Answered, Anywhere, Bytes, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
-use aethereal_bloomery_build::BuildRequested;
-use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
-use aethereal_bloomery_journal::{Append, Appended, Batch, Cause, Journal, Seq};
-use aethereal_bloomery_programs::{BuildQueued, BuildStatus, RequestBuild};
-use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried};
-use aethereal_bloomery_views::{BuildQuery, BuildSnapshot, BuildView};
-use aethereal_data::{
-    Bare, Bound, Budget, Decode, DecodeError, Encode, EncodeError, KindId, Plain, Reader, Str, Writer, from_bytes,
-    text, to_bytes,
-};
+use aethereal_actor::{ActorRef, Answered, Anywhere, Bytes, Fault, Held, Level, ProtocolRef, Reply, Turn, actor, path};
+use aethereal_bloomery_build::{BuildRequested, BuildStatus as Standing};
+use aethereal_bloomery_journal::{Append, Appended, ArtifactRead, Batch, Blob, Cause, Journal, ReadArtifact, Ref, Seq};
+use aethereal_bloomery_program::unpack;
+use aethereal_bloomery_programs::{BuildPublished, BuildQueued, BuildStatus, PublishBuild, RequestBuild};
+use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, from_bare, to_bare};
+use aethereal_bloomery_views::{BuildEntry, BuildQuery, BuildSnapshot, BuildView};
+use aethereal_data::{Bound, Budget, KindId, KindName, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_library::{BytesPublished, Holder, Library, MadeModule, PublishBytes};
 use aethereal_tools::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
-use core::fmt::Display;
+use core::fmt::{Display, Write as _};
 use std::collections::BTreeMap;
 
 /// The most bytes reading a tool's input may take: a crate graph, its crates' flags and environments among it.
@@ -43,6 +47,20 @@ pub struct Appending {
     call: u64,
 }
 
+/// What the tools keep for a read of a build's module: which call it answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build_tools.fetching")]
+pub struct Fetching {
+    call: u64,
+}
+
+/// What the tools keep for a publish of a build's module: which call it answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build_tools.publishing")]
+pub struct Publishing {
+    call: u64,
+}
+
 /// What the tools are made from: nothing.
 #[derive(Debug, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.build_tools.config")]
@@ -58,9 +76,16 @@ enum Pending {
     Requesting { held: Held<Called>, batch: Bytes },
     /// `build_status`, asking `BuildView`.
     Reading { held: Held<Called> },
+    /// `publish_build`, asking `BuildView` how `build` stands.
+    Locating { held: Held<Called>, build: Seq },
+    /// `publish_build`, reading the module `wasm` that `build` linked from the journal.
+    Fetching { held: Held<Called>, build: Seq, wasm: Ref<Blob> },
+    /// `publish_build`, asking the library to publish the module.
+    Publishing { held: Held<Called>, build: Seq, wasm: Ref<Blob> },
 }
 
-/// The tools `request_build` and `build_status`, each held until `BuildView` or the journal answers.
+/// The tools `request_build`, `build_status`, and `publish_build`, each held until `BuildView`, the journal, or the
+/// library answers.
 #[derive(Bound)]
 #[kind(name = "bloomery.build_tools")]
 pub struct BuildTools {
@@ -73,7 +98,7 @@ pub struct BuildTools {
     head: Seq,
 }
 
-#[actor(parent = Anywhere, depends(Journal, Reactors))]
+#[actor(parent = Anywhere, depends(Journal, Reactors, Library))]
 impl BuildTools {
     fn begin(_: BuildToolsConfig) -> Result<Self, Fault> {
         Ok(Self { calls: BTreeMap::new(), next: 0, head: Seq::ZERO })
@@ -98,12 +123,18 @@ impl BuildTools {
                 Ok(BuildStatus { query }) => self.hold(query, |held| Pending::Reading { held }, turn),
                 Err(why) => Ok(Reply::Now(Called::Refused(why))),
             },
+            PublishBuild::NAME => match read::<PublishBuild>(input) {
+                Ok(PublishBuild { build }) => {
+                    self.hold(BuildQuery::Build(build), |held| Pending::Locating { held, build }, turn)
+                }
+                Err(why) => Ok(Reply::Now(Called::Refused(why))),
+            },
             other => Ok(Reply::Now(Called::Refused(text!("Bloomery's build has no tool named `{other}`")))),
         }
     }
 
-    /// What `BuildView` answered: `build_status`'s output, or the toolchain and base layer `request_build` appends
-    /// its request with.
+    /// What `BuildView` answered: `build_status`'s output, the toolchain and base layer `request_build` appends its
+    /// request with, or the module `publish_build` reads, once its build completed.
     #[answer]
     fn queried(
         &mut self,
@@ -136,9 +167,21 @@ impl BuildTools {
                 };
                 self.append(call, held, batch, turn)?;
             }
-            // A call appending its request asked nothing of the view: it is left as it stands.
-            requesting @ Pending::Requesting { .. } => {
-                self.calls.insert(call, requesting);
+            Pending::Locating { held, build } => {
+                let wasm = match snapshot.and_then(|snapshot| linked(&snapshot, build)) {
+                    Ok(wasm) => wasm,
+                    Err(why) => {
+                        turn.answer(held, &Called::Refused(why))?;
+                        return Ok(());
+                    }
+                };
+                turn.to(path::<Journal>(())).ask(&ReadArtifact { digest: wasm.digest() }, &Fetching { call })?;
+                self.calls.insert(call, Pending::Fetching { held, build, wasm });
+            }
+            // A call appending its request, or reading or publishing a module, asked nothing of the view: it is left
+            // as it stands.
+            other @ (Pending::Requesting { .. } | Pending::Fetching { .. } | Pending::Publishing { .. }) => {
+                self.calls.insert(call, other);
             }
         }
 
@@ -153,8 +196,14 @@ impl BuildTools {
         (answered, Appending { call }): (Answered<Appended>, Appending),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(Pending::Requesting { held, batch }) = self.calls.remove(&call) else {
-            return Ok(());
+        let (held, batch) = match self.calls.remove(&call) {
+            Some(Pending::Requesting { held, batch }) => (held, batch),
+            // Another stage's call is not this answer's: it is left as it stands.
+            Some(other) => {
+                self.calls.insert(call, other);
+                return Ok(());
+            }
+            None => return Ok(()),
         };
         let called = match answered {
             Answered::Yes(Appended::Committed { first, head }) => {
@@ -166,6 +215,69 @@ impl BuildTools {
                 return self.append(call, held, batch, turn);
             }
             refused => Called::Refused(text!("the journal did not append the request: {refused:?}")),
+        };
+        turn.answer(held, &called)?;
+
+        Ok(())
+    }
+
+    /// The journal read a build's module: it is asked of the library as a group of one, or the call refused when the
+    /// journal keeps no blob of it.
+    #[answer]
+    fn fetched(
+        &mut self,
+        (answered, Fetching { call }): (Answered<ArtifactRead>, Fetching),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let (held, build, wasm) = match self.calls.remove(&call) {
+            Some(Pending::Fetching { held, build, wasm }) => (held, build, wasm),
+            // Another stage's call is not this answer's: it is left as it stands.
+            Some(other) => {
+                self.calls.insert(call, other);
+                return Ok(());
+            }
+            None => return Ok(()),
+        };
+        let module = match module(answered, wasm, turn) {
+            Ok(module) => module,
+            Err(why) => {
+                turn.answer(held, &Called::Refused(text!("build {}'s module: {why}", build.value())))?;
+                return Ok(());
+            }
+        };
+        let Ok(module) = turn.put(module) else {
+            turn.answer(held, &Called::Refused(text!("the engine had no room to hold the module")))?;
+            return Ok(());
+        };
+        turn.to(path::<Library>(())).ask(&PublishBytes { modules: vec![module] }, &Publishing { call })?;
+        self.calls.insert(call, Pending::Publishing { held, build, wasm });
+
+        Ok(())
+    }
+
+    /// The library published a build's module, or refused it: answered with the kinds it made the head of, or why.
+    #[answer]
+    fn published(
+        &mut self,
+        (answered, Publishing { call }): (Answered<BytesPublished>, Publishing),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let (held, build, wasm) = match self.calls.remove(&call) {
+            Some(Pending::Publishing { held, build, wasm }) => (held, build, wasm),
+            // Another stage's call is not this answer's: it is left as it stands.
+            Some(other) => {
+                self.calls.insert(call, other);
+                return Ok(());
+            }
+            None => return Ok(()),
+        };
+        let called = match published(answered, turn) {
+            Ok((publish, kinds)) => {
+                let published = BuildPublished { build, wasm, publish, kinds };
+                turn.log(Level::Info, format_args!("build published build={} publish={publish}", build.value()));
+                Called::output(turn, to_bytes(&published)?)
+            }
+            Err(why) => Called::Refused(text!("the library did not publish build {}'s module: {why}", build.value())),
         };
         turn.answer(held, &called)?;
 
@@ -205,7 +317,11 @@ impl BuildTools {
 
 impl Tool for BuildTools {
     fn sheets() -> Vec<ToolSheet> {
-        vec![ToolSheet::json_spec::<RequestBuild>(), ToolSheet::json_spec::<BuildStatus>()]
+        vec![
+            ToolSheet::json_spec::<RequestBuild>(),
+            ToolSheet::json_spec::<BuildStatus>(),
+            ToolSheet::json_spec::<PublishBuild>(),
+        ]
     }
 
     fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
@@ -258,23 +374,86 @@ fn read<T: ToolSpec<Input = T> + Plain>(bytes: &[u8]) -> Result<T, Str> {
     from_bytes::<T>(bytes, &mut Budget::new(INPUT_BYTES)).map_err(|fault| text!("the input of `{}`: {fault}", T::NAME))
 }
 
-/// The bare bytes of `value`, as a view's query crosses into its module.
-fn to_bare<T: Encode<Bare>>(value: &T) -> Result<Vec<u8>, EncodeError> {
-    let mut out = Writer::<Bare>::new(());
-    value.encode(&mut out)?;
+/// The module `build` linked, as `snapshot`, `BuildView`'s answer of it alone, tells: or why there is none to publish.
+pub(super) fn linked(snapshot: &BuildSnapshot, build: Seq) -> Result<Ref<Blob>, Str> {
+    let number = build.value();
+    if snapshot.active.as_ref().is_some_and(|entry| entry.build == build) {
+        return Err(text!("build {number} is still running: publish it once `build_status` shows it completed"));
+    }
+    if snapshot.queued.iter().any(|entry| entry.build == build) {
+        return Err(text!("build {number} is queued: publish it once `build_status` shows it completed"));
+    }
+    let Some(BuildEntry { record, .. }) = snapshot.ended.iter().find(|entry| entry.build == build) else {
+        return Err(text!("no build was requested at {number}"));
+    };
 
-    Ok(out.into_bytes())
+    match &record.status {
+        Standing::Completed { wasm, .. } => Ok(*wasm),
+        Standing::Failed { failed_crate, detail, .. } => Err(text!(
+            "build {number} failed on `{failed_crate}`, so it linked no module: {detail}; `build_status` holds its \
+             diagnostics"
+        )),
+        Standing::Running => Err(text!("build {number} is still running")),
+    }
 }
 
-/// The `T` the bare bytes `bytes` hold in full, as a view's answer crosses out of its module.
-fn from_bare<T: Decode<Bare>>(bytes: &[u8]) -> Result<T, DecodeError> {
-    let mut budget = Budget::new(bytes.len().saturating_mul(BYTES_PER_WRITTEN));
-    let mut reader = Reader::<Bare>::new(bytes, &mut budget, ());
-    let value = T::decode(&mut reader)?;
-    let trailing = reader.input().len();
-    if trailing != 0 {
-        return Err(DecodeError::TrailingBytes { count: trailing });
-    }
+/// The bytes of the blob `wasm`, as the journal's answer, `answered`, reads: or why it is none.
+fn module<A>(answered: Answered<ArtifactRead>, wasm: Ref<Blob>, turn: &mut Turn<'_, A>) -> Result<Vec<u8>, Str> {
+    let digest = wasm.digest();
+    let (kind_id, payload) = match answered {
+        Answered::Yes(ArtifactRead::Found { kind_id, payload, .. }) => (kind_id, payload),
+        Answered::Yes(ArtifactRead::Missing) => return Err(text!("the journal keeps no blob {digest}")),
+        Answered::Yes(ArtifactRead::Corrupt) => return Err(text!("the journal's blob {digest} is corrupt")),
+        Answered::Yes(ArtifactRead::Failed) => return Err(text!("the journal could not read the blob {digest}")),
+        Answered::No(why) => return Err(text!("the journal did not answer a read of {digest}: {why:?}")),
+    };
 
-    Ok(value)
+    // A reference names a blob only as it was written: an artifact of another kind under its digest is no module.
+    if kind_id != KindId::of::<Blob>() {
+        return Err(text!("the journal's artifact {digest} is no blob"));
+    }
+    let Blob(module) = unpack::<Blob>(turn.read(&payload))
+        .map_err(|error| text!("the journal's blob {digest} does not read: {error}"))?;
+
+    Ok(module)
+}
+
+/// The number of the publish the library answered, and each kind the module, the group's one, made the head of: or
+/// why it was not published, each holder named when live actors kept it from being.
+fn published<A>(answered: Answered<BytesPublished>, turn: &mut Turn<'_, A>) -> Result<(u64, Vec<KindName>), Str> {
+    let published = match answered {
+        Answered::Yes(published) => published,
+        Answered::No(why) => return Err(text!("the library did not answer: {why:?}")),
+    };
+
+    match published {
+        BytesPublished::Published { publish, made } => {
+            let made = unpack::<Vec<MadeModule>>(turn.read(&made))
+                .map_err(|error| text!("what it made does not read: {error}"))?;
+            let kinds = made.into_iter().flat_map(|MadeModule { kinds, .. }| kinds).collect();
+            Ok((publish, kinds))
+        }
+        BytesPublished::Unfit { .. } => Err(text!("it is no module this engine runs; the library's log says why")),
+        BytesPublished::MakesNothing { .. } => Err(text!("it makes no actor kind")),
+        BytesPublished::Twice { kind } => Err(text!("it makes the kind `{kind}` twice")),
+        BytesPublished::Dependents { holders } => {
+            let holders = unpack::<Vec<Holder>>(turn.read(&holders))
+                .map_err(|error| text!("the actors that kept it do not read: {error}"))?;
+            Err(dependents(&holders))
+        }
+        BytesPublished::Refused => Err(text!("the engine refused it; the library's log says why")),
+        BytesPublished::Nothing => Err(text!("no module was sent")),
+        BytesPublished::Unopened => Err(text!("the library is still publishing `Code` as the program starts")),
+    }
+}
+
+/// Why `holders` kept a module from being published, each named with the kinds it relies on that the module drops.
+fn dependents(holders: &[Holder]) -> Str {
+    let mut why = String::from("live actors outside it rely on kinds it drops:");
+    for Holder { path, kinds } in holders {
+        let _ = write!(why, " `{path}` on {kinds:?};");
+    }
+    why.push_str(" publish a module that keeps those kinds, or end those actors first");
+
+    Str::from_owned(why)
 }

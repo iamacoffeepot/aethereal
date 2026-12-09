@@ -69,6 +69,8 @@ aethereal-tls = { path = "../aethereal-tls" }
 aethereal-ui = { path = "../aethereal-ui", features = ["board"] }
 aethereal-wasi = { path = "../aethereal-wasi" }
 aethereal-window = { path = "../aethereal-window", features = ["tools"] }
+# Sabi's release artifacts are gzipped; a seed unpacks them, bounded, over the pure-Rust backend (ADR-0071).
+flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
 # The framing of Sabi's artifacts, which a seed reads its toolchain directory and sysroot bundle in (ADR-0071).
 sabi-contracts = { workspace = true }
 
@@ -80,6 +82,9 @@ aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] 
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl", "noop"] }
 # The build's tests write their stand-in Sabi programs as text (ADR-0071).
 wat = "1"
+# The guest the build's tests hot-reload from a build's module, its types named here; its module is built by the build
+# script (ADR-0054, ADR-0071).
+aethereal-bloomery-reload = { path = "guests/reload" }
 
 [lints]
 workspace = true

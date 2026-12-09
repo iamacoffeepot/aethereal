@@ -8,17 +8,18 @@
 //! `place_modules`, or start it by hand with the arguments the hub's `mint_token` answers. `--size 1280x720` sizes its
 //! window, `--mode` shows it so as it opens, and `--title` names it; `--help` lists every flag it reads.
 //!
-//! Its runtime runs embedded in its own process, needing no hub ([`runtime`](aethereal_chassis_bloomery::runtime)): over
-//! its tools, TCP capability, TLS, HTTP, and secrets, then the journal, the WASI root, the Sabi build driver and its
-//! seed, the program driver, the reactors, the outbound HTTPS effects, and the effects that list and call Bloomery's own
-//! tools and publish to its library; its build tools, `request_build` and `build_status`, are among those tools. Last of
-//! its roots, [`Boot`](aethereal_chassis_bloomery::runtime::Boot) appends one `Booted` to the journal once the corkboard
-//! has pinned its defaults and the tools have settled, so a reactor answers each launch. Its journal and view snapshots
-//! are kept in Bloomery's per-user data directory (on Linux `$XDG_DATA_HOME/bloomery`), which `--journal.root` and
-//! `--reactors.view-snapshot-dir` move; its secrets vault is kept only where `--secrets.vault-path` names one, sealed by
-//! the key `--secrets.kek-file` names. `--sabi.toolchain-dir` names Sabi's toolchain directory, seeding its programs
-//! and base layer into the journal (`--sabi.programs-dir` and `--sabi.sysroot-bundle` name either apart). Each root's
-//! flags are named within its section, as `--driver.max-wasm-stack-bytes` and `--reactors.max-wasm-stack-bytes`
+//! Its runtime runs embedded in its own process, needing no hub ([`runtime`](aethereal_chassis_bloomery::runtime)):
+//! over its tools, TCP capability, TLS, HTTP, and secrets, then the journal, the WASI root, the Sabi build driver and
+//! its seed, the program driver, the reactors, the outbound HTTPS effects, and the effects that list and call
+//! Bloomery's own tools and publish to its library; its build tools, `request_build`, `build_status`, and
+//! `publish_build`, are among those tools. Last of its roots, [`Boot`](aethereal_chassis_bloomery::runtime::Boot)
+//! appends one `Booted` to the journal once the corkboard has pinned its defaults and the tools have settled, so a
+//! reactor answers each launch. Its journal and view snapshots are kept in Bloomery's per-user data directory (on Linux
+//! `$XDG_DATA_HOME/bloomery`), which `--journal.root` and `--reactors.view-snapshot-dir` move; its secrets vault is
+//! kept only where `--secrets.vault-path` names one, sealed by the key `--secrets.kek-file` names.
+//! `--sabi.toolchain-dir` names Sabi's toolchain directory, seeding its programs and base layer into the journal
+//! (`--sabi.programs-dir` and `--sabi.sysroot-bundle` name either apart, raw or gzipped as Sabi releases them). Each
+//! root's flags are named within its section, as `--driver.max-wasm-stack-bytes` and `--reactors.max-wasm-stack-bytes`
 //! (ADR-0028).
 
 #![recursion_limit = "256"]
@@ -36,7 +37,7 @@ mod native {
     use aethereal_bloomery_journal::Journal;
     use aethereal_bloomery_program::Driver;
     use aethereal_bloomery_reactor::Reactors;
-    use aethereal_chassis_bloomery::runtime::{Boot, BuildTools, RuntimeSettings, SabiSeed};
+    use aethereal_chassis_bloomery::runtime::{Boot, BuildTools, MOST_BLOB_BYTES, RuntimeSettings, SabiSeed};
     use aethereal_chassis_bloomery::{Desk, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
     use aethereal_chassis_headless::Exit;
@@ -101,7 +102,7 @@ mod native {
             parts: workers,
             read_limit: MOST_LINK_BYTES,
             mail_bytes: 1 << 24,
-            blob_bytes: 1 << 28,
+            blob_bytes: MOST_BLOB_BYTES,
             ..Default::default()
         };
         let window = WindowSettings { title: String::from(TITLE), size: [1280, 720], mode: Mode::Windowed };

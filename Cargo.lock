@@ -190,6 +190,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aethereal-bloomery-reload"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-data",
+]
+
+[[package]]
 name = "aethereal-bloomery-tree"
 version = "0.1.0"
 dependencies = [
@@ -235,6 +243,7 @@ dependencies = [
  "aethereal-bloomery-programs",
  "aethereal-bloomery-reactor",
  "aethereal-bloomery-reactors",
+ "aethereal-bloomery-reload",
  "aethereal-bloomery-tree",
  "aethereal-bloomery-views",
  "aethereal-chassis-desktop",
@@ -259,6 +268,7 @@ dependencies = [
  "aethereal-ui",
  "aethereal-wasi",
  "aethereal-window",
+ "flate2",
  "sabi-contracts",
  "wat",
  "wgpu",

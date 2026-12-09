@@ -10,10 +10,10 @@
 )]
 
 use aethereal_actor::Answered;
-use aethereal_bloomery_build::sabi::{from_sabi, library_set};
+use aethereal_bloomery_build::sabi::{from_sabi, to_sabi};
 use aethereal_bloomery_build::{
     BaseLayer, BuildCompleted, BuildDriver, BuildDriverSettings, BuildFailed, BuildGraph, BuildRequested, BuildStage,
-    CrateDep, CrateNode, CrateType, DepTarget, PrebuiltLibrary, SabiBlob, SabiToolchain, StepCompleted,
+    CrateDep, CrateNode, CrateType, DepTarget, LaidBase, SabiToolchain, StepCompleted, lay_base,
 };
 use aethereal_bloomery_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, GetHead, HeadIs, Journal, JournalSettings,
@@ -26,12 +26,11 @@ use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Host};
 use aethereal_wasi::{Wasi, WasiSettings};
 use sabi_contracts::{
-    AnalyseOutcome, AnalyseResult, Blob as SabiBytes, CrateMetadata, Diagnostics, EmitOutcome, EmitResult, LibrarySet,
-    LinkDirectives, LinkOutcome, LinkResult, Module, Object, Ref as SabiRef, UnitIr, citations, frame, reference,
-    unframe,
+    AnalyseOutcome, AnalyseResult, Blob as SabiBytes, CrateMetadata, Diagnostics, EmitOutcome, EmitResult,
+    LinkDirectives, LinkOutcome, LinkResult, Module, Object, Ref as SabiRef, UnitIr, frame, reference, unframe,
 };
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::{env, fs, process};
@@ -766,45 +765,11 @@ impl Toolchain {
 
     /// The base layer of every library of the set, each as a set of its own, and the framed artifacts they cite.
     fn base(&self, triple: &str) -> (BaseLayer, Vec<Vec<u8>>) {
-        let set = match unframe::<LibrarySet>(&stored(&self.store, self.libraries)) {
-            Ok(set) => set,
-            Err(error) => panic!("the libraries are a set: {error}"),
-        };
-        let mut blobs: Vec<Vec<u8>> = Vec::new();
-        let mut sysroot = Vec::new();
-        for library in set.libraries {
-            let crate_name = Str::copy_str(&library.crate_name);
-            let Ok(framed) = frame(&library_set(vec![library])) else {
-                panic!("a library's set frames");
-            };
-            sysroot.push(PrebuiltLibrary { crate_name, set: from_sabi(sabi_contracts::Digest::of(&framed)) });
-            blobs.push(framed);
-        }
-        let mut seen = BTreeSet::new();
-        let mut stack: Vec<Vec<u8>> = blobs.clone();
-        while let Some(framed) = stack.pop() {
-            let Ok(cited) = citations(&framed) else {
-                panic!("a stored artifact's citations read");
-            };
-            for digest in cited.iter().map(|cited| cited.digest) {
-                if seen.insert(digest) {
-                    let bytes = stored(&self.store, digest);
-                    stack.push(bytes.clone());
-                    blobs.push(bytes);
-                }
-            }
-        }
-        let artifacts = blobs
-            .iter()
-            .map(|framed| SabiBlob {
-                sabi_digest: from_sabi(sabi_contracts::Digest::of(framed)),
-                blob: Batch::new().stage(&Blob(framed.clone())).unwrap_or_else(|error| panic!("stages: {error}")),
-            })
-            .collect();
-        let base =
-            BaseLayer { triple: Str::copy_str(triple), sysroot_libraries: sysroot, libraries: Vec::new(), artifacts };
+        let lookup = |digest| Ok(stored(&self.store, to_sabi(digest)));
+        let laid = lay_base(from_sabi(self.libraries), Str::copy_str(triple), lookup);
+        let LaidBase { base, artifacts } = laid.unwrap_or_else(|error| panic!("the base layer lays: {error}"));
 
-        (base, blobs)
+        (base, artifacts)
     }
 }
 

@@ -16,8 +16,8 @@ mod source;
 pub(super) mod tests;
 
 pub use source::{
-    BaseSource, LaidBase, Programs, ProgramsFile, SeedSource, Seeded, SysrootBundle, ToolchainSource, lay_base, load,
-    seeded,
+    BaseSource, MOST_UNPACKED_BYTES, Programs, ProgramsFile, SeedSource, Seeded, SysrootBundle, ToolchainSource,
+    gunzip, load, seeded,
 };
 
 use aethereal_actor::{Answered, Beginning, Bytes, Fault, Job, Level, Runner, Running, Top, Turn, actor, path};
@@ -49,10 +49,11 @@ pub struct SabiSeedSettings {
     /// one, and the base layer from its `libraries=` set unless `sysroot_bundle` names one.
     #[flag]
     pub toolchain_dir: String,
-    /// A directory holding `analyse.wasm`, `emit.wasm`, and `link.wasm`: the toolchain, raw.
+    /// A directory holding `analyse.wasm`, `emit.wasm`, and `link.wasm`, each raw or gzipped as Sabi releases it
+    /// (`analyse.wasm.gz`, read in its place when it is there): the toolchain.
     #[flag]
     pub programs_dir: String,
-    /// A `WRB1` sysroot bundle, unpacked: the base layer.
+    /// A `WRB1` sysroot bundle, raw or gzipped (`sysroot.bundle.gz`): the base layer.
     #[flag]
     pub sysroot_bundle: String,
     /// The target triple the base layer was compiled for.

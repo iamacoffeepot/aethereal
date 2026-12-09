@@ -11,7 +11,8 @@
 //! The crate's core is pure and `#![no_std]`: the journal vocabulary; [`BuildMemo`] and [`BuildProgress`], folds of
 //! the log from `&Entry` alone; Sabi's framing, in [`sabi`], byte for byte as `sabi_contracts` writes it; the
 //! [`Plan`] of one build, a state machine over its crate graph that hands out each step as it is ready and reads each
-//! result; and [`gather`], which reads a request's inputs from the journal's artifacts. The default `host` feature adds
+//! result; [`gather`], which reads a request's inputs from the journal's artifacts; and [`lay_base`], which lays a
+//! [`BaseLayer`] out from the sysroot's `LibrarySet`. The default `host` feature adds
 //! [`BuildDriver`], the root that follows the journal and runs each requested build's steps through the WASI root.
 //! Without it the crate depends on neither the actor runtime nor the substrate, so a guest's view of a build reads it.
 
@@ -29,6 +30,7 @@ extern crate std;
 mod fold;
 #[cfg(feature = "host")]
 mod host;
+mod lay;
 mod load;
 mod plan;
 pub mod sabi;
@@ -39,6 +41,7 @@ mod vocabulary;
 pub use fold::{BuildMemo, BuildProgress, BuildRecord, BuildStatus, CachedStep, FailedStep, StepKey};
 #[cfg(feature = "host")]
 pub use host::{BuildDriver, BuildDriverSettings, Unfit};
+pub use lay::{LaidBase, lay_base};
 pub use load::{Artifact, Gathered, Ready, gather};
 pub use plan::{Advanced, Compiled, Crate, CrateStage, Failure, Inputs, Outcome, Plan, Programs, Step, Unit};
 pub use vocabulary::{

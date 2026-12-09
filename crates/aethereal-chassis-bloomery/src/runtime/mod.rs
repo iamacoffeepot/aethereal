@@ -20,14 +20,18 @@
 //!
 //! The Sabi build stands beside the journal ([`build`]): the WASI root, the build driver, which follows the journal and
 //! runs each requested build's steps through the root, and [`SabiSeed`], which lays Sabi's toolchain and a base layer
-//! down when `--sabi.…` names them. [`BuildTools`] serves the engine's `request_build` and `build_status`, read through
-//! the reactors' `BuildView`, so a toolbox lists it after the reactors.
+//! down when `--sabi.…` names them. [`BuildTools`] serves the engine's `request_build`, `build_status`, and
+//! `publish_build`, read through the reactors' `BuildView` and published through the library, so a toolbox lists it
+//! after both.
 //!
 //! ```text
 //! Journal ─┬─> SabiSeed
 //!          └─> BuildDriver ─> Wasi
-//! Journal, Reactors ─> BuildTools
+//! Journal, Reactors, Library ─> BuildTools
 //! ```
+//!
+//! Sabi's artifacts are large, its front end above a hundred mebibytes, so Bloomery's journal holds artifacts up to
+//! [`MOST_ARTIFACT_BYTES`] and its engine blobs up to [`MOST_BLOB_BYTES`].
 //!
 //! The library's effects read each module a program publishes from the journal, so they stand after it as well as
 //! after the library and the driver. `AcpSessions` follows the journal for ACP-backed sessions, launches trusted agent
@@ -82,6 +86,17 @@ use std::path::Path;
 /// comes round to the same reactor more often than the reactors' default allows.
 pub const MOST_LOOP_ITERATIONS: u32 = 128;
 
+/// The most bytes one artifact of Bloomery's journal holds: room for Sabi's front end, `analyse.wasm`, which is more than
+/// a hundred mebibytes and is kept as one blob, twice over (ADR-0071). `--journal.most-artifact-bytes` sets another.
+pub const MOST_ARTIFACT_BYTES: u64 = 256 << 20;
+
+/// The most bytes the engine's blobs hold at once in Bloomery: a cap, not memory set aside (ADR-0014). A seed holds
+/// Sabi's three programs and every artifact of its sysroot bundle, some two hundred and fifty mebibytes, until the
+/// journal keeps them; a build holds the toolchain's programs while it runs, and each step in flight its input and
+/// the store it reads, the sysroot's artifacts among them, up to the driver's `most_concurrent_steps` at once, and what
+/// each run left (ADR-0071).
+pub const MOST_BLOB_BYTES: u64 = 2 << 30;
+
 /// The trusted ACP agent profile Bloomery registers by default (`agy acp`, ADR-0070).
 pub const DEFAULT_ACP_PROFILE: &str = "agy";
 
@@ -90,7 +105,7 @@ pub const DEFAULT_ACP_PROFILE: &str = "agy";
 /// WASI root, driver, and seed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeSettings {
-    /// The journal's settings: its directory beneath Bloomery's data directory.
+    /// The journal's settings: its directory beneath Bloomery's data directory, and [`MOST_ARTIFACT_BYTES`].
     pub journal: JournalSettings,
     /// The reactors' settings: their snapshot directory beneath Bloomery's data directory, and
     /// [`MOST_LOOP_ITERATIONS`].
@@ -154,7 +169,11 @@ impl RuntimeSettings {
             AgentProfileName::parse(Str::copy_str(DEFAULT_ACP_PROFILE)).expect("default ACP profile name is valid");
 
         Self {
-            journal: JournalSettings { root: journal, ..JournalSettings::default() },
+            journal: JournalSettings {
+                root: journal,
+                most_artifact_bytes: MOST_ARTIFACT_BYTES,
+                ..JournalSettings::default()
+            },
             reactors: ReactorSettings {
                 most_loop_iterations: MOST_LOOP_ITERATIONS,
                 view_snapshot_dir: snapshots,
