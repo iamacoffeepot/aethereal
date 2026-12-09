@@ -6,14 +6,14 @@ mod gather;
 mod record;
 mod steps;
 
-use super::lane::Lane;
 use crate::host::BuildDriverSettings;
 use crate::{Artifact, BuildMemo, BuildProgress, BuildRequested, Plan, SabiBlob, Step};
 use aethereal_actor::{Answered, Beginning, Bytes, Fault, Top, Turn, actor};
-use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, EntriesRead, HeadIs, Journal, Seq};
+use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, EntriesRead, HeadIs, Journal, Lane, Seq};
 use aethereal_data::{Bound, Digest, Plain};
 use aethereal_substrate::Bootstrap;
 use aethereal_wasi::{Wasi, WasiRan};
+use record::Commit;
 use std::boxed::Box;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::vec::Vec;
@@ -153,11 +153,10 @@ pub struct BuildDriver {
     settings: BuildDriverSettings,
     following: Following,
     cursor: Seq,
-    head: Seq,
     page: Page,
     memo: BuildMemo,
     progress: BuildProgress,
-    lane: Lane,
+    lane: Lane<Commit>,
     queue: VecDeque<Queued>,
     active: Active,
     /// The active toolchain's programs, by the BLAKE3 hash of each `.wasm`, reused across builds of the same toolchain.

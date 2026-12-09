@@ -3,7 +3,6 @@
 //! run of its module on its input is recorded there.
 
 mod driver;
-mod lane;
 mod settings;
 
 pub use driver::BuildDriver;

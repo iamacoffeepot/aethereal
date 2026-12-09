@@ -362,7 +362,7 @@ impl Driver {
         batch.event(&memoized, Cause::Entry(request))?;
         let batch = pack(&batch, turn)?;
         self.active.insert(request, ActiveRun::Committing { requested: requested.clone() });
-        self.commits.push_back(Commit::Terminal { request, batch, outcome: Outcome::Memoized { result, of } });
+        self.lane.push(batch, Commit::Terminal { request, outcome: Outcome::Memoized { result, of } });
 
         Ok(())
     }
@@ -385,11 +385,7 @@ impl Driver {
         batch.event(&fault, Cause::Entry(request))?;
         let batch = pack(&batch, turn)?;
         self.active.insert(request, ActiveRun::Committing { requested });
-        self.commits.push_back(Commit::Terminal {
-            request,
-            batch,
-            outcome: Outcome::Fault { reason, detail: detail_utf8 },
-        });
+        self.lane.push(batch, Commit::Terminal { request, outcome: Outcome::Fault { reason, detail: detail_utf8 } });
 
         Ok(())
     }

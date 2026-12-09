@@ -1,6 +1,7 @@
 //! The driver runs a build's steps: each taken from the memo when it keeps the step's answer, and otherwise run
 //! through the WASI root, laid out with exactly its input's closure.
 
+use super::record::queue;
 use super::{Active, BuildDriver, Building, Fetching, Purpose, Ran, Running};
 use crate::sabi::{Unready, accept};
 use crate::{BuildMemo, BuildStage, Outcome, StepKey};
@@ -44,10 +45,13 @@ impl BuildDriver {
         let build = building.build;
         let advanced = building.plan.advance();
         for step in advanced.accepted {
-            if let Some(ran) = building.ran.remove(&step) {
-                let (batch, commit) = building.completed(step, ran)?;
-                self.lane.push(batch, commit);
-            }
+            let Some(ran) = building.ran.remove(&step) else {
+                continue;
+            };
+            let Some((batch, commit)) = building.completed(step, ran)? else {
+                continue;
+            };
+            queue(&mut self.lane, &batch, commit, turn)?;
         }
         let mut to_fetch = Vec::new();
         for blob in advanced.fetch {

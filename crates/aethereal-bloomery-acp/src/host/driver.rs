@@ -4,7 +4,6 @@
 
 use super::worker::{AcpSession, WorkerConfig};
 use crate::AcpSessionsSettings;
-use crate::lane::{Commit, Landed, Lane};
 use crate::mail::{
     McpListening, Register, Registered, RunEnded, RunPrompt, StopSession, Unscoped, Unspawned, Untracked,
 };
@@ -15,7 +14,8 @@ use crate::stream::{AcpStreamEvent, SubscribeStream};
 use crate::tracker::{Folded, Tracker};
 use aethereal_actor::{ActorRef, Answered, Beginning, Ended, Fault, Level, Reply, Spawn, Turn, path};
 use aethereal_bloomery_journal::{
-    Advanced, Append, Appended, Batch, Cause, EntriesRead, Entry, GetHead, HeadIs, Journal, Listen, ReadEntries, Seq,
+    Advanced, Appended, Batch, Cause, EntriesRead, Entry, GetHead, HeadIs, Journal, Landed, Lane, Listen, ReadEntries,
+    Seq,
 };
 use aethereal_bloomery_llm::{SessionFaulted, SessionId};
 use aethereal_bloomery_program::unpack;
@@ -38,7 +38,6 @@ impl AcpSessions {
             tracker: Tracker::default(),
             following: Following::Booting,
             cursor: Seq::ZERO,
-            head: Seq::ZERO,
             page: Page::Idle,
             lane: Lane::default(),
             port: Port::Waiting,
@@ -60,7 +59,6 @@ impl AcpSessions {
             return Ok(());
         };
         self.following = Following::CatchingUp { startup: head };
-        self.head = self.head.max(head);
         self.lane.advanced(head);
 
         self.follow(turn)
@@ -72,7 +70,6 @@ impl AcpSessions {
         Advanced { head }: Advanced,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.head = self.head.max(head);
         self.lane.advanced(head);
 
         self.follow(turn)
@@ -89,7 +86,7 @@ impl AcpSessions {
             turn.log(Level::Error, "the journal did not read its log for the peer driver");
             return Ok(());
         };
-        self.head = self.head.max(head);
+        self.lane.advanced(head);
         let Ok(entries) = unpack::<Vec<Entry>>(turn.read(&entries)) else {
             turn.log(Level::Error, "a page of the log does not read");
             return Ok(());
@@ -186,7 +183,7 @@ impl AcpSessions {
     /// Asks for the next page of the log when none is out and the log is ahead.
     fn follow(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let is_started = self.following != Following::Booting;
-        let is_behind = self.cursor < self.head;
+        let is_behind = self.cursor < self.lane.head();
         if is_started && is_behind && self.page == Page::Idle {
             turn.to(path::<Journal>(())).ask(&ReadEntries { since: self.cursor, limit: PAGE_ENTRIES }, &Paging)?;
             self.page = Page::Asked;
@@ -212,7 +209,15 @@ impl AcpSessions {
                 SessionFaulted { session, detail: text!("the engine stopped while the agent ran the prompt") };
             let mut batch = Batch::new();
             batch.event(&faulted, Cause::Entry(trigger))?;
-            self.lane.push(to_bytes(&batch)?, Commit::Recorded);
+            match turn.put(to_bytes(&batch)?) {
+                Ok(batch) => self.lane.push(batch, ()),
+                Err(refused) => {
+                    turn.log(
+                        Level::Error,
+                        format_args!("the engine had no room for the peer driver's fault: {refused:?}"),
+                    );
+                }
+            }
         }
 
         self.pump(turn)
@@ -220,14 +225,10 @@ impl AcpSessions {
 
     /// Sends the lane's next append, when one waits and none is out.
     fn pump(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some((expect_head, batch)) = self.lane.next() else {
+        let Some(append) = self.lane.next_append() else {
             return Ok(());
         };
-        let Ok(batch) = turn.put(batch) else {
-            turn.log(Level::Error, "the engine had no room for the peer driver's append");
-            return Ok(());
-        };
-        turn.to(path::<Journal>(())).ask(&Append { expect_head, batch }, &Appending)?;
+        turn.to(path::<Journal>(())).ask(&append, &Appending)?;
 
         Ok(())
     }

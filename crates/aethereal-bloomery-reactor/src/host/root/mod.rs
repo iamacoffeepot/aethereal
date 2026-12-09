@@ -1,10 +1,10 @@
 //! The reactors' root: it follows the journal, deploys views and reactors as their head moves, moves every view to
 //! each entry a reactor reacts to before it runs the reactor, and commits what each reaction came to (ADR-0065, §6).
 
+mod appends;
 mod deploy;
 mod depths;
 mod follow;
-mod lane;
 mod reaction;
 mod reactions;
 
@@ -29,7 +29,7 @@ use aethereal_actor::{
     ActorRef, Answered, Beginning, Bytes, Ended, Fault, Handle, Held, Later, Stop, Turn, actor, path,
 };
 use aethereal_bloomery_journal::{
-    Advanced, Appended, ArtifactRead, EntriesRead, Entry, GetHead, HeadIs, Journal, Listen, Seq,
+    Advanced, Appended, ArtifactRead, EntriesRead, Entry, GetHead, HeadIs, Journal, Lane, Listen, Seq,
 };
 use aethereal_data::{Bound, Digest, KindId, KindKey, Plain, Str};
 use alloc::boxed::Box;
@@ -80,8 +80,6 @@ use depths::Depths;
 pub struct Reactors {
     config: ReactorConfig,
     phase: Phase,
-    /// The log's head as the root last heard it.
-    head: Seq,
     /// The log's head as the root began, once the journal has answered it: what it folds up to before it runs.
     startup: Startup,
     /// Its read of the log.
@@ -114,9 +112,9 @@ pub struct Reactors {
     forwards: BTreeMap<u64, Held<ViewQueried>>,
     /// The queries that came while it replays the log it began with, in the order asked.
     held: VecDeque<HeldQuery>,
-    /// The appends waiting for the lane, in the order made, and the one in it.
-    commits: VecDeque<Commit>,
-    lane: Lane,
+    /// The root's appends, in the order made, each for what it commits; its head is the log's as the root last heard
+    /// it.
+    lane: Lane<Commit>,
     /// The number of the next reaction or forward.
     next: u64,
 }
@@ -391,13 +389,13 @@ enum ActiveState {
     Committing,
 }
 
-/// An append the root makes, its batch packed as plain data.
-#[derive(Bound)]
+/// What an append the root makes commits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 enum Commit {
     /// What the reaction of this number came to.
-    Reaction { number: u64, batch: Bytes, outcome: Outcome },
+    Reaction { number: u64, outcome: Outcome },
     /// A fault the root records.
-    Record { batch: Bytes },
+    Record,
 }
 
 /// Whether a reaction's commit holds what it emitted, or its fault.
@@ -406,13 +404,6 @@ enum Commit {
 pub enum Outcome {
     Output,
     Fault,
-}
-
-/// The root's append in flight.
-#[derive(Bound)]
-enum Lane {
-    Idle,
-    Appending { commit: Commit },
 }
 
 /// Why the root stopped: the journal did not answer it the log's head.
@@ -488,7 +479,6 @@ impl Reactors {
         Ok(Self {
             config,
             phase: Phase::Folding,
-            head: Seq::ZERO,
             startup: Startup::Asking,
             paging: Paging::Idle,
             cursors: Cursors::new(),
@@ -505,8 +495,7 @@ impl Reactors {
             reactions: BTreeMap::new(),
             forwards: BTreeMap::new(),
             held: VecDeque::new(),
-            commits: VecDeque::new(),
-            lane: Lane::Idle,
+            lane: Lane::default(),
             next: 0,
         })
     }
@@ -552,7 +541,7 @@ impl Reactors {
     /// The log moved on: it is read up to its new head.
     #[tell]
     fn advanced(&mut self, Advanced { head }: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.head = self.head.max(head);
+        self.lane.advanced(head);
 
         self.pump(turn)
     }
@@ -663,7 +652,7 @@ impl Reactors {
             return Err(Fault::new(&Unheaded)?);
         };
         self.startup = Startup::At(head);
-        self.head = self.head.max(head);
+        self.lane.advanced(head);
 
         self.pump(turn)
     }

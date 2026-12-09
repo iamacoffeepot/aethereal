@@ -1,15 +1,15 @@
 //! The driver follows the log: its memo and its builds' progress folded from every entry, and each build requested
 //! past the history queued.
 
+use super::record::{Commit, queue};
 use super::{Active, Booting, BuildDriver, Following, Page, Paging, Queued};
-use crate::host::lane::{Commit, Lane};
 use crate::host::{BuildDriverSettings, Unfit};
 use crate::{BuildFailed, BuildMemo, BuildProgress, BuildRequested, unpack};
 use aethereal_actor::{Answered, Beginning, Fault, Level, Turn, path};
 use aethereal_bloomery_journal::{
-    Advanced, Batch, Cause, EntriesRead, Entry, GetHead, HeadIs, Journal, Listen, ReadEntries, Seq,
+    Advanced, Batch, Cause, EntriesRead, Entry, GetHead, HeadIs, Journal, Lane, Listen, ReadEntries, Seq,
 };
-use aethereal_data::{text, to_bytes};
+use aethereal_data::text;
 use std::collections::{BTreeMap, VecDeque};
 use std::vec::Vec;
 
@@ -37,7 +37,6 @@ impl BuildDriver {
             settings,
             following: Following::Booting,
             cursor: Seq::ZERO,
-            head: Seq::ZERO,
             page: Page::Idle,
             memo: BuildMemo::default(),
             progress: BuildProgress::default(),
@@ -59,7 +58,6 @@ impl BuildDriver {
             return Ok(());
         };
         self.following = Following::CatchingUp { startup: head };
-        self.head = self.head.max(head);
         self.lane.advanced(head);
 
         self.follow(turn)
@@ -71,7 +69,6 @@ impl BuildDriver {
         Advanced { head }: Advanced,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.head = self.head.max(head);
         self.lane.advanced(head);
 
         self.follow(turn)
@@ -88,7 +85,7 @@ impl BuildDriver {
             turn.log(Level::Error, "the journal did not read its log for the build driver");
             return Ok(());
         };
-        self.head = self.head.max(head);
+        self.lane.advanced(head);
         let Ok(entries) = unpack::<Vec<Entry>>(turn.read(&entries)) else {
             turn.log(Level::Error, "a page of the log does not read");
             return Ok(());
@@ -124,7 +121,7 @@ impl BuildDriver {
     /// Asks for the next page of the log when none is out and the log is ahead.
     pub(super) fn follow(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let is_started = self.following != Following::Booting;
-        let is_behind = self.cursor < self.head;
+        let is_behind = self.cursor < self.lane.head();
         if is_started && is_behind && self.page == Page::Idle {
             turn.to(path::<Journal>(())).ask(&ReadEntries { since: self.cursor, limit: PAGE_ENTRIES }, &Paging)?;
             self.page = Page::Asked;
@@ -155,7 +152,7 @@ impl BuildDriver {
             };
             let mut batch = Batch::new();
             batch.event(&failed, Cause::Entry(build))?;
-            self.lane.push(to_bytes(&batch)?, Commit::Recorded);
+            queue(&mut self.lane, &batch, Commit::Recorded, turn)?;
         }
 
         self.pump_lane(turn)

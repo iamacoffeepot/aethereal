@@ -30,7 +30,6 @@
 
 #[cfg(feature = "host")]
 mod host;
-mod lane;
 mod mail;
 mod permission;
 mod root;
