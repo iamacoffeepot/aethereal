@@ -12,7 +12,7 @@ use aethereal_actor::{
 };
 use aethereal_actor::{Entry, actor};
 use aethereal_data::PathSegment;
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Digest, Plain};
 use std::any;
 use std::future;
 use std::mem;
@@ -32,6 +32,8 @@ enum Done {
     Lit(u64, u64),
     /// A bump answered with counters of these counts.
     Counted(Vec<u64>),
+    /// A digest answered with the hash the engine had of its blob as it was handed out, if it had one.
+    Digested(Option<Digest>),
 }
 
 /// A job that doubles its number.
@@ -156,6 +158,38 @@ impl Job for Hangs {
         Ok(Doubled { n: u64::try_from(read).unwrap_or(0) })
     }
 }
+
+/// A job that answers with the hash the engine had of the blob it refers to as it was handed out, and checks that its
+/// shared buffer holds the bytes it reads.
+#[derive(Bound)]
+#[kind(name = "aether.test.digest")]
+struct Digests {
+    blob: Bytes,
+}
+
+/// What a digest answers with.
+#[derive(Plain)]
+#[kind(name = "aether.test.digested")]
+struct Digested {
+    hash: Option<Digest>,
+}
+
+impl Job for Digests {
+    type Done = Digested;
+    const RUNNER: Runner = Runner::Compute;
+
+    async fn run(self, job: &mut Running) -> Result<Digested, Fault> {
+        let shared = job.read_shared(&self.blob).ok_or_else(|| Fault::of_parts(KindId::of::<Self>(), Vec::new()))?;
+        if shared.bytes() != job.read(&self.blob) {
+            return Err(Fault::of_parts(KindId::of::<Self>(), Vec::new()));
+        }
+
+        Ok(Digested { hash: job.hash(&self.blob) })
+    }
+}
+
+/// The bytes of the blob a [`Digests`] refers to.
+const DIGESTED: [u8; 3] = [5, 6, 7];
 
 /// A job that puts the bytes of the blob it refers to backwards, and then the count of what it put, read back, or past
 /// any budget when told to, and answers with references to both and to the blob it was handed.
@@ -374,6 +408,10 @@ enum What {
     BumpAndCancel,
     /// Gives a [`Bump`] a counter of one, which hands it back, and keeps it, to cancel later.
     HoldBump,
+    /// Puts a blob, hashes it, and runs a [`Digests`] of it.
+    Hashed,
+    /// Puts a blob and runs a [`Digests`] of it, hashing nothing.
+    Unhashed,
 }
 
 /// How a job a test holds comes to an end.
@@ -415,6 +453,16 @@ fn bump(turn: &mut Turn<'_, Worker>, how: How, which: &Which) -> Result<JobId, F
     let bump = Bump { counter: turn.give(counter)?, how };
 
     Ok(turn.run(&bump, which)?)
+}
+
+/// Puts a blob, hashes it when `hashed`, and runs a `Digests` of it.
+fn digest(turn: &mut Turn<'_, Worker>, hashed: bool, which: &Which) -> Result<JobId, Fault> {
+    let blob = turn.put(DIGESTED.to_vec()).map_err(|_| Fault::of_parts(KindId::of::<Digests>(), Vec::new()))?;
+    if hashed {
+        turn.hash(&blob);
+    }
+
+    Ok(turn.run(&Digests { blob }, which)?)
 }
 
 #[actor(spawns(Failing, Newborn, Mute))]
@@ -529,6 +577,7 @@ impl Worker {
                 self.kept.push(id);
                 id
             }
+            What::Hashed | What::Unhashed => digest(turn, go.what == What::Hashed, &which)?,
         };
         self.ran.push((go.at, id.mail().count));
 
@@ -582,6 +631,17 @@ impl Worker {
 
                 Done::Lit(turn.open(&mut first)?.light, turn.open(&mut second)?.light)
             }
+            Answered::No(why) => Done::No(why),
+        };
+        self.done.push((which.at, done));
+
+        Ok(())
+    }
+
+    #[answer]
+    fn digested(&mut self, (done, which): (Answered<Digested>, Which)) -> Result<(), Fault> {
+        let done = match done {
+            Answered::Yes(digested) => Done::Digested(digested.hash),
             Answered::No(why) => Done::No(why),
         };
         self.done.push((which.at, done));
@@ -1095,6 +1155,49 @@ fn a_job_keeps_the_blobs_it_refers_to_until_it_is_answered_cancelled_or_its_acto
     }
 
     assert_eq!(held, [(2, 0, 0), (2, 0, 0), (2, 0, 0)], "the runner's own pins are summed, and leave nothing queued");
+}
+
+#[test]
+fn a_cancelled_job_reads_the_blobs_it_shares_after_the_step_that_freed_them() {
+    // Catches a blob kept, or its bytes kept on the budget, past the step its last pin went because a cancelled job
+    // still shares its buffer, so what the store holds would hang on when another thread lets go; and a freed blob's
+    // buffer handed back to be filled again while the job still reads it, so it reads other bytes or none. The job is
+    // held by its host past its cancelling, and only then run.
+    let holding = Arc::new(Holding::new());
+    let (mut engine, _) = engine(Arc::clone(&holding) as Arc<dyn Jobs>);
+    poke(&mut engine, 1, What::Measure);
+    let in_flight = engine.blobs.held().0;
+    let taken = holding.take();
+    poke(&mut engine, 2, What::LetGo);
+
+    assert_eq!((in_flight, engine.blobs.held()), (2, (0, 0)), "both blobs are freed as the job is cancelled");
+    assert_eq!(engine.blobs.room(), engine.blobs.budget(), "and their bytes are off the budget");
+    let mut context = Polled::from_waker(Waker::noop());
+    for (_, of, Taken { bytes, lent, limit, .. }) in taken {
+        let mut running = of.drive(bytes, lent, limit, Arc::new(Never), Arc::new(Services::none()));
+        let Poll::Ready(Ok(produced)) = running.as_mut().poll(&mut context) else {
+            panic!("the measure finishes as it is first polled");
+        };
+        let Ok(expected) = Produced::of(&Doubled { n: 120 }) else {
+            panic!("a number is written");
+        };
+        assert_eq!(produced.bytes, expected.bytes, "it read every byte of both blobs it shares");
+    }
+}
+
+#[test]
+fn a_job_reads_the_hash_its_engine_kept_of_a_blob_and_none_of_one_unhashed() {
+    // Catches the hash a turn computed of a blob not handed to the job that refers to it, so a job that checks the
+    // blob against its digest hashes it again, and a hash made up for a blob nothing hashed, which would let a job
+    // skip a check it owes.
+    let (mut engine, seated) = engine(Arc::new(Inline::new(Arc::new(Services::none()))));
+    poke(&mut engine, 1, What::Hashed);
+    poke(&mut engine, 2, What::Unhashed);
+    engine.bring();
+    settle(&mut engine);
+
+    let hashed = (1, Done::Digested(Some(Digest::of(&DIGESTED))));
+    assert_eq!(done(&engine, seated), [doubled(0, 2), hashed, (2, Done::Digested(None))]);
 }
 
 #[test]

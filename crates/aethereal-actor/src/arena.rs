@@ -440,8 +440,8 @@ enum From<'a> {
     /// the guest cannot see where they lie (ADR-0014, ADR-0015).
     #[cfg(feature = "guest")]
     Offered,
-    /// A job, as its host runs it: the blobs it refers to, copied out with it, which the context its actor keeps pins
-    /// until it is answered (ADR-0018).
+    /// A job, as its host runs it: the blobs it refers to, shared out with it and ordered by id, which the context its
+    /// actor keeps pins until it is answered (ADR-0018).
     Job(&'a [crate::Copied]),
 }
 
@@ -492,7 +492,10 @@ impl<'a> PinSource<'a> {
             From::Copied { bytes, pinned } => offset_in(bytes, at).and_then(|offset| pinned.pin(offset, blob)),
             #[cfg(feature = "guest")]
             From::Offered => Some(crate::Bytes::pin(blob)),
-            From::Job(blobs) => blobs.iter().any(|copied| copied.id == blob).then(|| crate::Bytes::pin(blob)),
+            From::Job(blobs) => {
+                let referred = blobs.binary_search_by_key(&blob, |copied| copied.id).is_ok();
+                referred.then(|| crate::Bytes::pin(blob))
+            }
         }
     }
 

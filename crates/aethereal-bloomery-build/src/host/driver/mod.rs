@@ -78,7 +78,7 @@ struct Queued {
 }
 
 /// The build the driver works on.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
 enum Active {
     /// None.
     Idle,
@@ -116,7 +116,7 @@ struct Ran {
 }
 
 /// A build whose plan runs.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
 struct Building {
     build: Seq,
     request: BuildRequested,
@@ -136,6 +136,23 @@ struct Building {
     cached_steps: u32,
     /// How many steps it ran.
     ran_steps: u32,
+    /// The engine's blob of each artifact of its own a run was laid out with, by its Sabi digest: put and hashed once,
+    /// as a run first needs it, and laid out as it is for every later run of the build, then let go of with the build.
+    /// The base layer's are the driver's, kept across builds ([`BaseCache`]).
+    handles: BTreeMap<Digest, Bytes>,
+}
+
+impl Building {
+    /// The engine's blob of the build's own artifact `sabi_digest`, when a run was laid out with it.
+    fn handle(&self, sabi_digest: Digest) -> Option<&Bytes> {
+        self.handles.get(&sabi_digest)
+    }
+
+    /// Keeps `handle`, the engine's blob of the build's own artifact `sabi_digest`, put and hashed for a run, for every
+    /// later run of the build.
+    fn hold(&mut self, sabi_digest: Digest, handle: Bytes) {
+        self.handles.entry(sabi_digest).or_insert(handle);
+    }
 }
 
 /// The Bloomery build driver (ADR-0071): it builds each [`BuildRequested`] the journal records after it began, through

@@ -111,7 +111,7 @@ impl WasmWasiExecutor {
     /// An executor sized from `settings`: each memory of at most `memory_limit_bytes`, each run's WebAssembly stack
     /// `max_wasm_stack_bytes` deep, room for `most_compiled_modules` modules, `most_concurrent_runs` threads to run
     /// them on, and fuel compiled into each module only when `most_fuel` is not 0, on an engine of its own
-    /// (`wasi_engine`).
+    /// (`wasi_engine`), whose pool holds twice `most_concurrent_runs` instances on a 64-bit host.
     ///
     /// # Errors
     ///
@@ -143,8 +143,10 @@ impl WasmWasiExecutor {
     /// An executor sized from `settings`, keeping what it compiles in `dir` when given one.
     fn made(settings: &WasiSettings, dir: Option<PathBuf>) -> Result<Self, Unstarted> {
         let most_memory_bytes = memory_bound(settings.memory_limit_bytes);
-        let engine =
-            wasi_engine(settings.most_fuel > 0, most_memory_bytes, wasm_stack_bound(settings.max_wasm_stack_bytes))?;
+        // A pooled slot for each run in flight, and one more for each, for the instances a run's own calls make.
+        let slots = settings.most_concurrent_runs.saturating_mul(2).max(2);
+        let max_wasm_stack_bytes = wasm_stack_bound(settings.max_wasm_stack_bytes);
+        let engine = wasi_engine(settings.most_fuel > 0, most_memory_bytes, max_wasm_stack_bytes, slots)?;
         let mut linker = Linker::new(&engine);
         sabi_wasi::link(&mut linker).map_err(|error| Unstarted::new(WHAT, format!("{error:#}")))?;
         let most_modules = usize::try_from(settings.most_compiled_modules).ok().and_then(NonZeroUsize::new);

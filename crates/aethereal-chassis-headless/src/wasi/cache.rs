@@ -193,7 +193,7 @@ mod tests {
 
     /// The WASI executor's engine, burning fuel when `metered`.
     fn engine(metered: bool) -> Engine {
-        match wasi_engine(metered, 1 << 20, 512 << 10) {
+        match wasi_engine(metered, 1 << 20, 512 << 10, 1) {
             Ok(engine) => engine,
             Err(unstarted) => panic!("{unstarted}"),
         }

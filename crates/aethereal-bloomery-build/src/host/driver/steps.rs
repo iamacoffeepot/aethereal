@@ -1,6 +1,7 @@
 //! The driver runs a build's steps: each taken from the memo when it keeps the step's answer, and otherwise run
 //! through the WASI root, laid out with exactly its input's closure.
 
+use super::base::BaseCache;
 use super::record::queue;
 use super::{Active, BuildDriver, Building, Fetching, Purpose, Ran, Running};
 use crate::sabi::{Unready, accept};
@@ -111,16 +112,12 @@ impl BuildDriver {
                         let failure = building.failure(None, text!("the program {module} was not read"));
                         return self.fail_building(failure, turn);
                     };
-                    let store = building.plan.store();
-                    let put = |turn: &mut Turn<'_, Self>, digest: Digest| -> Result<Bytes, Str> {
-                        let bytes = store.bytes(digest).map_err(|_| text!("{digest} is not held"))?.to_vec();
-                        turn.put(bytes).map_err(|refused| text!("the engine had no room for {digest}: {refused:?}"))
-                    };
+                    let base = &mut self.base;
                     let dispatched = (|| -> Result<RunWasi, Str> {
-                        let input = put(turn, input)?;
+                        let input = handle(turn, base, building, input)?;
                         let mut entries = Vec::with_capacity(closure.len());
                         for digest in closure {
-                            entries.push(StoreEntry { digest, bytes: put(turn, digest)? });
+                            entries.push(StoreEntry { digest, bytes: handle(turn, base, building, digest)? });
                         }
                         Ok(RunWasi {
                             module,
@@ -258,12 +255,37 @@ impl Building {
         let output = accept(result_tag(stage), result, staged, &closure)?;
         let store = self.plan.store_mut();
         let (digest, result) = output.result;
-        store.put(result.clone());
+        store.put(result.as_slice());
         for (_, bytes) in &output.staged {
-            store.put(bytes.clone());
+            store.put(bytes.as_slice());
         }
         self.ran.insert(step, Ran { result, staged: output.staged });
 
         self.plan.answered(step, digest)
     }
+}
+
+/// The engine's blob of the artifact `digest`, for a run of `building` to be laid out with: the one the base layer's
+/// cache or the build keeps when a run was laid out with it before, so every step refers to the same blob, and
+/// otherwise its bytes from the plan's store, checked as they came in, put once and hashed once, so the engine keeps
+/// its hash and no run hashes it again (ADR-0018), and kept by `base` when it is the base layer's and by the build
+/// otherwise.
+fn handle(
+    turn: &mut Turn<'_, BuildDriver>,
+    base: &mut BaseCache,
+    building: &mut Building,
+    digest: Digest,
+) -> Result<Bytes, Str> {
+    let kept = base.handle(digest).or_else(|| building.handle(digest)).cloned();
+    if let Some(handle) = kept {
+        return Ok(handle);
+    }
+    let bytes = building.plan.store().bytes(digest).map_err(|_| text!("{digest} is not held"))?.to_vec();
+    let handle = turn.put(bytes).map_err(|refused| text!("the engine had no room for {digest}: {refused:?}"))?;
+    turn.hash(&handle);
+    if let Some(own) = base.hold(digest, handle.clone()) {
+        building.hold(digest, own);
+    }
+
+    Ok(handle)
 }

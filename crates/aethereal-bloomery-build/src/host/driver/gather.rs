@@ -9,6 +9,7 @@ use aethereal_data::{Digest, KindId, Str, text};
 use std::boxed::Box;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::mem;
+use std::sync::Arc;
 use std::vec::Vec;
 
 impl BuildDriver {
@@ -56,6 +57,9 @@ impl BuildDriver {
                             let detail = text!("the engine had no room for a program of the toolchain");
                             return self.end_failed(build, target.clone(), target, detail, Str::default(), turn);
                         };
+                        // Hashed once as it is put, so the engine keeps its hash with it, and no run of it, of all the
+                        // toolchain's builds, hashes it again (ADR-0018).
+                        turn.hash(&bytes);
                         self.modules.insert(digest, bytes);
                     }
                 }
@@ -83,6 +87,7 @@ impl BuildDriver {
                     asked: BTreeMap::new(),
                     cached_steps: 0,
                     ran_steps: 0,
+                    handles: BTreeMap::new(),
                 }));
 
                 self.pump(turn)
@@ -126,12 +131,20 @@ impl BuildDriver {
                 let mut failed = None;
                 match filled {
                     Ok(bytes) => {
+                        let bytes: Arc<[u8]> = bytes.into();
                         for purpose in purposes {
-                            if let Purpose::Fill { sabi_digest } = purpose {
-                                self.base.remember(sabi_digest, &bytes);
-                            }
-                            if let Err(detail) = building.fill(purpose, bytes.clone()) {
-                                failed = Some(detail);
+                            let remembered = match purpose {
+                                Purpose::Fill { sabi_digest } => Some(sabi_digest),
+                                Purpose::Cached { .. } => None,
+                            };
+                            // Only what the store checked is kept for the builds over the base layer to come.
+                            match building.fill(purpose, Arc::clone(&bytes)) {
+                                Ok(()) => {
+                                    if let Some(sabi_digest) = remembered {
+                                        self.base.remember(sabi_digest, &bytes);
+                                    }
+                                }
+                                Err(detail) => failed = Some(detail),
                             }
                         }
                     }
@@ -154,7 +167,7 @@ impl BuildDriver {
 
 impl Building {
     /// Hands `bytes`, read for `purpose`, to the plan.
-    fn fill(&mut self, purpose: Purpose, bytes: Vec<u8>) -> Result<(), Str> {
+    fn fill(&mut self, purpose: Purpose, bytes: Arc<[u8]>) -> Result<(), Str> {
         match purpose {
             Purpose::Fill { sabi_digest } => self.plan.store_mut().fill(sabi_digest, bytes),
             Purpose::Cached { step, staged } => {
