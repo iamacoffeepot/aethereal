@@ -1,5 +1,5 @@
-//! One run as a job on `Runner::Compute`: its store checked against its digests, its module run by the host's executor
-//! on the job's thread, and what it left put as blobs (ADR-0018, ADR-0071).
+//! One run as a job on `Runner::Io`: its store checked against its digests, its module run by the host's executor on a
+//! thread of the executor's while the job awaits it, and what it left put as blobs (ADR-0018, ADR-0071).
 
 use crate::{
     Exited, RunBounds, StagedFile, StoreEntry, StoreFile, Variable, WasiExecutor, WasiFaultReason, WasiOutcome,
@@ -32,7 +32,8 @@ pub struct Executing {
 
 impl Job for ExecuteWasi {
     type Done = WasiRan;
-    const RUNNER: Runner = Runner::Compute;
+    // The executor runs the module on threads of its own, so the job only waits for it, holding no compute thread.
+    const RUNNER: Runner = Runner::Io;
 
     async fn run(self, job: &mut Running) -> Result<WasiRan, Fault> {
         let outcome = {
@@ -44,15 +45,17 @@ impl Job for ExecuteWasi {
                 Err(detail) => return Ok(fault(WasiFaultReason::InvalidStore, detail)),
             };
             let module = job.read(&self.module);
-            executor.run(WasiRun {
-                module_digest: Digest::of(module),
-                module,
-                input: Arc::from(job.read(&self.input)),
-                store,
-                args: &self.args,
-                env: &self.env,
-                bounds: self.bounds,
-            })
+            executor
+                .run(WasiRun {
+                    module_digest: Digest::of(module),
+                    module: Arc::from(module),
+                    input: Arc::from(job.read(&self.input)),
+                    store,
+                    args: self.args,
+                    env: self.env,
+                    bounds: self.bounds,
+                })
+                .await
         };
 
         let ran = match outcome {

@@ -1,25 +1,29 @@
 //! The host's WASI executor: the seam a chassis serves the root's jobs through, where a module is compiled, laid out
-//! over its files, and run to its end on the job's thread (ADR-0034, ADR-0071).
+//! over its files, and run to its end on a thread of the host's, which the job waits on without holding one of its own
+//! (ADR-0034, ADR-0071).
 
 use crate::{RunBounds, Variable, WasiFaultReason};
 use aethereal_data::{Digest, Str};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
-/// One run, as the root's job hands it to the executor: every byte of it already read and checked.
+/// One run, as the root's job hands it to the executor: every byte of it already read and checked, and owned, so the
+/// executor hands it whole to the thread it runs on.
 #[derive(Debug, Clone)]
-pub struct WasiRun<'a> {
+pub struct WasiRun {
     /// The hash of `module`, which the executor keeps what it compiled of it by.
     pub module_digest: Digest,
     /// The module's `.wasm` bytes.
-    pub module: &'a [u8],
+    pub module: Arc<[u8]>,
     /// What the module reads at `/in/input`.
     pub input: Arc<[u8]>,
     /// What it reads under `/store`: one file for each digest, in the digests' order.
     pub store: Vec<StoreFile>,
     /// Its command-line arguments, all of them: none when empty.
-    pub args: &'a [Str],
+    pub args: Vec<Str>,
     /// Its environment, in the order given: none when empty.
-    pub env: &'a [Variable],
+    pub env: Vec<Variable>,
     /// What it may use.
     pub bounds: RunBounds,
 }
@@ -71,15 +75,19 @@ pub enum WasiOutcome {
     },
 }
 
+/// A run under way, as [`WasiExecutor::run`] answers it: resolves to what the run came to once it ends.
+pub type WasiRunning<'a> = Pin<Box<dyn Future<Output = WasiOutcome> + Send + 'a>>;
+
 /// The host's runner of WASI modules, served to the root's jobs (ADR-0034, ADR-0071): a native chassis's runs them with
 /// Wasmtime, a browser's with its own WebAssembly.
 ///
-/// It is called on a job's thread, apart from every step, and blocks it until the run ends: a run's fuel bounds how long
-/// that is. It refuses a module that imports anything but a `wasi_snapshot_preview1` function, or exports no `memory`
+/// It is called from a job that waits (`Runner::Io`), apart from every step, and answers a future the job awaits: the
+/// executor compiles and runs the module on threads of its own, and wakes the job once the run ends, so a run never
+/// holds a thread the host computes jobs on. A run's fuel bounds how long it takes. It refuses a module that imports anything but a `wasi_snapshot_preview1` function, or exports no `memory`
 /// or `_start`, and answers each call of preview 1 from the files, arguments, and environment [`WasiRun`] holds, with
 /// no host file, clock, randomness, or network behind them. What the module writes holds at most the run's
 /// `most_output_bytes` together, and a write past it is refused.
 pub trait WasiExecutor: Send + Sync + 'static {
     /// Runs `run` to its end, and answers with what it came to.
-    fn run(&self, run: WasiRun<'_>) -> WasiOutcome;
+    fn run(&self, run: WasiRun) -> WasiRunning<'_>;
 }

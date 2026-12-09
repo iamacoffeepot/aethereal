@@ -27,7 +27,7 @@ impl AsMut<Wasi<io::Empty, Captured, Captured>> for World {
 
 /// Runs `run` on an instance of `module`, made by `engine`, to its end, its memory at most `most_memory_bytes`
 /// whatever its bounds allow, as the engine reserves none larger.
-pub fn run(engine: &Engine, module: &InstancePre<World>, run: &WasiRun<'_>, most_memory_bytes: usize) -> WasiOutcome {
+pub fn run(engine: &Engine, module: &InstancePre<World>, run: &WasiRun, most_memory_bytes: usize) -> WasiOutcome {
     let most_stream_bytes = usize::try_from(run.bounds.most_stream_bytes).unwrap_or(usize::MAX);
     let mut wasi = Wasi::with_streams(
         laid_out(run),
@@ -35,7 +35,7 @@ pub fn run(engine: &Engine, module: &InstancePre<World>, run: &WasiRun<'_>, most
         Captured::new(most_stream_bytes),
         Captured::new(most_stream_bytes),
     );
-    wasi.set_args(run.args);
+    wasi.set_args(&run.args);
     wasi.set_env(run.env.iter().map(|Variable { name, value }| (name, value)));
     wasi.preopen("/", Files::ROOT);
     let memory_limit_bytes = usize::try_from(run.bounds.memory_limit_bytes).unwrap_or(usize::MAX);
@@ -84,7 +84,7 @@ pub fn run(engine: &Engine, module: &InstancePre<World>, run: &WasiRun<'_>, most
 /// `/store/<ab>/<digest>`, `<ab>` the digest's first two hex digits, and `/out` holding `/out/staged`, both empty.
 /// The files the module writes hold at most `most_output_bytes` together: a write past it is refused whole, with
 /// `NOSPC`, and only `/out` can be written.
-fn laid_out(run: &WasiRun<'_>) -> Files {
+fn laid_out(run: &WasiRun) -> Files {
     let mut files = Files::with_write_limit(run.bounds.most_output_bytes);
     let input = files.place_directory(Files::ROOT, "in", false);
     files.place_artifact(input, "input", Box::new(Arc::clone(&run.input)));

@@ -19,7 +19,10 @@ use std::thread::{self, JoinHandle};
 
 /// Minimum stack size for compute job threads so Cranelift compilation on large WebAssembly modules does not
 /// overflow Rust's 2 MiB default thread stack.
-const MIN_JOB_STACK_BYTES: usize = 8 << 20;
+pub const MIN_JOB_STACK_BYTES: usize = 8 << 20;
+
+/// The most compute threads [`Runners::beside`] makes, however many cores the engine leaves free.
+pub const MOST_BESIDE_THREADS: usize = 8;
 
 /// The native host's job runners: `threads` threads for computing, each taking the next computation handed out and
 /// running it with [`Inline`], and one thread for waiting, sleeping in a poller over every job that waits for a clock
@@ -90,8 +93,13 @@ impl Runners {
         Self::beside_with_stack(workers, services, poller, MIN_JOB_STACK_BYTES)
     }
 
-    /// Runners on the cores an engine run on `workers` workers leaves free, one at the least, each compute thread
-    /// given at least `stack_size_bytes` bytes of OS stack.
+    /// Runners on the cores an engine run on `workers` workers leaves free, one at the least and
+    /// [`MOST_BESIDE_THREADS`] at the most, each compute thread given at least `stack_size_bytes` bytes of OS stack.
+    ///
+    /// The cap keeps a host of many cores from standing up a compute thread for each: every one is idle but for the
+    /// jobs that compute, each takes its own allocator arenas and caches, and the jobs that would fill them, WASI runs
+    /// among them, run on threads of their capability's own. [`Self::new`] and [`Self::polling_with_stack`] make as
+    /// many threads as their caller asks.
     ///
     /// # Panics
     ///
@@ -104,10 +112,17 @@ impl Runners {
         stack_size_bytes: usize,
     ) -> Self {
         let cores = thread::available_parallelism().map_or(1, NonZeroUsize::get);
-        let free = NonZeroUsize::new(cores.saturating_sub(workers.get())).unwrap_or(NonZeroUsize::MIN);
 
-        Self::polling_with_stack(free, services, poller, stack_size_bytes)
+        Self::polling_with_stack(beside_threads(cores, workers), services, poller, stack_size_bytes)
     }
+}
+
+/// The compute threads beside an engine on `workers` workers on a host of `cores` cores: the cores it leaves free, one
+/// at the least and [`MOST_BESIDE_THREADS`] at the most.
+fn beside_threads(cores: usize, workers: NonZeroUsize) -> NonZeroUsize {
+    let free = cores.saturating_sub(workers.get()).min(MOST_BESIDE_THREADS);
+
+    NonZeroUsize::new(free).unwrap_or(NonZeroUsize::MIN)
 }
 
 impl Jobs for Runners {

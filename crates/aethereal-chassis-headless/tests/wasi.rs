@@ -536,27 +536,68 @@ fn a_run_reads_exactly_the_arguments_and_environment_it_was_handed() -> Result<(
     Ok(())
 }
 
-/// What an executor kept compiled in `dir` runs `wasm` to, as the root's own bounds hold it.
-fn ran_cached(dir: &Path, wasm: &[u8]) -> WasiOutcome {
-    let settings = settings();
+/// The run of `wasm` on `input`, with no store, no arguments, and no environment, within the root's own bounds as
+/// `settings` hold them.
+fn run_of(settings: &WasiSettings, wasm: &[u8], input: &[u8]) -> WasiRun {
     let bounds = match settings.config().map(|config| config.bounds(None)) {
         Ok(Ok(bounds)) => bounds,
         unfit => panic!("the settings fit: {unfit:?}"),
     };
+
+    WasiRun {
+        module_digest: Digest::of(wasm),
+        module: Arc::from(wasm),
+        input: Arc::from(input),
+        store: Vec::new(),
+        args: Vec::new(),
+        env: Vec::new(),
+        bounds,
+    }
+}
+
+/// What an executor kept compiled in `dir` runs `wasm` to, as the root's own bounds hold it.
+fn ran_cached(dir: &Path, wasm: &[u8]) -> WasiOutcome {
+    let settings = settings();
     let executor = match WasmWasiExecutor::with_cache_dir(&settings, dir.to_path_buf()) {
         Ok(executor) => executor,
         Err(unstarted) => panic!("{unstarted}"),
     };
 
-    executor.run(WasiRun {
-        module_digest: Digest::of(wasm),
-        module: wasm,
-        input: Arc::from([]),
-        store: Vec::new(),
-        args: &[],
-        env: &[],
-        bounds,
-    })
+    pollster::block_on(executor.run(run_of(&settings, wasm, b"")))
+}
+
+#[test]
+fn an_executor_handed_more_runs_than_it_has_threads_queues_them_and_answers_each_its_own() {
+    // Catches runs past the executor's threads lost from its queue or never woken, and a run's outcome delivered to
+    // another's asker, as every run is handed to the threads before any is awaited.
+    let (input, result): (&[u8], &[u8]) = (b"in/input", b"out/result");
+    let start = format!(
+        r"(local $read i32)
+        (local.set $read (call $read (call $reading (i32.const 64) (i32.const {})) (i32.const 4096) (i32.const 1024)))
+        (call $write (call $creating (i32.const 128) (i32.const {})) (i32.const 4096) (local.get $read))",
+        len(input),
+        len(result),
+    );
+    let wasm = module(&[(64, input), (128, result)], &start);
+    let settings = WasiSettings { most_concurrent_runs: 2, ..settings() };
+    let executor = match WasmWasiExecutor::new(&settings) {
+        Ok(executor) => executor,
+        Err(unstarted) => panic!("{unstarted}"),
+    };
+    let inputs: Vec<Vec<u8>> = (0..6).map(|number| format!("run {number}").into_bytes()).collect();
+
+    let mut running = Vec::new();
+    for input in &inputs {
+        running.push(executor.run(run_of(&settings, &wasm, input)));
+    }
+    let results: Vec<Option<Vec<u8>>> = running
+        .into_iter()
+        .map(|running| match pollster::block_on(running) {
+            WasiOutcome::Exited(exited) => exited.result,
+            fault @ WasiOutcome::Fault { .. } => panic!("the run exits: {fault:?}"),
+        })
+        .collect();
+    assert_eq!(results, inputs.into_iter().map(Some).collect::<Vec<_>>());
 }
 
 /// The paths of the `.cwasm` files in `dir`.
