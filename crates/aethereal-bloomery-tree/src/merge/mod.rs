@@ -1,9 +1,9 @@
 //! `merge_trees`: a three-way merge of two trees that share a base (ADR-0068).
 //!
-//! Each name of a directory is resolved from the three nodes the base, ours, and theirs hold at it: a side that left
-//! the base's node as it was takes the other side's, two sides that made the same change keep it, and two directories
-//! changed on both sides are merged entry by entry beneath. Anything else both sides changed differently is a
-//! [`MergeConflict`], and every one of them is reported, so a caller sees each path to settle at once.
+//! Each name of a directory is resolved from what the base, ours, and theirs hold at it: a side that left the base's
+//! node untouched takes the other side's, two sides that reached the same node keep it, and two directories changed on
+//! both sides are merged entry by entry beneath. Anything else both sides changed differently is a [`MergeConflict`],
+//! and every one of them is reported, so a caller sees each path to settle at once.
 
 use crate::diff::child;
 use crate::{Name, Node, Tree, TreeError, TreePath, TreeRead, TreeWrite};
@@ -13,46 +13,40 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use core::fmt;
 
-/// How both sides of a merge changed one path differently.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+/// How both sides of a merge changed one path differently, carrying the exact nodes present for that conflict.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
 pub enum ConflictKind {
-    /// Both sides changed the base's node, each to something else.
-    BothModified,
-    /// The base has nothing at the path, and each side added something different there.
-    BothAdded,
-    /// Ours removed the base's node, and theirs changed it.
-    RemovedByOurs,
-    /// Theirs removed the base's node, and ours changed it.
-    RemovedByTheirs,
-    /// One side holds a directory at the path, and the other something that is not one.
-    FileAndDirectory,
+    /// Both sides replaced `base` with different nodes.
+    BothModified { base: Node, ours: Node, theirs: Node },
+    /// Neither side had a base at the path, and each added something different.
+    BothAdded { ours: Node, theirs: Node },
+    /// Ours removed `base`, and theirs changed it.
+    RemovedByOurs { base: Node, theirs: Node },
+    /// Theirs removed `base`, and ours changed it.
+    RemovedByTheirs { base: Node, ours: Node },
+    /// One side holds a directory at the path, and the other does not.
+    FileAndDirectory { base: Option<Node>, ours: Node, theirs: Node },
 }
 
 impl fmt::Display for ConflictKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::BothModified => "both modified",
-            Self::BothAdded => "both added",
-            Self::RemovedByOurs => "removed by ours, modified by theirs",
-            Self::RemovedByTheirs => "modified by ours, removed by theirs",
-            Self::FileAndDirectory => "a directory on one side, not on the other",
+            Self::BothModified { .. } => "both modified",
+            Self::BothAdded { .. } => "both added",
+            Self::RemovedByOurs { .. } => "removed by ours, modified by theirs",
+            Self::RemovedByTheirs { .. } => "modified by ours, removed by theirs",
+            Self::FileAndDirectory { .. } => "a directory on one side, not on the other",
         })
     }
 }
 
-/// One path both sides of a merge changed differently, with what each of the three trees holds there.
+/// One path both sides of a merge changed differently, with how the sides differ.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 pub struct MergeConflict {
     /// Where it is.
     pub path: TreePath,
-    /// How the sides differ.
+    /// How the sides differ and the nodes involved.
     pub kind: ConflictKind,
-    /// What the base holds there, if anything.
-    pub base: Option<Node>,
-    /// What ours holds there, if anything.
-    pub ours: Option<Node>,
-    /// What theirs holds there, if anything.
-    pub theirs: Option<Node>,
 }
 
 /// What a three-way merge came to.
@@ -109,34 +103,72 @@ enum Resolution {
     Conflict(ConflictKind),
 }
 
-/// How the name holding `base`, `ours`, and `theirs` merges.
+/// How one entry holding `base`, `ours`, and `theirs` merges.
 fn resolve(base: Option<&Node>, ours: Option<&Node>, theirs: Option<&Node>) -> Resolution {
-    if ours == theirs || base == theirs {
+    if ours == theirs {
         return Resolution::Keep(ours.cloned());
     }
-    if base == ours {
+    base.map_or_else(|| resolve_added(ours, theirs), |base| resolve_existing(base, ours, theirs))
+}
+
+/// Resolves a path that existed in `base` where `ours != theirs`.
+fn resolve_existing(base: &Node, ours: Option<&Node>, theirs: Option<&Node>) -> Resolution {
+    if ours == Some(base) {
         return Resolution::Keep(theirs.cloned());
     }
-
+    if theirs == Some(base) {
+        return Resolution::Keep(ours.cloned());
+    }
     match (ours, theirs) {
+        (None, Some(theirs)) => {
+            Resolution::Conflict(ConflictKind::RemovedByOurs { base: base.clone(), theirs: theirs.clone() })
+        }
+        (Some(ours), None) => {
+            Resolution::Conflict(ConflictKind::RemovedByTheirs { base: base.clone(), ours: ours.clone() })
+        }
         (Some(Node::Directory(ours)), Some(Node::Directory(theirs))) => {
-            Resolution::Descend(MergeStep { base: base.and_then(Node::directory), ours: *ours, theirs: *theirs })
+            Resolution::Descend(MergeStep { base: base.directory(), ours: *ours, theirs: *theirs })
         }
-        (None, _) => Resolution::Conflict(ConflictKind::RemovedByOurs),
-        (_, None) => Resolution::Conflict(ConflictKind::RemovedByTheirs),
-        (Some(ours), Some(theirs)) if ours.directory().is_some() != theirs.directory().is_some() => {
-            Resolution::Conflict(ConflictKind::FileAndDirectory)
+        (Some(ours @ Node::Directory(_)), Some(theirs)) | (Some(ours), Some(theirs @ Node::Directory(_))) => {
+            Resolution::Conflict(ConflictKind::FileAndDirectory {
+                base: Some(base.clone()),
+                ours: ours.clone(),
+                theirs: theirs.clone(),
+            })
         }
-        _ if base.is_none() => Resolution::Conflict(ConflictKind::BothAdded),
-        _ => Resolution::Conflict(ConflictKind::BothModified),
+        (Some(ours), Some(theirs)) => Resolution::Conflict(ConflictKind::BothModified {
+            base: base.clone(),
+            ours: ours.clone(),
+            theirs: theirs.clone(),
+        }),
+        (None, None) => Resolution::Keep(None),
     }
 }
 
-/// The nodes of one name in the base, ours, and theirs.
-type Sides = (Option<Node>, Option<Node>, Option<Node>);
+/// Resolves a path that did not exist in `base` where `ours != theirs`.
+fn resolve_added(ours: Option<&Node>, theirs: Option<&Node>) -> Resolution {
+    match (ours, theirs) {
+        (Some(ours), None) => Resolution::Keep(Some(ours.clone())),
+        (None, Some(theirs)) => Resolution::Keep(Some(theirs.clone())),
+        (Some(Node::Directory(ours)), Some(Node::Directory(theirs))) => {
+            Resolution::Descend(MergeStep { base: None, ours: *ours, theirs: *theirs })
+        }
+        (Some(ours @ Node::Directory(_)), Some(theirs)) | (Some(ours), Some(theirs @ Node::Directory(_))) => {
+            Resolution::Conflict(ConflictKind::FileAndDirectory {
+                base: None,
+                ours: ours.clone(),
+                theirs: theirs.clone(),
+            })
+        }
+        (Some(ours), Some(theirs)) => {
+            Resolution::Conflict(ConflictKind::BothAdded { ours: ours.clone(), theirs: theirs.clone() })
+        }
+        (None, None) => Resolution::Keep(None),
+    }
+}
 
-/// Every name `step`'s directories hold, in order, with its three nodes.
-fn read_level<S: TreeRead>(store: &S, step: &MergeStep) -> Result<BTreeMap<Name, Sides>, S::Error> {
+/// Resolves every entry in `step`'s directories, in sorted name order.
+fn resolve_level<S: TreeRead>(store: &S, step: &MergeStep) -> Result<Vec<(Name, Resolution)>, S::Error> {
     let base = match step.base {
         Some(base) => store.read_tree(base)?,
         None => Tree::empty(),
@@ -148,19 +180,8 @@ fn read_level<S: TreeRead>(store: &S, step: &MergeStep) -> Result<BTreeMap<Name,
     Ok(names
         .into_iter()
         .map(|name| {
-            let sides = (base.get(name).cloned(), ours.get(name).cloned(), theirs.get(name).cloned());
-            (name.clone(), sides)
-        })
-        .collect())
-}
-
-/// How each name of `step`'s directories merges, in order.
-fn resolve_level<S: TreeRead>(store: &S, step: &MergeStep) -> Result<Vec<(Name, Resolution)>, S::Error> {
-    Ok(read_level(store, step)?
-        .into_iter()
-        .map(|(name, (base, ours, theirs))| {
-            let resolution = resolve(base.as_ref(), ours.as_ref(), theirs.as_ref());
-            (name, resolution)
+            let resolution = resolve(base.entries.get(name), ours.entries.get(name), theirs.entries.get(name));
+            (name.clone(), resolution)
         })
         .collect())
 }
@@ -216,12 +237,12 @@ pub fn merge_trees<S: TreeWrite>(
     while let Some(work) = stack.pop() {
         match work {
             Work::Enter { path, step } => {
-                let level = read_level(store, &step).map_err(TreeError::Store)?;
+                let level = resolve_level(store, &step).map_err(TreeError::Store)?;
                 let mut entries = BTreeMap::new();
                 let mut descended = Vec::new();
                 let mut beneath = Vec::new();
-                for (name, (base, ours, theirs)) in level {
-                    match resolve(base.as_ref(), ours.as_ref(), theirs.as_ref()) {
+                for (name, resolution) in level {
+                    match resolution {
                         Resolution::Keep(Some(node)) => {
                             entries.insert(name, node);
                         }
@@ -232,7 +253,7 @@ pub fn merge_trees<S: TreeWrite>(
                         }
                         Resolution::Conflict(kind) => {
                             let path = child(path.as_ref(), &name)?;
-                            conflicts.push(MergeConflict { path, kind, base, ours, theirs });
+                            conflicts.push(MergeConflict { path, kind });
                         }
                     }
                 }

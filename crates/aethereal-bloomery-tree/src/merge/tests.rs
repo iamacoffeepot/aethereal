@@ -180,23 +180,16 @@ fn every_way_both_sides_change_one_path_differently_is_a_conflict_and_all_are_na
     let theirs = written(store, theirs, "tool/main.rs", file(b"a directory"));
 
     let found = conflicts(store, Some(sample.root), ours, theirs);
-    let named: Vec<(&str, ConflictKind)> =
-        found.iter().map(|conflict| (conflict.path.as_str(), conflict.kind)).collect();
+    let paths: Vec<&str> = found.iter().map(|conflict| conflict.path.as_str()).collect();
+    assert_eq!(paths, ["README.md", "added.txt", "src/lib.rs", "src/text", "tool"]);
+    assert!(matches!(found[0].kind, ConflictKind::RemovedByOurs { .. }));
+    assert!(matches!(found[1].kind, ConflictKind::BothAdded { .. }));
     assert_eq!(
-        named,
-        [
-            ("README.md", ConflictKind::RemovedByOurs),
-            ("added.txt", ConflictKind::BothAdded),
-            ("src/lib.rs", ConflictKind::BothModified),
-            ("src/text", ConflictKind::RemovedByTheirs),
-            ("tool", ConflictKind::FileAndDirectory),
-        ]
+        found[2].kind,
+        ConflictKind::BothModified { base: file(b"lib"), ours: file(b"lib, ours"), theirs: file(b"lib, theirs") }
     );
-    let lib = &found[2];
-    assert_eq!(
-        (&lib.base, &lib.ours, &lib.theirs),
-        (&Some(file(b"lib")), &Some(file(b"lib, ours")), &Some(file(b"lib, theirs")))
-    );
+    assert!(matches!(found[3].kind, ConflictKind::RemovedByTheirs { .. }));
+    assert!(matches!(found[4].kind, ConflictKind::FileAndDirectory { base: None, .. }));
 }
 
 #[test]
@@ -209,7 +202,8 @@ fn a_file_replaced_by_a_directory_on_one_side_and_edited_on_the_other_conflicts(
 
     let found = conflicts(&mut sample.store, Some(sample.root), ours, theirs);
     assert_eq!(found.len(), 1);
-    assert_eq!((found[0].path.as_str(), found[0].kind), ("README.md", ConflictKind::FileAndDirectory));
+    assert_eq!(found[0].path.as_str(), "README.md");
+    assert!(matches!(found[0].kind, ConflictKind::FileAndDirectory { base: Some(_), .. }));
 }
 
 #[test]
@@ -220,7 +214,8 @@ fn histories_with_no_base_merge_what_they_agree_on_and_conflict_on_the_rest() {
     let ours = directory(&mut store, [("same.txt", file(b"same")), ("one.txt", file(b"ours"))]);
     let theirs = directory(&mut store, [("same.txt", file(b"same")), ("one.txt", file(b"theirs"))]);
     let found = conflicts(&mut store, None, ours, theirs);
-    assert_eq!(found.iter().map(|conflict| conflict.kind).collect::<Vec<_>>(), [ConflictKind::BothAdded]);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].kind, ConflictKind::BothAdded { ours: file(b"ours"), theirs: file(b"theirs") });
 
     let other = directory(&mut store, [("same.txt", file(b"same")), ("two.txt", file(b"two"))]);
     let root = merged(&mut store, None, ours, other);
