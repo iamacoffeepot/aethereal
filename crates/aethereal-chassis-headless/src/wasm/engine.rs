@@ -108,7 +108,7 @@ pub fn engine(
         .memory_reservation(u64::try_from(most_memory_bytes).unwrap_or(u64::MAX))
         .allocation_strategy(strategy);
 
-    Engine::new(&config).map_err(|error| Unstarted { executor, why: format!("{error:#}") })
+    Engine::new(&config).map_err(|error| Unstarted::new(executor, format!("{error:#}")))
 }
 
 /// Why an executor was not made: which executor, and wasmtime's own words.
@@ -116,6 +116,14 @@ pub fn engine(
 pub struct Unstarted {
     executor: &'static str,
     why: String,
+}
+
+impl Unstarted {
+    /// Why the executor `executor` was not made, in `why`, wasmtime's own words.
+    #[must_use]
+    pub const fn new(executor: &'static str, why: String) -> Self {
+        Self { executor, why }
+    }
 }
 
 impl fmt::Display for Unstarted {

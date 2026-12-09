@@ -26,6 +26,7 @@ aethereal-store = { path = "../aethereal-store" }
 aethereal-substrate = { path = "../aethereal-substrate" }
 aethereal-tcp = { path = "../aethereal-tcp" }
 aethereal-tls = { path = "../aethereal-tls" }
+aethereal-wasi = { path = "../aethereal-wasi" }
 aethereal-window = { path = "../aethereal-window" }
 pollster = { workspace = true }
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "dx12", "metal", "vulkan"] }

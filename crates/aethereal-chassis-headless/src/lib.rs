@@ -41,6 +41,8 @@ mod tests;
 #[cfg(not(target_arch = "wasm32"))]
 mod tls;
 #[cfg(not(target_arch = "wasm32"))]
+mod wasi;
+#[cfg(not(target_arch = "wasm32"))]
 mod wasm;
 // A test of this crate, or one that steps it through the harness, waits on the host's threads through it.
 #[cfg(any(test, feature = "harness"))]
@@ -57,6 +59,8 @@ pub use journal::{JournalDirectory, bootstrap_journal};
 pub use link::{NoRandomness, SystemRandomness};
 #[cfg(not(target_arch = "wasm32"))]
 pub use reactors::{ViewSnapshotDirectory, WasmReactorExecutor, WasmViewExecutor, bootstrap_reactors};
+#[cfg(not(target_arch = "wasm32"))]
+pub use wasi::{WasmWasiExecutor, bootstrap_wasi};
 #[cfg(not(target_arch = "wasm32"))]
 pub use wasm::Unstarted;
 

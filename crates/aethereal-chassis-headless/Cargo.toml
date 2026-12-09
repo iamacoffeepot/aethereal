@@ -34,6 +34,8 @@ aethereal-store = { path = "../aethereal-store" }
 aethereal-substrate = { path = "../aethereal-substrate" }
 aethereal-tcp = { path = "../aethereal-tcp" }
 aethereal-tls = { path = "../aethereal-tls" }
+# The WASI root, whose executor this host serves its jobs (ADR-0071).
+aethereal-wasi = { path = "../aethereal-wasi" }
 # Hashes each binary the store copies in (ADR-0039).
 blake3 = { workspace = true }
 # The native host's command line (ADR-0028); nothing else depends on it.
@@ -53,6 +55,9 @@ wasmparser = { version = "=0.254.2", default-features = false }
 # `gc` and `gc-drc` back WebAssembly exception handling (`wasm_exceptions`); `wasm_gc` and `wasm_function_references`
 # stay explicitly disabled in every engine config.
 wasmtime = { version = "=48.0.11", default-features = false, features = ["cranelift", "gc", "gc-drc", "pooling-allocator", "runtime"] }
+# `wasi_snapshot_preview1` answered in memory, and linked on Wasmtime by the crate itself: no host file, clock, or
+# randomness reaches a module (ADR-0071).
+sabi-wasi = { workspace = true, features = ["wasmtime"] }
 # The native journal's ledger (ADR-0063): SQLite, built from its bundled source so no system library is assumed.
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "cache"] }
 # The native TLS connector (ADR-0066): TLS 1.3, and 1.2 for older servers, over `aws-lc-rs`, which prefers the hybrid
@@ -98,6 +103,8 @@ aethereal-bloomery-tree = { path = "../aethereal-bloomery-tree", features = ["pr
 aethereal-sessions = { path = "../aethereal-sessions", features = ["tools"] }
 aethereal-store = { path = "../aethereal-store", features = ["tools"] }
 aethereal-tools = { path = "../aethereal-tools" }
+# The WASI executor's tests write their modules as text (ADR-0071).
+wat = "1"
 # The TLS tests' certificate authorities and servers' certificates, made fresh for each run.
 rcgen = { version = "0.14.11", default-features = false, features = ["aws_lc_rs", "pem"] }
 

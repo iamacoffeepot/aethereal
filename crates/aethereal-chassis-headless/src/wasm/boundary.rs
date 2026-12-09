@@ -13,6 +13,13 @@ pub struct Limiter {
     hit_memory_limit: bool,
 }
 
+impl Limiter {
+    /// A limiter that lets a memory grow to `most_memory_bytes`, and no table past what the engine bounds.
+    pub const fn new(most_memory_bytes: usize) -> Self {
+        Self { most_memory_bytes, hit_memory_limit: false }
+    }
+}
+
 impl ResourceLimiter for Limiter {
     fn memory_growing(&mut self, _: usize, desired: usize, _: Option<usize>) -> wasmtime::Result<bool> {
         // Refused, not failed: the module's `memory.grow` answers -1 and its allocator fails, trapping as a panic
@@ -82,7 +89,7 @@ impl Boundary {
         most_memory_bytes: usize,
         fuel: u64,
     ) -> Result<Self, Halt> {
-        let mut store = Store::new(engine, Limiter { most_memory_bytes, hit_memory_limit: false });
+        let mut store = Store::new(engine, Limiter::new(most_memory_bytes));
         store.limiter(|limiter| limiter);
         store.set_fuel(fuel).map_err(|error| Halt::new(HaltReason::Failed, text!("{error}")))?;
         let instance = match Instance::new(&mut store, module, &[]) {
@@ -193,12 +200,18 @@ fn typed<R: WasmResults>(
         .map_err(|error| Halt::new(HaltReason::BundleInvalid, text!("the module's `{name}` does not type: {error}")))
 }
 
-/// The halt of an instance whose store `store` failed with `error` as it `what`: out of memory when its limiter refused
-/// a growth, which a module's allocator turns into a trap of its own; out of fuel when it ran out; `otherwise` else.
+/// The halt of an instance whose store `store` failed with `error` as it `what`, as [`halt`] reads it.
 fn halted(store: &Store<Limiter>, error: &wasmtime::Error, otherwise: HaltReason, what: &str) -> Halt {
+    halt(store.data(), error, otherwise, what)
+}
+
+/// The halt of an instance whose store, limited by `limiter`, failed with `error` as it `what`: out of memory when
+/// `limiter` refused a growth, which a module's allocator turns into a trap of its own; out of fuel when it ran out;
+/// `otherwise` else.
+pub fn halt(limiter: &Limiter, error: &wasmtime::Error, otherwise: HaltReason, what: &str) -> Halt {
     // With no wasm backtrace kept, a trap's error is its message alone.
     let reason = match error.downcast_ref::<Trap>() {
-        _ if store.data().hit_memory_limit => HaltReason::OutOfMemory,
+        _ if limiter.hit_memory_limit => HaltReason::OutOfMemory,
         Some(Trap::OutOfFuel) => HaltReason::OutOfFuel,
         Some(_) => HaltReason::Trapped,
         None => otherwise,
